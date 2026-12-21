@@ -260,7 +260,7 @@ test("overview system status builds a paper mini matrix with rich cell states an
     machines: [
       { id: "m-work", machineId: "ws", name: "Workstation", status: "online" },
       { id: "m-lap", machineId: "lap", name: "Laptop", status: "online" },
-      { id: "m-srv", machineId: "srv", name: "srv2006562", status: "online" },
+      { id: "m-srv", machineId: "srv", name: "BuildBox", status: "online" },
       { id: "m-off", machineId: "mini", name: "mac-mini", status: "offline" },
     ],
     workingOn: (machine) => (machine.machineId === "srv" ? 2 : 0),
@@ -268,9 +268,9 @@ test("overview system status builds a paper mini matrix with rich cell states an
     busyMachines: 1,
     loadAlertOf: (machine) => (machine.machineId === "srv" ? "CPU 84%" : undefined),
     registrations: [
-      { id: "r1", harness: "codex", machineId: "srv", machineName: "srv2006562", online: true, state: "running", working: 2, usagePercent: 62, detail: "2 working in #overview" },
-      { id: "r2", harness: "claude", machineId: "srv", machineName: "srv2006562", online: true, state: "running", working: 0, usagePercent: 34, detail: "Ready" },
-      { id: "r3", harness: "antigravity", machineId: "srv", machineName: "srv2006562", online: true, state: "running", working: 0, detail: "Ready" },
+      { id: "r1", harness: "codex", machineId: "srv", machineName: "BuildBox", online: true, state: "running", working: 2, usagePercent: 62, detail: "2 working in #overview" },
+      { id: "r2", harness: "claude", machineId: "srv", machineName: "BuildBox", online: true, state: "running", working: 0, usagePercent: 34, detail: "Ready" },
+      { id: "r3", harness: "antigravity", machineId: "srv", machineName: "BuildBox", online: true, state: "running", working: 0, detail: "Ready" },
       { id: "r4", harness: "claude", machineId: "lap", machineName: "Laptop", online: true, state: "attention", working: 0, attentionBrief: "Not signed in", detail: "Not signed in" },
       { id: "r5", harness: "codex", machineId: "ws", machineName: "Workstation", online: true, state: "attention", working: 0, attentionBrief: "5h limit reached", usagePercent: 100, usageHigh: true, detail: "5h limit reached" },
       { id: "r6", harness: "claude", machineId: "mini", machineName: "mac-mini", online: false, state: "offline", working: 0, detail: "Offline" },
@@ -282,7 +282,7 @@ test("overview system status builds a paper mini matrix with rich cell states an
   assert.equal(matrix.attentionCount, 2);
   assert.equal(matrix.onlineMachines, 3);
   assert.equal(matrix.totalMachines, 4);
-  assert.deepEqual(matrix.machines.map((m) => m.name), ["srv2006562", "Laptop", "Workstation", "mac-mini"]);
+  assert.deepEqual(matrix.machines.map((m) => m.name), ["BuildBox", "Laptop", "Workstation", "mac-mini"]);
   assert.equal(matrix.machines[0].loadAlert, "CPU 84%");
   assert.equal(matrix.machines[0].cells.codex.kind, "working");
   assert.equal(matrix.machines[0].cells.codex.label, "2 run");
