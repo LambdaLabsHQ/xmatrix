@@ -92,7 +92,7 @@ export class ProductMessageAttachmentMediaClient {
   constructor(
     // The transport classifies a dropped connection like every other read.
     fetchImpl: typeof fetch = xmatrixRawResponse,
-    cache: ProductMessageAttachmentCache | null | undefined = undefined,
+    cache?: ProductMessageAttachmentCache | null,
     directHub: typeof directHubRequest = directHubRequest,
   ) {
     this.fetchImpl = fetchImpl;

@@ -411,26 +411,28 @@ function toRequestHeaders(rawHeaders) {
 
 /** Serve a fetch handler over node:http with a bounded request body. */
 export function serve(handler, port) {
-  const server = createServer(async (req, res) => {
-    try {
-      const hasBody = req.method !== "GET" && req.method !== "HEAD";
-      const body = hasBody ? await readBoundedBody(req, MAX_BODY_BYTES) : undefined;
-      if (hasBody && body === undefined) {
-        res.writeHead(413).end();
-        req.destroy();
-        return;
+  const server = createServer((req, res) => {
+    void (async () => {
+      try {
+        const hasBody = req.method !== "GET" && req.method !== "HEAD";
+        const body = hasBody ? await readBoundedBody(req, MAX_BODY_BYTES) : undefined;
+        if (hasBody && body === undefined) {
+          res.writeHead(413).end();
+          req.destroy();
+          return;
+        }
+        const reply = await handler(new Request(`http://127.0.0.1${req.url ?? "/"}`, {
+          method: req.method,
+          headers: toRequestHeaders(req.headers),
+          body,
+        }));
+        const content = Buffer.from(await reply.arrayBuffer());
+        res.writeHead(reply.status, Object.fromEntries(reply.headers));
+        res.end(content);
+      } catch {
+        res.writeHead(500).end();
       }
-      const reply = await handler(new Request(`http://127.0.0.1${req.url ?? "/"}`, {
-        method: req.method,
-        headers: toRequestHeaders(req.headers),
-        body,
-      }));
-      const content = Buffer.from(await reply.arrayBuffer());
-      res.writeHead(reply.status, Object.fromEntries(reply.headers));
-      res.end(content);
-    } catch {
-      res.writeHead(500).end();
-    }
+    })();
   });
   return server.listen(port);
 }
