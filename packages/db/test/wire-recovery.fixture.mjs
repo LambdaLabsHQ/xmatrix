@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { ConnectivityBreaker, createAuthorityDatabase } from "../dist/index.js";
+import { activePlacementRow } from "./recording-database.fixture.mjs";
 
 /**
  * Driver faults exercise real transaction/session ownership, without implementing recovery.
@@ -67,6 +68,41 @@ const SAMPLE_NOW = "2026-12-21T09:00:00.000Z";
 
 export function originLostError() {
   return Object.assign(new Error("Connection to the origin database was lost."), { code: "08006" });
+}
+
+export const EMPTY_PLACED_SINGLE_READ_ROW = [{
+  __xmatrix_fence_shard_id: "shard-0",
+  __xmatrix_fence_placement_epoch: 1,
+  __xmatrix_fence_state: "active",
+  __xmatrix_fence_target_shard_id: null,
+  __xmatrix_read_row: null,
+}];
+
+export function placedReadWireDatabase(handler, { spaceId = "space-1", shardId = "shard-0" } = {}) {
+  return wireRecoveryDatabase("none", [], {
+    shardId,
+    rowsForQuery: (text) => {
+      const handled = handler(text);
+      if (handled !== undefined) return handled;
+      if (text.includes("space_placement") && !text.includes("__xmatrix_fence_shard_id")) {
+        return [activePlacementRow(spaceId, { planClass: "single" })];
+      }
+      return [];
+    },
+  });
+}
+
+export function assertLockFreeSingleReads(pools) {
+  const queries = pools.flatMap((pool) => pool.queries);
+  assert.ok(queries.every((sql) => !/^(BEGIN|COMMIT)/u.test(sql)), "never opens a transaction");
+  assert.ok(queries.every((sql) => !/FOR UPDATE/u.test(sql)), "never takes FOR UPDATE");
+  assert.ok(queries.every((sql) => !/FOR SHARE OF/u.test(sql)), "never locks data.channels");
+}
+
+export function failFirstCall(counter, onSuccess) {
+  counter.n += 1;
+  if (counter.n === 1) throw originLostError();
+  return onSuccess();
 }
 
 export function sampleDocumentBlockRow(overrides = {}) {

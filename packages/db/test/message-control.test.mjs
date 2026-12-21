@@ -689,8 +689,8 @@ test("Message live routing and audience name the owners of the Channel's active 
     message_live_routing_source_v1: [{ author_kind: "user", author_id: "user-1", metadata_json: {} }],
     message_live_routing_v1: [{ recipient_count: "1", recipient_user_ids: ["user-1"],
       instance_owner_user_ids: ["owner-a", "owner-b"], attention_summaries: [] }],
-    message_live_routing_recipients_v4: [{ user_id: "user-1", recipient_count: "1" }],
-    message_live_routing_instance_owners_v1: [{ owner_user_id: "owner-a" }, { owner_user_id: "owner-b" }],
+    message_live_audience_v1: [{ recipient_count: "1", recipient_user_ids: ["user-1"],
+      instance_owner_user_ids: ["owner-a", "owner-b"] }],
   };
   const db = database((query) => placement(query) ?? rows[query.name] ?? []);
   const repository = new PostgresMessageRepository(db);

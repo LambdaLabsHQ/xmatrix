@@ -1,6 +1,7 @@
 import { normalizeMessageCreateEvent } from "./message-maintenance-sql.js";
 export { expireAppAuthoredMessages, normalizeMessageCreateEvent } from "./message-maintenance-sql.js";
 import { retryTransactionBeforeCommit } from "./transaction-recovery.js";
+import { withSingleReadStatements } from "./single-read-statements.js";
 import { agentRunForbiddenReason, lockAgentRunChannels, requireAgentChannelAccess } from "./agent-channel-access.js";
 import type { QueryResultRow } from "pg";
 import { declaredWaitStandsSql } from "./message-attention-wait.js";
@@ -1059,29 +1060,61 @@ export async function liveRecipientUserIds(
   return recipients.map((row) => row.user_id);
 }
 
-/**
- * The owners of the Channel's active Runs. An Agent Instance's socket lives in
- * its owner's Runtime cell, so these are the cells a delivery for the
- * Channel's Agents reaches. The Run's status, not the Instance's reported
- * presence, decides: a cell holding no live socket for the Channel delivers
- * nothing, but an Instance whose presence has not caught up must not be
- * skipped.
- */
-export async function liveInstanceOwnerUserIds(
-  transaction: DatabaseTransaction,
-  channelId: string,
-): Promise<string[]> {
-  const owners = await transaction.query<QueryResultRow & { owner_user_id: string }>({
-    name: "message_live_routing_instance_owners_v1",
-    text: `SELECT DISTINCT r.owner_user_id FROM data.runs r
-      WHERE r.channel_id = $1 AND r.status IN (${ACTIVE_RUN_STATUS_SQL})
-      ORDER BY r.owner_user_id LIMIT 513`,
-    values: [channelId], maxRows: 513,
-  });
-  if (owners.length > 512) throw new MessageAuthorityError(
+function parseLiveAudienceRow(row: {
+  recipient_count?: string | number;
+  recipient_user_ids?: string[] | null;
+  instance_owner_user_ids?: string[] | null;
+} | undefined): ChannelLiveAudience {
+  if (Number(row?.recipient_count ?? 0) > 10_000) throw new MessageAuthorityError(
+    "live_recipient_limit_exceeded", 503, "Live recipients exceed 10000",
+  );
+  const recipientUserIds = Array.isArray(row?.recipient_user_ids)
+    ? row.recipient_user_ids.map((id) => String(id)) : [];
+  const instanceOwnerUserIds = Array.isArray(row?.instance_owner_user_ids)
+    ? row.instance_owner_user_ids.map((id) => String(id)) : [];
+  if (instanceOwnerUserIds.length > 512) throw new MessageAuthorityError(
     "live_recipient_limit_exceeded", 503, "Active Run owners exceed 512",
   );
-  return owners.map((row) => row.owner_user_id);
+  return { recipientUserIds, instanceOwnerUserIds };
+}
+
+/**
+ * The Channel's live readers and active Run owners in one lock-free statement
+ * snapshot, so `message.live-audience` avoids enclosing BEGIN/COMMIT overhead
+ * and recovers a lost origin read cleanly.
+ */
+export async function liveChannelAudience(
+  transaction: DatabaseTransaction,
+  spaceId: string,
+  channelId: string,
+): Promise<ChannelLiveAudience> {
+  const row = (await transaction.query<QueryResultRow & {
+    recipient_count: string | number;
+    recipient_user_ids: string[] | null;
+    instance_owner_user_ids: string[] | null;
+  }>({
+    name: "message_live_audience_v1",
+    text: `WITH recipients AS MATERIALIZED (
+        SELECT recipient.user_id, COUNT(*) OVER () AS recipient_count FROM (
+          SELECT DISTINCT m.user_id FROM data.space_members m JOIN data.channels c
+            ON c.space_id = m.space_id
+          WHERE c.space_id = $1 AND c.channel_id = $2
+            AND ${channelCapabilityPredicate({ capability: "message_content_read", channelAlias: "c",
+              principalKindSql: "'user'", principalIdSql: "m.user_id" })}
+        ) recipient ORDER BY recipient.user_id LIMIT 10000
+      ), owners AS (
+        SELECT DISTINCT r.owner_user_id FROM data.runs r
+        WHERE r.channel_id = $2 AND r.status IN (${ACTIVE_RUN_STATUS_SQL})
+        ORDER BY r.owner_user_id LIMIT 513
+      )
+      SELECT
+        COALESCE((SELECT MAX(recipient_count) FROM recipients), 0) AS recipient_count,
+        COALESCE((SELECT jsonb_agg(user_id ORDER BY user_id) FROM recipients), '[]'::jsonb) AS recipient_user_ids,
+        COALESCE((SELECT jsonb_agg(owner_user_id ORDER BY owner_user_id) FROM owners), '[]'::jsonb) AS instance_owner_user_ids`,
+    values: [spaceId, channelId],
+    maxRows: 1,
+  }))[0];
+  return parseLiveAudienceRow(row);
 }
 
 /**
@@ -1181,16 +1214,7 @@ export async function messageLiveRouting(
     maxRows: 1,
   }))[0];
   if (!row && options?.optionalOnEmptyRow) return undefined;
-  if (Number(row?.recipient_count ?? 0) > 10_000) throw new MessageAuthorityError(
-    "live_recipient_limit_exceeded", 503, "Live recipients exceed 10000",
-  );
-  const recipientUserIds = Array.isArray(row?.recipient_user_ids)
-    ? row.recipient_user_ids.map((id) => String(id)) : [];
-  const instanceOwnerUserIds = Array.isArray(row?.instance_owner_user_ids)
-    ? row.instance_owner_user_ids.map((id) => String(id)) : [];
-  if (instanceOwnerUserIds.length > 512) throw new MessageAuthorityError(
-    "live_recipient_limit_exceeded", 503, "Active Run owners exceed 512",
-  );
+  const { recipientUserIds, instanceOwnerUserIds } = parseLiveAudienceRow(row);
   const recipientSet = new Set(recipientUserIds);
   const notifications = new Map<string, Record<string, unknown>>();
   const notified = attention.filter((item) => recipientSet.has(item.subject_id.slice("user:".length)));
@@ -1474,6 +1498,29 @@ export class PostgresMessageRepositoryCore {
       throw new MessageAuthorityError("space_placement_unavailable", 503, "Space placement is unavailable", true);
     }
     return placement;
+  }
+
+  /** Runs a single lock-free read statement on the Space's placement with built-in disconnect replay. */
+  protected async inSpaceSingleRead<T>(requestId: string, operation: string, spaceId: string,
+    work: (transaction: DatabaseTransaction) => Promise<T>,
+    supplied?: PostgresMessagePlacement): Promise<T> {
+    const { shardId, placementEpoch } = await this.placement(requestId, operation, spaceId, supplied);
+    return this.database.transaction(
+      { requestId, operation, statement: "single_read", placement: { spaceId, shardId, placementEpoch } },
+      work,
+    );
+  }
+
+  /** Runs lock-free reads on a shared request-local session without enclosing BEGIN/COMMIT. */
+  protected async inSpaceSingleReadStatements<T>(requestId: string, operation: string, spaceId: string,
+    work: (transaction: DatabaseTransaction) => Promise<T>,
+    supplied?: PostgresMessagePlacement): Promise<T> {
+    const { shardId, placementEpoch } = await this.placement(requestId, operation, spaceId, supplied);
+    return withSingleReadStatements(this.database, {
+      requestId,
+      operation,
+      placement: { spaceId, shardId, placementEpoch },
+    }, work);
   }
 
   /** Runs `work` in one database-only transaction on the Space's placement, replaying once before COMMIT. */

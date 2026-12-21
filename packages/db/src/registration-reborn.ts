@@ -322,7 +322,7 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
   async switchTargetFacts(raw: { commandId: string; channelId: string; ordinal: number }): Promise<SwitchTargetFacts | undefined> {
     const commandId = text(raw.commandId), channelId = text(raw.channelId);
     const row = await this.database.transaction({ requestId: commandId, operation: "registration.switch.target",
-      placement: this.placement }, async tx => (await tx.query({ name: "registration_switch_target_v2", text: `SELECT
+      statement: "single_read", placement: this.placement }, async tx => (await tx.query({ name: "registration_switch_target_v2", text: `SELECT
           instance.instance_id,instance.rest_state,run.status AS run_status,run.metadata_json,
           binding.owner_user_id AS b_owner,binding.machine_id AS b_machine,binding.harness AS b_harness,
           instance.presentation_json->'models' AS catalog_models,
@@ -340,7 +340,7 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
     // The Machines of the Space, to name this one as its people do and to find
     // where else its harness runs. A name two owners both use selects neither.
     const registered = key ? await this.database.transaction({ requestId: commandId,
-      operation: "registration.switch.machines", placement: this.placement }, tx => tx.query({
+      operation: "registration.switch.machines", statement: "single_read", placement: this.placement }, tx => tx.query({
       name: "registration_switch_machines_v2", text: `SELECT r.owner_user_id,r.machine_id,r.harness,
           CASE WHEN r.owner_user_id=$2 AND r.machine_id=$3 AND r.harness=$4 THEN r.configuration_json END AS own_configuration
         FROM data.space_agent_registrations r
@@ -795,7 +795,7 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
     const version = raw.sourceEntityVersion ?? 1;
     if (!Number.isSafeInteger(version) || version < 1) throw new RegistrationAccessError("invalid_registration_reborn", 400);
     const candidates = await this.database.transaction({ requestId: commandId, operation: "registration.wake.candidates",
-      placement: this.placement }, tx => tx.query({ name: "registration_wake_resting_candidates_v8", text: `SELECT
+      statement: "single_read", placement: this.placement }, tx => tx.query({ name: "registration_wake_resting_candidates_v8", text: `SELECT
         i.instance_id,i.channel_instance_id,i.run_id,r.owner_user_id,b.space_id AS binding_space_id,b.machine_id,b.harness,
         reg.display_name,NULLIF(r.metadata_json->>'agentName','') AS agent_name,
         acc.grant_state,acc.policy_state,
@@ -935,7 +935,7 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
     if (!keyed.length) return { usedUp, chosenUsedUp, signedOut };
     const uniqueTriples = [...new Map(keyed.map(row => [registrationTriple(row), row])).values()];
     const rows = await this.directory.transaction({ requestId: `${commandId}:wake-quota`.slice(0, 200),
-      operation: "registration.wake.quota" }, tx => tx.query({ name: "registration_wake_resting_quota_v3",
+      operation: "registration.wake.quota", statement: "single_read" }, tx => tx.query({ name: "registration_wake_resting_quota_v3",
       text: `SELECT e.owner_user_id,e.machine_id,e.harness,
           (q.owner_user_id IS NOT NULL) AS has_quota,
           ${registrationQuotaColumns("q")},
@@ -1150,7 +1150,7 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
    * in [autoHandoffSuccessorOrder]. */
   private async autoHandoffSuccessors(input: ContinuationInput, key: SpaceAgentRegistrationKey): Promise<string[]> {
     const registrations = await this.database.transaction({ requestId: `${input.commandId}:successors`,
-      operation: "registration.usage-limit.successors", placement: this.placement }, tx => tx.query({
+      operation: "registration.usage-limit.successors", statement: "single_read", placement: this.placement }, tx => tx.query({
       name: "registration_usage_limit_successors_v1", text: `SELECT r.harness,r.configuration_json
         FROM data.space_agent_registrations r
         JOIN data.space_agent_registration_access a ON a.space_id=r.space_id AND a.owner_user_id=r.owner_user_id
@@ -1164,7 +1164,7 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
       .map(row => String(row.harness));
     if (!harnesses.length) return [];
     const facts = await this.directory.transaction({ requestId: `${input.commandId}:successor-quota`,
-      operation: "registration.usage-limit.successor-quota" }, tx => tx.query({
+      operation: "registration.usage-limit.successor-quota", statement: "single_read" }, tx => tx.query({
       name: "registration_usage_limit_successor_quota_v5", text: `SELECT e.harness,e.declaration_json,
         statement_timestamp() AS evaluated_at,${REGISTRATION_QUOTA_POOL_SQL} AS quota_pool_id,
         (SELECT ${REGISTRATION_QUOTA_POOL_SQL} FROM control.agent_registration_environments e
@@ -1198,7 +1198,7 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
   private async messageHandoff(input: ContinuationInput): Promise<{ entityId: string; intentId: string;
     state: string; reused: true } | undefined> {
     const row = (await this.database.transaction({ requestId: `${input.commandId}:own-handoff`,
-      operation: "registration.handoff.replay", placement: this.placement }, tx => tx.query<QueryResultRow>({
+      operation: "registration.handoff.replay", statement: "single_read", placement: this.placement }, tx => tx.query<QueryResultRow>({
       name: "registration_handoff_by_message_v1", text: `SELECT intent_id,state,instance_input_json
         FROM data.agent_reborn_intents WHERE source_instance_id=$1 AND channel_id=$2 AND state<>'failed'
           AND run_input_json->'handoff'='true'::jsonb AND run_input_json->'metadata'->>'sourceMessageId'=$3

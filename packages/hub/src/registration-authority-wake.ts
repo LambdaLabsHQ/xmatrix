@@ -51,7 +51,7 @@ export async function wakeMachineChannels(env: PostgresAuthorityFleetEnv & {
   const waiting = new Map<string, ChannelWork>();
   for (const { shardId, database } of shards) {
     const rows = await database.transaction({ requestId: `machine-reconnect-wake:${crypto.randomUUID()}`,
-      operation: "registration.machine.waiting-channels" }, tx => tx.query<{ channel_id: string; work: string }>({
+      operation: "registration.machine.waiting-channels", statement: "single_read" }, tx => tx.query<{ channel_id: string; work: string }>({
       name: "machine_waiting_channels_v3",
       text: `(SELECT DISTINCT channel_id, 'launch' AS work FROM data.agent_launches
           WHERE owner_user_id=$1 AND machine_id=$2 AND state IN ('prepared','queued') LIMIT ${AFFECTED_CHANNEL_LIMIT})

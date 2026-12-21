@@ -31,8 +31,8 @@ import { checkedStoredIso } from "./stored-values.js";
 
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import { linkDatabaseFailures } from "./database-failure-evidence.js";
-import { singleReadStatements } from "./single-read-statements.js";
-import { retryBeforeCommit } from "./transaction-recovery.js";
+import { singleReadStatements, withSingleReadStatements } from "./single-read-statements.js";
+import { retryBeforeCommit, retryTransactionBeforeCommit, writeWithCommitCheck } from "./transaction-recovery.js";
 import { DatabaseContractError } from "./errors.js";
 import { loadVisibleLiveAgentPresence, readChannelInstances, withChannelInstanceRecords } from "./channel-agent-presence.js";
 import { insertSpaceMember, spaceMemberRole } from "./space-members.js";
@@ -823,17 +823,11 @@ export class PostgresSpaceControlRepository {
     work: (transaction: DatabaseTransaction, placement: SpacePlacement) => Promise<T>): Promise<T> {
     const placement = typeof space === "string"
       ? await this.placement(requestId, operation, space) : space;
-    const session = typeof this.database.openSession === "function" ? this.database.openSession() : undefined;
-    try {
-      const transaction = singleReadStatements(session ?? this.database, {
-        requestId,
-        operation,
-        placement: { spaceId: placement.spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch },
-      });
-      return await work(transaction, placement);
-    } finally {
-      await session?.close();
-    }
+    return withSingleReadStatements(this.database, {
+      requestId,
+      operation,
+      placement: { spaceId: placement.spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch },
+    }, (transaction) => work(transaction, placement));
   }
 
   private async transaction<T>(context: DatabaseRequestContext,
@@ -868,28 +862,24 @@ export class PostgresSpaceControlRepository {
     channelIds: readonly string[],
   ): Promise<void> {
     if (channelIds.length === 0) return;
-    const rows = await this.transaction({
-      isolation: "serializable",
+    const rows = await this.inSpaceSingleRead(
       requestId,
-      operation: "channel.directory-source",
-      placement: {
-        spaceId: sourcePlacement.spaceId,
-        shardId: sourcePlacement.shardId,
-        placementEpoch: sourcePlacement.placementEpoch,
-      },
-    }, (transaction) => transaction.query<QueryResultRow & {
-      channel_id: string;
-      space_id: string;
-      public_id: string | null;
-      version: string | number;
-      updated_at: string;
-    }>({
-      name: "channel_space_directory_source_v2",
-      text: `SELECT channel_id, space_id, public_id, version, updated_at FROM data.channels
-        WHERE channel_id = ANY($1::text[]) ORDER BY channel_id LIMIT 10000`,
-      values: [channelIds],
-      maxRows: 10_000,
-    }));
+      "channel.directory-source",
+      sourcePlacement,
+      (transaction) => transaction.query<QueryResultRow & {
+        channel_id: string;
+        space_id: string;
+        public_id: string | null;
+        version: string | number;
+        updated_at: string;
+      }>({
+        name: "channel_space_directory_source_v2",
+        text: `SELECT channel_id, space_id, public_id, version, updated_at FROM data.channels
+          WHERE channel_id = ANY($1::text[]) ORDER BY channel_id LIMIT 10000`,
+        values: [channelIds],
+        maxRows: 10_000,
+      }),
+    );
     if (rows.length !== new Set(channelIds).size) {
       throw new SpaceControlError(
         "channel_directory_source_incomplete", 503,
@@ -940,33 +930,29 @@ export class PostgresSpaceControlRepository {
     currentPlacement: SpacePlacement,
     userId: string,
   ): Promise<void> {
-    const rows = await this.transaction({
-      isolation: "serializable",
+    const rows = await this.inSpaceSingleRead(
       requestId,
-      operation: "membership.directory-source",
-      placement: {
-        spaceId: currentPlacement.spaceId,
-        shardId: currentPlacement.shardId,
-        placementEpoch: currentPlacement.placementEpoch,
-      },
-    }, (transaction) => transaction.query<QueryResultRow & {
-      commit_sequence: string | number;
-      head_updated_at: string;
-      role: "owner" | "admin" | "member" | "viewer" | null;
-      membership_version: string | number | null;
-      membership_updated_at: string | null;
-    }>({
-      name: "user_space_membership_route_source_v1",
-      text: `SELECT head.commit_sequence, head.updated_at AS head_updated_at,
-          member.role, member.version AS membership_version,
-          member.updated_at AS membership_updated_at
-        FROM data.space_control_heads head
-        LEFT JOIN data.space_members member ON member.space_id = head.space_id
-          AND member.user_id = $2
-        WHERE head.space_id = $1 LIMIT 1`,
-      values: [currentPlacement.spaceId, userId],
-      maxRows: 1,
-    }));
+      "membership.directory-source",
+      currentPlacement,
+      (transaction) => transaction.query<QueryResultRow & {
+        commit_sequence: string | number;
+        head_updated_at: string;
+        role: "owner" | "admin" | "member" | "viewer" | null;
+        membership_version: string | number | null;
+        membership_updated_at: string | null;
+      }>({
+        name: "user_space_membership_route_source_v1",
+        text: `SELECT head.commit_sequence, head.updated_at AS head_updated_at,
+            member.role, member.version AS membership_version,
+            member.updated_at AS membership_updated_at
+          FROM data.space_control_heads head
+          LEFT JOIN data.space_members member ON member.space_id = head.space_id
+            AND member.user_id = $2
+          WHERE head.space_id = $1 LIMIT 1`,
+        values: [currentPlacement.spaceId, userId],
+        maxRows: 1,
+      }),
+    );
     const source = rows[0];
     if (!source) throw new SpaceControlError(
       "membership_directory_source_incomplete", 503,
@@ -997,25 +983,21 @@ export class PostgresSpaceControlRepository {
     entityId: string,
     sourceQuery: { name: string; text: string },
   ): Promise<void> {
-    const rows = await this.transaction({
-      isolation: "serializable",
+    const rows = await this.inSpaceSingleRead(
       requestId,
-      operation: `${entityKind}.directory-source`,
-      placement: {
-        spaceId: currentPlacement.spaceId,
-        shardId: currentPlacement.shardId,
-        placementEpoch: currentPlacement.placementEpoch,
-      },
-    }, (transaction) => transaction.query<QueryResultRow & {
-      entity_version: string | number;
-      route_version: string | number;
-      updated_at: string;
-    }>({
-      name: sourceQuery.name,
-      text: sourceQuery.text,
-      values: [currentPlacement.spaceId, entityId],
-      maxRows: 1,
-    }));
+      `${entityKind}.directory-source`,
+      currentPlacement,
+      (transaction) => transaction.query<QueryResultRow & {
+        entity_version: string | number;
+        route_version: string | number;
+        updated_at: string;
+      }>({
+        name: sourceQuery.name,
+        text: sourceQuery.text,
+        values: [currentPlacement.spaceId, entityId],
+        maxRows: 1,
+      }),
+    );
     const source = rows[0];
     if (!source) throw new SpaceControlError(
       "entity_directory_source_incomplete", 503,
@@ -1934,12 +1916,29 @@ export class PostgresSpaceControlRepository {
         { kind: "channel", spaceId, targetId: channelId, preferredPublicId },
       );
       if (ensuredPublicId !== preferredPublicId) {
-        await this.inSpace(requestId, "channel.public_id.sync", placement, async (transaction) => {
+        await writeWithCommitCheck(this.database, {
+          requestId,
+          operation: "channel.public_id.sync",
+          placement: {
+            spaceId: placement.spaceId,
+            shardId: placement.shardId,
+            placementEpoch: placement.placementEpoch,
+          },
+        }, async (transaction, confirmWith) => {
           await transaction.query({
             name: "channel_create_public_id_sync_v1",
             text: "UPDATE data.channels SET public_id = $3 WHERE space_id = $1 AND channel_id = $2",
             values: [spaceId, channelId, ensuredPublicId],
             maxRows: 0,
+          });
+          confirmWith({
+            name: "channel_create_public_id_sync_confirm_v1",
+            text: `SELECT EXISTS (
+                SELECT 1 FROM data.channels
+                WHERE space_id = $1 AND channel_id = $2 AND public_id = $3
+              ) AS confirmed`,
+            values: [spaceId, channelId, ensuredPublicId],
+            maxRows: 1,
           });
         });
         if (createdChannel) createdChannel.publicId = ensuredPublicId;
@@ -2031,7 +2030,15 @@ export class PostgresSpaceControlRepository {
           { requestId, operation: "channel.public_id.ensure" },
           { kind: "channel", spaceId, targetId: channelId },
         );
-        const persisted = await this.inSpace(requestId, "channel.public_id.persist", spaceId, async (tx) => {
+        const persisted = await retryTransactionBeforeCommit(this.database, {
+          requestId,
+          operation: "channel.public_id.persist",
+          placement: {
+            spaceId: placement.spaceId,
+            shardId: placement.shardId,
+            placementEpoch: placement.placementEpoch,
+          },
+        }, async (tx) => {
           const updated = await tx.query<QueryResultRow & { public_id: string | null }>({
             name: "channel_public_id_persist_v1",
             text: `UPDATE data.channels SET public_id = COALESCE(public_id, $3)
