@@ -1227,6 +1227,20 @@ test("ChannelBlockYjsSession.bindInboundDeferGate defers remote AI sync and awar
   }
 });
 
+function buildDocumentServerDoc(blockIds) {
+  const server = new Y.Doc();
+  const fragment = server.getXmlFragment("prosemirror");
+  for (const blockId of blockIds) {
+    const section = new Y.XmlElement("section");
+    section.setAttribute("blockId", blockId);
+    fragment.push([section]);
+    const doc = new Y.XmlElement("doc");
+    section.push([doc]);
+    prosemirrorToYXmlFragment(markdownToPageDoc(blockId), doc);
+  }
+  return server;
+}
+
 test("one authorized document socket backs two editable sections and a new paragraph after a protected end", async () => {
   const { documentViewFactory } = require("./channel-document-window.ts");
   const { parseChannelDocumentYjsFlushPayload } = require("@xmatrix/protocol");
@@ -1242,17 +1256,8 @@ test("one authorized document socket backs two editable sections and a new parag
     createSocket: () => socket });
   const views = [bind("a"), bind("b"), bind("protected"), bind("")];
   const [first, second, locked, tail] = views;
-  const server = new Y.Doc();
+  const server = buildDocumentServerDoc(["a", "b", "protected", ""]);
   try {
-    const fragment = server.getXmlFragment("prosemirror");
-    for (const blockId of ["a", "b", "protected", ""]) {
-      const section = new Y.XmlElement("section");
-      section.setAttribute("blockId", blockId);
-      fragment.push([section]);
-      const doc = new Y.XmlElement("doc");
-      section.push([doc]);
-      prosemirrorToYXmlFragment(markdownToPageDoc(blockId), doc);
-    }
     for (const view of views) view.start();
     await flushMicrotasks();
     assert.equal(ticketCalls, 1);
@@ -1293,12 +1298,13 @@ test("one authorized document socket backs two editable sections and a new parag
 
 test("DocumentWindow classifies Hub error notices as XMatrixApiError, resets stale windows on revision_conflict, and refuses to park promoted tail sections (XMATRIX-WEB-1T)", async () => {
   const { documentViewFactory } = require("./channel-document-window.ts");
-  const { XMatrixApiError } = require("@/lib/query/api-client");
-  const { describeError } = require("@/lib/user-facing-error");
+  const { XMatrixApiError } = require("../../lib/query/api-client.ts");
+  const { describeError } = require("../../lib/user-facing-error.ts");
   const { parseChannelDocumentYjsFlushPayload } = require("@xmatrix/protocol");
 
-  const makeWindow = (blocks = [{ blockId: "a", entityVersion: 1, editable: true }]) => {
+  const withSyncedTail = async (epoch, run) => {
     const channelId = "c-err";
+    const blocks = [{ blockId: "a", entityVersion: 1, editable: true }];
     const ticket = {
       channelId,
       blocks,
@@ -1311,16 +1317,7 @@ test("DocumentWindow classifies Hub error notices as XMatrixApiError, resets sta
       socketPath: "/ws/channels/c-err/document/session?scope=test",
     };
     const socket = createFakeSocket();
-    const server = new Y.Doc();
-    const fragment = server.getXmlFragment("prosemirror");
-    for (const blockId of [...blocks.map((b) => b.blockId), ""]) {
-      const section = new Y.XmlElement("section");
-      section.setAttribute("blockId", blockId);
-      fragment.push([section]);
-      const doc = new Y.XmlElement("doc");
-      section.push([doc]);
-      prosemirrorToYXmlFragment(markdownToPageDoc(blockId), doc);
-    }
+    const server = buildDocumentServerDoc(["a", ""]);
     const acquire = documentViewFactory(async () => ticket);
     const tail = acquire({
       channelId,
@@ -1329,106 +1326,79 @@ test("DocumentWindow classifies Hub error notices as XMatrixApiError, resets sta
       user: { name: "Alice", color: "red" },
       createSocket: () => socket,
     });
-    return { socket, server, ticket, tail, acquire };
-  };
-
-  // 1) revision_conflict rejects with XMatrixApiError(409) and immediately falls back the stale window
-  {
-    const { socket, server, ticket, tail } = makeWindow();
     const events = [];
     tail.on((ev) => events.push(ev));
     try {
       tail.start();
       await flushMicrotasks();
       socket.open();
-      socket.receiveBinary(encodeNotice({ ...ticket, type: "session", crdtEpoch: "E1" }));
+      socket.receiveBinary(encodeNotice({ ...ticket, type: "session", crdtEpoch: epoch }));
       exchangeServerSync(socket, server);
-
-      const pending = tail.append(true, "submit");
-      const dec = decoding.createDecoder(socket.sent.at(-1));
-      assert.equal(decoding.readVarUint(dec), 3);
-      const parsed = parseChannelDocumentYjsFlushPayload(JSON.parse(decoding.readVarString(dec)));
-      assert.equal(parsed?.reason, "submit");
-
-      socket.receiveBinary(encodeNotice({
-        type: "error",
-        code: "revision_conflict",
-        message: "Document revision changed since window was read.",
-        contentRevision: 42,
-      }));
-      await assert.rejects(pending, (err) => {
-        assert.ok(err instanceof XMatrixApiError);
-        assert.equal(err.status, 409);
-        assert.equal(err.code, "revision_conflict");
-        const described = describeError(err, "Couldn't send the message");
-        assert.equal(described?.retryable, true);
-        assert.equal(described?.reference, "revision_conflict");
-        return true;
-      });
-      assert.equal(tail.fallback, true);
-      assert.equal(socket.closed, true);
-      assert.equal(events.some((e) => e.type === "fallback" && e.reason === "lineage_reset"), true);
+      await run({ socket, server, tail, events });
     } finally {
       tail.destroy();
       server.destroy();
     }
-  }
+  };
+
+  // 1) revision_conflict rejects with XMatrixApiError(409) and immediately falls back the stale window
+  await withSyncedTail("E1", async ({ socket, tail, events }) => {
+    const pending = tail.append(true, "submit");
+    const dec = decoding.createDecoder(socket.sent.at(-1));
+    assert.equal(decoding.readVarUint(dec), 3);
+    const parsed = parseChannelDocumentYjsFlushPayload(JSON.parse(decoding.readVarString(dec)));
+    assert.equal(parsed?.reason, "submit");
+
+    socket.receiveBinary(encodeNotice({
+      type: "error",
+      code: "revision_conflict",
+      message: "Document revision changed since window was read.",
+      contentRevision: 42,
+    }));
+    await assert.rejects(pending, (err) => {
+      assert.ok(err instanceof XMatrixApiError);
+      assert.equal(err.status, 409);
+      assert.equal(err.code, "revision_conflict");
+      const described = describeError(err, "Couldn't send the message");
+      assert.equal(described?.retryable, true);
+      assert.equal(described?.reference, "revision_conflict");
+      return true;
+    });
+    assert.equal(tail.fallback, true);
+    assert.equal(socket.closed, true);
+    assert.equal(events.some((e) => e.type === "fallback" && e.reason === "lineage_reset"), true);
+  });
 
   // 2) Unknown/protocol error code (invalid_flush) stays a plain Error with .code attached
-  {
-    const { socket, server, ticket, tail } = makeWindow();
-    try {
-      tail.start();
-      await flushMicrotasks();
-      socket.open();
-      socket.receiveBinary(encodeNotice({ ...ticket, type: "session", crdtEpoch: "E2" }));
-      exchangeServerSync(socket, server);
-
-      const pending = tail.append(false, "pause");
-      socket.receiveBinary(encodeNotice({
-        type: "error",
-        code: "invalid_flush",
-        message: "Invalid document flush payload.",
-      }));
-      await assert.rejects(pending, (err) => {
-        assert.equal(err instanceof XMatrixApiError, false);
-        assert.equal(err.code, "invalid_flush");
-        return true;
-      });
-    } finally {
-      tail.destroy();
-      server.destroy();
-    }
-  }
+  await withSyncedTail("E2", async ({ socket, tail }) => {
+    const pending = tail.append(false, "pause");
+    socket.receiveBinary(encodeNotice({
+      type: "error",
+      code: "invalid_flush",
+      message: "Invalid document flush payload.",
+    }));
+    await assert.rejects(pending, (err) => {
+      assert.equal(err instanceof XMatrixApiError, false);
+      assert.equal(err.code, "invalid_flush");
+      return true;
+    });
+  });
 
   // 3) Once a tail Section ("") is promoted to a real blockId, canPark() becomes false
-  {
-    const { socket, server, ticket, tail } = makeWindow();
-    try {
-      tail.start();
-      await flushMicrotasks();
-      socket.open();
-      socket.receiveBinary(encodeNotice({ ...ticket, type: "session", crdtEpoch: "E3" }));
-      exchangeServerSync(socket, server);
-      assert.equal(tail.canPark(), true);
+  await withSyncedTail("E3", async ({ socket, server, tail }) => {
+    assert.equal(tail.canPark(), true);
+    const root = server.getXmlFragment("prosemirror");
+    const tailEl = root.get(root.length - 1);
+    const before = Y.encodeStateVector(server);
+    server.transact(() => {
+      tailEl.setAttribute("blockId", "fresh");
+    });
+    const updateEnc = encoding.createEncoder();
+    encoding.writeVarUint(updateEnc, 0);
+    syncProtocol.writeUpdate(updateEnc, Y.encodeStateAsUpdate(server, before));
+    socket.receiveBinary(encoding.toUint8Array(updateEnc));
 
-      // Server promotes the tail section element to blockId="fresh"
-      const root = server.getXmlFragment("prosemirror");
-      const tailEl = root.get(root.length - 1);
-      const before = Y.encodeStateVector(server);
-      server.transact(() => {
-        tailEl.setAttribute("blockId", "fresh");
-      });
-      const updateEnc = encoding.createEncoder();
-      encoding.writeVarUint(updateEnc, 0);
-      syncProtocol.writeUpdate(updateEnc, Y.encodeStateAsUpdate(server, before));
-      socket.receiveBinary(encoding.toUint8Array(updateEnc));
-
-      assert.equal(tail.id, "fresh");
-      assert.equal(tail.canPark(), false);
-    } finally {
-      tail.destroy();
-      server.destroy();
-    }
-  }
+    assert.equal(tail.id, "fresh");
+    assert.equal(tail.canPark(), false);
+  });
 });

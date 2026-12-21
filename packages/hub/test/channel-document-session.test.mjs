@@ -287,100 +287,81 @@ test("ChannelDocumentSession reconciles stale commits on revision_conflict and r
     sections: [{ blockId: "b1", body: "Hello", editable: true, entityVersion: 1 }],
   };
 
+  const runStaleCase = async ({ channelId, connId, freshHead, tailText, flushPayload }) => {
+    const sent = [];
+    const broadcasts = [];
+    const closed = [];
+    let loadCalls = 0;
+    const session = new ChannelDocumentSession({
+      channelId,
+      windowScopeHash: await computeChannelDocumentWindowScopeHash(["b1"]),
+      loadHead: async () => (++loadCalls === 1 ? baseHead : freshHead),
+      commitChanges: async () => {
+        throw Object.assign(new Error("Document revision changed since window was read."), {
+          code: "revision_conflict",
+        });
+      },
+      send: (id, data) => { const n = decodeNotice(data); if (n) sent.push({ id, ...n }); },
+      broadcast: (data) => { const n = decodeNotice(data); if (n) broadcasts.push(n); },
+      close: (id, code, reason) => closed.push({ id, code, reason }),
+    });
+    t.after(() => session.destroy());
+
+    await session.connect({ id: connId, principal: { kind: "user", id: "u1", label: "Alice" }, canEdit: true, canAppend: true });
+    const replica = syncClientDocFromServer(session);
+    const sv = Y.encodeStateVector(replica);
+    writeShardFragment(findClientSectionDoc(replica, CHANNEL_DOC_YJS_TAIL_BLOCK_ID), tailText, "local");
+    await session.receive(connId, encodeYjsUpdate(Y.encodeStateAsUpdate(replica, sv)));
+    replica.destroy();
+
+    await session.receive(connId, encodeFlush(flushPayload));
+    return { session, sent, broadcasts, closed };
+  };
+
   // Case 1: external agent appended a new block -> lineage_reset + socket close 4009
-  const sent1 = [];
-  const closed1 = [];
-  let loadCalls1 = 0;
-  const session1 = new ChannelDocumentSession({
+  const case1 = await runStaleCase({
     channelId: "ch-stale-1",
-    windowScopeHash: await computeChannelDocumentWindowScopeHash(["b1"]),
-    loadHead: async () => {
-      loadCalls1 += 1;
-      if (loadCalls1 === 1) return baseHead;
-      return {
-        contentRevision: 11,
-        hasOlder: false,
-        windowToken: { contentRevision: 11, firstBlockId: "b1", lastBlockId: "b2", totalChars: 13 },
-        blocks: [
-          ...baseBlocks,
-          { blockId: "b2", start: 7, end: 13, entityVersion: 1, editable: false, hasAttachments: false },
-        ],
-        sections: [
-          { blockId: "b1", body: "Hello", editable: true, entityVersion: 1 },
-          { blockId: "b2", body: "Agent!", editable: false, entityVersion: 1 },
-        ],
-      };
+    connId: "c1",
+    tailText: "My follow-up",
+    flushPayload: { mode: "append", reason: "shortcut", opId: "op-1", expectedContentRevision: 10, launch: true, wait: true },
+    freshHead: {
+      contentRevision: 11,
+      hasOlder: false,
+      windowToken: { contentRevision: 11, firstBlockId: "b1", lastBlockId: "b2", totalChars: 13 },
+      blocks: [
+        ...baseBlocks,
+        { blockId: "b2", start: 7, end: 13, entityVersion: 1, editable: false, hasAttachments: false },
+      ],
+      sections: [
+        { blockId: "b1", body: "Hello", editable: true, entityVersion: 1 },
+        { blockId: "b2", body: "Agent!", editable: false, entityVersion: 1 },
+      ],
     },
-    commitChanges: async () => {
-      throw Object.assign(new Error("Document revision changed since window was read."), {
-        code: "revision_conflict",
-      });
-    },
-    send: (id, data) => { const n = decodeNotice(data); if (n) sent1.push({ id, ...n }); },
-    broadcast() {},
-    close: (id, code, reason) => closed1.push({ id, code, reason }),
   });
-  t.after(() => session1.destroy());
-
-  await session1.connect({ id: "c1", principal: { kind: "user", id: "u1", label: "Alice" }, canEdit: true, canAppend: true });
-  const replica1 = syncClientDocFromServer(session1);
-  const v1 = Y.encodeStateVector(replica1);
-  writeShardFragment(findClientSectionDoc(replica1, CHANNEL_DOC_YJS_TAIL_BLOCK_ID), "My follow-up", "local");
-  await session1.receive("c1", encodeYjsUpdate(Y.encodeStateAsUpdate(replica1, v1)));
-  replica1.destroy();
-
-  await session1.receive("c1", encodeFlush({ mode: "append", reason: "shortcut", opId: "op-1", expectedContentRevision: 10, launch: true, wait: true }));
-  const errorNotice1 = sent1.find((n) => n.type === "error");
-  const closedNotice1 = sent1.find((n) => n.type === "closed");
-  assert.equal(errorNotice1?.code, "revision_conflict");
-  assert.equal(closedNotice1?.reason, "lineage_reset");
-  assert.equal(closed1.length, 1);
-  assert.equal(closed1[0].code, 4009);
-  assert.equal(session1.clientCount, 0);
+  assert.equal(case1.sent.find((n) => n.type === "error")?.code, "revision_conflict");
+  assert.equal(case1.sent.find((n) => n.type === "closed")?.reason, "lineage_reset");
+  assert.equal(case1.closed.length, 1);
+  assert.equal(case1.closed[0].code, 4009);
+  assert.equal(case1.session.clientCount, 0);
 
   // Case 2: same block set edited externally -> error followed by external_sync advancing head revision
-  const sent2 = [];
-  const broadcasts2 = [];
-  const closed2 = [];
-  let loadCalls2 = 0;
-  const session2 = new ChannelDocumentSession({
+  const case2 = await runStaleCase({
     channelId: "ch-stale-2",
-    windowScopeHash: await computeChannelDocumentWindowScopeHash(["b1"]),
-    loadHead: async () => {
-      loadCalls2 += 1;
-      if (loadCalls2 === 1) return baseHead;
-      return {
-        contentRevision: 11,
-        hasOlder: false,
-        windowToken: { contentRevision: 11, firstBlockId: "b1", lastBlockId: "b1", totalChars: 11 },
-        blocks: [{ blockId: "b1", start: 0, end: 11, entityVersion: 2, editable: true, hasAttachments: false }],
-        sections: [{ blockId: "b1", body: "Hello world", editable: true, entityVersion: 2 }],
-      };
+    connId: "c2",
+    tailText: "Tail text",
+    flushPayload: { mode: "append", reason: "pause", opId: "op-2", expectedContentRevision: 10 },
+    freshHead: {
+      contentRevision: 11,
+      hasOlder: false,
+      windowToken: { contentRevision: 11, firstBlockId: "b1", lastBlockId: "b1", totalChars: 11 },
+      blocks: [{ blockId: "b1", start: 0, end: 11, entityVersion: 2, editable: true, hasAttachments: false }],
+      sections: [{ blockId: "b1", body: "Hello world", editable: true, entityVersion: 2 }],
     },
-    commitChanges: async () => {
-      throw Object.assign(new Error("Document revision changed since window was read."), {
-        code: "revision_conflict",
-      });
-    },
-    send: (id, data) => { const n = decodeNotice(data); if (n) sent2.push({ id, ...n }); },
-    broadcast: (data) => { const n = decodeNotice(data); if (n) broadcasts2.push(n); },
-    close: (id, code, reason) => closed2.push({ id, code, reason }),
   });
-  t.after(() => session2.destroy());
-
-  await session2.connect({ id: "c2", principal: { kind: "user", id: "u1", label: "Alice" }, canEdit: true, canAppend: true });
-  const replica2 = syncClientDocFromServer(session2);
-  const v2 = Y.encodeStateVector(replica2);
-  writeShardFragment(findClientSectionDoc(replica2, CHANNEL_DOC_YJS_TAIL_BLOCK_ID), "Tail text", "local");
-  await session2.receive("c2", encodeYjsUpdate(Y.encodeStateAsUpdate(replica2, v2)));
-  replica2.destroy();
-
-  await session2.receive("c2", encodeFlush({ mode: "append", reason: "pause", opId: "op-2", expectedContentRevision: 10 }));
-  assert.equal(sent2.find((n) => n.type === "error")?.code, "revision_conflict");
-  assert.equal(closed2.length, 0);
-  const extSync = broadcasts2.find((n) => n.type === "external_sync");
-  assert.equal(extSync?.contentRevision, 11);
-  assert.equal(session2.currentHead?.contentRevision, 11);
+  assert.equal(case2.sent.find((n) => n.type === "error")?.code, "revision_conflict");
+  assert.equal(case2.closed.length, 0);
+  assert.equal(case2.broadcasts.find((n) => n.type === "external_sync")?.contentRevision, 11);
+  assert.equal(case2.session.currentHead?.contentRevision, 11);
 });
 
 test("ChannelDocumentSession removes recalled sections from Y.Doc so allowsUpdate accepts subsequent edits", async (t) => {
