@@ -9,7 +9,7 @@ import {
   attention_resolve_phase_since,
   attention_should_keep_channel_presence,
 } from "#mbt";
-import { i64, num } from "./primitives.js";
+import { clampI64, i64, INT64_MAX, num } from "./primitives.js";
 
 // --- 1. Single-instance Agent attention algebra ---
 
@@ -41,7 +41,7 @@ export function attentionResolvePhaseSince(i: {
     attentionVerbCode(i.nextVerb),
     i.sameObject,
     i64(i.prevSince),
-    i64(Math.max(0, Math.trunc(i.at))),
+    clampI64(i.at, 0n, INT64_MAX, 0n),
   ));
 }
 
@@ -61,7 +61,7 @@ export function attentionDecideFocus(i: {
   const raw = attention_decide_focus(
     i.hasPrev, i.sameContainer, i.sameBlock, attentionVerbCode(i.prevVerb), i64(i.prevSince),
     attentionVerbCode(i.nextVerb), i.sameObject, i.softRead, i.hasResolvedBlock,
-    i.explicitSince !== undefined, i64(i.explicitSince ?? 0), i64(Math.max(0, Math.trunc(i.at))),
+    i.explicitSince !== undefined, i64(i.explicitSince ?? 0), clampI64(i.at, 0n, INT64_MAX, 0n),
   ) as { action: number; since: bigint; keep_waiting_on: boolean };
   return { action: FOCUS_ACTIONS[raw.action] ?? "clear", since: num(raw.since), keepWaitingOn: raw.keep_waiting_on };
 }
@@ -90,7 +90,7 @@ export const attentionShouldKeepChannelPresence = (verb: string, isAgent: boolea
   attention_should_keep_channel_presence(attentionVerbCode(verb), isAgent, hasBlock);
 
 export const attentionIsPresenceAlive = (isUser: boolean, now: number, since: number, ttlMs: number): boolean =>
-  attention_is_presence_alive(isUser, i64(now), i64(since), i64(ttlMs));
+  attention_is_presence_alive(isUser, i64(now), i64(since), clampI64(ttlMs, 1n, INT64_MAX, 1n));
 
 const CHAR_SPAN_MODES = ["clear", "use_input", "preserve_prev"] as const;
 export type AttentionCharSpanMode = (typeof CHAR_SPAN_MODES)[number];

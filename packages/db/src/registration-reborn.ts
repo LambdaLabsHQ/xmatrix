@@ -356,24 +356,41 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
     const needsDeclaredModels = Boolean(key && ownReg?.own_configuration && metadata.useRuntimeDefaultModel !== true);
     const { facts, ownDeclaration } = key ? await this.directory.transaction({ requestId: commandId,
       operation: "registration.switch.quota", statement: "single_read" }, async tx => {
-      const facts = await tx.query({
-        name: "registration_switch_quota_v3", text: `SELECT m.owner_user_id,m.machine_id,m.name,e.harness IS NOT NULL AS declared,
-            EXISTS (SELECT 1 FROM data.machine_daemons d WHERE d.owner_user_id=m.owner_user_id
-              AND d.machine_id=m.machine_id AND d.status='online') AS online,
-            EXISTS (SELECT 1 FROM data.machine_daemons d WHERE d.owner_user_id=m.owner_user_id
-              AND d.machine_id=m.machine_id AND d.status='online' AND d.capabilities_json ? 'machine_routing_effort_v1') AS carries_effort,
-            ${registrationQuotaColumns("q")}
-          FROM data.machines m
-          LEFT JOIN control.agent_registration_environments e ON e.owner_user_id=m.owner_user_id
-            AND e.machine_id=m.machine_id AND e.harness=$3
-          ${currentRegistrationQuotaJoin("q")}
-          WHERE (m.owner_user_id,m.machine_id) IN (SELECT * FROM unnest($1::text[],$2::text[])) AND m.retired_at IS NULL`,
-        values: [machines.map(item => item.ownerUserId), machines.map(item => item.machineId), key.harness],
-        maxRows: 100 });
-      const ownDeclaration = needsDeclaredModels ? (await tx.query({
-        name: "registration_switch_own_environment_v1",
-        text: `SELECT declaration_json FROM control.agent_registration_environments WHERE owner_user_id=$1 AND machine_id=$2 AND harness=$3`,
-        values: [key.ownerUserId, key.machineId, key.harness], maxRows: 1 }))[0]?.declaration_json : undefined;
+      const payloadRows = await tx.query<{ facts_json: QueryResultRow[] | null; own_declaration: unknown }>({
+        name: "registration_switch_quota_v4", text: `WITH machine_facts AS (
+            SELECT m.owner_user_id,m.machine_id,m.name,e.harness IS NOT NULL AS declared,
+              EXISTS (SELECT 1 FROM data.machine_daemons d WHERE d.owner_user_id=m.owner_user_id
+                AND d.machine_id=m.machine_id AND d.status='online') AS online,
+              EXISTS (SELECT 1 FROM data.machine_daemons d WHERE d.owner_user_id=m.owner_user_id
+                AND d.machine_id=m.machine_id AND d.status='online' AND d.capabilities_json ? 'machine_routing_effort_v1') AS carries_effort,
+              ${registrationQuotaColumns("q")}
+            FROM data.machines m
+            LEFT JOIN control.agent_registration_environments e ON e.owner_user_id=m.owner_user_id
+              AND e.machine_id=m.machine_id AND e.harness=$3
+            ${currentRegistrationQuotaJoin("q")}
+            WHERE (m.owner_user_id,m.machine_id) IN (SELECT * FROM unnest($1::text[],$2::text[])) AND m.retired_at IS NULL
+            LIMIT 100
+          ), own_env AS (
+            SELECT declaration_json
+            FROM control.agent_registration_environments
+            WHERE $4::boolean AND owner_user_id=$5 AND machine_id=$6 AND harness=$3
+            LIMIT 1
+          )
+          SELECT
+            COALESCE((SELECT jsonb_agg(to_jsonb(mf)) FROM machine_facts mf), '[]'::jsonb) AS facts_json,
+            (SELECT declaration_json FROM own_env) AS own_declaration`,
+        values: [
+          machines.map(item => item.ownerUserId),
+          machines.map(item => item.machineId),
+          key.harness,
+          needsDeclaredModels,
+          key.ownerUserId,
+          key.machineId,
+        ],
+        maxRows: 1 });
+      const row0 = payloadRows[0];
+      const facts = Array.isArray(row0?.facts_json) ? row0.facts_json : [];
+      const ownDeclaration = needsDeclaredModels ? row0?.own_declaration : undefined;
       return { facts, ownDeclaration };
     }) : { facts: [], ownDeclaration: undefined };
     const nameCount = new Map<string, number>();

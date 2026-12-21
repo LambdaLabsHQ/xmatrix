@@ -10,7 +10,7 @@ import {
   routing_resolve_headroom_bp,
   routing_window_expiry,
 } from "#mbt";
-import { bi64, i64, int, nat, num } from "./primitives.js";
+import { bi64, clampI64, i64, int, INT64_MAX, nat, num } from "./primitives.js";
 
 // --- 2. Quota cache invalidation & handoff precheck algebra ---
 
@@ -59,7 +59,7 @@ export function quotaDetectHarnessAccountDelta(i: {
 
 export function routingClampObservedMs(observed: number, now: number, maxSkewMs: number): number | undefined {
   if (!Number.isFinite(observed) || !Number.isFinite(now)) return undefined;
-  const raw = routing_clamp_observed_ms(i64(observed), i64(now), i64(Math.max(0, maxSkewMs))) as {
+  const raw = routing_clamp_observed_ms(i64(observed), i64(now), clampI64(maxSkewMs, 0n, INT64_MAX, 0n)) as {
     valid: boolean; observed_ms: bigint;
   };
   return raw.valid ? num(raw.observed_ms) : undefined;
@@ -78,7 +78,7 @@ export function routingWindowExpiry(i: {
   const allowedCode = i.allowed === true ? 1 : i.allowed === false ? 2 : 0;
   const raw = routing_window_expiry(
     i64(i.observed), i64(i.now), i.isExhausted, hasReset, hasReset ? i64(i.resetMs) : bi64(0n),
-    allowedCode, i64(i.normalMaxAgeMs), i64(i.exhaustedMaxAgeMs),
+    allowedCode, clampI64(i.normalMaxAgeMs, 0n, INT64_MAX, 0n), clampI64(i.exhaustedMaxAgeMs, 0n, INT64_MAX, 0n),
   ) as { counts: boolean; expires_ms: bigint };
   return { counts: raw.counts, expiresMs: num(raw.expires_ms) };
 }

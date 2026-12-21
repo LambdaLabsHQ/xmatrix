@@ -12,11 +12,10 @@ import {
   type ChannelMemberPresence,
 } from "@xmatrix/protocol";
 import { readChannelInstances, type AgentInstanceRecord } from "./channel-agent-presence.js";
-import { defaultMessagePosition, isValidMessagePosition, channelVisibilityScope, isReservedAnnotationNamespace, QUESTIONNAIRE_STATE_ANNOTATION_NAMESPACE, questionnaireStateOf, sha256Hex, SYSTEM_ANNOTATION_AUTHOR, type QuestionnaireState } from "@xmatrix/protocol";
+import { isValidMessagePosition, channelVisibilityScope, isReservedAnnotationNamespace, QUESTIONNAIRE_STATE_ANNOTATION_NAMESPACE, questionnaireStateOf, sha256Hex, SYSTEM_ANNOTATION_AUTHOR, type QuestionnaireState } from "@xmatrix/protocol";
 import {
   mirrorLegacyDocumentCommentInTx,
   syncBlockAttachmentsInTx,
-  syncChannelDocumentBlockInTx,
 } from "./document-comment-control.js";
 import {
   serializeFreshInkCursorRow,
@@ -344,18 +343,8 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
         const redactedContentHash = digest(op.redactedContentHash, "redactedContentHash");
         await applyMessageTombstoneRowUpdate(transaction, {
           spaceId, channelId, messageId: op.messageId, expectedVersion, entityVersion,
-          kind: "recall", now, redactedContentHash,
+          kind: "recall", now, redactedContentHash, clearAttachments: op.clearAttachments === true,
         });
-        if (op.clearAttachments === true) {
-          await syncBlockAttachmentsInTx(transaction, {
-            spaceId,
-            channelId,
-            messageId: op.messageId,
-            attachments: [],
-            ownerUserId: null,
-            now,
-          });
-        }
         nextContentHash = redactedContentHash;
         mutationPayload = { redacted: true };
         result = {
@@ -370,23 +359,10 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
           recalledAt: now,
         };
       }
-      const mirrorAttachments = op.kind === "recall"
-        ? (op.clearAttachments === true ? [] : undefined)
-        : op.nextAttachments;
-      await syncChannelDocumentBlockInTx(transaction, {
-        spaceId,
-        channelId,
-        blockId: op.messageId,
-        position: candidate.position ? String(candidate.position) : defaultMessagePosition(Number(candidate.timeline_sequence)),
-        legacySequence: Number(candidate.timeline_sequence),
-        body: op.kind === "recall" ? "" : (nextBody ?? ""),
-        entityVersion,
-        authorKind: candidate.author_kind as "user" | "agent" | "app" | "system",
-        authorId: String(candidate.author_id),
-        ...(mirrorAttachments !== undefined ? { attachments: mirrorAttachments } : {}),
-        archivedAt: op.kind === "recall" ? now : null,
-        now,
-      });
+      // `applyMessageEditRowUpdate`, `applyMessageRestoreRowUpdate`,
+      // `applyMessageTombstoneRowUpdate`, and `syncBlockAttachmentsInTx` already
+      // atomically upsert `data.channel_document_blocks` without clobbering
+      // `body`, `block_kind`, or `media_refs_json`.
       if (op.recordBlockRevision === true) {
         await recordMessageBlockRevision(
           transaction,
