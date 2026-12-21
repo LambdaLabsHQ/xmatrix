@@ -1,4 +1,6 @@
-import { encodeNotice, stubChannelBlockYjs, serverMarkdown } from "./channel-block-yjs-fixture";
+import { markdownToPageDoc } from "@xmatrix/protocol/page-document";
+import { prosemirrorToYXmlFragment } from "y-prosemirror";
+import { encodeNotice, stubChannelBlockYjs, sectionDoc, serverMarkdown } from "./channel-block-yjs-fixture";
 import { sectionEdit, stubSectionEdit } from "./edited-memory-fixture";
 import { dragSelectSnippet } from "./drag-select-snippet";
 import { test, expect, type Page } from "./fixtures";
@@ -1126,6 +1128,54 @@ for (const save of ["accepted", "stale receipt", "refused"] as const) {
     } else {
       await expect(page.locator('[id="message:written"]')).toContainText(inserted.body);
       expect(await fixtureRequests(page, "recall")).toEqual([]);
+    }
+  });
+}
+
+for (const newer of [true, false]) {
+  test(`a missing receipt ${newer ? "cannot flag a newer save" : "offers a read-only comparison"}`, async ({ page }) => {
+    const history = [{ channelId: E2E_CHANNEL.id, messageId: "pending", sequence: 1, entityVersion: 1,
+      body: "Known text", sentAt: E2E_NOW, from: E2E_USER_SENDER }];
+    let wire!: Awaited<ReturnType<typeof stubChannelBlockYjs>>;
+    let lose: (() => void) | undefined;
+    await openFlow(page, history, {
+      session: async () => {
+        wire = await stubChannelBlockYjs(page, {
+          history, channelId: E2E_CHANNEL.id, blockId: "pending", initialBody: "Known text",
+          interceptFlush(payload, send) {
+            if (lose) return false;
+            lose = () => send(encodeNotice({ type: "flush_error", outcome: "unknown", opId: payload.opId,
+              code: "document_unconfirmed", message: "No receipt" }));
+            return true;
+          },
+        });
+      },
+    });
+    const editor = page.locator('[data-live-block-id="pending"]');
+    await editor.click();
+    await expect(editor).toHaveAttribute("data-live-block-crdt", "active");
+    await page.keyboard.press("End");
+    await page.keyboard.insertText(" draft");
+    await expect.poll(() => Boolean(lose)).toBe(true);
+    if (newer) {
+      await page.keyboard.insertText(" newer");
+      await expect.poll(() => wire.flushedBodies).toEqual(["Known text draft newer"]);
+    }
+    lose?.();
+    const row = page.locator('[id="message:pending"]');
+    if (newer) {
+      // This later socket update proves that the editor has received the old failure.
+      prosemirrorToYXmlFragment(markdownToPageDoc("Known text draft newer."), sectionDoc(wire.doc, "pending"));
+      await expect(editor).toContainText("Known text draft newer.");
+      await expect(row.getByTestId("live-block-commit-error")).toHaveCount(0);
+      await expect(row.locator('[data-flow-save="failed"]')).toHaveCount(0);
+    } else {
+      const failure = row.locator('[data-flow-save="failed"]');
+      await expect(failure).toContainText("Save unconfirmed");
+      await failure.locator("summary").click();
+      await expect(failure.locator("details p")).toHaveText("Known text");
+      await expect(editor).toContainText("Known text draft");
+      expect(wire.flushPayloads).toHaveLength(1);
     }
   });
 }

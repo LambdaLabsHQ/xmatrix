@@ -533,6 +533,13 @@ integration(
       const append = { ...flush, opId: randomUUID(), changes: [
         { span: { ...current, from: head.totalChars, to: head.totalChars, appendAtTail: true, expectedText: "" }, insertText: "Accepted" },
       ] };
+      // Missing pinned endpoints fail in the selection read, before opening a transaction.
+      const gone = { ...current.windowToken, firstBlockId: randomUUID(), lastBlockId: randomUUID() };
+      await assert.rejects(executeDocumentSessionChanges(env, {
+        ...invalid, opId: randomUUID(), changes: [
+          { ...invalid.changes[0], span: { ...invalid.changes[0].span, windowToken: gone } },
+        ],
+      }), error => error instanceof DocumentFlushRejected && error.code === "window_mismatch");
       await assert.rejects(executeDocumentSessionChanges(env, invalid), DocumentFlushRejected);
       const receipt = await executeDocumentSessionChanges(env, append);
       assert.equal(receipt.opId, append.opId);

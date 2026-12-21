@@ -68,6 +68,7 @@ export interface ChannelBlockYjsSessionInput {
     ticket(signal: AbortSignal): Promise<ChannelDocumentYjsTicketResponse>;
     receive(notice: ChannelDocumentYjsNotice): void;
     hasPending(): boolean;
+    onClosed(): void;
   };
   readonly requestTicket?: (input: ChannelBlockYjsTicketRequest) => Promise<ChannelBlockYjsTicketResponse>;
   readonly createSocket?: (url: string, protocol: string) => SocketTransport;
@@ -763,7 +764,8 @@ export class ChannelBlockYjsSession {
         if (remoteIds.length > 0) {
           awarenessProtocol.removeAwarenessStates(this.awareness, remoteIds, this);
         }
-        if (!this.draining) this.emit({ type: "status", connected: false });
+        if (this.draining) this.closeNow();
+        else if (!this.destroyed) this.emit({ type: "status", connected: false });
       },
       onClose: (event) => {
         if (this.destroyed || this.draining) return "stop";
@@ -1268,6 +1270,7 @@ export class ChannelBlockYjsSession {
       this.flushPendingLocalUpdates();
     }
     this.destroyed = true;
+    this.input.window?.onClosed();
     this.draining = false;
     this.parked = false;
     this.pendingFlushCount = 0;

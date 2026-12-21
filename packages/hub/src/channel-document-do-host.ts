@@ -1,4 +1,5 @@
 import type { DocumentTransactionSpan } from "@xmatrix/protocol";
+import { DocumentFlushRejected } from "./document-flush-rejection";
 import type { AuthUser } from "./auth";
 import {
   ChannelDocumentSession,
@@ -166,7 +167,7 @@ export class ChannelDocumentDoHost {
         const changes: { span: DocumentTransactionSpan; insertText: string }[] = input.edits.map(edit => {
           const block = blocks.get(edit.blockId);
           const previous = bodies.get(edit.blockId);
-          if (!block || previous === undefined) throw new Error("Document section moved");
+          if (!block || previous === undefined) throw new DocumentFlushRejected("window_mismatch", "Document section moved.");
           // Retain source offsets outside the changed text (including comment anchors).
           let prefix = 0;
           let suffix = 0;

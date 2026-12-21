@@ -311,7 +311,8 @@ test("ChannelDocumentSession reconciles stale commits on revision_conflict and r
     sections: [{ blockId: "b1", body: "Hello", editable: true, entityVersion: 1 }],
   };
 
-  const runStaleCase = async ({ channelId, connId, freshHead, tailText, flushPayload }) => {
+  const runStaleCase = async ({ channelId, connId, freshHead, tailText, flushPayload, acceptSecond }) => {
+    const attempts = [];
     const sent = [];
     const broadcasts = [];
     const closed = [];
@@ -320,7 +321,14 @@ test("ChannelDocumentSession reconciles stale commits on revision_conflict and r
       channelId,
       windowScopeHash: await computeChannelDocumentWindowScopeHash(["b1"]),
       loadHead: async () => (++loadCalls === 1 ? baseHead : freshHead),
-      commitChanges: async () => {
+      commitChanges: async input => {
+        attempts.push(input);
+        if (acceptSecond && attempts.length === 2) {
+          const added = { blockId: "new", body: input.tailAppendText, editable: true, entityVersion: 1 };
+          return { ...freshHead, contentRevision: 12, windowToken: { ...freshHead.windowToken, contentRevision: 12 },
+            appendedBlockId: added.blockId, sections: [...freshHead.sections, added], blocks: [...freshHead.blocks, added],
+            updatedBlocks: [added], removedBlockIds: [], evictBlockIds: [], editedAt: new Date().toISOString() };
+        }
         throw new DocumentFlushRejected("revision_conflict", "Document revision changed since window was read.");
       },
       send: (id, data) => { const n = decodeNotice(data); if (n) sent.push({ id, ...n }); },
@@ -337,7 +345,7 @@ test("ChannelDocumentSession reconciles stale commits on revision_conflict and r
     replica.destroy();
 
     await session.receive(connId, encodeFlush(flushPayload));
-    return { session, sent, broadcasts, closed };
+    return { session, sent, broadcasts, closed, attempts };
   };
 
   // Case 1: external agent appended a new block -> lineage_reset + socket close 4009
@@ -362,11 +370,12 @@ test("ChannelDocumentSession reconciles stale commits on revision_conflict and r
   });
   assert.equal(case1.sent.find((n) => n.type === "flush_error")?.code, "revision_conflict");
   assert.equal(case1.sent.find((n) => n.type === "closed")?.reason, "lineage_reset");
+  assert.equal(case1.attempts.length, 1);
   assert.equal(case1.closed.length, 1);
   assert.equal(case1.closed[0].code, 4009);
   assert.equal(case1.session.clientCount, 0);
 
-  // Case 2: same block set edited externally -> error followed by external_sync advancing head revision
+  // A second conflict ends the attempt. The already reconciled socket stays usable.
   const case2 = await runStaleCase({
     channelId: "ch-stale-2",
     connId: "c2",
@@ -384,6 +393,15 @@ test("ChannelDocumentSession reconciles stale commits on revision_conflict and r
   assert.equal(case2.closed.length, 0);
   assert.equal(case2.broadcasts.find((n) => n.type === "external_sync")?.contentRevision, 11);
   assert.equal(case2.session.currentHead?.contentRevision, 11);
+  assert.equal(case2.attempts.length, 2);
+  const confirmed = await runStaleCase({
+    channelId: "ch-stale-3", connId: "c3", freshHead: case2.session.currentHead, tailText: "Frozen",
+    flushPayload: { mode: "append", opId: "op-3", expectedContentRevision: 10, launch: true, wait: true },
+    acceptSecond: true,
+  });
+  assert.deepEqual(confirmed.attempts.map(a => [a.opId, a.expectedContentRevision, a.tailAppendText, a.launch, a.wait]),
+    [["op-3", 10, "Frozen", true, true], ["op-3", 11, "Frozen", true, true]]);
+  assert.deepEqual(confirmed.sent.filter(n => n.opId).map(n => n.type), ["committed"]);
 });
 
 test("ChannelDocumentSession removes recalled sections from Y.Doc so allowsUpdate accepts subsequent edits", async (t) => {
@@ -443,51 +461,66 @@ test("ChannelDocumentSession removes recalled sections from Y.Doc so allowsUpdat
   assert.equal(readShardFragment(findClientSectionDoc(session.yDoc, "b")).trim(), "b-updated");
 });
 
-test("a rejected edit cannot ride the next append or a disconnect into storage", async (t) => {
-  const section = (blockId, body) => ({ blockId, editable: true, entityVersion: 1, body });
-  const snapshot = (contentRevision, sections) => ({
-    contentRevision, hasOlder: false, sections, windowToken: { contentRevision },
-    blocks: sections.map(({ body: _body, ...block }) => block),
+for (const result of ["rejected", "committed"]) {
+  test(`a ${result} edit cannot consume a queued append or repeat it on disconnect`, async (t) => {
+    const section = (blockId, body) => ({ blockId, editable: true, entityVersion: 1, body });
+    const snapshot = (contentRevision, sections) => ({
+      contentRevision, hasOlder: false, sections, windowToken: { contentRevision },
+      blocks: sections.map(({ body: _body, ...block }) => block),
+    });
+    let stored = snapshot(1, [section("a", "original")]);
+    const replies = [];
+    const writes = [];
+    const ports = {
+      channelId: "flow", windowScopeHash: await computeChannelDocumentWindowScopeHash(["a"]),
+      loadHead: async () => stored,
+      commitChanges: async input => {
+        if (input.opId === "uncertain") throw Object.assign(new Error("lost response"), { code: "revision_conflict" });
+        writes.push(input);
+        if (input.opId === "A") {
+          if (result === "rejected") throw new DocumentFlushRejected("document_readonly", "Cannot edit");
+          const saved = section("a", input.edits[0].nextBody);
+          stored = snapshot(2, [saved]);
+          return { ...stored, updatedBlocks: [saved], removedBlockIds: [], evictBlockIds: [], editedAt: new Date().toISOString() };
+        }
+        assert.equal(input.expectedContentRevision, stored.contentRevision);
+        assert.equal(input.windowToken.contentRevision, stored.contentRevision);
+        const added = section("b", input.tailAppendText);
+        // PostgreSQL can advance only the sequence on an append.
+        stored = snapshot(stored.contentRevision, [...stored.sections, added]);
+        return { ...stored, appendedBlockId: "b", updatedBlocks: [added], removedBlockIds: [],
+          evictBlockIds: [], editedAt: new Date().toISOString() };
+      },
+      send: (_, data) => { const notice = decodeNotice(data); if (notice) replies.push(notice); },
+      broadcast() {}, close() {},
+    };
+    const session = new ChannelDocumentSession(ports);
+    t.after(() => session.destroy());
+    const user = { id: "socket", principal: { kind: "user", id: "alice", label: "A" }, canEdit: true, canAppend: true };
+    await session.connect(user);
+    const doc = syncClientDocFromServer(session);
+    const before = Y.encodeStateVector(doc);
+    writeShardFragment(findClientSectionDoc(doc, "a"), "unsaved", "local");
+    writeShardFragment(findClientSectionDoc(doc, ""), "append", "local");
+    await session.receive(user.id, encodeYjsUpdate(Y.encodeStateAsUpdate(doc, before)));
+    doc.destroy();
+    const submit = (mode, opId) => session.receive(user.id, encodeFlush({ mode, opId, expectedContentRevision: 1 }));
+    await Promise.all([submit("edit", "A"), submit("append", "B"), submit("append", "stale-tail")]);
+    assert.deepEqual(writes.map(w => [w.opId, w.edits.length, w.tailAppendText]), [["A", 1, undefined], ["B", 0, "append"]]);
+    assert.deepEqual(replies.slice(1).map(n => [n.opId, n.outcome ?? n.type]), [["A", result], ["B", "committed"], ["stale-tail", "rejected"]]);
+    assert.equal(readShardFragment(findClientSectionDoc(session.yDoc, "a")), "unsaved");
+    const later = syncClientDocFromServer(session);
+    const start = Y.encodeStateVector(later);
+    writeShardFragment(findClientSectionDoc(later, "a"), "later", "local");
+    await session.receive(user.id, encodeYjsUpdate(Y.encodeStateAsUpdate(later, start)));
+    later.destroy();
+    await session.receive(user.id, encodeFlush({ mode: "edit", blockId: "a", expectedContentRevision: stored.contentRevision, opId: "uncertain" }));
+    assert.equal(replies.at(-1).opId, "uncertain");
+    assert.equal(replies.at(-1).outcome, "unknown");
+    await session.disconnect(user.id);
+    assert.equal(writes.length, 2);
+    await session.connect(user);
+    assert.equal(readShardFragment(findClientSectionDoc(session.yDoc, "a")), result === "committed" ? "unsaved" : "original");
+    assert.equal(readShardFragment(findClientSectionDoc(session.yDoc, "b")), "append");
   });
-  let stored = snapshot(1, [section("a", "original")]);
-  const replies = [];
-  const writes = [];
-  const ports = {
-    channelId: "flow", windowScopeHash: await computeChannelDocumentWindowScopeHash(["a"]),
-    loadHead: async () => stored,
-    commitChanges: async input => {
-      if (input.opId === "uncertain") throw Object.assign(new Error("lost response"), { code: "revision_conflict" });
-      writes.push(input);
-      if (input.opId === "A") throw new DocumentFlushRejected("document_readonly", "Cannot edit");
-      const added = section("b", input.tailAppendText);
-      stored = snapshot(2, [...stored.sections, added]);
-      return { ...stored, appendedBlockId: "b", updatedBlocks: [added], removedBlockIds: [],
-        evictBlockIds: [], editedAt: new Date().toISOString() };
-    },
-    send: (_, data) => { const notice = decodeNotice(data); if (notice) replies.push(notice); },
-    broadcast() {}, close() {},
-  };
-  const session = new ChannelDocumentSession(ports);
-  t.after(() => session.destroy());
-  const user = { id: "socket", principal: { kind: "user", id: "alice", label: "A" }, canEdit: true, canAppend: true };
-  await session.connect(user);
-  const doc = syncClientDocFromServer(session);
-  const before = Y.encodeStateVector(doc);
-  writeShardFragment(findClientSectionDoc(doc, "a"), "unsaved", "local");
-  writeShardFragment(findClientSectionDoc(doc, ""), "append", "local");
-  await session.receive(user.id, encodeYjsUpdate(Y.encodeStateAsUpdate(doc, before)));
-  doc.destroy();
-  const submit = (mode, opId) => session.receive(user.id, encodeFlush({ mode, opId, expectedContentRevision: 1 }));
-  await Promise.all([submit("edit", "A"), submit("append", "B")]);
-  assert.deepEqual(writes.map(w => [w.opId, w.edits.length, w.tailAppendText]), [["A", 1, undefined], ["B", 0, "append"]]);
-  assert.deepEqual(replies.slice(1).map(n => [n.opId, n.outcome ?? n.type]), [["A", "rejected"], ["B", "committed"]]);
-  assert.equal(readShardFragment(findClientSectionDoc(session.yDoc, "a")), "unsaved");
-  await session.receive(user.id, encodeFlush({ mode: "edit", blockId: "a", expectedContentRevision: 2, opId: "uncertain" }));
-  assert.equal(replies.at(-1).opId, "uncertain");
-  assert.equal(replies.at(-1).outcome, "unknown");
-  await session.disconnect(user.id);
-  assert.equal(writes.length, 2);
-  await session.connect(user);
-  assert.equal(readShardFragment(findClientSectionDoc(session.yDoc, "a")), "original");
-  assert.equal(readShardFragment(findClientSectionDoc(session.yDoc, "b")), "append");
-});
+}

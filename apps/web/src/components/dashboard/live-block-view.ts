@@ -2021,12 +2021,20 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
         propsRef.current.onCancel();
         return;
       }
+      if (event.type === "flush_confirmed") {
+        if (event.opId === session.inlineFlushId) {
+          setCommitError(current => current?.flushId === event.opId ? null : current);
+        }
+        return;
+      }
       if (event.type === "error") {
+        if (event.opId && (event.opId !== session.inlineFlushId || session.hasUserDocChange)) return;
         if (!session.crdtAttached) {
           session.crdtFallback = true;
           view.dom.dataset.liveBlockCrdt = "fallback";
         } else {
-          setCommitError(plainLiveBlockCommitError(event.message));
+          const error = plainLiveBlockCommitError(event.message);
+          setCommitError(error && event.opId ? { ...error, flushId: event.opId } : error);
         }
       }
     });

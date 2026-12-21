@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Keep new paragraphs independent of pending edits
+
+You can send a paragraph while a previous edit saves. An older save error no longer flags a newer submission. If a receipt is missing, you can compare your draft with the last known saved text.
+
+Ship Hub and Web. Check a successful edit followed by an overlapping append, two requests for the same tail, and a lost receipt after closing the editor. No schema change is required. Recover through a CI-validated revert.
+
 ## Unreleased — Confirm Flow commands after Chinese input
 
 On desktop, press Enter after choosing a word to confirm the command on that line. If the document is still connecting, Enter waits for sync. Changing or leaving the draft cancels that confirmation.

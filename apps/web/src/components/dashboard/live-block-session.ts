@@ -137,6 +137,9 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
   let lastBroadcastAt = 0;
   let lastUserInputAt = 0;
   let crdtSession: DocumentEditorBinding | null = null;
+  // Inline feedback belongs to the current editor submission only. The
+  // persistent observer still receives the outcome of every operation.
+  let inlineFlushId: string | undefined;
   let crdtUnsubscribe: (() => void) | null = null;
   let crdtAttached = false;
   let pendingCrdtAttach = false;
@@ -1013,6 +1016,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
       }
       const flushId = crypto.randomUUID();
       const finalizeCrdtFlush = (committedBody: string, meta: LiveBlockCommitMeta) => {
+        inlineFlushId = flushId;
         if (isBoundInsert) {
           if (shouldCloseAfter) {
             flushedBeforeDestroy = true;
@@ -1492,6 +1496,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
     set skipParkOnUnmount(value: typeof skipParkOnUnmount) { skipParkOnUnmount = value; },
     get crdtAttached() { return crdtAttached; },
     set crdtAttached(value: typeof crdtAttached) { crdtAttached = value; },
+    get inlineFlushId() { return inlineFlushId; },
     get crdtSession() { return crdtSession; },
     set crdtSession(value: typeof crdtSession) { crdtSession = value; },
     get crdtFallback() { return crdtFallback; },
