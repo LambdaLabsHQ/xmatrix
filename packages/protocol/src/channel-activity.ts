@@ -96,6 +96,9 @@ export function isAgentInstruction(metadata: Record<string, unknown> | undefined
   if (metadata.xmatrixProvenance === "system_fact" && metadata.xmatrixConnectorReceiptWake !== undefined) {
     return true;
   }
+  if (metadata.xmatrixProvenance === "system_fact" && metadata.xmatrixDocumentCommentWake !== undefined) {
+    return true;
+  }
   if ((metadata.xmatrixSystemNotice === true || metadata.xmatrixQuiet === true) &&
       metadata.xmatrixSettingsReady !== undefined) {
     return true;
@@ -274,6 +277,17 @@ export function extractAgentInboxWakeSpec(input: {
       wakeKind: "settings-ready",
       targetInstanceId: str(metadata.xmatrixRequesterInstanceId) ?? str(metadata.xmatrixConnectorRequesterInstanceId),
       sourceBlockId: str(settingsReady?.cardMessageId) ?? str(input.replyToMessageId),
+    };
+  }
+  const docCommentWake = metadata.xmatrixDocumentCommentWake as {
+    targetInstanceId?: unknown;
+    anchorBlockId?: unknown;
+  } | undefined;
+  if (docCommentWake !== undefined) {
+    return {
+      wakeKind: "document-comment",
+      targetInstanceId: str(docCommentWake?.targetInstanceId) ?? str(metadata.xmatrixRequesterInstanceId),
+      sourceBlockId: str(docCommentWake?.anchorBlockId) ?? str(input.replyToMessageId),
     };
   }
   if (metadata.xmatrixCollaboratorGoalSync === true) {

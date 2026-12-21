@@ -23,9 +23,10 @@ Recovery is a CI-validated forward release changing the shared compiler pin;
 do not restore ambient-default compilation or relax warning gates.
 
 Run the lint gates independently with `pnpm lint:check` and `pnpm lint:clippy`.
-Oxlint's configuration is `.oxlintrc.json` (exact version pinned in the
-lockfile); Clippy's thresholds are in `packages/cli-rs/clippy.toml`. Both
-gates fail on any warning: there is no frozen-debt allowance, so fix the source.
+Oxlint's configuration is `.oxlintrc.json` and runs with `--type-aware` via
+`oxlint-tsgolint` (exact versions pinned in the lockfile); Clippy's thresholds
+are in `packages/cli-rs/clippy.toml`. Both gates fail on any warning: there is
+no frozen-debt allowance, so fix the source.
 A deliberate exception is a `#[expect(lint, reason = "…")]` or an
 `eslint-disable-next-line` comment that says why. The existing Web ESLint rules
 remain available through its package's lint command.

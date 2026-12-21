@@ -52,6 +52,20 @@ test("instruction routing and wire format isolate controls, goal sync, and work 
       residual: { replyToMessageId: "cmd-1", appMetadata: { xmatrixProvenance: "system_fact", xmatrixConnectorRequesterInstanceId: "ins-4", xmatrixConnectorReceiptWake: { version: 1, commandMessageId: "cmd-1", receiptId: "r-1" } } },
       expected: { wakeKind: "connector-receipt-wake", targetInstanceId: "ins-4", sourceBlockId: "cmd-1" },
     },
+    {
+      messageId: "document-comment:1",
+      body: "Document comment thread-1",
+      residual: {
+        replyToMessageId: "blk-1",
+        appMetadata: {
+          xmatrixProvenance: "system_fact",
+          xmatrixDocumentCommentWake: { version: 1, commentId: "thread-1", targetInstanceId: "ins-6", anchorBlockId: "blk-1" },
+          xmatrixDocumentCommentFrom: { kind: "user", label: "Daniel", userId: "u-1", email: "" },
+          xmatrixDocumentCommentDelivery: { interruptRequested: false, steerAllowed: true },
+        },
+      },
+      expected: { wakeKind: "document-comment", targetInstanceId: "ins-6", sourceBlockId: "blk-1" },
+    },
   ];
   for (const item of cases) {
     assert.deepEqual(
@@ -63,15 +77,27 @@ test("instruction routing and wire format isolate controls, goal sync, and work 
       body: item.body, payload: item.residual.appMetadata, createdAt: new Date(0).toISOString(),
     });
     const recipient = { run: { instanceId: item.expected.targetInstanceId, runId: "r" }, principal: { ownerUserId: "u" } };
-    const typed = inboxDelivery(frame, ["agent_inbox_frame", "agent_inbox_instructions_v1"], recipient);
+    const capabilities = item.expected.wakeKind === "document-comment"
+      ? ["agent_inbox_frame", "agent_inbox_instructions_v1", "agent_inbox_document_comment_v1"]
+      : ["agent_inbox_frame", "agent_inbox_instructions_v1"];
+    const typed = inboxDelivery(frame, capabilities, recipient);
     assert.equal(typed.type, "agent_inbox_wake");
     assert.equal(typed.payload.body, item.body);
     assert.deepEqual(typed.payload.metadata, item.residual.appMetadata);
-    const compatibility = inboxDelivery(frame, ["agent_inbox_frame"], recipient);
-    assert.equal(compatibility.type, "channel_message_received");
-    assert.equal(legacyInboxAck(compatibility.message), true);
-    assert.equal(compatibility.message.body, item.body);
-    assert.equal(compatibility.message.from.kind, item.expected.wakeKind === "connector-receipt-wake" ? "app" : "system");
+    const compatibility = inboxDelivery(frame, ["agent_inbox_frame", "agent_inbox_instructions_v1"], recipient);
+    if (item.expected.wakeKind === "document-comment") {
+      assert.equal(compatibility.type, "channel_message_received");
+      assert.equal(compatibility.steerAllowed, true);
+      assert.equal(compatibility.interruptRequested, undefined);
+      assert.equal(compatibility.message.from.kind, "user");
+      assert.equal(legacyInboxAck(compatibility.message), true);
+    } else {
+      const legacy = inboxDelivery(frame, ["agent_inbox_frame"], recipient);
+      assert.equal(legacy.type, "channel_message_received");
+      assert.equal(legacyInboxAck(legacy.message), true);
+      assert.equal(legacy.message.body, item.body);
+      assert.equal(legacy.message.from.kind, item.expected.wakeKind === "connector-receipt-wake" ? "app" : "system");
+    }
   }
   assert.equal(extractAgentInboxWakeSpec({ metadata: { kind: QUESTIONNAIRE_ANSWER_KIND } }), undefined);
   assert.equal(extractAgentInboxWakeSpec({ metadata: {} }), undefined);

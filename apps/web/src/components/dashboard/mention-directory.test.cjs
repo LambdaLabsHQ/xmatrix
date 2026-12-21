@@ -49,4 +49,21 @@ test("MentionDirectory keeps exact @name:ordinal highlights immune to multi-inst
   assert.equal(codeMention.kind, "plain_text");
   assert.equal(codeMention.highlight, false);
   assert.equal(codeMention.borrowReadCursor, false);
+
+  // Unknown ordinal on a known single-named Agent keeps highlight without borrowing sibling cursor.
+  const singleDir = buildMentionDirectory(
+    [{ name: "codex", ordinal: 1, target: { subjectId: "ch:1", label: "codex" } }],
+    (t) => t.subjectId,
+  );
+  const singleResolve = createMentionAddressResolver(singleDir);
+  const unknownOrd = singleResolve({
+    name: "codex",
+    ordinal: 99,
+    isOperational: true,
+    createBareCapabilityTarget: () => ({ subjectId: "written:codex:99", label: "codex:99", unresolved: true }),
+  });
+  assert.equal(unknownOrd.kind, "unresolved_capability");
+  assert.equal(unknownOrd.highlight, true);
+  assert.equal(unknownOrd.borrowReadCursor, false);
+  assert.equal(unknownOrd.target.unresolved, true);
 });

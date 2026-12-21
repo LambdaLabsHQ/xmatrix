@@ -386,9 +386,9 @@ const nodeSetupStages = [
 ];
 const nodeTestLanes = [
   {
-    label: "Check Oxlint (--deny-warnings)",
+    label: "Check Oxlint (--type-aware --deny-warnings)",
     command: pnpm,
-    args: ["exec", "oxlint", "--config", ".oxlintrc.json", "--deny-warnings", "."],
+    args: ["exec", "oxlint", "--config", ".oxlintrc.json", "--type-aware", "--deny-warnings", "."],
     parallelGroup: nodeTestParallelGroup,
     parallelLane: "oxlint",
   },

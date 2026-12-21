@@ -154,6 +154,9 @@ export interface AgentInstanceChannelMessageAck {
 /** Runtime capability: consumes durable Agent Inbox wakes delivered as frames. */
 export const AGENT_INBOX_FRAME_CAPABILITY = "agent_inbox_frame";
 
+/** Runtime capability: consumes native `document-comment` Agent Inbox wake frames. */
+export const AGENT_INBOX_DOCUMENT_COMMENT_CAPABILITY = "agent_inbox_document_comment_v1";
+
 /** Hub capability / client message type acknowledging a delivered Agent Inbox wake. */
 export const AGENT_INBOX_ACK_CAPABILITY = "agent_inbox_ack";
 

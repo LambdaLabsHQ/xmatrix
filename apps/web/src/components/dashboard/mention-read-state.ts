@@ -1,5 +1,5 @@
 import { memberReadCursorAdvance, mentionReadState } from "@xmatrix/core-mbt";
-import { channelInstanceAddress, channelPresenceInstances, existingInstanceMentionScanner, instanceAddressTokens } from "@xmatrix/protocol";
+import { channelInstanceAddress, channelPresenceInstances, existingInstanceMentionScanner } from "@xmatrix/protocol";
 /**
  * Mention read state, resolved where the `@` is written.
  *
@@ -26,6 +26,12 @@ import { HANDOFF_INSTANCE_MENTION_AT_CARET_RE, MENTION_BROADCAST_NAMES, addresse
   parseHandoffInstanceMentions, parseHarnessCapabilityMentions, parseRebornInstanceMentions, scanMentionAddresses } from "@xmatrix/protocol";
 
 import type { MentionCandidate, MentionInstanceTargetScope } from "./mention-complete";
+import {
+  buildMentionDirectory,
+  createMentionAddressResolver,
+  type MentionDirectory,
+  type MentionDirectoryEntry,
+} from "./mention-directory";
 import { addressedAgentFace, launchFace } from "./mention-invocation-state";
 
 export type MentionReadTarget = {
@@ -81,32 +87,74 @@ export function buildMentionReadIndex(
   candidates: readonly MentionCandidate[],
   presence?: LiveChannel["presence"],
 ): MentionReadIndex {
-  const byToken = new Map<string, MentionReadTarget>();
-  const ambiguous = new Set<string>(MENTION_BROADCAST_NAMES);
-  const bind = (tokens: readonly string[], target: MentionReadTarget) => {
-    for (const token of tokens) {
-      if (ambiguous.has(token)) continue;
-      const prior = byToken.get(token);
-      if (prior && prior.subjectId !== target.subjectId) {
-        byToken.delete(token);
-        ambiguous.add(token);
-      } else byToken.set(token, target);
-    }
-  };
+  const broadcast = new Set<string>(MENTION_BROADCAST_NAMES);
+  const entries: MentionDirectoryEntry<MentionReadTarget>[] = [];
   for (const candidate of candidates) {
     const target = mentionReadTarget(candidate);
-    if (target) bind(mentionTokensFor(candidate), target);
+    if (!target) continue;
+    const tokens = mentionTokensFor(candidate).filter(token => !broadcast.has(token));
+    if (tokens.length === 0) continue;
+    entries.push({ name: tokens[0]!, aliases: tokens.slice(1), target });
   }
-  // Autocomplete groups Agents by name. Index full addresses independently,
-  // so conflicting launch names cannot remove an unambiguous name:N.
+  // Autocomplete groups Agents by name. Index full addresses independently
+  // inside `MentionDirectory.byInstance`, so conflicting launch names cannot
+  // remove an unambiguous `name:N`.
   for (const instance of channelPresenceInstances(presence)) {
     const { id, agentName, channelInstanceId, registration } = instance;
-    bind(instanceAddressTokens(channelInstanceAddress(instance)), {
-      subjectId: agentSubjectId(id), kind: "agent", label: `${agentName}:${channelInstanceId}`,
-      face: addressedAgentFace({ name: agentName, instanceId: id, harness: registration.harness }),
+    const address = channelInstanceAddress(instance);
+    const ordinal = String(address.ordinal ?? "").trim();
+    if (!/^[1-9]\d*$/u.test(ordinal)) continue;
+    const names = [...address.names]
+      .map(name => name?.trim() ?? "")
+      .filter(name => Boolean(name) && !broadcast.has(name.toLowerCase()));
+    if (names.length === 0) continue;
+    entries.push({
+      name: names[0]!,
+      aliases: names.slice(1),
+      ordinal,
+      instanceOnly: true,
+      target: {
+        subjectId: agentSubjectId(id),
+        kind: "agent",
+        label: `${agentName}:${channelInstanceId}`,
+        face: addressedAgentFace({ name: agentName, instanceId: id, harness: registration.harness }),
+      },
     });
   }
+  const directory = buildMentionDirectory(entries, target => target.subjectId);
+  const byToken = new Map<string, MentionReadTarget>();
+  for (const [token, target] of directory.byName) {
+    if (!broadcast.has(token)) byToken.set(token, target);
+  }
+  for (const [instKey, target] of directory.byInstance) {
+    if (!broadcast.has(instKey)) byToken.set(instKey, target);
+  }
+  const ambiguous = new Set<string>(MENTION_BROADCAST_NAMES);
+  for (const [name, count] of directory.nameCounts) {
+    if (count > 1) ambiguous.add(name);
+  }
   return { tokens: mentionAddressTokens([...byToken.keys(), ...ambiguous]), byToken };
+}
+
+function directoryFromMentionReadIndex(index: MentionReadIndex): MentionDirectory<MentionReadTarget> {
+  const byInstance = new Map<string, MentionReadTarget>();
+  const byName = new Map<string, MentionReadTarget>();
+  const nameCounts = new Map<string, number>();
+  for (const [token, target] of index.byToken) {
+    const ordinalMatch = /^(.+):([1-9]\d*)$/u.exec(token);
+    if (ordinalMatch) {
+      byInstance.set(token, target);
+    } else {
+      byName.set(token, target);
+      nameCounts.set(token, 1);
+    }
+  }
+  for (const token of index.tokens) {
+    if (!index.byToken.has(token) && !MENTION_BROADCAST_NAMES.includes(token)) {
+      nameCounts.set(token, Math.max(nameCounts.get(token) ?? 0, 2));
+    }
+  }
+  return { byInstance, byName, nameCounts };
 }
 
 /** Humans accept their displayed name and their existing handle. */
@@ -321,20 +369,46 @@ export function withWrittenInvocationTargets(index: MentionReadIndex, text: stri
   if (!/[@＠]/u.test(text)) return index;
   const byToken = new Map(index.byToken);
   const ambiguous = new Set(index.tokens.filter(token => !byToken.has(token)));
+  const resolve = createMentionAddressResolver(directoryFromMentionReadIndex(index));
   // An unknown ordinal on a known name must never pick up a sibling's
   // cursor via the scanner's shorter bare-name match.
   for (const [, address] of text.matchAll(existingInstanceMentionScanner())) {
     const token = address!.toLowerCase();
-    const name = token.slice(0, token.lastIndexOf(":"));
-    if (byToken.has(token) || byToken.get(name)?.kind !== "agent") continue;
-    byToken.set(token, { subjectId: `written:${token}`, kind: "agent", label: address!,
-      face: addressedAgentFace({ name, address: `@${address}` }), unresolved: true });
+    const colon = token.lastIndexOf(":");
+    const name = token.slice(0, colon);
+    const ordinal = token.slice(colon + 1);
+    const resolved = resolve({
+      name,
+      ordinal,
+      isOperational: true,
+      createBareCapabilityTarget: () => ({
+        subjectId: `written:${token}`,
+        kind: "agent",
+        label: address!,
+        face: addressedAgentFace({ name, address: `@${address}` }),
+        unresolved: true,
+      }),
+    });
+    if (resolved.kind !== "unresolved_capability" || !resolved.target || byToken.get(name)?.kind !== "agent") continue;
+    byToken.set(token, resolved.target);
   }
   for (const shout of parseHarnessCapabilityMentions(text)) {
     const token = shout.text.replace(/^[@＠]/u, "").trim().toLowerCase();
-    if (!token || byToken.has(token) || MENTION_BROADCAST_NAMES.includes(token)) continue;
-    byToken.set(token, { subjectId: `written:${token}`, kind: "agent", label: token,
-      face: addressedAgentFace({ name: token, address: shout.text }), unresolved: true });
+    if (!token || MENTION_BROADCAST_NAMES.includes(token)) continue;
+    const resolved = resolve({
+      name: token,
+      isOperational: true,
+      isBareCapability: true,
+      createBareCapabilityTarget: () => ({
+        subjectId: `written:${token}`,
+        kind: "agent",
+        label: token,
+        face: addressedAgentFace({ name: token, address: shout.text }),
+        unresolved: true,
+      }),
+    });
+    if (resolved.kind !== "unresolved_capability" || !resolved.target) continue;
+    byToken.set(token, resolved.target);
     ambiguous.delete(token);
   }
   return { byToken, tokens: mentionAddressTokens([...byToken.keys(), ...ambiguous]) };

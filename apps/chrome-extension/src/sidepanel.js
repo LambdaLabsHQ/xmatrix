@@ -22,6 +22,7 @@ const APP_ORIGIN = window.location.origin;
 const APP_PAGE = "/app/index.html";
 const WEB_ORIGINS = ["https://*/*", "http://*/*"];
 const $ = (id) => document.getElementById(id);
+const onAsync = (fn) => (...args) => { void fn(...args); };
 const views = ["view-signed-out", "view-signing-in", "view-update", "view-quick-select", "view-app"];
 
 function show(view) {
@@ -148,7 +149,7 @@ async function deliverPassages() {
   for (const passage of await ask("takePassages")) postToApp({ type: "passage", ...passage });
 }
 
-window.addEventListener("message", async (event) => {
+window.addEventListener("message", onAsync(async (event) => {
   // Only the app's own frame, from its own origin, in this protocol.
   if (event.origin !== APP_ORIGIN || event.source !== appWindow()) return;
   const data = event.data;
@@ -260,7 +261,7 @@ window.addEventListener("message", async (event) => {
     await ask("signOut");
     await render();
   }
-});
+}));
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === "session" && changes.passages?.newValue?.length) deliverPassages().catch(() => undefined);
@@ -398,7 +399,7 @@ async function refreshOutboxFailures() {
   renderOutboxFailureBar();
 }
 
-$("outbox-failure-action")?.addEventListener("click", async () => {
+$("outbox-failure-action")?.addEventListener("click", onAsync(async () => {
   const actionBtn = $("outbox-failure-action");
   if (outboxActionMode === "signin") {
     if (actionBtn) actionBtn.disabled = true;
@@ -424,13 +425,13 @@ $("outbox-failure-action")?.addEventListener("click", async () => {
       }
     }
   }
-});
+}));
 
-$("outbox-failure-dismiss")?.addEventListener("click", async () => {
+$("outbox-failure-dismiss")?.addEventListener("click", onAsync(async () => {
   outboxFailureList = [];
   renderOutboxFailureBar();
   await ask("dismissOutboxFailures").catch(() => undefined);
-});
+}));
 
 // ---- Google Play Console bulk reports bucket one-click sync (plain pubsite_prod_rev_* ID only, never cookies).
 
@@ -546,14 +547,14 @@ $("play-bucket-dismiss").addEventListener("click", () => {
   renderPlayBucketBar();
 });
 
-$("play-bucket-secondary").addEventListener("click", async () => {
+$("play-bucket-secondary").addEventListener("click", onAsync(async () => {
   const tab = await activeTab();
   if (tab?.id !== undefined && playState?.downloadReportsUrl) {
     await chrome.tabs.update(tab.id, { url: playState.downloadReportsUrl }).catch(() => undefined);
   }
-});
+}));
 
-$("play-bucket-error-action")?.addEventListener("click", async () => {
+$("play-bucket-error-action")?.addEventListener("click", onAsync(async () => {
   if (!playState?.error || syncingPlayBucket) return;
   if (isAuthErrorLike(playState.error)) {
     const btn = $("play-bucket-error-action");
@@ -569,9 +570,9 @@ $("play-bucket-error-action")?.addEventListener("click", async () => {
     return;
   }
   $("play-bucket-action")?.click();
-});
+}));
 
-$("play-bucket-action").addEventListener("click", async () => {
+$("play-bucket-action").addEventListener("click", onAsync(async () => {
   if (!playState?.isPlayConsole || syncingPlayBucket) return;
   const buckets = Array.isArray(playState.buckets) ? playState.buckets : [];
   if (buckets.length === 0) {
@@ -596,7 +597,7 @@ $("play-bucket-action").addEventListener("click", async () => {
     syncingPlayBucket = false;
     renderPlayBucketBar();
   }
-});
+}));
 
 const readTab = (tabId) => readTabSnapshot(chrome, tabId);
 
@@ -681,15 +682,15 @@ async function showRecent() {
 }
 
 // Asked from this click: Chrome shows its permission prompt only in a user gesture.
-$("quick-select-on").addEventListener("click", async () => {
+$("quick-select-on").addEventListener("click", onAsync(async () => {
   await chrome.permissions.request({ origins: WEB_ORIGINS }).catch(() => false);
   await ask("quickSelectAsked");
   await render();
-});
-$("quick-select-skip").addEventListener("click", async () => {
+}));
+$("quick-select-skip").addEventListener("click", onAsync(async () => {
   await ask("quickSelectAsked");
   await render();
-});
+}));
 
 // The panel follows its own tab to each page it shows; another tab in front changes nothing here.
 chrome.tabs.onUpdated.addListener((id, change, tab) => {
@@ -814,10 +815,10 @@ async function render() {
 }
 
 $("session-expired-action")?.addEventListener("click", () => void startInAppSignIn());
-$("session-expired-cancel")?.addEventListener("click", async () => {
+$("session-expired-cancel")?.addEventListener("click", onAsync(async () => {
   await ask("cancelSignIn").catch(() => undefined);
   await render();
-});
+}));
 
 async function startSignInFrom(button, errorElement) {
   button.disabled = true;
@@ -835,10 +836,10 @@ async function startSignInFrom(button, errorElement) {
 $("sign-in").addEventListener("click", () => void startSignInFrom($("sign-in"), $("signed-out-error")));
 $("retry-sign-in")?.addEventListener("click", () => void startSignInFrom($("retry-sign-in"), $("sign-in-error")));
 
-$("cancel-sign-in").addEventListener("click", async () => {
+$("cancel-sign-in").addEventListener("click", onAsync(async () => {
   await ask("cancelSignIn");
   await render();
-});
+}));
 
 // Chrome fetches a newer version when there is one and restarts the extension onto it.
 $("update").addEventListener("click", () => {

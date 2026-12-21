@@ -116,6 +116,7 @@ export {
   type InlineCommentCandidate,
   type ReanchorInlineCommentMessageResult,
 } from "./message-comment-reanchor.js";
+export { atomicAttentionTargets } from "./message-attention-targets.js";
 export type { MessageMoveRecord, MovedChildTransition } from "./message-move.js";
 export {
   DatabaseCommitUnknownError,
