@@ -12,3 +12,17 @@ export function singleReadStatements(database: AuthorityDatabase,
   return { query: (query) => database.transaction(
     { ...context, statement: "single_read" }, (tx) => tx.query(query)) };
 }
+
+/** Runs a sequence of lock-free single-read statements on one request-local session. */
+export async function withSingleReadStatements<T>(
+  database: AuthorityDatabase,
+  context: DatabaseRequestContext,
+  work: (transaction: DatabaseTransaction) => Promise<T>,
+): Promise<T> {
+  const session = typeof database.openSession === "function" ? database.openSession() : undefined;
+  try {
+    return await work(singleReadStatements(session ?? database, context));
+  } finally {
+    await session?.close();
+  }
+}

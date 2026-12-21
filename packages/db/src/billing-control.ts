@@ -292,8 +292,12 @@ export class PostgresBillingRepository {
   private async publishCheckoutRoute(
     requestId: string, placement: SpacePlacement, intentId: string,
   ): Promise<void> {
-    const rows = await this.spaces.transaction(requestId, "billing-checkout.directory-source",
-      placement, (tx) => tx.query<QueryResultRow & { route_version: string | number; updated_at: string }>({
+    const rows = await this.database.transaction({
+      requestId,
+      operation: "billing-checkout.directory-source",
+      statement: "single_read",
+      placement: { spaceId: placement.spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch },
+    }, (tx) => tx.query<QueryResultRow & { route_version: string | number; updated_at: string }>({
       name: "billing_checkout_route_source_v1",
       text: `SELECT head.commit_sequence AS route_version,head.updated_at
         FROM data.space_billing_checkout_intents checkout

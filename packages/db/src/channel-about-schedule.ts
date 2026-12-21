@@ -1,5 +1,6 @@
 import type { AuthorityDatabase } from "./contracts.js";
 import type { DatabasePlacementContext } from "./context.js";
+import { retryTransactionBeforeCommit } from "./transaction-recovery.js";
 
 /** SQL expression for `nextChannelStepDue`: when this Channel's scheduled About refresh is next due. */
 export const CHANNEL_ABOUT_DUE_SQL =
@@ -47,7 +48,7 @@ export async function scheduleChannelAboutUpdate(
   },
 ): Promise<{ dueAt: string; scheduleVersion: number }> {
   const maxWaitMs = Math.max(1_000, Math.trunc(input.maxWaitMs));
-  return database.transaction({
+  return retryTransactionBeforeCommit(database, {
     requestId: `channel-about:schedule:${input.channelId}`,
     operation: "channel.about.schedule",
     ...(input.placement ? { placement: input.placement } : {}),
@@ -86,6 +87,7 @@ export async function readChannelAboutSchedule(
   return database.transaction({
     requestId: `channel-about:read-schedule:${channelId}`,
     operation: "channel.about.read-schedule",
+    statement: "single_read",
   }, async (tx) => {
     const rows = await tx.query<{
       space_id: string;
@@ -123,7 +125,7 @@ export async function clearChannelAboutSchedule(
   database: AuthorityDatabase,
   input: { spaceId: string; channelId: string; scheduleVersion: number },
 ): Promise<void> {
-  await database.transaction({
+  await retryTransactionBeforeCommit(database, {
     requestId: `channel-about:clear-schedule:${input.channelId}`,
     operation: "channel.about.clear-schedule",
   }, async (tx) => {
@@ -154,7 +156,7 @@ export async function deferChannelAboutSchedule(
     resetDirtySince?: boolean;
   },
 ): Promise<void> {
-  await database.transaction({
+  await retryTransactionBeforeCommit(database, {
     requestId: `channel-about:defer-schedule:${input.channelId}`,
     operation: "channel.about.defer-schedule",
   }, async (tx) => {

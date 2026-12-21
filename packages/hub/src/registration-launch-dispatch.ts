@@ -562,7 +562,7 @@ export async function wakeInstancesAwaitingMachine(env: Env, scope: { ownerUserI
   const waiting: Array<{ channelId: string; instanceId: string; ownerUserId: string; awaitingMessageId?: string }> = [];
   for (const { database } of shards) {
     const rows = await database.transaction({ requestId: `machine-reconnect-instances:${crypto.randomUUID()}`,
-      operation: "registration.machine.waiting-instances" }, tx => tx.query<{ channel_id: string; instance_id: string;
+      operation: "registration.machine.waiting-instances", statement: "single_read" }, tx => tx.query<{ channel_id: string; instance_id: string;
         awaiting_message_id?: string | null }>({
       name: "machine_waiting_instances_v2",
       text: `SELECT i.channel_id,i.instance_id,NULLIF(r.metadata_json->>'wakeAwaitingMessageId','') AS awaiting_message_id

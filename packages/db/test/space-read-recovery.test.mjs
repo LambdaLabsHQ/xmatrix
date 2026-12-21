@@ -1,48 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { PostgresSpaceControlRepository, SpaceControlError } from "../dist/index.js";
-import { activePlacementRow } from "./recording-database.fixture.mjs";
 import {
-  originLostError,
+  EMPTY_PLACED_SINGLE_READ_ROW as EMPTY_PLACED_ROW,
+  assertLockFreeSingleReads,
+  failFirstCall,
+  placedReadWireDatabase as spaceReadDb,
   placedSingleReadRow,
-  wireRecoveryDatabase,
 } from "./wire-recovery.fixture.mjs";
 
 const NOW = "2026-12-21T10:26:30.000Z";
-const EMPTY_PLACED_ROW = [{
-  __xmatrix_fence_shard_id: "shard-0",
-  __xmatrix_fence_placement_epoch: 1,
-  __xmatrix_fence_state: "active",
-  __xmatrix_fence_target_shard_id: null,
-  __xmatrix_read_row: null,
-}];
-
-function spaceReadDb(handler) {
-  return wireRecoveryDatabase("none", [], {
-    shardId: "shard-0",
-    rowsForQuery: (text) => {
-      const handled = handler(text);
-      if (handled !== undefined) return handled;
-      if (text.includes("space_placement") && !text.includes("__xmatrix_fence_shard_id")) {
-        return [activePlacementRow("space-1", { planClass: "single" })];
-      }
-      return [];
-    },
-  });
-}
-
-function assertLockFreeSingleReads(pools) {
-  const queries = pools.flatMap((pool) => pool.queries);
-  assert.ok(queries.every((sql) => !/^(BEGIN|COMMIT)/u.test(sql)), "never opens a transaction");
-  assert.ok(queries.every((sql) => !/FOR UPDATE/u.test(sql)), "never takes FOR UPDATE");
-  assert.ok(queries.every((sql) => !/FOR SHARE OF/u.test(sql)), "never locks data.channels");
-}
-
-function failFirstCall(counter, onSuccess) {
-  counter.n += 1;
-  if (counter.n === 1) throw originLostError();
-  return onSuccess();
-}
 
 test("XMATRIX-HUB-J7 / XMATRIX-HUB-HN: listChannels runs lock-free single_read statements and recovers 08006 on presence and open-member reads", async () => {
   const presenceCalls = { n: 0 };

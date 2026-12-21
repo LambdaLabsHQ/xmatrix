@@ -220,6 +220,7 @@ export class PostgresContentRepository {
     const rows = await this.database.transaction({
       requestId,
       operation: `${kind}.directory-source`,
+      statement: "single_read",
       placement: { spaceId: placement.spaceId, shardId: placement.shardId,
         placementEpoch: placement.placementEpoch },
     }, (tx) => tx.query<QueryResultRow & { route_version: string | number; updated_at: Date | string }>({

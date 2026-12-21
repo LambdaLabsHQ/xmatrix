@@ -52,7 +52,7 @@ import {
   digest,
   finalizeMutation,
   iso,
-  liveInstanceOwnerUserIds,
+  liveChannelAudience,
   liveRecipientUserIds,
   messageCapabilityError,
   messageChannelCapability,
@@ -478,7 +478,7 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
     const { requestId, spaceId, channelId, principal } = messageScope(input);
     const blockId = bounded(input.blockId, "blockId");
     const limit = Math.min(Math.max(1, Math.trunc(input.limit ?? 20)), 50);
-    return this.inSpace(requestId, "message.block-revisions", spaceId, async (transaction) => {
+    return this.inSpaceSingleReadStatements(requestId, "message.block-revisions", spaceId, async (transaction) => {
       const { row, homeContainerId } = await readReadableChannelBlockRow<MutableMessageRow>(transaction, {
         spaceId, channelId, blockId, principal,
       });
@@ -1346,43 +1346,58 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
     const messageId = input.messageId ? bounded(input.messageId, "messageId") : null;
     const afterCreatedAt = input.afterCreatedAt
       ? timestamp(input.afterCreatedAt, "afterCreatedAt") : null;
-    return this.inSpace(requestId, "message.annotations", spaceId, async (transaction) => {
-      await messageChannelCapability(transaction, { spaceId, channelId, principal },
-        "message_content_read");
-      const rows = await transaction.query<QueryResultRow & {
-        annotation_id: string; namespace: string; message_id: string | null;
-        payload_json: Record<string, unknown>; author_user_id: string; author_label: string;
-        version: string | number; created_at: Date | string; updated_at: Date | string;
+    const annotationId = input.annotationId ? bounded(input.annotationId, "annotationId") : null;
+    const rows = await this.inSpaceSingleRead(requestId, "message.annotations", spaceId, (transaction) =>
+      transaction.query<QueryResultRow & {
+        channel_authorized: boolean;
+        annotation_id: string | null; namespace: string | null; message_id: string | null;
+        payload_json: Record<string, unknown> | null; author_user_id: string | null;
+        author_label: string | null; version: string | number | null;
+        created_at: Date | string | null; updated_at: Date | string | null;
       }>({
         // Channel-target rows are the retired Channel memory, kept as data
         // only; they are not annotations of a message.
-        name: "message_annotations_list_v3",
-        text: `SELECT annotation_id, namespace, message_id, payload_json, author_user_id,
-            author_label, version, created_at, updated_at FROM data.message_annotations
-          WHERE space_id = $1 AND channel_id = $2 AND target_kind <> 'channel'
-            AND ($3::text IS NULL OR namespace = $3)
-            AND ($4::text IS NULL OR message_id = $4)
-            AND ($5::timestamptz IS NULL OR created_at > $5)
-            AND ($6::text IS NULL OR annotation_id = $6)
-          ORDER BY created_at, annotation_id LIMIT 200`,
-        values: [spaceId, channelId, namespace, messageId, afterCreatedAt,
-          input.annotationId ? bounded(input.annotationId, "annotationId") : null], maxRows: 200,
-      });
-      return {
-        annotations: rows.map((row) => ({
-          id: row.annotation_id,
-          namespace: row.namespace,
-          target: { kind: "message", messageId: row.message_id },
-          authorUserId: row.author_user_id,
-          authorLabel: row.author_label,
-          payload: row.payload_json,
-          version: Number(row.version),
-          createdAt: iso(row.created_at),
-          updatedAt: iso(row.updated_at),
-        })),
-        cursor: null,
-      };
-    });
+        name: "message_annotations_list_v4",
+        text: `WITH annotations_input AS (
+            SELECT $1::text AS space_id, $2::text AS channel_id,
+              $3::text AS principal_kind, $4::text AS principal_id
+          ), ${channelCapabilityCte({ capability: "message_content_read", inputCte: "annotations_input" })},
+          annotation_rows AS (
+            SELECT annotation_id, namespace, message_id, payload_json, author_user_id,
+              author_label, version, created_at, updated_at FROM data.message_annotations
+            WHERE EXISTS (SELECT 1 FROM authorized_channel)
+              AND space_id = $1 AND channel_id = $2 AND target_kind <> 'channel'
+              AND ($5::text IS NULL OR namespace = $5)
+              AND ($6::text IS NULL OR message_id = $6)
+              AND ($7::timestamptz IS NULL OR created_at > $7)
+              AND ($8::text IS NULL OR annotation_id = $8)
+            ORDER BY created_at, annotation_id LIMIT 200
+          )
+          SELECT COALESCE(granted.authorized, FALSE) AS channel_authorized,
+            a.annotation_id, a.namespace, a.message_id, a.payload_json, a.author_user_id,
+            a.author_label, a.version, a.created_at, a.updated_at
+          FROM (SELECT 1) one
+          LEFT JOIN authorized_channel granted ON TRUE
+          LEFT JOIN annotation_rows a ON TRUE
+          ORDER BY a.created_at, a.annotation_id`,
+        values: [spaceId, channelId, principal.kind, principal.id,
+          namespace, messageId, afterCreatedAt, annotationId], maxRows: 201,
+      }));
+    requireAuthorizedChannel(rows[0]?.channel_authorized, messageCapabilityError);
+    return {
+      annotations: rows.flatMap((row) => row.annotation_id === null ? [] : [{
+        id: row.annotation_id,
+        namespace: row.namespace!,
+        target: { kind: "message", messageId: row.message_id },
+        authorUserId: row.author_user_id!,
+        authorLabel: row.author_label!,
+        payload: row.payload_json!,
+        version: Number(row.version),
+        createdAt: iso(row.created_at!),
+        updatedAt: iso(row.updated_at!),
+      }]),
+      cursor: null,
+    };
   }
 
   async attachmentAuthority(input: {
@@ -1490,7 +1505,7 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
   }): Promise<MessageLiveRouting> {
     const { requestId, spaceId, channelId } = channelRequest(input);
     const messageId = bounded(input.messageId, "messageId");
-    return this.inSpace(requestId, "message.live-routing", spaceId, async (transaction) => {
+    return this.inSpaceSingleReadStatements(requestId, "message.live-routing", spaceId, async (transaction) => {
       const messages = await transaction.query<QueryResultRow & {
         author_kind: string; author_id: string; metadata_json: Record<string, unknown> | null;
       }>({
@@ -1545,7 +1560,7 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
   }): Promise<{ recipientUserIds: string[]; memberPresence: Record<string, ChannelMemberPresence>;
     instanceRecords: AgentInstanceRecord[] }> {
     const { requestId, spaceId, channelId } = channelRequest(input);
-    return this.inSpace(requestId, "message.live-agent-presence", spaceId, async (transaction) => {
+    return this.inSpaceSingleReadStatements(requestId, "message.live-agent-presence", spaceId, async (transaction) => {
       const recipientUserIds = await liveRecipientUserIds(transaction, spaceId, channelId);
       const instances = await readChannelInstances(transaction, spaceId, [channelId], input.instanceIds);
       return { recipientUserIds, memberPresence: instances.memberPresence.get(channelId) ?? {},
@@ -1560,10 +1575,8 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
     channelId: string;
   }): Promise<ChannelLiveAudience> {
     const { requestId, spaceId, channelId } = channelRequest(input);
-    return this.inSpace(requestId, "message.live-audience", spaceId, async (transaction) => ({
-      recipientUserIds: await liveRecipientUserIds(transaction, spaceId, channelId),
-      instanceOwnerUserIds: await liveInstanceOwnerUserIds(transaction, channelId),
-    }));
+    return this.inSpaceSingleRead(requestId, "message.live-audience", spaceId, (transaction) =>
+      liveChannelAudience(transaction, spaceId, channelId));
   }
 
   /**
