@@ -17,6 +17,11 @@ import {
 } from "@/components/dashboard/mention-chip-face";
 import { mentionChipLabel } from "@/components/dashboard/mention-read-state";
 import {
+  buildMentionDirectory,
+  createMentionAddressResolver,
+  type MentionDirectory,
+} from "@/components/dashboard/mention-directory";
+import {
   PAGE_REFERENCE_CHIP_CLASS,
   PAGE_REFERENCE_CHIP_ICON_CLASS,
   PAGE_REFERENCE_CHIP_LABEL_CLASS,
@@ -65,7 +70,11 @@ export interface SummonedMention { key: string; draw: () => HTMLElement; destroy
 export interface PageMention { label: string; imageUrl: string | undefined }
 
 /** Token → whom it names, tokens longest first as the shared grammar wants them. */
-export interface PageMentions { tokens: readonly string[]; byToken: ReadonlyMap<string, PageMention> }
+export interface PageMentions {
+  tokens: readonly string[];
+  byToken: ReadonlyMap<string, PageMention>;
+  directory?: MentionDirectory<PageMention>;
+}
 
 /** A member of the Space as an `@` names them: their name, their handle, and where their picture is read. */
 export interface PageMentionMember { name?: string; handle?: string; imageUrl?: string }
@@ -75,26 +84,30 @@ export interface PageMentionMember { name?: string; handle?: string; imageUrl?: 
  * members by their name and handle. A token two members share names no one.
  */
 export function pageMentions(members: readonly PageMentionMember[], harnesses: readonly string[]): PageMentions {
-  const byToken = new Map<string, PageMention>();
   const agents = [...AGENT_PRESETS.filter((preset) => preset.id !== "custom").map((preset) => preset.id), ...harnesses];
+  const entries: Array<{ name: string; aliases?: readonly string[]; target: PageMention }> = [];
+  const harnessSeen = new Set<string>();
   for (const harness of agents) {
-    for (const token of mentionAddressTokens([harness])) byToken.set(token, { label: harness, imageUrl: agentFaceUrl(harness) });
+    const key = harness.trim().toLowerCase();
+    if (!key || harnessSeen.has(key)) continue;
+    harnessSeen.add(key);
+    entries.push({ name: harness, target: { label: harness, imageUrl: agentFaceUrl(harness) } });
   }
-  const shared = new Set<string>();
   for (const member of members) {
     const label = member.name?.trim() || member.handle;
     if (!label) continue;
-    const mention = { label, imageUrl: member.imageUrl };
-    for (const token of mentionAddressTokens([label, member.handle ?? ""])) {
-      if (shared.has(token)) continue;
-      const prior = byToken.get(token);
-      if (prior && prior !== mention) {
-        byToken.delete(token);
-        shared.add(token);
-      } else byToken.set(token, mention);
-    }
+    entries.push({
+      name: label,
+      ...(member.handle ? { aliases: [member.handle] } : {}),
+      target: { label, imageUrl: member.imageUrl },
+    });
   }
-  return { tokens: mentionAddressTokens(byToken.keys()), byToken };
+  const directory = buildMentionDirectory(
+    entries,
+    (target) => `${target.label}\0${target.imageUrl ?? ""}`,
+  );
+  const byToken = new Map(directory.byName);
+  return { tokens: mentionAddressTokens(byToken.keys()), byToken, directory };
 }
 
 const ICONS = {
@@ -277,10 +290,18 @@ function textChips(value: string, targets: PageReferenceTargets): TextChip[] {
   }
   const mentions = targets.mentions;
   if (mentions && /[@＠]/u.test(value)) {
+    const resolveMention = mentions.directory ? createMentionAddressResolver(mentions.directory) : null;
     for (const match of scanMentionAddresses(value, mentions.tokens)) {
-      const mention = mentions.byToken.get(match.token);
-      if (!mention) continue;
       const text = value.slice(match.start, match.end);
+      const ordinalMatch = /[:：]([1-9]\d*)(?:$|\b)/u.exec(text.slice(match.token.length + 1));
+      const mention = resolveMention
+        ? resolveMention({
+            name: match.token,
+            ordinal: ordinalMatch?.[1],
+            isOperational: true,
+          }).target
+        : mentions.byToken.get(match.token);
+      if (!mention) continue;
       // An `@` followed by its conversation called the Instance there: the two read as one chip.
       const called = /^ channel:([0-9a-f-]{36})\b/u.exec(value.slice(match.end));
       if (called) {
