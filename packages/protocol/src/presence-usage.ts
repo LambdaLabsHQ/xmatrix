@@ -1,4 +1,5 @@
-import { hasProviderQuotaReading, localLlmUsage, type LlmUsage } from "./authority-runtime.js";
+import type { LlmUsage } from "./authority-runtime.js";
+import { hasProviderQuotaReading, localLlmUsage } from "./llm-quota-helpers.js";
 
 export const usageWithoutQuota = localLlmUsage;
 

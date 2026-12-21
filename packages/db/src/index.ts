@@ -502,7 +502,8 @@ export {
   PostgresPushDeviceRepository, PushDeviceError, type PushDevice, type PushPlatform,
 } from "./push-devices.js";
 
-export { PostgresAccountDeletionRepository, AccountDeletionError, accountIdentityRevoked } from "./account-deletion.js";
+export { PostgresAccountDeletionRepository, AccountDeletionError } from "./account-deletion.js";
+export { accountIdentityRevoked } from "./account-revoked.js";
 export { CHANNEL_PURGE_STEPS, channelPurgeObjects, purgeChannelRows, recordChannelPurgeObjects } from "./channel-deletion.js";
 export { retryBeforeCommit, retryTransactionBeforeCommit, writeWithCommitCheck } from "./transaction-recovery.js";
 export { singleReadStatements } from "./single-read-statements.js";

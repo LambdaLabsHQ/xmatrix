@@ -2,8 +2,8 @@ import { plainRecord } from "./plain-record.js";
 import { cleanAgentModelCatalog as cleanModelCatalog, cleanAgentCommands as cleanCommands,
   cleanAgentCapabilities, cleanAgentPresentationText as cleanText,
   cleanAgentPresentationTextList as cleanTextList } from "./agent-instance-catalogs.js";
-import { hasProviderQuotaReading, parseLlmQuotaAccount, parseQuotaObservedAt, localLlmUsage, quotaAccountBalance,
-  type LlmQuotaUsage, type LlmUsage } from "./authority-runtime.js";
+import type { LlmQuotaUsage, LlmUsage } from "./authority-runtime.js";
+import { hasProviderQuotaReading, parseLlmQuotaAccount, parseQuotaObservedAt, localLlmUsage, quotaAccountBalance } from "./llm-quota-helpers.js";
 import { parseHarnessParameters, harnessParameterEnabled, harnessParameterKind, harnessParameterValueLabel,
   type HarnessParameter } from "./harness-parameters.js";
 import { isAgentRuntimeWaitingKind, isAgentRuntimeIssueKind, isAgentRuntimeNoticeSeverity,

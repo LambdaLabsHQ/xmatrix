@@ -12,7 +12,7 @@ import { configurationFields } from "./configuration-fields.js";
 import { parseLaunchParameterEvidence, type LaunchParameterEvidence } from "./launch-parameter-evidence.js";
 import { canonicalRegistrationHarness } from "./agent-registration.js";
 import { cleanAgentModelCatalog } from "./agent-instance-catalogs.js";
-import { parseLlmQuotaAccount, quotaAccountBalance } from "./authority-runtime.js";
+import { parseLlmQuotaAccount, quotaAccountBalance } from "./llm-quota-helpers.js";
 import { hasControlCharacter, replaceControlCharacters } from "./field-validation.js";
 import { asOpaqueErrorCode, rawErrorCodeForTransport, type OpaqueErrorCode } from "./opaque-error-code.js";
 

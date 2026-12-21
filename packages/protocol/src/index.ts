@@ -12,8 +12,85 @@ export {
 } from "./authority-routes.js";
 export type { AgentLifetime, AuthProvider, AuthResponse, AuthUser } from "./authority-identity.js";
 export {
-  ACTIVE_RUN_STATUS_SQL, ACTIVE_RUN_STATUSES, ADDRESSABLE_AGENT_INSTANCE_RESTS, AGENT_INSTANCE_COMMAND_COMPLETION_SCHEMA, AGENT_INSTANCE_OFFLINE_REASONS, AGENT_INSTANCE_RESTS, AGENT_PRESETS, REFUSED_AGENT_HARNESSES, AGENT_RUNTIME_ISSUE_KINDS, AGENT_RUNTIME_NOTICE_SEVERITIES, AGENT_RUNTIME_WAITING_KINDS, AGENT_STATUSES, AGENT_TURN_FAILURE_LIFECYCLE_LAYER, AGENT_TURN_FAILURE_LIFECYCLE_REASON, AGENT_TURN_FAILURE_LIFECYCLE_STATUS, AGENT_USAGE_LIMIT_LIFECYCLE_REASON, AGENT_SIGNED_OUT_LIFECYCLE_REASON, agentAvatarUrlFromMetadata, agentAccessGrant, agentAccessModes, REGISTRATION_ACCESS_ASK_CAPABILITY, REGISTRATION_ACCESS_ASK_CODEX_CAPABILITY, registrationAccessAskCapability, agentHarnessSpec, agentLaunchExecutable, agentPresetById, agentPresetForLauncher, refusedAgentHarness, refusedAgentHarnessMessage, agentTurnFailureNoticeBody, agentUsageLimitFromError, isAccountBillingRefusalError, isHarnessCredentialRefusalError, isScopedBillingRefusalError, boundAgentTurnFailureDetail, isActiveRunStatus, isAddressableAgentInstance, isAgentInstanceOfflineReason, isAgentInstanceRest, isAgentRuntimeIssueKind, isAgentRuntimeNoticeSeverity, isAgentRuntimeWaitingKind, isAgentStatus, isAgentTurnFailureLifecycle, isAgentUsageLimitLifecycle, isChannelResidentInstance, isLiveAgentStatus, isRunStatus, isSpaceSecretAccess, isTerminalRunStatus, LIVE_AGENT_STATUS_SQL, LIVE_AGENT_STATUSES, localLlmUsage, MENTION_COMMAND_COMPLETION_SCHEMA, normalizeAgentPresetRuntime, formatQuotaBalance, parseLlmQuotaAccount, parseQuotaObservedAt, quotaAccountBalance, parseSecretAccessRequestCard, parseSecretRequestCard, RUN_STATUSES, SECRET_ENV_NAME_PATTERN, SECRET_ACCESS_REQUEST_MAX, SECRET_ACCESS_REQUEST_MESSAGE_KIND, SECRET_REQUEST_MESSAGE_KIND, SPACE_SECRET_ACCESS, TERMINAL_RUN_STATUS_SQL, TERMINAL_RUN_STATUSES, withMachineSpawnHarness, withRegistrationQuota,
-} from "./authority.js";
+  AGENT_PRESETS,
+  REFUSED_AGENT_HARNESSES,
+  REGISTRATION_ACCESS_ASK_CAPABILITY,
+  REGISTRATION_ACCESS_ASK_CODEX_CAPABILITY,
+  agentAccessGrant,
+  agentAccessModes,
+  agentHarnessSpec,
+  agentLaunchExecutable,
+  agentPresetById,
+  agentPresetForLauncher,
+  normalizeAgentPresetRuntime,
+  refusedAgentHarness,
+  refusedAgentHarnessMessage,
+  registrationAccessAskCapability,
+  withMachineSpawnHarness,
+} from "./agent-presets.js";
+export {
+  ACTIVE_RUN_STATUS_SQL,
+  ACTIVE_RUN_STATUSES,
+  ADDRESSABLE_AGENT_INSTANCE_RESTS,
+  AGENT_INSTANCE_OFFLINE_REASONS,
+  AGENT_INSTANCE_RESTS,
+  AGENT_RUNTIME_ISSUE_KINDS,
+  AGENT_RUNTIME_NOTICE_SEVERITIES,
+  AGENT_RUNTIME_WAITING_KINDS,
+  AGENT_SIGNED_OUT_LIFECYCLE_REASON,
+  AGENT_STATUSES,
+  AGENT_TURN_FAILURE_LIFECYCLE_LAYER,
+  AGENT_TURN_FAILURE_LIFECYCLE_REASON,
+  AGENT_TURN_FAILURE_LIFECYCLE_STATUS,
+  AGENT_USAGE_LIMIT_LIFECYCLE_REASON,
+  LIVE_AGENT_STATUS_SQL,
+  LIVE_AGENT_STATUSES,
+  RUN_STATUSES,
+  SECRET_ACCESS_REQUEST_MAX,
+  SECRET_ACCESS_REQUEST_MESSAGE_KIND,
+  SECRET_ENV_NAME_PATTERN,
+  SECRET_REQUEST_MESSAGE_KIND,
+  SPACE_SECRET_ACCESS,
+  TERMINAL_RUN_STATUS_SQL,
+  TERMINAL_RUN_STATUSES,
+  agentAvatarUrlFromMetadata,
+  agentTurnFailureNoticeBody,
+  agentUsageLimitFromError,
+  boundAgentTurnFailureDetail,
+  isAccountBillingRefusalError,
+  isActiveRunStatus,
+  isAddressableAgentInstance,
+  isAgentInstanceOfflineReason,
+  isAgentInstanceRest,
+  isAgentRuntimeIssueKind,
+  isAgentRuntimeNoticeSeverity,
+  isAgentRuntimeWaitingKind,
+  isAgentStatus,
+  isAgentTurnFailureLifecycle,
+  isAgentUsageLimitLifecycle,
+  isChannelResidentInstance,
+  isHarnessCredentialRefusalError,
+  isLiveAgentStatus,
+  isRunStatus,
+  isScopedBillingRefusalError,
+  isSpaceSecretAccess,
+  isTerminalRunStatus,
+  parseSecretAccessRequestCard,
+  parseSecretRequestCard,
+} from "./authority-foundation.js";
+export {
+  AGENT_INSTANCE_COMMAND_COMPLETION_SCHEMA,
+  MENTION_COMMAND_COMPLETION_SCHEMA,
+} from "./authority-runtime.js";
+export {
+  formatQuotaBalance,
+  hasProviderQuotaReading,
+  localLlmUsage,
+  parseLlmQuotaAccount,
+  parseQuotaObservedAt,
+  quotaAccountBalance,
+  withRegistrationQuota,
+} from "./llm-quota-helpers.js";
 export type {
   ActiveRunStatus, AgentAccessGrant, AgentAccessMode, AgentGoalStatus, AgentHarnessSpec, AgentInstanceCommand, AgentInstanceCommandMode, AgentInstanceOfflineReason, AgentInstanceRest, AgentLifecycleLayer, AgentLifecycleReason, AgentLifecycleSnapshot, AgentLifecycleStatus, AgentModelInfo, AgentModelReasoningEffort, AgentPresentationSnapshot, AgentPreset, AgentPresetBackend, AgentPresetId, RefusedAgentHarness, AgentRuntimeExecutionEvidence, AgentRuntimeIssue, AgentRuntimeIssueKind, AgentRuntimeMessageSource, AgentRuntimeNotice, AgentRuntimeNoticeSeverity, AgentRuntimeState, AgentRuntimeWaiting, AgentRuntimeWaitingKind, AgentRuntimeWorkStatus, AgentSandboxMode, AgentSkill, AgentStatus, AgentStatusChip, AnnotationTarget, AnnotationTargetKind, AppConnectorCompletionDynamicSource, AppConnectorCompletionOption, AppConnectorCompletionResponse, AppConnectorConnectionStatus, AppConnectorExecutionStatus, AppConnectorRemedy, AppConnectorProviderId, AppConnectorProviderKind, AppConnectorProviderStatus, ChannelAgentMemberPresence, ChannelAppMention, ChannelAttachment, ChannelAttentionBroadcastScope, ChannelAttentionSnapshot, ChannelAttentionSnapshotSpace, ChannelAttentionSummary, ChannelAttentionTargetKind, ChannelAttentionTriggerKind, ChannelCatalogPage, ChannelCatalogPageCounts, ChannelCatalogPageFilter, ChannelCatalogPageRow, ChannelCatalogPageView, ChannelCatalogResolveResult, ChannelCatalogSyncMetadata, ChannelHumanMemberPresence, ChannelMemberPresence, ChannelMentionReadState, ChannelMentionReadStatus, ChannelMentionReadTargetKind, ChannelMessageNotification, ChannelMessageNotificationReason, ChannelMode, ChannelProjectionCacheAuthority, ChannelProjectionCacheManifest, ChannelProjectionCacheScope, ChannelReaction, ChannelReactionActor, ChannelReplyContext, ClientNetworkSample, ClientNetworkSampleKind, ClientNetworkSampleMode, ClientNetworkSampleResult, ClientNetworkState, CommandCompletionArgumentSchema, CommandCompletionDelimiter, CommandCompletionDynamicSource, CommandCompletionSchemaNode, EvalExpression, EvalExpressionKind, EvalLanguage, LaunchTargetRepo, LaunchTargetRepoStatus, LiveAgentStatus, LlmQuotaAccount, LlmQuotaResetCredits, LlmQuotaUsage, LlmUsage, MachineRequestNoticeAcceptedMessage, MachineRequestNoticeMessage, MachineRequestRememberPolicy, MessageSender, ObservabilityEvent, ObservabilityEventType, RunStatus, SecretAccessRequestCard, SecretRequestCard, SerializedAgent, SerializedAgentInstance, SerializedAppConnectorChannelState, SerializedAppConnectorChannelSubscription, SerializedAppConnectorConnection, SerializedAppConnectorExecution, SerializedChannel, SerializedChannelCreatorAgent, SerializedMachineDaemon, SerializedSpace, SerializedSpaceInvite, SerializedWorkspace, SpaceLaunchPreviewRequest, SpaceLaunchPreviewResponse, SpaceLaunchPreviewSelection, SpaceLaunchTargetsResponse, SpaceMember, SpaceMemberCreationPolicy, SpaceMemberPermissions, SpaceRole, SpaceSecretAccess, SpaceSecretEntry, TerminalRunStatus, TraceAccessDuration, TraceAccessGrant, TraceAccessStatus, TraceInstanceHistoryAvailability, UpsertAppConnectorConnectionRequest, WorkspaceRef, WorkspaceVisibility,
 } from "./authority.js";
@@ -34,7 +111,8 @@ export * from "./message-preview.js";
 export * from "./browser-page.js";
 export * from "./conversation-name.js";
 export * from "./app-connector-manifests.js";
-export { GOOGLE_IDENTITY_SCOPES, SPACE_CONNECTOR, SPACE_FLOW_SOURCE, SPACE_PAGE_SOURCE } from "./app-connector-event-manifests.js";
+export { GOOGLE_IDENTITY_SCOPES } from "./app-connector-event-manifests.js";
+export { SPACE_CONNECTOR, SPACE_FLOW_SOURCE, SPACE_PAGE_SOURCE } from "./space-connector.js";
 export * from "./client-compatibility.js";
 export * from "./connections/client-metadata.js";
 export * from "./channel-message.js";
