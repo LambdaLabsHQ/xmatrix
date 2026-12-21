@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { MessageAuthorityError } from "@xmatrix/db";
 import { postgresMessageMutation, postgresProductMessage } from "../src/postgres-message-authority.ts";
-import { addedSummonTexts, selectEditNotifyInstanceIds, selectEditRestingWakePlan } from "../src/channel-messages.ts";
+import { addedSummonTexts, planDocumentWork } from "../src/channel-messages.ts";
 import { AgentInstanceRuntimeTransport } from "../src/runtime-transport/agent-instance-port.ts";
-import { channelMessage, WORK_TARGET_INSTANCE_KEY } from "../src/runtime-transport/channel-message-frame.ts";
+import { channelMessage, effectiveEditMentionScope, WORK_TARGET_INSTANCE_KEY } from "../src/runtime-transport/channel-message-frame.ts";
 import {
   decodeRelayV2MessagePayloadBundle,
   prepareRelayV2MessageRecord,
@@ -15,6 +15,15 @@ import { agentInstanceAttachment, AttachedSocket } from "./support/runtime-trans
 import { recordingRuntimeNamespace } from "./support/runtime-namespace.mjs";
 import { registeredRunRows } from "../../db/test/registered-run.fixture.mjs";
 import { activePlacementRow, sessionAuthorityDatabase } from "./support/postgres-database.mjs";
+
+function editPlan(edited, instances, options = {}) {
+  return planDocumentWork(effectiveEditMentionScope(edited, options.previousBody), instances, {
+    body: edited.body, explicitOnly: options.hasNewInstanceSummon, excludeInstanceId: options.excludeInstanceId,
+  });
+}
+
+const selectEditNotifyInstanceIds = (...args) => editPlan(...args).liveIds;
+const selectEditRestingWakePlan = (...args) => editPlan(...args).resting;
 
 const SENT_AT = "2026-12-02T17:00:00.000Z";
 const ENV_BASE = { RELAY_POSTGRES_SHARD_ID: "shard-0" };

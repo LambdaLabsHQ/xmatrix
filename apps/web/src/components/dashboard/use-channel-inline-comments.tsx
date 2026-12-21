@@ -82,6 +82,9 @@ export function useChannelInlineComments(options: {
       url: WEB_PROXY_ROUTES.channel_document_comment(channel.id, thread.id), token, method: "POST", body: payload,
     });
     if (result.deliveryFailed) setDeliveryWarning({ channelId: channel.id, id: thread.id });
+    else if (payload.action === "reply") {
+      setDeliveryWarning(held => held?.channelId === channel.id && held.id === thread.id ? undefined : held);
+    }
     if (thread.legacy) await refreshDocument?.();
     else refreshSourceComments(payload.action === "reply" ? result.comment : undefined);
   }, [canComment, channel?.id, token, refreshDocument, refreshSourceComments]);

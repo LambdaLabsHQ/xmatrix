@@ -23,8 +23,18 @@ export interface AddressableInstance {
   readonly ordinal: string | number | null | undefined;
 }
 
+/** The same Channel identity feeds delivery and display. Names alone do not
+ * identify a particular Instance when a harness has multiple Runs. */
+export function channelInstanceAddress(record: {
+  readonly agentName: string;
+  readonly channelInstanceId?: string;
+  readonly registrationPresentation?: { readonly displayName?: string };
+}): AddressableInstance {
+  return { names: [record.agentName, record.registrationPresentation?.displayName], ordinal: record.channelInstanceId };
+}
+
 /** The `name:N` tokens that address this Instance. */
-function instanceAddressTokens(instance: AddressableInstance): string[] {
+export function instanceAddressTokens(instance: AddressableInstance): string[] {
   const ordinal = String(instance.ordinal ?? "").trim();
   if (!/^[1-9]\d*$/u.test(ordinal)) return [];
   const names = [...instance.names].map((name) => name?.trim() ?? "").filter(Boolean);

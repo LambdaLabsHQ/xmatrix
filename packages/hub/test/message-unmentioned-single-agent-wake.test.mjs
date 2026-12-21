@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { AgentInstanceRuntimeTransport } from "../src/runtime-transport/agent-instance-port.ts";
+import { cellWithAgents } from "./support/live-agent-cell.mjs";
 import { AgentChannelHistory } from "../src/runtime-transport/agent-channel-history.ts";
 import {
   agentChannelMessageDeliveryIntent,
@@ -13,58 +13,16 @@ import {
   WORK_TARGET_INSTANCE_KEY,
   WORK_TARGET_NONE,
 } from "../src/runtime-transport/channel-message-frame.ts";
-import { RelayRuntimeLive } from "../src/relay-runtime.ts";
-import { RelayRuntimeProductCallbackAdapter } from "../src/runtime-transport/relay-runtime-product-adapter.ts";
-import { HumanRuntimeTransport } from "../src/runtime-transport/human-port.ts";
-import { MachineDaemonRuntimeTransport } from "../src/runtime-transport/machine-daemon-port.ts";
-import { publishChannelLiveDelivery } from "../src/channel-messages.ts";
+import { deliverTargetedAgentWorkMessage, publishChannelLiveDelivery } from "../src/channel-messages.ts";
 import { dispatchProductMessagePostCommit } from "../src/product-message-post-commit.ts";
 import { postgresMessageAppend, postgresMessageMutation } from "../src/postgres-message-authority.ts";
 import { decodeRelayV2MessagePayloadBundle } from "../src/relay-v2-message-record.ts";
 import { base64UrlDecodeBytes } from "../src/relay-v2-primitives.ts";
-import { agentInstanceAttachment, FakeSocket } from "./support/runtime-transport.mjs";
 import { recordingRuntimeNamespace } from "./support/runtime-namespace.mjs";
 import { activePlacementRow, sessionAuthorityDatabase } from "./support/postgres-database.mjs";
 
 const SENT_AT = "2026-12-02T04:30:00.000Z";
 const HUMAN_FROM = { kind: "user", label: "Daniel", userId: "owner-1", email: "daniel@example.test" };
-
-function cellWithAgents(ownerUserId, specs) {
-  const agentTransport = new AgentInstanceRuntimeTransport({});
-  const sockets = new Map();
-  for (const spec of specs) {
-    const socket = new FakeSocket();
-    assert.equal(agentTransport.rehydrate(socket, agentInstanceAttachment({
-      principal: {
-        ownerUserId,
-        agentId: spec.agentId,
-        agentName: spec.agentName,
-        spaceId: "sp-1",
-        runId: `${spec.instanceId}#1`,
-        executionKey: `exec-${spec.instanceId}`,
-        channelId: "ch-1",
-        machineId: `machine:${ownerUserId}`,
-      },
-      run: {
-        instanceId: spec.instanceId,
-        channelInstanceId: spec.channelInstanceId,
-        status: "running",
-        instanceStatus: spec.status ?? "idle",
-      },
-      ...(spec.lastSeenAt ? { lastSeenAt: spec.lastSeenAt } : {}),
-      ...(spec.connectedAt ? { connectedAt: spec.connectedAt } : {}),
-    })), true);
-    sockets.set(spec.instanceId, socket);
-  }
-  const cell = Object.create(RelayRuntimeLive.prototype);
-  cell.productAdapter = new RelayRuntimeProductCallbackAdapter(
-    { getWebSockets: () => [], acceptWebSocket() {} },
-    new HumanRuntimeTransport({}),
-    agentTransport,
-    new MachineDaemonRuntimeTransport({}),
-  );
-  return { cell, sockets };
-}
 
 function cellWithAgent(ownerUserId, spec) {
   const { cell, sockets } = cellWithAgents(ownerUserId, [spec]);
@@ -86,6 +44,22 @@ function publishToOwnerCells(env, instanceOwnerUserIds, payload, workTarget) {
     },
   );
 }
+
+test("a targeted work receipt reports the socket that accepted the prompt, never a peer", async () => {
+  const { cell, socket } = cellWithAgent("owner-1", {
+    instanceId: "ch-1:3", agentId: "agent:o1:antigravity", agentName: "antigravity", channelInstanceId: "3",
+  });
+  const env = { RELAY_RUNTIME: recordingRuntimeNamespace([], (_, request) => cell.fetch(request)) };
+  const deliver = instanceId => deliverTargetedAgentWorkMessage(env, {
+    ownerUserId: "owner-1", channelId: "ch-1", messageId: "doc-comment:thread:2", sequence: 2,
+    body: "@antigravity:3", instanceId, from: HUMAN_FROM, sentAt: SENT_AT,
+  });
+  const received = await deliver("ch-1:3");
+  assert.equal(socket.sent.length, 1);
+  assert.equal(received.delivered, true);
+  assert.equal((await deliver("ch-1:4")).delivered, false);
+  assert.equal(socket.sent.length, 1);
+});
 
 test("multi-owner two-cell live delivery wakes only the single chosen Instance; peer owner cell receives context only", async () => {
   const owner1 = cellWithAgent("owner-1", {

@@ -242,7 +242,9 @@ async function persistDocumentComment(
     readonly commandPrefix: string;
     readonly expectedAnnotationVersion: number;
     readonly payload: ChannelDocumentCommentPayload;
-    readonly window: Parameters<typeof buildDocumentCommentView>[4];
+    readonly window: NonNullable<Parameters<typeof buildDocumentCommentView>[4]>;
+    readonly authUser: Awaited<ReturnType<typeof requireAuth>>;
+    readonly replyBody?: string;
     readonly status: 200 | 201;
   },
 ) {
@@ -276,8 +278,13 @@ async function persistDocumentComment(
     input.window,
     input.chunkId,
   );
+  if (res.payload.reused === true) return c.json({ ok: true, comment }, input.status, NO_STORE);
   await publishDocumentCommentsChanged(c.env, input.channelId);
-  return c.json({ ok: true, comment }, input.status, NO_STORE);
+  const delivery = input.replyBody === undefined ? {} : await notifyDocumentCommentAgents(c.env, {
+    channelId: input.channelId, actor: input.actor, authUser: input.authUser, window: input.window,
+    comment: { ...comment, version: input.expectedAnnotationVersion + 1 }, body: input.replyBody,
+  });
+  return c.json({ ok: true, comment, ...delivery }, input.status, NO_STORE);
 }
 
 async function fetchChannelReadWithCrossSpaceRetry(
@@ -905,6 +912,8 @@ export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): voi
     return persistDocumentComment(c, {
       channelId,
       actor,
+      authUser,
+      ...(updateReq.action === "reply" ? { replyBody: updateReq.body } : {}),
       chunkId: existing.chunkId,
       chunkStart: existing.chunkStart,
       chunkLength: existing.chunkLength,

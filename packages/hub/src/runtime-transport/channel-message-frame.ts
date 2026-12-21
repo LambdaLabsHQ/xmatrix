@@ -406,7 +406,7 @@ export function agentChannelMessageMaySteer(
 /**
  * Whether an in-place edited block caught up during `join_channel` /
  * `replay_channel_history` should wake `recipient` as work (mirroring live
- * `editWakesAllLiveAgents` / `selectEditNotifyInstanceIds`).
+ * `planDocumentWork`).
  *
  * Crucially, this ignores `xmatrixWorkTargetInstanceId === "none"`, which may
  * have been stamped on block #1 before any Agent existed in the Channel (prior

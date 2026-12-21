@@ -10,7 +10,7 @@ import {
   type ResolvedMessageWorkTarget,
 } from "@xmatrix/db";
 import {
-  addressesInstance,
+  addressesInstance, channelInstanceAddress,
   CHANNEL_ACTIVITY_MESSAGE_KIND,
   CHANNEL_ACTIVITY_PROVENANCE,
   CHANNEL_QUIET_MESSAGE_KIND,
@@ -269,49 +269,29 @@ function selectIdlestLiveInstance<T extends IdlestInstanceSortable>(live: readon
   return sorted[0] ?? null;
 }
 
-function instanceMatchesEditScope(
-  scopeBody: string,
-  record: EditNotifyInstanceCandidate,
-): boolean {
-  return addressesInstance(scopeBody, {
-    names: [record.agentName, record.registrationPresentation?.displayName],
-    ordinal: record.channelInstanceId,
-  });
+type EditMentionScope = ReturnType<typeof effectiveEditMentionScope>;
+
+/** A concrete address never falls through to a broadcast. Only the operational
+ * delta decides the audience. The transport may include quotes and history. */
+function editWorkAudience(
+  scope: EditMentionScope | undefined,
+  instances: readonly EditNotifyInstanceCandidate[],
+  explicitOnly = false,
+): BlockWorkAudience {
+  if (!scope) return { mode: "none" };
+  if (scope.hasBroadcast) return { mode: "all" };
+  if (!scope.hasExact) return explicitOnly ? { mode: "none" } : { mode: "all" };
+  const ids = instances.filter(record => addressesInstance(scope.body, channelInstanceAddress(record)))
+    .map(record => record.id);
+  return ids.length ? { mode: "targets", instanceIds: [...new Set(ids)] } : { mode: "none" };
 }
 
-/**
- * Selects which live Agent Instances (if any) should wake on a committed edit:
- * 1. Operational `@all` broadcast wakes every live Instance;
- * 2. Any live Instance explicitly addressed via operational `@mention` in the edited body
- *    (if an offline or unknown `@name:N` is explicitly addressed instead, return `[]` rather than waking another peer);
- * 3. If the edit newly summons a new Instance (`@harness` / `@auto` / launch condition),
- *    return `[]` so the edit launches that new Instance instead of waking unrelated peers;
- * 4. Otherwise (any unmentioned Human edit on any editable block), wake every live Instance in the Channel.
- */
-export function selectEditNotifyInstanceIds(
-  edited: Record<string, unknown>,
-  instanceRecords: readonly EditNotifyInstanceCandidate[],
-  options?: { hasNewInstanceSummon?: boolean; previousBody?: string; excludeInstanceId?: string },
-): string[] {
-  const excluded = options?.excludeInstanceId?.trim() || undefined;
-  const live = instanceRecords.filter(
-    (record) =>
-      record.id !== excluded &&
-      record.status !== "offline" &&
-      !(typeof record.offlineReason === "string" && record.offlineReason.trim()),
-  );
-  if (live.length === 0) return [];
-  const scope = effectiveEditMentionScope(edited, options?.previousBody);
-  if (scope.hasBroadcast) return Array.from(new Set(live.map((record) => record.id)));
-  const mentioned = live.filter((record) => instanceMatchesEditScope(scope.body, record)).map((record) => record.id);
-  if (mentioned.length > 0) return Array.from(new Set(mentioned));
-  if (scope.hasExact || instanceRecords.some((record) => !live.includes(record) && instanceMatchesEditScope(scope.body, record))) {
-    return [];
-  }
-  if (options?.hasNewInstanceSummon) {
-    return [];
-  }
-  return Array.from(new Set(live.map((record) => record.id)));
+function liveEditTargets(audience: BlockWorkAudience, instances: readonly EditNotifyInstanceCandidate[], exclude?: string) {
+  if (audience.mode === "none") return [];
+  const targets = audience.mode === "targets" ? new Set(audience.instanceIds) : undefined;
+  return [...new Set(instances.filter(record =>
+    record.id !== exclude && record.status !== "offline" && !record.offlineReason?.trim() &&
+    (!targets || targets.has(record.id))).map(record => record.id))];
 }
 
 export type EditRestingWakePlan = BlockWorkAudience;
@@ -359,32 +339,58 @@ export function selectRestingWakePlanFromScope(
   return instanceIds.length ? { mode: "targets", instanceIds } : { mode: "none" };
 }
 
-export function selectEditRestingWakePlan(
-  edited: Record<string, unknown>,
-  instanceRecords: readonly EditNotifyInstanceCandidate[],
-  options?: { hasNewInstanceSummon?: boolean; previousBody?: string },
-): EditRestingWakePlan {
-  const body = typeof edited.body === "string" ? edited.body : "";
+function allowsRestingWake(body: string): boolean {
   const interaction = parseMessageInteraction(body);
-  if (
-    interaction.refused ||
-    interaction.stop ||
-    interaction.interrupt ||
-    interaction.blockRevision ||
-    interaction.controls.length > 0 ||
-    interaction.collaborators.wholeMessage ||
-    interaction.reborn.length > 0 ||
-    interaction.handoff.length > 0
-  ) {
-    return { mode: "none" };
-  }
-  const scope = effectiveEditMentionScope(edited, options?.previousBody);
-  return selectRestingWakePlanFromScope(instanceRecords, {
-    hasBroadcast: scope.hasBroadcast,
-    hasExact: scope.hasExact,
-    hasNewInstanceSummon: Boolean(options?.hasNewInstanceSummon),
-    matchesRecord: (record) => instanceMatchesEditScope(scope.body, record),
+  return !interaction.refused && !interaction.stop && !interaction.interrupt && !interaction.blockRevision &&
+    !interaction.controls.length && !interaction.collaborators.wholeMessage &&
+    !interaction.reborn.length && !interaction.handoff.length;
+}
+
+/** One plan for single edits, patch entries and inline discussion. Empty
+ * attention targets are significant: passive prose can steer a busy peer
+ * without a stale address in its context cancelling that peer's turn. */
+export function planDocumentWork(
+  scope: EditMentionScope | undefined,
+  instances: readonly EditNotifyInstanceCandidate[],
+  options: { body: string; explicitOnly?: boolean; excludeInstanceId?: string },
+) {
+  const audience = editWorkAudience(scope, instances, options.explicitOnly);
+  const targets = audience.mode === "targets" ? new Set(audience.instanceIds) : undefined;
+  const liveIds = liveEditTargets(audience, instances, options.excludeInstanceId);
+  const resting: BlockWorkAudience = audience.mode === "none" || !allowsRestingWake(options.body)
+    ? { mode: "none" }
+    : selectRestingWakePlanFromScope(instances, {
+        hasBroadcast: scope?.hasBroadcast === true, hasExact: !!targets, hasNewInstanceSummon: false,
+        matchesRecord: record => targets?.has(record.id) === true,
+      });
+  return {
+    audience, resting, liveIds,
+    live: {
+      wakeAllLiveAgents: audience.mode === "all",
+      ...(!scope?.hasBroadcast ? { attentionTargetInstanceIds: targets ? liveIds : [] } : {}),
+    },
+  };
+}
+
+/** Publish context even for a silent edit, then resume eligible peers not
+ * covered by a live receipt. Both transports report the same Instance ids. */
+export async function deliverDocumentWork(
+  env: Env,
+  event: { channelId: string; messageId: string; entityVersion: number; body: string; actorUserId?: string },
+  plan: ReturnType<typeof planDocumentWork>,
+  publish: (live: typeof plan.live, targets: readonly string[]) => Promise<string[]>,
+): Promise<string[]> {
+  const live = await publish(plan.live, plan.live.wakeAllLiveAgents ? [] : plan.liveIds).catch((error: unknown) => {
+    console.warn("Document live delivery failed", {
+      channelId: event.channelId, messageId: event.messageId, error: error instanceof Error ? error.name : "unknown",
+    });
+    return [];
   });
+  if (plan.resting.mode === "none" || !event.messageId) return live;
+  const resumed = await wakeRestingAgentsForBlockChange(env, {
+    ...event, plan: plan.resting, wokenLiveInstanceIds: live,
+  });
+  return [...new Set([...live, ...resumed])];
 }
 
 async function dispatchEditAddedSummons(
@@ -597,37 +603,23 @@ export async function channelMessageCommand(
       const newSummons = editMentionScope && actorUserId
         ? addedSummonTexts(prevBody, editedBody)
         : [];
-      const wakeAllOnEdit = Boolean(editMentionScope &&
-        (editMentionScope.hasBroadcast || !editMentionScope.hasExact));
-      let presence = editMentionScope && !wakeAllOnEdit
-        ? await resolveEditPresence(env, channelId, scope)
-        : undefined;
-      const wakeTargetIds = editMentionScope && !wakeAllOnEdit && presence
-        ? selectEditNotifyInstanceIds(edited, presence.instanceRecords, {
-            previousBody: prevBody,
-            ...(editingAgentInstanceId ? { excludeInstanceId: editingAgentInstanceId } : {}),
-          })
-        : [];
-      // Pull attention cursor ONLY for operational `@` targets resolved for this edit
-      // (`@all` broadcast keeps default recipient matching; unmentioned edits emit `[]`
-      // so stale pre-existing `@peer:N` mentions inside edited prose never yank cursors).
-      const attentionTargetInstanceIds = !editMentionScope
-        ? undefined
-        : editMentionScope?.hasBroadcast
-          ? undefined
-          : editMentionScope?.hasExact
-            ? wakeTargetIds
-            : [];
+      let presence = editMentionScope?.hasExact && !editMentionScope.hasBroadcast
+        ? await resolveEditPresence(env, channelId, scope) : undefined;
+      const plan = planDocumentWork(editMentionScope, presence?.instanceRecords ?? [], {
+        body: editedBody, excludeInstanceId: editingAgentInstanceId,
+      });
       const editPrecomputedRouting = isLiveRouting(liveRouting) ? liveRouting : undefined;
-      const wokenInstanceIds = await broadcastMessageUpdateFrames(
-        env, channelId, [edited], "Message edit", scope, wakeTargetIds,
+      const wokenInstanceIds = await deliverDocumentWork(env, {
+        channelId, messageId: typeof edited.messageId === "string" ? edited.messageId : "",
+        entityVersion: Number(edited.entityVersion), body: editedBody, actorUserId,
+      }, plan, (live, targets) => broadcastMessageUpdateFrames(
+        env, channelId, [edited], "Message edit", scope, targets,
         {
-          wakeAllLiveAgents: wakeAllOnEdit,
-          ...(attentionTargetInstanceIds !== undefined ? { attentionTargetInstanceIds } : {}),
+          ...live,
           contentAuthority: contentAuthorityFromReceipt(receipt),
           ...(editPrecomputedRouting ? { precomputedRouting: editPrecomputedRouting } : {}),
         },
-      );
+      ));
       if (movedComments) await publishDocumentCommentsChanged(env, channelId);
       if (Array.isArray(reanchoredCommentMessages) && reanchoredCommentMessages.length > 0) {
         await broadcastMessageUpdateFrames(
@@ -656,18 +648,6 @@ export async function channelMessageCommand(
         return presencePromise;
       };
       const postWakeTasks: Promise<unknown>[] = [];
-      if (editMentionScope && typeof edited.messageId === "string") {
-        const plan = selectEditRestingWakePlan(edited, presence?.instanceRecords ?? [], { previousBody: prevBody });
-        postWakeTasks.push(wakeRestingAgentsForBlockChange(env, {
-          channelId,
-          messageId: edited.messageId,
-          entityVersion: Number(edited.entityVersion),
-          body: editedBody,
-          actorUserId,
-          plan,
-          wokenLiveInstanceIds: wokenInstanceIds,
-        }).then(ids => { wokenInstanceIds.push(...ids); }));
-      }
       // Only newly added summon texts may stage a launch. `invocationSelections`
       // alone still wakes peers via hasNewInstanceSummon, but re-dispatching every
       // selection at the new entityVersion would create duplicate Runs once the
@@ -883,27 +863,17 @@ export async function deliverDocumentPatchBatchSideEffects(
     }
   };
   for (const [idx, { message, routing }] of updates.entries()) {
-    const targets = routing?.hasExact && !routing.hasBroadcast && presence
-      ? selectEditNotifyInstanceIds(message, presence.instanceRecords, { previousBody: String(message.previousBody) })
-      : [];
-    // Push every committed edit to existing live and resting Agents independent of
-    // whether the edit also introduces a new-instance summon.
-    const delivered = await broadcastMessageUpdateFrames(env, channelId, [message], "Document patch", scope, targets, {
-      wakeAllLiveAgents: Boolean(routing && (routing.hasBroadcast || !routing.hasExact)),
-      ...(routing?.hasBroadcast ? {} : { attentionTargetInstanceIds: targets }),
+    const body = typeof message.body === "string" ? message.body : "";
+    const plan = planDocumentWork(routing, presence?.instanceRecords ?? [], { body });
+    const delivered = await deliverDocumentWork(env, {
+      channelId, messageId: typeof message.messageId === "string" ? message.messageId : "",
+      entityVersion: Number(message.entityVersion), body, actorUserId,
+    }, plan, (live, targets) => broadcastMessageUpdateFrames(env, channelId, [message], "Document patch", scope, targets, {
+      ...live,
       ...(idx === updates.length - 1 ? { contentAuthority: contentAuthorityFromReceipt(receipt) } : {}),
       ...(precomputedRouting ? { precomputedRouting } : {}),
-    });
+    }));
     recordWoken(message.messageId, delivered);
-    if (routing && typeof message.messageId === "string" && typeof message.body === "string") {
-      const wokenResting = await wakeRestingAgentsForBlockChange(env, {
-        channelId, messageId: message.messageId, entityVersion: Number(message.entityVersion), body: message.body,
-        ...(actorUserId ? { actorUserId } : {}),
-        plan: selectEditRestingWakePlan(message, presence?.instanceRecords ?? [], { previousBody: String(message.previousBody) }),
-        wokenLiveInstanceIds: delivered,
-      });
-      recordWoken(message.messageId, wokenResting);
-    }
   }
   const postTasks: Promise<unknown>[] = [];
   const editPostCommits: CommittedEditPostCommit[] = [];
@@ -1888,7 +1858,9 @@ export async function deliverTargetedAgentWorkMessage(
     sink,
     collectInterrupted: false,
   });
-  return { delivered: sink.workDelivered.has(input.instanceId) };
+  // Targeted work always reports the woken socket. The optional inventory
+  // is only requested by the multi-pass fallback path.
+  return { delivered: sink.woken.has(input.instanceId) };
 }
 
 /** The live routing the append of `committed` read, when this request made it; a replay has none. */

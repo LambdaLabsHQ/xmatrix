@@ -1,5 +1,5 @@
 import { memberReadCursorAdvance, mentionReadState } from "@xmatrix/core-mbt";
-import { channelPresenceInstances } from "@xmatrix/protocol";
+import { channelInstanceAddress, channelPresenceInstances, existingInstanceMentionScanner, instanceAddressTokens } from "@xmatrix/protocol";
 /**
  * Mention read state, resolved where the `@` is written.
  *
@@ -79,14 +79,12 @@ export type MentionReadIndex = {
 /** Display names and legacy handles share one ambiguity-checked namespace. */
 export function buildMentionReadIndex(
   candidates: readonly MentionCandidate[],
+  presence?: LiveChannel["presence"],
 ): MentionReadIndex {
   const byToken = new Map<string, MentionReadTarget>();
   const ambiguous = new Set<string>(MENTION_BROADCAST_NAMES);
-  for (const candidate of candidates) {
-    if (candidate.kind === "app") continue;
-    const target = mentionReadTarget(candidate);
-    if (!target) continue;
-    for (const token of mentionTokensFor(candidate)) {
+  const bind = (tokens: readonly string[], target: MentionReadTarget) => {
+    for (const token of tokens) {
       if (ambiguous.has(token)) continue;
       const prior = byToken.get(token);
       if (prior && prior.subjectId !== target.subjectId) {
@@ -94,6 +92,19 @@ export function buildMentionReadIndex(
         ambiguous.add(token);
       } else byToken.set(token, target);
     }
+  };
+  for (const candidate of candidates) {
+    const target = mentionReadTarget(candidate);
+    if (target) bind(mentionTokensFor(candidate), target);
+  }
+  // Autocomplete groups Agents by name. Index full addresses independently,
+  // so conflicting launch names cannot remove an unambiguous name:N.
+  for (const instance of channelPresenceInstances(presence)) {
+    const { id, agentName, channelInstanceId, registration } = instance;
+    bind(instanceAddressTokens(channelInstanceAddress(instance)), {
+      subjectId: agentSubjectId(id), kind: "agent", label: `${agentName}:${channelInstanceId}`,
+      face: addressedAgentFace({ name: agentName, instanceId: id, harness: registration.harness }),
+    });
   }
   return { tokens: mentionAddressTokens([...byToken.keys(), ...ambiguous]), byToken };
 }
@@ -104,6 +115,10 @@ function mentionTokensFor(candidate: MentionCandidate): string[] {
     return mentionAddressTokens([candidate.name, candidate.handle].filter(Boolean) as string[]);
   }
   return mentionAddressTokens([candidate.id, candidate.mention, candidate.name].filter(Boolean) as string[]);
+}
+
+function agentSubjectId(id: string): string {
+  return id.startsWith("agent:") ? id : `agent:${id}`;
 }
 
 function mentionReadTarget(candidate: MentionCandidate): MentionReadTarget | undefined {
@@ -117,7 +132,7 @@ function mentionReadTarget(candidate: MentionCandidate): MentionReadTarget | und
   }
   if (candidate.kind !== "agent" || !candidate.id) return undefined;
   return {
-    subjectId: candidate.id.startsWith("agent:") ? candidate.id : `agent:${candidate.id}`,
+    subjectId: agentSubjectId(candidate.id),
     kind: "agent",
     label,
     face: candidate.face ?? { kind: "agent", name: label },
@@ -197,7 +212,7 @@ export function machineOfflineMentionSubjects(
   const subjects = new Set<string>();
   for (const instance of channelPresenceInstances(channel?.presence)) {
     if (isChannelResidentInstance(instance) && instance.status === "offline" && instance.offlineReason === "machine_offline") {
-      const subject = instance.id.startsWith("agent:") ? instance.id : `agent:${instance.id}`;
+      const subject = agentSubjectId(instance.id);
       subjects.add(`${subject}:${instance.id}`);
       subjects.add(subject);
     }
@@ -306,6 +321,15 @@ export function withWrittenInvocationTargets(index: MentionReadIndex, text: stri
   if (!/[@＠]/u.test(text)) return index;
   const byToken = new Map(index.byToken);
   const ambiguous = new Set(index.tokens.filter(token => !byToken.has(token)));
+  // An unknown ordinal on a known name must never pick up a sibling's
+  // cursor via the scanner's shorter bare-name match.
+  for (const [, address] of text.matchAll(existingInstanceMentionScanner())) {
+    const token = address!.toLowerCase();
+    const name = token.slice(0, token.lastIndexOf(":"));
+    if (byToken.has(token) || byToken.get(name)?.kind !== "agent") continue;
+    byToken.set(token, { subjectId: `written:${token}`, kind: "agent", label: address!,
+      face: addressedAgentFace({ name, address: `@${address}` }), unresolved: true });
+  }
   for (const shout of parseHarnessCapabilityMentions(text)) {
     const token = shout.text.replace(/^[@＠]/u, "").trim().toLowerCase();
     if (!token || byToken.has(token) || MENTION_BROADCAST_NAMES.includes(token)) continue;
