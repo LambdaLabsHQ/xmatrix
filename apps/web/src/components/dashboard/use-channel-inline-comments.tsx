@@ -3,7 +3,8 @@
 import { useCallback, useMemo, useState, type Dispatch, type MouseEvent as ReactMouseEvent, type ReactNode, type SetStateAction } from "react";
 import {
   channelVisibilityScope, formatChannelDocumentHash, parseChannelDocumentHash, WEB_PROXY_ROUTES,
-  type ChannelAttachment, type ChannelDocumentCommentCreateRequest, type ChannelDocumentCommentUpdateRequest, type LiveChannel,
+  type ChannelAttachment, type ChannelDocumentCommentCreateRequest, type ChannelDocumentCommentUpdateRequest,
+  type ChannelDocumentCommentView, type LiveChannel,
 } from "@xmatrix/protocol";
 import { appAddressOrigin } from "@/lib/app-address";
 import { xmatrixApiRequest, xmatrixRawResponse } from "@/lib/query/api-client";
@@ -41,7 +42,7 @@ function registerBlobAttachment(mediaStore: MessageAttachmentMediaStore, attachm
 
 export function useChannelInlineComments(options: {
   readonly channel: LiveChannel | null;
-  readonly refreshSourceComments: () => void;
+  readonly refreshSourceComments: (saved?: ChannelDocumentCommentView) => void;
   readonly refreshDocument?: () => Promise<void>;
   readonly token: string | null;
   readonly isJoined: boolean;
@@ -77,12 +78,12 @@ export function useChannelInlineComments(options: {
     if (!canComment || !channel?.id || !token || (thread.legacy && payload.action !== "delete")) {
       throw new UserFacingProblem("当前频道暂不支持更新此批注。");
     }
-    const result = await xmatrixApiRequest<{ deliveryFailed?: boolean }>({
+    const result = await xmatrixApiRequest<{ deliveryFailed?: boolean; comment?: ChannelDocumentCommentView }>({
       url: WEB_PROXY_ROUTES.channel_document_comment(channel.id, thread.id), token, method: "POST", body: payload,
     });
     if (result.deliveryFailed) setDeliveryWarning({ channelId: channel.id, id: thread.id });
     if (thread.legacy) await refreshDocument?.();
-    else refreshSourceComments();
+    else refreshSourceComments(payload.action === "reply" ? result.comment : undefined);
   }, [canComment, channel?.id, token, refreshDocument, refreshSourceComments]);
 
   const deleteComment = useStableCallback(async (thread: InlineCommentThread<TimelineItem>) => {
@@ -123,13 +124,13 @@ export function useChannelInlineComments(options: {
       request = sources ? pinSourceComment(view, sources, body) : pinned ? { range: pinned, quote, body } : null;
     }
     if (!request) throw new UserFacingProblem("选中的原文已变化，请重新选择。");
-    const result = await xmatrixApiRequest<{ deliveryFailed?: boolean; comment?: { id: string } }>({
+    const result = await xmatrixApiRequest<{ deliveryFailed?: boolean; comment: ChannelDocumentCommentView }>({
       url: WEB_PROXY_ROUTES.channel_document_comments(channel.id), method: "POST", token,
       body: { ...request, ...uploadBindings(attachments) },
     });
     if (result.deliveryFailed && result.comment?.id) setDeliveryWarning({ channelId: channel.id, id: result.comment.id });
     setActiveReductionComposer((current) => (current === draft ? null : current));
-    refreshSourceComments();
+    refreshSourceComments(result.comment);
   });
 
   const uploadCommentAttachment = useStableCallback(async (file: File) =>

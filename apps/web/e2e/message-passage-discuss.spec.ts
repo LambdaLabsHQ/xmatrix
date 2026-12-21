@@ -851,7 +851,7 @@ test("unified Comment toolbar anchors repeated passages with links across read a
   expect(opening?.launch).toBe(false);
 });
 
-test("optimistic inline comment and reply stay hosted in place with zero jump to message bottom while POST is in flight", async ({ page }) => {
+test("optimistic inline comment and reply stay in place through submission and a delayed list refresh", async ({ page }) => {
   // Keep the quoted list item wrapped so the card has to split a visual line.
   await page.setViewportSize({ width: 1150, height: 900 });
   const targetBody = [
@@ -932,11 +932,18 @@ test("optimistic inline comment and reply stay hosted in place with zero jump to
   expect(pendingBox!.y).toBeGreaterThanOrEqual(item2Box!.y);
   expect(pendingBox!.y + pendingBox!.height).toBeLessThanOrEqual(item3Box!.y + 4);
 
-  // Release POST #1 and verify optimistic -> persisted keeps identical embedded card geometry & zero page vertical jump.
-  await commentsView(page, confirmed);
+  // The POST already carries the saved thread. Hold the next list read so
+  // an empty slot between the two responses cannot pass unnoticed.
+  await fixtureRule(page, {
+    id: "held-comment-list", pattern: commentsUrl, method: "GET",
+    responder: { kind: "deferred", json: { comments: [confirmed] } },
+  });
   await releaseFixture(page, "held-comment-post");
   const confirmedCard = targetMsg.locator("[data-comment-card-id='c-confirmed-1']");
   await expect(confirmedCard).toBeVisible();
+  await expect(inlineCard).toHaveCount(1);
+  await expect.poll(() => fixtureRequests(page, "held-comment-list")).not.toHaveLength(0);
+  await releaseFixture(page, "held-comment-list");
   await expect(page.locator("[data-timeline-row-id]")).toHaveCount(2);
   const [confirmedBox, confirmedNextBox] = await Promise.all([
     confirmedCard.boundingBox(),
@@ -965,9 +972,15 @@ test("optimistic inline comment and reply stay hosted in place with zero jump to
   const pendingReplyNextBox = await nextMsg.boundingBox();
   expect(pendingReplyNextBox).toBeTruthy();
 
-  await commentsView(page, withReply);
+  await fixtureRule(page, {
+    id: "held-reply-list", pattern: commentsUrl, method: "GET",
+    responder: { kind: "deferred", json: { comments: [withReply] } },
+  });
   await releaseFixture(page, "held-reply-post");
   await expect(confirmedCard.locator("[data-comment-entry-id=r-confirmed-1]")).toBeVisible();
+  await expect(confirmedCard.locator("[data-comment-entry-id]")).toHaveCount(2);
+  await expect.poll(() => fixtureRequests(page, "held-reply-list")).not.toHaveLength(0);
+  await releaseFixture(page, "held-reply-list");
   await expect(confirmedCard).toContainText("确认一下 pending 回复也不会跳");
   await expect(page.locator("[data-timeline-row-id]")).toHaveCount(2);
   const confirmedReplyNextBox = await nextMsg.boundingBox();

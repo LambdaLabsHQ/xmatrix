@@ -6,6 +6,17 @@ import {
 import type { InlineCommentCollection, InlineCommentThread } from "../dashboard/reduction-request";
 import type { TimelineItem } from "../dashboard/workspace-shell-message-model";
 
+/** Live invalidation may have already loaded this thread, even at a later version. */
+export function applySavedComment(
+  comments: readonly ChannelDocumentCommentView[], saved: ChannelDocumentCommentView,
+): readonly ChannelDocumentCommentView[] {
+  const index = comments.findIndex(comment => comment.id === saved.id);
+  if (index < 0) return [...comments, saved];
+  const version = comments[index].version;
+  if (version !== undefined && version >= (saved.version ?? 0)) return comments;
+  return comments.map((comment, i) => i === index ? saved : comment);
+}
+
 function entry(item: ChannelDocumentCommentReply): TimelineItem {
   const name = item.authorLabel;
   return {
