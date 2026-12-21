@@ -659,8 +659,11 @@ export class AgentInstanceRuntimeTransport {
         : answerIsAnothers ? "context" : agentChannelMessageDeliveryIntent(message, recipient);
       const interruptRequested = deliveryIntent !== "context" && !answerIsAnothers &&
         (targetedWork ? message.from.kind !== "app" && !isQuietMessage(message.metadata) : agentChannelMessageRequestsInterrupt(message, recipient));
+      const addressed = attentionTargets !== null
+        ? attentionTargets.has(session.run.instanceId)
+        : messageAddressesRecipient(message.body, recipient);
       const steerAllowed = interruptRequested &&
-        (targetedWork ? !messageAddressesRecipient(message.body, recipient) : agentChannelMessageMaySteer(message, recipient));
+        (targetedWork ? !addressed : agentChannelMessageMaySteer(message, recipient));
       const cancelsActiveTurn = interruptRequested && !steerAllowed &&
         (session.run.instanceStatus === "busy" || session.presentation?.runtimeState?.status === "running");
       const openQuestionsForSender = input.openQuestionsByInstance?.[session.run.instanceId];
@@ -685,7 +688,7 @@ export class AgentInstanceRuntimeTransport {
           workDeliveredInstanceIds.push(session.run.instanceId);
           // Decouple message push / wake from Trace = Attention: only an explicit
           // operational `@` addressing this Instance pulls its cursor here.
-          if (message.from.kind !== "app" && messageAddressesRecipient(message.body, recipient)) {
+          if (message.from.kind !== "app" && addressed) {
             options?.onAttentionDelivery?.({
               instanceId: session.run.instanceId,
               ...(actorNameOf(session) ? { actorName: actorNameOf(session) } : {}),

@@ -39,7 +39,9 @@ export async function wakeRestingAgentsForBlockChange(
       channelId,
       sourceMessageId: messageId,
       sourceEntityVersion: entityVersion,
-      ...(targetInstanceId ? { targetInstanceId } : {}),
+      // An Instance can fall asleep between its socket receipt and this
+      // query. Exclude recipients before SQL applies the broadcast limit.
+      ...(targetInstanceId ? { targetInstanceId } : live.size ? { excludeInstanceIds: [...live] } : {}),
       ...(actorUserId ? { actorUserId } : {}),
       prompt: input.body,
     }).catch((error: unknown) => {

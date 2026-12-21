@@ -212,17 +212,22 @@ export function useDocumentRows(
   const mentionIndex = useMemo(() => {
     if (
       !postPaintSecondaryQueriesEnabled
+      && inlineComments.threadById.size === 0
       && !precomputedBase.hasMentionReadStatuses
       && precomputedBase.restingInvocationScopeMessagesById.size === 0
       && (!launchedMentions || launchedMentions.length === 0)
     ) {
       return (emptyMentionIndexRef.current ??= buildMentionReadIndex([]));
     }
-    const next = withInvocationMentionTargets(buildMentionReadIndex(channelMentionCandidates(channel, localContext, [], space)), launchedMentions ?? []);
+    const next = withInvocationMentionTargets(
+      buildMentionReadIndex(channelMentionCandidates(channel, localContext, [], space), channel?.presence),
+      launchedMentions ?? [],
+    );
     const held = mentionIndexRef.current;
     return (mentionIndexRef.current = held && sameValue(held, next) ? held : next);
   }, [
     channel,
+    inlineComments.threadById.size,
     launchedMentions,
     localContext,
     postPaintSecondaryQueriesEnabled,

@@ -787,7 +787,10 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
    * one whose wake can never succeed is left `wake_failed` with its reason, so
    * its Channel sees why and later messages do not keep retrying it.
    */
-  async wakeResting(raw: { commandId: string; channelId: string; sourceMessageId: string; targetInstanceId?: string; prompt?: string; sourceEntityVersion?: number }) {
+  async wakeResting(raw: {
+    commandId: string; channelId: string; sourceMessageId: string; targetInstanceId?: string;
+    prompt?: string; sourceEntityVersion?: number; excludeInstanceIds?: readonly string[];
+  }) {
     const channelId = text(raw.channelId), sourceMessageId = text(raw.sourceMessageId);
     const prompt = typeof raw.prompt === "string" ? raw.prompt : "";
     const commandId = text(raw.commandId);
@@ -795,7 +798,7 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
     const version = raw.sourceEntityVersion ?? 1;
     if (!Number.isSafeInteger(version) || version < 1) throw new RegistrationAccessError("invalid_registration_reborn", 400);
     const candidates = await this.database.transaction({ requestId: commandId, operation: "registration.wake.candidates",
-      statement: "single_read", placement: this.placement }, tx => tx.query({ name: "registration_wake_resting_candidates_v8", text: `SELECT
+      statement: "single_read", placement: this.placement }, tx => tx.query({ name: "registration_wake_resting_candidates_v9", text: `SELECT
         i.instance_id,i.channel_instance_id,i.run_id,r.owner_user_id,b.space_id AS binding_space_id,b.machine_id,b.harness,
         reg.display_name,NULLIF(r.metadata_json->>'agentName','') AS agent_name,
         acc.grant_state,acc.policy_state,
@@ -817,12 +820,13 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
         LEFT JOIN data.space_agent_registration_access acc ON acc.space_id=b.space_id AND acc.owner_user_id=b.owner_user_id
           AND acc.machine_id=b.machine_id AND acc.harness=b.harness
         WHERE i.channel_id=$1 AND ($2::text IS NULL OR i.instance_id=$2)
+          AND NOT (i.instance_id = ANY($3::text[]))
           AND i.status='offline' AND i.rest_state IN ('sleeping','interrupted')
           AND r.status IN (${TERMINAL_RUN_STATUS_SQL})
           AND NOT EXISTS (SELECT 1 FROM data.agent_reborn_intents intent
             WHERE intent.source_instance_id=i.instance_id AND intent.state IN ('waiting','prepared'))
         ORDER BY i.updated_at DESC,i.instance_id LIMIT 16`,
-      values: [channelId, targetInstanceId], maxRows: MAX_WAKES_PER_MESSAGE }));
+      values: [channelId, targetInstanceId, raw.excludeInstanceIds ?? []], maxRows: MAX_WAKES_PER_MESSAGE }));
     const woken: Array<{ instanceId: string; intentId: string; state: string }> = [];
     const refused: Array<{ instanceId: string; channelInstanceId?: number; names?: string[]; code: string; permanent: boolean;
       offline?: OfflineMachine[]; quotaExhausted?: QuotaExhausted }> = [];

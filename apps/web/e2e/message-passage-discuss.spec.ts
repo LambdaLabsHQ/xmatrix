@@ -1,5 +1,5 @@
 import { dragSelectSnippet } from "./drag-select-snippet";
-import { E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_MOBILE_CONTEXT, E2E_SPACE, E2E_USER_SENDER, E2E_NOW, FIXTURE_AGENT_REGISTRATION, conversationOpened, installWorkspaceStubs, routeHumanSocket, openGeneralChannelWithHistory } from "./workspace-fixtures";
+import { E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_MOBILE_CONTEXT, E2E_SPACE, E2E_USER_SENDER, E2E_NOW, FIXTURE_AGENT_REGISTRATION, codexInstanceRecord, conversationOpened, installWorkspaceStubs, routeHumanSocket, openGeneralChannelWithHistory } from "./workspace-fixtures";
 import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
 import { expectPaperSendButton } from "./comment-actions";
@@ -257,6 +257,35 @@ const channelWithAgent = {
   },
 };
 
+test("a saved reply consisting of just an instance address keeps its mention highlight", async ({ page }) => {
+  const target = { messageId: "m-anchor", channelId: E2E_CHANNEL.id, sequence: 1, sentAt: E2E_NOW,
+    from: E2E_USER_SENDER, body: "First paragraph.\n\n1. Discuss this passage here." };
+  const quote = "this passage";
+  const comment = discussion("c-alone", target.messageId, target.body.indexOf(quote), quote, "Why?");
+  const reply = { id: "r-alone", body: "@antigravity:3", authorLabel: E2E_USER_SENDER.label, authorKind: "user", createdAt: E2E_NOW };
+  const instances = ["1", "3"].map(n => codexInstanceRecord(E2E_CHANNEL.id, {
+    id: E2E_CHANNEL.id + ":" + n, agentName: "antigravity", channelInstanceId: n, label: "antigravity:" + n,
+    registration: { ...FIXTURE_AGENT_REGISTRATION, harness: "antigravity" },
+  }));
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [{ ...E2E_CHANNEL, instanceRecords: instances }] });
+  const parents = instances.map((instance, i) => ({ ...target, messageId: "m-" + instance.id, sequence: i + 2, body: "@antigravity review" }));
+  await fixtureJson(page, "history", "**/api/xmatrix/channels/channel-general/history**", { messages: [target, ...parents], hasMore: false });
+  await fixtureJson(page, "launched", "**/api/xmatrix/channels/channel-general/agent-launches/query", {
+    launches: instances.map(instance => ({
+      launchId: "launch-" + instance.id, channelId: E2E_CHANNEL.id, sourceMessageId: "m-" + instance.id,
+      sourceMention: "@antigravity", targetName: "antigravity", runId: instance.id + "#1",
+      instanceId: instance.id, launchKind: "registration", state: "connected",
+      attempt: 0, retryable: false, createdAt: E2E_NOW, updatedAt: E2E_NOW, connectedAt: E2E_NOW,
+    })),
+  });
+  await commentsView(page, { ...comment, version: 2, replies: [reply] });
+  await page.goto("/app/personal-sspaceperso/channels/channel-general");
+  await expect(page.locator('[data-message-body^="m-channel-general:"] .app-mention-invocation[role="button"]')).toHaveCount(2);
+  const entry = page.locator("[data-comment-entry-id='r-alone']");
+  await expect(entry).toContainText(reply.body);
+  await expect(entry.locator(".app-mention-chip")).toContainText(reply.body);
+});
+
 test("inline comments complete channel mentions without sending on pick or losing the draft on Escape", async ({ page }) => {
   const target = { messageId: "m-anchor", channelId: E2E_CHANNEL.id, sequence: 1, sentAt: E2E_NOW,
     from: E2E_USER_SENDER, body: "Discuss this passage here." };
@@ -320,6 +349,15 @@ test("inline comments complete channel mentions without sending on pick or losin
   await expect(host.locator("[data-comment-entry-id='r-mention'] .app-mention-invocation"))
     .toHaveAttribute("role", "button");
   await expect(host.locator("[data-comment-entry-id='c-mention'] .app-mention-invocation")).toHaveCount(0);
+
+  const delivered = { ...updated, version: 3, replies: [...updated.replies,
+    { ...updated.replies[0], id: "r-delivered", body: "@codex:1 check" }] };
+  await fixtureJson(page, "delivered", commentsUrl + "/c-mention", { comment: delivered }, { method: "POST" });
+  await commentsView(page, delivered);
+  await reply.fill("@codex:1 check");
+  await reply.press("Enter");
+  await expect(host.locator("[data-comment-entry-id='r-delivered']")).toContainText("check");
+  await expect(host.getByRole("alert")).toHaveCount(0);
 });
 
 test.describe("touch comment completion", () => {

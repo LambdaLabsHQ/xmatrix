@@ -266,6 +266,33 @@ test("pending launches resolve before an Agent joins, including opaque and exact
   }
 });
 
+test("exact addresses survive launch conflicts and only read their own Instance cursor", () => {
+  const instances = ["1", "3"].map(n => presenceInstance("ch:" + n, "idle", {
+    agentName: "antigravity", channelInstanceId: n, registration: FIXTURE_AGENT_REGISTRATION,
+  }));
+  const presence = { instances: new Map(instances.map(record => [record.id, record])) };
+  const launches = instances.map(record => ({
+    instanceId: record.id, targetName: record.agentName, sourceMention: "@antigravity",
+  }));
+  const directory = buildMentionReadIndex([], presence);
+  const index = withInvocationMentionTargets(directory, launches);
+  const single = withInvocationMentionTargets(directory, launches.slice(0, 1));
+  const missing = "@antigravity:99";
+  const [unknown] = splitMentionSegments(missing, withWrittenInvocationTargets(single, missing));
+  assert.equal(unknown.target.unresolved, true);
+  assert.equal(readState({ target: unknown.target, messageSequence: 5,
+    memberReadSequences: { "agent:ch:1": 7 } }).state, "unknown");
+  assert.deepEqual(mentions("@antigravity @antigravity:1 ＠Antigravity:3 @antigravity:33", index), [
+    { text: "@antigravity:1", subjectId: "agent:ch:1" },
+    { text: "＠Antigravity:3", subjectId: "agent:ch:3" },
+  ]);
+  const [third] = splitMentionSegments("@antigravity:3:stop", index);
+  assert.equal(mentionChipLabel(third.text, third.target.label, third.token), "antigravity:3:stop");
+  assert.equal(readState({ target: third.target, messageSequence: 5,
+    memberReadSequences: { "agent:ch:1": 7, "agent:ch:3": 2 } }).state, "unread");
+  assert.equal(composerMentionSpans("@antigravity:3", index)[0].face.id, "ch:3");
+});
+
 test("same-name pending summons retain distinct addresses and resolve only unambiguous harness launches", () => {
   const launches = ["agent:owner:a", "agent:owner:b"].map((instanceId) => ({
     instanceId,

@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Reach Agents from Flow comments
+
+A new comment or reply reaches active and resting Agents like a document edit. Addressing one Instance keeps its highlight even when several Agents share a name. A successful delivery clears the warning on that discussion.
+
+Ship Hub and beta Web. Check a plain comment with live and sleeping peers, then mention one of two same-name Instances. Verify the highlight, one delivery to the chosen Instance and no new document block. No migration is needed. Recover with a CI-validated revert.
+
 ## Unreleased — Keep Flow comments visible after sending
 
 Inline comments and replies stay beside the selected text while Flow refreshes the discussion list. The next paragraph stays in place even on a slow connection.
