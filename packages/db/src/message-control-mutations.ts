@@ -1023,7 +1023,9 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
         position: storedPosition ?? defaultMessagePosition(sequence),
         legacySequence: sequence,
         blockKind: messageKind === "xmatrix.message.text" ? "prose" : messageKind,
-        body: typeof input.attentionBody === "string" ? input.attentionBody : "",
+        // Older repository callers supplied only the attention text.
+        body: input.prepared.document?.body ?? input.attentionBody ?? "",
+        metadata: input.prepared.document?.metadata,
         entityVersion: 1,
         authorKind: senderKind as "user" | "agent" | "app" | "system",
         authorId: senderId,
