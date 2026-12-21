@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { Node as DocNode } from "prosemirror-model";
 import { Decoration, type EditorView } from "prosemirror-view";
@@ -12,7 +12,7 @@ import {
   mapsEqualNumbers,
   type InlineCommentAnchorAlignment,
 } from "./inline-comment-anchor-layout";
-import { editableMarkdownOf, proseMirrorPosOfMarkdownOffset } from "./live-block-editor-helpers";
+import { createCommentSource, type CommentSource } from "./live-block-comment-source";
 import {
   measureProseMirrorInlineCommentLayout,
   observeProseMirrorCommentLayout,
@@ -38,6 +38,18 @@ interface CommentDecorationCache {
   decorations: Decoration[];
 }
 
+function resolveCommentRange(
+  source: CommentSource, anchor: ReductionAnchorReference,
+  tracker?: Map<string, TrackedCommentAnchorState>, previousBody?: string,
+) {
+  const { body } = source;
+  const { commentMessageId: id, quote, range } = anchor;
+  const resolved = tracker
+    ? advanceTrackedCommentAnchorRange(tracker, { id, body, quote, range, previousBody })
+    : findAnchorQuoteRange(body, quote, range);
+  return resolved && source.editorRange(resolved);
+}
+
 /**
  * Decorations for the always-visible embedded comment slots of one document.
  *
@@ -53,28 +65,15 @@ export function liveBlockCommentDecorationList(
   visualLinePosById?: ReadonlyMap<string, number>,
   anchorTracker?: Map<string, TrackedCommentAnchorState>,
   previousBody?: string,
+  commentSource = createCommentSource(),
 ): Decoration[] {
   if (mounts.length === 0) return [];
   if (cache.current?.doc === doc) return cache.current.decorations.slice();
-  const body = editableMarkdownOf(doc);
+  const source = commentSource(doc);
   const decorations: Decoration[] = [];
   for (const { anchor, element } of mounts) {
     const isDraft = anchor.commentMessageId === "__draft__";
-    const range = anchorTracker
-      ? advanceTrackedCommentAnchorRange(anchorTracker, {
-          id: anchor.commentMessageId,
-          body,
-          quote: anchor.quote,
-          range: anchor.range,
-          previousBody,
-        })
-      : findAnchorQuoteRange(body, anchor.quote, anchor.range);
-    const pmRange = range
-      ? {
-          from: proseMirrorPosOfMarkdownOffset(doc, range.start, body),
-          to: proseMirrorPosOfMarkdownOffset(doc, range.end, body),
-        }
-      : null;
+    const pmRange = resolveCommentRange(source, anchor, anchorTracker, previousBody);
     const placement = resolveProseMirrorInlineCommentPlacement(
       doc,
       pmRange,
@@ -120,7 +119,9 @@ export function useLiveBlockComments(
     | ((ids: readonly string[], alignments?: ReadonlyMap<string, InlineCommentAnchorAlignment>) => ReactNode)
     | undefined,
   previousBody?: string,
+  sourceBody?: string,
 ) {
+  const commentSource = useMemo(() => createCommentSource(sourceBody), [sourceBody]);
   const [mounts, setMounts] = useState<readonly CommentMount[]>([]);
   const [alignments, setAlignments] = useState<ReadonlyMap<string, InlineCommentAnchorAlignment>>(
     () => new Map(),
@@ -144,23 +145,11 @@ export function useLiveBlockComments(
     pendingMeasureAfterImeRef.current = false;
 
     const doc = activeView.state.doc;
-    const body = editableMarkdownOf(doc);
+    const source = commentSource(doc);
     const targets: ProseMirrorCommentMeasurementTarget[] = currentMounts.map(({ anchor, element }) => ({
       id: anchor.commentMessageId,
       element,
-      resolveRange: () => {
-        const range = advanceTrackedCommentAnchorRange(anchorTrackerRef.current, {
-          id: anchor.commentMessageId,
-          body,
-          quote: anchor.quote,
-          range: anchor.range,
-          previousBody: previousBodyRef.current,
-        });
-        if (!range) return null;
-        const from = proseMirrorPosOfMarkdownOffset(doc, range.start, body);
-        const to = proseMirrorPosOfMarkdownOffset(doc, range.end, body);
-        return from < to && to <= doc.content.size ? { from, to } : null;
-      },
+      resolveRange: () => resolveCommentRange(source, anchor, anchorTrackerRef.current, previousBodyRef.current),
     }));
 
     const measured = measureProseMirrorInlineCommentLayout(activeView, targets);
@@ -178,7 +167,7 @@ export function useLiveBlockComments(
       activeView.setProps({});
     }
     setAlignments((prev) => (mapsEqualAlignments(prev, measured.alignments) ? prev : measured.alignments));
-  }, []);
+  }, [commentSource]);
 
   const notifyDocChanged = useCallback(
     (activeView: EditorView) => {
@@ -248,11 +237,13 @@ export function useLiveBlockComments(
         visualLinePosRef.current,
         anchorTrackerRef.current,
         previousBodyRef.current,
+        commentSource,
       ),
-    [],
+    [commentSource],
   );
 
   return {
+    commentSource,
     decorationsFor,
     notifyDocChanged,
     portals: renderSlot && mounts.map(({ anchor, element }) =>

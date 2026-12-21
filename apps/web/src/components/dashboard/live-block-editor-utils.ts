@@ -189,7 +189,10 @@ export function docHasTable(doc: DocNode): boolean {
 }
 
 function parseInitialDocUncached(initialBody: string): DocNode {
-  const doc = markdownToPageDoc(initialBody);
+  return restoreEditorTail(initialBody, markdownToPageDoc(initialBody));
+}
+
+export function restoreEditorTail(initialBody: string, doc: DocNode): DocNode {
   if (initialBody.endsWith("\n\n") && doc.lastChild && doc.lastChild.content.size > 0) {
     const state = EditorState.create({ schema: pageSchema, doc });
     return state.apply(state.tr.insert(doc.content.size, pageSchema.nodes.paragraph.create())).doc;

@@ -1,9 +1,10 @@
 import { trimAsciiSpacesEnd, trimTrailingNewlines } from "@xmatrix/core-mbt";
 import { gfmToMarkdown } from "mdast-util-gfm";
 import { toMarkdown } from "mdast-util-to-markdown";
+import { decodeString } from "micromark-util-decode-string";
 import { diffIndices } from "node-diff3";
 import { Fragment, Schema, type Mark, type Node as DocNode } from "prosemirror-model";
-import { markdownToPageJson, type MdNodeLike } from "./page-document-ast.js";
+import { markdownToPageJson } from "./page-document-ast.js";
 import { pageBlocks } from "./page-markdown.js";
 
 export * from "./page-blame.js";
@@ -134,62 +135,86 @@ function cellDom(node: DocNode): Record<string, string> {
   return node.attrs.align ? { style: `text-align: ${node.attrs.align}` } : {};
 }
 
-/**
- * Where in the markdown each inline position of the document being parsed came from, in the order the parse
- * meets them, while `markdownToPageDocSources` collects them; null otherwise.
- */
-let sourcing: number[] | null = null;
-
-/** `text`, as the document holds it, came from `node`'s markdown: each character from where it stands there. */
-function sourceText(markdown: string, node: MdNodeLike, text: string, fenced = false) {
-  if (!sourcing || !text) return;
-  let from = node.position?.start?.offset ?? 0;
-  const end = node.position?.end?.offset ?? from;
-  // A fenced block's text starts on the line after its fence.
-  if (fenced && /^ {0,3}(?:`{3,}|~{3,})/u.test(markdown.slice(from, end))) from = markdown.indexOf("\n", from) + 1 || end;
-  // Escapes, entities and markers stand between the characters: each is matched to the next one like it.
-  let at = from;
-  for (const char of text) {
-    const found = markdown.indexOf(char, at);
-    const here = found >= 0 && found < end ? found : at;
-    for (let unit = 0; unit < char.length; unit++) sourcing.push(Math.min(here + unit, Math.max(end - 1, from)));
-    if (found >= 0 && found < end) at = found + char.length;
+/** The parser consumes LF. Map its boundaries back to the original UTF-16 input. */
+function originalOffsets(markdown: string) {
+  if (!markdown.includes("\r\n")) return (offset: number) => offset;
+  const offsets = new Int32Array(markdown.length + 1);
+  let next = 0;
+  for (let i = 0; i <= markdown.length; i++) {
+    offsets[next++] = i;
+    if (markdown[i] === "\r" && markdown[i + 1] === "\n") i++;
   }
-}
-
-/** An inline node the document holds whole (an image, a break): it came from where it starts. */
-function sourceAtom(node: MdNodeLike) {
-  sourcing?.push(node.position?.start?.offset ?? 0);
+  return (offset: number) => offsets[offset] ?? -1;
 }
 
 /**
- * The document a page's markdown describes, with where each of its inline positions came from in the
- * markdown (`sources[pos]`, -1 where the position holds no text), so what is known about the markdown's
- * characters, such as who wrote them (page-blame.ts), can be drawn on the document.
+ * Each inline position owns a half-open span in the original Markdown.
+ * A decoded character reference or an inline atom can cover several units.
+ * Structural positions have no source (-1). The same map drives blame and
+ * both directions of editor comment selections.
  */
-export function markdownToPageDocSources(markdown: string): { doc: DocNode; sources: Int32Array } {
-  const collected: number[] = [];
-  sourcing = collected;
-  let doc: DocNode;
-  try {
-    doc = markdownToPageDoc(markdown);
-  } finally {
-    sourcing = null;
-  }
+export function markdownToPageDocSources(markdown: string) {
+  const original = originalOffsets(markdown);
+  const spans: number[] = [];
+  const reference = /&(?:#(?:[xX][0-9a-fA-F]{1,6}|\d{1,7})|[a-zA-Z0-9]{1,31});/y;
+  const json = markdownToPageJson(markdown, {
+    onSourceAtom(node) {
+      const from = node.position?.start?.offset ?? 0;
+      spans.push(from, node.position?.end?.offset ?? from);
+    },
+    onSourceText(source, node, text, fenced) {
+      let at = node.position?.start?.offset ?? 0;
+      const end = node.position?.end?.offset ?? at;
+      if (fenced && /^ {0,3}(?:`{3,}|~{3,})/u.test(source.slice(at, end))) at = source.indexOf("\n", at) + 1 || end;
+      if (node.type === "inlineCode") {
+        while (at < end && source[at] === "`") at++;
+        // CommonMark strips one padding space on both sides of nonblank code.
+        const last = source.slice(at, end).replace(/`+$/u, "");
+        if (last.length === text.length + 2 && /^[ \n]/u.test(last) && /[ \n]$/u.test(last)) at++;
+      }
+      for (let i = 0; i < text.length; i++) {
+        if (node.type === "text" && source[at] === "&") {
+          reference.lastIndex = at;
+          const raw = reference.exec(source)?.[0];
+          if (raw && at + raw.length <= end) {
+            const decoded = decodeString(raw);
+            if (decoded !== raw && text.startsWith(decoded, i)) {
+              for (let unit = 0; unit < decoded.length; unit++) spans.push(at, at + raw.length);
+              i += decoded.length - 1;
+              at += raw.length;
+              continue;
+            }
+          }
+        }
+        // Mark delimiters, escapes and continuation prefixes have no glyph.
+        while (at < end && source[at] !== text[i]) at++;
+        if (at === end) spans.push(-1, -1);
+        else {
+          spans.push(at, at + 1);
+          at++;
+        }
+      }
+    },
+  });
+  const doc = pageSchema.nodeFromJSON(json);
   const sources = new Int32Array(doc.content.size + 1).fill(-1);
+  const ends = new Int32Array(sources.length).fill(-1);
   let next = 0;
   doc.descendants((node, pos) => {
-    if (node.isText) for (let at = 0; at < node.text!.length; at++) sources[pos + at] = collected[next++] ?? -1;
-    else if (node.isInline) sources[pos] = collected[next++] ?? -1;
+    if (node.isInline) {
+      for (let at = pos; at < pos + node.nodeSize && next < spans.length; at++) {
+        sources[at] = original(spans[next++]!);
+        ends[at] = original(spans[next++]!);
+      }
+    }
     return true;
   });
-  return { doc, sources };
+  return { doc, sources, ends };
 }
 
 /** The document a page's markdown describes. */
 export function markdownToPageDoc(markdown: string): DocNode {
-  const json = markdownToPageJson(markdown, sourcing ? { onSourceText: sourceText, onSourceAtom: sourceAtom } : {});
-  return pageSchema.nodeFromJSON(json);
+  return pageSchema.nodeFromJSON(markdownToPageJson(markdown));
 }
 
 function isEmptyParagraphNode(node: DocNode): boolean {

@@ -511,6 +511,39 @@ test("inline comment Resolve sends crystallization to the original channel after
   await expect(card).toHaveCount(0);
 });
 
+test("comments use the selected occurrence in the original Markdown after compact tables", async ({ page }) => {
+  // Serializing these two tables adds 12 spaces. A shifted range would
+  // silently pass even the Hub's exact quote check on the second occurrence.
+  const table = "| A | B | C |\n|---|---|---|\n| 1 | 2 | 3 |";
+  const quote = "Example 续费";
+  const body = [table, table, `**建议 ${quote} 或${quote}。**`].join("\n\n");
+  const message = { messageId: "m-compact", channelId: E2E_CHANNEL.id, sequence: 1, sentAt: E2E_NOW, from: E2E_USER_SENDER, body };
+  await openGeneralChannelWithHistory(page, E2E_CHANNEL, [message]);
+  const host = page.locator("[data-message-body='m-compact']");
+  const start = body.indexOf(quote);
+  const saved = discussion("c-compact", message.messageId, start, quote, "Which one?");
+  await fixtureJson(page, "compact-comment", commentsUrl, { comment: saved }, { method: "POST" });
+  await host.locator("strong").click();
+  const editor = host.locator("[data-live-block-editor]");
+  await expect(editor).toBeFocused();
+  await dragSelectSnippet(editor.locator("strong"), quote);
+  await page.getByTestId("live-block-selection-menu").getByRole("button", { name: "评论" }).click();
+  const draft = host.getByTestId("reduction-request-composer").locator("textarea");
+  await expect(draft).toBeFocused();
+  const highlight = host.locator("strong [data-reduction-anchor], [data-reduction-anchor] strong");
+  await expect(highlight).toHaveText(quote);
+  await commentsView(page, saved);
+  await draft.fill("Which one?");
+  await draft.press("Enter");
+  await expect(host.locator("[data-comment-card-id='c-compact']")).toBeVisible();
+  expect(await fixtureRequestBodies(page, "compact-comment")).toEqual([{
+    startBlockId: message.messageId, startCharOffset: start, endBlockId: message.messageId, endCharOffset: start + quote.length,
+    quote, body: "Which one?",
+  }]);
+  await expect(highlight).toHaveText(quote);
+  expect(await highlight.evaluate(el => el.previousSibling?.textContent)).toBe("建议 ");
+});
+
 test("the formatting toolbar comments on a single closing quote in a heading", async ({ page }) => {
   const body = "前文“引用”\n\n## “美学”";
   const message = { messageId: "m-heading", channelId: E2E_CHANNEL.id, sequence: 1, sentAt: E2E_NOW, from: E2E_USER_SENDER, body };

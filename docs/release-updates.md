@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Keep Flow comments on the selected text
+
+Selecting a passage after a compact Markdown table now puts the comment on the occurrence you highlighted, even when the same words appear again nearby.
+
+Ship Web. Check the submitted offsets and the saved highlight after two tables, including repeated text and single-character cells. The Hub continues to reject changed passages. No migration is needed. Recover with a CI-validated Web revert.
+
 ## Unreleased — Keep the first click and the next keystroke in place
 
 A Flow opens with the same space below its last line that you see after it loads. You can start selecting or typing immediately. An editor loading at the end of the Flow leaves your selection in a Memory page or rename field intact. Images keep their preview through saving, and copies with different filenames open separately.
