@@ -7,6 +7,7 @@ import {
   copySelectedDocumentMediaInTx,
   moveDocumentCommentsInTx, lockFlowCommentAnchorsInTx, moveFlowCommentAnchorInTx,
   readSpaceCommandReplay,
+  retryTransactionBeforeCommit,
   storeSpaceCommandReplay,
   type AuthorityDatabase,
   type PagePrincipal,
@@ -406,6 +407,7 @@ async function runUnifiedTransactionCore(
       const host = placements[0];
       if (!loadedFlow && host) loadedFlow = await loadFlowSnapshot(env, hostChannelId, actor.principal, host);
 
+      const initialLoadedFlow = loadedFlow;
       const messagesRepo = new PostgresMessageRepository(db);
       const pageRepo = new PostgresPageRepository(db, pageRepositoryOptions(env));
 
@@ -418,9 +420,14 @@ async function runUnifiedTransactionCore(
         committedPages: { readonly spaceId: string; readonly pageId: string }[];
       }
 
-      const effects: PostCommitEffects = { committedPages: [] };
+      let effects: PostCommitEffects = { committedPages: [] };
 
-      const txResponse = await db.transaction(
+      // XMATRIX-HUB-J8: the whole document transaction is database-only until
+      // COMMIT. A pre-COMMIT 08006 (or 55P03 lock deadline) released no work
+      // and can replay once on a fresh session; effects belong to the attempt
+      // that commits, so every attempt starts with an empty list.
+      const txResponse = await retryTransactionBeforeCommit(
+        db,
         {
           requestId,
           operation: "document.transaction",
@@ -431,6 +438,7 @@ async function runUnifiedTransactionCore(
           },
         },
         async (tx) => {
+          effects = { committedPages: [] };
           const replay = await readSpaceCommandReplay(
             tx,
             "document_transaction_replay_read_v1",
@@ -464,7 +472,10 @@ async function runUnifiedTransactionCore(
           }
 
           // Selection reads may prefetch older rows. A Yjs receipt must describe
-          // exactly the ticketed sections, never a larger history page.
+          // exactly the ticketed sections, never a larger history page. Reset the
+          // preloaded snapshot on every attempt so a pre-COMMIT replay projects
+          // the same window once.
+          loadedFlow = initialLoadedFlow;
           const sessionToken = input.session && spans[0]?.span.windowToken;
           if (loadedFlow && sessionToken) {
             const aligned = alignDocumentWindowToToken(loadedFlow.window, sessionToken);
