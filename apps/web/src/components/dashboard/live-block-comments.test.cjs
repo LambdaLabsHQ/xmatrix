@@ -493,3 +493,34 @@ test("a durable highlight never searches the text when its revision is stale", (
   assert.equal(highlight, undefined);
   assert.ok(widget);
 });
+
+test("Flow and Memory share identical inline highlight, table-row, visual-line split, and detached fallback placements", () => {
+  const { EditorState } = require("prosemirror-state");
+  const Y = require("yjs");
+  const { buildPageInlineCommentDecorations } = require("../pages/page-inline-comments.tsx");
+  const md = "| A | B |\n|---|---|\n| row1 | **JetBrains 续费** |\n\nFirst paragraph with **target** word and trailing text.";
+  const doc = markdownToPageDoc(md);
+  const body = editableMarkdownOf(doc);
+  const cellRange = { start: body.indexOf("JetBrains 续费"), end: body.indexOf("JetBrains 续费") + "JetBrains 续费".length };
+  const proseRange = { start: body.indexOf("target"), end: body.indexOf("target") + "target".length };
+
+  const flowCell = buildCommentDecorations(doc, { commentMessageId: "c-cell", quote: "JetBrains 续费", range: cellRange });
+  const flowProse = buildCommentDecorations(doc, { commentMessageId: "c-prose", quote: "target", range: proseRange }, new Map([["c-prose", flowCell.widget ? doc.content.size - 10 : 0]]));
+  const flowDetached = buildCommentDecorations(doc, { commentMessageId: "c-det", quote: "target", detached: true });
+
+  const state = EditorState.create({ doc });
+  const fragment = new Y.Doc().getXmlFragment("prosemirror");
+  const memDecs = (entry, lineMap = new Map()) => {
+    const found = buildPageInlineCommentDecorations(state, fragment, [{ entry, element: { nodeType: 1 } }], null, lineMap).find();
+    return { highlight: found.find((d) => d.from < d.to), widget: found.find((d) => d.from === d.to) };
+  };
+  const memCell = memDecs({ id: "c-cell", key: "c-cell", isDraft: false, blockId: "", quote: "JetBrains 续费", anchor: { quote: "JetBrains 续费", range: cellRange } });
+  const memProse = memDecs({ id: "c-prose", key: "c-prose", isDraft: false, blockId: "", quote: "target", anchor: { quote: "target", range: proseRange } }, new Map([["c-prose", doc.content.size - 10]]));
+  const memDetached = memDecs({ id: "c-det", key: "c-det", isDraft: false, blockId: "", quote: "target", anchor: { quote: "target", passage: { kind: "detached" } } });
+
+  assert.deepEqual([flowCell.highlight.from, flowCell.highlight.to, flowCell.widget.from], [memCell.highlight.from, memCell.highlight.to, memCell.widget.from]);
+  assert.deepEqual([flowProse.highlight.from, flowProse.highlight.to, flowProse.widget.from], [memProse.highlight.from, memProse.highlight.to, memProse.widget.from]);
+  assert.equal(flowDetached.highlight, undefined);
+  assert.equal(memDetached.highlight, undefined);
+  assert.equal(flowDetached.widget.from, memDetached.widget.from);
+});
