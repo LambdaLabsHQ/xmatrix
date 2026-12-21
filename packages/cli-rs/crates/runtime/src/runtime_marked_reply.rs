@@ -2164,19 +2164,17 @@ mod tests {
         assert_eq!(requests[4].2["text"], "Revised");
     }
 
-    #[tokio::test]
-    async fn refused_document_read_cannot_patch_from_the_cached_body() {
-        let channel = "82333333-3333-4333-8333-333333333334";
+    async fn assert_explicit_write_refused_on_missing_read(channel: &'static str, marker: &str) {
         let (relay, requests, server) = spawn_mock_document_hub(3, channel, Some(1)).await;
         let agent = mock_serialized_agent("unavailable:1");
         let mut reporter = crate::runtime_live_output::Reporter::new(channel);
         let first = parse_single_closed(&mut reporter, "⟦doc append⟧Cached⟦/doc⟧");
         let id = first.reply.message_id.clone();
-        let patch = parse_single_closed(
-            &mut reporter, "⟦doc patch:self⟧\n<<<\nCached\n===\nUnconfirmed\n>>>\n⟦/doc⟧",
-        );
-        deliver_test_replies(&relay, &agent, channel, [first, patch]).await;
+        let edit = parse_single_closed(&mut reporter, marker);
+        let turn = edit.turn.clone();
+        deliver_test_replies(&relay, &agent, channel, [first, edit]).await;
         assert!(take_receipts_and_refusal(channel).1);
+        assert_eq!(turn.target(), None);
         assert!(known_block_body(channel, &id).is_none());
         let last = parse_single_closed(&mut reporter, "⟦doc append⟧Separate⟦/doc⟧");
         deliver_test_replies(&relay, &agent, channel, [last]).await;
@@ -2186,6 +2184,14 @@ mod tests {
         assert_eq!(ops[1].0, "GET");
         assert!(ops[1].1.ends_with(&format!("/document?anchorBlockId={id}&focusBlockId={id}")));
         assert_eq!(ops[2].2["insertText"], "Separate");
+    }
+
+    #[tokio::test]
+    async fn refused_document_read_cannot_patch_from_the_cached_body() {
+        assert_explicit_write_refused_on_missing_read(
+            "82333333-3333-4333-8333-333333333334",
+            "⟦doc patch:self⟧\n<<<\nCached\n===\nUnconfirmed\n>>>\n⟦/doc⟧",
+        ).await;
     }
 
     #[tokio::test]
@@ -2234,23 +2240,10 @@ mod tests {
 
     #[tokio::test]
     async fn live_edit_missing_explicit_target_is_refused_without_posting_a_copy() {
-        let channel = "99999999-9999-4999-8999-999999999992";
-        let (relay, requests, server) = spawn_mock_document_hub(3, channel, Some(1)).await;
-        let agent = mock_serialized_agent("explicit:1");
-        let mut reporter = crate::runtime_live_output::Reporter::new(channel);
-        let first = parse_single_closed(&mut reporter, "⟦doc append⟧First⟦/doc⟧");
-        let edit = parse_single_closed(&mut reporter, "⟦doc edit:self⟧Revision⟦/doc⟧");
-        let turn = edit.turn.clone();
-        deliver_test_replies(&relay, &agent, channel, [first, edit]).await;
-        assert!(take_receipts_and_refusal(channel).1);
-        assert_eq!(turn.target(), None);
-        let last = parse_single_closed(&mut reporter, "⟦doc append⟧Separate⟦/doc⟧");
-        deliver_test_replies(&relay, &agent, channel, [last]).await;
-        server.await.unwrap();
-        let ops = requests.lock().unwrap();
-        assert_eq!(ops.len(), 3);
-        assert_eq!(ops[1].0, "GET");
-        assert_eq!(ops[2].2["insertText"], "Separate");
+        assert_explicit_write_refused_on_missing_read(
+            "99999999-9999-4999-8999-999999999992",
+            "⟦doc edit:self⟧Revision⟦/doc⟧",
+        ).await;
     }
 
     #[tokio::test]
