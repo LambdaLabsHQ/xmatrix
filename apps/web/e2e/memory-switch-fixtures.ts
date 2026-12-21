@@ -167,6 +167,9 @@ export async function recordSwitchTiming(page: Page) {
   await fixtureJson(page, "sample-timing", "**/api/xmatrix/observable/channel-switch-timing", null, { method: "POST", status: 204 });
 }
 
+// The operator reads up to 44 history entries per Channel. The catalog
+// count supplies a sequence head, not an independent pagination cursor.
+export const SAMPLE_TAIL_LIMIT = 44;
 export type SwitchShape = { count: number; lengths: number[] };
 
 export async function openWithPendingMemory(page: Page, shape?: SwitchShape, cold = false) {
@@ -178,7 +181,11 @@ export async function openWithPendingMemory(page: Page, shape?: SwitchShape, col
   const text = "Prewarmed release committee update.";
   const id = target.id;
   const history = {
-    channelId: id, hasMore: rows < head, historyHeadSequence: target.historyHeadSequence,
+    channelId: id,
+    // A short CLI result exhausted the sampled history even when sequence
+    // numbers have gaps. Only model another page on a capped tail.
+    hasMore: rows === SAMPLE_TAIL_LIMIT && rows < head,
+    historyHeadSequence: target.historyHeadSequence,
     contentAuthority: target.contentAuthority,
     messages: [
       ...Array.from({ length: rows - 2 }, (_, i) => ({
