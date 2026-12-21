@@ -464,9 +464,14 @@ test("post-commit skips Hub system-fact message kinds and reports real causes on
   assert.equal(reported[0].tags.operation, "post_commit.launch_dispatch");
 });
 
-test("XMATRIX-HUB-FY: stale or recalled invocation source during post-commit warns without Sentry or Channel failure notice", async (t) => {
-  const { MessageAuthorityError } = await import("@xmatrix/db");
-  for (const code of ["invocation_selection_stale", "invocation_source_unavailable"]) {
+test("XMATRIX-HUB-FY / XMATRIX-HUB-J3: stale or recalled invocation source during post-commit warns without Sentry or Channel failure notice", async (t) => {
+  const { MessageAuthorityError, RuntimeControlError } = await import("@xmatrix/db");
+  const failures = [
+    new MessageAuthorityError("invocation_selection_stale", 409, "Invocation source has changed"),
+    new MessageAuthorityError("invocation_source_unavailable", 409, "Invocation source is unavailable"),
+    new RuntimeControlError("invocation_source_unavailable", 409, "Source message changed or unavailable"),
+  ];
+  for (const failure of failures) {
     const envelopes = captureErrorReports(t);
     const notices = [];
     const logged = await capturingConsole(async () => {
@@ -474,15 +479,15 @@ test("XMATRIX-HUB-FY: stale or recalled invocation source during post-commit war
         env: {}, channelId: "channel", messageId: "m-stale",
         body: "@claude check this", actorUserId: "owner", senderKind: "user", senderId: "owner",
       }, {
-        registration: async () => { throw new MessageAuthorityError(code, 409, "Invocation source has changed"); },
+        registration: async () => { throw failure; },
       }, async value => { notices.push(value); });
       assert.equal(ok, false);
       await sendErrorReports();
     });
-    assert.equal(notices.length, 0, `${code} must not post a false failure notice to the Channel`);
-    assert.equal(logged.error.length, 0, `${code} must not log at error`);
-    assert.equal(logged.warn.length, 1, `${code} should log a bounded warning`);
-    assert.equal(exceptionEvents(envelopes).length, 0, `${code} must not report to Sentry`);
+    assert.equal(notices.length, 0, `${failure.code} must not post a false failure notice to the Channel`);
+    assert.equal(logged.error.length, 0, `${failure.code} must not log at error`);
+    assert.equal(logged.warn.length, 1, `${failure.code} should log a bounded warning`);
+    assert.equal(exceptionEvents(envelopes).length, 0, `${failure.code} must not report to Sentry`);
   }
 });
 

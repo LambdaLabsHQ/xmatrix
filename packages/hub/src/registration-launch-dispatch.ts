@@ -120,9 +120,11 @@ export async function executeRegistrationLaunchDispatch(input: {
       ...input, spaceId: placement.spaceId,
     })))) : undefined);
   timing.prepared(result.prepared.length);
+  const sourceBodyHash = result.rejected.length ? await digestCanonicalCloneCborV1(input.body) : undefined;
   if (result.rejected.length) {
     await new PostgresRuntimeRepository(input.database).recordRoutingRejections({
       channelId: input.channelId, sourceMessageId: input.sourceMessageId, actorUserId: input.actorUserId,
+      ...(sourceBodyHash ? { expectedBodyHash: sourceBodyHash } : {}),
       rejected: result.rejected.map(item => ({ sourceMention: item.sourceMention,
         // Keep the typed domain code so diagnose names the actual cause; only
         // an untyped value collapses to the generic rejection.
@@ -150,7 +152,7 @@ export async function executeRegistrationLaunchDispatch(input: {
     const quotaRetryId = !input.quotaRetry && item.code === "registration_quota_exhausted" && quotaTargets?.length
       ? await new PostgresQuotaRetryRepository(input.database, placement).offer({ channelId: input.channelId,
         actorUserId: input.actorUserId, sourceMessageId: input.sourceMessageId, sourceMention: item.sourceMention,
-        sourceBodyHash: await digestCanonicalCloneCborV1(input.body),
+        sourceBodyHash: sourceBodyHash ?? await digestCanonicalCloneCborV1(input.body),
         selectionIndex: item.selectionIndex, registrations: quotaTargets, refusedThrough,
         verifyForMs: QUOTA_VERIFY_WINDOW_MS }) : undefined;
     if (quotaRetryId && quotaTargets?.length && input.env) {

@@ -432,7 +432,7 @@ integration("routing preflight outcomes are queryable without Runs and fence cha
     await session.transaction({ requestId: 'preflight-source-edited', operation: 'test.preflight' }, tx => tx.query({
       name: 'preflight_source_edited', text: "UPDATE data.messages SET edited_at=clock_timestamp() WHERE message_id=$1", values: [sourceMessageId], maxRows: 0 }));
     assert.deepEqual((await repo.queryAgentLaunches(query)).rejections, []);
-    await assert.rejects(repo.recordRoutingRejections(input), error => error.code === 'conflict');
+    await assert.rejects(repo.recordRoutingRejections(input), error => error.code === 'invocation_source_unavailable');
 
     // A committed edit (v2+) records and queries its own rejections, replacing
     // stale v1 outcomes, and hides them again once a newer edit (v3) lands.
@@ -442,7 +442,11 @@ integration("routing preflight outcomes are queryable without Runs and fence cha
       text: "UPDATE data.messages SET body_hash=$1,entity_version=2,invocation_input_version=2,edited_at=clock_timestamp() WHERE message_id=$2",
       values: [editedBodyHash, sourceMessageId], maxRows: 0,
     }));
-    const v2Input = { ...input, rejected: [{ sourceMention: '@auto machine:missing', code: 'registration_daemon_offline' }] };
+    await assert.rejects(
+      repo.recordRoutingRejections({ ...input, expectedBodyHash: bodyHash }),
+      error => error.code === 'invocation_source_unavailable',
+    );
+    const v2Input = { ...input, expectedBodyHash: editedBodyHash, rejected: [{ sourceMention: '@auto machine:missing', code: 'registration_daemon_offline' }] };
     const v2Recorded = await repo.recordRoutingRejections(v2Input);
     assert.equal(v2Recorded.reused, undefined);
     assert.equal((await repo.recordRoutingRejections(v2Input)).reused, true);

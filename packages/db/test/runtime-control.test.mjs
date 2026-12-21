@@ -803,7 +803,10 @@ test(`routing rejection ${rejectionCode} binds publication, replays once, and ne
   assert.equal(db.calls.filter(call => call.name === 'runtime_replay_upsert_v1').length, 1);
   assert.equal(db.calls.some(call => call.name?.includes('run_create')), false);
   published = false;
-  await assert.rejects(() => repository.recordRoutingRejections(input), /Source message changed/);
+  await assert.rejects(
+    () => repository.recordRoutingRejections(input),
+    error => error.code === 'invocation_source_unavailable' && /Source message changed/.test(error.message),
+  );
   published = true; allowed = false;
   await assert.rejects(() => repository.recordRoutingRejections(input));
   assert.equal(db.calls.filter(call => call.name === 'runtime_replay_upsert_v1').length, 1);
