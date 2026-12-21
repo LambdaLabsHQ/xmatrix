@@ -312,12 +312,14 @@ integration(
       // 2) Cross-source (Flow <-> Restricted Memory Page) comments enforce dual-reader permissions
       //    and never leak restricted Page text into data.messages.annotations_json.
       const pageRepo = new PostgresPageRepository(f.session);
+      const initialPrefix = "# Secret Design\n\n|A|B|\n|---|---|\n|x|y|\n\n";
+      const revisedPrefix = "# Secret Design\n\n| A | B |\n| --- | --- |\n| x | y |\n\nMore ";
       const secretPage = await pageRepo.create({
         requestId: randomUUID(),
         spaceId,
         principal: { kind: "user", id: ownerId, label: "Owner" },
         title: "Secret Design",
-        body: "# Secret Design\n\nConfidentialBravo",
+        body: initialPrefix + "ConfidentialBravo",
         accessMode: "restricted",
       });
       const crossChannel = `cross-${randomUUID().slice(0, 8)}`;
@@ -351,8 +353,8 @@ integration(
             {
               source: { kind: "page", spaceId, pageId: secretPage.page.pageId },
               expectedRevision: secretPage.page.headRevision,
-              startCharOffset: 17,
-              endCharOffset: 34,
+              startCharOffset: initialPrefix.length,
+              endCharOffset: initialPrefix.length + "ConfidentialBravo".length,
               quote: "ConfidentialBravo",
               placement: { blockId: "xc-1", tokenStart },
             },
@@ -364,7 +366,7 @@ integration(
 
       const pageKey = { spaceId, principal: { kind: "user", id: ownerId, label: "Owner" }, pageId: secretPage.page.pageId };
       const revised = await pageRepo.edit({ ...pageKey, requestId: randomUUID(), baseRevision: secretPage.page.headRevision,
-        body: "# Secret Design\n\nMore ConfidentialBravo" });
+        body: revisedPrefix + "ConfidentialBravo" });
       await channelMessageCommand(env, crossChannel, "edit-message", {
         commandId: randomUUID(), messageId: "xc-1", channelId: crossChannel, body: "New " + c1Body, baseBody: c1Body,
         principal: ownerCrossActor.principal, skipYjsSync: true,
@@ -380,7 +382,8 @@ integration(
       const [flowAfter, pageAfter] = ownerVisible[0].sourceSpans;
       assert.equal(flowAfter.startCharOffset, 4);
       assert.equal(pageAfter.expectedRevision, revised.page.headRevision);
-      assert.equal(pageAfter.startCharOffset, 22);
+      assert.equal(pageAfter.startCharOffset, revisedPrefix.length);
+      assert.equal(pageAfter.quote, "ConfidentialBravo");
       assert.equal(pageAfter.placement.tokenStart, tokenStart + 4);
       assert.equal(pageAfter.passage.relative.epoch, createdCross.sourceSpans[1].passage.relative.epoch);
       const outsiderVisible = await commentsStore.listAuthorizedCrossSourceDocumentComments(env, {

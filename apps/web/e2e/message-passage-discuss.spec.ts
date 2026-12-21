@@ -4,7 +4,7 @@ import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
 import { expectPaperSendButton } from "./comment-actions";
 import { CREATED_CHANNEL_ID, fixtureChannelCreate, fixtureJson, fixtureRequestBodies, fixtureRequests, fixtureRule, releaseFixture } from "./in-page-api-fixtures";
-import { draftValue, expectDraft } from "./composer-draft";
+import { expectDraft } from "./composer-draft";
 
 test.use(E2E_DESKTOP_CONTEXT);
 
@@ -187,6 +187,9 @@ test("Chinese IME composition commits cleanly in the live document editor", asyn
   };
   await openGeneralChannelWithHistory(page, E2E_CHANNEL, [message]);
 
+  await fixtureJson(page, "ime-commit", `**/api/xmatrix/channels/${E2E_CHANNEL.id}/messages`, {
+    message: { ...message, messageId: "m-ime-saved", sequence: 2, body: "你好" },
+  }, { method: "POST" });
   await expect(page.locator("[data-message-body='m-ime']")).toBeVisible();
   await page.locator(".app-message-timeline [data-testid='document-tail-trigger']").click();
   const editor = page.locator('[data-live-block-editor="insert"]').first();
@@ -203,9 +206,15 @@ test("Chinese IME composition commits cleanly in the live document editor", asyn
     nativeVirtualKeyCode: 229,
   });
   await cdp.send("Input.imeSetComposition", { text: "nihao", selectionStart: 5, selectionEnd: 5 });
+  expect(await fixtureRequestBodies(page, "ime-commit")).toEqual([]);
   await cdp.send("Input.insertText", { text: "你好" });
 
-  await expect.poll(() => draftValue(editor)).toMatch(/你好$/u);
+  // Confirmation promotes the insert editor. Assert the committed request
+  // and the new block instead of racing the disappearing draft field.
+  await expect.poll(() => fixtureRequestBodies(page, "ime-commit")).toEqual([
+    expect.objectContaining({ body: "你好" }),
+  ]);
+  await expect(page.locator('[data-live-block-id="m-ime-saved"]')).toHaveText("你好");
 });
 
 const commentsUrl = `**/api/xmatrix/channels/${E2E_CHANNEL.id}/document/comments`;
