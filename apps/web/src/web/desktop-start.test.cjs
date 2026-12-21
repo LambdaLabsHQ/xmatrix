@@ -30,7 +30,7 @@ test("desktop-start inline <head> bundle stays compact without pulling protocol 
   assert.equal(text.includes("api-client"), false);
 });
 
-test("browser Web <head> bootstrap cascades get-session -> catalog + deep-linked /open and hands off once to React", async (t) => {
+async function bootstrap(t, stalled) {
   const prevWindow = globalThis.window;
   const prevDocument = globalThis.document;
   const prevFetch = globalThis.fetch;
@@ -55,6 +55,7 @@ test("browser Web <head> bootstrap cascades get-session -> catalog + deep-linked
   };
 
   const calls = [];
+  const started = Promise.withResolvers();
   const channelId = "11111111-2222-4333-8444-555555555555";
   const fetchMock = async (input, init = {}) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
@@ -74,6 +75,8 @@ test("browser Web <head> bootstrap cascades get-session -> catalog + deep-linked
         },
       );
     }
+    if (calls.length === 3) started.resolve();
+    if (stalled && calls.length <= 3) return stalled(url, init.signal);
     if (url.startsWith("/api/xmatrix/channels/page?")) {
       return new Response(
         JSON.stringify({
@@ -163,7 +166,7 @@ test("browser Web <head> bootstrap cascades get-session -> catalog + deep-linked
   require("./desktop-start.ts");
 
   // Allow Response.clone().json() stream reader to settle and dispatch catalog + /open.
-  await new Promise((resolve) => setTimeout(resolve, 15));
+  await started.promise;
 
   assert.equal(calls.length, 3, `expected get-session + catalog + /open in <head>, got ${JSON.stringify(calls)}`);
   assert.equal(calls[0].url, "https://beta.xmatrix.page/api/xmatrix/browser-auth/get-session");
@@ -176,6 +179,11 @@ test("browser Web <head> bootstrap cascades get-session -> catalog + deep-linked
     includeOpenBundle: true,
   });
 
+  return { calls, channelId };
+}
+
+test("browser Web <head> bootstrap cascades get-session -> catalog + deep-linked /open and hands off once to React", async (t) => {
+  const { calls, channelId } = await bootstrap(t);
   // React mounts later: takeResolvedPrestartedBrowserSession() must synchronously consume
   // the already-settled <head> get-session on Frame 0 with 0 extra fetches or StartupShell bounce.
   const { takeResolvedPrestartedBrowserSession, loadBetterAuthSession } = require("../lib/auth-client.ts");
@@ -199,3 +207,52 @@ test("browser Web <head> bootstrap cascades get-session -> catalog + deep-linked
   assert.equal("__xmatrixStartupChannelOpenRead" in globalThis.window, false);
   assert.equal(calls.length, 3, "fetchChannelHistory must reuse <head> /channels/open without a second fetch");
 });
+
+function mountWorkspace(channelId, signal) {
+  const { fetchChannelHistory } = require("../components/dashboard/workspace-admin-views.tsx");
+  const { fetchChannelCatalogPage, normalizeChannelCatalogQuery } = require("../components/dashboard/channel-catalog-query.ts");
+  return [
+    fetchChannelCatalogPage({ spaceId: "space-acme", token: "jwt-browser-42",
+      query: normalizeChannelCatalogQuery({ view: "flat" }), signal }),
+    fetchChannelHistory("jwt-browser-42", channelId, { limit: 40, includeOpenBundle: true, signal }),
+  ];
+}
+
+for (const stop of ["timeout", "cancel"]) {
+  test(`claimed startup reads stalled before headers and mid-body honor ${stop}`, async (t) => {
+    const deadlines = [];
+    t.mock.method(AbortSignal, "timeout", ms => {
+      const controller = new AbortController();
+      deadlines.push({ ms, controller });
+      return controller.signal;
+    });
+    const aborts = [];
+    const { calls, channelId } = await bootstrap(t, (url, signal) => {
+      const blocked = reject => signal.addEventListener("abort", () => {
+        aborts.push(url);
+        reject(signal.reason);
+      }, { once: true });
+      if (url.endsWith("/open")) return new Response(new ReadableStream({
+        start(body) { blocked(error => body.error(error)); },
+      }));
+      return new Promise((_, reject) => blocked(reject));
+    });
+    const caller = new AbortController();
+    const outcomes = Promise.allSettled(mountWorkspace(channelId, caller.signal));
+    if (stop === "cancel") caller.abort();
+    else for (const deadline of deadlines) {
+      if (deadline.ms <= 3500) deadline.controller.abort(new DOMException("stalled", "TimeoutError"));
+    }
+    await new Promise(setImmediate);
+    assert.equal(aborts.length, 2, "both workspace reads must release their stalled connection");
+    const result = await outcomes;
+    if (stop === "cancel") {
+      assert.deepEqual(result.map(r => r.reason?.name), ["AbortError", "AbortError"]);
+      assert.equal(calls.length, 3);
+    } else {
+      assert.equal(result[0].value?.catalogRevision, 7);
+      assert.equal(result[1].value?.contentRevision, 55);
+      assert.equal(calls.length, 5);
+    }
+  });
+}

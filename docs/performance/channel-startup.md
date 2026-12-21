@@ -32,7 +32,7 @@ error. App HTML preloads the workspace layout and its static imports alongside
 the entry script. Login, OAuth and public readers keep their own smaller graph.
 
 On a native app route (desktop, iOS, and Android), `src/web/desktop-start.ts`
-is bundled by `scripts/build-worker.mjs` into a tiny (< 2 KB) inline IIFE in
+is bundled by `scripts/build-worker.mjs` into a compact inline IIFE in
 `<head>` (free of `@xmatrix/protocol` and `api-client` imports) so it starts the
 usual `/api/xmatrix/native-session` read during HTML parse before React or the
 workspace chunks download. Once that response arrives, it clones the body to
@@ -46,6 +46,16 @@ deep-linked browser message routes overlap `loadTimeline()` with sign-in. The re
 can prepare the reading surface while sign-in is pending. ProseMirror decoration
 plugins load with the editor. History replay, onboarding and file previews
 load when requested.
+
+Both native and browser sessions can start the catalog and exact deep-link
+reads in the inline script. Each read gets 3.5 seconds from dispatch through the last
+response byte. Its completed response stays available for a single matching
+claim for up to 20 seconds from dispatch. Cancelling a claim cancels the
+read. A stalled speculative connection falls back to the normal reader.
+For admitted Hub reads the edge, direct and final Web hops each have the
+same 3.5-second deadline, subject to the caller's overall deadline. A
+stalled error body preserves the returned HTTP status. Commands retain
+their existing retry policy.
 
 The desktop launch frame and the live sidebar share their Flow pane geometry.
 The device sidebar width applies before first paint. A user-and-Space-scoped
@@ -221,7 +231,13 @@ including the first. The switch must report a hit with zero message wait.
 
 The same spec holds the foreground read while releasing a current batch
 after selection. The winning batch must supply a positive message arrival
-time no later than the visible frame. A separate race selects a Channel
+time no later than the visible frame. In the opposite order, the batch
+can already hold 20 current messages with older history remaining. When
+those rows fill the viewport while the full read is pending, the switch
+reports a preload and zero message wait. The warmup row target determines
+whether to fetch more. It cannot establish when the first rows arrived.
+
+A separate race selects a Channel
 with 18 messages and an Agent edit after the batch delivered the prose.
 Release the pending Memory bundle on pointer up. The first visible message
 must paint within 250 ms, with the linked section and edit card present
@@ -258,6 +274,10 @@ single checkpoint. Release comparisons show checkpoints alongside completions.
 A visit can produce both, so never sum them or use waits to qualify a percentile.
 Short abandoned visits, disabled diagnostics, and lost reports remain invisible.
 The daily alert and release check do not provide real-time paging.
+
+The startup missing-visible rate uses only starts that recorded messages
+as its denominator. A dash means that no such starts were observed. A
+list-only sample cannot establish how long it took to display the body.
 
 For each switch with `0 <= messagesMs <= visibleMs`, the report computes
 `visibleMs - messagesMs` before weighting percentiles. The per-switch replay
