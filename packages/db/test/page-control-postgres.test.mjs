@@ -1261,8 +1261,11 @@ integration("who wrote each piece of a page reads the same once kept, and a purg
     const expected = [["# Launch\n\nShip in ", 1], ["June", 2], [" with Secret plan.\n", 1], ["\nThen measure.\n", 3]];
     assert.deepEqual(await read(), expected, "derived from the bodies");
     assert.deepEqual(await kept(), [[1, true], [2, true], [3, true]], "each revision's blame is kept");
+    // Rewrite the oldest row last, as a re-derivation can do. Heap order is not revision order.
+    await client.query(`UPDATE data.page_revisions SET blame=blame
+      WHERE space_id=$1 AND page_id=$2 AND revision=1`, [ids.space, page.pageId]);
     const result = await pages.blame({ requestId: r(), ...base, pageId: page.pageId });
-    assert.deepEqual(result.revisions.map((revision) => [revision.revision, revision.authors[0].id]).sort(),
+    assert.deepEqual(result.revisions.map((revision) => [revision.revision, revision.authors[0].id]),
       [[1, ids.owner], [2, ids.owner], [3, ids.owner]], "with who wrote each revision it names");
     assert.deepEqual(await read(), expected, "read again from what was kept");
 
