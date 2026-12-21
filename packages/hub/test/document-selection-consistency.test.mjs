@@ -61,3 +61,15 @@ test("distant edits leave the selected middle intact regardless of document leng
     }
   }
 });
+
+test("a distinct surrounding paragraph identifies the surviving or replaced selection", () => {
+  const before = "alpha cat\n\nbeta cat";
+  for (const [after, change, expected] of [
+    ["alpha \n\nbeta cat", { from: 6, to: 9, insert: "" }, { start: 13, end: 16 }],
+    ["alpha cat\n\nbeta dog", { from: 16, to: 19, insert: "dog" }, { start: 16, end: 19 }],
+    ["alpha cat\n\nbeta ", { from: 16, to: 19, insert: "" }, null],
+  ]) {
+    for (const ops of [[], [change]]) assert.deepEqual(project(before, after, "cat", ops), expected);
+  }
+  assert.equal(project("cat cat", "cat", "cat", []), null);
+});

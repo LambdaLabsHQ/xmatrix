@@ -1,10 +1,10 @@
 # Release Updates
 
-## Unreleased — Unify Flow and Memory comment source mapping and inline layout
+## Unreleased — Keep highlights on the selected words in Flow and Memory
 
-Flow and Memory now share one Markdown source-map engine, one ProseMirror inline comment decoration and slot measurement hook, and one resize/table-scroll layout observer, cutting over 50% of production code across the client comment positioning and layout modules. Deleting or replacing a commented duplicate occurrence no longer jumps or resurrects onto another copy, and closing-mark boundaries (`**bold**`, links, compact tables) map identically across Flow and Memory.
+Discussions follow the occurrence you selected across edits to nearby paragraphs, including in long documents. Both editors highlight the full selection through bold text and table cells. If the selection is deleted, the discussion stays available without highlighting a different copy.
 
-Ship Web. Verify duplicate-word deletion/replacement, compact-table bold highlights, and Flow/Memory inline comment parity. No migration is needed. Recover with a CI-validated Web revert.
+Ship Hub and beta Web. Verify duplicate-word deletion and replacement, a compact table with bold text, and distant edits around an unchanged selection. No migration is needed. Recover with a CI-validated revert.
 
 ## Unreleased — Keep typing through the first Flow save
 
