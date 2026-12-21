@@ -22,7 +22,7 @@ import {
 import { PlugZap } from "lucide-react";
 import { useComposerCompletion } from "@/components/dashboard/composer-completion";
 import { openNativeAttachmentPanel } from "@/components/dashboard/composer-attachment-picker";
-import { keyEvent, type ComposerField } from "@/components/dashboard/composer-editor";
+import { keyEvent, type ComposerField } from "@/components/dashboard/editor-mention-decorations";
 import { getDesktopBridge } from "@/lib/desktop/bridge";
 import { Face, FaceSpaceContext } from "@/components/dashboard/face";
 import {

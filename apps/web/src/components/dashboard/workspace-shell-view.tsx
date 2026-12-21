@@ -121,7 +121,6 @@ import {
   type DraftChannelSessionState,
 } from "./conversation-surface-target";
 import { shouldIgnoreChannelTailKeydown } from "./live-block-dom-helpers";
-import { preloadComposerEditor } from "./lazy-composer-editor";
 import { OpeningHostPoolProvider } from "./opening-host-pool";
 import { FastConversationSwitchBoundary } from "./fast-channel-switch-stage";
 import { isChannelResidentInstance, parseAutoLaunchMentions, type SpaceStandbyCollaborator } from "@xmatrix/protocol";
@@ -2827,41 +2826,22 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
   // `entry -> visible` (~45 ms) and well before the user's first channel switch.
   const hasSelectedChannelId = Boolean(selectedChannelId);
   useEffect(() => {
-    if (composingConversation) {
+    const delayMs = composingConversation ? 0 : (startupBackgroundReady && hasSelectedChannelId && !timelineLoading) ? 120 : null;
+    if (delayMs !== null) {
       let timer: number | null = null;
       const raf = window.requestAnimationFrame(() => {
         timer = window.setTimeout(() => {
           timer = null;
           void preloadLiveBlockEditor();
-          void preloadComposerEditor();
-        }, 0);
+        }, delayMs);
       });
       return () => {
         window.cancelAnimationFrame(raf);
         if (timer !== null) window.clearTimeout(timer);
       };
     }
-    if (!startupBackgroundReady) return;
-    if (hasSelectedChannelId && timelineLoading) return;
-    if (hasSelectedChannelId) {
-      let timer: number | null = null;
-      const raf = window.requestAnimationFrame(() => {
-        timer = window.setTimeout(() => {
-          timer = null;
-          void preloadLiveBlockEditor();
-          void preloadComposerEditor();
-        }, 120);
-      });
-      return () => {
-        window.cancelAnimationFrame(raf);
-        if (timer !== null) window.clearTimeout(timer);
-      };
-    }
-    if (isMobileViewport) return;
-    const warm = () => {
-      void preloadLiveBlockEditor();
-      void preloadComposerEditor();
-    };
+    if (!startupBackgroundReady || (hasSelectedChannelId && timelineLoading) || isMobileViewport) return;
+    const warm = () => { void preloadLiveBlockEditor(); };
     const idleApi = window as Window & {
       requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
       cancelIdleCallback?: (id: number) => void;
