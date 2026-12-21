@@ -51,7 +51,7 @@ export type SpaceLiveEvent =
       at: number;
     }
   | {
-      kind: "channel_invocations_changed";
+      kind: "channel_invocations_changed" | "channel_document_comments_updated";
       spaceId?: string;
       channelId: string;
       at: number;
