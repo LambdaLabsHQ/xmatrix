@@ -31,7 +31,6 @@ export function resolveLiveBlockCrdtSyncedAction(input: {
 export interface LiveBlockCommitRequest {
   readonly reason: LiveBlockWriteReason;
   readonly closeAfter: boolean;
-  readonly settleAutoSummon?: boolean;
   readonly shortcutBody?: string;
 }
 
@@ -41,7 +40,6 @@ export interface LiveBlockCommitPlanInput {
   readonly committedOnce: boolean;
   readonly reason: LiveBlockWriteReason;
   readonly closeAfter: boolean;
-  readonly settleAutoSummon: boolean;
   readonly rawMd: string;
   readonly baselineMarkdown: string;
   readonly landedMarkdown: string;
@@ -50,9 +48,7 @@ export interface LiveBlockCommitPlanInput {
   readonly allowUnchangedShortcutCommit?: boolean;
   readonly totalAttachmentCount: number;
   readonly pendingAttachmentCount: number;
-  readonly pendingAutoSummonSettle: boolean;
   readonly isZeroAgentChannel: boolean;
-  readonly isAutoSummonCandidate: boolean;
   readonly canDeleteEmpty?: boolean;
   readonly startsConversation?: boolean;
 }
@@ -70,10 +66,7 @@ export type LiveBlockCommitPlan =
       readonly shouldCloseAfter: boolean;
       readonly landsInPlace: boolean;
       readonly suppressAutoSummon: boolean;
-      readonly deferAutoSummon: boolean;
-      readonly nextPendingAutoSummonSettle: boolean;
       readonly hasPendingShortcutCommands: boolean;
-      readonly settleFlush: boolean;
     };
 
 const REASON_PRIORITY: Record<LiveBlockWriteReason, number> = {
@@ -87,7 +80,7 @@ const REASON_PRIORITY: Record<LiveBlockWriteReason, number> = {
 /**
  * Purely coalesces two commit requests queued while an earlier commit is in flight.
  * Stronger explicit reasons (`shortcut > blur > navigate > pause > keepup`) win,
- * `closeAfter` and `settleAutoSummon` combine monotonically, and the latest
+ * `closeAfter` combines monotonically, and the latest
  * shortcut body is preserved so rapid second-Enter splitting still works.
  */
 export function coalesceLiveBlockCommitRequest(
@@ -99,14 +92,12 @@ export function coalesceLiveBlockCommitRequest(
     ? incoming.reason
     : existing.reason;
   const closeAfter = existing.closeAfter || incoming.closeAfter;
-  const settleAutoSummon = Boolean(existing.settleAutoSummon || incoming.settleAutoSummon);
   const shortcutBody = incoming.reason === "shortcut"
     ? incoming.shortcutBody
     : existing.shortcutBody;
   return {
     reason,
     closeAfter,
-    ...(settleAutoSummon ? { settleAutoSummon: true } : {}),
     ...(shortcutBody !== undefined ? { shortcutBody } : {}),
   };
 }
@@ -126,12 +117,6 @@ export function planLiveBlockCommit(input: LiveBlockCommitPlanInput): LiveBlockC
     || input.reason === "blur"
     || input.reason === "shortcut"
     || input.reason === "navigate";
-  const settleFlush =
-    (input.settleAutoSummon || explicitCommit)
-    && input.pendingAutoSummonSettle
-    && (input.mode === "edit" || input.isBoundInsert)
-    && input.isZeroAgentChannel
-    && input.isAutoSummonCandidate;
   const allowUnchangedShortcut =
     input.reason === "shortcut"
     && (input.allowUnchangedShortcutCommit ?? (input.mode === "insert" && !input.isBoundInsert));
@@ -143,7 +128,6 @@ export function planLiveBlockCommit(input: LiveBlockCommitPlanInput): LiveBlockC
     || (input.initialDirty && input.hasUserDocChange)
     || allowUnchangedShortcut
     || hasPendingShortcutCommands
-    || settleFlush
     || input.pendingAttachmentCount > 0;
 
   if (!hasContent) {
@@ -220,28 +204,6 @@ export function planLiveBlockCommit(input: LiveBlockCommitPlanInput): LiveBlockC
   const landsInPlace = (input.reason === "shortcut" || input.reason === "blur") && !shouldCloseAfter;
   const suppressAutoSummon =
     input.reason !== "shortcut" && input.isZeroAgentChannel && !plan.allowAutoSummon;
-  // Settled prose on a quiet pause in a zero-Agent Channel goes straight to
-  // launch evaluation without waiting an extra settle cycle; mid-typing
-  // `keepup` writes still defer until typing settles.
-  const zeroAgentPauseReady =
-    input.reason === "pause"
-    && input.isZeroAgentChannel
-    && input.isAutoSummonCandidate
-    && plan.allowAutoSummon
-    && !plan.diff.hasIncomplete
-    && !holdsCommands;
-  const deferAutoSummon =
-    !zeroAgentPauseReady
-    && !suppressAutoSummon
-    && !explicitCommit
-    && !input.settleAutoSummon
-    && input.isZeroAgentChannel
-    && input.isAutoSummonCandidate;
-  const nextPendingAutoSummonSettle = deferAutoSummon
-    ? true
-    : (zeroAgentPauseReady || suppressAutoSummon || input.settleAutoSummon || explicitCommit || !input.isZeroAgentChannel)
-      ? false
-      : input.pendingAutoSummonSettle;
   return {
     kind: "commit",
     body: plan.body,
@@ -250,10 +212,7 @@ export function planLiveBlockCommit(input: LiveBlockCommitPlanInput): LiveBlockC
     shouldCloseAfter,
     landsInPlace,
     suppressAutoSummon,
-    deferAutoSummon,
-    nextPendingAutoSummonSettle,
     hasPendingShortcutCommands,
-    settleFlush,
   };
 }
 
@@ -263,9 +222,8 @@ export interface LiveBlockWriteLoop {
   readonly queuedShortcutBody: () => string | null;
   readonly hasQueuedClose: () => boolean;
   readonly clearQueued: () => void;
-  readonly cancelTimers: () => void;
-  readonly scheduleDebounce: (delayMs: number, onFire: () => void) => void;
-  readonly scheduleSettle: (delayMs: number, onFire: () => void) => void;
+  readonly cancelAutoCommit: () => void;
+  readonly scheduleAutoCommit: (commit: () => void) => void;
   readonly submit: (request: LiveBlockCommitRequest) => boolean;
   readonly stop: () => void;
 }
@@ -279,24 +237,20 @@ export function createLiveBlockWriteLoop(options: {
   let stopped = false;
   let inFlight = false;
   let queued: LiveBlockCommitRequest | null = null;
-  let debounceTimer: ReturnType<typeof setTimeout> | null = null;
-  let settleTimer: ReturnType<typeof setTimeout> | null = null;
-
-  const cancelDebounce = () => {
-    if (debounceTimer !== null) {
-      clearTimeout(debounceTimer);
-      debounceTimer = null;
-    }
-  };
-  const cancelSettle = () => {
-    if (settleTimer !== null) {
-      clearTimeout(settleTimer);
-      settleTimer = null;
-    }
-  };
-  const cancelTimers = () => {
-    cancelDebounce();
-    cancelSettle();
+  // Finish this editor transaction before reading the document. A later
+  // keystroke cannot postpone the write. Explicit commits and teardown can
+  // still invalidate a queued callback before the microtask runs.
+  let pending: (() => void) | null = null;
+  const cancelAutoCommit = () => { pending = null; };
+  const scheduleAutoCommit = (commit: () => void) => {
+    if (stopped || pending) return;
+    const run = () => {
+      if (pending !== run) return;
+      pending = null;
+      commit();
+    };
+    pending = run;
+    queueMicrotask(run);
   };
 
   const drainAsync = async (initialPromise: Promise<void>) => {
@@ -306,7 +260,7 @@ export function createLiveBlockWriteLoop(options: {
       while (!stopped && queued) {
         const next = queued;
         queued = null;
-        cancelTimers();
+        cancelAutoCommit();
         const result = options.execute(next);
         if (result instanceof Promise) {
           await result;
@@ -336,20 +290,9 @@ export function createLiveBlockWriteLoop(options: {
       }
       return false;
     }
-    const prevDebounce = debounceTimer;
-    const prevSettle = settleTimer;
+    cancelAutoCommit();
     const result = options.execute(request);
-    // A no-op / held submit must never kill an armed settle timer (e.g. OS-window
-    // blur firing `commitIfDirty("pause", false)` after an auto-save).
-    if (result === false) {
-      return false;
-    }
-    if (debounceTimer === prevDebounce) {
-      cancelDebounce();
-    }
-    if (settleTimer === prevSettle) {
-      cancelSettle();
-    }
+    if (result === false) return false;
     if (result instanceof Promise) {
       void drainAsync(result);
       return true;
@@ -368,32 +311,13 @@ export function createLiveBlockWriteLoop(options: {
     clearQueued: () => {
       queued = null;
     },
-    cancelTimers,
-    scheduleDebounce: (delayMs, onFire) => {
-      cancelTimers();
-      if (stopped) return;
-      const timer = setTimeout(() => {
-        if (stopped || debounceTimer !== timer) return;
-        debounceTimer = null;
-        onFire();
-      }, delayMs);
-      debounceTimer = timer;
-    },
-    scheduleSettle: (delayMs, onFire) => {
-      cancelSettle();
-      if (stopped) return;
-      const timer = setTimeout(() => {
-        if (stopped || settleTimer !== timer) return;
-        settleTimer = null;
-        onFire();
-      }, delayMs);
-      settleTimer = timer;
-    },
+    cancelAutoCommit,
+    scheduleAutoCommit,
     submit,
     stop: () => {
       stopped = true;
       queued = null;
-      cancelTimers();
+      cancelAutoCommit();
     },
   };
 }

@@ -208,16 +208,7 @@ test.describe("Track D2 Channel document Y.Doc CRDT client", () => {
           id: "d2-fallback-patch",
           pattern: `**/api/xmatrix/channels/${E2E_CHANNEL.id}/messages/d2-fallback-block`,
           method: "PATCH",
-          responder: {
-            kind: "json",
-            json: {
-              message: {
-                ...history[1],
-                body: `${history[1]!.body}（已回退）`,
-                editedAt: new Date().toISOString(),
-              },
-            },
-          },
+          responder: { kind: "messageEdit", message: history[1]! },
         });
       },
     });
@@ -248,12 +239,12 @@ test.describe("Track D2 Channel document Y.Doc CRDT client", () => {
     await page.keyboard.type("（已回退）");
     await page.keyboard.press("ControlOrMeta+Enter");
 
-    await expect.poll(async () => (await fixtureRequestBodies(page, "d2-fallback-patch")).length).toBe(1);
-    const patchBody = (await fixtureRequestBodies(page, "d2-fallback-patch"))[0] as {
-      body?: string;
-    };
-    expect(patchBody.body).toContain("（已回退）");
-    expect(patchBody).not.toHaveProperty("notifyAgents");
+    const patches = () => fixtureRequestBodies(page, "d2-fallback-patch");
+    const finalBody = `${history[1]!.body}（已回退）`;
+    await expect.poll(async () => (await patches()).at(-1)?.body).toBe(finalBody);
+    const writes = await patches();
+    expect(writes.filter(write => write.body === finalBody)).toHaveLength(1);
+    for (const write of writes) expect(write).not.toHaveProperty("notifyAgents");
 
     serverDoc.destroy();
   });

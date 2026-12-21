@@ -18,7 +18,6 @@ function basePlanInput(overrides = {}) {
     committedOnce: false,
     reason: "pause",
     closeAfter: false,
-    settleAutoSummon: false,
     rawMd: "Updated prose",
     baselineMarkdown: "Initial prose",
     landedMarkdown: "Initial prose",
@@ -26,9 +25,7 @@ function basePlanInput(overrides = {}) {
     initialDirty: false,
     totalAttachmentCount: 0,
     pendingAttachmentCount: 0,
-    pendingAutoSummonSettle: false,
     isZeroAgentChannel: false,
-    isAutoSummonCandidate: false,
     ...overrides,
   };
 }
@@ -95,38 +92,10 @@ test("planLiveBlockCommit enforces non-Enter command holding, explicit Enter lan
     baselineMarkdown: "",
     landedMarkdown: "",
     isZeroAgentChannel: true,
-    isAutoSummonCandidate: true,
   }));
   assert.equal(shortcutPlan.kind, "commit");
   assert.equal(shortcutPlan.suppressAutoSummon, false);
-  assert.equal(shortcutPlan.deferAutoSummon, false);
   assert.equal(shortcutPlan.landsInPlace, true);
-
-  // Settled pause in a zero-agent channel notifies directly without an extra settle cycle;
-  // mid-typing keepup writes still defer and arm settle flush.
-  const pauseZeroAgent = planLiveBlockCommit(basePlanInput({
-    reason: "pause",
-    rawMd: "Please help investigate",
-    baselineMarkdown: "",
-    landedMarkdown: "",
-    isZeroAgentChannel: true,
-    isAutoSummonCandidate: true,
-  }));
-  assert.equal(pauseZeroAgent.kind, "commit");
-  assert.equal(pauseZeroAgent.deferAutoSummon, false);
-  assert.equal(pauseZeroAgent.nextPendingAutoSummonSettle, false);
-
-  const keepupZeroAgent = planLiveBlockCommit(basePlanInput({
-    reason: "keepup",
-    rawMd: "Please help investigate",
-    baselineMarkdown: "",
-    landedMarkdown: "",
-    isZeroAgentChannel: true,
-    isAutoSummonCandidate: true,
-  }));
-  assert.equal(keepupZeroAgent.kind, "commit");
-  assert.equal(keepupZeroAgent.deferAutoSummon, true);
-  assert.equal(keepupZeroAgent.nextPendingAutoSummonSettle, true);
 });
 
 test("a pause, blur or shortcut commits the edit once without a second notification request", () => {
@@ -198,27 +167,27 @@ test("createLiveBlockWriteLoop serializes async commits, drains coalesced reques
   loop.stop();
 });
 
-test("createLiveBlockWriteLoop aborts debounce and settle timers cleanly on stop()", async () => {
-  let fired = 0;
+test("confirmed typing uses the next microtask, coalesces within a transaction and stops on teardown", async () => {
+  const sent = [];
+  let text = "查";
   const loop = createLiveBlockWriteLoop({
-    execute: () => {
-      fired += 1;
-      return true;
-    },
+    execute: () => { sent.push(text); return true; },
     onIdle: () => {},
   });
-
-  loop.scheduleDebounce(15, () => {
-    fired += 1;
-  });
-  loop.scheduleSettle(15, () => {
-    fired += 1;
-  });
+  const commit = () => loop.submit({ reason: "pause", closeAfter: false });
+  loop.scheduleAutoCommit(commit);
+  loop.scheduleAutoCommit(commit);
+  await Promise.resolve();
+  assert.deepEqual(sent, ["查"]);
+  text += "一下 @antigravity:37";
+  loop.scheduleAutoCommit(commit);
+  await Promise.resolve();
+  assert.deepEqual(sent, ["查", "查一下 @antigravity:37"]);
+  loop.scheduleAutoCommit(commit);
   loop.stop();
-
-  await new Promise((resolve) => setTimeout(resolve, 35));
-  assert.equal(fired, 0);
-  assert.equal(loop.submit({ reason: "pause", closeAfter: false }), false);
+  await Promise.resolve();
+  assert.equal(sent.length, 2);
+  assert.equal(commit(), false);
 });
 
 test("createLiveBlockWriteLoop fires onSettled when stop() aborts during an in-flight commit", async () => {
@@ -374,80 +343,20 @@ test("createLiveBlockWriteLoop invokes onIdle for synchronous commits and recove
   failingLoop.stop();
 });
 
-test("createLiveBlockWriteLoop preserves armed settle timers across no-op submits and synchronous re-arms", async () => {
-  let settleFired = 0;
-  let commitMode = "defer_summon";
-  const loop = createLiveBlockWriteLoop({
-    execute: (req) => {
-      if (commitMode === "defer_summon" && req.reason === "pause") {
-        commitMode = "noop";
-        // Simulate a zero-agent keepup arming the summon timer inside execute().
-        loop.scheduleSettle(20, () => {
-          settleFired += 1;
-        });
-        return true;
-      }
-      // Simulate OS-window blur firing `commitIfDirty("pause", false)` when body is already saved -> noop (false).
-      return false;
-    },
-    onIdle: () => {},
-  });
-
-  // 1) Synchronous flush arms settle timer; submit() must NOT cancel the newly armed timer.
-  assert.equal(loop.submit({ reason: "pause", closeAfter: false }), true);
-  // 2) No-op pause submit (e.g. OS-window blur / voice dictation HUD) must NOT kill the armed settle timer.
-  assert.equal(loop.submit({ reason: "pause", closeAfter: false }), false);
-
-  await new Promise((resolve) => setTimeout(resolve, 40));
-  assert.equal(settleFired, 1, "armed auto-summon settle timer must survive synchronous arming and subsequent no-op submits");
-  loop.stop();
-});
-
-test("zero-agent quiet pauses notify once regardless of question marks, including after a deferred keepup save", () => {
-  for (const rawMd of [
-    "我们那个秒开 AI 的频道在哪里",
-    "帮我比较一下",
-    "潮水为什么会退去？",
-    "Why?",
-    "> 原文\n\n— [来源](https://example.org)\n\n这两段矛盾吗",
-  ]) {
+test("first input and subsequent edits notify once without a second settle write", () => {
+  for (const rawMd of ["帮", "查一下 @antigravity:37", "Why?", "> 原文\n\n答"]) {
     for (const mode of ["insert", "edit"]) {
-      const request = basePlanInput({
-        mode, rawMd, isAutoSummonCandidate: true, isZeroAgentChannel: true,
-        pendingAutoSummonSettle: true,
-      });
-      const first = planLiveBlockCommit(request);
-      assert.equal(first.kind, "commit");
-      assert.equal(first.deferAutoSummon, false);
-      assert.equal(first.nextPendingAutoSummonSettle, false);
-      const stale = planLiveBlockCommit({
-        ...request, baselineMarkdown: rawMd, landedMarkdown: rawMd, settleAutoSummon: true,
-        pendingAutoSummonSettle: first.nextPendingAutoSummonSettle,
-      });
-      assert.equal(stale.kind, "noop");
+      for (const reason of ["pause", "keepup"]) {
+        const request = basePlanInput({ mode, reason, rawMd, isZeroAgentChannel: true });
+        const first = planLiveBlockCommit(request);
+        assert.equal(first.kind, "commit");
+        assert.equal(first.body, rawMd);
+        assert.equal(first.suppressAutoSummon, false);
+        assert.equal(planLiveBlockCommit({
+          ...request, baselineMarkdown: rawMd, landedMarkdown: rawMd,
+        }).kind, "noop");
+      }
     }
-  }
-});
-
-test("an edit commits at the first pause regardless of question marks", () => {
-  for (const rawMd of ["How deep is this pool?", "请帮我查一下这个日志"]) {
-    const pauseEdit = planLiveBlockCommit(basePlanInput({
-      mode: "edit", reason: "pause", isZeroAgentChannel: false, isAutoSummonCandidate: true,
-      rawMd, baselineMarkdown: "How deep", landedMarkdown: "How deep",
-      hasUserDocChange: true,
-    }));
-    assert.equal(pauseEdit.kind, "commit");
-  }
-});
-
-test("mid-typing keepup writes in a zero-agent channel keep deferring until pause or settle", () => {
-  for (const rawMd of ["帮我比较一下", "Is this right?"]) {
-    const keepup = planLiveBlockCommit(basePlanInput({
-      mode: "insert", reason: "keepup", rawMd, isZeroAgentChannel: true, isAutoSummonCandidate: true,
-    }));
-    assert.equal(keepup.kind, "commit");
-    assert.equal(keepup.deferAutoSummon, true);
-    assert.equal(keepup.nextPendingAutoSummonSettle, true);
   }
 });
 

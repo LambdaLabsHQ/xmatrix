@@ -205,10 +205,10 @@ export function parseMessageInteraction(body: string, aliases: readonly string[]
  * Pure half-finished content guard for document auto-summon ("半成品不抢跑").
  *
  * Returns true only when the authored prose (excluding any leading discussion
- * quote head) holds settled text suitable for first-reply evaluation:
+ * quote head) has at least one character suitable for first-reply evaluation:
  * - Rejects empty / whitespace-only, quote-only, or attachment/image-only drafts
  *   (e.g., user pasted a screenshot or selected a passage before typing).
- * - Rejects single-character fragments and unfinished mention/command triggers
+ * - Rejects unfinished mention/command triggers
  *   (`@`, `#`, `[[`, `/`, trailing `@word`, or incomplete agent declarations).
  * - Rejects explicit operational summons, slash commands, connector invocations,
  *   Norn programs, and collaborator declaration blocks.
@@ -225,7 +225,7 @@ export function isAutoSummonCandidateBody(body: string): boolean {
   if (hasNornRunLine(authored)) return false;
   if (parseConnectorInvocation(authored)) return false;
   const prose = stripMarkdownImages(authored).trim();
-  if ([...prose.replace(/\s+/gu, "")].length < 2) return false;
+  if (!prose) return false;
   const plan = parseMessageInteraction(authored);
   if (
     plan.refused ||

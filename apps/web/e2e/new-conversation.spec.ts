@@ -80,11 +80,9 @@ test("a new conversation completes the Space's repos after a summon", async ({ p
 });
 
 test("a new conversation opens as borderless WYSIWYG paper identical to the created document", async ({ page }) => {
-  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
-  const created = { ...E2E_CHANNEL, name: "hello" };
-  await fixtureConversationCreate(page, created);
-  await fixtureJson(page, "conversation-first-message", new RegExp(`/api/xmatrix/channels/${CREATED_CHANNEL_ID}/messages$`, "u"),
-    { message: { messageId: "m-hello" } }, { method: "POST", delayMs: 2_000 });
+  await setupSeamlessNewConversation(page, {
+    messageId: "m-hello", firstBody: "hello", editedBody: "hello", delayMs: 2_000,
+  });
   const composer = await startNewConversation(page);
   await expect(composer.locator(".app-composer")).toHaveCount(0);
   await expect(composer.getByRole("button", { name: "Start conversation" })).toHaveCount(0);
@@ -96,7 +94,7 @@ test("a new conversation opens as borderless WYSIWYG paper identical to the crea
   await expect(composer.getByTestId("composer-hint")).toBeVisible();
   await expect(composer.getByTestId("composer-hint")).toContainText(/@ to summon an agent|\[\[ for pages|# for channels/);
   const newEditorBox = (await editor.boundingBox())!;
-  await page.keyboard.type("hello");
+  await page.keyboard.insertText("hello");
   await expect(composer.getByTestId("composer-hint")).toHaveCount(0);
   await page.keyboard.press("ControlOrMeta+Enter");
   await expect(composer).toBeHidden();
@@ -230,7 +228,7 @@ test("the standby collaborator stays visible from the first character through la
   await expect(liveEdit).toBeFocused();
 });
 
-test("pause auto-commit on a new conversation preserves focus, editing state, and keystrokes without re-clicking", async ({ page }) => {
+test("immediate auto-commit on a new conversation preserves focus, editing state, and keystrokes without re-clicking", async ({ page }) => {
   await setupSeamlessNewConversation(page, {
     messageId: "m-seam",
     firstBody: "first part",
@@ -269,7 +267,7 @@ test("pause auto-commit on a new conversation preserves focus, editing state, an
     .toEqual(expect.objectContaining({ body: "first part while saving and after" }));
 });
 
-test("text typed during first pause commit auto-commits and survives channel switch without reverting to first few chars", async ({ page }) => {
+test("text typed during the first save auto-commits and survives channel switch without reverting to first few chars", async ({ page }) => {
   await setupSeamlessNewConversation(page, {
     messageId: "m-mid-commit",
     firstBody: "明明已经",
@@ -298,10 +296,17 @@ test("text typed during first pause commit auto-commits and survives channel swi
   const liveEdit = page.locator('.app-message-timeline [data-live-block-editor="edit"][data-live-block-id="m-mid-commit"]');
   await expect(liveEdit).toBeVisible({ timeout: 5_000 });
   await expect(liveEdit).toContainText("明明已经打进去字了，不能只剩前面几个字");
-  await expect.poll(() => fixtureRequestBodies(page, "conversation-first-message-edit"), { timeout: 5_000 })
-    .toEqual([expect.objectContaining({ body: "明明已经打进去字了，不能只剩前面几个字" })]);
+  const edits = () => fixtureRequestBodies(page, "conversation-first-message-edit");
+  await expect.poll(async () => (await edits()).at(-1)?.body, { timeout: 5_000 })
+    .toBe("明明已经打进去字了，不能只剩前面几个字");
+  let previous = "明明已经";
+  for (const edit of await edits()) {
+    expect(edit.baseBody).toBe(previous);
+    expect(String(edit.body).startsWith(previous)).toBe(true);
+    previous = String(edit.body);
+  }
 
-  // Type a second edit and immediately switch to another channel without waiting for the 450ms pause timer:
+  // Type a second edit and immediately switch to another channel without waiting for another save.
   // unmount cleanup must flush the bound block to the created channel instead of discarding the new text.
   await page.keyboard.type("，切换频道也要保留");
   await page.locator(".app-sidebar").getByText("general", { exact: false }).first().click();
@@ -602,9 +607,9 @@ test("an open draft gives way to every other rail destination and does not come 
 });
 
 test("clicking blank paper or header chrome on an empty new flow never drops back into the previous channel", async ({ page }) => {
-  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL] });
-  const created = { ...E2E_CHANNEL, name: "fresh flow after canvas click" };
-  await fixtureConversationCreate(page, created);
+  await setupSeamlessNewConversation(page, {
+    messageId: "fresh-flow", firstBody: "fresh flow after canvas click", editedBody: "fresh flow after canvas click", delayMs: 0,
+  });
   await fixtureJson(page, "channel-general-history", "**/api/xmatrix/channels/channel-general/history**",
     { messages: channelHistoryFixture(1, "general"), hasMore: false });
   await fixtureJson(page, "general-messages-post", "**/api/xmatrix/channels/channel-general/messages",
@@ -637,7 +642,7 @@ test("clicking blank paper or header chrome on an empty new flow never drops bac
   // Refocus by clicking blank paper, type, and send: must create a brand-new channel, never post to general.
   await page.mouse.click(timelineBox.x + timelineBox.width / 2, timelineBox.y + timelineBox.height - 80);
   await expect(editor).toBeFocused();
-  await page.keyboard.type("fresh flow after canvas click");
+  await page.keyboard.insertText("fresh flow after canvas click");
   await page.keyboard.press("ControlOrMeta+Enter");
 
   await expect(composer).toBeHidden();
@@ -680,8 +685,7 @@ test.describe("on a phone", () => {
   });
 
   test("the + on the Channels list pushes an empty conversation, and sending opens it", async ({ page }) => {
-    // The screenshot can outlast the pause-to-save interval. A real receipt
-    // must support both a pause and the explicit send that follows it.
+    // Exercise a single confirmed input followed by explicit send.
     await setupSeamlessNewConversation(page, {
       messageId: "m-phone", firstBody: "check the release", editedBody: "check the release", delayMs: 0,
     });
@@ -694,7 +698,7 @@ test.describe("on a phone", () => {
     await page.getByRole("button", { name: "New flow" }).tap();
     const editor = composer.getByLabel("What should happen");
     await editor.tap();
-    await page.keyboard.type("check the release");
+    await page.keyboard.insertText("check the release");
     await page.screenshot({ path: test.info().outputPath("new-conversation-phone.png") });
     await page.keyboard.press("ControlOrMeta+Enter");
     await expect(composer).toBeHidden();

@@ -442,7 +442,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
     if (isImeBusy()) return false;
     if (propsRef.current.stagedAppendMarkdown && view.state.selection.empty && view.state.selection.from >= Selection.atEnd(view.state.doc).from) {
       if (insertStagedAppendAtEnd(view, "")) {
-        scheduleAutoCommit(view);
+        scheduleAutoCommit();
         return true;
       }
     }
@@ -1099,7 +1099,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
       }
       view.focus();
     }
-    session.resumeConfirmation(preSyncDoc);
+    if (!session.resumeConfirmation(preSyncDoc) && session.hasUserDocChange) scheduleAutoCommit();
   };
 
   const scheduleCrdtAttach = () => {
@@ -1115,14 +1115,18 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
       && session.crdtSession.entityVersion > 0
       && session.crdtSession.entityVersion < expectedEntityVersion
       && syncedMd.trim() !== editableMarkdownOf(view.state.doc).trim();
+    // A fresh paragraph has no remote content to repaint. Bind as soon
+    // as the socket is ready, including during continuous confirmed input.
+    const freshTail = propsRef.current.crdtSession?.appendAtTail && !session.boundBlockId
+      && session.hasUserDocChange && (!session.crdtSession.fragment.length || !syncedMd.trim());
     const decision = isLaggingCrdtVersion
       ? { action: "defer" as const, reason: "awaiting_http_sync" as const }
       : decideCrdtAttach({
-          composing: isImeBusy() || imeGuard.isInputProtected(view),
+          composing: isImeBusy() || (!freshTail && imeGuard.isInputProtected(view)),
           committing: writeLoop.isInFlight() || uploadingCountRef.current > 0,
           lastUserInputAt: session.lastUserInputAt,
           now: Date.now(),
-          quietMs: LIVE_BLOCK_CRDT_ATTACH_QUIET_MS,
+          quietMs: freshTail ? 0 : LIVE_BLOCK_CRDT_ATTACH_QUIET_MS,
           hasLocalHttpCommit: session.hasLocalHttpCommit,
           preHttpCommitServerBody: session.preHttpCommitServerBody,
           lastConfirmedServerBody: session.lastConfirmedServerBody,
@@ -1314,7 +1318,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
         && text.length > 0
       ) {
         if (insertStagedAppendAtEnd(inputView, text)) {
-          scheduleAutoCommit(inputView);
+          scheduleAutoCommit();
           return true;
         }
       }
@@ -1677,7 +1681,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
           if (transaction.getMeta("liveBlockTaskToggle") && !this.hasFocus()) {
             commitIfDirty("pause", false);
           } else {
-            scheduleAutoCommit(this);
+            scheduleAutoCommit();
           }
         }
       } else if (applied.selectionSet) {
@@ -1932,10 +1936,10 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
           if (propsRef.current.programs?.length) {
             view.dispatch(view.state.tr.setMeta(programsKey, buildProgramsMap(propsRef.current.programs)));
           }
-          // Only unsent input may schedule a write. A reset or an absent
-          // receipt cannot turn a projected difference into a new edit.
-          if (session.hasUserDocChange) scheduleAutoCommit();
         }
+        // Includes a first append waiting for the initial socket handshake.
+        // Only local input may schedule a write after a fallback.
+        if (session.hasUserDocChange) scheduleAutoCommit();
         view.dom.dataset.liveBlockCrdt = "fallback";
         if (event.reason === "lineage_reset" || event.reason === "crdt_epoch_reset") {
           const stale = session.crdtSession;
@@ -2031,13 +2035,20 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
         return;
       }
       if (event.type === "flush_confirmed") {
+        if (session.hasUserDocChange) scheduleAutoCommit();
         if (event.opId === session.inlineFlushId) {
           setCommitError(current => current?.flushId === event.opId ? null : current);
         }
         return;
       }
       if (event.type === "error") {
-        if (event.opId && (event.opId !== session.inlineFlushId || session.hasUserDocChange)) return;
+        if (event.opId && session.hasUserDocChange) {
+          // A newer edit may have waited behind this receipt. Never replay
+          // an unconfirmed operation or retry the rejected text itself.
+          if (event.code !== "document_unconfirmed") scheduleAutoCommit();
+          return;
+        }
+        if (event.opId && event.opId !== session.inlineFlushId) return;
         if (!session.crdtAttached) {
           session.crdtFallback = true;
           view.dom.dataset.liveBlockCrdt = "fallback";
@@ -2180,7 +2191,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
   const unsubscribeAttachmentPicker = subscribeNativeAttachmentPanel(() => {
     if (session.dismissed || view.isDestroyed) return;
     if (isAttachmentPickerActive()) {
-      writeLoop.cancelTimers();
+      writeLoop.cancelAutoCommit();
       session.pendingBlurCommit = false;
       if (session.blurCommitTimer !== null) {
         window.clearTimeout(session.blurCommitTimer);
