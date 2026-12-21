@@ -14,6 +14,7 @@ import {
   type ChannelPrincipal,
 } from "./channel-capability-policy.js";
 import type { AuthorityDatabase, DatabaseQuery, DatabaseTransaction } from "./contracts.js";
+import { DatabaseCommitUnknownError } from "./errors.js";
 import { MessageAuthorityError } from "./message-authority-error.js";
 import type { PostgresMessagePlacement } from "./message-control.js";
 import { writeWithCommitCheck } from "./transaction-recovery.js";
@@ -378,8 +379,29 @@ export async function upsertBlockEvaluationTraceInTx(
   };
 }
 
+const TRACE_INPUT_CTE = `trace_input AS (
+  SELECT $1::text AS space_id, $2::text AS channel_id,
+    $3::text AS principal_kind, $4::text AS principal_id
+)`;
+
 export class PostgresBlockEvaluationTraceRepository {
   constructor(private readonly database: AuthorityDatabase) {}
+
+  private singleRead<T>(
+    input: { readonly requestId: string; readonly placement?: PostgresMessagePlacement },
+    operation: string,
+    work: (tx: DatabaseTransaction) => Promise<T>,
+  ): Promise<T> {
+    return this.database.transaction(
+      {
+        requestId: input.requestId,
+        operation,
+        statement: "single_read",
+        ...(input.placement ? { placement: input.placement } : {}),
+      },
+      work,
+    );
+  }
 
   upsert(input: UpsertBlockEvaluationTraceInput): Promise<UpsertBlockEvaluationTraceResult> {
     // XMATRIX-HUB-G0: database-only Monoid upsert with no external side effects;
@@ -395,31 +417,76 @@ export class PostgresBlockEvaluationTraceRepository {
     );
   }
 
-  settleRunningForInstance(input: SettleRunningBlockEvaluationTracesInput): Promise<BlockEvaluationTraceRecord[]> {
-    // XMATRIX-HUB-G0: database-only settle with no external side effects; replay once on 55P03/pre-COMMIT loss.
-    return writeWithCommitCheck(
-      this.database,
-      {
-        requestId: input.requestId,
-        operation: "block_evaluation_trace.settle_running",
-        ...(input.placement ? { placement: input.placement } : {}),
-      },
-      async (tx, confirmWith) => {
-        await requireChannelCapability(tx, {
-          spaceId: input.spaceId,
-          channelId: input.channelId,
-          principal: input.principal,
-          capability: "message_active_command",
-          error: capabilityError,
+  async settleRunningForInstance(input: SettleRunningBlockEvaluationTracesInput): Promise<BlockEvaluationTraceRecord[]> {
+    // XMATRIX-HUB-HK: avoid opening a write transaction or taking a Channel
+    // SHARE lock when the Instance has no `running` evaluation traces. The
+    // pre-check runs as one lock-free placed `single_read` with automatic
+    // disconnect replay; if a trace settles concurrently before the write tx
+    // locks it (zero rows updated), a lost COMMIT response is a proved no-op.
+    const hasRunning = await this.singleRead(
+      input,
+      "block_evaluation_trace.settle_running.preflight",
+      async (tx) => {
+        const rows = await tx.query<QueryResultRow & { traces_authorized: boolean; has_running: boolean }>({
+          name: input.excludeEvaluationId
+            ? "block_evaluation_trace_has_other_running_v1"
+            : "block_evaluation_trace_has_running_v1",
+          text: `WITH ${TRACE_INPUT_CTE}, ${channelCapabilityCte({ capability: "message_active_command_preflight", inputCte: "trace_input" })}
+            SELECT
+              EXISTS (SELECT 1 FROM authorized_channel) AS traces_authorized,
+              EXISTS (
+                SELECT 1 FROM data.block_evaluation_traces
+                WHERE EXISTS (SELECT 1 FROM authorized_channel)
+                  AND space_id = $1 AND channel_id = $2
+                  AND actor_instance_id = $5 AND status = 'running'
+                  ${input.excludeEvaluationId ? "AND evaluation_id <> $6" : ""}
+              ) AS has_running`,
+          values: input.excludeEvaluationId
+            ? [input.spaceId, input.channelId, input.principal.kind, input.principal.id,
+              input.actorInstanceId, input.excludeEvaluationId]
+            : [input.spaceId, input.channelId, input.principal.kind, input.principal.id,
+              input.actorInstanceId],
+          maxRows: 1,
         });
-        return settleRunningTracesInTx(tx, {
-          spaceId: input.spaceId,
-          channelId: input.channelId,
-          actorInstanceId: input.actorInstanceId,
-          excludeEvaluationId: input.excludeEvaluationId,
-        }, confirmWith);
+        requireAuthorizedChannel(rows[0]?.traces_authorized, capabilityError);
+        return rows[0]?.has_running === true;
       },
     );
+    if (!hasRunning) return [];
+
+    // XMATRIX-HUB-G0: database-only settle with no external side effects; replay once on 55P03/pre-COMMIT loss.
+    let wroteNothing = false;
+    try {
+      return await writeWithCommitCheck(
+        this.database,
+        {
+          requestId: input.requestId,
+          operation: "block_evaluation_trace.settle_running",
+          ...(input.placement ? { placement: input.placement } : {}),
+        },
+        async (tx, confirmWith) => {
+          wroteNothing = false;
+          await requireChannelCapability(tx, {
+            spaceId: input.spaceId,
+            channelId: input.channelId,
+            principal: input.principal,
+            capability: "message_active_command",
+            error: capabilityError,
+          });
+          const settled = await settleRunningTracesInTx(tx, {
+            spaceId: input.spaceId,
+            channelId: input.channelId,
+            actorInstanceId: input.actorInstanceId,
+            excludeEvaluationId: input.excludeEvaluationId,
+          }, confirmWith);
+          if (settled.length === 0) wroteNothing = true;
+          return settled;
+        },
+      );
+    } catch (error) {
+      if (error instanceof DatabaseCommitUnknownError && wroteNothing) return [];
+      throw error;
+    }
   }
 
   list(input: ListBlockEvaluationTracesInput): Promise<BlockEvaluationTraceRecord[]> {
@@ -427,22 +494,15 @@ export class PostgresBlockEvaluationTraceRepository {
       1,
       Math.min(MAX_LIST_TRACES, Math.trunc(input.limit ?? DEFAULT_LIST_TRACES)),
     );
-    return this.database.transaction(
-      {
-        requestId: input.requestId,
-        operation: "block_evaluation_trace.list",
-        statement: "single_read",
-        ...(input.placement ? { placement: input.placement } : {}),
-      },
+    return this.singleRead(
+      input,
+      "block_evaluation_trace.list",
       async (tx) => {
         const rows = await tx.query<QueryResultRow & Partial<StoredBlockEvaluationTraceRow> & {
           traces_authorized: boolean;
         }>({
           name: "block_evaluation_trace_list_channel_v2",
-          text: `WITH trace_input AS (
-              SELECT $1::text AS space_id, $2::text AS channel_id,
-                $3::text AS principal_kind, $4::text AS principal_id
-            ), ${channelCapabilityCte({ capability: "message_content_read", inputCte: "trace_input" })},
+          text: `WITH ${TRACE_INPUT_CTE}, ${channelCapabilityCte({ capability: "message_content_read", inputCte: "trace_input" })},
             trace_meta AS MATERIALIZED (
               SELECT COALESCE(granted.authorized, FALSE) AS traces_authorized
               FROM (SELECT 1) one LEFT JOIN authorized_channel granted ON TRUE
