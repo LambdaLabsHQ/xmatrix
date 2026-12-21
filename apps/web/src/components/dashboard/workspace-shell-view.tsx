@@ -193,9 +193,15 @@ const noopMessageExposed = () => undefined;
 import { usePlatformAdminCapability } from "./use-platform-admin-capability";
 import { spaceAgentSetupState } from "./space-agent-setup";
 import { useAgentRegistrationCatalog } from "./agent-capability-select";
+import { agentListGroups } from "./agent-list-groups";
+import { AGENT_USAGE_REFRESH_MS } from "./agent-quota-usage";
+import { useNow } from "./agent-work-intent";
+import { signedOutRegistrations, uninstalledRegistrations } from "./harness-sign-in";
+import { machineUnresponsive } from "./machine-list-row";
+import { machineGlanceReadings, machineLoadReadings, meterTone } from "./machine-load";
 import { registrationListed } from "./my-agents-registrations";
 import { registrationTupleId } from "./use-registration-command";
-import { AGENT_PRESETS, browserPageOf, onboardingStageOf, WEB_PROXY_ROUTES, type ChannelSnapshot } from "@xmatrix/protocol";
+import { AGENT_PRESETS, browserPageOf, machineResourceObservation, onboardingStageOf, WEB_PROXY_ROUTES, type ChannelSnapshot } from "@xmatrix/protocol";
 import { xmatrixApiRequest } from "@/lib/query/api-client";
 import { SelectionClipboardFeedback } from "@/components/document/selection-clipboard-feedback";
 import { ReaderLocaleContext, useOnboardingLocale } from "@/lib/onboarding-locale";
@@ -229,7 +235,7 @@ import { ListColumnResizeHandle, ListColumnResizeProvider } from "./list-column-
 import { mobileBackState, dockTabOf, isFleetView, DOCK_TAB_VIEWS, MORE_TAB_VIEWS, SPLIT_TOOL_VIEWS, viewForRouteSegment, viewLabels, currentBrowserLocation, pagesViewSelection, type AppView } from "./workspace-shell-navigation";
 import { WorkspaceHistoryNav, useWorkspaceNavShortcuts, useWorkspaceNavTitleSync } from "./workspace-nav-controls";
 import { MobileFlowOverviewEntry, pageLinksQuery, PageTreePanel, UnifiedOverviewEntry, usePageTree } from "@/components/pages/page-tree-panel";
-import { DREAM_PAGE_ID, DREAM_TITLE, isVirtualPageId, OVERVIEW_PAGE_ID, OVERVIEW_TITLE, overviewSystemStatus } from "@/components/pages/page-overview-model";
+import { DREAM_PAGE_ID, DREAM_TITLE, isVirtualPageId, OVERVIEW_PAGE_ID, OVERVIEW_TITLE, overviewSystemStatus, type OverviewSystemRegistrationInput } from "@/components/pages/page-overview-model";
 import { DreamRulesDialog, findSpaceDreamChannel, isSpaceDreamChannel } from "@/components/pages/page-overview-dream";
 import { spacePreferredLanguage } from "./workspace-shell-formatters";
 import { pageApi } from "@/lib/pages/page-client";
@@ -1322,6 +1328,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     [channels, currentSpaceId, machines, user?.id],
   );
   const overviewActive = view === "pages" && (selectedPageId === null || selectedPageId === OVERVIEW_PAGE_ID);
+  const overviewStatusNow = useNow(AGENT_USAGE_REFRESH_MS, overviewActive);
   const overviewFleetStatus = useFleetStatus({
     catalog: registrationCatalog.data,
     machines: spaceScopedMachines,
@@ -1329,17 +1336,81 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     events,
     active: overviewActive,
   });
-  const overviewSystem = useMemo(
-    () => overviewSystemStatus({
+  const overviewSystem = useMemo(() => {
+    const daemons = spaceScopedMachines.flatMap((machine) => machine.daemon ? [machine.daemon] : []);
+    const conversationName = (channelId: string) => {
+      const channel = spaceChannels.find((candidate) => candidate.id === channelId);
+      return channel ? channelTitle(channel) : undefined;
+    };
+    const groups = overviewActive
+      ? agentListGroups(registrationCatalog.data, {
+        conversationTitle: conversationName,
+        now: overviewStatusNow,
+        working: overviewFleetStatus.workingInstanceIds,
+      })
+      : [];
+    const listedRegs = groups.flatMap((group) => group.rows.map((row) => row.registration));
+    const uninstalled = uninstalledRegistrations(listedRegs, user?.id, daemons);
+    const signedOut = new Set(signedOutRegistrations(listedRegs, user?.id, daemons));
+    const registrations: OverviewSystemRegistrationInput[] = groups.flatMap((group) =>
+      group.rows.map((row) => {
+        const missing = uninstalled.get(row.registration);
+        const blocked = row.activity.state === "running"
+          ? (missing === "unsupported" ? "Not available on this machine"
+            : missing === "missing" ? "Not installed on this machine"
+              : signedOut.has(row.registration) ? "Not signed in" : null)
+          : null;
+        const tightestUsage = row.usage.length
+          ? row.usage.reduce((worst, reading) => reading.percent > worst.percent ? reading : worst)
+          : undefined;
+        const state = blocked ? "attention" : row.activity.state;
+        return {
+          id: row.id,
+          harness: group.harness,
+          machineId: row.registration.key.machineId,
+          machineName: row.registration.machineName,
+          online: row.registration.live?.machine.online ?? row.activity.state !== "offline",
+          state,
+          working: blocked ? 0 : row.activity.working,
+          ...(state === "attention" ? { attentionBrief: blocked ?? row.activity.brief } : {}),
+          detail: blocked ?? row.activity.line,
+          ...(tightestUsage ? {
+            usagePercent: tightestUsage.percent,
+            usageHigh: meterTone(tightestUsage.percent) !== "green",
+          } : {}),
+        };
+      }));
+    return overviewSystemStatus({
       machines: spaceScopedMachines,
       workingOn: overviewFleetStatus.workingOn,
       workingAgents: overviewFleetStatus.workingCount,
       busyMachines: overviewFleetStatus.busy,
+      stalledMachine: machineUnresponsive,
+      loadAlertOf: (machine) => {
+        if (machine.status !== "online" || !machine.daemon) return undefined;
+        const strained = machineGlanceReadings(
+          machineLoadReadings(machineResourceObservation(machine.daemon.metadata?.machineResources, overviewStatusNow)),
+        ).filter((reading) => meterTone(reading.percent) !== "green")
+          .sort((left, right) => right.percent - left.percent)[0];
+        return strained ? `${strained.label} ${strained.percent}%` : undefined;
+      },
+      registrations,
       onOpenFleet: () => changeAppViewRef.current("status"),
       onOpenMachine: (machineId) => changeAppViewRef.current("machines", machineId),
-    }),
-    [spaceScopedMachines, overviewFleetStatus.workingOn, overviewFleetStatus.workingCount, overviewFleetStatus.busy],
-  );
+      onOpenAgent: (selectionId) => changeAppViewRef.current("agents", selectionId),
+    });
+  }, [
+    overviewActive,
+    overviewStatusNow,
+    registrationCatalog.data,
+    spaceChannels,
+    spaceScopedMachines,
+    user?.id,
+    overviewFleetStatus.workingInstanceIds,
+    overviewFleetStatus.workingOn,
+    overviewFleetStatus.workingCount,
+    overviewFleetStatus.busy,
+  ]);
   const machineTargetsRef = useRef<MachineLinks["machines"]>([]);
   const machineTargets = useMemo(() => {
     const targets = spaceScopedMachines

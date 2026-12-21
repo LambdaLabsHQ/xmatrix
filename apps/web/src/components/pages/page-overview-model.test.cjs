@@ -3,7 +3,10 @@ const test = require("node:test");
 require("../dashboard/typescript-require.cjs").installTypeScriptRequire();
 
 const { canShowLiveOverviewControl, overviewAttentionKey, overviewBriefingDiscussion, overviewChanges, overviewDigestSignals, overviewKept, overviewLists, overviewNeeds, overviewNeedsByAge,
-  overviewPhoneSummary, overviewSeenThrough, overviewSuggestedActions, overviewSystemStatus, overviewTreeKey, overviewWaits, overviewWindows, rankLiveOverviewFlowCandidates, resultAgent, resultKey } = require("./page-overview-model.ts");
+  overviewPhoneSummary, overviewSeenThrough, overviewSuggestedActions, overviewSystemCellAttention,
+  overviewSystemHarnessShortName, overviewSystemStatus, overviewSystemVisibleHarnesses,
+  overviewSystemVisibleMachines, overviewTreeKey, overviewWaits, overviewWindows,
+  rankLiveOverviewFlowCandidates, resultAgent, resultKey } = require("./page-overview-model.ts");
 
 const now = new Date(2026, 10, 28, 22, 0, 0);
 const at = (hoursAgo) => new Date(now.getTime() - hoursAgo * 3_600_000).toISOString();
@@ -224,10 +227,11 @@ test("suggested actions are lifted once from the freshest written stretch that h
   ]), null);
 });
 
-test("overview system status orders online and busy machines first and hides when empty", () => {
+test("overview system status builds a paper mini matrix with rich cell states and preserves offline/attention machines", () => {
   assert.equal(overviewSystemStatus({ machines: [], workingOn: () => 0, workingAgents: 0, busyMachines: 0 }), null);
 
-  const summary = overviewSystemStatus({
+  // Machine-only fallback (no registrations loaded yet).
+  const machineOnly = overviewSystemStatus({
     machines: [
       { id: "m-off", machineId: "mac-off", name: "Studio", status: "offline", activeRuns: 2 },
       { id: "m-idle", machineId: "mac-idle", name: "Alpha", status: "online", activeRuns: 0 },
@@ -237,17 +241,78 @@ test("overview system status orders online and busy machines first and hides whe
     workingAgents: 3,
     busyMachines: 1,
   });
-  assert.deepEqual(summary, {
+  assert.deepEqual(machineOnly, {
     onlineMachines: 2,
     totalMachines: 3,
     workingAgents: 3,
     busyMachines: 1,
+    attentionCount: 0,
+    harnesses: [],
     machines: [
       { id: "mac-busy", name: "Server", online: true, working: 3 },
       { id: "mac-idle", name: "Alpha", online: true, working: 0 },
       { id: "mac-off", name: "Studio", online: false, working: 0 },
     ],
   });
+
+  // Full Agent × Machine mini matrix with usage bars, attention labels, load alerts, and offline paused count.
+  const matrix = overviewSystemStatus({
+    machines: [
+      { id: "m-work", machineId: "ws", name: "Workstation", status: "online" },
+      { id: "m-lap", machineId: "lap", name: "Laptop", status: "online" },
+      { id: "m-srv", machineId: "srv", name: "srv2006562", status: "online" },
+      { id: "m-off", machineId: "mini", name: "mac-mini", status: "offline" },
+    ],
+    workingOn: (machine) => (machine.machineId === "srv" ? 2 : 0),
+    workingAgents: 2,
+    busyMachines: 1,
+    loadAlertOf: (machine) => (machine.machineId === "srv" ? "CPU 84%" : undefined),
+    registrations: [
+      { id: "r1", harness: "codex", machineId: "srv", machineName: "srv2006562", online: true, state: "running", working: 2, usagePercent: 62, detail: "2 working in #overview" },
+      { id: "r2", harness: "claude", machineId: "srv", machineName: "srv2006562", online: true, state: "running", working: 0, usagePercent: 34, detail: "Ready" },
+      { id: "r3", harness: "antigravity", machineId: "srv", machineName: "srv2006562", online: true, state: "running", working: 0, detail: "Ready" },
+      { id: "r4", harness: "claude", machineId: "lap", machineName: "Laptop", online: true, state: "attention", working: 0, attentionBrief: "Not signed in", detail: "Not signed in" },
+      { id: "r5", harness: "codex", machineId: "ws", machineName: "Workstation", online: true, state: "attention", working: 0, attentionBrief: "5h limit reached", usagePercent: 100, usageHigh: true, detail: "5h limit reached" },
+      { id: "r6", harness: "claude", machineId: "mini", machineName: "mac-mini", online: false, state: "offline", working: 0, detail: "Offline" },
+      { id: "r7", harness: "codex", machineId: "mini", machineName: "mac-mini", online: false, state: "offline", working: 0, detail: "Offline" },
+    ],
+  });
+  assert.ok(matrix);
+  assert.deepEqual(matrix.harnesses, ["codex", "claude", "antigravity"]);
+  assert.equal(matrix.attentionCount, 2);
+  assert.equal(matrix.onlineMachines, 3);
+  assert.equal(matrix.totalMachines, 4);
+  assert.deepEqual(matrix.machines.map((m) => m.name), ["srv2006562", "Laptop", "Workstation", "mac-mini"]);
+  assert.equal(matrix.machines[0].loadAlert, "CPU 84%");
+  assert.equal(matrix.machines[0].cells.codex.kind, "working");
+  assert.equal(matrix.machines[0].cells.codex.label, "2 run");
+  assert.equal(matrix.machines[0].cells.codex.usagePercent, 62);
+  assert.equal(matrix.machines[0].cells.claude.usagePercent, 34);
+  assert.equal(matrix.machines[0].cells.antigravity.label, "Ready");
+  assert.equal(matrix.machines[1].cells.claude.kind, "attention");
+  assert.equal(matrix.machines[1].cells.claude.label, "Sign in");
+  assert.equal(matrix.machines[1].cells.codex.kind, "absent");
+  assert.equal(matrix.machines[2].cells.codex.label, "Limit");
+  assert.equal(matrix.machines[3].pausedAgents, 2);
+
+  // Helpers: short harness labels, attention phrases, and overflow slicing never dropping offline/attention machines.
+  assert.equal(overviewSystemHarnessShortName("antigravity"), "agy");
+  assert.equal(overviewSystemHarnessShortName("codex"), "codex");
+  assert.equal(overviewSystemCellAttention("Out of quota · window unavailable"), "Limit");
+  assert.equal(overviewSystemCellAttention("Too old for xMatrix: update it"), "Update");
+  assert.deepEqual(overviewSystemVisibleHarnesses(["a", "b", "c", "d", "e"], 4), {
+    visible: ["a", "b", "c", "d"],
+    hiddenCount: 1,
+  });
+  const sliced = overviewSystemVisibleMachines([
+    { id: "1", name: "Idle1", online: true, working: 0 },
+    { id: "2", name: "Idle2", online: true, working: 0 },
+    { id: "3", name: "Idle3", online: true, working: 0 },
+    { id: "4", name: "Idle4", online: true, working: 0 },
+    { id: "5", name: "Offline1", online: false, working: 0 },
+  ], 4);
+  assert.deepEqual(sliced.visible.map((m) => m.name), ["Idle1", "Idle2", "Idle3", "Offline1"]);
+  assert.equal(sliced.hiddenCount, 1);
 });
 
 test("overviewPhoneSummary prefers enabled Live Overview digest and falls back to briefing when disabled", () => {
