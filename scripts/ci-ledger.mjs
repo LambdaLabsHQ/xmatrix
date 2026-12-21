@@ -150,7 +150,7 @@ function ledgerTreeKey(content, cwd) {
  * release version stamp (scripts/release-commit.mjs), and the train's CI
  * should reuse what the source already passed.
  */
-export function currentLedgerKey(rev = "HEAD", cwd = undefined) {
+export function currentLedgerKey(rev = "HEAD", cwd) {
   const commit = git(["rev-parse", `${rev}^{commit}`], { cwd }).trim();
   const parents = git(["rev-list", "--parents", "-n", "1", commit], { cwd }).trim().split(" ").slice(1);
   const content = parents.length === 1 && releaseCommitProblemAt(cwd ?? process.cwd(), commit, parents[0]) === null

@@ -33,6 +33,10 @@ import {
   type MessageLaunchRejection,
 } from "./registration-launch-dispatch";
 import { blockWorkFields, wakeRestingAgentsForBlockChange, type BlockWorkAudience } from "./unified-block-wake";
+import {
+  planDocumentWork as planDocumentWorkPolicy,
+  type DocumentWorkAudienceMode,
+} from "./document-work-dispatch";
 import { captureServerErrorDiagnostic } from "./server-error-diagnostic";
 import { productMessageSenderPresentation } from "./message-sender-presentation";
 import {
@@ -276,11 +280,10 @@ type EditMentionScope = ReturnType<typeof effectiveEditMentionScope>;
 function editWorkAudience(
   scope: EditMentionScope | undefined,
   instances: readonly EditNotifyInstanceCandidate[],
-  explicitOnly = false,
+  liveAudience: DocumentWorkAudienceMode,
 ): BlockWorkAudience {
-  if (!scope) return { mode: "none" };
-  if (scope.hasBroadcast) return { mode: "all" };
-  if (!scope.hasExact) return explicitOnly ? { mode: "none" } : { mode: "all" };
+  if (!scope || liveAudience === "none") return { mode: "none" };
+  if (liveAudience === "all_eligible") return { mode: "all" };
   const ids = instances.filter(record => addressesInstance(scope.body, channelInstanceAddress(record)))
     .map(record => record.id);
   return ids.length ? { mode: "targets", instanceIds: [...new Set(ids)] } : { mode: "none" };
@@ -339,7 +342,7 @@ export function selectRestingWakePlanFromScope(
   return instanceIds.length ? { mode: "targets", instanceIds } : { mode: "none" };
 }
 
-function allowsRestingWake(body: string): boolean {
+export function allowsRestingWake(body: string): boolean {
   const interaction = parseMessageInteraction(body);
   return !interaction.refused && !interaction.stop && !interaction.interrupt && !interaction.blockRevision &&
     !interaction.controls.length && !interaction.collaborators.wholeMessage &&
@@ -352,19 +355,39 @@ function allowsRestingWake(body: string): boolean {
 export function planDocumentWork(
   scope: EditMentionScope | undefined,
   instances: readonly EditNotifyInstanceCandidate[],
-  options: { body: string; explicitOnly?: boolean; excludeInstanceId?: string },
+  options: {
+    body: string;
+    explicitOnly?: boolean;
+    excludeInstanceId?: string;
+    surface?: "channel_edit" | "channel_comment";
+    actorKind?: "user" | "agent";
+    isCrystallize?: boolean;
+    crossSourceRestricted?: boolean;
+  },
 ) {
-  const audience = editWorkAudience(scope, instances, options.explicitOnly);
+  const actorKind = options.actorKind ?? (options.explicitOnly ? "agent" : "user");
+  const isLifecycleControl = !allowsRestingWake(options.body);
+  const policy = planDocumentWorkPolicy({
+    surface: options.surface ?? "channel_edit",
+    actorKind,
+    isCrystallize: options.isCrystallize,
+    isLifecycleControl,
+    hasBroadcast: scope?.hasBroadcast === true,
+    hasExactTarget: scope?.hasExact === true,
+    hasNewSummon: false,
+    crossSourceRestricted: options.crossSourceRestricted,
+  });
+  const audience = editWorkAudience(scope, instances, policy.liveAudience);
   const targets = audience.mode === "targets" ? new Set(audience.instanceIds) : undefined;
   const liveIds = liveEditTargets(audience, instances, options.excludeInstanceId);
-  const resting: BlockWorkAudience = audience.mode === "none" || !allowsRestingWake(options.body)
+  const resting: BlockWorkAudience = audience.mode === "none" || policy.restingAudience === "none"
     ? { mode: "none" }
     : selectRestingWakePlanFromScope(instances, {
         hasBroadcast: scope?.hasBroadcast === true, hasExact: !!targets, hasNewInstanceSummon: false,
         matchesRecord: record => targets?.has(record.id) === true,
       });
   return {
-    audience, resting, liveIds,
+    policy, audience, resting, liveIds,
     live: {
       wakeAllLiveAgents: audience.mode === "all",
       ...(!scope?.hasBroadcast ? { attentionTargetInstanceIds: targets ? liveIds : [] } : {}),

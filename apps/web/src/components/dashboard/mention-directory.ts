@@ -7,6 +7,8 @@ export interface MentionDirectoryEntry<Target> {
   readonly name: string;
   readonly aliases?: readonly string[];
   readonly ordinal?: string | number;
+  /** When true, register only exact `name:ordinal` keys without binding bare names. */
+  readonly instanceOnly?: boolean;
   readonly target: Target;
 }
 
@@ -64,7 +66,9 @@ export function buildMentionDirectory<Target>(
     const subject = identityOf(entry.target);
     const names = [entry.name, ...(entry.aliases ?? [])];
     for (const rawName of names) {
-      registerName(rawName, entry.target, subject);
+      if (!entry.instanceOnly) {
+        registerName(rawName, entry.target, subject);
+      }
       if (entry.ordinal !== undefined && entry.ordinal !== "") {
         const instKey = normalizeInstanceAddressKey(rawName, entry.ordinal);
         if (instKey && !byInstance.has(instKey)) {

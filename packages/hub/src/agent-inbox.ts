@@ -62,6 +62,89 @@ export function agentInboxFrame(entry: Pick<AgentInboxEntry,
   };
 }
 
+export interface DocumentCommentInboxEntry {
+  readonly instanceId: string;
+  readonly inboxId: string;
+  readonly wake: AgentInboxWakeFrame;
+}
+
+/**
+ * Durably enqueues one idempotent `data.agent_inbox` wake per addressed peer
+ * instance for a committed Flow comment or reply before live/resting fanout.
+ */
+export async function persistDocumentCommentInboxWakes(
+  env: Env,
+  input: {
+    readonly channelId: string;
+    readonly commentId: string;
+    readonly version: number;
+    readonly anchorBlockId?: string;
+    readonly targetInstanceIds: readonly string[];
+    readonly body: string;
+    readonly from: Record<string, unknown>;
+    readonly interruptRequested: boolean;
+    readonly steerAllowed: boolean;
+    readonly sentAt?: string;
+  },
+  dependencies: { database?: AuthorityDatabase; placement?: DatabasePlacementContext } = {},
+): Promise<{
+  readonly placement: DatabasePlacementContext;
+  readonly entries: readonly DocumentCommentInboxEntry[];
+}> {
+  const uniqueTargets = [...new Set(input.targetInstanceIds.map(id => id.trim()).filter(Boolean))];
+  const requestId = `doc-comment-inbox:${input.commentId}:${input.version}`.slice(0, 200);
+  const placement = await resolveAgentInboxPlacement(env, input.channelId, requestId, dependencies.placement);
+  if (uniqueTargets.length === 0) return { placement, entries: [] };
+  const repo = agentInboxRepository(env, dependencies);
+  const createdAt = input.sentAt ?? new Date().toISOString();
+  const entries = await Promise.all(uniqueTargets.map(async (instanceId): Promise<DocumentCommentInboxEntry> => {
+    const digest = await sha256Hex(`${input.channelId}:${input.commentId}:${input.version}:${instanceId}`);
+    const inboxId = `${AGENT_INBOX_INSTRUCTIONS.idPrefix}document-comment:${digest}`;
+    const payload: Record<string, unknown> = {
+      xmatrixProvenance: "system_fact",
+      xmatrixDocumentCommentWake: {
+        version: 1,
+        commentId: input.commentId,
+        commentVersion: input.version,
+        targetInstanceId: instanceId,
+        ...(input.anchorBlockId ? { anchorBlockId: input.anchorBlockId } : {}),
+      },
+      xmatrixDocumentCommentFrom: input.from,
+      xmatrixDocumentCommentDelivery: {
+        interruptRequested: input.interruptRequested,
+        steerAllowed: input.steerAllowed,
+      },
+    };
+    await repo.enqueue({
+      requestId: `${requestId}:${instanceId}`.slice(0, 200),
+      spaceId: placement.spaceId,
+      channelId: input.channelId,
+      inboxId,
+      targetInstanceId: instanceId,
+      wakeKind: "document-comment",
+      ...(input.anchorBlockId ? { sourceBlockId: input.anchorBlockId } : {}),
+      body: input.body,
+      payload,
+      createdAt,
+      placement,
+    });
+    return {
+      instanceId,
+      inboxId,
+      wake: agentInboxFrame({
+        channelId: input.channelId,
+        inboxId,
+        wakeKind: "document-comment",
+        sourceBlockId: input.anchorBlockId ?? null,
+        body: input.body,
+        payload,
+        createdAt,
+      }),
+    };
+  }));
+  return { placement, entries };
+}
+
 export async function issueAgentInstruction(env: Env, input: {
   channelId: string; actorUserId: string; key: string; body: string;
   metadata: Record<string, unknown>; sourceBlockId?: string;
@@ -155,14 +238,17 @@ export async function deliverAgentInboxWake(
     readonly channelId: string;
     readonly instanceId: string;
     readonly wake: AgentInboxWakeFrame;
+    readonly instanceOwnerUserIds?: readonly string[];
   },
   dependencies: { cells?: readonly { fetch(request: Request): Promise<Response> }[] } = {},
 ): Promise<{ delivered: boolean; unsupported: boolean }> {
   let cells = dependencies.cells;
   if (!cells) {
-    const { instanceOwnerUserIds } = await withPostgresMessageRequestScope(env,
-      (scope) => postgresMessageLiveAudience(env, input.channelId, scope));
-    cells = relayRuntimeCellsForOwners(env, instanceOwnerUserIds);
+    const ownerIds = input.instanceOwnerUserIds?.length
+      ? [...new Set(input.instanceOwnerUserIds)]
+      : (await withPostgresMessageRequestScope(env,
+          (scope) => postgresMessageLiveAudience(env, input.channelId, scope))).instanceOwnerUserIds;
+    cells = relayRuntimeCellsForOwners(env, ownerIds);
   }
   const results = await Promise.all(cells.map(async (runtime) => {
     try {

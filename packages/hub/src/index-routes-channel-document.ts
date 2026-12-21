@@ -163,6 +163,18 @@ function documentActorLabel(actor: DocumentWriteActor): string {
     : actor.principal.id;
 }
 
+function scheduleDocumentBackground(c: DocumentRouteContext, task: Promise<unknown>): void {
+  try {
+    if (typeof c.executionCtx?.waitUntil === "function") {
+      c.executionCtx.waitUntil(task);
+      return;
+    }
+  } catch {
+    /* Hono throws when executionCtx is unavailable in unit tests */
+  }
+  void task;
+}
+
 type DocumentRouteContext = Context<{ Bindings: Env }>;
 
 async function loadDocumentWriteContext<T>(
@@ -283,6 +295,8 @@ async function persistDocumentComment(
   const delivery = input.replyBody === undefined ? {} : await notifyDocumentCommentAgents(c.env, {
     channelId: input.channelId, actor: input.actor, authUser: input.authUser, window: input.window,
     comment: { ...comment, version: input.expectedAnnotationVersion + 1 }, body: input.replyBody,
+    isReply: true,
+    waitUntil: (task) => scheduleDocumentBackground(c, task),
   });
   return c.json({ ok: true, comment, ...delivery }, input.status, NO_STORE);
 }
@@ -801,7 +815,10 @@ export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): voi
         request: { ...createReq, sourceSpans: createReq.sourceSpans },
       });
       await publishDocumentCommentsChanged(c.env, channelId);
-      const delivery = await notifyDocumentCommentAgents(c.env, { channelId, authUser, actor, comment, window, body: createReq.body });
+      const delivery = await notifyDocumentCommentAgents(c.env, {
+        channelId, authUser, actor, comment, window, body: createReq.body,
+        waitUntil: (task) => scheduleDocumentBackground(c, task),
+      });
       return c.json({ ok: true, comment, ...delivery }, 201, NO_STORE);
     }
     const located = resolveAnchorOrResponse(c, window, {
@@ -846,7 +863,10 @@ export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): voi
       channelId, actor, window, anchorBlockId: startChunk.chunkId, payload, uploads: createReq.attachments,
     });
     await publishDocumentCommentsChanged(c.env, channelId);
-    const delivery = await notifyDocumentCommentAgents(c.env, { channelId, authUser, actor, comment, window, body: createReq.body });
+    const delivery = await notifyDocumentCommentAgents(c.env, {
+      channelId, authUser, actor, comment, window, body: createReq.body,
+      waitUntil: (task) => scheduleDocumentBackground(c, task),
+    });
     return c.json({ ok: true, comment, ...delivery }, 201, NO_STORE);
   }));
 
@@ -875,6 +895,7 @@ export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): voi
     }
     const updated = await updateDocumentThread(c.env, {
       channelId, commentId, authUser, actor, authorLabel: documentActorLabel(actor), window, update: updateReq,
+      waitUntil: (task) => scheduleDocumentBackground(c, task),
     });
     if (updated) {
       if (updateReq.action === "delete") return c.json({ ok: true }, 200, NO_STORE);

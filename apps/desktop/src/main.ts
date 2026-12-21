@@ -641,24 +641,24 @@ function buildMenu() {
         { type: "separator" },
         {
           label: "Check xMatrix CLI",
-          click: async () => {
-            const result = await checkCliInstalled();
-            const options = {
-              type: result.installed ? "info" : "warning",
-              message: result.installed ? "xMatrix CLI is installed" : "xMatrix CLI was not found",
-              detail: result.installed
-                ? [result.version, result.path ? `Location: ${result.path}` : ""]
-                    .filter(Boolean)
-                    .join("\n") || "The xmatrix command is available."
-                : "Install it from the docs, then reopen xMatrix.",
-              buttons: result.installed ? ["OK"] : ["Open Docs", "OK"],
-            } as const;
-            const message = showMessageBox(options);
-            message.then((response) => {
+          click: () => {
+            void (async () => {
+              const result = await checkCliInstalled();
+              const options = {
+                type: result.installed ? "info" : "warning",
+                message: result.installed ? "xMatrix CLI is installed" : "xMatrix CLI was not found",
+                detail: result.installed
+                  ? [result.version, result.path ? `Location: ${result.path}` : ""]
+                      .filter(Boolean)
+                      .join("\n") || "The xmatrix command is available."
+                  : "Install it from the docs, then reopen xMatrix.",
+                buttons: result.installed ? ["OK"] : ["Open Docs", "OK"],
+              } as const;
+              const response = await showMessageBox(options);
               if (!result.installed && response.response === 0) {
                 openExternalUrl(CLI_INSTALL_URL);
               }
-            });
+            })();
           },
         },
         {
@@ -681,7 +681,7 @@ function buildMenu() {
         },
         {
           label: "Daemon Status...",
-          click: async () => {
+          click: () => {
             const status = getDaemonStatus();
             const options: MessageBoxOptions = {
               type: status.state === "running" ? "info" : "warning",
@@ -691,7 +691,7 @@ function buildMenu() {
                 .join("\n"),
               buttons: ["OK"],
             };
-            await showMessageBox(options);
+            void showMessageBox(options);
           },
         },
         {
@@ -1527,7 +1527,7 @@ const configureAutoUpdates = createAutoUpdaterInitializer({
           cancelId: 1,
         }).then((response) => {
           if (response.response === 0) {
-            installDownloadedUpdate();
+            void installDownloadedUpdate();
           } else if (response.response === 2) {
             const notesPath = releaseNotesPath(info.version);
             if (notesPath) openExternalUrl(`${SITE_ORIGIN}${notesPath}`);
@@ -3270,7 +3270,7 @@ function dropStaleRendererConnections() {
   // keeps this correct if a window is ever given its own partition.
   for (const window of liveWindows()) {
     const contents = window.webContents;
-    if (!contents.isDestroyed()) contents.session.closeAllConnections();
+    if (!contents.isDestroyed()) void contents.session.closeAllConnections();
   }
 }
 
@@ -3315,7 +3315,7 @@ function installDesktopPermissionHandlers(): void {
   });
 }
 
-app.whenReady().then(async () => {
+void app.whenReady().then(async () => {
   applyDesktopNativeTheme();
   installDesktopPermissionHandlers();
   desktopCliContextReady = refreshCliContext();

@@ -199,8 +199,8 @@ async function main() {
   const stop = async () => {
     for (const fn of stops.reverse()) await fn().catch(() => {});
   };
-  process.once("SIGINT", () => stop().then(() => process.exit(130)));
-  process.once("SIGTERM", () => stop().then(() => process.exit(143)));
+  process.once("SIGINT", () => { void stop().then(() => process.exit(130)); });
+  process.once("SIGTERM", () => { void stop().then(() => process.exit(143)); });
   try {
     await prepareDatabase(postgres.url);
     const hub = await startHub(postgres.url);

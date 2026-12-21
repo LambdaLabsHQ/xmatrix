@@ -33,7 +33,9 @@ const assets = {
 };
 const index = process.argv.indexOf("-p");
 const port = Number(index < 0 ? process.env.PORT ?? 3000 : process.argv[index + 1]);
-const server = createServer((incoming, outgoing) => serveRequest(incoming, outgoing, port, request =>
-  worker.fetch(request, { ASSETS: assets }, { waitUntil: p => p.catch(console.error) }),
-));
+const server = createServer((incoming, outgoing) => {
+  void serveRequest(incoming, outgoing, port, request =>
+    worker.fetch(request, { ASSETS: assets }, { waitUntil: p => p.catch(console.error) }),
+  ).catch(console.error);
+});
 server.listen(port, "127.0.0.1", () => console.log(`Web listening on http://localhost:${port}`));
