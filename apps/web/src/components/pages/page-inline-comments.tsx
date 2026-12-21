@@ -23,6 +23,7 @@ import {
   observeProseMirrorCommentLayout,
   preserveFocusedCommentLinePositions,
   resolveProseMirrorInlineCommentPlacement,
+  resolveProseMirrorInlineCommentWidgetDom,
   type ProseMirrorCommentMeasurementTarget,
 } from "@/components/dashboard/prosemirror-inline-comment-layout";
 import { editableMarkdownOf, proseMirrorPosOfMarkdownOffset } from "@/components/dashboard/live-block-editor-helpers";
@@ -273,19 +274,21 @@ export function buildPageInlineCommentDecorations(
         style: commentAnchorStyle(REDUCTION_ANCHOR_COLOR, entry.isDraft),
       };
       if (!entry.isDraft) inlineAttrs["data-conversation"] = `comment:${entry.id}`;
+      const widgetDom = resolveProseMirrorInlineCommentWidgetDom(element, placement.tableRow);
       decorations.push(
         Decoration.inline(placement.highlightFrom, placement.highlightTo, inlineAttrs),
-        Decoration.widget(placement.slotPos, element, {
+        Decoration.widget(placement.slotPos, widgetDom, {
           side: placement.splitInline ? 1 : -1,
-          key: entry.key,
+          key: placement.tableRow ? `${entry.key}:tr` : entry.key,
           stopEvent: () => true,
           ignoreSelection: true,
         }),
       );
     } else {
       const fallbackPos = fallbackPosForSection(doc, entry.blockId, placement.widgetPos);
+      const widgetDom = resolveProseMirrorInlineCommentWidgetDom(element, undefined);
       decorations.push(
-        Decoration.widget(fallbackPos, element, {
+        Decoration.widget(fallbackPos, widgetDom, {
           side: 1,
           key: entry.key,
           stopEvent: () => true,
