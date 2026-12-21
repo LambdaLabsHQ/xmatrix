@@ -178,8 +178,16 @@ export function createProductAgentMentionAuthorityPort(input: {
           ...(instanceId ? { instanceId } : {}) });
       } catch (error) {
         if (error instanceof ControlError && error.status === 404) return null;
-        console.error("Product agent mention reborn target read failed", { channelId,
-          sourceMessageId: input.sourceMessageId, error: error instanceof Error ? error.message : String(error) });
+        const candidate = error as { code?: unknown; cause?: { code?: unknown } } | null;
+        const code = typeof candidate?.code === "string" ? candidate.code
+          : typeof candidate?.cause?.code === "string" ? candidate.cause.code : undefined;
+        console.error("Product agent mention reborn target read failed", {
+          channelId,
+          sourceMessageId: input.sourceMessageId,
+          ...(error instanceof ControlError ? { status: error.status } : {}),
+          ...(code ? { code } : {}),
+          error: error instanceof Error ? error.message : String(error),
+        });
         return null;
       }
       const target = payload.target;

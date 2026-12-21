@@ -1717,7 +1717,7 @@ export class PostgresRuntimeRepository {
       { requestId, operation: "runtime.run-registration.locate" }, channelId);
     if (!route) return undefined;
     const placement = await this.spaces.resolve(requestId, "runtime.run-registration.placement", route.spaceId);
-    const rows = await this.spaces.transaction(requestId, "runtime.run-registration", placement, tx => tx.query<QueryResultRow>({
+    const rows = await this.spaces.read(requestId, "runtime.run-registration", placement, tx => tx.query<QueryResultRow>({
       name: "runtime_run_registration_read_v2", text: `SELECT r.owner_user_id,r.machine_id,r.harness,
           i.presentation_json->>'model' AS model,i.presentation_json->'models' AS models,
           run.metadata_json->>'preferredRuntimeModel' AS preferred_model,
@@ -1746,44 +1746,48 @@ export class PostgresRuntimeRepository {
     const actorUserId = text(input.actorUserId, "actorUserId", 300);
     const placement = await this.channelPlacement(requestId, channelId,
       "runtime.reborn-target.locate", "runtime.reborn-target.placement");
-    return this.spaces.transaction(requestId, "runtime.reborn-target", placement, async (tx) => {
-      await runtimeChannelCapability(tx, channelId, actorUserId, "runtime_new_work");
+    // Pure read: authorize lock-free with `runtime_check` in one placed
+    // `single_read` so concurrent Channel writers/cutovers cannot cause 55P03
+    // and origin disconnects replay cleanly once.
+    const targetFromSql = `SELECT
+        i.instance_id,i.status AS instance_status,i.channel_instance_id,
+        r.run_id,r.owner_user_id,r.workspace_machine_id,
+        r.workspace_canonical_cwd,r.metadata_json,r.status AS run_status,sr.display_name AS agent_name,
+        sr.harness,launch.launch_request_json,origin.spawn_payload_json->>'prompt' AS launch_prompt
+      FROM data.instances i
+      JOIN data.runs r ON r.run_id=i.run_id AND r.channel_id=i.channel_id
+      JOIN data.run_agent_registrations b ON b.run_id=r.run_id AND b.space_id=$1
+      JOIN data.space_agent_registrations sr ON sr.space_id=b.space_id AND sr.owner_user_id=b.owner_user_id
+        AND sr.machine_id=b.machine_id AND sr.harness=b.harness
+      LEFT JOIN data.registration_launch_intents launch ON launch.instance_id=i.instance_id
+      LEFT JOIN data.agent_launches origin ON origin.launch_id=launch.launch_id`;
+    const whereSql = instanceId
+      ? `WHERE i.channel_id=$2 AND i.instance_id=$4`
+      : `WHERE i.channel_id=$2 AND i.channel_instance_id=$4 AND (lower(sr.display_name)=$5 OR sr.harness=$5)`;
+    const values = instanceId
+      ? [placement.spaceId, channelId, actorUserId, instanceId]
+      : [placement.spaceId, channelId, actorUserId, channelInstanceId, normalizedAgentName(agentName)];
+    return this.spaces.read(requestId, "runtime.reborn-target", placement, async (tx) => {
       // An Instance is found by its exact instanceId when provided, or by its
       // Space registration's display name / harness at its Channel slot.
-      const rows = instanceId
-        ? await tx.query<QueryResultRow>({ name: "runtime_reborn_target_by_id_v1", text: `SELECT
-            i.instance_id,i.status AS instance_status,i.channel_instance_id,
-            r.run_id,r.owner_user_id,r.workspace_machine_id,
-            r.workspace_canonical_cwd,r.metadata_json,r.status AS run_status,sr.display_name AS agent_name,
-            sr.harness,launch.launch_request_json,origin.spawn_payload_json->>'prompt' AS launch_prompt
-          FROM data.instances i
-          JOIN data.runs r ON r.run_id=i.run_id AND r.channel_id=i.channel_id
-          JOIN data.run_agent_registrations b ON b.run_id=r.run_id AND b.space_id=$2
-          JOIN data.space_agent_registrations sr ON sr.space_id=b.space_id AND sr.owner_user_id=b.owner_user_id
-            AND sr.machine_id=b.machine_id AND sr.harness=b.harness
-          LEFT JOIN data.registration_launch_intents launch ON launch.instance_id=i.instance_id
-          LEFT JOIN data.agent_launches origin ON origin.launch_id=launch.launch_id
-          WHERE i.channel_id=$1 AND i.instance_id=$3
-          LIMIT 2`, values: [channelId, placement.spaceId, instanceId], maxRows: 2 })
-        : await tx.query<QueryResultRow>({ name: "runtime_reborn_target_v5", text: `SELECT
-            i.instance_id,i.status AS instance_status,i.channel_instance_id,
-            r.run_id,r.owner_user_id,r.workspace_machine_id,
-            r.workspace_canonical_cwd,r.metadata_json,r.status AS run_status,sr.display_name AS agent_name,
-            sr.harness,launch.launch_request_json,origin.spawn_payload_json->>'prompt' AS launch_prompt
-          FROM data.instances i
-          JOIN data.runs r ON r.run_id=i.run_id AND r.channel_id=i.channel_id
-          JOIN data.run_agent_registrations b ON b.run_id=r.run_id AND b.space_id=$2
-          JOIN data.space_agent_registrations sr ON sr.space_id=b.space_id AND sr.owner_user_id=b.owner_user_id
-            AND sr.machine_id=b.machine_id AND sr.harness=b.harness
-          LEFT JOIN data.registration_launch_intents launch ON launch.instance_id=i.instance_id
-          LEFT JOIN data.agent_launches origin ON origin.launch_id=launch.launch_id
-          WHERE i.channel_id=$1 AND i.channel_instance_id=$3
-            AND (lower(sr.display_name)=$4 OR sr.harness=$4)
-          LIMIT 2`, values: [channelId, placement.spaceId,
-          channelInstanceId, normalizedAgentName(agentName)], maxRows: 2 });
-      if (rows.length > 1) throw new RuntimeControlError(
+      const rows = await tx.query<QueryResultRow>({
+        name: instanceId ? "runtime_reborn_target_by_id_v2" : "runtime_reborn_target_v6",
+        text: `WITH runtime_input AS (
+            SELECT $1::text AS space_id, $2::text AS channel_id, 'user'::text AS principal_kind, $3::text AS principal_id
+          ), ${channelCapabilityCte({ capability: "runtime_check", inputCte: "runtime_input" })}
+          SELECT auth.authorized AS __runtime_authorized, target.*
+          FROM (SELECT EXISTS (SELECT 1 FROM authorized_channel) AS authorized) auth
+          LEFT JOIN (${targetFromSql} ${whereSql} LIMIT 2) target ON auth.authorized`,
+        values,
+        maxRows: 2,
+      });
+      if (rows[0]?.__runtime_authorized !== true) {
+        throw new RuntimeControlError("channel_not_found", 404, "Channel not found");
+      }
+      const targets = rows.filter((candidate) => candidate.instance_id !== null && candidate.instance_id !== undefined);
+      if (targets.length > 1) throw new RuntimeControlError(
         "ambiguous_agent_name", 409, "Select an Agent by owner and machine to identify this Instance");
-      const row = rows[0];
+      const row = targets[0];
       if (!row) throw new RuntimeControlError(
         "instance_not_found", 404, "Agent Instance not found in channel");
       const runMetadata = metadata(row);
@@ -1818,28 +1822,44 @@ export class PostgresRuntimeRepository {
     const handoffRunId = input.handoffSource ? text(input.handoffSource.runId, "runId", 300) : null;
     const placement = await this.channelPlacement(requestId, channelId,
       "runtime.kill-targets.locate", "runtime.kill-targets.placement");
-    return this.spaces.transaction(requestId, "runtime.kill-targets", placement, async (tx) => {
-      await runtimeChannelCapability(tx, channelId, actorUserId, "runtime_terminalize");
+    return this.spaces.read(requestId, "runtime.kill-targets", placement, async (tx) => {
       // A registered Run is identified by its Space registration and its Instance.
-      const rows = await tx.query<QueryResultRow>({ name: "runtime_kill_targets_v8", text: `SELECT * FROM (
-          SELECT i.instance_id,i.run_id,i.channel_instance_id,r.owner_user_id,
-            r.metadata_json,b.owner_user_id AS machine_owner_user_id,
-            COALESCE(sr.display_name,r.metadata_json->>'agentName','Agent') AS agent_name,
-            r.status AS run_status,i.status AS instance_status
-          FROM data.instances i
-          JOIN data.runs r ON r.run_id=i.run_id AND r.channel_id=i.channel_id
-          JOIN data.run_agent_registrations b ON b.run_id=r.run_id AND b.space_id=$2
-          LEFT JOIN data.space_agent_registrations sr ON sr.space_id=b.space_id AND sr.owner_user_id=b.owner_user_id
-            AND sr.machine_id=b.machine_id AND sr.harness=b.harness
-          WHERE i.channel_id=$1) target
-        WHERE (($6::text IS NOT NULL AND target.instance_id=$6 AND target.run_id=$7::text)
-          OR ($6::text IS NULL AND target.run_status IN (${ACTIVE_RUN_STATUS_SQL})
-          AND (target.instance_status<>'offline' OR target.run_status IN ('starting','running')
-            OR target.metadata_json ? 'stopRequest')))
-          AND ($3::bigint IS NULL OR (target.channel_instance_id,target.instance_id)>($3::bigint,$4::text))
-        ORDER BY target.channel_instance_id,target.instance_id LIMIT $5`, values: [channelId, placement.spaceId,
-        cursor?.[0] ?? null, cursor?.[1] ?? null, limit + 1, handoffInstanceId, handoffRunId], maxRows: limit + 1 });
-      const page = rows.slice(0, limit);
+      const rows = await tx.query<QueryResultRow>({
+        name: "runtime_kill_targets_v9",
+        text: `WITH runtime_input AS (
+            SELECT $1::text AS space_id, $2::text AS channel_id, 'user'::text AS principal_kind, $3::text AS principal_id
+          ), ${channelCapabilityCte({ capability: "runtime_check", inputCte: "runtime_input" })}
+          SELECT auth.authorized AS __runtime_authorized, page.*
+          FROM (SELECT EXISTS (SELECT 1 FROM authorized_channel) AS authorized) auth
+          LEFT JOIN (
+            SELECT * FROM (
+              SELECT i.instance_id,i.run_id,i.channel_instance_id,r.owner_user_id,
+                r.metadata_json,b.owner_user_id AS machine_owner_user_id,
+                COALESCE(sr.display_name,r.metadata_json->>'agentName','Agent') AS agent_name,
+                r.status AS run_status,i.status AS instance_status
+              FROM data.instances i
+              JOIN data.runs r ON r.run_id=i.run_id AND r.channel_id=i.channel_id
+              JOIN data.run_agent_registrations b ON b.run_id=r.run_id AND b.space_id=$1
+              LEFT JOIN data.space_agent_registrations sr ON sr.space_id=b.space_id AND sr.owner_user_id=b.owner_user_id
+                AND sr.machine_id=b.machine_id AND sr.harness=b.harness
+              WHERE i.channel_id=$2) target
+            WHERE (($7::text IS NOT NULL AND target.instance_id=$7 AND target.run_id=$8::text)
+              OR ($7::text IS NULL AND target.run_status IN (${ACTIVE_RUN_STATUS_SQL})
+              AND (target.instance_status<>'offline' OR target.run_status IN ('starting','running')
+                OR target.metadata_json ? 'stopRequest')))
+              AND ($4::bigint IS NULL OR (target.channel_instance_id,target.instance_id)>($4::bigint,$5::text))
+            ORDER BY target.channel_instance_id,target.instance_id LIMIT $6
+          ) page ON auth.authorized
+          ORDER BY page.channel_instance_id,page.instance_id`,
+        values: [placement.spaceId, channelId, actorUserId, cursor?.[0] ?? null, cursor?.[1] ?? null,
+          limit + 1, handoffInstanceId, handoffRunId],
+        maxRows: limit + 1,
+      });
+      if (rows[0]?.__runtime_authorized !== true) {
+        throw new RuntimeControlError("channel_not_found", 404, "Channel not found");
+      }
+      const matched = rows.filter((row) => row.instance_id !== null && row.instance_id !== undefined);
+      const page = matched.slice(0, limit);
       return {
         targets: page.map((row) => {
           const runMetadata = metadata(row);
@@ -1864,7 +1884,7 @@ export class PostgresRuntimeRepository {
               ? { stopRequestSourceMessageId: stopRequest.sourceMessageId } : {}),
           };
         }),
-        cursor: rows.length > limit && page.at(-1)
+        cursor: matched.length > limit && page.at(-1)
           ? JSON.stringify([Number(page.at(-1)!.channel_instance_id), String(page.at(-1)!.instance_id)])
           : null,
       };
@@ -2099,7 +2119,7 @@ export class PostgresRuntimeRepository {
       "runtime.birthplace.locate",
       "runtime.birthplace.placement",
     );
-    return this.spaces.transaction(
+    return this.spaces.read(
       requestId,
       "runtime.birthplace.find",
       placement,
@@ -2193,7 +2213,7 @@ export class PostgresRuntimeRepository {
       "runtime.birthplace-list.locate",
       "runtime.birthplace-list.placement",
     );
-    return this.spaces.transaction(
+    return this.spaces.read(
       requestId,
       "runtime.birthplace.list",
       placement,
