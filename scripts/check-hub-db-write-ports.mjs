@@ -12,12 +12,12 @@
  *      - bracket/computed property access (`repo["append"]`, `repo[key]`)
  *      - type-assertion widening (`repo as any`, `repo as unknown`)
  */
-import path from "node:path";
-import process from "node:process";
+import { dirname, join, resolve } from "node:path";
+import { argv, exit } from "node:process";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
-const defaultRootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const HUB_REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 const MSG_AUTH = "postgres-message-authority.ts";
 const PAGE_DO = "page-session-do.ts";
@@ -123,13 +123,13 @@ function lineOf(sf, node) {
 
 export function analyzeProgramHubWritePorts(program, hubSrcDir) {
   const checker = program.getTypeChecker();
-  const normalizedHubSrc = path.resolve(hubSrcDir).replaceAll("\\", "/");
+  const normalizedHubSrc = resolve(hubSrcDir).replaceAll("\\", "/");
   const violations = [];
   let filesScanned = 0;
 
   for (const sf of program.getSourceFiles()) {
     if (sf.isDeclarationFile) continue;
-    const abs = path.resolve(sf.fileName).replaceAll("\\", "/");
+    const abs = resolve(sf.fileName).replaceAll("\\", "/");
     if (!abs.startsWith(`${normalizedHubSrc}/`)) continue;
     const rel = abs.slice(normalizedHubSrc.length + 1);
     if (rel.startsWith("vendor/") || /\.(?:test|spec|e2e)\./u.test(rel)) continue;
@@ -223,26 +223,30 @@ export function analyzeProgramHubWritePorts(program, hubSrcDir) {
   return { filesScanned, violations };
 }
 
-export function checkHubDbWritePorts(rootDir = defaultRootDir) {
-  const hubDir = path.join(rootDir, "packages", "hub");
-  const cfgPath = path.join(hubDir, "tsconfig.json");
+export function checkHubDbWritePorts(rootDir = HUB_REPO_ROOT) {
+  const hubDir = join(rootDir, "packages", "hub");
+  const cfgPath = join(hubDir, "tsconfig.json");
   const read = ts.readConfigFile(cfgPath, ts.sys.readFile);
   if (read.error) {
     throw new Error(ts.flattenDiagnosticMessageText(read.error.messageText, "\n"));
   }
   const parsed = ts.parseJsonConfigFileContent(read.config, ts.sys, hubDir);
   const program = ts.createProgram(parsed.fileNames, { ...parsed.options, noEmit: true });
-  return analyzeProgramHubWritePorts(program, path.join(hubDir, "src"));
+  return analyzeProgramHubWritePorts(program, join(hubDir, "src"));
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const t0 = performance.now();
-  const result = checkHubDbWritePorts();
-  for (const v of result.violations) {
-    console.error(`[${v.rule}] ${v.file}:${v.line}: ${v.message}`);
+function runCli() {
+  const startedAt = Date.now();
+  const outcome = checkHubDbWritePorts();
+  for (const entry of outcome.violations) {
+    console.error(`[${entry.rule}] ${entry.file}:${entry.line}: ${entry.message}`);
   }
-  if (result.violations.length > 0) process.exit(1);
+  if (outcome.violations.length > 0) exit(1);
   console.log(
-    `OK: Hub/DB write-port closure verified across ${result.filesScanned} Hub source files in ${Math.round(performance.now() - t0)}ms`,
+    `OK: Hub/DB write-port closure verified across ${outcome.filesScanned} Hub source files in ${Date.now() - startedAt}ms`,
   );
+}
+
+if (argv[1] && resolve(argv[1]) === fileURLToPath(import.meta.url)) {
+  runCli();
 }
