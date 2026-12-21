@@ -248,7 +248,7 @@ export const SPACE_PURGE_STEPS: readonly { table: string; predicate: string }[] 
     "data.machine_run_routes", "data.machine_run_snapshot_heads", "data.machine_run_terminal_reports",
     "data.trace_access_grants",
   ].map((table) => ({ table, predicate: `channel_id IN ${SPACE_CHANNELS}` })),
-  { table: "control.scoped_control_command_replays", predicate: "scope_kind='space' AND scope_id=$1" },
+  { table: "control.scoped_control_command_replays", predicate: `(scope_kind='space' AND scope_id=$1) OR (scope_kind='channel' AND scope_id IN ${SPACE_CHANNELS})` },
   { table: "control.registration_quota_waiters", predicate: `channel_id IN ${SPACE_CHANNELS}` },
   { table: "data.cross_space_read_grants", predicate: "space_id=$1 OR source_space_id=$1" },
   { table: "data.channel_transfer_proposals", predicate: "space_id=$1 OR target_space_id=$1" },
@@ -296,11 +296,14 @@ export const SPACE_PURGE_STEPS: readonly { table: string; predicate: string }[] 
     "data.user_space_locale_preferences", "data.idempotency_keys", "data.outbox",
     "control.agent_registration_enrollments", "control.channel_space_directory",
     "control.channel_space_routes", "control.entity_space_routes",
-    "control.public_share_routes",
     "control.registration_execution_allocations",
     "control.registration_preparation_cancellations", "control.user_space_membership_routes",
     "control.user_space_memberships", "control.space_shard_movements",
   ].map((table) => ({ table, predicate: "space_id=$1" })),
+  // Delete public engagement rows via their share routes BEFORE removing the routes.
+  ...["control.public_page_reactions", "control.public_page_poll_votes", "control.public_page_comments"]
+    .map((table) => ({ table, predicate: "(kind, public_id) IN (SELECT kind, public_id FROM control.public_share_routes WHERE space_id=$1)" })),
+  { table: "control.public_share_routes", predicate: "space_id=$1" },
   { table: "data.channels", predicate: "space_id=$1" },
 ]);
 

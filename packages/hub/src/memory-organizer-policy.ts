@@ -618,7 +618,16 @@ export function formatPageForReconcile(
     const clipped = chars.length > perSectionChars
       ? `${chars.slice(0, perSectionChars).join("")}\n… (truncated ${chars.length - perSectionChars} chars)`
       : raw;
-    const entry = `[sectionId="${block.id || "(preamble)"}"]\n${clipped}`;
+    const section = block.id ? pageSection(page.body, block.id) : null;
+    const childIds = section
+      ? blocks
+        .filter((other) => other.id && other.id !== block.id && other.start >= section.start && other.end <= section.end)
+        .map((other) => other.id)
+      : [];
+    const childNote = childIds.length > 0
+      ? ` (subtree includes subsections: ${childIds.join(", ")})`
+      : "";
+    const entry = `[sectionId="${block.id || "(preamble)"}"${childNote}]\n${clipped}`;
     const size = utf8ByteLength(entry) + 2;
     if (usedBytes + size > budget && excerpts.length > 0) break;
     excerpts.push(entry);

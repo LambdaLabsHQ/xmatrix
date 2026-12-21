@@ -70,7 +70,7 @@ import {
 import { productMessageSenderPresentation } from "./message-sender-presentation";
 import { compactMessageBodyPreview } from "./message-body-preview";
 import { canonicalizeAttachmentRefsByList } from "./channel-block-attachment-refs";
-import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
+import { createPostgresAuthorityDatabase, forgetChannelRouteHint } from "./postgres-authority-fleet";
 import { stablePostgresCacheKey } from "./postgres-cache-key";
 import {
   postgresRetryAfterSeconds, postgresTransactionConflict, retryablePostgresFailure, TRANSACTION_CONFLICT,
@@ -902,12 +902,12 @@ export async function postgresMessageRoute(
   env: Env,
   channelId: string,
   requestId: string,
-  dependencies: { database?: AuthorityDatabase } = {},
+  dependencies: { database?: AuthorityDatabase; fresh?: boolean } = {},
 ): Promise<PostgresMessagePlacement> {
   const authorityDatabase = dependencies.database ?? database(env);
   const route = await new PostgresSpaceControlRepository(
     authorityDatabase, configuredShardId(env),
-  ).resolveChannelSpaceRoute({ requestId, channelId });
+  ).resolveChannelSpaceRoute({ requestId, channelId, ...(dependencies.fresh ? { fresh: true } : {}) });
   const placement: PostgresMessagePlacement = {
     spaceId: route.spaceId,
     shardId: route.shardId,
@@ -945,8 +945,14 @@ export function staleChannelRoute(error: unknown): boolean {
   return failure?.status === 404 || failure?.code === "space_placement_unavailable";
 }
 
-export function evictCachedMessageRoute(env: Env, channelId: string): void {
+export function evictCachedMessageRoute(
+  env: Env,
+  channelId: string,
+  authorityDatabase?: AuthorityDatabase,
+): void {
   directoryChannelRouteHints(env)?.delete(channelId);
+  authorityDatabase?.placementHints?.forgetChannelRoute(channelId);
+  forgetChannelRouteHint(env, channelId);
 }
 
 export async function postgresMessageReceipt(
@@ -1048,10 +1054,10 @@ async function runChannelReadWithCachedRoute<T>(
   );
   const hints = channelSpaceHints(env, dependencies, authorityDatabase);
   const freshHint = hints.get(channelId);
-  const resolveRoute = async (): Promise<CachedChannelSpacePlacement> => {
+  const resolveRoute = async (fresh = false): Promise<CachedChannelSpacePlacement> => {
     const resolved = await new PostgresSpaceControlRepository(
       authorityDatabase, configuredShardId(env),
-    ).resolveChannelSpacePlacement({ requestId, channelId });
+    ).resolveChannelSpacePlacement({ requestId, channelId, ...(fresh ? { fresh: true } : {}) });
     hints.set(
       channelId,
       { spaceId: resolved.spaceId, placement: resolved.placement },
@@ -1069,7 +1075,8 @@ async function runChannelReadWithCachedRoute<T>(
     // evict and fall back to an authoritative directory read once.
     if (!staleChannelRoute(error)) throw error;
     hints.delete(channelId);
-    return { channelId, value: await execute(await resolveRoute()) };
+    authorityDatabase.placementHints?.forgetChannelRoute(channelId);
+    return { channelId, value: await execute(await resolveRoute(true)) };
   }
 }
 
