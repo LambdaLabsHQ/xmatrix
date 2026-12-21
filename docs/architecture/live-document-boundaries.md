@@ -10,6 +10,14 @@ A Channel in xMatrix is a **Live Document**, never a chat-room message stream. E
    - Structurally excluded from human live WebSocket fanout, push notifications, blockless `/api/channels/:id/doc` projection, fold-aware pagination, sidebar previews, unread counts, and Web/Voice timelines via `@xmatrix/protocol`'s `isDocumentBlockRecord` / `isNonDocumentRuntimeRecord`.
 3. **Block Execution Activity (`"execution_activity"`)** — Work and pull-request execution traces (`xmatrix.activity` / `data.block_evaluation_traces`) attached to their owning work block rather than standing as chat prose.
 
+## Flow storage at creation
+
+`PostgresSpaceControlRepository.createChannel` creates an empty `data.channel_documents` head in the same transaction as the Channel. Only the inserted Channel row supplies the identity and timestamp. Open and closed Flows start in `document` mode with both revisions at zero and no placeholder block. A failed grant rolls everything back. Replaying the create command leaves subsequent edits intact.
+
+An absent or `hybrid` head still requires the locked, full-document comparison before switching to block reads. The database default stays `hybrid` so a compatibility write to a pre-existing Flow cannot claim that its history has been verified.
+
+Each window reads the head and blocks in one snapshot. Appends advance the history sequence and in-place changes advance the content revision. The Hub extracts text and card metadata from the stored payload even when mentions are suppressed. Version changes and provider expiry update document rows within the owning transaction. Legacy links honor the document surface and skip archived blocks.
+
 ## Text selection and editing
 
 The reader selects an ordered range of document text. Direction belongs to the two endpoints. The same selection can pass through multiple authors, storage boundaries and displayed excerpts. A Page placement contributes the visible text of its excerpt. Its controls and the Markdown token in the host have no character positions in that excerpt. An unchanged selection may survive list recycling, but changing a selected source invalidates a pending cut.

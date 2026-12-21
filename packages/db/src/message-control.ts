@@ -32,7 +32,7 @@ import type { BlockRevisionRecord } from "./block-store.js";
 import { bumpChannelContentRevision } from "./message-move.js";
 
 import { editMutationPayload } from "./message-edited-since.js";
-import type { PostgresDocumentPatchBatchInput, PostgresDocumentPatchBatchResult } from "./message-document-patch.js";
+import { SYNC_PROFILE_BLOCK_VERSION, type PostgresDocumentPatchBatchInput, type PostgresDocumentPatchBatchResult } from "./message-document-patch.js";
 
 import {
   IDEMPOTENCY_TTL_MS,
@@ -601,7 +601,7 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
             CASE WHEN updated.message_kind = 'xmatrix.message.text' THEN 'prose' ELSE updated.message_kind END,
             COALESCE($17::text, ''),
             updated.entity_version, updated.author_kind, updated.author_id,
-            updated.attachments_json, '{}'::jsonb, '[]'::jsonb, NULL,
+            updated.attachments_json, COALESCE($18::jsonb, '{}'::jsonb), '[]'::jsonb, NULL,
             LEAST(updated.created_at, $6::timestamptz), $6::timestamptz
           FROM updated
           WHERE updated.container_kind = 'channel'
@@ -610,6 +610,7 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
             legacy_sequence = COALESCE(EXCLUDED.legacy_sequence, data.channel_document_blocks.legacy_sequence),
             block_kind = EXCLUDED.block_kind,
             body = CASE WHEN $17::text IS NOT NULL THEN EXCLUDED.body ELSE data.channel_document_blocks.body END,
+            metadata_json = COALESCE($18::jsonb, data.channel_document_blocks.metadata_json),
             entity_version = EXCLUDED.entity_version,
             archived_at = NULL,
             updated_at = GREATEST(data.channel_document_blocks.updated_at, EXCLUDED.updated_at)
@@ -621,7 +622,8 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
           senderSnapshotDigest, recordDigest, input.prepared.recordEncodedBytes,
           expectedVersion, storedMessagePreview(input.prepared.preview),
           `inline:${bodyHash}`,
-          typeof input.restoredBody === "string" ? input.restoredBody : null,
+          input.prepared.document?.body ?? input.restoredBody ?? null,
+          input.prepared.document ? JSON.stringify(input.prepared.document.metadata ?? {}) : null,
         ],
         maxRows: 1,
       });
@@ -1101,12 +1103,16 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
         const prepared = repair.prepared;
         const updated = await transaction.query({
           name: "message_sender_repair_update_v1",
-          text: `UPDATE data.messages SET entity_version = $4, invocation_input_version = $4, updated_at = $5,
+          text: `WITH updated AS (
+            UPDATE data.messages SET entity_version = $4, invocation_input_version = $4, updated_at = $5,
             field_presence_base64 = $6, payload_bundle_base64 = $7, body_hash = $8,
             sender_snapshot_digest = $9, record_digest = $10, record_encoded_bytes = $11,
             preview_json = $14::jsonb
             WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
-              AND entity_version = $12 AND record_digest = $13 RETURNING message_id`,
+              AND entity_version = $12 AND record_digest = $13
+            RETURNING space_id, channel_id, message_id, container_kind, entity_version, updated_at
+          ), doc_block AS (${SYNC_PROFILE_BLOCK_VERSION})
+          SELECT message_id FROM updated`,
           values: [spaceId, channelId, repair.messageId, nextVersion, repairedAt,
             prepared.fieldPresenceBase64, prepared.payloadBundleBase64,
             digest(prepared.bodyHash, "prepared.bodyHash"),
@@ -1150,14 +1156,8 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
           at: repairedAt,
         });
       }
-      await transaction.query({
-        name: "message_sender_repair_content_revision_v1",
-        text: `INSERT INTO data.channel_content_counters
-          (space_id, channel_id, content_revision, updated_at) VALUES ($1,$2,$3,$4)
-          ON CONFLICT (space_id, channel_id) DO UPDATE SET
-            content_revision = data.channel_content_counters.content_revision + EXCLUDED.content_revision,
-            updated_at = EXCLUDED.updated_at`,
-        values: [spaceId, channelId, repairs.length, repairedAt], maxRows: 0,
+      await bumpChannelContentRevision(transaction, {
+        name: "message_sender_repair_content_revision_v2", spaceId, channelId, delta: repairs.length, now: repairedAt,
       });
       const result = { channelId, repaired, repairedAt };
       await storeSpaceCommandReplay(transaction, "message_sender_repair_idempotency_write_v1", {

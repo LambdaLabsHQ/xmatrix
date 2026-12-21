@@ -349,9 +349,11 @@ function configuredShardId(env: Env): string {
 function postgresPreparedMessage(
   prepared: Awaited<ReturnType<typeof prepareRelayV2MessageRecord>>,
 ) {
-  // Chat lists show this, not the payload: derive it from exactly the bundle stored beside it.
+  // Derive the document and its preview from the same stored payload.
+  // Imported prose and transcripts deliberately have an empty attentionBody.
   const bundle = decodeRelayV2MessagePayloadBundle(prepared.payloadBundleBytes);
   return {
+    document: { body: bundle.body, metadata: relayV2MessageRichFieldsFromBundle(bundle).appMetadata },
     preview: { bodyPreview: compactMessageBodyPreview(bundle.body), senderSnapshot: bundle.senderSnapshot },
     codecId: prepared.codecId,
     payloadSchemaVersion: prepared.payloadSchemaVersion,

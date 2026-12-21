@@ -14,6 +14,7 @@ import {
   CHANNEL_DOCUMENT_COMMENT_NAMESPACE,
   defaultMessagePosition,
   effectiveBlockPosition,
+  isDocumentBlockRecord,
   parseChannelDocumentCommentPayload,
 } from "@xmatrix/protocol";
 import { projectChannelDocumentWindow, type StorageChunkInput } from "./channel-document-adapter";
@@ -117,6 +118,8 @@ export async function readChannelDocumentWindowFromBlocks(
         {
           requestId,
           operation: "document.blocks.read",
+          // The head and the block window must see the same first append.
+          isolation: "serializable",
           placement,
         },
         (tx) =>
@@ -213,7 +216,7 @@ export async function resolveChannelDocumentLegacyLink(
   return withPostgresMessageRequestScope(env, async (scope) => {
     const db = input.authorityDatabase ?? scope.recoveryDatabase;
     const route = await postgresCachedMessageRoute(env, input.channelId, requestId, { database: db });
-    return db.transaction(
+    const block = await db.transaction(
       {
         requestId,
         operation: "document.legacy_link.resolve",
@@ -232,6 +235,10 @@ export async function resolveChannelDocumentLegacyLink(
           ...(input.legacySequence !== undefined ? { legacySequence: input.legacySequence } : {}),
         }),
     );
+    if (!block || block.archivedAt || !isDocumentBlockRecord({
+      messageId: block.blockId, body: block.body, metadata: block.metadata,
+    })) return null;
+    return block;
   });
 }
 

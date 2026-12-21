@@ -1816,14 +1816,24 @@ export class PostgresSpaceControlRepository {
       const initialPublicId = generatePublicShareId();
       const now = new Date().toISOString();
       const inserted = await transaction.query<QueryResultRow & { channel_id: string; search_rank_sequence: string; public_id: string | null }>({
-        name: "channel_create_v5",
-        text: `INSERT INTO data.channels
-          (channel_id, space_id, name, name_key, mode, public_id,
-           search_rank_sequence, version, metadata_json, created_at, updated_at, activity_at)
-          VALUES ($1, $2, $3, $4, $5, $6,
-            'pg:' || lpad(nextval('data.search_rank_sequence_v1')::text, 20, '0'),
-            1, $7::jsonb, $8, $8, $8)
-          ON CONFLICT DO NOTHING RETURNING channel_id, search_rank_sequence, public_id`,
+        name: "channel_create_v6",
+        // Only a freshly allocated channel has no legacy content to verify.
+        // Seed its document from RETURNING so a losing insert cannot cut over a live channel.
+        text: `WITH created AS (
+            INSERT INTO data.channels
+              (channel_id, space_id, name, name_key, mode, public_id,
+               search_rank_sequence, version, metadata_json, created_at, updated_at, activity_at)
+            VALUES ($1, $2, $3, $4, $5, $6,
+              'pg:' || lpad(nextval('data.search_rank_sequence_v1')::text, 20, '0'),
+              1, $7::jsonb, $8, $8, $8)
+            ON CONFLICT DO NOTHING
+            RETURNING space_id, channel_id, created_at, search_rank_sequence, public_id
+          ), document_head AS (
+            INSERT INTO data.channel_documents
+              (space_id, channel_id, storage_mode, content_revision, cutover_revision, cutover_at, updated_at)
+            SELECT space_id, channel_id, 'document', 0, 0, created_at, created_at FROM created
+          )
+          SELECT channel_id, search_rank_sequence, public_id FROM created`,
         values: [channelId, spaceId, name, nameKey, input.mode, initialPublicId,
           JSON.stringify(metadata), now], maxRows: 1,
       });
