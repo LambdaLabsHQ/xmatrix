@@ -44,6 +44,7 @@ export interface ChannelBlockYjsUser {
 
 export type ChannelBlockYjsEvent =
   | ChannelBlockYjsNotice
+  | { readonly type: "closed"; readonly reason: "not_authenticated" | "scope_changed" | "section_readonly" }
   | { readonly type: "synced" }
   | { readonly type: "status"; readonly connected: boolean }
   | { readonly type: "fallback"; readonly reason: string };
