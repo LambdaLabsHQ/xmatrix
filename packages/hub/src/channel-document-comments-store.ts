@@ -3,7 +3,9 @@ import {
   requireDocumentMutationInTx,
   deleteSourceCommentInTx,
   PostgresPageRepository, PostgresMessageRepository, requireDocumentReadCapability,
+  singleReadStatements,
   type DatabaseTransaction,
+  readAuthorizedChannelDocumentCommentInTx,
   readChannelDocumentCommentInTx,
   upsertDocumentCommentInTx,
   type AuthorityDatabase,
@@ -138,19 +140,30 @@ async function withChannelCommentDb<T>(
   },
   fn: (ctx: {
     readonly db: AuthorityDatabase;
+    readonly readDb: AuthorityDatabase;
     readonly spaceId: string;
     readonly placement: { readonly spaceId: string; readonly shardId: string; readonly placementEpoch: number };
   }) => Promise<T>,
 ): Promise<T> {
   return withPostgresMessageRequestScope(env, async (scope) => {
     const db = input.authorityDatabase ?? scope.recoveryDatabase;
-    const route = await postgresCachedMessageRoute(env, input.channelId, input.requestId, { database: db });
-    const placement = {
-      spaceId: route.placement.spaceId,
-      shardId: route.placement.shardId,
-      placementEpoch: route.placement.placementEpoch,
-    };
-    return fn({ db, spaceId: route.placement.spaceId, placement });
+    const ownedSession = input.authorityDatabase
+      && typeof (input.authorityDatabase as { close?: unknown }).close !== "function"
+      && typeof input.authorityDatabase.openSession === "function"
+      ? input.authorityDatabase.openSession()
+      : undefined;
+    const readDb = ownedSession ?? input.authorityDatabase ?? scope.database;
+    try {
+      const route = await postgresCachedMessageRoute(env, input.channelId, input.requestId, { database: readDb });
+      const placement = {
+        spaceId: route.placement.spaceId,
+        shardId: route.placement.shardId,
+        placementEpoch: route.placement.placementEpoch,
+      };
+      return await fn({ db, readDb, spaceId: route.placement.spaceId, placement });
+    } finally {
+      await ownedSession?.close();
+    }
   });
 }
 
@@ -242,14 +255,14 @@ export async function readAuthorizedDocumentComment(env: Env, input: {
 }) {
   const { channelId, commentId, authUser, principal } = input;
   const requestId = `doc-comment-read:${crypto.randomUUID()}`;
-  return withChannelCommentDb(env, { ...input, requestId }, async ({ db, spaceId, placement }) => {
-    const row = await db.transaction({ requestId, operation: "document.comment.read", placement }, async tx => {
-      await requireDocumentReadCapability(tx, spaceId, channelId, principal);
-      return readChannelDocumentCommentInTx(tx, { spaceId, channelId, commentId });
-    });
+  return withChannelCommentDb(env, { ...input, requestId }, async ({ readDb, spaceId, placement }) => {
+    const row = await readDb.transaction(
+      { requestId, operation: "document.comment.read", statement: "single_read", placement },
+      (tx) => readAuthorizedChannelDocumentCommentInTx(tx, { spaceId, channelId, principal, commentId }),
+    );
     if (!row?.native) return null;
     if (row.restrictedPageIds.length && !await canReadAllRestrictedPages(
-      new PostgresPageRepository(db, pageRepositoryOptions(env)), spaceId,
+      new PostgresPageRepository(readDb, pageRepositoryOptions(env)), spaceId,
       runPrincipalOf(authUser), row.restrictedPageIds, new Map(),
     )) throw new DocumentTransactionHttpError("comment_not_found", 404, "Document comment not found");
     return row;
@@ -464,18 +477,18 @@ export async function listAuthorizedCrossSourceDocumentComments(
   const pagePrincipal = runPrincipalOf(authUser);
   const requestId = `doc-comment-list:${crypto.randomUUID()}`;
 
-  return withChannelCommentDb(env, { channelId, requestId, authorityDatabase: input.authorityDatabase }, async ({ db, spaceId, placement }) => {
-    const rows = await db.transaction(
-      { requestId, operation: "document.comment.list", placement },
-      async tx => {
-        await requireDocumentReadCapability(tx, spaceId, channelId, authUser.agentRun
-          ? { kind: "agent", id: authUser.agentRun.agentId } : { kind: "user", id: authUser.id });
-        return listChannelDocumentCommentsInTx(tx, { spaceId, channelId, includeResolved, nativeOnly: true });
-      },
-    );
+  return withChannelCommentDb(env, { channelId, requestId, authorityDatabase: input.authorityDatabase }, async ({ readDb, spaceId, placement }) => {
+    const tx = singleReadStatements(readDb, {
+      requestId,
+      operation: "document.comment.list",
+      placement,
+    });
+    await requireDocumentReadCapability(tx, spaceId, channelId, authUser.agentRun
+      ? { kind: "agent", id: authUser.agentRun.agentId } : { kind: "user", id: authUser.id });
+    const rows = await listChannelDocumentCommentsInTx(tx, { spaceId, channelId, includeResolved, nativeOnly: true });
     if (rows.length === 0) return [];
 
-    const pageRepo = new PostgresPageRepository(db, pageRepositoryOptions(env));
+    const pageRepo = new PostgresPageRepository(readDb, pageRepositoryOptions(env));
     const accessCache = new Map<string, boolean>();
     const visible: ChannelDocumentCommentView[] = [];
     for (const row of rows) {
