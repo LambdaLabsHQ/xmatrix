@@ -142,8 +142,11 @@ test("a dismissed draft never replays across channels after composer remount or 
   await page.locator(".app-message-timeline [data-testid='document-tail-trigger']").click();
   const composer = page.locator('[data-live-block-editor="insert"]').first();
   await composer.click();
-  await page.keyboard.type("This draft belongs only to general.");
-  await expectDraft(composer, "This draft belongs only to general.");
+  // A pending launch stays in the draft. Plain prose would already belong
+  // to a saved paragraph before we could dismiss it.
+  const pending = "@codex This draft belongs only to general.";
+  await page.keyboard.insertText(pending);
+  await expectDraft(composer, pending);
 
   // Clear and dismiss the draft in #general, then visit New conversation and switch to #other.
   await composer.fill("");

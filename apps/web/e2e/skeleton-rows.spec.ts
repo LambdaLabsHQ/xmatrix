@@ -376,17 +376,18 @@ for (const [device, context] of [["desktop", E2E_DESKTOP_CONTEXT], ["mobile", E2
       const docSkeleton = device === "desktop"
         ? page.getByRole("status", { name: "Loading page", exact: true }).locator("visible=true")
         : null;
-      let docSkeletonBox: Box | null = null;
-      if (docSkeleton) {
-        await expect(docSkeleton).toBeVisible();
-        docSkeletonBox = await box(docSkeleton);
-      }
-
       // On phones Overview lives in its own dock tab (no inline overview row in Memory);
       // on desktop Overview sits above Flow while Memory defaults to 2-line Recent rows below its section band.
       const pagesSkeleton = page.getByRole("status", { name: "Loading memory" }).locator("visible=true");
       await expect(pagesSkeleton).toBeVisible();
       await waitForSettledAnimations(pagesSkeleton);
+      let docSkeletonBox: Box | null = null;
+      if (docSkeleton) {
+        await expect(docSkeleton).toBeVisible();
+        await waitForSettledAnimations(docSkeleton);
+        docSkeletonBox = await box(docSkeleton);
+      }
+
       await expect(pagesSkeleton.locator(".app-page-overview-row")).toHaveCount(0);
       await expectListSkeletonLanded({
         page,

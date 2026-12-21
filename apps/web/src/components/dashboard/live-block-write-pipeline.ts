@@ -2,6 +2,7 @@ import { liveInsertEmptyShouldDismiss } from "@xmatrix/core-mbt";
 import {
   diffBlockCommands,
   resolveBlockFlushPlan,
+  stripMarkdownImages,
   type BlockFlushReason,
 } from "@xmatrix/protocol";
 import { liveBlockPauseLanding } from "./live-block-editor-helpers";
@@ -202,8 +203,12 @@ export function planLiveBlockCommit(input: LiveBlockCommitPlanInput): LiveBlockC
 
   const shouldCloseAfter = input.closeAfter && !(holdsCommands && input.reason === "blur");
   const landsInPlace = (input.reason === "shortcut" || input.reason === "blur") && !shouldCloseAfter;
+  // Save uploads immediately. A media-only opening has no authored prose
+  // for a first reply. The first caption character is a normal live edit.
+  const mediaOnly = input.mode === "insert" && !input.isBoundInsert
+    && input.pendingAttachmentCount > 0 && !stripMarkdownImages(plan.body).trim();
   const suppressAutoSummon =
-    input.reason !== "shortcut" && input.isZeroAgentChannel && !plan.allowAutoSummon;
+    input.reason !== "shortcut" && input.isZeroAgentChannel && (mediaOnly || !plan.allowAutoSummon);
   return {
     kind: "commit",
     body: plan.body,

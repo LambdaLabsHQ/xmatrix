@@ -8,6 +8,9 @@ import {
   E2E_USER_SENDER,
   codexInstanceRecord,
   fixtureJson,
+  fixtureRule,
+  fixtureRequestBodies,
+  releaseFixture,
   installWorkspaceStubs,
   routeHumanSocket,
 } from "./workspace-fixtures";
@@ -75,7 +78,7 @@ async function openInstanceChannel(page: Page, instance: ReturnType<typeof codex
 
 async function openMentionCompletion(page: Page, name: RegExp) {
   const trigger = page.locator(".app-message-timeline [data-testid='document-tail-trigger']");
-  const draft = page.locator('[data-live-block-editor="insert"]').first();
+  const draft = page.getByTestId("document-tail-slot").locator("[data-live-block-editor]").first();
   await expect(trigger.or(draft)).toBeVisible();
   if (await trigger.isVisible()) await trigger.click();
   await draft.click();
@@ -83,6 +86,16 @@ async function openMentionCompletion(page: Page, name: RegExp) {
   const option = page.getByRole("option", { name });
   await expect(option).toBeVisible();
   return { draft, option };
+}
+
+async function holdAddress(page: Page) {
+  const message = { messageId: "address", channelId: CHANNEL.id, sequence: 2, from: E2E_USER_SENDER,
+    body: "@codex:1", sentAt: E2E_NOW };
+  const path = `**/api/xmatrix/channels/${CHANNEL.id}/messages`;
+  await fixtureRule(page, { id: "address", pattern: path, method: "POST",
+    responder: { kind: "deferred", json: { message } } });
+  await fixtureRule(page, { id: "address-edit", pattern: `${path}/address`, method: "PATCH",
+    responder: { kind: "messageEdit", message } });
 }
 
 test.use({ viewport: { width: 1512, height: 945 }, isMobile: false, hasTouch: false, deviceScaleFactor: 1 });
@@ -115,6 +128,7 @@ test.describe("mention read state", () => {
       body: "@codex:1 switch direction",
     });
 
+    await holdAddress(page);
     const { draft, option } = await openMentionCompletion(page, /codex:1/u);
     await expect(option).toContainText("Interrupts current turn");
     await expect(option).toContainText("interrupt");
@@ -128,6 +142,9 @@ test.describe("mention read state", () => {
     await expect.poll(socket.connections).toBeGreaterThan(0);
     socket.send({ type: "instance_records", records: [{ ...busy, status: "idle", revision: { version: 1, sequence: 2 } }] });
     await expect(draftChip).not.toHaveAttribute("data-interrupt", "true");
+
+    await releaseFixture(page, "address");
+    await expect(draft).toHaveAttribute("data-live-block-id", "address");
 
     // Live commandResult interrupt annotation updates the sent message's chip in place.
     const sentChip = page.locator(".app-message-timeline .app-mention-chip").first();
@@ -253,13 +270,39 @@ test.describe("mention read state", () => {
     }
   });
 
+  test("a direct address landing during IME sends only the confirmed characters on the same paragraph", async ({ page }) => {
+    await openInstanceChannel(page, codexInstanceRecord(CHANNEL.id), { ...HISTORY[0], body: "earlier" });
+    await holdAddress(page);
+    const { draft } = await openMentionCompletion(page, /codex:1/u);
+    await draft.fill("@codex:1");
+    await expect.poll(() => fixtureRequestBodies(page, "address")).toEqual([
+      expect.objectContaining({ body: "@codex:1" }),
+    ]);
+    await draft.press("End");
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Input.imeSetComposition", { text: "ni", selectionStart: 2, selectionEnd: 2 });
+    await releaseFixture(page, "address");
+    await expect(draft).toHaveAttribute("data-live-block-id", "address");
+    await cdp.send("Input.imeSetComposition", { text: "nihao", selectionStart: 5, selectionEnd: 5 });
+    await expect.poll(() => draftValue(draft)).toBe("@codex:1nihao");
+    expect(await fixtureRequestBodies(page, "address-edit")).toEqual([]);
+    await cdp.send("Input.insertText", { text: "你好" });
+    await expect.poll(() => fixtureRequestBodies(page, "address-edit")).toEqual([
+      expect.objectContaining({ baseBody: "@codex:1", body: "@codex:1你好" }),
+    ]);
+    expect(await fixtureRequestBodies(page, "address")).toHaveLength(1);
+    await expect.poll(() => draftValue(draft)).toBe("@codex:1你好");
+  });
+
   // Composing with an IME beside the chip, the Agent finishing its turn redrew the chip and took its badge away
   // before the words being composed, which broke the composition off. The chip waits for the composition to end.
   test("a mentioned Agent finishing its turn leaves the draft's chip alone while an IME composes", async ({ page }) => {
     const busy = { ...codexInstanceRecord(CHANNEL.id), status: "busy" as const };
     const socket = await openInstanceChannel(page, busy, { ...HISTORY[0], body: "earlier" });
+    await holdAddress(page);
     const { draft, option } = await openMentionCompletion(page, /codex:1/u);
     await option.click();
+    await expect.poll(() => fixtureRequestBodies(page, "address")).toEqual([expect.objectContaining({ body: "@codex:1" })]);
     const chip = draft.locator(".app-mention-chip[data-mention]").first();
     await expect(chip).toHaveAttribute("data-interrupt", "true");
     await expect(draft.locator(".app-composer-chip-interrupt")).toHaveCount(0);
@@ -270,6 +313,7 @@ test.describe("mention read state", () => {
     socket.send({ type: "instance_records", records: [{ ...busy, status: "idle", revision: { version: 1, sequence: 2 } }] });
     await page.waitForTimeout(800);
     await cdp.send("Input.imeSetComposition", { text: "nihao", selectionStart: 5, selectionEnd: 5 });
+    expect(await fixtureRequestBodies(page, "address-edit")).toEqual([]);
     // Still composing: the chip is as it was drawn when the composition began.
     await expect(chip).toHaveAttribute("data-interrupt", "true");
     await cdp.send("Input.insertText", { text: "你好" });
@@ -280,5 +324,7 @@ test.describe("mention read state", () => {
     socket.send({ type: "instance_records", records: [{ ...busy, revision: { version: 1, sequence: 3 } }] });
     await expect(chip).toHaveAttribute("data-interrupt", "true");
     await expect.poll(() => draftValue(draft)).toMatch(/你好$/u);
+    await releaseFixture(page, "address");
+    await expect.poll(async () => (await fixtureRequestBodies(page, "address-edit")).at(-1)?.body).toMatch(/你好$/u);
   });
 });

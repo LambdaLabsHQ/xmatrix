@@ -1148,8 +1148,9 @@ for (const save of ["accepted", "stale receipt", "refused"] as const) {
   });
 }
 
-for (const newer of [true, false]) {
-  test(`a missing receipt ${newer ? "cannot flag a newer save" : "offers a read-only comparison"}`, async ({ page }) => {
+for (const newer of ["queued", "sent", null]) {
+  test(`a missing receipt ${newer === "sent" ? "cannot flag a newer save"
+    : newer === "queued" ? "releases newer typing without replaying the old save" : "offers a read-only comparison"}`, async ({ page }) => {
     const history = [{ channelId: E2E_CHANNEL.id, messageId: "pending", sequence: 1, entityVersion: 1,
       body: "Known text", sentAt: E2E_NOW, from: E2E_USER_SENDER }];
     let wire!: Awaited<ReturnType<typeof stubChannelBlockYjs>>;
@@ -1175,11 +1176,19 @@ for (const newer of [true, false]) {
     await expect.poll(() => Boolean(lose)).toBe(true);
     if (newer) {
       await page.keyboard.insertText(" newer");
-      await expect.poll(() => wire.flushedBodies).toEqual(["Known text draft newer"]);
+      if (newer === "sent") {
+        // Explicit confirmation may overtake an older autosave.
+        await page.keyboard.press("ControlOrMeta+Enter");
+        await expect.poll(() => wire.flushedBodies).toEqual(["Known text draft newer"]);
+      } else {
+        expect(wire.flushedBodies).toEqual([]);
+      }
     }
     lose?.();
     const row = page.locator('[id="message:pending"]');
     if (newer) {
+      await expect.poll(() => wire.flushedBodies).toEqual(["Known text draft newer"]);
+      expect(wire.flushPayloads[0]?.opId).not.toBe(wire.flushPayloads[1]?.opId);
       // This later socket update proves that the editor has received the old failure.
       prosemirrorToYXmlFragment(markdownToPageDoc("Known text draft newer."), sectionDoc(wire.doc, "pending"));
       await expect(editor).toContainText("Known text draft newer.");

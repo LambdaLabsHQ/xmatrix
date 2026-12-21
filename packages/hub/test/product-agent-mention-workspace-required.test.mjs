@@ -250,7 +250,9 @@ test("human-authored settled first messages share one speed-ranked path across n
     // The first authored character is enough even beside a discussion quote.
     assert.equal(await check(`${head}为`, "user", metadata), true);
     assert.equal(await check("a", "user", metadata), true);
-    for (const draft of [head, ""]) {
+    const image = `![shot.png](xmatrix:channel-media/${"b".repeat(64)}.png)`;
+    assert.equal(await check(image + "\n\n查", "user", metadata), true);
+    for (const draft of [head, "", image]) {
       assert.equal(await check(draft, "user", metadata), undefined, draft);
     }
   }
