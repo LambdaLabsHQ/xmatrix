@@ -4,7 +4,7 @@ import { trimTrailingNewlines } from "@xmatrix/core-mbt";
 import { parseMarkdown, channelMediaReference, parseChannelMedia, channelFileReference, parseChannelFile, WEB_PROXY_ROUTES } from "@xmatrix/protocol";
 import type { Nodes } from "mdast";
 
-type MediaFile = { readonly id: string; readonly contentHash?: string; readonly mimeType?: string; readonly name?: string };
+export type MediaFile = { readonly id: string; readonly contentHash?: string; readonly mimeType?: string; readonly name?: string };
 
 export function channelMediaHash(src: string): string | undefined {
   return (parseChannelMedia(src) ?? parseChannelFile(src))?.contentHash;
@@ -28,10 +28,15 @@ export function documentMediaUrl(channelId: string | undefined, src: string) {
   if (file) return WEB_PROXY_ROUTES.channel_document_file(channelId, file.file);
 }
 
-export function mediaPlace<T extends MediaFile>(files: readonly T[] | undefined, place: number | string) {
-  if (typeof place === "number") return files?.[place - 1];
+export function mediaPlace<T extends MediaFile>(files: readonly T[] | undefined, place: number | string, name?: string) {
+  if (!files?.length) return;
+  if (typeof place === "number") return files[place - 1];
   const hash = channelMediaHash(place);
-  return hash ? files?.find(file => file.contentHash === hash) : files?.find(file => file.id === place);
+  if (!hash) return files.find(file => file.id === place);
+  // The same bytes can be attached under different names. Prefer the node's
+  // own binding but keep resolving a content reference with edited alt text.
+  return (name && files.find(file => file.contentHash === hash && file.name === name))
+    || files.find(file => file.contentHash === hash);
 }
 
 export function shownInline(places: ReadonlySet<number | string> | undefined, file: MediaFile, index: number) {

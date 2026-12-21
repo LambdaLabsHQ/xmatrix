@@ -24,7 +24,7 @@ import { describeError } from "@/lib/user-facing-error";
 import { cn } from "@/lib/utils";
 import type { PageCursorAwarenessUser } from "../pages/page-cursor-dom";
 import { referencesKey } from "../pages/page-reference-chips";
-import { channelMediaUrl, documentFileReference, documentMediaUrl } from "./inline-attachments";
+import { documentFileReference, documentMediaUrl } from "./inline-attachments";
 import { documentAccessError, documentViewFactory, type DocumentEditorBinding } from "./channel-document-window";
 import { createChannelBlockLocalUndoManager } from "./channel-block-yjs-client";
 import type { ChannelBlockYjsPool } from "./channel-block-yjs-pool";
@@ -113,8 +113,11 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
     });
     return found;
   };
-  const updateInlineImageIds = (nextIds: ReadonlySet<string>) => {
+  const updateInlineImageIds = (doc: DocNode) => {
+    const uploads = knownUploadedImagesRef.current;
+    const nextIds = inlineImageAttachmentIdsOfDoc(doc, uploads.size ? [...uploads.values()] : undefined);
     setInlineImageIds((prev) => (sameStringSet(prev, nextIds) ? prev : nextIds));
+    return nextIds;
   };
   const removeInlineImageBySrc = (src: string, at?: number) => {
     const found = findImagePosBySrc(src, at);
@@ -124,7 +127,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
     // user chose and goes through normal upload and draft reconciliation.
     if (at === undefined) tr.setMeta("liveBlockSync", true);
     view.dispatch(sealKernelTransaction(tr));
-    updateInlineImageIds(inlineImageAttachmentIdsOfDoc(view.state.doc));
+    updateInlineImageIds(view.state.doc);
   };
   removeInlineImageBySrcRef.current = removeInlineImageBySrc;
 
@@ -138,7 +141,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
     const tr = buildLiveBlockMediaInsertTransaction(view.state, items, at);
     if (!tr) return;
     view.dispatch(sealKernelTransaction(tr.scrollIntoView()));
-    updateInlineImageIds(inlineImageAttachmentIdsOfDoc(view.state.doc));
+    updateInlineImageIds(view.state.doc);
   };
   const insertInlineImageAtCaret = (src: string, alt: string) => {
     insertInlineMediaAtCaret([{ src, alt }]);
@@ -258,7 +261,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
         const uploadedKind = detectLiveMediaKind(mergedUploaded);
         const ref = propsRef.current.crdtSession && documentFileReference(mergedUploaded);
         if (uploadedKind === "image" || uploadedKind === "video") {
-          knownUploadedImagesRef.current.set(ref || mergedUploaded.id, mergedUploaded);
+          knownUploadedImagesRef.current.set(mergedUploaded.id, mergedUploaded);
         }
         selectionOrder.set(mergedUploaded, order);
         const nextAttached = [...attachedFilesRef.current, mergedUploaded].sort(bySelection);
@@ -275,7 +278,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
             });
             tr.setMeta("liveBlockSync", true);
             view.dispatch(sealKernelTransaction(tr));
-            updateInlineImageIds(inlineImageAttachmentIdsOfDoc(view.state.doc));
+            updateInlineImageIds(view.state.doc);
           } else {
             insertInlineImageAtCaret(
               ref || `attachment:${mergedUploaded.id}`,
@@ -1598,8 +1601,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
           | undefined;
         const isRemoteYjsChange = Boolean(ySyncMeta?.isChangeOrigin && !ySyncMeta?.isUndoRedoOperation);
         const nextMd = editableMarkdownOf(nextState.doc);
-        const nextInlineImageIds = inlineImageAttachmentIdsOfDoc(nextState.doc);
-        updateInlineImageIds(nextInlineImageIds);
+        const nextInlineImageIds = updateInlineImageIds(nextState.doc);
         if (!transaction.getMeta("liveBlockSync")) {
           for (const [pendingId, pendingItem] of pendingUploadsRef.current) {
             if (
@@ -1614,16 +1616,16 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
         const removedImageIds = new Set<string>();
         for (const item of currentAttached) {
           const kind = detectLiveMediaKind(item);
-          if ((kind === "image" || kind === "video") && !nextInlineImageIds.has(item.id) && !nextInlineImageIds.has(channelMediaUrl(item) ?? "")) {
+          if ((kind === "image" || kind === "video") && !nextInlineImageIds.has(item.id)) {
             removedImageIds.add(item.id);
           }
         }
         const restoredImages: ChannelAttachment[] = [];
         for (const id of nextInlineImageIds) {
-          if (!currentAttached.some((item) => item.id === id || channelMediaUrl(item) === id)) {
-            const cached = knownUploadedImagesRef.current.get(id);
-            if (cached) restoredImages.push(cached);
-          }
+          const cached = knownUploadedImagesRef.current.get(id);
+          if (!cached || currentAttached.some(item => item.id === id)) continue;
+          // Committed previews remain available without reattaching the file on the next edit.
+          if (![...activeCommittedAttachmentsByPlace.values()].some(item => item.id === id)) restoredImages.push(cached);
         }
         if (removedImageIds.size > 0 || restoredImages.length > 0) {
           const nextAttached = [
@@ -1842,7 +1844,14 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
     }
   };
   let focusRaf = 0;
-  if (propsRef.current.autoFocus !== false) {
+  // A delayed insert mount can finish after the user started editing a
+  // placed page or a title. Leave that editor's focus and selection intact.
+  const focused = view.dom.ownerDocument.activeElement;
+  const editingElsewhere = propsRef.current.mode === "insert"
+    && focused instanceof HTMLElement
+    && focused !== view.dom
+    && (focused.isContentEditable || focused.matches("input, textarea, select"));
+  if (propsRef.current.autoFocus !== false && !editingElsewhere) {
     focusEditorView();
     recommitFocusedSelection(view.dom);
     alignAnchoredCaretViewportTop();

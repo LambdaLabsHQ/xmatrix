@@ -19,6 +19,9 @@ export const PAGE_COLUMN_CLASS_NAME =
 export const TIMELINE_TOP_PADDING_CLASS_NAME = "pt-6!";
 /** Quiet click-to-write tail clearance below the last desktop Channel block (shared by timeline, opening tail, and skeleton). */
 export const DESKTOP_TAIL_TRIGGER_SPACER_CLASS_NAME = "min-h-24 w-full";
+/** Footprint of the persistent phone editor's attachment controls. */
+export const TAIL_ATTACHMENT_ROW_CLASS_NAME =
+  "mt-1.5 min-h-8 [@media(pointer:coarse)]:mt-2.5 [@media(pointer:coarse)]:min-h-9";
 /** Top header bar shared by ChannelHeader and the desktop cold-start Channel skeleton. */
 export const CHANNEL_HEADER_BAR_CLASS_NAME =
   "app-panel-header flex shrink-0 justify-between gap-3 px-4 py-2";

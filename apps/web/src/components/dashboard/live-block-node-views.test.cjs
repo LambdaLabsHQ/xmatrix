@@ -4,6 +4,7 @@ require("./typescript-require.cjs").installTypeScriptRequire();
 const { markdownToPageDoc, pageDocToMarkdown } = require("@xmatrix/protocol/page-document");
 const {
   captureTableScrollOffsets,
+  inlineImageAttachmentIdsOfDoc,
   liveBlockCodeBlockView,
   liveBlockImageView,
   liveBlockTableView,
@@ -25,6 +26,19 @@ test("markdownToPageDoc splits CJK punctuation off bare autolinks identically to
   });
   assert.deepEqual(links, [{ text: "https://example.com/docs", href: "https://example.com/docs" }]);
   assert.equal(pageDocToMarkdown(doc).trim(), "看 <https://example.com/docs>，然后继续处理。");
+});
+
+test("equal image bytes keep separate draft bindings when either image is removed", () => {
+  const contentHash = "a".repeat(64);
+  const src = `xmatrix:channel-media/${contentHash}.png`;
+  const files = ["one", "two"].map(id => ({ id, name: `${id}.png`, contentHash }));
+  const images = files.map(({ name }) => `![${name}](${src})`);
+  const ids = text => [...inlineImageAttachmentIdsOfDoc(markdownToPageDoc(text), files)];
+  assert.deepEqual(ids(images.join("")), ["one", "two"]);
+  assert.deepEqual(ids(images[1]), ["two"]);
+  assert.deepEqual(ids(images[0]), ["one"]);
+  assert.deepEqual(ids(`![custom alt](${src})`), ["one"]);
+  assert.deepEqual(ids("![legacy](attachment:2)"), ["2"]);
 });
 
 function withMockDocument(run) {

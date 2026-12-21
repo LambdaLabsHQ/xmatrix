@@ -1,3 +1,4 @@
+import { channelMediaFixture } from "./channel-media-fixture";
 import { createHash } from "node:crypto";
 import { expect, test, type Locator, type Page } from "./fixtures";
 import { expectZeroFlickerImageProbe, startImageVisibilityProbe, stopImageVisibilityProbe } from "./image-visibility-probe";
@@ -64,7 +65,8 @@ test("attaching pictures inserts inline references and sends attachments cleanly
   await composer.click();
   await page.keyboard.type("Before ");
   const input = page.locator('input[type="file"]').first();
-  await input.setInputFiles([png("red.png", RED), png("blue.png", BLUE)]);
+  const files = [png("red.png", RED), png("blue.png", BLUE)];
+  await input.setInputFiles(files);
   await expect(composer.getByTestId("live-block-inline-image")).toHaveCount(2);
   await expect(composer.locator('img[alt="red.png"]')).toHaveAttribute("src", /^blob:/u);
   await expect(composer.locator('img[alt="blue.png"]')).toHaveAttribute("src", /^blob:/u);
@@ -77,20 +79,19 @@ test("attaching pictures inserts inline references and sends attachments cleanly
     body: string;
     attachments: Array<{ attachmentId: string; name: string }>;
   };
-  expect(sent.attachments).toEqual([
-    expect.objectContaining({ name: "red.png", attachmentId: expect.any(String) }),
-    expect.objectContaining({ name: "blue.png", attachmentId: expect.any(String) }),
-  ]);
-  // Draft IDs stay on the bindings. The sent paragraph names each picture
-  // by its one-based position, including adjacent pictures on one line.
+  const pictures = files.map(({ name, buffer }) => ({ name, ...channelMediaFixture(name, buffer) }));
+  expect(sent.attachments).toEqual(pictures.map(({ name, contentHash }) =>
+    expect.objectContaining({ name, attachmentId: expect.any(String), contentHash })));
+  // Adjacent pictures retain their order and refer to the bound content, never draft IDs.
   const ids = sent.attachments.map(item => item.attachmentId);
   expect(new Set(ids).size).toBe(2);
-  expect(sent.body).toMatch(/^Before[ \t]*\n\n!\[red\.png\]\(attachment:1\)!\[blue\.png\]\(attachment:2\)$/u);
+  expect(sent.body.replace(/[ \t]+\n/u, "\n")).toBe(`Before\n\n${pictures.map(item => item.markdown).join("")}`);
   for (const id of ids) expect(sent.body).not.toContain(id);
 });
 
 test("two videos keep their order and words typed while both uploads are in flight", async ({ page }) => {
   const composer = await openComposer(page, [], { holdUploadIntent: true });
+  const landscape = videoFixture({ width: 1920, height: 1080 });
   const portrait = videoFixture({ width: 1080, height: 1920 });
   // Finish the second selection first, even if preparing its bytes takes longer.
   await fixtureRule(page, {
@@ -102,7 +103,7 @@ test("two videos keep their order and words typed while both uploads are in flig
   await composer.click();
   await page.locator('input[type="file"]').first().setInputFiles([
     { name: "portrait.webm", mimeType: "video/webm", buffer: portrait },
-    { name: "landscape.webm", mimeType: "video/webm", buffer: videoFixture({ width: 1920, height: 1080 }) },
+    { name: "landscape.webm", mimeType: "video/webm", buffer: landscape },
   ]);
   await expect(composer.getByTestId("live-block-upload-placeholder")).toHaveCount(2);
   const words = "Keep the opening and trim the second clip.";
@@ -116,7 +117,7 @@ test("two videos keep their order and words typed while both uploads are in flig
   await expect(composer).toContainText(words);
   await composer.press("ControlOrMeta+Enter");
   await expect.poll(() => fixtureRequestBodies(page, "picture-send")).toEqual([expect.objectContaining({
-    body: `![portrait.webm](attachment:1)![landscape.webm](attachment:2)\n\n${words}`,
+    body: `${channelMediaFixture("portrait.webm", portrait).markdown}${channelMediaFixture("landscape.webm", landscape).markdown}\n\n${words}`,
     attachments: [
       expect.objectContaining({ name: "portrait.webm", mimeType: "video/webm" }),
       expect.objectContaining({ name: "landscape.webm", mimeType: "video/webm" }),
@@ -211,7 +212,7 @@ test("pasting a clipboard image via DataTransfer.items (with empty files) upload
   await expect(page.getByTestId("live-block-attachments")).toHaveCount(0);
   await expect(page.getByTestId("live-block-send-button")).toHaveCount(0);
   await expect.poll(() => fixtureRequestBodies(page, "picture-send"), { timeout: 5_000 }).toEqual([expect.objectContaining({
-    body: expect.stringContaining("![clipboard-shot.png](attachment:1)"),
+    body: channelMediaFixture("clipboard-shot.png", Buffer.from(RED, "base64")).markdown,
     attachments: [expect.objectContaining({ name: "clipboard-shot.png" })],
   })]);
 });
@@ -221,14 +222,15 @@ test("attaching a video in LiveBlockEditor renders an inline document video node
   await composer.click();
   await page.keyboard.type("Demo clip");
   const input = page.locator('input[type="file"]').first();
-  await input.setInputFiles({ name: "demo.mp4", mimeType: "video/mp4", buffer: Buffer.from("00000018667479706d703432", "hex") });
+  const buffer = Buffer.from("00000018667479706d703432", "hex");
+  await input.setInputFiles({ name: "demo.mp4", mimeType: "video/mp4", buffer });
   const preview = composer.getByTestId("live-block-inline-video");
   await expect(preview).toBeVisible();
   await expect(preview.locator("video")).toHaveAttribute("src", /^blob:/u);
   await expect(page.getByTestId("live-block-attachments")).toHaveCount(0);
   await expect(page.getByTestId("live-block-send-button")).toHaveCount(0);
   await expect.poll(() => fixtureRequestBodies(page, "picture-send"), { timeout: 6_000 }).toEqual([expect.objectContaining({
-    body: expect.stringMatching(/Demo clip[\s\S]*!\[demo\.mp4\]\(attachment:1\)/u),
+    body: `Demo clip\n\n${channelMediaFixture("demo.mp4", buffer).markdown}`,
     attachments: [expect.objectContaining({ name: "demo.mp4", mimeType: "video/mp4" })],
   })]);
 });
@@ -318,6 +320,8 @@ test("pasted in-editor image tiles match uploaded read-mode tiles with zero glas
 });
 
 test("pasting an image into an existing Flow block never disappears or flashes a skeleton across upload and auto-commit", async ({ page }) => {
+  const shot = channelMediaFixture("edit-shot.png", Buffer.from(RED, "base64"));
+  const savedBody = `Original block text\n\n${shot.markdown}`;
   const existingMessage = {
     messageId: "m-edit-paste",
     channelId: E2E_CHANNEL.id,
@@ -354,7 +358,7 @@ test("pasting an image into an existing Flow block never disappears or flashes a
         ...existingMessage,
         entityVersion: 2,
         editedAt: E2E_NOW,
-        body: "Original block text\n\n![edit-shot.png](attachment:1)",
+        body: savedBody,
       },
     },
     { method: "PATCH" },
@@ -380,7 +384,8 @@ test("pasting an image into an existing Flow block never disappears or flashes a
 
   // Wait for auto-commit (attach + PATCH) to finish and settle.
   await expect.poll(async () => (await fixtureRequestBodies(page, "edit-paste-attach")).length, { timeout: 6_000 }).toBe(1);
-  await expect.poll(async () => (await fixtureRequestBodies(page, "edit-paste-patch")).length, { timeout: 6_000 }).toBe(1);
+  await expect.poll(() => fixtureRequestBodies(page, "edit-paste-patch"), { timeout: 6_000 })
+    .toEqual([expect.objectContaining({ body: savedBody })]);
   await page.waitForTimeout(300);
 
   const probe = await stopImageVisibilityProbe(page, "edit-paste");
@@ -414,7 +419,7 @@ test("pasting an image in the tail editor and sending via Cmd+Enter hands off to
           entityVersion: 1,
           sentAt: E2E_NOW,
           from: E2E_USER_SENDER,
-          body: "![tail-shot.png](attachment:1)",
+          body: channelMediaFixture("tail-shot.png", bytes).markdown,
           reactions: [],
           annotations: [],
           attachments: [{

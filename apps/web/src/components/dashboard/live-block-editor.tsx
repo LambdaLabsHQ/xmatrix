@@ -4,7 +4,7 @@ import { parseChannelMedia } from "@xmatrix/protocol";
 import { mediaPlace, documentFileReference, documentMediaUrl } from "./inline-attachments";
 import { DOCUMENT_EDITOR_PLACEHOLDER_CLASS } from "@/components/document/document-layout-contract";
 import { LIVE_BLOCK_EDITOR_TYPOGRAPHY_CLASS } from "./live-block-view";
-import { RICH_MESSAGE_CLASS_NAME } from "./row-frames";
+import { RICH_MESSAGE_CLASS_NAME, TAIL_ATTACHMENT_ROW_CLASS_NAME } from "./row-frames";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject } from "react";
 import type { TaskCheckboxEdit } from "./task-checkbox-edit";
 import { canUseRestingLiveBlockSurface, RestingLiveBlockSurface } from "./resting-live-block-surface";
@@ -802,10 +802,8 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
   const knownUploadedImagesRef = useRef<Map<string, ChannelAttachment>>(
     new Map(props.initialDraftAttachments?.map((file) => [file.id, file])),
   );
-  // Maps canonical 1-based attachment slots committed via HTTP PATCH in this
-  // editor session to their preview metadata so rewriting `attachment:<uuid>`
-  // to `attachment:<N>` keeps the exact same `<img>`/`<video>` mounted with
-  // zero reload or flicker before parent `existingAttachments` catches up.
+  // Keep the decoded local preview across HTTP commit for both legacy slots
+  // and content references, even after the parent receives the new binding.
   const committedAttachmentsByPlaceRef = useRef<Map<number, ChannelAttachment>>(new Map());
   const imageResolverRef = useRef<LiveBlockImageResolver>({
     resolve: () => null,
@@ -824,10 +822,12 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
         if (committed && typeof committed.url === "string" && committed.url) return false;
         return Boolean(propsRef.current.existingAttachments?.[place - 1]);
       }
+      // A hash-addressed upload also keeps its decoded preview after commit.
+      if (mediaPlace([...committedAttachmentsByPlaceRef.current.values()], refId)?.url) return false;
       return Boolean(mediaPlace(propsRef.current.existingAttachments, refId));
     },
     canRenderMarkdownImageViaPortal: (src: string) => isSafeMessageImageSrc(src),
-    resolve: (src: string) => {
+    resolve: (src, alt) => {
       const refId = attachmentIdFromImageSrc(src);
       if (!refId) return null;
       const pending = pendingUploadsRef.current.get(refId);
@@ -848,12 +848,13 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
           },
         };
       }
-      const fresh = mediaPlace(attachedFilesRef.current, refId)
-        ?? mediaPlace([...committedAttachmentsByPlaceRef.current.values()], refId)
-        ?? knownUploadedImagesRef.current.get(refId);
+      const fresh = mediaPlace(attachedFilesRef.current, refId, alt)
+        ?? mediaPlace([...committedAttachmentsByPlaceRef.current.values()], refId, alt)
+        ?? mediaPlace([...knownUploadedImagesRef.current.values()], refId, alt);
       if (fresh) {
         const kind = detectLiveMediaKind(fresh);
         return {
+          galleryId: fresh.id,
           url: typeof fresh.url === "string" && fresh.url ? fresh.url : undefined,
           name: fresh.name || (kind === "video" ? "video" : "image"),
           kind: kind === "video" ? "video" : "image",
@@ -874,6 +875,7 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
           const width = existing?.width ?? committed?.width;
           const height = existing?.height ?? committed?.height;
           return {
+            galleryId: committed?.id,
             url,
             ...(existing?.poster ? { poster: existing.poster } : {}),
             name: resolved.name || (kind === "video" ? "video" : "image"),
@@ -906,11 +908,7 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
       if (media && url) return { url, name: media.file, kind: media.video ? "video" : "image", removable: false };
       return null;
     },
-    onOpen: (src: string) => {
-      const refId = attachmentIdFromImageSrc(src);
-      if (!refId) return;
-      setOpenDraftImageId(refId);
-    },
+    onOpen: setOpenDraftImageId,
     onRemove: (src, pos) => {
       const refId = attachmentIdFromImageSrc(src);
       if (!refId) return;
@@ -946,14 +944,7 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
   const draftGalleryImages = useMemo<GalleryImage[]>(() => {
     const seen = new Set<string>();
     const items: GalleryImage[] = [];
-    for (const [place, item] of committedAttachmentsByPlaceRef.current) {
-      const placeId = String(place);
-      if (detectLiveMediaKind(item) !== "image" || typeof item.url !== "string" || !item.url || seen.has(placeId)) continue;
-      seen.add(placeId);
-      seen.add(item.id);
-      items.push({ id: placeId, name: item.name || "image", src: item.url });
-    }
-    for (const item of attachedFiles) {
+    for (const item of [...committedAttachmentsByPlaceRef.current.values(), ...attachedFiles]) {
       if (detectLiveMediaKind(item) !== "image" || typeof item.url !== "string" || !item.url || seen.has(item.id)) continue;
       seen.add(item.id);
       items.push({ id: item.id, name: item.name || "image", src: item.url });
@@ -965,18 +956,7 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
     }
     return items;
   }, [attachedFiles, pendingUploads]);
-  const openDraftImage = useMemo<GalleryImage | null>(() => {
-    if (!openDraftImageId) return null;
-    const direct = draftGalleryImages.find((image) => image.id === openDraftImageId);
-    if (direct) return direct;
-    if (/^[1-9][0-9]*$/u.test(openDraftImageId)) {
-      const committed = committedAttachmentsByPlaceRef.current.get(Number(openDraftImageId));
-      if (committed && detectLiveMediaKind(committed) === "image" && typeof committed.url === "string" && committed.url) {
-        return { id: openDraftImageId, name: committed.name || "image", src: committed.url };
-      }
-    }
-    return null;
-  }, [draftGalleryImages, openDraftImageId]);
+  const openDraftImage = draftGalleryImages.find((image) => image.id === openDraftImageId);
   useEffect(() => {
     if (openDraftImageId && !openDraftImage) {
       setOpenDraftImageId(null);
@@ -1758,9 +1738,8 @@ function LiveBlockEditorActive(props: LiveBlockEditorProps) {
         <div
           className={cn(
             "relative flex items-center gap-2 text-muted-foreground",
-            desktopCommand ? "mt-2" : "mt-1.5",
-            // Touch commands live outside the document. Keep the attachment row stable.
-            "[@media(pointer:coarse)]:mt-2.5 [@media(pointer:coarse)]:min-h-9",
+            TAIL_ATTACHMENT_ROW_CLASS_NAME,
+            desktopCommand && "mt-2",
             !desktopCommand && props.showAttachButton !== true && "md:hidden [@media(hover:none)]:flex",
           )}
         >

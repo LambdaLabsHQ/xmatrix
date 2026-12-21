@@ -148,9 +148,9 @@ test("a dismissed draft never replays across channels after composer remount or 
   // Clear and dismiss the draft in #general, then visit New conversation and switch to #other.
   await composer.fill("");
   await page.keyboard.press("Escape");
-  // The empty end paragraph remains part of the document when focus leaves it.
-  await expectDraft(composer, /^\u200B?$/u);
-  await expect(composer).not.toBeFocused();
+  // Desktop histories return to click-to-write once the empty draft is dismissed.
+  await expect(composer).toHaveCount(0);
+  await expect(page.getByTestId("document-tail-trigger")).toBeVisible();
 
   await page.locator(".app-sidebar .app-list-create").click();
   await expect(page.getByTestId("new-conversation")).toBeVisible();

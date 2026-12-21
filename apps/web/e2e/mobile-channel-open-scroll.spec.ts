@@ -64,7 +64,7 @@ async function openChannelFromMobileList(page: Page) {
   const channelList = page.locator(".app-mobile-channel-list-pane");
   await expect(channelList).toBeVisible();
   await channelList.getByText("general", { exact: true }).first().tap();
-  await expect(page.locator(".app-message-row").last()).toContainText(NEWEST_MESSAGE);
+  await expect(page.locator('[id^="message:"]').last()).toContainText(NEWEST_MESSAGE);
 }
 
 /**
@@ -75,7 +75,7 @@ async function openChannelFromMobileList(page: Page) {
  */
 async function growNewestMessage(page: Page) {
   await timeline(page).evaluate((element) => {
-    const rows = element.querySelectorAll(".app-message-row");
+    const rows = element.querySelectorAll('[id^="message:"]');
     const grower = document.createElement("div");
     grower.style.height = "600px";
     rows[rows.length - 1]?.append(grower);
@@ -85,7 +85,7 @@ async function growNewestMessage(page: Page) {
 test("tapping a channel row lands on the newest message", async ({ page }) => {
   await openChannelFromMobileList(page);
 
-  await expect(page.locator(".app-message-row").last()).toBeInViewport();
+  await expect(page.locator('[id^="message:"]').last()).toBeInViewport();
   await expect.poll(() => distanceFromNewestMessage(page)).toBeLessThanOrEqual(AT_TAIL_PX);
 });
 
@@ -117,7 +117,7 @@ test("the newest message keeps a visible scroll-end reserve", async ({ page }) =
 
   const tailReserve = await timeline(page).evaluate((element) => {
     element.scrollTop = element.scrollHeight;
-    const messages = element.querySelectorAll<HTMLElement>(".app-message-row");
+    const messages = element.querySelectorAll<HTMLElement>('[id^="message:"]');
     const newestMessage = messages[messages.length - 1];
     if (!(newestMessage instanceof HTMLElement)) return Number.NEGATIVE_INFINITY;
     return element.getBoundingClientRect().bottom - newestMessage.getBoundingClientRect().bottom;
@@ -136,7 +136,7 @@ test("late-loading message media still leaves the timeline at the newest message
   await growNewestMessage(page);
 
   await expect.poll(() => distanceFromNewestMessage(page)).toBeLessThanOrEqual(AT_TAIL_PX);
-  await expect(page.locator(".app-message-row").last()).toBeInViewport();
+  await expect(page.locator('[id^="message:"]').last()).toBeInViewport();
 });
 
 test("scrolling back after the channel-open landing survives late growth", async ({ page }) => {
@@ -180,7 +180,7 @@ test("a phone deep link mounts one timeline from the first render", async ({ pag
     messages: HISTORY, hasMore: false,
   });
   await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
-  await expect(page.locator(".app-message-row").last()).toContainText(NEWEST_MESSAGE);
+  await expect(page.locator('[id^="message:"]').last()).toContainText(NEWEST_MESSAGE);
   await conversationOpened(page);
   expect(await page.locator("html").getAttribute("data-mounted-timelines")).toBe("1");
 });
@@ -207,5 +207,5 @@ test("a late list correction during handover keeps the newest message in view", 
   await expect(timeline(page)).toHaveAttribute("data-list-adjustment", "done");
   await conversationOpened(page);
   expect(await distanceFromNewestMessage(page)).toBeLessThanOrEqual(1);
-  await expect(page.locator(".app-message-row").last()).toBeInViewport();
+  await expect(page.locator('[id^="message:"]').last()).toBeInViewport();
 });

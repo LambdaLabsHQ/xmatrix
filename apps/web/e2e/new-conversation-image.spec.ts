@@ -1,3 +1,4 @@
+import { channelMediaFixture } from "./channel-media-fixture";
 import { createHash } from "node:crypto";
 import type { Page } from "@playwright/test";
 import { E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_MOBILE_CONTEXT, E2E_NOW, E2E_SPACE, E2E_USER_SENDER, fixtureConversationCreate, installWorkspaceStubs, startMobileNewConversation, startNewConversation } from "./workspace-fixtures";
@@ -6,6 +7,7 @@ import { expectZeroFlickerImageProbe, startImageVisibilityProbe, stopImageVisibi
 import { CREATED_CHANNEL_ID, fixtureChannelCatalog, fixtureChannelCreate, fixtureJson, fixtureRequestBodies, fixtureRequests, fixtureRule, releaseFixture } from "./in-page-api-fixtures";
 
 const imageData = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+const shot = channelMediaFixture("shot.png", Buffer.from(imageData, "base64"));
 
 async function stubImageUpload(page: Page, held = false) {
   await fixtureRule(page, { id: "upload-intents", pattern: "**/relay-v2/private-r2/upload-intents", method: "POST", responder: { kind: "relayV2UploadIntent", held } });
@@ -32,11 +34,11 @@ test.describe("on a phone", () => {
 
   test("reopening a new conversation shows the saved picture and caption once", async ({ page }) => {
     const caption = "Caption added to the saved picture";
-    const picture = "![shot.png](attachment:1)";
+    const picture = shot.markdown;
     const firstMessage = {
       messageId: "m-picture", channelId: "echoed", sequence: 1, entityVersion: 1,
       from: E2E_USER_SENDER, body: picture, sentAt: E2E_NOW, reactions: [], annotations: [],
-      attachments: [{ id: "attachment-picture", name: "shot.png", mimeType: "image/png",
+      attachments: [{ id: "attachment-picture", name: "shot.png", mimeType: "image/png", contentHash: shot.contentHash,
         url: `data:image/png;base64,${imageData}`, size: 68 }],
     };
     const editedMessage = { ...firstMessage, body: `${picture}\n\n${caption}`, entityVersion: 2, editedAt: E2E_NOW };
@@ -72,7 +74,10 @@ test.describe("on a phone", () => {
     const timeline = page.locator(".app-message-timeline");
     await expect(timeline.locator('[id="message:m-picture"]').getByText(caption, { exact: true })).toBeVisible();
     await expect(timeline.getByText(caption, { exact: true })).toHaveCount(1);
-    await expect(timeline.getByTestId("document-tail-slot")).toHaveCount(0);
+    await expect(timeline.locator('[id="message:m-picture"] img[alt="shot.png"]')).toHaveCount(1);
+    const tail = timeline.getByTestId("document-tail-slot");
+    await expect(tail.locator('[data-live-block-editor="insert"]')).toHaveText("");
+    await expect(tail.locator("img")).toHaveCount(0);
   });
 
   async function openIosNewConversation(
@@ -178,7 +183,7 @@ for (const mode of ["open", "closed"] as const) {
     await expect(composer).toBeHidden();
     await expect.poll(() => fixtureRequestBodies(page, "conversation-first-message"))
       .toEqual([expect.objectContaining({
-        body: expect.stringContaining("![shot.png](attachment:"),
+        body: expect.stringContaining(shot.markdown),
         attachments: [expect.objectContaining({ mimeType: "image/png" })],
       })]);
     // Visibility is the reference's: the Channel's scope, open or closed.
@@ -208,7 +213,7 @@ test("sending a pasted image in a new conversation via Cmd+Enter keeps the image
         entityVersion: 1,
         sentAt: E2E_NOW,
         from: E2E_USER_SENDER,
-        body: "![new-flow-shot.png](attachment:1)",
+        body: channelMediaFixture("new-flow-shot.png", bytes).markdown,
         reactions: [],
         annotations: [],
         attachments: [{
@@ -276,7 +281,7 @@ async function openTailWithHistory(page: Page, holdFirst = false) {
     entityVersion: 1,
     sentAt: E2E_NOW,
     from: E2E_USER_SENDER,
-    body: `![shot.png](attachment:1)\n\n${caption}`,
+    body: `${shot.markdown}\n\n${caption}`,
     reactions: [],
     annotations: [],
     attachments: [{
@@ -338,7 +343,7 @@ test("pause-saving a tail image+caption in an existing Flow clears the persisted
   // Wait for the pause auto-commit POST to be dispatched while held in flight.
   await expect.poll(() => fixtureRequestBodies(page, "tail-image-send")).toEqual([
     expect.objectContaining({
-      body: `![shot.png](attachment:1)\n\n${caption}`,
+      body: `${shot.markdown}\n\n${caption}`,
       attachments: [expect.objectContaining({ mimeType: "image/png" })],
     }),
   ]);
@@ -438,7 +443,7 @@ for (const [device, context] of [["desktop", E2E_DESKTOP_CONTEXT], ["phone", E2E
       await page.keyboard.insertText("!");
       await expect.poll(() => fixtureRequestBodies(page, "tail-image-send")).toEqual([
         expect.objectContaining({
-          body: `![shot.png](attachment:1)\n\n${caption}!`,
+          body: `${shot.markdown}\n\n${caption}!`,
           attachments: [expect.objectContaining({ name: "shot.png", mimeType: "image/png" })],
         }),
       ]);

@@ -1,4 +1,4 @@
-import { channelMediaHash } from "./inline-attachments";
+import { channelMediaHash, mediaPlace, type MediaFile } from "./inline-attachments";
 import {
   channelEditMediaFrameMode,
   channelEditMediaSurfaceState,
@@ -71,6 +71,7 @@ export interface LiveBlockImageProgress {
 }
 
 export interface LiveBlockResolvedImage {
+  readonly galleryId?: string;
   readonly url?: string;
   readonly poster?: string;
   readonly name?: string;
@@ -89,8 +90,8 @@ export type LiveBlockMediaPortalTarget =
   | { readonly kind: "markdown_image"; readonly src: string; readonly alt: string };
 
 export interface LiveBlockImageResolver {
-  readonly resolve: (src: string) => LiveBlockResolvedImage | null;
-  readonly onOpen?: (src: string) => void;
+  readonly resolve: (src: string, alt: string) => LiveBlockResolvedImage | null;
+  readonly onOpen?: (galleryId: string) => void;
   readonly onRemove?: (src: string, pos: number) => void;
   /** Called once decoded metadata arrives on a mounted preview `<video>` so no second decoder is needed. */
   readonly onVideoMetadata?: (src: string, dimensions: { width: number; height: number }) => void;
@@ -152,7 +153,7 @@ export function attachmentIdFromImageSrc(src: string): string | null {
  * Collects all `attachment:<id>` references currently present as ProseMirror
  * `image` nodes inside `doc` (images and inlined videos share this path).
  */
-export function inlineImageAttachmentIdsOfDoc(doc: DocNode): Set<string> {
+export function inlineImageAttachmentIdsOfDoc(doc: DocNode, uploads?: readonly MediaFile[]): Set<string> {
   const ids = new Set<string>();
   doc.descendants((node) => {
     for (const mark of node.marks) {
@@ -161,7 +162,7 @@ export function inlineImageAttachmentIdsOfDoc(doc: DocNode): Set<string> {
     }
     if (node.type.name !== "image") return true;
     const id = attachmentIdFromImageSrc(String(node.attrs.src ?? ""));
-    if (id) ids.add(id);
+    if (id) ids.add(mediaPlace(uploads, id, node.attrs.alt)?.id ?? id);
     return true;
   });
   return ids;
@@ -293,7 +294,8 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
       this.portals?.unmount(this.dom);
       this.portalKey = null;
     }
-    const resolved = isAttachment ? resolver.resolve(rawSrc) : null;
+    const resolved = isAttachment ? resolver.resolve(rawSrc, rawAlt) : null;
+    const galleryId = resolved?.galleryId ?? refId;
     const isVideo = isAttachment && resolved?.kind === "video";
     const layoutMode = channelEditMediaFrameMode(true, isAttachment, isVideo);
     const effectiveUrl = isAttachment ? resolved?.url : rawSrc;
@@ -371,17 +373,17 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
           img.className = layoutMode === "natural"
             ? "block max-h-[28rem] max-w-full object-contain"
             : "block aspect-square w-full rounded-[inherit] bg-transparent object-cover";
-          if (layoutMode === "image_tile" && refId && resolver.onOpen) {
+          if (layoutMode === "image_tile" && galleryId && resolver.onOpen) {
             const openBtn = document.createElement("button");
             openBtn.type = "button";
             openBtn.className = "block h-full w-full cursor-zoom-in";
             openBtn.setAttribute("aria-label", `Open ${label}`);
-            openBtn.dataset.lightboxOrigin = refId;
+            openBtn.dataset.lightboxOrigin = galleryId;
             openBtn.addEventListener("click", (event) => {
               event.preventDefault();
               event.stopPropagation();
               if (isFlowMediaDragClickSuppressed()) return;
-              this.getResolver().onOpen?.(String(this.node.attrs.src ?? ""));
+              this.getResolver().onOpen?.(openBtn.dataset.lightboxOrigin ?? galleryId);
             });
             openBtn.append(img);
             this.dom.append(openBtn);
@@ -400,8 +402,8 @@ class LiveBlockImageNodeView implements NodeView, LiveBlockImageViewHandle {
             this.openBtn.setAttribute("aria-label", `Open ${label}`);
           }
         }
-        if (this.openBtn && refId && this.openBtn.dataset.lightboxOrigin !== refId) {
-          this.openBtn.dataset.lightboxOrigin = refId;
+        if (this.openBtn && galleryId && this.openBtn.dataset.lightboxOrigin !== galleryId) {
+          this.openBtn.dataset.lightboxOrigin = galleryId;
         }
       } else if (this.mediaEl instanceof HTMLVideoElement) {
         this.mediaEl.controls = !progress;

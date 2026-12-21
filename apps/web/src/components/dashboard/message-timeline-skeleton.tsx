@@ -10,6 +10,7 @@ import {
   MESSAGE_ROW_CLASS_NAME,
   RICH_MESSAGE_CLASS_NAME,
   RICH_MESSAGE_PARAGRAPH_CLASS_NAME,
+  TAIL_ATTACHMENT_ROW_CLASS_NAME,
   TIMELINE_TOP_PADDING_CLASS_NAME,
 } from "./row-frames";
 
@@ -90,7 +91,14 @@ export function MessageTimelineSkeleton({
     >
       {renderMessageSkeletonRows(rows, compactLayout)}
       {reserveDesktopTail && !short && (
-        <div aria-hidden="true" className={cn("shrink-0", DESKTOP_TAIL_TRIGGER_SPACER_CLASS_NAME)} />
+        <>
+          {/* Phones keep the empty document editor above the end spacer. */}
+          <div aria-hidden="true" className={cn("shrink-0 md:hidden", DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME)}>
+            <div className={RICH_MESSAGE_CLASS_NAME}><br /></div>
+            <div className={TAIL_ATTACHMENT_ROW_CLASS_NAME} />
+          </div>
+          <div aria-hidden="true" className={cn("shrink-0", DESKTOP_TAIL_TRIGGER_SPACER_CLASS_NAME)} />
+        </>
       )}
     </div>
   );
