@@ -249,6 +249,7 @@ export function getPrecomputedTimelineBase(timeline: readonly TimelineItem[]): P
 export function computeTimelineRowsAndAttention(input: {
   readonly timeline: TimelineItem[];
   readonly precomputedBase: PrecomputedTimelineBase;
+  readonly inlineComments: PrecomputedTimelineBase["inlineComments"];
   readonly suppressedClientMessageIds: ReadonlySet<string> | undefined;
   readonly liveInsertSuppressedIds: ReadonlySet<string>;
   readonly inPageMargin: boolean;
@@ -265,7 +266,7 @@ export function computeTimelineRowsAndAttention(input: {
   readonly heldRowsRef: { current: TimelineItem[] };
 }) {
   const {
-    timeline, precomputedBase, suppressedClientMessageIds, liveInsertSuppressedIds,
+    timeline, precomputedBase, inlineComments, suppressedClientMessageIds, liveInsertSuppressedIds,
     inPageMargin, workingCursors, evictedWorkingAgentIds, channel, rosterKnown,
     expandedAutoFoldIds, cursorDirectory, workingCursorColors, viewerUserId,
     hasOlderMessages, evaluationTraces, heldRowsRef,
@@ -276,7 +277,8 @@ export function computeTimelineRowsAndAttention(input: {
   const hasInsertSuppressed = liveInsertSuppressedIds.size > 0;
   const canUsePrecomputedFold = !hasInsertSuppressed && !inPageMargin && expandedAutoFoldIds.size === 0;
   const canUsePrecomputedResting =
-    canUsePrecomputedFold
+    inlineComments === precomputedBase.inlineComments
+    && canUsePrecomputedFold
     && onlineInstances.length === 0
     && workingCursors.length === 0
     && (!evaluationTraces || evaluationTraces.length === 0)
@@ -303,16 +305,16 @@ export function computeTimelineRowsAndAttention(input: {
       effectiveWorkingCursors: p.effectiveWorkingCursors,
     };
   }
-  const { visibleTimeline, loadedMessageIds, blockAliases, commentTargetsByBlockId } = hasInsertSuppressed
+  const { visibleTimeline, loadedMessageIds, blockAliases, commentTargetsByBlockId } = hasInsertSuppressed || inlineComments !== precomputedBase.inlineComments
     ? filterTimelineForAttention({
         timeline,
-        hostedThreads: precomputedBase.inlineComments.threadById.values(),
-        hostedMessageIds: precomputedBase.inlineComments.hostedMessageIds,
+        hostedThreads: inlineComments.threadById.values(),
+        hostedMessageIds: inlineComments.hostedMessageIds,
         isFilteredOut: (m) => Boolean(
           (m.recalledAt && m.localSave !== "failed")
           || precomputedBase.continuedTurnFailures.has(m.id)
           || isTimelineItemSuppressedByLiveInsert(m, liveInsertSuppressedIds)
-          || isHostedCommentItem(m, precomputedBase.inlineComments.hostedMessageIds),
+          || isHostedCommentItem(m, inlineComments.hostedMessageIds),
         ),
       })
     : precomputedBase;

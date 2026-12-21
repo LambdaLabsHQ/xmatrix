@@ -32,7 +32,6 @@ import {
 } from "@/components/ui/comment-thread-primitives";
 import { PaperPopover } from "@/components/ui/material-surfaces";
 import { statusInkClass } from "@/components/ui/status-tone";
-import { UserFacingProblem } from "@/lib/user-facing-error";
 import type { PlacedCommentCursor } from "./channel-attention-projection";
 import {
   collectCommentGalleryItems,
@@ -50,15 +49,12 @@ import { extractTransferFiles } from "./composer-attachment-drop";
 import { InlineCommentTextarea } from "./inline-comment-textarea";
 import { buildMentionReadMessageScope, MentionReadMessageScopeProvider, useChannelBlockInvocationScope } from "./mention-read-chip";
 import { MessagePicturesContext } from "./inline-pictures";
-import { attachmentSource } from "./workspace-shell-helpers";
 import {
   DEFAULT_INLINE_COMMENT_ALIGNMENT,
   type InlineCommentAnchorAlignment,
 } from "./inline-comment-anchor-layout";
 import {
   commentThreadMountKey,
-  formatReductionRequestBlock,
-  markReductionRequestResolved,
   type CommentDraftAnchor,
   type InlineCommentThread,
 } from "./reduction-request";
@@ -74,7 +70,6 @@ export interface CommentThreadLocalCursor {
   readonly face: FaceOf;
 }
 
-const COMMENT_UNSUPPORTED = "当前频道暂不支持发送评论。";
 
 export function inlineCommentCardChrome(alignment?: InlineCommentAnchorAlignment) {
   const resolved = alignment ?? DEFAULT_INLINE_COMMENT_ALIGNMENT;
@@ -107,11 +102,20 @@ function useCommentPasteAttachments(
   const [uploadingCount, setUploadingCount] = useState(0);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const mountedRef = useRef(true);
+  const previews = useRef(new Map<string, string>());
+  const releasePreview = (id: string) => {
+    const url = previews.current.get(id);
+    if (url) URL.revokeObjectURL(url);
+    previews.current.delete(id);
+  };
 
   useEffect(() => {
     mountedRef.current = true;
+    const urls = previews.current;
     return () => {
       mountedRef.current = false;
+      for (const url of urls.values()) URL.revokeObjectURL(url);
+      urls.clear();
     };
   }, []);
 
@@ -123,24 +127,21 @@ function useCommentPasteAttachments(
     setUploadError(null);
     setUploadingCount((count) => count + files.length);
     for (const file of files) {
-      const localPreviewUrl = file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined;
       void onUploadImage(file)
         .then((uploaded) => {
+          const url = uploaded?.url?.startsWith("blob:") ? uploaded.url : undefined;
           if (!mountedRef.current) {
-            if (localPreviewUrl) URL.revokeObjectURL(localPreviewUrl);
+            if (url) URL.revokeObjectURL(url);
             return;
           }
           if (!uploaded) {
-            if (localPreviewUrl) URL.revokeObjectURL(localPreviewUrl);
             setUploadError("图片上传失败，请重试。");
             return;
           }
-          const withPreview: ChannelAttachment =
-            localPreviewUrl && !attachmentSource(uploaded) ? { ...uploaded, url: localPreviewUrl } : uploaded;
-          setAttachments((prev) => [...prev, withPreview]);
+          if (url) previews.current.set(uploaded.id, url);
+          setAttachments((prev) => [...prev, uploaded]);
         })
         .catch((err) => {
-          if (localPreviewUrl) URL.revokeObjectURL(localPreviewUrl);
           if (!mountedRef.current) return;
           setUploadError(err instanceof Error && err.message ? err.message : "图片上传失败，请重试。");
         })
@@ -155,8 +156,12 @@ function useCommentPasteAttachments(
     uploadingCount,
     uploadError,
     handlePaste,
-    removeAttachment: (id: string) => setAttachments((prev) => prev.filter((item) => item.id !== id)),
+    removeAttachment: (id: string) => {
+      releasePreview(id);
+      setAttachments((prev) => prev.filter((item) => item.id !== id));
+    },
     clearAttachments: () => {
+      for (const item of attachments) releasePreview(item.id);
       setAttachments([]);
       setUploadError(null);
     },
@@ -165,24 +170,20 @@ function useCommentPasteAttachments(
 
 /** In-flow paper comment composer embedded directly beneath the owning block. */
 function InlineCommentComposerCard({
-  targetMessageId,
-  quote,
-  range,
   anchorAlignment,
   localCursor,
   onPresenceChange,
   onUploadImage,
   onSubmit,
+  renderBody,
   onCancel,
 }: {
-  readonly targetMessageId: string;
-  readonly quote: string;
-  readonly range: CommentDraftAnchor["range"];
   readonly anchorAlignment?: InlineCommentAnchorAlignment;
   readonly localCursor?: CommentThreadLocalCursor;
   readonly onPresenceChange?: (verb: "writing" | "idle") => void;
   readonly onUploadImage?: (file: File) => Promise<ChannelAttachment | null>;
-  readonly onSubmit: (formattedBody: string, attachments?: readonly ChannelAttachment[]) => Promise<void>;
+  readonly renderBody: (markdown: string) => ReactNode;
+  readonly onSubmit: (body: string, attachments?: readonly ChannelAttachment[]) => Promise<void>;
   readonly onCancel: () => void;
 }) {
   const [text, setText] = useState("");
@@ -210,16 +211,20 @@ function InlineCommentComposerCard({
   const handleSubmit = () => {
     if (!canSend) return;
     void actions.run("submit", async () => {
-      const formatted = formatReductionRequestBlock({
-        targetMessageId,
-        quote,
-        range,
-        content: text.trim() || (paste.attachments[0]?.name ? `[${paste.attachments[0].name}]` : " "),
-      });
-      await onSubmit(formatted, paste.attachments.length > 0 ? paste.attachments : undefined);
+      await onSubmit(text.trim(), paste.attachments.length > 0 ? paste.attachments : undefined);
       paste.clearAttachments();
     }, "发送评论失败，请重试。");
   };
+
+  if (submitting) {
+    return <InlineCommentThreadCard
+      commentId="__draft__" status="open" canEdit anchorAlignment={anchorAlignment}
+      entries={[pendingCommentEntry(viewerFace, text, paste.attachments)]}
+      renderBody={renderBody}
+      serverActionsEnabled={false} replySubmitEnabled={false}
+      showReplyPreview
+    />;
+  }
 
   const chrome = inlineCommentCardChrome(anchorAlignment);
 
@@ -321,6 +326,16 @@ interface CommentThreadEntry {
   readonly sendError?: string;
   readonly onRetryFailed?: () => void;
   readonly onDiscardFailed?: () => void;
+}
+
+// A preview belongs to the open composer, never to shared history or the send journal.
+function pendingCommentEntry(
+  face: FaceOf | null, text: string, attachments: readonly ChannelAttachment[],
+): CommentThreadEntry {
+  return {
+    id: "__pending__", author: face?.name ?? "You", face: face ?? undefined,
+    body: text.trim(), attachments, sendStatus: "pending", sentAt: "",
+  };
 }
 
 function renderPlacedCommentCursor(
@@ -460,10 +475,13 @@ export function InlineCommentThreadCard({
   onCursorClick,
   onPresenceChange,
   renderBody,
+  showReplyPreview = false,
   serverActionsEnabled = true,
   replySubmitEnabled = true,
   onUploadImage,
-  resolveAttachment,
+  resolveAttachment: loadAttachment,
+  documentCommentId,
+  dismissDeliveryWarning,
   onInitiateResolve,
   onDismiss,
   onDelete,
@@ -472,12 +490,15 @@ export function InlineCommentThreadCard({
 }: CommentCardSharedProps & {
   readonly commentId: string;
   readonly status: "open" | "resolving";
+  readonly documentCommentId?: string;
+  readonly dismissDeliveryWarning?: () => void;
   readonly entries: readonly CommentThreadEntry[];
   readonly anchorAlignment?: InlineCommentAnchorAlignment;
   readonly cursors?: readonly PlacedCommentCursor[];
   readonly onPresenceChange?: (verb: "reading" | "writing" | "idle") => void;
   readonly renderBody?: (markdown: string) => ReactNode;
   /** Gates server mutations (`resolve`, `dismiss`, `promote`) while keeping identical card chrome across pending -> persisted. */
+  readonly showReplyPreview?: boolean;
   readonly serverActionsEnabled?: boolean;
   /** Gates reply submission while keeping the reply bar rendered with identical layout height across pending -> persisted. */
   readonly replySubmitEnabled?: boolean;
@@ -487,6 +508,9 @@ export function InlineCommentThreadCard({
   readonly onPromoteToChannel?: () => Promise<void>;
   readonly onReply?: (replyBody: string, attachments?: readonly ChannelAttachment[]) => Promise<void>;
 }) {
+  const resolveAttachment = useMemo<CommentAttachmentResolver | undefined>(() => loadAttachment
+    ? (entryId, attachment) => loadAttachment(entryId, attachment, documentCommentId)
+    : undefined, [loadAttachment, documentCommentId]);
   const [replyText, setReplyText] = useState("");
   const [resolvedAttachments, setResolvedAttachments] = useState<ReadonlyMap<string, ChannelAttachment>>(() => new Map());
   const [openLightboxKey, setOpenLightboxKey] = useState<string | null>(null);
@@ -539,22 +563,16 @@ export function InlineCommentThreadCard({
     if (!canReply || !onReply) return;
     const bodyToSend = replyText.trim();
     const attachmentsToSend = paste.attachments.length > 0 ? paste.attachments : undefined;
-    // Clear composer optimistically before awaiting so the pending reply renders
-    // once inside the thread without duplicating text in the input box.
-    setReplyText("");
-    paste.clearAttachments();
+    // Keep the draft and uploads until the server acknowledges the reply.
     void actions.run("reply", async () => {
-      try {
-        await onReply(bodyToSend, attachmentsToSend);
-      } catch (err) {
-        setReplyText((current) => (current ? current : bodyToSend));
-        throw err;
-      }
+      await onReply(bodyToSend, attachmentsToSend);
+      setReplyText("");
+      paste.clearAttachments();
     }, "回复失败，请重试。");
   };
 
   const actionControls = canEdit ? (
-    <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1">
+    <div className="ml-auto flex min-h-6 max-w-full flex-wrap items-center justify-end gap-1">
       {onPromoteToChannel && (
         <CommentPromoteButton
           busy={promoting}
@@ -599,7 +617,10 @@ export function InlineCommentThreadCard({
     </div>
   ) : null;
 
-  const threadWindow = useCommentThreadWindow(entries);
+  const sendingReply = actions.busyAction === "reply";
+  const threadWindow = useCommentThreadWindow(sendingReply
+    ? [...entries, pendingCommentEntry(viewerFace, replyText, paste.attachments)]
+    : entries);
   const galleryItems = useMemo(
     () => collectCommentGalleryItems(threadWindow.visibleEntries),
     [threadWindow.visibleEntries],
@@ -787,10 +808,16 @@ export function InlineCommentThreadCard({
         </p>
       )}
 
-      {canEdit && onReply && (
+      {dismissDeliveryWarning && (
+        <div role="alert" className={statusInkClass("alert", "mt-2 text-[12px]")}>
+          评论已保存，未能唤醒 Agent。
+          <button type="button" className="ml-2 underline" onClick={dismissDeliveryWarning}>知道了</button>
+        </div>
+      )}
+      {canEdit && (onReply || showReplyPreview) && (
         <div className="mt-2.5 border-t border-foreground/[0.08] pt-2">
           <PendingCommentAttachmentsStrip
-            attachments={paste.attachments}
+            attachments={sendingReply ? [] : paste.attachments}
             uploadingCount={paste.uploadingCount}
             onRemove={paste.removeAttachment}
           />
@@ -803,8 +830,8 @@ export function InlineCommentThreadCard({
             <InlineCommentTextarea
               inputRef={replyInputRef}
               rows={1}
-              value={replyText}
-              disabled={submitting}
+              value={sendingReply ? "" : replyText}
+              disabled={submitting || !replySubmitEnabled}
               onPaste={paste.handlePaste}
               onFocus={() => {
                 writingPresenceRef.current = true;
@@ -887,13 +914,14 @@ export function renderInlineCommentSlotItems<T extends CommentSlotMessageLike>(o
   readonly commentIds: readonly string[];
   readonly anchorAlignments?: ReadonlyMap<string, InlineCommentAnchorAlignment>;
   readonly activeComposer: CommentDraftAnchor | null;
-  readonly getMessageById: (id: string) => T | undefined;
+  readonly deliveryWarningId?: string;
+  readonly dismissDeliveryWarning: () => void;
   readonly threadById: ReadonlyMap<string, InlineCommentThread<T>>;
   readonly cursorsByThread?: ReadonlyMap<string, readonly PlacedCommentCursor[]>;
   readonly onCommentPresenceChange?: (blockId: string, verb: "reading" | "writing" | "idle") => void;
   readonly renderBody: (markdown: string) => ReactNode;
   readonly onCancelComposer: () => void;
-  readonly onCommitComposerDraft: (anchor: T, body: string, attachments?: readonly ChannelAttachment[]) => Promise<void>;
+  readonly onCommitComposerDraft: (draft: CommentDraftAnchor, body: string, attachments?: readonly ChannelAttachment[]) => Promise<void>;
   readonly onReplyToThread: (
     thread: InlineCommentThread<T>,
     body: string,
@@ -901,7 +929,7 @@ export function renderInlineCommentSlotItems<T extends CommentSlotMessageLike>(o
   ) => Promise<void>;
   readonly onInitiateResolveThread: (thread: InlineCommentThread<T>) => void | Promise<void>;
   readonly onDeleteThread?: (thread: InlineCommentThread<T>) => Promise<void>;
-  readonly onDismissThread: (root: T, nextBody: string) => void | Promise<void>;
+  readonly onDismissThread: (thread: InlineCommentThread<T>) => void | Promise<void>;
   readonly onPromoteThreadToChannel?: (thread: InlineCommentThread<T>) => void | Promise<void>;
   readonly onUnsentAction?: (message: T, action: "retry" | "discard") => void;
   readonly canReply: boolean;
@@ -909,25 +937,20 @@ export function renderInlineCommentSlotItems<T extends CommentSlotMessageLike>(o
   const nodes: ReactNode[] = [];
   for (const id of options.commentIds) {
     if (id === "__draft__" && options.activeComposer) {
-      const targetMessage = options.getMessageById(options.activeComposer.targetMessageId);
-      const targetId = options.activeComposer.targetMessageId;
+      const draft = options.activeComposer;
+      const targetId = draft.blockId;
       nodes.push(
         <InlineCommentComposerCard
-          key="__draft__"
-          targetMessageId={targetId}
-          quote={options.activeComposer.quote}
-          range={options.activeComposer.range}
+          key={`draft:${targetId}:${draft.range.start}:${draft.range.end}`}
           anchorAlignment={options.anchorAlignments?.get("__draft__")}
           localCursor={options.localCursor}
           onPresenceChange={options.onCommentPresenceChange
             ? (verb) => options.onCommentPresenceChange!(targetId, verb)
             : undefined}
-          onUploadImage={options.activeComposer.documentRange ? undefined : options.onUploadImage}
+          onUploadImage={options.onUploadImage}
+          renderBody={options.renderBody}
           onCancel={options.onCancelComposer}
-          onSubmit={async (formattedBody, attachments) => {
-            if (!targetMessage) throw new UserFacingProblem(COMMENT_UNSUPPORTED);
-            await options.onCommitComposerDraft(targetMessage, formattedBody, attachments);
-          }}
+          onSubmit={(body, attachments) => options.onCommitComposerDraft(draft, body, attachments)}
         />,
       );
       continue;
@@ -940,7 +963,7 @@ export function renderInlineCommentSlotItems<T extends CommentSlotMessageLike>(o
       hasPendingClientId: false,
       optimisticThreadPresent: false,
       canEdit: options.canEdit,
-      canReply: options.canReply,
+      canReply: options.canReply && !thread.legacy,
       hasServerMessageId: Boolean(thread.root.messageId),
     });
     const toEntry = (item: T, body: string): CommentThreadEntry => ({
@@ -987,24 +1010,22 @@ export function renderInlineCommentSlotItems<T extends CommentSlotMessageLike>(o
         renderBody={options.renderBody}
         serverActionsEnabled={cardState.enableServerActions}
         replySubmitEnabled={cardState.enableReplySubmit}
-        onUploadImage={thread.source === "annotation" ? undefined : options.onUploadImage}
+        onUploadImage={options.onUploadImage}
         resolveAttachment={options.resolveAttachment}
-        onInitiateResolve={async () => {
-          await options.onInitiateResolveThread(thread);
-        }}
+        documentCommentId={thread.legacy ? undefined : thread.id}
+        dismissDeliveryWarning={thread.id === options.deliveryWarningId ? options.dismissDeliveryWarning : undefined}
+        onInitiateResolve={thread.legacy ? undefined : async () => options.onInitiateResolveThread(thread)}
         onDelete={options.onDeleteThread ? () => options.onDeleteThread!(thread) : undefined}
-        onDismiss={async () => {
-          await options.onDismissThread(thread.root, markReductionRequestResolved(thread.root.body));
-        }}
+        onDismiss={thread.legacy ? undefined : async () => options.onDismissThread(thread)}
         onPromoteToChannel={
-          !thread.sourceSpans && options.onPromoteThreadToChannel
+          !thread.legacy && !thread.sourceSpans && options.onPromoteThreadToChannel
             ? async () => {
                 await options.onPromoteThreadToChannel!(thread);
               }
             : undefined
         }
         onReply={
-          cardState.showReplyBar
+          !thread.legacy && cardState.showReplyBar
             ? async (replyBody, attachments) => {
                 await options.onReplyToThread(thread, replyBody, attachments);
               }

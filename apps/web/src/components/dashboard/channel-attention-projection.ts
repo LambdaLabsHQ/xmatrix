@@ -71,7 +71,7 @@ export interface PlacedMemoryCursor {
 
 export interface HostedCommentCursorTarget {
   readonly threadId: string;
-  readonly targetMessageId: string;
+  readonly blockId: string;
   readonly entryId?: string;
 }
 
@@ -275,8 +275,9 @@ function indexTimelineHosts(rows: readonly TimelineItem[]): TimelineHostIndex {
 }
 
 export interface HostedCommentThreadLike {
+  readonly legacy?: true;
   readonly id: string;
-  readonly targetMessageId: string;
+  readonly blockId: string;
   readonly root: { readonly id?: string; readonly messageId?: string; readonly clientMessageId?: string };
   readonly replies: readonly { readonly id?: string; readonly messageId?: string; readonly clientMessageId?: string }[];
 }
@@ -303,37 +304,37 @@ export function filterTimelineForAttention(params: {
   const blockAliases = new Map<string, string>();
   const commentTargetsByBlockId = new Map<string, HostedCommentCursorTarget>();
   for (const thread of hostedThreads) {
-    const rootHosted = hostedMessageIds.has(thread.id)
+    const rootHosted = !thread.legacy || hostedMessageIds.has(thread.id)
       || Boolean(thread.root.id && hostedMessageIds.has(thread.root.id))
       || Boolean(thread.root.messageId && hostedMessageIds.has(thread.root.messageId));
     if (!rootHosted) continue;
     const rootTarget: HostedCommentCursorTarget = {
       threadId: thread.id,
-      targetMessageId: thread.targetMessageId,
+      blockId: thread.blockId,
     };
-    blockAliases.set(thread.id, thread.targetMessageId);
+    blockAliases.set(thread.id, thread.blockId);
     commentTargetsByBlockId.set(thread.id, rootTarget);
     if (thread.root.id) {
-      blockAliases.set(thread.root.id, thread.targetMessageId);
+      blockAliases.set(thread.root.id, thread.blockId);
       commentTargetsByBlockId.set(thread.root.id, rootTarget);
     }
     if (thread.root.messageId) {
-      blockAliases.set(thread.root.messageId, thread.targetMessageId);
+      blockAliases.set(thread.root.messageId, thread.blockId);
       commentTargetsByBlockId.set(thread.root.messageId, rootTarget);
     }
     for (const reply of thread.replies) {
       const replyEntryId = reply.messageId || reply.id;
       const replyTarget: HostedCommentCursorTarget = {
         threadId: thread.id,
-        targetMessageId: thread.targetMessageId,
+        blockId: thread.blockId,
         ...(replyEntryId ? { entryId: replyEntryId } : {}),
       };
       if (reply.messageId) {
-        blockAliases.set(reply.messageId, thread.targetMessageId);
+        blockAliases.set(reply.messageId, thread.blockId);
         commentTargetsByBlockId.set(reply.messageId, replyTarget);
       }
       if (reply.id) {
-        blockAliases.set(reply.id, thread.targetMessageId);
+        blockAliases.set(reply.id, thread.blockId);
         commentTargetsByBlockId.set(reply.id, replyTarget);
       }
     }
@@ -563,7 +564,7 @@ export function projectChannelAttention(params: {
         if (record.actor.kind === "user") {
           const commentTarget = record.blockId ? commentTargetsByBlockId?.get(record.blockId) : undefined;
           const commentHostVisible = Boolean(
-            commentTarget && index.hostBlockIds.has(index.aliasToHostBlock.get(commentTarget.targetMessageId) ?? commentTarget.targetMessageId),
+            commentTarget && index.hostBlockIds.has(index.aliasToHostBlock.get(commentTarget.blockId) ?? commentTarget.blockId),
           );
           if (commentTarget && commentHostVisible && isActiveWorkingPresenceVerb(record.verb)) {
             commentPlacedUserIds.add(record.actor.id);
@@ -618,7 +619,7 @@ export function projectChannelAttention(params: {
         const rawBlockId = record.targetPageId && !hasLiveMemoryTarget ? undefined : record.blockId;
         const commentTarget = rawBlockId ? commentTargetsByBlockId?.get(rawBlockId) : undefined;
         const commentHostVisible = Boolean(
-          commentTarget && index.hostBlockIds.has(index.aliasToHostBlock.get(commentTarget.targetMessageId) ?? commentTarget.targetMessageId),
+          commentTarget && index.hostBlockIds.has(index.aliasToHostBlock.get(commentTarget.blockId) ?? commentTarget.blockId),
         );
         const directHostBlock = rawBlockId ? resolveHostBlock(rawBlockId) : undefined;
         const unloadedOlder = Boolean(rawBlockId && !directHostBlock && hasOlderMessages && !isKnownLoadedNonHost(rawBlockId));
