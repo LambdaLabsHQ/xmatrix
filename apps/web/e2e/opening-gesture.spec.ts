@@ -120,6 +120,8 @@ for (const action of ["select", "type", "cross-block copy"] as const) {
     if (action === "cross-block copy") await page.mouse.move(endX, nextY);
     await page.mouse.up();
     if (action === "type") await page.keyboard.type("X");
+    expect(await page.evaluate(() => (window as unknown as OpeningGestureWindow).observations))
+      .toContainEqual(expect.objectContaining({ row: "message:row-23" }));
     await expect(page.locator(".app-message-timeline-opening-tail")).toHaveCount(0);
     if (action === "cross-block copy") {
       const selected = ["simple prose at line 23", "Some simple"];

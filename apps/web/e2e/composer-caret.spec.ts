@@ -24,12 +24,12 @@ test("selecting a channel on mobile keeps the borderless editor closed until tap
   await page.getByRole("button", { name: /random/i }).first().click();
 
   await expect(page.locator(".app-composer")).toHaveCount(0);
-  await expect(page.locator('[data-live-block-editor="insert"]')).toHaveCount(0);
   const trigger = page.getByTestId("document-tail-trigger");
-  await expect(trigger).toBeVisible();
-  await trigger.tap();
-  const editor = page.locator('[data-live-block-editor="insert"]').first();
+  const editor = trigger.locator('[data-live-block-editor="insert"]');
   await expect(editor).toBeVisible();
+  await expect(editor).not.toBeFocused();
+  await trigger.tap();
+  await expect(editor).toBeFocused();
   await expectDraft(editor, "");
 });
 

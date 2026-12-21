@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Keep the first click and the next keystroke in place
+
+A Flow opens with the same space below its last line that you see after it loads. You can start selecting or typing immediately. An editor loading at the end of the Flow leaves your selection in a Memory page or rename field intact. Images keep their preview through saving, and copies with different filenames open separately.
+
+Ship Web. Verify first-frame selection, typing and copy, phone scroll position, Memory replacement, renaming, and image preview and removal. No migration is needed. Recover with a CI-validated Web revert.
+
 ## Unreleased — Delete media at the current caret
 
 Pressing End and then Backspace in quick succession removes the adjacent inline image or video on the first try.

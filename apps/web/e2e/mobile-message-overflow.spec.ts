@@ -129,7 +129,7 @@ test("mobile messages can scroll completely above the floating instance control"
   await openGeneralChannelWithHistory(page, channel, history);
   const timeline = page.locator(".app-message-timeline");
   const tailTrigger = page.getByTestId("document-tail-trigger");
-  const lastMessage = page.locator(".app-message-row").last();
+  const lastMessage = page.locator('[id^="message:"]').last();
   await expect(page.locator(".app-agent-work-item")).toHaveCount(0);
   await expect(page.locator(".app-channel-bottom-dock")).toHaveCount(0);
   await expect(page.locator(".app-composer")).toHaveCount(0);
