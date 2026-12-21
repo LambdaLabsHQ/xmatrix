@@ -534,6 +534,27 @@ const nodeStaticStages = [
     parallelGroup: nodeStaticParallelGroup,
     parallelLane: "ifc-dsl-check",
   },
+  {
+    label: "Check structural AST guardrails (ast-grep)",
+    command: pnpm,
+    args: ["run", "check:ast-grep"],
+    parallelGroup: nodeStaticParallelGroup,
+    parallelLane: "ast-grep-check",
+  },
+  {
+    label: "Check module boundaries & acyclicity",
+    command: pnpm,
+    args: ["run", "check:module-boundaries"],
+    parallelGroup: nodeStaticParallelGroup,
+    parallelLane: "module-boundaries-check",
+  },
+  {
+    label: "Check PostgreSQL migration DDL safety (squawk)",
+    command: pnpm,
+    args: ["run", "check:sql-migrations"],
+    parallelGroup: nodeStaticParallelGroup,
+    parallelLane: "sql-migrations-check",
+  },
 ];
 
 const partitions = {
