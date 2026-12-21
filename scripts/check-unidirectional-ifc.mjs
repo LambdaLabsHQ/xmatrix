@@ -3145,11 +3145,81 @@ function walkTsFiles(dir, out) {
   }
 }
 
+const OUTSIDE_EDITOR_SEED_RE = /\/\/\s*@xmatrix-pure\b|\bdeclare\s+(?:global|module)\b|\bimport\s*\(|\brequire\s*\(|__ifcLevel|channel-history-(?:book|input)|channel-block-stream-store|product-tail-cache/u;
+
+function resolveLocalWebFileForIfc(spec, fromFile, webDir) {
+  const base = spec.startsWith("@/")
+    ? path.join(webDir, "src", spec.slice(2))
+    : path.resolve(path.dirname(fromFile), spec);
+  const stripped = base.replace(/\.(?:[cm]?js|jsx)$/u, "");
+  for (const candidate of [
+    base,
+    `${base}.ts`,
+    `${base}.tsx`,
+    `${stripped}.ts`,
+    `${stripped}.tsx`,
+    path.join(base, "index.ts"),
+    path.join(base, "index.tsx"),
+    `${base}.mts`,
+    `${base}.cts`,
+    `${base}.d.ts`,
+    `${base}.json`,
+  ]) {
+    if (fs.existsSync(candidate)) return path.resolve(candidate);
+  }
+  return null;
+}
+
+function selectWebIfcProgramFiles(webDir, allWebFiles, productionFiles, ownerAndReceiptFiles) {
+  const coreSet = new Set([
+    ...productionFiles.map((f) => path.resolve(f)),
+    ...ownerAndReceiptFiles.filter((f) => fs.existsSync(f)).map((f) => path.resolve(f)),
+  ]);
+  const importersOf = new Map();
+  const seedOutside = new Set();
+  for (const rawFile of allWebFiles) {
+    const file = path.resolve(rawFile);
+    if (coreSet.has(file)) continue;
+    const text = fs.readFileSync(file, "utf8");
+    if (OUTSIDE_EDITOR_SEED_RE.test(text) || DOWNSTREAM_TYPE_RE.test(text)) {
+      seedOutside.add(file);
+    }
+    const pre = ts.preProcessFile(text, true, true);
+    if ((pre.ambientExternalModules?.length ?? 0) > 0 || (pre.referencedFiles?.length ?? 0) > 0) {
+      seedOutside.add(file);
+    }
+    for (const { fileName: spec } of pre.importedFiles ?? []) {
+      const isLocal = Boolean(spec) && !NON_TS_ASSET_SPEC_RE.test(spec) && (spec.startsWith(".") || spec.startsWith("@/"));
+      if (!isLocal) continue;
+      const target = resolveLocalWebFileForIfc(spec, file, webDir);
+      if (!target) {
+        seedOutside.add(file);
+      } else {
+        if (!importersOf.has(target)) importersOf.set(target, new Set());
+        importersOf.get(target).add(file);
+      }
+    }
+  }
+  const selected = new Set([...coreSet, ...seedOutside]);
+  const queue = [...selected];
+  while (queue.length > 0) {
+    const cur = queue.pop();
+    for (const importer of importersOf.get(cur) ?? []) {
+      if (!selected.has(importer)) {
+        selected.add(importer);
+        queue.push(importer);
+      }
+    }
+  }
+  return [...selected].sort();
+}
+
 export function runRepoCheck({ depsOutPath = null } = {}) {
+  const webDir = path.join(rootDir, "apps/web");
   const scanDirs = [
-    path.join(rootDir, "apps/web/src/components/dashboard"),
-    path.join(rootDir, "apps/web/src/components/document"),
-    path.join(rootDir, "apps/web/src/components/pages"),
+    path.join(webDir, "src/components/dashboard"),
+    path.join(webDir, "src/components/document"),
+    path.join(webDir, "src/components/pages"),
   ];
   const productionFiles = [];
   for (const dir of scanDirs) walkTsFiles(dir, productionFiles);
@@ -3160,15 +3230,24 @@ export function runRepoCheck({ depsOutPath = null } = {}) {
     return /\/\/\s*@xmatrix-pure\b/u.test(head);
   });
 
-  const webTsConfigPath = path.join(rootDir, "apps/web/tsconfig.json");
+  const ownerAndReceiptFiles = [
+    path.join(webDir, "src/components/dashboard/channel-history-book.ts"),
+    path.join(webDir, "src/components/dashboard/channel-block-stream-store.ts"),
+    path.join(webDir, "src/components/dashboard/channel-history-input.ts"),
+    path.join(webDir, "src/lib/relay-v2/product-tail-cache.ts"),
+  ];
+
+  const webTsConfigPath = path.join(webDir, "tsconfig.json");
   const parsed = ts.parseJsonConfigFileContent(
     ts.readConfigFile(webTsConfigPath, ts.sys.readFile).config,
     ts.sys,
     path.dirname(webTsConfigPath),
   );
-  // Include adapters outside the editor directories in the HistoryBook port check.
-  const webFiles = [];
-  walkTsFiles(path.join(rootDir, "apps/web/src"), webFiles);
+  // Include adapters outside the editor directories that can reach editor/owner
+  // modules, receipt modules, ambient augmentations, or dynamic imports.
+  const allWebFiles = [];
+  walkTsFiles(path.join(webDir, "src"), allWebFiles);
+  const webFiles = selectWebIfcProgramFiles(webDir, allWebFiles, productionFiles, ownerAndReceiptFiles);
   const program = ts.createProgram(webFiles, {
     ...parsed.options,
     noEmit: true,

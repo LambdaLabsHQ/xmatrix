@@ -205,20 +205,24 @@ incrementally warms `beta`'s `node-tests` (`turbo-Linux-node`,
 `@xmatrix/protocol`, and `@xmatrix/db` unit scopes), Web fast-tier
 jobs (`web-compiler-cache-<lockfile>-*`, Turbo scopes `turbo-Linux-product`,
 `turbo-Linux-web-check`, and `turbo-Linux-web-unit`, `web-check-cache-Linux-*`
-for parallel incremental TypeScript checking (persisting fail-closed `.d.ts`
-ABI hashes, resolved declaration dependencies expanded through verified pure
-re-export `.d.ts` barrels such as `packages/protocol/dist/index.d.ts` per
-imported symbol, and barrel binding hashes in `tsconfig.tsbuildinfo` via
-in-memory `emitDeclarationOnly` with exact `tsc --noEmit` diagnostics parity,
-avoiding TypeScript 5.9's `isolatedModules` transitive cascade and unrelated
-global-augmentation fallbacks when direct importers' declarations do not change
-or reference the edited module),
+for parallel incremental TypeScript checking (persisting fail-closed,
+comment-stripped per-export symbol `.d.ts` ABI hashes and per-export symbol
+dependencies expanded through verified pure re-export `.d.ts` barrels such as
+`packages/protocol/dist/index.d.ts`, plus barrel binding hashes in
+`tsconfig.tsbuildinfo` via in-memory `emitDeclarationOnly` with exact
+`tsc --noEmit` diagnostics parity, avoiding TypeScript 5.9's `isolatedModules`
+transitive cascade, JSDoc-only invalidations, unrelated single-export fan-out
+in multi-export protocol/Web modules, and unrelated global-augmentation
+fallbacks),
 `eslint --cache --cache-strategy content`, and fail-closed watched-file
 `ifc-pass.json` (with enclosing-export-scoped IFC activation, dirty-file
 fixed-point propagation, sound symbol/function non-downstream short-circuits,
 propagating-only `importRoots`/`importRootExports`, non-TS asset filtering,
-scoped `packages/protocol/dist/*.d.ts` tracking resolving `@xmatrix/core-mbt`
-re-exports, and export-gated closed-port reachability) via
+scoped `packages/protocol/dist/*.d.ts` tracking (resolving `@xmatrix/core-mbt`
+re-exports and comparing comment-stripped per-symbol ABI hashes for watched
+protocol exports), export-gated closed-port reachability, and fail-closed
+reverse-import pre-filtering of disconnected non-editor Web files before
+`ts.createProgram`) via
 `apps/web/scripts/run-check-ci.mjs`, plus `test-pass-cache-Linux-web-unit`
 for pure Web unit tests; PR `web-check` and `web-unit` jobs cap their Turbo
 scope at `24 MiB` and skip redundant Turbo cache re-uploads when a

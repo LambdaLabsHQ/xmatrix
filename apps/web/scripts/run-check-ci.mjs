@@ -27,7 +27,8 @@ import { fileURLToPath } from "node:url";
 const SCRIPT_FILE = fileURLToPath(import.meta.url);
 const DEFAULT_WEB_DIR = path.resolve(path.dirname(SCRIPT_FILE), "..");
 const DEFAULT_REPO_ROOT = path.resolve(DEFAULT_WEB_DIR, "../..");
-const CACHE_SCHEMA_VERSION = 4;
+const CACHE_SCHEMA_VERSION = 5;
+const ABI_CACHE_FORMAT = "abi-v2";
 const META_FILENAME = "meta.json";
 const TSBUILDINFO_FILENAME = "tsconfig.tsbuildinfo";
 const ESLINTCACHE_FILENAME = ".eslintcache";
@@ -470,6 +471,17 @@ function isGlobalOrAmbientModuleDeclaration(ts, node) {
   );
 }
 
+function isNamedDeclarationStatement(ts, stmt) {
+  return (
+    ts.isFunctionDeclaration(stmt)
+    || ts.isClassDeclaration(stmt)
+    || ts.isInterfaceDeclaration(stmt)
+    || ts.isTypeAliasDeclaration(stmt)
+    || ts.isEnumDeclaration(stmt)
+    || ts.isModuleDeclaration(stmt)
+  );
+}
+
 function getDtsExportedNames(ts, sf, rel, resolveSpec, sfByRel, namesCache, visiting) {
   if (namesCache.has(rel)) return namesCache.get(rel);
   if (visiting.has(rel)) return null;
@@ -531,14 +543,7 @@ function getDtsExportedNames(ts, sf, rel, resolveSpec, sfByRel, namesCache, visi
         }
       }
       if (!ok) break;
-    } else if (
-      ts.isFunctionDeclaration(stmt)
-      || ts.isClassDeclaration(stmt)
-      || ts.isInterfaceDeclaration(stmt)
-      || ts.isTypeAliasDeclaration(stmt)
-      || ts.isEnumDeclaration(stmt)
-      || ts.isModuleDeclaration(stmt)
-    ) {
+    } else if (isNamedDeclarationStatement(ts, stmt)) {
       if (stmt.name && ts.isIdentifier(stmt.name)) names.add(stmt.name.text);
       else {
         ok = false;
@@ -562,14 +567,14 @@ function analyzePureDtsBarrel(ts, sf, rel, resolveSpec, sfByRel, barrelCache, na
     return null;
   }
   visiting.add(rel);
-  const map = new Map(); // exportedName -> Set<originRel>
-  const addOrigin = (name, originRel) => {
+  const map = new Map(); // exportedName -> Set<`${originRel}#${origName}`>
+  const addOrigin = (name, originEntry) => {
     let set = map.get(name);
     if (!set) {
       set = new Set();
       map.set(name, set);
     }
-    set.add(originRel);
+    set.add(originEntry);
   };
   let ok = true;
   for (const stmt of sf.statements) {
@@ -604,7 +609,7 @@ function analyzePureDtsBarrel(ts, sf, rel, resolveSpec, sfByRel, barrelCache, na
           }
           for (const orig of origins) addOrigin(exportedName, orig);
         } else {
-          addOrigin(exportedName, targetRel);
+          addOrigin(exportedName, `${targetRel}#${origName}`);
         }
       }
       if (!ok) break;
@@ -621,7 +626,7 @@ function analyzePureDtsBarrel(ts, sf, rel, resolveSpec, sfByRel, barrelCache, na
           break;
         }
         for (const name of subNames) {
-          if (name !== "default") addOrigin(name, targetRel);
+          if (name !== "default") addOrigin(name, `${targetRel}#${name}`);
         }
       }
     } else {
@@ -633,6 +638,11 @@ function analyzePureDtsBarrel(ts, sf, rel, resolveSpec, sfByRel, barrelCache, na
   const result = ok && map.size > 0 ? map : null;
   barrelCache.set(rel, result);
   return result;
+}
+
+function originFileFromSymbolRef(ref) {
+  const idx = ref.indexOf("#");
+  return idx >= 0 ? ref.slice(0, idx) : ref;
 }
 
 function buildDtsBarrelMaps(ts, sfByRel, isBarrelCandidate, resolveSpec) {
@@ -647,8 +657,21 @@ function buildDtsBarrelMaps(ts, sfByRel, isBarrelCandidate, resolveSpec) {
   return barrelMaps;
 }
 
+function expandSingleSymbolThroughBarrels(targetRel, symName, barrelMaps) {
+  const barrelMap = barrelMaps?.get(targetRel);
+  if (!barrelMap || !symName || symName === "*") {
+    return { refs: [`${targetRel}#${symName || "*"}`], missing: false };
+  }
+  const origins = barrelMap.get(symName);
+  if (origins && origins.size > 0) {
+    return { refs: [...origins].sort(), missing: false };
+  }
+  return { refs: [`${targetRel}#*`], missing: true };
+}
+
 function expandDepsThroughBarrels(resolvedTargetRels, usageByTargetRel, barrelMaps) {
   const expandedDeps = new Set();
+  const expandedSymDeps = new Set();
   const extraUnresolved = [];
   const barrelBindings = [];
   for (const targetRel of resolvedTargetRels) {
@@ -660,19 +683,30 @@ function expandDepsThroughBarrels(resolvedTargetRels, usageByTargetRel, barrelMa
         const origins = barrelMap.get(name);
         if (origins && origins.size > 0) {
           const sortedOrigins = [...origins].sort();
-          for (const orig of sortedOrigins) expandedDeps.add(orig);
+          for (const orig of sortedOrigins) {
+            expandedSymDeps.add(orig);
+            expandedDeps.add(originFileFromSymbolRef(orig));
+          }
           barrelBindings.push(`${targetRel}#${name}=${sortedOrigins.join(",")}`);
         } else {
           expandedDeps.add(targetRel);
+          expandedSymDeps.add(`${targetRel}#*`);
           extraUnresolved.push(`barrel-missing:${targetRel}#${name}`);
         }
       }
+    } else if (usedNames && usedNames.size > 0) {
+      expandedDeps.add(targetRel);
+      for (const name of [...usedNames].sort()) {
+        expandedSymDeps.add(`${targetRel}#${name}`);
+      }
     } else {
       expandedDeps.add(targetRel);
+      expandedSymDeps.add(`${targetRel}#*`);
     }
   }
   return {
     deps: [...expandedDeps].sort(),
+    symDeps: [...expandedSymDeps].sort(),
     extraUnresolved,
     barrelHash: barrelBindings.length > 0 ? sha256Text(barrelBindings.sort().join("\n")) : null,
   };
@@ -744,7 +778,44 @@ function computeProtocolBarrelState(ts, repoRoot) {
       // ignore invalid package.json -> fail closed on subpath imports
     }
   }
-  return { indexRel, indexBarrel, internalDeps, sfByRel, subpathToDtsRel };
+  return { indexRel, indexBarrel, barrelMaps, internalDeps, sfByRel, subpathToDtsRel, resolveSpec };
+}
+
+function createStarExportResolver(ts, barrelMaps, sfByRel, resolveSpec, isExcluded) {
+  const namesCache = new Map();
+  return (targetRel) => {
+    const barrelMap = barrelMaps.get(targetRel);
+    if (barrelMap) {
+      const out = new Map();
+      for (const [name, refs] of barrelMap.entries()) {
+        if (name === "default") continue;
+        out.set(name, [...refs].sort());
+      }
+      return out;
+    }
+    const targetSf = sfByRel.get(targetRel);
+    if (!targetSf?.isDeclarationFile || isExcluded(targetRel, targetSf)) return null;
+    const names = getDtsExportedNames(ts, targetSf, targetRel, resolveSpec, sfByRel, namesCache, new Set());
+    if (!names) return null;
+    const out = new Map();
+    for (const name of names) {
+      if (name === "default") continue;
+      out.set(name, [`${targetRel}#${name}`]);
+    }
+    return out;
+  };
+}
+
+function flatObjectEqual(a, b) {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  const aKeys = Object.keys(a);
+  const bKeys = Object.keys(b);
+  if (aKeys.length !== bKeys.length) return false;
+  for (const key of aKeys) {
+    if (a[key] !== b[key]) return false;
+  }
+  return true;
 }
 
 /** @testonly */
@@ -753,6 +824,7 @@ export function computeWatchedProtocolDts(ts, repoRoot, watchedRelFiles) {
   if (!state) return "*";
   const normalizedRepoRoot = path.resolve(repoRoot);
   const seedDts = new Set();
+  const seedSymbolRefs = new Set();
   const bindings = [];
   for (const rel of watchedRelFiles) {
     const abs = path.join(normalizedRepoRoot, rel);
@@ -768,14 +840,21 @@ export function computeWatchedProtocolDts(ts, repoRoot, watchedRelFiles) {
         for (const name of [...usedNames].sort()) {
           const origins = state.indexBarrel.get(name);
           if (!origins || origins.size === 0) return "*";
-          const sortedOrigins = [...origins].sort();
+          const sortedOriginRefs = [...origins].sort();
+          const sortedOrigins = [...new Set(sortedOriginRefs.map(originFileFromSymbolRef))].sort();
           for (const orig of sortedOrigins) seedDts.add(orig);
+          for (const ref of sortedOriginRefs) seedSymbolRefs.add(ref);
           bindings.push(`${name}=${sortedOrigins.join(",")}`);
         }
       } else {
         const subpathRel = state.subpathToDtsRel.get(spec);
         if (!subpathRel) return "*";
         seedDts.add(subpathRel);
+        if (usedNames && usedNames.size > 0) {
+          for (const name of [...usedNames].sort()) seedSymbolRefs.add(`${subpathRel}#${name}`);
+        } else {
+          seedSymbolRefs.add(`${subpathRel}#*`);
+        }
         bindings.push(`subpath:${spec}=${subpathRel}`);
       }
     }
@@ -792,10 +871,91 @@ export function computeWatchedProtocolDts(ts, repoRoot, watchedRelFiles) {
       }
     }
   }
+
+  // Compute comment-stripped per-symbol hashes for watched protocol exports so
+  // JSDoc-only edits or unrelated new/edited exports in a watched `.d.ts` file
+  // do not needlessly invalidate the IFC pass cache.
   const protocolPrefix = `${IFC_PROTOCOL_DECL_DIR}/`;
+  const printer = ts.createPrinter({ removeComments: true });
+  const starExportResolver = createStarExportResolver(
+    ts,
+    state.barrelMaps,
+    state.sfByRel,
+    state.resolveSpec,
+    (_rel, sf) => isSourceFileGlobalScope(ts, sf),
+  );
+  const symbolAbiCache = new Map();
+  const getProtocolSymbolAbi = (fileRel) => {
+    if (symbolAbiCache.has(fileRel)) return symbolAbiCache.get(fileRel);
+    const sf = state.sfByRel.get(fileRel);
+    if (!sf) {
+      symbolAbiCache.set(fileRel, null);
+      return null;
+    }
+    const resolveSpecFn = (spec) => {
+      const resolved = state.resolveSpec(spec, sf);
+      if (resolved) return resolved;
+      // External packages (e.g. prosemirror-model, yjs) are already pinned by
+      // `pnpm-lock.yaml` in `baseFingerprint`; non-relative imports stay deterministic.
+      if (!spec.startsWith(".")) return `ext:${spec}`;
+      return null;
+    };
+    const abi = extractDtsSymbolAbi(ts, sf, sf.text, resolveSpecFn, state.barrelMaps, printer, starExportResolver);
+    symbolAbiCache.set(fileRel, abi);
+    return abi;
+  };
+
+  const symbolHashes = {};
+  const visitedRefs = new Set();
+  const refQueue = [...seedSymbolRefs].sort();
+  const enqueueRef = (ref) => {
+    if (!visitedRefs.has(ref)) {
+      visitedRefs.add(ref);
+      refQueue.push(ref);
+    }
+  };
+  for (const ref of refQueue) visitedRefs.add(ref);
+
+  const markWildcard = (fileRel, sf) => {
+    symbolHashes[`${fileRel}#*`] = sha256Text(sf.text);
+    for (const dep of state.internalDeps.get(fileRel) ?? []) {
+      if (dep.startsWith(protocolPrefix)) enqueueRef(`${dep}#*`);
+    }
+  };
+
+  while (refQueue.length > 0) {
+    const ref = refQueue.pop();
+    const hashIdx = ref.indexOf("#");
+    const fileRel = hashIdx >= 0 ? ref.slice(0, hashIdx) : ref;
+    const symName = hashIdx >= 0 ? ref.slice(hashIdx + 1) : "*";
+    if (!fileRel.startsWith(protocolPrefix)) continue;
+    const sf = state.sfByRel.get(fileRel);
+    if (!sf) {
+      symbolHashes[`${fileRel}#*`] = "missing";
+      continue;
+    }
+    if (symName === "*") {
+      markWildcard(fileRel, sf);
+      continue;
+    }
+    const abi = getProtocolSymbolAbi(fileRel);
+    if (!abi || !(symName in abi.exportHashes)) {
+      markWildcard(fileRel, sf);
+      continue;
+    }
+    const deps = abi.exportDeps?.[symName] ?? [];
+    symbolHashes[ref] = sha256Text(`${abi.exportHashes[symName]}\0${deps.join(",")}`);
+    for (const depRef of deps) {
+      if (originFileFromSymbolRef(depRef).startsWith(protocolPrefix)) {
+        enqueueRef(depRef);
+      }
+    }
+  }
+
   return {
     files: [...closure].filter((rel) => rel.startsWith(protocolPrefix)).sort(),
     bindingHash: bindings.length > 0 ? sha256Text([...new Set(bindings)].sort().join("\n")) : "none",
+    symbolHashes,
   };
 }
 
@@ -905,11 +1065,18 @@ export async function evaluateIfcPassCache(cacheState, {
       return null;
     }
     const watchedProtoSet = new Set(watchedProto.files);
+    const cachedSymbolHashes = watchedProto.symbolHashes && typeof watchedProto.symbolHashes === "object"
+      ? watchedProto.symbolHashes
+      : null;
+    let touchedWatchedProto = false;
     for (const rel of changedProtoDts) {
-      if (watchedProtoSet.has(rel)) return null;
       const text = readFileSync(path.join(normalizedRepoRoot, rel), "utf8");
       for (const re of matchers.textRegexes) {
         if (re.test(text)) return null;
+      }
+      if (watchedProtoSet.has(rel)) {
+        if (!cachedSymbolHashes || `${rel}#*` in cachedSymbolHashes) return null;
+        touchedWatchedProto = true;
       }
     }
     const nextWatchedProto = computeWatchedProtocolDts(matchers.ts, normalizedRepoRoot, [...watchedSet]);
@@ -918,6 +1085,9 @@ export async function evaluateIfcPassCache(cacheState, {
       || nextWatchedProto.bindingHash !== watchedProto.bindingHash
       || !arraysEqual(nextWatchedProto.files, watchedProto.files)
     ) {
+      return null;
+    }
+    if (touchedWatchedProto && !flatObjectEqual(nextWatchedProto.symbolHashes, cachedSymbolHashes)) {
       return null;
     }
   }
@@ -1104,12 +1274,11 @@ function mergeTargetUsage(usageByTargetRel, targetRel, names) {
   for (const name of names) existing.add(name);
 }
 
-function collectSourceFileDeps(ts, program, sf, options, host, resolutionCache, barrelMaps, toRel) {
+function collectSourceFileDeps(ts, program, sf, options, host, resolutionCache, barrelMaps, toRel, skipSymbolAst = false) {
   const rawTargets = new Set();
   const unresolved = new Set();
   const usageByTargetRel = new Map();
-  const hasBarrels = Boolean(barrelMaps && barrelMaps.size > 0);
-  const astUsage = hasBarrels && !sf.fileName.endsWith(".json")
+  const astUsage = !skipSymbolAst && !sf.fileName.endsWith(".json")
     ? collectAstImportUsageBySpecifier(ts, sf)
     : null;
   for (const imp of sf.imports ?? []) {
@@ -1124,8 +1293,8 @@ function collectSourceFileDeps(ts, program, sf, options, host, resolutionCache, 
     if (resolved) {
       const targetRel = toRel(path.resolve(resolved));
       rawTargets.add(targetRel);
-      if (hasBarrels && barrelMaps.has(targetRel)) {
-        const specUsage = astUsage?.has(spec) ? astUsage.get(spec) : null;
+      if (astUsage) {
+        const specUsage = astUsage.has(spec) ? astUsage.get(spec) : null;
         mergeTargetUsage(usageByTargetRel, targetRel, specUsage);
       }
     } else {
@@ -1135,21 +1304,22 @@ function collectSourceFileDeps(ts, program, sf, options, host, resolutionCache, 
   for (const ref of sf.referencedFiles ?? []) {
     const targetRel = toRel(path.resolve(path.dirname(sf.fileName), ref.fileName));
     rawTargets.add(targetRel);
-    if (hasBarrels && barrelMaps.has(targetRel)) usageByTargetRel.set(targetRel, null);
+    usageByTargetRel.set(targetRel, null);
   }
   for (const typeRef of sf.typeReferenceDirectives ?? []) {
     const r = ts.resolveTypeReferenceDirective(typeRef.fileName, sf.fileName, options, host)?.resolvedTypeReferenceDirective?.resolvedFileName;
     if (r) {
       const targetRel = toRel(path.resolve(r));
       rawTargets.add(targetRel);
-      if (hasBarrels && barrelMaps.has(targetRel)) usageByTargetRel.set(targetRel, null);
+      usageByTargetRel.set(targetRel, null);
     } else {
       unresolved.add(`types:${typeRef.fileName}`);
     }
   }
-  if (!hasBarrels) {
+  if (skipSymbolAst) {
     return {
       deps: [...rawTargets].sort(),
+      symDeps: [],
       unresolved: [...unresolved].sort(),
       barrelHash: null,
     };
@@ -1158,15 +1328,327 @@ function collectSourceFileDeps(ts, program, sf, options, host, resolutionCache, 
   for (const u of expanded.extraUnresolved) unresolved.add(u);
   return {
     deps: expanded.deps,
+    symDeps: expanded.symDeps,
     unresolved: [...unresolved].sort(),
     barrelHash: expanded.barrelHash,
   };
 }
 
-function extractDtsAbiDeps(ts, dtsText, sourceFileName, options, host, resolutionCache, barrelMaps, toRel) {
+function leftmostEntityName(ts, entity) {
+  let cur = entity;
+  while (cur && ts.isQualifiedName(cur)) cur = cur.left;
+  return cur && ts.isIdentifier(cur) ? cur.text : null;
+}
+
+/**
+ * Extracts comment-stripped per-export symbol ABI hashes and external symbol
+ * dependencies from a clean modular `.d.ts` SourceFile. Fails closed
+ * (`exportHashes: null, exportDeps: null`) on any directive, global/ambient
+ * augmentation, `export *`, `export =`, side-effect import, unresolved
+ * specifier, or unrecognized statement so callers fall back to file-level ABI.
+ */
+function extractDtsSymbolAbi(
+  ts,
+  dtsSf,
+  dtsText,
+  resolveDtsSpec,
+  barrelMaps,
+  printer,
+  starExportResolver = null,
+) {
+  if (
+    (dtsSf.parseDiagnostics?.length ?? 0) > 0
+    || /^\s*\/\/\/\s*<reference\b/mu.test(dtsText)
+    || /@ts-(?:ignore|expect-error|nocheck|check)\b/u.test(dtsText)
+    || isSourceFileGlobalScope(ts, dtsSf)
+  ) {
+    return null;
+  }
+
+  const importBindings = new Map(); // localName -> { deps: string[], isTypeOnly: boolean }
+  const declsByName = new Map(); // localName -> number[]
+  const exportedDirect = new Set();
+  const localExports = new Map(); // expName -> Array<{ local: string, isTypeOnly: boolean }>
+  const directReexports = new Map(); // expName -> Array<{ deps: string[], isTypeOnly: boolean, isNamespace: boolean }>
+  const declStmtIndices = [];
+
+  const addDecl = (name, idx) => {
+    let arr = declsByName.get(name);
+    if (!arr) {
+      arr = [];
+      declsByName.set(name, arr);
+    }
+    arr.push(idx);
+  };
+  const addLocalExport = (expName, entry) => {
+    let arr = localExports.get(expName);
+    if (!arr) {
+      arr = [];
+      localExports.set(expName, arr);
+    }
+    arr.push(entry);
+  };
+  const addDirectReexport = (expName, entry) => {
+    let arr = directReexports.get(expName);
+    if (!arr) {
+      arr = [];
+      directReexports.set(expName, arr);
+    }
+    arr.push(entry);
+  };
+
+  for (let idx = 0; idx < dtsSf.statements.length; idx += 1) {
+    const stmt = dtsSf.statements[idx];
+    if (ts.isImportDeclaration(stmt)) {
+      if (!ts.isStringLiteral(stmt.moduleSpecifier) || !stmt.importClause) return null;
+      const targetRel = resolveDtsSpec(stmt.moduleSpecifier.text);
+      if (!targetRel) return null;
+      const clause = stmt.importClause;
+      const clauseTypeOnly = Boolean(clause.isTypeOnly);
+      if (clause.name) {
+        const exp = expandSingleSymbolThroughBarrels(targetRel, "default", barrelMaps);
+        if (exp.missing) return null;
+        importBindings.set(clause.name.text, { deps: exp.refs, isTypeOnly: clauseTypeOnly });
+      }
+      if (clause.namedBindings) {
+        if (ts.isNamespaceImport(clause.namedBindings)) {
+          importBindings.set(clause.namedBindings.name.text, { deps: [`${targetRel}#*`], isTypeOnly: clauseTypeOnly });
+        } else if (ts.isNamedImports(clause.namedBindings)) {
+          for (const el of clause.namedBindings.elements) {
+            const origName = (el.propertyName ?? el.name).text;
+            const exp = expandSingleSymbolThroughBarrels(targetRel, origName, barrelMaps);
+            if (exp.missing) return null;
+            importBindings.set(el.name.text, {
+              deps: exp.refs,
+              isTypeOnly: clauseTypeOnly || Boolean(el.isTypeOnly),
+            });
+          }
+        } else {
+          return null;
+        }
+      }
+      continue;
+    }
+
+    if (ts.isExportDeclaration(stmt)) {
+      const stmtTypeOnly = Boolean(stmt.isTypeOnly);
+      if (stmt.moduleSpecifier) {
+        if (!ts.isStringLiteral(stmt.moduleSpecifier)) return null;
+        const targetRel = resolveDtsSpec(stmt.moduleSpecifier.text);
+        if (!targetRel) return null;
+        const ec = stmt.exportClause;
+        if (!ec) {
+          const starEntries = starExportResolver?.(targetRel);
+          if (!starEntries) return null;
+          for (const [expName, refs] of starEntries.entries()) {
+            if (expName === "default") continue;
+            addDirectReexport(expName, {
+              deps: refs,
+              isTypeOnly: stmtTypeOnly,
+              isNamespace: false,
+            });
+          }
+        } else if (ts.isNamespaceExport(ec)) {
+          addDirectReexport(ec.name.text, {
+            deps: [`${targetRel}#*`],
+            isTypeOnly: stmtTypeOnly,
+            isNamespace: true,
+          });
+        } else if (ts.isNamedExports(ec)) {
+          for (const el of ec.elements) {
+            const origName = (el.propertyName ?? el.name).text;
+            const exp = expandSingleSymbolThroughBarrels(targetRel, origName, barrelMaps);
+            if (exp.missing) return null;
+            addDirectReexport(el.name.text, {
+              deps: exp.refs,
+              isTypeOnly: stmtTypeOnly || Boolean(el.isTypeOnly),
+              isNamespace: false,
+            });
+          }
+        } else {
+          return null;
+        }
+      } else {
+        const ec = stmt.exportClause;
+        if (!ec || !ts.isNamedExports(ec)) return null;
+        for (const el of ec.elements) {
+          addLocalExport(el.name.text, {
+            local: (el.propertyName ?? el.name).text,
+            isTypeOnly: stmtTypeOnly || Boolean(el.isTypeOnly),
+          });
+        }
+      }
+      continue;
+    }
+
+    if (ts.isExportAssignment(stmt)) {
+      if (stmt.isExportEquals) return null;
+      addDecl("default", idx);
+      exportedDirect.add("default");
+      declStmtIndices.push(idx);
+      continue;
+    }
+
+    const isExported = statementHasModifier(ts, stmt, ts.SyntaxKind.ExportKeyword);
+    const isDefault = statementHasModifier(ts, stmt, ts.SyntaxKind.DefaultKeyword);
+    if (ts.isVariableStatement(stmt)) {
+      const names = [];
+      for (const decl of stmt.declarationList.declarations) {
+        if (!ts.isIdentifier(decl.name)) return null;
+        names.push(decl.name.text);
+      }
+      for (const name of names) {
+        addDecl(name, idx);
+        if (isExported) exportedDirect.add(name);
+      }
+      declStmtIndices.push(idx);
+      continue;
+    }
+    if (isNamedDeclarationStatement(ts, stmt)) {
+      if (ts.isModuleDeclaration(stmt) && (isGlobalOrAmbientModuleDeclaration(ts, stmt) || !ts.isIdentifier(stmt.name))) {
+        return null;
+      }
+      if (isExported && isDefault) {
+        addDecl("default", idx);
+        exportedDirect.add("default");
+        if (stmt.name && ts.isIdentifier(stmt.name)) addDecl(stmt.name.text, idx);
+      } else if (stmt.name && ts.isIdentifier(stmt.name)) {
+        addDecl(stmt.name.text, idx);
+        if (isExported) exportedDirect.add(stmt.name.text);
+      } else {
+        return null;
+      }
+      declStmtIndices.push(idx);
+      continue;
+    }
+
+    return null;
+  }
+
+  // Collect identifier references, import("spec").Qual external deps, and comment-stripped text per declaration statement.
+  const stmtIdents = new Map();
+  const stmtExtDeps = new Map();
+  const stmtPrinted = new Map();
+  for (const idx of declStmtIndices) {
+    const stmt = dtsSf.statements[idx];
+    const idents = new Set();
+    const extDeps = new Set();
+    let stmtOk = true;
+    const visit = (node) => {
+      if (!stmtOk) return;
+      if (ts.isModuleDeclaration(node) && isGlobalOrAmbientModuleDeclaration(ts, node)) {
+        stmtOk = false;
+        return;
+      }
+      if (ts.isIdentifier(node)) {
+        idents.add(node.text);
+      } else if (ts.isImportTypeNode(node)) {
+        if (!ts.isLiteralTypeNode(node.argument) || !ts.isStringLiteral(node.argument.literal)) {
+          stmtOk = false;
+          return;
+        }
+        const targetRel = resolveDtsSpec(node.argument.literal.text);
+        if (!targetRel) {
+          stmtOk = false;
+          return;
+        }
+        const left = leftmostEntityName(ts, node.qualifier);
+        const exp = expandSingleSymbolThroughBarrels(targetRel, left ?? "*", barrelMaps);
+        if (exp.missing) {
+          stmtOk = false;
+          return;
+        }
+        for (const ref of exp.refs) extDeps.add(ref);
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(stmt);
+    if (!stmtOk) return null;
+    stmtIdents.set(idx, idents);
+    stmtExtDeps.set(idx, extDeps);
+    stmtPrinted.set(idx, printer.printNode(ts.EmitHint.Unspecified, stmt, dtsSf));
+  }
+
+  const allExportedNames = [...new Set([
+    ...exportedDirect,
+    ...localExports.keys(),
+    ...directReexports.keys(),
+  ])].sort();
+
+  const exportHashes = {};
+  const exportDeps = {};
+  for (const expName of allExportedNames) {
+    const visitedStmts = new Set();
+    const visitedNames = new Set();
+    const usedImports = new Set();
+    const extDeps = new Set();
+
+    const visitName = (name) => {
+      if (visitedNames.has(name)) return;
+      visitedNames.add(name);
+      const imp = importBindings.get(name);
+      if (imp) {
+        usedImports.add(`${name}:${imp.isTypeOnly ? "T" : "V"}:${imp.deps.join(",")}`);
+        for (const ref of imp.deps) extDeps.add(ref);
+      }
+      const indices = declsByName.get(name);
+      if (indices) {
+        for (const idx of indices) {
+          if (visitedStmts.has(idx)) continue;
+          visitedStmts.add(idx);
+          for (const ref of stmtExtDeps.get(idx) ?? []) extDeps.add(ref);
+          for (const ident of stmtIdents.get(idx) ?? []) {
+            if (declsByName.has(ident) || importBindings.has(ident)) {
+              visitName(ident);
+            }
+          }
+        }
+      }
+    };
+
+    if (exportedDirect.has(expName)) visitName(expName);
+    const localCanonicals = [];
+    for (const entry of localExports.get(expName) ?? []) {
+      localCanonicals.push(`${entry.isTypeOnly ? "T" : "V"}:${entry.local}`);
+      visitName(entry.local);
+    }
+    const reexportCanonicals = [];
+    for (const entry of directReexports.get(expName) ?? []) {
+      reexportCanonicals.push(`${entry.isTypeOnly ? "T" : "V"}:${entry.isNamespace ? "*" : "N"}:${entry.deps.join(",")}`);
+      for (const ref of entry.deps) extDeps.add(ref);
+    }
+
+    const parts = [
+      ...([...visitedStmts].sort((a, b) => a - b).map((idx) => stmtPrinted.get(idx))),
+      ...([...usedImports].sort().map((s) => `I:${s}`)),
+      ...(localCanonicals.sort().map((s) => `L:${s}`)),
+      ...(reexportCanonicals.sort().map((s) => `R:${s}`)),
+    ];
+    exportHashes[expName] = sha256Text(parts.join("\n\0\n"));
+    const sortedDeps = [...extDeps].sort();
+    if (sortedDeps.length > 0) {
+      exportDeps[expName] = sortedDeps;
+    }
+  }
+
+  return { exportHashes, exportDeps };
+}
+
+function extractDtsAbiDeps(
+  ts,
+  dtsText,
+  sourceFileName,
+  options,
+  host,
+  resolutionCache,
+  barrelMaps,
+  toRel,
+  printer,
+  starExportResolver = null,
+) {
   const pre = ts.preProcessFile(dtsText, true, false);
   if ((pre.ambientExternalModules?.length ?? 0) > 0) {
-    return { ok: false, affectsGlobal: true, deps: [], barrelHash: null };
+    return { ok: false, affectsGlobal: true, deps: [], barrelHash: null, exportHashes: null, exportDeps: null };
   }
   const specs = new Set();
   for (const imp of pre.importedFiles ?? []) specs.add(imp.fileName);
@@ -1200,7 +1682,9 @@ function extractDtsAbiDeps(ts, dtsText, sourceFileName, options, host, resolutio
     ts.forEachChild(node, visit);
   }
   visit(dtsSf);
-  if (affectsGlobal) return { ok: false, affectsGlobal: true, deps: [], barrelHash: null };
+  if (affectsGlobal) {
+    return { ok: false, affectsGlobal: true, deps: [], barrelHash: null, exportHashes: null, exportDeps: null };
+  }
   const hasBarrels = Boolean(barrelMaps && barrelMaps.size > 0);
   const astUsage = hasBarrels ? collectAstImportUsageBySpecifier(ts, dtsSf) : null;
   const rawTargets = new Set();
@@ -1212,14 +1696,14 @@ function extractDtsAbiDeps(ts, dtsText, sourceFileName, options, host, resolutio
   }
   for (const typeRef of pre.typeReferenceDirectives ?? []) {
     const r = ts.resolveTypeReferenceDirective(typeRef.fileName, sourceFileName, options, host)?.resolvedTypeReferenceDirective?.resolvedFileName;
-    if (!r) return { ok: false, affectsGlobal: false, deps: [], barrelHash: null };
+    if (!r) return { ok: false, affectsGlobal: false, deps: [], barrelHash: null, exportHashes: null, exportDeps: null };
     const targetRel = toRel(path.resolve(r));
     rawTargets.add(targetRel);
     if (hasBarrels && barrelMaps.has(targetRel)) usageByTargetRel.set(targetRel, null);
   }
   for (const spec of specs) {
     const r = ts.resolveModuleName(spec, sourceFileName, options, host, resolutionCache)?.resolvedModule?.resolvedFileName;
-    if (!r) return { ok: false, affectsGlobal: false, deps: [], barrelHash: null };
+    if (!r) return { ok: false, affectsGlobal: false, deps: [], barrelHash: null, exportHashes: null, exportDeps: null };
     const targetRel = toRel(path.resolve(r));
     rawTargets.add(targetRel);
     if (hasBarrels && barrelMaps.has(targetRel)) {
@@ -1227,18 +1711,45 @@ function extractDtsAbiDeps(ts, dtsText, sourceFileName, options, host, resolutio
       mergeTargetUsage(usageByTargetRel, targetRel, specUsage);
     }
   }
+  let deps;
+  let barrelHash = null;
   if (!hasBarrels) {
-    return { ok: true, affectsGlobal: false, deps: [...rawTargets].sort(), barrelHash: null };
+    deps = [...rawTargets].sort();
+  } else {
+    const expanded = expandDepsThroughBarrels(rawTargets, usageByTargetRel, barrelMaps);
+    if (expanded.extraUnresolved.length > 0) {
+      return { ok: false, affectsGlobal: false, deps: [], barrelHash: null, exportHashes: null, exportDeps: null };
+    }
+    deps = expanded.deps;
+    barrelHash = expanded.barrelHash;
   }
-  const expanded = expandDepsThroughBarrels(rawTargets, usageByTargetRel, barrelMaps);
-  if (expanded.extraUnresolved.length > 0) {
-    return { ok: false, affectsGlobal: false, deps: [], barrelHash: null };
-  }
+  const resolveDtsSpec = (spec) => {
+    const r = ts.resolveModuleName(spec, sourceFileName, options, host, resolutionCache)?.resolvedModule?.resolvedFileName;
+    return r ? toRel(path.resolve(r)) : null;
+  };
+  const symbolAbi = (
+    (pre.referencedFiles?.length ?? 0) === 0
+    && (pre.typeReferenceDirectives?.length ?? 0) === 0
+    && (pre.libReferenceDirectives?.length ?? 0) === 0
+    && !/\.(?:[cm]?js|jsx)$/u.test(sourceFileName)
+  )
+    ? extractDtsSymbolAbi(
+        ts,
+        dtsSf,
+        dtsText,
+        resolveDtsSpec,
+        barrelMaps,
+        printer,
+        starExportResolver,
+      )
+    : null;
   return {
     ok: true,
     affectsGlobal: false,
-    deps: expanded.deps,
-    barrelHash: expanded.barrelHash,
+    deps,
+    barrelHash,
+    exportHashes: symbolAbi?.exportHashes ?? null,
+    exportDeps: symbolAbi?.exportDeps ?? null,
   };
 }
 
@@ -1255,7 +1766,7 @@ function loadAbiTypecheckCache(tsBuildInfoPath, { tsVersion, webDir, optionsHash
     const parsed = JSON.parse(readFileSync(tsBuildInfoPath, "utf8"));
     if (
       parsed?.schemaVersion !== CACHE_SCHEMA_VERSION
-      || parsed?.format !== "abi-v1"
+      || parsed?.format !== ABI_CACHE_FORMAT
       || parsed?.tsVersion !== tsVersion
       || parsed?.webDir !== webDir
       || parsed?.optionsHash !== optionsHash
@@ -1270,9 +1781,49 @@ function loadAbiTypecheckCache(tsBuildInfoPath, { tsVersion, webDir, optionsHash
   }
 }
 
+function depMatchesChangedSymbol(depKey, changedFile, changedSym) {
+  const idx = depKey.indexOf("#");
+  if (idx < 0) return depKey === changedFile;
+  const depFile = depKey.slice(0, idx);
+  if (depFile !== changedFile) return false;
+  const depSym = depKey.slice(idx + 1);
+  if (changedSym === "*") return true;
+  if (changedSym === "__ns__") return depSym === "*";
+  return depSym === "*" || depSym === changedSym;
+}
+
+function diffFileAbiSymbols(rel, prev, abi) {
+  if (!prev || !prev.dtsOk || !abi.dtsOk || !prev.exportHashes || !abi.exportHashes) {
+    const changed = !prev
+      || !prev.dtsOk
+      || !abi.dtsOk
+      || prev.dtsHash !== abi.dtsHash
+      || (prev.dtsBarrelHash ?? null) !== (abi.dtsBarrelHash ?? null)
+      || !arraysEqual(prev.dtsDeps, abi.dtsDeps);
+    return changed ? [`${rel}#*`] : [];
+  }
+  const changed = [];
+  const prevKeys = Object.keys(prev.exportHashes);
+  const nextKeys = Object.keys(abi.exportHashes);
+  const allKeys = new Set([...prevKeys, ...nextKeys]);
+  for (const sym of allKeys) {
+    if (
+      prev.exportHashes[sym] !== abi.exportHashes[sym]
+      || !arraysEqual(prev.exportDeps?.[sym] ?? [], abi.exportDeps?.[sym] ?? [])
+    ) {
+      changed.push(`${rel}#${sym}`);
+    }
+  }
+  if (prevKeys.length !== nextKeys.length || prevKeys.some((k) => !(k in abi.exportHashes))) {
+    changed.push(`${rel}#__ns__`);
+  }
+  return changed;
+}
+
 /**
- * Runs fail-closed incremental Web typechecking with `.d.ts` ABI-gated
- * invalidation while preserving exact `tsc --noEmit` diagnostics parity.
+ * Runs fail-closed incremental Web typechecking with symbol-level,
+ * comment-stripped `.d.ts` ABI-gated invalidation while preserving exact
+ * `tsc --noEmit` diagnostics parity.
  *
  * TypeScript 5.9's `createEmitAndSemanticDiagnosticsBuilderProgram` under
  * `isolatedModules: true` + `emitDeclarationOnly: true` resets every direct
@@ -1281,13 +1832,16 @@ function loadAbiTypecheckCache(tsBuildInfoPath, { tsVersion, webDir, optionsHash
  * transitive re-check (220+ files) whenever any shared file changes an export,
  * even when none of its direct importers change their `.d.ts` or re-export it.
  *
- * Instead, this helper persists each file's source hash, resolved source deps,
- * emitted `.d.ts` hash, and resolved `.d.ts` ABI deps (`dtsDeps`) in memory
- * (never writing `.d.ts` files to disk). On warm runs, invalidation stops at
- * any direct importer `B` whose emitted `.d.ts` is clean (`dtsOk`), byte-for-
- * byte unchanged, and does not reference any ABI-changed file. Any global or
- * ambient augmentation, declaration-emit diagnostic (e.g. TS4023), unresolved
- * `.d.ts` specifier, or compiler-option/TS-version change fails closed.
+ * Instead, this helper persists each file's source hash, resolved symbol deps,
+ * comment-stripped per-export `.d.ts` ABI hashes (`exportHashes`), and per-
+ * export `.d.ts` symbol dependencies (`exportDeps`) in memory (never writing
+ * `.d.ts` files to disk). On warm runs, editing one export or a JSDoc comment
+ * in a multi-export module invalidates only consumers of the affected exported
+ * symbol(s), stopping propagation whenever a direct importer's exported symbol
+ * signatures are unchanged and do not reference any changed symbol. Any global
+ * or ambient augmentation, declaration-emit diagnostic (e.g. TS4023),
+ * unresolved `.d.ts` specifier, `export *`, or compiler-option/TS-version
+ * change fails closed.
  *
  * @testonly
  */
@@ -1356,11 +1910,14 @@ export async function runIncrementalTypecheck({
   });
 
   const toRel = (abs) => path.relative(normalizedWebDir, abs).replaceAll("\\", "/");
+  const isNodeModuleRel = (rel) => rel.includes("node_modules/");
+  const printer = ts.createPrinter({ removeComments: true });
   const sfByRel = new Map();
   const isDefaultLibByRel = new Map();
   const affectsGlobalByRel = new Map();
   const currentMeta = new Map();
   const reverseDeps = new Map();
+  const reverseSymDeps = new Map();
   const sourceFiles = program.getSourceFiles();
   let fullReason = cache ? null : cacheMissReason;
 
@@ -1372,11 +1929,20 @@ export async function runIncrementalTypecheck({
     affectsGlobalByRel.set(rel, isSourceFileGlobalScope(ts, sf));
   }
 
+  const resolveProgramSpec = (spec, fromSf) =>
+    resolveSpecRelForProgram(ts, program, spec, fromSf.fileName, fromSf, options, host, resolutionCache, toRel);
   const barrelMaps = buildDtsBarrelMaps(
     ts,
     sfByRel,
-    (rel, sf) => sf.isDeclarationFile && !isDefaultLibByRel.get(rel) && !affectsGlobalByRel.get(rel),
-    (spec, fromSf) => resolveSpecRelForProgram(ts, program, spec, fromSf.fileName, fromSf, options, host, resolutionCache, toRel),
+    (rel, sf) => sf.isDeclarationFile && !isDefaultLibByRel.get(rel) && !isNodeModuleRel(rel) && !affectsGlobalByRel.get(rel),
+    resolveProgramSpec,
+  );
+  const resolveStarExportTarget = createStarExportResolver(
+    ts,
+    barrelMaps,
+    sfByRel,
+    resolveProgramSpec,
+    (rel) => isDefaultLibByRel.get(rel) || affectsGlobalByRel.get(rel),
   );
 
   for (const sf of sourceFiles) {
@@ -1387,7 +1953,8 @@ export async function runIncrementalTypecheck({
     const isDefaultLib = isDefaultLibByRel.get(rel);
     const isDts = sf.isDeclarationFile;
     const isJson = abs.endsWith(".json");
-    const { deps: relDeps, unresolved, barrelHash } = collectSourceFileDeps(
+    const isNm = isNodeModuleRel(rel);
+    const { deps: relDeps, symDeps: relSymDeps, unresolved, barrelHash } = collectSourceFileDeps(
       ts,
       program,
       sf,
@@ -1396,17 +1963,20 @@ export async function runIncrementalTypecheck({
       resolutionCache,
       barrelMaps,
       toRel,
+      isNm,
     );
     currentMeta.set(rel, {
       abs,
       rel,
       version,
       deps: relDeps,
+      symDeps: relSymDeps,
       unresolved,
       barrelHash,
       isDts,
       isJson,
       isDefaultLib,
+      isNm,
       affectsGlobal,
     });
     for (const depRel of relDeps) {
@@ -1414,6 +1984,14 @@ export async function runIncrementalTypecheck({
       if (!set) {
         set = new Set();
         reverseDeps.set(depRel, set);
+      }
+      set.add(rel);
+    }
+    for (const symDep of relSymDeps) {
+      let set = reverseSymDeps.get(symDep);
+      if (!set) {
+        set = new Set();
+        reverseSymDeps.set(symDep, set);
       }
       set.add(rel);
     }
@@ -1425,24 +2003,58 @@ export async function runIncrementalTypecheck({
     const meta = currentMeta.get(rel);
     const sf = sfByRel.get(rel);
     if (!meta || !sf) {
-      const fallback = { dtsHash: null, dtsDeps: [], dtsBarrelHash: null, dtsOk: false, affectsGlobal: true };
+      const fallback = {
+        dtsHash: null,
+        dtsDeps: [],
+        dtsBarrelHash: null,
+        dtsOk: false,
+        affectsGlobal: true,
+        exportHashes: null,
+        exportDeps: null,
+      };
       computedAbi.set(rel, fallback);
       return fallback;
     }
     if (meta.isDts) {
       const hasUnresolvedNonAsset = meta.unresolved.some((spec) => !NON_TS_ASSET_SPEC_RE.test(spec));
+      const dtsOk = !hasUnresolvedNonAsset;
+      const resolveDtsSpec = (spec) => {
+        const r = ts.resolveModuleName(spec, sf.fileName, options, host, resolutionCache)?.resolvedModule?.resolvedFileName;
+        return r ? toRel(path.resolve(r)) : null;
+      };
+      const symbolAbi = dtsOk && !meta.isDefaultLib && !meta.isNm && !meta.affectsGlobal
+        ? extractDtsSymbolAbi(
+            ts,
+            sf,
+            sf.text,
+            resolveDtsSpec,
+            barrelMaps,
+            printer,
+            resolveStarExportTarget,
+          )
+        : null;
       const res = {
         dtsHash: meta.version,
         dtsDeps: meta.deps,
         dtsBarrelHash: meta.barrelHash,
-        dtsOk: !hasUnresolvedNonAsset,
+        dtsOk,
         affectsGlobal: meta.affectsGlobal,
+        exportHashes: symbolAbi?.exportHashes ?? null,
+        exportDeps: symbolAbi?.exportDeps ?? null,
       };
       computedAbi.set(rel, res);
       return res;
     }
     if (meta.isJson) {
-      const res = { dtsHash: meta.version, dtsDeps: [], dtsBarrelHash: null, dtsOk: true, affectsGlobal: false };
+      const res = {
+        dtsHash: meta.version,
+        dtsDeps: [],
+        dtsBarrelHash: null,
+        dtsOk: true,
+        affectsGlobal: false,
+        exportHashes: null,
+        exportDeps: null,
+      };
       computedAbi.set(rel, res);
       return res;
     }
@@ -1460,11 +2072,30 @@ export async function runIncrementalTypecheck({
       true,
     );
     if (emitRes.emitSkipped || dtsCount !== 1 || dtsText === null || emitRes.diagnostics.length > 0) {
-      const res = { dtsHash: null, dtsDeps: meta.deps, dtsBarrelHash: meta.barrelHash, dtsOk: false, affectsGlobal: meta.affectsGlobal };
+      const res = {
+        dtsHash: null,
+        dtsDeps: meta.deps,
+        dtsBarrelHash: meta.barrelHash,
+        dtsOk: false,
+        affectsGlobal: meta.affectsGlobal,
+        exportHashes: null,
+        exportDeps: null,
+      };
       computedAbi.set(rel, res);
       return res;
     }
-    const extracted = extractDtsAbiDeps(ts, dtsText, sf.fileName, options, host, resolutionCache, barrelMaps, toRel);
+    const extracted = extractDtsAbiDeps(
+      ts,
+      dtsText,
+      sf.fileName,
+      options,
+      host,
+      resolutionCache,
+      barrelMaps,
+      toRel,
+      printer,
+      resolveStarExportTarget,
+    );
     const res = extracted.ok
       ? {
           dtsHash: sha256Text(dtsText),
@@ -1472,6 +2103,8 @@ export async function runIncrementalTypecheck({
           dtsBarrelHash: extracted.barrelHash,
           dtsOk: true,
           affectsGlobal: meta.affectsGlobal || extracted.affectsGlobal,
+          exportHashes: extracted.exportHashes,
+          exportDeps: extracted.exportDeps,
         }
       : {
           dtsHash: null,
@@ -1479,6 +2112,8 @@ export async function runIncrementalTypecheck({
           dtsBarrelHash: meta.barrelHash,
           dtsOk: false,
           affectsGlobal: meta.affectsGlobal || extracted.affectsGlobal,
+          exportHashes: null,
+          exportDeps: null,
         };
     computedAbi.set(rel, res);
     return res;
@@ -1486,12 +2121,16 @@ export async function runIncrementalTypecheck({
 
   const changedFiles = new Set();
   const needsCheck = new Set();
-  const abiChanged = new Set();
+  const abiChangedFiles = new Set();
+  const changedSymbols = new Set();
+  const diffedFiles = new Set();
+  let removedAnyFile = false;
 
   if (!fullReason) {
     // Detect removed files (fail closed on removed global-scope files).
     for (const [rel, prev] of Object.entries(cache.files)) {
       if (!currentMeta.has(rel)) {
+        removedAnyFile = true;
         if (prev?.affectsGlobal || prev?.isDefaultLib) {
           fullReason = `removed-global:${rel}`;
           break;
@@ -1520,6 +2159,7 @@ export async function runIncrementalTypecheck({
         || Boolean(prev.affectsGlobal) !== Boolean(meta.affectsGlobal)
         || (prev.barrelHash ?? null) !== (meta.barrelHash ?? null)
         || !arraysEqual(prev.deps, meta.deps)
+        || (!meta.isNm && !arraysEqual(prev.symDeps ?? [], meta.symDeps))
         || !arraysEqual(prev.unresolved ?? [], meta.unresolved)
       ) {
         if (meta.isDefaultLib || Boolean(prev.affectsGlobal) !== Boolean(meta.affectsGlobal)) {
@@ -1533,55 +2173,88 @@ export async function runIncrementalTypecheck({
 
   if (!fullReason && changedFiles.size > 0) {
     const queue = [];
+    const enqueueSymbol = (symKey) => {
+      if (changedSymbols.has(symKey)) return;
+      changedSymbols.add(symKey);
+      const hashIdx = symKey.indexOf("#");
+      abiChangedFiles.add(hashIdx >= 0 ? symKey.slice(0, hashIdx) : symKey);
+      queue.push(symKey);
+    };
+
     for (const rel of changedFiles) {
       needsCheck.add(rel);
+      diffedFiles.add(rel);
       const prev = cache.files[rel];
       const abi = computeDtsAbi(rel);
-      const changed = !prev
-        || !prev.dtsOk
-        || !abi.dtsOk
-        || prev.dtsHash !== abi.dtsHash
-        || (prev.dtsBarrelHash ?? null) !== (abi.dtsBarrelHash ?? null)
-        || !arraysEqual(prev.dtsDeps, abi.dtsDeps);
-      if (changed) {
+      const symKeys = diffFileAbiSymbols(rel, prev, abi);
+      if (symKeys.length > 0) {
         if (abi.affectsGlobal) {
           fullReason = `abi-global:${rel}`;
           break;
         }
-        abiChanged.add(rel);
-        queue.push(rel);
+        for (const k of symKeys) enqueueSymbol(k);
       }
     }
+
     while (!fullReason && queue.length > 0) {
-      const x = queue.pop();
-      for (const b of reverseDeps.get(x) ?? []) {
+      const symKey = queue.pop();
+      const hashIdx = symKey.indexOf("#");
+      const x = symKey.slice(0, hashIdx);
+      const sym = symKey.slice(hashIdx + 1);
+      let affected;
+      if (sym === "*") {
+        affected = reverseDeps.get(x) ?? [];
+      } else if (sym === "__ns__") {
+        affected = reverseSymDeps.get(`${x}#*`) ?? [];
+      } else {
+        const direct = reverseSymDeps.get(symKey);
+        const wild = reverseSymDeps.get(`${x}#*`);
+        if (direct && wild) {
+          affected = new Set([...direct, ...wild]);
+        } else {
+          affected = direct ?? wild ?? [];
+        }
+      }
+
+      for (const b of affected) {
         needsCheck.add(b);
-        if (abiChanged.has(b)) continue;
-        const prev = cache.files[b];
+        const prevB = cache.files[b];
         const metaB = currentMeta.get(b);
-        if (!prev || !prev.dtsOk || prev.dtsDeps.includes(x)) {
-          if (metaB?.affectsGlobal) {
+        if (changedSymbols.has(`${b}#*`)) continue;
+        const abiB = computeDtsAbi(b);
+        if (!prevB || !prevB.dtsOk || !abiB.dtsOk || !prevB.exportHashes || !abiB.exportHashes) {
+          if (metaB?.affectsGlobal || abiB.affectsGlobal) {
             fullReason = `abi-global:${b}`;
             break;
           }
-          abiChanged.add(b);
-          queue.push(b);
+          enqueueSymbol(`${b}#*`);
           continue;
         }
-        const abiB = computeDtsAbi(b);
-        if (
-          !abiB.dtsOk
-          || abiB.dtsHash !== prev.dtsHash
-          || (abiB.dtsBarrelHash ?? null) !== (prev.dtsBarrelHash ?? null)
-          || !arraysEqual(abiB.dtsDeps, prev.dtsDeps)
-        ) {
-          if (abiB.affectsGlobal) {
+        if (!diffedFiles.has(b)) {
+          diffedFiles.add(b);
+          const directChanged = diffFileAbiSymbols(b, prevB, abiB);
+          if (directChanged.length > 0 && (metaB?.affectsGlobal || abiB.affectsGlobal)) {
             fullReason = `abi-global:${b}`;
             break;
           }
-          abiChanged.add(b);
-          queue.push(b);
+          for (const k of directChanged) enqueueSymbol(k);
         }
+        for (const expName of Object.keys(abiB.exportHashes)) {
+          if (changedSymbols.has(`${b}#${expName}`)) continue;
+          const nextExpDeps = abiB.exportDeps?.[expName] ?? [];
+          const prevExpDeps = prevB.exportDeps?.[expName] ?? [];
+          if (
+            nextExpDeps.some((d) => depMatchesChangedSymbol(d, x, sym))
+            || prevExpDeps.some((d) => depMatchesChangedSymbol(d, x, sym))
+          ) {
+            if (metaB?.affectsGlobal || abiB.affectsGlobal) {
+              fullReason = `abi-global:${b}`;
+              break;
+            }
+            enqueueSymbol(`${b}#${expName}`);
+          }
+        }
+        if (fullReason) break;
       }
     }
   }
@@ -1627,50 +2300,57 @@ export async function runIncrementalTypecheck({
         fullReason,
         checkedCount,
         totalCount: checkableTotal,
-        abiChangedCount: abiChanged.size,
+        abiChangedCount: abiChangedFiles.size,
       },
     };
   }
 
-  // Persist the ABI cache only when typechecking succeeded.
-  const nextFiles = {};
-  for (const [rel, meta] of currentMeta.entries()) {
-    const prev = fullReason ? null : cache.files[rel];
-    const mustRefreshAbi = fullReason || changedFiles.has(rel) || abiChanged.has(rel) || computedAbi.has(rel) || !prev;
-    const abi = mustRefreshAbi
-      ? computeDtsAbi(rel)
-      : {
-          dtsHash: prev.dtsHash,
-          dtsDeps: prev.dtsDeps,
-          dtsBarrelHash: prev.dtsBarrelHash ?? null,
-          dtsOk: prev.dtsOk,
-        };
-    nextFiles[rel] = {
-      version: meta.version,
-      deps: meta.deps,
-      ...(meta.unresolved.length > 0 ? { unresolved: meta.unresolved } : {}),
-      ...(meta.barrelHash ? { barrelHash: meta.barrelHash } : {}),
-      ...(meta.affectsGlobal ? { affectsGlobal: true } : {}),
-      ...(meta.isDefaultLib ? { isDefaultLib: true } : {}),
-      dtsHash: abi.dtsHash,
-      dtsDeps: abi.dtsDeps,
-      ...(abi.dtsBarrelHash ? { dtsBarrelHash: abi.dtsBarrelHash } : {}),
-      dtsOk: abi.dtsOk,
-    };
-  }
+  // Skip rewriting tsbuildinfo when no files changed, were added, or were removed.
+  if (fullReason || changedFiles.size > 0 || removedAnyFile || !cache) {
+    const nextFiles = {};
+    for (const [rel, meta] of currentMeta.entries()) {
+      const prev = fullReason ? null : cache.files[rel];
+      const mustRefreshAbi = fullReason || changedFiles.has(rel) || abiChangedFiles.has(rel) || computedAbi.has(rel) || !prev;
+      const abi = mustRefreshAbi
+        ? computeDtsAbi(rel)
+        : {
+            dtsHash: prev.dtsHash,
+            dtsDeps: prev.dtsDeps,
+            dtsBarrelHash: prev.dtsBarrelHash ?? null,
+            dtsOk: prev.dtsOk,
+            exportHashes: prev.exportHashes ?? null,
+            exportDeps: prev.exportDeps ?? null,
+          };
+      nextFiles[rel] = {
+        version: meta.version,
+        deps: meta.deps,
+        ...(meta.isNm ? {} : { symDeps: meta.symDeps }),
+        ...(meta.unresolved.length > 0 ? { unresolved: meta.unresolved } : {}),
+        ...(meta.barrelHash ? { barrelHash: meta.barrelHash } : {}),
+        ...(meta.affectsGlobal ? { affectsGlobal: true } : {}),
+        ...(meta.isDefaultLib ? { isDefaultLib: true } : {}),
+        dtsHash: abi.dtsHash,
+        dtsDeps: abi.dtsDeps,
+        ...(abi.dtsBarrelHash ? { dtsBarrelHash: abi.dtsBarrelHash } : {}),
+        dtsOk: abi.dtsOk,
+        ...(abi.exportHashes ? { exportHashes: abi.exportHashes } : {}),
+        ...(abi.exportDeps && Object.keys(abi.exportDeps).length > 0 ? { exportDeps: abi.exportDeps } : {}),
+      };
+    }
 
-  mkdirSync(path.dirname(normalizedBuildInfoPath), { recursive: true });
-  writeFileSync(
-    normalizedBuildInfoPath,
-    `${JSON.stringify({
-      schemaVersion: CACHE_SCHEMA_VERSION,
-      format: "abi-v1",
-      tsVersion: ts.version,
-      webDir: normalizedWebDir,
-      optionsHash,
-      files: nextFiles,
-    })}\n`,
-  );
+    mkdirSync(path.dirname(normalizedBuildInfoPath), { recursive: true });
+    writeFileSync(
+      normalizedBuildInfoPath,
+      `${JSON.stringify({
+        schemaVersion: CACHE_SCHEMA_VERSION,
+        format: ABI_CACHE_FORMAT,
+        tsVersion: ts.version,
+        webDir: normalizedWebDir,
+        optionsHash,
+        files: nextFiles,
+      })}\n`,
+    );
+  }
 
   return {
     ok: true,
@@ -1681,7 +2361,7 @@ export async function runIncrementalTypecheck({
       fullReason,
       checkedCount,
       totalCount: checkableTotal,
-      abiChangedCount: abiChanged.size,
+      abiChangedCount: abiChangedFiles.size,
     },
   };
 }
