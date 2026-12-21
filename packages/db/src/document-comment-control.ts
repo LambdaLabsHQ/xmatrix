@@ -14,6 +14,7 @@ export interface StoredDocumentCommentRow {
   readonly channelId: string;
   readonly anchorBlockId: string | null;
   readonly endBlockId: string | null;
+  readonly native: boolean;
   readonly crossSource: boolean;
   readonly sourceSpans: readonly CrossSourceCommentSpan[];
   readonly restrictedPageIds: readonly string[];
@@ -32,6 +33,7 @@ function mapDocumentCommentRow(row: QueryResultRow): StoredDocumentCommentRow {
     channelId: String(row.channel_id),
     anchorBlockId: row.anchor_block_id ? String(row.anchor_block_id) : null,
     endBlockId: row.end_block_id ? String(row.end_block_id) : null,
+    native: row.cross_source === true || row.payload_json?.anchorKind === "document",
     crossSource: row.cross_source === true,
     sourceSpans: Array.isArray(row.source_spans_json)
       ? (row.source_spans_json as CrossSourceCommentSpan[])
@@ -386,7 +388,7 @@ export async function cutoverChannelDocumentBlocksInTx(
   };
 }
 
-async function requireDocumentReadCapability(
+export async function requireDocumentReadCapability(
   tx: DatabaseTransaction,
   spaceId: string,
   channelId: string,
@@ -617,10 +619,10 @@ export async function deleteSourceCommentInTx(
   await requireDocumentMutationInTx(tx, spaceId, channelId, principal);
   if (principal.kind !== "user") return false;
   const removed = await tx.query({
-    name: "document_comment_delete_source_v1",
+    name: "document_comment_delete_source_v2",
     text: `DELETE FROM data.document_comments
       WHERE space_id=$1 AND channel_id=$2 AND comment_id=$3 AND author_user_id=$4
-        AND version=$5 AND cross_source RETURNING comment_id`,
+        AND version=$5 AND (cross_source OR payload_json->>'anchorKind'='document') RETURNING comment_id`,
     values: [spaceId, channelId, commentId, principal.id, version], maxRows: 1,
   });
   return removed.length === 1;
@@ -641,6 +643,7 @@ export async function upsertDocumentCommentInTx(
     readonly authorUserId: string;
     readonly authorLabel: string;
     readonly expectedVersion: number;
+    readonly native?: boolean;
     readonly ignoreExisting?: boolean;
     readonly now: string;
   },
@@ -666,7 +669,7 @@ export async function upsertDocumentCommentInTx(
         input.crossSource,
         JSON.stringify(input.sourceSpans),
         uniquePages,
-        JSON.stringify(input.payload),
+        JSON.stringify(input.native ? { ...input.payload, anchorKind: "document" } : input.payload),
         input.payload.status,
         input.authorUserId,
         input.authorLabel,
@@ -706,7 +709,7 @@ export async function upsertDocumentCommentInTx(
       input.endBlockId,
       JSON.stringify(input.sourceSpans),
       uniquePages,
-      JSON.stringify(input.payload),
+      JSON.stringify(input.native ? { ...input.payload, anchorKind: "document" } : input.payload),
       input.payload.status,
       input.now,
       input.expectedVersion,
@@ -781,25 +784,29 @@ export async function listChannelDocumentCommentsInTx(
     readonly spaceId: string;
     readonly channelId: string;
     readonly includeResolved?: boolean;
+    readonly nativeOnly?: boolean;
   },
 ): Promise<StoredDocumentCommentRow[]> {
-  const rows = await tx.query<QueryResultRow>({
-    name: input.includeResolved
-      ? "document_comments_list_all_v1"
-      : "document_comments_list_open_v1",
-    text: input.includeResolved
-      ? `SELECT * FROM data.document_comments
-         WHERE space_id = $1 AND channel_id = $2
-         ORDER BY created_at ASC, comment_id ASC
-         LIMIT 500`
-      : `SELECT * FROM data.document_comments
-         WHERE space_id = $1 AND channel_id = $2 AND status <> 'resolved'
-         ORDER BY created_at ASC, comment_id ASC
-         LIMIT 500`,
-    values: [input.spaceId, input.channelId],
-    maxRows: 500,
-  });
-  return rows.map(mapDocumentCommentRow);
+  const comments: StoredDocumentCommentRow[] = [];
+  // Keep the database timestamp's full precision at the page boundary.
+  let cursor: readonly [string, string] | undefined;
+  for (;;) {
+    const rows: readonly QueryResultRow[] = await tx.query<QueryResultRow>({
+      name: "document_comments_list_v3",
+      text: `SELECT *, created_at::text AS cursor_at FROM data.document_comments
+        WHERE space_id = $1 AND channel_id = $2 AND ($3 OR status <> 'resolved')
+          AND (NOT $4 OR cross_source OR payload_json->>'anchorKind'='document')
+          AND (created_at, comment_id) > ($5::timestamptz, $6::text)
+        ORDER BY created_at ASC, comment_id ASC LIMIT 500`,
+      values: [input.spaceId, input.channelId, Boolean(input.includeResolved), Boolean(input.nativeOnly),
+        cursor?.[0] ?? "-infinity", cursor?.[1] ?? ""],
+      maxRows: 500,
+    });
+    comments.push(...rows.map(mapDocumentCommentRow));
+    if (rows.length < 500) return comments;
+    const last = rows[rows.length - 1]!;
+    cursor = [String(last.cursor_at), String(last.comment_id)];
+  }
 }
 
 export async function readChannelDocumentCommentInTx(
@@ -892,4 +899,46 @@ export async function syncBlockAttachmentsInTx(
     values: [input.spaceId, input.channelId, input.messageId, JSON.stringify(input.attachments)],
     maxRows: 0,
   });
+}
+
+/** Only lock comments anchored in the edited window. Never serialize their discussion into a block. */
+export async function lockFlowCommentAnchorsInTx(tx: DatabaseTransaction, input: {
+  spaceId: string; channelId: string; blockIds: readonly string[];
+}) {
+  const rows: QueryResultRow[] = [];
+  for (;;) {
+    const batch: readonly QueryResultRow[] = await tx.query<QueryResultRow>({
+      name: "document_flow_comment_lock_v2",
+      text: `SELECT comment_id, anchor_block_id, version, payload_json
+        FROM data.document_comments WHERE space_id=$1 AND channel_id=$2
+          AND NOT cross_source AND payload_json->>'anchorKind'='document'
+          AND anchor_block_id=ANY($3::text[]) AND comment_id > $4
+        ORDER BY comment_id LIMIT 500 FOR UPDATE`,
+      values: [input.spaceId, input.channelId, input.blockIds, rows.at(-1)?.comment_id ?? ""], maxRows: 500,
+    });
+    rows.push(...batch);
+    if (batch.length < 500) break;
+  }
+  return rows.map(row => ({
+    id: String(row.comment_id), chunkId: String(row.anchor_block_id), version: Number(row.version),
+    payload: row.payload_json as ChannelDocumentCommentPayload,
+  }));
+}
+
+export async function moveFlowCommentAnchorInTx(tx: DatabaseTransaction, input: {
+  spaceId: string; channelId: string; now: string;
+  change: import("./message-comment-reanchor.js").DocumentCommentMove;
+}) {
+  const { change } = input;
+  const updated = await tx.query({
+    name: "document_flow_comment_move_v1",
+    text: `UPDATE data.document_comments SET anchor_block_id=$4, end_block_id=$5,
+      payload_json=(payload_json - 'endChunkId' - 'endCharOffset') || $6::jsonb,
+      version=version+1, updated_at=GREATEST(updated_at,$7::timestamptz)
+      WHERE space_id=$1 AND channel_id=$2 AND comment_id=$3 AND version=$8
+        AND NOT cross_source AND payload_json->>'anchorKind'='document' RETURNING comment_id`,
+    values: [input.spaceId, input.channelId, change.id, change.blockId, change.anchor.endChunkId ?? change.blockId,
+      JSON.stringify(change.anchor), input.now, change.expectedVersion], maxRows: 1,
+  });
+  if (!updated.length) throw new MessageAuthorityError("revision_conflict", 409, "Document comment changed during edit.");
 }
