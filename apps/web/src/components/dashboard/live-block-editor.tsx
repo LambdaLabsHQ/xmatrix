@@ -40,7 +40,7 @@ import { readEditorSelectionContext, readEditorSelectionViewportCoords } from ".
 import { ImageGalleryLightbox, type GalleryImage } from "./attachment-lightbox";
 import { useLiveBlockComments } from "./live-block-comments";
 import type { InlineCommentAnchorAlignment } from "./inline-comment-anchor-layout";
-import { blockCommentDraft, editorQuoteRange, findAnchorQuoteRange, tableCellCommentAnchor, type CommentDraftAnchor, type ReductionAnchorReference } from "./reduction-request";
+import type { CommentDraftAnchor, ReductionAnchorReference } from "./reduction-request";
 import { referencesKey, type PageReferenceTargets } from "../pages/page-reference-chips";
 import type { ChannelBlockYjsPool } from "./channel-block-yjs-pool";
 import { useAttachmentDropSink } from "./composer-attachment-drop-zone";
@@ -54,7 +54,7 @@ import type { InlineMentionCandidate } from "./document-block-controls";
 import { Face } from "./face";
 import { faceIdentityKey, MentionChipFace } from "./mention-chip-face";
 import { buildCaretPopoverStyle, computeCaretPopoverPosition, readCaretViewportRect, subscribeViewportReposition, type CaretRect } from "./live-block-completion-position";
-import { editableMarkdownOf, filterMentionCandidates, markdownCursorOffsetsOf, type ActiveMentionQuery } from "./live-block-editor-helpers";
+import { editableMarkdownOf, filterMentionCandidates, type ActiveMentionQuery } from "./live-block-editor-helpers";
 import { useChannelBlockInvocationScope, useMentionReadIndex, type MentionReadMessageScope } from "./mention-read-chip";
 import { collectLiveBlockInvocationSegments, liveBlockInvocationSpanSignature } from "./live-block-invocation-spans";
 import { createLiveBlockInvocationPortals, LiveBlockInvocationPortals, LiveBlockPortalRegistry, type LiveBlockArmedDeleteState } from "./live-block-invocation-widgets";
@@ -174,6 +174,7 @@ export interface LiveBlockEditorProps {
   readonly externalCursors?: readonly BlockAttachedCursorItem[];
   readonly onExternalCursorClick?: (cursor: BlockAttachedCursorItem, event: MouseEvent) => void;
   readonly commentAnchors?: readonly ReductionAnchorReference[];
+  readonly commentSourceBody?: string;
   readonly commentPreviousBody?: string;
   readonly renderCommentSlot?: (
     ids: readonly string[],
@@ -403,6 +404,7 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
   const syncExternalBodyRef = useRef<(nextBody: string) => boolean>(() => false);
   const lastAppliedFocusSeedRef = useRef<number>(props.focusRequest?.seed ?? 0);
   const {
+    commentSource,
     decorationsFor: commentDecorations,
     notifyDocChanged: notifyCommentDocChanged,
     portals: commentPortals,
@@ -411,6 +413,7 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
     props.commentAnchors,
     props.renderCommentSlot,
     props.commentPreviousBody,
+    props.commentSourceBody,
   );
   const commentDecorationsRef = useRef(commentDecorations);
   commentDecorationsRef.current = commentDecorations;
@@ -1123,7 +1126,7 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
     syncedReferenceTargetsRef, syncedInlineEmbedsRef, syncedCollabCursorRef,
     syncedCollabSelectionsRef, syncedExternalCursorsRef, syncedExternalBodyRef,
     mentionDecorations, syncMentionDecorations, collabCursorRegistry,
-    focusEditorAtRef, syncExternalBodyRef, lastAppliedFocusSeedRef, commentPortals,
+    focusEditorAtRef, syncExternalBodyRef, lastAppliedFocusSeedRef, commentPortals, commentSource,
     commentDecorationsRef, notifyCommentDocChangedRef, selectionBar, setSelectionBar,
     tableToolbarPos, setTableToolbarPos, linkDraft, setLinkDraft, syncSelectionBarRef, imeGuardRef,
     localCursorSyncRef, completionFieldRef, activeCompletionBlockRef, fileInputRef, uploadFilesRef,
@@ -1469,26 +1472,13 @@ function LiveBlockEditorActive(props: LiveBlockEditorProps) {
     const { from, to } = target === "cell"
       ? { from: selection.$from.start(), to: selection.$from.end() }
       : selection;
-    const quote = doc.textBetween(from, to, " ", " ").replace(/\s+/gu, " ").trim();
-    if (!quote) return;
-    const offsets = markdownCursorOffsetsOf(doc, from, to, selection.head);
-    const rawRange = offsets.selectionEnd > offsets.selectionStart
-      ? { start: offsets.selectionStart, end: offsets.selectionEnd }
-      : undefined;
-    const range = target === "cell"
-      ? rawRange
-      : (rawRange && editorQuoteRange(offsets.markdown, quote, rawRange))
-        ?? findAnchorQuoteRange(offsets.markdown, quote, rawRange)
-        ?? rawRange;
-    if (!range) return;
-    const anchor = target === "cell"
-      ? tableCellCommentAnchor(offsets.markdown, quote, range)
-      : { quote, range };
+    const draft = bindings.commentSource(doc).draft(targetMessageId, from, to, target === "cell");
+    if (!draft) return;
     setSelectionBar(null);
     // A saved insert still owns the block until blur hands it back to the
     // timeline row, where the inline composer is mounted.
     if (props.mode === "insert") current.dom.blur();
-    props.onStartComment(blockCommentDraft(targetMessageId, offsets.markdown, anchor));
+    props.onStartComment(draft);
   }
 
   const showRotatingHint = Boolean(props.rotatingHint?.active && isEmptyDoc && !imeComposing);

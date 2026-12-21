@@ -35,6 +35,8 @@ export interface ReductionAnchorReference {
 }
 
 export interface CommentDraftAnchor {
+  /** Reproject this editor selection if the same tree is saved with new Markdown syntax. */
+  readonly projectSelection?: (body: string) => CommentDraftAnchor | null;
   readonly documentSources?: import("../document/document-range").DocumentSelection;
   readonly blockId: string;
   readonly quote: string;

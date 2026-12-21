@@ -74,6 +74,17 @@ test("every character of the document maps to where it stands in the markdown", 
   });
 });
 
+test("inline source spans keep original CRLF, encoded characters and code delimiters distinct", () => {
+  const markdown = "😀\r\n\r\n## **&#20320;** and `` `x` `` then ![preview](image.png)";
+  const { doc, sources, ends } = markdownToPageDocSources(markdown);
+  const pieces = [];
+  doc.descendants((node, pos) => {
+    if (!node.isInline) return true;
+    pieces.push(markdown.slice(sources[pos], ends[pos + node.nodeSize - 1]));
+  });
+  assert.deepEqual(pieces, ["😀", "&#20320;", " and ", "`x`", " then ", "![preview](image.png)"]);
+});
+
 test("what is known about a document carries to the same text in the next one", () => {
   const before = markdownToPageDoc("# T\n\nOne two three.\n\nKept.\n");
   const after = markdownToPageDoc("# T\n\nOne 2 three.\n\nNew.\n\nKept.\n");
