@@ -41,6 +41,8 @@ integration("lost turn COMMIT replies reconcile on PostgreSQL without another wr
     const next = await traces.upsert({ ...input, evaluationId: "next" });
     assert.equal(next.settledStale[0].evaluationId, "eval");
     assert.equal((await traces.settleRunningForInstance(input))[0].evaluationId, "next");
+    // Settling again when no running traces remain completes via single_read with zero COMMITs.
+    assert.deepEqual(await traces.settleRunningForInstance(input), []);
     // A pre-existing row with the same identity cannot prove this attempt committed.
     rollback = true;
     await assert.rejects(traces.upsert(input), DatabaseCommitUnknownError);
