@@ -93,6 +93,8 @@ function allEmphasisDelimiters(body: string, start: number, end: number): boolea
   return true;
 }
 
+const CAN_HAVE_MARKDOWN_LITERAL_OR_EMPHASIS_RE = /^[\s>#]|[\r\n`~<[*_.]|:\/\//u;
+
 /** Parse the same Markdown/GFM contexts as the message renderer. Offsets refer
  * to the original UTF-16 string; no rewriting of paths or message text occurs.
  * Collects both non-operational literal ranges and transparent `strong` /
@@ -105,6 +107,19 @@ export function operationalMentionContext(body: string): OperationalMentionConte
     emphasisCloseEdges: new Map(),
   };
   if (!body) return empty;
+  if (!CAN_HAVE_MARKDOWN_LITERAL_OR_EMPHASIS_RE.test(body)) {
+    const merged: NonOperationalMentionRange[] = [];
+    for (const range of launchValueRanges(body).sort((left, right) => left.start - right.start)) {
+      const previous = merged.at(-1);
+      if (previous && range.start <= previous.end) previous.end = Math.max(previous.end, range.end);
+      else merged.push({ ...range });
+    }
+    return {
+      nonOperationalRanges: merged,
+      emphasisOpenEdges: empty.emphasisOpenEdges,
+      emphasisCloseEdges: empty.emphasisCloseEdges,
+    };
+  }
   const root = parseMarkdown(body);
   const ranges: NonOperationalMentionRange[] = [];
   const emphasisOpenEdges = new Map<number, number>();

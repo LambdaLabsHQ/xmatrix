@@ -49,8 +49,15 @@
       "default": "./dist/desktop.js"
     }
   },
+  "imports": {
+    "#mbt/*": {
+      "types": "./src/generated/*.d.ts",
+      "default": "./src/generated/*.js"
+    }
+  },
   "files": [
-    "dist"
+    "dist",
+    "src/generated"
   ],
   "scripts": {
     "prebuild": "node ../../scripts/ensure-workspace-dep-build.mjs @xmatrix/core-mbt packages/core-mbt/dist/index.js",

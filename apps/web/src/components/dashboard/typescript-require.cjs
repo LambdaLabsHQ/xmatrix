@@ -96,6 +96,9 @@ function evalTypeScriptModule(
     } else if (mocks && Object.prototype.hasOwnProperty.call(mocks, specifier)) {
       return mocks[specifier];
     }
+    if (specifier === "#mbt" || specifier.startsWith("#mbt/")) {
+      return require(specifier);
+    }
     if (fallbackRequire === null) throw new Error(`Unexpected import: ${specifier}`);
     return fallbackRequire(specifier);
   };

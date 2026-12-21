@@ -1,0 +1,68 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "xmatrix/protocol_mbt/workspace_import"
+
+// Values
+pub fn extract_first_markdown_h1(String) -> MbtMarkdownH1Result?
+
+pub fn extract_frontmatter_title(String) -> String?
+
+pub fn html_to_markdown(String) -> String
+
+pub fn parse_docx_xml_to_markdown_mbt(String, String, String, String, FixedArray[String]) -> String
+
+pub fn parse_evernote_export_mbt(FixedArray[MbtWorkspaceImportRawFile], String) -> MbtWorkspaceImportResult
+
+pub fn parse_generic_docs_export_mbt(FixedArray[MbtWorkspaceImportRawFile], String) -> MbtWorkspaceImportResult
+
+pub fn parse_multica_export_mbt(FixedArray[MbtWorkspaceImportRawFile], String) -> MbtWorkspaceImportResult
+
+pub fn parse_obsidian_export_mbt(FixedArray[MbtWorkspaceImportRawFile], String) -> MbtWorkspaceImportResult
+
+pub fn parse_orca_export_mbt(FixedArray[MbtWorkspaceImportRawFile], String) -> MbtWorkspaceImportResult
+
+pub fn parse_raft_export_mbt(FixedArray[MbtWorkspaceImportRawFile], String) -> MbtWorkspaceImportResult
+
+pub fn parse_slack_export_mbt(FixedArray[MbtWorkspaceImportRawFile], String) -> MbtWorkspaceImportResult
+
+pub fn parse_t3_export_mbt(FixedArray[MbtWorkspaceImportRawFile], String) -> MbtWorkspaceImportResult
+
+// Errors
+
+// Types and methods
+pub(all) struct MbtMarkdownH1Result {
+  title : String
+  withoutLine : String
+}
+
+pub(all) struct MbtWorkspaceImportBinary {
+  path : String
+  bytes : Bytes
+}
+
+pub(all) struct MbtWorkspaceImportPage {
+  sourceKey : String
+  parentSourceKey : String?
+  exportPath : String
+  title : String
+  rawBody : String
+  sourceKind : String
+  aliasPaths : FixedArray[String]
+}
+
+pub(all) struct MbtWorkspaceImportRawFile {
+  path : String
+  text : String?
+  bytes : Bytes?
+}
+
+pub(all) struct MbtWorkspaceImportResult {
+  workspaceName : String
+  pages : FixedArray[MbtWorkspaceImportPage]
+  assetPaths : FixedArray[String]
+  extractedBinaries : FixedArray[MbtWorkspaceImportBinary]
+  warnings : FixedArray[String]
+}
+
+// Type aliases
+
+// Traits

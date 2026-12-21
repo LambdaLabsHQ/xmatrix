@@ -45,7 +45,10 @@ export function harnessParameterKind(parameter: Pick<HarnessParameter, "options"
     parameter.options.some(option => NEGATIVE.test(option)) ? "boolean" : "enum";
 }
 
-/** A switch is on when its value is an affirmative spelling. */
+/**
+ * A switch is on when its value is an affirmative spelling.
+ * @testonly
+ */
 export function harnessParameterEnabled(value: string | undefined): boolean {
   return value !== undefined && AFFIRMATIVE.test(value);
 }
