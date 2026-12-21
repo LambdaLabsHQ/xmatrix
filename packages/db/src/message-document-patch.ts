@@ -19,6 +19,9 @@ export type PostgresDocumentPatchOperation =
       nextBody?: string | null;
       nextAttachments?: readonly DocumentBlockAttachmentReplacement[];
       wakeMentionScope?: string | null;
+      editedBy?: Record<string, unknown> | null;
+      launch?: boolean;
+      invocationSelections?: unknown;
     }
   | {
       kind: "recall";

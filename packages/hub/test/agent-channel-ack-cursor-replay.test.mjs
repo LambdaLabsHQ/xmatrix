@@ -583,7 +583,7 @@ test("multi-recipient directed edits preserve the first recipient's undelivered 
     type: "join_channel", channelId: CHANNEL_ID, historyLimit: 0, afterSequence: 2,
     editedAfter: "2026-12-14T15:00:35.000Z", snapshotFromSequence: 1, afterContentRevision: 1,
   };
-  const runCase = async (session, currentBody, entityVersion, notifyingEdits, extraReq = {}) => {
+  const runBatch = async (session, currentBody, entityVersion, notifyingEdits, extraReq = {}) => {
     const history = new AgentChannelHistory({
       read: async () => ({ messages: [], headSequence: 2, ackedSequence: 0, contentRevision: 5 }),
       readEditedSince: async () => ({
@@ -597,7 +597,10 @@ test("multi-recipient directed edits preserve the first recipient's undelivered 
       }),
       serializeAgent: (s) => ({ id: s.run.instanceId }),
     });
-    const batch = await history.join(session, { ...baseReq, ...extraReq });
+    return history.join(session, { ...baseReq, ...extraReq });
+  };
+  const runCase = async (session, currentBody, entityVersion, notifyingEdits, extraReq = {}) => {
+    const batch = await runBatch(session, currentBody, entityVersion, notifyingEdits, extraReq);
     return batch
       .filter((f) => f.type === "channel_message_received")
       .map((f) => ({
@@ -606,6 +609,69 @@ test("multi-recipient directed edits preserve the first recipient's undelivered 
         message: f.message,
       }));
   };
+
+  // Two plain edits to one block while offline. The second adds only punctuation.
+  const successive = [
+    { version: 2, mentionScope: "", occurredAt: "2026-12-14T15:00:36.000Z", body: "continue" },
+    { version: 3, mentionScope: "", occurredAt: editedAt, body: "continue." },
+  ];
+  const replay = await runCase(antigravitySession(), "continue.", 3, successive);
+  assert.deepEqual(replay.map(({ version, message }) => [version, message.body]), [[2, "continue"], [3, "continue."]]);
+  const seen = await runCase(antigravitySession(), "continue.", 3, successive, { editedVersions: { "m-multi": 2 } });
+  assert.deepEqual(seen.map(({ version }) => version), [3]);
+
+  // A later exact address must not erase the plain edit already owed to another peer.
+  const plainThenDirected = [successive[0], { ...successive[1], body: bBody, mentionScope: "@codex:2" }];
+  const prior = await runCase(antigravitySession(), bBody, 3, plainThenDirected);
+  assert.deepEqual(prior.map((w) => [w.version, w.message.body]), [[2, "continue"]]);
+
+  // Version-specific editor attribution: own agent v2 is skipped for self but delivered with agent label to peers;
+  // conversely, human v2 before own agent v3 is still delivered to self.
+  const ownThenHuman = [
+    { ...successive[0], editedBy: { kind: "agent", instanceId: "antigravity:1", label: "antigravity:1" } },
+    { ...successive[1], editedBy: { kind: "user", userId: "user-1", label: "Daniel" } },
+  ];
+  const own = await runCase(antigravitySession(), "continue.", 3, ownThenHuman);
+  assert.deepEqual(own.map((w) => [w.version, w.message.editedBy.label]), [[3, "Daniel"]]);
+  const peer = await runCase(codexSession, "continue.", 3, ownThenHuman);
+  assert.deepEqual(peer.map((w) => [w.version, w.message.editedBy.label]), [[2, "antigravity:1"], [3, "Daniel"]]);
+
+  const humanThenOwn = [
+    { ...successive[0], editedBy: { kind: "user", userId: "user-1", label: "Daniel" } },
+    { ...successive[1], editedBy: { kind: "agent", instanceId: "antigravity:1", label: "antigravity:1" } },
+  ];
+  const latestSelfHistory = new AgentChannelHistory({
+    read: async () => ({ messages: [], headSequence: 2, ackedSequence: 0, contentRevision: 5 }),
+    readEditedSince: async () => ({
+      entries: [{
+        message: {
+          ...humanEditedBlock("m-multi", 1, "continue.", editedAt),
+          entityVersion: 3,
+          editedBy: { kind: "agent", instanceId: "antigravity:1", label: "antigravity:1" },
+        },
+        notifyAgentsMaxVersion: 3,
+        notifyMentionScope: "",
+        notifyingEdits: humanThenOwn,
+      }],
+      hasMore: false,
+    }),
+    serializeAgent: (s) => ({ id: s.run.instanceId }),
+  });
+  const priorHuman = (await latestSelfHistory.join(antigravitySession(), baseReq))
+    .filter((f) => f.type === "channel_message_received");
+  assert.deepEqual(priorHuman.map((f) => [f.wakeEntityVersion ?? f.message.entityVersion, f.message.editedBy.label]), [[2, "Daniel"]]);
+
+  // Legacy mutation rows without wakeEditedBy (missing label) and older name-only snapshots
+  // must always produce a non-empty editedBy.label required by Rust CLI MessageSender.
+  const legacyEditors = [
+    { ...successive[0], editedBy: { kind: "user", userId: "user-1" } },
+    { ...successive[1], editedBy: { kind: "user", userId: "user-2", name: "Alice" } },
+  ];
+  const legacyBatch = await runBatch(antigravitySession(), "continue.", 3, legacyEditors);
+  const legacyUpdated = legacyBatch.filter((f) => f.type === "channel_message_updated");
+  const legacyReceived = legacyBatch.filter((f) => f.type === "channel_message_received");
+  assert.equal(legacyUpdated[0].message.editedBy.label, "Daniel");
+  assert.deepEqual(legacyReceived.map((f) => [f.wakeEntityVersion ?? f.message.entityVersion, f.message.editedBy.label]), [[2, "Daniel"], [3, "Alice"]]);
 
   const appendEdits = [
     { version: 2, mentionScope: "@antigravity:1", occurredAt: "2026-12-14T15:00:36.000Z", body: aBody, bodyHash: "hash-v2" },
@@ -629,8 +695,13 @@ test("multi-recipient directed edits preserve the first recipient's undelivered 
   assert.deepEqual(await runCase(antigravitySession(), bothBody, 3, appendEdits, { editedVersions: { "m-multi": 2 } }), []);
   assert.deepEqual((await runCase(codexSession, bothBody, 3, appendEdits)).map((w) => w.version), [3]);
 
-  // Control: replace A with B cancels A and wakes B.
-  assert.deepEqual(await runCase(antigravitySession(), bBody, 3, replaceEdits), []);
+  // Control: replace A with B pushes passive edit updates (v2 + v3) to A without waking A to run cancelled work, and wakes B.
+  const replaceBatchA = await runBatch(antigravitySession(), bBody, 3, replaceEdits);
+  assert.deepEqual(
+    replaceBatchA.filter((f) => f.type === "channel_message_updated").map((f) => [f.message.entityVersion, f.message.body]),
+    [[2, aBody], [3, bBody]],
+  );
+  assert.deepEqual(replaceBatchA.filter((f) => f.type === "channel_message_received"), []);
   assert.deepEqual((await runCase(codexSession, bBody, 3, replaceEdits)).map((w) => w.version), [3]);
 
   // Silent drafts after append vs replace preserve each group's exact notifying assignment & task body.
