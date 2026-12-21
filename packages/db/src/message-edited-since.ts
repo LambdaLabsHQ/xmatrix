@@ -267,6 +267,7 @@ export async function readChannelEditedMessagesSince(
                   CASE
                     WHEN ce.actor_kind IS NOT NULL THEN jsonb_build_object(
                       'kind', ce.actor_kind,
+                      'label', ce.actor_id,
                       CASE WHEN ce.actor_kind = 'agent' THEN 'identityId' ELSE 'userId' END,
                       ce.actor_id
                     )

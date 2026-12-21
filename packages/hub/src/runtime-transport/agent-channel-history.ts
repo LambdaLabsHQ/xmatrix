@@ -855,6 +855,53 @@ function parseValidEditCatchupCursor(
   return { editedAt: new Date(editedMs).toISOString(), sequence: value.sequence };
 }
 
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
+}
+
+function matchesCatchupSender(
+  editor: NonNullable<ChannelMessage["editedBy"]>,
+  sender: ChannelMessage["from"] | undefined,
+): boolean {
+  if (!sender || sender.kind !== editor.kind) return false;
+  if (editor.kind === "user") {
+    return Boolean(editor.userId && (sender.userId === editor.userId || sender.identityId === `user:${editor.userId}`));
+  }
+  if (editor.kind === "agent") {
+    if (editor.instanceId && sender.instanceId) return sender.instanceId === editor.instanceId;
+    return Boolean(editor.identityId && (sender.identityId === editor.identityId || sender.identityId === `agent:${editor.identityId}`));
+  }
+  return false;
+}
+
+function normalizeCatchupEditedBy(
+  raw: ChannelMessage["editedBy"] | null | undefined,
+  message: ChannelMessage,
+): ChannelMessage["editedBy"] | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const existingLabel = nonEmptyString(raw.label);
+  const isRawIdFallback = Boolean(existingLabel && (existingLabel === raw.userId || existingLabel === raw.identityId));
+  if (existingLabel && !isRawIdFallback) return raw;
+  const record = raw as unknown as Record<string, unknown>;
+  const matched = matchesCatchupSender(raw, message.editedBy)
+    ? message.editedBy
+    : matchesCatchupSender(raw, message.from)
+      ? message.from
+      : undefined;
+  const label =
+    nonEmptyString(record.name) ??
+    nonEmptyString(raw.instanceLabel) ??
+    nonEmptyString(raw.agentName) ??
+    nonEmptyString(matched?.label) ??
+    existingLabel ??
+    nonEmptyString(raw.email) ??
+    nonEmptyString(raw.instanceId) ??
+    nonEmptyString(raw.identityId) ??
+    nonEmptyString(raw.userId) ??
+    raw.kind;
+  return { ...raw, label };
+}
+
 function isExcludedCatchupEditor(
   editor: ChannelMessage["editedBy"] | null | undefined,
   session: Readonly<AgentInstanceRuntimeSession>,
@@ -894,7 +941,7 @@ function collectCatchupIntermediateUpdates(
     if (candidate.version >= currentVersion) continue;
     if (!isUnseenCatchupCandidate(candidate, seenVersion, exactSinceMs, useStrictOccurredCutoff)) continue;
     if (typeof candidate.body !== "string") continue;
-    const candidateEditor = candidate.editedBy ?? null;
+    const candidateEditor = normalizeCatchupEditedBy(candidate.editedBy, message);
     if (isExcludedCatchupEditor(candidateEditor, session)) continue;
     updates.push({
       ...message,
@@ -949,8 +996,9 @@ function resolveCatchupEditWakes(
     }> = [];
     for (const candidate of entry.notifyingEdits) {
       if (!isUnseenCatchupCandidate(candidate, seenVersion, exactSinceMs, useStrictOccurredCutoff)) continue;
+      const normalizedEditor = normalizeCatchupEditedBy(candidate.editedBy, message);
       const candidateEditor =
-        candidate.editedBy ?? (candidate.version === currentVersion ? (message.editedBy ?? message.from) : null);
+        normalizedEditor ?? (candidate.version === currentVersion ? (message.editedBy ?? message.from) : null);
       if (isExcludedCatchupEditor(candidateEditor, session)) continue;
       const candidateBody = typeof candidate.body === "string" ? candidate.body : null;
       const candidateMessage: ChannelMessage = {
@@ -974,7 +1022,7 @@ function resolveCatchupEditWakes(
         body: candidateBody,
         bodyHash: typeof candidate.bodyHash === "string" ? candidate.bodyHash : null,
         editedAt: typeof candidate.occurredAt === "string" && candidate.occurredAt ? candidate.occurredAt : null,
-        editedBy: candidate.editedBy ?? null,
+        editedBy: normalizedEditor,
       });
     }
     return wakes;

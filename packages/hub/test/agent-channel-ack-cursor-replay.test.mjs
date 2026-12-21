@@ -661,6 +661,18 @@ test("multi-recipient directed edits preserve the first recipient's undelivered 
     .filter((f) => f.type === "channel_message_received");
   assert.deepEqual(priorHuman.map((f) => [f.wakeEntityVersion ?? f.message.entityVersion, f.message.editedBy.label]), [[2, "Daniel"]]);
 
+  // Legacy mutation rows without wakeEditedBy (missing label) and older name-only snapshots
+  // must always produce a non-empty editedBy.label required by Rust CLI MessageSender.
+  const legacyEditors = [
+    { ...successive[0], editedBy: { kind: "user", userId: "user-1" } },
+    { ...successive[1], editedBy: { kind: "user", userId: "user-2", name: "Alice" } },
+  ];
+  const legacyBatch = await runBatch(antigravitySession(), "continue.", 3, legacyEditors);
+  const legacyUpdated = legacyBatch.filter((f) => f.type === "channel_message_updated");
+  const legacyReceived = legacyBatch.filter((f) => f.type === "channel_message_received");
+  assert.equal(legacyUpdated[0].message.editedBy.label, "Daniel");
+  assert.deepEqual(legacyReceived.map((f) => [f.wakeEntityVersion ?? f.message.entityVersion, f.message.editedBy.label]), [[2, "Daniel"], [3, "Alice"]]);
+
   const appendEdits = [
     { version: 2, mentionScope: "@antigravity:1", occurredAt: "2026-12-14T15:00:36.000Z", body: aBody, bodyHash: "hash-v2" },
     { version: 3, mentionScope: "@codex:2", occurredAt: editedAt, body: bothBody, bodyHash: "hash-v3-both" },
