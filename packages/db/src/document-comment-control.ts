@@ -393,6 +393,36 @@ export async function cutoverChannelDocumentBlocksInTx(
   };
 }
 
+async function queryAuthorizedDocumentRead(
+  tx: DatabaseTransaction,
+  input: {
+    readonly name: string;
+    readonly extraCtes?: string;
+    readonly select: string;
+    readonly from: string;
+    readonly orderBy?: string;
+    readonly values: readonly unknown[];
+    readonly maxRows: number;
+  },
+): Promise<readonly QueryResultRow[]> {
+  const rows = await tx.query<QueryResultRow>({
+    name: input.name,
+    text: `WITH read_input AS (
+        SELECT $1::text AS space_id, $2::text AS channel_id, $3::text AS principal_kind, $4::text AS principal_id
+      ), ${channelCapabilityCte({ capability: "message_content_read", inputCte: "read_input" })}${input.extraCtes ?? ""}
+      SELECT auth.authorized AS __doc_authorized, ${input.select}
+      FROM (SELECT EXISTS (SELECT 1 FROM authorized_channel) AS authorized) auth
+      ${input.from}${input.orderBy ? `\n      ORDER BY ${input.orderBy}` : ""}`,
+    values: input.values,
+    maxRows: input.maxRows,
+  });
+  requireAuthorizedChannel(
+    rows[0]?.__doc_authorized === true,
+    (f) => new MessageAuthorityError(f.code, f.status, f.message),
+  );
+  return rows;
+}
+
 export async function requireDocumentReadCapability(
   tx: DatabaseTransaction,
   spaceId: string,
@@ -531,11 +561,9 @@ export async function readChannelDocumentFromBlocksInTx(
   // sequence, bounded block page, and annotations all read one MVCC snapshot
   // so callers can run it as a placed single_read with automatic origin-disconnect
   // recovery and no BEGIN/COMMIT round trips (XMATRIX-HUB-J4).
-  const rows = await tx.query<QueryResultRow>({
+  const rows = await queryAuthorizedDocumentRead(tx, {
     name: queryName,
-    text: `WITH read_input AS (
-        SELECT $1::text AS space_id, $2::text AS channel_id, $3::text AS principal_kind, $4::text AS principal_id
-      ), ${channelCapabilityCte({ capability: "message_content_read", inputCte: "read_input" })},
+    extraCtes: `,
       doc_head AS MATERIALIZED (
         SELECT doc.storage_mode, doc.content_revision, doc.cutover_revision,
           COALESCE((
@@ -547,16 +575,13 @@ export async function readChannelDocumentFromBlocksInTx(
         WHERE EXISTS (SELECT 1 FROM authorized_channel)
           AND doc.space_id = $1 AND doc.channel_id = $2
         LIMIT 1
-      )
-      SELECT
-        auth.authorized AS __doc_authorized,
-        head.storage_mode AS __doc_storage_mode,
+      )`,
+    select: `head.storage_mode AS __doc_storage_mode,
         head.content_revision AS __doc_content_revision,
         head.cutover_revision AS __doc_cutover_revision,
         head.history_head_sequence AS __doc_history_head_sequence,
-        ab.*
-      FROM (SELECT EXISTS (SELECT 1 FROM authorized_channel) AS authorized) auth
-      LEFT JOIN doc_head head ON auth.authorized
+        ab.*`,
+    from: `LEFT JOIN doc_head head ON auth.authorized
       LEFT JOIN LATERAL (
         SELECT b.*, (
           SELECT jsonb_agg(jsonb_build_object('id', a.annotation_id, 'version', a.version,
@@ -566,17 +591,13 @@ export async function readChannelDocumentFromBlocksInTx(
             AND a.message_id = b.block_id AND a.namespace = 'xmatrix.doc_comment.v1'
         ) AS annotations
         FROM (${blockSql}) b
-      ) ab ON auth.authorized AND head.storage_mode = 'document'
-      ORDER BY ${input.beforeSequence !== undefined ? "ab.legacy_sequence" : 'ab.position COLLATE "C"'} ${forward ? "ASC" : "DESC"} NULLS LAST,
+      ) ab ON auth.authorized AND head.storage_mode = 'document'`,
+    orderBy: `${input.beforeSequence !== undefined ? "ab.legacy_sequence" : 'ab.position COLLATE "C"'} ${forward ? "ASC" : "DESC"} NULLS LAST,
         ab.block_id COLLATE "C" ${forward ? "ASC" : "DESC"} NULLS LAST`,
     values,
     maxRows: fetchLimit,
   });
   const first = rows[0];
-  requireAuthorizedChannel(
-    first?.__doc_authorized === true,
-    (f) => new MessageAuthorityError(f.code, f.status, f.message),
-  );
   if (!first || first.__doc_storage_mode !== "document") {
     return { storageMode: "hybrid" };
   }
@@ -612,14 +633,10 @@ export async function resolveChannelDocumentLegacyLinkInTx(
   },
 ): Promise<StoredChannelDocumentBlockRow | null> {
   const bySeq = input.blockId === undefined && input.legacySequence !== undefined;
-  const rows = await tx.query<QueryResultRow>({
+  const rows = await queryAuthorizedDocumentRead(tx, {
     name: bySeq ? "channel_document_legacy_seq_resolve_v2" : "channel_document_legacy_id_resolve_v2",
-    text: `WITH read_input AS (
-        SELECT $1::text AS space_id, $2::text AS channel_id, $3::text AS principal_kind, $4::text AS principal_id
-      ), ${channelCapabilityCte({ capability: "message_content_read", inputCte: "read_input" })}
-      SELECT auth.authorized AS __doc_authorized, b.*
-      FROM (SELECT EXISTS (SELECT 1 FROM authorized_channel) AS authorized) auth
-      LEFT JOIN LATERAL (
+    select: "b.*",
+    from: `LEFT JOIN LATERAL (
         SELECT * FROM data.channel_document_blocks
         WHERE space_id = $1 AND channel_id = $2
           AND ${bySeq ? "legacy_sequence = $5" : "block_id = $5"}
@@ -634,12 +651,7 @@ export async function resolveChannelDocumentLegacyLinkInTx(
     ],
     maxRows: 1,
   });
-  const first = rows[0];
-  requireAuthorizedChannel(
-    first?.__doc_authorized === true,
-    (f) => new MessageAuthorityError(f.code, f.status, f.message),
-  );
-  return first?.block_id ? mapDocumentBlockRow(first) : null;
+  return rows[0]?.block_id ? mapDocumentBlockRow(rows[0]) : null;
 }
 
 export async function syncChannelDocumentHeadInTx(
@@ -899,14 +911,10 @@ export async function readAuthorizedChannelDocumentCommentInTx(
     readonly commentId: string;
   },
 ): Promise<StoredDocumentCommentRow | null> {
-  const rows = await tx.query<QueryResultRow>({
+  const rows = await queryAuthorizedDocumentRead(tx, {
     name: "document_comment_read_authorized_v1",
-    text: `WITH read_input AS (
-        SELECT $1::text AS space_id, $2::text AS channel_id, $3::text AS principal_kind, $4::text AS principal_id
-      ), ${channelCapabilityCte({ capability: "message_content_read", inputCte: "read_input" })}
-      SELECT auth.authorized AS __doc_authorized, c.*
-      FROM (SELECT EXISTS (SELECT 1 FROM authorized_channel) AS authorized) auth
-      LEFT JOIN LATERAL (
+    select: "c.*",
+    from: `LEFT JOIN LATERAL (
         SELECT * FROM data.document_comments
         WHERE space_id = $1 AND channel_id = $2 AND comment_id = $5
         LIMIT 1
@@ -914,12 +922,7 @@ export async function readAuthorizedChannelDocumentCommentInTx(
     values: [input.spaceId, input.channelId, input.principal.kind, input.principal.id, input.commentId],
     maxRows: 1,
   });
-  const first = rows[0];
-  requireAuthorizedChannel(
-    first?.__doc_authorized === true,
-    (f) => new MessageAuthorityError(f.code, f.status, f.message),
-  );
-  return first?.comment_id ? mapDocumentCommentRow(first) : null;
+  return rows[0]?.comment_id ? mapDocumentCommentRow(rows[0]) : null;
 }
 
 export interface DocumentBlockAttachmentReplacement {

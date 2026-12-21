@@ -8,71 +8,20 @@ import {
   resolveChannelDocumentLegacyLinkInTx,
   singleReadStatements,
 } from "../dist/index.js";
-import { placedSingleReadRow, wireRecoveryDatabase } from "./wire-recovery.fixture.mjs";
+import {
+  originLostError,
+  placedSingleReadRow,
+  sampleDocumentBlockRow,
+  sampleDocumentCommentListRows,
+  sampleDocumentCommentRow,
+  wireRecoveryDatabase,
+} from "./wire-recovery.fixture.mjs";
 
 const placement = { spaceId: "space-1", shardId: "shard-0", placementEpoch: 1 };
 const principal = { kind: "user", id: "user-1" };
-const now = "2026-12-21T09:00:00.000Z";
-
-function blockRow(overrides = {}) {
-  return {
-    space_id: "space-1",
-    channel_id: "channel-1",
-    block_id: "blk-1",
-    position: "0000000000000000001",
-    legacy_sequence: 1,
-    block_kind: "prose",
-    body: "Hello world",
-    entity_version: 2,
-    author_kind: "user",
-    author_id: "user-1",
-    attachments_json: [],
-    metadata_json: {},
-    media_refs_json: [],
-    archived_at: null,
-    created_at: now,
-    updated_at: now,
-    annotations: null,
-    ...overrides,
-  };
-}
-
-function commentRow(overrides = {}) {
-  return {
-    space_id: "space-1",
-    comment_id: "cmt-1",
-    channel_id: "channel-1",
-    anchor_block_id: "blk-1",
-    end_block_id: "blk-1",
-    cross_source: false,
-    source_spans_json: [],
-    restricted_page_ids: [],
-    payload_json: {
-      anchorKind: "document",
-      charStart: 0,
-      charEnd: 5,
-      quote: "Hello",
-      body: "Note",
-      status: "open",
-      authorLabel: "User",
-      authorKind: "user",
-      createdAt: now,
-      replies: [],
-    },
-    status: "open",
-    author_user_id: "user-1",
-    author_label: "User",
-    version: 1,
-    created_at: now,
-    updated_at: now,
-    cursor_at: now,
-    ...overrides,
-  };
-}
 
 test("XMATRIX-HUB-J4: readChannelDocumentFromBlocksInTx runs as one placed single_read and replays 08006 without BEGIN/COMMIT", async () => {
-  const lost = Object.assign(new Error("Connection to the origin database was lost."), { code: "08006" });
-  const { database, pools } = wireRecoveryDatabase("doc_blocks", [lost], {
+  const { database, pools } = wireRecoveryDatabase("doc_blocks", [originLostError()], {
     shardId: "shard-0",
     phaseForQuery: (text) => (text.includes("FROM data.channel_documents doc") ? "doc_blocks" : "other"),
     rowsForQuery: (text) => {
@@ -84,7 +33,7 @@ test("XMATRIX-HUB-J4: readChannelDocumentFromBlocksInTx runs as one placed singl
           __doc_content_revision: 4,
           __doc_cutover_revision: 2,
           __doc_history_head_sequence: 7,
-          ...blockRow({ block_id: "blk-2", position: "0000000000000000002", legacy_sequence: 2, body: "Second" }),
+          ...sampleDocumentBlockRow({ block_id: "blk-2", position: "0000000000000000002", legacy_sequence: 2, body: "Second" }),
         }),
         ...placedSingleReadRow({
           __doc_authorized: true,
@@ -92,7 +41,7 @@ test("XMATRIX-HUB-J4: readChannelDocumentFromBlocksInTx runs as one placed singl
           __doc_content_revision: 4,
           __doc_cutover_revision: 2,
           __doc_history_head_sequence: 7,
-          ...blockRow({ block_id: "blk-1", position: "0000000000000000001", legacy_sequence: 1, body: "First" }),
+          ...sampleDocumentBlockRow({ block_id: "blk-1", position: "0000000000000000001", legacy_sequence: 1, body: "First" }),
         }),
       ];
     },
@@ -161,11 +110,13 @@ test("readChannelDocumentFromBlocksInTx handles unauthorized, hybrid, and empty 
 });
 
 test("resolveChannelDocumentLegacyLinkInTx replays 08006 as placed single_read and enforces capability", async () => {
-  const lost = Object.assign(new Error("Connection to the origin database was lost."), { code: "08006" });
-  const { database, pools } = wireRecoveryDatabase("legacy_link", [lost], {
+  const { database, pools } = wireRecoveryDatabase("legacy_link", [originLostError()], {
     shardId: "shard-0",
     phaseForQuery: (text) => (text.includes("FROM data.channel_document_blocks") ? "legacy_link" : "other"),
-    rowsForQuery: () => placedSingleReadRow({ __doc_authorized: true, ...blockRow({ block_id: "blk-9", legacy_sequence: 9 }) }),
+    rowsForQuery: () => placedSingleReadRow({
+      __doc_authorized: true,
+      ...sampleDocumentBlockRow({ block_id: "blk-9", legacy_sequence: 9 }),
+    }),
   });
 
   const found = await database.transaction(
@@ -191,11 +142,10 @@ test("resolveChannelDocumentLegacyLinkInTx replays 08006 as placed single_read a
 });
 
 test("readAuthorizedChannelDocumentCommentInTx and listChannelDocumentCommentsInTx replay 08006 via single_read", async () => {
-  const lost = Object.assign(new Error("Connection to the origin database was lost."), { code: "08006" });
-  const { database: readDb, pools: readPools } = wireRecoveryDatabase("comment_read", [lost], {
+  const { database: readDb, pools: readPools } = wireRecoveryDatabase("comment_read", [originLostError()], {
     shardId: "shard-0",
     phaseForQuery: (text) => (text.includes("FROM data.document_comments") ? "comment_read" : "other"),
-    rowsForQuery: () => placedSingleReadRow({ __doc_authorized: true, ...commentRow() }),
+    rowsForQuery: () => placedSingleReadRow({ __doc_authorized: true, ...sampleDocumentCommentRow() }),
   });
 
   const comment = await readDb.transaction(
@@ -208,19 +158,10 @@ test("readAuthorizedChannelDocumentCommentInTx and listChannelDocumentCommentsIn
   assert.deepEqual(readPools[0].releases, [true, false]);
   assert.ok(readPools[0].queries.every((sql) => !/^(BEGIN|COMMIT)/u.test(sql)));
 
-  const lostList = Object.assign(new Error("Connection to the origin database was lost."), { code: "08006" });
-  const { database: listDb, pools: listPools } = wireRecoveryDatabase("comment_list", [lostList], {
+  const { database: listDb, pools: listPools } = wireRecoveryDatabase("comment_list", [originLostError()], {
     shardId: "shard-0",
     phaseForQuery: (text) => (text.includes("FROM data.document_comments") ? "comment_list" : "other"),
-    rowsForQuery: (text) => {
-      if (text.includes("FROM data.channels c")) {
-        return placedSingleReadRow({ channel_id: "channel-1", space_id: "space-1", mode: "open", metadata_json: {}, version: 1 });
-      }
-      if (text.includes("FROM data.document_comments")) {
-        return placedSingleReadRow(commentRow());
-      }
-      return [];
-    },
+    rowsForQuery: sampleDocumentCommentListRows,
   });
   const session = listDb.openSession();
   try {
