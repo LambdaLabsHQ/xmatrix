@@ -2,9 +2,9 @@
 
 ## Unreleased — Continue typing beside a mention
 
-Chinese text beside a confirmed mention saves immediately, including when the first save lands during composition. New edits can proceed after a missing receipt without repeating the earlier save. In a new Flow, an uploaded picture saves immediately and the first caption character can start a reply.
+Chinese text beside a confirmed mention saves immediately, including when the first save lands during composition. New edits can proceed after a missing receipt without repeating the earlier save. In a new Flow, an uploaded picture saves immediately and the first caption character can start a reply. On phones, the last paragraph stays in place while the editor loads.
 
-Ship Web. Verify input with no space after a mention, a missing save receipt, and one picture followed by a caption in open and closed Flows. No migration is needed. Recover with a CI-validated Web revert.
+Ship Web. Verify input with no space after a mention, a missing save receipt, one picture followed by a caption in open and closed Flows, and cold opening on a phone. No migration is needed. Recover with a CI-validated Web revert.
 
 ## Unreleased — Wake Agents on the first character
 
