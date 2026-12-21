@@ -818,7 +818,8 @@ export function document_flush_plan(stale: MoonBit.Bool,
                                     edit_only: MoonBit.Bool,
                                     append_only: MoonBit.Bool,
                                     edits: MoonBit.Bool,
-                                    tail: MoonBit.Bool): MoonBit.Int;
+                                    tail: MoonBit.Bool,
+                                    same_tail: MoonBit.Bool): MoonBit.Int;
 
 export function draft_plan_mention_insert(draft_len: MoonBit.Int,
                                           cursor: MoonBit.Int,

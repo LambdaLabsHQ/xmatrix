@@ -753,7 +753,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
           const local = s.historyBook.localChange(item.channelId, item.messageId);
           if (local) {
             const base = s.historyBook.messages(item.channelId).find(row => row.messageId === item.messageId);
-            const conflict = local.status === "failed" && base && (local.failure === "conflict"
+            const conflict = local.status === "failed" && base && (local.failure === "unconfirmed" || local.failure === "conflict"
               || rebaseFlowBody(local, base.body).conflict);
             return {
               ...item, localSave: local.flushId && local.status === "saving" ? "flushing" as const : local.status,

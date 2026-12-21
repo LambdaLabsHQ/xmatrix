@@ -351,6 +351,7 @@ export interface PendingLiveUpload {
 }
 
 export interface LiveBlockCommitError {
+  readonly flushId?: string;
   readonly text: string;
   readonly retryable: boolean;
   readonly requiresSignIn: boolean;
