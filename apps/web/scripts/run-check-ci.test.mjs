@@ -294,10 +294,11 @@ test("runIncrementalTypecheck records .d.ts signatures in memory, skips virtual 
   assert.equal(fs.existsSync(path.join(webDir, ".xmatrix-web-check-virtual-dts")), false);
 
   const info1 = JSON.parse(fs.readFileSync(tsBuildInfoPath, "utf8"));
-  assert.equal(info1.format, "abi-v1");
+  assert.equal(info1.format, "abi-v2");
   const depInfo1 = info1.files["src/dep.ts"];
   assert.equal(typeof depInfo1, "object", "dep.ts must carry a separate .d.ts signature");
   assert.equal(depInfo1.dtsOk, true);
+  assert.equal(typeof depInfo1.exportHashes?.greet, "string", "dep.ts must record per-export symbol ABI hashes");
   assert.ok(depInfo1.dtsHash && depInfo1.dtsHash !== depInfo1.version);
 
   // 2. Implementation-only edit changes dep.ts version while preserving its .d.ts signature.
@@ -339,8 +340,8 @@ test("runIncrementalTypecheck stops transitive cascade when direct importer .d.t
   const cPath = path.join(srcDir, "c.ts");
   const gPath = path.join(srcDir, "global-aug.ts");
 
-  // Case 1: A adds a new export; B uses A internally only (B.d.ts doesn't reference A).
-  // C must NOT be re-checked even under `isolatedModules: true`.
+  // Case 1a: A adds a brand-new export `extra`; B only imports `{ val }` from A.
+  // Symbol-level ABI skips even B (checking only A).
   fs.writeFileSync(aPath, "export const val: number = 1;\n");
   fs.writeFileSync(bPath, 'import { val } from "./a";\nexport function label(): string { return String(val); }\n');
   fs.writeFileSync(cPath, 'import { label } from "./b";\nexport const out: string = label();\n');
@@ -349,6 +350,15 @@ test("runIncrementalTypecheck stops transitive cascade when direct importer .d.t
   assert.equal(res.stats.mode, "full");
 
   fs.writeFileSync(aPath, "export const val: number = 1;\nexport const extra: string = 'new';\n");
+  res = await runIncrementalTypecheck({ webDir, tsBuildInfoPath });
+  assert.equal(res.ok, true, res.formatted);
+  assert.equal(res.stats.mode, "incremental");
+  assert.equal(res.stats.checkedCount, 1, "adding unrelated export must only check A");
+  assert.equal(res.stats.abiChangedCount, 1);
+
+  // Case 1b: A changes `val`'s exported type; B imports `val` internally only (B.d.ts doesn't expose it).
+  // Must check only A and B, stopping before C even under `isolatedModules: true`.
+  fs.writeFileSync(aPath, "export const val: number | bigint = 1;\nexport const extra: string = 'new';\n");
   res = await runIncrementalTypecheck({ webDir, tsBuildInfoPath });
   assert.equal(res.ok, true, res.formatted);
   assert.equal(res.stats.mode, "incremental");
@@ -561,12 +571,12 @@ test("evaluateIfcPassCache hits on benign non-watched edits and misses fail-clos
   fs.rmSync(protoExtra);
 });
 
-test("runIncrementalTypecheck expands pure .d.ts barrels per imported symbol without triggering unrelated global fallbacks", async (t) => {
-  const { root, webDir, srcDir, tsBuildInfoPath } = makeTsFixtureRepo(t, { isolatedModules: true });
-  const protoDist = path.join(root, "packages", "protocol", "dist");
+function makeProtocolTsFixtureRepo(t) {
+  const fixture = makeTsFixtureRepo(t, { isolatedModules: true });
+  const protoDist = path.join(fixture.root, "packages", "protocol", "dist");
   fs.mkdirSync(protoDist, { recursive: true });
   fs.writeFileSync(
-    path.join(webDir, "tsconfig.json"),
+    path.join(fixture.webDir, "tsconfig.json"),
     `${JSON.stringify({
       extends: "../../tsconfig.base.json",
       compilerOptions: {
@@ -577,6 +587,11 @@ test("runIncrementalTypecheck expands pure .d.ts barrels per imported symbol wit
       include: ["src/**/*.ts"],
     }, null, 2)}\n`,
   );
+  return { ...fixture, protoDist };
+}
+
+test("runIncrementalTypecheck expands pure .d.ts barrels per imported symbol without triggering unrelated global fallbacks", async (t) => {
+  const { webDir, srcDir, tsBuildInfoPath, protoDist } = makeProtocolTsFixtureRepo(t);
 
   const aDts = path.join(protoDist, "a.d.ts");
   const bDts = path.join(protoDist, "b.d.ts");
@@ -657,4 +672,197 @@ test("computeWatchedProtocolDts resolves @xmatrix/core-mbt re-exports in protoco
   const watchedProto = computeWatchedProtocolDts(ts, root, [watchedRel]);
   assert.notEqual(watchedProto, "*", "@xmatrix/core-mbt re-export must not collapse watchedProtocolDts to wildcard");
   assert.deepEqual(watchedProto.files, ["packages/protocol/dist/used.d.ts"]);
+  assert.equal(typeof watchedProto.symbolHashes?.["packages/protocol/dist/used.d.ts#UsedPayload"], "string");
+});
+
+test("evaluateIfcPassCache hits on JSDoc-only or unrelated export edits inside watched protocol .d.ts and misses on watched symbol edits", async (t) => {
+  const { root, webDir, cacheDir } = makeFixtureRepo(t);
+  const { default: ts } = await import("typescript");
+  const srcDir = path.join(webDir, "src", "components", "dashboard");
+  const scriptsDir = path.join(root, "scripts");
+  const protoDist = path.join(root, "packages", "protocol", "dist");
+  fs.mkdirSync(srcDir, { recursive: true });
+  fs.mkdirSync(scriptsDir, { recursive: true });
+  fs.mkdirSync(protoDist, { recursive: true });
+  fs.writeFileSync(path.join(scriptsDir, "check-unidirectional-ifc.mjs"), "// v1\n");
+  fs.writeFileSync(path.join(scriptsDir, "check-history-book-ports.mjs"), "// v1\n");
+
+  const protoDoc = path.join(protoDist, "doc.d.ts");
+  const protoIndex = path.join(protoDist, "index.d.ts");
+  fs.writeFileSync(
+    protoDoc,
+    "/** Original JSDoc */\nexport interface WatchedType { id: string; }\nexport interface UnwatchedType { count: number; }\n",
+  );
+  fs.writeFileSync(protoIndex, 'export * from "./doc.js";\n');
+
+  const watchedFile = path.join(srcDir, "consumer.ts");
+  fs.writeFileSync(watchedFile, 'import type { WatchedType } from "@xmatrix/protocol";\nexport const w: WatchedType = { id: "1" };\n');
+
+  const state = prepareWebCheckCache({ cacheDir, mode: "read-write", repoRoot: root, webDir });
+  const baseFp = computeIfcBaseFingerprint({ repoRoot: root, webDir });
+  const snapWeb = collectIfcWebSourceHashes({ repoRoot: root, webDir });
+  const snapProto = collectIfcProtocolDtsHashes({ repoRoot: root });
+  const watchedRel = "apps/web/src/components/dashboard/consumer.ts";
+  const watchedProto = computeWatchedProtocolDts(ts, root, [watchedRel]);
+  writeIfcPassCache(state, computeIfcInputFingerprint({ repoRoot: root, webDir }), "OK: gate passed", {
+    baseFingerprint: baseFp,
+    protocolDtsHashes: snapProto.hashes,
+    allWebHashes: snapWeb.hashes,
+    watchedHashes: { [watchedRel]: snapWeb.hashes[watchedRel] },
+    importRoots: [watchedRel],
+    watchedProtocolDts: watchedProto,
+  });
+  writeWebCheckCacheMeta(state);
+  const warm = prepareWebCheckCache({ cacheDir, mode: "read-write", repoRoot: root, webDir });
+  const ctx = { root, webDir, baseFp };
+
+  // 1. JSDoc-only edit inside watched doc.d.ts hits scoped cache.
+  fs.writeFileSync(
+    protoDoc,
+    "/** Rewritten JSDoc */\nexport interface WatchedType { id: string; }\nexport interface UnwatchedType { count: number; }\n",
+  );
+  assert.equal((await evalCurrentIfcCache(warm, ctx))?.hitKind, "scoped");
+
+  // 2. Editing an unwatched export or adding a brand-new export inside watched doc.d.ts hits scoped cache.
+  fs.writeFileSync(
+    protoDoc,
+    "/** Rewritten JSDoc */\nexport interface WatchedType { id: string; }\nexport interface UnwatchedType { count: string; }\nexport declare function brandNewHelper(): void;\n",
+  );
+  assert.equal((await evalCurrentIfcCache(warm, ctx))?.hitKind, "scoped");
+
+  // 3. Editing the watched export inside doc.d.ts misses fail-closed.
+  fs.writeFileSync(
+    protoDoc,
+    "export interface WatchedType { id: number; }\nexport interface UnwatchedType { count: number; }\n",
+  );
+  assert.equal(await evalCurrentIfcCache(warm, ctx), null);
+
+  // 4. Adding an IFC marker even on an unwatched export inside doc.d.ts misses fail-closed.
+  fs.writeFileSync(
+    protoDoc,
+    "export interface WatchedType { id: string; }\nexport interface UnwatchedType { snap: HistorySnapshot; }\n",
+  );
+  assert.equal(await evalCurrentIfcCache(warm, ctx), null);
+});
+
+test("runIncrementalTypecheck slices .d.ts ABI per exported symbol, ignores JSDoc-only edits, and fails closed", async (t) => {
+  const { webDir, srcDir, tsBuildInfoPath, protoDist } = makeProtocolTsFixtureRepo(t);
+
+  const protoMod = path.join(protoDist, "doc.d.ts");
+  const protoIndex = path.join(protoDist, "index.d.ts");
+  const writeDocDts = ({
+    jsdoc = "/** Original JSDoc for Alpha */",
+    alphaFields = "a: string;",
+    routePrefix = "/api/",
+    mergedSecond = "string",
+  } = {}) => {
+    fs.writeFileSync(
+      protoMod,
+      `${[
+        jsdoc,
+        `export interface DocAlpha { ${alphaFields} }`,
+        "export interface DocBeta { b: number; }",
+        `export type DocRoute = \`${routePrefix}\${string}\`;`,
+        "export interface MergedBox { first: number; }",
+        `export interface MergedBox { second: ${mergedSecond}; }`,
+      ].join("\n")}\n`,
+    );
+  };
+  writeDocDts();
+  fs.writeFileSync(
+    protoIndex,
+    'export { DocAlpha as RenamedAlpha, DocBeta, DocRoute, MergedBox } from "./doc.js";\n',
+  );
+
+  const midPath = path.join(srcDir, "mid.ts");
+  const leafAPath = path.join(srcDir, "leaf-a.ts");
+  const leafBPath = path.join(srcDir, "leaf-b.ts");
+  const leafRoutePath = path.join(srcDir, "leaf-route.ts");
+  const leafMergedPath = path.join(srcDir, "leaf-merged.ts");
+  const leafStarPath = path.join(srcDir, "leaf-star.ts");
+  const midBase = [
+    'import type { RenamedAlpha, DocBeta } from "@xmatrix/protocol";',
+    "export function useAlpha(x: RenamedAlpha): string { return x.a; }",
+    "export function useBeta(y: DocBeta): number { return y.b; }",
+  ];
+  fs.writeFileSync(midPath, `${midBase.join("\n")}\n`);
+  fs.writeFileSync(leafAPath, 'import { useAlpha } from "./mid";\nexport const rA: string = useAlpha({ a: "ok" });\n');
+  fs.writeFileSync(leafBPath, 'import { useBeta } from "./mid";\nexport const rB: number = useBeta({ b: 1 });\n');
+  fs.writeFileSync(leafRoutePath, 'import type { DocRoute } from "@xmatrix/protocol";\nexport const route: DocRoute = "/api/v1";\n');
+  fs.writeFileSync(leafMergedPath, 'import type { MergedBox } from "@xmatrix/protocol";\nexport const mb: MergedBox = { first: 1, second: "s" };\n');
+  fs.writeFileSync(leafStarPath, 'import * as Mid from "./mid";\nexport const starB: number = Mid.useBeta({ b: 2 });\n');
+
+  let res = await runIncrementalTypecheck({ webDir, tsBuildInfoPath });
+  assert.equal(res.ok, true, res.formatted);
+  assert.equal(res.stats.mode, "full");
+
+  // 1. JSDoc-only edit in doc.d.ts must recheck 0 web files.
+  writeDocDts({ jsdoc: "/** Updated JSDoc comment with zero type change */" });
+  res = await runIncrementalTypecheck({ webDir, tsBuildInfoPath });
+  assert.equal(res.ok, true, res.formatted);
+  assert.equal(res.stats.mode, "incremental");
+  assert.equal(res.stats.checkedCount, 0, "JSDoc-only .d.ts edit must check 0 downstream files");
+  assert.equal(res.stats.abiChangedCount, 0);
+
+  // 2. Editing DocAlpha propagates ONLY through mid.ts#useAlpha -> leaf-a.ts (plus namespace importer leaf-star.ts),
+  //    NOT leaf-b.ts, leaf-route.ts, or leaf-merged.ts.
+  writeDocDts({ jsdoc: "/** Updated JSDoc comment with zero type change */", alphaFields: "a: string; tag?: string;" });
+  res = await runIncrementalTypecheck({ webDir, tsBuildInfoPath });
+  assert.equal(res.ok, true, res.formatted);
+  assert.equal(res.stats.mode, "incremental");
+  assert.equal(res.stats.checkedCount, 3, "must check only mid.ts, leaf-a.ts, and namespace leaf-star.ts");
+
+  // 3. Breaking DocAlpha catches TS2322 in leaf-a.ts across the renamed barrel alias.
+  writeDocDts({ alphaFields: "a: number;" });
+  res = await runIncrementalTypecheck({ webDir, tsBuildInfoPath });
+  assert.equal(res.ok, false);
+  assert.match(res.formatted, /mid\.ts|leaf-a\.ts/u);
+
+  // 4. Breaking template literal type DocRoute catches TS2322 in leaf-route.ts.
+  writeDocDts({ alphaFields: "a: string; tag?: string;", routePrefix: "/v2/" });
+  res = await runIncrementalTypecheck({ webDir, tsBuildInfoPath });
+  assert.equal(res.ok, false);
+  assert.match(res.formatted, /leaf-route\.ts.*TS2322/u);
+
+  // 5. Breaking the second declaration-merged MergedBox block catches TS2322 in leaf-merged.ts.
+  writeDocDts({ alphaFields: "a: string; tag?: string;", mergedSecond: "boolean" });
+  res = await runIncrementalTypecheck({ webDir, tsBuildInfoPath });
+  assert.equal(res.ok, false);
+  assert.match(res.formatted, /leaf-merged\.ts.*TS2322/u);
+
+  // 6. Adding an export to mid.ts re-checks mid.ts and namespace importer leaf-star.ts, skipping named importers leaf-a/leaf-b.
+  writeDocDts({ alphaFields: "a: string; tag?: string;" });
+  fs.writeFileSync(midPath, `${[...midBase, "export const addedValue = 42;"].join("\n")}\n`);
+  res = await runIncrementalTypecheck({ webDir, tsBuildInfoPath });
+  assert.equal(res.ok, true, res.formatted);
+  assert.equal(res.stats.checkedCount, 2, "adding export must check only mid.ts and namespace leaf-star.ts");
+
+  // 7. A non-barrel .d.ts with `export * from "./sub.js"` and `app:///` in a JSDoc comment still slices per symbol.
+  const subDts = path.join(protoDist, "sub.d.ts");
+  const mixedDts = path.join(protoDist, "mixed.d.ts");
+  fs.writeFileSync(subDts, "export interface SubOne { x: number; }\nexport interface SubTwo { y: string; }\n");
+  fs.writeFileSync(
+    mixedDts,
+    '/** Source map URL under `app:///` stays comment-only */\nexport * from "./sub.js";\nexport type LocalMixed = boolean;\n',
+  );
+  fs.writeFileSync(
+    protoIndex,
+    'export { DocAlpha as RenamedAlpha, DocBeta, DocRoute, MergedBox } from "./doc.js";\nexport * from "./mixed.js";\n',
+  );
+  const useSubOnePath = path.join(srcDir, "use-sub-one.ts");
+  const useLocalMixedPath = path.join(srcDir, "use-local-mixed.ts");
+  fs.writeFileSync(useSubOnePath, 'import type { SubOne } from "@xmatrix/protocol";\nexport const s1: SubOne = { x: 1 };\n');
+  fs.writeFileSync(useLocalMixedPath, 'import type { LocalMixed } from "@xmatrix/protocol";\nexport const lm: LocalMixed = true;\n');
+  res = await runIncrementalTypecheck({ webDir, tsBuildInfoPath });
+  assert.equal(res.ok, true, res.formatted);
+
+  fs.writeFileSync(subDts, "export interface SubOne { x: number; }\nexport interface SubTwo { y: number; }\n");
+  res = await runIncrementalTypecheck({ webDir, tsBuildInfoPath });
+  assert.equal(res.ok, true, res.formatted);
+  assert.equal(res.stats.checkedCount, 0, "unrelated export* leaf edit must check 0 web files");
+
+  fs.writeFileSync(subDts, "export interface SubOne { x: string; }\nexport interface SubTwo { y: number; }\n");
+  res = await runIncrementalTypecheck({ webDir, tsBuildInfoPath });
+  assert.equal(res.ok, false);
+  assert.match(res.formatted, /use-sub-one\.ts.*TS2322/u);
 });
