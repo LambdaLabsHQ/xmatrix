@@ -120,7 +120,6 @@ export * from "./channel-history-fold.js";
 export * from "./channel-document.js";
 export * from "./channel-document-address.js";
 export * from "./comment-anchor-reanchor.js";
-export * from "./superseded-block.js";
 export * from "./block-fold.js";
 export * from "./voice-block.js";
 export * from "./voice-handoff.js";

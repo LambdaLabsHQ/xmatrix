@@ -1,4 +1,4 @@
-const { readFileSync } = require("node:fs");
+const { existsSync, readFileSync } = require("node:fs");
 const { join } = require("node:path");
 const { describe, it } = require("node:test");
 const assert = require("node:assert/strict");
@@ -14,12 +14,12 @@ describe("unified collapsible block fold", () => {
     assert.equal((foldSrc.match(/stopPropagation/gu) ?? []).length, 1);
   });
 
-  it("delegates SupersededBlockFold to CollapsibleBlockFold with legacy test selectors", () => {
-    const supersededSrc = loadSource("./superseded-block-fold.tsx");
-    assert.match(supersededSrc, /CollapsibleBlockFold/u);
-    assert.match(supersededSrc, /testId="superseded-block-fold"/u);
-    assert.match(supersededSrc, /toggleTestId="superseded-block-toggle"/u);
-    assert.match(supersededSrc, /bodyTestId="superseded-block-original"/u);
+  it("removes legacy superseded block folding completely", () => {
+    assert.equal(existsSync(join(__dirname, "./superseded-block-fold.tsx")), false);
+    const foldSrc = loadSource("./collapsible-block-fold.tsx");
+    const rowSrc = loadSource("./workspace-message-row.tsx");
+    assert.doesNotMatch(foldSrc, /superseded/iu);
+    assert.doesNotMatch(rowSrc, /SupersededBlockFold|parseSupersededBlock|legacy_superseded_fence/u);
   });
 
   it("wires resolveBlockFold, jump expansion, and context menu fold toggle across row and timeline", () => {

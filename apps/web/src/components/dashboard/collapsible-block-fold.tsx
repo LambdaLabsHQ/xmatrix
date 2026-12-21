@@ -1,9 +1,8 @@
 "use client";
 
 import { memo, useState, type ReactNode } from "react";
-import { AudioLines, ChevronDown, ChevronRight, FileText, History, Layers, Radio } from "lucide-react";
+import { AudioLines, ChevronDown, ChevronRight, FileText, Layers, Radio } from "lucide-react";
 import type { BlockFoldKind, ResolvedBlockFold } from "@xmatrix/protocol";
-import { cn } from "@/lib/utils";
 import { formatMessageDateTime, formatMessageTimestamp } from "./channel-history";
 
 /** Stable fold-group key shared across `expandedAutoFoldIds` and jump expansion. */
@@ -32,8 +31,6 @@ function FoldKindIcon({ kind }: { readonly kind?: BlockFoldKind }) {
       return <Radio aria-hidden="true" className={cls} />;
     case "appendix":
       return <FileText aria-hidden="true" className={cls} />;
-    case "superseded":
-      return <History aria-hidden="true" className={cls} />;
     case "voice":
       return <AudioLines aria-hidden="true" className={cls} />;
     default:
@@ -43,8 +40,8 @@ function FoldKindIcon({ kind }: { readonly kind?: BlockFoldKind }) {
 
 /**
  * Unified chromeless 1-line disclosure shell for any Flow block carrying
- * `xmatrixFold` metadata (live sources, appendices, process logs, absorbed
- * side-threads, and legacy ` ```superseded ` blocks).
+ * `xmatrixFold` metadata (live sources, appendices, process logs, and absorbed
+ * side-threads).
  *
  * - At rest: flat warm-paper 2px left-rule strip with 1-line summary.
  * - Expanded: renders `{children}` without swallowing selection or click events
@@ -70,7 +67,6 @@ export const CollapsibleBlockFold = memo(function CollapsibleBlockFold({
   readonly children: ReactNode;
 }) {
   const [expanded, handleToggle] = useControlledFoldState(controlledExpanded, onToggle);
-  const isSuperseded = fold.kind === "superseded";
 
   return (
     <div
@@ -109,7 +105,7 @@ export const CollapsibleBlockFold = memo(function CollapsibleBlockFold({
       {expanded && (
         <div
           data-testid={bodyTestId}
-          className={cn("mt-1.5", isSuperseded && "opacity-80")}
+          className="mt-1.5"
         >
           {children}
         </div>
