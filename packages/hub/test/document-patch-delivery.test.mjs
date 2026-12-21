@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import * as coreMbt from "@xmatrix/core-mbt";
 import * as protocol from "@xmatrix/protocol";
 import * as channelMessageFrame from "../src/runtime-transport/channel-message-frame.ts";
 import { isSubstantiveChannelEdit } from "../src/channel-about-policy.ts";
@@ -11,11 +12,17 @@ test("deliverDocumentPatchBatchSideEffects pushes every edit to existing Agents 
   const deliveries = [];
   const restingWakes = [];
   const launchCalls = [];
+  const documentWorkDispatch = await loadCommonJsSourceModule(
+    new URL("../src/document-work-dispatch.ts", import.meta.url),
+    (name) => (name === "@xmatrix/core-mbt" ? coreMbt : {}),
+  );
 
   const { deliverDocumentPatchBatchSideEffects } = await loadCommonJsSourceModule(
     new URL("../src/channel-messages.ts", import.meta.url),
     (name) => {
+      if (name === "@xmatrix/core-mbt") return coreMbt;
       if (name === "@xmatrix/protocol") return protocol;
+      if (name === "./document-work-dispatch") return documentWorkDispatch;
       if (name === "./runtime-transport/channel-message-frame") return channelMessageFrame;
       if (name === "./channel-about-policy") return { isSubstantiveChannelEdit };
       if (name === "./registration-launch-dispatch") {
