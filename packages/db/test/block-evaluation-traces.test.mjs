@@ -104,6 +104,14 @@ test("PostgresBlockEvaluationTraceRepository settles stale running traces on new
     async transaction(_meta, fn) {
       const tx = {
         async query(spec) {
+          if (spec.name === "block_evaluation_trace_has_running_v1" || spec.name === "block_evaluation_trace_has_other_running_v1") {
+            const [, , , , actorInstanceId, excludeId] = spec.values;
+            const hasRunning = [...rows.values()].some(
+              (r) => r.actor_instance_id === actorInstanceId && r.status === "running"
+                && (excludeId === undefined || r.evaluation_id !== excludeId),
+            );
+            return [{ traces_authorized: true, has_running: hasRunning }];
+          }
           if (spec.name.includes("capability") || spec.text.includes("authorized_channel")) {
             return [{ authorized: true }];
           }
@@ -206,6 +214,19 @@ test("XMATRIX-HUB-G0: PostgresBlockEvaluationTraceRepository replays upsert and 
     let sessionsClosed = 0;
     let attempts = 0;
     const db = {
+      async transaction(meta, fn) {
+        if (meta.statement === "single_read") {
+          return fn({
+            async query(spec) {
+              if (spec.name === "block_evaluation_trace_has_running_v1") {
+                return [{ traces_authorized: true, has_running: true }];
+              }
+              throw new Error(`unexpected single_read query: ${spec.name}`);
+            },
+          });
+        }
+        throw new Error("expected openSession for write transaction");
+      },
       openSession() {
         sessionsOpened++;
         return {
@@ -283,4 +304,68 @@ test("XMATRIX-HUB-G0: PostgresBlockEvaluationTraceRepository replays upsert and 
     assert.equal(sessionsOpened, 2, `${kind} should open a fresh session per attempt`);
     assert.equal(sessionsClosed, 2, `${kind} should close every opened session`);
   }
+});
+
+test("XMATRIX-HUB-HK: settleRunningForInstance skips write tx when no running traces exist and recovers zero-write COMMIT loss", async () => {
+  const { DatabaseCommitUnknownError } = await import("../dist/index.js");
+  const { originLostError, placedSingleReadRow, wireRecoveryDatabase } = await import("./wire-recovery.fixture.mjs");
+
+  // 1) Common case: 0 running traces -> single lock-free single_read (replays 08006), zero BEGIN/COMMIT.
+  const noOp = wireRecoveryDatabase("preflight", [originLostError()], {
+    shardId: "shard-0",
+    phaseForQuery: (text) => (text.includes("AS has_running") ? "preflight" : "other"),
+    rowsForQuery: () => placedSingleReadRow({ traces_authorized: true, has_running: false }),
+  });
+  const noOpRepo = new PostgresBlockEvaluationTraceRepository(noOp.database);
+  const noOpResult = await noOpRepo.settleRunningForInstance({
+    requestId: "req-hk-noop",
+    spaceId: "space-1",
+    channelId: "channel-1",
+    actorInstanceId: "channel-1:3",
+    principal: { kind: "agent", id: "channel-1:3" },
+    placement: { spaceId: "space-1", shardId: "shard-0", placementEpoch: 1 },
+  });
+  assert.deepEqual(noOpResult, []);
+  const noOpQueries = noOp.pools.flatMap((p) => p.queries);
+  assert.ok(noOpQueries.every((sql) => !/^(BEGIN|COMMIT)/u.test(sql)), "zero-trace settle never opens a write transaction");
+  assert.equal(noOpQueries.filter((sql) => sql.includes("AS has_running")).length, 2, "replayed preflight once after 08006");
+
+  // 2) Concurrent race case: pre-check saw running trace, another writer settled it before FOR UPDATE
+  //    (0 rows updated), and COMMIT dropped with 08006 -> returns [] instead of DatabaseCommitUnknownError.
+  let writeCommits = 0;
+  const raceDb = {
+    async transaction(meta, fn) {
+      assert.equal(meta.statement, "single_read");
+      return fn({
+        async query() {
+          return [{ traces_authorized: true, has_running: true }];
+        },
+      });
+    },
+    openSession() {
+      return {
+        async transaction(_meta, fn) {
+          await fn({
+            async query(spec) {
+              if (spec.name.includes("capability")) return [{ channel_id: "channel-1", space_id: "space-1", mode: "open", metadata_json: {}, version: 1 }];
+              if (spec.name === "block_evaluation_trace_select_running_v1") return [];
+              throw new Error(`unexpected query: ${spec.name}`);
+            },
+          });
+          writeCommits++;
+          throw new DatabaseCommitUnknownError("08006");
+        },
+        async close() {},
+      };
+    },
+  };
+  const raceResult = await new PostgresBlockEvaluationTraceRepository(raceDb).settleRunningForInstance({
+    requestId: "req-hk-race",
+    spaceId: "space-1",
+    channelId: "channel-1",
+    actorInstanceId: "channel-1:3",
+    principal: { kind: "agent", id: "channel-1:3" },
+  });
+  assert.deepEqual(raceResult, []);
+  assert.equal(writeCommits, 1);
 });
