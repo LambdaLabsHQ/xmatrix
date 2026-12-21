@@ -1,5 +1,5 @@
 import { normalizeMessageCreateEvent } from "./message-maintenance-sql.js";
-export { expireAppAuthoredMessages, normalizeMessageCreateEvent } from "./message-maintenance-sql.js";
+export { expireAppAuthoredMessages, normalizeMessageCreateEvent, normalizeMessageCreateEventsBatch } from "./message-maintenance-sql.js";
 import { retryTransactionBeforeCommit } from "./transaction-recovery.js";
 import { withSingleReadStatements } from "./single-read-statements.js";
 import { agentRunForbiddenReason, lockAgentRunChannels, requireAgentChannelAccess } from "./agent-channel-access.js";
@@ -14,7 +14,6 @@ import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import { commandFields } from "./command-fields.js";
 import { readSpaceCommandReplay } from "./command-replay.js";
 import { checkedStoredIso } from "./stored-values.js";
-import { writeOutbox } from "./outbox.js";
 import { channelCapabilityPredicate, requireChannelCapability, type ChannelCapability, type ChannelCapabilityGrant } from "./channel-capability-policy.js";
 import { spaceBilling, type SpaceBillingPolicy } from "@xmatrix/billing";
 import { MessageAuthorityError } from "./message-authority-error.js";
@@ -770,14 +769,11 @@ export async function requireBlockHomeWriteCapability(
   return homeContainerId;
 }
 
-export async function mutableMessage(
+async function requireMutableChannelGrant(
   transaction: DatabaseTransaction,
-  input: { spaceId: string; channelId: string; messageId: string; principal: MessagePrincipal },
+  input: { spaceId: string; channelId: string; principal: MessagePrincipal },
   lock: boolean,
-  access: MessageMutationAccess,
-  includeDeleted = false,
-  loadDocument = false,
-): Promise<MutableMessageRow> {
+): Promise<ChannelCapabilityGrant> {
   // Admission at the HTTP boundary precedes content preparation and may be
   // stale by the time a writer acquires its locks. Fence the exact execution
   // before locking any target block, including every multi-block write.
@@ -786,8 +782,77 @@ export async function mutableMessage(
     await requireAgentChannelAccess(transaction, { spaceId: input.spaceId, channelId: input.channelId,
       agentId: input.principal.id, runProof: input.principal.writeProof, capability: "message_active_command" });
   }
-  const channel = await messageChannelCapability(transaction, input,
+  return messageChannelCapability(transaction, input,
     lock ? "message_active_command" : "message_active_command_preflight");
+}
+
+function makeSpaceAdminChecker(
+  transaction: DatabaseTransaction,
+  spaceId: string,
+  principal: MessagePrincipal,
+): () => Promise<boolean> {
+  let cached: boolean | undefined;
+  return async () => {
+    if (cached !== undefined) return cached;
+    const admins = await transaction.query({
+      name: "message_mutation_admin_v1",
+      text: `SELECT user_id FROM data.space_members WHERE space_id = $1 AND user_id = $2
+        AND role IN ('owner','admin') LIMIT 1`,
+      values: [spaceId, principal.id], maxRows: 1,
+    });
+    cached = Boolean(admins[0]);
+    return cached;
+  };
+}
+
+async function authorizeMutableMessageRow(
+  message: MutableMessageRow,
+  principal: MessagePrincipal,
+  access: MessageMutationAccess,
+  checkSpaceAdmin: () => Promise<boolean>,
+): Promise<MutableMessageRow> {
+  if (access === "participant") return message;
+  if (principal.kind === "user" && isHumanReadOnlyBlockKind(message.message_kind)) {
+    throw new MessageAuthorityError("message_not_editable", 409, "This system guide is read-only");
+  }
+  if (message.author_kind === principal.kind && message.author_id === principal.id) {
+    return message;
+  }
+  const isCollaborativeProse =
+    (message.author_kind === "user" || message.author_kind === "agent") &&
+    message.message_kind === "xmatrix.message.text";
+  if (access === "coedit") {
+    if (principal.kind === "user" || principal.kind === "agent") {
+      if (isCollaborativeProse) return message;
+      throw new MessageAuthorityError(
+        "message_not_editable", 409, "System and app blocks cannot be edited collaboratively",
+      );
+    }
+    throw new MessageAuthorityError("forbidden", 403, "Principal cannot mutate this message");
+  }
+  if (access === "coedit_or_admin" &&
+      (((principal.kind === "user" || principal.kind === "agent") && isCollaborativeProse) ||
+        (principal.kind === "user" && isDismissibleProblemMessageKind(message.message_kind)))) {
+    return message;
+  }
+  if (principal.kind === "user" && await checkSpaceAdmin()) return message;
+  if (access === "coedit_or_admin") {
+    throw new MessageAuthorityError(
+      "message_not_editable", 409, "System and app blocks cannot be removed collaboratively",
+    );
+  }
+  throw new MessageAuthorityError("forbidden", 403, "Principal cannot mutate this message");
+}
+
+export async function mutableMessage(
+  transaction: DatabaseTransaction,
+  input: { spaceId: string; channelId: string; messageId: string; principal: MessagePrincipal },
+  lock: boolean,
+  access: MessageMutationAccess,
+  includeDeleted = false,
+  loadDocument = false,
+): Promise<MutableMessageRow> {
+  const channel = await requireMutableChannelGrant(transaction, input, lock);
   const rows = await transaction.query<MutableMessageRow>({
     name: lock ? "message_mutation_candidate_lock_v1" : loadDocument ? "message_mutation_document_read_v1" : includeDeleted
       ? "message_mutation_candidate_read_deleted_v1" : "message_mutation_candidate_read_v1",
@@ -803,46 +868,60 @@ export async function mutableMessage(
   });
   const stored = rows[0];
   if (!stored) throw new MessageAuthorityError("message_not_found", 404, "Message not found");
-  const message = { ...stored, channel_mode: channel.mode };
-  if (access === "participant") return message;
-  if (input.principal.kind === "user" && isHumanReadOnlyBlockKind(message.message_kind)) {
-    throw new MessageAuthorityError("message_not_editable", 409, "This system guide is read-only");
-  }
-  if (message.author_kind === input.principal.kind && message.author_id === input.principal.id) {
-    return message;
-  }
-  const isCollaborativeProse =
-    (message.author_kind === "user" || message.author_kind === "agent") &&
-    message.message_kind === "xmatrix.message.text";
-  if (access === "coedit") {
-    if (input.principal.kind === "user" || input.principal.kind === "agent") {
-      if (isCollaborativeProse) return message;
-      throw new MessageAuthorityError(
-        "message_not_editable", 409, "System and app blocks cannot be edited collaboratively",
-      );
-    }
-    throw new MessageAuthorityError("forbidden", 403, "Principal cannot mutate this message");
-  }
-  if (access === "coedit_or_admin" &&
-      (((input.principal.kind === "user" || input.principal.kind === "agent") && isCollaborativeProse) ||
-        (input.principal.kind === "user" && isDismissibleProblemMessageKind(message.message_kind)))) {
-    return message;
-  }
-  if (input.principal.kind === "user") {
-    const admins = await transaction.query({
-      name: "message_mutation_admin_v1",
-      text: `SELECT user_id FROM data.space_members WHERE space_id = $1 AND user_id = $2
-        AND role IN ('owner','admin') LIMIT 1`,
-      values: [input.spaceId, input.principal.id], maxRows: 1,
-    });
-    if (admins[0]) return message;
-  }
-  if (access === "coedit_or_admin") {
-    throw new MessageAuthorityError(
-      "message_not_editable", 409, "System and app blocks cannot be removed collaboratively",
+  return authorizeMutableMessageRow(
+    { ...stored, channel_mode: channel.mode },
+    input.principal,
+    access,
+    makeSpaceAdminChecker(transaction, input.spaceId, input.principal),
+  );
+}
+
+/**
+ * Batched counterpart of `mutableMessage` for multi-block document patches:
+ * checks channel/run capability once, locks all target rows in deterministic
+ * `message_id` order in one round trip, and checks space-admin role at most once.
+ */
+export async function mutableMessagesBatch(
+  transaction: DatabaseTransaction,
+  input: {
+    spaceId: string;
+    channelId: string;
+    entries: readonly { messageId: string; access: MessageMutationAccess }[];
+    principal: MessagePrincipal;
+  },
+  lock: boolean,
+): Promise<Map<string, MutableMessageRow>> {
+  const out = new Map<string, MutableMessageRow>();
+  if (input.entries.length === 0) return out;
+  const channel = await requireMutableChannelGrant(transaction, input, lock);
+  const sortedIds = [...new Set(input.entries.map((entry) => entry.messageId))]
+    .sort((left, right) => left.localeCompare(right));
+  const rows = await transaction.query<MutableMessageRow>({
+    name: lock ? "message_mutation_candidates_lock_v1" : "message_mutation_candidates_read_v1",
+    text: `SELECT m.*${lock ? `,
+        (SELECT b.crdt_state FROM data.channel_document_blocks b
+          WHERE b.space_id=m.space_id AND b.channel_id=m.channel_id AND b.block_id=m.message_id
+            AND b.archived_at IS NULL) AS crdt_state,
+        EXISTS (SELECT 1 FROM data.document_comments c WHERE c.space_id=m.space_id
+          AND c.channel_id=m.channel_id AND (c.anchor_block_id=m.message_id OR c.cross_source)) AS has_document_comments` : ""}
+      FROM data.messages m WHERE m.space_id = $1 AND m.channel_id = $2
+      AND m.message_id = ANY($3::text[]) AND m.deleted_at IS NULL
+      ORDER BY m.message_id${lock ? " FOR UPDATE" : ""}`,
+    values: [input.spaceId, input.channelId, sortedIds],
+    maxRows: sortedIds.length,
+  });
+  const byId = new Map<string, MutableMessageRow>();
+  for (const row of rows) byId.set(String(row.message_id), row);
+  const checkSpaceAdmin = makeSpaceAdminChecker(transaction, input.spaceId, input.principal);
+  for (const entry of input.entries) {
+    const stored = byId.get(entry.messageId);
+    if (!stored) throw new MessageAuthorityError("message_not_found", 404, "Message not found");
+    out.set(
+      entry.messageId,
+      await authorizeMutableMessageRow({ ...stored, channel_mode: channel.mode }, input.principal, entry.access, checkSpaceAdmin),
     );
   }
-  throw new MessageAuthorityError("forbidden", 403, "Principal cannot mutate this message");
+  return out;
 }
 
 export async function mutationReplay(
@@ -901,43 +980,6 @@ export function optionalMutationLiveRouting(
     principal.kind === "user" ? principal.id : undefined,
     { optionalOnEmptyRow: true },
   );
-}
-
-export async function recordMessageMutationAndOutbox(
-  transaction: DatabaseTransaction,
-  input: {
-    spaceId: string;
-    channelId: string;
-    messageId: string;
-    entityVersion: number;
-    mutationKind: "edit" | "recall" | "delete" | "reaction" | "annotation" | "attachment";
-    mutation: Record<string, unknown>;
-    principal: MessagePrincipal | { kind: "system"; id: string };
-    result: Record<string, unknown>;
-    now: string;
-  },
-): Promise<void> {
-  await normalizeMessageCreateEvent(transaction, input);
-  await transaction.query({
-    name: "message_mutation_ledger_v1",
-    text: `INSERT INTO data.message_mutations
-      (space_id, channel_id, message_id, entity_version, mutation_kind, mutation_json,
-       actor_kind, actor_id, occurred_at) VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9)`,
-    values: [input.spaceId, input.channelId, input.messageId, input.entityVersion,
-      input.mutationKind, JSON.stringify(input.mutation), input.principal.kind,
-      input.principal.id, input.now], maxRows: 0,
-  });
-  await writeOutbox(transaction, {
-    name: "message_mutation_outbox_v1",
-    outboxId: `message:${input.spaceId}:${input.messageId}:${input.entityVersion}`,
-    spaceId: input.spaceId,
-    topic: "message",
-    aggregateKind: "message",
-    aggregateId: input.messageId,
-    aggregateSequence: input.entityVersion,
-    payload: input.result,
-    at: input.now,
-  });
 }
 
 export async function finalizeMutation(

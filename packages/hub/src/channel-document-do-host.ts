@@ -14,6 +14,7 @@ import {
 import { executeDocumentSessionChanges, type DocumentWriteActor } from "./document-transactions";
 import { channelDocumentSessionAccess, postgresMessageFailure } from "./postgres-message-authority";
 import { channelDocumentSessionId } from "./page-session-id";
+import { relayRuntimeLocationHint } from "./relay-authority-locator";
 import type { Env } from "./types";
 
 const CHANNEL_DOC_TICKET_TTL_MS = 60_000;
@@ -50,8 +51,15 @@ export function channelDocumentSessionStub(
   windowScopeHash: string,
 ): DurableObjectStub | null {
   if (!env.RELAY_PAGE_SESSION) return null;
-  const id = env.RELAY_PAGE_SESSION.idFromName(channelDocumentSessionId(channelId, windowScopeHash));
-  return env.RELAY_PAGE_SESSION.get(id);
+  // XMATRIX-HUB-J9/K6/G0: ChannelDocumentDoHost stores no durable DO state
+  // (it hydrates from PostgreSQL on connect) and runs multi-statement
+  // document.transaction writes, so pin it beside PostgreSQL via locationHint
+  // and include the hint in the DO name to migrate existing remote sessions.
+  const locationHint = relayRuntimeLocationHint(env.XMATRIX_RUNTIME_LOCATION_HINT);
+  const baseName = channelDocumentSessionId(channelId, windowScopeHash);
+  const objectName = locationHint ? `${baseName}@${locationHint}` : baseName;
+  const id = env.RELAY_PAGE_SESSION.idFromName(objectName);
+  return locationHint ? env.RELAY_PAGE_SESSION.get(id, { locationHint }) : env.RELAY_PAGE_SESSION.get(id);
 }
 
 function sectionsFromWindow(
