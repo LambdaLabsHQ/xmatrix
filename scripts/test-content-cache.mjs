@@ -750,6 +750,7 @@ function createTestHasher(rawRootDir) {
   const workspaceHashCache = new Map();
   const fileAnalysisCache = new Map();
   const barrelCache = new Map();
+  const pureGeneratedCache = new Map();
   const exportedNamesCache = new Map();
   const resolveRelCache = new Map();
   const resolveAliasCache = new Map();
@@ -1185,6 +1186,305 @@ function createTestHasher(rawRootDir) {
     return info;
   }
 
+  const PURE_GEN_DISALLOWED_RE = /\b(?:import|require|eval|Function|Proxy|Reflect|globalThis|window|process|delete|with)\b|\bObject\s*\.\s*(?:defineProperty|defineProperties|assign|setPrototypeOf)\b|\bexport\s+(?:default|\*)/u;
+  const MOONBIT_RECORD_CONST_RE = /^_M0FP[A-Za-z0-9_$]+N6recordS\d+$/u;
+
+  function isPureGeneratedConstInit(rhsStripped) {
+    if (!rhsStripped || !rhsStripped.trim()) return false;
+    if (/(?:(?<![=!<>])=(?![=>])|\+\+|--|\bfunction\b|=>|\bawait\b|\byield\b)/u.test(rhsStripped)) {
+      return false;
+    }
+    // Strip `new <Ident>(` constructor calls; no other call expressions are allowed
+    // at module evaluation time so initialization stays strictly side-effect-free.
+    const withoutNew = rhsStripped.replace(/\bnew\s+[A-Za-z_$][A-Za-z0-9_$]*\s*\(/gu, "(");
+    if (/\b[A-Za-z_$][A-Za-z0-9_$]*\s*\(/u.test(withoutNew)) {
+      return false;
+    }
+    return true;
+  }
+
+  function analyzePureGeneratedModule(absFile) {
+    if (pureGeneratedCache.has(absFile)) return pureGeneratedCache.get(absFile);
+    if (!/\.(?:m?js)$/u.test(absFile)) {
+      pureGeneratedCache.set(absFile, null);
+      return null;
+    }
+    let rawSource = "";
+    try {
+      rawSource = readFileSync(absFile, "utf8");
+    } catch {
+      pureGeneratedCache.set(absFile, null);
+      return null;
+    }
+    const { commentStripped, stripped } = stripJsBoth(rawSource);
+    if (!/\bexport\s*\{/u.test(stripped) || PURE_GEN_DISALLOWED_RE.test(stripped)) {
+      pureGeneratedCache.set(absFile, null);
+      return null;
+    }
+
+    const decls = new Map();
+    const exportsMap = new Map();
+    const len = stripped.length;
+    let pos = 0;
+
+    const skipWsAndSemicolons = () => {
+      while (pos < len) {
+        const ch = stripped[pos];
+        if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n" || ch === ";") {
+          pos += 1;
+        } else {
+          break;
+        }
+      }
+    };
+
+    const failClosed = () => {
+      pureGeneratedCache.set(absFile, null);
+      return null;
+    };
+
+    const recordDecl = (kind, name, start, end, extra = null) => {
+      decls.set(name, {
+        kind,
+        name,
+        start,
+        end,
+        text: commentStripped.slice(start, end),
+        stripped: stripped.slice(start, end),
+        ...extra,
+      });
+    };
+
+    const fnRe = /function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(/uy;
+    const clsRe = /class\s+([A-Za-z_$][A-Za-z0-9_$]*)(?:\s+extends\s+Error)?\s*\{/uy;
+    const varRe = /(var|const)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=/uy;
+    const expRe = /export\s*\{/uy;
+
+    while (pos < len) {
+      skipWsAndSemicolons();
+      if (pos >= len) break;
+
+      fnRe.lastIndex = pos;
+      const fnMatch = fnRe.exec(stripped);
+      if (fnMatch) {
+        const name = fnMatch[1];
+        if (decls.has(name)) return failClosed();
+        const openParen = pos + fnMatch[0].length - 1;
+        const closeParen = findMatchingDelim(stripped, openParen, "(", ")");
+        if (closeParen === -1) return failClosed();
+        let braceIdx = closeParen + 1;
+        while (braceIdx < len && /\s/u.test(stripped[braceIdx])) braceIdx += 1;
+        if (stripped[braceIdx] !== "{") return failClosed();
+        const closeBrace = findMatchingDelim(stripped, braceIdx, "{", "}");
+        if (closeBrace === -1) return failClosed();
+        recordDecl("function", name, pos, closeBrace + 1);
+        pos = closeBrace + 1;
+        continue;
+      }
+
+      clsRe.lastIndex = pos;
+      const clsMatch = clsRe.exec(stripped);
+      if (clsMatch) {
+        const name = clsMatch[1];
+        if (decls.has(name)) return failClosed();
+        const openBrace = pos + clsMatch[0].length - 1;
+        const closeBrace = findMatchingDelim(stripped, openBrace, "{", "}");
+        if (closeBrace === -1) return failClosed();
+        const bodyStripped = stripped.slice(openBrace + 1, closeBrace);
+        if (/\bstatic\b/u.test(bodyStripped)) return failClosed();
+        recordDecl("class", name, pos, closeBrace + 1);
+        pos = closeBrace + 1;
+        continue;
+      }
+
+      varRe.lastIndex = pos;
+      const varMatch = varRe.exec(stripped);
+      if (varMatch) {
+        const name = varMatch[2];
+        if (decls.has(name)) return failClosed();
+        const rhsStart = pos + varMatch[0].length;
+        let scan = rhsStart;
+        let pDepth = 0;
+        let bDepth = 0;
+        let kDepth = 0;
+        let semiIdx = -1;
+        while (scan < len) {
+          const ch = stripped[scan];
+          if (ch === "(") pDepth += 1;
+          else if (ch === ")") pDepth -= 1;
+          else if (ch === "{") bDepth += 1;
+          else if (ch === "}") bDepth -= 1;
+          else if (ch === "[") kDepth += 1;
+          else if (ch === "]") kDepth -= 1;
+          else if (ch === "," && pDepth === 0 && bDepth === 0 && kDepth === 0) return failClosed();
+          else if (ch === ";" && pDepth === 0 && bDepth === 0 && kDepth === 0) {
+            semiIdx = scan;
+            break;
+          }
+          if (pDepth < 0 || bDepth < 0 || kDepth < 0) return failClosed();
+          scan += 1;
+        }
+        if (semiIdx === -1) return failClosed();
+        const rhsStripped = stripped.slice(rhsStart, semiIdx);
+        if (!isPureGeneratedConstInit(rhsStripped)) return failClosed();
+        recordDecl("var", name, pos, semiIdx + 1, {
+          rhsText: commentStripped.slice(rhsStart, semiIdx).trim(),
+          rhsStripped: rhsStripped.trim(),
+        });
+        pos = semiIdx + 1;
+        continue;
+      }
+
+      expRe.lastIndex = pos;
+      const expMatch = expRe.exec(stripped);
+      if (expMatch) {
+        const openBrace = pos + expMatch[0].length - 1;
+        const closeBrace = findMatchingDelim(stripped, openBrace, "{", "}");
+        if (closeBrace === -1) return failClosed();
+        const inner = stripped.slice(openBrace + 1, closeBrace);
+        for (const rawItem of inner.split(",")) {
+          const trimmed = rawItem.trim();
+          if (!trimmed) continue;
+          const itemMatch = /^([A-Za-z_$][A-Za-z0-9_$]*)(?:\s+as\s+([A-Za-z_$][A-Za-z0-9_$]*))?$/u.exec(trimmed);
+          if (!itemMatch) return failClosed();
+          const local = itemMatch[1];
+          const exported = itemMatch[2] ?? local;
+          if (exportsMap.has(exported)) return failClosed();
+          exportsMap.set(exported, local);
+        }
+        pos = closeBrace + 1;
+        continue;
+      }
+
+      return failClosed();
+    }
+
+    if (exportsMap.size === 0) return failClosed();
+    for (const local of exportsMap.values()) {
+      if (!decls.has(local)) return failClosed();
+    }
+
+    // Verify all `new Ctor(...)` in top-level const initializers reference local
+    // pure declarations, and verify every top-level var/const is strictly immutable.
+    const varNames = [];
+    for (const d of decls.values()) {
+      if (d.kind !== "var") continue;
+      varNames.push(d);
+      const newRe = /\bnew\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(/gu;
+      let nm;
+      while ((nm = newRe.exec(d.rhsStripped)) !== null) {
+        const ctor = decls.get(nm[1]);
+        if (!ctor || (ctor.kind !== "function" && ctor.kind !== "class")) return failClosed();
+      }
+    }
+
+    if (varNames.length > 0) {
+      const varNameSet = new Set(varNames.map((d) => d.name));
+      for (const d of decls.values()) {
+        if (d.kind !== "function" && d.kind !== "class") continue;
+        const idRe = /\b[A-Za-z_$][A-Za-z0-9_$]*\b/gu;
+        let im;
+        while ((im = idRe.exec(d.stripped)) !== null) {
+          const name = im[0];
+          if (!varNameSet.has(name)) continue;
+          const before = d.stripped.slice(Math.max(0, im.index - 4), im.index);
+          if (/(?:\+\+|--)\s*$/u.test(before)) return failClosed();
+          const after = d.stripped.slice(im.index + name.length, im.index + name.length + 48);
+          if (/^\s*(?:\+\+|--|(?:[+\-*/%&|^]|<<|>>|>>>|\?\?|&&|\|\|)?=(?![=>]))/u.test(after)) {
+            return failClosed();
+          }
+          if (/^\s*(?:\.[A-Za-z_$][A-Za-z0-9_$]*|\[[^\]]+\])+\s*(?:\+\+|--|(?:[+\-*/%&|^]|<<|>>|>>>|\?\?|&&|\|\|)?=(?![=>]))/u.test(after)) {
+            return failClosed();
+          }
+        }
+      }
+    }
+
+    const recordVars = new Map();
+    for (const d of varNames) {
+      if (MOONBIT_RECORD_CONST_RE.test(d.name)) {
+        recordVars.set(d.name, d);
+      }
+    }
+
+    const symbolHashCache = new Map();
+
+    function canonicalizeRecordRefs(rawText, strippedText, onDep, recStack = new Set()) {
+      if (recordVars.size === 0) return rawText;
+      const idRe = /\b_M0FP[A-Za-z0-9_$]+N6recordS\d+\b/gu;
+      let out = "";
+      let last = 0;
+      let m;
+      while ((m = idRe.exec(strippedText)) !== null) {
+        const recName = m[0];
+        const recDecl = recordVars.get(recName);
+        if (!recDecl || recStack.has(recName)) continue;
+        out += rawText.slice(last, m.index);
+        const nextStack = new Set(recStack);
+        nextStack.add(recName);
+        const inlined = canonicalizeRecordRefs(recDecl.rhsText, recDecl.rhsStripped, onDep, nextStack);
+        const depRe = /\b[A-Za-z_$][A-Za-z0-9_$]*\b/gu;
+        let dm;
+        while ((dm = depRe.exec(recDecl.rhsStripped)) !== null) {
+          if (!recordVars.has(dm[0]) && decls.has(dm[0])) onDep(dm[0]);
+        }
+        out += `/*rec*/(${inlined})`;
+        last = m.index + recName.length;
+      }
+      if (last === 0) return rawText;
+      return out + rawText.slice(last);
+    }
+
+    function hashExport(exportedName) {
+      if (symbolHashCache.has(exportedName)) return symbolHashCache.get(exportedName);
+      const rootInternal = exportsMap.get(exportedName);
+      if (!rootInternal) return null;
+      const visitedDecls = new Set();
+      const queue = [rootInternal];
+      const parts = [];
+      const enqueueDep = (dep) => {
+        if (!visitedDecls.has(dep)) queue.push(dep);
+      };
+
+      while (queue.length > 0) {
+        const sym = queue.pop();
+        if (visitedDecls.has(sym)) continue;
+        visitedDecls.add(sym);
+        const d = decls.get(sym);
+        if (!d) return null;
+        if (recordVars.has(sym)) {
+          const canonRhs = canonicalizeRecordRefs(d.rhsText, d.rhsStripped, enqueueDep, new Set([sym]));
+          const depRe = /\b[A-Za-z_$][A-Za-z0-9_$]*\b/gu;
+          let dm;
+          while ((dm = depRe.exec(d.rhsStripped)) !== null) {
+            if (!recordVars.has(dm[0]) && decls.has(dm[0])) enqueueDep(dm[0]);
+          }
+          parts.push(`root-rec:${canonRhs}`);
+          continue;
+        }
+        const canonText = canonicalizeRecordRefs(d.text, d.stripped, enqueueDep);
+        const idRe = /\b[A-Za-z_$][A-Za-z0-9_$]*\b/gu;
+        let im;
+        while ((im = idRe.exec(d.stripped)) !== null) {
+          const id = im[0];
+          if (recordVars.has(id)) continue;
+          if (decls.has(id)) enqueueDep(id);
+        }
+        parts.push(`${sym}:${canonText}`);
+      }
+
+      parts.sort();
+      const rootKey = recordVars.has(rootInternal) ? `export:${exportedName}` : `export:${exportedName}->${rootInternal}`;
+      const digest = hash("sha256", `${rootKey}\n${parts.join("\n---\n")}`);
+      symbolHashCache.set(exportedName, digest);
+      return digest;
+    }
+
+    const info = { exportsMap, hashExport };
+    pureGeneratedCache.set(absFile, info);
+    return info;
+  }
+
   function analyzeFile(absFile) {
     const cached = fileAnalysisCache.get(absFile);
     if (cached) return cached;
@@ -1194,6 +1494,7 @@ function createTestHasher(rawRootDir) {
     } catch {
       const empty = {
         relativeImports: [],
+        symbolImports: [],
         workspaceImports: [],
         workspaceManifests: [],
         repoAssetFiles: [],
@@ -1212,6 +1513,7 @@ function createTestHasher(rawRootDir) {
     }
     const { commentStripped, stripped } = stripJsBoth(source);
     const relativeImports = new Set();
+    const symbolImportsMap = new Map();
     const workspaceImports = new Set();
     const workspaceManifests = new Set();
     const repoAssetFiles = new Set();
@@ -1286,6 +1588,18 @@ function createTestHasher(rawRootDir) {
       if (barrel && !barrel.hasUnresolvedExport) {
         for (const t of barrel.allTargets) relativeImports.add(t);
         return;
+      }
+      if (namedSymbols !== null && namedSymbols.length > 0) {
+        const pureGen = analyzePureGeneratedModule(resolved.target);
+        if (pureGen && namedSymbols.every((sym) => pureGen.exportsMap.has(sym))) {
+          let symSet = symbolImportsMap.get(resolved.target);
+          if (!symSet) {
+            symSet = new Set();
+            symbolImportsMap.set(resolved.target, symSet);
+          }
+          for (const sym of namedSymbols) symSet.add(sym);
+          return;
+        }
       }
       relativeImports.add(resolved.target);
     };
@@ -2049,6 +2363,10 @@ function createTestHasher(rawRootDir) {
 
     const analysis = {
       relativeImports: [...relativeImports],
+      symbolImports: [...symbolImportsMap.entries()].map(([target, syms]) => ({
+        target,
+        symbols: [...syms].sort(),
+      })),
       workspaceImports: [...workspaceImports].sort(),
       workspaceManifests: [...workspaceManifests].sort(),
       repoAssetFiles: [...repoAssetFiles].sort(),
@@ -2081,6 +2399,7 @@ function createTestHasher(rawRootDir) {
       ? new Set(ignoreOpaqueFiles.map((file) => toPosix(file)))
       : null;
     const visited = new Set();
+    const visitedSymbols = new Map();
     const queue = [absEntry];
     const workspacePkgs = new Set();
     const workspaceManifests = new Set();
@@ -2115,6 +2434,18 @@ function createTestHasher(rawRootDir) {
       }
       for (const relTarget of analysis.relativeImports) {
         if (!visited.has(relTarget)) queue.push(relTarget);
+      }
+      for (const symImp of analysis.symbolImports ?? []) {
+        if (visited.has(symImp.target)) continue;
+        const targetOwnerDir = owningPackageDir(symImp.target);
+        const targetOwnerMeta = targetOwnerDir ? workspaceByDir.get(targetOwnerDir) : null;
+        if (targetOwnerMeta) workspaceManifests.add(targetOwnerMeta.name);
+        let symSet = visitedSymbols.get(symImp.target);
+        if (!symSet) {
+          symSet = new Set();
+          visitedSymbols.set(symImp.target, symSet);
+        }
+        for (const sym of symImp.symbols) symSet.add(sym);
       }
       for (const pkg of analysis.workspaceImports) workspacePkgs.add(pkg);
       for (const pkg of analysis.workspaceManifests) workspaceManifests.add(pkg);
@@ -2177,6 +2508,33 @@ function createTestHasher(rawRootDir) {
     const sortedVisited = [...visited].sort();
     for (const file of sortedVisited) {
       parts.push(filePart(file));
+    }
+
+    const sortedSymbolFiles = [...visitedSymbols.keys()]
+      .filter((file) => !visited.has(file))
+      .sort();
+    for (const file of sortedSymbolFiles) {
+      const pureGen = analyzePureGeneratedModule(file);
+      if (!pureGen) {
+        parts.push(filePart(file));
+        continue;
+      }
+      const rel = relPosix(file);
+      let allHashed = true;
+      const symParts = [];
+      for (const sym of [...visitedSymbols.get(file)].sort()) {
+        const digest = pureGen.hashExport(sym);
+        if (!digest) {
+          allHashed = false;
+          break;
+        }
+        symParts.push(`sym:${rel}#${sym}=${digest}`);
+      }
+      if (allHashed) {
+        for (const sp of symParts) parts.push(sp);
+      } else {
+        parts.push(filePart(file));
+      }
     }
 
     if (needsFullHub) {
