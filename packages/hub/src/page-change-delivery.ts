@@ -1,4 +1,9 @@
 import { wakeRestingAgentsForBlockChange } from "./unified-block-wake";
+import {
+  createDocumentWorkDispatcher,
+  planDocumentWork,
+  type DocumentWorkEvent,
+} from "./document-work-dispatch";
 import { PostgresPageRepository, type PagePrincipal } from "@xmatrix/db";
 import {
   addressesInstance,
@@ -199,31 +204,30 @@ export function pageEditConversationWakePolicy(input: {
   readonly allowRestingWake: boolean;
   readonly deliverPassiveUpdateToLive: boolean;
 } {
-  if (input.actorKind !== "user") {
-    return {
-      wakeLiveUnmentioned: false,
-      allowRestingWake: false,
-      deliverPassiveUpdateToLive: true,
-    };
-  }
-  if (input.hasExplicitSourceFlows) {
-    if (input.isSourceFlow) {
-      return {
-        wakeLiveUnmentioned: !input.hasAddedSummons,
-        allowRestingWake: true,
-        deliverPassiveUpdateToLive: true,
-      };
-    }
-    return {
-      wakeLiveUnmentioned: false,
-      allowRestingWake: input.hasExplicitMentionOrBroadcast,
-      deliverPassiveUpdateToLive: true,
-    };
-  }
+  const unmentionedPlan = planDocumentWork({
+    surface: "page_edit",
+    actorKind: input.actorKind,
+    hasBroadcast: false,
+    hasExactTarget: false,
+    hasNewSummon: input.hasAddedSummons,
+    hasExplicitSourceFlows: input.hasExplicitSourceFlows,
+    isSourceFlow: input.isSourceFlow,
+  });
+  const effectivePlan = planDocumentWork({
+    surface: "page_edit",
+    actorKind: input.actorKind,
+    hasBroadcast: input.hasExplicitMentionOrBroadcast,
+    hasExactTarget: false,
+    hasNewSummon: input.hasAddedSummons,
+    hasExplicitSourceFlows: input.hasExplicitSourceFlows,
+    isSourceFlow: input.isSourceFlow,
+  });
   return {
-    wakeLiveUnmentioned: !input.hasAddedSummons,
-    allowRestingWake: input.hasExplicitMentionOrBroadcast,
-    deliverPassiveUpdateToLive: true,
+    wakeLiveUnmentioned: unmentionedPlan.liveAudience === "all_eligible",
+    allowRestingWake:
+      effectivePlan.restingAudience !== "none" ||
+      (input.actorKind === "user" && input.hasExplicitSourceFlows && input.isSourceFlow),
+    deliverPassiveUpdateToLive: effectivePlan.deliverPassiveLive,
   };
 }
 
@@ -343,8 +347,6 @@ export async function deliverPageEditToLinkedAgents(
   ];
   const sourceSet = new Set(normalizedSourceIds);
   const hasExplicitSourceFlows = normalizedSourceIds.length > 0;
-  const hasExplicitMentionOrBroadcast =
-    analysis.addedBroadcastMention || analysis.addedExactMentions.length > 0;
 
   let linkedConversationIds: string[] = [];
   try {
@@ -405,10 +407,10 @@ export async function deliverPageEditToLinkedAgents(
         actorKind: input.principal.kind,
         hasExplicitSourceFlows,
         isSourceFlow: sourceSet.has(conversationId),
-        hasExplicitMentionOrBroadcast,
+        hasExplicitMentionOrBroadcast:
+          analysis.addedBroadcastMention || analysis.addedExactMentions.length > 0,
         hasAddedSummons: analysis.addedSummons.length > 0,
       });
-
       const liveInstances = presence.instanceRecords.filter(
         (record) =>
           record.status !== "offline" &&
@@ -417,36 +419,37 @@ export async function deliverPageEditToLinkedAgents(
       );
 
       let convNotified = false;
-
-      if (liveInstances.length > 0 && audience && audience.instanceOwnerUserIds.length > 0) {
-        const wakeIds: string[] = [];
-        let wakeAll = false;
-        if (analysis.addedBroadcastMention) {
-          wakeAll = true;
-        } else if (exactMentionText) {
-          for (const record of liveInstances) {
-            if (
-              addressesInstance(exactMentionText, {
-                names: [record.agentName, record.registrationPresentation?.displayName],
-                ordinal: record.channelInstanceId,
-              })
-            ) {
-              wakeIds.push(record.id);
-            }
+      const dispatchConversation = createDocumentWorkDispatcher<
+        DocumentWorkEvent & { readonly surface: "page_edit" }
+      >({
+        deliverLive: async (_event, plan) => {
+          if (liveInstances.length === 0 || !audience || audience.instanceOwnerUserIds.length === 0) {
+            return [];
           }
-        } else if (wakePolicy.wakeLiveUnmentioned) {
-          wakeAll = true;
-        }
+          const wakeAll = plan.liveAudience === "all_eligible";
+          const wakeIds = plan.liveAudience === "targeted_only"
+            ? liveInstances
+                .filter((record) =>
+                  Boolean(exactMentionText) &&
+                  addressesInstance(exactMentionText, {
+                    names: [record.agentName, record.registrationPresentation?.displayName],
+                    ordinal: record.channelInstanceId,
+                  }),
+                )
+                .map((record) => record.id)
+            : [];
 
-        // Live WebSocket co-writers already receive real-time PageCoWriter turns when edits
-        // arrive over the page socket; HTTP/Flow embedded edits still wake the Flow's live Agent.
-        const skipForLiveCoWriter =
-          input.fromLiveSocket === true &&
-          connectedCoWriters.has(conversationId) &&
-          !analysis.addedBroadcastMention &&
-          wakeIds.length === 0;
+          // Live WebSocket co-writers already receive real-time PageCoWriter turns when edits
+          // arrive over the page socket; HTTP/Flow embedded edits still wake the Flow's live Agent.
+          const skipForLiveCoWriter =
+            input.fromLiveSocket === true &&
+            connectedCoWriters.has(conversationId) &&
+            !analysis.addedBroadcastMention &&
+            wakeIds.length === 0;
 
-        if (!skipForLiveCoWriter && (wakeAll || wakeIds.length > 0 || wakePolicy.deliverPassiveUpdateToLive)) {
+          if (skipForLiveCoWriter || (!wakeAll && wakeIds.length === 0 && !wakePolicy.deliverPassiveUpdateToLive)) {
+            return [];
+          }
           const delivery = await deliverChannelMessage(
             env,
             {
@@ -483,34 +486,38 @@ export async function deliverPageEditToLinkedAgents(
             { scope },
           ).catch(() => undefined);
 
-          if (delivery) {
-            convNotified = true;
-            for (const id of delivery.wokenInstanceIds) {
-              wokenInstanceIds.add(id);
-            }
-          }
-        }
-      }
-
-      // Mirror Channel edit wake semantics strictly within the allowed wake scope:
-      // only wake resting (sleeping/interrupted) Agent Instance(s) for the originating Flow
-      // (or on explicit `@mention`/`@all`), never waking unrelated historical linked Flows.
-      if (wakePolicy.allowRestingWake) {
-        const restingPlan = selectPageEditRestingWakePlan(analysis, presence.instanceRecords);
-        if (restingPlan.mode !== "none") {
+          if (!delivery) return [];
+          convNotified = true;
+          return delivery.wokenInstanceIds;
+        },
+        wakeResting: async (_event, _plan, liveDeliveredIds) => {
+          if (!wakePolicy.allowRestingWake) return [];
+          const restingPlan = selectPageEditRestingWakePlan(analysis, presence.instanceRecords);
+          if (restingPlan.mode === "none") return [];
           const restingWokenIds = await wakeRestingAgentsForBlockChange(env, {
             channelId: conversationId,
             messageId: `page-update:${input.pageId}`,
             entityVersion: Math.max(2, input.revision),
             body: updateBody,
             plan: restingPlan,
+            wokenLiveInstanceIds: liveDeliveredIds,
           });
-          if (restingWokenIds.length > 0) {
-            convNotified = true;
-            for (const id of restingWokenIds) wokenInstanceIds.add(id);
-          }
-        }
-      }
+          if (restingWokenIds.length > 0) convNotified = true;
+          return restingWokenIds;
+        },
+      });
+
+      const dispatched = await dispatchConversation({
+        surface: "page_edit",
+        actorKind: input.principal.kind,
+        hasBroadcast: analysis.addedBroadcastMention,
+        hasExactTarget: analysis.addedExactMentions.length > 0,
+        hasNewSummon: analysis.addedSummons.length > 0,
+        hasExplicitSourceFlows,
+        isSourceFlow: sourceSet.has(conversationId),
+      });
+      for (const id of dispatched.liveDeliveredIds) wokenInstanceIds.add(id);
+      for (const id of dispatched.restingWokenIds) wokenInstanceIds.add(id);
 
       if (convNotified) {
         notifiedConversations += 1;

@@ -149,6 +149,41 @@ export function scanLiveDocumentBoundaries(repoRoot) {
       mustContain: "\"agent_inbox\"",
       reason: "`agent_inbox` must stay registered in online Space shard movement tables",
     },
+    {
+      file: "packages/hub/src/document-work-dispatch.ts",
+      mustContain: "planDocumentWorkDelivery(",
+      reason: "Unified Hub document work dispatcher must delegate routing to the Z3-proved `planDocumentWorkDelivery` core",
+    },
+    {
+      file: "packages/hub/src/document-work-dispatch.ts",
+      mustContain: "decideTargetedDeliveryOutcome(",
+      reason: "Unified targeted delivery fallback combinator must enforce Z3-proved exclusivity via `decideTargetedDeliveryOutcome`",
+    },
+    {
+      file: "packages/hub/src/page-change-delivery.ts",
+      mustContain: "planDocumentWork(",
+      reason: "Page edit wake policy must flow through the unified Z3-backed `planDocumentWork` core",
+    },
+    {
+      file: "packages/hub/src/space-dream.ts",
+      mustContain: "withTargetedDeliveryFallback",
+      reason: "Memory Dream live-instance reuse must enforce targeted delivery exclusivity via `withTargetedDeliveryFallback`",
+    },
+    {
+      file: "packages/hub/src/registration-launch-dispatch.ts",
+      mustContain: "withTargetedDeliveryFallback",
+      reason: "`@target?` / `reuse:idle` live reuse must enforce targeted delivery exclusivity via `withTargetedDeliveryFallback`",
+    },
+    {
+      file: "packages/hub/src/channel-messages.ts",
+      mustContain: "receiptVerified",
+      reason: "`deliverTargetedAgentWorkMessage` must report explicit `receiptVerified` so unparsed/failed runtime receipts are never treated as confirmed socket absence",
+    },
+    {
+      file: "apps/web/src/components/dashboard/mention-directory.ts",
+      mustContain: "resolveMentionAddressPolicy(",
+      reason: "Web MentionDirectory resolver must delegate multi-instance conflict immunity to Z3-proved `resolveMentionAddressPolicy`",
+    },
   ];
   for (const { file, mustContain, reason } of requiredBindings) {
     const code = readCode(file);

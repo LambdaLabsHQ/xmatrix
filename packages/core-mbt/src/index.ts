@@ -11,6 +11,7 @@ export * from "./cursor-layout.js";
 export * from "./daemon-and-tombstone.js";
 export * from "./desktop-updater.js";
 export * from "./document-flush.js";
+export * from "./document-work.js";
 export * from "./eval-trace-and-model.js";
 export * from "./github-pr-fact.js";
 export * from "./live-block-draft.js";
