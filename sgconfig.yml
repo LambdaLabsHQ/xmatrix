@@ -1,0 +1,4 @@
+ruleDirs:
+  - guardrails/ast-grep/rules
+testConfigs:
+  - testDir: guardrails/ast-grep/rule-tests

@@ -1,0 +1,5 @@
+id: no-process-exit-in-packages
+valid:
+  - 'throw new Error("fatal");'
+invalid:
+  - 'process.exit(1);'
