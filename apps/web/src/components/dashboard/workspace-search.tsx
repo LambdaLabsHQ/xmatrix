@@ -540,7 +540,7 @@ export const WorkspaceSearchDialog = memo(function WorkspaceSearchDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [agents, channels, currentChannel, filters, messages.more, pending, rankedRows, rerankReading, searchText, space, spaceId, userId]);
 
-  const rows = sections.flatMap((section) => section.rows);
+  const rows = useMemo(() => sections.flatMap((section) => section.rows), [sections]);
   useEffect(() => {
     if (!open || !onWarmChannels || rows.length === 0) return;
     const seen = new Set<string>();
@@ -558,7 +558,8 @@ export const WorkspaceSearchDialog = memo(function WorkspaceSearchDialog({
         if (targets.length >= 16) break;
       }
     }
-    if (targets.length > 0) onWarmChannels(targets);
+    onWarmChannels(targets);
+    return () => onWarmChannels([]);
   }, [channelById, onWarmChannels, open, rows]);
   useLayoutEffect(() => {
     scrollActiveCommandResultIntoView(rowRefs.current[activeIndex]);

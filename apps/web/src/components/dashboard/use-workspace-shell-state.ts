@@ -1749,7 +1749,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     else prewarmTimelineHandlerRef.current?.(channelId, held.messages);
   }, [historyBook, onChannelSwitchMessages, scheduleProductTailCachePersist]);
 
-  const { warmChannels } = useChannelHistoryWarmup({
+  const { warmChannels, warmSearchResults } = useChannelHistoryWarmup({
     historyPreloadRef,
     historyPreloadKey,
     token,
@@ -2989,7 +2989,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     applyChannelHistory,
     preloadChannelHistory,
     noteChannelSwitchIntent,
-    warmChannels,
+    warmChannels, warmSearchResults,
     noteAuthoritativeHistoryHead,
     getAuthoritativeHistoryHead,
     selectedChannelCreating,
