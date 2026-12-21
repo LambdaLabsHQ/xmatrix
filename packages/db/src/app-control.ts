@@ -491,15 +491,25 @@ export class PostgresAppRepository {
     const limit = Number(input.limit);
     return this.read({ requestId: text(input.requestId, "requestId", 200),
       operation: "app.executions.list" }, async (tx) => {
-      await requireSpace(tx, text(input.spaceId, "spaceId", 300),
-        text(input.actorUserId, "actorUserId", 300), false);
+      const spaceId = text(input.spaceId, "spaceId", 300);
+      const actorUserId = text(input.actorUserId, "actorUserId", 300);
+      await requireSpace(tx, spaceId, actorUserId, false);
       if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) throw new AppControlError(
         "invalid_app_request", 400, "limit is invalid");
-      const rows = await tx.query<QueryResultRow>({ name: "app_executions_list_v1", text: `SELECT *
-        FROM data.app_connector_executions WHERE space_id=$1
-          AND ($2::timestamptz IS NULL OR (created_at,execution_id)<($2,$3))
-        ORDER BY created_at DESC,execution_id DESC LIMIT $4`, values: [input.spaceId,
-        after?.[0] ?? null, after?.[1] ?? null, limit + 1], maxRows: limit + 1 });
+      const channelPredicate = channelCapabilityPredicate({
+        capability: "app_history_read",
+        channelAlias: "c",
+        principalKindSql: "'user'",
+        principalIdSql: "$5::text",
+      });
+      const rows = await tx.query<QueryResultRow>({ name: "app_executions_list_v2", text: `SELECT e.*
+        FROM data.app_connector_executions e
+        JOIN data.channels c ON c.space_id=e.space_id AND c.channel_id=e.channel_id
+        WHERE e.space_id=$1
+          AND (${channelPredicate})
+          AND ($2::timestamptz IS NULL OR (e.created_at,e.execution_id)<($2,$3))
+        ORDER BY e.created_at DESC,e.execution_id DESC LIMIT $4`, values: [spaceId,
+        after?.[0] ?? null, after?.[1] ?? null, limit + 1, actorUserId], maxRows: limit + 1 });
       const page = rows.slice(0, limit);
       return { executions: page.map(execution), cursor: rows.length > limit && page.at(-1)
         ? JSON.stringify([iso(page.at(-1)!.created_at as string | Date),
@@ -511,14 +521,17 @@ export class PostgresAppRepository {
   async executionRetry(input: { requestId: string; spaceId: string; executionId: string; actorUserId: string }) {
     return this.read({ requestId: text(input.requestId, "requestId", 200),
       operation: "app.executions.retry" }, async (tx) => {
+      const spaceId = text(input.spaceId, "spaceId", 300);
+      const actorUserId = text(input.actorUserId, "actorUserId", 300);
       // Running a read is using the Space's apps, which a participant or viewer may not.
-      await requireSpace(tx, text(input.spaceId, "spaceId", 300), text(input.actorUserId, "actorUserId", 300), false, true);
+      await requireSpace(tx, spaceId, actorUserId, false, true);
       const rows = await tx.query<QueryResultRow>({ name: "app_execution_retry_v1", text: `SELECT
         channel_id,requested_by,retry_command,result_visibility FROM data.app_connector_executions
         WHERE space_id=$1 AND execution_id=$2 LIMIT 1`,
-      values: [input.spaceId, text(input.executionId, "executionId", 300)], maxRows: 1 });
+      values: [spaceId, text(input.executionId, "executionId", 300)], maxRows: 1 });
       const row = rows[0];
       if (!row) throw new AppControlError("execution_not_found", 404, "App execution not found");
+      await appChannelCapability(tx, String(row.channel_id), { kind: "user", id: actorUserId }, "app_history_read");
       return { channelId: String(row.channel_id), requestedBy: String(row.requested_by),
         ...(row.retry_command && row.result_visibility ? { command: String(row.retry_command),
           visibility: row.result_visibility === "private" ? "private" as const : "public" as const } : {}) };

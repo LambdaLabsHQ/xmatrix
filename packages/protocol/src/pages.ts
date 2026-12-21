@@ -21,6 +21,8 @@ export interface PageSummary {
   title: string;
   position: string;
   accessMode: "open" | "restricted";
+  /** True when this page itself or any ancestor in its tree is restricted (`!openToAll`). */
+  effectivelyRestricted?: boolean;
   headRevision: number;
   agentSuggestOnly: boolean;
   canEdit: boolean;

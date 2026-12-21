@@ -305,9 +305,11 @@ export async function nornRequestView(env: Env, input: { spaceId: string; reques
   const found = await readNornRequest(database(env), { requestId: crypto.randomUUID(), ...input });
   const request = found?.request as LedgerRequest | null | undefined;
   if (!found || !request) return undefined;
+  // `Actions.read` runs in private mode (norn-actions.ts): never expose raw private payloads in request views.
+  const omitPrivateReadReply = Boolean(request.action && request.verb === "read" && request.reply?.tag === "Answered");
   return { ref: input.requestRef, channelId: found.channelId, deliveryMessageId: found.deliveryMessageId, ...nornRequestWords(request),
     state: request.reply === null ? "open" : OUTCOMES[request.reply.tag],
-    reply: request.reply === null ? null : request.reply.tag === "Answered" ? answerText(request.reply.value)
+    reply: request.reply === null || omitPrivateReadReply ? null : request.reply.tag === "Answered" ? answerText(request.reply.value)
       : "reason" in request.reply ? request.reply.reason : null,
     ...(found.delegatedByReader ? { yoursToTakeBack: true } : {}) };
 }

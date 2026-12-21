@@ -860,7 +860,9 @@ export class PostgresPageRepositoryCore {
   protected summary(row: TreeRow): PageSummary {
     return {
       pageId: row.page_id, parentPageId: row.parent_page_id, title: resolvedPageTitle(row.title), position: row.position,
-      accessMode: row.access_mode, headRevision: Number(row.head_revision),
+      accessMode: row.access_mode,
+      effectivelyRestricted: !row.openToAll,
+      headRevision: Number(row.head_revision),
       agentSuggestOnly: row.agent_suggest_only,
       canEdit: row.canEdit,
       updatedAt: iso(row.updated_at),
