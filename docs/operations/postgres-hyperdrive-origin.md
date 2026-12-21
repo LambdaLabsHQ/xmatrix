@@ -22,13 +22,19 @@ release's `verify-config` step checks the rendered bindings without changing
 the pools.
 
 [Hyperdrive's limits are soft](https://developers.cloudflare.com/hyperdrive/configuration/tune-connection-pool/).
-On 2026-12-21, with targets of 20 and 5, the primary held 38 connections
-(37 idle). Shard 1 held 6 and the provider held 3. That filled all 47 ordinary
-slots and new connections failed with `53300`. After lowering the primary
-target to 10, one snapshot showed 29 + 5 + 3 = 37 connections. Actual counts
-vary with traffic and pool distribution. A previous target of 8 left just
-one connection in each of several pools, making requests wait behind a
-single slow transaction.
+On 2026-12-21, with targets of 20 and 5 directly on `:5432`, the primary held
+38 connections (37 idle). Shard 1 held 6 and the provider held 3. That filled
+all 47 ordinary slots and new connections failed with `53300`. After lowering
+the primary target to 10, one snapshot showed 29 + 5 + 3 = 37 connections.
+At `2026-12-21T21:06Z` both production Hyperdrive configurations were switched
+to PlanetScale's built-in PgBouncer port (`:6432`, transaction pooling) while
+schema migrations and direct read-only inspection remain on `:5432`. With
+PgBouncer multiplexing Hyperdrive's idle edge connections onto local origin
+backends (`client_addr` local), steady-state origin backends dropped to ~9–10
+on primary and 0 on idle shard 1 with zero `53300`/`08006`/`08P01` errors
+across the next 96 minutes (68,895 sessions). Actual counts vary with traffic
+and pool distribution. A previous target of 8 left just one connection in each
+of several pools, making requests wait behind a single slow transaction.
 
 After a provider restart, check `max_connections` and reserved slots. After
 a pool change, check both connection use and [waiting clients](#watching-the-pool)
@@ -121,9 +127,12 @@ the blocker's `op:<operation>`, state, wait type and age to identify which
 command held the scope. The scope preserves Machine epoch and command ordering;
 an answered `55P03` is not a lost response and does not authorize replay.
 
-Hyperdrive pools in transaction mode. Session state does not survive between
-transactions: use transaction-local settings (`set_config(..., true)` or
-`SET LOCAL`). The Better Auth adapter does not `SET search_path`. Its tables
+Hyperdrive and PlanetScale PgBouncer (`:6432`) both pool in transaction mode.
+Session state does not survive between transactions: use transaction-local
+settings (`set_config(..., true)` or `SET LOCAL`), and do not pass
+`statement_timeout` as a libpq startup parameter (PlanetScale PgBouncer rejects
+it with `08P01`; use driver `query_timeout` plus transaction-local `set_config`).
+The Better Auth adapter does not `SET search_path`. Its tables
 are `control.auth_*` (`packages/hub/src/auth-postgres-models.ts`), and the
 origin role cannot take `ALTER ROLE ... SET`. Transaction-scoped advisory
 locks (`pg_advisory_xact_lock`) work, but Hyperdrive documents them as
