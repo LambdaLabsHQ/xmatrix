@@ -1,7 +1,7 @@
 import { PageAssistantOutputReceiver, parsePageAssistantOutput } from "./page-assistant-output";
 import { PAGE_OUTPUT_LIFETIME_MS, type PageOutputReceipt } from "./page-output-receipts";
 import type { PageSessionPrincipal } from "./page-session";
-import { pageSessionId } from "./page-session-id";
+import { pageSessionStub } from "./page-session-client";
 import type { Env } from "./types";
 import { sha256Hex } from "@xmatrix/protocol";
 import { domainFailure, failureResponse, ServiceUnavailable } from "./error-contract";
@@ -33,9 +33,8 @@ export async function receivePageAssistantOutput(request: Request, env: Env, sto
         return records.size < 1024 && [...records.keys()].filter((key) => key.startsWith(prefix)).length < 128;
       },
       write: async (pageId, write) => {
-        const namespace = env.RELAY_PAGE_SESSION;
-        if (!namespace) throw new Error("Page output service is unavailable");
-        const response = await namespace.get(namespace.idFromName(pageSessionId(body.spaceId, pageId)))
+        if (!env.RELAY_PAGE_SESSION) throw new Error("Page output service is unavailable");
+        const response = await pageSessionStub(env, body.spaceId, pageId)
           .fetch(new Request("https://page-session/internal/output", { method: "POST",
             headers: { "content-type": "application/json" }, body: JSON.stringify({ spaceId: body.spaceId,
               pageId, principal: body.principal, write }) }));

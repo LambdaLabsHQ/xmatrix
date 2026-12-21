@@ -2465,6 +2465,7 @@ export async function postgresMessageMutation(
               updateError.reason,
               {
                 ...updateError.details,
+                currentEntityVersion: Number(candidate.entityVersion),
                 currentBody: bundle.body,
                 rejectedIncomingBody: incomingBody,
               },

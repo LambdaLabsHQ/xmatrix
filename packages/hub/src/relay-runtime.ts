@@ -888,6 +888,7 @@ export class RelayRuntimeLive extends DurableObject<Env> {
   async alarm(): Promise<void> {
     return this.asCell("alarm", async () => {
       this.settleSilentMachineDaemons();
+      await this.productAdapter?.drainSilentMachineDaemonEvictions();
     });
   }
 
