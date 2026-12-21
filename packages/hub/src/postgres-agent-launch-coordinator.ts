@@ -95,7 +95,7 @@ export async function channelsWithWork(database: AuthorityDatabase, shardId: str
   afterChannelId: string, limit: number): Promise<string[]> {
   return database.transaction({ requestId: `agent-launch:channels-with-work:${shardId}`,
     operation: "launch.coordinator.channels-with-work", statement: "single_read" }, async (tx) =>
-    (await tx.query<{ channel_id: string }>({ name: "agent_launch_channels_with_work_v8", text: `SELECT channel_id FROM (
+    (await tx.query<{ channel_id: string }>({ name: "agent_launch_channels_with_work_v9", text: `SELECT channel_id FROM (
         SELECT launch.channel_id FROM data.agent_launches launch
           WHERE ${ACTIVE_LAUNCH_SQL} AND ${CLAIMABLE_LAUNCH_SQL.replace("$3", "$1")}
         UNION SELECT intent.channel_id FROM data.agent_reborn_intents intent
@@ -112,12 +112,18 @@ export async function channelsWithWork(database: AuthorityDatabase, shardId: str
         UNION ${CHANNEL_ABOUT_CHANNELS_WITH_WORK_SQL}
         UNION SELECT prep.channel_id FROM data.registration_launch_intents prep
           WHERE prep.state='preparing' OR (prep.state='aborted' AND prep.cancellation_completed=FALSE)
-        UNION SELECT run.channel_id FROM data.run_agent_registrations b JOIN data.runs run ON run.run_id=b.run_id AND run.owner_user_id=b.owner_user_id
-          JOIN data.channels c ON c.channel_id=run.channel_id AND c.space_id=b.space_id
-          WHERE run.status IN (${TERMINAL_RUN_STATUS_SQL})
-            AND (EXISTS (SELECT 1 FROM data.instances i WHERE i.run_id=run.run_id AND i.channel_id=run.channel_id)
-              OR EXISTS (SELECT 1 FROM data.agent_launches l WHERE l.run_id=run.run_id AND l.channel_id=run.channel_id))
-            AND NOT EXISTS (SELECT 1 FROM data.registration_stop_intents s WHERE s.run_id=run.run_id)
+        UNION SELECT u.channel_id FROM (
+            SELECT run.run_id, run.channel_id, b.space_id
+            FROM data.runs run
+            JOIN data.run_agent_registrations b ON b.run_id=run.run_id AND b.owner_user_id=run.owner_user_id
+            WHERE run.status IN (${TERMINAL_RUN_STATUS_SQL})
+              AND NOT EXISTS (SELECT 1 FROM data.registration_stop_intents s WHERE s.run_id=run.run_id)
+            OFFSET 0
+          ) u
+          JOIN data.channels c ON c.channel_id=u.channel_id AND c.space_id=u.space_id
+          LEFT JOIN data.instances i ON i.run_id=u.run_id AND i.channel_id=u.channel_id
+          LEFT JOIN data.agent_launches l ON l.run_id=u.run_id AND l.channel_id=u.channel_id
+          WHERE i.run_id IS NOT NULL OR l.run_id IS NOT NULL
       ) work WHERE channel_id>$2 ORDER BY channel_id LIMIT $3`,
       values: [shardId, afterChannelId, limit], maxRows: limit })).map(row => String(row.channel_id)));
 }
@@ -143,7 +149,7 @@ export async function nextChannelStepDue(database: AuthorityDatabase, shardId: s
     operation: "launch.coordinator.next-due", statement: "single_read" }, async (tx) => {
     const rows = await tx.query<Record<"launch_due" | "reborn_due" | "report_due" | "preparation_due" | "stop_due"
       | "retry_due" | "quota_due" | "idle_sleep_due" | "summon_due" | "norn_due" | "about_due", string | Date | null>>({
-      name: "agent_launch_channel_step_due_v8",
+      name: "agent_launch_channel_step_due_v9",
       text: `SELECT LEAST(
         (SELECT MIN(${attemptAt("launch")}) FROM data.agent_launches launch
           WHERE launch.channel_id=$1 AND ${ACTIVE_LAUNCH_SQL} AND ${CLAIMABLE_LAUNCH_SQL.replace("$3", "$2")}),
@@ -168,12 +174,17 @@ export async function nextChannelStepDue(database: AuthorityDatabase, shardId: s
             AND NOT EXISTS (SELECT 1 FROM data.runs run WHERE run.run_id=prep.run_id))) AS preparation_due,
         LEAST((SELECT MIN(${attemptAt("stop")}) FROM data.registration_stop_intents stop
           WHERE stop.channel_id=$1 AND stop.state='pending'),
-        (SELECT MIN(run.updated_at) FROM data.run_agent_registrations b JOIN data.runs run ON run.run_id=b.run_id AND run.owner_user_id=b.owner_user_id
-          JOIN data.channels c ON c.channel_id=run.channel_id AND c.space_id=b.space_id
-          WHERE run.channel_id=$1 AND run.status IN (${TERMINAL_RUN_STATUS_SQL})
-            AND (EXISTS (SELECT 1 FROM data.instances i WHERE i.run_id=run.run_id AND i.channel_id=run.channel_id)
-              OR EXISTS (SELECT 1 FROM data.agent_launches l WHERE l.run_id=run.run_id AND l.channel_id=run.channel_id))
-            AND NOT EXISTS (SELECT 1 FROM data.registration_stop_intents s WHERE s.run_id=run.run_id))) AS stop_due,
+        (SELECT MIN(u.updated_at) FROM (
+            SELECT run.run_id, run.channel_id, run.owner_user_id, run.updated_at
+            FROM data.runs run
+            WHERE run.channel_id=$1 AND run.status IN (${TERMINAL_RUN_STATUS_SQL})
+              AND NOT EXISTS (SELECT 1 FROM data.registration_stop_intents s WHERE s.run_id=run.run_id)
+            OFFSET 0
+          ) u
+          JOIN data.run_agent_registrations b ON b.run_id=u.run_id AND b.owner_user_id=u.owner_user_id
+          JOIN data.channels c ON c.channel_id=u.channel_id AND c.space_id=b.space_id
+          WHERE EXISTS (SELECT 1 FROM data.instances i WHERE i.run_id=u.run_id AND i.channel_id=$1)
+            OR EXISTS (SELECT 1 FROM data.agent_launches l WHERE l.run_id=u.run_id AND l.channel_id=$1))) AS stop_due,
         (SELECT MIN(capacity_retry_at) FROM data.runs WHERE channel_id=$1 AND capacity_retry_at IS NOT NULL) AS retry_due,
         (SELECT MIN(next_check_at) FROM data.agent_quota_retries WHERE channel_id=$1 AND next_check_at IS NOT NULL) AS quota_due,
         (SELECT MIN(idle_sleep_at) FROM data.runs WHERE channel_id=$1 AND idle_sleep_at IS NOT NULL) AS idle_sleep_due,

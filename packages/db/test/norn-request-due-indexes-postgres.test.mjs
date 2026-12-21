@@ -8,6 +8,8 @@ integration("Norn due checks and abandonment probes use channel and instance ind
     // Seed production-scale background programs, requests, and executions across
     // unrelated channels/instances so any Seq Scan fallback walks thousands of rows.
     await f.client.query(`
+      INSERT INTO data.space_members (space_id, user_id, role, version, created_at, updated_at)
+      VALUES ('sp-1', 'u-1', 'owner', 1, now(), now()) ON CONFLICT DO NOTHING;
       INSERT INTO data.norn_programs (
         space_id, program_id, channel_id, page_id, page_name,
         author_kind, author_id, authority_user_id, source, state, waits_json, ledger_json, created_at, updated_at
@@ -28,6 +30,8 @@ integration("Norn due checks and abandonment probes use channel and instance ind
     // Add 4 tiny unrelated Spaces matching production skew (n_distinct=5, >99% in sp-1)
     // so generic plans would BitmapAnd norn_requests_space_id_request_ref_key without 0327.
     await f.client.query(`
+      INSERT INTO data.space_members (space_id, user_id, role, version, created_at, updated_at)
+      VALUES ('sp-1', 'u-1', 'owner', 1, now(), now()) ON CONFLICT DO NOTHING;
       INSERT INTO data.norn_programs (
         space_id, program_id, channel_id, author_kind, author_id, authority_user_id,
         source, state, ledger_json, created_at, updated_at
@@ -46,6 +50,8 @@ integration("Norn due checks and abandonment probes use channel and instance ind
       FROM generate_series(1, 4) s
     `);
     await f.client.query(`
+      INSERT INTO data.space_members (space_id, user_id, role, version, created_at, updated_at)
+      VALUES ('sp-1', 'u-1', 'owner', 1, now(), now()) ON CONFLICT DO NOTHING;
       INSERT INTO data.norn_programs (
         space_id, program_id, channel_id, page_id, page_name,
         author_kind, author_id, authority_user_id, source, state, waits_json, ledger_json, created_at, updated_at
@@ -248,6 +254,116 @@ integration("Norn due checks and abandonment probes use channel and instance ind
         `${mode}: agent message span probe must not BitmapAnd history/admin indexes (found ${JSON.stringify([...spanIndexes])})`,
       );
     }
+  } finally {
+    await f.close();
+  }
+});
+
+integration("instanceStays avoids evaluating requestInstance on superseded historical NULL-instance rows and preserves ties", async () => {
+  const f = await isolatedPostgres("norn_stays_tie");
+  try {
+    const tieSettled = new Date(Date.now() - 60_000).toISOString();
+    const olderSettled = new Date(Date.now() - 120_000).toISOString();
+    // Build a ledger where all 100 historical requests plus the 2 tied newest requests ended by holder.
+    const ledgerRequests = {};
+    for (let g = 1; g <= 100; g++) {
+      ledgerRequests[`req-hist-${g}`] = { reply: { tag: "Answered" } };
+    }
+    ledgerRequests["req-tie-a"] = { reply: { tag: "Answered" } };
+    ledgerRequests["req-tie-b"] = { reply: { tag: "Answered" } };
+    ledgerRequests["req-release-me"] = { reply: { tag: "Answered" } };
+
+    await f.client.query(`
+      INSERT INTO data.space_members (space_id, user_id, role, version, created_at, updated_at)
+      VALUES ('sp-1', 'u-1', 'owner', 1, now(), now()) ON CONFLICT DO NOTHING
+    `);
+    await f.client.query(`
+      INSERT INTO data.norn_programs (
+        space_id, program_id, channel_id, page_id, page_name,
+        author_kind, author_id, authority_user_id, source, state, ledger_json, created_at, updated_at
+      )
+      VALUES (
+        'sp-1', 'prog-hist', 'ch-hist', 'page-hist', 'patrol',
+        'user', 'u-1', 'u-1', 'run(@auto, "x")', 'running', $1::jsonb,
+        now() - interval '2 days', now()
+      )
+    `, [JSON.stringify({ requests: ledgerRequests })]);
+
+    // 100 historical settled requests with instance_id IS NULL
+    await f.client.query(`
+      INSERT INTO data.norn_requests (
+        space_id, program_id, request_id, request_ref, channel_id, epoch, holder,
+        delivery_message_id, instance_id, delivered_at, settled_at, released_at, created_at
+      )
+      SELECT 'sp-1', 'prog-hist', 'req-hist-' || g, 'ref-hist-' || g, 'ch-hist', 1, '@auto',
+        'norn:ref-hist-' || g || ':1', NULL,
+        now() - ((200 + g) || ' minutes')::interval,
+        now() - ((190 + g) || ' minutes')::interval,
+        now() - ((189 + g) || ' minutes')::interval,
+        now() - ((200 + g) || ' minutes')::interval
+      FROM generate_series(1, 100) g
+    `);
+    await f.client.query(`
+      INSERT INTO data.agent_launches (
+        launch_id, space_id, channel_id, trigger_id, launch_kind, owner_user_id, run_id,
+        instance_id, execution_key, control_id, machine_id, state, spawn_payload_json,
+        attempt, next_attempt_at, retryable, daemon_offline, version, created_at, updated_at
+      )
+      SELECT 'launch-hist-' || g, 'sp-1', 'ch-hist', 'norn:ref-hist-' || g || ':1', 'message',
+        'u-1', 'run-hist-' || g, 'inst-hist-' || g, 'exec-hist-' || g, 'ctrl-hist-' || g,
+        'mach-1', 'connected', '{}'::jsonb, 0, now(), false, false, 1, now(), now()
+      FROM generate_series(1, 100) g
+    `);
+
+    // Insert 2 unreleased requests tied at newest settled_at (both must stay),
+    // and 1 older unreleased request whose instance must be released.
+    await f.client.query(`
+      INSERT INTO data.norn_requests (
+        space_id, program_id, request_id, request_ref, channel_id, epoch, holder,
+        delivery_message_id, instance_id, delivered_at, settled_at, released_at, created_at
+      )
+      VALUES
+        ('sp-1', 'prog-hist', 'req-tie-a', 'ref-tie-a', 'ch-hist', 1, '@auto',
+         'norn:ref-tie-a:1', NULL, $1::timestamptz - interval '10 seconds', $1::timestamptz, NULL, $1::timestamptz - interval '10 seconds'),
+        ('sp-1', 'prog-hist', 'req-tie-b', 'ref-tie-b', 'ch-hist', 1, '@auto',
+         'norn:ref-tie-b:1', NULL, $1::timestamptz - interval '10 seconds', $1::timestamptz, NULL, $1::timestamptz - interval '10 seconds'),
+        ('sp-1', 'prog-hist', 'req-release-me', 'ref-release-me', 'ch-hist', 1, '@auto',
+         'norn:ref-release-me:1', NULL, $2::timestamptz - interval '10 seconds', $2::timestamptz, NULL, $2::timestamptz - interval '10 seconds')
+    `, [tieSettled, olderSettled]);
+    await f.client.query(`
+      INSERT INTO data.agent_launches (
+        launch_id, space_id, channel_id, trigger_id, launch_kind, owner_user_id, run_id,
+        instance_id, execution_key, control_id, machine_id, state, spawn_payload_json,
+        attempt, next_attempt_at, retryable, daemon_offline, version, created_at, updated_at
+      )
+      VALUES
+        ('launch-tie-a', 'sp-1', 'ch-hist', 'norn:ref-tie-a:1', 'message', 'u-1', 'run-tie-a', 'inst-tie-a', 'exec-tie-a', 'ctrl-tie-a', 'mach-1', 'connected', '{}'::jsonb, 0, now(), false, false, 1, now(), now()),
+        ('launch-tie-b', 'sp-1', 'ch-hist', 'norn:ref-tie-b:1', 'message', 'u-1', 'run-tie-b', 'inst-tie-b', 'exec-tie-b', 'ctrl-tie-b', 'mach-1', 'connected', '{}'::jsonb, 0, now(), false, false, 1, now(), now()),
+        ('launch-rel', 'sp-1', 'ch-hist', 'norn:ref-release-me:1', 'message', 'u-1', 'run-rel', 'inst-rel', 'exec-rel', 'ctrl-rel', 'mach-1', 'connected', '{}'::jsonb, 0, now(), false, false, 1, now(), now())
+    `);
+    await f.client.query("VACUUM ANALYZE data.norn_programs, data.norn_requests, data.agent_launches");
+
+    // 1. With req-release-me present, NORN_CHANNEL_DUE_SQL returns olderSettled (release-me is releasable).
+    const dueWithOlder = await f.client.query(`SELECT ${NORN_CHANNEL_DUE_SQL} AS norn_due`, ["ch-hist"]);
+    assert.equal(new Date(dueWithOlder.rows[0].norn_due).toISOString(), olderSettled);
+
+    // 2. Once req-release-me is released, BOTH tied newest requests stay (due becomes NULL).
+    await f.client.query(`UPDATE data.norn_requests SET released_at = now() WHERE request_id = 'req-release-me'`);
+    const dueOnlyTies = await f.client.query(`SELECT ${NORN_CHANNEL_DUE_SQL} AS norn_due`, ["ch-hist"]);
+    assert.equal(dueOnlyTies.rows[0].norn_due, null, "both requests tied at newest settled_at must keep their instances");
+
+    // 3. Plan check: agent_launches_channel_trigger_idx must NOT loop across all 100 historical rows.
+    const plan = await explainPlanNodes(f.client, `SELECT ${NORN_CHANNEL_DUE_SQL} AS norn_due`, ["ch-hist"], {
+      generic: true,
+      statementName: "test_norn_stays_tie_generic",
+    });
+    const launchLoops = plan.nodes
+      .filter((node) => node["Relation Name"] === "agent_launches")
+      .reduce((sum, node) => sum + Number(node["Actual Loops"] ?? 0), 0);
+    assert.ok(
+      launchLoops <= 25,
+      `expected bounded agent_launches loops (<=25) instead of scanning 100 historical NULL-instance rows, got ${launchLoops}`,
+    );
   } finally {
     await f.close();
   }
