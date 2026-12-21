@@ -22,10 +22,20 @@ async function openNewConversation(page: Page, mode: "open" | "closed") {
   await stubImageUpload(page);
   const composer = await startNewConversation(page);
   if (mode === "closed") await composer.getByTitle("Open: everyone in the Space can see it").click();
-  // This case checks explicit submission. A slow file chooser or test runner
-  // must not let the caption's pause timer create the channel first.
+  // Only select a picture. Keep time frozen through the first live save.
+  const message = { messageId: "first-photo", channelId: "echoed", sequence: 1, entityVersion: 1,
+    from: E2E_USER_SENDER, sentAt: E2E_NOW, body: shot.markdown, attachments: [
+      { id: "photo", kind: "image", name: "shot.png", contentHash: shot.contentHash, mimeType: "image/png",
+        size: 68, url: `data:image/png;base64,${imageData}` },
+    ] };
+  const path = new RegExp(`/api/xmatrix/channels/${CREATED_CHANNEL_ID}/messages$`, "u");
+  await fixtureJson(page, "conversation-first-message", path, { message }, { method: "POST", echoChannelId: true });
+  await fixtureJson(page, "photo-history", new RegExp(`/channels/${CREATED_CHANNEL_ID}/history`, "u"),
+    { messages: [message], hasMore: false }, { echoChannelId: true });
+  await fixtureJson(page, "photo-edit", "**/messages/first-photo", {
+    message: { ...message, body: shot.markdown + "\n\n查", entityVersion: 2, editedAt: E2E_NOW },
+  }, { method: "PATCH", echoChannelId: true });
   await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 10_000));
-  await composer.getByLabel("What should happen").fill("look at this");
   return composer;
 }
 
@@ -167,25 +177,30 @@ for (const mode of ["open", "closed"] as const) {
     const composer = await openNewConversation(page, mode);
     await expect(composer.locator('input[type="file"]')).toHaveCount(1);
     await composer.locator('input[type="file"]').setInputFiles({ name: "shot.png", mimeType: "image/png", buffer: Buffer.from(imageData, "base64") });
-    // The upload only makes the file exist in the Space; no conversation is made for it.
     await expect.poll(() => fixtureRequests(page, "upload-bytes"))
       .toEqual([expect.stringMatching(/\/scope\/space%3Aspace-personal$/u)]);
-    // Deliver the fixture's asynchronous XHR completion before the pause timer.
+    // Let the mock XHR finish. Uploading saves one paragraph but never
+    // requests an implicit launch for an attachment without a caption.
     await page.clock.runFor(100);
-    await expect(composer.getByTestId("live-block-uploading")).toHaveCount(0);
-    expect(await fixtureRequests(page, "conversation-create")).toEqual([]);
-
-    await expect(composer.locator('[data-testid="live-block-inline-image"] img[alt="shot.png"]')).toBeVisible();
-    await expect(composer.getByLabel("What should happen")).not.toContainText("attachment:");
-
-    await composer.getByLabel("What should happen").press("ControlOrMeta+Enter");
+    const editor = page.locator('[data-live-block-id="first-photo"][data-live-block-editor="edit"]');
+    await expect(editor).toBeVisible();
+    await expect(editor.locator('img[alt="shot.png"]')).toBeVisible();
+    await expect(editor).not.toContainText("attachment:");
+    const sent = () => fixtureRequestBodies(page, "conversation-first-message");
+    await expect.poll(sent).toEqual([expect.objectContaining({
+      body: shot.markdown, launch: false, attachments: [expect.objectContaining({ mimeType: "image/png" })],
+    })]);
+    await page.clock.runFor(3500);
+    expect(await fixtureRequests(page, "conversation-create")).toHaveLength(1);
+    expect(await sent()).toHaveLength(1);
+    expect(await fixtureRequests(page, "photo-edit")).toEqual([]);
+    await editor.press("ControlOrMeta+End");
+    await page.keyboard.insertText("查");
+    await expect.poll(() => fixtureRequestBodies(page, "photo-edit")).toEqual([
+      expect.objectContaining({ baseBody: shot.markdown, body: shot.markdown + "\n\n查" }),
+    ]);
+    expect(await sent()).toHaveLength(1);
     await page.clock.resume();
-    await expect(composer).toBeHidden();
-    await expect.poll(() => fixtureRequestBodies(page, "conversation-first-message"))
-      .toEqual([expect.objectContaining({
-        body: expect.stringContaining(shot.markdown),
-        attachments: [expect.objectContaining({ mimeType: "image/png" })],
-      })]);
     // Visibility is the reference's: the Channel's scope, open or closed.
     expect(await fixtureRequestBodies(page, "blob-refs")).toEqual([expect.objectContaining({
       ownerKind: "message_attachment",
@@ -312,7 +327,7 @@ async function openTailWithHistory(page: Page, holdFirst = false) {
     id: "tail-image-send",
     pattern: `**/api/xmatrix/channels/${E2E_CHANNEL.id}/messages`,
     method: "POST",
-    responder: { kind: "static", json: { message: sentMessage }, held: true },
+    responder: { kind: "deferred", json: { message: sentMessage } },
   });
 
   await page.goto(`/app/${encodeURIComponent(E2E_SPACE.id)}/channels/${encodeURIComponent(E2E_CHANNEL.id)}`, {
@@ -328,7 +343,7 @@ async function openTailWithHistory(page: Page, holdFirst = false) {
 }
 
 test("pause-saving a tail image+caption in an existing Flow clears the persisted draft and never remounts a duplicate gray skeleton block", async ({ page }) => {
-  const { timeline, tailSlot, bytes, caption } = await openTailWithHistory(page);
+  const { timeline, tailSlot, bytes, caption } = await openTailWithHistory(page, true);
   await tailSlot.locator('input[type="file"]').setInputFiles({
     name: "shot.png",
     mimeType: "image/png",
@@ -340,7 +355,9 @@ test("pause-saving a tail image+caption in an existing Flow clears the persisted
   await tailEditor.locator("p").last().click();
   await page.keyboard.insertText(caption);
 
-  // Wait for the pause auto-commit POST to be dispatched while held in flight.
+  expect(await fixtureRequests(page, "tail-image-send")).toEqual([]);
+  await releaseFixture(page, "upload-intents");
+  // The caption and picture now land together on the first append.
   await expect.poll(() => fixtureRequestBodies(page, "tail-image-send")).toEqual([
     expect.objectContaining({
       body: `${shot.markdown}\n\n${caption}`,
@@ -350,12 +367,15 @@ test("pause-saving a tail image+caption in an existing Flow clears the persisted
   // Phase 1 (persisting, editor mounted): exactly 1 rendered copy (editor owns it, timeline suppresses pending row).
   await expect(timeline.getByText(caption, { exact: true })).toHaveCount(1);
 
-  // Clicking the prior block unmounts the tail editor while the pause POST is still in flight.
+  // Clicking the prior block transfers focus while the first POST is still in flight.
   await timeline.locator('[id="message:m-prior-1"]').getByText("Prior block", { exact: true }).click();
   await expect(timeline.locator('[data-live-block-id="m-prior-1"]')).toBeVisible();
 
-  // Phase 1 -> 3 while POST is STILL held: pending row takes over immediately (never 0, never 2).
-  await expect(timeline.getByTestId("document-tail-slot")).toHaveCount(0);
+  // The append keeps ownership until its receipt. A pending timeline row must not duplicate it.
+  await expect(timeline.locator('[data-live-block-id="m-prior-1"]')).toBeFocused();
+  await expect(tailEditor).not.toBeFocused();
+  await expect(tailSlot.getByText(caption, { exact: true })).toBeVisible();
+  expect(await fixtureRequests(page, "tail-image-send")).toHaveLength(1);
   await expect(timeline.getByText(caption, { exact: true })).toHaveCount(1);
   await expect(timeline.locator('img[alt="shot.png"]')).toHaveCount(1);
   await expect(timeline.locator(".app-media-skeleton-image")).toHaveCount(0);

@@ -1427,7 +1427,7 @@ async function typeLiveSummon(page: Page, body: string) {
     hasMore: false,
   });
   await fixtureJson(page, "live-enter-post", "**/api/xmatrix/channels/channel-general/messages", {
-    message: committedMessage,
+    message: { ...committedMessage, body: body.startsWith("@") ? body.trim() : body[0] },
   }, { method: "POST", status: 201 });
   await fixtureRule(page, {
     id: "live-enter-patch", method: "PATCH",
@@ -1637,8 +1637,9 @@ test("typing @agent in LiveBlockEditor and pressing Enter shows unified live sta
   });
   const { push, committedId, nowIso, tailWrap, tailEditor } = await typeLiveSummon(page, "修一下状态同步 @codex");
 
-  // Dismiss autocomplete menu if open so Enter lands the typed @codex command.
-  await page.keyboard.press("Escape");
+  // Escape with no completion open would discard the pending command
+  // now that the opening prose already belongs to a saved paragraph.
+  if (await page.locator(".app-mention-suggestions").isVisible()) await page.keyboard.press("Escape");
   await expect(tailEditor.locator(".app-command-editing")).toHaveCount(1);
   await expect(tailEditor.locator(".app-composer-chip-lead .app-mention-chip-avatar-face img")).toHaveAttribute("src", "/agent-vendors/openai.svg");
   await expect(tailEditor.locator('[data-testid="live-block-command-land-hint"]')).toHaveCount(0);
@@ -1879,11 +1880,11 @@ test.describe("mobile touch command confirmation separation", () => {
       hasMore: false,
     });
     await fixtureJson(page, "mobile-confirm-post", "**/api/xmatrix/channels/channel-general/messages", {
-      message: committedMessage,
+      message: { ...committedMessage, body: "修" },
     }, { method: "POST", status: 201 });
-    await fixtureJson(page, "mobile-confirm-patch", `**/api/xmatrix/channels/channel-general/messages/${committedId}`, {
-      message: { ...committedMessage, entityVersion: 2, editedAt: nowIso },
-    }, { method: "PATCH", status: 200 });
+    await fixtureRule(page, { id: "mobile-confirm-patch", method: "PATCH",
+      pattern: `**/api/xmatrix/channels/channel-general/messages/${committedId}`,
+      responder: { kind: "messageEdit", message: { ...committedMessage, entityVersion: 2 } } });
     await fixtureJson(page, "mobile-confirm-launches", "**/api/xmatrix/channels/channel-general/agent-launches/query", {
       launches: [],
       rejections: [],
@@ -1910,8 +1911,10 @@ test.describe("mobile touch command confirmation separation", () => {
     if (waitForAutosave) {
       await expect(tailEditor).toHaveAttribute("data-live-block-editor", "edit");
       expect(await fixtureRequestBodies(page, "mobile-confirm-post")).toEqual([
-        expect.objectContaining({ body: "修一下同步问题" }),
+        expect.objectContaining({ body: "修" }),
       ]);
+      await expect.poll(async () => (await fixtureRequestBodies(page, "mobile-confirm-patch")).at(-1)?.body)
+        .toBe("修一下同步问题");
     }
     const before = await footerSize();
     // Escape cancels a pending command once the draft has bound to its saved

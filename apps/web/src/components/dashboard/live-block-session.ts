@@ -2,7 +2,7 @@
 
 import type { Node as DocNode } from "prosemirror-model";
 import { hasTrailingIncompleteTrigger, liveInsertAcceptsDraftChange, liveInsertCommitResolvedAction, liveInsertPostCommitAction, liveInsertUnmountFlushAction, liveMediaShouldClearEditorBuffer } from "@xmatrix/core-mbt";
-import { channelPresenceInstances, parseBoundCollaboratorDeclarations, landedCommandProjection, resolveBlockFlushPlan, shouldBufferCollaborationDeclarationEdit, type LiveBlockDraftInput, type ChannelAttachment } from "@xmatrix/protocol";
+import { channelPresenceInstances, parseBoundCollaboratorDeclarations, writtenBlockCommands, landedCommandProjection, resolveBlockFlushPlan, shouldBufferCollaborationDeclarationEdit, type LiveBlockDraftInput, type ChannelAttachment } from "@xmatrix/protocol";
 import { Selection, TextSelection, type EditorState } from "prosemirror-state";
 import { EditorView } from "prosemirror-view";
 import { isNodeInsideForeignEditorUi } from "@/components/document/editor-foreign-ui";
@@ -1363,10 +1363,20 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
       || (isCrdtActive() && crdtSession?.hasPendingFlush)
     ) return false;
     const raw = currentMarkdown();
-    // A completion popup can still be open when an existing Instance has
-    // already been addressed. An address is prose, not a launch command.
-    if ((hasTrailingIncompleteTrigger(raw) || isAnyCompletionOpen()) && !parseBoundCollaboratorDeclarations(raw)
-      .some(mention => mention.headEnd === raw.trimEnd().length)) return false;
+    // The generic trigger scanner considers everything after @ up to a
+    // space unfinished. A complete address or prose touching a confirmed
+    // summon (e.g. @codex你好) has a boundary even without a space.
+    if (hasTrailingIncompleteTrigger(raw) || isAnyCompletionOpen()) {
+      const tail = raw.trimEnd();
+      const at = Math.max(tail.lastIndexOf("@"), tail.lastIndexOf("＠"));
+      if (at < 0 || /\s/u.test(tail.slice(at))) return false;
+      const addressed = parseBoundCollaboratorDeclarations(tail).some(mention => mention.start === at);
+      if (!addressed) {
+        const summon = writtenBlockCommands(tail).find(command => command.start === at && command.kind === "summon");
+        if (!summon || summon.end === tail.length || tail[summon.end] === ":"
+          || !writtenBlockCommands(landedMarkdown()).some(command => command.key === summon.key)) return false;
+      }
+    }
     if (shouldBufferLiveBlockAutoCommit("edit", landedMarkdown(), raw)) return false;
     // A fresh tail must not start a different Agent with the prose of an
     // unconfirmed launch. Positioned inserts and edits can save that prose.
