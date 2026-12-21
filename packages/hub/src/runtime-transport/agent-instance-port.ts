@@ -751,7 +751,7 @@ export class AgentInstanceRuntimeTransport {
    * waits rather than recording an intent: an unanswered request is a failure,
    * not a silent switch.
    */
-  /** Exact-run terminal receipt only. Retry input must travel as a Channel message. */
+  /** Exact-run terminal receipt only. Retry input travels through the Run-scoped inbox. */
   deliverTurnRetry(input: { runId: string; instanceId: string; ownerUserId: string; channelId: string;
     message: Extract<AgentInstanceServerMessage, { type: "agent_turn_retry_decision" }> }): boolean {
     if (input.message.action !== "stop" || input.message.input !== undefined) return false;
@@ -768,8 +768,8 @@ export class AgentInstanceRuntimeTransport {
   /**
    * Hand one Instance the instruction to continue the turn its switches
    * cancelled, on its own socket. False when this cell holds no socket for it
-   * or its runtime predates the frame; the caller then commits the legacy
-   * Channel instruction instead.
+   * or its runtime predates the frame; the caller then commits a durable
+   * instruction to the Agent Inbox.
    */
   deliverSwitchContinuation(input: { channelId: string; instanceId: string; requestIds: string[]; prompt: string }): boolean {
     const targets = Array.from(this.sockets.entries()).filter(([, session]) =>
@@ -796,7 +796,7 @@ export class AgentInstanceRuntimeTransport {
       if (session.run.channelId !== input.channelId) continue;
       if (session.run.instanceId !== input.instanceId || input.wake.channelId !== input.channelId) continue;
       matched += 1;
-      const frame = inboxDelivery(input.wake, session.clientCapabilities);
+      const frame = inboxDelivery(input.wake, session.clientCapabilities, session);
       if (!frame) continue;
       try {
         this.sockets.send(socket, frame);

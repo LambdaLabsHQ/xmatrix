@@ -3,20 +3,24 @@ import { test } from "node:test";
 
 import { PostgresAgentInboxRepository } from "@xmatrix/db";
 import { QUESTIONNAIRE_ANSWER_KIND, extractAgentInboxWakeSpec, isNonDocumentRuntimeRecord } from "@xmatrix/protocol";
-import { deliverAgentInboxWake, mirrorAgentInboxWake } from "../src/agent-inbox.ts";
+import { agentInboxFrame, deliverAgentInboxWake } from "../src/agent-inbox.ts";
 import { isVisibleDocumentChunk, projectChannelDocumentWindow } from "../src/channel-document-adapter.ts";
+import { inboxDelivery, legacyInboxAck } from "../src/runtime-transport/inbox-delivery.ts";
 import { HumanRuntimeTransport } from "../src/runtime-transport/human-port.ts";
 
-test("extractAgentInboxWakeSpec and mirrorAgentInboxWake mirror instructions but skip direct answers and Document Blocks", async () => {
-  const enqueued = [];
-  const deps = {
-    enqueue: async (entry) => {
-      enqueued.push(entry);
-      return { inserted: true };
-    },
-  };
+test("instruction routing and wire format isolate controls, goal sync, and work from document acks", () => {
   const notice = { xmatrixProvenance: "system_fact", xmatrixSystemNotice: true };
   const cases = [
+    {
+      messageId: "page", body: "Co-writing",
+      residual: { appMetadata: { ...notice, xmatrixPageCoWrite: { version: 1, active: true, pageId: "p", spaceId: "sp-1" } } },
+      expected: { wakeKind: "page-co-write", targetInstanceId: null, sourceBlockId: null },
+    },
+    {
+      messageId: "end", body: "Finished",
+      residual: { appMetadata: { ...notice, xmatrixRequesterInstanceId: "ins-7", xmatrixNornEndWake: { programId: "norn-ask:1" } } },
+      expected: { wakeKind: "norn-end-wake", targetInstanceId: "ins-7", sourceBlockId: null },
+    },
     {
       messageId: "switch-1",
       body: "resume after switch",
@@ -26,20 +30,21 @@ test("extractAgentInboxWakeSpec and mirrorAgentInboxWake mirror instructions but
     {
       messageId: "retry-1",
       body: "retry turn",
-      residual: { replyToMessageId: "src-1", appMetadata: { ...notice, xmatrixTurnRetry: { version: 1, state: "issued", instanceId: "ins-2" } } },
+      residual: { replyToMessageId: "src-1", appMetadata: { ...notice, xmatrixTurnRetry: { version: 1, state: "issued",
+        instanceId: "ins-2", runId: "r", ownerUserId: "u", expiresAt: Date.now() + 60_000 } } },
       expected: { wakeKind: "capacity-retry", targetInstanceId: "ins-2", sourceBlockId: "src-1" },
     },
     {
       messageId: "settings-ready:card-1",
       body: "settings in",
-      residual: { replyToMessageId: "card-1", appMetadata: { ...notice, xmatrixQuiet: true, xmatrixConnectorRequesterInstanceId: "ins-3", xmatrixSettingsReady: { cardMessageId: "card-1", settings: ["secret:KEY"] } } },
+      residual: { replyToMessageId: "card-1", appMetadata: { ...notice, xmatrixQuiet: true, xmatrixRequesterInstanceId: "ins-3", xmatrixSettingsReady: { cardMessageId: "card-1", settings: ["secret:KEY"] } } },
       expected: { wakeKind: "settings-ready", targetInstanceId: "ins-3", sourceBlockId: "card-1" },
     },
     {
       messageId: "collab-goal:1",
       body: "@codex:1 /goal ship",
-      residual: { appMetadata: { xmatrixQuiet: true, xmatrixCollaboratorGoalSync: true, target: "codex:1", goal: "ship" } },
-      expected: { wakeKind: "collaborator-goal-sync", targetInstanceId: "codex:1", sourceBlockId: null },
+      residual: { appMetadata: { xmatrixQuiet: true, xmatrixCollaboratorGoalSync: true, xmatrixRequesterInstanceId: "ins-5", target: "codex:1", goal: "ship" } },
+      expected: { wakeKind: "collaborator-goal-sync", targetInstanceId: "ins-5", sourceBlockId: null },
     },
     {
       messageId: "receipt-wake:1",
@@ -53,18 +58,24 @@ test("extractAgentInboxWakeSpec and mirrorAgentInboxWake mirror instructions but
       extractAgentInboxWakeSpec({ metadata: item.residual.appMetadata, replyToMessageId: item.residual.replyToMessageId }),
       item.expected,
     );
-    const mirrored = await mirrorAgentInboxWake({}, { spaceId: "sp-1", channelId: "ch-1", command: item }, deps);
-    assert.equal(mirrored, true);
+    const frame = agentInboxFrame({
+      ...item.expected, inboxId: `instruction:${item.messageId}`, channelId: "ch-1",
+      body: item.body, payload: item.residual.appMetadata, createdAt: new Date(0).toISOString(),
+    });
+    const recipient = { run: { instanceId: item.expected.targetInstanceId, runId: "r" }, principal: { ownerUserId: "u" } };
+    const typed = inboxDelivery(frame, ["agent_inbox_frame", "agent_inbox_instructions_v1"], recipient);
+    assert.equal(typed.type, "agent_inbox_wake");
+    assert.equal(typed.payload.body, item.body);
+    assert.deepEqual(typed.payload.metadata, item.residual.appMetadata);
+    const compatibility = inboxDelivery(frame, ["agent_inbox_frame"], recipient);
+    assert.equal(compatibility.type, "channel_message_received");
+    assert.equal(legacyInboxAck(compatibility.message), true);
+    assert.equal(compatibility.message.body, item.body);
+    assert.equal(compatibility.message.from.kind, item.expected.wakeKind === "connector-receipt-wake" ? "app" : "system");
   }
-  assert.equal(await mirrorAgentInboxWake({}, { spaceId: "sp-1", channelId: "ch-1", command: {
-    messageId: "norn-harness-answer:rq-1",
-    residual: { appMetadata: { kind: QUESTIONNAIRE_ANSWER_KIND, questionnaireMessageId: "card-1" } },
-  } }, deps), false);
-  assert.equal(enqueued.length, cases.length);
-  assert.equal(
-    await mirrorAgentInboxWake({}, { spaceId: "sp-1", channelId: "ch-1", command: { messageId: "doc-1", body: "Hello world" } }, deps),
-    false,
-  );
+  assert.equal(extractAgentInboxWakeSpec({ metadata: { kind: QUESTIONNAIRE_ANSWER_KIND } }), undefined);
+  assert.equal(extractAgentInboxWakeSpec({ metadata: {} }), undefined);
+  assert.equal(legacyInboxAck({ messageId: "ordinary", sequence: 1 }), false);
 });
 
 test("PostgresAgentInboxRepository bounds fields and issues enqueue/list/acknowledge queries in transactions", async () => {
@@ -75,7 +86,7 @@ test("PostgresAgentInboxRepository bounds fields and issues enqueue/list/acknowl
         async query(q) {
           calls.push(q);
           if (q.name === "agent_inbox_enqueue_v1") return [{ inbox_id: q.values[2] }];
-          if (q.name === "agent_inbox_list_pending_v2") {
+          if (q.name === "agent_inbox_list_pending_v3") {
             return [{
               space_id: "sp-1",
               channel_id: "ch-1",
@@ -89,7 +100,7 @@ test("PostgresAgentInboxRepository bounds fields and issues enqueue/list/acknowl
               acknowledged_at: null,
             }];
           }
-          if (q.name === "agent_inbox_acknowledge_v2") return [{ inbox_id: q.values[2] }];
+          if (q.name === "agent_inbox_acknowledge_v3") return [{ inbox_id: q.values[2] }];
           return [];
         },
       });
@@ -127,8 +138,8 @@ test("PostgresAgentInboxRepository bounds fields and issues enqueue/list/acknowl
   assert.equal(acked, true);
   assert.deepEqual(calls.map((c) => c.name), [
     "agent_inbox_enqueue_v1",
-    "agent_inbox_list_pending_v2",
-    "agent_inbox_acknowledge_v2",
+    "agent_inbox_list_pending_v3",
+    "agent_inbox_acknowledge_v3",
   ]);
 });
 

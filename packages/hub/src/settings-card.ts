@@ -1,3 +1,4 @@
+import { issueAgentInstruction } from "./agent-inbox";
 import { ControlError } from "@xmatrix/db";
 import {
   commandResultOf, CONNECTOR_RECEIPT_FIXES_KEY, connectorReceiptFixesOf, plainRecord, SETTINGS_REQUEST_KEY, settingAddress, settingAddressFix,
@@ -165,15 +166,13 @@ export async function answerSettingsCard(env: Env, card: SettingsCardRead, descr
         code: "settings_ready",
       },
     },
-  }).catch(() => undefined);
-  await appendHubCard(env, card.channelId, {
-    commandId: `product:${messageId}`.slice(0, 200), messageId, channelId: card.channelId,
+  });
+  await issueAgentInstruction(env, {
+    channelId: card.channelId, actorUserId: card.asker.userId, key: card.messageId, sourceBlockId: card.messageId,
     body: `**${card.asker.agentName || "The Agent"}**, the settings you asked for are in: ${done}. Go on with what needed them.`,
-    messageKind: "xmatrix.quiet", principal: { kind: "user", id: card.asker.userId }, xmatrixAuthor: true,
-    residual: { replyToMessageId: card.messageId, appMetadata: { xmatrixProvenance: "system_fact", xmatrixSystemNotice: true,
-      xmatrixQuiet: true,
+    metadata: { xmatrixProvenance: "system_fact", xmatrixSystemNotice: true, xmatrixQuiet: true,
       [REQUESTER_INSTANCE_KEY]: card.asker.instanceId,
-      xmatrixSettingsReady: { cardMessageId: card.messageId, settings: descriptors.map((descriptor) => descriptor.address) } } },
+      xmatrixSettingsReady: { cardMessageId: card.messageId, settings: descriptors.map((descriptor) => descriptor.address) } },
   });
   return messageId;
 }

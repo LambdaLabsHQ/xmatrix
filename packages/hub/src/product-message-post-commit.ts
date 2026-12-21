@@ -1,9 +1,10 @@
+import { issueAgentInstruction } from "./agent-inbox";
 import { connectorEditShouldReplay, hasNornRunLine } from "@xmatrix/core-mbt";
 import { publishChannelInvocationsChanged } from "./channel-live-judgment";
 import { captureServerErrorDiagnostic } from "./server-error-diagnostic";
 import type { ChannelAttachment } from "@xmatrix/protocol";
 import { isXDurableAction, isAutoSummonCandidateBody, parseMessageInteraction, parseConnectorActionCommand, createInstanceMentions, filterOperationalMentions, hasRetiredAgentLaunchMention, isAutoLaunchSummonText, parseAutoLaunchMentions,
-  isMentionOnlyRejection, NORN_END_WAKE_MESSAGE_KIND, parseHarnessCapabilityMentions, PREPARATION_REJECTION_MESSAGES, RETIRED_AGENT_CONTROL_NOTICE, RETIRED_AGENT_LAUNCH_NOTICE,
+  isMentionOnlyRejection, parseHarnessCapabilityMentions, PREPARATION_REJECTION_MESSAGES, RETIRED_AGENT_CONTROL_NOTICE, RETIRED_AGENT_LAUNCH_NOTICE,
   REGISTRATION_PREPARATION_REJECTION_CODES, MACHINE_OFFLINE_NOTICE_KIND, LAUNCH_REJECTION_NOTICE_KIND,
   preparationRejectionMessage, AGENT_QUOTA_RETRY_NOTICE_KIND } from "@xmatrix/protocol";
 import { recordCommandResult } from "./command-result";
@@ -184,8 +185,7 @@ export function unconfirmedLaunchNoticeBody(error: unknown, diagnosticId: string
 /**
  * Records a Norn compile/start refusal directly on the invocation message that wrote
  * the `norn run` block (`commandResult.notes` with `code: "norn_start_refused"`).
- * When an Agent Instance authored the block, also appends an invisible durable Agent
- * wake (`NORN_END_WAKE_MESSAGE_KIND`) so the Instance learns why its program did not start.
+ * When an Agent Instance authored the block, also issues an Agent Inbox wake so the Instance learns why its program did not start.
  */
 async function recordNornStartRefusal(input: ProductMessagePostCommitInput, refusal: string): Promise<void> {
   await recordCommandResult(input.env as Env, {
@@ -197,22 +197,12 @@ async function recordNornStartRefusal(input: ProductMessagePostCommitInput, refu
   if (input.senderKind !== "agent" || !input.senderInstanceId) return;
   const suffix = input.committedAt ? `:${input.committedAt}` : "";
   const wakeId = `norn-start-refused:${input.messageId}${suffix}`.slice(0, 200);
-  await dispatchProductMessageAppend(input.env as Env, input.channelId, {
-    commandId: `norn-message:${wakeId}`.slice(0, 200),
-    messageId: wakeId,
-    channelId: input.channelId,
-    body: refusal,
-    messageKind: NORN_END_WAKE_MESSAGE_KIND,
-    principal: { kind: "user", id: input.actorUserId },
-    xmatrixAuthor: true,
-    residual: {
-      replyToMessageId: input.messageId,
-      appMetadata: {
-        xmatrixProvenance: "system_fact",
-        xmatrixSystemNotice: true,
-        [REQUESTER_INSTANCE_KEY]: input.senderInstanceId,
-        xmatrixNornEndWake: { version: 1, sourceMessageId: input.messageId, kind: "start_refused" },
-      },
+  await issueAgentInstruction(input.env as Env, {
+    actorUserId: input.actorUserId, channelId: input.channelId, key: wakeId, sourceBlockId: input.messageId, body: refusal,
+    metadata: {
+      xmatrixProvenance: "system_fact", xmatrixSystemNotice: true,
+      [REQUESTER_INSTANCE_KEY]: input.senderInstanceId,
+      xmatrixNornEndWake: { version: 1, sourceMessageId: input.messageId, kind: "start_refused" },
     },
   });
 }

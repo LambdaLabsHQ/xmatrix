@@ -22,9 +22,9 @@ export async function expireAppConnectorReceiptAnnotations(transaction: Database
   spaceId: string; appId: string; cutoff: string; now: string; limit: number;
 }): Promise<number> {
   const rows = await transaction.query<QueryResultRow & { annotations: string | number }>({
-    name: "message_app_retention_annotation_delete_batch_v1",
+    name: "message_app_retention_annotation_delete_batch_v2",
     text: `WITH due AS MATERIALIZED (
-        SELECT a.annotation_id, a.channel_id, a.message_id
+        SELECT a.annotation_id, a.channel_id, a.message_id, a.payload_json->'connectorReceipt'->>'id' AS receipt_id
         FROM data.message_annotations a
         WHERE a.space_id = $1
           AND a.namespace = $2
@@ -33,6 +33,14 @@ export async function expireAppConnectorReceiptAnnotations(transaction: Database
         ORDER BY a.created_at, a.annotation_id
         LIMIT $5
         FOR UPDATE OF a SKIP LOCKED
+      ),
+      cleared_inbox AS (
+        UPDATE data.agent_inbox i
+        SET body='',payload_json='{}'::jsonb,acknowledged_at=COALESCE(i.acknowledged_at,GREATEST(i.created_at,$6::timestamptz))
+        FROM due
+        WHERE i.space_id=$1 AND i.channel_id=due.channel_id AND i.source_block_id=due.message_id
+          AND i.wake_kind='connector-receipt-wake'
+          AND i.payload_json->'xmatrixConnectorReceiptWake'->>'receiptId'=due.receipt_id
       ),
       deleted_annotations AS (
         DELETE FROM data.message_annotations a

@@ -290,7 +290,7 @@ test('app result and decision expiry batch messages, refs and directory routes w
     if (query.name === 'space_placement_resolve_v1') return [activePlacementRow()];
     if (query.name === 'content_app_results_execution_clear_v2') return [{ cutoff: new Date('2026-10-01T00:00:00.000Z'), executions: 50 }];
     if (query.name === 'message_app_retention_delete_batch_v1') return expiredMessages;
-    if (query.name === 'message_app_retention_annotation_delete_batch_v1') return [{ annotations: 50 }];
+    if (query.name === 'message_app_retention_annotation_delete_batch_v2') return [{ annotations: 50 }];
     if (query.name === 'content_app_results_ref_lock_v2' || query.name === 'content_decision_expiry_lock_v1') return expiredRefs;
     if (query.name === 'content_app_results_ref_expire_batch_v1' || query.name === 'content_decision_ref_expire_batch_v1') {
       return [{ released_objects: 50, released_bytes: 6400 }];
