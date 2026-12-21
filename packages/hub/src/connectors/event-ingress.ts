@@ -27,6 +27,35 @@ const MAX_EVENTS_PER_DELIVERY = 20;
 const MAX_ROUTES_PER_EVENT = 1_000;
 const APPEND_BATCH = 8;
 const MAX_OAUTH_CONNECTIONS = 50;
+const SAFE_DELIVERY_CODE = /^[a-z][a-z0-9_.]{0,79}$/u;
+// Codes emitted by `postgresMessageFailure` after it already captured its
+// structured database/conflict diagnostic to Sentry (XMATRIX-HUB-JK / HUB-7G).
+const ALREADY_REPORTED_CHANNEL_CODES = new Set([
+  "postgres_message_authority_unavailable",
+  "postgres_message_authority_internal_error",
+  "transaction_conflict",
+]);
+
+/** Typed failure for connector Channel delivery that keeps bounded status/code without leaking payloads. */
+export class ConnectorChannelDeliveryError extends Error {
+  readonly code: string;
+  readonly channelStatus?: number;
+  readonly retryable: boolean;
+  readonly alreadyReported: boolean;
+  constructor(input: { channelStatus?: number; responseCode?: string; retryable?: boolean; cause?: unknown }) {
+    super("Connector Channel delivery failed", input.cause !== undefined ? { cause: input.cause } : undefined);
+    this.name = "ConnectorChannelDeliveryError";
+    const channelStatus = typeof input.channelStatus === "number" && Number.isInteger(input.channelStatus)
+      && input.channelStatus >= 100 && input.channelStatus <= 599
+      ? input.channelStatus : undefined;
+    const responseCode = typeof input.responseCode === "string" && SAFE_DELIVERY_CODE.test(input.responseCode)
+      ? input.responseCode : undefined;
+    this.channelStatus = channelStatus;
+    this.code = responseCode ?? (channelStatus !== undefined ? `http_${channelStatus}` : "delivery_failed");
+    this.retryable = input.retryable === true || channelStatus === 429 || channelStatus === 502 || channelStatus === 503 || channelStatus === 504;
+    this.alreadyReported = responseCode !== undefined && ALREADY_REPORTED_CHANNEL_CODES.has(responseCode);
+  }
+}
 
 export interface ConnectorIngressDependencies {
   credentials: typeof connectorCredentialRepository;
@@ -243,21 +272,44 @@ export async function appendToRoutes(
         } : {}),
       };
       const hasMetadata = Object.keys(mergedMetadata).length > 0;
-      const response = await append(env, route.channelId, {
-        commandId: `product:connector-event:${key}`.slice(0, 200),
-        messageId,
-        channelId: route.channelId,
-        body: (spaceLanguage(route.spaceMetadata) === "zh" ? event.localizedBody?.zh : undefined) ?? event.body,
-        principal: { kind: "user", id: route.authorityRootUserId },
-        appAuthorId: providerId,
-        ...(isFactUpsert ? { upsertFact: true } : {}),
-        ...(hasMetadata ? { residual: { appMetadata: mergedMetadata } } : {}),
-      }).catch(() => undefined);
-      return response?.ok ? 1 : 0;
+      let response: Response | undefined;
+      let thrown: unknown;
+      try {
+        response = await append(env, route.channelId, {
+          commandId: `product:connector-event:${key}`.slice(0, 200),
+          messageId,
+          channelId: route.channelId,
+          body: (spaceLanguage(route.spaceMetadata) === "zh" ? event.localizedBody?.zh : undefined) ?? event.body,
+          principal: { kind: "user", id: route.authorityRootUserId },
+          appAuthorId: providerId,
+          ...(isFactUpsert ? { upsertFact: true } : {}),
+          ...(hasMetadata ? { residual: { appMetadata: mergedMetadata } } : {}),
+        });
+      } catch (error) {
+        thrown = error;
+      }
+      if (response?.ok) return { ok: true as const };
+      let responseCode: string | undefined;
+      let retryable = false;
+      if (response) {
+        const body = await response.clone().json().catch(() => null) as Record<string, unknown> | null;
+        if (body && typeof body === "object") {
+          if (typeof body.code === "string" && SAFE_DELIVERY_CODE.test(body.code)) responseCode = body.code;
+          if (body.retryable === true) retryable = true;
+        }
+      }
+      return { ok: false as const, status: response?.status, responseCode, retryable, cause: thrown };
     }));
-    delivered += results.reduce<number>((sum, value) => sum + value, 0);
-    if (results.some(value => value === 0)) {
-      throw new Error("Connector Channel delivery failed");
+    delivered += results.reduce<number>((sum, value) => sum + (value.ok ? 1 : 0), 0);
+    const failed = results.filter((value): value is Exclude<typeof value, { ok: true }> => !value.ok);
+    if (failed.length > 0) {
+      const first = failed.find(item => !(item.responseCode && ALREADY_REPORTED_CHANNEL_CODES.has(item.responseCode))) ?? failed[0]!;
+      throw new ConnectorChannelDeliveryError({
+        channelStatus: first.status,
+        responseCode: first.responseCode,
+        retryable: failed.every(item => item.retryable || item.status === 429 || item.status === 502 || item.status === 503 || item.status === 504),
+        cause: first.cause,
+      });
     }
   }
   return delivered;

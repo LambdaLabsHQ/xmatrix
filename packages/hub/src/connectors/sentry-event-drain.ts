@@ -6,7 +6,7 @@ import type { Env } from "../types";
 import { connectorAppRepository, connectorCredentialRepository, connectorSentryEventRepository } from "./credentials";
 import { connectionCredentials } from "./connection-credentials";
 import { connectorEvent, record } from "./event-format";
-import { deliverEvent } from "./event-ingress";
+import { ConnectorChannelDeliveryError, deliverEvent } from "./event-ingress";
 import { providerJson, ProviderRequestError } from "./http";
 import { sentryInstallationClient, validateSentryInstallationCredentials, verifySentryInstallation } from "./sentry-installation";
 
@@ -42,14 +42,17 @@ function failureClass(error: unknown): string | undefined {
 }
 
 /**
- * Provider rate limits and transient upstream outages (XMATRIX-HUB-8Z): the
- * durable drain already finishes `retry`, so CaptureConsole must not open a
- * Hub issue for each transient provider blip. Auth refusals and Hub-side
- * failures stay errors.
+ * Provider rate limits and transient upstream outages (XMATRIX-HUB-8Z), plus
+ * Channel append outages whose database/conflict diagnostic was already
+ * captured by `postgresMessageFailure` (XMATRIX-HUB-JK / HUB-7G): the durable
+ * drain already finishes `retry`, so CaptureConsole must not open a duplicate
+ * Hub issue. Auth refusals and unreported Hub-side failures stay errors.
  */
-function providerOutage(error: unknown): boolean {
-  return error instanceof ProviderRequestError
-    && (error.status === 429 || error.status === 502 || error.status === 503 || error.status === 504);
+function warnOnlyDrainFailure(error: unknown): boolean {
+  if (error instanceof ProviderRequestError) {
+    return error.status === 429 || error.status === 502 || error.status === 503 || error.status === 504;
+  }
+  return error instanceof ConnectorChannelDeliveryError && error.alreadyReported;
 }
 
 /** Bounded, durable claim. Both post-commit wake and minute recovery use this same primary App owner. */
@@ -75,8 +78,10 @@ export async function drainSentryEvents(env: Env, dependencies: SentryDrainDepen
       const facts = { stage: progress.stage,
         ...(classified ? { errorClass: classified } : {}),
         ...(error instanceof ProviderRequestError && Number.isInteger(error.status) && error.status >= 100 && error.status <= 599
-          ? { providerStatus: error.status } : {}) };
-      (providerOutage(error) ? console.warn : console.error)("Sentry event attempt failed", facts);
+          ? { providerStatus: error.status } : {}),
+        ...(error instanceof ConnectorChannelDeliveryError && error.channelStatus !== undefined
+          ? { channelStatus: error.channelStatus } : {}) };
+      (warnOnlyDrainFailure(error) ? console.warn : console.error)("Sentry event attempt failed", facts);
     }
     await receipts.finish({ ...job, requestId: crypto.randomUUID(), outcome });
   }));

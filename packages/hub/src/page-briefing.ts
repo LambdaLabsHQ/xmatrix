@@ -1,5 +1,8 @@
-import { dueBriefingReaders, PageControlError, type PageBriefingChange, type PageBriefingReader, type PageBriefingSpan,
-  type PageBriefingStanding } from "@xmatrix/db";
+import {
+  DatabaseCircuitOpenError, capacityRejectedAtStart, databaseReplayExhausted, dueBriefingReaders, lostBeforeCommit,
+  PageControlError, type PageBriefingChange, type PageBriefingReader, type PageBriefingSpan,
+  type PageBriefingStanding,
+} from "@xmatrix/db";
 import { PAGE_BRIEFING_TONES, PAGE_BRIEFING_WINDOWS, pageBriefingWindow, sha256Hex, sliceCodeUnitsSafe, TEXT_TASK_CLAIM_TTL_MS, utf8ByteLength, type PageBriefing,
   type PageBriefingPage, type PageBriefingRead, type PageBriefingTone, type TextTaskResult } from "@xmatrix/protocol";
 import { pageChangeLines, summaryPages } from "./page-summary";
@@ -324,6 +327,13 @@ export async function briefingsDueAfterChange(env: Env, spaceId: string): Promis
   await summaryPages(env).briefingsDue({ requestId: crypto.randomUUID(), spaceId, at: new Date(Date.now() + BRIEFING_SETTLE_MS).toISOString() });
 }
 
+function isDatabaseUnavailableError(error: unknown): boolean {
+  return error instanceof DatabaseCircuitOpenError ||
+    capacityRejectedAtStart(error) ||
+    databaseReplayExhausted(error) ||
+    lostBeforeCommit(error);
+}
+
 /**
  * Writes what is behind of one reader's briefings: of each of the Overview's stretches as of now. They are
  * looked at again when a briefing begun here should have been written, when a stretch may be written again, or when a Machine may be there to write; otherwise at the Space's next change.
@@ -342,11 +352,20 @@ async function writeReaderBriefings(env: Env, reader: PageBriefingReader): Promi
       if (error instanceof PageControlError) continue;
       failed = error;
       again = Math.min(again ?? Number.POSITIVE_INFINITY, Date.now() + BRIEFING_RETRY_AFTER_MS);
+      // XMATRIX-HUB-JP: stop looping over remaining briefing windows once PG is unavailable.
+      if (isDatabaseUnavailableError(error)) break;
     }
   }
   if (again !== null) {
-    await summaryPages(env).briefingReaderDueAt({ requestId: crypto.randomUUID(), spaceId: reader.spaceId, userId: reader.userId,
-      at: new Date(again).toISOString() });
+    if (failed && isDatabaseUnavailableError(failed)) {
+      if (!(failed instanceof DatabaseCircuitOpenError)) {
+        await summaryPages(env).briefingReaderDueAt({ requestId: crypto.randomUUID(), spaceId: reader.spaceId, userId: reader.userId,
+          at: new Date(again).toISOString() }).catch(() => undefined);
+      }
+    } else {
+      await summaryPages(env).briefingReaderDueAt({ requestId: crypto.randomUUID(), spaceId: reader.spaceId, userId: reader.userId,
+        at: new Date(again).toISOString() });
+    }
   }
   if (failed) throw failed;
 }
@@ -367,11 +386,16 @@ export async function writeDueBriefings(env: Env): Promise<void> {
         try {
           const reader = await pages.takeBriefingReader({ requestId: crypto.randomUUID(), spaceId: due.spaceId, userId: due.userId });
           if (reader) await writeReaderBriefings(env, reader);
-        } catch (error) { errors.push(error); }
+        } catch (error) {
+          errors.push(error);
+          // XMATRIX-HUB-JP: stop iterating remaining due readers on an unavailable shard.
+          if (isDatabaseUnavailableError(error)) break;
+        }
       }
     } catch (error) { errors.push(error); }
   }
-  if (errors.length) throw new AggregateError(errors, "Briefings that were due were not all written");
+  if (errors.length === 1) throw errors[0];
+  if (errors.length > 1) throw new AggregateError(errors, "Briefings that were due were not all written");
 }
 
 /** A briefing's execution answered: what it wrote is kept, or that it wrote nothing, so the background begins it again. */

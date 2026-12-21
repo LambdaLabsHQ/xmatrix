@@ -1,4 +1,7 @@
-import type { GmailRoutingJob } from "@xmatrix/db";
+import {
+  DatabaseCircuitOpenError, capacityRejectedAtStart, databaseReplayExhausted, lostBeforeCommit,
+  type GmailRoutingJob,
+} from "@xmatrix/db";
 import { genericConnectorEventCard } from "@xmatrix/protocol";
 import type { Env } from "../types";
 import { dispatchProductMessageAppend } from "../product-message-append";
@@ -162,12 +165,20 @@ async function process(env: Env, job: GmailRoutingJob) {
   if(job.mode==="poll")await repository.searched(job);
   return "done" as const;
 }
+function isDatabaseUnavailableError(error: unknown): boolean {
+  return error instanceof DatabaseCircuitOpenError ||
+    capacityRejectedAtStart(error) ||
+    databaseReplayExhausted(error) ||
+    lostBeforeCommit(error);
+}
+
 /** A bounded pass runs after a receipt, and the existing cron recovers unfinished durable work. */
 export async function drainGmailNotifications(env: Env) {
   if (!env.GMAIL_WATCH_TOPIC && !gmailPollConfig(env)) return;
   const repository = gmailRoutingRepository(env);
   await repository.cleanup();
   const jobs=await repository.claim();
+  let dbUnavailable = false;
   const run=async(job:GmailRoutingJob)=>{
     try { await repository.finish(job, await process(env,job)); }
     catch (error) {
@@ -178,13 +189,26 @@ export async function drainGmailNotifications(env: Env) {
       // gmail_routing_unavailable. It is an expected stop, not a failure to report.
       const fenced=(error instanceof ProviderRequestError && error.status===409) ||
         (!!error && typeof error==="object" && "code" in error && (error as {code:unknown}).code==="gmail_routing_unavailable");
+      const unavailable = isDatabaseUnavailableError(error);
+      if (unavailable) dbUnavailable = true;
       if(!revoked && !fenced)reportGmailNotificationFailure(error);
       if(revoked && await repository.current(job)) {
         try {await post(env,job,notice(job,`stopped:${job.id}`,`${job.selection.address}: Gmail notifications need attention. Turn notifications on again in Apps → Gmail; existing search, read and reply remain available.`));}
         catch {await repository.finish(job,"retry");return;}
       }
-      await repository.finish(job,revoked ? "blocked" : "retry");
+      // XMATRIX-HUB-JX: when PG is already unavailable, let a failed retry-release
+      // fall back to lease expiry instead of throwing a duplicate pass error.
+      if (unavailable) {
+        await repository.finish(job, "retry").catch((finishError: unknown) => {
+          if (!isDatabaseUnavailableError(finishError)) throw finishError;
+        });
+      } else {
+        await repository.finish(job, revoked ? "blocked" : "retry");
+      }
     }
   };
-  for(let offset=0;offset<jobs.length;offset+=4)await Promise.all(jobs.slice(offset,offset+4).map(run));
+  for(let offset=0;offset<jobs.length;offset+=4) {
+    if (dbUnavailable) break;
+    await Promise.all(jobs.slice(offset,offset+4).map(run));
+  }
 }
