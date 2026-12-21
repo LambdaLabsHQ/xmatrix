@@ -22,3 +22,23 @@ test("Hub retry delivery selects the stop receipts to the exact owner, Run, Inst
   assert.equal(old.deliverTurnRetry(input), false);
   assert.deepEqual(oldSocket.sent, []);
 });
+
+test("an inbox retry cannot reach a successor Run, a different owner, or an expired attempt", () => {
+  for (const capabilities of [["agent_inbox_instructions_v1"], ["agent_inbox_frame"]]) {
+    const transport = new AgentInstanceRuntimeTransport({});
+    const socket = new FakeSocket();
+    transport.rehydrate(socket, agentInstanceAttachment({ session: { clientCapabilities: capabilities } }));
+    const recipient = { instanceId: "instance-1", channelId: "channel-1" };
+    const send = overrides => transport.deliverAgentInboxWake({ ...recipient, wake: {
+      type: "agent_inbox_wake", channelId: recipient.channelId, inboxId: "instruction:capacity-retry:test",
+      wakeKind: "capacity-retry", payload: { body: "continue", sentAt: new Date().toISOString(),
+        metadata: { xmatrixTurnRetry: { instanceId: recipient.instanceId, runId: "run-1", ownerUserId: "user-1",
+          expiresAt: Date.now() + 60_000, ...overrides } } },
+    } });
+    for (const overrides of [{ runId: "old" }, { ownerUserId: "foreign" }, { instanceId: "other" }, { expiresAt: 1 }])
+      assert.equal(send(overrides).delivered, false);
+    assert.deepEqual(socket.sent, []);
+    assert.equal(send({}).delivered, true);
+    assert.equal(socket.sent.length, 1);
+  }
+});

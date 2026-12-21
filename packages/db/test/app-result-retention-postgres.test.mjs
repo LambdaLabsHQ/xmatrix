@@ -80,6 +80,10 @@ integration("a retained provider's results expire at their retention and at once
     // Owned connectorReceipt annotations (#2999): old GCP receipt + sibling controls/sentry on the same caller message,
     // plus a fresh GCP receipt on a newer caller message.
     const oldGcpAnn = await ownedReceipt("user-old", "gcp", 40, "GCP SECRET COST 99.99 USD");
+    await f.run(`INSERT INTO data.agent_inbox
+      (space_id,channel_id,inbox_id,target_instance_id,wake_kind,source_block_id,body,payload_json,created_at)
+      VALUES ($1,$2,'instruction:old','chan:1','connector-receipt-wake','user-old','old result',
+        '{"xmatrixConnectorReceiptWake":{"receiptId":"system:user-old:gcp"}}',now())`, [spaceId, channelId]);
     const oldSentryAnn = await ownedReceipt("user-old", "sentry", 40, "SENTRY ISSUE 42");
     await messagesRepo.patchSystemAnnotation({
       requestId: "ann-controls", spaceId, channelId, messageId: "user-old",
@@ -104,6 +108,8 @@ integration("a retained provider's results expire at their retention and at once
     );
 
     const first = await content.expireAppResults({ requestId: "expire-1", spaceId, appId: "gcp", retentionDays: 29 });
+    assert.deepEqual(await f.run(`SELECT body,payload_json,acknowledged_at IS NOT NULL AS cleared
+      FROM data.agent_inbox WHERE space_id=$1`, [spaceId]), [{ body: "", payload_json: {}, cleared: true }]);
     assert.deepEqual({ messages: first.messages, annotations: first.annotations, executions: first.executions, refs: first.refs },
       { messages: 2, annotations: 1, executions: 1, refs: 2 });
     const messages = Object.fromEntries((await f.run(`SELECT message_id,deleted_at IS NOT NULL AS deleted,payload_kind,

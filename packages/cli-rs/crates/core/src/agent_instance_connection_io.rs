@@ -459,10 +459,18 @@ impl std::ops::Deref for ReaderContext {
 
 impl ReaderContext {
     fn acknowledge_channel_delivery(&self, message: &ChannelMessage) {
-        let ack = AgentInstanceClientMessage::ChannelMessageAck {
-            message_id: message.message_id.clone(),
-            channel_id: message.channel_id.clone(),
-            sequence: message.sequence,
+        let ack = if is_inbox_instruction(&message.message_id) && message.sequence.is_none() {
+            AgentInstanceClientMessage::AgentInboxAck {
+                request_id: None,
+                inbox_id: message.message_id.clone(),
+                channel_id: message.channel_id.clone(),
+            }
+        } else {
+            AgentInstanceClientMessage::ChannelMessageAck {
+                message_id: message.message_id.clone(),
+                channel_id: message.channel_id.clone(),
+                sequence: message.sequence,
+            }
         };
         remember_last_channel_ack(&self.last_channel_acks, &ack);
         if let Ok(json) = serde_json::to_string(&ack) {
@@ -565,6 +573,9 @@ fn spawn_reader(mut read: WsRead, ctx: ReaderContext) -> tokio::task::JoinHandle
                 Ok(m) => m,
                 Err(_) => continue,
             };
+            let Some(server_msg) = runtime_instruction(server_msg) else {
+                continue;
+            };
             if let Some((cont_channel_id, cont_cursor)) =
                 remember_channel_edit_cursor(&ctx.channel_edit_cursors, &server_msg)
             {
@@ -582,6 +593,12 @@ fn spawn_reader(mut read: WsRead, ctx: ReaderContext) -> tokio::task::JoinHandle
                 Err(_) => true,
             };
             if !first_delivery {
+                // A lost inbox ack is not covered by the document waterline.
+                if let AgentInstanceServerMessage::ChannelMessageReceived { message, .. } = &server_msg
+                    && is_inbox_instruction(&message.message_id)
+                {
+                    ctx.acknowledge_channel_delivery(message);
+                }
                 continue;
             }
             if let AgentInstanceServerMessage::Error {
@@ -689,9 +706,8 @@ fn spawn_reader(mut read: WsRead, ctx: ReaderContext) -> tokio::task::JoinHandle
                     .lock()
                     .ok()
                     .and_then(|author| author.clone());
-                // A recovery instruction is this committed Channel message,
-                // not a private reply frame. Only its exact waiting report may
-                // consume it; otherwise it remains ordinary Channel context.
+                // Only the exact waiting report may consume a recovery
+                // permit, including when an inbox wake is replayed.
                 if let Some(retry) = channel_turn_retry(message)
                     && retry.expires_at > now_ms()
                     && own_author

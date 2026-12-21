@@ -1,5 +1,5 @@
 import { answerNornRequest, askNornQuestion, createPgSpawnableScenario, inTestTransaction, isSpawnOf, runHubCommand as run, startMockUserHubWorker } from "./agent-launch-postgres.fixture.mjs";
-import { assert, channelHistory, mintAgentRunToken, MOCK_TOKEN, postChannelMessage, randomUUID, test } from "./agent-mention-spawn.fixture.mjs";
+import { assert, connectAgent, runAgentConnection, channelHistory, mintAgentRunToken, MOCK_TOKEN, postChannelMessage, randomUUID, test } from "./agent-mention-spawn.fixture.mjs";
 
 const program = source => `Run this review.\n\n\`\`\`norn run\n${source}\n\`\`\``;
 const until = async (read, what) => {
@@ -20,7 +20,7 @@ const until = async (read, what) => {
 test("a program in a message asks an Agent, bridges a Run question card to a person, and stops the Run on completion", async () => {
   const ownerId = `norn-${randomUUID()}`;
   const worker = await startMockUserHubWorker({ id: ownerId, email: "norn@example.com", name: "Norn" });
-  let daemon;
+  let daemon, agent;
   try {
     const scenario = await createPgSpawnableScenario(worker, { agentName: "codex" });
     ({ daemon } = scenario);
@@ -65,9 +65,28 @@ switch run(@codex, "Review the design")->wait {
     assert.equal((await askNornQuestion(worker, runToken, { verb: "confirm", who: "@Norn", question: "Use the fast path?", by: "1d", otherwise: "No" })).status, 200);
     const question = await until(async () => (await messages()).find(message =>
       message.messageResidual?.appMetadata?.nornRequest?.text === "Use the fast path?"), "the Run's question");
+    const connect = capabilities => connectAgent(worker, { ...runAgentConnection(spawn, channelId, scenario), capabilities }, runToken);
+    agent = await connect(["agent_inbox_frame", "agent_inbox_instructions_v1"]);
     assert.equal((await (await answer(question.messageResidual.appMetadata.nornRequest.ref, { outcome: "answered", text: "Yes" })).json()).status, "completed");
-    await until(async () => (await messages()).find(message => /^@codex:\d+ The program finished: Answered\(Yes\)$/u.test(message.body)),
+    const wake = await agent.inbox.waitFor(frame => frame.type === "agent_inbox_wake" && frame.wakeKind === "norn-end-wake",
       "the answer coming back to the Run");
+    assert.match(wake.payload.body, /^@codex:\d+ The program finished: Answered\(Yes\)$/u);
+    assert.equal(wake.sequence, undefined);
+    assert.equal(wake.sourceBlockId, undefined);
+    agent.ws.close();
+    agent = await connect(["agent_inbox_frame"]);
+    const replay = await agent.inbox.waitFor(frame => frame.type === "channel_message_received" &&
+      frame.message.messageId === wake.inboxId, "legacy resume of pending program result");
+    assert.equal(replay.message.body, wake.payload.body);
+    assert.equal(replay.message.sequence, undefined);
+    agent.ws.send(JSON.stringify({ type: "channel_message_ack", channelId, messageId: wake.inboxId }));
+    await agent.request({ type: "ping" });
+    const query = text => inTestTransaction(tx => tx.query({ text, values: [channelId] }));
+    assert.deepEqual(await query(`SELECT wake_kind,acknowledged_at IS NOT NULL AS consumed FROM data.agent_inbox
+      WHERE channel_id=$1 ORDER BY wake_kind`),
+      [{ wake_kind: "norn-ask", consumed: true }, { wake_kind: "norn-end-wake", consumed: true }]);
+    assert.deepEqual(await query(`SELECT message_id FROM data.messages WHERE channel_id=$1
+      AND (message_id LIKE 'norn-ask:%' OR message_id LIKE 'norn-end:norn-ask:%')`), []);
 
     const answered = await answerNornRequest(worker, runToken, requestRef, "Flawed(\"no owner on failure\")");
     assert.equal(answered.status, 200);
@@ -87,6 +106,7 @@ switch run(@codex, "Review the design")->wait {
       message.replyToMessageId === sent.messageId && message.body.startsWith("The program finished")), false,
       "human-authored channel programs own their terminal result instead of appending a standalone norn-end message");
   } finally {
+    agent?.ws.close();
     daemon?.ws.close();
     await worker.stop();
   }

@@ -1,5 +1,6 @@
+import { issueAgentInstruction } from "../agent-inbox";
 import { ControlError } from "@xmatrix/db";
-import { appResultRetentionNotice, CONNECTOR_RECEIPT_FIXES_KEY, CONNECTOR_RECEIPT_WAKE_MESSAGE_KIND, connectorReceiptBody, connectorReceiptMessageId, plainRecord, utf8ByteLength } from "@xmatrix/protocol";
+import { appResultRetentionNotice, CONNECTOR_RECEIPT_FIXES_KEY, connectorReceiptBody, connectorReceiptMessageId, plainRecord, utf8ByteLength } from "@xmatrix/protocol";
 import { recordCommandResult } from "../command-result";
 import type { AppConnectorProviderManifest, AppConnectorRemedy, ConnectorResultVisibility } from "@xmatrix/protocol";
 import { dispatchProductMessageAppend } from "../product-message-append";
@@ -142,7 +143,7 @@ export async function withExecution(
    (`recordCommandResult`), never taking a separate document row for people.
    When an Agent wrote the invocation in a Channel message and needs async
    continuation (including across reconnect catch-up), Hub also appends an
-   Agent-only durable wake (`CONNECTOR_RECEIPT_WAKE_MESSAGE_KIND`) aimed strictly
+   Agent-only durable wake in the Agent Inbox aimed strictly
    at the calling Instance. Standalone receipts without a source command message
    (`commandMessageId === null`) keep their fallback row. */
 export async function publishCommandStatus(manifest: AppConnectorProviderManifest, input: ConnectorCommandInput,
@@ -172,26 +173,17 @@ export async function publishCommandStatus(manifest: AppConnectorProviderManifes
     });
     const needsAgentWake = options.resumeRequester !== false && input.senderKind === "agent" && Boolean(input.senderId);
     if (!needsAgentWake) return;
-    const wakeResponse = await dispatchProductMessageAppend(input.env, input.channelId, {
-      commandId: `product:${manifest.id}-status:${input.messageId}`.slice(0, 200),
-      messageId: receiptId,
-      channelId: input.channelId,
-      body,
-      messageKind: CONNECTOR_RECEIPT_WAKE_MESSAGE_KIND,
-      principal: { kind: "user", id: input.actorUserId },
-      appAuthorId: manifest.id,
-      residual: {
-        replyToMessageId: ownerMessageId,
-        appMetadata: {
-          xmatrixProvenance: "system_fact",
-          xmatrixConnectorReceiptWake: { version: 1, commandMessageId: ownerMessageId, receiptId },
-          xmatrixConnectorRequesterInstanceId: input.senderId,
-          ...(input.fixes?.length ? { [CONNECTOR_RECEIPT_FIXES_KEY]: input.fixes } : {}),
-          ...(options.privateResultOwnerUserId ? { xmatrixPrivateConnectorResultOwner: options.privateResultOwnerUserId } : {}),
-        },
+    await issueAgentInstruction(input.env, {
+      channelId: input.channelId, actorUserId: input.actorUserId, key: receiptId, body,
+      ownerUserId: options.privateResultOwnerUserId, sourceBlockId: ownerMessageId,
+      metadata: {
+        xmatrixProvenance: "system_fact",
+        xmatrixConnectorReceiptWake: { version: 1, commandMessageId: ownerMessageId, receiptId, appId: manifest.id, appName: manifest.name },
+        xmatrixConnectorRequesterInstanceId: input.senderId,
+        ...(input.fixes?.length ? { [CONNECTOR_RECEIPT_FIXES_KEY]: input.fixes } : {}),
+        ...(options.privateResultOwnerUserId ? { xmatrixPrivateConnectorResultOwner: options.privateResultOwnerUserId } : {}),
       },
     });
-    if (!wakeResponse.ok) throw await failure(`${manifest.name} connector status`, wakeResponse);
     return;
   }
 

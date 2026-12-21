@@ -371,11 +371,23 @@ integration("a request a person delegates goes to the Instance they named, and o
   }));
 
 integration("only the Agent that asked a question with a command calls it off, and whoever holds it is told it is no longer asked", () =>
-  conversation("norn_call_off", async ({ message, programs, scope }) => {
+  conversation("norn_call_off", async ({ message, programs, scope, instance, sql }) => {
+    await instance("channel:4");
     const ask = async (programId, sequence) => {
-      await message(programId, sequence, "system", "xmatrix");
-      await programs.start({ ...scope(programId), authorKind: "agent", authorId: "channel:4", authorityUserId: "owner", ledger: nornStartLedger,
-        source: `confirm(@Owner, "Clean up the expired commands?")->wait` }, nornStep());
+      const input = { ...scope(programId), authorKind: "agent", authorId: "channel:4", authorityUserId: "owner", ledger: nornStartLedger,
+        source: `confirm(@Owner, "Clean up the expired commands?")->wait` };
+      if (programId.startsWith("norn-ask:")) {
+        await assert.rejects(programs.startAgentQuestion(input, () => { throw new Error("abort"); }), /abort/);
+        assert.equal((await sql("SELECT * FROM data.agent_inbox")).length, 0);
+        assert.equal((await programs.startAgentQuestion(input, nornStep())).status, "running");
+        assert.equal(await programs.startAgentQuestion(input, nornStep()), undefined);
+        assert.deepEqual(await sql("SELECT inbox_id,acknowledged_at IS NOT NULL AS consumed FROM data.agent_inbox"),
+          [{ inbox_id: programId, consumed: true }]);
+        assert.equal((await sql("SELECT * FROM data.messages")).length, 0);
+      } else {
+        await message(programId, sequence, "system", "xmatrix");
+        await programs.start(input, nornStep());
+      }
       const asked = (await programs.channelWork(scope())).deliveries.find(delivery => delivery.programId === programId);
       await programs.delivered({ ...scope(programId), ledgerRequestId: asked.requestId, epoch: asked.epoch, holderUserId: "owner" });
       return asked;

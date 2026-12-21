@@ -13,8 +13,8 @@
  *      must classify as `agent_inbox_wake`, never as a readable Document Block.
  *   2. Single Agent Inbox write boundary & human live/document isolation:
  *      - Only `packages/hub/src/agent-inbox.ts` may instantiate `PostgresAgentInboxRepository`.
- *      - `packages/hub/src/channel-messages.ts` must invoke `mirrorAgentInboxWake(`
- *        and gate human delivery on `isNonDocumentRuntimeRecord(`.
+ *      - No append-time mirror. Runtime instruction ids and metadata must
+ *        be refused at the PostgreSQL document append authority.
  *      - `packages/hub/src/runtime-transport/human-port.ts` must gate live human
  *        delivery on `isNonDocumentRuntimeRecord(`.
  *      - `packages/hub/src/channel-document-adapter.ts` must gate `isVisibleDocumentChunk`
@@ -49,6 +49,9 @@ export function scanLiveDocumentBoundaries(repoRoot) {
 
   // 1. Hub production code: zero unanchored system-notice helpers or retired transition message appends.
   const hubForbidden = [
+    { re: /\bmirrorAgentInboxWake\b/u, label: "retired append-time Agent Inbox mirror" },
+    { re: /["'`]xmatrix\.(?:switch-continuation|capacity-retry|system\.(?:page-co-write|norn-end-wake|connector-receipt-wake))["'`]/u,
+      label: "runtime instruction message kind" },
     { re: /\bappendHubNotice\b/u, label: "generic unanchored `appendHubNotice` helper" },
     { re: /\bpublishSystemNotice\b/u, label: "chat-room `publishSystemNotice` helper" },
     { re: /["'`]xmatrix\.questionnaire\.withdrawn["'`]/u, label: "retired `xmatrix.questionnaire.withdrawn` standalone message write" },
@@ -65,7 +68,7 @@ export function scanLiveDocumentBoundaries(repoRoot) {
         violations.push(`${rel}: forbidden ${label}; mutate the target Document Block in place instead`);
       }
     }
-    if (rel === "packages/hub/src/questionnaire-answer-inbox.ts" &&
+    if ((rel === "packages/hub/src/questionnaire-answer-inbox.ts" || rel === "packages/hub/src/agent-inbox.ts") &&
         /\b(?:dispatchProductMessageAppend|appendChannelMessage|postgresMessageAppend|appendMessage)\b/u.test(code)) {
       violations.push(`${rel}: an answer cannot append a document block, including for legacy sockets`);
     }
@@ -97,9 +100,19 @@ export function scanLiveDocumentBoundaries(repoRoot) {
       reason: "Questionnaire-answer wakes must be delivered as typed runtime frames to the parked Instance",
     },
     {
-      file: "packages/hub/src/channel-messages.ts",
-      mustContain: "mirrorAgentInboxWake(",
-      reason: "Single Hub append boundary must mirror Agent runtime wakes into `data.agent_inbox`",
+      file: "packages/hub/src/postgres-message-authority.ts",
+      mustContain: "extractAgentInboxWakeSpec(",
+      reason: "The document append authority must reject runtime instruction metadata",
+    },
+    {
+      file: "packages/hub/src/postgres-message-authority.ts",
+      mustContain: "AGENT_INBOX_INSTRUCTIONS.idPrefix",
+      reason: "Reserve inbox ids so document acks cannot be mistaken for instruction acks",
+    },
+    {
+      file: "packages/db/src/norn-programs.ts",
+      mustContain: "INSERT INTO data.agent_inbox",
+      reason: "Agent questions must commit their source with the first ledger pass",
     },
     {
       file: "packages/hub/src/channel-messages.ts",

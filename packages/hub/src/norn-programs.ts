@@ -1,7 +1,8 @@
+import { issueAgentInstruction } from "./agent-inbox";
 import { nornMultiBlockPartition } from "@xmatrix/core-mbt";
 import { ControlError, PostgresNornProgramRepository, XMATRIX_SYSTEM_AUTHOR_ID } from "@xmatrix/db";
 import { wakeAgentLaunchCoordinator } from "./agent-launch-coordinator-wake";
-import { canonicalMentionToken, harnessProgramId, NORN_HARNESS_PREFIX, NORN_ASK_MESSAGE_PREFIX, NORN_DELEGATED_NOTE, NORN_END_WAKE_MESSAGE_KIND, nornMessageProgramId, parseNornMessageProgramId } from "@xmatrix/protocol";
+import { canonicalMentionToken, harnessProgramId, NORN_HARNESS_PREFIX, NORN_ASK_MESSAGE_PREFIX, NORN_DELEGATED_NOTE, nornMessageProgramId, parseNornMessageProgramId } from "@xmatrix/protocol";
 import { publishChannelInvocationsChanged } from "./channel-live-judgment";
 import { markCardAnswered } from "./channel-messages";
 import { recordCommandResult } from "./command-result";
@@ -27,7 +28,7 @@ import type { ProductMessagePostCommitInput } from "./product-message-post-commi
 import type { Env } from "./types";
 import type { Delegation, Ledger, LedgerRequest, Reply } from "./vendor/norn/runtime/ledger";
 
-/** A program xMatrix wrote for an Agent Run's question: its message is xMatrix's own, which takes no reply. */
+/** A program xMatrix wrote for a Run's question has no source block. */
 const NORN_ASK_PREFIX = NORN_ASK_MESSAGE_PREFIX;
 /** What xMatrix says for a program is a reply to the program's message, where a person or an Agent wrote that message. */
 const replyTo = (program: { programId: string; onPage: boolean }): { replyTo?: string } =>
@@ -83,25 +84,16 @@ async function say(env: Env, postCommit: PostCommit, input: { channelId: string;
   /** The people what is said waits on: it shows where what needs them shows, until they respond. */
   waitsOn?: string[];
   /** A request of an Agent: where in the body the holder's own part begins. A person reads only what comes before it. */
-  answerFrom?: number;
-  /** Durable Agent-only terminal wake (`NORN_END_WAKE_MESSAGE_KIND`); invisible in the Channel document for people. */
-  nornEndWake?: { programId: string } }): Promise<{ sequence?: number; wakeRefusedPermanent?: boolean } | void> {
+  answerFrom?: number; }): Promise<{ sequence?: number; wakeRefusedPermanent?: boolean } | void> {
   const response = await dispatchProductMessageAppend(env, input.channelId, {
     commandId: `norn-message:${input.messageId}`.slice(0, 200), messageId: input.messageId, channelId: input.channelId,
     body: input.body, principal: { kind: "user", id: input.authorityUserId }, xmatrixAuthor: true,
-    ...(input.onlyInstanceId || input.quiet || input.nornEndWake ? {} : { launch: true }),
-    ...(input.nornEndWake ? { messageKind: NORN_END_WAKE_MESSAGE_KIND }
-      : input.card && input.card.holderUserId ? { messageKind: NORN_REQUEST_MESSAGE_KIND, waitsOnUserIds: [input.card.holderUserId] }
+    ...(input.onlyInstanceId || input.quiet ? {} : { launch: true }),
+    ...(input.card && input.card.holderUserId ? { messageKind: NORN_REQUEST_MESSAGE_KIND, waitsOnUserIds: [input.card.holderUserId] }
       : input.waitsOn?.length ? { waitsOnUserIds: input.waitsOn } : {}),
-    ...(input.replyTo || input.card || input.answerFrom || input.nornEndWake ? { residual: {
+    ...(input.replyTo || input.card || input.answerFrom ? { residual: {
       ...(input.replyTo ? { replyToMessageId: input.replyTo } : {}),
-      ...(input.nornEndWake ? { appMetadata: {
-        xmatrixProvenance: "system_fact",
-        xmatrixSystemNotice: true,
-        ...(input.onlyInstanceId ? { [REQUESTER_INSTANCE_KEY]: input.onlyInstanceId } : {}),
-        xmatrixNornEndWake: { version: 1, programId: input.nornEndWake.programId },
-      } }
-        : input.card ? { appMetadata: { xmatrixProvenance: "system_fact", xmatrixSystemNotice: true, nornRequest: input.card } }
+      ...(input.card ? { appMetadata: { xmatrixProvenance: "system_fact", xmatrixSystemNotice: true, nornRequest: input.card } }
         // Not a system fact: that would make the request context to the Instance it is work for.
         : input.answerFrom ? { appMetadata: { nornAnswerFrom: input.answerFrom, ...(input.agentCard ? { nornRequest: input.agentCard } : {}) } } : {}) } } : {}),
   });
@@ -117,7 +109,7 @@ async function say(env: Env, postCommit: PostCommit, input: { channelId: string;
   if (!response.ok) throw new Error(`Norn message append failed (${response.status})`);
   const committed = await response.json().catch(() => ({})) as { sequence?: unknown; message?: { sequence?: unknown } };
   const sequence = committedSequence(committed.sequence ?? committed.message?.sequence);
-  if (input.quiet || input.nornEndWake) return sequence !== undefined ? { sequence } : undefined;
+  if (input.quiet) return sequence !== undefined ? { sequence } : undefined;
   if (input.onlyInstanceId) {
     // Live, it has the message already. Interpreting the message as any other would wake every resting Instance here.
     const wake = await wakeRestingInstances(env, { commandId: `norn-wake:${input.messageId}`.slice(0, 200), channelId: input.channelId,
@@ -507,17 +499,18 @@ export async function reconcileNornPrograms(env: Env, channelId: string, postCom
         authorityUserId: report.authorityUserId,
         body: page?.body ?? nornEndBody(ended, true) });
     } else {
-      // Channel `norn run` blocks own their terminal evaluation state via `PageProgramStatus`;
-      // push an invocation refresh for Web clients, and only append an invisible durable Agent
-      // wake (`NORN_END_WAKE_MESSAGE_KIND`) when an Agent Instance authored the program.
       await publishChannelInvocationsChanged(env, channelId);
       if (delivery.onlyInstanceId) {
-        await say(env, postCommit, { channelId, messageId: `norn-end:${report.programId}`.slice(0, 300),
-          ...delivery,
-          ...replyTo(report),
-          authorityUserId: report.authorityUserId,
-          nornEndWake: { programId: report.programId },
-          body: `${report.authorMention ? `${report.authorMention} ` : ""}${nornEndBody(ended)}` });
+        await issueAgentInstruction(env, {
+          actorUserId: report.authorityUserId, channelId, key: `norn-end:${report.programId}`,
+          sourceBlockId: replyTo(report).replyTo,
+          body: `${report.authorMention ? `${report.authorMention} ` : ""}${nornEndBody(ended)}`,
+          metadata: {
+            xmatrixProvenance: "system_fact", xmatrixSystemNotice: true,
+            [REQUESTER_INSTANCE_KEY]: delivery.onlyInstanceId,
+            xmatrixNornEndWake: { version: 1, programId: report.programId },
+          },
+        });
       }
     }
     // An approval the program asked for and never used is void with it.
@@ -1028,26 +1021,21 @@ export async function reclaimNornRequest(env: Env, input: { channelId: string; r
   return result;
 }
 
-/**
- * An Agent Run asks one question without writing its program. xMatrix writes
- * the program into the Run's conversation and the Run's Instance is its
- * author: the answer comes back to it as the program's result. A person reads
- * the question once, on the card that names the asker and says how it was
- * answered; the program and its end are the asker's to read
- * (`isNornAskProgramMessage`). Returns why the question cannot be asked.
- */
+/** Start the ask in the Agent Inbox and ledger together. The public
+ * request card is the only new document block. messageId is a legacy
+ * response field for the program id and has no document sequence. */
 export async function askNornQuestion(env: Env, run: { channelId: string; instanceId: string; ownerUserId: string; agentName: string },
   question: NornQuestion): Promise<{ refusal?: string; messageId?: string; sequence?: number }> {
   const built = nornQuestionSource(question);
   if ("refusal" in built) return built;
   const messageId = `${NORN_ASK_PREFIX}${crypto.randomUUID()}`, requestId = `norn-start:${messageId}`;
-  // The name is written without its @: the request's own message tells whoever is asked, once.
-  const posted = await say(env, async () => undefined, { channelId: run.channelId, messageId, authorityUserId: run.ownerUserId, quiet: true,
-    body: `${run.agentName} asks ${question.who.slice(1)}:\n\n\`\`\`norn run\n${built.source}\n\`\`\`` });
-  await (await repository(env, run.channelId, requestId)).start({ requestId, channelId: run.channelId, programId: messageId,
-    authorKind: "agent", authorId: run.instanceId, authorityUserId: run.ownerUserId, source: built.source, ledger: nornStartLedger }, nornStep());
+  const result = await (await repository(env, run.channelId, requestId)).startAgentQuestion({
+    requestId, channelId: run.channelId, programId: messageId, authorId: run.instanceId,
+    authorityUserId: run.ownerUserId, source: built.source, ledger: nornStartLedger,
+  }, nornStep());
+  if (!result) return { refusal: "Question could not be started" };
   await wakeAgentLaunchCoordinator(env, run.channelId, ["norn"]);
-  return { messageId, ...(posted?.sequence !== undefined ? { sequence: posted.sequence } : {}) };
+  return { messageId };
 }
 
 /**

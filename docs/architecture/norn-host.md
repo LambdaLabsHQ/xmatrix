@@ -372,9 +372,9 @@ ledger records who delegated it, to whom, when and why.
 An Agent Run that needs one answer does not have to write a program:
 `xmatrix confirm @Daniel Ship 4.2 now? --by 1d --otherwise No`,
 `xmatrix choose @Daniel "Which plan?" Monthly Yearly`, `xmatrix ask @codex …`.
-The Hub writes the program (`nornQuestionSource`), posts it to the Run's
-conversation as xMatrix, and starts it with the Run's Instance as its author
-and the Run's owner as its authority. Its result is the reply itself
+The Hub stores the program (`nornQuestionSource`) in the Agent Inbox
+and starts it in the same transaction with the Run's Instance as author
+and the Run's owner as authority. Only the request card appears in the document. Its result is the reply itself
 (`Answered(Yes)`, `Refused(…)`, `NoReply`), told to the Instance by its
 address, so it wakes to read it. `--otherwise` is what silence means: the
 answer taken when `--by` passes.
@@ -384,16 +384,16 @@ stop, and the same call runs its pass. The request ends `Cancelled`, a
 person's card says it is no longer asked, an Agent that held it is let go,
 and the asker reads the program's end. A program an Agent wrote in a message
 is not called off this way.
-What xMatrix says for such a program is not threaded under the program's
-message, because that message is xMatrix's own and takes no reply.
+The request card is the only question block. There is no parent program
+block for a command-originated ask.
 
 A person reads such a question once, on its card. The card names the Agent
 Instance that asks (`nornRequest.asker`, `claude:2`) and what silence means
 (`nornRequest.otherwise`), and its closing note says how it ended, including
-the answer taken for silence. The program's message (`norn-ask:…`) and its
-end (`norn-end:norn-ask:…`) are the asker's to read: the Web gives them no
-row, and the catalog neither previews them nor counts them unread
-(`isNornAskProgramMessage`).
+the answer taken for silence. The program source (`norn-ask:…`) is consumed in `data.agent_inbox`
+in the same transaction as the first ledger pass. The terminal instruction
+wakes only the asking Instance. Historical program rows stay hidden by
+`isNornAskProgramMessage`.
 
 ## A reference shows the request
 
@@ -681,9 +681,10 @@ either way.
 
 ## How it ends
 
-When a program completes or fails, the coordinator posts its result in reply
-to the program's message. When an Agent started the program, the message
-addresses that Instance, so it wakes to read the result.
+When a Channel program completes or fails, the coordinator refreshes
+its invocation state. For an Agent-authored program the coordinator
+delivers the result through that Instance's inbox. A command question
+has no source block and its program id stays in the ledger and inbox.
 
 A Page's program ends in its own conversation (`nornPageEnd`). A result that
 is an Agent's answer stands there under that Agent's name already, so the end

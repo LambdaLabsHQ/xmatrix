@@ -43,7 +43,6 @@ import {
 } from "./runtime-transport/channel-message-frame";
 export { addedSummonTexts } from "./runtime-transport/channel-message-frame";
 import { armAppResultRetention } from "./connectors/result-retention";
-import { mirrorAgentInboxWake } from "./agent-inbox";
 import { recordCommandResult } from "./command-result";
 import type { AuthorityPrincipal } from "./product-message-command";
 import type { Env } from "./types";
@@ -1415,8 +1414,6 @@ export async function appendDocumentSectionInTx(
   );
   bindAppendRouting(committed, liveRouting, workTarget);
   return { committed, afterCommit: async () => {
-    await mirrorAgentInboxWake(env, { spaceId, channelId, command, placement }, { database: db })
-      .catch(error => console.warn("Document wake mirror failed", error instanceof Error ? error.name : "unknown"));
     await postBillingNotice(env, channelId, billingNotice);
   } };
 }
@@ -1443,15 +1440,6 @@ export async function appendChannelMessage(
         agentSendFingerprint: httpEvidence?.agentSendFingerprint },
     );
     bindAppendRouting(committed, liveRouting, workTarget);
-    await mirrorAgentInboxWake(
-      env,
-      { spaceId, channelId, command, placement },
-      scope?.database ? { database: scope.database } : {},
-    ).catch((error: unknown) =>
-      console.warn("Agent inbox wake mirror failed", {
-        channelId,
-        error: error instanceof Error ? error.message : String(error),
-      }));
     return { committed, billingNotice, spaceId };
   });
   await postBillingNotice(env, channelId, billingNotice);

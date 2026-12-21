@@ -24,6 +24,7 @@ async function execute(outcome) {
     },
     "../command-result": {},
     "../product-message-append": {},
+    "../agent-inbox": {},
     "../private-response": {},
     "../spaces": {},
     "./agent-caller": { callingAgentOf: async () => undefined },

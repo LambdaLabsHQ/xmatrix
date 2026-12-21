@@ -14,13 +14,8 @@ export const QUESTIONNAIRE_STATE_ANNOTATION_NAMESPACE = "xmatrix.questionnaire";
 /** The Hub's answer to a command a message wrote (`/model`, `/effort`, a stop, a reborn or handoff). */
 export const COMMAND_RESULT_ANNOTATION_NAMESPACE = "xmatrix.command-result";
 
-/**
- * Message kinds the Hub commits for one Agent Instance to act on: continue a
- * turn a switch cancelled, retry one capacity cut short, co-write a page. The
- * Channel log is their durable inbox, so a resting or reconnecting Instance
- * still reads them; no person reads them. They neither preview, count as
- * unread, nor take a row.
- */
+/** Legacy rows stay hidden on read. New runtime instructions go directly
+ * to the Agent Inbox and have no sequence or document position. */
 export const NORN_END_WAKE_MESSAGE_KIND = "xmatrix.system.norn-end-wake";
 export const CONNECTOR_RECEIPT_WAKE_MESSAGE_KIND = "xmatrix.system.connector-receipt-wake";
 /** Legacy collaborator goal sync message kind written before `xmatrix.quiet` adoption. */
@@ -34,13 +29,8 @@ export const AGENT_INSTRUCTION_MESSAGE_KINDS = [
   CONNECTOR_RECEIPT_WAKE_MESSAGE_KIND,
 ] as const;
 
-/**
- * The message xMatrix writes for a question an Agent asks with a command
- * (`xmatrix ask`, `confirm`, `choose`): the program's message is its identity,
- * and its end is the asker's answer. A person reads the question on its card,
- * which names the asker and says how it was answered, so neither message takes
- * a row of its own; the asking Instance still reads both.
- */
+/** Agent question program id. Older stores also used it for hidden program
+ * and result rows. New sources are consumed by the ledger in the Inbox. */
 export const NORN_ASK_MESSAGE_PREFIX = "norn-ask:";
 const NORN_ASK_END_PREFIX = `norn-end:${NORN_ASK_MESSAGE_PREFIX}`;
 /** Whether a message is the program or the end of a question an Agent asked with a command. */
