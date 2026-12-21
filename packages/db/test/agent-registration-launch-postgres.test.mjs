@@ -1197,6 +1197,10 @@ integration("launch survives a hostname change with stale Workspace metadata and
         FROM control.agent_registration_environments
       ON CONFLICT (owner_user_id,quota_pool_id) DO UPDATE SET remaining=0,source='daemon',
         observed_at=EXCLUDED.observed_at,expires_at=EXCLUDED.expires_at,windows_json=NULL`);
+    const afterLive = await reborn.wakeResting({ commandId: "wake-after-live", channelId: "channel",
+      sourceMessageId: "doc-comment:thread:2", excludeInstanceIds: [sleeper.instanceId] });
+    assert.deepEqual(afterLive.refused.map(item => item.instanceId), [repoSleeper.instanceId],
+      "a peer that rested after accepting live work is excluded before wake admission");
     const usedUp = await reborn.wakeResting({ commandId: "wake-used-up", channelId: "channel", sourceMessageId: "used-up" });
     assert.deepEqual(usedUp.woken, [], "a used-up registration's resting Instances do not wake");
     assert.deepEqual(usedUp.refused.map(item => [item.code, item.permanent]),

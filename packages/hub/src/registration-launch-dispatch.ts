@@ -502,7 +502,7 @@ export function addressedRestingWakeRejections(
  * coordinator carries the prepared wakes from there. */
 export async function wakeRestingInstances(env: Env, input: {
   commandId: string; channelId: string; sourceMessageId: string; targetInstanceId?: string; prompt: string; sourceEntityVersion?: number;
-  actorUserId?: string;
+  actorUserId?: string; excludeInstanceIds?: readonly string[];
 }) {
   const placement = runtimePlacement(env);
   const value = await executeRestingInstanceWake({ ...placement, ...input });
@@ -906,6 +906,7 @@ export async function executeRegistrationRebornPrepare(input: {
 export async function executeRestingInstanceWake(input: {
   env?: AppConnectorEnv; database: AuthorityDatabase; directory: AuthorityDatabase; commandId: string;
   channelId: string; sourceMessageId: string; targetInstanceId?: string; prompt?: string; sourceEntityVersion?: number;
+  excludeInstanceIds?: readonly string[];
 }) {
   return (await placedRebornRepository(input, "reborn")).wakeResting(input);
 }

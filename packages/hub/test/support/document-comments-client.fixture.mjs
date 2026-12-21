@@ -48,7 +48,7 @@ export async function commentClient(env, channelId, user) {
     (name) => modules[name] ?? {},
   );
   inline.registerChannelInlineCommentRoutes(app);
-  const request = async (id, payload, expected = 200) => {
+  const request = async (id, payload, expected = 200, receipt = false) => {
     const response = await app.request(
       `/api/channels/${channelId}/document/comments${id ? "/" + id : ""}`,
       payload === undefined
@@ -59,7 +59,7 @@ export async function commentClient(env, channelId, user) {
     if (id.includes("/attachments/") && response.ok) return response.text();
     const result = await response.json();
     assert.equal(response.status, expected, result.error);
-    return result.comment ?? result.comments;
+    return receipt ? result : result.comment ?? result.comments;
   };
   request.inline = async (path, body, expected = 200, key = randomUUID(), method = "POST") => {
     const response = await app.request(
