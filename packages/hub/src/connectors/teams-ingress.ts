@@ -1,5 +1,5 @@
 import { teamsAppIdentity } from "@xmatrix/db";
-import { readBoundedRequestBody } from "../index-shared";
+import { readBoundedRequestBody } from "../request-body";
 import type { Env } from "../types";
 import { connectorAppRepository, connectorTeamsRoomRepository } from "./credentials";
 import { CONNECTOR_DELIVERY_EFFECTS, deliverEvent, deliverConnectorRoom } from "./event-ingress";

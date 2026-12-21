@@ -1,5 +1,5 @@
 import type { ConnectorAction } from "../provider";
-import { record } from "../command-support";
+import { record } from "../record";
 import { ProviderRequestError } from "../http";
 import {
   callRemoteMcpRpc,

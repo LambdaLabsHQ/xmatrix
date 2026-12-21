@@ -25,7 +25,7 @@ const ingressModule = await compileCommonJsSourceModule(new URL("../src/connecto
 function receiver() {
   const accepted = [], wakes = [];
   let committed = false, failure;
-  const imports = { "@xmatrix/protocol": { sha256Hex }, "../index-shared": { readBoundedRequestBody: async request => request.arrayBuffer() },
+  const imports = { "@xmatrix/protocol": { sha256Hex }, "../request-body": { readBoundedRequestBody: async request => request.arrayBuffer() },
     "./sentry-installation": { sentryInstallationClient }, "./delivery-proof": { deliveryProven }, "./event-format": { parseJsonObject },
     "./sentry-event-identity": { sentryEventIdentity }, "./sentry-event-drain": { drainSentryEvents: async () => {
       assert.equal(committed, true, "wake follows receipt commit"); wakes.push(true);

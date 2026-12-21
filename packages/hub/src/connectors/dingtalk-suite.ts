@@ -3,7 +3,7 @@ import { Buffer } from "node:buffer";
 import { sha256Hex, timingSafeEqual, utf8ByteLength } from "@xmatrix/protocol";
 import { dingtalkAppIdentity } from "@xmatrix/db";
 import type { Env } from "../types";
-import { readBoundedRequestBody } from "../index-shared";
+import { readBoundedRequestBody } from "../request-body";
 import { connectorDingTalkSuiteRepository } from "./credentials";
 import { decryptCallbackEnvelope, encryptCallbackEnvelope } from "./aes-callback-envelope";
 import { ProviderRequestError } from "./http";

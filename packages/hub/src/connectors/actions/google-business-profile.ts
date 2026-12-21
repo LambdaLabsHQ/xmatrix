@@ -1,4 +1,4 @@
-import { record } from "../command-support";
+import { record } from "../record";
 import { createDeclarativeGatewayActions } from "../gateway";
 import { providerJson, ProviderRequestError, providerUrl } from "../http";
 import type { ConnectorAction } from "../provider";

@@ -4,7 +4,7 @@ import { sha256Hex, timingSafeEqual, utf8ByteLength } from "@xmatrix/protocol";
 import { decryptCallbackEnvelope } from "./aes-callback-envelope";
 import { wecomAppIdentity } from "@xmatrix/db";
 import type { Env } from "../types";
-import { readBoundedRequestBody } from "../index-shared";
+import { readBoundedRequestBody } from "../request-body";
 import { connectorWeComSuiteRepository, connectorWeComCompanyRepository } from "./credentials";
 import { ProviderRequestError } from "./http";
 

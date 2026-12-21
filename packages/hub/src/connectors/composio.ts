@@ -1,5 +1,5 @@
 import { metered, type UpstreamMeter } from "../usage-cost-metering";
-import { record } from "./command-support";
+import { record } from "./record";
 import { providerJson, ProviderRequestError } from "./http";
 
 /*

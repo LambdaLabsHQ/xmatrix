@@ -1,7 +1,7 @@
 import { trimEnd } from "@xmatrix/protocol";
 import { googleChatAppIdentity } from "@xmatrix/db";
 import { hubLegacyOrigins } from "../deployment-origins";
-import { readBoundedRequestBody } from "../index-shared";
+import { readBoundedRequestBody } from "../request-body";
 import type { Env } from "../types";
 import { connectorGoogleChatRoomRepository, connectorAppRepository } from "./credentials";
 import { CONNECTOR_DELIVERY_EFFECTS, deliverEvent, deliverConnectorRoom } from "./event-ingress";

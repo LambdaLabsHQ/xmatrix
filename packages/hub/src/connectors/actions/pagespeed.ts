@@ -1,5 +1,5 @@
 import type { ConnectorAction } from "../provider";
-import { record } from "../command-support";
+import { record } from "../record";
 import { ConnectorRemedy, providerJson, ProviderRequestError } from "../http";
 import { quoteRetrievedText } from "./common";
 import { pageUrl } from "./google-search-console-site";
