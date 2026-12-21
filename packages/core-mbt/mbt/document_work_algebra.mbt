@@ -400,10 +400,10 @@ pub fn resolve_mention_address_policy(
   } else if has_ordinal {
     if exact_instance_exists {
       res.resolution_kind == 1
-    } else if same_name_count == 1 {
-      res.resolution_kind == 2
     } else if has_message_scoped_target {
       res.resolution_kind == 3
+    } else if same_name_count == 1 {
+      res.resolution_kind == 4
     } else {
       res.resolution_kind == 0
     }
@@ -422,10 +422,12 @@ pub fn resolve_mention_address_policy(
   } else if has_ordinal {
     if exact_instance_exists {
       { resolution_kind: 1, highlight: true, borrow_read_cursor: true }
-    } else if same_name_count == 1 {
-      { resolution_kind: 2, highlight: true, borrow_read_cursor: true }
     } else if has_message_scoped_target {
       { resolution_kind: 3, highlight: true, borrow_read_cursor: true }
+    } else if same_name_count == 1 {
+      // Unknown ordinal on a known single name keeps its highlight as unresolved
+      // and must NEVER borrow the sibling's read cursor.
+      { resolution_kind: 4, highlight: true, borrow_read_cursor: false }
     } else {
       { resolution_kind: 0, highlight: false, borrow_read_cursor: false }
     }
@@ -444,8 +446,9 @@ pub fn resolve_mention_address_policy(
 /// @formal-theorem
 /// Proves that an operational `@name:N` address pointing to an existing channel
 /// instance ALWAYS resolves as `exact_instance` with highlight enabled regardless
-/// of how many same-name instances exist (`same_name_count >= 2`) and regardless
-/// of whether the enclosing block/comment has its own launch records.
+/// of how many same-name instances exist (`same_name_count >= 2`), that an unknown
+/// ordinal (`@name:99`) on a known single name NEVER borrows the sibling's read
+/// cursor, and that unresolved bare capabilities never borrow read cursors.
 pub fn ordinal_mention_conflict_immunity_holds(
   same_name_count : Int,
   has_message_scoped_target : Bool,
@@ -462,6 +465,14 @@ pub fn ordinal_mention_conflict_immunity_holds(
     has_message_scoped_target,
     is_bare_capability,
   )
+  let unknown_ordinal = resolve_mention_address_policy(
+    true,
+    true,
+    false,
+    1,
+    false,
+    is_bare_capability,
+  )
   let unresolved_cap = resolve_mention_address_policy(
     true,
     false,
@@ -473,6 +484,9 @@ pub fn ordinal_mention_conflict_immunity_holds(
   ordinal_res.resolution_kind == 1 &&
   ordinal_res.highlight &&
   ordinal_res.borrow_read_cursor &&
+  unknown_ordinal.resolution_kind == 4 &&
+  unknown_ordinal.highlight &&
+  !unknown_ordinal.borrow_read_cursor &&
   unresolved_cap.resolution_kind == 4 &&
   unresolved_cap.highlight &&
   !unresolved_cap.borrow_read_cursor
