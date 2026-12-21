@@ -477,7 +477,7 @@ test("resolveLiveBlockCrdtSyncedAction re-arms auto-commit after reconnect when 
       currentMarkdown: "hello world",
       lastConfirmedServerBody: "hello",
     }),
-    "recommit",
+    "noop",
   );
   assert.equal(
     resolveLiveBlockCrdtSyncedAction({

@@ -113,8 +113,8 @@ export interface LiveBlockCommitMeta {
   readonly rawText?: string;
   /** Explicit false defers automatic Agent launch while a draft is still mid-typing. */
   readonly launch?: boolean;
-  /** True when the edit was already persisted directly through `CHANNEL_BLOCK_YJS_MSG_FLUSH`. */
-  readonly crdtFlushed?: boolean;
+  /** Sent through the shared document session, awaiting this operation’s receipt. */
+  readonly flushId?: string;
   /**
    * True when `↵` landed a command in place: the editor stays open with the
    * caret where it was, so the host keeps it mounted as it does on a pause.
@@ -133,7 +133,7 @@ export interface LiveBlockOpeningReceipt {
 
 export interface LiveBlockCrdtSessionConfig {
   readonly appendAtTail?: boolean;
-  readonly onAppended?: (blockId: string) => void;
+  readonly captureAppend?: () => (blockId: string) => void;
   readonly channelId: string;
   readonly token: string;
   /** Authoritative persisted entityVersion already known for this block; a lagging CRDT session with a lower version may NEVER overwrite it. */

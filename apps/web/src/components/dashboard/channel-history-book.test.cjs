@@ -465,19 +465,24 @@ test("a pooled editor's late rejection cannot displace the next flush, retry or 
   const book = createHistoryBook(limits);
   const base = { ...row("a", 1), entityVersion: 1 };
   rebuild(book, "a", [base], false, { contentRevision: 5 });
-  book.recordFlush("a", base.messageId, "older", base.body);
-  book.recordFlush("a", base.messageId, "", base.body);
-  book.settleFlush("a", base.messageId, "older");
-  book.settleFlush("a", base.messageId, "older", 2);
+  book.recordFlush("a", base.messageId, "older", base.body, "first");
+  book.recordFlush("a", base.messageId, "", base.body, "clear");
+  book.settleFlush("a", base.messageId, "first", "temporary");
+  book.projectFlush("a", base.messageId, "older", 2);
   assert.equal(book.localChange("a", base.messageId).status, "saving");
-  book.settleFlush("a", base.messageId, "");
+  book.settleFlush("a", base.messageId, "clear", "temporary");
   assert.equal(book.localChange("a", base.messageId).status, "failed");
   assert.equal(book.document("a").messages[0].body, "");
   const retry = book.beginChange(edit(base, "replacement"));
-  book.settleFlush("a", base.messageId, "");
+  book.settleFlush("a", base.messageId, "clear", "temporary");
   assert.equal(retry.current(), true);
-  book.recordFlush("a", base.messageId, "final", base.body);
-  book.settleFlush("a", base.messageId, "final", 3);
+  book.recordFlush("a", base.messageId, "final", base.body, "old");
+  book.recordFlush("a", base.messageId, "final", base.body, "latest");
+  book.projectFlush("a", base.messageId, "final", 3);
+  book.settleFlush("a", base.messageId, "old", "denied");
+  book.settleFlush("a", base.messageId, "old");
+  assert.equal(book.localChange("a", base.messageId).status, "saving");
+  book.settleFlush("a", base.messageId, "latest");
   assert.equal(book.hasLocalChanges(), false);
   assert.equal(book.document("a").messages[0].body, "final");
   assert.equal(book.snapshot("a").contentRevision, 5);
@@ -487,10 +492,10 @@ test("a committed collaboration update has a single channel-scoped owner across 
   const book = createHistoryBook(limits);
   const base = { ...row("a", 1), entityVersion: 1 };
   book.merge("a", [base]);
-  book.settleFlush("b", base.messageId, "other channel", 8);
+  book.projectFlush("b", base.messageId, "other channel", 8);
   assert.equal(book.has("b"), false);
-  book.settleFlush("a", base.messageId, "new words", 3);
-  book.settleFlush("a", base.messageId, "delayed", 2);
+  book.projectFlush("a", base.messageId, "new words", 3);
+  book.projectFlush("a", base.messageId, "delayed", 2);
   book.merge("a", [base]);
   assert.equal(book.document("a").messages[0].body, "new words");
   book.merge("a", [{ ...base, entityVersion: 4, body: "next edit" }]);
@@ -530,6 +535,20 @@ test("a blocked write never blocks another row and an overlapping edit requires 
   assert.equal(book.localChange("a", second.messageId), undefined);
   assert.deepEqual(rebaseFlowBody(unsaved, "theirs"), { body: "mine", conflict: true });
   assert.deepEqual(book.document("a").messages.map(row => row.body), ["mine", "done"]);
+});
+
+test("a lost document receipt recovers text without restoring a command or accepting a late failure", () => {
+  const { createFlowEditMemory } = require("./flow-edit-memory.ts");
+  const data = new Map();
+  const storage = { getItem: k => data.get(k), setItem: (k, v) => data.set(k, v), removeItem: k => data.delete(k) };
+  const base = row("a", 1);
+  createFlowEditMemory("alice", storage).publish({ ...edit(base, "local draft"), flushId: "A" });
+  assert.equal(createFlowEditMemory("bob", storage).hasChanges(), false);
+  const restored = createFlowEditMemory("alice", storage).get("a", base.messageId);
+  assert.equal(restored.body, "local draft");
+  assert.equal(restored.failure, "unconfirmed");
+  assert.equal(restored.flushId, undefined);
+  assert.equal(restored.commandId, undefined);
 });
 
 test("a late disk read cannot restore an edit over a newer, already settled intent", async () => {

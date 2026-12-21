@@ -43,7 +43,8 @@ export interface ChannelBlockYjsUser {
 }
 
 export type ChannelBlockYjsEvent =
-  | ChannelBlockYjsNotice
+  | (ChannelBlockYjsNotice & { readonly opId?: string })
+  | { readonly type: "flush_confirmed"; readonly opId: string }
   | { readonly type: "closed"; readonly reason: "not_authenticated" | "scope_changed" | "section_readonly" }
   | { readonly type: "synced" }
   | { readonly type: "status"; readonly connected: boolean }
@@ -66,6 +67,7 @@ export interface ChannelBlockYjsSessionInput {
   readonly window?: {
     ticket(signal: AbortSignal): Promise<ChannelDocumentYjsTicketResponse>;
     receive(notice: ChannelDocumentYjsNotice): void;
+    hasPending(): boolean;
   };
   readonly requestTicket?: (input: ChannelBlockYjsTicketRequest) => Promise<ChannelBlockYjsTicketResponse>;
   readonly createSocket?: (url: string, protocol: string) => SocketTransport;
@@ -824,7 +826,7 @@ export class ChannelBlockYjsSession {
 
   /** True when a `FLUSH` frame has been sent and its Hub `committed` notice has not yet arrived. */
   get hasPendingFlush(): boolean {
-    return this.pendingFlushCount > 0;
+    return this.input.window?.hasPending() ?? (this.pendingFlushCount > 0);
   }
 
   /** True when this session is healthy and eligible to stay warm in the LRU keep-alive pool. */
@@ -961,7 +963,7 @@ export class ChannelBlockYjsSession {
     const socket = this.connection.current;
     if (!isSocketOpen(socket)) return false;
     this.flushPendingLocalUpdates();
-    this.pendingFlushCount += 1;
+    if (!this.input.window) this.pendingFlushCount += 1;
     socket.send(frame);
     return true;
   }
@@ -1182,15 +1184,13 @@ export class ChannelBlockYjsSession {
       if (this.input.window) {
         let message: ChannelDocumentYjsNotice;
         try { message = JSON.parse(decoding.readVarString(decoder)); } catch { return; }
-        if (!message || ("channelId" in message && message.channelId !== this.input.channelId)) return;
+        if (!message || typeof message !== "object" || ("channelId" in message && message.channelId !== this.input.channelId)) return;
         if (message.type === "session") {
           if (!this.acceptEpoch(message.crdtEpoch)) return;
           this.canEdit = message.canEdit || message.canAppend;
         }
-        if (message.type === "committed" && this.pendingFlushCount > 0) this.pendingFlushCount -= 1;
-        if (message.type === "error" || message.type === "closed") this.pendingFlushCount = 0;
         this.input.window.receive(message);
-        if (message.type === "closed" || (this.draining && !this.pendingFlushCount)) this.closeNow();
+        if (message.type === "closed" || (this.draining && !this.hasPendingFlush)) this.closeNow();
         return;
       }
       const notice = decodeChannelBlockNotice(bytes);

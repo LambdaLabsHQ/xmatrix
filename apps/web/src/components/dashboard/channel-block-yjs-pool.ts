@@ -27,6 +27,7 @@ export interface ChannelBlockYjsPoolCommittedEvent {
 export interface ChannelBlockYjsPoolRejectedEvent {
   readonly channelId: string;
   readonly blockId: string;
+  readonly opId?: string;
   readonly code: string;
   readonly message: string;
   readonly settledRecoveryOpIds?: readonly string[];
@@ -49,6 +50,7 @@ export interface ChannelBlockYjsPoolOptions {
    * Persistent observer for unicast CRDT save rejections (e.g. late `409` arriving
    * after blur-close while `draining`) so only the initiating tab preserves its rejected draft.
    */
+  readonly onFlushConfirmed?: (channelId: string, blockId: string, opId: string) => void;
   readonly onSessionRejected?: (event: ChannelBlockYjsPoolRejectedEvent) => void;
 }
 
@@ -57,6 +59,7 @@ export interface ChannelBlockYjsPoolOptions {
 export class ChannelBlockYjsPool {
   private readonly sessionFactory: LazyFactorySlot<ChannelBlockYjsSessionFactory>;
   private readonly onSessionCommitted?: (event: ChannelBlockYjsPoolCommittedEvent) => void;
+  private readonly onFlushConfirmed: ChannelBlockYjsPoolOptions["onFlushConfirmed"];
   private readonly onSessionRejected?: (event: ChannelBlockYjsPoolRejectedEvent) => void;
   private scope: { readonly channelId: string; readonly token: string } | null = null;
   private readonly store: WarmSessionLruPool<
@@ -68,6 +71,7 @@ export class ChannelBlockYjsPool {
   constructor(options: ChannelBlockYjsPoolOptions = {}) {
     this.onSessionCommitted = options.onSessionCommitted;
     this.onSessionRejected = options.onSessionRejected;
+    this.onFlushConfirmed = options.onFlushConfirmed;
     this.sessionFactory = new LazyFactorySlot(
       options.createSession,
       () => import("./channel-document-window").then(mod => mod.documentViewFactory()),
@@ -99,9 +103,11 @@ export class ChannelBlockYjsPool {
   private attachCommitForwarder(channelId: string, blockId: string, session: DocumentEditorBinding): void {
     const forwardCommitted = this.onSessionCommitted;
     const forwardRejected = this.onSessionRejected;
-    if ((!forwardCommitted && !forwardRejected) || typeof session.onPersistent !== "function") return;
+    if ((!forwardCommitted && !forwardRejected && !this.onFlushConfirmed) || typeof session.onPersistent !== "function") return;
     session.onPersistent((event) => {
-      if (event.type === "committed" && forwardCommitted) {
+      if (event.type === "flush_confirmed") {
+        this.onFlushConfirmed?.(channelId, blockId, event.opId);
+      } else if (event.type === "committed" && forwardCommitted) {
         forwardCommitted({
           channelId,
           blockId: event.blockId,
@@ -112,6 +118,7 @@ export class ChannelBlockYjsPool {
         forwardRejected({
           channelId,
           blockId,
+          ...(event.opId ? { opId: event.opId } : {}),
           code: event.code,
           message: event.message,
           ...(event.settledRecoveryOpIds ? { settledRecoveryOpIds: event.settledRecoveryOpIds } : {}),

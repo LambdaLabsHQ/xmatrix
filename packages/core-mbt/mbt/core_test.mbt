@@ -3066,3 +3066,14 @@ test "channel_load_cost algebra enforces union-bound P95, correlation-free races
   assert_eq(eager_editor_rich.lower_us, 75100L)
   assert_eq(eager_editor_rich.upper_us, 96380L)
 }
+
+///|
+test "document flush scope and coverage" {
+  assert_eq(@core.document_flush_plan(true, false, true, false, true, true), 0)
+  assert_eq(@core.document_flush_plan(true, true, true, false, false, true), 1)
+  assert_eq(@core.document_flush_plan(false, false, true, false, true, true), 2)
+  assert_eq(@core.document_flush_plan(false, false, false, true, true, true), 3)
+  assert_eq(@core.document_flush_plan(false, false, false, false, true, true), 4)
+  assert_eq(@core.document_flush_plan(false, false, false, true, true, false), 0)
+  assert_eq(@core.document_flush_plan(false, false, true, false, false, true), 1)
+}

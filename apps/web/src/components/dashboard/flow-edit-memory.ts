@@ -10,7 +10,7 @@ export type FlowChange = Readonly<{
   baseBody: string;
   body: string;
   recoveryOpIds?: readonly string[];
-  crdt?: boolean;
+  flushId?: string;
   addedFiles?: readonly ChannelAttachment[];
   recalledAt?: string;
   waitsForMerge?: boolean;
@@ -18,7 +18,7 @@ export type FlowChange = Readonly<{
   expectedEntityVersion?: number;
 }>;
 
-export type FlowFailure = "temporary" | "conflict" | "denied" | "invalid" | "files" | "merge";
+export type FlowFailure = "unconfirmed" | "temporary" | "conflict" | "denied" | "invalid" | "files" | "merge";
 export type LocalFlowChange = FlowChange & Readonly<{
   op: string;
   status: "saving" | "failed";
@@ -26,6 +26,9 @@ export type LocalFlowChange = FlowChange & Readonly<{
 }>;
 
 export function flowFailure(status?: number, code?: string): FlowFailure {
+  if (code === "document_unconfirmed") return "unconfirmed";
+  if (code === "document_readonly") return "denied";
+  if (code === "revision_conflict" || code === "window_mismatch") return "conflict";
   if (status === 409 || status === 412 || code === "conflict") return "conflict";
   if (status === 401 || status === 403 || status === 404 || code === "forbidden" || code === "unauthorized") return "denied";
   if (status && status >= 400 && status < 500 && ![408, 425, 429].includes(status)) return "invalid";
@@ -38,7 +41,8 @@ function checkpoint(change: LocalFlowChange) {
   const { op, channelId, messageId, body, baseBody, recalledAt, commandId, expectedEntityVersion } = change;
   return { op, channelId, messageId, body, baseBody, recalledAt, commandId, expectedEntityVersion,
     recoveryOpIds: change.recoveryOpIds,
-    failure: change.waitsForMerge && change.status === "saving" ? "merge"
+    failure: change.flushId && change.status === "saving" ? "unconfirmed"
+      : change.waitsForMerge && change.status === "saving" ? "merge"
       : change.addedFiles?.length ? "files" : change.failure };
 }
 
@@ -51,7 +55,7 @@ function resume(value: unknown): LocalFlowChange | undefined {
   if (!op || typeof op !== "string" || !channelId || !messageId || typeof channelId !== "string"
     || typeof messageId !== "string" || typeof body !== "string" || typeof baseBody !== "string") return;
   return Object.freeze({ op, channelId, messageId, body, baseBody, status: "failed" as const,
-    failure: failure === "conflict" || failure === "denied" || failure === "invalid" || failure === "files" || failure === "merge"
+    failure: failure === "unconfirmed" || failure === "conflict" || failure === "denied" || failure === "invalid" || failure === "files" || failure === "merge"
       ? failure : "temporary",
     ...(typeof recalledAt === "string" && recalledAt && body === "" ? { recalledAt } : {}),
     ...(typeof commandId === "string" ? { commandId } : {}),

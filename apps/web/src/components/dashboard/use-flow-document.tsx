@@ -1056,7 +1056,7 @@ export function useFlowDocument({
   const effectiveTailSlot = useMemo(
     () => activeLiveInsert ? undefined : renderTailSlot?.(!rowsFollowEditor, startInlineComment, liveEditCrdtConfig && {
       ...liveEditCrdtConfig,
-      onAppended: () => { void openingFrameVersion?.refreshHistory(); },
+      captureAppend: () => () => { void openingFrameVersion?.refreshHistory(); },
     }),
     [activeLiveInsert, rowsFollowEditor, renderTailSlot, startInlineComment, liveEditCrdtConfig, openingFrameVersion],
   );

@@ -3237,9 +3237,9 @@ function FullMessageRow({
                 let pending: void | Promise<LiveBlockOpeningReceipt | void> = undefined;
                 const shouldCloseEditor =
                   !isAlwaysLiveSurface && meta.reason !== "pause" && meta.reason !== "keepup" && meta.reason !== "navigate" && !meta.keepOpen;
-                if (meta.crdtFlushed) {
+                if (meta.flushId) {
                   if (targetChannelId && message.messageId && (trimmed || clearsCaption)) {
-                    flowSync?.recordFlush(targetChannelId, message.messageId, trimmed, meta.baseBody ?? message.body);
+                    flowSync?.recordFlush(targetChannelId, message.messageId, trimmed, meta.baseBody ?? message.body, meta.flushId);
                   }
                 } else if (
                   (trimmed || hasEditAttachments || clearsCaption) && (
@@ -3433,7 +3433,8 @@ function FullMessageRow({
               if (event.target instanceof Element && event.target.closest("button")) event.preventDefault();
             }}
           >
-            <span>{message.localFailure === "denied" ? "Not saved. Check access to this message."
+            <span>{message.localFailure === "unconfirmed" ? "Save unconfirmed. Check the latest revision before retrying."
+              : message.localFailure === "denied" ? "Not saved. Check access to this message."
               : message.localFailure === "merge" ? "Original kept. Merge not confirmed."
               : message.localFailure === "files" ? "Text recovered. Attach your files again before saving."
               : message.localFailure === "invalid" ? "Not saved. Review your changes."
