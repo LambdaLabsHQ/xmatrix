@@ -102,6 +102,9 @@ integration("writer lock failures retain the live blocker without identities or 
           // A real driver owns the command. Only the independent diagnostic
           // connection is unavailable in the negative case.
           if (config.application_name === "xmatrix-lock-diagnostic") {
+            assert.equal(config.statement_timeout, undefined,
+              "PgBouncer rejects startup statement_timeout (08P01); rely on query_timeout");
+            assert.equal(config.query_timeout, 250);
             diagnosticConnections++;
             if (mode === "unavailable") throw new Error("private-diagnostic-failure");
             if (mode === "disconnect") {
