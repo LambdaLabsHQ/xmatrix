@@ -857,6 +857,43 @@ test("seeded opening context and page snapshots adopt flowLayoutRetention gcTime
   ]) {
     const query = client.getQueryCache().find({ queryKey: key, exact: true });
     assert.ok(query, `expected seeded query to survive default GC: ${JSON.stringify(key)}`);
+    assert.equal(query.meta?.flowLayout, true, `untracked opening data: ${JSON.stringify(key)}`);
     assert.ok(query.gcTime >= flowLayoutRetention.gcTime, `expected flowLayoutRetention gcTime on ${JSON.stringify(key)}`);
   }
+});
+
+test("unmounted bundle revisions share the idle Flow limit and release invalidated bodies", async (t) => {
+  const { boundIdleFlowLayout, flowLayoutRetention } = require("../../lib/query/flow-layout-retention.ts");
+  const client = new QueryClient({ defaultOptions: { queries: { gcTime: 600_000 } } });
+  const cache = client.getQueryCache();
+  const unbind = boundIdleFlowLayout(cache);
+  const pageId = "55555555-5555-4555-8555-555555555555";
+  const bodies = xmatrixQueryKeys.domain({ userId: "u" }, "page-document-revision-body", ["sp", pageId]);
+  const revisions = xmatrixQueryKeys.domain({ userId: "u" }, "page-document-revision", ["sp", pageId]);
+  const latest = [...bodies, 160];
+  const longer = flowLayoutRetention.gcTime * 2;
+  cache.build(client, { queryKey: latest, gcTime: longer, meta: { source: "reader" } });
+  client.setQueryData(["ordinary"], "unrelated");
+  const reader = new QueryObserver(client, { queryKey: [...bodies, 1], enabled: false });
+  const unsubscribe = reader.subscribe(() => {});
+  t.after(() => { unsubscribe(); unbind(); client.clear(); });
+
+  for (let revision = 1; revision <= 160; revision++) {
+    const doc = { pageId, spaceId: "sp", title: "Arch", headRevision: revision, body: "v" + revision, canEdit: true };
+    applyChannelOpenBundleToCaches(client, "u", {
+      channelId: "ch", spaceId: "sp", pageRevisions: { [pageId + ":" + revision]: doc },
+    }, revision);
+  }
+
+  const snapshots = [bodies, revisions].flatMap((queryKey) => cache.findAll({ queryKey }));
+  assert.equal(snapshots.filter((query) => !query.getObserversCount()).length, 128);
+  assert.equal(client.getQueryData([...bodies, 1]), "v1");
+  assert.equal(client.getQueryData([...bodies, 2]), undefined);
+  assert.equal(client.getQueryData(["ordinary"]), "unrelated");
+  assert.equal(client.getQueryData(latest), "v160");
+  const held = cache.find({ queryKey: latest });
+  assert.equal(held.gcTime, longer);
+  assert.equal(held.meta.source, "reader");
+  await client.invalidateQueries({ queryKey: latest, exact: true });
+  assert.equal(client.getQueryData(latest), undefined);
 });
