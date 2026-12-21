@@ -407,6 +407,9 @@ async fn probe_launcher_release(preset: &AgentPreset) -> InventoryItem {
 }
 
 pub(crate) async fn inventory() -> serde_json::Value {
+    let captured_at = time::OffsetDateTime::now_utc()
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap();
     let policy = HarnessPolicy::load();
     let mut items = Vec::new();
     // Serial probes cap process concurrency at one and total duration at 18 * 5s.
@@ -414,8 +417,7 @@ pub(crate) async fn inventory() -> serde_json::Value {
         items.push(probe(preset, &policy).await);
     }
     let mut result = serde_json::json!({ "schemaVersion": 1,
-        "capturedAt": time::OffsetDateTime::now_utc()
-            .format(&time::format_description::well_known::Rfc3339).unwrap(),
+        "capturedAt": captured_at,
         "items": items,
     });
     // Keep the whole inventory usable even on machines with long launcher paths.

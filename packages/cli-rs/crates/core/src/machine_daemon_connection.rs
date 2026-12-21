@@ -548,6 +548,7 @@ impl MachineDaemonConnectionClient {
     }
 
     /// Cache the latest observation for reconnect and send an additive partial snapshot.
+    /// An older or equal `capturedAt` never regresses a newer cached inventory.
     pub fn report_harness_inventory(&self, inventory: serde_json::Value) -> Result<()> {
         {
             let mut slot = self
@@ -556,6 +557,15 @@ impl MachineDaemonConnectionClient {
                 .write()
                 .map_err(|_| CliError::Relay("Machine metadata lock is poisoned".into()))?;
             let metadata = slot.get_or_insert_with(|| serde_json::json!({}));
+            if let (Some(existing), Some(incoming)) = (
+                metadata
+                    .get("harnesses")
+                    .and_then(harness_inventory_captured_at),
+                harness_inventory_captured_at(&inventory),
+            ) && existing >= incoming
+            {
+                return Ok(());
+            }
             metadata["harnesses"] = inventory.clone();
         }
         if !self.is_connected() {
@@ -573,6 +583,42 @@ impl MachineDaemonConnectionClient {
             cli_update: None,
             runs: Vec::new(),
         })
+    }
+
+    /// Fold one freshly probed harness item into the cached inventory sent on reconnect.
+    /// Keeps `capturedAt` unchanged so only this item updates without claiming other presets
+    /// were re-probed.
+    pub fn record_harness_inventory_item(&self, item: serde_json::Value) -> Result<()> {
+        let Some(item_id) = item
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string)
+        else {
+            return Ok(());
+        };
+        let mut slot = self
+            .identity
+            .metadata
+            .write()
+            .map_err(|_| CliError::Relay("Machine metadata lock is poisoned".into()))?;
+        let Some(items) = slot
+            .as_mut()
+            .and_then(|metadata| metadata.get_mut("harnesses"))
+            .and_then(|harnesses| harnesses.get_mut("items"))
+            .and_then(serde_json::Value::as_array_mut)
+        else {
+            return Ok(());
+        };
+        if let Some(existing) = items
+            .iter_mut()
+            .find(|entry| entry.get("id").and_then(serde_json::Value::as_str) == Some(&item_id))
+        {
+            *existing = item;
+        } else {
+            items.push(item);
+        }
+        Ok(())
     }
 
     /// Tell the Hub what this daemon's CLI update is doing (`MachineCliUpdateStatus`),
@@ -1835,6 +1881,15 @@ async fn mint_machine_daemon_credential(
         ));
     }
     Ok(response)
+}
+
+fn harness_inventory_captured_at(inventory: &serde_json::Value) -> Option<time::OffsetDateTime> {
+    inventory
+        .get("capturedAt")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|value| {
+            time::OffsetDateTime::parse(value, &time::format_description::well_known::Rfc3339).ok()
+        })
 }
 
 fn machine_daemon_connect_message(
