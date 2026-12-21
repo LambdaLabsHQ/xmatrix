@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 
 import { AskCard, AskError, HandleInSidePanelButton, type AskCardVisualState } from "./ask-card";
+import { InlineRowPreview } from "./inline-row-preview";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { isEnterSubmitKeyDown } from "@/lib/ime-keydown";
 import { userErrorMessage } from "@/lib/user-facing-error";
@@ -169,6 +170,12 @@ type NornPendingTarget =
   | { kind: "delegate" }
   | { kind: "revise" };
 
+export interface NornCardSettledOutcome {
+  readonly outcome: "answered" | "refused" | "delegated";
+  readonly text: string;
+  readonly delegatedTo?: string;
+}
+
 export function NornRequestCard({
   request,
   channelId,
@@ -179,6 +186,15 @@ export function NornRequestCard({
   token,
   userId,
   render = (text) => text,
+  collapseFreeformComposer = false,
+  hideDeadlineFootnote = false,
+  cardClassName,
+  cardVisualState,
+  cardTopRight,
+  cardFooterLeft,
+  cardDataTestId,
+  cardDataOpen,
+  onCardClick,
   onHandleInSidePanel,
   onJumpToMessage,
   onSettled,
@@ -197,12 +213,23 @@ export function NornRequestCard({
   renderAttachedCursors?: (cursors: readonly NornCardLiveCursor[]) => ReactNode;
   token?: string | null;
   userId: string;
+  /** Compact list mode (e.g. Overview): keeps freeform `ask` inputs collapsed behind `Write…` until clicked. */
+  collapseFreeformComposer?: boolean;
+  /** Suppresses the deadline timestamp from the footer footnote when rendered in `cardTopRight`. */
+  hideDeadlineFootnote?: boolean;
+  cardClassName?: string;
+  cardVisualState?: AskCardVisualState;
+  cardTopRight?: ReactNode;
+  cardFooterLeft?: ReactNode;
+  cardDataTestId?: string;
+  cardDataOpen?: boolean;
+  onCardClick?: (event: ReactMouseEvent<HTMLElement>) => void;
   /** When set (e.g. inline web-page popover card), renders read-only with one button to answer in the side panel. */
   onHandleInSidePanel?: () => void;
   /** Optional jump handler for opening the Agent's proof-term reply message. */
   onJumpToMessage?: (messageId: string) => void;
-  /** Optional callback fired right after the user settles this card so enclosing Norn code traces refresh immediately. */
-  onSettled?: () => void;
+  /** Optional callback fired right after the user settles this card so enclosing Norn code traces or Overview rows refresh immediately. */
+  onSettled?: (settled: NornCardSettledOutcome) => void;
 }) {
   const fetch = useXMatrixQueryFetch(userId);
   const [words, setWords] = useState("");
@@ -215,6 +242,7 @@ export function NornRequestCard({
   const [reviseSelected, setReviseSelected] = useState<string[]>([]);
   const [reviseText, setReviseText] = useState("");
   const [reviseReason, setReviseReason] = useState("");
+  const [composerOpen, setComposerOpen] = useState(false);
 
   const reply = useMutation({
     mutationFn: async (asked: {
@@ -222,19 +250,21 @@ export function NornRequestCard({
       body: unknown;
       note: string;
       resolution: NornRequestResolution;
+      settled: NornCardSettledOutcome;
       failure: Parameters<typeof userErrorMessage>[1];
       pendingTarget?: NornPendingTarget;
     }) => ({
       refusal: await postNornRequest(fetch, token, asked.url, asked.body),
       note: asked.note,
       resolution: asked.resolution,
+      settled: asked.settled,
     }),
     onSuccess: (answered) => {
       if (!answered.refusal) {
         setSent({ note: answered.note, resolution: answered.resolution });
         setRevising(false);
         setReviseReason("");
-        onSettled?.();
+        onSettled?.(answered.settled);
       }
     },
   });
@@ -311,6 +341,7 @@ export function NornRequestCard({
       body: { outcome: result, text, ...(answers ? { answers } : {}) },
       note,
       resolution: optimisticResolution,
+      settled: { outcome: result, text },
       failure: "Couldn't send your answer",
       ...(pendingTarget ? { pendingTarget } : {}),
     });
@@ -346,6 +377,7 @@ export function NornRequestCard({
         revised: true,
         ...(previousText && previousText !== trimmed ? { previousText } : {}),
       },
+      settled: { outcome: "answered", text: trimmed },
       failure: "Couldn't send your answer",
       pendingTarget: { kind: "revise" },
     });
@@ -376,6 +408,7 @@ export function NornRequestCard({
         delegatedTo: who,
         ...(why.trim() ? { text: why.trim() } : {}),
       },
+      settled: { outcome: "delegated", text: why.trim() || who, delegatedTo: who },
       failure: "Couldn't delegate the request",
       pendingTarget: { kind: "delegate" },
     });
@@ -424,11 +457,11 @@ export function NornRequestCard({
   const primaryActiveCursor = activeCursors[0];
   const visualState: AskCardVisualState = isSettled
     ? "settled"
-    : isAgentHolder
+    : cardVisualState ?? (isAgentHolder
       ? "evaluating"
       : open
         ? "open"
-        : "settled";
+        : "settled");
 
   const attachedCursorsNode = liveCursors?.length
     ? renderAttachedCursors
@@ -501,7 +534,7 @@ export function NornRequestCard({
         : `${effectiveResolution.actorLabel} answered`)
       : settledLabel
     : undefined;
-  const questionTone = request.verb === "run" || asked.length > 160 ? "body" : "headline";
+  const questionTone = request.verb === "run" || visualWidthCh(asked) > 140 ? "body" : "headline";
 
   const canSubmitMulti = multiSelected.length > 0 || otherText.trim().length > 0;
   const canSubmitRevision = !busy && (options.length > 0 ? (reviseSelected.length > 0 || Boolean(reviseText.trim())) : Boolean(reviseText.trim()));
@@ -552,22 +585,31 @@ export function NornRequestCard({
     ? ({ "--ask-opt-col": `${inlineColCh}ch` } as CSSProperties)
     : undefined;
   const deadlineFootnote = request.by && !isSettled
-    ? `Closes ${formatRequestDeadline(request.by)}. ${request.otherwise ? `Without an answer by then: ${request.otherwise}.` : "Without an answer by then it counts as no reply."}`
+    ? hideDeadlineFootnote
+      ? (request.otherwise ? `Without an answer by then: ${request.otherwise}.` : undefined)
+      : `Closes ${formatRequestDeadline(request.by)}. ${request.otherwise ? `Without an answer by then: ${request.otherwise}.` : "Without an answer by then it counts as no reply."}`
     : undefined;
+  const showCollapsedWriteTrigger = writing && collapseFreeformComposer && options.length === 0 && picked === null && !composerOpen;
   const cardNode = (
     <AskCard
       who={request.asker ?? "A program"}
       kind={request.about ?? undefined}
       header={request.header ?? undefined}
+      topRight={cardTopRight}
+      footerLeft={cardFooterLeft}
       open={open}
       visualState={visualState}
       accentColor={primaryActiveCursor?.color}
       aside={open && !onHandleInSidePanel && decline}
       questionTone={questionTone}
-      question={<div className="app-ask-question [&_:is(p,li)]:m-0 [&_:is(p,li)]:[font:inherit] [&_:is(p,li)]:[letter-spacing:inherit]">{render(asked)}</div>}
+      className={cardClassName}
+      dataTestId={cardDataTestId}
+      dataOpen={cardDataOpen}
+      onClick={onCardClick}
+      question={<div className="app-ask-question [&>.rich-message]:mt-0 [&>.rich-message]:text-[inherit] [&>.rich-message]:leading-[inherit] [&_:is(p,li)]:m-0 [&_:is(p,li)]:[font:inherit] [&_:is(p,li)]:[letter-spacing:inherit]">{render(asked)}</div>}
       detail={hasDetail ? <>
         {request.delegatedBy && <div>{request.delegatedBy.replace(/^@/u, "")} delegated this to you: you answer it for them.</div>}
-        {more && <div className="app-ask-more mt-1 text-[13.5px] leading-[1.55] text-foreground/85 [overflow-wrap:anywhere]">{render(more)}</div>}
+        {more && <div className="app-ask-more mt-1.5 text-[13.5px] leading-[1.55] text-foreground/85 [overflow-wrap:anywhere] [&>.rich-message]:mt-0 [&>.rich-message]:text-[inherit] [&>.rich-message]:leading-[inherit]">{render(more)}</div>}
         {request.context && <div className="whitespace-pre-wrap [overflow-wrap:anywhere]">{request.context}</div>}
       </> : undefined}
       footnote={deadlineFootnote}
@@ -579,7 +621,7 @@ export function NornRequestCard({
             ? { tone: "secondary", label: `Waiting for ${request.holder}` }
             : busy
               ? { tone: "attention", label: pendingTarget?.kind === "delegate" ? "Delegating…" : "Saving…" }
-              : options.length === 0 && { tone: "attention", label: "Waiting for your answer" }}
+              : options.length === 0 && !collapseFreeformComposer && { tone: "attention", label: "Waiting for your answer" }}
     >
       <AskError error={error} loadError={null} action="Couldn't send your answer" onRetry={() => reply.reset()} />
 
@@ -786,7 +828,22 @@ export function NornRequestCard({
                 </div>
               ) : null}
 
-              {writing && (
+              {showCollapsedWriteTrigger ? (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      setComposerOpen(true);
+                      requestAnimationFrame(() => field.current?.focus());
+                    }}
+                    className={actionClass({ variant: "primary", size: "sm" })}
+                  >
+                    <Pencil className="size-3.5" />
+                    Write…
+                  </button>
+                </div>
+              ) : writing ? (
                 <div
                   className="app-ask-answer rounded-[8px] bg-[var(--app-panel-paper,oklch(0.976_0.005_85))] py-2 pr-2 pl-3 cursor-text [&_button]:cursor-pointer [&_textarea::placeholder]:text-muted-foreground [&_textarea::placeholder]:font-normal [&_textarea::placeholder]:opacity-100 flex min-w-0 items-start gap-2.5"
                   onClick={(event) => {
@@ -804,6 +861,16 @@ export function NornRequestCard({
                     rows={1}
                     onChange={(event) => setWords(event.target.value)}
                     onKeyDown={(event) => {
+                      if (event.key === "Escape" && collapseFreeformComposer && !busy) {
+                        event.preventDefault();
+                        if (picked !== null) {
+                          setPicked(null);
+                          setWords("");
+                        } else {
+                          setComposerOpen(false);
+                        }
+                        return;
+                      }
                       if (!isEnterSubmitKeyDown(event)) return;
                       event.preventDefault();
                       if (!busy && words.trim()) {
@@ -825,7 +892,7 @@ export function NornRequestCard({
                     {busy ? <AnimatedIcon icon={Loader2} className="size-3.5 animate-spin" /> : <ArrowUp className="size-4" />}
                   </button>
                 </div>
-              )}
+              ) : null}
             </div>
           )}
 
@@ -1120,11 +1187,11 @@ function RedexOptionRow({
               <span
                 data-redex-option-label="true"
                 className={cn(
-                  "text-[14px] leading-[1.45]",
+                  "text-[14px] leading-[1.45] [&_code]:rounded-[4px] [&_code]:bg-[color-mix(in_oklch,var(--foreground)_5.5%,transparent)] [&_code]:px-[0.35em] [&_code]:font-mono [&_code]:text-[0.86em]",
                   option.recommended ? "font-semibold text-[var(--app-ask-ink)]" : "font-medium text-foreground",
                 )}
               >
-                {option.label}
+                <InlineRowPreview text={option.label} />
               </span>
               {option.recommended ? (
                 <span className="text-[11px] font-normal text-[var(--app-ask-ink)] opacity-70">
@@ -1142,7 +1209,9 @@ function RedexOptionRow({
             </span>
             {option.description ? (
               <span className="flex min-w-0 items-baseline justify-between gap-2 text-[13px] leading-[1.45] text-[var(--app-panel-ink-muted,var(--muted-foreground))]">
-                <span className="min-w-0">{option.description}</span>
+                <span className="min-w-0 [&_code]:rounded-[4px] [&_code]:bg-[color-mix(in_oklch,var(--foreground)_5.5%,transparent)] [&_code]:px-[0.35em] [&_code]:font-mono [&_code]:text-[0.86em]">
+                  <InlineRowPreview text={option.description} />
+                </span>
                 {pending && inlineGrid ? (
                   <span data-redex-option-saving="true" className="shrink-0 text-[11px] font-medium text-[var(--app-ask-ink)]">
                     保存中…
@@ -1170,7 +1239,7 @@ function RedexOptionRow({
         ) : null}
       </div>
       {option.preview && previewShown ? (
-        <div className="mt-1 mb-1 ml-3 rounded-[6px] bg-foreground/[0.035] px-3 py-2 text-[12.5px] leading-relaxed">
+        <div className="mt-1 mb-1 ml-3 rounded-[6px] bg-foreground/[0.035] px-3 py-2 text-[12.5px] leading-relaxed [&>.rich-message]:mt-0 [&>.rich-message]:text-[inherit] [&>.rich-message]:leading-[inherit]">
           {render(option.preview)}
         </div>
       ) : null}

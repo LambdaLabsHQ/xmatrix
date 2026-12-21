@@ -529,6 +529,107 @@ test.describe("what waits, opened", () => {
     await expect(browser).toHaveURL(/page=overview/u);
     await expect(view).toBeVisible();
   });
+
+  test("Overview renders rich Markdown ask cards with header, rich options, inline code/bold, more detail, Other, and freeform Write", async ({ page: browser }) => {
+    await browser.setViewportSize({ width: 1440, height: 900 });
+    const richAskRequest = {
+      channelId: E2E_CHANNEL.id,
+      messageId: "norn:r59q3zmttvs:0",
+      deliveredAt: ago(15),
+      pageId: "p-plan",
+      pageName: "X 短视频：亮点、制作与发帖",
+      card: {
+        ref: "r59q3zmttvs",
+        verb: "ask",
+        holder: "@Tester",
+        holderKind: "person",
+        holderUserId: "e2e-user",
+        text: "视频广告 `43419996`（`pun30`）已花 **$134.51 / $150.00**（89.7%，仅余 **$15.49**），预计 **今日 12-21 10:30–12:30 UTC** 触顶并自动停投。今日也是 X Premium Business `$200/月` 续费日。请拍板触顶后安排：\n\n- 当前赠金有效期至 **12-22 21:12 UTC**\n- 归因改动在 `PR #3793`",
+        about: null,
+        context: null,
+        options: [],
+        by: null,
+        asker: "antigravity:7",
+        otherwise: null,
+        delegatedBy: null,
+        header: "43419996 即将触顶（余 $15.49）",
+        selectionMode: "single",
+        allowOther: true,
+        richOptions: [
+          {
+            value: "自动停投等新赠金后起新系列",
+            label: "自动停投等新赠金后起新系列",
+            description: "跑满 **$150** 自动停投，改用独立 `paid_social` UTM 起新系列验归因",
+            recommended: true,
+          },
+          {
+            value: "等新赠金到账后给原系列加预算",
+            label: "等新赠金到账后给原系列加预算",
+            description: "先让 `43419996` 触顶停投，确认新赠金到账后继续加预算",
+          },
+        ],
+      },
+    };
+    const freeformAskRequest = {
+      channelId: E2E_CHANNEL.id,
+      messageId: "norn:rfreeform1:0",
+      deliveredAt: ago(40),
+      pageId: "p-notes",
+      pageName: "Notes",
+      card: {
+        ref: "rfreeform1",
+        verb: "ask",
+        holder: "@Tester",
+        holderKind: "person",
+        holderUserId: "e2e-user",
+        text: "今天的英文主帖用 **OpenAI EIM1** 初步报告，请拍板。",
+        about: null,
+        context: null,
+        options: [],
+        by: null,
+        asker: "grok:12",
+        otherwise: null,
+        delegatedBy: null,
+      },
+    };
+    await stubOverview(browser, { requests: [richAskRequest, freeformAskRequest] });
+    await browser.goto("/app", { waitUntil: "domcontentloaded" });
+    await browser.getByTestId("unified-flow-memory-sidebar").getByTestId("page-overview-row").click();
+    const view = browser.getByTestId("pages-overview");
+    const cards = view.getByTestId("overview-request");
+    await expect(cards).toHaveCount(2);
+
+    const richCard = cards.nth(0);
+    await expect(richCard).toContainText("43419996 即将触顶（余 $15.49）");
+    // Raw Markdown syntax must be rendered richly, never shown as literal asterisks or backticks.
+    await expect(richCard.locator(".app-ask-question code")).toHaveText(["43419996", "pun30", "$200/月"]);
+    await expect(richCard.locator(".app-ask-question strong")).toContainText(["$134.51 / $150.00", "$15.49"]);
+    await expect(richCard.locator(".app-ask-more li")).toHaveCount(2);
+    await expect(richCard.locator(".app-ask-more code")).toHaveText(["PR #3793"]);
+    await expect(richCard.locator(".app-ask-question")).not.toContainText("`43419996`");
+    await expect(richCard.locator(".app-ask-question")).not.toContainText("**$134.51");
+    // Rich options, descriptions with inline markdown, recommendation badge, and Other input all render.
+    await expect(richCard.getByRole("radio", { name: /自动停投等新赠金后起新系列/u })).toBeVisible();
+    await expect(richCard).toContainText("推荐");
+    await expect(richCard.locator("[role='radio'] code")).toContainText(["paid_social", "43419996"]);
+    await expect(richCard.getByLabel("Other answer")).toBeVisible();
+
+    // Freeform ask card renders rich Markdown and keeps its textarea collapsed behind Write… until clicked.
+    const freeformCard = cards.nth(1);
+    await expect(freeformCard.locator(".app-ask-question strong")).toHaveText(["OpenAI EIM1"]);
+    await expect(freeformCard.locator("textarea")).toHaveCount(0);
+    await freeformCard.getByRole("button", { name: "Write…" }).click();
+    await expect(freeformCard.getByLabel("Your answer")).toBeVisible();
+
+    await browser.screenshot({ path: test.info().outputPath("overview-rich-ask-desktop.png") });
+
+    // Answering a rich option settles the card in place and posts the canonical option value.
+    await richCard.getByRole("radio", { name: /自动停投等新赠金后起新系列/u }).click();
+    await expect.poll(async () => await fixtureRequestBodies(browser, "request-answer")).toEqual([
+      { outcome: "answered", text: "自动停投等新赠金后起新系列" },
+    ]);
+    await expect(view.getByTestId("overview-receipt").first()).toContainText("You answered 自动停投等新赠金后起新系列");
+  });
 });
 
 test.describe("on a phone", () => {
