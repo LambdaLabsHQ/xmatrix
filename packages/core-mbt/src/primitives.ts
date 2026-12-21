@@ -29,10 +29,23 @@ export const num = (v: bigint): number => Number(BigInt.asIntN(64, v));
 export const int = (v: number): number => clampInt(v, INT32_MIN, INT32_MAX, 0);
 export const nat = (v: number): number => clampInt(v, 0, INT32_MAX, 0);
 
+let cachedText0 = "";
+let cachedCodes0: number[] = [];
+let cachedText1 = "";
+let cachedCodes1: number[] = [];
+
 export function toUtf16Codes(text: string): number[] {
+  const len = text.length;
+  if (len === 0) return [];
+  if (text === cachedText0) return cachedCodes0;
+  if (text === cachedText1) return cachedCodes1;
   const codes: number[] = [];
-  for (let i = 0; i < text.length; i += 1) {
+  for (let i = 0; i < len; i += 1) {
     codes.push(text.charCodeAt(i));
   }
+  cachedText1 = cachedText0;
+  cachedCodes1 = cachedCodes0;
+  cachedText0 = text;
+  cachedCodes0 = codes;
   return codes;
 }

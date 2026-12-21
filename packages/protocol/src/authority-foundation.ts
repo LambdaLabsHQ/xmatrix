@@ -210,11 +210,6 @@ export interface AgentRuntimeExecutionEvidence {
  */
 export const AGENT_RUNTIME_WAITING_KINDS = ["tool", "background"] as const;
 export type AgentRuntimeWaitingKind = (typeof AGENT_RUNTIME_WAITING_KINDS)[number];
-
-export function isAgentRuntimeWaitingKind(value: unknown): value is AgentRuntimeWaitingKind {
-  return typeof value === "string" &&
-    (AGENT_RUNTIME_WAITING_KINDS as readonly string[]).includes(value);
-}
 export interface AgentRuntimeWaiting {
   kind: AgentRuntimeWaitingKind;
   /**
@@ -253,9 +248,6 @@ export interface AgentRuntimeState {
 
 export const AGENT_RUNTIME_ISSUE_KINDS = ["retrying", "failed", "stalled"] as const;
 export type AgentRuntimeIssueKind = (typeof AGENT_RUNTIME_ISSUE_KINDS)[number];
-export function isAgentRuntimeIssueKind(value: unknown): value is AgentRuntimeIssueKind {
-  return typeof value === "string" && (AGENT_RUNTIME_ISSUE_KINDS as readonly string[]).includes(value);
-}
 export interface AgentRuntimeIssue {
   kind: AgentRuntimeIssueKind;
   /** The first retry/failure, or the last progress for a stalled turn. */
@@ -264,9 +256,6 @@ export interface AgentRuntimeIssue {
 
 export const AGENT_RUNTIME_NOTICE_SEVERITIES = ["info", "warning", "error", "unknown"] as const;
 export type AgentRuntimeNoticeSeverity = (typeof AGENT_RUNTIME_NOTICE_SEVERITIES)[number];
-export function isAgentRuntimeNoticeSeverity(value: unknown): value is AgentRuntimeNoticeSeverity {
-  return typeof value === "string" && (AGENT_RUNTIME_NOTICE_SEVERITIES as readonly string[]).includes(value);
-}
 /** Public presence carries a safe summary; the supplied text stays in the host trace. */
 export interface AgentRuntimeNotice {
   severity: AgentRuntimeNoticeSeverity;

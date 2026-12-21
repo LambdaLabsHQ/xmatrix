@@ -37,6 +37,7 @@ const FIXED_TAG_ICONS: Readonly<Record<string, StatusTagIcon>> = {
   name: "name",
 };
 
+/** @testonly */
 export function parameterTagRule(parameterId: string): ParameterTagRule | undefined {
   return PARAMETER_TAG_RULES.find(rule => rule.parameterIds.includes(parameterId));
 }
