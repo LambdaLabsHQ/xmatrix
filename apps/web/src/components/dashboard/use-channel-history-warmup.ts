@@ -8,9 +8,11 @@ import {
   HISTORY_WARMUP_CHANNELS,
   HISTORY_WARMUP_CONCURRENCY,
   HISTORY_WARMUP_DELAY_MS,
+  OPEN_BUNDLE_WARMUP_MAX_CHANNELS,
   type ChannelCatalogVersion,
   type HistoryWarmupTarget,
   channelsToWarmHistory,
+  openingWarmupCandidates,
   isCachedHistoryStaleForChannel,
   newestSequence,
 } from "./channel-history-warmup";
@@ -39,11 +41,10 @@ import type { ChannelHistoryReadContext } from "./channel-history-read";
 import type { HistoryBook } from "./channel-history-book";
 import { useStableCallback } from "./workspace-shell-helpers";
 
-const OPEN_BUNDLE_WARMUP_MAX_CHANNELS = 16;
 const OPEN_BUNDLE_WARMUP_CONCURRENCY = 2;
+type BundleTarget = HistoryWarmupTarget & { spaceId: string; socketConnection: object | null };
 
-/** Read recent tails in catalog order. Sidebar and search can supply
- * newly visible older Channels through warmChannels. */
+/** Prefer search and visible rows without growing the background read budget. */
 export function useChannelHistoryWarmup(input: Pick<ChannelHistoryReadContext, "historyPreloadRef" | "historyPreloadKey"> & {
   token: string | undefined;
   userId: string | null | undefined;
@@ -54,7 +55,7 @@ export function useChannelHistoryWarmup(input: Pick<ChannelHistoryReadContext, "
   channels: readonly ChannelSnapshot[];
   selectedChannelId: string | null;
   selectedChannelIdRef: RefObject<string | null>;
-  historyBook: Pick<HistoryBook, "get" | "warmPage">;
+  historyBook: Pick<HistoryBook, "get" | "warmPage" | "hasLocalChanges">;
   /** Changes each time the live socket connects; a new connection may leave windows behind. */
   socketConnection: object | null;
   /** The live socket is up; while it is down no window can be shown current. */
@@ -69,7 +70,7 @@ export function useChannelHistoryWarmup(input: Pick<ChannelHistoryReadContext, "
   noteAuthoritativeHistoryHead?: (channelId: string, headSequence: number | undefined) => void;
   /** Optional monotonic high-water catalog getter so late catalog rollbacks never admit stale warmups. */
   getCatalogChannel?: (channelId: string) => ChannelCatalogVersion | undefined;
-}): { warmChannels: (extra: readonly ChannelSnapshot[]) => void } {
+}) {
   const {
     token, userId, queryClient, ready, spaceId, channels, selectedChannelId, selectedChannelIdRef, historyBook,
     socketConnection, historyPreloadRef, historyPreloadKey,
@@ -88,18 +89,19 @@ export function useChannelHistoryWarmup(input: Pick<ChannelHistoryReadContext, "
     input.spaceId === requestedSpaceId &&
     input.channels.some((row) => row.id === channelId && row.spaceId === requestedSpaceId),
   );
-  const extraChannelsRef = useRef<readonly ChannelSnapshot[]>([]);
+  const sidebar = useRef<{ rows: readonly ChannelSnapshot[]; first: number }>({ rows: [], first: 0 });
+  const search = useRef<readonly ChannelSnapshot[]>([]);
   const batchSupportedRef = useRef(true);
   const queueRef = useRef<{
     token: string;
     controller: AbortController;
     /** Each Channel's last read: when, for which head & contentRevision, and on which socket connection. */
     attempts: Map<string, { at: number; head: number; contentRevision?: number; socketConnection: object | null; read: boolean; retryOmission?: boolean }>;
-    /** Top Memory-rich sidebar channels whose full `openBundle` was already warmed for this head/revision. */
+    /** One background attempt per Channel head/revision on this connection. */
     bundleAttempts: Map<string, { head: number; contentRevision?: number; socketConnection: object | null }>;
-    bundleQueue: Array<{ channelId: string; spaceId: string; head: number; contentRevision?: number; socketConnection: object | null }>;
+    nextBundle: () => BundleTarget | undefined;
     bundleLanes: number;
-    nextBatch: (maxTargets?: number) => {
+    nextBatch: () => {
       targets: HistoryWarmupTarget[];
       spaceId: string;
       socketConnection: object | null;
@@ -113,7 +115,7 @@ export function useChannelHistoryWarmup(input: Pick<ChannelHistoryReadContext, "
     if (!token) return;
     const queue: NonNullable<typeof queueRef.current> = {
       token, controller: new AbortController(), attempts: new Map(), bundleAttempts: new Map(),
-      bundleQueue: [], bundleLanes: 0, nextBatch: () => null,
+      nextBundle: () => undefined, bundleLanes: 0, nextBatch: () => null,
       trigger: () => {}, lanes: 0,
     };
     queueRef.current = queue;
@@ -154,9 +156,13 @@ export function useChannelHistoryWarmup(input: Pick<ChannelHistoryReadContext, "
       batchSize: HISTORY_WARMUP_BATCH_SIZE,
       limit: WARMUP_TAIL_HISTORY_LIMIT,
     });
+    const priority = (limit: number) => openingWarmupCandidates({
+      spaceId, channels, sidebar: sidebar.current.rows, first: sidebar.current.first,
+      search: search.current, limit,
+    });
     // An in-flight lane may resume after a Space or socket change. Take the
     // request scope and heads from the same selection as the IDs, once.
-    queue.nextBatch = (maxTargets) => {
+    queue.nextBatch = () => {
       if (!ready || !spaceId) return null;
       const budget = activeWarmupBudget();
       if (budget.maxChannels <= 0 || budget.batchSize <= 0) return null;
@@ -166,10 +172,15 @@ export function useChannelHistoryWarmup(input: Pick<ChannelHistoryReadContext, "
         hasCurrentHistory,
         lastAttemptAt,
         now: Date.now(),
-        batchSize: batchSupportedRef.current ? maxTargets ?? budget.batchSize : 1,
+        batchSize: batchSupportedRef.current ? budget.batchSize : 1,
       };
-      const base = channelsToWarmHistory({ ...request, channels, limit: budget.maxChannels });
-      const extra = extraChannelsRef.current;
+      // Reconsider the current viewport between batches. Never leave a visible
+      // target waiting behind the rest of a previous catalog page.
+      const mobile = isMobilePowerClient();
+      const base = channelsToWarmHistory({
+        ...request, channels: mobile ? channels : priority(budget.maxChannels), limit: budget.maxChannels,
+      });
+      const extra = search.current.length ? search.current : sidebar.current.rows;
       const targets = base.length ? base : channelsToWarmHistory({ ...request, channels: extra, limit: extra.length });
       return targets.length ? { targets, spaceId, socketConnection } : null;
     };
@@ -233,55 +244,57 @@ export function useChannelHistoryWarmup(input: Pick<ChannelHistoryReadContext, "
       onWarmed(channelId);
       return true;
     };
-    const topPrimaryChannelIds = new Set(
-      spaceId
-        ? channels
-          .filter((ch) => ch.spaceId === spaceId)
-          .slice(0, OPEN_BUNDLE_WARMUP_MAX_CHANNELS)
-          .map((ch) => ch.id)
-        : [],
-    );
-    const channelNeedsOpenBundle = (channelId: string, targetSpaceId: string, contextSupplied = false): boolean => {
-      if (!userId || !targetSpaceId) return false;
-      const held = historyBook.get(channelId);
-      if (!held?.messages.length) return false;
-      if (held.hasOlderMessages && needsMoreOpeningRows(held.messages)) return true;
-      if (contextSupplied) return false;
-      return !hasOpeningContext(queryClient, userId, targetSpaceId, channelId, held);
+    // A tail can already be in the book when it scrolls into view. Pick
+    // from the current shortlist whenever a lane frees up, even if the tail
+    // was read earlier and does not need another /tails request.
+    queue.nextBundle = () => {
+      if (!ready || !spaceId || !userId || !batchSupportedRef.current
+        || !canPrefetchInBackground() || (typeof navigator !== "undefined" && navigator.onLine === false)) return;
+      for (const row of priority(OPEN_BUNDLE_WARMUP_MAX_CHANNELS)) {
+        const id = row.id;
+        if (selectedChannelIdRef.current === id || historyBook.hasLocalChanges(id)) continue;
+        // The batch owns revalidation across reconnects. Don't also open
+        // the same window while the socket still has a gap.
+        if (socketLive() && !historyTailContiguous(id)) continue;
+        const held = historyBook.get(id);
+        if (!held?.messages.length || held.provisional || held.contentRevision === undefined) continue;
+        const head = Math.max(held.historyHeadSequence ?? 0, newestSequence(held.messages));
+        const prev = queue.bundleAttempts.get(id);
+        if (prev && prev.socketConnection === socketConnection && prev.head >= head
+          && (prev.contentRevision ?? 0) >= held.contentRevision) continue;
+        if (isCachedHistoryStaleForChannel(held, getCatalogChannel(id) ?? row)) continue;
+        if (!(held.hasOlderMessages && needsMoreOpeningRows(held.messages))
+          && hasOpeningContext(queryClient, userId, spaceId, id, held)) continue;
+        return { id, spaceId, head, contentRevision: held.contentRevision, socketConnection };
+      }
     };
-    const runBundleLane = async (): Promise<void> => {
+    const runBundleLane = async (first: BundleTarget): Promise<void> => {
       queue.bundleLanes += 1;
       try {
-        while (!signal.aborted) {
-          if (!canPrefetchInBackground() || (typeof navigator !== "undefined" && navigator.onLine === false)) {
-            queue.bundleQueue.length = 0;
-            break;
-          }
-          const task = queue.bundleQueue.shift();
-          if (!task) break;
-          if (selectedChannelIdRef.current === task.channelId) continue;
-          if (!channelNeedsOpenBundle(task.channelId, task.spaceId)) continue;
+        for (let next: BundleTarget | undefined = first; next && !signal.aborted; next = queue.nextBundle()) {
+          const task = next;
+          queue.bundleAttempts.set(task.id, task);
           const markRead = beginHistoryTailRead();
           try {
-            const key = historyPreloadKey(queue.token, task.channelId);
+            const key = historyPreloadKey(queue.token, task.id);
             const bundlePage = await historyPreloadRef.current.warm(key, () =>
-              fetchChannelHistory(queue.token, task.channelId, {
+              fetchChannelHistory(queue.token, task.id, {
                 priority: "low", limit: INITIAL_HISTORY_LIMIT, includeOpenBundle: true, signal,
               }));
-            if (!bundlePage || signal.aborted || selectedChannelIdRef.current === task.channelId) continue;
-            if (!commitWarmedPage(task.spaceId, task.channelId, bundlePage, markRead)) continue;
+            if (!bundlePage || signal.aborted || selectedChannelIdRef.current === task.id) continue;
+            if (!commitWarmedPage(task.spaceId, task.id, bundlePage, markRead)) continue;
             if (userId && bundlePage.messages.length > 0) {
               await hydrateMissingWindowLayoutDeps({
                 queryClient,
                 userId,
                 spaceId: bundlePage.openBundle?.spaceId ?? task.spaceId,
-                channelId: task.channelId,
+                channelId: task.id,
                 token: queue.token,
                 messages: bundlePage.messages,
                 signal,
               });
             }
-            onWarmed(task.channelId);
+            onWarmed(task.id);
           } catch {
             // Speculative background openBundle completion; normal open path remains intact.
           }
@@ -290,36 +303,11 @@ export function useChannelHistoryWarmup(input: Pick<ChannelHistoryReadContext, "
         queue.bundleLanes -= 1;
       }
     };
-    const enqueueHalfWarmedBundle = (
-      channelId: string,
-      targetSpaceId: string,
-      page: ChannelHistoryPage,
-      batchSocket: object | null,
-    ) => {
-      if (!userId || !topPrimaryChannelIds.has(channelId)) return;
-      if (selectedChannelIdRef.current === channelId) return;
-      if (page.messages.length === 0) return;
-      const contextSupplied = Boolean(page.emptyMemoryContext || page.openBundle);
-      if (contextSupplied && !page.hasMore) return;
-      if (!canPrefetchInBackground() || (typeof navigator !== "undefined" && navigator.onLine === false)) {
-        return;
-      }
-      const head = Math.max(page.historyHeadSequence ?? 0, newestSequence(page.messages));
-      const rev = page.contentRevision;
-      const prev = queue.bundleAttempts.get(channelId);
-      if (
-        prev
-        && prev.socketConnection === batchSocket
-        && prev.head >= head
-        && (rev === undefined || (prev.contentRevision ?? 0) >= rev)
-      ) {
-        return;
-      }
-      if (!channelNeedsOpenBundle(channelId, targetSpaceId, contextSupplied)) return;
-      queue.bundleAttempts.set(channelId, { head, contentRevision: rev, socketConnection: batchSocket });
-      queue.bundleQueue.push({ channelId, spaceId: targetSpaceId, head, contentRevision: rev, socketConnection: batchSocket });
-      while (queue.bundleLanes < OPEN_BUNDLE_WARMUP_CONCURRENCY && queue.bundleQueue.length > 0 && !signal.aborted) {
-        void runBundleLane();
+    const fillBundleLanes = () => {
+      while (!signal.aborted && queue.bundleLanes < OPEN_BUNDLE_WARMUP_CONCURRENCY) {
+        const task = queue.nextBundle();
+        if (!task) break;
+        void runBundleLane(task);
       }
     };
     const readLane = async (): Promise<void> => {
@@ -370,7 +358,6 @@ export function useChannelHistoryWarmup(input: Pick<ChannelHistoryReadContext, "
                 const page = batchResult.pages.get(id);
                 if (page) {
                   commitWarmedPage(batch.spaceId, id, page, markRead);
-                  enqueueHalfWarmedBundle(id, batch.spaceId, page, batch.socketConnection);
                 } else {
                   const attempt = queue.attempts.get(id);
                   // A partial response may have exhausted its byte budget.
@@ -381,6 +368,7 @@ export function useChannelHistoryWarmup(input: Pick<ChannelHistoryReadContext, "
                   }
                 }
               }
+              fillBundleLanes();
             } catch {
               // Speculative: a failed batch warm-up leaves the ordinary open path unchanged.
             }
@@ -404,12 +392,14 @@ export function useChannelHistoryWarmup(input: Pick<ChannelHistoryReadContext, "
       }
     };
     const schedule = () => {
-      if (queue.timer !== undefined || !queue.nextBatch(1)) return;
+      // Inspect cached dependencies off the foreground selection's render path.
+      if (!ready || !spaceId || queue.timer !== undefined) return;
       queue.timer = setTimeout(() => {
         queue.timer = undefined;
         if (signal.aborted) return;
         const budget = activeWarmupBudget();
         if (budget.maxChannels <= 0) return;
+        fillBundleLanes();
         const maxConcurrency = batchSupportedRef.current ? 1 : HISTORY_WARMUP_CONCURRENCY;
         const toStart = warmupDispatchCount({
           eligibleCount: maxConcurrency,
@@ -427,10 +417,14 @@ export function useChannelHistoryWarmup(input: Pick<ChannelHistoryReadContext, "
   }, [beginHistoryTailRead, channels, getCatalogChannel, historyBook, historyPreloadKey, historyPreloadRef, historyTailContiguous, isListed, noteAuthoritativeHistoryHead, onWarmed, queryClient,
     ready, selectedChannelId, selectedChannelIdRef, socketConnection, socketLive, spaceId, token, userId]);
 
-  const warmChannels = useCallback((extra: readonly ChannelSnapshot[]) => {
-    extraChannelsRef.current = extra;
+  const warmChannels = useCallback((rows: readonly ChannelSnapshot[], first = 0) => {
+    sidebar.current = { rows, first };
+    queueRef.current?.trigger();
+  }, []);
+  const warmSearchResults = useCallback((rows: readonly ChannelSnapshot[]) => {
+    search.current = rows;
     queueRef.current?.trigger();
   }, []);
 
-  return { warmChannels };
+  return { warmChannels, warmSearchResults };
 }

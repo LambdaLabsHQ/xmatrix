@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "./fixtures";
-import { assertSwitchVisible, deferAllChannelReads, openWithPendingMemory, recordSwitchTiming } from "./memory-switch-fixtures";
+import { assertSwitchVisible, buildChannelRow, buildSwitchBundle, buildSwitchMessages, deferAllChannelReads, openWithPendingMemory, recordSwitchTiming } from "./memory-switch-fixtures";
 import { paintedTimelineFrames, recordPaintedTimelineFrames } from "./painted-timeline-frames";
 import {
   E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_NOW, E2E_SPACE, E2E_USER_SENDER,
@@ -300,4 +300,79 @@ test("a short preloaded window can paint and report message readiness while the 
   await expect.poll(() => fixtureRequestBodies(page, "sample-timing"), { timeout: 2000 }).toEqual([
     expect.objectContaining({ cache: "preload", messagesMs: 0, visibleMs: expect.any(Number) }),
   ]);
+});
+
+async function prepareOffscreenChannel(page: Page) {
+  const id = "channel-below-fold";
+  const text = "The linked change below the fold.";
+  const target = buildChannelRow(id, "below-fold", 120_000, 2, 5);
+  const channels = [
+    buildChannelRow(E2E_CHANNEL.id, "general", 0, 0, 1),
+    ...Array.from({ length: 48 }, (_, i) => buildChannelRow("channel-before-" + i, "before-" + i, (i + 1) * 1000, 0, 1)),
+    target,
+  ];
+  const history = {
+    channelId: id, historyHeadSequence: 2, hasMore: false, contentAuthority: target.contentAuthority,
+    messages: buildSwitchMessages(id, text),
+  };
+  await routeHumanSocket(page);
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels });
+  await recordSwitchTiming(page);
+  await fixtureJson(page, "below-fold-tail", "**/api/xmatrix/channels/tails", { tails: [history] });
+  await fixtureRule(page, {
+    id: "below-fold-context", pattern: "**/api/xmatrix/channels/open",
+    responder: { kind: "static", forChannelId: id, delayMs: 1500, json: { history, openBundle: buildSwitchBundle(id) } },
+  });
+  await page.goto("/app/personal-sspaceperso/channels/general-cchannelgen", { waitUntil: "domcontentloaded" });
+  const batches = async () => (await fixtureRequestBodies(page, "below-fold-tail")).flatMap(body => body.channelIds as string[]);
+  await expect.poll(batches).toContain(id);
+  const pane = page.locator(".app-sidebar .app-sidebar-pane-body");
+  const row = page.locator(`[data-channel-row-id="${id}"]`);
+  await expect(row).not.toBeInViewport();
+  expect(await fixtureRequests(page, "below-fold-context")).toHaveLength(0);
+  return { id, text, batches, pane, row };
+}
+
+test("scrolling to a message-only tail prepares its Memory before a sidebar click", async ({ page }) => {
+  const { id, text, batches, pane, row } = await prepareOffscreenChannel(page);
+  await pane.evaluate(el => { el.scrollTop = el.scrollHeight; });
+  await expect(row).toBeInViewport();
+  await expect.poll(() => fixtureRequests(page, "below-fold-context")).toHaveLength(1);
+  await deferAllChannelReads(page, id);
+  // Keep the 1.5 s RTT outside the click. Returning to this row while the
+  // read is in flight must not start another one.
+  await pane.evaluate(el => { el.scrollTop = 0; });
+  await expect(row).not.toBeInViewport();
+  await pane.evaluate(el => { el.scrollTop = el.scrollHeight; });
+  await expect(row).toBeInViewport();
+  await page.waitForTimeout(1600);
+  await recordPaintedTimelineFrames(page, `[data-channel-row-id="${id}"].app-channel-row-active`);
+  await row.click();
+  await assertSwitchVisible(page, id, text);
+  await assertNoReplacementOpen(page, id);
+  expect((await batches()).filter(channelId => channelId === id)).toHaveLength(1);
+  await expect.poll(() => fixtureRequestBodies(page, "sample-timing")).toEqual([
+    expect.objectContaining({ cache: "hit", messagesMs: 0 }),
+  ]);
+  const first = (await paintedTimelineFrames(page)).find(frame => frame.open);
+  expect(first?.tops[`message:${id}-m2`]).toBeDefined();
+});
+
+test("search prepares missing Memory while its Channel stays outside the sidebar viewport", async ({ page }) => {
+  const { id, batches, row } = await prepareOffscreenChannel(page);
+  await fixtureJson(page, "offscreen-hit", /\/api\/xmatrix\/messages\/search(?:\?.*)?$/u, {
+    execution: "proven",
+    results: [{
+      kind: "message", entityId: id + "-m2", entityVersion: 1, matchTier: "verified_substring", field: "body",
+      fieldPriority: 0, searchRankSeq: "1", snippet: "The linked change below the fold.", channelId: id,
+      messageId: id + "-m2", timelineSequence: 2, senderLabel: "Agent", sentAt: E2E_NOW,
+    }],
+  });
+  await page.locator("[data-search-anchor]").filter({ visible: true }).first().click();
+  await expect(page.locator("[data-workspace-search-input]")).toBeFocused();
+  await page.keyboard.type("linked");
+  await expect(page.getByRole("dialog", { name: "Search workspace" }).getByText(/below the fold/u).first()).toBeVisible();
+  await expect.poll(() => fixtureRequests(page, "below-fold-context")).toHaveLength(1);
+  await expect(row).not.toBeInViewport();
+  expect((await batches()).filter(channelId => channelId === id)).toHaveLength(1);
 });

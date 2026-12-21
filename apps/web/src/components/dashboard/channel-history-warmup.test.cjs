@@ -3,6 +3,7 @@ const test = require("node:test");
 require("./typescript-require.cjs").installTypeScriptRequire();
 const {
   channelsToWarmHistory,
+  openingWarmupCandidates,
   isCachedHistoryStaleForChannel,
   warmedHistoryWindow,
   HISTORY_WARMUP_RETRY_MS,
@@ -25,6 +26,30 @@ function batch(overrides = {}) {
 function targets(overrides = {}) {
   return batch(overrides).map(({ id }) => id);
 }
+
+test("prioritizes search and the settled viewport once, without borrowing another Space's rows", () => {
+  const input = {
+    spaceId: "space-a", limit: 16,
+    search: [channel("other", "space-b"), channel("match"), channel("match")],
+    sidebar: [channel("above"), channel("visible"), channel("match"), channel("next")],
+    first: 1, channels: [channel("recent"), channel("match")],
+  };
+  assert.deepEqual(openingWarmupCandidates(input).map(row => row.id), ["match", "visible", "next", "recent"]);
+  const next = openingWarmupCandidates({ ...input, search: [], first: 3 });
+  assert.deepEqual(next.map(row => row.id), ["next", "recent", "match"]);
+  assert.deepEqual(targets({ channels: next, hasCurrentHistory: id => id === "recent", batchSize: 1 }), ["next"]);
+});
+
+test("a long sidebar cannot crowd out the catalog beyond the sixteen opening candidates", () => {
+  const rows = Array.from({ length: 100 }, (_, i) => channel("flow-" + i));
+  const input = { spaceId: "space-a", channels: rows, sidebar: rows, first: 70, search: [rows[98]] };
+  const shortlist = openingWarmupCandidates({ ...input, limit: 16 });
+  assert.deepEqual(shortlist, [rows[98], ...rows.slice(70, 85)]);
+  assert.deepEqual(openingWarmupCandidates({ ...input, limit: 64 }), [...shortlist, ...rows.slice(0, 48)]);
+  assert.deepEqual(openingWarmupCandidates({ ...input, limit: 0 }), []);
+  assert.deepEqual(targets({ channels: shortlist, batchSize: 2, lastAttemptAt: id => id === "flow-98" ? Infinity : undefined }),
+    ["flow-70", "flow-71"]);
+});
 
 test("a warm-up batch carries the requested heads and stops checking histories once full", () => {
   const checked = [];

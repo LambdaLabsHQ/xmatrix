@@ -3390,8 +3390,10 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
                 commands: false,
                 channels: channels.length > 0,
               } : undefined}
+              // An empty Flow can finish mounting its editor after the
+              // search panel opens. Leave keyboard input with the search.
               autoFocus={
-                inlinePopover
+                inlinePopover || workspaceSearchOpen
                   ? false
                   : isDraftTarget || (!isMobileViewport && !desktopTailHasHistory)
                     ? !isMobileViewport
@@ -3669,6 +3671,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     composerDraftAtom,
     currentSpaceId,
     desktopTailHasHistory,
+    workspaceSearchOpen,
     dismissStagedQuote,
     dismissTailDraft,
     handleDeleteTailBoundBlock,
@@ -3896,7 +3899,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
       onSelectMember={selectSearchMember}
       onChangeView={changeSearchView}
       onCancel={cancelSearch}
-      onWarmChannels={warmChannels}
+      onWarmChannels={model.warmSearchResults}
     />
   ) : null;
 
