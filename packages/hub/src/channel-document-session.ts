@@ -601,6 +601,25 @@ export class ChannelDocumentSession {
       this.committedBodies = new Map(committed.sections.map((s) => [s.blockId, normalizeBlockBody(s.body)]));
       this.editableByBlockId = new Map(committed.sections.map((s) => [s.blockId, s.editable]));
 
+      // Keep the Y.Doc section count aligned with `head.sections` after deletions
+      // so `allowsUpdate` continues accepting edits on remaining sections.
+      if (committed.removedBlockIds.length > 0) {
+        const removedSet = new Set(committed.removedBlockIds);
+        const root = this.doc.getXmlFragment(CHANNEL_DOC_YJS_FRAGMENT);
+        this.doc.transact(() => {
+          for (let i = root.length - 1; i >= 0; i -= 1) {
+            const child = root.get(i);
+            if (
+              child instanceof Y.XmlElement
+              && child.nodeName === CHANNEL_DOC_YJS_SECTION_NODE
+              && removedSet.has(String(child.getAttribute(CHANNEL_DOC_YJS_SECTION_BLOCK_ID_ATTR) ?? ""))
+            ) {
+              root.delete(i, 1);
+            }
+          }
+        }, ORIGIN_EXTERNAL);
+      }
+
       // Promote appended tail section into an addressed section and clear the empty tail section.
       if (wantTailAppend && committed.appendedBlockId) {
         const root = this.doc.getXmlFragment(CHANNEL_DOC_YJS_FRAGMENT);
@@ -652,6 +671,31 @@ export class ChannelDocumentSession {
           windowToken: this.head.windowToken,
         }),
       );
+      if (code === "revision_conflict" || code === "window_mismatch") {
+        await this.reconcileAfterStaleCommit(client.principal);
+      }
+    }
+  }
+
+  private resetLineage(closeReason: string): void {
+    const notice = encodeNoticeFrame({ type: "closed", reason: "lineage_reset" });
+    for (const id of this.clients.keys()) {
+      this.ports.send(id, notice);
+      this.ports.close(id, 4009, closeReason);
+    }
+    this.destroy();
+  }
+
+  private async reconcileAfterStaleCommit(principal: ChannelDocumentSessionPrincipal): Promise<void> {
+    if (!this.head || !this.doc) return;
+    try {
+      const freshHead = await this.ports.loadHead(principal);
+      const outcome = await this.applyExternalSync({ head: freshHead, authorLabel: "external" });
+      if (!outcome.applied) {
+        this.resetLineage("window_scope_changed");
+      }
+    } catch {
+      this.resetLineage("window_scope_changed");
     }
   }
 
@@ -669,12 +713,7 @@ export class ChannelDocumentSession {
       input.head.sections.map((s) => s.blockId),
     );
     if (incomingHash !== this.ports.windowScopeHash) {
-      const notice = encodeNoticeFrame({ type: "closed", reason: "lineage_reset" });
-      for (const id of this.clients.keys()) {
-        this.ports.send(id, notice);
-        this.ports.close(id, 4009, "window_scope_changed");
-      }
-      this.destroy();
+      this.resetLineage("window_scope_changed");
       return { applied: true, reset: true };
     }
 

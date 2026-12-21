@@ -1931,7 +1931,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
           session.crdtSession = null;
           stale?.destroy();
           if (crdtPoolRef && crdtChannelId && crdtBlockId !== null) crdtPoolRef.evict(crdtChannelId, crdtBlockId);
-          if (wasAttached && (view.hasFocus() || session.hasUserDocChange)) {
+          if (wasAttached && (view.hasFocus() || session.hasUserDocChange) && (propsRef.current.mode !== "insert" || session.boundBlockId !== null)) {
             session.crdtFallback = false;
             queueMicrotask(() => session.ensureCrdtSession());
           }
