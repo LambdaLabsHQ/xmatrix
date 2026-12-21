@@ -14,6 +14,7 @@ import { parseCloudflareLogins, serializeCloudflareLogins } from "./cloudflare-l
 import { composioConnectedAccount, composioConnectUrl, composioUserId } from "./composio";
 import { trimmedConnectorEnv } from "./connector-env";
 import { allowedStripeAuthorizeUrl, stripeAppSecretsReady, validateStripeGrant } from "./stripe-oauth";
+import { attachGoogleGrantValidationDiagnostic, diagnoseGoogleGrantValidation } from "./oauth-grant-failure";
 
 /*
  * One-click OAuth for connectors (docs/design/connector-platform.md §3.2).
@@ -65,8 +66,6 @@ export function googlePlayStorageScopeEnabled(env?: Env): boolean {
 
 function validateGoogleGrant(providerId: string, payload: Record<string, unknown>, initial: boolean, expectedScopes?: readonly string[]): void {
   const { scope, name } = GOOGLE_GRANTS[providerId]!;
-  const expires = Number(payload.expires_in);
-  const scopes = typeof payload.scope === "string" ? payload.scope.split(/\s+/u).filter(Boolean) : [];
   const expected = expectedScopes ?? APP_CONNECTOR_PROVIDER_MANIFESTS.find(candidate => candidate.id === providerId)!.oauth!.scopes;
   // Old Search Console and Google Play grants remain refreshable across incremental scope additions;
   // only a new consent requires the newly added scope.
@@ -78,14 +77,19 @@ function validateGoogleGrant(providerId: string, payload: Record<string, unknown
   const requiredForGrant = !initial && providerId === "googleplay"
     ? required.filter(value => value !== GOOGLE_PLAY_STORAGE_SCOPE)
     : required;
-  const validScopes = scopes.includes(scope) && new Set(scopes).size === scopes.length &&
-    scopes.every(value => allowed.includes(value)) && ((!initial && providerId === "googlesearchconsole") ||
-      requiredForGrant.every(value => scopes.includes(value)));
-  if (!Number.isFinite(expires) || expires <= 0 || expires > 86_400 ||
-      typeof payload.token_type !== "string" || payload.token_type.toLowerCase() !== "bearer" ||
-      ((initial || payload.scope !== undefined) && !validScopes) ||
-      (initial && (typeof payload.refresh_token !== "string" || !payload.refresh_token))) {
-    throw new ProviderRequestError(502, `Google did not confirm an offline, ${name} OAuth grant; reconnect with the requested permission`);
+  const diagnostic = diagnoseGoogleGrantValidation({
+    providerId,
+    initial,
+    primaryScope: scope,
+    payload,
+    allowedScopes: allowed,
+    requiredScopes: requiredForGrant,
+  });
+  if (diagnostic) {
+    throw attachGoogleGrantValidationDiagnostic(
+      new ProviderRequestError(502, `Google did not confirm an offline, ${name} OAuth grant; reconnect with the requested permission`),
+      diagnostic,
+    );
   }
 }
 

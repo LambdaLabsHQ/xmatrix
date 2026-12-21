@@ -5,6 +5,7 @@ import { ControlError } from '@xmatrix/db';
 import { compileCommonJsSourceModule } from './support/commonjs-source-module.mjs';
 import { APP_CONNECTOR_PROVIDER_MANIFESTS } from '../../protocol/src/app-connector-manifests.ts';
 import * as oauth from '../src/connectors/oauth.ts';
+import * as oauthGrantFailure from '../src/connectors/oauth-grant-failure.ts';
 import * as metering from '../src/usage-cost-metering.ts';
 import * as githubAuthorization from '../src/github-connect-authorization.ts';
 import { HUB_ROUTES } from '../../protocol/src/authority-routes.ts';
@@ -29,6 +30,7 @@ function fixture() {
     './connectors/sentry-installation': { sentryInstallationClient: () => undefined },
     './connectors/googlechat-native': { googleChatNativeApp: () => undefined },
     './connectors/oauth': oauth,
+    './connectors/oauth-grant-failure': oauthGrantFailure,
     './usage-cost-metering': metering,
     './app-connectors': { getAppConnectorProvider: id => APP_CONNECTOR_PROVIDER_MANIFESTS.find(m => m.id === id) },
     './app-connection-check': { checkAppConnection: async () => { calls.push('check'); return { ok: !state.failedCheck }; } },
