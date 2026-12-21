@@ -112,6 +112,7 @@ class DocumentWindow {
         ticket: signal => this.ticket(signal, request),
         receive: notice => this.receive(notice),
         hasPending: () => this.pending.size > 0,
+        onClosed: () => this.expirePending(),
       },
     });
     this.wire.bindComposingGate(() => [...this.views].some(view => view.composing?.()));
@@ -232,17 +233,32 @@ class DocumentWindow {
       // Settlement and projection are independent. A late ack still belongs
       // to its sender but cannot replace a newer snapshot or repeat callbacks.
       const item = this.take(notice.opId);
-      const advance = notice.contentRevision > this.revision;
+      // A pure append may advance only the sequence. At the same revision
+      // accept a named extension of this exact prefix, never a replacement.
+      const extendsTail = notice.contentRevision === this.revision && notice.appendedBlockId
+        && this.blocks && notice.blocks.length === this.blocks.length + 1
+        && notice.blocks.at(-1)?.blockId === notice.appendedBlockId
+        && this.blocks.every((block, i) => block.blockId === notice.blocks[i]?.blockId
+          && block.entityVersion === notice.blocks[i]?.entityVersion && block.editable === notice.blocks[i]?.editable);
+      const advance = notice.contentRevision > this.revision || extendsTail;
       if (advance) {
         this.revision = notice.contentRevision;
         this.blocks = notice.blocks;
       }
       item?.accept?.(notice);
-      if (advance) {
+      if (advance || item) {
         for (const view of new Set([...this.views, ...(item ? [item.section] : [])])) {
           const changed = notice.updatedBlocks.find(block => block.blockId === view.id);
-          if (changed) view.emit({ type: "committed", ...changed, editedAt: notice.editedAt, wokenInstanceIds: notice.wokenInstanceIds });
-          if (notice.removedBlockIds.includes(view.id)) view.invalidate({ type: "closed", reason: "deleted" });
+          // A window header can arrive ahead of the body. HistoryBook has
+          // the row-version guard. Never feed a late body into an active Y.Doc.
+          if (changed) {
+            const event = { type: "committed", ...changed, editedAt: notice.editedAt, wokenInstanceIds: notice.wokenInstanceIds } as const;
+            if (advance) view.emit(event);
+            else view.project(event);
+          }
+          if (notice.removedBlockIds.includes(view.id) && (advance || !this.blocks?.some(block => block.blockId === view.id))) {
+            view.invalidate({ type: "closed", reason: "deleted" });
+          }
         }
       }
       if (item && notice.opId) item.section.emit({ type: "flush_confirmed", opId: notice.opId });
@@ -271,9 +287,13 @@ class DocumentWindow {
     } else this.wire.flushPendingIfReady();
   }
 
+  private expirePending() {
+    for (const id of this.pending.keys()) this.unconfirmed(id);
+  }
+
   end(event: ChannelBlockYjsEvent) {
     // A closed session says nothing about transactions already sent.
-    for (const id of this.pending.keys()) this.unconfirmed(id);
+    this.expirePending();
     if (this.ended) return;
     this.ended = true;
     for (const view of this.views) view.invalidate(event);
@@ -342,8 +362,11 @@ class Section implements DocumentEditorBinding {
   }
   onPersistent(listener: EventListener) { this.persistent.add(listener); return () => { this.persistent.delete(listener); }; }
   onEvict(listener: () => void) { this.evictions.add(listener); return () => { this.evictions.delete(listener); }; }
-  emit(event: ChannelBlockYjsEvent) {
+  project(event: ChannelBlockYjsEvent) {
     for (const listener of this.persistent) listener(event);
+  }
+  emit(event: ChannelBlockYjsEvent) {
+    this.project(event);
     for (const listener of this.listeners) listener(event);
   }
   invalidate(event: ChannelBlockYjsEvent) {

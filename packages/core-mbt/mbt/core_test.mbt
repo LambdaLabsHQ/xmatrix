@@ -3069,11 +3069,14 @@ test "channel_load_cost algebra enforces union-bound P95, correlation-free races
 
 ///|
 test "document flush scope and coverage" {
-  assert_eq(@core.document_flush_plan(true, false, true, false, true, true), 0)
-  assert_eq(@core.document_flush_plan(true, true, true, false, false, true), 1)
-  assert_eq(@core.document_flush_plan(false, false, true, false, true, true), 2)
-  assert_eq(@core.document_flush_plan(false, false, false, true, true, true), 3)
-  assert_eq(@core.document_flush_plan(false, false, false, false, true, true), 4)
-  assert_eq(@core.document_flush_plan(false, false, false, true, true, false), 0)
-  assert_eq(@core.document_flush_plan(false, false, true, false, false, true), 1)
+  assert_eq(@core.document_flush_plan(true, false, false, true, true, true, true), 3)
+  assert_eq(@core.document_flush_plan(true, false, false, true, true, true, false), 0)
+  assert_eq(@core.document_flush_plan(true, false, true, false, true, true, true), 0)
+  assert_eq(@core.document_flush_plan(true, false, true, false, true, true, false), 0)
+  assert_eq(@core.document_flush_plan(true, true, true, false, false, true, false), 1)
+  assert_eq(@core.document_flush_plan(false, false, true, false, true, true, false), 2)
+  assert_eq(@core.document_flush_plan(false, false, false, true, true, true, false), 3)
+  assert_eq(@core.document_flush_plan(false, false, false, false, true, true, false), 4)
+  assert_eq(@core.document_flush_plan(false, false, false, true, true, false, false), 0)
+  assert_eq(@core.document_flush_plan(false, false, true, false, false, true, false), 1)
 }

@@ -3433,7 +3433,7 @@ function FullMessageRow({
               if (event.target instanceof Element && event.target.closest("button")) event.preventDefault();
             }}
           >
-            <span>{message.localFailure === "unconfirmed" ? "Save unconfirmed. Check the latest revision before retrying."
+            <span>{message.localFailure === "unconfirmed" ? "Save unconfirmed. Your draft is still here."
               : message.localFailure === "denied" ? "Not saved. Check access to this message."
               : message.localFailure === "merge" ? "Original kept. Merge not confirmed."
               : message.localFailure === "files" ? "Text recovered. Attach your files again before saving."
@@ -3442,7 +3442,7 @@ function FullMessageRow({
               : recalled ? "Removal not confirmed" : "Edit not saved"}</span>
             {message.conflictingBody !== undefined && (
               <details className="w-full text-foreground">
-                <summary>Compare with saved text</summary>
+                <summary>{message.localFailure === "unconfirmed" ? "Compare with last known saved text" : "Compare with saved text"}</summary>
                 <p className="whitespace-pre-wrap break-words">{message.conflictingBody}</p>
               </details>
             )}

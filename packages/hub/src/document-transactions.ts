@@ -299,6 +299,16 @@ async function runUnifiedTransactionCore(
   const outgoingClearProofPrefix = `tx-clear:${transactionGroupId}`;
   const requestId = `doc-tx:${opId}`.slice(0, 180);
 
+  // This handler belongs only to reads before BEGIN and to the SQL attempt.
+  // A 4xx during publication cannot establish that COMMIT failed.
+  function beforeCommitFailure(error: unknown): never {
+    if (!input.session) throw error;
+    if (error instanceof MessageAuthorityError && error.status >= 500) throw error;
+    const rejection = normalizeTransactionError(error);
+    if (rejection.status < 400 || rejection.status >= 500) throw rejection;
+    throw new DocumentFlushRejected(rejection.code, rejection.message);
+  }
+
   // Group spans by canonical source while keeping original span indices for result/undo ordering.
   const groupsByKey = new Map<string, { readonly source: UnifiedDocumentRef; readonly edits: NormalizedSourceEdit[] }>();
   for (const entry of spans) {
@@ -370,7 +380,7 @@ async function runUnifiedTransactionCore(
   try {
     return await withPostgresMessageRequestScope(env, async (scope) => {
       const db = input.authorityDatabase ?? scope.recoveryDatabase;
-      const route = await postgresCachedMessageRoute(env, hostChannelId, requestId, { database: db });
+      const route = await postgresCachedMessageRoute(env, hostChannelId, requestId, { database: db }).catch(beforeCommitFailure);
       const spaceId = route.placement.spaceId;
 
       // Fail closed before opening transaction if any Page span crosses Space boundaries.
@@ -392,7 +402,7 @@ async function runUnifiedTransactionCore(
         const group = groupsByKey.get(key)!;
         if (group.source.kind === "flow") {
           loadedFlow = input.patch?.snapshot ??
-            await loadFlowSnapshot(env, group.source.channelId, actor.principal, group.edits[0]!.span);
+            await loadFlowSnapshot(env, group.source.channelId, actor.principal, group.edits[0]!.span).catch(beforeCommitFailure);
         } else {
           // An unavailable program registry cannot establish that editing is safe.
           const running = await runningPageNornPrograms(env, {
@@ -951,12 +961,7 @@ async function runUnifiedTransactionCore(
           });
           return response;
         },
-      ).catch((error: unknown) => {
-        if (!input.session) throw error;
-        const rejection = normalizeTransactionError(error);
-        if (rejection.status >= 500) throw rejection;
-        throw new DocumentFlushRejected(rejection.code, rejection.message);
-      });
+      ).catch(beforeCommitFailure);
 
       if (txResponse.reused) return txResponse;
       if (effects.publishAppend) await effects.publishAppend();

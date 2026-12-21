@@ -520,6 +520,9 @@ test("disjoint remote changes appear alongside local words, and a merged receipt
 
 test("a blocked write never blocks another row and an overlapping edit requires review", () => {
   const { flowFailure, rebaseFlowBody } = require("./flow-edit-memory.ts");
+  // The document socket carries the refusal code without an HTTP status.
+  assert.equal(flowFailure(undefined, "document_range_too_large"), "invalid");
+  assert.equal(flowFailure(undefined, "target_not_found"), "denied");
   for (const [status, failure] of [[403, "denied"], [422, "invalid"], [409, "conflict"], [503, "temporary"], [429, "temporary"]]) {
     assert.equal(flowFailure(status), failure);
   }

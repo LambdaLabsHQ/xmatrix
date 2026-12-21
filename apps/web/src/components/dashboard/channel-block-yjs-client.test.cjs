@@ -1301,7 +1301,7 @@ test("one authorized document socket backs two editable sections and a new parag
   }
 });
 
-test("DocumentWindow isolates concurrent outcomes and refuses to park promoted tail sections (XMATRIX-WEB-1T)", async () => {
+test("DocumentWindow isolates concurrent outcomes and refuses to park promoted tail sections (XMATRIX-WEB-1T)", async (t) => {
   const { documentViewFactory } = require("./channel-document-window.ts");
   const { XMatrixApiError } = require("../../lib/query/api-client.ts");
   const { describeError } = require("../../lib/user-facing-error.ts");
@@ -1355,6 +1355,57 @@ test("DocumentWindow isolates concurrent outcomes and refuses to park promoted t
     assert.equal(decoding.readVarUint(dec), 3);
     return parseChannelDocumentYjsFlushPayload(JSON.parse(decoding.readVarString(dec)));
   };
+
+  await t.test("an append can extend membership without advancing the revision", () =>
+    withSyncedTail("same-revision", async ({ socket, tail, ticket, events }) => {
+      const appended = { blockId: "new", entityVersion: 1, editable: true };
+      const save = tail.append(false, "submit");
+      const ack = encodeNotice({ ...ticket, type: "committed", opId: readLastFlush(socket).opId,
+        blocks: [...ticket.blocks, appended], appendedBlockId: "new", removedBlockIds: [],
+        updatedBlocks: [{ ...appended, body: "added" }] });
+      socket.receiveBinary(ack);
+      socket.receiveBinary(ack);
+      assert.equal((await save).blockId, "new");
+      assert.equal(tail.entityVersion, 1);
+      assert.equal(events.filter(event => event.type === "committed").length, 1);
+    }));
+
+  await t.test("a later window header cannot eat the pending block projection", () =>
+    withSyncedTail("delayed", async ({ socket, edit, ticket }) => {
+      const history = [];
+      edit.onPersistent(e => history.push(e.type));
+      assert.ok(edit.flush({ commandId: "save" }));
+      const blocks = [{ ...ticket.blocks[0], entityVersion: 2 }];
+      socket.receiveBinary(encodeNotice({ ...ticket, type: "external_sync", blocks, contentRevision: 44 }));
+      const ack = encodeNotice({ ...ticket, type: "committed", opId: "save", blocks, contentRevision: 43,
+        removedBlockIds: [], updatedBlocks: [{ blockId: "a", body: "saved", entityVersion: 2 }] });
+      socket.receiveBinary(ack);
+      socket.receiveBinary(ack);
+      assert.deepEqual(history, ["external_sync", "committed", "flush_confirmed"]);
+      assert.ok(edit.flush({ commandId: "next" }));
+      assert.equal(readLastFlush(socket).expectedContentRevision, 44);
+      socket.receiveBinary(encodeNotice({ type: "closed", reason: "forbidden" }));
+    }));
+
+  for (const closed of ["offline", "timeout", "disconnect"]) {
+    await t.test(`draining settles unconfirmed once at wire close (${closed})`, async t => {
+      await withSyncedTail("drain", async ({ socket, edit, tail }) => {
+        t.mock.timers.enable({ apis: ["setTimeout"] });
+        const errors = [];
+        edit.onPersistent(e => { if (e.type === "error") errors.push([e.opId, e.code]); });
+        assert.ok(edit.flush({ commandId: "drained" }));
+        if (closed === "offline") socket.close(1013);
+        edit.destroy();
+        tail.destroy({ drainFlush: true });
+        if (closed === "timeout") t.mock.timers.tick(5000);
+        if (closed === "disconnect") socket.close(1013);
+        assert.equal(socket.closed, true);
+        assert.equal(edit.hasPendingFlush, false);
+        t.mock.timers.tick(30000);
+        assert.deepEqual(errors, [["drained", "document_unconfirmed"]]);
+      });
+    });
+  }
 
   for (const errorFirst of [true, false]) {
     await withSyncedTail("concurrent", async ({ socket, tail, edit, events }) => {

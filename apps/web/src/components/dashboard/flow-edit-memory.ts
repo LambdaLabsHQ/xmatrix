@@ -27,7 +27,8 @@ export type LocalFlowChange = FlowChange & Readonly<{
 
 export function flowFailure(status?: number, code?: string): FlowFailure {
   if (code === "document_unconfirmed") return "unconfirmed";
-  if (code === "document_readonly") return "denied";
+  if (code === "document_readonly" || code === "target_not_found" || code === "not_authenticated") return "denied";
+  if (code === "document_range_too_large" || code === "invalid_flush" || code === "invalid_request") return "invalid";
   if (code === "revision_conflict" || code === "window_mismatch") return "conflict";
   if (status === 409 || status === 412 || code === "conflict") return "conflict";
   if (status === 401 || status === 403 || status === 404 || code === "forbidden" || code === "unauthorized") return "denied";

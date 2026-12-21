@@ -164,6 +164,10 @@ export class ChannelDocumentSession {
   // Only a connection that contributed a real Yjs change to the shared
   // draft may acknowledge its save after another editor flushed it.
   private readonly editBases = new Map<string, number>();
+  // A promotion can advance the sequence without changing contentRevision.
+  // Capture this identity with the text so a queued append cannot consume
+  // the same section twice, even at an unchanged revision.
+  private tail: Readonly<{ since: number }> = { since: 0 };
   private draft = Symbol();
   private coveredDraft?: { readonly draft: symbol; readonly blockId?: string };
 
@@ -227,6 +231,7 @@ export class ChannelDocumentSession {
   private hydrateFromHead(head: ChannelDocumentLoadedHead): void {
     const { doc } = this.ensureDoc();
     this.head = head;
+    this.tail = { since: head.contentRevision };
     this.committedBodies.clear();
     this.editableByBlockId = new Map(head.sections.map((s) => [s.blockId, s.editable]));
     const root = doc.getXmlFragment(CHANNEL_DOC_YJS_FRAGMENT);
@@ -297,10 +302,11 @@ export class ChannelDocumentSession {
   private readAllSections(): {
     readonly sections: Array<{ readonly blockId: string; readonly body: string }>;
     readonly tailBody: string;
+    readonly tail: Readonly<{ since: number }>;
   } {
     const sections: Array<{ readonly blockId: string; readonly body: string }> = [];
     let tailBody = "";
-    if (!this.doc) return { sections, tailBody };
+    if (!this.doc) return { sections, tailBody, tail: this.tail };
     const root = this.doc.getXmlFragment(CHANNEL_DOC_YJS_FRAGMENT);
     for (let i = 0; i < root.length; i += 1) {
       const child = root.get(i);
@@ -314,7 +320,7 @@ export class ChannelDocumentSession {
         sections.push({ blockId, body });
       }
     }
-    return { sections, tailBody };
+    return { sections, tailBody, tail: this.tail };
   }
 
   async connect(
@@ -516,12 +522,13 @@ export class ChannelDocumentSession {
   private async runFlush(
     client: ChannelDocumentSessionClient,
     options: ChannelDocumentYjsFlushPayload,
-    { sections, tailBody }: ReturnType<ChannelDocumentSession["readAllSections"]>,
+    { sections, tailBody, tail }: ReturnType<ChannelDocumentSession["readAllSections"]>,
     draft: symbol,
   ): Promise<void> {
     if (!this.head || !this.doc || this.clients.get(client.id) !== client) return;
     const expected = options.expectedContentRevision;
-    const stale = expected !== undefined && expected !== this.head.contentRevision;
+    const consumed = options.mode !== "edit" && Boolean(tailBody.trim()) && tail !== this.tail;
+    const staleAt = (revision: number) => consumed || (expected !== undefined && expected !== revision);
     if (options.blockId && (!client.canEdit || !this.editableByBlockId.get(options.blockId))) {
       this.sendFailure(client, options.opId, "rejected", "document_readonly", "This document section is read-only.");
       return;
@@ -534,13 +541,18 @@ export class ChannelDocumentSession {
         edits.push({ blockId: sec.blockId, previousBody: prev.source, nextBody: sec.body });
       }
     }
-    const plan = documentFlushPlan({
-      stale, mode: options.mode, edits: edits.length > 0, tail: Boolean(tailBody.trim()),
+    const planAt = (revision: number) => documentFlushPlan({
+      stale: staleAt(revision),
+      mode: options.mode, edits: edits.length > 0, tail: Boolean(tailBody.trim()),
+      sameTail: Boolean(options.opId) && tail === this.tail && expected !== undefined
+        && expected >= tail.since && expected < revision,
       coveredEdit: this.coveredDraft?.draft === draft && this.editBases.get(client.id) === expected
         && (!this.coveredDraft.blockId || this.coveredDraft.blockId === options.blockId)
         && !options.launch && !options.wait && !Object.keys(options.invocationSelections ?? {}).length,
     });
+    const plan = planAt(this.head.contentRevision);
     if (plan === "reject") {
+      const stale = staleAt(this.head.contentRevision);
       this.sendFailure(client, options.opId, "rejected", stale ? "revision_conflict" : "invalid_flush",
         stale ? "Document revision changed. Refresh before saving." : "No paragraph to append.");
       return;
@@ -563,7 +575,7 @@ export class ChannelDocumentSession {
 
     const opId = options.opId ?? `doc-yjs:${this.ports.channelId}:${crypto.randomUUID()}`;
     try {
-      const committed = await this.ports.commitChanges({
+      const input: ChannelDocumentCommitInput = {
         principal: client.principal,
         opId,
         expectedContentRevision: this.head.contentRevision,
@@ -575,9 +587,25 @@ export class ChannelDocumentSession {
         ...(options.invocationSelections !== undefined
           ? { invocationSelections: options.invocationSelections }
           : {}),
+      };
+      const committed = await this.ports.commitChanges(input).catch(async (error: unknown) => {
+        // A writer outside this session may advance PG before external_sync
+        // arrives. Re-anchor only a definitely rejected, identified append,
+        // once, using the frozen text and the original operation id.
+        if (options.mode !== "append" || !options.opId || !(error instanceof DocumentFlushRejected)
+          || !error.staleWindow || !this.head) throw error;
+        const fresh = await this.ports.loadHead(client.principal).catch(() => null);
+        if (!fresh || fresh.contentRevision <= input.expectedContentRevision
+          || fresh.sections.length !== this.head.sections.length
+          || fresh.sections.some((sec, i) => sec.blockId !== this.head?.sections[i]?.blockId)) throw error;
+        await this.applyExternalSync({ head: fresh, authorLabel: "external" });
+        if (!this.head || this.clients.get(client.id) !== client
+          || this.head.contentRevision !== fresh.contentRevision || planAt(fresh.contentRevision) !== "append") throw error;
+        return this.ports.commitChanges({ ...input, expectedContentRevision: fresh.contentRevision, windowToken: fresh.windowToken });
       });
 
       if (!this.head || !this.doc) return;
+      if (wantTailAppend || committed.removedBlockIds.length) this.tail = { since: committed.contentRevision };
       this.coveredDraft = writeEdits ? { draft, blockId: options.blockId } : undefined;
       for (const [id, base] of this.editBases) {
         if (base !== this.head.contentRevision) this.editBases.delete(id);
@@ -649,7 +677,7 @@ export class ChannelDocumentSession {
         return;
       }
       this.sendFailure(client, options.opId, "rejected", error.code, error.message);
-      if (error.code === "revision_conflict" || error.code === "window_mismatch") {
+      if (error.staleWindow) {
         await this.reconcileAfterStaleCommit(client.principal);
       }
     }
@@ -669,7 +697,8 @@ export class ChannelDocumentSession {
     try {
       const freshHead = await this.ports.loadHead(principal);
       const outcome = await this.applyExternalSync({ head: freshHead, authorLabel: "external" });
-      if (!outcome.applied) {
+      // A bounded retry may have already installed this exact head.
+      if (!outcome.applied && freshHead.contentRevision !== this.head?.contentRevision) {
         this.resetLineage("window_scope_changed");
       }
     } catch {
