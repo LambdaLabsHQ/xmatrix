@@ -23,7 +23,7 @@ const {
 const { formatInlineCommentBlock: formatReductionRequestBlock, withInlineCommentStatus } = require("@xmatrix/protocol");
 const markReductionRequestResolved = body => withInlineCommentStatus(body, "resolved");
 const markReductionRequestResolving = body => withInlineCommentStatus(body, "resolving");
-const { projectDocumentComments } = require("../document/document-comments.ts");
+const { applySavedComment, projectDocumentComments } = require("../document/document-comments.ts");
 
 test("formatReductionRequestBlock and parseReductionRequestBlock round-trip open and resolved annotations", () => {
   const openBody = formatReductionRequestBlock({
@@ -220,6 +220,14 @@ test("Flow comments preserve the original Markdown and UTF-16 endpoints for dupl
   assert.deepEqual(draft.documentRange, {
     anchor: { blockId: "row", charOffset: 8 }, focus: { blockId: "row", charOffset: 15 }, quote: "**A** B",
   });
+});
+
+test("a late save receipt cannot undo replies already delivered by a live refresh", () => {
+  const saved = { id: "thread", version: 2, replies: [{ id: "mine" }] };
+  const live = { ...saved, version: 3, replies: [...saved.replies, { id: "theirs" }] };
+  const other = { id: "other", version: 1, replies: [] };
+  assert.deepEqual(applySavedComment([live, other], saved), [live, other]);
+  assert.deepEqual(applySavedComment([saved, other], live), [live, other]);
 });
 
 test("the authorized view preserves entry IDs, versions and media independently of history", () => {

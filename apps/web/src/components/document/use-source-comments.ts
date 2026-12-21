@@ -7,7 +7,7 @@ import {
 import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { xmatrixApiRequest } from "@/lib/query/api-client";
 import { subscribeSpaceLiveEvents } from "../voice/space-live-events";
-import { projectDocumentComments } from "./document-comments";
+import { applySavedComment, projectDocumentComments } from "./document-comments";
 import type { InlineCommentCollection } from "../dashboard/reduction-request";
 import type { TimelineItem } from "../dashboard/workspace-shell-message-model";
 import { documentProjection } from "./document-projection";
@@ -107,39 +107,55 @@ export function useSourceComments(
   channelId: string | undefined, token: string | null, messages: ReadonlyMap<string, TimelineItem>,
   base: Threads, root: HTMLElement | null, contentRevision?: number | null,
 ) {
-  const [generation, setGeneration] = useState(0);
-  const refreshSourceComments = useCallback(() => setGeneration(n => n + 1), []);
   const scope = useMemo(() => channelId && token ? { channelId, token } : null, [channelId, token]);
+  const [snapshot, setSnapshot] = useState<{
+    scope: typeof scope; generation: number; comments: readonly ChannelDocumentCommentView[];
+  }>({ scope, generation: 0, comments: [] });
+  if (snapshot.scope !== scope) setSnapshot({ scope, generation: 0, comments: [] });
+  const { generation, comments } = snapshot;
+
+  // Commit the Hub's returned thread in the same render that drops the sending
+  // preview. Earlier list reads and receipts from a previous scope cannot replace it.
+  const refreshSourceComments = useCallback((saved?: ChannelDocumentCommentView) => {
+    setSnapshot(current => current.scope !== scope ? current : {
+      scope, generation: current.generation + 1,
+      comments: saved ? applySavedComment(current.comments, saved) : current.comments,
+    });
+  }, [scope]);
+
   useEffect(() => {
     if (!scope) return;
+    const refresh = () => refreshSourceComments();
     const unsubscribe = subscribeSpaceLiveEvents(event => {
       if ((event.kind === "channel_document_comments_updated" && event.channelId === scope.channelId)
         || (event.kind === "resource_changed" && event.resource === "page_comments")) {
-        refreshSourceComments();
+        refresh();
       }
     });
-    window.addEventListener("focus", refreshSourceComments);
-    window.addEventListener("online", refreshSourceComments);
+    window.addEventListener("focus", refresh);
+    window.addEventListener("online", refresh);
     return () => {
       unsubscribe();
-      window.removeEventListener("focus", refreshSourceComments);
-      window.removeEventListener("online", refreshSourceComments);
+      window.removeEventListener("focus", refresh);
+      window.removeEventListener("online", refresh);
     };
   }, [scope, refreshSourceComments]);
-  const [result, setResult] = useState<{ scope: typeof scope; comments: ChannelDocumentCommentView[] }>();
+
   useEffect(() => {
-    if (!scope) { setResult(undefined); return; }
+    if (!scope) return;
     const controller = new AbortController();
     const { signal } = controller;
+    const replace = (list: ChannelDocumentCommentView[]) => {
+      if (!signal.aborted) setSnapshot(current => current.scope === scope && current.generation === generation
+        ? { ...current, comments: list } : current);
+    };
     void xmatrixApiRequest<{ comments: ChannelDocumentCommentView[] }>({
       url: WEB_PROXY_ROUTES.channel_document_comments(scope.channelId), token: scope.token, signal,
-    }).then(response => {
-      if (!signal.aborted) setResult({ scope, comments: Array.isArray(response.comments) ? response.comments : [] });
-    }).catch(() => { if (!signal.aborted) setResult(undefined); });
+    }).then(response => replace(Array.isArray(response.comments) ? response.comments : [])).catch(() => replace([]));
     return () => controller.abort();
   }, [scope, generation, contentRevision]);
-  const inlineComments = useMemo(() => scope && result?.scope === scope
-    ? projectDocumentComments(base, messages, result.comments) : base, [scope, result, base, messages]);
+  const inlineComments = useMemo(() => scope && snapshot.scope === scope
+    ? projectDocumentComments(base, messages, comments) : base, [scope, snapshot.scope, base, messages, comments]);
   useSourceHighlights(root, messages, inlineComments);
   return { inlineComments, refreshSourceComments };
 }
