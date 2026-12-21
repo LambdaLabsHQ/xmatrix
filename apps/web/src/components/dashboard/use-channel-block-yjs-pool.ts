@@ -40,10 +40,11 @@ export function useChannelBlockYjsPool(input: UseChannelBlockYjsPoolInput): {
       new ChannelBlockYjsPool({
         ...warmSessionPoolBudget(),
         onSessionCommitted: ({ channelId, blockId, body, entityVersion }) => {
-          flowSync?.settleFlush(channelId, blockId, body, entityVersion);
+          flowSync?.projectFlush(channelId, blockId, body, entityVersion);
         },
+        onFlushConfirmed: (channelId, blockId, opId) => flowSync?.settleFlush(channelId, blockId, opId),
         onSessionRejected: (event) => {
-          flowSync?.settleFlush(event.channelId, event.blockId, event.rejectedIncomingBody, undefined, flowFailure(undefined, event.code));
+          if (event.opId) flowSync?.settleFlush(event.channelId, event.blockId, event.opId, flowFailure(undefined, event.code));
           latestRef.current.onSessionRejected?.(event);
         },
       }),

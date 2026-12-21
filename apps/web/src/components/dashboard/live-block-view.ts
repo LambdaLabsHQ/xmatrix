@@ -1884,8 +1884,6 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
         const syncedAction = resolveLiveBlockCrdtSyncedAction({
           crdtAttached: session.crdtAttached,
           hasUserDocChange: session.hasUserDocChange,
-          currentMarkdown: currentMarkdown(),
-          lastConfirmedServerBody: session.lastConfirmedServerBody,
         });
         if (syncedAction === "attach") {
           scheduleCrdtAttach();
@@ -1917,12 +1915,9 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
           if (propsRef.current.programs?.length) {
             view.dispatch(view.state.tr.setMeta(programsKey, buildProgramsMap(propsRef.current.programs)));
           }
-          const liveMd = currentMarkdown();
-          if (liveMd.trim() !== session.lastConfirmedServerBody.trim()) {
-            landBaseline(session.lastConfirmedServerBody);
-            session.hasUserDocChange = true;
-            scheduleAutoCommit();
-          }
+          // Only unsent input may schedule a write. A reset or an absent
+          // receipt cannot turn a projected difference into a new edit.
+          if (session.hasUserDocChange) scheduleAutoCommit();
         }
         view.dom.dataset.liveBlockCrdt = "fallback";
         if (event.reason === "lineage_reset" || event.reason === "crdt_epoch_reset") {

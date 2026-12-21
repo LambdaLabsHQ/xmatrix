@@ -57,6 +57,8 @@ export interface ChannelDocumentYjsTicketRequest {
 export interface ChannelDocumentYjsFlushPayload {
   readonly reason?: ChannelDocumentYjsFlushReason;
   readonly mode?: "edit" | "append";
+  /** Absent on v1 shared edits. New editors address one existing section. */
+  readonly blockId?: string;
   readonly opId?: string;
   readonly expectedContentRevision?: number;
   readonly invocationSelections?: unknown;
@@ -96,6 +98,7 @@ export type ChannelDocumentYjsNotice =
       readonly type: "committed";
       readonly channelId: string;
       readonly opId?: string;
+      readonly appendedBlockId?: string;
       readonly contentRevision: number;
       readonly windowToken: DocumentWindowToken;
       readonly blocks: readonly ChannelDocumentBlockSpan[];
@@ -120,6 +123,16 @@ export type ChannelDocumentYjsNotice =
       readonly reason: "forbidden" | "lineage_reset";
     }
   | {
+      // A distinct tag keeps pre-upgrade readers from failing *all* saves.
+      // They time out this request independently and can still accept others.
+      readonly type: "flush_error";
+      readonly opId: string;
+      readonly outcome: "rejected" | "unknown";
+      readonly code: string;
+      readonly message: string;
+    }
+  | {
+      /** Legacy or frame-level diagnostic. Never a flush receipt. */
       readonly type: "error";
       readonly code: string;
       readonly message: string;
@@ -186,6 +199,12 @@ export function parseChannelDocumentYjsTicketRequest(
   };
 }
 
+export function documentFlushId(value: unknown): string | undefined {
+  if (!value || typeof value !== "object" || !("opId" in value) || typeof value.opId !== "string") return;
+  const id = value.opId.trim();
+  return id && id.length <= 200 ? id : undefined;
+}
+
 export function parseChannelDocumentYjsFlushPayload(
   value: unknown,
 ): ChannelDocumentYjsFlushPayload | undefined {
@@ -201,13 +220,8 @@ export function parseChannelDocumentYjsFlushPayload(
     }
     reason = raw.reason as ChannelDocumentYjsFlushReason;
   }
-  let opId: string | undefined;
-  if (raw.opId !== undefined) {
-    if (typeof raw.opId !== "string") return undefined;
-    const trimmed = raw.opId.trim();
-    if (!trimmed || trimmed.length > 200) return undefined;
-    opId = trimmed;
-  }
+  const opId = documentFlushId(raw);
+  if (raw.opId !== undefined && !opId) return undefined;
   let expectedContentRevision: number | undefined;
   if (raw.expectedContentRevision !== undefined) {
     if (
@@ -232,11 +246,14 @@ export function parseChannelDocumentYjsFlushPayload(
     if (raw.mode !== "edit" && raw.mode !== "append") return undefined;
     mode = raw.mode;
   }
+  const blockId = parseOptionalBoundedId(raw.blockId);
+  if (blockId === null || (blockId && mode !== "edit")) return undefined;
   if (raw.launch !== undefined && typeof raw.launch !== "boolean") return undefined;
   if (raw.wait !== undefined && typeof raw.wait !== "boolean") return undefined;
   return {
     ...(reason ? { reason } : {}),
     ...(mode ? { mode } : {}),
+    ...(blockId ? { blockId } : {}),
     ...(opId ? { opId } : {}),
     ...(expectedContentRevision !== undefined ? { expectedContentRevision } : {}),
     ...(raw.invocationSelections !== undefined

@@ -813,6 +813,13 @@ export function device_waiting_request_status(session_exists: MoonBit.Bool,
                                               code_matches: MoonBit.Bool,
                                               is_pending: MoonBit.Bool): MoonBit.Int;
 
+export function document_flush_plan(stale: MoonBit.Bool,
+                                    covered_edit: MoonBit.Bool,
+                                    edit_only: MoonBit.Bool,
+                                    append_only: MoonBit.Bool,
+                                    edits: MoonBit.Bool,
+                                    tail: MoonBit.Bool): MoonBit.Int;
+
 export function draft_plan_mention_insert(draft_len: MoonBit.Int,
                                           cursor: MoonBit.Int,
                                           target_len: MoonBit.Int,

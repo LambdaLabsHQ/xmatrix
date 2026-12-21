@@ -26,6 +26,7 @@ const historyWriters = new Map([
   ["beginChange", [actions]],
   ["recordFlush", ["workspace-message-row.tsx"]],
   ["settleFlush", ["use-channel-block-yjs-pool.ts"]],
+  ["projectFlush", ["use-channel-block-yjs-pool.ts"]],
   ["discardChange", [actions]],
   ["invalidate", [state]],
   ["delete", [state, read]],

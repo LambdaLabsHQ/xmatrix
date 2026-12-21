@@ -332,6 +332,11 @@ test("unified document routes, window tokens, directed ranges, cross-chunk comme
     { reason: "submit", mode: "append", opId: "op-9", expectedContentRevision: 4, launch: true },
   );
 
+  assert.deepEqual(parseChannelDocumentYjsFlushPayload({ mode: "edit", blockId: "b1", opId: "op" }),
+    { mode: "edit", blockId: "b1", opId: "op" });
+  assert.equal(parseChannelDocumentYjsFlushPayload({ mode: "append", blockId: "b1" }), undefined);
+  assert.equal(parseChannelDocumentYjsFlushPayload({ mode: "edit", blockId: "" }), undefined);
+
   const mediaTx = parseDocumentTransactionRequest({
     opId: "media-op-1",
     insertText: "Replaced",

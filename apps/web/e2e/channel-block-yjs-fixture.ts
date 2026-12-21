@@ -49,6 +49,7 @@ export async function stubChannelBlockYjs(page: Page, options: {
   serverAwareness?: awareness.Awareness;
   onConnect?: (send: (bytes: Uint8Array) => void) => void;
   onDisconnect?: () => void;
+  interceptFlush?: (payload: ChannelDocumentYjsFlushPayload, send: (bytes: Uint8Array) => void) => boolean;
   getVersion?: () => number;
   bumpVersion?: () => number;
   flushPayloads?: ChannelDocumentYjsFlushPayload[];
@@ -98,9 +99,10 @@ export async function stubChannelBlockYjs(page: Page, options: {
         const payload = parseChannelDocumentYjsFlushPayload(JSON.parse(decoding.readVarString(dec)));
         if (!payload) throw new Error("Invalid FLUSH");
         flushPayloads.push(payload);
+        if (options.interceptFlush?.(payload, send)) return;
         revision = options.bumpVersion?.() ?? revision + 1;
         const append = payload.mode === "append";
-        const id = append ? "appended-" + revision : blockId;
+        const id = append ? "appended-" + revision : payload.blockId ?? blockId;
         if (append) {
           doc.transact(() => {
             (sectionDoc(doc, "").parent as Y.XmlElement).setAttribute("blockId", id);

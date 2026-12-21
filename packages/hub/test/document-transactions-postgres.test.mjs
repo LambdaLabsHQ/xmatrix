@@ -1,3 +1,4 @@
+import { DocumentFlushRejected } from "../src/document-flush-rejection.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { PostgresPageRepository } from "@xmatrix/db";
@@ -521,6 +522,22 @@ integration(
         request: { opId: randomUUID(), undo: saved.undo },
       });
       assert.equal((await readSession()).text, initial.text);
+
+      // Distinct operations based on the same revision. Failure of an edit
+      // cannot consume the append, including replay after losing its receipt.
+      const head = await readSession();
+      const current = { ...base, expectedRevision: head.contentRevision, windowToken: head.windowToken };
+      const invalid = { ...flush, opId: randomUUID(), changes: [
+        { span: { ...current, from: 0, to: 5, expectedText: "Wrong" }, insertText: "Rejected" },
+      ] };
+      const append = { ...flush, opId: randomUUID(), changes: [
+        { span: { ...current, from: head.totalChars, to: head.totalChars, appendAtTail: true, expectedText: "" }, insertText: "Accepted" },
+      ] };
+      await assert.rejects(executeDocumentSessionChanges(env, invalid), DocumentFlushRejected);
+      const receipt = await executeDocumentSessionChanges(env, append);
+      assert.equal(receipt.opId, append.opId);
+      assert.equal((await executeDocumentSessionChanges(env, append)).reused, true);
+      assert.equal((await readSession()).text, "First\n\nSecond\n\nAccepted");
     } finally {
       await f.close();
     }

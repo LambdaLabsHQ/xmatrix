@@ -8,7 +8,6 @@ import { EditorView } from "prosemirror-view";
 import { isNodeInsideForeignEditorUi } from "@/components/document/editor-foreign-ui";
 import { readEditableDomText, sealKernelTransaction, type DomEnvelopeController } from "./tcb-editor-input-bridge";
 import { createDocumentImeGuard, dispatchDeferredImeMetas, flushViewDomObserver } from "@/components/document/document-ime-guard";
-import { XMatrixApiError } from "@/lib/query/api-client";
 import { describeError, UserFacingProblem } from "@/lib/user-facing-error";
 import type { DocumentEditorBinding } from "./channel-document-window";
 import { isAttachmentPickerActive } from "./composer-attachment-picker";
@@ -990,6 +989,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
         const refreshedPlan = resolveBlockFlushPlan(reason, landedMarkdown(), canonicalDocMd);
         flushMd = refreshedPlan.action === "commit" ? refreshedPlan.body : canonicalDocMd;
       }
+      const flushId = crypto.randomUUID();
       const finalizeCrdtFlush = (committedBody: string, meta: LiveBlockCommitMeta) => {
         if (isBoundInsert) {
           if (shouldCloseAfter) {
@@ -1004,12 +1004,12 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
           writeLoop.stop();
           clearTimers();
           emitDraft(false, true);
-          return propsRef.current.onCommit(committedBody, { ...meta, crdtFlushed: true });
+          return propsRef.current.onCommit(committedBody, { ...meta, flushId });
         }
         if (shouldSettlePersistentAfter) {
           clearTimers();
           emitDraft(false, true);
-          const result = propsRef.current.onCommit(committedBody, { ...meta, crdtFlushed: true, keepOpen: true });
+          const result = propsRef.current.onCommit(committedBody, { ...meta, flushId, keepOpen: true });
           void Promise.resolve(result).finally(() => {
             if (!view.isDestroyed && !view.hasFocus() && !hasUserDocChange) detachCrdtIfIdle();
           });
@@ -1018,13 +1018,13 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
         // Notify parent row immediately on pause/keepup/unmount CRDT flushes so Read mode
         // holds the flushed body even if the user clicks away before Hub's `committed` notice
         // arrives (preventing a flash or apparent loss back to the previous PG snapshot).
-        propsRef.current.onCommit(committedBody, { ...meta, crdtFlushed: true, keepOpen: true });
+        propsRef.current.onCommit(committedBody, { ...meta, flushId, keepOpen: true });
         if (deferAutoSummon) scheduleAutoSummonSettle();
         return undefined;
       };
       if (attachments.length === 0) {
         const sent = crdtSession!.flush({
-          reason: flushReason,
+          reason: flushReason, commandId: flushId,
         });
         if (sent) {
           recordCommandLanding(flushMd);
@@ -1060,7 +1060,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
             );
             if (!dismissed && isCrdtActive()) {
               const sent = crdtSession!.flush({
-                reason: flushReason,
+                reason: flushReason, commandId: flushId,
               });
               if (sent) {
                 await finalizeCrdtFlush(wireBody, meta);
@@ -1142,23 +1142,11 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
       setAttachedFiles((prev) => prev.filter((item) => !committedIds.has(item.id)));
     }
     const activeBoundId = isBoundInsert ? boundBlockId : null;
-    const onAppended = propsRef.current.crdtSession?.onAppended;
+    const onAppended = appendThroughDocument ? propsRef.current.crdtSession?.captureAppend?.() : undefined;
     const commitPromise = appendThroughDocument
       ? crdtSession!.append!(commitMeta.launch !== false, reason === "keepup" ? "pause" : reason).then(update => {
           onAppended?.(update.blockId);
           return update.blockId;
-        }, (error: unknown) => {
-          // A stale document window rejects a pure tail append before writing
-          // anything to PostgreSQL; fall back once to the idempotent HTTP tail
-          // append instead of failing the user's send (XMATRIX-WEB-1T).
-          if (
-            error instanceof XMatrixApiError
-            && error.status === 409
-            && (error.code === "revision_conflict" || error.code === "window_mismatch")
-          ) {
-            return Promise.resolve(propsRef.current.onCommit(wireBody, commitMeta));
-          }
-          throw error;
         })
       : activeBoundId && propsRef.current.onEditBoundBlock
       ? Promise.resolve(propsRef.current.onEditBoundBlock(activeBoundId, wireBody, commitMeta)).then((res) => res ?? activeBoundId)
@@ -1170,6 +1158,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
     return (async () => {
       try {
         const receipt = await commitPromise;
+        if (appendThroughDocument) openingCommitNeedsRetry = false;
         const opening = receipt && typeof receipt === "object" ? receipt : null;
         const isOpeningReplayReceipt = Boolean(opening && propsRef.current.mode === "insert" && !isBoundInsert);
         const committedId = opening?.blockId ?? receipt;
@@ -1180,6 +1169,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
         if (typeof committedId === "string" && committedId.length > 0) {
           latestResolvedBlockId = committedId;
         }
+        if (appendThroughDocument && view.isDestroyed) return;
         preHttpCommitServerBody = httpBaseBody;
         lastConfirmedServerBody = normalizeAttachmentRefs(
           isOpeningReplayReceipt && opening ? opening.body : wireBody,
@@ -1228,7 +1218,9 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
           dismissAndClose();
         }
       } catch (error: unknown) {
-        if (propsRef.current.startsConversation && !shouldCloseAfter && !boundBlockId) {
+        // Keep uncertain appends recoverable without issuing a fresh send
+        // on blur, reconnect or teardown.
+        if (appendThroughDocument || (propsRef.current.startsConversation && !shouldCloseAfter && !boundBlockId)) {
           openingCommitNeedsRetry = true;
         }
         rollbackFailedCommit(error, prevBaseline, prevDirty, attachments, prevPicks, prevLocalLandedAt);

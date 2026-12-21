@@ -20,7 +20,7 @@ export const InstanceLiveContext = createContext<InstanceLiveStore | null>(null)
 export const ChannelBlockStreamContext = createContext<ChannelBlockStreamStore | null>(null);
 
 /** The shared edit owner outlives both the row and its pooled Yjs session. */
-export const FlowSyncContext = createContext<Pick<HistoryBook, "recordFlush" | "settleFlush"> | null>(null);
+export const FlowSyncContext = createContext<Pick<HistoryBook, "recordFlush" | "projectFlush" | "settleFlush"> | null>(null);
 
 const noSubscription = () => () => {};
 

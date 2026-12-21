@@ -2897,7 +2897,7 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     mainSurfaceTarget.kind === "draft_new_flow"
     || (activeSurfaceChannel && !showSpaceAgentSetup && !showSpaceFirstTask),
   );
-  const continuousEnd = Boolean(activeSurfaceChannel && canUseSelectedChannel && !inlinePopover && (!timelineLoading || desktopTailHasHistory) && !inlineDraftState.insertOpen);
+  const continuousEnd = Boolean(isMobileViewport && activeSurfaceChannel && canUseSelectedChannel && !inlinePopover && (!timelineLoading || desktopTailHasHistory) && !inlineDraftState.insertOpen);
   const showTailSlot = Boolean(
     unifiedDocumentTail
     && (continuousEnd || unifiedTailDraftOpen || mainSurfaceTarget.kind === "draft_new_flow" || mainSurfaceTarget.kind === "adopted_new_flow"),
@@ -3374,10 +3374,17 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
               crdtSession={documentEnd && session && boundChannelId ? {
                 ...session,
                 appendAtTail: true,
-                onAppended: blockId => {
-                  rememberBoundTailChannel(blockId, boundChannelId);
-                  clearTailDraftText(boundChannelId);
-                  session.onAppended?.(blockId);
+                captureAppend: () => {
+                  const key = channelKey(boundChannelId);
+                  const submitted = composerDraftAtom.read(key);
+                  const notify = session.captureAppend?.();
+                  return blockId => {
+                    rememberBoundTailChannel(blockId, boundChannelId);
+                    // The old socket can finish draining after another
+                    // editor has opened a fresh draft in the same Flow.
+                    if (composerDraftAtom.read(key) === submitted) clearTailDraftText(boundChannelId);
+                    notify?.(blockId);
+                  };
                 },
               } : undefined}
               onStartComment={onStartComment}

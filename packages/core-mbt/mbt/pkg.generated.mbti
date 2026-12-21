@@ -274,6 +274,8 @@ pub fn device_approve_gate_status(Bool, Bool, Bool, Bool, Bool) -> Int32
 
 pub fn device_waiting_request_status(Bool, Bool, Bool, Bool) -> Int32
 
+pub fn document_flush_plan(Bool, Bool, Bool, Bool, Bool, Bool) -> Int32
+
 pub fn draft_clamp_cursor(Int32, Int32) -> Int32
 
 pub fn draft_normalize_write_target_mode(Bool, Int32) -> Int32

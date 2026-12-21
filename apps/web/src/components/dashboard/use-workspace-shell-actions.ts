@@ -756,7 +756,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
             const conflict = local.status === "failed" && base && (local.failure === "conflict"
               || rebaseFlowBody(local, base.body).conflict);
             return {
-              ...item, localSave: local.crdt && local.status === "saving" ? "flushing" as const : local.status,
+              ...item, localSave: local.flushId && local.status === "saving" ? "flushing" as const : local.status,
               localFailure: local.failure, conflictingBody: conflict ? base.body : undefined,
             };
           }
