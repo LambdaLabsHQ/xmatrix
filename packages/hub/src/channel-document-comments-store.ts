@@ -63,6 +63,8 @@ function projectStoredCommentToView(
     status: row.payload.status,
     authorLabel: row.payload.authorLabel,
     authorKind: row.payload.authorKind,
+    ...(row.payload.authorKind === "user" ? { authorUserId: row.authorUserId }
+      : row.payload.authorInstanceId ? { authorInstanceId: row.payload.authorInstanceId } : {}),
     createdAt: row.payload.createdAt,
     ...(row.payload.resolvedAt ? { resolvedAt: row.payload.resolvedAt } : {}),
     ...(row.payload.resolvedBy ? { resolvedBy: row.payload.resolvedBy } : {}),
@@ -100,11 +102,15 @@ async function canReadAllRestrictedPages(
   return true;
 }
 
+function commentInstance(actor: DocumentWriteActor) {
+  return actor.run?.instanceId ? { authorInstanceId: actor.run.instanceId } : {};
+}
+
 export function applyDocumentCommentUpdatePayload(
   existing: ChannelDocumentCommentPayload,
   update: ChannelDocumentCommentUpdateRequest,
   authorLabel: string,
-  authorKind: "user" | "agent",
+  actor: DocumentWriteActor,
   now: string,
   attachments?: ChannelDocumentCommentPayload["attachments"],
 ): ChannelDocumentCommentPayload {
@@ -118,7 +124,8 @@ export function applyDocumentCommentUpdatePayload(
           body: update.body,
           ...(attachments?.length ? { attachments } : {}),
           authorLabel,
-          authorKind,
+          authorKind: actor.principal.kind,
+          ...(actor.principal.kind === "user" ? { authorUserId: actor.principal.id } : commentInstance(actor)),
           createdAt: now,
         },
       ],
@@ -229,7 +236,10 @@ export async function createFlowDocumentComment(env: Env, input: {
   const requestId = `doc-comment-create:${crypto.randomUUID()}`;
   return withChannelCommentDb(env, { channelId, requestId }, async ({ db, spaceId, placement }) => {
     const files = await prepareAttachments(env, spaceId, channelId, actor, input.uploads);
-    const payload = { ...input.payload, ...(files.attachments.length ? { attachments: files.attachments } : {}) };
+    const payload = {
+      ...input.payload, ...commentInstance(actor),
+      ...(files.attachments.length ? { attachments: files.attachments } : {}),
+    };
     const { stored, publish, reused } = await db.transaction({ requestId, operation: "document.comment.create", placement }, async tx => {
       await new PostgresMessageRepository(db).lockDocumentRevisionInTx(tx, spaceId, channelId, window.view.contentRevision ?? 0);
       await requireDocumentMutationInTx(tx, spaceId, channelId, actor.principal);
@@ -422,6 +432,7 @@ export async function createCrossSourceDocumentComment(
       status: "open",
       authorLabel,
       authorKind: actor.principal.kind,
+      ...commentInstance(actor),
       createdAt: now,
       sourceSpans: request.sourceSpans,
       crossSource: restrictedPageIds.length > 0,
@@ -566,12 +577,12 @@ export async function updateCrossSourceDocumentComment(
 
     const files = await prepareAttachments(env, spaceId, channelId, actor, update.action === "reply" ? update.attachments : undefined);
     const priorPayload = input.note ? applyDocumentCommentUpdatePayload(existing.payload,
-      { action: "reply", body: input.note }, authorLabel, actor.principal.kind, now) : existing.payload;
+      { action: "reply", body: input.note }, authorLabel, actor, now) : existing.payload;
     const nextPayload = applyDocumentCommentUpdatePayload(
       priorPayload,
       update,
       authorLabel,
-      actor.principal.kind,
+      actor,
       now,
       files.attachments,
     );

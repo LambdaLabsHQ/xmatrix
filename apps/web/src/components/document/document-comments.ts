@@ -1,5 +1,5 @@
 import {
-  CHANNEL_DOCUMENT_SEPARATOR, pageReferenceSpans,
+  CHANNEL_DOCUMENT_SEPARATOR, faceOfSender, pageReferenceSpans,
   type ChannelDocumentCommentReply,
   type ChannelDocumentCommentView,
 } from "@xmatrix/protocol";
@@ -11,9 +11,11 @@ function entry(item: ChannelDocumentCommentReply): TimelineItem {
   return {
     id: item.id, messageId: item.id, author: name, body: item.body, sentAt: item.createdAt,
     senderKind: item.authorKind,
-    face: item.authorKind === "agent"
-      ? { kind: "agent", name, harness: name.split(":")[0]?.toLowerCase() }
-      : { kind: "user", id: name, name },
+    senderId: item.authorUserId,
+    senderInstanceId: item.authorInstanceId,
+    face: faceOfSender({
+      kind: item.authorKind, label: name, userId: item.authorUserId ?? "", instanceId: item.authorInstanceId,
+    }),
     ...(item.attachments?.length ? { attachments: [...item.attachments] } : {}),
   };
 }
