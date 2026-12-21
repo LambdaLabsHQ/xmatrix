@@ -121,6 +121,7 @@ export interface ChannelDocumentCommentReply extends CommentAuthor {
  * dual-reader access before revealing any restricted Page excerpt.
  */
 export interface CrossSourceCommentSpan {
+  readonly passage?: import("./pages.js").DocumentPassage;
   readonly source: UnifiedDocumentRef;
   readonly expectedRevision: number;
   readonly startBlockId?: string;
@@ -135,6 +136,7 @@ export interface CrossSourceCommentSpan {
 }
 
 interface ChannelDocumentCommentFields extends CommentAuthor {
+  readonly passage?: import("./pages.js").DocumentPassage;
   readonly attachments?: readonly ChannelAttachment[];
   readonly quote: string;
   readonly body: string;
@@ -695,6 +697,7 @@ export function parseCrossSourceCommentSpan(raw: unknown): CrossSourceCommentSpa
     endCharOffset,
     quote,
     ...(placement ? { placement } : {}),
+    ...(isPlainRecord(raw.passage) && raw.passage.kind === "detached" ? { passage: { kind: "detached" as const } } : {}),
   };
 }
 
@@ -785,6 +788,13 @@ export function parseChannelDocumentCommentPayload(raw: unknown): ChannelDocumen
   if (sourceSpans === null) return undefined;
   const crossSource = raw.crossSource === true || (sourceSpans !== undefined && sourceSpans.some((s) => s.source.kind === "page"));
   return {
+    ...(isPlainRecord(raw.passage) && raw.passage.kind === "detached"
+      ? { passage: { kind: "detached" as const } }
+      : isPlainRecord(raw.passage) && raw.passage.kind === "tree"
+        && typeof raw.passage.from === "number" && typeof raw.passage.to === "number"
+        && Number.isSafeInteger(raw.passage.from) && Number.isSafeInteger(raw.passage.to)
+        && raw.passage.from >= 0 && raw.passage.to > raw.passage.from
+        ? { passage: { kind: "tree" as const, from: raw.passage.from, to: raw.passage.to } } : {}),
     charStart: raw.charStart,
     charEnd: raw.charEnd,
     ...(endChunkId ? { endChunkId } : {}),

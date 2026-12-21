@@ -7,6 +7,7 @@ import { Fragment, Schema, type Mark, type Node as DocNode } from "prosemirror-m
 import { markdownToPageJson } from "./page-document-ast.js";
 import { pageBlocks } from "./page-markdown.js";
 
+export * from "./document-passage.js";
 export * from "./page-blame.js";
 export * from "./page-doc-diff.js";
 

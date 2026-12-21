@@ -2628,7 +2628,8 @@ function FullMessageRow({
     const matched: ReductionAnchorReference[] = [];
     const unmatched: string[] = [];
     for (const anchor of openReductionAnchors) {
-      const span = resolveLiveCommentAnchorRange({
+      const span = anchor.detached ? null : resolveLiveCommentAnchorRange({
+        exactRange: anchor.exactRange,
         body: displayBody,
         quote: anchor.quote,
         range: anchor.range,

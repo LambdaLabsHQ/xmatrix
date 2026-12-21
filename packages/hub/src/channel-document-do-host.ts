@@ -1,4 +1,4 @@
-import type { DocumentTransactionSpan } from "@xmatrix/protocol";
+import { diffTextEditHunks, type DocumentTransactionSpan } from "@xmatrix/protocol";
 import { DocumentFlushRejected } from "./document-flush-rejection";
 import type { AuthUser } from "./auth";
 import {
@@ -164,29 +164,24 @@ export class ChannelDocumentDoHost {
           source: { kind: "flow" as const, channelId },
           expectedRevision: input.expectedContentRevision, windowToken: input.windowToken,
         };
-        const changes: { span: DocumentTransactionSpan; insertText: string }[] = input.edits.map(edit => {
+        const treeEdits = new Map<string, readonly import("@xmatrix/db").TreeEdit[]>();
+        const changes: { span: DocumentTransactionSpan; insertText: string }[] = input.edits.flatMap(edit => {
           const block = blocks.get(edit.blockId);
           const previous = bodies.get(edit.blockId);
           if (!block || previous === undefined) throw new DocumentFlushRejected("window_mismatch", "Document section moved.");
-          // Retain source offsets outside the changed text (including comment anchors).
-          let prefix = 0;
-          let suffix = 0;
-          const next = edit.nextBody;
-          while (prefix < previous.length && prefix < next.length && previous[prefix] === next[prefix]) prefix++;
-          while (suffix < Math.min(previous.length, next.length) - prefix
-            && previous.at(-1 - suffix) === next.at(-1 - suffix)) suffix++;
-          // A boundary through a UTF-16 pair would make the serialized text invalid.
-          if (prefix && /[\uD800-\uDBFF]/u.test(previous[prefix - 1]!)) prefix--;
-          if (suffix && /[\uDC00-\uDFFF]/u.test(previous.at(-suffix)!)) suffix--;
-          return {
-            span: {
-              ...base, from: block.start + prefix, to: block.end - suffix,
-              startBlockId: edit.blockId, startCharOffset: prefix,
-              endBlockId: edit.blockId, endCharOffset: previous.length - suffix,
-              expectedText: previous.slice(prefix, previous.length - suffix),
-            },
-            insertText: next.slice(prefix, next.length - suffix),
-          };
+          if (edit.liveEdits) treeEdits.set(edit.blockId, edit.liveEdits.edits);
+          // Transport only. Durable positions follow the observed Yjs items.
+          let delta = 0;
+          return diffTextEditHunks(previous, edit.nextBody).map(({ start, delLen, insLen }) => {
+            const insertText = edit.nextBody.slice(start + delta, start + delta + insLen);
+            delta += insLen - delLen;
+            return { span: {
+              ...base, from: block.start + start, to: block.start + start + delLen,
+              startBlockId: edit.blockId, startCharOffset: start,
+              endBlockId: edit.blockId, endCharOffset: start + delLen,
+              expectedText: previous.slice(start, start + delLen),
+            }, insertText };
+          });
         });
         if (input.tailAppendText) {
           const at = input.windowToken.totalChars;
@@ -194,7 +189,7 @@ export class ChannelDocumentDoHost {
             insertText: input.tailAppendText });
         }
         const { results } = await executeDocumentSessionChanges(this.env, {
-          hostChannelId: channelId, authUser, actor, opId: input.opId, changes,
+          hostChannelId: channelId, authUser, actor, opId: input.opId, changes, treeEdits,
           session: {
             ...(input.launch !== undefined ? { launch: input.launch } : {}),
             ...(input.wait !== undefined ? { wait: input.wait } : {}),

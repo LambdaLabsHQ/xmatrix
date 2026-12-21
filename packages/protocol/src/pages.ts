@@ -603,7 +603,15 @@ export interface PageLink {
  * §4.3): Yjs relative positions in the live document, so the anchor follows
  * edits, and the quoted text for anyone reading without the document.
  */
+export type DocumentPassage =
+  | { readonly kind: "tree"; readonly from: number; readonly to: number;
+      readonly relative?: { readonly epoch: string; readonly from: unknown; readonly to: unknown } }
+  | { readonly kind: "detached" };
+
 export interface PageLinkAnchor {
+  passage?: DocumentPassage;
+  /** Request only. Verified against the locked head, never used for relocation. */
+  basis?: string;
   quote: string;
   from: unknown;
   to: unknown;

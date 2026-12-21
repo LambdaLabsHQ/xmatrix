@@ -1,8 +1,8 @@
+import { passageTransition, type DocumentCrdt } from "./document-crdt.js";
 import type { QueryResultRow } from "pg";
 import {
   CHANNEL_DOCUMENT_COMMENT_NAMESPACE,
-  parseChannelDocumentCommentPayload,
-  reanchorCommentSpan,
+  parseChannelDocumentCommentPayload, reanchorCommentSpan,
 } from "@xmatrix/protocol";
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import { databaseRequestContext } from "./context.js";
@@ -238,6 +238,8 @@ interface DocCommentAnnotationRow extends QueryResultRow {
 }
 
 export interface ReanchorDocumentCommentAnnotationsInput {
+  readonly document?: DocumentCrdt;
+  readonly exact?: boolean;
   readonly spaceId: string;
   readonly channelId: string;
   readonly messageId: string;
@@ -271,26 +273,30 @@ export async function reanchorDocumentCommentAnnotationsInTx(
     readonly version?: number;
     readonly updatedAt: string;
   }>();
+  const project = passageTransition(input);
   for (const row of rows) {
     const parsed = parseChannelDocumentCommentPayload(row.payload_json);
-    if (!parsed || parsed.status === "resolved") continue;
-    const range = parsed.charEnd > parsed.charStart
-      ? { start: parsed.charStart, end: parsed.charEnd }
-      : undefined;
-    const reanchored = reanchorCommentSpan({
-      previousBody: input.previousBody,
-      nextBody: input.nextBody,
-      range,
-      quote: parsed.quote,
-    });
-    if (reanchored.status === "unmatched" || !reanchored.changed) continue;
-    const nextPayload: Record<string, unknown> = reanchored.status === "deleted"
-      ? { ...row.payload_json, charStart: 0, charEnd: 0 }
+    if (!parsed || parsed.status === "resolved" || parsed.charEnd === parsed.charStart || parsed.passage?.kind === "detached") continue;
+    const range = { start: parsed.charStart, end: parsed.charEnd };
+    // Legacy annotation excerpts include surrounding Markdown and use the
+    // inline-comment quote encoding. Keep delimiters when both projections
+    // describe the same editor interval.
+    const legacy = reanchorCommentSpan({ previousBody: input.previousBody, nextBody: input.nextBody, range });
+    const moved = input.document ? project(range, row.payload_json.passage as typeof parsed.passage)
+      : legacy.range ? { range: legacy.range, passage: undefined } : null;
+    const syntax = legacy.range && input.document?.pin(legacy.range);
+    const keepSyntax = moved && legacy.range && (!input.document || (syntax && moved.passage &&
+      syntax.from === moved.passage.from && syntax.to === moved.passage.to));
+    const bounds = keepSyntax ? legacy.range! : moved?.range;
+    if (moved?.range.start === range.start && moved.range.end === range.end && !input.document) continue;
+    const nextPayload: Record<string, unknown> = !moved || !bounds
+      ? { ...row.payload_json, charStart: 0, charEnd: 0, passage: { kind: "detached" } }
       : {
           ...row.payload_json,
-          charStart: reanchored.range!.start,
-          charEnd: reanchored.range!.end,
-          ...(reanchored.quote ? { quote: reanchored.quote } : {}),
+          charStart: bounds.start,
+          charEnd: bounds.end,
+          passage: moved.passage,
+          quote: keepSyntax ? legacy.quote ?? parsed.quote : input.nextBody.slice(bounds.start, bounds.end).slice(0, 4000),
         };
     const updatedRows = await tx.query<QueryResultRow & {
       version?: string | number;
@@ -347,20 +353,6 @@ export async function reanchorDocumentCommentAnnotationsInTx(
   return updatedById.size;
 }
 
-export async function reanchorDocumentCommentAnnotations(
-  database: AuthorityDatabase,
-  input: ReanchorDocumentCommentAnnotationsInput & { readonly requestId: string },
-): Promise<number> {
-  if (input.previousBody === input.nextBody) return 0;
-  return runInPlacedSpaceTransaction(
-    database,
-    input.requestId,
-    "message.doc_comment_reanchor",
-    input.spaceId,
-    (tx) => reanchorDocumentCommentAnnotationsInTx(tx, input),
-  );
-}
-
 type CommentScope = Pick<ReanchorDocumentCommentAnnotationsInput, "channelId" | "spaceId" | "now">;
 
 async function writeCommentCollection(
@@ -384,6 +376,7 @@ export interface DocumentCommentMove {
   readonly blockId: string;
   readonly expectedVersion?: number;
   readonly anchor: {
+    readonly passage?: import("@xmatrix/protocol").DocumentPassage;
     readonly charStart: number;
     readonly charEnd: number;
     readonly endChunkId?: string;
@@ -426,7 +419,7 @@ export async function moveDocumentCommentsInTx(
       name: "document_comment_move_v1",
       text: `UPDATE data.message_annotations
         SET message_id = $5,
-            payload_json = (payload_json - 'endChunkId' - 'endCharOffset') || $6::jsonb,
+            payload_json = (payload_json - 'endChunkId' - 'endCharOffset' - 'passage') || $6::jsonb,
             version = version + 1, updated_at = GREATEST(updated_at, $7::timestamptz)
         WHERE space_id = $1 AND channel_id = $2 AND message_id = $3 AND annotation_id = $4
           AND namespace = $8 AND version = $9

@@ -1,4 +1,6 @@
-import { markdownToPageDocSources } from "@xmatrix/protocol/page-document";
+import { followPassage } from "../document/document-relative-passage";
+import type { EditorView } from "prosemirror-view";
+import { documentPassageTransform, markdownToPageDocSources, passageOfSourceRange, sourceRangeOfPassage } from "@xmatrix/protocol/page-document";
 import type { Node as DocNode } from "prosemirror-model";
 import { editableMarkdownOf, markdownCursorOffsetsOf, proseMirrorPosOfMarkdownOffset } from "./live-block-editor-helpers";
 import { restoreEditorTail } from "./live-block-editor-utils";
@@ -9,7 +11,7 @@ import {
 
 export interface CommentSource {
   readonly body: string;
-  draft(blockId: string, from: number, to: number, cell: boolean): CommentDraftAnchor | null;
+  draft(blockId: string, from: number, to: number, cell: boolean, view?: EditorView): CommentDraftAnchor | null;
   editorRange(range: AnchorTextRange): { from: number; to: number } | null;
 }
 
@@ -21,34 +23,34 @@ function parseSource(body: string) {
 function savedCommentSource({ doc, sources, ends, body }: ReturnType<typeof parseSource>): CommentSource {
   return {
     body,
-    draft(blockId, from, to) {
-      // Skip structural positions at cell and paragraph boundaries.
-      while (from < to && (sources[from] ?? -1) < 0) from++;
-      while (to > from && (ends[to - 1] ?? -1) < 0) to--;
-      if (from >= to || !doc.textBetween(from, to, " ", " ").trim()) return null;
-      const start = sources[from]!;
-      const end = ends[to - 1]!;
-      if (end <= start) return null;
+    draft(blockId, from, to, _cell, view) {
+      const range = sourceRangeOfPassage({ doc, sources, ends }, from, to);
+      const text = doc.textBetween(from, to, " ", " ");
+      if (!range || !text.trim()) return null;
+      const { start, end } = range;
+      const follow = view && followPassage(view, from, to);
       const original = blockCommentDraft(blockId, body, { quote: body.slice(start, end), range: { start, end } });
       return {
         ...original,
         projectSelection(next) {
-          if (next === body || next.startsWith(body.slice(0, end))) return original;
-          // Reuse the structural selection only with the same tree. A
-          // matching phrase elsewhere cannot prove that the range survived.
+          const live = follow?.();
+          if (live === null) return null;
+          if (next === body && !live) return original;
           const parsed = parseSource(next);
-          return parsed.doc.eq(doc) ? savedCommentSource(parsed).draft(blockId, from, to, false) : null;
+          if (live) {
+            if (!live.doc.eq(parsed.doc) || live.doc.textBetween(live.from, live.to, " ", " ") !== text) return null;
+            return savedCommentSource(parsed).draft(blockId, live.from, live.to, false);
+          }
+          if (parsed.doc.eq(doc)) return savedCommentSource(parsed).draft(blockId, from, to, false);
+          const moved = documentPassageTransform(body, next)(range);
+          if (!moved?.preserved || moved.originalText !== moved.text) return null;
+          return savedCommentSource(parsed).draft(blockId, moved.passage.from, moved.passage.to, false);
         },
       };
     },
-    editorRange({ start, end }) {
-      const from = sources.findIndex(offset => offset >= start && offset < end);
-      if (from < 0) return null;
-      let to = from + 1;
-      for (let pos = to; pos < sources.length && sources[pos]! < end; pos++) {
-        if (sources[pos]! >= start) to = pos + 1;
-      }
-      return { from, to };
+    editorRange(range) {
+      const found = passageOfSourceRange({ doc, sources, ends }, range);
+      return found && { from: found.from, to: found.to };
     },
   };
 }
@@ -58,6 +60,7 @@ function savedCommentSource({ doc, sources, ends, body }: ReturnType<typeof pars
  * Keep both directions of the projection bound to the same source. */
 export function createCommentSource(markdown?: string): (doc: DocNode) => CommentSource {
   let parsed: ReturnType<typeof parseSource> | undefined;
+  const pending = new WeakMap<DocNode, CommentSource>();
   return doc => {
     if (markdown !== undefined) {
       parsed ??= parseSource(markdown);
@@ -66,7 +69,15 @@ export function createCommentSource(markdown?: string): (doc: DocNode) => Commen
 
     // A new or locally edited document will be saved in the editor's
     // serialization. Never apply the previous revision's map to this tree.
+    const cached = pending.get(doc);
+    if (cached) return cached;
     const body = editableMarkdownOf(doc);
+    const current = parseSource(body);
+    if (doc.eq(current.doc)) {
+      const source = savedCommentSource(current);
+      pending.set(doc, source);
+      return source;
+    }
     return {
       body,
       draft(blockId, from, to, cell) {

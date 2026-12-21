@@ -1,3 +1,4 @@
+import { LiveDocumentEdits, liveIdentity } from "./document-live-edits";
 import {
   blockSessionDisconnectPlan,
   blockSessionExternalEditPlan,
@@ -82,6 +83,7 @@ export interface ChannelBlockSessionClient {
 }
 
 export interface ChannelBlockLoadedHead {
+  readonly crdtState?: Uint8Array;
   readonly body: string;
   readonly entityVersion: number;
   readonly hasAttachments?: boolean;
@@ -349,6 +351,7 @@ export interface ChannelBlockSessionPorts {
   readonly blockId: string;
   loadBlock(principal: ChannelBlockSessionPrincipal): Promise<ChannelBlockLoadedHead>;
   commitBlock(input: {
+    liveEdits?: LiveDocumentEdits;
     principal: ChannelBlockSessionPrincipal;
     body: string;
     baseBody?: string;
@@ -2767,6 +2770,7 @@ function clearYjsRecoveryOps(doc: Y.Doc, opIds: readonly string[]): void {
 export class ChannelBlockSession {
   private doc: Y.Doc | null = null;
   private fragment: Y.XmlFragment | null = null;
+  private committedIdentity?: ReturnType<typeof liveIdentity>;
   private awareness: awarenessProtocol.Awareness | null = null;
   private readonly clients = new Map<string, ChannelBlockSessionClient>();
   private readonly awarenessClientsByConn = new Map<string, Set<number>>();
@@ -2983,6 +2987,7 @@ export class ChannelBlockSession {
           const head = prefetchedHead ?? await this.ports.loadBlock(principal!);
           const normalized = normalizeBlockBody(head.body);
           this.crdtEpoch = crypto.randomUUID();
+          if (head.crdtState) Y.applyUpdate(doc, head.crdtState, ORIGIN_HYDRATE);
           writeShardFragment(fragment, normalized, ORIGIN_HYDRATE);
           this.committedBody = normalized;
           this.lastNotifiedBody = normalized;
@@ -3003,6 +3008,7 @@ export class ChannelBlockSession {
         this.attachDocListeners(doc);
         this.doc = doc;
         this.fragment = fragment;
+        this.committedIdentity = liveIdentity(fragment);
         this.awareness = awareness;
         // Persist initial CRDT identity immediately (matching page-session.ts) so DO
         // hibernation never re-hydrates a disjoint Y.Doc with a fresh clientID.
@@ -3045,6 +3051,7 @@ export class ChannelBlockSession {
     this.attachDocListeners(doc);
     this.doc = doc;
     this.fragment = fragment;
+    this.committedIdentity = liveIdentity(fragment);
     this.awareness = awareness;
   }
 
@@ -4310,7 +4317,10 @@ export class ChannelBlockSession {
       const diffPreviousBody = this.unnotifiedCommit && this.lastNotifiedBody !== body
         ? this.lastNotifiedBody
         : undefined;
+      const identity = liveIdentity(this.fragment!);
+      const changes = new LiveDocumentEdits(this.committedIdentity, identity);
       const committed = await this.ports.commitBlock({
+        ...(body === live && changes.edits.length ? { liveEdits: changes } : {}),
         principal: editor,
         body,
         baseBody: this.committedBody,
@@ -4371,6 +4381,7 @@ export class ChannelBlockSession {
         this.editEpoch === epochBefore && !liveDivergedFromPersisted,
         liveDivergedFromPersisted,
       ) || liveDivergedFromPersisted || body !== live;
+      this.committedIdentity = persistedBody === live ? identity : liveIdentity(this.fragment!);
       this.committedBody = persistedBody;
       this.lastNotifiedBody = persistedBody;
       this.advanceEntityVersion(committed.entityVersion);
@@ -4499,6 +4510,7 @@ export class ChannelBlockSession {
     if (nextBody !== rawLocalBody) {
       writeShardFragment(this.fragment!, nextBody, ORIGIN_EXTERNAL);
     }
+    this.committedIdentity = liveIdentity(this.fragment!);
     this.committedBody = incomingBody;
     if (!this.unnotifiedCommit) {
       this.lastNotifiedBody = incomingBody;
@@ -4727,6 +4739,7 @@ export class ChannelBlockSession {
     this.doc?.destroy();
     this.doc = null;
     this.fragment = null;
+    this.committedIdentity = undefined;
     this.clients.clear();
     this.awarenessClientsByConn.clear();
     this.committedBody = "";

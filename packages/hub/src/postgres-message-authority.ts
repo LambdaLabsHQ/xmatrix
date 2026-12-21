@@ -1,3 +1,4 @@
+import { LiveDocumentEdits } from "./document-live-edits";
 import type { ChunkMutationOp } from "./channel-document-adapter";
 import {
   addedSummonTexts,
@@ -19,7 +20,6 @@ import {
   PostgresSpaceControlRepository,
   normalizeDocumentRecoveryOpIds,
   listTargetInlineCommentCandidates,
-  reanchorDocumentCommentAnnotations,
   updateInlineCommentAnchorMessage,
   DEFAULT_BATCH_TAIL_PER_CHANNEL_MAX_BYTES,
   DEFAULT_BATCH_TAIL_TOTAL_MAX_BYTES,
@@ -1649,6 +1649,7 @@ export async function postgresMessageAcknowledge(
 }
 
 export interface CollaborativeChannelBlockSnapshot {
+  crdtState?: Uint8Array;
   spaceId: string;
   channelId: string;
   blockId: string;
@@ -1720,6 +1721,7 @@ async function loadAuthorizedChannelBlockBundle(
     channelId,
     messageId: blockId,
     principal: actor,
+    loadDocument: input.operation === "channel-block-yjs-read",
     ...(input.requireWrite ? { family: "edit-message" as const } : { access: "participant" as const }),
   });
   if (candidate.recalledAt) {
@@ -1813,6 +1815,7 @@ export async function postgresReadCollaborativeChannelBlock(
     channelId,
     blockId,
     body: bundle.body,
+    ...(candidate.crdtState instanceof Uint8Array ? { crdtState: candidate.crdtState } : {}),
     entityVersion: Number(candidate.entityVersion),
     canEdit: true,
     hasAttachments: Array.isArray(candidate.attachments) && candidate.attachments.length > 0,
@@ -1970,7 +1973,6 @@ export async function reanchorTargetInlineComments(
     readonly targetParentMessageId?: string | null;
     readonly previousBody: string;
     readonly nextBody: string;
-    readonly documentRangesCommitted?: boolean;
     readonly editedAt: string;
   },
 ): Promise<Record<string, unknown>[]> {
@@ -1982,23 +1984,6 @@ export async function reanchorTargetInlineComments(
   ) {
     return [];
   }
-  if (!input.documentRangesCommitted) {
-    await reanchorDocumentCommentAnnotations(authorityDatabase, {
-      requestId: `${input.requestId}:doc-comments`.slice(0, 200),
-      spaceId: input.spaceId,
-      channelId: input.channelId,
-      messageId: input.targetMessageId,
-      previousBody: input.previousBody,
-      nextBody: input.nextBody,
-      now: input.editedAt,
-    }).catch((error: unknown) => {
-      captureServerErrorDiagnostic("message_edit.doc_comment_reanchor", error, {
-        channelId: input.channelId,
-        targetMessageId: input.targetMessageId,
-      });
-    });
-  }
-
   const candidates = await listTargetInlineCommentCandidates(authorityDatabase, {
     requestId: `${input.requestId}:comment-scan`.slice(0, 200),
     spaceId: input.spaceId,
@@ -2421,6 +2406,8 @@ export async function postgresMessageMutation(
             recordBlockRevision,
             previousBody: bundle.body,
             nextBody: body,
+            ...(input.liveEdits instanceof LiveDocumentEdits && input.baseBody === bundle.body && incomingBody === body
+              ? { treeEdits: input.liveEdits.edits } : {}),
             includeLiveRouting: family === "edit-message",
             wakeMentionScope,
             ...(preparedEdit.editedBy ? { editedBy: preparedEdit.editedBy } : {}),

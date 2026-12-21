@@ -1,3 +1,4 @@
+import { LiveDocumentEdits, liveIdentity } from "./document-live-edits";
 import type { StoredPageBlock } from "@xmatrix/db";
 import { memoryPageWriteBudgetDecision } from "@xmatrix/core-mbt";
 import {
@@ -85,6 +86,7 @@ export interface PageSessionPrincipal {
 }
 
 export interface PageHead {
+  crdtState?: Uint8Array;
   revision: number;
   body: string;
   agentSuggestOnly: boolean;
@@ -93,6 +95,7 @@ export interface PageHead {
 }
 
 export interface PageCommitInput {
+  treeEdits?: LiveDocumentEdits["edits"];
   baseRevision: number;
   body: string;
   /** Committed markdown prior to this edit, for diffing newly added `@` mentions and changes. */
@@ -574,7 +577,10 @@ export class PageSession {
     }
   }
 
+  private committedIdentity?: ReturnType<typeof liveIdentity>;
+
   private setHead(head: PageHead): void {
+    this.committedIdentity = liveIdentity(this.fragment);
     this.base = head;
     this.refreshCoWriters();
   }
@@ -869,11 +875,15 @@ export class PageSession {
         this.settle();
         return;
       }
-      const head = this.canonical(await this.ports.loadHead(principal));
+      const { crdtState, ...loaded } = await this.ports.loadHead(principal);
+      const head = this.canonical(loaded);
       // A seeded document is the page as written, down to the empty line its author is typing into;
       // its markdown, the head, was read from it.
       if (seed) Y.applyUpdate(this.doc, seed, "load");
-      else setPageFragmentMarkdown(this.fragment, head.body, "load");
+      else {
+        if (crdtState) Y.applyUpdate(this.doc, crdtState, "load");
+        setPageFragmentMarkdown(this.fragment, head.body, "load");
+      }
       this.rebuiltLineage = false;
       this.stampDocEpoch(crypto.randomUUID());
       this.setHead(head);
@@ -1311,6 +1321,8 @@ export class PageSession {
     // Commit a snapshot. Edits that arrive while the commit is in flight stay
     // pending, with their authors, for the next commit.
     const snapshot = this.markdown();
+    const identity = liveIdentity(this.fragment);
+    const changes = new LiveDocumentEdits(this.committedIdentity, identity);
     const snapshotVersion = this.version;
     const snapshotSeq = this.editSeq;
     if (snapshot === this.base.body) {
@@ -1337,6 +1349,7 @@ export class PageSession {
     }
     const input = (base: PageHead, body: string): PageCommitInput => ({
       baseRevision: base.revision, body,
+      ...(body === snapshot && changes.edits.length ? { treeEdits: changes.edits } : {}),
       previousBody: base.body,
       conversationIds: [...new Set(editors.map((e) => e.conversationId).filter((id): id is string => !!id))],
       coAuthors: editors.filter((e) => principalKey(e) !== principalKey(author)).map((e) => ({
@@ -1374,6 +1387,7 @@ export class PageSession {
       agentSuggestOnly: result.agentSuggestOnly,
       ...(result.storageMode ? { storageMode: result.storageMode } : {}),
     });
+    if (committedBody === snapshot) this.committedIdentity = identity;
     for (const [key, editor] of this.editors) if (editor.seq <= snapshotSeq) this.editors.delete(key);
     this.reconcileShardsAfterCommit(result.storageMode, result.activeBlocks);
     this.settle();

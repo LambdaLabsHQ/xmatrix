@@ -1,3 +1,4 @@
+import { base64UrlEncodeBytes } from "./relay-v2-primitives";
 import { voiceRequest } from "./voice-handoff";
 import { authorizeVoiceHandoff, resolveVoiceFinal } from "./voice-handoff-authority";
 import { readThroughSequenceValid, runAttributionIdentityMatches } from "@xmatrix/core-mbt";
@@ -1004,6 +1005,7 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
           head: {
             body: typeof block.payload.body === "string" ? block.payload.body : "",
             entityVersion,
+            ...(block.payload.crdtState instanceof Uint8Array ? { document: base64UrlEncodeBytes(block.payload.crdtState) } : {}),
             ...(block.payload.hasAttachments === true ? { hasAttachments: true } : {}),
           },
           principal: {
