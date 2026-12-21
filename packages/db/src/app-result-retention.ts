@@ -2,6 +2,14 @@ import { COMMAND_RESULT_ANNOTATION_NAMESPACE } from "@xmatrix/protocol";
 import type { QueryResultRow } from "pg";
 import type { DatabaseTransaction } from "./contracts.js";
 
+// Both expiry paths advance the existing document head from the same
+// counters as the compatibility reader, without promoting legacy Channels.
+export const RETENTION_DOCUMENT_HEAD_CTE = `document_heads AS (
+        UPDATE data.channel_documents h SET content_revision = GREATEST(h.content_revision, c.content_revision),
+          updated_at = GREATEST(h.updated_at, c.updated_at)
+        FROM counters c WHERE h.space_id = c.space_id AND h.channel_id = c.channel_id
+      )`;
+
 /**
  * A provider's terms bound how long what it returned may be stored. Owned
  * `connectorReceipt` annotations on caller messages created at or before
@@ -52,6 +60,12 @@ export async function expireAppConnectorReceiptAnnotations(transaction: Database
           AND m.channel_id = am.channel_id
           AND m.message_id = am.message_id
         RETURNING m.channel_id, m.message_id, m.entity_version, am.annotation_ids
+      ),
+      document_blocks AS (
+        UPDATE data.channel_document_blocks b SET entity_version = m.entity_version,
+          updated_at = GREATEST(b.updated_at, $6)
+        FROM updated_messages m
+        WHERE b.space_id = $1 AND b.channel_id = m.channel_id AND b.block_id = m.message_id
       ),
       redacted_mutations AS (
         UPDATE data.message_mutations mm
@@ -109,7 +123,8 @@ export async function expireAppConnectorReceiptAnnotations(transaction: Database
         ON CONFLICT (space_id, channel_id) DO UPDATE SET
           content_revision = data.channel_content_counters.content_revision + EXCLUDED.content_revision,
           updated_at = EXCLUDED.updated_at
-      )
+        RETURNING space_id, channel_id, content_revision, updated_at
+      ), ${RETENTION_DOCUMENT_HEAD_CTE}
       SELECT COUNT(*)::int AS annotations FROM deleted_annotations`,
     values: [input.spaceId, COMMAND_RESULT_ANNOTATION_NAMESPACE, input.appId, input.cutoff, input.limit, input.now],
     maxRows: 1,

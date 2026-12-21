@@ -1,3 +1,4 @@
+import { RETENTION_DOCUMENT_HEAD_CTE } from "./app-result-retention.js";
 import { retryTransactionBeforeCommit } from "./transaction-recovery.js";
 import { agentRunForbiddenReason, lockAgentRunChannels, requireAgentChannelAccess } from "./agent-channel-access.js";
 import type { QueryResultRow } from "pg";
@@ -90,6 +91,8 @@ export interface PreparedPostgresMessageRecord {
   recordEncodedBytes: number;
   /** Derived from this payload by its writer; stored beside it, never instead of it. */
   preview: MessagePreview;
+  /** Canonical block fields from the encoded payload, independent of notification intent. */
+  document?: { body: string; metadata?: Record<string, unknown> };
 }
 
 export interface PostgresMessagePlacement {
@@ -111,7 +114,7 @@ export interface AppendPostgresMessage {
   messageKind: string;
   sentAt: string;
   requestDigest: string;
-  prepared: PreparedPostgresMessageRecord;
+  prepared: Required<PreparedPostgresMessageRecord>;
   /** The deployment does not charge this Space Agent credits (docs/design/agent-credits.md). */
   creditsWaived?: boolean;
   /** Computed from raw HTTP content by the trusted Agent send boundary. */
@@ -470,25 +473,18 @@ export async function writeMessageCollection(transaction: DatabaseTransaction, n
     : ` invocation_input_version = ${input.invocationInputVersion},`;
   const updated = await transaction.query({
     name,
-    text: input.column === "attachments_json"
-      ? `WITH updated AS (
-          UPDATE data.messages SET attachments_json = $4::jsonb, entity_version = $5,${invocation}
+    text: `WITH updated AS (
+          UPDATE data.messages SET ${input.column} = $4::jsonb, entity_version = $5,${invocation}
             updated_at = $6 WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
             AND entity_version = $7 RETURNING space_id, channel_id, message_id, container_kind
         ), doc_block AS (
-          UPDATE data.channel_document_blocks
-          SET attachments_json = $4::jsonb,
-              entity_version = $5,
-              updated_at = GREATEST(data.channel_document_blocks.updated_at, $6::timestamptz)
+          UPDATE data.channel_document_blocks b
+          SET ${input.column === "attachments_json" ? "attachments_json = $4::jsonb," : ""}
+              entity_version = $5, updated_at = GREATEST(b.updated_at, $6::timestamptz)
           FROM updated
-          WHERE data.channel_document_blocks.space_id = updated.space_id
-            AND data.channel_document_blocks.channel_id = updated.channel_id
-            AND data.channel_document_blocks.block_id = updated.message_id
-            AND updated.container_kind = 'channel'
-        ) SELECT message_id FROM updated`
-      : `UPDATE data.messages SET ${input.column} = $4::jsonb, entity_version = $5,${invocation}
-          updated_at = $6 WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
-          AND entity_version = $7 RETURNING message_id`,
+          WHERE b.space_id = updated.space_id AND b.channel_id = updated.channel_id
+            AND b.block_id = updated.message_id AND updated.container_kind = 'channel'
+        ) SELECT message_id FROM updated`,
     values: [input.spaceId, input.channelId, input.messageId, JSON.stringify(input.collection),
       input.entityVersion, input.now, input.expectedVersion], maxRows: 1,
   });
@@ -1086,6 +1082,12 @@ export async function expireAppAuthoredMessages(transaction: DatabaseTransaction
           AND m.message_id = due.message_id AND m.entity_version = due.entity_version
         RETURNING due.channel_id,due.message_id,due.next_version AS entity_version,
           due.timeline_sequence,due.channel_mode
+      ), redacted_blocks AS (
+        UPDATE data.channel_document_blocks b SET
+          body = '', metadata_json = '{}', attachments_json = '[]', media_refs_json = '[]',
+          archived_at = $5, entity_version = d.entity_version, updated_at = GREATEST(b.updated_at, $5)
+        FROM deleted d
+        WHERE b.space_id = $1 AND b.channel_id = d.channel_id AND b.block_id = d.message_id
       ), normalized_outbox AS (
         UPDATE data.outbox o SET aggregate_sequence = 1
         FROM deleted d
@@ -1142,7 +1144,8 @@ export async function expireAppAuthoredMessages(transaction: DatabaseTransaction
         ON CONFLICT (space_id,channel_id) DO UPDATE SET
           content_revision = data.channel_content_counters.content_revision + EXCLUDED.content_revision,
           updated_at = EXCLUDED.updated_at
-      ), outbox_rows AS (
+        RETURNING space_id, channel_id, content_revision, updated_at
+      ), ${RETENTION_DOCUMENT_HEAD_CTE}, outbox_rows AS (
         INSERT INTO data.outbox
           (outbox_id,space_id,topic,aggregate_kind,aggregate_id,aggregate_sequence,
            payload_json,status,attempts,available_at,lease_until,created_at,updated_at)
