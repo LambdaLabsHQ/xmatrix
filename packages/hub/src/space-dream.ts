@@ -27,7 +27,7 @@ import {
 } from "@xmatrix/protocol";
 import type { AuthUser } from "./auth";
 import { deliverTargetedAgentWorkMessage } from "./channel-messages";
-import { withTargetedDeliveryFallback } from "./document-work-dispatch";
+import { targetedLiveAttemptFromDelivery, withTargetedDeliveryFallback } from "./document-work-dispatch";
 import { recordCommandResult } from "./command-result";
 import { productMessageSenderPresentation } from "./message-sender-presentation";
 import { pageDatabaseOptions, sessionCall, sessionPrincipal } from "./page-session-client";
@@ -597,7 +597,7 @@ export async function triggerSpaceDream(
         allowFreshFallback: true,
         deliverLive: async (target) => {
           const { sequence, committedAt } = await appendDreamHeader();
-          const { delivered } = await deliverTargetedAgentWorkMessage(env, {
+          const delivery = await deliverTargetedAgentWorkMessage(env, {
             channelId,
             messageId: dreamMessageId,
             sequence,
@@ -607,9 +607,7 @@ export async function triggerSpaceDream(
             instanceId: target.instanceId,
             ownerUserId: target.ownerUserId,
           });
-          return delivered
-            ? { status: "delivered_live", receiptVerified: true, instanceId: target.instanceId }
-            : { status: "socket_absent", receiptVerified: true };
+          return targetedLiveAttemptFromDelivery(target.instanceId, delivery);
         },
         wakeResting: async () => [],
         onFreshFallback: async () => {

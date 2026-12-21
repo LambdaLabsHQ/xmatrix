@@ -1,5 +1,9 @@
 import { wakeRestingAgentsForBlockChange } from "./unified-block-wake";
-import { createDocumentWorkDispatcher, planDocumentWork } from "./document-work-dispatch";
+import {
+  createDocumentWorkDispatcher,
+  planDocumentWork,
+  type DocumentWorkEvent,
+} from "./document-work-dispatch";
 import { PostgresPageRepository, type PagePrincipal } from "@xmatrix/db";
 import {
   addressesInstance,
@@ -415,7 +419,9 @@ export async function deliverPageEditToLinkedAgents(
       );
 
       let convNotified = false;
-      const dispatchConversation = createDocumentWorkDispatcher({
+      const dispatchConversation = createDocumentWorkDispatcher<
+        DocumentWorkEvent & { readonly surface: "page_edit" }
+      >({
         deliverLive: async (_event, plan) => {
           if (liveInstances.length === 0 || !audience || audience.instanceOwnerUserIds.length === 0) {
             return [];

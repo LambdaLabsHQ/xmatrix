@@ -68,6 +68,24 @@ export function planDocumentWork(event: DocumentWorkEvent): DocumentWorkDelivery
   });
 }
 
+/**
+ * Converts a Hub targeted-delivery receipt into a `TargetedLiveAttemptResult`
+ * without conflating an unverified/unparsed runtime receipt with a confirmed
+ * absent socket.
+ */
+export function targetedLiveAttemptFromDelivery(
+  instanceId: string,
+  result: { readonly delivered: boolean; readonly receiptVerified?: boolean },
+): TargetedLiveAttemptResult {
+  if (result.receiptVerified === false) {
+    return { status: "receipt_unverified", receiptVerified: false };
+  }
+  if (result.delivered) {
+    return { status: "delivered_live", receiptVerified: true, instanceId };
+  }
+  return { status: "socket_absent", receiptVerified: true };
+}
+
 export interface TargetedDeliveryFallbackPorts<Target> {
   readonly deliverLive: (target: Target) => Promise<TargetedLiveAttemptResult>;
   readonly wakeResting: (target: Target) => Promise<readonly string[]>;
@@ -121,15 +139,26 @@ export function withTargetedDeliveryFallback<Target>(
   };
 }
 
-export interface DocumentWorkDispatchPorts<Event extends DocumentWorkEvent> {
+type RequiresInboxPort<Event extends DocumentWorkEvent> =
+  Extract<Event["surface"], "channel_comment" | "page_comment"> extends never
+    ? {
+        readonly persistInbox?: (
+          event: Event,
+          plan: DocumentWorkDeliveryPlan,
+        ) => Promise<void>;
+      }
+    : {
+        readonly persistInbox: (
+          event: Event,
+          plan: DocumentWorkDeliveryPlan,
+        ) => Promise<void>;
+      };
+
+export type DocumentWorkDispatchPorts<Event extends DocumentWorkEvent> = {
   readonly deliverLive: (
     event: Event,
     plan: DocumentWorkDeliveryPlan,
   ) => Promise<readonly string[]>;
-  readonly persistInbox?: (
-    event: Event,
-    plan: DocumentWorkDeliveryPlan,
-  ) => Promise<void>;
   readonly wakeResting: (
     event: Event,
     plan: DocumentWorkDeliveryPlan,
@@ -143,7 +172,7 @@ export interface DocumentWorkDispatchPorts<Event extends DocumentWorkEvent> {
     event: Event,
     plan: DocumentWorkDeliveryPlan,
   ) => Promise<void>;
-}
+} & RequiresInboxPort<Event>;
 
 export interface DocumentWorkDispatchResult {
   readonly plan: DocumentWorkDeliveryPlan;
@@ -157,8 +186,9 @@ export interface DocumentWorkDispatchResult {
 /**
  * Higher-order orchestrator for post-commit document work delivery. Evaluates
  * the Z3-proved `DocumentWorkDeliveryPlan` once, persists durable inbox work
- * before live/resting fanout when required, deduplicates resting wakes against
- * live deliveries, and dispatches summons and human notifications uniformly.
+ * before live/resting fanout when required (failing closed if omitted),
+ * deduplicates resting wakes against live deliveries, and dispatches summons
+ * and human notifications uniformly.
  */
 export function createDocumentWorkDispatcher<Event extends DocumentWorkEvent>(
   ports: DocumentWorkDispatchPorts<Event>,
@@ -166,7 +196,12 @@ export function createDocumentWorkDispatcher<Event extends DocumentWorkEvent>(
   return async (event: Event): Promise<DocumentWorkDispatchResult> => {
     const plan = planDocumentWork(event);
     let inboxPersisted = false;
-    if (plan.persistInbox && ports.persistInbox) {
+    if (plan.persistInbox) {
+      if (typeof ports.persistInbox !== "function") {
+        throw new Error(
+          `DocumentWorkDispatcher refused to deliver ${event.surface} without a persistInbox port`,
+        );
+      }
       await ports.persistInbox(event, plan);
       inboxPersisted = true;
     }

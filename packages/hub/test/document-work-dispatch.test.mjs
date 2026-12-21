@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   createDocumentWorkDispatcher,
   planDocumentWork,
+  targetedLiveAttemptFromDelivery,
   withTargetedDeliveryFallback,
 } from "../src/document-work-dispatch.ts";
 
@@ -134,4 +135,45 @@ test("createDocumentWorkDispatcher persists inbox before fanout and passes liveD
   assert.equal(result.humansNotified, true);
   assert.deepEqual(result.liveDeliveredIds, ["ch:1"]);
   assert.deepEqual(result.restingWokenIds, ["ch:2"]);
+});
+
+test("createDocumentWorkDispatcher fails closed when persistInbox is required but omitted", async () => {
+  const calls = [];
+  const dispatch = createDocumentWorkDispatcher({
+    deliverLive: async () => {
+      calls.push("live");
+      return [];
+    },
+    wakeResting: async () => {
+      calls.push("resting");
+      return [];
+    },
+  });
+  await assert.rejects(
+    () =>
+      dispatch({
+        surface: "channel_comment",
+        actorKind: "user",
+        hasBroadcast: false,
+        hasExactTarget: false,
+        hasNewSummon: false,
+      }),
+    /without a persistInbox port/,
+  );
+  assert.deepEqual(calls, []);
+});
+
+test("targetedLiveAttemptFromDelivery preserves unverified receipt failure without masking as socket_absent", () => {
+  assert.deepEqual(
+    targetedLiveAttemptFromDelivery("ch:1", { delivered: false, receiptVerified: false }),
+    { status: "receipt_unverified", receiptVerified: false },
+  );
+  assert.deepEqual(
+    targetedLiveAttemptFromDelivery("ch:1", { delivered: false, receiptVerified: true }),
+    { status: "socket_absent", receiptVerified: true },
+  );
+  assert.deepEqual(
+    targetedLiveAttemptFromDelivery("ch:1", { delivered: true, receiptVerified: true }),
+    { status: "delivered_live", receiptVerified: true, instanceId: "ch:1" },
+  );
 });

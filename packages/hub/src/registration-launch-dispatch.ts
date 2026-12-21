@@ -1,7 +1,7 @@
 import { listPendingAgentInboxWakes } from "./agent-inbox";
 import { recordCommandResult } from "./command-result";
 import { deliverTargetedAgentWorkMessage } from "./channel-messages";
-import { withTargetedDeliveryFallback } from "./document-work-dispatch";
+import { targetedLiveAttemptFromDelivery, withTargetedDeliveryFallback } from "./document-work-dispatch";
 import { publishChannelInvocationsChanged, publishChannelPresenceChanged } from "./channel-live-judgment";
 import type { AppConnectorEnv } from "./app-connectors";
 import { registrationRepositoryCatalog } from "./registration-repository-catalog";
@@ -1046,7 +1046,7 @@ async function dispatchFromMessage(input: MessageLaunch, dependencies: MessageLa
         if (entry.mode !== "live") return { status: "socket_absent", receiptVerified: true };
         const committed = await ensureEnvelope();
         if (!committed) return { status: "socket_absent", receiptVerified: true };
-        const { delivered } = await deliverLive(input.env, {
+        const delivery = await deliverLive(input.env, {
           channelId: input.channelId,
           messageId: input.messageId,
           sequence: committed.sequence,
@@ -1056,9 +1056,7 @@ async function dispatchFromMessage(input: MessageLaunch, dependencies: MessageLa
           instanceId: entry.instanceId,
           ownerUserId: entry.ownerUserId,
         });
-        return delivered
-          ? { status: "delivered_live", receiptVerified: true, instanceId: entry.instanceId }
-          : { status: "socket_absent", receiptVerified: true };
+        return targetedLiveAttemptFromDelivery(entry.instanceId, delivery);
       },
       wakeResting: async (entry) => {
         const wake = await wakeResting(input.env, {
