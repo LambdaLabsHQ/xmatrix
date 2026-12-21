@@ -25,7 +25,7 @@ import { cn } from "@/lib/utils";
 import type { PageCursorAwarenessUser } from "../pages/page-cursor-dom";
 import { referencesKey } from "../pages/page-reference-chips";
 import { channelMediaUrl, documentFileReference, documentMediaUrl } from "./inline-attachments";
-import { documentViewFactory, type DocumentEditorBinding } from "./channel-document-window";
+import { documentAccessError, documentViewFactory, type DocumentEditorBinding } from "./channel-document-window";
 import { createChannelBlockLocalUndoManager } from "./channel-block-yjs-client";
 import type { ChannelBlockYjsPool } from "./channel-block-yjs-pool";
 import { extractTransferFiles } from "./composer-attachment-drop";
@@ -1995,14 +1995,15 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
         return;
       }
       if (event.type === "closed") {
-        if (event.reason === "forbidden") {
+        const accessError = documentAccessError(event.reason);
+        if (accessError) {
           // Preserve the local draft for copying but never retry as a legacy write.
           session.dismissed = true;
           clearTimers();
           writeLoop.stop();
           view.setProps({ editable: () => false });
           view.dom.dataset.liveBlockCrdt = "read-only";
-          setCommitError(plainLiveBlockCommitError("You no longer have permission to edit this document."));
+          setCommitError(plainLiveBlockCommitError(accessError.message));
           return;
         }
         if (isPersistentEdit()) {
