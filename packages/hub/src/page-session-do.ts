@@ -926,6 +926,24 @@ export class RelayPageSession extends DurableObject<Env> {
         this.bind(body.spaceId, body.pageId);
         return Response.json(await this.remove(body.principal));
       }
+      if (request.method === "POST" && url.pathname === "/internal/purge") {
+        this.tickets.clear();
+        this.channelBlockHost = null;
+        this.channelDocumentHost = null;
+        this.rehydrated = null;
+        this.persistedDocChunkCount = 0;
+        this.persistedDocChunkGen = undefined;
+        this.persistedBaseBodyChunkCount = 0;
+        this.persistedBaseBodyChunkGen = undefined;
+        this.persistedManifestChunkCount = 0;
+        this.persistedManifestChunkGen = undefined;
+        for (const socket of this.ctx.getWebSockets()) {
+          try { socket.close(4004, "Removed"); } catch { /* already closed */ }
+        }
+        await this.ctx.storage.deleteAlarm();
+        await this.ctx.storage.deleteAll();
+        return Response.json({ purged: true });
+      }
       return Response.json({ error: "Not found" }, { status: 404 });
     } catch (error) {
       if (error instanceof ControlError) return postgresControlErrorResponse(error);
