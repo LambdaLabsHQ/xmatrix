@@ -1,0 +1,5 @@
+id: no-raw-remove-all-ranges
+valid:
+  - 'clearSelectionWithin(root);'
+invalid:
+  - 'window.getSelection()?.removeAllRanges();'

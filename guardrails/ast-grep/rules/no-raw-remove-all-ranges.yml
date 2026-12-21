@@ -1,0 +1,14 @@
+id: no-raw-remove-all-ranges
+language: Tsx
+severity: error
+message: "Clear only a selection inside your own element via `clearSelectionWithin(root)` (`src/lib/clear-selection-within.ts`) instead of calling `removeAllRanges()`."
+files:
+  - apps/web/src/**/*.{ts,tsx}
+ignores:
+  - apps/web/src/lib/clear-selection-within.ts
+  - "**/*.test.*"
+  - "**/*.spec.*"
+rule:
+  any:
+    - pattern: $SEL.removeAllRanges()
+    - pattern: $SEL?.removeAllRanges()
