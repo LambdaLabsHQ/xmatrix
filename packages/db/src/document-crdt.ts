@@ -128,7 +128,10 @@ export function openDocumentCrdt(markdown: string, state?: Uint8Array | null): D
           if (end.index > start.index) start.type.delete(start.index, end.index - start.index);
           if (edit.insert) start.type.insert(start.index, edit.insert);
         }
-        for (const edit of edits) if ("removed" in edit) applyStructure(fragment, target, edit);
+        const structural = edits.filter((edit): edit is StructureEdit => "removed" in edit);
+        if (structural.length) applyStructure(fragment, target, {
+          removed: structural.flatMap(edit => edit.removed), added: structural.flatMap(edit => edit.added),
+        });
       });
       writeTree(fragment, target.doc);
       const result = openDocumentCrdt(next, Y.encodeStateAsUpdate(doc));
@@ -182,7 +185,35 @@ export async function saveFlowDocumentInTx(tx: Transaction, key: FlowKey, docume
   if (!rows.length) throw new MessageAuthorityError("revision_conflict", 409, "Document carrier changed during save.");
 }
 
-export function sourceEdit(document: DocumentCrdt, start: number, end: number, insert: string) {
+/** A range covering complete siblings includes their invisible delimiters.
+ * Address the highest covered subtree in the same child order as XmlFragment.
+ * Descent stops at textblocks, whose marks can split a single XmlText. */
+function coveredSubtrees(source: Source, start: number, end: number) {
+  const paths: number[][] = [];
+  function visit(parent: Source["doc"], base: number, path: number[]) {
+    parent.forEach((child, offset, index) => {
+      const from = base + offset;
+      const range = sourceRangeOfPassage(source, from, from + child.nodeSize);
+      if (!range || range.end <= start || range.start >= end) return;
+      if (range.start >= start && range.end <= end) paths.push([...path, index]);
+      else if (!child.isTextblock && !child.isLeaf) visit(child, from + 1, [...path, index]);
+    });
+  }
+  visit(source.doc, 0, []);
+  return paths;
+}
+
+export function sourceEdit(document: DocumentCrdt, start: number, end: number, insert: string): TreeEdit | undefined {
+  const markdown = document.markdown;
+  if (!insert && markdown.slice(start, end).includes("\n")) {
+    const removed = coveredSubtrees(document.source, start, end);
+    if (removed.length) return { removed, added: [] };
+  }
+  if (start === end && insert.includes("\n")) {
+    const next = markdownToPageDocSources(markdown.slice(0, start) + insert + markdown.slice(end));
+    const added = coveredSubtrees(next, start, start + insert.length);
+    if (added.length) return { removed: [], added };
+  }
   if (start === end && insert && !insert.includes("\n")) {
     const at = document.source.sources.indexOf(start);
     const pos = at < 0 ? document.source.ends.lastIndexOf(start) + 1 : at;

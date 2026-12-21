@@ -103,3 +103,15 @@ test("local undo before flush restores the selected items without moving to thei
   assert.equal(offset(), 4);
   assert.equal(text.toString(), "cat cat");
 });
+
+test("CLI source ranges keep the untouched paragraph ID on either side of a separator", () => {
+  for (const [start, end] of [[0, 5], [3, 8]]) {
+    const original = openDocumentCrdt("cat\n\ncat");
+    const second = original.pin({ start: 5, end: 8 }).relative;
+    const next = original.advance("cat", [sourceEdit(original, start, end, "")]);
+    assert.equal(next.locate(second)?.range.start, start === 0 ? 0 : undefined);
+    const remaining = next.pin({ start: 0, end: 3 }).relative;
+    const restored = next.advance("cat\n\ncat", [sourceEdit(next, 0, 0, "cat\n\n")]);
+    assert.equal(restored.locate(remaining)?.range.start, 5);
+  }
+});
