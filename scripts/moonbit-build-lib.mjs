@@ -377,12 +377,27 @@ export function synthesizeRichMoonBitDts({
  *      prepended `// Generated from ...` banner lines in `.js` stay 100% line-accurate for
  *      Node V8 coverage projection (`dual-coverage.mjs`) and Sentry/Wrangler stack traces.
  */
-export function normalizeGeneratedSourceMap(rawMapJson, { buildPkgDir, dstJsPath, prependLineCount = 1 }) {
+export function normalizeGeneratedSourceMap(
+  rawMapJson,
+  { repoRoot = null, buildPkgDir, dstJsPath, prependLineCount = 1 },
+) {
   const parsed = JSON.parse(rawMapJson);
   const dstDir = path.dirname(dstJsPath);
+  const resolvedRoot = repoRoot ? path.resolve(repoRoot) : null;
   const sources = Array.isArray(parsed.sources)
     ? parsed.sources.map((src) => {
         const absSrc = path.isAbsolute(src) ? src : path.resolve(buildPkgDir, src);
+        const posixAbs = absSrc.replace(/\\/gu, "/");
+        const isOutsideRepo =
+          (resolvedRoot && !absSrc.startsWith(`${resolvedRoot}${path.sep}`)) ||
+          posixAbs.includes("/.moon");
+        if (isOutsideRepo) {
+          const coreIdx = posixAbs.indexOf("/lib/core/");
+          if (coreIdx !== -1) {
+            return `moon-core://${posixAbs.slice(coreIdx + "/lib/core/".length)}`;
+          }
+          return `external://${path.posix.basename(posixAbs)}`;
+        }
         return path.relative(dstDir, absSrc).replace(/\\/gu, "/");
       })
     : [];
@@ -535,6 +550,7 @@ export function verifyOrBuildCoLocatedMoonBitPackage(
     if (fs.existsSync(srcMap)) {
       const dstJsAbs = path.join(generatedDir, dstJsRel);
       const normMap = normalizeGeneratedSourceMap(fs.readFileSync(srcMap, "utf8"), {
+        repoRoot,
         buildPkgDir: fp.pkgDir,
         dstJsPath: dstJsAbs,
         prependLineCount: 1,

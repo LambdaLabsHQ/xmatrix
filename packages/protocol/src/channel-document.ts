@@ -15,7 +15,7 @@ import {
   validateDocumentWindowTokenJson,
 } from "#mbt/channel_doc";
 import type { ChannelAttachment } from "./authority-runtime.js";
-import { isPlainRecord } from "./plain-record.js";
+import { isPlainRecord, shieldLoneSurrogatesInString, unshieldLoneSurrogatesInValue } from "./plain-record.js";
 import type { WorkingPresenceVerb } from "./working-presence.js";
 
 /** Canonical separator inserted between adjacent storage chunks in the blockless document view. */
@@ -445,30 +445,38 @@ export interface ChannelDocumentCursorRequest {
   readonly object?: string;
 }
 
-function toPlainRecordJson(value: unknown): string {
-  if (!isPlainRecord(value)) return "";
+function toPlainRecordJson(value: unknown): { readonly raw: string; readonly shieldedSurrogates: boolean } {
+  if (!isPlainRecord(value)) return { raw: "", shieldedSurrogates: false };
+  let shieldedSurrogates = false;
   try {
-    return (
+    const raw =
       JSON.stringify(value, (_k, v) => {
         if (typeof v === "number" && !Number.isFinite(v)) {
           return { __nonFiniteNumber: true };
+        }
+        if (typeof v === "string") {
+          const res = shieldLoneSurrogatesInString(v);
+          if (res.shielded) shieldedSurrogates = true;
+          return res.text;
         }
         if (v !== null && typeof v === "object" && !Array.isArray(v) && !isPlainRecord(v)) {
           return { __nonPlainObject: true };
         }
         return v;
-      }) ?? ""
-    );
+      }) ?? "";
+    return { raw, shieldedSurrogates };
   } catch {
-    return "";
+    return { raw: "", shieldedSurrogates: false };
   }
 }
 
 function runJsonParser<T>(value: unknown, validator: (rawJson: string) => string | undefined): T | undefined {
-  const raw = toPlainRecordJson(value);
+  const { raw, shieldedSurrogates } = toPlainRecordJson(value);
   if (!raw) return undefined;
   const out = validator(raw);
-  return out === undefined ? undefined : (JSON.parse(out) as T);
+  if (out === undefined) return undefined;
+  const parsed = JSON.parse(out) as T;
+  return shieldedSurrogates ? unshieldLoneSurrogatesInValue(parsed) : parsed;
 }
 
 /** @testonly */
@@ -542,6 +550,6 @@ export function isOutlineEligibleChannelBody(
   metadata?: Record<string, unknown> | null,
 ): boolean {
   if (!body) return false;
-  const metaJson = metadata && isPlainRecord(metadata) ? toPlainRecordJson(metadata) : "";
+  const metaJson = metadata && isPlainRecord(metadata) ? toPlainRecordJson(metadata).raw : "";
   return isOutlineEligibleChannelBodyMbt(body, metaJson);
 }

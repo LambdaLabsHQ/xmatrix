@@ -50,9 +50,25 @@
     }
   },
   "imports": {
-    "#mbt/*": {
-      "types": "./src/generated/*.d.ts",
-      "default": "./src/generated/*.js"
+    "#mbt/channel_doc": {
+      "types": "./src/generated/channel_doc.d.ts",
+      "default": "./src/generated/channel_doc.js"
+    },
+    "#mbt/feed_cards": {
+      "types": "./src/generated/feed_cards.d.ts",
+      "default": "./src/generated/feed_cards.js"
+    },
+    "#mbt/notion": {
+      "types": "./src/generated/notion.d.ts",
+      "default": "./src/generated/notion.js"
+    },
+    "#mbt/preview": {
+      "types": "./src/generated/preview.d.ts",
+      "default": "./src/generated/preview.js"
+    },
+    "#mbt/workspace_import": {
+      "types": "./src/generated/workspace_import.d.ts",
+      "default": "./src/generated/workspace_import.js"
     }
   },
   "files": [

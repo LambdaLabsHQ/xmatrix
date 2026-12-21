@@ -65,7 +65,9 @@ const IO_OR_UI_RUNTIME_RE =
 
 export function buildProverEnv() {
   const home = process.env.HOME || "";
+  const moonHome = process.env.MOON_HOME || path.join(home, ".moon");
   const extraPaths = [
+    path.join(moonHome, "bin"),
     path.join(home, ".moon/bin"),
     path.join(home, ".cache/xmatrix/z3"),
     path.join(home, ".local/bin"),
@@ -73,6 +75,7 @@ export function buildProverEnv() {
   const currentPath = process.env.PATH || "";
   return {
     ...process.env,
+    MOON_HOME: moonHome,
     PATH: [...extraPaths, currentPath].join(path.delimiter),
   };
 }
