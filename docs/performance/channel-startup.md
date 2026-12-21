@@ -174,13 +174,28 @@ and Memory documents load on demand. A short opening still loads the pages
 needed to fill its viewport. Explicit scrolls can always request more history.
 Older Hubs without the batch route use two individual read lanes.
 
-On desktop, up to two background reads complete missing opening bundles for
-the first 16 Channels. A batch tail can contain 25 or more messages but still
+On desktop, the next batch and the two background opening reads share a
+shortlist of up to 16 Channels in this Space. Search results lead, followed
+by the sidebar starting at its first visible row after 100 ms of scroll
+inactivity, then the recent catalog. Each free lane consults the current
+list. A versioned message window can move into view long after its batch
+arrived. If its Memory or folded rows are incomplete, prepare the opening
+without asking for its batch tail again. The same head and revision get at
+most one speculative opening per connection. Local edits, provisional
+windows and known stale history remain ineligible. Clicking before the
+read completes can still incur the remaining network wait.
+
+A batch tail can contain 25 or more messages but still
 fall short of 25 visible blocks after connector receipts and calls fold. With
 older history available, the client uses the protocol's fold count to request
 a fuller opening even when Memory is empty. Once the single-read scan cap is
 reached, another identical open cannot help. Foreground viewport measurement
 still decides whether older pages are needed before revealing the timeline.
+
+The draft-free desktop preview reserves one empty editor line using the
+editor's typography and padding. The reading anchor takes its first position
+after the preview unmounts and before the next paint. Moving the editor while
+the preview is still attached changes the preview rows' positions temporarily.
 
 Read-ahead can initialize an empty window or extend coverage at the same
 revision. The foreground read owns changes to an existing revision.

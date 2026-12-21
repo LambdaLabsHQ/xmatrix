@@ -28,6 +28,33 @@ type WarmupChannel = ChannelCatalogVersion & {
   messageCount?: number;
 };
 
+export const OPEN_BUNDLE_WARMUP_MAX_CHANNELS = 16;
+
+/** A single bounded shortlist shared by the batch and Memory lanes.
+ * Search leads, followed by the scrolled sidebar, then recent Channels. */
+export function openingWarmupCandidates<T extends WarmupChannel>(input: {
+  spaceId: string | null;
+  channels: readonly T[];
+  sidebar: readonly T[];
+  first: number;
+  search: readonly T[];
+  limit: number;
+}): T[] {
+  const ordered = new Map<string, T>();
+  const priorityLimit = Math.min(OPEN_BUNDLE_WARMUP_MAX_CHANNELS, input.limit);
+  for (const [rows, start, limit] of [
+    [input.search, 0, priorityLimit],
+    [input.sidebar, input.first, priorityLimit],
+    [input.channels, 0, input.limit],
+  ] as const) {
+    for (let i = start; i < rows.length && ordered.size < limit; i++) {
+      const row = rows[i]!;
+      if (row.spaceId === input.spaceId && !ordered.has(row.id)) ordered.set(row.id, row);
+    }
+  }
+  return [...ordered.values()];
+}
+
 /** Highest authoritative sequence known for a Channel in the catalog. */
 export function channelCatalogHeadSequence(channel: {
   readonly historyHeadSequence?: number;

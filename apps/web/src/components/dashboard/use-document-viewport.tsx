@@ -703,10 +703,11 @@ export function useDocumentViewport(
   }, [autoFillStateRef, openingFillRef, postPrependWaitForUpwardGestureRef, previousOlderSkeletonRef, setCapTailSpacer, setOpeningFillHold, setOpeningMeasure, setOpeningMinRowCount, stableFoldKeyRef, timelineUserGestureRef, cancelAutoFillPin, cancelPrependSettle, channel?.id, openingVisitKey, readingAnchor, timelineListKey]);
 
   useLayoutEffect(() => {
-    // Position-anchor constraint applies from the very first readable frame (even near bottom),
-    // never leaving an open gap where above-viewport insertions push currently read lines down.
-    readingAnchor.setReadingMode(!opening && !settling && rows.length > 0);
-  }, [opening, readingAnchor, rows.length, settling]);
+    // The first handover commit moves the editor out of the preview. Its
+    // rows shift by one editor height before the second synchronous commit
+    // removes them. Anchor only the final list, still before the next paint.
+    readingAnchor.setReadingMode(!tailMounted && rows.length > 0);
+  }, [readingAnchor, rows.length, tailMounted]);
 
   const resolveTimelineAnchorRowId = useStableCallback((rowId: string): string => {
     if (!rowId.startsWith("message:")) return rowId;

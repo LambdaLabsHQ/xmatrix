@@ -280,7 +280,7 @@ export type ChannelSidebarProps = {
   /** Flow channel IDs linked to the currently open Memory page (subtle `↗` cue, never a competing row fill). */
   linkedChannelIds?: ReadonlySet<string>;
   /** Called when the visible Flow list changes (including expanding "Earlier Flows" or loading older pages) so those Channels can be batch-warmed in 1 RTT. */
-  onDisplayedChannelsChange?: (channels: readonly ChannelSnapshot[]) => void;
+  onDisplayedChannelsChange?: (channels: readonly ChannelSnapshot[], first: number) => void;
 };
 
 export const ChannelSidebar = memo(function ChannelSidebar({
@@ -395,10 +395,32 @@ export const ChannelSidebar = memo(function ChannelSidebar({
   const displayedChannels = unifiedDesktop ? orderedUnifiedFlows : visibleChannels;
 
   useEffect(() => {
-    if (displayedChannels.length > 0) {
-      onDisplayedChannelsChange?.(displayedChannels);
-    }
-  }, [displayedChannels, onDisplayedChannelsChange]);
+    if (!onDisplayedChannelsChange) return;
+    // Virtuoso mounts overscan above the viewport. Read the actual first
+    // visible row once scrolling settles, without re-rendering the sidebar.
+    const publish = () => {
+      let first: string | undefined;
+      if (unifiedDesktop && listScrollRoot && listScrollRoot.scrollTop > 0) {
+        const top = listScrollRoot.getBoundingClientRect().top;
+        first = Array.from(listScrollRoot.querySelectorAll<HTMLElement>("[data-channel-row-id]"))
+          .find(row => row.getBoundingClientRect().bottom > top)?.dataset.channelRowId;
+      }
+      onDisplayedChannelsChange(displayedChannels, first
+        ? Math.max(0, displayedChannels.findIndex(row => row.id === first)) : 0);
+    };
+    publish();
+    if (!unifiedDesktop || !listScrollRoot) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const onScroll = () => {
+      clearTimeout(timer);
+      timer = setTimeout(publish, 100);
+    };
+    listScrollRoot.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      clearTimeout(timer);
+      listScrollRoot.removeEventListener("scroll", onScroll);
+    };
+  }, [displayedChannels, listScrollRoot, onDisplayedChannelsChange, unifiedDesktop]);
 
   const unifiedVirtuosoRef = useRef<VirtuosoHandle | null>(null);
   const orderedUnifiedFlowsRef = useRef(orderedUnifiedFlows);
