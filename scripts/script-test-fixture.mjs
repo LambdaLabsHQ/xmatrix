@@ -33,29 +33,6 @@ export async function writeFixtureFiles(root, files) {
   }
 }
 
-export function withPatchedEnv(overrides, fn) {
-  const saved = new Map();
-  for (const [key, value] of Object.entries(overrides)) {
-    saved.set(key, process.env[key]);
-    if (value === undefined) delete process.env[key];
-    else process.env[key] = value;
-  }
-  const restore = () => {
-    for (const [key, value] of saved) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-  };
-  try {
-    const result = fn();
-    if (result && typeof result.finally === "function") return result.finally(restore);
-    restore();
-    return result;
-  } catch (error) {
-    restore();
-    throw error;
-  }
-}
 
 // Detached `gc` / `maintenance` keeps writing `.git/objects/pack` after git returns.
 // Node's recursive rm then fails the test hook with ENOTEMPTY: its retry only
