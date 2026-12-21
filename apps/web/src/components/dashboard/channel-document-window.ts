@@ -21,7 +21,7 @@ import {
  * `.code` attached so genuine client bugs still report with structured codes.
  */
 function errorFromDocumentNotice(
-  notice: Extract<ChannelDocumentYjsNotice, { type: "error" }>,
+  notice: Extract<ChannelDocumentYjsNotice, { type: "flush_error" }>,
 ): Error {
   const message = notice.message || "Document update failed.";
   switch (notice.code) {
@@ -85,20 +85,20 @@ export type DocumentEditorBinding = Lease & {
   append?: (launch: boolean, reason: ChannelDocumentYjsFlushPayload["reason"]) => Promise<DocumentTransactionFlowBlockUpdate>;
 };
 
-type Pending = {
+type Flush = ChannelDocumentYjsFlushPayload & { readonly opId: string };
+type Pending = Readonly<{
   section: Section;
-  payload: ChannelDocumentYjsFlushPayload;
+  payload: Flush;
   accept?: (notice: Receipt) => void;
   reject?: (error: Error) => void;
-  deadline?: ReturnType<typeof setTimeout>;
-};
+}>;
 
 /** A single socket, awareness map and undoable Y.Doc for the current readable
  * window. A recycled editor leases a child of that root, never a new Y.Doc. */
 class DocumentWindow {
   readonly wire: ChannelBlockYjsSession;
   readonly views = new Set<Section>();
-  readonly pending = new Map<string, Pending>();
+  readonly pending = new Map<string, Pending & { readonly deadline: ReturnType<typeof setTimeout> }>();
   blocks?: readonly ChannelDocumentBlockSpan[];
   canAppend = false;
   revision = 0;
@@ -111,13 +111,15 @@ class DocumentWindow {
       ...input, window: {
         ticket: signal => this.ticket(signal, request),
         receive: notice => this.receive(notice),
+        hasPending: () => this.pending.size > 0,
       },
     });
     this.wire.bindComposingGate(() => [...this.views].some(view => view.composing?.()));
     this.wire.bindInboundDeferGate(() => [...this.views].some(view => view.deferring?.()));
     this.wire.onPersistent(event => {
       if (event.type === "synced") {
-        for (const pending of this.pending.values()) this.wire.flushDocument(pending.payload);
+        // A FLUSH references mutable Yjs state. Resending it on a fresh
+        // socket could submit later typing under the old operation id.
         for (const view of this.views) view.ready();
       } else if (event.type === "fallback" || event.type === "closed") this.end(event);
       else if (event.type === "status") for (const view of this.views) view.emit(event);
@@ -155,6 +157,7 @@ class DocumentWindow {
       throw new Error("lineage_reset");
     }
     this.scope = key;
+    if (ticket.contentRevision < this.revision) throw new Error("stale_document_ticket");
     this.blocks = ticket.blocks;
     this.canAppend = !this.historical && ticket.canAppend;
     if (!ticket.canEdit && !this.canAppend) {
@@ -181,16 +184,29 @@ class DocumentWindow {
   }
 
   submit(item: Pending) {
-    const id = item.payload.opId!;
-    if (!this.wire.flushDocument(item.payload)) return false;
-    item.deadline = setTimeout(() => {
-      if (!this.pending.delete(id)) return;
-      const message = "The document save was not confirmed. Check the latest revision before retrying.";
-      item.reject?.(new UserFacingProblem(message, true));
-      item.section.emit({ type: "error", code: "document_unconfirmed", message });
-    }, 30000);
-    this.pending.set(id, item);
+    const id = item.payload.opId;
+    if (!id || this.pending.has(id) || !this.wire.flushDocument(item.payload)) return false;
+    const deadline = setTimeout(() => this.unconfirmed(id), 30000);
+    deadline.unref?.();
+    this.pending.set(id, { ...item, deadline });
     return true;
+  }
+
+  private take(id: string | undefined) {
+    if (!id) return;
+    const item = this.pending.get(id);
+    if (!item) return;
+    this.pending.delete(id);
+    clearTimeout(item.deadline);
+    return item;
+  }
+
+  private unconfirmed(opId: string) {
+    const item = this.take(opId);
+    if (!item) return;
+    const message = "The document save was not confirmed. Check the latest revision before retrying.";
+    item.reject?.(new UserFacingProblem(message, false));
+    item.section.emit({ type: "error", opId, code: "document_unconfirmed", message });
   }
 
   private receive(notice: ChannelDocumentYjsNotice) {
@@ -198,49 +214,52 @@ class DocumentWindow {
       this.end(notice.reason === "lineage_reset" ? { type: "fallback", reason: notice.reason } : { type: "closed", reason: "forbidden" });
       return;
     }
-    if (notice.type === "error") {
-      const error = errorFromDocumentNotice(notice);
-      for (const item of this.pending.values()) {
-        clearTimeout(item.deadline);
-        item.reject?.(error);
-        item.section.emit(notice);
-      }
-      this.pending.clear();
-      if (notice.code === "revision_conflict" || notice.code === "window_mismatch") {
-        this.end({ type: "fallback", reason: "lineage_reset" });
-      }
+    // An old Hub's diagnostic cannot identify even a single pending save.
+    // Keep its deadline and allow a later correlated commit to arrive.
+    if (notice.type === "error") return;
+    if (notice.type === "flush_error") {
+      if (notice.outcome !== "rejected") return this.unconfirmed(notice.opId);
+      const item = this.take(notice.opId);
+      if (!item) return;
+      item.reject?.(errorFromDocumentNotice(notice));
+      item.section.emit({ type: "error", opId: notice.opId, code: notice.code, message: notice.message });
       return;
     }
-    if (!Array.isArray(notice.blocks) || !Number.isSafeInteger(notice.contentRevision)) return;
-    if (notice.contentRevision < this.revision && notice.type !== "committed") return;
-    if (notice.contentRevision >= this.revision) {
-      this.revision = notice.contentRevision;
-      this.blocks = notice.blocks;
+    if (notice.channelId !== this.input.channelId || !Array.isArray(notice.blocks)
+      || !Number.isSafeInteger(notice.contentRevision)) return;
+    if (notice.type === "committed") {
+      if (!Array.isArray(notice.updatedBlocks) || !Array.isArray(notice.removedBlockIds)) return;
+      // Settlement and projection are independent. A late ack still belongs
+      // to its sender but cannot replace a newer snapshot or repeat callbacks.
+      const item = this.take(notice.opId);
+      const advance = notice.contentRevision > this.revision;
+      if (advance) {
+        this.revision = notice.contentRevision;
+        this.blocks = notice.blocks;
+      }
+      item?.accept?.(notice);
+      if (advance) {
+        for (const view of new Set([...this.views, ...(item ? [item.section] : [])])) {
+          const changed = notice.updatedBlocks.find(block => block.blockId === view.id);
+          if (changed) view.emit({ type: "committed", ...changed, editedAt: notice.editedAt, wokenInstanceIds: notice.wokenInstanceIds });
+          if (notice.removedBlockIds.includes(view.id)) view.invalidate({ type: "closed", reason: "deleted" });
+        }
+      }
+      if (item && notice.opId) item.section.emit({ type: "flush_confirmed", opId: notice.opId });
+      return;
     }
+    if (notice.contentRevision < this.revision) return;
+    this.revision = notice.contentRevision;
+    this.blocks = notice.blocks;
     if (notice.type === "session") {
       this.canAppend = !this.historical && notice.canAppend;
-      return;
-    }
-    if (notice.type === "external_sync") {
+    } else if (notice.type === "external_sync") {
       for (const view of this.views) {
         if (view.id) view.checkAccess();
       }
       for (const view of this.views) view.emit({
         ...notice, blockId: view.id, entityVersion: view.entityVersion,
       });
-      return;
-    }
-    if (notice.type !== "committed" || !Array.isArray(notice.updatedBlocks) || !Array.isArray(notice.removedBlockIds)) return;
-    const item = notice.opId && this.pending.get(notice.opId);
-    if (item) {
-      clearTimeout(item.deadline);
-      this.pending.delete(notice.opId!);
-      item.accept?.(notice);
-    }
-    for (const view of new Set([...this.views, ...(item ? [item.section] : [])])) {
-      const changed = notice.updatedBlocks.find(block => block.blockId === view.id);
-      if (changed) view.emit({ type: "committed", ...changed, editedAt: notice.editedAt, wokenInstanceIds: notice.wokenInstanceIds });
-      if (notice.removedBlockIds.includes(view.id)) view.invalidate({ type: "closed", reason: "deleted" });
     }
   }
 
@@ -253,15 +272,10 @@ class DocumentWindow {
   }
 
   end(event: ChannelBlockYjsEvent) {
+    // A closed session says nothing about transactions already sent.
+    for (const id of this.pending.keys()) this.unconfirmed(id);
     if (this.ended) return;
     this.ended = true;
-    const pendingError = (event.type === "closed" ? documentAccessError(event.reason) : undefined)
-      ?? new XMatrixApiError({ status: 409, message: "Document changed. Refresh and retry.", code: "lineage_reset", retryable: true });
-    for (const item of this.pending.values()) {
-      clearTimeout(item.deadline);
-      item.reject?.(pendingError);
-    }
-    this.pending.clear();
     for (const view of this.views) view.invalidate(event);
     this.wire.destroy();
   }
@@ -363,8 +377,9 @@ class Section implements DocumentEditorBinding {
   private payload(
     reason: ChannelBlockYjsFlushPayload["reason"] | ChannelDocumentYjsFlushPayload["reason"],
     opId = crypto.randomUUID() as string,
-  ): ChannelDocumentYjsFlushPayload {
-    return { opId, expectedContentRevision: this.owner.revision, mode: this.id ? "edit" : "append",
+  ): Flush {
+    return { opId, expectedContentRevision: this.owner.revision,
+      ...(this.id ? { mode: "edit", blockId: this.id } : { mode: "append" }),
       reason: reason === "split" ? "submit" : reason };
   }
   flush(input: ChannelBlockYjsFlushPayload) {
@@ -388,7 +403,8 @@ class Section implements DocumentEditorBinding {
       if (!this.synced || this.id || !this.owner.submit({ section: this, reject,
         payload: { ...this.payload(reason), launch, wait: true },
         accept: notice => {
-          const added = notice.updatedBlocks.filter(block => !known.has(block.blockId));
+          const added = notice.updatedBlocks.filter(block => notice.appendedBlockId
+            ? block.blockId === notice.appendedBlockId : !known.has(block.blockId));
           if (added.length === 1 && (!this.id || this.id === added[0]!.blockId)) {
             this.promotedId = added[0]!.blockId;
             resolve(added[0]!);

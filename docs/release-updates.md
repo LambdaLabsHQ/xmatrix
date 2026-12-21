@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Isolate concurrent Flow saves
+
+An edit and a new paragraph can share one connection. A refused edit leaves its own draft available and the new paragraph can still finish saving. Unconfirmed changes stay available for review across reconnects. On desktop, typing or clicking opens the end paragraph and places the cursor there.
+
+Deploy Hub before Web. Verify both receipt orders, reconnect, permission loss and document focus. No schema change is required. A CI-validated Web revert retains the Hub's scoped writes. Older Web readers wait for individual timeouts on new rejection frames.
+
 ## Unreleased — Render Overview ask cards with rich text and full options
 
 Ask cards under Overview's **Needs you** now reuse the rich `NornRequestCard` renderer with Markdown prose, headers, follow-up detail paragraphs, rich options (descriptions with inline formatting, recommendations, previews, multi-select, multi-question forms, and Other input), suggestions, delegation, and separate paper cards per item.

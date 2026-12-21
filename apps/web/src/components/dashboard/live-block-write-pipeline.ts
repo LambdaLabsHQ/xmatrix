@@ -20,11 +20,9 @@ export type LiveBlockCrdtSyncedAction = "attach" | "recommit" | "noop";
 export function resolveLiveBlockCrdtSyncedAction(input: {
   readonly crdtAttached: boolean;
   readonly hasUserDocChange: boolean;
-  readonly currentMarkdown: string;
-  readonly lastConfirmedServerBody: string;
 }): LiveBlockCrdtSyncedAction {
   if (!input.crdtAttached) return "attach";
-  if (input.hasUserDocChange || input.currentMarkdown.trim() !== input.lastConfirmedServerBody.trim()) {
+  if (input.hasUserDocChange) {
     return "recommit";
   }
   return "noop";

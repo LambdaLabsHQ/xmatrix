@@ -1,3 +1,5 @@
+import { documentFlushPlan } from "@xmatrix/core-mbt";
+import { DocumentFlushRejected } from "./document-flush-rejection";
 import {
   CHANNEL_DOC_YJS_FRAGMENT,
   CHANNEL_DOC_YJS_MSG_AWARENESS,
@@ -10,6 +12,7 @@ import {
   CHANNEL_DOC_YJS_SECTION_NODE,
   CHANNEL_DOC_YJS_TAIL_BLOCK_ID,
   mergePageConverging,
+  documentFlushId,
   parseChannelDocumentYjsFlushPayload,
   sha256Hex,
   type ChannelDocumentBlockSpan,
@@ -45,7 +48,6 @@ import { normalizeBlockBody, readShardFragment, writeShardFragment } from "./pag
 
 const ORIGIN_HYDRATE = "channel-doc-hydrate";
 const ORIGIN_EXTERNAL = "channel-doc-external";
-const ORIGIN_REVERT = "channel-doc-revert";
 
 export interface ChannelDocumentSessionPrincipal {
   readonly kind?: "user" | "agent";
@@ -162,6 +164,8 @@ export class ChannelDocumentSession {
   // Only a connection that contributed a real Yjs change to the shared
   // draft may acknowledge its save after another editor flushed it.
   private readonly editBases = new Map<string, number>();
+  private draft = Symbol();
+  private coveredDraft?: { readonly draft: symbol; readonly blockId?: string };
 
   constructor(ports: ChannelDocumentSessionPorts) {
     this.ports = ports;
@@ -193,7 +197,10 @@ export class ChannelDocumentSession {
       if (this.preview && !this.clients.has(String(origin))) Y.applyUpdate(this.preview, update);
       if (origin === ORIGIN_HYDRATE) return;
       const except = typeof origin === "string" && this.clients.has(origin) ? origin : undefined;
-      if (except && this.head) this.editBases.set(except, this.head.contentRevision);
+      if (except && this.head) {
+        this.editBases.set(except, this.head.contentRevision);
+        this.draft = Symbol();
+      }
       this.ports.broadcast(
         encodeSyncFrame((enc) => syncProtocol.writeUpdate(enc, update)),
         except,
@@ -363,7 +370,6 @@ export class ChannelDocumentSession {
   }
 
   async disconnect(connectionId: string): Promise<void> {
-    const client = this.clients.get(connectionId);
     this.clients.delete(connectionId);
     const ownedIds = this.clientAwarenessIds.get(connectionId);
     this.clientAwarenessIds.delete(connectionId);
@@ -371,9 +377,9 @@ export class ChannelDocumentSession {
     if (ownedIds && ownedIds.size > 0 && this.awareness) {
       awarenessProtocol.removeAwarenessStates(this.awareness, [...ownedIds], connectionId);
     }
-    if (this.clients.size === 0 && client && (client.canEdit || client.canAppend)) {
-      await this.flush(client, { reason: "navigate" }).catch(() => undefined);
-    }
+    // A disconnect is not a new intent. In particular, never retry a rejected
+    // edit or an uncertain append with a fresh server-generated id.
+    while (this.clients.size === 0 && this.flushing) await this.flushing;
     if (this.clients.size === 0) {
       this.destroy();
     }
@@ -440,16 +446,11 @@ export class ChannelDocumentSession {
           Y.applyUpdate(this.doc, update, connectionId);
           return;
         }
-        this.ports.send(
-          connectionId,
-          encodeNoticeFrame({
-            type: "error",
-            code: "document_readonly",
-            message: "Read-only session cannot mutate document content.",
-            contentRevision: this.head?.contentRevision,
-            windowToken: this.head?.windowToken,
-          }),
-        );
+        // A rejected SYNC has no operation id. The replica diverged, so a
+        // subsequent no-op FLUSH must not confirm the rejected bytes.
+        this.ports.send(connectionId, encodeNoticeFrame({ type: "closed", reason: "forbidden" }));
+        this.ports.close(connectionId, 4003, "document_readonly");
+        await this.disconnect(connectionId);
         return;
       }
       const responseEnc = encoding.createEncoder();
@@ -475,33 +476,37 @@ export class ChannelDocumentSession {
     }
 
     if (kind === CHANNEL_DOC_YJS_MSG_FLUSH) {
-      let parsed: ChannelDocumentYjsFlushPayload | undefined;
-      try {
-        parsed = parseChannelDocumentYjsFlushPayload(JSON.parse(decoding.readVarString(dec)));
-      } catch {
-        parsed = undefined;
-      }
+      let raw: unknown;
+      try { raw = JSON.parse(decoding.readVarString(dec)); } catch { /* invalid frame */ }
+      const parsed = parseChannelDocumentYjsFlushPayload(raw);
       if (!parsed) {
-        this.ports.send(
-          connectionId,
-          encodeNoticeFrame({
-            type: "error",
-            code: "invalid_flush",
-            message: "Invalid document flush payload.",
-          }),
-        );
+        this.sendFailure(client, documentFlushId(raw), "rejected", "invalid_flush", "Invalid document flush payload.");
         return;
       }
       await this.flush(client, parsed);
     }
   }
 
+  private sendFailure(
+    client: ChannelDocumentSessionClient, opId: string | undefined,
+    outcome: "rejected" | "unknown", code: string, message: string,
+  ) {
+    this.ports.send(client.id, encodeNoticeFrame(opId
+      ? { type: "flush_error", opId, outcome, code, message }
+      : { type: "error", code, message }));
+  }
+
   async flush(
     client: ChannelDocumentSessionClient,
     options: ChannelDocumentYjsFlushPayload = {},
   ): Promise<void> {
+    // Freeze the input before waiting. Later typing must never become part of
+    // an earlier flush, even when the preceding transaction was rejected.
+    const snapshot = this.readAllSections();
+    const expectedContentRevision = options.expectedContentRevision ?? this.head?.contentRevision;
+    const draft = this.draft;
     while (this.flushing) await this.flushing;
-    const task = this.runFlush(client, options).finally(() => {
+    const task = this.runFlush(client, { ...options, expectedContentRevision }, snapshot, draft).finally(() => {
       this.flushing = null;
     });
     this.flushing = task;
@@ -511,73 +516,43 @@ export class ChannelDocumentSession {
   private async runFlush(
     client: ChannelDocumentSessionClient,
     options: ChannelDocumentYjsFlushPayload,
+    { sections, tailBody }: ReturnType<ChannelDocumentSession["readAllSections"]>,
+    draft: symbol,
   ): Promise<void> {
-    if (!this.head || !this.doc) return;
-    const { sections, tailBody } = this.readAllSections();
+    if (!this.head || !this.doc || this.clients.get(client.id) !== client) return;
     const expected = options.expectedContentRevision;
     const stale = expected !== undefined && expected !== this.head.contentRevision;
-    // A second pause can reach us after the first commit captured both
-    // editors. Only reuse the no-op acknowledgement below if the entire
-    // draft still matches that commit. Never rebase a stale mutation.
-    const covered = stale && this.editBases.get(client.id) === expected
-      && options.mode === "edit" && !options.launch && !options.wait
-      && !Object.keys(options.invocationSelections ?? {}).length
-      && !tailBody.trim() && sections.length === this.committedBodies.size
-      && sections.every(section => section.body === this.committedBodies.get(section.blockId)?.editor);
-    if (stale && !covered) {
-      this.ports.send(
-        client.id,
-        encodeNoticeFrame({
-          type: "error",
-          code: "revision_conflict",
-          message: "Document revision changed; refresh before flushing.",
-          contentRevision: this.head.contentRevision,
-          windowToken: this.head.windowToken,
-        }),
-      );
+    if (options.blockId && (!client.canEdit || !this.editableByBlockId.get(options.blockId))) {
+      this.sendFailure(client, options.opId, "rejected", "document_readonly", "This document section is read-only.");
       return;
     }
-
     const edits: ChannelDocumentSectionChange[] = [];
     for (const sec of sections) {
+      if (options.blockId && sec.blockId !== options.blockId) continue;
       const prev = this.committedBodies.get(sec.blockId);
-      if (prev === undefined || sec.body === prev.editor) continue;
-      if (!client.canEdit || this.editableByBlockId.get(sec.blockId) !== true) {
-        const docEl = this.findSectionDocElement(sec.blockId);
-        if (docEl) writeShardFragment(docEl, prev.source, ORIGIN_REVERT);
-        this.ports.send(
-          client.id,
-          encodeNoticeFrame({
-            type: "error",
-            code: "document_readonly",
-            message: "Cannot modify a read-only section; append at the tail instead.",
-            contentRevision: this.head.contentRevision,
-            windowToken: this.head.windowToken,
-          }),
-        );
-        return;
+      if (prev && sec.body !== prev.editor) {
+        edits.push({ blockId: sec.blockId, previousBody: prev.source, nextBody: sec.body });
       }
-      edits.push({ blockId: sec.blockId, previousBody: prev.source, nextBody: sec.body });
     }
-
-    const wantTailAppend = tailBody.trim().length > 0;
-    if (wantTailAppend && !client.canAppend) {
-      const tailDocEl = this.findSectionDocElement(CHANNEL_DOC_YJS_TAIL_BLOCK_ID);
-      if (tailDocEl) writeShardFragment(tailDocEl, "", ORIGIN_REVERT);
-      this.ports.send(
-        client.id,
-        encodeNoticeFrame({
-          type: "error",
-          code: "document_readonly",
-          message: "Caller cannot append new content to this Channel.",
-          contentRevision: this.head.contentRevision,
-          windowToken: this.head.windowToken,
-        }),
-      );
+    const plan = documentFlushPlan({
+      stale, mode: options.mode, edits: edits.length > 0, tail: Boolean(tailBody.trim()),
+      coveredEdit: this.coveredDraft?.draft === draft && this.editBases.get(client.id) === expected
+        && (!this.coveredDraft.blockId || this.coveredDraft.blockId === options.blockId)
+        && !options.launch && !options.wait && !Object.keys(options.invocationSelections ?? {}).length,
+    });
+    if (plan === "reject") {
+      this.sendFailure(client, options.opId, "rejected", stale ? "revision_conflict" : "invalid_flush",
+        stale ? "Document revision changed. Refresh before saving." : "No paragraph to append.");
       return;
     }
-
-    if (edits.length === 0 && !wantTailAppend) {
+    const wantTailAppend = plan === "append" || plan === "both";
+    const writeEdits = plan === "edit" || plan === "both";
+    if ((wantTailAppend && !client.canAppend)
+      || (writeEdits && edits.some(edit => !client.canEdit || !this.editableByBlockId.get(edit.blockId)))) {
+      this.sendFailure(client, options.opId, "rejected", "document_readonly", "This document section is read-only.");
+      return;
+    }
+    if (plan === "covered") {
       if (options.opId) this.ports.send(client.id, encodeNoticeFrame({
         type: "committed", channelId: this.ports.channelId, opId: options.opId,
         contentRevision: this.head.contentRevision, windowToken: this.head.windowToken, blocks: this.head.blocks,
@@ -593,7 +568,7 @@ export class ChannelDocumentSession {
         opId,
         expectedContentRevision: this.head.contentRevision,
         windowToken: this.head.windowToken,
-        edits,
+        edits: writeEdits ? edits : [],
         ...(wantTailAppend ? { tailAppendText: tailBody } : {}),
         ...(options.launch !== undefined ? { launch: options.launch } : {}),
         ...(options.wait !== undefined ? { wait: options.wait } : {}),
@@ -602,6 +577,8 @@ export class ChannelDocumentSession {
           : {}),
       });
 
+      if (!this.head || !this.doc) return;
+      this.coveredDraft = writeEdits ? { draft, blockId: options.blockId } : undefined;
       for (const [id, base] of this.editBases) {
         if (base !== this.head.contentRevision) this.editBases.delete(id);
       }
@@ -653,39 +630,26 @@ export class ChannelDocumentSession {
         }
       }
 
-      this.ports.broadcast(
-        encodeNoticeFrame({
-          type: "committed",
-          channelId: this.ports.channelId,
-          opId,
-          contentRevision: committed.contentRevision,
-          windowToken: committed.windowToken,
-          blocks: committed.blocks,
-          updatedBlocks: committed.updatedBlocks,
-          removedBlockIds: committed.removedBlockIds,
-          evictBlockIds: committed.evictBlockIds,
-          editedAt: committed.editedAt,
-          ...(committed.editedBy ? { editedBy: committed.editedBy } : {}),
-          ...(committed.wokenInstanceIds ? { wokenInstanceIds: committed.wokenInstanceIds } : {}),
-        }),
-      );
+      // The shared projection cannot settle a peer's operation, even if
+      // two sockets choose identical client ids for their commands.
+      const projection = {
+        type: "committed", channelId: this.ports.channelId,
+        contentRevision: committed.contentRevision, windowToken: committed.windowToken,
+        blocks: committed.blocks, updatedBlocks: committed.updatedBlocks,
+        removedBlockIds: committed.removedBlockIds, evictBlockIds: committed.evictBlockIds,
+        editedAt: committed.editedAt, editedBy: committed.editedBy,
+        wokenInstanceIds: committed.wokenInstanceIds, appendedBlockId: committed.appendedBlockId,
+      } as const;
+      this.ports.send(client.id, encodeNoticeFrame({ ...projection, opId }));
+      this.ports.broadcast(encodeNoticeFrame(projection), client.id);
     } catch (error) {
-      const code =
-        error && typeof error === "object" && "code" in error && typeof (error as { code?: unknown }).code === "string"
-          ? (error as { code: string }).code
-          : "commit_failed";
-      const message = error instanceof Error ? error.message : "Failed to commit document changes.";
-      this.ports.send(
-        client.id,
-        encodeNoticeFrame({
-          type: "error",
-          code,
-          message,
-          contentRevision: this.head.contentRevision,
-          windowToken: this.head.windowToken,
-        }),
-      );
-      if (code === "revision_conflict" || code === "window_mismatch") {
+      if (!(error instanceof DocumentFlushRejected)) {
+        this.sendFailure(client, options.opId, "unknown", "document_unconfirmed",
+          "The document save was not confirmed. Check the latest revision before retrying.");
+        return;
+      }
+      this.sendFailure(client, options.opId, "rejected", error.code, error.message);
+      if (error.code === "revision_conflict" || error.code === "window_mismatch") {
         await this.reconcileAfterStaleCommit(client.principal);
       }
     }

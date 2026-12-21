@@ -495,29 +495,25 @@ export function createHistoryBook(limits: HistoryBookLimits, now: () => number =
       commit(channelId, remaining.length || !held.hasOlderMessages ? remaining : held.messages,
         held.hasOlderMessages, { contentRevision: null, pendingRevision: deleted?.contentRevision ?? floor });
     },
-    recordFlush(channelId: string, messageId: string, body: string, baseBody: string) {
-      edits.publish({ channelId, messageId, body, baseBody, crdt: true });
+    recordFlush(channelId: string, messageId: string, body: string, baseBody: string, opId: string) {
+      edits.publish({ channelId, messageId, body, baseBody, flushId: opId });
       changed(channelId);
     },
-    // Pooled sessions can deliver a rejection after a blur, switch or
-    // remount. A rejected payload is never itself an input to the document.
-    settleFlush(channelId: string, messageId: string, body?: string, version?: number, failure?: FlowFailure) {
-      const change = edits.get(channelId, messageId);
-      if (version === undefined) {
-        if (change?.crdt && (body === undefined || change.body === body)
-          && edits.fail(change, failure)) changed(channelId);
-        return;
-      }
-      // This is a versioned collaborative input, including commits from
-      // other writers. It updates one block, never the window's revision.
+    // An authoritative block update can come from any peer. Even identical
+    // text is not a receipt for a local operation (e.g. typing then undoing).
+    projectFlush(channelId: string, messageId: string, body: string, version: number) {
       const held = windows.get(channelId);
       const row = held?.messages.find(item => item.messageId === messageId);
-      if (!row || !held || body === undefined || row.recalledAt || row.deletedAt
+      if (!row || !held || row.recalledAt || row.deletedAt
         || version < (row.entityVersion ?? 0) || (version === row.entityVersion && body !== row.body)) return;
-      const covered = change?.crdt && rebaseFlowBody(change, body).body === body;
-      if (covered) edits.forget(channelId, messageId);
-      const result = mergeRows(channelId, [{ ...row, body, entityVersion: version }]);
-      if (covered && result === held) changed(channelId);
+      mergeRows(channelId, [{ ...row, body, entityVersion: version }]);
+    },
+    settleFlush(channelId: string, messageId: string, opId: string, failure?: FlowFailure) {
+      const change = edits.get(channelId, messageId);
+      if (!opId || change?.flushId !== opId || change.status !== "saving") return;
+      if (failure) edits.fail(change, failure);
+      else edits.forget(channelId, messageId);
+      changed(channelId);
     },
     /** Publish before starting I/O. Only this operation may report its result. */
     beginChange(input: FlowChange) {

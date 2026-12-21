@@ -1,4 +1,4 @@
-import { stubChannelBlockYjs, serverMarkdown } from "./channel-block-yjs-fixture";
+import { encodeNotice, stubChannelBlockYjs, serverMarkdown } from "./channel-block-yjs-fixture";
 import { sectionEdit, stubSectionEdit } from "./edited-memory-fixture";
 import { dragSelectSnippet } from "./drag-select-snippet";
 import { test, expect, type Page } from "./fixtures";
@@ -1130,6 +1130,52 @@ for (const save of ["accepted", "stale receipt", "refused"] as const) {
   });
 }
 
+for (const first of ["rejection", "commit"]) {
+  test(`one socket isolates a rejected edit from a successful append (${first} first)`, async ({ page }) => {
+    const history = [{ channelId: E2E_CHANNEL.id, messageId: "original", sequence: 1, entityVersion: 1,
+      body: "Original", sentAt: E2E_NOW, from: E2E_USER_SENDER }];
+    let wire!: Awaited<ReturnType<typeof stubChannelBlockYjs>>;
+    let rejectEdit: (() => void) | undefined;
+    await openFlow(page, history, {
+      session: async () => {
+        wire = await stubChannelBlockYjs(page, {
+          history, channelId: E2E_CHANNEL.id, blockId: "original", initialBody: "Original",
+          interceptFlush(payload, send) {
+            if (payload.mode === "edit") {
+              rejectEdit = () => send(encodeNotice({ type: "flush_error", outcome: "rejected", opId: payload.opId,
+                code: "document_readonly", message: "Refused edit" }));
+              return true;
+            }
+            if (first === "rejection") rejectEdit?.();
+            return false;
+          },
+        });
+      },
+    });
+    const edit = page.locator('[data-live-block-id="original"]');
+    await edit.click();
+    await expect(edit).toHaveAttribute("data-live-block-crdt", "active");
+    await page.keyboard.press("End");
+    await page.keyboard.insertText(" draft");
+    await expect.poll(() => Boolean(rejectEdit)).toBe(true);
+    await page.getByTestId("document-tail-trigger").click();
+    const tail = page.getByTestId("document-tail-slot").locator('[contenteditable="true"]').first();
+    await tail.click();
+    await expect(tail).toHaveAttribute("data-live-block-crdt", "active");
+    await page.keyboard.insertText("New paragraph");
+    await expect(tail).toHaveAttribute("data-live-block-id", /^appended-/u);
+    rejectEdit?.();
+    await expect(page.locator('[id="message:original"] [data-flow-save="failed"]')).toContainText("Check access");
+    await expect(edit).toContainText("Original draft");
+    await expect(tail).toContainText("New paragraph");
+    expect(wire.connections()).toBe(1);
+    expect(wire.flushPayloads.map(p => p.mode)).toEqual(["edit", "append"]);
+    expect(new Set(wire.flushPayloads.map(p => p.opId)).size).toBe(2);
+    expect(wire.flushedBodies).toEqual(["New paragraph"]);
+    expect(await fixtureRequests(page, "patch-original")).toEqual([]);
+  });
+}
+
 test("one shared document edits body and appends after a protected section with no second insert", async ({ page }) => {
   const history = ["First", "Second", "Protected"].map((body, i) => ({
     channelId: E2E_CHANNEL.id, messageId: "shared-" + i, sequence: i + 1, entityVersion: 1, body,
@@ -1152,6 +1198,7 @@ test("one shared document edits body and appends after a protected section with 
     await page.keyboard.type(" extended");
     await expect.poll(() => serverMarkdown(wire.doc, id)).toContain(" extended");
   }
+  await page.getByTestId("document-tail-trigger").click();
   const tail = page.locator('[data-document-section="end"] [contenteditable="true"]').first();
   await tail.click();
   await expect(tail).toHaveAttribute("data-live-block-crdt", "active");

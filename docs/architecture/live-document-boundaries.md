@@ -19,9 +19,19 @@ An absent or `hybrid` head still requires the locked, full-document comparison b
 
 Each window reads the head and blocks in one snapshot. Appends advance the history sequence and in-place changes advance the content revision. The Hub extracts text and card metadata from the stored payload even when mentions are suppressed. Version changes and provider expiry update document rows within the owning transaction. Legacy links honor the document surface and skip archived blocks.
 
+## Concurrent document saves
+
+Confirmed input updates the editor's Y.Doc. A socket can carry multiple edits and an append at once. The Hub captures a snapshot at FLUSH ingress before waiting for the previous transaction. The executable MoonBit `document_flush_plan` restricts the write set. An addressed edit changes one existing section. An append promotes only the empty-id tail. Older edit requests without a block ID cover the edited sections, and only an older request without a mode can include both. A stale request cannot write. A shared edit can acknowledge an already committed contribution at its original base only for the same draft generation and a covered scope.
+
+PostgreSQL commits the changes and replay receipt together under the actor-bound request digest and operation ID. A typed transaction refusal yields `flush_error` with `outcome: rejected` for that ID. A lost response or exception outside that boundary yields `unknown`, even if the error resembles a conflict. The sender alone receives the operation ID. Peers receive a versioned projection. The append receipt names the promoted block.
+
+Web owns one pending map per window, including while draining. Each operation can settle once. A newer projection may advance the readable revision independently of a late receipt. Only a matching operation can retire or fail the corresponding local change. A disconnect creates no new save. Reconnecting synchronizes Yjs after epoch validation and never reissues a FLUSH against a different draft. A timeout or session termination leaves outstanding results unconfirmed. Recovery restores text for review without sending commands.
+
+Deploy Hub first. Older v1 Web clients ignore the new failure tag and retain their individual deadlines. New Web clients treat old unscoped errors as diagnostics. Only session closure ends the connection, including when the Hub must reject a divergent replica. The new client cannot enforce section scope on an old Hub.
+
 ## Text selection and editing
 
-Flow document sockets recheck access on upgrade, heartbeat and revalidation. A denial stops editing (HTTP 403 or socket close 4003). If the lookup fails, the Hub refuses the upgrade with 503 or closes the socket with 1013. An established editor can reconnect with a new ticket and must verify the document epoch before replaying edits. Web distinguishes an expired login, a changed session, a read-only paragraph and a stale window from a document-wide refusal.
+Flow document sockets recheck access on upgrade, heartbeat and revalidation. A denial stops editing (HTTP 403 or socket close 4003). If the lookup fails, the Hub refuses the upgrade with 503 or closes the socket with 1013. An established editor can reconnect with a new ticket and must verify the document epoch before exchanging Yjs updates. Web distinguishes an expired login, a changed session, a read-only paragraph and a stale window from a document-wide refusal.
 
 The reader selects an ordered range of document text. Direction belongs to the two endpoints. The same selection can pass through multiple authors, storage boundaries and displayed excerpts. A Page placement contributes the visible text of its excerpt. Its controls and the Markdown token in the host have no character positions in that excerpt. An unchanged selection may survive list recycling, but changing a selected source invalidates a pending cut.
 

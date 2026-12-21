@@ -1301,7 +1301,7 @@ test("one authorized document socket backs two editable sections and a new parag
   }
 });
 
-test("DocumentWindow classifies Hub error notices as XMatrixApiError, resets stale windows on revision_conflict, and refuses to park promoted tail sections (XMATRIX-WEB-1T)", async () => {
+test("DocumentWindow isolates concurrent outcomes and refuses to park promoted tail sections (XMATRIX-WEB-1T)", async () => {
   const { documentViewFactory } = require("./channel-document-window.ts");
   const { XMatrixApiError } = require("../../lib/query/api-client.ts");
   const { describeError } = require("../../lib/user-facing-error.ts");
@@ -1322,6 +1322,7 @@ test("DocumentWindow classifies Hub error notices as XMatrixApiError, resets sta
       socketPath: "/ws/channels/c-err/document/session?scope=test",
     };
     const socket = createFakeSocket();
+    const reconnect = createFakeSocket();
     const server = buildDocumentServerDoc(["a", ""]);
     const acquire = documentViewFactory(async () => ticket);
     const tail = acquire({
@@ -1329,8 +1330,10 @@ test("DocumentWindow classifies Hub error notices as XMatrixApiError, resets sta
       blockId: "",
       token: "test",
       user: { name: "Alice", color: "red" },
-      createSocket: () => socket,
+      createSocket: () => socket.closed ? reconnect : socket,
     });
+    const edit = acquire({ channelId, blockId: "a", token: "test", user: { name: "Alice", color: "red" },
+      createSocket: () => socket });
     const events = [];
     tail.on((ev) => events.push(ev));
     try {
@@ -1339,14 +1342,83 @@ test("DocumentWindow classifies Hub error notices as XMatrixApiError, resets sta
       socket.open();
       socket.receiveBinary(encodeNotice({ ...ticket, type: "session", crdtEpoch: epoch }));
       exchangeServerSync(socket, server);
-      await run({ socket, server, tail, events });
+      await run({ socket, reconnect, ticket, server, tail, edit, events });
     } finally {
+      edit.destroy();
       tail.destroy();
       server.destroy();
     }
   };
 
-  // 1) revision_conflict rejects with XMatrixApiError(409) and immediately falls back the stale window
+  const readLastFlush = (socket) => {
+    const dec = decoding.createDecoder(socket.sent.at(-1));
+    assert.equal(decoding.readVarUint(dec), 3);
+    return parseChannelDocumentYjsFlushPayload(JSON.parse(decoding.readVarString(dec)));
+  };
+
+  for (const errorFirst of [true, false]) {
+    await withSyncedTail("concurrent", async ({ socket, tail, edit, events }) => {
+      const errors = [];
+      edit.on(event => { if (event.type === "error") errors.push(event.code); });
+      prosemirrorToYXmlFragment(markdownToPageDoc("draft"), edit.fragment);
+      assert.ok(edit.flush({ reason: "pause" }));
+      const a = readLastFlush(socket);
+      prosemirrorToYXmlFragment(markdownToPageDoc("second"), tail.fragment);
+      const pending = tail.append(false, "submit");
+      const b = readLastFlush(socket);
+      assert.notEqual(a.opId, b.opId);
+      prosemirrorToYXmlFragment(markdownToPageDoc("newer"), edit.fragment);
+      const fail = () => socket.receiveBinary(encodeNotice({ type: "flush_error", opId: a.opId,
+        outcome: "rejected", code: "commit_failed", message: "Rejected" }));
+      const succeed = () => socket.receiveBinary(encodeNotice({ type: "committed", opId: b.opId,
+        channelId: "c-err", contentRevision: 43, blocks: [{ blockId: "a", editable: true, entityVersion: 1 },
+          { blockId: "fresh", editable: true, entityVersion: 1 }], removedBlockIds: [],
+        updatedBlocks: [{ blockId: "fresh", body: "second", entityVersion: 1 }] }));
+      (errorFirst ? fail : succeed)();
+      assert.equal(edit.hasPendingFlush, !errorFirst);
+      assert.equal(tail.hasPendingFlush, errorFirst);
+      (errorFirst ? succeed : fail)();
+      fail();
+      succeed();
+      assert.equal((await pending).blockId, "fresh");
+      assert.deepEqual(errors, ["commit_failed"]);
+      assert.equal(events.filter(e => e.type === "committed").length, 1);
+      assert.equal(events.some(e => e.type === "error"), false);
+      assert.equal(edit.hasPendingFlush || tail.hasPendingFlush, false);
+      assert.equal(fragmentToMarkdown(edit.fragment), "newer");
+      assert.equal(fragmentToMarkdown(tail.fragment), "second");
+    });
+  }
+
+  await withSyncedTail("lost", async ({ socket, reconnect, ticket, server, tail, edit, events }) => {
+    prosemirrorToYXmlFragment(markdownToPageDoc("unsent"), tail.fragment);
+    const pending = tail.append(true, "submit");
+    const id = readLastFlush(socket).opId;
+    socket.receiveBinary(encodeNotice({ type: "error", code: "commit_failed", message: "legacy" }));
+    socket.receiveBinary(encodeNotice({ type: "flush_error", opId: "other", outcome: "rejected", code: "forbidden" }));
+    assert.equal(tail.hasPendingFlush, true);
+    socket.close(1013);
+    await new Promise(resolve => setTimeout(resolve, 700));
+    reconnect.open();
+    assert.equal(reconnect.sent.length, 0);
+    reconnect.receiveBinary(encodeNotice({ ...ticket, type: "session", crdtEpoch: "lost" }));
+    exchangeServerSync(reconnect, server);
+    assert.equal(tail.synced, true);
+    assert.equal(fragmentToMarkdown(tail.fragment), "unsent");
+    assert.equal(reconnect.sent.some(frame => frame[0] === CHANNEL_BLOCK_YJS_MSG_FLUSH), false);
+    assert.ok(edit.flush({ reason: "pause" }));
+    reconnect.receiveBinary(encodeNotice({ type: "flush_error", outcome: "unknown", opId: id, code: "revision_conflict" }));
+    await assert.rejects(pending, /not confirmed/);
+    assert.equal(edit.hasPendingFlush, true);
+    assert.equal(tail.hasPendingFlush, false);
+    reconnect.receiveBinary(encodeNotice({ type: "closed", reason: "forbidden" }));
+    assert.equal(edit.hasPendingFlush, false);
+    assert.equal(tail.synced, false);
+    assert.equal(events.filter(e => e.type === "error" && e.code === "document_unconfirmed").length, 1);
+    assert.equal(events.at(-1).reason, "forbidden");
+  });
+
+  // 1) revision_conflict rejects with XMatrixApiError(409) without terminating an otherwise healthy window
   await withSyncedTail("E1", async ({ socket, tail, events }) => {
     const pending = tail.append(true, "submit");
     const dec = decoding.createDecoder(socket.sent.at(-1));
@@ -1355,7 +1427,7 @@ test("DocumentWindow classifies Hub error notices as XMatrixApiError, resets sta
     assert.equal(parsed?.reason, "submit");
 
     socket.receiveBinary(encodeNotice({
-      type: "error",
+      type: "flush_error", opId: parsed.opId, outcome: "rejected",
       code: "revision_conflict",
       message: "Document revision changed since window was read.",
       contentRevision: 42,
@@ -1369,16 +1441,16 @@ test("DocumentWindow classifies Hub error notices as XMatrixApiError, resets sta
       assert.equal(described?.reference, "revision_conflict");
       return true;
     });
-    assert.equal(tail.fallback, true);
-    assert.equal(socket.closed, true);
-    assert.equal(events.some((e) => e.type === "fallback" && e.reason === "lineage_reset"), true);
+    assert.equal(tail.fallback, false);
+    assert.equal(socket.closed, false);
+    assert.equal(events.some(e => e.type === "error" && e.opId === parsed.opId), true);
   });
 
   // 2) Unknown/protocol error code (invalid_flush) stays a plain Error with .code attached
   await withSyncedTail("E2", async ({ socket, tail }) => {
     const pending = tail.append(false, "pause");
     socket.receiveBinary(encodeNotice({
-      type: "error",
+      type: "flush_error", opId: readLastFlush(socket).opId, outcome: "rejected",
       code: "invalid_flush",
       message: "Invalid document flush payload.",
     }));
@@ -1388,12 +1460,6 @@ test("DocumentWindow classifies Hub error notices as XMatrixApiError, resets sta
       return true;
     });
   });
-
-  const readLastFlush = (socket) => {
-    const dec = decoding.createDecoder(socket.sent.at(-1));
-    assert.equal(decoding.readVarUint(dec), 3);
-    return parseChannelDocumentYjsFlushPayload(JSON.parse(decoding.readVarString(dec)));
-  };
 
   const commitTailAppend = async ({ socket, server, tail, blockId, body, deferSync = false }) => {
     prosemirrorToYXmlFragment(markdownToPageDoc(body), tail.fragment);

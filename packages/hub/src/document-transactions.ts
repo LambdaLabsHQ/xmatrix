@@ -1,3 +1,4 @@
+import { DocumentFlushRejected } from "./document-flush-rejection";
 import {
   DetailedControlError,
   MessageAuthorityError,
@@ -950,7 +951,12 @@ async function runUnifiedTransactionCore(
           });
           return response;
         },
-      );
+      ).catch((error: unknown) => {
+        if (!input.session) throw error;
+        const rejection = normalizeTransactionError(error);
+        if (rejection.status >= 500) throw rejection;
+        throw new DocumentFlushRejected(rejection.code, rejection.message);
+      });
 
       if (txResponse.reused) return txResponse;
       if (effects.publishAppend) await effects.publishAppend();

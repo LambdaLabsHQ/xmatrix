@@ -42,6 +42,10 @@ App Store What's New. See [release notes](../release-updates.md#release-notes).
 
 ## Current behavior
 
+[Flow document saves](../architecture/live-document-boundaries.md#concurrent-document-saves)
+share a Y.Doc connection. Each edit or append has an operation ID. A lost
+receipt leaves recoverable text and does not authorize another write.
+
 Versioned Instance records retain runtime commands, capabilities, model and
 parameter catalogs, workspace and worktree-base presentation across persistence
 and every read path. The complete typed checkpoint and shared normalizer require
