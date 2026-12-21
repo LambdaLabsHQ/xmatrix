@@ -4,7 +4,7 @@ import { parseChannelMedia } from "@xmatrix/protocol";
 import { mediaPlace, documentFileReference, documentMediaUrl } from "./inline-attachments";
 import { DOCUMENT_EDITOR_PLACEHOLDER_CLASS } from "@/components/document/document-layout-contract";
 import { LIVE_BLOCK_EDITOR_TYPOGRAPHY_CLASS } from "./live-block-view";
-import { RICH_MESSAGE_CLASS_NAME, TAIL_ATTACHMENT_ROW_CLASS_NAME } from "./row-frames";
+import { RICH_MESSAGE_CLASS_NAME, TAIL_ATTACHMENT_ROW_CLASS_NAME, TAIL_TOUCH_ATTACHMENT_CLASS_NAME } from "./row-frames";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject } from "react";
 import type { TaskCheckboxEdit } from "./task-checkbox-edit";
 import { canUseRestingLiveBlockSurface, RestingLiveBlockSurface } from "./resting-live-block-surface";
@@ -1729,7 +1729,7 @@ function LiveBlockEditorActive(props: LiveBlockEditorProps) {
             "relative flex items-center gap-2 text-muted-foreground",
             TAIL_ATTACHMENT_ROW_CLASS_NAME,
             desktopCommand && "mt-2",
-            !desktopCommand && props.showAttachButton !== true && "md:hidden [@media(hover:none)]:flex",
+            !desktopCommand && props.showAttachButton !== true && TAIL_TOUCH_ATTACHMENT_CLASS_NAME,
           )}
         >
           {showAttachButton && (
@@ -1737,7 +1737,7 @@ function LiveBlockEditorActive(props: LiveBlockEditorProps) {
               ref={attachMenuRef}
               className={cn(
                 "relative flex items-center",
-                props.showAttachButton !== true && "md:hidden [@media(hover:none)]:flex",
+                props.showAttachButton !== true && TAIL_TOUCH_ATTACHMENT_CLASS_NAME,
               )}
             >
               <button

@@ -120,7 +120,7 @@ for (const { name, context } of [
 test.describe("first-message auto-summon (desktop)", () => {
   test.use(E2E_DESKTOP_CONTEXT);
 
-  test("a quiet pause sends the original prose once with launch enabled, even without a question mark", async ({
+  test("confirmed input sends the original prose immediately and once with launch enabled, even without a question mark", async ({
     page,
   }) => {
     await page.clock.install({ time: new Date(E2E_NOW) });
@@ -170,10 +170,7 @@ test.describe("first-message auto-summon (desktop)", () => {
     await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 5_000));
     await page.keyboard.insertText(firstMessage.body);
 
-    // Straddle the 450 ms quiet pause without depending on renderer speed.
-    await page.clock.runFor(400);
-    expect(await fixtureRequestBodies(page, "settle-post")).toHaveLength(0);
-    await page.clock.runFor(400);
+    // The request must reach the Hub with the browser clock still stopped.
     const firstPost = [expect.objectContaining({ body: firstMessage.body, launch: true })];
     await expect.poll(() => fixtureRequestBodies(page, "settle-post")).toEqual(firstPost);
 

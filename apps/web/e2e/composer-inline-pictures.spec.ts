@@ -32,7 +32,7 @@ async function pasteClipboardPng(composer: Locator, data: string, name: string) 
 async function openComposer(
   page: Page,
   history: Parameters<typeof openGeneralChannelWithHistory>[2] = [],
-  options?: { holdUploadIntent?: boolean; holdSend?: boolean },
+  options?: { holdUploadIntent?: boolean; holdSend?: boolean; firstBody?: string },
 ) {
   await openGeneralChannelWithHistory(page, E2E_CHANNEL, history);
   await fixtureRule(page, {
@@ -51,19 +51,26 @@ async function openComposer(
       responder: { kind: "deferred", status: 200, body: {} },
     });
   } else {
-    await fixtureJson(page, "picture-send", `**/channels/${E2E_CHANNEL.id}/messages`, {}, { method: "POST" });
+    const path = `**/channels/${E2E_CHANNEL.id}/messages`;
+    const message = { messageId: "picture-block", channelId: E2E_CHANNEL.id, entityVersion: 1,
+      sequence: history.length + 1, sentAt: E2E_NOW, from: E2E_USER_SENDER, body: options?.firstBody };
+    await fixtureJson(page, "picture-send", path, { message }, { method: "POST" });
+    await fixtureJson(page, "picture-bind", `${path}/picture-block/attachments`, {}, { method: "POST" });
+    await fixtureRule(page, { id: "picture-edit", pattern: `${path}/picture-block`, method: "PATCH",
+      responder: { kind: "messageEdit", message: { ...message, entityVersion: 2 } } });
   }
   if (history.length > 0) {
     await page.locator(".app-message-timeline [data-testid='document-tail-trigger']").click();
   }
-  return page.locator('[data-live-block-editor="insert"]').first();
+  return page.getByTestId("document-tail-slot").locator("[data-live-block-editor]").first();
 }
 
 // Pictures uploaded in the borderless editor embed inline and send with their attachments.
 test("attaching pictures inserts inline references and sends attachments cleanly", async ({ page }) => {
-  const composer = await openComposer(page);
+  const composer = await openComposer(page, [], { firstBody: "Before" });
   await composer.click();
-  await page.keyboard.type("Before ");
+  await page.keyboard.insertText("Before ");
+  await expect(composer).toHaveAttribute("data-live-block-id", "picture-block");
   const input = page.locator('input[type="file"]').first();
   const files = [png("red.png", RED), png("blue.png", BLUE)];
   await input.setInputFiles(files);
@@ -74,9 +81,12 @@ test("attaching pictures inserts inline references and sends attachments cleanly
   await expect(composer).not.toContainText("attachment:");
   await expect(page.getByTestId("live-block-attachments")).toHaveCount(0);
   await composer.press("ControlOrMeta+Enter");
-  await expect.poll(async () => (await fixtureRequestBodies(page, "picture-send")).length).toBe(1);
-  const sent = (await fixtureRequestBodies(page, "picture-send"))[0] as {
-    body: string;
+  expect(await fixtureRequestBodies(page, "picture-send")).toEqual([expect.objectContaining({ body: "Before" })]);
+  await expect.poll(() => fixtureRequestBodies(page, "picture-edit")).toEqual([expect.objectContaining({ baseBody: "Before" })]);
+  const body = String((await fixtureRequestBodies(page, "picture-edit"))[0]!.body);
+  const bindings = await fixtureRequestBodies(page, "picture-bind");
+  expect(bindings).toHaveLength(1);
+  const sent = bindings[0] as {
     attachments: Array<{ attachmentId: string; name: string }>;
   };
   const pictures = files.map(({ name, buffer }) => ({ name, ...channelMediaFixture(name, buffer) }));
@@ -85,14 +95,16 @@ test("attaching pictures inserts inline references and sends attachments cleanly
   // Adjacent pictures retain their order and refer to the bound content, never draft IDs.
   const ids = sent.attachments.map(item => item.attachmentId);
   expect(new Set(ids).size).toBe(2);
-  expect(sent.body.replace(/[ \t]+\n/u, "\n")).toBe(`Before\n\n${pictures.map(item => item.markdown).join("")}`);
-  for (const id of ids) expect(sent.body).not.toContain(id);
+  expect(body.replace(/[ \t]+\n/u, "\n")).toBe(`Before\n\n${pictures.map(item => item.markdown).join("")}`);
+  for (const id of ids) expect(body).not.toContain(id);
 });
 
 test("two videos keep their order and words typed while both uploads are in flight", async ({ page }) => {
-  const composer = await openComposer(page, [], { holdUploadIntent: true });
   const landscape = videoFixture({ width: 1920, height: 1080 });
   const portrait = videoFixture({ width: 1080, height: 1920 });
+  const words = "Keep the opening and trim the second clip.";
+  const expected = `${channelMediaFixture("portrait.webm", portrait).markdown}${channelMediaFixture("landscape.webm", landscape).markdown}\n\n${words}`;
+  const composer = await openComposer(page, [], { holdUploadIntent: true, firstBody: expected });
   // Finish the second selection first, even if preparing its bytes takes longer.
   await fixtureRule(page, {
     id: "portrait-intent",
@@ -106,7 +118,6 @@ test("two videos keep their order and words typed while both uploads are in flig
     { name: "landscape.webm", mimeType: "video/webm", buffer: landscape },
   ]);
   await expect(composer.getByTestId("live-block-upload-placeholder")).toHaveCount(2);
-  const words = "Keep the opening and trim the second clip.";
   await page.keyboard.type(words);
   await expect(composer).toContainText(words);
   await releaseFixture(page, "picture-intent");
@@ -117,7 +128,7 @@ test("two videos keep their order and words typed while both uploads are in flig
   await expect(composer).toContainText(words);
   await composer.press("ControlOrMeta+Enter");
   await expect.poll(() => fixtureRequestBodies(page, "picture-send")).toEqual([expect.objectContaining({
-    body: `${channelMediaFixture("portrait.webm", portrait).markdown}${channelMediaFixture("landscape.webm", landscape).markdown}\n\n${words}`,
+    body: expected,
     attachments: [
       expect.objectContaining({ name: "portrait.webm", mimeType: "video/webm" }),
       expect.objectContaining({ name: "landscape.webm", mimeType: "video/webm" }),
@@ -189,21 +200,21 @@ test("a picture on a huge message stays one attachment in plain text", async ({ 
 
 // The borderless editor must not turn an example in code into a picture attachment.
 test("attachment examples in literal Markdown remain text through editing and sending", async ({ page }) => {
-  const composer = await openComposer(page);
+  const composer = await openComposer(page, [], { firstBody: "`" });
   await composer.click();
   await page.keyboard.type("```md ");
   await page.keyboard.type("![example.png](attachment:1)");
   await expect(composer).toContainText("![example.png](attachment:1)");
   await composer.press("ControlOrMeta+Enter");
-  await expect.poll(() => fixtureRequestBodies(page, "picture-send")).toEqual([
-    expect.objectContaining({ body: expect.stringContaining("![example.png](attachment:1)") }),
-  ]);
-  const [sent] = await fixtureRequestBodies(page, "picture-send") as { attachments?: unknown[] }[];
-  expect(sent!.attachments ?? []).toEqual([]);
+  await expect.poll(async () => (await fixtureRequestBodies(page, "picture-edit")).at(-1)?.body)
+    .toContain("![example.png](attachment:1)");
+  for (const edit of await fixtureRequestBodies(page, "picture-edit")) expect(edit.attachments ?? []).toEqual([]);
 });
 
 test("pasting a clipboard image via DataTransfer.items (with empty files) uploads, previews, and sends in LiveBlockEditor", async ({ page }) => {
-  const composer = await openComposer(page);
+  const composer = await openComposer(page, [], {
+    firstBody: channelMediaFixture("clipboard-shot.png", Buffer.from(RED, "base64")).markdown,
+  });
   await composer.click();
   await pasteClipboardPng(composer, RED, "clipboard-shot.png");
   await expect(composer.getByTestId("live-block-inline-image")).toHaveCount(1);
@@ -218,9 +229,10 @@ test("pasting a clipboard image via DataTransfer.items (with empty files) upload
 });
 
 test("attaching a video in LiveBlockEditor renders an inline document video node and sends it", async ({ page }) => {
-  const composer = await openComposer(page);
+  const composer = await openComposer(page, [], { firstBody: "Demo clip" });
   await composer.click();
-  await page.keyboard.type("Demo clip");
+  await page.keyboard.insertText("Demo clip");
+  await expect(composer).toHaveAttribute("data-live-block-id", "picture-block");
   const input = page.locator('input[type="file"]').first();
   const buffer = Buffer.from("00000018667479706d703432", "hex");
   await input.setInputFiles({ name: "demo.mp4", mimeType: "video/mp4", buffer });
@@ -229,14 +241,17 @@ test("attaching a video in LiveBlockEditor renders an inline document video node
   await expect(preview.locator("video")).toHaveAttribute("src", /^blob:/u);
   await expect(page.getByTestId("live-block-attachments")).toHaveCount(0);
   await expect(page.getByTestId("live-block-send-button")).toHaveCount(0);
-  await expect.poll(() => fixtureRequestBodies(page, "picture-send"), { timeout: 6_000 }).toEqual([expect.objectContaining({
-    body: `Demo clip\n\n${channelMediaFixture("demo.mp4", buffer).markdown}`,
+  expect(await fixtureRequestBodies(page, "picture-send")).toEqual([expect.objectContaining({ body: "Demo clip" })]);
+  await expect.poll(() => fixtureRequestBodies(page, "picture-edit"), { timeout: 6_000 }).toEqual([expect.objectContaining({
+    baseBody: "Demo clip", body: `Demo clip\n\n${channelMediaFixture("demo.mp4", buffer).markdown}`,
+  })]);
+  expect(await fixtureRequestBodies(page, "picture-bind")).toEqual([expect.objectContaining({
     attachments: [expect.objectContaining({ name: "demo.mp4", mimeType: "video/mp4" })],
   })]);
 });
 
 test("video upload shows an inline placeholder with live progress immediately and keeps typing below", async ({ page }) => {
-  const composer = await openComposer(page, [], { holdUploadIntent: true });
+  const composer = await openComposer(page, [], { holdUploadIntent: true, holdSend: true });
   const input = page.locator('input[type="file"]').first();
   await input.setInputFiles({ name: "in-flight.mp4", mimeType: "video/mp4", buffer: Buffer.from("00000018667479706d703432", "hex") });
 
@@ -260,7 +275,7 @@ test("video upload shows an inline placeholder with live progress immediately an
 });
 
 test("pasting an image into a new channel leaves a typing line below the placeholder", async ({ page }) => {
-  const composer = await openComposer(page, [], { holdUploadIntent: true });
+  const composer = await openComposer(page, [], { holdUploadIntent: true, holdSend: true });
   await composer.click();
   await pasteClipboardPng(composer, RED, "shot.png");
   await expect(composer.getByTestId("live-block-inline-image")).toHaveCount(1);

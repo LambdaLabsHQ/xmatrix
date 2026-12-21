@@ -343,6 +343,22 @@ test("createLiveBlockWriteLoop invokes onIdle for synchronous commits and recove
   failingLoop.stop();
 });
 
+test("automatic first saves persist media without launching until the first caption character", () => {
+  const photo = `![look.png](xmatrix:channel-media/${"a".repeat(64)}.png)`;
+  const plan = (rawMd, overrides = {}) => planLiveBlockCommit(basePlanInput({
+    mode: "insert", rawMd, baselineMarkdown: "", landedMarkdown: "", isZeroAgentChannel: true,
+    totalAttachmentCount: 1, pendingAttachmentCount: 1, ...overrides,
+  }));
+  for (const md of ["", photo, photo + "\n\n" + photo]) {
+    const result = plan(md);
+    assert.equal(result.kind, "commit");
+    assert.equal(result.suppressAutoSummon, true);
+  }
+  assert.equal(plan(photo + "\n\n查").suppressAutoSummon, false);
+  assert.equal(plan(photo, { isZeroAgentChannel: false }).suppressAutoSummon, false);
+  assert.equal(plan(photo, { reason: "shortcut" }).suppressAutoSummon, false);
+});
+
 test("first input and subsequent edits notify once without a second settle write", () => {
   for (const rawMd of ["帮", "查一下 @antigravity:37", "Why?", "> 原文\n\n答"]) {
     for (const mode of ["insert", "edit"]) {
