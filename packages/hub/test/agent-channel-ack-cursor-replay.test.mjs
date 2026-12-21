@@ -583,12 +583,12 @@ test("multi-recipient directed edits preserve the first recipient's undelivered 
     type: "join_channel", channelId: CHANNEL_ID, historyLimit: 0, afterSequence: 2,
     editedAfter: "2026-12-14T15:00:35.000Z", snapshotFromSequence: 1, afterContentRevision: 1,
   };
-  const runBatch = async (session, currentBody, entityVersion, notifyingEdits, extraReq = {}) => {
+  const runBatch = async (session, currentBody, entityVersion, notifyingEdits, extraReq = {}, editor) => {
     const history = new AgentChannelHistory({
       read: async () => ({ messages: [], headSequence: 2, ackedSequence: 0, contentRevision: 5 }),
       readEditedSince: async () => ({
         entries: [{
-          message: { ...humanEditedBlock("m-multi", 1, currentBody, editedAt), entityVersion },
+          message: { ...humanEditedBlock("m-multi", 1, currentBody, editedAt), ...(editor ? { editedBy: editor } : {}), entityVersion },
           notifyAgentsMaxVersion: notifyingEdits.at(-1)?.version ?? null,
           notifyMentionScope: notifyingEdits.at(-1)?.mentionScope ?? null,
           notifyingEdits,
@@ -667,10 +667,12 @@ test("multi-recipient directed edits preserve the first recipient's undelivered 
     { ...successive[0], editedBy: { kind: "user", userId: "user-1" } },
     { ...successive[1], editedBy: { kind: "user", userId: "user-2", name: "Alice" } },
   ];
-  const legacyBatch = await runBatch(antigravitySession(), "continue.", 3, legacyEditors);
+  const legacyBatch = await runBatch(antigravitySession(), "continue.", 3, legacyEditors, {}, {
+    kind: "user", id: "user-2", name: "Alice",
+  });
   const legacyUpdated = legacyBatch.filter((f) => f.type === "channel_message_updated");
   const legacyReceived = legacyBatch.filter((f) => f.type === "channel_message_received");
-  assert.equal(legacyUpdated[0].message.editedBy.label, "Daniel");
+  assert.deepEqual(legacyUpdated.map(f => f.message.editedBy.label), ["Daniel", "Alice"]);
   assert.deepEqual(legacyReceived.map((f) => [f.wakeEntityVersion ?? f.message.entityVersion, f.message.editedBy.label]), [[2, "Daniel"], [3, "Alice"]]);
 
   const appendEdits = [

@@ -505,8 +505,10 @@ export class AgentChannelHistory implements AgentChannelHistoryPort {
     };
     const frames: AgentInstanceServerMessage[] = [];
     for (const entry of entries) {
-      const message = channelMessage(entry.message);
-      if (!message || !message.editedAt) continue;
+      const current = channelMessage(entry.message);
+      if (!current || !current.editedAt) continue;
+      const editor = normalizeCatchupEditedBy(current.editedBy, current);
+      const message = { ...current, editedAt: current.editedAt, ...(editor ? { editedBy: editor } : {}) };
       if (message.sequence !== undefined && message.sequence > effectiveAfter) continue;
 
       const currentVersion = typeof message.entityVersion === "number" &&
