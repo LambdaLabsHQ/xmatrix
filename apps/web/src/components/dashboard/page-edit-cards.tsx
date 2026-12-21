@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { readBundledPageEdits } from "./channel-open-bundle-cache";
+import { readBundledPageEditsEntry } from "./channel-open-bundle-cache";
 import { ArrowUpRight, ChevronDown } from "lucide-react";
 import { memoryTransclusionRenderMode, type ChannelFrameDependency } from "@xmatrix/core-mbt";
 import { pageRichDiffBlocks, type PageMessageEdit, type PageRichDiffEntry } from "@xmatrix/protocol";
@@ -53,7 +53,7 @@ export function useMessagePageEdits(channelId: string | null, token: string | nu
   const expectedRevision = windowContentRevision ?? undefined;
   const visitKey = `${user?.id ?? "anonymous"}:${channelId ?? ""}:${visitId ?? ""}`;
   const confirmedEditsRef = useRef<ConfirmedPageEditsSnapshot | undefined>(undefined);
-  const bundled = readBundledPageEdits(queryClient, user?.id, channelId, messageIds, expectedRevision);
+  const bundled = readBundledPageEditsEntry(queryClient, user?.id, channelId, messageIds, expectedRevision);
   const queryKey = pageEditsQueryKey(user?.id ?? "anonymous", channelId ?? "", expectedRevision, messageIds);
   const widerScope = !bundled && user?.id && channelId && token
     ? initialPageEditsFromWiderScope(queryClient, user.id, channelId, expectedRevision, messageIds)
@@ -64,7 +64,12 @@ export function useMessagePageEdits(channelId: string | null, token: string | nu
     retry: retryPageEdits,
     staleTime: PAGE_EDITS_STALE_MS,
     ...(expectedRevision !== undefined ? flowLayoutRetention : {}),
-    ...(bundled ? { initialData: bundled, initialDataUpdatedAt: Date.now() } : widerScope),
+    ...(bundled
+      ? {
+          initialData: { edits: bundled.edits, contentRevision: bundled.contentRevision },
+          initialDataUpdatedAt: bundled.receivedAt,
+        }
+      : widerScope),
     placeholderData: (previous) => {
       const held = heldPageMessageEdits(previous, messageIds);
       return held ? { ...held, contentRevision: previous?.contentRevision ?? null } : undefined;
@@ -73,7 +78,14 @@ export function useMessagePageEdits(channelId: string | null, token: string | nu
       const result = await fetchVersionedMessagePageEdits({
         expectedRevision,
         signal,
-        readBundled: () => readBundledPageEdits(queryClient, user?.id, channelId, messageIds, expectedRevision),
+        // Only short-circuit a background revalidation when a genuinely fresh bundle arrived;
+        // a >60s versioned bundle already painted Frame 0 via `initialData` and must revalidate via HTTP.
+        readBundled: () => {
+          const fresh = readBundledPageEditsEntry(queryClient, user?.id, channelId, messageIds, expectedRevision);
+          return fresh && Date.now() - fresh.receivedAt < PAGE_EDITS_STALE_MS
+            ? { edits: fresh.edits, contentRevision: fresh.contentRevision }
+            : undefined;
+        },
         fetchHttp: () => readMessagePageEdits(channelId!, messageIds, token!, signal),
       });
       signal.throwIfAborted();
