@@ -111,6 +111,7 @@ test("Phase 2 character-range document comment payloads and requests validate fa
     replies: [
       {
         id: "rep-1",
+        authorInstanceId: "instance-42",
         body: "Done!",
         authorLabel: "antigravity:1",
         authorKind: "agent",
@@ -121,6 +122,7 @@ test("Phase 2 character-range document comment payloads and requests validate fa
   assert.equal(payload?.charStart, 5);
   assert.equal(payload?.charEnd, 15);
   assert.equal(payload?.replies.length, 1);
+  assert.equal(payload.replies[0].authorInstanceId, "instance-42");
   assert.equal(parseChannelDocumentCommentPayload({ charStart: 10, charEnd: 5, quote: "x", body: "y", status: "open", authorLabel: "A", createdAt: "t" }), undefined);
 
   assert.deepEqual(

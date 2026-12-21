@@ -898,7 +898,7 @@ export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): voi
       existing.payload,
       updateReq,
       authorLabel,
-      actor.principal.kind,
+      actor,
       now,
     );
 

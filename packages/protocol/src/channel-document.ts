@@ -100,12 +100,18 @@ export interface DocumentCommentUpload {
   readonly name: string;
 }
 
-export interface ChannelDocumentCommentReply {
+/** Stable face references from the Hub. Older entries may have only a label. */
+interface CommentAuthor {
+  readonly authorLabel: string;
+  readonly authorKind: "user" | "agent";
+  readonly authorInstanceId?: string;
+}
+
+export interface ChannelDocumentCommentReply extends CommentAuthor {
+  readonly authorUserId?: string;
   readonly attachments?: readonly ChannelAttachment[];
   readonly id: string;
   readonly body: string;
-  readonly authorLabel: string;
-  readonly authorKind: "user" | "agent";
   readonly createdAt: string;
 }
 
@@ -128,13 +134,11 @@ export interface CrossSourceCommentSpan {
   };
 }
 
-interface ChannelDocumentCommentFields {
+interface ChannelDocumentCommentFields extends CommentAuthor {
   readonly attachments?: readonly ChannelAttachment[];
   readonly quote: string;
   readonly body: string;
   readonly status: ChannelDocumentCommentStatus;
-  readonly authorLabel: string;
-  readonly authorKind: "user" | "agent";
   readonly createdAt: string;
   readonly resolvedAt?: string;
   readonly resolvedBy?: string;
@@ -154,6 +158,7 @@ export interface ChannelDocumentCommentPayload extends ChannelDocumentCommentFie
 }
 
 export interface ChannelDocumentCommentView extends ChannelDocumentCommentFields {
+  readonly authorUserId?: string;
   /** When true use block endpoints only. docStart/docEnd are not valid in this window. */
   readonly outsideWindow?: boolean;
   readonly version?: number;
@@ -720,8 +725,10 @@ function parseAttachmentRestoreEntry(raw: unknown): DocumentAttachmentRestoreEnt
   return { blockId, id, objectKey, contentHash, size, mimeType, name, ...(slot ? { slot } : {}) };
 }
 
-function parseCommentAuthorKind(raw: unknown): "user" | "agent" {
-  return raw === "agent" ? "agent" : "user";
+function parseCommentAuthor(raw: Record<string, unknown>, authorLabel: string): CommentAuthor {
+  if (raw.authorKind !== "agent") return { authorKind: "user", authorLabel };
+  const authorInstanceId = parseNullableId(raw.authorInstanceId);
+  return { authorKind: "agent", authorLabel, ...(authorInstanceId ? { authorInstanceId } : {}) };
 }
 
 function parseCommentReply(raw: unknown): ChannelDocumentCommentReply | undefined {
@@ -731,11 +738,12 @@ function parseCommentReply(raw: unknown): ChannelDocumentCommentReply | undefine
   const authorLabel = parseBoundedText(raw.authorLabel, 160);
   const createdAt = parseBoundedText(raw.createdAt, 64);
   if (!id || !body || !authorLabel || !createdAt) return undefined;
+  const authorUserId = raw.authorKind === "user" && parseNullableId(raw.authorUserId);
   return {
     id,
     body,
-    authorLabel,
-    authorKind: parseCommentAuthorKind(raw.authorKind),
+    ...parseCommentAuthor(raw, authorLabel),
+    ...(authorUserId ? { authorUserId } : {}),
     createdAt,
   };
 }
@@ -784,8 +792,7 @@ export function parseChannelDocumentCommentPayload(raw: unknown): ChannelDocumen
     quote,
     body,
     status,
-    authorLabel,
-    authorKind: parseCommentAuthorKind(raw.authorKind),
+    ...parseCommentAuthor(raw, authorLabel),
     createdAt,
     ...(resolvedAt ? { resolvedAt } : {}),
     ...(resolvedBy ? { resolvedBy } : {}),
