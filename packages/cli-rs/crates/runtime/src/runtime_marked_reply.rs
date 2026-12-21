@@ -153,9 +153,27 @@ enum Job {
 }
 
 static QUEUE: LazyLock<Mutex<Option<mpsc::UnboundedSender<Job>>>> = LazyLock::new(Default::default);
-/// The Channel whose turn is running, and the execution a final reply in it
-/// ends: what the turn's prompt names as its execution reference.
-static ACTIVE_TURN: Mutex<Option<(String, TurnWrites)>> = Mutex::new(None);
+
+/// The Channel and execution named by the current Run's prompt.
+type ActiveTurn = Option<(String, TurnWrites)>;
+
+fn with_active_turn<R>(access: impl FnOnce(&mut ActiveTurn) -> R) -> R {
+    #[cfg(not(test))]
+    {
+        static ACTIVE_TURN: Mutex<ActiveTurn> = Mutex::new(None);
+        access(&mut ACTIVE_TURN.lock_unpoisoned())
+    }
+    #[cfg(test)]
+    {
+        // Each libtest thread runs an independent CLI fixture. Current-thread
+        // Tokio tests share its slot with their tasks. A different fixture's
+        // tracker can persist or finish a turn during any HTTP await here.
+        thread_local! {
+            static ACTIVE_TURN: Mutex<ActiveTurn> = const { Mutex::new(None) };
+        }
+        ACTIVE_TURN.with(|turn| access(&mut turn.lock_unpoisoned()))
+    }
+}
 
 /// Bounded memory of execution references that already received a turn-end
 /// unmarked-reply recovery notice so a silent turn can never loop.
@@ -569,23 +587,26 @@ fn resolve_control_refs(
 
 /// The Run's execution changed. `reference`: the Channel it answers, and its id.
 pub(crate) fn set_final_reference(reference: Option<(String, String)>) {
-    let mut active = locked(&ACTIVE_TURN);
-    if let Some((channel, execution)) = reference {
-        if active.as_ref().is_some_and(|(id, turn)| {
-            *id == channel && turn.execution_id.as_ref() == Some(&execution)
-        }) {
-            return;
+    with_active_turn(|active| {
+        if let Some((channel, execution)) = reference {
+            if active.as_ref().is_some_and(|(id, turn)| {
+                *id == channel && turn.execution_id.as_ref() == Some(&execution)
+            }) {
+                return;
+            }
+            *active = Some((channel, TurnWrites { execution_id: Some(execution), ..Default::default() }));
+        } else {
+            *active = None;
         }
-        *active = Some((channel, TurnWrites { execution_id: Some(execution), ..Default::default() }));
-    } else {
-        *active = None;
-    }
+    });
 }
 
 pub(crate) fn active_turn(channel_id: &str) -> Option<TurnWrites> {
-    locked(&ACTIVE_TURN).as_ref()
-        .filter(|(channel, _)| channel == channel_id)
-        .map(|(_, turn)| turn.clone())
+    with_active_turn(|active| {
+        active.as_ref()
+            .filter(|(channel, _)| channel == channel_id)
+            .map(|(_, turn)| turn.clone())
+    })
 }
 
 fn final_reference(channel_id: &str) -> Option<String> {
@@ -1875,12 +1896,27 @@ mod tests {
         }
     }
 
-    static TEST_FINAL_REF_LOCK: LazyLock<tokio::sync::Mutex<()>> =
-        LazyLock::new(|| tokio::sync::Mutex::new(()));
+    #[tokio::test]
+    async fn independent_runtime_fixtures_cannot_clear_a_pending_reply() {
+        let channel = "pending-progress";
+        set_final_reference(Some((channel.into(), "original".into())));
+        let turn = active_turn(channel).unwrap();
+        turn.stage("draft", "target", None);
+
+        std::thread::spawn(|| {
+            let tracker = crate::AgentRuntimeStateTracker::new("other-fixture");
+            let mut other = tracker.begin_turn(Some("other-channel"), None);
+            other.finish_as("completed");
+        }).join().unwrap();
+
+        let pending = tokio::spawn(async move { active_turn(channel) }).await.unwrap();
+        assert_eq!(pending, Some(turn));
+        assert_eq!(resolve_known_block_id(channel, SELF_BLOCK_REF).as_deref(), Some("target"));
+        set_final_reference(None);
+    }
 
     #[tokio::test]
     async fn progress_coalescing_excludes_targeted_and_mention_replies_and_suppresses_live_bubble() {
-        let _guard = TEST_FINAL_REF_LOCK.lock().await;
         let channel = "coalesce-eligibility-channel";
         let exec_id = "11111111-1111-4111-8111-111111111111";
         set_final_reference(Some((channel.into(), exec_id.into())));
@@ -2196,7 +2232,6 @@ mod tests {
 
     #[tokio::test]
     async fn progress_replies_append_in_place_and_skip_mentions_and_final() {
-        let _guard = TEST_FINAL_REF_LOCK.lock().await;
         let channel = "99999999-9999-4999-8999-999999999999";
         let exec_id = "33333333-3333-4333-8333-333333333333";
         let (relay, recorded, server) = spawn_mock_document_hub(4, channel, None).await;
@@ -2248,7 +2283,6 @@ mod tests {
 
     #[tokio::test]
     async fn progress_lost_http_target_creates_only_the_new_segment_then_resumes() {
-        let _guard = TEST_FINAL_REF_LOCK.lock().await;
         let channel = "99999999-9999-4999-8999-999999999991";
         let (relay, requests, server) = spawn_mock_document_hub(4, channel, Some(1)).await;
         let agent = mock_serialized_agent("lost-progress:1");
@@ -2274,7 +2308,6 @@ mod tests {
 
     #[tokio::test]
     async fn progress_overflow_opens_one_new_block_and_continues_appending_to_it() {
-        let _guard = TEST_FINAL_REF_LOCK.lock().await;
         let channel = "88888888-8888-4888-8888-888888888888";
         let exec_id = "44444444-4444-4444-8444-444444444444";
         let (relay, recorded, server) = spawn_mock_document_hub(3, channel, None).await;
@@ -2302,7 +2335,6 @@ mod tests {
 
     #[tokio::test]
     async fn unmarked_turn_recovery_notifies_at_most_once_per_execution() {
-        let _guard = TEST_FINAL_REF_LOCK.lock().await;
         let channel = "77777777-7777-4777-8777-777777777777";
         let exec_id = "55555555-5555-4555-8555-555555555555";
         let mut client = AgentInstanceConnectionClient::new(
@@ -2346,7 +2378,6 @@ mod tests {
 
     #[tokio::test]
     async fn non_final_turn_recovery_notifies_at_most_once_per_execution_and_names_self_block() {
-        let _guard = TEST_FINAL_REF_LOCK.lock().await;
         let channel = "77777777-7777-4777-8777-777777777778";
         let exec_id = "55555555-5555-4555-8555-555555555556";
         let mut client = AgentInstanceConnectionClient::new(
@@ -2521,7 +2552,6 @@ Summary: new
 
     #[tokio::test]
     async fn self_block_ref_tracks_active_execution_and_resets_across_turns() {
-        let _guard = TEST_FINAL_REF_LOCK.lock().await;
         let channel = "chan-self-ref-test";
         set_final_reference(Some((channel.into(), "exec-1".into())));
 
