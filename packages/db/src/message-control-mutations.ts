@@ -409,6 +409,10 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
     }
     const senderId = bounded(input.senderId, "senderId");
     const messageKind = bounded(input.messageKind, "messageKind", 128);
+    // A replay may repair launch scheduling but must never steer a live voice turn twice.
+    const replayResult = (receipt: Record<string, unknown>) =>
+      messageKind === CHANNEL_QUIET_MESSAGE_KIND && senderKind === "user"
+        ? { ...receipt, reused: true } : receipt;
     const billableMessage = isBillableMessage(senderKind, messageKind);
     const sentAt = timestamp(input.sentAt, "sentAt");
     const requestDigest = digest(input.requestDigest, "requestDigest");
@@ -548,9 +552,7 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
             "idempotency_result_missing", 500, "Stored command result is unavailable",
           );
           if (dingtalkEffect) await finishDingTalkEffect(transaction,dingtalkEffect);
-          // A retried voice dispatch may repair launch scheduling but must never re-steer a live turn.
-          return messageKind === CHANNEL_QUIET_MESSAGE_KIND && senderKind === "user"
-            ? { ...preflight.result_json, reused: true } : preflight.result_json;
+          return replayResult(preflight.result_json);
         }
         requireAuthorizedChannel(preflight.channel_authorized, messageCapabilityError);
         if (!preflight.channel_id || !preflight.channel_mode) throw new MessageAuthorityError(
@@ -1133,6 +1135,15 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
           left < right ? -1 : left > right ? 1 : 0).map(([subject_id, kind]) => ({ subject_id, kind })),
         principal.kind === "user" ? principal.id : undefined);
       return { ...published, liveRouting };
+    }).catch(async (error: unknown) => {
+      if (!(error instanceof MessageAuthorityError) || error.code !== "message_exists") throw error;
+      // A competing append can commit while preflight waits for the Channel lock.
+      // Its receipt is invisible to that snapshot. Roll back all losing writes
+      // before checking the exact command and digest in a fresh transaction.
+      const receipt = await this.reconcileAppend({ requestId, spaceId, commandId, requestDigest },
+        dingtalkEffect ? { authority: dingtalkEffect, bodyHash } : undefined);
+      if (!receipt) throw error;
+      return replayResult(receipt);
     });
   }
 
@@ -1156,7 +1167,7 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
       const replay = await mutationReplay(transaction, {
         spaceId, commandId, commandKind: "message-append", requestDigest,
       }, "message_append_reconcile_v1");
-      if (dingtalkEffect) await finishDingTalkEffect(transaction,dingtalkEffect.authority);
+      if (replay && dingtalkEffect) await finishDingTalkEffect(transaction,dingtalkEffect.authority);
       return replay;
     });
   }
