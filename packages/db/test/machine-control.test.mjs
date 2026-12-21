@@ -1127,14 +1127,15 @@ test("Connect keeps only a validated cached harness inventory in metadata", asyn
   assert.equal(invalid.xmatrixDaemonVersion, "0.16.600");
 });
 
-test("Connect preserves existing validated harness inventory and machine resources when omitted or older", async () => {
+test("Connect preserves existing validated harness inventory and machine resources when omitted, equal, or older", async () => {
   const existingAt = new Date(Date.now() - 2_000).toISOString();
+  const foldedObservedAt = new Date(Date.now() - 1_000).toISOString();
   const olderAt = new Date(Date.now() - 60_000).toISOString();
   const newerAt = new Date(Date.now() - 500).toISOString();
   const existingHarnesses = {
     schemaVersion: 1,
     capturedAt: existingAt,
-    items: [{ id: "codex", installed: true, version: "0.175.0", probeStatus: "ok", login: "signed_in" }],
+    items: [{ id: "codex", installed: true, version: "0.175.0", probeStatus: "ok", login: "signed_in", observedAt: foldedObservedAt }],
   };
   const existingResources = { observedAt: existingAt, connectionEpoch: 1 };
   const storedDaemon = {
@@ -1151,6 +1152,12 @@ test("Connect preserves existing validated harness inventory and machine resourc
     harnesses: { schemaVersion: 1, capturedAt: olderAt, items: [{ id: "codex", installed: false, probeStatus: "missing" }] },
   }, 2);
   assert.deepEqual(stale.harnesses, existingHarnesses);
+
+  const sameCaptureReplay = await connectMetadataWithStoredDaemon(storedDaemon, {
+    xmatrixDaemonVersion: "5.0.1-beta.3",
+    harnesses: { schemaVersion: 1, capturedAt: existingAt, items: [{ id: "codex", installed: false, probeStatus: "missing" }] },
+  }, 2);
+  assert.deepEqual(sameCaptureReplay.harnesses, existingHarnesses);
 
   const malformed = await connectMetadataWithStoredDaemon(storedDaemon, {
     xmatrixDaemonVersion: "5.0.1-beta.3",

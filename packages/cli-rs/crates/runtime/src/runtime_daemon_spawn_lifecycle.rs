@@ -2255,17 +2255,34 @@ fn harness_launcher_preflight(
             path.to_string_lossy()
         );
     }
+    Err(CliError::Launch(format_harness_missing_message(
+        preset,
+        runtime,
+        cfg!(windows),
+    )))
+}
+
+fn format_harness_missing_message(
+    preset: &xmatrix_cli_agent::AgentPreset,
+    runtime: &str,
+    is_windows: bool,
+) -> String {
     let install = preset
         .install_hint
         .as_deref()
         .filter(|hint| !hint.trim().is_empty())
         .map(|hint| format!("Install it with `{hint}`"))
         .unwrap_or_else(|| "Install it".to_string());
-    Err(CliError::Launch(format!(
+    let path_hint = if is_windows {
+        "or add its folder to PATH"
+    } else {
+        "or link it into ~/.local/bin"
+    };
+    format!(
         "{HARNESS_MISSING}: {} (`{runtime}`) is not installed where xMatrix starts Agents on this machine. \
-         {install}, or link it into ~/.local/bin, then send the message again.",
+         {install}, {path_hint}, then send the message again.",
         preset.display_name
-    )))
+    )
 }
 
 fn clear_spawn_inherited_env(command: &mut std::process::Command) {
@@ -3013,7 +3030,7 @@ mod windows_working_directory_tests {
 
 #[cfg(test)]
 mod harness_launcher_preflight_tests {
-    use super::{HARNESS_MISSING, harness_launcher_preflight};
+    use super::{HARNESS_MISSING, format_harness_missing_message, harness_launcher_preflight};
 
     /// A launcher name no machine running these tests has installed.
     fn absent_preset() -> &'static xmatrix_cli_agent::AgentPreset {
@@ -3045,6 +3062,12 @@ mod harness_launcher_preflight_tests {
         assert!(refusal.starts_with(HARNESS_MISSING), "{refusal}");
         assert!(refusal.contains(&preset.display_name), "{refusal}");
         assert!(refusal.contains(preset.install_hint.as_deref().unwrap()), "{refusal}");
+        if cfg!(windows) {
+            assert!(!refusal.contains("~/.local/bin"), "{refusal}");
+            assert!(refusal.contains("PATH"), "{refusal}");
+        } else {
+            assert!(refusal.contains("~/.local/bin"), "{refusal}");
+        }
 
         // The same launcher on the Run's PATH starts.
         let suffix = if cfg!(windows) { ".cmd" } else { "" };
@@ -3102,6 +3125,30 @@ mod harness_launcher_preflight_tests {
             );
             assert!(refusal.contains("ZCode"), "{refusal}");
         }
+    }
+
+    #[test]
+    fn missing_launcher_message_uses_platform_specific_path_hint() {
+        let codex = xmatrix_cli_agent::agent_preset_by_id("codex").expect("codex preset");
+        let win_codex = format_harness_missing_message(codex, "codex", true);
+        assert!(win_codex.starts_with(HARNESS_MISSING), "{win_codex}");
+        assert!(!win_codex.contains("~/.local/bin"), "{win_codex}");
+        assert!(
+            win_codex.contains("Install it, or add its folder to PATH, then send the message again."),
+            "{win_codex}"
+        );
+
+        let unix_codex = format_harness_missing_message(codex, "codex", false);
+        assert!(
+            unix_codex.contains("Install it, or link it into ~/.local/bin, then send the message again."),
+            "{unix_codex}"
+        );
+
+        let opencode = xmatrix_cli_agent::agent_preset_by_id("opencode").expect("opencode preset");
+        let win_opencode = format_harness_missing_message(opencode, "opencode", true);
+        assert!(win_opencode.contains("Install it with `"), "{win_opencode}");
+        assert!(!win_opencode.contains("~/.local/bin"), "{win_opencode}");
+        assert!(win_opencode.contains("or add its folder to PATH"), "{win_opencode}");
     }
 
     #[test]
