@@ -912,6 +912,8 @@ export type ObservabilityEventType =
   | "channel_invocations_changed"
   /** A block-level evaluation trace (Proof Term) was created or folded in `data.block_evaluation_traces`. */
   | "channel_evaluation_trace_updated"
+  /** Invalidation only. Re-read with current Flow and embedded Page access. */
+  | "channel_document_comments_updated"
   | "channel_history_loaded"
   | "channel_history_replayed"
   | "client_network_sample"
