@@ -158,3 +158,9 @@ async function publishToChannelPeople(
   });
 }
 
+
+/** Private excerpts and even thread identities stay behind the authorized read. */
+export async function publishDocumentCommentsChanged(env: Env, channelId: string) {
+  await publishChannelMessageJudgment(env, channelId, "channel_document_comments_updated", {})
+    .catch(() => console.warn("Document comment invalidation failed", { channelId }));
+}

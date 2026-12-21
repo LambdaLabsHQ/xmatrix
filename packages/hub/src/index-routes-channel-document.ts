@@ -30,9 +30,13 @@ import {
 import {
   applyDocumentCommentUpdatePayload,
   createCrossSourceDocumentComment,
+  createFlowDocumentComment,
+  readAuthorizedDocumentComment,
+  documentCommentAttachmentResponse,
   listAuthorizedCrossSourceDocumentComments,
-  updateCrossSourceDocumentComment,
 } from "./channel-document-comments-store";
+import { publishDocumentCommentsChanged } from "./channel-live-judgment";
+import { notifyDocumentCommentAgents, updateDocumentThread } from "./document-comment-delivery";
 import { channelDocumentSessionStub } from "./channel-document-do-host";
 import {
   channelDocumentFileResponse,
@@ -154,8 +158,8 @@ function readMaxDocumentWindow(env: Env, channelId: string, principal: DocumentR
 }
 
 function documentActorLabel(actor: DocumentWriteActor): string {
-  return typeof actor.from.name === "string" && actor.from.name.trim()
-    ? actor.from.name.trim()
+  return typeof actor.from.label === "string" && actor.from.label.trim()
+    ? actor.from.label.trim()
     : actor.principal.id;
 }
 
@@ -165,7 +169,7 @@ async function loadDocumentWriteContext<T>(
   c: DocumentRouteContext,
   parseBody: (raw: unknown) => T | undefined,
   invalidMessage: string,
-  ends?: (request: T, actor: DocumentWriteActor, channelId: string) => DocumentEnds | undefined | Promise<DocumentEnds | undefined>,
+  ends?: (request: T, actor: DocumentWriteActor, channelId: string, authUser: Awaited<ReturnType<typeof requireAuth>>) => DocumentEnds | undefined | Promise<DocumentEnds | undefined>,
 ): Promise<
   | {
       readonly ok: true;
@@ -193,7 +197,7 @@ async function loadDocumentWriteContext<T>(
   }
   let endpoints: DocumentEnds | undefined;
   try {
-    endpoints = await ends?.(input, actor, channelId);
+    endpoints = await ends?.(input, actor, channelId, authUser);
   } catch (error) {
     return { ok: false, response: postgresMessageErrorResponse(error) };
   }
@@ -272,6 +276,7 @@ async function persistDocumentComment(
     input.window,
     input.chunkId,
   );
+  await publishDocumentCommentsChanged(c.env, input.channelId);
   return c.json({ ok: true, comment }, input.status, NO_STORE);
 }
 
@@ -745,6 +750,15 @@ export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): voi
     );
   }));
 
+  app.get("/api/channels/:channelId/document/comments/:commentId/attachments/:attachmentId", (c) => jsonErrors(c, async () => {
+    const authUser = await requireAuth(c.req.raw, c.env);
+    const row = await readAuthorizedDocumentComment(c.env, {
+      channelId: c.req.param("channelId"), commentId: c.req.param("commentId"),
+      authUser, principal: documentReadPrincipal(authUser),
+    });
+    return documentCommentAttachmentResponse(c, row, c.req.param("attachmentId"));
+  }));
+
   app.get("/api/channels/:channelId/document/comments", (c) => jsonErrors(c, async () => {
     const authUser = await requireAuth(c.req.raw, c.env);
     const channelId = c.req.param("channelId");
@@ -779,6 +793,7 @@ export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): voi
         window,
         request: { ...createReq, sourceSpans: createReq.sourceSpans },
       });
+      await publishDocumentCommentsChanged(c.env, channelId);
       return c.json({ ok: true, comment }, 201, NO_STORE);
     }
     const located = resolveAnchorOrResponse(c, window, {
@@ -799,9 +814,9 @@ export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): voi
       return c.json({ error: "Anchor passage is no longer available", code: "target_not_found" }, 404);
     }
 
-    const commentId = crypto.randomUUID();
     const authorLabel = documentActorLabel(actor);
-    const quote = createReq.quote ?? located.anchor.text.trim();
+    const quote = createReq.quote ?? located.anchor.text;
+    if (quote.length > 4000) return c.json({ error: "Quote too long", code: "document_comment_limit" }, 413);
     const payload: ChannelDocumentCommentPayload = {
       charStart: located.anchor.startCharOffset,
       charEnd: located.anchor.singleChunk ? located.anchor.endCharOffset : startChunk.body.length,
@@ -819,29 +834,26 @@ export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): voi
       createdAt: new Date().toISOString(),
       replies: [],
     };
-    return persistDocumentComment(c, {
-      channelId,
-      actor,
-      chunkId: startChunk.chunkId,
-      chunkStart: startChunk.start,
-      chunkLength: startChunk.body.length,
-      commentId,
-      commandPrefix: "doc-comment-create",
-      expectedAnnotationVersion: 0,
-      payload,
-      window,
-      status: 201,
+    const comment = await createFlowDocumentComment(c.env, {
+      channelId, actor, window, anchorBlockId: startChunk.chunkId, payload, uploads: createReq.attachments,
     });
+    await publishDocumentCommentsChanged(c.env, channelId);
+    const delivery = await notifyDocumentCommentAgents(c.env, { channelId, authUser, actor, comment, window, body: createReq.body });
+    return c.json({ ok: true, comment, ...delivery }, 201, NO_STORE);
   }));
 
   app.post("/api/channels/:channelId/document/comments/:commentId", (c) => jsonErrors(c, async () => {
     const commentId = c.req.param("commentId");
     const ctx = await loadDocumentWriteContext(c, parseChannelDocumentCommentUpdateRequest, "Invalid document comment update",
-      (request, actor, channelId) => request.action === "delete" && request.source === "message"
-        ? [commentId, commentId] : readDocumentCommentEnds(c.env, channelId, actor.principal, commentId).catch(error => {
+      async (request, actor, channelId, authUser) => {
+        if (request.action === "delete" && request.source === "message") return [commentId, commentId] as const;
+        const row = await readAuthorizedDocumentComment(c.env, { channelId, commentId, authUser, principal: actor.principal });
+        if (row?.anchorBlockId) return [row.anchorBlockId, row.endBlockId ?? row.anchorBlockId] as const;
+        return readDocumentCommentEnds(c.env, channelId, actor.principal, commentId).catch(error => {
           if (error instanceof MessageAuthorityError && error.code === "comment_not_found") return undefined;
           throw error;
-        }));
+        });
+      });
     if (!ctx.ok) return ctx.response;
     const { authUser, channelId, actor, input: updateReq, window } = ctx;
     if (updateReq.action === "delete") {
@@ -853,18 +865,15 @@ export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): voi
         }));
       }
     }
-    const updatedCrossSource = await updateCrossSourceDocumentComment(c.env, {
-      channelId,
-      commentId,
-      authUser,
-      actor,
-      authorLabel: documentActorLabel(actor),
-      window,
-      update: updateReq,
+    const updated = await updateDocumentThread(c.env, {
+      channelId, commentId, authUser, actor, authorLabel: documentActorLabel(actor), window, update: updateReq,
     });
-    if (updatedCrossSource) {
+    if (updated) {
       if (updateReq.action === "delete") return c.json({ ok: true }, 200, NO_STORE);
-      return c.json({ ok: true, comment: updatedCrossSource }, 200, NO_STORE);
+      return c.json({ ok: true, ...updated }, 200, NO_STORE);
+    }
+    if (updateReq.action === "crystallize" || (updateReq.action === "reply" && updateReq.attachments?.length)) {
+      return c.json({ error: "This operation requires a native document comment", code: "comment_not_found" }, 404);
     }
     const existing = findDocumentCommentById(window, commentId);
     if (!existing) {
@@ -872,12 +881,14 @@ export function registerChannelDocumentRoutes(app: Hono<{ Bindings: Env }>): voi
     }
 
     if (updateReq.action === "delete") {
-      return channelMessageResponse(() => channelMessageCommand(c.env, channelId, "document-comment-annotation", {
+      const removed = await channelMessageResponse(() => channelMessageCommand(c.env, channelId, "document-comment-annotation", {
         commandId: productCommandId(c.req.raw, "doc-comment-delete"), channelId, messageId: existing.chunkId,
         annotationId: commentId, expectedAnnotationVersion: updateReq.version, action: "remove",
         expectedEntityVersion: window.chunks.find(chunk => chunk.chunkId === existing.chunkId)?.entityVersion,
         principal: actor.principal,
       }));
+      if (removed.ok) await publishDocumentCommentsChanged(c.env, channelId);
+      return removed;
     }
 
     const now = new Date().toISOString();

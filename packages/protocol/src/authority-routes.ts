@@ -321,6 +321,8 @@ function sharedApiRoutes<Api extends "/api" | "/api/xmatrix">(api: Api) {
     `${api}/channels/${encodeURIComponent(channelId)}/document/files/${encodeURIComponent(file)}`,
     channel_document_comments: (channelId: string) =>
     `${api}/channels/${encodeURIComponent(channelId)}/document/comments`,
+    channel_document_comment_attachment: (channelId: string, commentId: string, attachmentId: string) =>
+    `${api}/channels/${encodeURIComponent(channelId)}/document/comments/${encodeURIComponent(commentId)}/attachments/${encodeURIComponent(attachmentId)}`,
     channel_document_comment: (channelId: string, commentId: string) =>
     `${api}/channels/${encodeURIComponent(channelId)}/document/comments/${encodeURIComponent(commentId)}`,
     channel_document_transactions: (channelId: string) =>

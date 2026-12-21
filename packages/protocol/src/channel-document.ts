@@ -1,3 +1,4 @@
+import type { ChannelAttachment } from "./authority-runtime.js";
 import { isPlainRecord } from "./plain-record.js";
 import type { WorkingPresenceVerb } from "./working-presence.js";
 
@@ -89,7 +90,18 @@ export interface DirectedDocumentRange {
   readonly contextAfter?: string;
 }
 
+/** Only a verified pending upload may supply new comment media. */
+export interface DocumentCommentUpload {
+  readonly intentId: string;
+  readonly attachmentId: string;
+  readonly contentHash: string;
+  readonly encodedBytes: number;
+  readonly mimeType: string;
+  readonly name: string;
+}
+
 export interface ChannelDocumentCommentReply {
+  readonly attachments?: readonly ChannelAttachment[];
   readonly id: string;
   readonly body: string;
   readonly authorLabel: string;
@@ -117,6 +129,7 @@ export interface CrossSourceCommentSpan {
 }
 
 interface ChannelDocumentCommentFields {
+  readonly attachments?: readonly ChannelAttachment[];
   readonly quote: string;
   readonly body: string;
   readonly status: ChannelDocumentCommentStatus;
@@ -159,6 +172,7 @@ export interface DocumentBlockEndpointPair {
 }
 
 export interface ChannelDocumentCommentCreateRequest extends DocumentBlockEndpointPair {
+  readonly attachments?: readonly DocumentCommentUpload[];
   readonly quote?: string;
   readonly docStart?: number;
   readonly docEnd?: number;
@@ -171,7 +185,8 @@ export interface ChannelDocumentCommentCreateRequest extends DocumentBlockEndpoi
 }
 
 export type ChannelDocumentCommentUpdateRequest =
-  | { readonly action: "reply"; readonly body: string }
+  | { readonly action: "reply"; readonly body: string; readonly attachments?: readonly DocumentCommentUpload[] }
+  | { readonly action: "crystallize"; readonly to?: string }
   | { readonly action: "resolving" }
   | { readonly action: "resolve" }
   | { readonly action: "reopen" }
@@ -799,12 +814,36 @@ function parseOptionalBlockEndpoints(
   };
 }
 
+function parseCommentInput(value: Record<string, unknown>) {
+  const uploads = value.attachments ?? [];
+  if (!Array.isArray(uploads) || uploads.length > 16) return undefined;
+  const attachments: DocumentCommentUpload[] = [];
+  const ids = new Set<string>();
+  for (const item of uploads) {
+    if (!isPlainRecord(item)) return undefined;
+    const attachmentId = parseBoundedText(item.attachmentId, 128);
+    const intentId = parseBoundedText(item.intentId, 200);
+    const contentHash = parseBoundedText(item.contentHash, 64);
+    const mimeType = parseBoundedText(item.mimeType, 200);
+    const name = parseBoundedText(item.name, 512);
+    const encodedBytes = parseNonNegInt(item.encodedBytes);
+    if (!attachmentId || !/^[a-zA-Z0-9_-]+$/u.test(attachmentId) || ids.has(attachmentId)
+      || !intentId || !contentHash || !/^[a-f0-9]{64}$/u.test(contentHash)
+      || !mimeType || !name || !encodedBytes) return undefined;
+    ids.add(attachmentId);
+    attachments.push({ attachmentId, intentId, contentHash, mimeType, name, encodedBytes });
+  }
+  const body = parseBoundedText(value.body, MAX_DOC_COMMENT_BODY_CHARS, true)?.trim();
+  if (body === undefined || (!body && !attachments.length)) return undefined;
+  return { body, ...(attachments.length ? { attachments } : {}) };
+}
+
 export function parseChannelDocumentCommentCreateRequest(
   value: unknown,
 ): ChannelDocumentCommentCreateRequest | undefined {
   if (!isPlainRecord(value)) return undefined;
-  const body = parseBoundedText(value.body, MAX_DOC_COMMENT_BODY_CHARS);
-  if (!body || !body.trim()) return undefined;
+  const entry = parseCommentInput(value);
+  if (!entry) return undefined;
   const quote = value.quote === undefined ? undefined : parseBoundedText(value.quote, MAX_DOC_COMMENT_QUOTE_CHARS);
   if (value.quote !== undefined && !quote) return undefined;
   const docStart = value.docStart === undefined ? undefined : parseNonNegInt(value.docStart);
@@ -830,7 +869,7 @@ export function parseChannelDocumentCommentCreateRequest(
     ...blockEndpoints,
     ...(sourceSpans ? { sourceSpans } : {}),
     ...ctx,
-    body: body.trim(),
+    ...entry,
   };
 }
 
@@ -859,9 +898,13 @@ export function parseChannelDocumentCommentUpdateRequest(
     return { action: "delete", source: "message", entries };
   }
   if (value.action === "reply") {
-    const body = parseBoundedText(value.body, MAX_DOC_COMMENT_BODY_CHARS);
-    if (!body || !body.trim()) return undefined;
-    return { action: "reply", body: body.trim() };
+    const entry = parseCommentInput(value);
+    return entry ? { action: "reply", ...entry } : undefined;
+  }
+  if (value.action === "crystallize") {
+    if (value.to === undefined) return { action: "crystallize" };
+    const to = parseBoundedText(value.to, 160)?.trim();
+    return to ? { action: "crystallize", to } : undefined;
   }
   return undefined;
 }

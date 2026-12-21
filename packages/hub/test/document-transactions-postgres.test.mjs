@@ -9,12 +9,13 @@ import * as commentsStore from "../src/channel-document-comments-store.ts";
 import * as storageCutover from "../src/channel-document-storage-cutover.ts";
 import * as windows from "../src/channel-document-window.ts";
 import { loadCommonJsSourceModule } from "./support/commonjs-source-module.mjs";
-import { PostgresPageRepository, PostgresSpaceControlRepository } from "@xmatrix/db";
+import { PostgresContentRepository, PostgresPageRepository, PostgresSpaceControlRepository } from "@xmatrix/db";
 import { integration, isolatedPostgres, seedMessageSpace } from "../../db/test/postgres-database.fixture.mjs";
 import { deleteInlineComment } from "../src/delete-inline-comment.ts";
 import { messageMutationActor } from "../src/agent-run-channel-delegation.ts";
 import {
   DocumentTransactionHttpError,
+  statusForAnchorError,
   executeUnifiedDocumentTransaction,
   executeDocumentSessionChanges,
   executeUnifiedDocumentPatch,
@@ -46,21 +47,38 @@ async function commentClient(env, channelId, user) {
     "./channel-messages": messages,
     "./delete-inline-comment": { deleteInlineComment },
     "./channel-document-window": windows,
+    "./document-transactions": { statusForAnchorError },
     "./channel-document-adapter": adapter,
+    "./channel-inline-comments": await import("../src/channel-inline-comments.ts"),
+    "./raw-say-marker": await import("../src/raw-say-marker.ts"),
     "./channel-document-comments-store": commentsStore,
+    "./channel-live-judgment": await import("../src/channel-live-judgment.ts"),
+    "./document-comment-delivery": await import("../src/document-comment-delivery.ts"),
     "./postgres-message-authority": { postgresCachedMessageRoute, postgresMessageErrorResponse },
   };
   const routes = await loadCommonJsSourceModule(new URL("../src/index-routes-channel-document.ts", import.meta.url),
     name => modules[name] ?? {});
   const app = new Hono();
   routes.registerChannelDocumentRoutes(app);
-  return async (id, payload, expected = 200) => {
-    const response = await app.request(`/api/channels/${channelId}/document/comments/${id}`,
-      { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) }, env);
+  const inline = await loadCommonJsSourceModule(new URL("../src/index-routes-channel-inline-comments.ts", import.meta.url),
+    name => modules[name] ?? {});
+  inline.registerChannelInlineCommentRoutes(app);
+  const request = async (id, payload, expected = 200) => {
+    const response = await app.request(`/api/channels/${channelId}/document/comments${id ? "/" + id : ""}`,
+      payload === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) }, env);
+    if (id.includes("/attachments/") && response.ok) return response.text();
     const result = await response.json();
     assert.equal(response.status, expected, result.error);
-    return result.comment;
+    return result.comment ?? result.comments;
   };
+  request.inline = async (path, body, expected = 200, key = randomUUID(), method = "POST") => {
+    const response = await app.request(`/api/channels/${channelId}/inline-comments${path}`,
+      { method, headers: { "content-type": "application/json", "x-xmatrix-idempotency-key": key }, body: JSON.stringify(body) }, env);
+    const result = await response.json();
+    assert.equal(response.status, expected, result.error);
+    return result;
+  };
+  return request;
 }
 
 function makeAuthUser(id, name = id) {
@@ -634,6 +652,48 @@ integration(
           commandId: randomUUID(), messageId, body, channelId: fenceChannel, principal: actor.principal,
         }, deps);
       }
+      const native = await commentClient(env, fenceChannel, ownerAuth);
+      const nativeBase = { startBlockId: "f5", startCharOffset: 7, endBlockId: "f5", endCharOffset: 13,
+        body: "Review", quote: "suffix" };
+      const countRows = () => f.run(`SELECT count(*) AS n FROM data.messages WHERE channel_id=$1`, [fenceChannel]);
+      const n = await countRows();
+      await native("", { ...nativeBase, quote: "wrong!" }, 409);
+      const legacyCreate = { targetMessageId: "f5", quote: "suffix", body: "Older client" };
+      const createKey = randomUUID();
+      const oldClient = await native.inline("", legacyCreate, 201, createKey);
+      const threadId = oldClient.comment.messageId;
+      assert.equal((await native.inline("", legacyCreate, 201, createKey)).comment.messageId, threadId);
+      await native.inline("", { ...legacyCreate, body: "Different" }, 409, createKey);
+      assert.ok((await native("")).some(c => c.id === threadId && c.body === "Older client"));
+      await native(threadId, { action: "delete", source: "annotation", version: 1 });
+      const web = await native("", nativeBase, 201);
+      const replyKey = randomUUID();
+      const postReply = () => native.inline("/" + web.id + "/replies", { body: "From CLI" }, 201, replyKey);
+      const cliReceipt = await postReply();
+      assert.ok(cliReceipt.reply.messageId);
+      assert.equal((await postReply()).reply.messageId, cliReceipt.reply.messageId);
+      const resolution = await native.inline("/" + web.id, { status: "resolved", note: "Done" }, 200, randomUUID(), "PATCH");
+      assert.equal(resolution.comment.status, "resolved");
+      assert.deepEqual(resolution.comment.replies.map(item => item.body), ["From CLI", "Done"]);
+      await native.inline("/" + web.id, { status: "open" }, 200, randomUUID(), "PATCH");
+      await native.inline("/" + web.id + "/crystallize", { to: "absent:99" }, 409);
+      const reopened = (await native("")).find(c => c.id === web.id);
+      assert.equal(reopened.status, "open");
+      await native(web.id, { action: "delete", source: "annotation", version: reopened.version });
+      const root = await native("", nativeBase, 201);
+      assert.equal(root.version, 1);
+      await native(root.id, { action: "reply", body: "Second" });
+      await native(root.id, { action: "resolving" });
+      const pending = (await native("")).find(c => c.id === root.id);
+      assert.equal(pending.status, "resolving");
+      assert.equal(pending.version, 3);
+      assert.equal(pending.replies[0].body, "Second");
+      await native(root.id, { action: "resolve" });
+      assert.ok(!(await native("")).some(c => c.id === root.id));
+      await native(root.id, { action: "reopen" });
+      await native(root.id, { action: "delete", source: "annotation", version: 1 }, 409);
+      assert.deepEqual(await countRows(), n);
+      assert.deepEqual(await f.run("SELECT annotation_id FROM data.message_annotations WHERE annotation_id=$1", [root.id]), []);
       const originalQuote = "Alpha\n\nReview";
       const cross = randomUUID();
       const suffix = randomUUID();
@@ -684,6 +744,10 @@ integration(
       assert.equal(committedBlock.message.annotations.find(a => a.id === suffix).target.messageId, "f4");
       assert.equal(committedBlock.message.annotations.find(a => a.id === cross).payload.endChunkId, undefined);
       checkThreads(await readComments(), "new words");
+      const moved = (await native("")).find(c => c.id === root.id);
+      assert.equal(moved.startBlockId, "f4");
+      assert.equal(moved.quote, "suffix");
+      assert.equal(moved.version, 6);
       assert.deepEqual(await readDocumentCommentEnds(env, fenceChannel, actor.principal, suffix), ["f4", "f4"]);
       await assert.rejects(lookup(suffix), e => e.code === "comment_not_found");
       const rows = await f.run(`SELECT annotation_id, message_id, payload_json FROM data.message_annotations
@@ -694,6 +758,10 @@ integration(
         ...channel, request: { opId: randomUUID(), undo: merge.undo },
       });
       checkThreads(await readComments(), originalQuote);
+      const restored = (await native("")).find(c => c.id === root.id);
+      assert.equal((await readComments()).view.text.slice(restored.docStart, restored.docEnd), "suffix");
+      await native(root.id, { action: "delete", source: "annotation", version: restored.version });
+      assert.ok(!(await native("")).some(c => c.id === root.id));
       await undoUnifiedDocumentTransaction(env, { ...channel, request: { opId: randomUUID(), undo: undo.undo } });
       const afterRedo = await readComments();
       checkThreads(afterRedo, "new words");
@@ -830,9 +898,35 @@ integration(
       });
       assert.equal(ownerReplied?.replies.length, 1);
       const removeCross = await commentClient(env, crossChannel, ownerAuth);
+      const content = new PostgresContentRepository(f.session, "shard-0");
+      const intentId = randomUUID();
+      const hash = "ab".repeat(32);
+      const upload = { attachmentId: randomUUID(), intentId, contentHash: hash, encodedBytes: 3, mimeType: "text/plain", name: "test.txt" };
+      await content.createIntent({ requestId: intentId, commandId: randomUUID(), intentId,
+        scopeId: "space:" + spaceId, contentHash: hash, encodedBytes: 3, principal: ownerActor.principal,
+        expiresAt: new Date(Date.now() + 60000).toISOString() });
+      env.RELAY_PAYLOAD_BUCKET = {
+        async head() { return { size: 3, etag: "stored", checksums: { sha256: Buffer.from(hash, "hex") },
+          customMetadata: { "xmatrix-content-hash": hash, "xmatrix-encoded-size": "3" } }; },
+        async get(key) { assert.equal(key, "objects/" + hash); return { size: 3, body: "abc" }; },
+      };
+      await removeCross(createdCross.id, { action: "reply", body: "", attachments: [{ ...upload, encodedBytes: 4 }] }, 409);
+      const withMedia = await removeCross(createdCross.id, { action: "reply", body: "", attachments: [upload] });
+      const file = withMedia.replies.at(-1).attachments[0];
+      assert.equal(file.name, "test.txt");
+      assert.equal(file.objectKey, undefined);
+      const download = createdCross.id + "/attachments/" + file.id;
+      assert.equal(await removeCross(download), "abc");
+      const deniedClient = await commentClient(env, crossChannel, viewerAuth);
+      await deniedClient(download, undefined, 404);
+      await deniedClient.inline("/" + createdCross.id + "/replies", { body: "Denied" }, 404);
+      await assert.rejects(content.readRef({ requestId: randomUUID(), principal: ownerActor.principal, refId: file.id }),
+        e => e.code === "private_record_reader_required");
       const deletion = { action: "delete", source: "annotation", version: createdCross.version };
       await removeCross(createdCross.id, deletion, 409);
-      await removeCross(createdCross.id, { ...deletion, version: ownerReplied.version });
+      await removeCross(createdCross.id, { ...deletion, version: withMedia.version });
+      await removeCross(download, undefined, 404);
+      assert.deepEqual(await f.run("SELECT ref_id FROM data.content_refs WHERE ref_id=$1", [file.id]), []);
       assert.deepEqual(await commentsStore.listAuthorizedCrossSourceDocumentComments(env, {
         channelId: crossChannel, authUser: ownerAuth, window: crossWin,
       }), []);
