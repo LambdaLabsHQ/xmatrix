@@ -1,4 +1,5 @@
 import { LiveDocumentEdits } from "./document-live-edits";
+import { hydrateInlineChannelMediaAttachments } from "./inline-channel-media-attachments";
 import type { ChunkMutationOp } from "./channel-document-adapter";
 import {
   addedSummonTexts,
@@ -849,7 +850,24 @@ export async function postgresMessageAppend(
     logSlowMessageCoordination({
       outcome: "ok", commandId, spaceId, channelId, durations,
     });
-    return resolvedWorkTarget ? { ...result, workTarget: resolvedWorkTarget } : result;
+    const appendResult = resolvedWorkTarget ? { ...result, workTarget: resolvedWorkTarget } : result;
+    const appendMessageRecord: Record<string, unknown> = {
+      messageId: appendResult.messageId ?? messageId,
+      channelId,
+      body: typeof command.body === "string" ? command.body : "",
+      attachments: Array.isArray(appendResult.attachments) ? appendResult.attachments : [],
+    };
+    await hydrateInlineChannelMediaAttachments(messages, {
+      requestId: appendInput.requestId,
+      spaceId,
+      channelId,
+      ...(dependencies.placement ? { placement: dependencies.placement } : {}),
+      messages: [appendMessageRecord],
+    });
+    if (Array.isArray(appendMessageRecord.attachments) && appendMessageRecord.attachments.length > 0) {
+      return { ...appendResult, attachments: appendMessageRecord.attachments };
+    }
+    return appendResult;
   } catch (error) {
     durations.totalMs = performance.now() - startedAt;
     const errorCode = error instanceof MessageAuthorityError
@@ -1101,9 +1119,23 @@ export async function postgresMessageHistory(
         ...(expandCap > requestedLimit ? { expandFoldedTo: expandCap } : {}),
         authorKind: input.senderKind,
       });
+      const finishHistory = async <T extends { hasMore: boolean }>(
+        result: T,
+        candidates: Record<string, unknown>[],
+        hasMore: boolean,
+      ) => {
+        await hydrateInlineChannelMediaAttachments(repository, {
+          requestId,
+          spaceId: route.spaceId,
+          channelId: scopedChannelId,
+          placement: route.placement,
+          messages: candidates,
+        });
+        return { result, candidates, hasMore };
+      };
       const initialDecoded = initial.messages.map(postgresProductMessage);
       if (expandCap <= requestedLimit || initialDecoded.length === 0) {
-        return { result: initial, candidates: initialDecoded, hasMore: initial.hasMore };
+        return finishHistory(initial, initialDecoded, initial.hasMore);
       }
       if (initial.foldExpanded) {
         const expanded = selectFoldAwareHistoryWindow(
@@ -1115,21 +1147,21 @@ export async function postgresMessageHistory(
             absorbSmallHeadToStart: !initial.hasMore,
           },
         );
-        return {
-          result: initial,
-          candidates: expanded.messages as Record<string, unknown>[],
-          hasMore: initial.hasMore || expanded.hasMoreFromScan,
-        };
+        return finishHistory(
+          initial,
+          expanded.messages as Record<string, unknown>[],
+          initial.hasMore || expanded.hasMoreFromScan,
+        );
       }
       if (!initial.hasMore) {
-        return { result: initial, candidates: initialDecoded, hasMore: initial.hasMore };
+        return finishHistory(initial, initialDecoded, initial.hasMore);
       }
       const initialFold = selectFoldAwareHistoryWindow(
         initialDecoded as readonly FoldableHistoryMessageLike[],
         { targetVisibleBlocks: requestedLimit, minRawRows: requestedLimit, maxRawRows: expandCap },
       );
       if (initialFold.visibleBlocks >= requestedLimit) {
-        return { result: initial, candidates: initialDecoded, hasMore: initial.hasMore };
+        return finishHistory(initial, initialDecoded, initial.hasMore);
       }
       // Fallback when a row folded without matching the SQL fold probe:
       // re-read from the original request boundary so the expanded page and its
@@ -1160,11 +1192,11 @@ export async function postgresMessageHistory(
           absorbSmallHeadToStart: !expandedPage.hasMore,
         },
       );
-      return {
-        result: expandedPage,
-        candidates: expanded.messages as Record<string, unknown>[],
-        hasMore: expandedPage.hasMore || expanded.hasMoreFromScan,
-      };
+      return finishHistory(
+        expandedPage,
+        expanded.messages as Record<string, unknown>[],
+        expandedPage.hasMore || expanded.hasMoreFromScan,
+      );
     },
   );
   const { result, candidates, hasMore: baseHasMore } = loaded;
@@ -1237,8 +1269,8 @@ export async function postgresMessageEditedSince(
     input,
     "message-edited-since",
     dependencies,
-    ({ authorityDatabase, requestId, channelId: scopedChannelId, actor, route }) =>
-      readChannelEditedMessagesSince(authorityDatabase, {
+    async ({ authorityDatabase, repository, requestId, channelId: scopedChannelId, actor, route }) => {
+      const page = await readChannelEditedMessagesSince(authorityDatabase, {
         requestId,
         spaceId: route.spaceId,
         channelId: scopedChannelId,
@@ -1251,18 +1283,28 @@ export async function postgresMessageEditedSince(
         ...(input.editedVersions !== undefined ? { editedVersions: input.editedVersions } : {}),
         ...(input.afterEditedAt !== undefined ? { afterEditedAt: input.afterEditedAt } : {}),
         ...(input.afterSequence !== undefined ? { afterSequence: input.afterSequence } : {}),
-      }),
+      });
+      const entries = page.entries.map((entry) => ({
+        message: postgresProductMessage(entry.message),
+        notifyAgentsMaxVersion: entry.notifyAgentsMaxVersion,
+        notifyMentionScope: entry.notifyMentionScope,
+        notifyingEdits: entry.notifyingEdits,
+      }));
+      await hydrateInlineChannelMediaAttachments(repository, {
+        requestId,
+        spaceId: route.spaceId,
+        channelId: scopedChannelId,
+        placement: route.placement,
+        messages: entries.map((entry) => entry.message),
+      });
+      return {
+        entries,
+        hasMore: page.hasMore,
+        ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+      };
+    },
   );
-  return {
-    entries: result.entries.map((entry) => ({
-      message: postgresProductMessage(entry.message),
-      notifyAgentsMaxVersion: entry.notifyAgentsMaxVersion,
-      notifyMentionScope: entry.notifyMentionScope,
-      notifyingEdits: entry.notifyingEdits,
-    })),
-    hasMore: result.hasMore,
-    ...(result.nextCursor ? { nextCursor: result.nextCursor } : {}),
-  };
+  return result;
 }
 
 const BATCH_TAILS_PER_CHANNEL_BYTE_BUDGET = DEFAULT_BATCH_TAIL_PER_CHANNEL_MAX_BYTES;
@@ -2441,6 +2483,12 @@ export async function postgresMessageMutation(
           entityVersion: editResult.entityVersion,
           ...(diffBase !== body ? { previousBody: diffBase } : {}),
         };
+        await hydrateInlineChannelMediaAttachments(messages, {
+          requestId,
+          spaceId,
+          channelId,
+          messages: [editedMessage],
+        });
         const reanchoredCommentMessages = bundle.body !== body
           ? await reanchorTargetInlineComments(authorityDatabase, {
               requestId,
@@ -2785,6 +2833,18 @@ export async function postgresPrepareAndCommitDocumentPatchInTx(
       }));
     }
   }
+  await hydrateInlineChannelMediaAttachments(
+    {
+      inlineChannelMediaSizes: ({ spaceId: sid, channelId: cid, contentHashes }) =>
+        messages.inlineChannelMediaSizesInTx(transaction, { spaceId: sid, channelId: cid, contentHashes }),
+    },
+    {
+      requestId: context.requestId,
+      spaceId,
+      channelId,
+      messages: editedMessages.map((entry) => entry.message),
+    },
+  );
   return {
     ...receipt,
     fanoutSpaceId: spaceId,

@@ -1,5 +1,6 @@
 import { utf8ByteLength } from "@xmatrix/protocol";
 import { PostgresChannelCatalogRepository, PostgresMessageRepository, type AuthorityDatabase } from "@xmatrix/db";
+import { hydrateInlineChannelMediaAttachments } from "./inline-channel-media-attachments";
 import { postgresProductMessage } from "./postgres-message-authority";
 
 const bytes = (value: unknown) => utf8ByteLength(JSON.stringify(value));
@@ -69,17 +70,22 @@ export function registrationLaunchContextReader(input: {
     return cached ??= (async () => {
       const principal = { kind: "user" as const, id: input.actorUserId };
       const requestId = `launch-context:${crypto.randomUUID()}`;
+      const messageRepo = new PostgresMessageRepository(input.database);
       const results = await Promise.allSettled([
         new PostgresChannelCatalogRepository(input.database).resolve({ requestId, spaceId: input.spaceId, principal,
           channelIds: [input.channelId], includeParticipants: false }),
-        new PostgresMessageRepository(input.database).history({ requestId, spaceId: input.spaceId, principal,
+        messageRepo.history({ requestId, spaceId: input.spaceId, principal,
           channelId: input.channelId, beforeSequence: sourceSequence, limit: 20 }),
       ]);
       const [catalog, history] = results;
       if (catalog.status === "rejected") throw catalog.reason;
       if (history.status === "rejected") throw history.reason;
+      const messages = history.value.messages.map(postgresProductMessage);
+      await hydrateInlineChannelMediaAttachments(messageRepo, {
+        requestId, spaceId: input.spaceId, channelId: input.channelId, messages,
+      });
       return launchChannelContext({ ...input, sourceSequence, catalog: catalog.value,
-        history: { ...history.value, messages: history.value.messages.map(postgresProductMessage) } });
+        history: { ...history.value, messages } });
     })();
   };
 }
@@ -92,13 +98,17 @@ export function registrationLaunchPreviewContextReader(input: {
   return () => cached ??= (async () => {
     const principal = { kind: "user" as const, id: input.actorUserId };
     const requestId = `launch-preview-context:${crypto.randomUUID()}`;
+    const messageRepo = new PostgresMessageRepository(input.database);
     const [catalog, history] = await Promise.all([
       new PostgresChannelCatalogRepository(input.database).resolve({ requestId, spaceId: input.spaceId, principal,
         channelIds: [input.channelId], includeParticipants: false }),
-      new PostgresMessageRepository(input.database).history({ requestId, spaceId: input.spaceId, principal,
+      messageRepo.history({ requestId, spaceId: input.spaceId, principal,
         channelId: input.channelId, limit: 20 }),
     ]);
     const messages = history.messages.map(postgresProductMessage);
+    await hydrateInlineChannelMediaAttachments(messageRepo, {
+      requestId, spaceId: input.spaceId, channelId: input.channelId, messages,
+    });
     const latest = messages.reduce((max, item) => Math.max(max, Number(item.sequence) || 0), 0);
     return launchChannelContext({
       channelId: input.channelId,

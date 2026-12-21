@@ -1,7 +1,16 @@
 import { enqueueQuestionnaireAnswer, type QuestionnaireAnswerRoute, type QuestionnaireWake } from "./questionnaire-wake.js";
 import { writeWithCommitCheck } from "./transaction-recovery.js";
 import type { QueryResultRow } from "pg";
-import { CHANNEL_DOCUMENT_COMMENT_NAMESPACE, CHANNEL_ACTIVITY_MESSAGE_KIND, CHANNEL_QUIET_MESSAGE_KIND, type ChannelMemberPresence } from "@xmatrix/protocol";
+import {
+  CHANNEL_DOCUMENT_COMMENT_NAMESPACE,
+  CHANNEL_ACTIVITY_MESSAGE_KIND,
+  CHANNEL_MEDIA_OWNER_KIND,
+  CHANNEL_MEDIA_SCHEME,
+  CHANNEL_QUIET_MESSAGE_KIND,
+  channelMediaRefId,
+  parseChannelMedia,
+  type ChannelMemberPresence,
+} from "@xmatrix/protocol";
 import { readChannelInstances, type AgentInstanceRecord } from "./channel-agent-presence.js";
 import { defaultMessagePosition, isValidMessagePosition, channelVisibilityScope, isReservedAnnotationNamespace, QUESTIONNAIRE_STATE_ANNOTATION_NAMESPACE, questionnaireStateOf, sha256Hex, SYSTEM_ANNOTATION_AUTHOR, type QuestionnaireState } from "@xmatrix/protocol";
 import {
@@ -1400,6 +1409,69 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
     };
   }
 
+  /** Batch-reads verified byte sizes of inline `xmatrix:channel-media/` blobs held by this Channel inside an existing transaction. */
+  async inlineChannelMediaSizesInTx(
+    transaction: DatabaseTransaction,
+    input: {
+      spaceId: string;
+      channelId: string;
+      contentHashes: readonly string[];
+    },
+  ): Promise<ReadonlyMap<string, number>> {
+    const hashes = [...new Set(input.contentHashes.filter((hash) => /^[0-9a-f]{64}$/u.test(hash)))].slice(0, 100);
+    if (hashes.length === 0) return new Map();
+    const objectIds = hashes.map((hash) => `sha256:${hash}`);
+    const refIds = hashes.map((hash) => channelMediaRefId(input.channelId, hash));
+    const rows = await transaction.query<QueryResultRow & {
+      checksum: string;
+      storage_key: string;
+      byte_length: string | number;
+    }>({
+      name: "message_inline_channel_media_sizes_v1",
+      text: `SELECT o.checksum, o.storage_key, o.byte_length
+        FROM data.content_refs r
+        JOIN data.content_objects o
+          ON o.space_id = r.space_id AND o.object_id = r.child_object_id
+        WHERE r.space_id = $1 AND r.owner_kind = $2 AND r.owner_id = $3
+          AND r.generation = 0 AND r.child_object_id = ANY($4::text[])
+          AND r.ref_id = ANY($5::text[])`,
+      values: [input.spaceId, CHANNEL_MEDIA_OWNER_KIND, input.channelId, objectIds, refIds],
+      maxRows: hashes.length,
+    });
+    const sizes = new Map<string, number>();
+    for (const row of rows) {
+      const hash = typeof row.checksum === "string" ? row.checksum : "";
+      const bytes = Number(row.byte_length);
+      if (/^[0-9a-f]{64}$/u.test(hash) && row.storage_key === `objects/${hash}`
+          && Number.isSafeInteger(bytes) && bytes >= 1) {
+        sizes.set(hash, bytes);
+      }
+    }
+    return sizes;
+  }
+
+  /** Batch-reads verified byte sizes of inline `xmatrix:channel-media/` blobs held by this Channel. */
+  async inlineChannelMediaSizes(input: {
+    requestId: string;
+    spaceId: string;
+    channelId: string;
+    contentHashes: readonly string[];
+    placement?: PostgresMessagePlacement;
+  }): Promise<ReadonlyMap<string, number>> {
+    const { requestId, spaceId, channelId } = channelRequest(input);
+    const hashes = [...new Set(input.contentHashes.filter((hash) => /^[0-9a-f]{64}$/u.test(hash)))].slice(0, 100);
+    if (hashes.length === 0) return new Map();
+    const { shardId, placementEpoch } = await this.placement(
+      requestId, "message.inline-channel-media-sizes", spaceId, input.placement,
+    );
+    return this.database.transaction({
+      requestId, operation: "message.inline-channel-media-sizes", statement: "single_read",
+      placement: { spaceId, shardId, placementEpoch },
+    }, (transaction) => this.inlineChannelMediaSizesInTx(transaction, {
+      spaceId, channelId, contentHashes: hashes,
+    }));
+  }
+
   async attachmentAuthority(input: {
     requestId: string;
     spaceId: string;
@@ -1414,6 +1486,94 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
     const { shardId, placementEpoch } = await this.placement(
       requestId, "message.attachment-authority", spaceId, input.placement,
     );
+    const inlineMedia = attachmentId.startsWith("cm-")
+      ? parseChannelMedia(`${CHANNEL_MEDIA_SCHEME}${attachmentId.slice(3)}`)
+      : null;
+    if (inlineMedia) {
+      const rows = await this.database.transaction({
+        requestId, operation: "message.attachment-authority", statement: "single_read",
+        placement: { spaceId, shardId, placementEpoch },
+      }, (transaction) => transaction.query<QueryResultRow & {
+        channel_authorized: boolean;
+        channel_metadata_json: Record<string, unknown> | null;
+        source_channel_id: string | null;
+        source_mode: string | null;
+        object_key: string | null;
+        content_hash: string | null;
+        encoded_bytes: string | number | null;
+      }>({
+        name: "message_inline_channel_media_authority_v1",
+        text: `WITH authority_input AS (
+            SELECT $1::text AS space_id, $2::text AS channel_id,
+              $6::text AS principal_kind, $7::text AS principal_id
+          ), ${channelCapabilityCte({ capability: "message_content_read", inputCte: "authority_input" })},
+          media_row AS (
+            SELECT m.channel_id AS source_channel_id, c.mode AS source_mode,
+              o.storage_key AS object_key, o.checksum AS content_hash, o.byte_length AS encoded_bytes
+            FROM data.messages m
+            JOIN data.channels c ON c.space_id = m.space_id AND c.channel_id = m.channel_id
+            JOIN data.content_refs r
+              ON r.space_id = m.space_id AND r.owner_kind = $4 AND r.owner_id = m.channel_id
+             AND r.child_object_id = $5 AND r.ref_id = 'channel-media:' || m.channel_id || ':' || $8
+             AND r.generation = 0
+            JOIN data.content_objects o
+              ON o.space_id = r.space_id AND o.object_id = r.child_object_id
+            WHERE EXISTS (SELECT 1 FROM authorized_channel)
+              AND m.space_id = $1 AND m.message_id = $3
+              AND m.deleted_at IS NULL AND m.recalled_at IS NULL
+            LIMIT 1
+          )
+          SELECT COALESCE(granted.authorized, FALSE) AS channel_authorized,
+            granted.metadata_json AS channel_metadata_json,
+            med.source_channel_id, med.source_mode, med.object_key, med.content_hash, med.encoded_bytes
+          FROM (SELECT 1) one
+          LEFT JOIN authorized_channel granted ON TRUE
+          LEFT JOIN media_row med ON TRUE`,
+        values: [
+          spaceId, channelId, messageId, CHANNEL_MEDIA_OWNER_KIND,
+          `sha256:${inlineMedia.contentHash}`, principal.kind, principal.id, inlineMedia.contentHash,
+        ],
+        maxRows: 1,
+      }));
+      const row = rows[0];
+      requireAuthorizedChannel(row?.channel_authorized, messageCapabilityError);
+      if (!row?.source_channel_id || !row.source_mode || !row.object_key || !row.content_hash
+          || row.encoded_bytes === null) {
+        throw new MessageAuthorityError(
+          "message_attachment_not_found", 404, "Message attachment is not available",
+        );
+      }
+      if (row.source_channel_id !== channelId) {
+        const metadata = row.channel_metadata_json ?? {};
+        if (metadata.kind !== "thread" || metadata.threadRootMessageId !== messageId ||
+            metadata.threadRootChannelId !== row.source_channel_id) {
+          throw new MessageAuthorityError(
+            "message_attachment_not_found", 404, "Message attachment is not available",
+          );
+        }
+      }
+      const encodedBytes = Number(row.encoded_bytes);
+      if (row.object_key !== `objects/${inlineMedia.contentHash}` ||
+          row.content_hash !== inlineMedia.contentHash ||
+          !Number.isSafeInteger(encodedBytes) || encodedBytes < 1) {
+        throw new MessageAuthorityError(
+          "postgres_fact_invalid", 500, "Message attachment authority is corrupt",
+        );
+      }
+      return {
+        channelId,
+        messageId,
+        visibilityScopeId: channelVisibilityScope({ mode: row.source_mode, channelId: row.source_channel_id, spaceId }),
+        attachment: {
+          id: attachmentId, name: inlineMedia.file, mimeType: inlineMedia.mimeType,
+          size: encodedBytes, version: 1,
+        },
+        object: {
+          objectKey: row.object_key, contentHash: inlineMedia.contentHash,
+          encodedBytes, checksum: inlineMedia.contentHash,
+        },
+      };
+    }
     const rows = await this.database.transaction({
       requestId, operation: "message.attachment-authority", statement: "single_read",
       placement: { spaceId, shardId, placementEpoch },
