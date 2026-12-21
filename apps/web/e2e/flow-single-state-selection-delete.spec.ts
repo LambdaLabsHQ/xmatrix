@@ -1114,6 +1114,9 @@ for (const save of ["accepted", "stale receipt", "refused"] as const) {
       message: { ...inserted, body: "", entityVersion: 2, recalledAt: E2E_NOW },
     }, { method: "DELETE" });
 
+    // Keep native Home inside ProseMirror's post-focus correction window
+    // even on slow workers. Browser selection and event delivery stay real.
+    if (save === "accepted") await page.clock.setFixedTime(new Date());
     await page.getByTestId("document-tail-trigger").click();
     const editor = page.getByTestId("document-tail-slot").locator('[contenteditable="true"]').first();
     await expect(editor).toBeFocused();
@@ -1122,6 +1125,14 @@ for (const save of ["accepted", "stale receipt", "refused"] as const) {
     await page.keyboard.press("Control+Home");
     await page.keyboard.press("Backspace");
     await expect(editor).toHaveText(inserted.body);
+    expect(await editor.evaluate(root => {
+      const caret = root.ownerDocument.getSelection();
+      if (!caret?.isCollapsed || !caret.focusNode || !root.contains(caret.focusNode)) return null;
+      const prefix = root.ownerDocument.createRange();
+      prefix.selectNodeContents(root);
+      prefix.setEnd(caret.focusNode, caret.focusOffset);
+      return prefix.toString();
+    })).toBe("");
     expect(await fixtureRequests(page, "apply")).toEqual([]);
     await releaseFixture(page, "autosave");
     await expect(editor).toHaveAttribute("data-live-block-id", inserted.messageId);

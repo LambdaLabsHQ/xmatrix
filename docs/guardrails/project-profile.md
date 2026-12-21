@@ -53,7 +53,8 @@ Desktop Enter confirms a pending command on its line even just after IME input.
 A confirmation waiting for sync applies only to the original focused draft.
 [Flow opening and editing](../architecture/live-document-boundaries.md#text-selection-and-editing)
 preserve the first visible row positions and the active text field as the
-document becomes interactive.
+document becomes interactive. The first saved picture remains visible as
+the editor hands the paragraph to the timeline.
 
 Versioned Instance records retain runtime commands, capabilities, model and
 parameter catalogs, workspace and worktree-base presentation across persistence
