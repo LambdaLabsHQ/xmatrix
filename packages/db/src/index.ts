@@ -110,7 +110,6 @@ export {
   listTargetInlineCommentCandidates,
   moveDocumentCommentsInTx,
   type DocumentCommentMove,
-  reanchorDocumentCommentAnnotations,
   reanchorDocumentCommentAnnotationsInTx,
   updateInlineCommentAnchorMessage,
   type InlineCommentCandidate,

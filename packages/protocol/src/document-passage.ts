@@ -48,6 +48,35 @@ export function passageOfSourceRange({ sources, ends }: Source, { start, end }: 
   return { kind: "tree", from, to };
 }
 
+/** Admit a positional edit sequence only when replay constructs the exact
+ * next tree text. Markdown syntax never counts as inserted visible text. */
+export function editorOperationTransform(before: Source, after: Source,
+  edits: readonly { from: number; to: number; insert: string }[]) {
+  if (!edits.length) return undefined;
+  const original = documentText(before.doc);
+  const target = documentText(after.doc);
+  const ordered = edits.slice().sort((a, b) => a.from - b.from);
+  let at = 0;
+  const parts: string[] = [];
+  for (const edit of ordered) {
+    if (edit.from < at || edit.to < edit.from || edit.to > original.length) return undefined;
+    parts.push(original.slice(at, edit.from), edit.insert);
+    at = edit.to;
+  }
+  parts.push(original.slice(at));
+  if (parts.join("") !== target) return undefined;
+  const transform = createCommentTransform(original, target,
+    ordered.map(edit => ({ start: edit.from, delLen: edit.to - edit.from, insLen: edit.insert.length })));
+  return (range: InlineCommentRange) => {
+    const old = passageOfSourceRange(before, range);
+    if (!old) return undefined;
+    const result = transform({ start: old.from, end: old.to });
+    if (!result.range) return null;
+    const { start: from, end: to } = result.range;
+    return sourceRangeOfPassage(after, from, to);
+  };
+}
+
 /** Share parsing and the verified edit sequence across every discussion on
  * this revision. An absent projection is distinct from a deleted passage. */
 export function documentPassageTransform(previous: string, next: string) {

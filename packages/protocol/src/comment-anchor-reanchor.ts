@@ -475,8 +475,8 @@ export function reanchorCommentSpan(input: {
   return applyCommentHunks(previousBody, nextBody, diffTextEditHunks(previousBody, nextBody), baseRange, range, trimmedQuote);
 }
 
-export function createCommentTransform(previousBody: string, nextBody: string) {
-  const hunks = diffTextEditHunks(previousBody, nextBody);
+export function createCommentTransform(previousBody: string, nextBody: string,
+  hunks: readonly TextEditHunk[] = diffTextEditHunks(previousBody, nextBody)) {
   return (range: InlineCommentRange) => applyCommentHunks(previousBody, nextBody, hunks, range, range, "");
 }
 

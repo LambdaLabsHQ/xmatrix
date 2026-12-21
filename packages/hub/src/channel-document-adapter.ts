@@ -1486,7 +1486,7 @@ export function planDocumentCommentMoves(
       const insLen = edit.expectedText.length;
       if (start === end) {
         // A deleted range is a point. Never expand it onto the next character.
-        if (undo && !delLen && edit.from === start && edit.expectedText === payload.quote) {
+        if (undo && payload.passage?.kind !== "detached" && !delLen && edit.from === start && edit.expectedText === payload.quote) {
           end += insLen;
           touched = true;
         } else if (edit.from < start) {
@@ -1510,10 +1510,20 @@ export function planDocumentCommentMoves(
     const previous = byId.get(chunkId);
     const next = nextById.get(chunkId);
     const sameDocument = documents?.get(chunkId);
-    const relative = payload.passage?.kind === "tree" ? payload.passage.relative : undefined;
+    const oldRange = { start: payload.charStart, end: payload.charEnd };
+    const relative = payload.passage?.kind === "tree" ? payload.passage.relative
+      : !payload.passage && !tail ? sameDocument?.pinPrevious?.(oldRange)?.relative : undefined;
     const located = relative && relative.epoch === sameDocument?.epoch ? sameDocument.locate(relative) : undefined;
     const live = operations?.get(chunkId);
-    if (!tail && next && located && (start !== end || live?.length)) {
+    const operation = !tail && live?.length && payload.charStart < payload.charEnd
+      ? sameDocument?.operationRange?.(oldRange) : undefined;
+    if (next && operation) {
+      start = next.start + operation.start;
+      end = next.start + operation.end;
+      touched = true;
+    } else if (operation === null) {
+      end = start;
+    } else if (!tail && next && located && (start !== end || live?.length)) {
       start = next.start + located.range.start;
       end = next.start + located.range.end;
       passage = located.passage;

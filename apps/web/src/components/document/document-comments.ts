@@ -61,7 +61,9 @@ export function projectDocumentComments(
     const thread: InlineCommentThread<TimelineItem> = {
       id: comment.id, blockId, quote, endBlockId, endCharOffset, annotationVersion: comment.version,
       startCharOffset: start, sourceSpans: comment.sourceSpans,
-      parsed: { ...(detached ? { detached: true } : {}), quote: anchorQuote, range: detached ? undefined : range, status: comment.status, content: comment.body },
+      parsed: { ...(detached ? { detached: true } : {}),
+        exactRange: (first?.passage ?? comment.passage)?.kind === "tree",
+        quote: anchorQuote, range: detached ? undefined : range, status: comment.status, content: comment.body },
       root: entry(comment), replies: comment.replies.map(entry),
     };
     threadById.set(thread.id, thread);

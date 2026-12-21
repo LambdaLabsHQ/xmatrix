@@ -11,6 +11,7 @@ import {
   mapsEqualAlignments,
   type InlineCommentAnchorAlignment,
 } from "./inline-comment-anchor-layout";
+import { followPassage } from "../document/document-relative-passage";
 import { createCommentSource, type CommentSource } from "./live-block-comment-source";
 import {
   measureProseMirrorInlineCommentLayout,
@@ -27,6 +28,7 @@ import {
 } from "./reduction-request";
 
 interface CommentMount {
+  readonly follow?: ReturnType<typeof followPassage>;
   readonly anchor: ReductionAnchorReference;
   readonly element: HTMLDivElement;
 }
@@ -37,12 +39,17 @@ interface CommentDecorationCache {
 }
 
 function resolveCommentRange(
-  source: CommentSource, anchor: ReductionAnchorReference,
+  source: CommentSource, { anchor, follow }: CommentMount,
   tracker?: Map<string, TrackedCommentAnchorState>, previousBody?: string,
 ) {
   if (anchor.detached) return null;
   const { body } = source;
   const { commentMessageId: id, quote, range } = anchor;
+  if (anchor.exactRange) {
+    const live = follow?.();
+    if (live !== undefined) return live;
+    return range && body.slice(range.start, range.end) === quote ? source.editorRange(range) : null;
+  }
   const resolved = tracker
     ? advanceTrackedCommentAnchorRange(tracker, { id, body, quote, range, previousBody })
     : findAnchorQuoteRange(body, quote, range);
@@ -70,9 +77,10 @@ export function liveBlockCommentDecorationList(
   if (cache.current?.doc === doc) return cache.current.decorations.slice();
   const source = commentSource(doc);
   const decorations: Decoration[] = [];
-  for (const { anchor, element } of mounts) {
+  for (const mount of mounts) {
+    const { anchor, element } = mount;
     const isDraft = anchor.commentMessageId === "__draft__";
-    const pmRange = resolveCommentRange(source, anchor, anchorTracker, previousBody);
+    const pmRange = resolveCommentRange(source, mount, anchorTracker, previousBody);
     const placement = resolveProseMirrorInlineCommentPlacement(
       doc,
       pmRange,
@@ -145,10 +153,10 @@ export function useLiveBlockComments(
 
     const doc = activeView.state.doc;
     const source = commentSource(doc);
-    const targets: ProseMirrorCommentMeasurementTarget[] = currentMounts.map(({ anchor, element }) => ({
-      id: anchor.commentMessageId,
-      element,
-      resolveRange: () => resolveCommentRange(source, anchor, anchorTrackerRef.current, previousBodyRef.current),
+    const targets: ProseMirrorCommentMeasurementTarget[] = currentMounts.map(mount => ({
+      id: mount.anchor.commentMessageId,
+      element: mount.element,
+      resolveRange: () => resolveCommentRange(source, mount, anchorTrackerRef.current, previousBodyRef.current),
     }));
 
     const measured = measureProseMirrorInlineCommentLayout(activeView, targets, visualLinePosRef.current);
@@ -192,7 +200,11 @@ export function useLiveBlockComments(
       element.dataset.inlineCommentSlot = "true";
       markForeignEditorUiRoot(element);
       element.className = INLINE_COMMENT_SLOT_CLASS_NAME;
-      return { anchor, element };
+      const source = anchor.exactRange && anchor.range ? commentSource(view.state.doc) : undefined;
+      const range = source && anchor.range && source.body.slice(anchor.range.start, anchor.range.end) === anchor.quote
+        ? source.editorRange(anchor.range) : undefined;
+      const follow = range ? followPassage(view, range.from, range.to) : undefined;
+      return { anchor, element, follow };
     });
     if (next.length === 0 && mountsRef.current.length === 0) return;
     mountsRef.current = next;
@@ -218,7 +230,7 @@ export function useLiveBlockComments(
       }
       stopObserving();
     };
-  }, [view, anchors, measureEditCommentAnchors]);
+  }, [view, anchors, measureEditCommentAnchors, commentSource]);
 
   const decorationsFor = useCallback(
     (doc: DocNode): Decoration[] =>

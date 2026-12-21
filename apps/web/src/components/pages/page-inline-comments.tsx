@@ -168,10 +168,17 @@ function resolveInlineEntryRange(
   if (passage?.kind === "detached") return null;
   const anchorSignature = `${entry.quote}\u0000${entry.anchor?.range?.start ?? ""}:${entry.anchor?.range?.end ?? ""}`;
   const relative = passage?.relative;
-  const endpoints = relative && fragment.doc?.getMap("document").get("epoch") === relative.epoch
-    ? relative : entry.anchor;
-  const rawFrom = endpoints ? anchorPosition(state, fragment, endpoints.from) : null;
-  const rawTo = endpoints ? anchorPosition(state, fragment, endpoints.to) : null;
+  // A socket can share the initial epoch with storage but have different
+  // client IDs for subsequently inserted items. Resolve endpoints as a pair.
+  const local = entry.anchor;
+  const resolve = (points: Pick<NonNullable<typeof local>, "from" | "to"> | undefined) => {
+    const from = points ? anchorPosition(state, fragment, points.from) : null;
+    const to = points ? anchorPosition(state, fragment, points.to) : null;
+    return from !== null && to !== null ? { from, to } : undefined;
+  };
+  const saved = relative && fragment.doc?.getMap("document").get("epoch") === relative.epoch
+    ? resolve(relative) : undefined;
+  const { from: rawFrom, to: rawTo } = saved ?? resolve(local ?? undefined) ?? { from: null, to: null };
   if (rawFrom !== null && rawTo !== null && rawFrom === rawTo && (passage || entry.isDraft)) return null;
   if (rawFrom !== null && rawTo !== null && rawFrom < rawTo && rawTo <= doc.content.size) {
     if (passage) return { from: rawFrom, to: rawTo };

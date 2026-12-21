@@ -502,7 +502,7 @@ test("postgresReadCollaborativeChannelBlock enforces channel_get_v5 canWrite and
       if (spec.name === "message_active_command_preflight" || spec.text?.includes("FROM data.channels")) {
         return channelVisible ? [{ channel_id: "ch-1", space_id: "sp-1", mode: "open", metadata_json: {}, authorized: true }] : [];
       }
-      if (spec.name === "message_mutation_candidate_read_v1") return [row];
+      if (spec.name === "message_mutation_document_read_v1") return [row];
       return [];
     });
   };

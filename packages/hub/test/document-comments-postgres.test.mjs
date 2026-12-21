@@ -504,6 +504,11 @@ integration("Flow and Memory keep the selected Yjs item across cold loads with i
     for (const mode of ["socket", "window", "range"]) for (const start of [0, 3]) {
       const blockId = "item-" + mode + "-" + start;
       await appendOwnerBlock(ctx, channelId, blockId, raw);
+      if (mode === "window") {
+        // A pre-cutover block has no mirror until its first comment.
+        await f.run("DELETE FROM data.channel_document_blocks WHERE space_id=$1 AND channel_id=$2 AND block_id=$3",
+          [spaceId, channelId, blockId]);
+      }
       const thread = await post("", { startBlockId: blockId, endBlockId: blockId, startCharOffset: 4,
         endCharOffset: 7, quote: "cat", body: "second occurrence" }, 201);
       const page = await pages.create({ requestId: randomUUID(), spaceId, principal, body: raw });
@@ -521,6 +526,7 @@ integration("Flow and Memory keep the selected Yjs item across cold loads with i
       const liveEdits = new LiveDocumentEdits(identity, liveIdentity(fragment));
       assert.equal(liveEdits.edits[0].from, start + 1);
       const credentials = { hostChannelId: channelId, authUser: ownerAuth, actor };
+      let receipt;
       if (mode === "socket") {
         await channelMessageCommand(env, channelId, "edit-message", {
           commandId: randomUUID(), messageId: blockId, channelId, body: "cat", baseBody: raw,
@@ -539,7 +545,7 @@ integration("Flow and Memory keep the selected Yjs item across cold loads with i
           await executeDocumentSessionChanges(env, { ...credentials, opId: randomUUID(),
             changes: [{ span, insertText: "" }], treeEdits: new Map([[blockId, liveEdits.edits]]) });
         } else {
-          await executeUnifiedDocumentTransaction(env, { ...credentials,
+          receipt = await executeUnifiedDocumentTransaction(env, { ...credentials,
             request: { opId: randomUUID(), insertText: "", spans: [span] } });
         }
       }
@@ -560,6 +566,12 @@ integration("Flow and Memory keep the selected Yjs item across cold loads with i
       if (start === 0) assert.deepEqual([saved.startCharOffset, saved.endCharOffset], [0, 3]);
       else assert.equal(saved.startCharOffset, saved.endCharOffset);
       assert.equal(memory.anchor.range?.start, start === 0 ? 0 : undefined);
+      if (receipt) {
+        await undoUnifiedDocumentTransaction(env, { ...credentials, request: { opId: randomUUID(), undo: receipt.undo } });
+        const recovered = (await post("")).find(item => item.id === thread.id);
+        if (start === 0) assert.deepEqual([recovered.startCharOffset, recovered.endCharOffset], [4, 7]);
+        else assert.equal(recovered.passage.kind, "detached");
+      }
     }
   } finally {
     await f.close();

@@ -353,20 +353,6 @@ export async function reanchorDocumentCommentAnnotationsInTx(
   return updatedById.size;
 }
 
-export async function reanchorDocumentCommentAnnotations(
-  database: AuthorityDatabase,
-  input: ReanchorDocumentCommentAnnotationsInput & { readonly requestId: string },
-): Promise<number> {
-  if (input.previousBody === input.nextBody) return 0;
-  return runInPlacedSpaceTransaction(
-    database,
-    input.requestId,
-    "message.doc_comment_reanchor",
-    input.spaceId,
-    (tx) => reanchorDocumentCommentAnnotationsInTx(tx, input),
-  );
-}
-
 type CommentScope = Pick<ReanchorDocumentCommentAnnotationsInput, "channelId" | "spaceId" | "now">;
 
 async function writeCommentCollection(

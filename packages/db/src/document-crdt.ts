@@ -1,13 +1,43 @@
 import { PAGE_DOCUMENT_FRAGMENT, reanchorCommentSpan, type InlineCommentRange, type PageLinkAnchor } from "@xmatrix/protocol";
 import {
-  documentPassageTransform, markdownToPageDocSources, pageSchema, passageOfSourceRange, sourceRangeOfPassage, type TreePassage,
+  documentPassageTransform, editorOperationTransform, markdownToPageDocSources, pageSchema, passageOfSourceRange, sourceRangeOfPassage, type TreePassage,
 } from "@xmatrix/protocol/page-document";
 import { absolutePositionToRelativePosition, initProseMirrorDoc, relativePositionToAbsolutePosition, updateYFragment } from "y-prosemirror";
 import * as Y from "yjs";
+import { MessageAuthorityError } from "./message-authority-error.js";
 
 type Source = ReturnType<typeof markdownToPageDocSources>;
 type Bound = NonNullable<TreePassage["relative"]>;
-export type TreeEdit = { from: number; to: number; insert: string; expected?: string };
+type TextEdit = { from: number; to: number; insert: string; expected?: string };
+type StructureEdit = { removed: number[][]; added: number[][] };
+export type TreeEdit = TextEdit | StructureEdit;
+
+function parentAt(root: Y.XmlFragment, path: number[]) {
+  let parent = root;
+  for (const index of path.slice(0, -1)) {
+    const child = parent.get(index);
+    if (!(child instanceof Y.XmlElement)) return undefined;
+    parent = child;
+  }
+  return parent;
+}
+
+function applyStructure(root: Y.XmlFragment, next: Source, changes: StructureEdit) {
+  for (const path of changes.removed.slice().reverse()) {
+    const parent = parentAt(root, path);
+    const index = path.at(-1)!;
+    if (parent?.get(index) instanceof Y.XmlElement) parent.delete(index, 1);
+  }
+  if (!changes.added.length) return;
+  const target = new Y.Doc().getXmlFragment(PAGE_DOCUMENT_FRAGMENT);
+  writeTree(target, next.doc);
+  for (const path of changes.added) {
+    const parent = parentAt(root, path);
+    const index = path.at(-1)!;
+    const node = parentAt(target, path)?.get(index);
+    if (parent && index <= parent.length && node instanceof Y.XmlElement) parent.insert(index, [node.clone()]);
+  }
+}
 
 function writeTree(fragment: Y.XmlFragment, target: Source["doc"]) {
   const doc = fragment.doc!;
@@ -17,10 +47,12 @@ function writeTree(fragment: Y.XmlFragment, target: Source["doc"]) {
 /** Only server-owned bytes ever enter this document. The raw Markdown is the
  * lossless interchange view. Its parser supplies source spans, not identities. */
 export interface DocumentCrdt {
+  markdown: string;
   source: Source;
   epoch: string;
   locate(relative: Bound): { range: InlineCommentRange; passage: TreePassage } | null;
   bind(passage: TreePassage): TreePassage;
+  operationRange?: ReturnType<typeof editorOperationTransform>;
   pinPrevious?(range: InlineCommentRange): TreePassage | undefined;
   pin(range: InlineCommentRange): TreePassage | undefined;
   encode(): Uint8Array;
@@ -70,7 +102,7 @@ export function openDocumentCrdt(markdown: string, state?: Uint8Array | null): D
     return range && { range, passage: { kind: "tree" as const, from, to, relative } };
   }
   return {
-    source, epoch, locate, bind,
+    markdown, source, epoch, locate, bind,
     encode: () => Y.encodeStateAsUpdate(doc),
     pin(range: InlineCommentRange) {
       const passage = passageOfSourceRange(source, range);
@@ -84,7 +116,8 @@ export function openDocumentCrdt(markdown: string, state?: Uint8Array | null): D
       // it lazily only when a comment still lacks persistent endpoints.
       const original = state?.length ? state : Y.encodeStateAsUpdate(doc);
       let prior: DocumentCrdt | undefined;
-      const spans = edits.filter(edit => edit.from >= 0 && edit.from <= edit.to && edit.to <= tree.doc.content.size
+      const text = edits.filter((edit): edit is TextEdit => "from" in edit);
+      const spans = text.filter(edit => edit.from >= 0 && edit.from <= edit.to && edit.to <= tree.doc.content.size
         && (edit.expected === undefined || tree.doc.textBetween(edit.from, edit.to) === edit.expected)).map(edit => ({
         edit, start: Y.createAbsolutePositionFromRelativePosition(position(edit.from), doc),
         end: Y.createAbsolutePositionFromRelativePosition(position(edit.to), doc),
@@ -95,9 +128,11 @@ export function openDocumentCrdt(markdown: string, state?: Uint8Array | null): D
           if (end.index > start.index) start.type.delete(start.index, end.index - start.index);
           if (edit.insert) start.type.insert(start.index, edit.insert);
         }
+        for (const edit of edits) if ("removed" in edit) applyStructure(fragment, target, edit);
       });
       writeTree(fragment, target.doc);
       const result = openDocumentCrdt(next, Y.encodeStateAsUpdate(doc));
+      if (text.length === edits.length) result.operationRange = editorOperationTransform(source, target, text);
       result.pinPrevious = range => {
         prior ??= openDocumentCrdt(markdown, original);
         return prior.pin(range);
@@ -124,12 +159,27 @@ export async function flowDocumentInTx(tx: Transaction, key: FlowKey, body: stri
 }
 
 export async function saveFlowDocumentInTx(tx: Transaction, key: FlowKey, document: DocumentCrdt) {
-  await tx.query({
-    name: "document_crdt_save_v1",
-    text: `UPDATE data.channel_document_blocks SET crdt_state=$4
-      WHERE space_id=$1 AND channel_id=$2 AND block_id=$3 AND archived_at IS NULL`,
-    values: [key.spaceId, key.channelId, key.blockId, document.encode()], maxRows: 0,
+  const rows = await tx.query({
+    name: "document_crdt_save_v2",
+    text: `WITH saved AS (
+      UPDATE data.channel_document_blocks SET crdt_state=$4
+      WHERE space_id=$1 AND channel_id=$2 AND block_id=$3 AND archived_at IS NULL
+      RETURNING block_id
+    ), seeded AS (
+      INSERT INTO data.channel_document_blocks
+        (space_id,channel_id,block_id,position,legacy_sequence,block_kind,body,entity_version,
+         author_kind,author_id,attachments_json,created_at,updated_at,crdt_state)
+      SELECT m.space_id,m.channel_id,m.message_id,COALESCE(m.position,lpad(m.timeline_sequence::text,19,'0')),
+        m.timeline_sequence,CASE WHEN m.message_kind='xmatrix.message.text' THEN 'prose' ELSE m.message_kind END,
+        $5,m.entity_version,m.author_kind,m.author_id,m.attachments_json,m.created_at,m.updated_at,$4
+      FROM data.messages m WHERE m.space_id=$1 AND m.channel_id=$2 AND m.message_id=$3
+        AND m.container_kind='channel' AND m.recalled_at IS NULL AND m.deleted_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM saved)
+      ON CONFLICT DO NOTHING RETURNING block_id
+    ) SELECT block_id FROM saved UNION ALL SELECT block_id FROM seeded`,
+    values: [key.spaceId, key.channelId, key.blockId, document.encode(), document.markdown], maxRows: 1,
   });
+  if (!rows.length) throw new MessageAuthorityError("revision_conflict", 409, "Document carrier changed during save.");
 }
 
 export function sourceEdit(document: DocumentCrdt, start: number, end: number, insert: string) {
@@ -170,6 +220,13 @@ export function passageTransition({ previousBody, nextBody, document, exact }: R
   let projection: ReturnType<typeof documentPassageTransform> | undefined;
   return (range: InlineCommentRange, saved?: PageLinkAnchor["passage"]) => {
     if (saved?.kind === "detached" || range.end <= range.start) return null;
+    const operation = document?.operationRange?.(range);
+    if (operation === null) return null;
+    if (operation && document) {
+      const passage = document.pin(operation);
+      if (passage) return { range: operation, passage,
+        text: document.source.doc.textBetween(passage.from, passage.to, " ", " ").trim() };
+    }
     if (!exact && ambiguousSplice(previousBody, nextBody, range)) return null;
     const relative = saved?.relative?.epoch === document?.epoch && saved?.relative
       ? saved.relative : document?.pinPrevious?.(range)?.relative;

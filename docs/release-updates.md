@@ -4,7 +4,7 @@
 
 Flow and Memory remember which occurrence you selected through edits and reformatting. Removing the selection keeps the discussion without highlighting another copy. Embedded comments keep their original Page access checks.
 
-Apply expand migration 0339 before Hub, then ship Web. Verify a cold load after deleting either adjacent copy, a restricted embed and a cross-block undo. Recover through a CI-validated service revert. Keep the nullable CRDT columns and the existing Markdown projections.
+Apply expand migrations 0339 and 0340 before Hub, then ship Web. Verify a cold load after deleting either adjacent copy, a restricted embed and a cross-block undo. Recover through a CI-validated service revert. Keep the nullable CRDT columns and the existing Markdown projections.
 
 ## Unreleased — Wake Agents on the first character
 

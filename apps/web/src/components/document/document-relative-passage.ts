@@ -8,9 +8,13 @@ function bindingOf(state: EditorState) {
     { type: Y.XmlFragment; mapping: Map<unknown, unknown> } | undefined;
 }
 
-export function sharedPosition(state: EditorState, fragment: Y.XmlFragment, pos: number): unknown {
+export function sharedPosition(state: EditorState, fragment: Y.XmlFragment, pos: number, end = false): unknown {
   const mapping = bindingOf(state)?.mapping;
-  return mapping ? Y.relativePositionToJSON(absolutePositionToRelativePosition(pos, fragment, mapping as never)) : null;
+  if (!mapping) return null;
+  const point = absolutePositionToRelativePosition(pos, fragment, mapping as never);
+  const at = end && fragment.doc ? Y.createAbsolutePositionFromRelativePosition(point, fragment.doc) : null;
+  return Y.relativePositionToJSON(at?.type instanceof Y.XmlText && at.index > 0
+    ? Y.createRelativePositionFromTypeIndex(at.type, at.index, -1) : point);
 }
 
 export function anchorPosition(state: EditorState, fragment: Y.XmlFragment, position: unknown): number | null {
@@ -31,7 +35,7 @@ export function followPassage(view: EditorView, from: number, to: number) {
   const fragment = bindingOf(view.state)?.type;
   if (!fragment?.doc) return undefined;
   const left = sharedPosition(view.state, fragment, from);
-  const right = sharedPosition(view.state, fragment, to);
+  const right = sharedPosition(view.state, fragment, to, true);
   return () => {
     if (view.isDestroyed || bindingOf(view.state)?.type !== fragment) return undefined;
     const start = anchorPosition(view.state, fragment, left);

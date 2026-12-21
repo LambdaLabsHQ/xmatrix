@@ -293,6 +293,7 @@ export function useChannelInlineComments(options: {
             commentMessageId: thread.id,
             stableKey: commentThreadMountKey(thread.root) || thread.id,
             detached: thread.parsed.detached,
+            exactRange: thread.parsed.exactRange,
             quote: thread.parsed.quote,
             range: thread.parsed.range,
             ...(thread.root.author ? { author: thread.root.author } : {}),

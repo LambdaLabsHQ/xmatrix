@@ -4,34 +4,39 @@ import * as Y from "yjs";
 
 interface Run { readonly client: number; readonly clock: number; readonly size: number }
 interface TextNode { readonly pos: number; readonly text: string; readonly runs: Run[] }
-type Identity = Map<Y.XmlText, TextNode>;
+interface Identity {
+  text: Map<Y.XmlText, TextNode>;
+  elements: Map<Y.XmlElement, { path: number[]; parent: Y.XmlFragment }>;
+}
 
 /** Freeze item IDs at the same instant as the body. A deleted item is no longer
  * visible in the next snapshot, even if its neighbour has identical spelling.
  * Walk runs, never one relative-position lookup per character. */
 export function liveIdentity(fragment: Y.XmlFragment): Identity {
-  const nodes: Identity = new Map();
+  const nodes: Identity = { text: new Map(), elements: new Map() };
   let pos = 0;
-  function walk(parent: Y.XmlFragment) {
-    for (const child of parent.toArray()) {
+  function walk(parent: Y.XmlFragment, path: number[]) {
+    for (const [index, child] of parent.toArray().entries()) {
       if (child instanceof Y.XmlText) {
         const runs: Run[] = [];
         for (let item = child._start; item; item = item.right) {
           if (!item.deleted && item.countable) runs.push({ client: item.id.client, clock: item.id.clock, size: item.length });
         }
         const text = child.toDelta().map((op: { insert: string }) => op.insert).join("");
-        nodes.set(child, { pos, text, runs });
+        nodes.text.set(child, { pos, text, runs });
         pos += child.length;
       } else if (child instanceof Y.XmlElement) {
+        const address = [...path, index];
+        nodes.elements.set(child, { path: address, parent });
         pos++;
         if (!pageSchema.nodes[child.nodeName]?.isLeaf) {
-          walk(child);
+          walk(child, address);
           pos++;
         }
       }
     }
   }
-  walk(fragment);
+  walk(fragment, []);
   return nodes;
 }
 
@@ -89,8 +94,22 @@ export class LiveDocumentEdits {
   readonly edits: TreeEdit[] = [];
   constructor(before: Identity | undefined, after: Identity) {
     if (!before) return;
-    for (const [node, old] of before) {
-      const current = after.get(node);
+    // Only report the highest deleted/inserted subtree. Paths refer to the
+    // original tree for removals and the committed tree for insertions.
+    const missing = (base: Identity, next: Identity) => {
+      const paths: number[][] = [];
+      for (const [node, { path, parent }] of base.elements) {
+        if (!next.elements.has(node) && (path.length === 1 || next.elements.has(parent as Y.XmlElement))) {
+          paths.push(path);
+        }
+      }
+      return paths;
+    };
+    const removed = missing(before, after);
+    const added = missing(after, before);
+    if (removed.length || added.length) this.edits.push({ removed, added });
+    for (const [node, old] of before.text) {
+      const current = after.text.get(node);
       if (current) this.edits.push(...editsBetween(old, current));
     }
   }

@@ -518,7 +518,7 @@ export function rangeAnchor(state: EditorState, fragment: Y.XmlFragment, from: n
     passage: { kind: "tree", from, to },
     quote: quote.slice(0, 1000),
     from: sharedPosition(state, fragment, from),
-    to: sharedPosition(state, fragment, to),
+    to: sharedPosition(state, fragment, to, true),
     ...(range ? { range } : {}),
   };
 }

@@ -484,3 +484,12 @@ test("a detached comment mounts its card without highlighting a surviving duplic
   assert.ok(widget);
   assert.equal(highlight, undefined);
 });
+
+test("a durable highlight never searches the text when its revision is stale", () => {
+  const doc = markdownToPageDoc("cat");
+  const { highlight, widget } = buildCommentDecorations(doc, {
+    commentMessageId: "durable", exactRange: true, quote: "cat", range: { start: 4, end: 7 },
+  });
+  assert.equal(highlight, undefined);
+  assert.ok(widget);
+});

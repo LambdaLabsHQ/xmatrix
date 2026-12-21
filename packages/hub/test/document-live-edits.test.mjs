@@ -60,3 +60,46 @@ test("old compact tables acquire stable IDs, including when a separate paragraph
   assert.notEqual(oldWriter.epoch, updated.epoch);
   assert.equal(oldWriter.locate(legacy.relative), null);
 });
+
+test("an explicit replacement keeps the discussion on the replacement, a deletion detaches", () => {
+  const range = { start: 4, end: 7 };
+  for (const insert of ["dog", ""]) {
+    const original = openDocumentCrdt("cat cat.");
+    const saved = original.advance("cat " + insert + ".", [{ from: 5, to: 8, insert }]);
+    assert.deepEqual(saved.operationRange(range), insert ? range : null);
+  }
+});
+
+for (const [kind, raw, next, path] of [
+  ["paragraph", "cat\n\ncat", "cat", []],
+  ["list item", "- cat\n- cat", "- cat", [0]],
+  ["table row", "|pet|\n|---|\n|cat|\n|cat|", "|pet|\n|---|\n|cat|", [0]],
+]) test("surviving " + kind + " keeps its identity when an identical sibling is removed", () => {
+  for (const first of [true, false]) {
+    const saved = openDocumentCrdt(raw);
+    const at = raw.lastIndexOf("cat");
+    const target = saved.pin({ start: at, end: at + 3 }).relative;
+    const { root } = replica(saved);
+    const before = liveIdentity(root);
+    const container = path.reduce((node, index) => node.get(index), root);
+    const index = container.length - (first ? 2 : 1);
+    container.delete(index, 1);
+    const { edits } = new LiveDocumentEdits(before, liveIdentity(root));
+    const committed = saved.advance(next, edits);
+    const cold = openDocumentCrdt(next, committed.encode());
+    assert.equal(cold.locate(target)?.range.start, first ? next.lastIndexOf("cat") : undefined);
+  }
+});
+
+test("local undo before flush restores the selected items without moving to their neighbour", () => {
+  const saved = openDocumentCrdt("cat cat");
+  const { doc, text } = replica(saved);
+  const undo = new Y.UndoManager(text);
+  const point = Y.createRelativePositionFromTypeIndex(text, 4);
+  const offset = () => Y.createAbsolutePositionFromRelativePosition(point, doc)?.index;
+  text.delete(3, 4);
+  assert.equal(offset(), 3);
+  undo.undo();
+  assert.equal(offset(), 4);
+  assert.equal(text.toString(), "cat cat");
+});
