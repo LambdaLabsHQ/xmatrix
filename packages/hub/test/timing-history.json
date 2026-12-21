@@ -1860,6 +1860,38 @@
       "failures": 0,
       "timeouts": 0
     },
+    "test/document-comments-postgres.test.mjs": {
+      "durationMs": 6500,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/document-storage-cutover-postgres.test.mjs": {
+      "durationMs": 4000,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/document-transactions-postgres.test.mjs": {
+      "durationMs": 5500,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
+      "failures": 0,
+      "timeouts": 0
+    },
+    "test/document-window-comments-postgres.test.mjs": {
+      "durationMs": 6500,
+      "peakRssBytes": null,
+      "peakFdCount": null,
+      "samples": 1,
+      "failures": 0,
+      "timeouts": 0
+    },
     "test/durable-object-request-failure.test.mjs": {
       "durationMs": 274,
       "peakRssBytes": null,
