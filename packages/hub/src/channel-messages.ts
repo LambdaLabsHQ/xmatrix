@@ -60,8 +60,8 @@ import {
 } from "./channel-block-session-sync";
 import { postBillingNotice } from "./billing-notice";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
-import { channelCatalogAttention } from "./spaces";
-import { runtimeRepository } from "./runtime";
+import { channelCatalogAttention } from "./space-reads";
+import { runtimeRepository } from "./runtime-repository";
 import {
   deliverToAudience,
   RUNTIME_CHANNEL_MESSAGE_URL,

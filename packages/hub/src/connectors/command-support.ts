@@ -5,7 +5,7 @@ import { recordCommandResult } from "../command-result";
 import type { AppConnectorProviderManifest, AppConnectorRemedy, ConnectorResultVisibility } from "@xmatrix/protocol";
 import { dispatchProductMessageAppend } from "../product-message-append";
 import { appCommand, appRepository, CONNECTED_APPS_NEED_MEMBER, usableAppConnections } from "../apps";
-import { getChannel } from "../spaces";
+import { getChannel } from "../space-reads";
 import type { ConnectorCommandInput } from "./provider";
 import { callingAgentOf } from "./agent-caller";
 

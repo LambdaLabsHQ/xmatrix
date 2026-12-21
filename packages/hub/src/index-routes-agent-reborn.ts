@@ -1,5 +1,5 @@
 import type { Hono } from "hono";
-import { runtimeRepository } from "./runtime";
+import { runtimeRepository } from "./runtime-repository";
 import type { Env } from "./types";
 import { createProductAgentMentionAuthorityPort } from "./product-agent-mention-authority-adapter";
 import { AgentRebornControlError, parseAgentRebornControlBody, requestOwnedInstanceReborn } from "./product-agent-reborn-control";

@@ -6,7 +6,7 @@ import { relayRuntimeCellNamed, relayRuntimeOwnerCellName, relayRuntimeSingleCel
 import {
   RELAY_RUNTIME_BROWSER_READ_ANSWER_PATH,
   RELAY_RUNTIME_BROWSER_READ_WAIT_PATH,
-} from "./runtime-transport/relay-runtime-product-adapter";
+} from "./runtime-transport/relay-runtime-product-paths";
 import { browserReadText } from "./browser-read";
 import type { Env } from "./types";
 

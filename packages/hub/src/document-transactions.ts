@@ -54,7 +54,7 @@ import {
   scheduleChannelLiveDelivery,
 } from "./channel-messages";
 import { documentEnds, MAX_DOCUMENT_WINDOW_CHUNKS, projectHistoryPayloadWindow, readLegacySelectionHistory, readSelectionHistory } from "./channel-document-window";
-import { sessionCall, sessionPrincipal } from "./index-routes-pages";
+import { sessionCall, sessionPrincipal } from "./page-session-client";
 import { guardRunningNornBlocks, nornBlocks } from "./norn-host";
 import { runningPageNornPrograms } from "./norn-page-programs";
 import { pageRepositoryOptions } from "./page-blocks-flag";

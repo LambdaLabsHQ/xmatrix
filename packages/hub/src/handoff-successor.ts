@@ -12,7 +12,7 @@ import { offerUsageLimitRecovery } from "./agent-quota-retry";
 import { isUsageLimitHandoffMessage } from "./runtime-transport/agent-usage-limit-handoff";
 import { registerHandoffPipeTicket } from "./handoff-p2p-pipe";
 import { QUOTA_VERIFY_WINDOW_MS, quotaRetryRepository, waitAfterQuotaRefusal } from "./quota-waits";
-import { runtimePlacement } from "./runtime";
+import { runtimePlacement } from "./runtime-repository";
 
 /** Bound the source stop wait to the Worker's background lifetime. A pending
  * stop refuses the handoff; its exact command remains safe to retry. */

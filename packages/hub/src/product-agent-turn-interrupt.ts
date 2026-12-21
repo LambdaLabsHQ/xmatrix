@@ -4,7 +4,7 @@ import {
 } from "@xmatrix/protocol";
 import { RELAY_RUNTIME_AGENT_TURN_INTERRUPT_PATH } from "./product-agent-model-effort";
 import { relayRuntimeCellsForOwners } from "./relay-authority-locator";
-import { runtimeRepository } from "./runtime";
+import { runtimeRepository } from "./runtime-repository";
 import type { AgentInstanceTurnInterruptOutcome } from "./runtime-transport/agent-instance-port";
 import type { Env } from "./types";
 

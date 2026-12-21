@@ -6,7 +6,7 @@ import { agentRunTokenContextMismatch } from "./live-run-admission";
 import { authorizeRegistrationExecution, type ConfirmedMachineLease } from "./registration-execution-admission";
 import { controlErrorResponse } from "./postgres-authority-http";
 import { workspaceRepository } from "./postgres-workspace-authority";
-import { runtimeRepository } from "./runtime";
+import { runtimeRepository } from "./runtime-repository";
 
 export interface MachineDaemonAgentRunAuthorizationInput {
   runId?: string;

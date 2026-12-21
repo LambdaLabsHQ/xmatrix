@@ -8,7 +8,7 @@ import {
 import { machineDaemonCommandPrincipal } from "./connections/machine-daemon/auth";
 import { machineRunLifecycleReport } from "./machine-run-lifecycle-report";
 import { relayRuntimeCellsForOwners } from "./relay-authority-locator";
-import { RELAY_RUNTIME_AGENT_TRACE_TERMINATE_PATH } from "./runtime-transport/relay-runtime-product-adapter";
+import { RELAY_RUNTIME_AGENT_TRACE_TERMINATE_PATH } from "./runtime-transport/relay-runtime-product-paths";
 import type { Env } from "./types";
 
 type TerminalReportRepository = Pick<PostgresMachineRunTerminalReportRepository,

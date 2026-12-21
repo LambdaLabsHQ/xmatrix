@@ -26,7 +26,7 @@ async function execute(outcome) {
     "../product-message-append": {},
     "../agent-inbox": {},
     "../private-response": {},
-    "../spaces": {},
+    "../space-reads": {},
     "./agent-caller": { callingAgentOf: async () => undefined },
   };
   const support = await loadCommonJsSourceModule(new URL("../src/connectors/command-support.ts", import.meta.url), name => {

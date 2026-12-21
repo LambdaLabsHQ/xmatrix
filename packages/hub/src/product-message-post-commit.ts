@@ -31,7 +31,7 @@ import type { Env } from "./types";
 import { relayCrossChannelReply, type CrossChannelReplyOrigin } from "./product-cross-channel-reply";
 import { recordAgentLaunchStage } from "./postgres-observability";
 import { dispatchRegistrationLaunchesAfterMessage, markFirstMessageSummoned, messageAskAction, wakeRestingInstances, type MessageLaunchRejection } from "./registration-launch-dispatch";
-import { recordAgentLaunchFirstReply } from "./runtime";
+import { recordAgentLaunchFirstReply } from "./runtime-repository";
 import { ControlError, lostBeforeCommit } from "@xmatrix/db";
 import { AgentLaunchHandoverUnavailable } from "./agent-launch-coordinator-wake";
 import { extractCollaboratorDeclarationBlocks, hasBirthplaceDeclarationCandidates, pageReferencesIn, pageShortIdReferencesIn, summonMentions } from "@xmatrix/protocol";

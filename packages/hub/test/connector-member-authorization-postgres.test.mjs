@@ -54,6 +54,8 @@ async function withFixture(run) {
       },
       "./spaces": { getChannel: async () => ({ channel: { spaceId: ids.space } }),
         getSpace: async () => ({ space: { id: ids.space } }) },
+      "./space-reads": { getChannel: async () => ({ channel: { spaceId: ids.space } }),
+        getSpace: async () => ({ space: { id: ids.space } }) },
       "./postgres-workspace-authority": { workspaceRepository: () => ({}), listOwnerWorkspaces: async () => [] },
       "./launch-target-repositories": launch(name => ({
         "./app-connectors": { spaceLaunchTargetRepositories: async () => { calls.launch++; return [privateRepository]; } },

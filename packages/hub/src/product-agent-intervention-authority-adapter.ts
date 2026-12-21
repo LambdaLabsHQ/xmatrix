@@ -12,7 +12,7 @@ import type { Env } from "./types";
 import { finalizeConfirmedAgentStop } from "./product-agent-stop-finalization";
 import { ControlError } from "@xmatrix/db";
 import { machineCommandStatus, machineDaemonCommand, machineRepository } from "./machines";
-import { runtimeRepository } from "./runtime";
+import { runtimeRepository } from "./runtime-repository";
 
 const CHANNEL_AGENT_STOP_RESULT_TIMEOUT_MS = 20_000;
 const AGENT_INTERVENTION_AUTHORITY_RETRY_TIMEOUT_MS = 3_000;

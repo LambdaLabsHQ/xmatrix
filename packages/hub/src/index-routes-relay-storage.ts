@@ -3,7 +3,7 @@ import { relayResponse } from "./private-response";
 import type { Env } from "./types";
 import { accountIdentityRevoked } from "./account-identity-status";
 import { authorizeChannelMediaCommit } from "./channel-document-media";
-import { authorizePageMediaCommit } from "./index-routes-pages";
+import { authorizePageMediaCommit } from "./page-session-client";
 import { postgresMessageAttachmentAuthorityRequest } from "./postgres-message-attachment-authority";
 import { agentRunDelegationDenied } from "./agent-run-channel-delegation";
 import {

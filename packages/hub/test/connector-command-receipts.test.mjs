@@ -34,7 +34,7 @@ async function harness(credentials = { mailboxes: JSON.stringify([mailbox]), com
       appCommand: async (_env, command, input) => { persisted.push({ command, input }); },
       usableAppConnections: async () => [{ id: "space:gmail", providerId: "gmail", status: "configured" }],
     };
-    if (name === "../spaces") return { getChannel: async () => ({ channel: { spaceId: "space" } }) };
+    if (name === "../space-reads") return { getChannel: async () => ({ channel: { spaceId: "space" } }) };
     if (name === "../agent-inbox") return {
       issueAgentInstruction: async (_env, input) => { receipts.push(input); },
     };

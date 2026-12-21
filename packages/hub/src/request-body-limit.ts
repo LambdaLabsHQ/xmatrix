@@ -1,7 +1,7 @@
 import type { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { HUB_ROUTES } from "@xmatrix/protocol";
-import { RELAY_R2_UPLOAD_PREFIX } from "./relay-r2-upload-private-api";
+import { RELAY_R2_UPLOAD_PREFIX } from "./relay-r2-upload-paths";
 import { readBoundedRequestBody } from "./request-body";
 import type { Env } from "./types";
 

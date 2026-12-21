@@ -4,7 +4,7 @@ import type { QueryResultRow } from "pg";
 import type { AgentInstanceServerMessage, AgentInstanceTurnRetryMessage, ChannelTurnRetry } from "@xmatrix/protocol/connections/agent-instance";
 import type { AgentInstanceRuntimeSession } from "./runtime-transport/agent-instance-port";
 import type { Env } from "./types";
-import { runtimeRepository } from "./runtime";
+import { runtimeRepository } from "./runtime-repository";
 import { wakeAgentLaunchCoordinator } from "./agent-launch-coordinator-wake";
 import { runtimeCommandId } from "./runtime-transport/runtime-messages";
 import { relayRuntimeCellsForOwners } from "./relay-authority-locator";

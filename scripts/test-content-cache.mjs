@@ -1604,29 +1604,32 @@ function createTestHasher(rawRootDir) {
       relativeImports.add(resolved.target);
     };
 
+    const addNamedClauseTarget = (spec, namedClause) => {
+      const resolved = resolveSpecifier(absFile, spec);
+      if (!namedClause) {
+        addTarget(resolved, null);
+        return;
+      }
+      const namedSymbols = parseNamedList(namedClause);
+      // `import { type Foo } from "./mod"` erases completely at emit time;
+      // preserve side-effect `import {} from "./mod"` (empty braces).
+      if (namedSymbols.length === 0 && namedClause.slice(1, -1).trim().length > 0) return;
+      addTarget(resolved, namedSymbols);
+    };
+
     ESM_IMPORT_RE.lastIndex = 0;
     let match;
     while ((match = ESM_IMPORT_RE.exec(stripped)) !== null) {
       const [, typeOnly, starClause, namedOnly, defaultOrMixed, spec] = match;
       if (typeOnly) continue;
-      const resolved = resolveSpecifier(absFile, spec);
-      if (namedOnly && !starClause && !defaultOrMixed) {
-        addTarget(resolved, parseNamedList(namedOnly));
-      } else {
-        addTarget(resolved, null);
-      }
+      addNamedClauseTarget(spec, namedOnly && !starClause && !defaultOrMixed ? namedOnly : null);
     }
 
     ESM_EXPORT_FROM_RE.lastIndex = 0;
     while ((match = ESM_EXPORT_FROM_RE.exec(stripped)) !== null) {
       const [, typeOnly, starClause, namedClause, spec] = match;
       if (typeOnly) continue;
-      const resolved = resolveSpecifier(absFile, spec);
-      if (namedClause && !starClause) {
-        addTarget(resolved, parseNamedList(namedClause));
-      } else {
-        addTarget(resolved, null);
-      }
+      addNamedClauseTarget(spec, namedClause && !starClause ? namedClause : null);
     }
 
     const isTypeScript = /\.(?:[cm]?tsx?)$/u.test(absFile);

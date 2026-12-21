@@ -14,7 +14,7 @@ import {
 import { channelMessageCommand } from "./channel-messages";
 import { pageRepositoryOptions } from "./page-blocks-flag";
 import { deliverPageEditToLinkedAgents } from "./page-change-delivery";
-import { pageDatabaseOptions, recordMemoryCursorTrail, sessionCall, sessionPrincipal } from "./index-routes-pages";
+import { pageDatabaseOptions, recordMemoryCursorTrail, sessionCall, sessionPrincipal } from "./page-session-client";
 import { requireAuth, requireHumanAuth } from "./index-shared";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import { authorityFailure, runPrincipalOf } from "./run-principal";

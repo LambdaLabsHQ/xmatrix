@@ -5,7 +5,7 @@ import { requireAuth, requireHumanAuth, requestErrorStatus } from "./index-share
 import { ControlError } from "@xmatrix/db";
 import { machineCommandStatus, machineDaemonCommand, machineRepository } from "./machines";
 import { postgresControlErrorResponse } from "./postgres-authority-http";
-import { runtimeRepository } from "./runtime";
+import { runtimeRepository } from "./runtime-repository";
 import { safeReplyRecoveryResult } from "./reply-recovery-result";
 
 export function registerReplyRecoveryRoutes(app: Hono<{ Bindings: Env }>): void {

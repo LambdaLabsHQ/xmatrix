@@ -13,7 +13,7 @@ import {
 import { record } from "./github-subscription-domain";
 import { WorkflowRunUrlInvalid } from "./github-workflow-run-subscription";
 import { jsonErrors, productCommandId, requireAuth } from "./index-shared";
-import { getChannel } from "./spaces";
+import { getChannel } from "./space-reads";
 import type { Env } from "./types";
 
 async function resolveSubscriptionActor(

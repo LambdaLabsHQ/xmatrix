@@ -15,7 +15,7 @@ import type {
 } from "@xmatrix/protocol";
 
 import type { Env } from "./types";
-import { listChannels, listSpaces } from "./spaces";
+import { listChannels, listSpaces } from "./space-reads";
 import { controlErrorResponse } from "./postgres-authority-http";
 import {
   readSpaceAttentionProjection,

@@ -9,7 +9,7 @@ import {
 import { createPostgresAuthorityDatabase, createPostgresAuthorityFleet } from "./postgres-authority-fleet";
 import { POSTGRES_AUTHORITY_TIMEOUTS } from "./postgres-authority-http";
 import { POSTGRES_MESSAGE_CONNECT_TIMEOUT_MS } from "./postgres-message-database-policy";
-import { channelSpaceId } from "./spaces";
+import { channelSpaceId } from "./space-reads";
 import type { Env } from "./types";
 
 /**

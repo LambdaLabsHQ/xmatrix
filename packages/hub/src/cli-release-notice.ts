@@ -3,7 +3,7 @@ import { cliReleaseChannelOf, readBoundedStream, type CliReleaseChannel,
 import { readCliReleaseOwners } from "@xmatrix/db";
 import { postgresAuthorityDatabase } from "./postgres-authority-http";
 import { relayRuntimeCellsForOwners } from "./relay-authority-locator";
-import { RELAY_RUNTIME_CLI_RELEASE_NOTICE_PATH } from "./runtime-transport/relay-runtime-product-adapter";
+import { RELAY_RUNTIME_CLI_RELEASE_NOTICE_PATH } from "./runtime-transport/relay-runtime-product-paths";
 import { analyticsWorkerVersion } from "./analytics-sampling";
 import { transientDurableObjectFailure } from "./durable-object-failure";
 import { CliReleaseNoticeFailure, cliReleaseNoticeEvidence, type CliReleaseNoticeEvidence } from "./cli-release-notice-failure";

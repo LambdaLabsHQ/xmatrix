@@ -1,7 +1,7 @@
 import type { PostgresAppCredentialRepository, ResolvedAppCredentials } from "@xmatrix/db";
 import type { Env } from "../types";
 import { upstreamMeter } from "../usage-cost-metering";
-import { getChannel } from "../spaces";
+import { getChannel } from "../space-reads";
 import { record } from "./record";
 import { connectorCredentialRepository } from "./credentials";
 import { ConnectorRemedy, ProviderRequestError } from "./http";

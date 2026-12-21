@@ -16,7 +16,7 @@ import { SETTING_DOMAIN_RESOLVERS } from "./settings-domains";
 import {
   describeSettings, parseSettingAddresses, SettingWriteRefused, writeSetting, type SettingDomainResolvers, type SettingsReader,
 } from "./settings-registry";
-import { getChannel } from "./spaces";
+import { getChannel } from "./space-reads";
 
 export { SETTINGS_REQUEST_MESSAGE_KIND } from "./settings-card";
 

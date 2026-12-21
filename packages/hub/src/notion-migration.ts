@@ -27,7 +27,7 @@ import type { AuthUser } from "./auth";
 import { connectionCredentials } from "./connectors/connection-credentials";
 import { connectorCredentialRepository } from "./connectors/credentials";
 import { providerJson, ProviderRequestError } from "./connectors/http";
-import { pageDatabaseOptions } from "./index-routes-pages";
+import { pageDatabaseOptions } from "./page-session-client";
 import { productCommandId } from "./index-shared";
 import {
   callWithNotionRetry,

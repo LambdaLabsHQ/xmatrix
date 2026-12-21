@@ -2,7 +2,7 @@ import {
   RELAY_RUNTIME_AGENT_INSTANCE_CONNECT_PATH,
   RELAY_RUNTIME_HUMAN_CONNECT_PATH,
   RELAY_RUNTIME_MACHINE_DAEMON_CONNECT_PATH,
-} from "./relay-runtime-product-adapter";
+} from "./relay-runtime-product-paths";
 import { recordSocketFetchFailure } from "../durable-object-request-failure";
 import { isRelayRuntimeOwnerCell, RELAY_RUNTIME_CELL_HEADER } from "./runtime-cell-locator";
 

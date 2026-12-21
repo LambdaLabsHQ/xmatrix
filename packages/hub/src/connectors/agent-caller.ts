@@ -1,5 +1,5 @@
 import type { Env } from "../types";
-import { runtimeRepository } from "../runtime";
+import { runtimeRepository } from "../runtime-repository";
 
 /** The stable Agent identity behind a running Instance: its Space registration, not the Instance id. */
 export interface AgentRegistrationIdentity { ownerUserId: string; machineId: string; harness: string }

@@ -1,6 +1,6 @@
 import { AppControlError, type StripeAccountSnapshot, type StripeAccountGrant } from "@xmatrix/db";
 import type { Env } from "../types";
-import { getChannel } from "../spaces";
+import { getChannel } from "../space-reads";
 import { record } from "./record";
 import { connectorStripeAccountRepository } from "./credentials";
 import { oauthClient, refreshOAuthFields } from "./oauth";

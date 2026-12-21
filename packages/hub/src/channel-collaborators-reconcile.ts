@@ -34,8 +34,8 @@ import { createProductAgentMentionAuthorityPort } from "./product-agent-mention-
 import { createProductAgentControlAuthorityPort } from "./product-agent-model-effort-authority-adapter";
 import { interruptAgentInstanceDirect } from "./product-agent-turn-interrupt";
 import { dispatchRegistrationInput } from "./registration-launch-dispatch";
-import { runtimeRepository } from "./runtime";
-import { getChannel } from "./spaces";
+import { runtimeRepository } from "./runtime-repository";
+import { getChannel } from "./space-reads";
 import type { Env } from "./types";
 
 const MAX_DECLARATION_CHARS = 16_000;
