@@ -4,7 +4,8 @@ import type { QueryResultRow } from "pg";
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import { AppControlError } from "./app-control-shared.js";
 import { appRequestText as text } from "./app-request-text.js";
-import { retryBeforeCommit } from "./transaction-recovery.js";
+import { DatabaseCommitUnknownError } from "./errors.js";
+import { writeWithCommitCheck } from "./transaction-recovery.js";
 
 const ROOM = /^spaces\/[A-Za-z0-9_-]{1,128}$/u;
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
@@ -391,20 +392,55 @@ export class PostgresBotRoomRepository {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 256) {
       throw new AppControlError("invalid_app_request", 400, "Invalid Chat maintenance bound");
     }
+    const requestId = text(input.requestId, "requestId", 200);
+    const operation = `app.${this.provider}.cleanup`;
     // Only database effects: close the lost session before replaying once.
-    // SKIP LOCKED leaves any rows still held by it for a later cleanup pass.
-    await retryBeforeCommit(() => this.database.transaction({ requestId: text(input.requestId, "requestId", 200), operation: `app.${this.provider}.cleanup` }, async tx => {
-      await tx.query({ name: this.query("googlechat_expired_attempts_v1"), text: `DELETE FROM data.${this.tables.attempts}
-        WHERE connection_id IN (SELECT connection_id FROM data.${this.tables.attempts}
-          WHERE expires_at < clock_timestamp() ORDER BY expires_at LIMIT $1 FOR UPDATE SKIP LOCKED)`,
-      values: [limit], maxRows: 0 });
-      // One day comfortably exceeds both the three-minute challenge and ten-minute signed-event windows.
-      // Retired bindings remain inactive; maintenance never changes a connection or resurrects a grant.
-      await tx.query({ name: this.query("googlechat_expired_removals_v1"), text: `DELETE FROM data.${this.tables.lifecycle}
-        WHERE (app_identity,chat_space) IN (SELECT app_identity,chat_space FROM data.${this.tables.lifecycle}
-          WHERE removed_at < clock_timestamp()-interval '1 day' ORDER BY removed_at LIMIT $1 FOR UPDATE SKIP LOCKED)`,
-      values: [limit], maxRows: 0 });
-    }));
+    // SKIP LOCKED leaves any rows still held by it for a later cleanup pass,
+    // and an uncertain COMMIT reconciles strictly against the deleted row identities
+    // (or returns cleanly when both DELETEs matched zero rows).
+    let noop = false;
+    try {
+      await writeWithCommitCheck(this.database, { requestId, operation }, async (tx, confirmWith) => {
+        noop = false;
+        const deletedAttempts = await tx.query<{ nonce_digest: string }>({ name: this.query("googlechat_expired_attempts_v2"), text: `DELETE FROM data.${this.tables.attempts}
+          WHERE connection_id IN (SELECT connection_id FROM data.${this.tables.attempts}
+            WHERE expires_at < clock_timestamp() ORDER BY expires_at LIMIT $1 FOR UPDATE SKIP LOCKED)
+          RETURNING nonce_digest`,
+        values: [limit], maxRows: limit });
+        // One day comfortably exceeds both the three-minute challenge and ten-minute signed-event windows.
+        // Retired bindings remain inactive; maintenance never changes a connection or resurrects a grant.
+        const deletedRemovals = await tx.query<{ app_identity: string; chat_space: string; deleted_version: string }>({
+          name: this.query("googlechat_expired_removals_v2"), text: `DELETE FROM data.${this.tables.lifecycle}
+          WHERE (app_identity,chat_space) IN (SELECT app_identity,chat_space FROM data.${this.tables.lifecycle}
+            WHERE removed_at < clock_timestamp()-interval '1 day' ORDER BY removed_at LIMIT $1 FOR UPDATE SKIP LOCKED)
+          RETURNING app_identity,chat_space,xmin::text AS deleted_version`,
+        values: [limit], maxRows: limit });
+        const attemptNonces = deletedAttempts.map(row => String(row.nonce_digest));
+        const appIdentities = deletedRemovals.map(row => String(row.app_identity));
+        const chatSpaces = deletedRemovals.map(row => String(row.chat_space));
+        const deletedVersions = deletedRemovals.map(row => String(row.deleted_version));
+        if (attemptNonces.length === 0 && appIdentities.length === 0) {
+          noop = true;
+          return;
+        }
+        confirmWith({
+          name: this.query("googlechat_cleanup_confirm_v1"),
+          text: `SELECT (
+            NOT EXISTS (SELECT 1 FROM data.${this.tables.attempts} WHERE nonce_digest = ANY($1::text[]))
+            AND NOT EXISTS (
+              SELECT 1 FROM data.${this.tables.lifecycle} l
+              JOIN unnest($2::text[], $3::text[], $4::text[]) AS d(app_identity, chat_space, deleted_version)
+                ON l.app_identity = d.app_identity AND l.chat_space = d.chat_space AND l.xmin::text = d.deleted_version
+            )
+          ) AS confirmed`,
+          values: [attemptNonces, appIdentities, chatSpaces, deletedVersions],
+          maxRows: 1,
+        });
+      });
+    } catch (error) {
+      if (error instanceof DatabaseCommitUnknownError && noop) return;
+      throw error;
+    }
   }
 }
 
