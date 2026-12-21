@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Continue typing beside a mention
+
+Chinese text beside a confirmed mention saves immediately, including when the first save lands during composition. New edits can proceed after a missing receipt without repeating the earlier save. In a new Flow, an uploaded picture saves immediately and the first caption character can start a reply. On phones, the last paragraph stays in place while the editor loads.
+
+Ship Web. Verify input with no space after a mention, a missing save receipt, one picture followed by a caption in open and closed Flows, and cold opening on a phone. No migration is needed. Recover with a CI-validated Web revert.
+
 ## Unreleased — Wake Agents on the first character
 
 A Flow sends confirmed text immediately, including a single character in a new conversation and a complete mention of an existing Agent. Continuous typing no longer postpones the first save. Further edits follow the receipt for the same paragraph. Input method candidates and unconfirmed launch commands stay in the editor.

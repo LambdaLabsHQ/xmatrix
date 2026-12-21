@@ -142,8 +142,11 @@ test("a dismissed draft never replays across channels after composer remount or 
   await page.locator(".app-message-timeline [data-testid='document-tail-trigger']").click();
   const composer = page.locator('[data-live-block-editor="insert"]').first();
   await composer.click();
-  await page.keyboard.type("This draft belongs only to general.");
-  await expectDraft(composer, "This draft belongs only to general.");
+  // A pending launch stays in the draft. Plain prose would already belong
+  // to a saved paragraph before we could dismiss it.
+  const pending = "@codex This draft belongs only to general.";
+  await page.keyboard.insertText(pending);
+  await expectDraft(composer, pending);
 
   // Clear and dismiss the draft in #general, then visit New conversation and switch to #other.
   await composer.fill("");
@@ -186,9 +189,12 @@ test("Chinese IME composition commits cleanly in the live document editor", asyn
   };
   await openGeneralChannelWithHistory(page, E2E_CHANNEL, [message]);
 
+  await fixtureJson(page, "ime-post", `**/channels/${E2E_CHANNEL.id}/messages`, {
+    message: { ...message, messageId: "ime-text", sequence: 2, entityVersion: 1, body: "你好" },
+  }, { method: "POST" });
   await expect(page.locator("[data-message-body='m-ime']")).toBeVisible();
   await page.locator(".app-message-timeline [data-testid='document-tail-trigger']").click();
-  const editor = page.locator('[data-live-block-editor="insert"]').first();
+  const editor = page.getByTestId("document-tail-slot").locator("[data-live-block-editor]");
   await editor.click();
   await expect(editor).toBeFocused();
 
@@ -202,8 +208,11 @@ test("Chinese IME composition commits cleanly in the live document editor", asyn
     nativeVirtualKeyCode: 229,
   });
   await cdp.send("Input.imeSetComposition", { text: "nihao", selectionStart: 5, selectionEnd: 5 });
+  expect(await fixtureRequestBodies(page, "ime-post")).toEqual([]);
   await cdp.send("Input.insertText", { text: "你好" });
 
+  await expect(editor).toHaveAttribute("data-live-block-id", "ime-text");
+  expect(await fixtureRequestBodies(page, "ime-post")).toEqual([expect.objectContaining({ body: "你好" })]);
   await expect.poll(() => draftValue(editor)).toMatch(/你好$/u);
 });
 

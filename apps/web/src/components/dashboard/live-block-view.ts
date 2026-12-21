@@ -2043,9 +2043,9 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
       }
       if (event.type === "error") {
         if (event.opId && session.hasUserDocChange) {
-          // A newer edit may have waited behind this receipt. Never replay
-          // an unconfirmed operation or retry the rejected text itself.
-          if (event.code !== "document_unconfirmed") scheduleAutoCommit();
+          // This receipt released the section, even if its outcome is
+          // unknown. Only a newer local edit may start a distinct save.
+          if (currentMarkdown().trim() !== session.baselineMarkdown.trim()) scheduleAutoCommit();
           return;
         }
         if (event.opId && event.opId !== session.inlineFlushId) return;
