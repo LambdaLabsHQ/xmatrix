@@ -139,19 +139,7 @@ pub async fn edit_marked_reply_with_options(
     let base = match options.base_body {
         Some(base) => base,
         None => {
-            // A direct edit without a local snapshot still pins the exact section
-            // we read, including sections outside the latest history window.
-            let id = urlencoding::encode(message_id);
-            let url = xmatrix_cli_core::protocol::with_route(
-                hub_url,
-                &format!("{document}?anchorBlockId={id}&focusBlockId={id}"),
-            );
-            let response: serde_json::Value =
-                xmatrix_cli_core::http::request_json(&url, "GET", Some(token), None)
-                    .await
-                    .map_err(|error| error.to_string())?;
-            fetched = section_body(&response["document"], message_id)
-                .ok_or("document section not found or unavailable")?;
+            fetched = fetch_document_section(hub_url, token, &channel, message_id).await?;
             &fetched
         }
     };
@@ -188,11 +176,37 @@ pub async fn edit_marked_reply_with_options(
     })
 }
 
+/// Read the exact section for both full edits and patch hunks. A missing
+/// section or an invalid span must never select a nearby block or cached text.
+pub async fn fetch_document_section(
+    hub_url: &str,
+    token: &str,
+    channel_id: &str,
+    block_id: &str,
+) -> std::result::Result<String, String> {
+    let id = urlencoding::encode(block_id);
+    let channel = urlencoding::encode(channel_id);
+    let url = xmatrix_cli_core::protocol::with_route(
+        hub_url,
+        &format!("/api/channels/{channel}/document?anchorBlockId={id}&focusBlockId={id}"),
+    );
+    let response: serde_json::Value =
+        xmatrix_cli_core::http::request_json(&url, "GET", Some(token), None)
+            .await
+            .map_err(|error| error.to_string())?;
+    let document = &response["document"];
+    if response["ok"] != true || document["channelId"] != channel_id {
+        return Err("unexpected document response for the requested Channel".into());
+    }
+    section_body(document, block_id).ok_or_else(|| "document section not found or unavailable".into())
+}
+
 fn section_body(document: &serde_json::Value, id: &str) -> Option<String> {
-    let block = document["blocks"]
-        .as_array()?
-        .iter()
-        .find(|b| b["blockId"] == id)?;
+    let mut matches = document["blocks"].as_array()?.iter().filter(|b| b["blockId"] == id);
+    let block = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
     let start = usize::try_from(block["start"].as_u64()?).ok()?;
     let end = usize::try_from(block["end"].as_u64()?).ok()?;
     let text: Vec<_> = document["text"].as_str()?.encode_utf16().collect();
@@ -369,6 +383,11 @@ mod tests {
         });
         assert_eq!(section_body(&doc, "b").as_deref(), Some("改😀"));
         assert_eq!(section_body(&doc, "a"), None);
+        let mut malformed = doc.clone();
+        malformed["blocks"][0]["end"] = 6.into();
+        assert_eq!(section_body(&malformed, "b"), None);
+        malformed["blocks"] = serde_json::json!([doc["blocks"][0], doc["blocks"][0]]);
+        assert_eq!(section_body(&malformed, "b"), None);
     }
 
     #[tokio::test]

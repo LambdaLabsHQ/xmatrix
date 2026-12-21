@@ -1,5 +1,4 @@
-//! Sends the replies an Agent marks in its text (`⟦say⟧ … ⟦/say⟧`) as
-//! Channel messages, once each closes, watched or not.
+//! Commits closed Agent replies (`⟦doc …⟧ … ⟦/doc⟧`) to a Channel document.
 //!
 //! The message is the one `xmatrix send` would send from inside the Run
 //! (`xmatrix_cli_channel::send_marked_reply`): mentions start no one unless
@@ -19,7 +18,7 @@ use tokio::sync::{mpsc, oneshot};
 use xmatrix_cli_channel::{
     EditMessageOptions, MarkedControl, MarkedQuestionReceipt, MarkedReply, MoveTarget,
     ReplyAuthor, edit_marked_reply_with_options, execute_marked_control,
-    fetch_channel_block, send_marked_question, send_marked_reply,
+    fetch_document_section, resolve_channel_sequence, send_marked_question, send_marked_reply,
 };
 use xmatrix_cli_core::agent_instance_connection::{
     AgentInstanceConnectionClient, BlockStreamCloseError, BlockStreamCloseRequest,
@@ -192,9 +191,8 @@ fn with_channel_block(
     }
 }
 
-/// Records a Channel block's sequence -> messageId and latest body so short
-/// `#seq` references (`edit:#109`, `patch:#109`, `after:#109`) and `patch:`
-/// hunks resolve locally with zero extra Hub round-trips.
+/// Cache legacy sequence aliases and the last body for progress appends.
+/// Explicit patch hunks always read their base from the document.
 pub(crate) fn remember_channel_block(
     channel_id: &str,
     message_id: &str,
@@ -1221,24 +1219,6 @@ where
     }
 }
 
-// Fetch the one addressed row, including a passage outside the recent
-// history window after a restart. Older Hubs may ignore the ID filter.
-async fn refresh_block(
-    relay: &AgentInstanceConnectionClient,
-    channel_id: &str,
-    raw: &str,
-) -> Result<(), String> {
-    let message = with_auth_refresh_retry(relay, AUTH_REFRESH_WAIT, |hub_url, token| async move {
-        fetch_channel_block(&hub_url, &token, channel_id, raw)
-            .await
-            .map_err(|error| error.to_string())
-    }).await?;
-    if let Some(message) = message {
-        remember_history_block(channel_id, &message);
-    }
-    Ok(())
-}
-
 async fn resolve_block_ref_with_refresh(
     relay: &AgentInstanceConnectionClient,
     channel_id: &str,
@@ -1247,8 +1227,16 @@ async fn resolve_block_ref_with_refresh(
     match resolve_block_ref(channel_id, raw_ref) {
         Ok(id) => Ok(id),
         Err(first_err) if raw_ref.trim().starts_with('#') => {
-            let _ = refresh_block(relay, channel_id, raw_ref).await;
-            resolve_block_ref(channel_id, raw_ref).map_err(|_| first_err)
+            let Ok(sequence) = raw_ref.trim()[1..].parse::<u64>() else {
+                return Err(first_err);
+            };
+            let id = with_auth_refresh_retry(relay, AUTH_REFRESH_WAIT, |hub_url, token| async move {
+                resolve_channel_sequence(&hub_url, &token, channel_id, sequence)
+                    .await
+                    .map_err(|error| error.to_string())
+            }).await?.ok_or(first_err)?;
+            remember_channel_block(channel_id, &id, Some(sequence), None);
+            Ok(id)
         }
         Err(err) => Err(err),
     }
@@ -1500,9 +1488,6 @@ async fn send_reply(send: Outgoing) {
     }
     let target = reply.target_block_id.as_deref();
     let patch = reply.patch.is_some();
-    if patch && let Some(id) = target {
-        let _ = refresh_block(&relay, target_channel, id).await;
-    }
     let resolved_target = match resolve_optional_block_ref_with_refresh(&relay, target_channel, target).await {
         Ok(id) => id,
         Err(reason) => {
@@ -1512,7 +1497,24 @@ async fn send_reply(send: Outgoing) {
         }
     };
     let append = reply.edit.is_none() && !patch && resolved_target.is_some();
-    let base = resolved_target.as_deref().and_then(|id| known_block_body(target_channel, id));
+    // Pin the hunk and its eventual quote to the same authorized snapshot.
+    // A failed refresh must not reuse a body from an earlier execution.
+    let base = if patch && let Some(id) = resolved_target.as_deref() {
+        match with_auth_refresh_retry(&relay, AUTH_REFRESH_WAIT, |hub_url, token| async move {
+            fetch_document_section(&hub_url, &token, target_channel, id).await
+        }).await {
+            Ok(body) => Some(body),
+            Err(reason) => {
+                if is_missing_or_uneditable(&reason) {
+                    forget_target(target_channel, id);
+                }
+                notify_refusal(&relay, &channel_id, id, &reason);
+                return;
+            }
+        }
+    } else {
+        resolved_target.as_deref().and_then(|id| known_block_body(target_channel, id))
+    };
     let prepared = if patch {
         let Some(id) = resolved_target.as_deref() else {
             notify_refusal(&relay, &channel_id, SELF_BLOCK_REF, "No living block exists yet for this turn.");
@@ -1948,7 +1950,7 @@ mod tests {
         set_final_reference(None);
     }
 
-    async fn spawn_mock_message_hub(
+    async fn spawn_mock_document_hub(
         expected_requests: usize,
         channel_id: &'static str,
         missing_at: Option<usize>,
@@ -1966,6 +1968,7 @@ mod tests {
         let recorded = Arc::new(Mutex::new(Vec::<(String, String, serde_json::Value)>::new()));
         let recorded_server = recorded.clone();
         let server = tokio::spawn(async move {
+            let mut blocks = HashMap::<String, String>::new();
             for index in 0..expected_requests {
                 let Ok(Ok((mut stream, _))) =
                     tokio::time::timeout(Duration::from_secs(5), listener.accept()).await
@@ -2016,14 +2019,34 @@ mod tests {
                 let status = if missing { "404 Not Found" } else { "200 OK" };
                 let resp_body = if missing {
                     serde_json::json!({ "error": "Message not found" }).to_string()
-                } else if method == "POST" {
-                    let msg_id = json_body["clientMessageId"].as_str().unwrap_or("m-x");
+                } else if method == "POST" && path.ends_with("/document/append") {
+                    let id = json_body["opId"].as_str().unwrap();
+                    let text = json_body["insertText"].as_str().unwrap();
+                    assert!(blocks.insert(id.into(), text.into()).is_none());
                     serde_json::json!({
-                        "message": { "messageId": msg_id, "channelId": channel_id, "sequence": 1 }
-                    })
-                    .to_string()
+                        "message": { "messageId": id, "channelId": channel_id, "sequence": blocks.len() }
+                    }).to_string()
+                } else if method == "GET" {
+                    let id = path.split_once("?anchorBlockId=").unwrap().1.split('&').next().unwrap();
+                    assert_eq!(path, format!("/api/channels/{channel_id}/document?anchorBlockId={id}&focusBlockId={id}"));
+                    let body = &blocks[id];
+                    serde_json::json!({"ok": true, "document": {
+                        "channelId": channel_id, "text": body,
+                        "blocks": [{"blockId": id, "start": 0, "end": body.encode_utf16().count()}]
+                    }}).to_string()
                 } else {
-                    serde_json::json!({ "ok": true }).to_string()
+                    assert_eq!(method, "POST");
+                    assert_eq!(path, format!("/api/channels/{channel_id}/document/patch"));
+                    assert_eq!(json_body["wholeBlock"], true);
+                    let range = &json_body["range"];
+                    let id = range["anchor"]["blockId"].as_str().unwrap();
+                    assert_eq!(range["focus"]["blockId"], id);
+                    let body = blocks.get_mut(id).unwrap();
+                    assert_eq!(range["quote"], body.as_str());
+                    assert_eq!(range["anchor"]["charOffset"], 0);
+                    assert_eq!(range["focus"]["charOffset"], body.encode_utf16().count());
+                    *body = json_body["text"].as_str().unwrap().into();
+                    serde_json::json!({"ok": true, "updatedBlocks": [{"blockId":id,"body":body}]}).to_string()
                 };
                 let response = format!(
                     "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -2115,31 +2138,60 @@ mod tests {
     #[tokio::test]
     async fn live_edit_fallback_keeps_the_original_target_after_turn_teardown() {
         let channel = "82333333-3333-4333-8333-333333333333";
-        let (relay, requests, server) = spawn_mock_message_hub(4, channel, None).await;
+        let (relay, requests, server) = spawn_mock_document_hub(5, channel, None).await;
         let agent = mock_serialized_agent("fallback:1");
         let mut reporter = crate::runtime_live_output::Reporter::new(channel);
         reporter.set_use_block_stream(true);
         let first = parse_single_closed(&mut reporter, "⟦doc under:q⟧Partial⟦/doc⟧");
         let id = first.reply.message_id.clone();
-        let revision = parse_single_closed(&mut reporter, "⟦doc edit:self⟧Complete⟦/doc⟧");
+        let revision = parse_single_closed(&mut reporter, "⟦doc edit:self⟧完成😀⟦/doc⟧");
         let patch = parse_single_closed(
-            &mut reporter, "⟦doc patch:self final⟧\n<<<\nComplete\n===\nRevised\n>>>\n⟦/doc⟧",
+            &mut reporter, "⟦doc patch:self final⟧\n<<<\n完成😀\n===\nRevised\n>>>\n⟦/doc⟧",
         );
         reporter.turn_ended();
         // No stream transport and no active execution when the queue drains.
         deliver_test_replies(&relay, &agent, channel, [first, revision, patch]).await;
         server.await.unwrap();
         let requests = requests.lock().unwrap();
-        assert_eq!(requests.len(), 4);
-        assert_eq!(requests[0].0, "POST");
-        assert_eq!(requests[1].0, "PATCH");
-        assert!(requests[1].1.ends_with(&format!("/messages/{id}")));
-        assert_eq!(requests[1].2["body"], "Complete");
-        assert_eq!(requests[2].0, "GET");
-        assert!(requests[2].1.ends_with(&format!("?limit=1&messageId={id}")));
-        assert_eq!(requests[3].0, "PATCH");
+        assert_eq!(requests.len(), 5);
+        assert!(requests[0].1.ends_with("/document/append"));
+        assert_eq!(requests[0].2["underBlockId"], "q");
+        assert_eq!(requests[1].0, "GET");
+        assert_eq!(requests[2].2["range"]["anchor"]["blockId"], id);
+        assert_eq!(requests[2].2["text"], "完成😀");
         assert_eq!(requests[3].1, requests[1].1);
-        assert_eq!(requests[3].2["body"], "Revised");
+        assert_eq!(requests[4].2["range"]["anchor"]["blockId"], id);
+        assert_eq!(requests[4].2["text"], "Revised");
+    }
+
+    async fn assert_explicit_write_refused_on_missing_read(channel: &'static str, marker: &str) {
+        let (relay, requests, server) = spawn_mock_document_hub(3, channel, Some(1)).await;
+        let agent = mock_serialized_agent("unavailable:1");
+        let mut reporter = crate::runtime_live_output::Reporter::new(channel);
+        let first = parse_single_closed(&mut reporter, "⟦doc append⟧Cached⟦/doc⟧");
+        let id = first.reply.message_id.clone();
+        let edit = parse_single_closed(&mut reporter, marker);
+        let turn = edit.turn.clone();
+        deliver_test_replies(&relay, &agent, channel, [first, edit]).await;
+        assert!(take_receipts_and_refusal(channel).1);
+        assert_eq!(turn.target(), None);
+        assert!(known_block_body(channel, &id).is_none());
+        let last = parse_single_closed(&mut reporter, "⟦doc append⟧Separate⟦/doc⟧");
+        deliver_test_replies(&relay, &agent, channel, [last]).await;
+        server.await.unwrap();
+        let ops = requests.lock().unwrap();
+        assert_eq!(ops.len(), 3);
+        assert_eq!(ops[1].0, "GET");
+        assert!(ops[1].1.ends_with(&format!("/document?anchorBlockId={id}&focusBlockId={id}")));
+        assert_eq!(ops[2].2["insertText"], "Separate");
+    }
+
+    #[tokio::test]
+    async fn refused_document_read_cannot_patch_from_the_cached_body() {
+        assert_explicit_write_refused_on_missing_read(
+            "82333333-3333-4333-8333-333333333334",
+            "⟦doc patch:self⟧\n<<<\nCached\n===\nUnconfirmed\n>>>\n⟦/doc⟧",
+        ).await;
     }
 
     #[tokio::test]
@@ -2147,7 +2199,7 @@ mod tests {
         let _guard = TEST_FINAL_REF_LOCK.lock().await;
         let channel = "99999999-9999-4999-8999-999999999999";
         let exec_id = "33333333-3333-4333-8333-333333333333";
-        let (relay, recorded, server) = spawn_mock_message_hub(4, channel, None).await;
+        let (relay, recorded, server) = spawn_mock_document_hub(4, channel, None).await;
         let agent = mock_serialized_agent("chan-coalesce:1");
         set_final_reference(Some((channel.into(), exec_id.into())));
 
@@ -2172,47 +2224,33 @@ mod tests {
         let ops = recorded.lock().unwrap();
         assert_eq!(ops.len(), 4, "recorded ops: {ops:?}");
         assert_eq!(ops[0].0, "POST");
-        assert_eq!(ops[0].2["body"], "Found root cause.");
-        assert_eq!(ops[1].0, "PATCH");
-        assert!(ops[1].1.ends_with(&format!("/messages/{first_id}")));
+        assert_eq!(ops[0].2["insertText"], "Found root cause.");
+        assert_eq!(ops[1].2["range"]["anchor"]["blockId"], first_id);
         assert_eq!(
-            ops[1].2["body"],
+            ops[1].2["text"],
             "Found root cause.\n\nApplied fix and running tests."
         );
         assert_eq!(ops[2].0, "POST");
-        assert_eq!(ops[2].2["body"], "@claude:7 please verify this edge case.");
+        assert_eq!(ops[2].2["insertText"], "@claude:7 please verify this edge case.");
         assert_eq!(ops[3].0, "POST");
-        assert_eq!(ops[3].2["body"], "All checks green.");
+        assert_eq!(ops[3].2["insertText"], "All checks green.");
         assert_eq!(active_turn(channel).unwrap().progress(&SayAttrs::default()), None);
         set_final_reference(None);
     }
 
     #[tokio::test]
     async fn live_edit_missing_explicit_target_is_refused_without_posting_a_copy() {
-        let channel = "99999999-9999-4999-8999-999999999992";
-        let (relay, requests, server) = spawn_mock_message_hub(3, channel, Some(1)).await;
-        let agent = mock_serialized_agent("explicit:1");
-        let mut reporter = crate::runtime_live_output::Reporter::new(channel);
-        let first = parse_single_closed(&mut reporter, "⟦doc append⟧First⟦/doc⟧");
-        let edit = parse_single_closed(&mut reporter, "⟦doc edit:self⟧Revision⟦/doc⟧");
-        let turn = edit.turn.clone();
-        deliver_test_replies(&relay, &agent, channel, [first, edit]).await;
-        assert!(take_receipts_and_refusal(channel).1);
-        assert_eq!(turn.target(), None);
-        let last = parse_single_closed(&mut reporter, "⟦doc append⟧Separate⟦/doc⟧");
-        deliver_test_replies(&relay, &agent, channel, [last]).await;
-        server.await.unwrap();
-        let ops = requests.lock().unwrap();
-        assert_eq!(ops.len(), 3);
-        assert_eq!(ops[1].0, "PATCH");
-        assert_eq!(ops[2].2["body"], "Separate");
+        assert_explicit_write_refused_on_missing_read(
+            "99999999-9999-4999-8999-999999999992",
+            "⟦doc edit:self⟧Revision⟦/doc⟧",
+        ).await;
     }
 
     #[tokio::test]
     async fn progress_lost_http_target_creates_only_the_new_segment_then_resumes() {
         let _guard = TEST_FINAL_REF_LOCK.lock().await;
         let channel = "99999999-9999-4999-8999-999999999991";
-        let (relay, requests, server) = spawn_mock_message_hub(4, channel, Some(1)).await;
+        let (relay, requests, server) = spawn_mock_document_hub(4, channel, Some(1)).await;
         let agent = mock_serialized_agent("lost-progress:1");
         set_final_reference(Some((channel.into(), "11111111-1111-4111-8111-111111111111".into())));
         let mut reporter = crate::runtime_live_output::Reporter::new(channel);
@@ -2227,12 +2265,11 @@ mod tests {
         server.await.unwrap();
         let ops = requests.lock().unwrap();
         assert_eq!(ops.len(), 4);
-        assert_eq!(ops[1].0, "PATCH");
+        assert!(ops[1].1.ends_with("/document/patch"));
         assert_eq!(ops[2].0, "POST");
-        assert_eq!(ops[2].2["body"], "Retained");
-        assert_eq!(ops[3].0, "PATCH");
-        assert!(ops[3].1.ends_with(&format!("/messages/{id}")));
-        assert_eq!(ops[3].2["body"], "Retained\n\nLast");
+        assert_eq!(ops[2].2["insertText"], "Retained");
+        assert_eq!(ops[3].2["range"]["anchor"]["blockId"], id);
+        assert_eq!(ops[3].2["text"], "Retained\n\nLast");
     }
 
     #[tokio::test]
@@ -2240,7 +2277,7 @@ mod tests {
         let _guard = TEST_FINAL_REF_LOCK.lock().await;
         let channel = "88888888-8888-4888-8888-888888888888";
         let exec_id = "44444444-4444-4444-8444-444444444444";
-        let (relay, recorded, server) = spawn_mock_message_hub(3, channel, None).await;
+        let (relay, recorded, server) = spawn_mock_document_hub(3, channel, None).await;
         let agent = mock_serialized_agent("chan-overflow:1");
         set_final_reference(Some((channel.into(), exec_id.into())));
 
@@ -2258,9 +2295,8 @@ mod tests {
         assert_eq!(ops.len(), 3, "recorded ops: {ops:?}");
         assert_eq!(ops[0].0, "POST");
         assert_eq!(ops[1].0, "POST");
-        assert_eq!(ops[2].0, "PATCH");
-        assert!(ops[2].1.ends_with(&format!("/messages/{second_id}")));
-        assert_eq!(ops[2].2["body"], format!("{seg2}\n\nthird segment"));
+        assert_eq!(ops[2].2["range"]["anchor"]["blockId"], second_id);
+        assert_eq!(ops[2].2["text"], format!("{seg2}\n\nthird segment"));
         set_final_reference(None);
     }
 

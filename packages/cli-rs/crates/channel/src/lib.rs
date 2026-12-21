@@ -17,7 +17,7 @@ pub use marked_question::{
 mod marked_reply;
 pub use marked_reply::{
     EditMessageOptions, EditMessageOutcome, MarkedReply, MarkedReplyReceipt, ReplyAuthor,
-    edit_marked_reply_with_options, send_marked_reply,
+    edit_marked_reply_with_options, fetch_document_section, send_marked_reply,
 };
 mod message_receipt;
 pub use message_receipt::cmd_message_receipt;
@@ -2764,24 +2764,28 @@ fn print_channel_chat_messages(
     printed
 }
 
-/// Read the current full body for a document edit. A legacy Hub can ignore
-/// messageId, so accept only the requested Channel and immutable block handle.
-pub async fn fetch_channel_block(
+/// A cold legacy #seq may belong to a Flow that has not cut over yet.
+/// Only the alias is used. Always read the current bytes from the document.
+pub async fn resolve_channel_sequence(
     hub_url: &str,
     token: &str,
     channel_id: &str,
-    raw: &str,
-) -> error::Result<Option<protocol::ChannelMessage>> {
-    let sequence = raw.strip_prefix('#').and_then(|s| s.parse::<u64>().ok());
-    let query = match sequence {
-        Some(seq) => format!("afterSequence={}", seq.saturating_sub(1)),
-        None => format!("messageId={}", urlencoding::encode(raw)),
+    sequence: u64,
+) -> error::Result<Option<String>> {
+    let Some(after) = sequence.checked_sub(1) else {
+        return Ok(None);
     };
+    let query = format!("afterSequence={after}");
     let rows = fetch_history_rows(hub_url, token, channel_id, 1, Some(&query)).await?;
-    Ok(rows.into_iter().find(|row| {
-        row.channel_id == channel_id
-            && sequence.map_or_else(|| row.message_id == raw, |seq| row.sequence == Some(seq))
-    }))
+    Ok(rows
+        .into_iter()
+        .find(|row| {
+            row.channel_id == channel_id
+                && row.sequence == Some(sequence)
+                && row.recalled_at.is_none()
+                && row.deleted_at.is_none()
+        })
+        .map(|row| row.message_id))
 }
 
 pub async fn fetch_recent_channel_messages(
