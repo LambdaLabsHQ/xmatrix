@@ -8,6 +8,7 @@
     "norn-end-wake": "work",
     "connector-receipt-wake": "work",
     "settings-ready": "work",
+    "document-comment": "work",
     "collaborator-goal-sync": "goal"
   }
 }

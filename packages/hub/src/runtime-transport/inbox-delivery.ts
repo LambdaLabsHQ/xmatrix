@@ -1,9 +1,29 @@
 import { AGENT_INBOX_INSTRUCTIONS, isQuestionnaireAnswerMetadata, plainRecord, QUESTIONNAIRE_ANSWER_WAKE_KIND,
   type AgentInstructionKind, type MessageSender } from "@xmatrix/protocol";
-import { AGENT_INBOX_FRAME_CAPABILITY, type AgentInstanceServerMessage } from "@xmatrix/protocol/connections/agent-instance";
+import {
+  AGENT_INBOX_DOCUMENT_COMMENT_CAPABILITY,
+  AGENT_INBOX_FRAME_CAPABILITY,
+  type AgentInstanceServerMessage,
+} from "@xmatrix/protocol/connections/agent-instance";
 
 type InboxFrame = Extract<AgentInstanceServerMessage, { type: "agent_inbox_wake" }>;
 const system: MessageSender = { kind: "system", label: "xMatrix", userId: "", email: "" };
+
+function documentCommentSender(raw: unknown): MessageSender {
+  const from = plainRecord(raw);
+  if (!from || typeof from.label !== "string" || !from.label.trim()) return system;
+  const kind = from.kind === "user" || from.kind === "agent" || from.kind === "app" || from.kind === "system"
+    ? from.kind
+    : "system";
+  return {
+    kind,
+    label: from.label,
+    userId: typeof from.userId === "string" ? from.userId : "",
+    email: typeof from.email === "string" ? from.email : "",
+    ...(typeof from.identityId === "string" ? { identityId: from.identityId } : {}),
+    ...(typeof from.instanceId === "string" ? { instanceId: from.instanceId } : {}),
+  };
+}
 
 /** Sockets advertising only agent_inbox_frame understand answers only.
  * All compatibility translation happens here, after the durable commit. */
@@ -33,6 +53,31 @@ export function inboxDelivery(wake: InboxFrame, capabilities?: readonly string[]
   }
   if (metadata.xmatrixPrivateConnectorResultOwner !== undefined &&
       metadata.xmatrixPrivateConnectorResultOwner !== recipient?.principal.ownerUserId) return undefined;
+  if (wakeKind === "document-comment") {
+    const delivery = plainRecord(metadata.xmatrixDocumentCommentDelivery);
+    const interruptRequested = delivery?.interruptRequested === true;
+    const steerAllowed = delivery?.steerAllowed === true;
+    const from = documentCommentSender(metadata.xmatrixDocumentCommentFrom);
+    if (capabilities?.includes(AGENT_INBOX_DOCUMENT_COMMENT_CAPABILITY)) {
+      return { ...wake, payload: { ...payload, from, interruptRequested, steerAllowed } };
+    }
+    return {
+      type: "channel_message_received",
+      ackRequired: true,
+      ...(interruptRequested ? { interruptRequested: true } : {}),
+      ...(steerAllowed ? { steerAllowed: true } : {}),
+      prompt: body,
+      message: {
+        channelId,
+        messageId,
+        from,
+        body,
+        sentAt,
+        metadata,
+        ...(wake.sourceBlockId ? { replyToMessageId: wake.sourceBlockId } : {}),
+      },
+    };
+  }
   const app = plainRecord(metadata.xmatrixConnectorReceiptWake);
   const from: MessageSender = app
     ? { ...system, kind: "app", label: String(app.appName), identityId: `app:${app.appId}` } : system;
