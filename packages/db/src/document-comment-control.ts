@@ -1,6 +1,11 @@
 import type { QueryResultRow } from "pg";
 import type { ChannelDocumentCommentPayload, CrossSourceCommentSpan } from "@xmatrix/protocol";
-import { requireChannelCapability, type ChannelPrincipal } from "./channel-capability-policy.js";
+import {
+  channelCapabilityCte,
+  requireAuthorizedChannel,
+  requireChannelCapability,
+  type ChannelPrincipal,
+} from "./channel-capability-policy.js";
 import type { DatabaseTransaction } from "./contracts.js";
 import { MessageAuthorityError } from "./message-authority-error.js";
 import { hydrateHistoryAttachmentVersions } from "./message-history-attachments.js";
@@ -435,118 +440,157 @@ export async function readChannelDocumentFromBlocksInTx(
       readonly blocks: readonly StoredChannelDocumentBlockRow[];
     }
 > {
-  await requireDocumentReadCapability(tx, input.spaceId, input.channelId, input.principal);
-  const headRows = await tx.query<QueryResultRow>({
-    name: "channel_document_blocks_head_v2",
-    text: `SELECT doc.storage_mode, doc.content_revision, doc.cutover_revision,
-        COALESCE((SELECT MAX(b.legacy_sequence) FROM data.channel_document_blocks b
-          WHERE b.space_id = $1 AND b.channel_id = $2), 0) AS history_head_sequence
-      FROM data.channel_documents doc
-      WHERE doc.space_id = $1 AND doc.channel_id = $2
-      LIMIT 1`,
-    values: [input.spaceId, input.channelId],
-    maxRows: 1,
-  });
-  const headRow = headRows[0];
-  if (!headRow || headRow.storage_mode !== "document") {
-    return { storageMode: "hybrid" };
-  }
   const fetchLimit = Math.max(1, Math.min(200, Math.trunc(input.limit))) + 1;
   let queryName: string;
-  let text: string;
+  let blockSql: string;
   let values: unknown[];
   let forward = false;
+  const baseValues: unknown[] = [
+    input.spaceId,
+    input.channelId,
+    input.principal.kind,
+    input.principal.id,
+    fetchLimit,
+  ];
+  const documentModeGate = `EXISTS (SELECT 1 FROM doc_head WHERE storage_mode = 'document')`;
 
   if (input.documentEndpoints) {
-    queryName = "channel_document_blocks_read_endpoints_v1";
-    text = `SELECT * FROM data.channel_document_blocks
-      WHERE space_id = $1 AND channel_id = $2 AND archived_at IS NULL
+    queryName = "channel_document_blocks_read_endpoints_v2";
+    blockSql = `SELECT * FROM data.channel_document_blocks
+      WHERE ${documentModeGate}
+        AND space_id = $1 AND channel_id = $2 AND archived_at IS NULL
         AND (position COLLATE "C", block_id COLLATE "C") <= (
           SELECT position COLLATE "C", block_id COLLATE "C"
           FROM data.channel_document_blocks
           WHERE space_id = $1 AND channel_id = $2 AND archived_at IS NULL
-            AND block_id IN ($4::text, $5::text)
+            AND block_id IN ($6::text, $7::text)
           ORDER BY (position COLLATE "C") DESC, (block_id COLLATE "C") DESC
           LIMIT 1
         )
       ORDER BY (position COLLATE "C") DESC, (block_id COLLATE "C") DESC
-      LIMIT $3`;
-    values = [input.spaceId, input.channelId, fetchLimit, input.documentEndpoints[0], input.documentEndpoints[1]];
+      LIMIT $5`;
+    values = [...baseValues, input.documentEndpoints[0], input.documentEndpoints[1]];
   } else if (input.beforeSequence !== undefined) {
-    queryName = "channel_document_blocks_read_before_seq_v1";
-    text = `SELECT * FROM data.channel_document_blocks
-      WHERE space_id = $1 AND channel_id = $2 AND archived_at IS NULL
-        AND legacy_sequence IS NOT NULL AND legacy_sequence < $4
+    queryName = "channel_document_blocks_read_before_seq_v2";
+    blockSql = `SELECT * FROM data.channel_document_blocks
+      WHERE ${documentModeGate}
+        AND space_id = $1 AND channel_id = $2 AND archived_at IS NULL
+        AND legacy_sequence IS NOT NULL AND legacy_sequence < $6
       ORDER BY legacy_sequence DESC, (block_id COLLATE "C") DESC
-      LIMIT $3`;
-    values = [input.spaceId, input.channelId, fetchLimit, input.beforeSequence];
+      LIMIT $5`;
+    values = [...baseValues, input.beforeSequence];
   } else if (input.beforePosition !== undefined && input.beforeBlockId !== undefined) {
-    queryName = "channel_document_blocks_read_before_pair_v2";
-    text = `SELECT * FROM data.channel_document_blocks
-      WHERE space_id = $1 AND channel_id = $2 AND archived_at IS NULL
-        AND (position COLLATE "C", block_id COLLATE "C") < ($4::text COLLATE "C", $5::text COLLATE "C")
+    queryName = "channel_document_blocks_read_before_pair_v3";
+    blockSql = `SELECT * FROM data.channel_document_blocks
+      WHERE ${documentModeGate}
+        AND space_id = $1 AND channel_id = $2 AND archived_at IS NULL
+        AND (position COLLATE "C", block_id COLLATE "C") < ($6::text COLLATE "C", $7::text COLLATE "C")
       ORDER BY (position COLLATE "C") DESC, (block_id COLLATE "C") DESC
-      LIMIT $3`;
-    values = [input.spaceId, input.channelId, fetchLimit, input.beforePosition, input.beforeBlockId];
+      LIMIT $5`;
+    values = [...baseValues, input.beforePosition, input.beforeBlockId];
   } else if (input.beforePosition !== undefined) {
-    queryName = "channel_document_blocks_read_before_pos_v2";
-    text = `SELECT * FROM data.channel_document_blocks
-      WHERE space_id = $1 AND channel_id = $2 AND archived_at IS NULL
-        AND (position COLLATE "C") < ($4::text COLLATE "C")
+    queryName = "channel_document_blocks_read_before_pos_v3";
+    blockSql = `SELECT * FROM data.channel_document_blocks
+      WHERE ${documentModeGate}
+        AND space_id = $1 AND channel_id = $2 AND archived_at IS NULL
+        AND (position COLLATE "C") < ($6::text COLLATE "C")
       ORDER BY (position COLLATE "C") DESC, (block_id COLLATE "C") DESC
-      LIMIT $3`;
-    values = [input.spaceId, input.channelId, fetchLimit, input.beforePosition];
+      LIMIT $5`;
+    values = [...baseValues, input.beforePosition];
   } else if (input.afterPosition !== undefined && input.afterBlockId !== undefined) {
     forward = true;
-    queryName = "channel_document_blocks_read_after_pair_v1";
-    text = `SELECT * FROM data.channel_document_blocks
-      WHERE space_id = $1 AND channel_id = $2 AND archived_at IS NULL
-        AND (position COLLATE "C", block_id COLLATE "C") > ($4::text COLLATE "C", $5::text COLLATE "C")
+    queryName = "channel_document_blocks_read_after_pair_v2";
+    blockSql = `SELECT * FROM data.channel_document_blocks
+      WHERE ${documentModeGate}
+        AND space_id = $1 AND channel_id = $2 AND archived_at IS NULL
+        AND (position COLLATE "C", block_id COLLATE "C") > ($6::text COLLATE "C", $7::text COLLATE "C")
       ORDER BY (position COLLATE "C") ASC, (block_id COLLATE "C") ASC
-      LIMIT $3`;
-    values = [input.spaceId, input.channelId, fetchLimit, input.afterPosition, input.afterBlockId];
+      LIMIT $5`;
+    values = [...baseValues, input.afterPosition, input.afterBlockId];
   } else if (input.afterPosition !== undefined) {
     forward = true;
-    queryName = "channel_document_blocks_read_after_pos_v1";
-    text = `SELECT * FROM data.channel_document_blocks
-      WHERE space_id = $1 AND channel_id = $2 AND archived_at IS NULL
-        AND (position COLLATE "C") > ($4::text COLLATE "C")
+    queryName = "channel_document_blocks_read_after_pos_v2";
+    blockSql = `SELECT * FROM data.channel_document_blocks
+      WHERE ${documentModeGate}
+        AND space_id = $1 AND channel_id = $2 AND archived_at IS NULL
+        AND (position COLLATE "C") > ($6::text COLLATE "C")
       ORDER BY (position COLLATE "C") ASC, (block_id COLLATE "C") ASC
-      LIMIT $3`;
-    values = [input.spaceId, input.channelId, fetchLimit, input.afterPosition];
+      LIMIT $5`;
+    values = [...baseValues, input.afterPosition];
   } else {
-    queryName = "channel_document_blocks_read_tail_v2";
-    text = `SELECT * FROM data.channel_document_blocks
-      WHERE space_id = $1 AND channel_id = $2 AND archived_at IS NULL
+    queryName = "channel_document_blocks_read_tail_v3";
+    blockSql = `SELECT * FROM data.channel_document_blocks
+      WHERE ${documentModeGate}
+        AND space_id = $1 AND channel_id = $2 AND archived_at IS NULL
       ORDER BY (position COLLATE "C") DESC, (block_id COLLATE "C") DESC
-      LIMIT $3`;
-    values = [input.spaceId, input.channelId, fetchLimit];
+      LIMIT $5`;
+    values = baseValues;
   }
 
+  // Single lock-free statement: capability gate, document head, history head
+  // sequence, bounded block page, and annotations all read one MVCC snapshot
+  // so callers can run it as a placed single_read with automatic origin-disconnect
+  // recovery and no BEGIN/COMMIT round trips (XMATRIX-HUB-J4).
   const rows = await tx.query<QueryResultRow>({
     name: queryName,
-    text: `SELECT b.*, (
-        SELECT jsonb_agg(jsonb_build_object('id', a.annotation_id, 'version', a.version,
-          'namespace', a.namespace, 'payload', a.payload_json) ORDER BY a.created_at, a.annotation_id)
-        FROM data.message_annotations a
-        WHERE a.space_id = b.space_id AND a.channel_id = b.channel_id
-          AND a.message_id = b.block_id AND a.namespace = 'xmatrix.doc_comment.v1'
-      ) AS annotations FROM (${text}) b
-      ORDER BY ${input.beforeSequence !== undefined ? "b.legacy_sequence" : 'b.position COLLATE "C"'} ${forward ? "ASC" : "DESC"},
-        b.block_id COLLATE "C" ${forward ? "ASC" : "DESC"}`,
+    text: `WITH read_input AS (
+        SELECT $1::text AS space_id, $2::text AS channel_id, $3::text AS principal_kind, $4::text AS principal_id
+      ), ${channelCapabilityCte({ capability: "message_content_read", inputCte: "read_input" })},
+      doc_head AS MATERIALIZED (
+        SELECT doc.storage_mode, doc.content_revision, doc.cutover_revision,
+          COALESCE((
+            SELECT MAX(b.legacy_sequence)
+            FROM data.channel_document_blocks b
+            WHERE b.space_id = $1 AND b.channel_id = $2 AND b.legacy_sequence IS NOT NULL
+          ), 0) AS history_head_sequence
+        FROM data.channel_documents doc
+        WHERE EXISTS (SELECT 1 FROM authorized_channel)
+          AND doc.space_id = $1 AND doc.channel_id = $2
+        LIMIT 1
+      )
+      SELECT
+        auth.authorized AS __doc_authorized,
+        head.storage_mode AS __doc_storage_mode,
+        head.content_revision AS __doc_content_revision,
+        head.cutover_revision AS __doc_cutover_revision,
+        head.history_head_sequence AS __doc_history_head_sequence,
+        ab.*
+      FROM (SELECT EXISTS (SELECT 1 FROM authorized_channel) AS authorized) auth
+      LEFT JOIN doc_head head ON auth.authorized
+      LEFT JOIN LATERAL (
+        SELECT b.*, (
+          SELECT jsonb_agg(jsonb_build_object('id', a.annotation_id, 'version', a.version,
+            'namespace', a.namespace, 'payload', a.payload_json) ORDER BY a.created_at, a.annotation_id)
+          FROM data.message_annotations a
+          WHERE a.space_id = b.space_id AND a.channel_id = b.channel_id
+            AND a.message_id = b.block_id AND a.namespace = 'xmatrix.doc_comment.v1'
+        ) AS annotations
+        FROM (${blockSql}) b
+      ) ab ON auth.authorized AND head.storage_mode = 'document'
+      ORDER BY ${input.beforeSequence !== undefined ? "ab.legacy_sequence" : 'ab.position COLLATE "C"'} ${forward ? "ASC" : "DESC"} NULLS LAST,
+        ab.block_id COLLATE "C" ${forward ? "ASC" : "DESC"} NULLS LAST`,
     values,
     maxRows: fetchLimit,
   });
-  const hasMore = rows.length >= fetchLimit;
-  const pageRows = hasMore ? rows.slice(0, fetchLimit - 1) : rows;
+  const first = rows[0];
+  requireAuthorizedChannel(
+    first?.__doc_authorized === true,
+    (f) => new MessageAuthorityError(f.code, f.status, f.message),
+  );
+  if (!first || first.__doc_storage_mode !== "document") {
+    return { storageMode: "hybrid" };
+  }
+  const blockRows = rows.filter((row) => row.block_id !== null && row.block_id !== undefined);
+  const hasMore = blockRows.length >= fetchLimit;
+  const pageRows = hasMore ? blockRows.slice(0, fetchLimit - 1) : blockRows;
   const ordered = forward ? pageRows : [...pageRows].reverse();
   return {
     storageMode: "document",
-    contentRevision: Number(headRow.content_revision ?? 0),
-    cutoverRevision: headRow.cutover_revision !== null && headRow.cutover_revision !== undefined
-      ? Number(headRow.cutover_revision)
+    contentRevision: Number(first.__doc_content_revision ?? 0),
+    cutoverRevision: first.__doc_cutover_revision !== null && first.__doc_cutover_revision !== undefined
+      ? Number(first.__doc_cutover_revision)
       : null,
-    historyHeadSequence: Number(headRow.history_head_sequence ?? 0),
+    historyHeadSequence: Number(first.__doc_history_head_sequence ?? 0),
     hasMore,
     blocks: ordered.map(mapDocumentBlockRow),
   };
@@ -554,7 +598,8 @@ export async function readChannelDocumentFromBlocksInTx(
 
 /**
  * Resolves a legacy `#doc:<blockId>` or `#<seq>` link strictly from
- * `data.channel_document_blocks` under `requireChannelCapability("message_content_read")`.
+ * `data.channel_document_blocks` under `channelCapabilityCte("message_content_read")`
+ * in one lock-free statement suitable for `single_read`.
  */
 export async function resolveChannelDocumentLegacyLinkInTx(
   tx: DatabaseTransaction,
@@ -566,18 +611,35 @@ export async function resolveChannelDocumentLegacyLinkInTx(
     readonly legacySequence?: number;
   },
 ): Promise<StoredChannelDocumentBlockRow | null> {
-  await requireDocumentReadCapability(tx, input.spaceId, input.channelId, input.principal);
   const bySeq = input.blockId === undefined && input.legacySequence !== undefined;
   const rows = await tx.query<QueryResultRow>({
-    name: bySeq ? "channel_document_legacy_seq_resolve_v1" : "channel_document_legacy_id_resolve_v1",
-    text: `SELECT * FROM data.channel_document_blocks
-      WHERE space_id = $1 AND channel_id = $2
-        AND ${bySeq ? "legacy_sequence = $3" : "block_id = $3"}
-      LIMIT 1`,
-    values: [input.spaceId, input.channelId, bySeq ? input.legacySequence : input.blockId],
+    name: bySeq ? "channel_document_legacy_seq_resolve_v2" : "channel_document_legacy_id_resolve_v2",
+    text: `WITH read_input AS (
+        SELECT $1::text AS space_id, $2::text AS channel_id, $3::text AS principal_kind, $4::text AS principal_id
+      ), ${channelCapabilityCte({ capability: "message_content_read", inputCte: "read_input" })}
+      SELECT auth.authorized AS __doc_authorized, b.*
+      FROM (SELECT EXISTS (SELECT 1 FROM authorized_channel) AS authorized) auth
+      LEFT JOIN LATERAL (
+        SELECT * FROM data.channel_document_blocks
+        WHERE space_id = $1 AND channel_id = $2
+          AND ${bySeq ? "legacy_sequence = $5" : "block_id = $5"}
+        LIMIT 1
+      ) b ON auth.authorized`,
+    values: [
+      input.spaceId,
+      input.channelId,
+      input.principal.kind,
+      input.principal.id,
+      bySeq ? input.legacySequence : input.blockId,
+    ],
     maxRows: 1,
   });
-  return rows[0] ? mapDocumentBlockRow(rows[0]) : null;
+  const first = rows[0];
+  requireAuthorizedChannel(
+    first?.__doc_authorized === true,
+    (f) => new MessageAuthorityError(f.code, f.status, f.message),
+  );
+  return first?.block_id ? mapDocumentBlockRow(first) : null;
 }
 
 export async function syncChannelDocumentHeadInTx(
@@ -826,6 +888,38 @@ export async function readChannelDocumentCommentInTx(
     maxRows: 1,
   });
   return rows[0] ? mapDocumentCommentRow(rows[0]) : null;
+}
+
+export async function readAuthorizedChannelDocumentCommentInTx(
+  tx: DatabaseTransaction,
+  input: {
+    readonly spaceId: string;
+    readonly channelId: string;
+    readonly principal: ChannelPrincipal;
+    readonly commentId: string;
+  },
+): Promise<StoredDocumentCommentRow | null> {
+  const rows = await tx.query<QueryResultRow>({
+    name: "document_comment_read_authorized_v1",
+    text: `WITH read_input AS (
+        SELECT $1::text AS space_id, $2::text AS channel_id, $3::text AS principal_kind, $4::text AS principal_id
+      ), ${channelCapabilityCte({ capability: "message_content_read", inputCte: "read_input" })}
+      SELECT auth.authorized AS __doc_authorized, c.*
+      FROM (SELECT EXISTS (SELECT 1 FROM authorized_channel) AS authorized) auth
+      LEFT JOIN LATERAL (
+        SELECT * FROM data.document_comments
+        WHERE space_id = $1 AND channel_id = $2 AND comment_id = $5
+        LIMIT 1
+      ) c ON auth.authorized`,
+    values: [input.spaceId, input.channelId, input.principal.kind, input.principal.id, input.commentId],
+    maxRows: 1,
+  });
+  const first = rows[0];
+  requireAuthorizedChannel(
+    first?.__doc_authorized === true,
+    (f) => new MessageAuthorityError(f.code, f.status, f.message),
+  );
+  return first?.comment_id ? mapDocumentCommentRow(first) : null;
 }
 
 export interface DocumentBlockAttachmentReplacement {

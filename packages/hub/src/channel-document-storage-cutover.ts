@@ -97,7 +97,7 @@ export async function readChannelDocumentWindowFromBlocks(
 > {
   const requestId = `channel-doc-blocks-read:${crypto.randomUUID()}`;
   return withPostgresMessageRequestScope(env, async (scope) => {
-    const db = input.authorityDatabase ?? scope.recoveryDatabase;
+    const db = input.authorityDatabase ?? scope.database;
     const route = await postgresCachedMessageRoute(env, input.channelId, requestId, { database: db });
     const placement = {
       spaceId: route.placement.spaceId,
@@ -118,8 +118,10 @@ export async function readChannelDocumentWindowFromBlocks(
         {
           requestId,
           operation: "document.blocks.read",
-          // The head and the block window must see the same first append.
-          isolation: "serializable",
+          // Single-statement placed single_read: capability gate, head, and
+          // block window share one MVCC snapshot without BEGIN/COMMIT and
+          // automatically recover once on origin disconnects (XMATRIX-HUB-J4).
+          statement: "single_read",
           placement,
         },
         (tx) =>
@@ -214,12 +216,13 @@ export async function resolveChannelDocumentLegacyLink(
 ): Promise<StoredChannelDocumentBlockRow | null> {
   const requestId = `channel-doc-legacy-link:${crypto.randomUUID()}`;
   return withPostgresMessageRequestScope(env, async (scope) => {
-    const db = input.authorityDatabase ?? scope.recoveryDatabase;
+    const db = input.authorityDatabase ?? scope.database;
     const route = await postgresCachedMessageRoute(env, input.channelId, requestId, { database: db });
     const block = await db.transaction(
       {
         requestId,
         operation: "document.legacy_link.resolve",
+        statement: "single_read",
         placement: {
           spaceId: route.placement.spaceId,
           shardId: route.placement.shardId,
