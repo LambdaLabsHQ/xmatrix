@@ -615,6 +615,12 @@ export function startHumanRelay(ctx: HumanRelayContext): (() => void) | undefine
               setChannels((current) => applyMemberReadEvent(current, message.event));
             }
           }
+          // Only the scope is public. Every reader requests their own authorized view.
+          if (message.event.type === "channel_document_comments_updated" && message.event.channelId) {
+            publishSpaceLiveEvent({
+              kind: "channel_document_comments_updated", channelId: message.event.channelId, at: Date.now(),
+            });
+          }
           // A launch, stop, continuation, execution or launch choice moved: the
           // chips of the messages shown re-read their records. Nothing polls.
           if (message.event.type === "channel_invocations_changed" && message.event.channelId) {

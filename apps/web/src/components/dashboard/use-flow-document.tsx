@@ -84,6 +84,7 @@ import { useMessagePageEdits } from "./page-edit-cards";
 import { type PageReferenceScope } from "./page-reference-chip";
 import { useChannelForComposer, useRealtimeChannelValue } from "./realtime-channels";
 import {
+  blockCommentDraft,
   type CommentDraftAnchor
 } from "./reduction-request";
 import {
@@ -350,6 +351,25 @@ export function useFlowDocument({
     postPaintSecondaryQueriesEnabled || hasBundledAgentLaunches(queryClient, currentUserIdentityId, channel?.id);
   const [visibleInvocationScope, setVisibleInvocationScope] = useState<{ channelId: string; ids: string[] } | null>(null);
   const visibleInvocationIds = visibleInvocationScope?.channelId === channel?.id ? visibleInvocationScope?.ids : undefined;
+  const precomputedBase = useMemo(() => getPrecomputedTimelineBase(timeline), [timeline]);
+  const messageById = precomputedBase.messageById;
+  const [timelineScrollRoot, setTimelineScrollRootElement] = useState<HTMLDivElement | null>(null);
+  const { inlineComments, refreshSourceComments } = useSourceComments(
+    isJoined && !provisional && !inPageMargin && messageById.size ? channel?.id : undefined, token, messageById,
+    precomputedBase.inlineComments, timelineScrollRoot, openingFrameVersion?.history?.contentRevision,
+  );
+  // Mention receipts are scoped to their entry IDs. They never turn a
+  // comment into a timeline row or put private excerpts in the shared query.
+  const invocationSources = useMemo(() => {
+    const extra: TimelineItem[] = [];
+    for (const thread of inlineComments.threadById.values()) {
+      if (thread.legacy || thread.sourceSpans) continue;
+      for (const entry of [thread.root, ...thread.replies]) {
+        if (/[@＠]/u.test(entry.body)) extra.push(entry);
+      }
+    }
+    return extra.length ? [...timeline, ...extra] : timeline;
+  }, [inlineComments, timeline]);
   const expandedInvocationScopeRef = useRef<{ channelId?: string; ids: string[] }>({ ids: [] });
   const effectiveInvocationIds = useMemo(() => {
     if (!shouldExpandInvocationScope) return EMPTY_INVOCATION_SCOPE_IDS;
@@ -369,18 +389,17 @@ export function useFlowDocument({
           ...inlineInsertOwner.suppressedIds,
         ]
       : visibleInvocationIds;
-    const next = expandInvocationScope(timeline, scopedVisibleIds, prev);
+    const next = expandInvocationScope(invocationSources, scopedVisibleIds, prev);
     if (prev && prev.length === next.length && prev.every((id, i) => id === next[i])) return prev;
     expandedInvocationScopeRef.current = { channelId: channel?.id, ids: next };
     return next;
-  }, [shouldExpandInvocationScope, channel?.id, timeline, visibleInvocationIds, activeLiveEdit?.blockId, focusedLiveBlockId, suppressedClientMessageIds, inlineInsertOwner.suppressedIds]);
+  }, [shouldExpandInvocationScope, channel?.id, invocationSources, visibleInvocationIds, activeLiveEdit?.blockId, focusedLiveBlockId, suppressedClientMessageIds, inlineInsertOwner.suppressedIds]);
   const agentLaunchQuery = useChannelAgentLaunches(
-    channel, token, timeline, effectiveInvocationIds, currentUserIdentityId, postPaintSecondaryQueriesEnabled,
+    channel, token, invocationSources, effectiveInvocationIds, currentUserIdentityId, postPaintSecondaryQueriesEnabled,
   );
   const [visibleAgentScope, setVisibleAgentScope] = useState<{ channelId: string; ids: string[] } | null>(null);
   const visibleAgentIds = visibleAgentScope?.channelId === channel?.id ? visibleAgentScope?.ids : undefined;
   const expandedAgentScopeRef = useRef<{ channelId?: string; ids: string[] }>({ ids: [] });
-  const precomputedBase = useMemo(() => getPrecomputedTimelineBase(timeline), [timeline]);
   const isLiveOverviewFlow = useMemo(() => isLiveOverviewTimeline(channel, space?.metadata, timeline), [channel, space?.metadata, timeline]);
   const effectiveAgentScopeIds = useMemo(() => {
     if (isLiveOverviewFlow) return (expandedAgentScopeRef.current = { channelId: channel?.id, ids: [] }).ids;
@@ -515,10 +534,6 @@ export function useFlowDocument({
   const blockStreamStore = useContext(ChannelBlockStreamContext);
   const liveBlockDrafts = useLiveBlockDrafts();
   const [activeReductionComposer, setActiveReductionComposer] = useState<CommentDraftAnchor | null>(null);
-  const messageById = precomputedBase.messageById;
-  const { inlineComments, refreshSourceComments } = useSourceComments(
-    isJoined && !inPageMargin ? channel?.id : undefined, token, messageById, precomputedBase.inlineComments, timelineScrollRef,
-  );
   const inlineEditingActiveRef = useRef(false);
   inlineEditingActiveRef.current = Boolean(focusedLiveBlockId || activeLiveEdit || activeLiveInsert || activeReductionComposer);
   const stableOnInlineDraftOpenChange = useStableCallback((open: boolean) => onInlineDraftOpenChange?.(open));
@@ -681,7 +696,6 @@ export function useFlowDocument({
   const stableOnJumpCanLand = useStableCallback(() => onJumpCanLand?.());
 
   const timelineVirtuosoRef = useRef<VirtuosoHandle | null>(null);
-  const [timelineScrollRoot, setTimelineScrollRootElement] = useState<HTMLDivElement | null>(null);
   const timelineUserGestureRef = useRef(false);
   const postPrependWaitForUpwardGestureRef = useRef(false);
   const olderSkeletonHostRef = useRef<HTMLDivElement | null>(null);
@@ -920,7 +934,7 @@ export function useFlowDocument({
     () =>
       computeTimelineRowsAndAttention({
         timeline,
-        precomputedBase,
+        precomputedBase, inlineComments,
         suppressedClientMessageIds,
         liveInsertSuppressedIds: inlineInsertOwner.suppressedIds,
         inPageMargin,
@@ -938,7 +952,7 @@ export function useFlowDocument({
       }),
     [
       timeline,
-      precomputedBase,
+      precomputedBase, inlineComments,
       suppressedClientMessageIds,
       inlineInsertOwner.suppressedIds,
       inPageMargin,
@@ -1028,11 +1042,7 @@ export function useFlowDocument({
     const range: CommentDraftAnchor["range"] = start >= 0
       ? { start, end: start + quote.length }
       : { start: 0, end: Math.min(rawBody.length, quote.length) };
-    setActiveReductionComposer({
-      targetMessageId: target.messageId,
-      quote,
-      range,
-    });
+    setActiveReductionComposer(blockCommentDraft(target.messageId, rawBody, { quote, range }));
   }, []);
 
   const isThread = Boolean(channel && isThreadChannel(channel));
@@ -1041,7 +1051,7 @@ export function useFlowDocument({
   // The editor can remain mounted above new rows. Only the actual end of
   // the document owns the attachment control and bottom clearance.
   const rowsFollowEditor = editorIndex >= 0 && editorIndex < rows.length;
-  const canCommentOnRow = Boolean(isJoined && channelId && !inPageMargin && composeContext?.commitInlineBlock);
+  const canCommentOnRow = Boolean(isJoined && !provisional && channelId && !inPageMargin && token);
   const startInlineComment = canCommentOnRow ? setActiveReductionComposer : undefined;
   const effectiveTailSlot = useMemo(
     () => activeLiveInsert ? undefined : renderTailSlot?.(!rowsFollowEditor, startInlineComment, liveEditCrdtConfig && {
@@ -1162,7 +1172,7 @@ export function useFlowDocument({
     timelineById, agentLaunchesByMessage, invocationRejectionsByMessage, stopsByMessage,
     continuationsByMessage, invocationTargetsByMessage, messageTargetEvidence, channelId, rowChannel,
     retryAgentLaunch, launchAnyway, timelineRef, resendRefusedSummon, ownsRefusedSummon, mediaStore,
-    handleTimelineRowMount, composeContext, liveBlockDrafts, activeReductionComposer,
+    handleTimelineRowMount, liveBlockDrafts, activeReductionComposer,
     setActiveReductionComposer, inlineComments, refreshSourceComments, messageById, inlineEditingActiveRef, isRowStreaming,
     openLiveEditBlock, focusSubmittedEdit, closeLiveEditBlock, handleLiveBlockFocusChange,
     closeLiveInsert, commitActiveInsert, stableOnWriteAtBlock, stableOnRerunCommand, stableOnReact,

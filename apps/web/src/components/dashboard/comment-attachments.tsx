@@ -28,6 +28,7 @@ import {
 export type CommentAttachmentResolver = (
   messageId: string,
   attachment: ChannelAttachment,
+  commentId?: string,
 ) => Promise<ChannelAttachment | null>;
 
 /** Full-screen zoom/pan gallery lightbox for images inside inline comments and pending comment strips. */

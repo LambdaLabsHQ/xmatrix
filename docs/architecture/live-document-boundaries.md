@@ -35,6 +35,8 @@ Flow comments use two document endpoints even inside one table cell. The Hub ver
 
 Uploads remain pending until their private content references and the thread commit together. The attachment reader authorizes access to the discussion and every embedded Page before serving bytes. Removing the thread releases its holds. A `channel_document_comments_updated` event carries no discussion data. Readers fetch the authorized list again even when the document revision has not changed. Explicit mentions are taken only from new input. Resolution work identifies the thread and its anchor, omitting restricted discussion text from the prompt.
 
+Web submits the exact Markdown of the selected passage to `/document/comments`. A multi-block selection is checked in a fresh window and has one card at the first block. The visible highlights cover both endpoints. A Memory selection identifies the exact placement and source revision. Web keeps restricted excerpts out of Channel promotion and the shared invocation index. It uses the comment ID for replies, crystallization, resolution, versioned deletion and links to a split Channel. In Web, historical fenced discussions remain readable and support versioned removal.
+
 Editing wholly inside one embedded document stays local to that editor. Selections containing attachments still use the media-specific planner until their placement metadata can round-trip through the transaction API.
 
 ## Structural CI Guard

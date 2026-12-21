@@ -40,7 +40,7 @@ import { readEditorSelectionContext, readEditorSelectionViewportCoords } from ".
 import { ImageGalleryLightbox, type GalleryImage } from "./attachment-lightbox";
 import { useLiveBlockComments } from "./live-block-comments";
 import type { InlineCommentAnchorAlignment } from "./inline-comment-anchor-layout";
-import { editorQuoteRange, findAnchorQuoteRange, tableCellCommentAnchor, type CommentDraftAnchor, type ReductionAnchorReference } from "./reduction-request";
+import { blockCommentDraft, editorQuoteRange, findAnchorQuoteRange, tableCellCommentAnchor, type CommentDraftAnchor, type ReductionAnchorReference } from "./reduction-request";
 import { referencesKey, type PageReferenceTargets } from "../pages/page-reference-chips";
 import type { ChannelBlockYjsPool } from "./channel-block-yjs-pool";
 import { useAttachmentDropSink } from "./composer-attachment-drop-zone";
@@ -1507,7 +1507,7 @@ function LiveBlockEditorActive(props: LiveBlockEditorProps) {
     // A saved insert still owns the block until blur hands it back to the
     // timeline row, where the inline composer is mounted.
     if (props.mode === "insert") current.dom.blur();
-    props.onStartComment({ targetMessageId, ...anchor });
+    props.onStartComment(blockCommentDraft(targetMessageId, offsets.markdown, anchor));
   }
 
   const showRotatingHint = Boolean(props.rotatingHint?.active && isEmptyDoc && !imeComposing);

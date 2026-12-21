@@ -128,7 +128,7 @@ async function textPointIn(block: ReturnType<Page["locator"]>, needle: string, a
   }, { needle, atEnd });
 }
 
-async function openTwoSources(page: Page, embedded: boolean) {
+async function openTwoSources(page: Page, embedded: boolean, operation: "edit" | "comment" = "edit") {
   const bodies = ["Keep Alpha", embedded ? `Review \`page:${PAGE_ID}#notes\`` : "Bravo end"];
   const rows = bodies.map((body, i) => ({
     channelId: E2E_CHANNEL.id, messageId: "range-" + i, sequence: i + 1, entityVersion: 1, body,
@@ -136,7 +136,7 @@ async function openTwoSources(page: Page, embedded: boolean) {
     from: i === 0 ? E2E_USER_SENDER : { kind: "user", userId: "other", label: "Other", email: "other@xmatrix.test" },
   }));
   await openFlow(page, rows, embedded ? { pageBody: "# Live Note\n\n## Notes\n\nBravo end" } : { patchBody: "Keep pasted end" });
-  if (embedded) await transaction(page, { status: 409, messages: rows });
+  if (embedded || operation === "comment") await transaction(page, { status: 409, messages: rows });
   else await transaction(page, { messages: [{ ...rows[0], body: "Keep pasted end" }], removed: ["range-1"] });
   return rows;
 }
@@ -294,7 +294,7 @@ test("native selection handles copy only projected prose in DOM order", async ({
 });
 
 for (const method of ["native", "pointer"]) test("a reverse " + method + " selection creates a single two-ended document comment", async ({ page }) => {
-  const rows = await openTwoSources(page, false);
+  await openTwoSources(page, false, "comment");
   await fixtureJson(page, "comment", docUrl + "/comments", { ok: true }, { method: "POST" });
   if (method === "pointer") {
     await dragAcross(page, await textPoint(page, "range-1", "Bravo", true), await textPoint(page, "range-0", "Alpha", false));
@@ -309,15 +309,11 @@ for (const method of ["native", "pointer"]) test("a reverse " + method + " selec
   await page.locator("[data-document-range-toolbar] button").click();
   const draft = page.getByTestId("reduction-request-composer").locator("textarea");
   await draft.fill("Both paragraphs");
-  const annotation = {
-    namespace: "xmatrix.doc_comment.v1", id: "comment-range", version: 1,
-    payload: { charStart: 5, charEnd: 10, endChunkId: "range-1", endCharOffset: 5,
-      quote: "Alpha\n\nBravo", body: "Both paragraphs", authorKind: "user", authorLabel: "Reader",
-      createdAt: E2E_NOW, status: "open", replies: [] },
-  };
-  await fixtureJson(page, "with-comment", "**/api/xmatrix/channels/channel-general/history**", {
-    messages: [{ ...rows[0], annotations: [annotation] }, rows[1]], hasMore: false,
-  });
+  await fixtureJson(page, "with-comment", docUrl + "/comments", { comments: [{
+    id: "comment-range", version: 1, startBlockId: "range-0", startCharOffset: 5, endBlockId: "range-1", endCharOffset: 5,
+    quote: "Alpha\n\nBravo", body: "Both paragraphs", authorKind: "user", authorLabel: "Reader",
+    createdAt: E2E_NOW, status: "open", replies: [],
+  }] }, { method: "GET" });
   await draft.press("Enter");
   await expect.poll(() => fixtureRequestBodies(page, "comment")).toEqual([expect.objectContaining({
     body: "Both paragraphs", range: expect.objectContaining({
@@ -329,6 +325,9 @@ for (const method of ["native", "pointer"]) test("a reverse " + method + " selec
   await expect(page.getByText("Both paragraphs", { exact: true })).toBeVisible();
   await page.reload({ waitUntil: "domcontentloaded" });
   await expect(page.getByText("Both paragraphs", { exact: true })).toBeVisible();
+  await expect(page.locator("[data-comment-card-id='comment-range']")).toHaveCount(1);
+  expect(await fixtureRequests(page, "apply")).toEqual([]);
+  await expect.poll(() => page.evaluate(() => Array.from(CSS.highlights.get("flow-discussion") ?? [], String))).toEqual(["Alpha", "Bravo"]);
   await fixtureJson(page, "thread-reply", docUrl + "/comments/comment-range", { ok: true }, { method: "POST" });
   const reply = page.getByTestId("inline-comment-thread").locator("textarea");
   await reply.fill("Follow the passage");

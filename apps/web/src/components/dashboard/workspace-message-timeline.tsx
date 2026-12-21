@@ -66,7 +66,7 @@ import { PageReferenceScopeProvider } from "./page-reference-chip";
 import { createPostPaintScheduler } from "./post-paint-scheduler";
 import { AnsweredQuestionnairesProvider } from "./questionnaire-card";
 import {
-  selectedAnchorQuoteRange
+  blockCommentDraft, selectedAnchorQuoteRange
 } from "./reduction-request";
 import { ReductionRequestSelectionPopover } from "./reduction-request-selection";
 import {
@@ -1081,7 +1081,7 @@ export const MessageTimeline = memo(function MessageTimeline(props: Parameters<t
                       setActiveLiveEdit(null);
                       setActiveLiveInsert(null);
                       setActiveReductionComposer({
-                        targetMessageId: first.messageId, quote, range: { start, end: first.body.length },
+                        blockId: first.messageId, quote, range: { start, end: first.body.length },
                         documentRange: rangeComment.range, documentSources: rangeComment.sources,
                       });
                     },
@@ -1100,7 +1100,7 @@ export const MessageTimeline = memo(function MessageTimeline(props: Parameters<t
                   if (!range) return;
                   setActiveLiveEdit(null);
                   setActiveLiveInsert(null);
-                  setActiveReductionComposer({ targetMessageId: anchor.targetMessageId, quote: anchor.quote, range });
+                  setActiveReductionComposer(blockCommentDraft(anchor.targetMessageId, message.body, { quote: anchor.quote, range }));
                 }}
               />
               {openCursorPopover && (

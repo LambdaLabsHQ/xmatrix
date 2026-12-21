@@ -1,51 +1,20 @@
 import {
   commentMountKeySource,
   commentPickNearestOccurrence,
-  commentReplyPlacementDecision,
   commentTimelineHostingDecision,
   findMarkdownLinkSpans,
   replaceMarkdownBracketTargets,
   resolveCommentAnchorSpan,
 } from "@xmatrix/core-mbt";
 import {
-  CHANNEL_DOCUMENT_COMMENT_NAMESPACE,
   compareInlineCommentReplyEntries,
-  formatChannelCommentResolveMessage as formatChannelCommentResolveMessageProtocol,
-  formatInlineCommentBlock,
   MAX_INLINE_COMMENT_QUOTE_CHARS,
-  parseChannelDocumentCommentPayload,
   parseInlineCommentBlock,
   reanchorCommentSpan,
   sanitizeInlineCommentQuote,
-  selectCommentResolverAgent as selectCommentResolverAgentProtocol,
-  withInlineCommentStatus,
-  type CommentAuthorMessageLike,
-  type CommentResolverCandidate,
 } from "@xmatrix/protocol";
 
-/**
- * Pure domain helpers for document-embedded Reduction Requests ("批注 / 归约请求").
- *
- * A reduction request is stored as a regular Channel message block anchored to a
- * target passage via a leading fenced `comment` header:
- *
- * ```comment
- * target: <targetMessageId>
- * quote: <single-line selected passage>
- * status: open | resolving | resolved   (omitted when open)
- * ```
- * <comment / discussion markdown>
- *
- * Because it lives in ordinary block content:
- * - No new thread/channel table or Hub migration is needed.
- * - Live Agents in the same Channel immediately read the target block ID, exact
- *   quoted passage, and question without losing context.
- * - Resolution is AI-driven: a person initiates resolution (`status: resolving`),
- *   waking/summoning an Agent to summarize the thread and crystallize conclusions
- *   into the relevant Page (and/or target passage), after which the Agent marks
- *   the comment `status: resolved` while full history stays in `data.block_revisions`.
- */
-
+/** Fenced headers are decoded only when reading historical Flow discussions. */
 export type ReductionRequestStatus = "open" | "resolving" | "resolved";
 
 export interface ParsedReductionRequest {
@@ -67,12 +36,24 @@ export interface ReductionAnchorReference {
 
 export interface CommentDraftAnchor {
   readonly documentSources?: import("../document/document-range").DocumentSelection;
-  readonly documentRange?: import("@xmatrix/protocol").DirectedDocumentRange;
-  readonly targetMessageId: string;
+  readonly blockId: string;
   readonly quote: string;
   readonly range: AnchorTextRange;
-  /** Pre-allocated clientMessageId once submitted so `__draft__` hands off atomically to the optimistic hosted thread. */
-  readonly pendingClientMessageId?: string;
+  readonly documentRange: import("@xmatrix/protocol").DirectedDocumentRange;
+}
+
+/** Capture the exact Markdown now. Rendered text can hide marks, links and
+ * whitespace, and the host may change while the composer is open. */
+export function blockCommentDraft(
+  blockId: string, markdown: string, { quote, range }: Pick<CommentDraftAnchor, "quote" | "range">,
+): CommentDraftAnchor {
+  return {
+    blockId, quote, range,
+    documentRange: {
+      anchor: { blockId, charOffset: range.start }, focus: { blockId, charOffset: range.end },
+      quote: markdown.slice(range.start, range.end),
+    },
+  };
 }
 
 export interface AnchorTextRange {
@@ -99,54 +80,6 @@ export function commentBodyForPreview(body: string): string {
   const parsed = parseReductionRequestBlock(body);
   return parsed ? parsed.content : body;
 }
-
-/**
- * Formats a Reduction Request block body with canonical ` ```comment ` header.
- */
-export function formatReductionRequestBlock(input: {
-  readonly targetMessageId: string;
-  readonly quote?: string;
-  readonly range?: AnchorTextRange;
-  readonly status?: ReductionRequestStatus;
-  readonly content: string;
-}): string {
-  return formatInlineCommentBlock(input);
-}
-
-function withReductionRequestStatus(rawBody: string, status: ReductionRequestStatus): string {
-  return withInlineCommentStatus(rawBody, status);
-}
-
-/**
- * Marks a comment block as resolving (`status: resolving`) when a person
- * initiates resolution so an Agent can summarize and crystallize it before
- * marking `status: resolved`.
- */
-export function markReductionRequestResolving(rawBody: string): string {
-  return withReductionRequestStatus(rawBody, "resolving");
-}
-
-/**
- * Marks a comment block as resolved (`status: resolved`) while keeping its
- * anchor and discussion content intact for history.
- */
-export function markReductionRequestResolved(rawBody: string): string {
-  return withReductionRequestStatus(rawBody, "resolved");
-}
-
-export type { CommentAuthorMessageLike, CommentResolverCandidate };
-
-/**
- * Picks the single addressable Agent Instance in the Channel that should summarize
- * and crystallize a comment thread when a person initiates resolution (SSOT in `@xmatrix/protocol`).
- */
-export const selectCommentResolverAgent = selectCommentResolverAgentProtocol;
-
-/**
- * Formats the in-thread resolution request sent when a person clicks Resolve on
- * a Channel inline comment, handing summarization and crystallization to AI (SSOT in `@xmatrix/protocol`).
- */
-export const formatChannelCommentResolveMessage = formatChannelCommentResolveMessageProtocol;
 
 /**
  * Formats the opening message of a newly promoted Channel ("拆出频道 / Turn into Channel")
@@ -187,106 +120,6 @@ export function formatPromotedCommentOpeningMessage(input: {
     lines.push(...formattedEntries.map((line) => `- ${line}`));
   }
   return lines.join("\n");
-}
-
-/**
- * Coordinates initiating AI-driven resolution for a Channel inline comment:
- * transitions the root block to `status: resolving` and posts the in-thread
- * crystallization trigger addressing the chosen Agent (or `@auto`).
- * If posting the trigger fails or returns `null`, rolls the root block back
- * to its previous body so the thread does not remain stuck in `resolving`.
- */
-export async function initiateChannelCommentResolve<T extends CommentTimelineLike & CommentAuthorMessageLike>(input: {
-  readonly thread: InlineCommentThread<T>;
-  readonly instances: readonly CommentResolverCandidate[];
-  readonly targetMessage?: CommentAuthorMessageLike | null;
-  readonly editRoot: (
-    root: T,
-    nextBody: string,
-    baseBody?: string,
-  ) => Promise<void> | void;
-  readonly postReply?: (
-    placement: { readonly anchorId: string; readonly placement: "under" | "after" },
-    replyBody: string,
-  ) => Promise<string | null | void>;
-}): Promise<void> {
-  const previousBody = input.thread.root.body;
-  const nextBody = markReductionRequestResolving(previousBody);
-  const replyPlacement = placementForCommentReply(input.thread);
-  if (input.postReply && replyPlacement) {
-    const resolverAgentName = selectCommentResolverAgent({
-      instances: input.instances,
-      threadMessages: [input.thread.root, ...input.thread.replies],
-      targetMessage: input.targetMessage,
-    });
-    await input.editRoot(input.thread.root, nextBody, previousBody);
-    try {
-      const sentId = await input.postReply(
-        replyPlacement,
-        formatChannelCommentResolveMessage({
-          commentMessageId: input.thread.id,
-          targetMessageId: input.thread.targetMessageId,
-          quote: input.thread.quote,
-          resolverAgentName,
-        }),
-      );
-      if (sentId === null) {
-        throw new Error("Couldn't send the resolve request to the conversation.");
-      }
-    } catch (error) {
-      await Promise.resolve(input.editRoot(input.thread.root, previousBody, nextBody)).catch(() => undefined);
-      throw error;
-    }
-    return;
-  }
-  await input.editRoot(input.thread.root, nextBody, previousBody);
-}
-
-/**
- * Chooses the immediate-neighbor placement for a new Reduction Request anchored
- * to `targetMessage`: top-level targets use `under`, child targets use `after`
- * (mirroring runtime placement rule #2744 so the card always sits directly below
- * the selected passage).
- */
-export function placementForReductionRequest(targetMessage: {
-  readonly messageId?: string;
-  readonly parentMessageId?: string;
-}): { readonly anchorId: string; readonly placement: "under" | "after" } | null {
-  const anchorId = targetMessage.messageId?.trim();
-  if (!anchorId) return null;
-  return {
-    anchorId,
-    placement: targetMessage.parentMessageId ? "after" : "under",
-  };
-}
-
-/**
- * Chooses the exact server placement for appending a reply to an inline comment
- * thread (backed by Z3-proved `commentReplyPlacementDecision`):
- * - When one or more confirmed replies exist, places `after` the chronologically
- *   latest confirmed reply so sequential replies never invert ahead of earlier ones
- *   in PostgreSQL `order=position` (which inserts `after:child` immediately after
- *   `child`, pushing older siblings right).
- * - When no confirmed reply exists yet, anchors to `thread.root` (`under` for a
- *   top-level comment root, `after` for a child comment root).
- */
-export function placementForCommentReply<T extends CommentTimelineLike>(
-  thread: Pick<InlineCommentThread<T>, "root" | "replies">,
-): { readonly anchorId: string; readonly placement: "under" | "after" } | null {
-  const rootId = thread.root.messageId?.trim();
-  if (!rootId) return null;
-  const confirmedReplies = thread.replies
-    .filter((reply) => Boolean(reply.messageId?.trim()) && !reply.writing)
-    .sort(compareCommentReplyOrder);
-  const decision = commentReplyPlacementDecision({
-    rootHasParent: Boolean(thread.root.parentMessageId),
-    confirmedReplyCount: confirmedReplies.length,
-  });
-  if (decision.anchorKind === "last_confirmed_reply") {
-    const lastId = confirmedReplies[confirmedReplies.length - 1]?.messageId?.trim();
-    if (lastId) return { anchorId: lastId, placement: decision.placement };
-  }
-  return { anchorId: rootId, placement: decision.placement };
 }
 
 const ASCII_MARKDOWN_ESCAPE_RE = /^[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]$/u;
@@ -849,17 +682,16 @@ export function compareCommentReplyOrder(
 }
 export interface InlineCommentThread<T extends CommentTimelineLike = CommentTimelineLike> {
   readonly id: string;
-  readonly targetMessageId: string;
+  readonly blockId: string;
   readonly quote: string;
-  /** Optional Phase 2 character-range span stored outside `channel_messages` in `data.message_annotations`. */
-  readonly charStart?: number;
-  readonly charEnd?: number;
+  readonly startCharOffset?: number;
   readonly endBlockId?: string;
   readonly endCharOffset?: number;
-  readonly source?: "annotation" | "message";
+  /** Old fenced threads remain readable and support version-checked removal. */
+  readonly legacy?: true;
   readonly sourceSpans?: readonly import("@xmatrix/protocol").CrossSourceCommentSpan[];
   readonly annotationVersion?: number;
-  readonly parsed: ParsedReductionRequest;
+  readonly parsed: Omit<ParsedReductionRequest, "targetMessageId">;
   readonly root: T;
   readonly replies: readonly T[];
 }
@@ -967,68 +799,6 @@ export function collectInlineCommentThreads<T extends CommentTimelineLike>(
     for (const reply of replies) addHostedItemKeys(reply);
   };
 
-  // Phase 2: project character-range document comments stored outside `channel_messages`
-  // inside `message.annotations` (`xmatrix.doc_comment.v1`).
-  for (const target of messages) {
-    if (target.recalledAt || !target.messageId || !Array.isArray(target.annotations)) continue;
-    for (const raw of target.annotations) {
-      if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
-      if (raw.namespace !== CHANNEL_DOCUMENT_COMMENT_NAMESPACE) continue;
-      const annotationId = typeof raw.id === "string" ? raw.id.trim() : "";
-      if (!annotationId || threadById.has(annotationId)) continue;
-      const payload = parseChannelDocumentCommentPayload(raw.payload);
-      if (!payload || payload.status === "resolved") continue;
-      const slicedQuote = payload.charEnd > payload.charStart
-        ? target.body.slice(Math.min(payload.charStart, target.body.length), Math.min(payload.charEnd, target.body.length)).trim()
-        : "";
-      const quote = payload.quote || slicedQuote || "（原文已修改）";
-      if (!payload.body.trim() && !payload.quote && !slicedQuote) continue;
-      const annotationRange = payload.charEnd > payload.charStart
-        ? { start: payload.charStart, end: payload.charEnd }
-        : undefined;
-      const thread: InlineCommentThread<T> = {
-        id: annotationId,
-        targetMessageId: target.messageId,
-        quote,
-        charStart: payload.charStart,
-        charEnd: payload.charEnd,
-        ...(payload.endChunkId && payload.endCharOffset !== undefined
-          ? { endBlockId: payload.endChunkId, endCharOffset: payload.endCharOffset }
-          : {}),
-        source: "annotation",
-        ...(payload.sourceSpans ? { sourceSpans: payload.sourceSpans } : {}),
-        ...(typeof raw.version === "number" ? { annotationVersion: raw.version } : {}),
-        parsed: {
-          targetMessageId: target.messageId,
-          quote,
-          ...(annotationRange ? { range: annotationRange } : {}),
-          status: payload.status,
-          content: payload.body,
-        },
-        root: {
-          messageId: annotationId,
-          body: payload.body,
-          author: payload.authorLabel,
-          face: payload.authorKind === "agent"
-            ? { kind: "agent", name: payload.authorLabel, harness: payload.authorLabel.split(":")[0]?.toLowerCase() }
-            : { kind: "user", id: payload.authorLabel, name: payload.authorLabel },
-          sentAt: payload.createdAt,
-        } as unknown as T,
-        replies: payload.replies.map((reply) => ({
-          messageId: reply.id,
-          body: reply.body,
-          author: reply.authorLabel,
-          face: reply.authorKind === "agent"
-            ? { kind: "agent", name: reply.authorLabel, harness: reply.authorLabel.split(":")[0]?.toLowerCase() }
-            : { kind: "user", id: reply.authorLabel, name: reply.authorLabel },
-          sentAt: reply.createdAt,
-        }) as unknown as T),
-      };
-      threadById.set(annotationId, thread);
-      pushTargetThread(target.messageId, thread);
-    }
-  }
-
   for (const [commentId, { message, parsed }] of parsedByCommentId.entries()) {
     const replies = [...(repliesByCommentId.get(commentId) ?? [])].sort(compareCommentReplyOrder);
     const targetPresent = Boolean(byId.get(parsed.targetMessageId));
@@ -1048,9 +818,9 @@ export function collectInlineCommentThreads<T extends CommentTimelineLike>(
 
     const thread: InlineCommentThread<T> = {
       id: commentId,
-      targetMessageId: parsed.targetMessageId,
+      blockId: parsed.targetMessageId,
       quote: parsed.quote,
-      source: "message",
+      legacy: true,
       parsed,
       root: message,
       replies,

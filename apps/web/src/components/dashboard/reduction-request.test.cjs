@@ -4,6 +4,7 @@ require("./typescript-require.cjs").installTypeScriptRequire();
 
 const {
   MAX_REDUCTION_QUOTE_CHARS,
+  blockCommentDraft,
   collectInlineCommentThreads,
   commentBodyForPreview,
   commentItemIdentity,
@@ -12,20 +13,17 @@ const {
   computeSelectionPopoverPlacement,
   editorQuoteRange,
   findAnchorQuoteRange,
-  formatChannelCommentResolveMessage,
   formatPromotedCommentOpeningMessage,
-  formatReductionRequestBlock,
-  initiateChannelCommentResolve,
   isHostedCommentItem,
-  markReductionRequestResolved,
-  markReductionRequestResolving,
   parseReductionRequestBlock,
-  placementForCommentReply,
-  placementForReductionRequest,
-  selectCommentResolverAgent,
   selectedAnchorQuoteRange,
   tableCellCommentAnchor,
 } = require("./reduction-request.ts");
+
+const { formatInlineCommentBlock: formatReductionRequestBlock, withInlineCommentStatus } = require("@xmatrix/protocol");
+const markReductionRequestResolved = body => withInlineCommentStatus(body, "resolved");
+const markReductionRequestResolving = body => withInlineCommentStatus(body, "resolving");
+const { projectDocumentComments } = require("../document/document-comments.ts");
 
 test("formatReductionRequestBlock and parseReductionRequestBlock round-trip open and resolved annotations", () => {
   const openBody = formatReductionRequestBlock({
@@ -100,18 +98,6 @@ test("findAnchorQuoteRange matches exact quotes, Markdown-wrapped quotes, and de
 
   // Changed target text returns null so the card displays an "原文已变" hint.
   assert.equal(findAnchorQuoteRange("这句话已经被完全重写了。", "必须长得和正文不一样"), null);
-});
-
-test("placementForReductionRequest places under top-level targets and after child targets", () => {
-  assert.deepEqual(placementForReductionRequest({ messageId: "m-top" }), {
-    anchorId: "m-top",
-    placement: "under",
-  });
-  assert.deepEqual(placementForReductionRequest({ messageId: "m-child", parentMessageId: "m-top" }), {
-    anchorId: "m-child",
-    placement: "after",
-  });
-  assert.equal(placementForReductionRequest({}), null);
 });
 
 test("computeSelectionPopoverPlacement docks at bottom on touch/narrow viewports and floats on desktop", () => {
@@ -228,136 +214,77 @@ test("collectInlineCommentThreads hosts anchored comments with replies and hides
   assert.deepEqual(result.threadById.get("c4")?.replies.map((r) => r.messageId), ["r4"]);
 });
 
-test("selectCommentResolverAgent prefers thread participant, then target author, then idle/live/resting, else null", () => {
-  const busyCodex = { id: "inst-codex", label: "codex:1", agentName: "codex", status: "busy" };
-  const idleClaude = { id: "inst-claude", label: "claude:2", agentName: "claude", status: "idle" };
-  const restingAgy = { id: "inst-agy", label: "antigravity:3", agentName: "antigravity", status: "offline", rest: "sleeping" };
-  const deadBot = { id: "inst-dead", label: "dead:9", agentName: "dead", status: "offline" };
-
-  // 1. Thread participant wins over idle peer.
-  assert.equal(
-    selectCommentResolverAgent({
-      instances: [busyCodex, idleClaude],
-      threadMessages: [
-        { senderKind: "user", author: "Daniel" },
-        { senderKind: "agent", senderInstanceId: "inst-codex", author: "codex:1" },
-      ],
-    }),
-    "codex:1",
-  );
-
-  // 2. Target author wins when no agent replied in thread.
-  assert.equal(
-    selectCommentResolverAgent({
-      instances: [busyCodex, idleClaude],
-      threadMessages: [{ senderKind: "user", author: "Daniel" }],
-      targetMessage: { senderKind: "agent", senderInstanceId: "inst-codex", author: "codex:1" },
-    }),
-    "codex:1",
-  );
-
-  // 3. Idle live beats busy live when neither participated.
-  assert.equal(
-    selectCommentResolverAgent({
-      instances: [busyCodex, idleClaude],
-      threadMessages: [{ senderKind: "user", author: "Daniel" }],
-    }),
-    "claude:2",
-  );
-
-  // 4. Resting addressable instance is woken rather than spawning @auto; stopped offline instance is ignored.
-  assert.equal(
-    selectCommentResolverAgent({
-      instances: [deadBot, restingAgy],
-      threadMessages: [{ senderKind: "user", author: "Daniel" }],
-    }),
-    "antigravity:3",
-  );
-  assert.equal(
-    selectCommentResolverAgent({
-      instances: [deadBot],
-      threadMessages: [{ senderKind: "user", author: "Daniel" }],
-    }),
-    null,
-  );
+test("Flow comments preserve the original Markdown and UTF-16 endpoints for duplicate rendered text", () => {
+  const body = "😀 A B, **A** B";
+  const draft = blockCommentDraft("row", body, { range: { start: 8, end: 15 }, quote: "A B" });
+  assert.deepEqual(draft.documentRange, {
+    anchor: { blockId: "row", charOffset: 8 }, focus: { blockId: "row", charOffset: 15 }, quote: "**A** B",
+  });
 });
 
-test("formatChannelCommentResolveMessage addresses chosen agent or falls back to @auto", () => {
-  const withAgent = formatChannelCommentResolveMessage({
-    commentMessageId: "c-1",
-    targetMessageId: "m-1",
-    quote: "一段需要讨论的句子",
-    resolverAgentName: "codex:1",
-  });
-  assert.match(withAgent, /^@codex:1 发起解决/u);
-  assert.match(withAgent, /一段需要讨论的句子/u);
-  assert.match(withAgent, /`m-1`/u);
-  assert.match(withAgent, /`c-1`/u);
-  assert.match(withAgent, /status: resolved/u);
-
-  const withoutAgent = formatChannelCommentResolveMessage({
-    commentMessageId: "c-2",
-    resolverAgentName: null,
-  });
-  assert.match(withoutAgent, /^@auto 发起解决/u);
-  assert.match(withoutAgent, /`c-2`/u);
-});
-
-test("collectInlineCommentThreads projects Phase 2 character-range annotations without polluting hostedMessageIds", () => {
-  const target = {
-    messageId: "m1",
-    body: "这是一段支持字符区间批注的正文。",
-    annotations: [
-      {
-        id: "ann-open",
-        namespace: "xmatrix.doc_comment.v1",
-        payload: {
-          charStart: 6,
-          charEnd: 12,
-          quote: "字符区间批注",
-          body: "这里改得更清晰一点",
-          status: "open",
-          authorLabel: "Daniel",
-          authorKind: "user",
-          createdAt: "2026-12-05T22:10:00.000Z",
-          replies: [
-            {
-              id: "rep-1",
-              body: "已收到",
-              authorLabel: "antigravity:1",
-              authorKind: "agent",
-              createdAt: "2026-12-05T22:11:00.000Z",
-            },
-          ],
-        },
-      },
-      {
-        id: "ann-resolved",
-        namespace: "xmatrix.doc_comment.v1",
-        payload: {
-          charStart: 0,
-          charEnd: 4,
-          quote: "这是一段",
-          body: "已解决旧批注",
-          status: "resolved",
-          authorLabel: "Daniel",
-          authorKind: "user",
-          createdAt: "2026-12-05T22:00:00.000Z",
-          replies: [],
-        },
-      },
-    ],
+test("the authorized view preserves entry IDs, versions and media independently of history", () => {
+  const target = { messageId: "m1", body: "这是一段支持字符区间批注的正文。" };
+  const base = collectInlineCommentThreads([target]);
+  const comment = {
+    id: "ann-open", version: 3, startBlockId: "m1", startCharOffset: 6, endBlockId: "m1", endCharOffset: 12,
+    quote: "字符区间批注", body: "这里改得更清晰一点", status: "resolving", authorKind: "user", authorLabel: "Daniel",
+    createdAt: "2026-12-05T22:10:00.000Z", attachments: [{ id: "a" }],
+    replies: [{ id: "rep-1", body: "", authorLabel: "antigravity:1", authorKind: "agent",
+      createdAt: "2026-12-05T22:11:00.000Z", attachments: [{ id: "b" }] }],
   };
-
-  const result = collectInlineCommentThreads([target]);
-  const threads = result.threadsByTarget.get("m1") ?? [];
-  assert.equal(threads.length, 1);
-  assert.equal(threads[0].id, "ann-open");
-  assert.equal(threads[0].source, "annotation");
-  assert.equal(threads[0].charStart, 6);
-  assert.equal(threads[0].charEnd, 12);
-  assert.equal(threads[0].replies.length, 1);
+  const result = projectDocumentComments(base, new Map([["m1", target]]), [
+    comment, { ...comment, id: "done", status: "resolved" }, { ...comment, id: "offscreen", startBlockId: "old" },
+  ]);
+  const [thread] = result.threadsByTarget.get("m1");
+  assert.equal(result.threadById.size, 1);
+  assert.equal(thread.annotationVersion, 3);
+  assert.deepEqual(thread.parsed.range, { start: 6, end: 12 });
+  assert.equal(thread.root.id, "ann-open");
+  assert.equal(thread.root.attachments[0].id, "a");
+  assert.equal(thread.replies[0].id, "rep-1");
+  assert.equal(thread.replies[0].attachments[0].id, "b");
   assert.equal(result.hostedMessageIds.size, 0);
+  assert.equal(base.threadById.size, 0);
+});
+
+test("a comment outside the tail attaches only to its original blocks as history loads", () => {
+  const base = collectInlineCommentThreads([]);
+  const comments = [{
+    id: "old", version: 4, outsideWindow: true, docStart: 0, docEnd: 0,
+    startBlockId: "first", startCharOffset: 5, endBlockId: "second", endCharOffset: 5,
+    quote: "Alpha\n\nBravo", body: "Check both", replies: [], status: "open", authorKind: "user", authorLabel: "Reader",
+  }];
+  const blocks = new Map([["tail", { body: "Keep Alpha" }]]);
+  assert.equal(projectDocumentComments(base, blocks, comments).threadById.size, 0);
+  const loaded = new Map([["first", { body: "Keep Alpha" }], ["second", { body: "Bravo end" }], ...blocks]);
+  const result = projectDocumentComments(base, loaded, comments);
+  const thread = result.threadById.get("old");
+  assert.deepEqual([...result.threadsByTarget.keys()], ["first"]);
+  assert.equal(thread.quote, "Alpha\n\nBravo");
+  assert.equal(thread.parsed.quote, "Alpha");
+  assert.deepEqual(thread.parsed.range, { start: 5, end: 10 });
+  assert.equal(thread.endBlockId, "second");
+  assert.equal(thread.endCharOffset, 5);
+});
+
+test("a Memory-first comment uses its exact placement even if host prose matches the quote", () => {
+  const pageId = "44444444-4444-4444-4444-444444444444";
+  const token = "page:" + pageId + "#notes";
+  const body = "Bravo " + token + " again " + token;
+  const start = body.lastIndexOf(token);
+  const comment = {
+    id: "memory", version: 3, crossSource: true, status: "open", body: "Check", replies: [],
+    authorKind: "user", authorLabel: "Reader", sourceSpans: [{
+      source: { kind: "page", pageId, spaceId: "space" }, quote: "Bravo",
+      placement: { blockId: "host", tokenStart: start }, startCharOffset: 0, endCharOffset: 5,
+    }],
+  };
+  const project = text => projectDocumentComments(collectInlineCommentThreads([]),
+    new Map([["host", { body: text }]]), [comment]).threadById.get("memory");
+  assert.equal(project(body).quote, "Bravo");
+  assert.equal(project(body).parsed.quote, token);
+  assert.deepEqual(project(body).parsed.range, { start, end: start + token.length });
+  assert.equal(project(body.slice(0, start)).parsed.quote, "");
 });
 
 test("persisted range disambiguates repeated quotes, survives resolving/resolved transitions, and relocates to nearest match after edits", () => {
@@ -421,31 +348,13 @@ test("findAnchorQuoteRange matches quotes spanning Markdown links `[label](url)`
   assert.equal(body.slice(singleLink.start, singleLink.end), "API spec](https://xmatrix.sh/docs/api) and");
 });
 
-test("collectInlineCommentThreads never silently drops an open annotation comment after target text truncation", () => {
-  const { threadsByTarget } = collectInlineCommentThreads([
-    {
-      messageId: "m-target",
-      body: "Short edited body",
-      annotations: [
-        {
-          id: "ann-1",
-          namespace: "xmatrix.doc_comment.v1",
-          payload: {
-            charStart: 120,
-            charEnd: 150,
-            quote: "",
-            body: "Keep this comment visible even after the original paragraph was shortened.",
-            status: "open",
-            authorKind: "user",
-            authorId: "u-1",
-            authorLabel: "Daniel",
-            createdAt: "2026-12-06T22:00:00.000Z",
-            replies: [],
-          },
-        },
-      ],
-    },
-  ]);
+test("an open comment survives truncation of its host passage", () => {
+  const host = { messageId: "m-target", body: "Short edited body" };
+  const { threadsByTarget } = projectDocumentComments(collectInlineCommentThreads([host]), new Map([["m-target", host]]), [{
+    id: "ann-1", startBlockId: "m-target", startCharOffset: 120, endBlockId: "m-target", endCharOffset: 150,
+    quote: "", body: "Keep this comment visible even after the original paragraph was shortened.",
+    status: "open", authorKind: "user", authorLabel: "Daniel", createdAt: "2026-12-06T22:00:00.000Z", replies: [],
+  }]);
   const threads = threadsByTarget.get("m-target") ?? [];
   assert.equal(threads.length, 1);
   assert.equal(threads[0].id, "ann-1");
@@ -551,33 +460,6 @@ test("collectInlineCommentThreads preserves chronological reply order even when 
   assert.equal(result.hostedMessageIds.has("m7"), true);
 });
 
-test("placementForCommentReply appends after the latest confirmed reply and ignores pending/writing entries", () => {
-  const childRoot = { messageId: "c-child", parentMessageId: "m3", sequence: 5, body: "root" };
-  const topRoot = { messageId: "c-top", sequence: 5, body: "root" };
-  const r1 = { messageId: "r1", parentMessageId: "m3", afterMessageId: "c-child", sequence: 6, body: "first" };
-  const r2 = { messageId: "r2", parentMessageId: "m3", afterMessageId: "r1", sequence: 7, body: "second" };
-  const pending = { id: "client:p1", clientMessageId: "p1", afterMessageId: "r2", sendStatus: "pending", sentAt: "2026-12-07T08:55:00.000Z", body: "pending" };
-  const writing = { id: "live-1", messageId: "live-1", afterMessageId: "r2", writing: true, sentAt: "2026-12-07T08:55:01.000Z", body: "" };
-
-  assert.deepEqual(placementForCommentReply({ root: topRoot, replies: [] }), {
-    anchorId: "c-top",
-    placement: "under",
-  });
-  assert.deepEqual(placementForCommentReply({ root: childRoot, replies: [] }), {
-    anchorId: "c-child",
-    placement: "after",
-  });
-  // Even if replies were handed in inverted order or include pending/writing tail items, always anchors after r2.
-  assert.deepEqual(placementForCommentReply({ root: childRoot, replies: [r2, r1, pending, writing] }), {
-    anchorId: "r2",
-    placement: "after",
-  });
-  assert.deepEqual(placementForCommentReply({ root: topRoot, replies: [r1, pending] }), {
-    anchorId: "r1",
-    placement: "after",
-  });
-});
-
 test("collectInlineCommentThreads handles out-of-order chains, recalled intermediates, optimistic pending replies, and streaming writing replies", () => {
   const target = { messageId: "m1", sequence: 1, sentAt: "2026-12-07T08:00:00.000Z", body: "Need deep audit here." };
   const root = {
@@ -640,97 +522,6 @@ test("collectInlineCommentThreads handles out-of-order chains, recalled intermed
   assert.equal(isHostedCommentItem(writingReply, result.hostedMessageIds), true);
   assert.equal(compareCommentReplyOrder(r3, pendingReply), -1);
   assert.equal(compareCommentReplyOrder(r3, writingReply), -1);
-});
-
-test("initiateChannelCommentResolve posts resolution trigger after the last confirmed reply instead of thread root", async () => {
-  const root = {
-    messageId: "c1",
-    parentMessageId: "m1",
-    sequence: 5,
-    author: "Daniel",
-    body: formatReductionRequestBlock({ targetMessageId: "m1", quote: "quote", content: "q" }),
-  };
-  const reply1 = {
-    messageId: "r1",
-    parentMessageId: "m1",
-    afterMessageId: "c1",
-    sequence: 6,
-    senderKind: "agent",
-    senderInstanceId: "inst-1",
-    author: "antigravity:1",
-    body: "answer",
-  };
-  const posted = [];
-  await initiateChannelCommentResolve({
-    thread: { id: "c1", targetMessageId: "m1", quote: "quote", parsed: parseReductionRequestBlock(root.body), root, replies: [reply1] },
-    instances: [{ id: "inst-1", label: "antigravity:1", agentName: "antigravity", status: "idle" }],
-    editRoot: async () => undefined,
-    postReply: async (placement, body) => {
-      posted.push({ placement, body });
-    },
-  });
-  assert.equal(posted.length, 1);
-  assert.deepEqual(posted[0].placement, { anchorId: "r1", placement: "after" });
-  assert.match(posted[0].body, /^@antigravity:1 发起解决/u);
-});
-
-test("initiateChannelCommentResolve rolls back root status to open with updated baseBody when postReply returns null or throws", async () => {
-  const initialBody = formatReductionRequestBlock({ targetMessageId: "m1", quote: "quote", content: "q" });
-  const root = {
-    messageId: "c1",
-    parentMessageId: "m1",
-    sequence: 5,
-    author: "Daniel",
-    body: initialBody,
-  };
-  const thread = {
-    id: "c1",
-    targetMessageId: "m1",
-    quote: "quote",
-    parsed: parseReductionRequestBlock(initialBody),
-    root,
-    replies: [],
-  };
-
-  // Case 1: postReply returns null (e.g. deliverOutgoingMessage swallowed an HTTP error).
-  const nullEdits = [];
-  await assert.rejects(
-    () =>
-      initiateChannelCommentResolve({
-        thread,
-        instances: [{ id: "inst-1", label: "antigravity:1", agentName: "antigravity", status: "idle" }],
-        editRoot: async (_root, nextBody, baseBody) => {
-          nullEdits.push({ nextBody, baseBody });
-        },
-        postReply: async () => null,
-      }),
-    /Couldn't send the resolve request/u,
-  );
-  assert.equal(nullEdits.length, 2);
-  assert.equal(parseReductionRequestBlock(nullEdits[0].nextBody)?.status, "resolving");
-  assert.equal(nullEdits[0].baseBody, initialBody);
-  assert.equal(nullEdits[1].nextBody, initialBody);
-  assert.equal(nullEdits[1].baseBody, nullEdits[0].nextBody);
-
-  // Case 2: postReply throws synchronously/asynchronously.
-  const throwEdits = [];
-  await assert.rejects(
-    () =>
-      initiateChannelCommentResolve({
-        thread,
-        instances: [],
-        editRoot: async (_root, nextBody, baseBody) => {
-          throwEdits.push({ nextBody, baseBody });
-        },
-        postReply: async () => {
-          throw new Error("network down");
-        },
-      }),
-    /network down/u,
-  );
-  assert.equal(throwEdits.length, 2);
-  assert.equal(throwEdits[1].nextBody, initialBody);
-  assert.equal(throwEdits[1].baseBody, throwEdits[0].nextBody);
 });
 
 test("collectInlineCommentThreads hosts optimistic pending comments and replies identically to persisted rows (zero escape)", () => {
