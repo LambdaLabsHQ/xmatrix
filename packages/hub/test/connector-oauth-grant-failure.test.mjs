@@ -8,8 +8,6 @@ import { APP_CONNECTOR_PROVIDER_MANIFESTS } from "../../protocol/src/app-connect
 import * as oauth from "../src/connectors/oauth.ts";
 import * as oauthGrantFailure from "../src/connectors/oauth-grant-failure.ts";
 import * as metering from "../src/usage-cost-metering.ts";
-import * as githubAuthorization from "../src/github-connect-authorization.ts";
-import { gmailPollCallback } from "../src/connectors/gmail-poll-oauth.ts";
 import { sentryEventMetadata } from "../src/connectors/actions/sentry-event-metadata.ts";
 import { compileCommonJsSourceModule } from "./support/commonjs-source-module.mjs";
 import { captureErrorReports, exceptionEvents } from "./support/error-reports.mjs";
@@ -34,23 +32,13 @@ const BASE_GRANT = {
 function createOAuthApp() {
   const puts = [];
   const imports = {
-    "./connectors/gmail-poll-oauth": { gmailPollCallback },
-    "./notion-migration-oauth": { verifyNotionImportOAuthState: async () => undefined, notionImportReturnUrl: () => "https://xmatrix.test/app" },
-    "./github-connect-authorization": githubAuthorization,
-    "./connectors/sentry-installation": { sentryInstallationClient: () => undefined },
-    "./connectors/googlechat-native": { googleChatNativeApp: () => undefined },
-    "./connectors/teams-native": { teamsNativeApp: () => undefined },
-    "./connectors/feishu-native": { feishuNativeApp: () => undefined },
-    "./connectors/telegram-native": { telegramNativeApp: () => undefined },
-    "./connectors/wecom-suite": { wecomNativeSuite: () => undefined },
-    "./connectors/dingtalk-native": { dingtalkNativeCompany: () => undefined },
+    "./github-connect-authorization": { isGitHubConnectState: () => false },
     "./connectors/oauth": oauth,
     "./connectors/oauth-grant-failure": oauthGrantFailure,
     "./usage-cost-metering": metering,
     "./app-connectors": { getAppConnectorProvider: id => APP_CONNECTOR_PROVIDER_MANIFESTS.find(m => m.id === id) },
     "./app-connection-check": { checkAppConnection: async () => ({ ok: true }) },
     "./deployment-origins": { appOrigin: () => "https://xmatrix.test", appOrigins: () => ["https://xmatrix.test"] },
-    "./connectors/vercel-api": { vercelCompletionUrl: () => undefined },
     "./connectors/credentials": {
       connectorCredentialRepository: () => ({
         authorizeAdmin: async () => {},
