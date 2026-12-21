@@ -506,7 +506,9 @@ function buildHubPoolTasks(files, workerFloor, history) {
         kind: "pg-batch",
         label: `pg-batch#${index + 1} (${bin.files.length} files)`,
         files: bin.files,
-        estimatedMs: 3_000 + bin.weight,
+        // Account for Node + pretranspiled Hub/DB/Protocol ESM import + PG pool boot
+        // so heavier PG batches start early rather than tailing behind pure batches.
+        estimatedMs: 5_000 + bin.weight,
       });
     });
   }
