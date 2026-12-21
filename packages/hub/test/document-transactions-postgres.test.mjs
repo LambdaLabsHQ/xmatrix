@@ -539,6 +539,17 @@ integration(
       assert.deepEqual(earlier.replies, [reply]);
 
       const update = await commentClient(env, channelId, ownerAuth);
+      // Reloading from the tail must not hide a native discussion in an earlier window.
+      const archivedThread = await update("", {
+        startBlockId: "copy-11", startCharOffset: 0, endBlockId: "copy-11", endCharOffset: 1, body: "Outside tail",
+      }, 201);
+      const offscreen = (await update("")).find(c => c.id === archivedThread.id);
+      assert.equal(offscreen.outsideWindow, true);
+      assert.deepEqual([offscreen.startBlockId, offscreen.startCharOffset, offscreen.endBlockId, offscreen.endCharOffset],
+        ["copy-11", 0, "copy-11", 1]);
+      const posted = await update(archivedThread.id, { action: "reply", body: "From history" });
+      assert.equal(posted.replies[0].body, "From history");
+      await update(archivedThread.id, { action: "delete", source: "annotation", version: posted.version });
       await update(randomUUID(), { action: "resolve" }, 404);
       await update(historicId, { action: "reply", body: "Second" });
       const third = await update(historicId, { action: "reply", body: "Third" });

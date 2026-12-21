@@ -48,6 +48,7 @@ function projectStoredCommentToView(
   return {
     id: row.commentId,
     version: row.version,
+    ...(!startChunk || !endChunk ? { outsideWindow: true } : {}),
     docStart,
     docEnd: Math.max(docStart, docEnd),
     ...(startBlockId ? { startBlockId, startCharOffset: row.payload.charStart } : {}),
@@ -478,7 +479,6 @@ export async function listAuthorizedCrossSourceDocumentComments(
     const accessCache = new Map<string, boolean>();
     const visible: ChannelDocumentCommentView[] = [];
     for (const row of rows) {
-      if (!row.crossSource && !window.chunks.some(chunk => chunk.chunkId === row.anchorBlockId)) continue;
       if (row.restrictedPageIds.length > 0) {
         const ok = await canReadAllRestrictedPages(
           pageRepo,

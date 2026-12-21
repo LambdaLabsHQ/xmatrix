@@ -154,6 +154,8 @@ export interface ChannelDocumentCommentPayload extends ChannelDocumentCommentFie
 }
 
 export interface ChannelDocumentCommentView extends ChannelDocumentCommentFields {
+  /** When true use block endpoints only. docStart/docEnd are not valid in this window. */
+  readonly outsideWindow?: boolean;
   readonly version?: number;
   readonly id: string;
   readonly docStart: number;
