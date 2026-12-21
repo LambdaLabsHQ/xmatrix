@@ -35,7 +35,7 @@ export async function readDocumentWindow(
     query.set("focusBlockId", focusBlockId);
   }
   const { document } = await xmatrixApiRequest<{ document: ChannelDocumentView }>({
-    url: WEB_PROXY_ROUTES.channel_document(channelId) + "?" + query, token, signal,
+    url: WEB_PROXY_ROUTES.channel_document(channelId) + "?" + query.toString(), token, signal,
   });
   if (document.channelId !== channelId) throw new Error("Document changed");
   return document;

@@ -68,26 +68,28 @@ export function bingRelay({ tokenSha256, fetch = globalThis.fetch }) {
 
 /** Serve a fetch handler over node:http, reading at most `MAX_BODY_BYTES` of each request. */
 export function serve(handler, port) {
-  return createServer(async (incoming, outgoing) => {
-    try {
-      const chunks = [];
-      let size = 0;
-      for await (const chunk of incoming) {
-        size += chunk.length;
-        if (size > MAX_BODY_BYTES) { outgoing.writeHead(413).end(); incoming.destroy(); return; }
-        chunks.push(chunk);
+  return createServer((incoming, outgoing) => {
+    void (async () => {
+      try {
+        const chunks = [];
+        let size = 0;
+        for await (const chunk of incoming) {
+          size += chunk.length;
+          if (size > MAX_BODY_BYTES) { outgoing.writeHead(413).end(); incoming.destroy(); return; }
+          chunks.push(chunk);
+        }
+        const headers = new Headers();
+        for (const [name, value] of Object.entries(incoming.headers)) if (typeof value === "string") headers.set(name, value);
+        const hasBody = !["GET", "HEAD"].includes(incoming.method ?? "GET");
+        const response = await handler(new Request(`http://relay${incoming.url ?? "/"}`, { method: incoming.method, headers,
+          ...(hasBody ? { body: Buffer.concat(chunks) } : {}) }));
+        outgoing.writeHead(response.status, Object.fromEntries(response.headers));
+        outgoing.end(Buffer.from(await response.arrayBuffer()));
+      } catch {
+        if (!outgoing.headersSent) outgoing.writeHead(500);
+        outgoing.end();
       }
-      const headers = new Headers();
-      for (const [name, value] of Object.entries(incoming.headers)) if (typeof value === "string") headers.set(name, value);
-      const hasBody = !["GET", "HEAD"].includes(incoming.method ?? "GET");
-      const response = await handler(new Request(`http://relay${incoming.url ?? "/"}`, { method: incoming.method, headers,
-        ...(hasBody ? { body: Buffer.concat(chunks) } : {}) }));
-      outgoing.writeHead(response.status, Object.fromEntries(response.headers));
-      outgoing.end(Buffer.from(await response.arrayBuffer()));
-    } catch {
-      if (!outgoing.headersSent) outgoing.writeHead(500);
-      outgoing.end();
-    }
+    })();
   }).listen(port);
 }
 

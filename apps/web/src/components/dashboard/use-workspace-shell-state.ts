@@ -1007,7 +1007,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     const listeners = new Set<Listener>();
     return {
       async request(channelId: string) {
-        await Promise.all(Array.from(listeners, (listener) => listener(channelId)));
+        await Promise.all(Array.from(listeners, (listener) => Promise.resolve(listener(channelId))));
       },
       subscribe(listener: Listener) {
         listeners.add(listener);
@@ -1943,7 +1943,7 @@ export function useWorkspaceShellState({ children }: { children?: React.ReactNod
     };
     const onResource = (event: Event) => {
       const detail = (event as CustomEvent<WorkspaceResourceChange>).detail;
-      invalidateWorkspaceResources(queryClient, detail);
+      void invalidateWorkspaceResources(queryClient, detail);
     };
     window.addEventListener("xmatrix:human-push", onPush);
     window.addEventListener("xmatrix:workspace-resource-changed", onResource);

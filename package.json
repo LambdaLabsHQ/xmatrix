@@ -59,7 +59,7 @@
     "check:unused-imports": "node scripts/check-unused-imports.mjs",
     "moon:build": "node scripts/verify-moonbit.mjs --write",
     "moon:check": "node scripts/verify-moonbit.mjs --check",
-    "lint:check": "oxlint --config .oxlintrc.json --deny-warnings .",
+    "lint:check": "oxlint --config .oxlintrc.json --type-aware --deny-warnings .",
     "lint:clippy": "cargo clippy --manifest-path packages/cli-rs/Cargo.toml --workspace --all-targets --locked -- -D warnings"
   },
   "devDependencies": {
@@ -69,6 +69,7 @@
     "jscpd": "4.1.0",
     "knip": "6.12.2",
     "oxlint": "1.64.0",
+    "oxlint-tsgolint": "^7.1.2000",
     "smol-toml": "1.9.0",
     "turbo": "2.9.18",
     "typescript": "5.9.3",

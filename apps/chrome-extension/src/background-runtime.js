@@ -1322,7 +1322,7 @@ export function initBackgroundRuntime({
       });
     } catch {
       openPanel(tab);
-      queuePassage(pagePassage({ text: info.selectionText ?? "", title: tab.title, url: info.pageUrl ?? tab.url, target: "new" }));
+      void queuePassage(pagePassage({ text: info.selectionText ?? "", title: tab.title, url: info.pageUrl ?? tab.url, target: "new" }));
     }
   });
 
