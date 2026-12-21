@@ -1393,17 +1393,17 @@ test("applyDocumentPatchBatch locks targets in sorted messageId order inside one
     if (resolved) return resolved;
     if (query.name === "message_mutation_idempotency_read_v1") return [];
     if (query.name?.startsWith("channel_capability_message_")) return [{ authorized: true, mode: "open" }];
-    if (query.name === "message_mutation_candidate_lock_v1") {
-      const id = query.values[2];
-      lockedIds.push(id);
-      return [makeRow(id, id === "m-a" ? 1 : 2, versions[id])];
+    if (query.name === "message_mutation_candidates_lock_v1") {
+      const ids = query.values[2];
+      lockedIds.push(...ids);
+      return ids.map((id) => makeRow(id, id === "m-a" ? 1 : 2, versions[id]));
     }
     if (query.name === "message_edit_update_v1" || query.name === "message_recall_update_v1") {
       const id = query.values[2];
       updatedIds.push(id);
       return [{ message_id: id }];
     }
-    if (query.name === "message_mutation_content_revision_v2") return [{ content_revision: 5 }];
+    if (query.name === "message_document_patch_finalize_v1") return [{ content_revision: 5 }];
     return [];
   });
 
@@ -1429,9 +1429,9 @@ test("applyDocumentPatchBatch locks targets in sorted messageId order inside one
   assert.equal(committed.operations.length, 2);
   assert.equal(committed.contentRevision, 5);
   assert.equal(
-    dbOk.calls.filter((call) => call.name === "message_mutation_content_revision_v2").length,
+    dbOk.calls.filter((call) => call.name === "message_document_patch_finalize_v1").length,
     1,
-    "content_revision advances once for the whole atomic document patch",
+    "content_revision and mutations finalize in one atomic CTE for the whole document patch",
   );
 
   // Version mismatch on second locked row aborts before ANY UPDATE runs.

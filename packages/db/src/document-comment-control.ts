@@ -1335,3 +1335,48 @@ export async function moveFlowCommentAnchorInTx(tx: DatabaseTransaction, input: 
   });
   if (!updated.length) throw new MessageAuthorityError("revision_conflict", 409, "Document comment changed during edit.");
 }
+
+/** Moves multiple locked document comment anchors in one round trip. */
+export async function moveFlowCommentAnchorsInTx(tx: DatabaseTransaction, input: {
+  spaceId: string; channelId: string; now: string;
+  changes: readonly import("./message-comment-reanchor.js").DocumentCommentMove[];
+}) {
+  if (!input.changes.length) return;
+  if (input.changes.length === 1) {
+    await moveFlowCommentAnchorInTx(tx, {
+      spaceId: input.spaceId, channelId: input.channelId, now: input.now, change: input.changes[0]!,
+    });
+    return;
+  }
+  const commentIds = input.changes.map(c => c.id);
+  const blockIds = input.changes.map(c => c.blockId);
+  const endBlockIds = input.changes.map(c => c.anchor.endChunkId ?? c.blockId);
+  const anchorJsons = input.changes.map(c => JSON.stringify(c.anchor));
+  const expectedVersions = input.changes.map(c => c.expectedVersion);
+  const updated = await tx.query({
+    name: "document_flow_comment_move_batch_v1",
+    text: `WITH input_rows AS (
+      SELECT comment_id, block_id, end_block_id, anchor_json, expected_version
+      FROM unnest($3::text[], $4::text[], $5::text[], $6::jsonb[], $7::int[])
+        AS t(comment_id, block_id, end_block_id, anchor_json, expected_version)
+    )
+    UPDATE data.document_comments c
+    SET anchor_block_id = i.block_id,
+        end_block_id = i.end_block_id,
+        payload_json = (c.payload_json - 'endChunkId' - 'endCharOffset' - 'passage') || i.anchor_json,
+        version = c.version + 1,
+        updated_at = GREATEST(c.updated_at, $8::timestamptz)
+    FROM input_rows i
+    WHERE c.space_id = $1 AND c.channel_id = $2
+      AND c.comment_id = i.comment_id
+      AND c.version = i.expected_version
+      AND NOT c.cross_source
+      AND c.payload_json->>'anchorKind' = 'document'
+    RETURNING c.comment_id`,
+    values: [input.spaceId, input.channelId, commentIds, blockIds, endBlockIds, anchorJsons, expectedVersions, input.now],
+    maxRows: input.changes.length,
+  });
+  if (updated.length !== input.changes.length) {
+    throw new MessageAuthorityError("revision_conflict", 409, "Document comment changed during edit.");
+  }
+}

@@ -1,5 +1,5 @@
-export { reanchorSourceSpansInTx } from "./document-source-spans.js";
-export { openDocumentCrdt, flowDocumentInTx, saveFlowDocumentInTx, sourceEdits, type DocumentCrdt, type TreeEdit } from "./document-crdt.js";
+export { reanchorChannelSourceSpansInTx, reanchorSourceSpansInTx } from "./document-source-spans.js";
+export { openDocumentCrdt, flowDocumentInTx, flowDocumentsInTx, saveFlowDocumentInTx, saveFlowDocumentsInTx, sourceEdits, type DocumentCrdt, type TreeEdit } from "./document-crdt.js";
 export {
   capacityRejectedAtStart,
   createAuthorityDatabase,
@@ -86,6 +86,7 @@ export {
   lockChannelForDocumentCutoverInTx,
   lockFlowCommentAnchorsInTx,
   moveFlowCommentAnchorInTx,
+  moveFlowCommentAnchorsInTx,
   requireDocumentMutationInTx,
   deleteSourceCommentInTx,
   mirrorLegacyDocumentCommentInTx,

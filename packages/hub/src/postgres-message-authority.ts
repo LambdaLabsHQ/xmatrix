@@ -2573,6 +2573,9 @@ async function prepareDocumentPatchOperations(
       messageId: string,
       family: "edit-message" | "block-undo" | "recall-message",
     ) => Promise<Record<string, unknown>>;
+    readonly loadCandidates?: (
+      entries: readonly { messageId: string; family: "edit-message" | "block-undo" | "recall-message" }[],
+    ) => Promise<Map<string, Record<string, unknown>>>;
   },
 ): Promise<{
   readonly preparedOps: PostgresDocumentPatchOperation[];
@@ -2581,15 +2584,21 @@ async function prepareDocumentPatchOperations(
   const { spaceId, channelId, actor, actorSnapshot, forceRecordBlockRevision } = input;
   const preparedOps: PostgresDocumentPatchOperation[] = [];
   const candidateByMessageId = new Map<string, PreparedPatchCandidateEntry>();
-
-  for (const op of input.operations) {
-    const messageId = bounded(op.chunkId, "messageId");
-    const family = op.kind === "edit"
+  const normalizedTargets = input.operations.map((op) => ({
+    op,
+    messageId: bounded(op.chunkId, "messageId"),
+    family: (op.kind === "edit"
       ? "edit-message"
       : op.kind === "restore"
         ? "block-undo"
-        : "recall-message";
-    const candidate = await input.loadCandidate(messageId, family);
+        : "recall-message") as "edit-message" | "block-undo" | "recall-message",
+  }));
+  const preloadedCandidates = input.loadCandidates
+    ? await input.loadCandidates(normalizedTargets.map(({ messageId, family }) => ({ messageId, family })))
+    : undefined;
+
+  for (const { op, messageId, family } of normalizedTargets) {
+    const candidate = preloadedCandidates?.get(messageId) ?? await input.loadCandidate(messageId, family);
     const expectedEntityVersion = Number(candidate.entityVersion);
     if (op.kind === "edit") {
       const preparedEdit = await prepareEditedCandidate(env, {
@@ -2738,6 +2747,14 @@ export async function postgresPrepareAndCommitDocumentPatchInTx(
       messages.mutationCandidateInTx(transaction, {
         spaceId, channelId, messageId, principal: actor, family, lock: true, includeDeleted: false,
       }),
+    ...(typeof messages.mutationCandidatesInTx === "function"
+      ? {
+          loadCandidates: (entries) =>
+            messages.mutationCandidatesInTx(transaction, {
+              spaceId, channelId, entries, principal: actor, lock: true,
+            }),
+        }
+      : {}),
   });
 
   const committed = await messages.applyDocumentPatchBatchInTx(transaction, {

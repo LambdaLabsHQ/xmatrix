@@ -8,7 +8,6 @@ import {
   mirrorLegacyDocumentCommentInTx,
   syncBlockAttachmentsInTx,
   syncChannelDocumentBlockInTx,
-  syncChannelDocumentHeadInTx,
 } from "./document-comment-control.js";
 import {
   serializeFreshInkCursorRow,
@@ -29,7 +28,7 @@ import { hydrateTombstoneSenders } from "./message-history-tombstone-senders.js"
 import { serializeMessageRow } from "./message-row.js";
 import { listStoredBlockRevisions } from "./block-revision-control.js";
 import type { BlockRevisionRecord } from "./block-store.js";
-import { bumpChannelContentRevision } from "./message-move.js";
+import { bumpChannelContentRevision, parseContentRevision } from "./message-move.js";
 
 import { editMutationPayload } from "./message-edited-since.js";
 import { SYNC_PROFILE_BLOCK_VERSION, type PostgresDocumentPatchBatchInput, type PostgresDocumentPatchBatchResult } from "./message-document-patch.js";
@@ -61,15 +60,16 @@ import {
   messageMutation,
   messageScope,
   mutableMessage,
+  mutableMessagesBatch,
   mutationReplay,
   nonnegative,
   normalizeMessageCreateEvent,
+  normalizeMessageCreateEventsBatch,
   optionalMutationLiveRouting,
   positive,
   preparedDigests,
   putMessageAnnotation,
   recordMessageBlockRevision,
-  recordMessageMutationAndOutbox,
   remainingAttention,
   requireBlockHomeWriteCapability,
   requireMessageUpdate,
@@ -82,7 +82,6 @@ import {
   type MessageHistoryInput,
   type MessageHistoryPage,
   type MessageLiveRouting,
-  type MessageMutationAccess,
   type MessageOutlineCandidate,
   type MessageOutlineCandidatesInput,
   type MessagePrincipal,
@@ -144,16 +143,15 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
     if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) {
       throw new MessageAuthorityError("invalid_command", 400, "expectedContentRevision is invalid");
     }
-    await transaction.query({
-      name: "message_document_patch_channel_lock_v1",
-      text: `SELECT channel_id FROM data.channels WHERE space_id = $1 AND channel_id = $2 FOR UPDATE`,
-      values: [spaceId, channelId],
-      maxRows: 1,
-    });
     const revRows = await transaction.query<QueryResultRow & { content_revision: string | number }>({
-      name: "message_document_patch_revision_read_v1",
-      text: `SELECT COALESCE((SELECT content_revision FROM data.channel_content_counters
-        WHERE space_id = $1 AND channel_id = $2 FOR UPDATE), 0) AS content_revision`,
+      name: "message_document_patch_revision_lock_v2",
+      text: `WITH ch AS MATERIALIZED (
+        SELECT channel_id FROM data.channels WHERE space_id = $1 AND channel_id = $2 FOR UPDATE
+      ), cc AS MATERIALIZED (
+        SELECT content_revision FROM data.channel_content_counters WHERE space_id = $1 AND channel_id = $2 FOR UPDATE
+      )
+      SELECT (SELECT COUNT(*) FROM ch) AS ch_count,
+             COALESCE((SELECT content_revision FROM cc), 0) AS content_revision`,
       values: [spaceId, channelId],
       maxRows: 1,
     });
@@ -210,21 +208,27 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
       await this.lockDocumentRevisionInTx(transaction, spaceId, channelId, input.expectedContentRevision);
     }
 
-    const lockedCandidates = new Map<string, MutableMessageRow>();
+    const lockedCandidates = await mutableMessagesBatch(
+      transaction,
+      {
+        spaceId,
+        channelId,
+        principal,
+        entries: lockOrder.map((op) => ({
+          messageId: op.messageId,
+          access: op.kind === "edit"
+            ? MESSAGE_MUTATION_ACCESS["edit-message"]
+            : op.kind === "restore"
+              ? MESSAGE_MUTATION_ACCESS["block-undo"]
+              : op.escalatedAuthorOnly === true
+                ? "author"
+                : MESSAGE_MUTATION_ACCESS["recall-message"],
+        })),
+      },
+      true,
+    );
     for (const op of lockOrder) {
-      const access: MessageMutationAccess = op.kind === "edit"
-        ? MESSAGE_MUTATION_ACCESS["edit-message"]
-        : op.kind === "restore"
-          ? MESSAGE_MUTATION_ACCESS["block-undo"]
-          : op.escalatedAuthorOnly === true
-            ? "author"
-            : MESSAGE_MUTATION_ACCESS["recall-message"];
-      const candidate = await mutableMessage(
-        transaction,
-        { spaceId, channelId, messageId: op.messageId, principal },
-        true,
-        access,
-      );
+      const candidate = lockedCandidates.get(op.messageId)!;
       await requireBlockHomeWriteCapability(transaction, spaceId, channelId, candidate, principal);
       if (Number(candidate.entity_version) !== op.expectedEntityVersion) {
         throw new MessageAuthorityError("message_version_conflict", 409, "Message version changed");
@@ -246,11 +250,19 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
           assertRecallUndoAuthor(candidate, principal);
         }
       }
-      lockedCandidates.set(op.messageId, candidate);
     }
 
     const batchCommittedAt = new Date().toISOString();
     const opResults: Record<string, unknown>[] = [];
+    const batchMutations: {
+      messageId: string;
+      entityVersion: number;
+      mutationKind: "edit" | "recall";
+      mutationJson: string;
+      outboxId: string;
+      resultJson: string;
+      now: string;
+    }[] = [];
     for (const op of normalizedOps) {
       const candidate = lockedCandidates.get(op.messageId)!;
       const expectedVersion = op.expectedEntityVersion;
@@ -383,28 +395,93 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
           },
         );
       }
-      await recordMessageMutationAndOutbox(transaction, {
-        spaceId, channelId, messageId: op.messageId, entityVersion,
-        mutationKind: op.kind === "restore" ? "edit" : op.kind, mutation: mutationPayload, principal, result, now,
+      batchMutations.push({
+        messageId: op.messageId,
+        entityVersion,
+        mutationKind: op.kind === "restore" ? "edit" : op.kind,
+        mutationJson: JSON.stringify(mutationPayload),
+        outboxId: `message:${spaceId}:${op.messageId}:${entityVersion}`,
+        resultJson: JSON.stringify(result),
+        now,
       });
       opResults.push(result);
     }
 
-    const contentRevision = await bumpChannelContentRevision(transaction, {
-      name: "message_mutation_content_revision_v2",
+    await normalizeMessageCreateEventsBatch(transaction, {
       spaceId,
       channelId,
-      delta: 1,
-      now: batchCommittedAt,
+      messageIds: batchMutations.map((entry) => entry.messageId),
     });
-    if (contentRevision !== undefined) {
-      await syncChannelDocumentHeadInTx(transaction, {
+    const baseReceiptJson = JSON.stringify({
+      channelId,
+      spaceId,
+      committedAt: batchCommittedAt,
+      operations: opResults,
+    });
+    const expiresAt = new Date(Date.parse(batchCommittedAt) + IDEMPOTENCY_TTL_MS).toISOString();
+    const finalizeRows = await transaction.query<{ content_revision: string | number }>({
+      name: "message_document_patch_finalize_v1",
+      text: `WITH items AS (
+          SELECT message_id, entity_version, mutation_kind, mutation_json, outbox_id, result_json, occurred_at
+          FROM unnest($3::text[], $4::int[], $5::text[], $6::jsonb[], $7::text[], $8::jsonb[], $9::timestamptz[])
+            AS t(message_id, entity_version, mutation_kind, mutation_json, outbox_id, result_json, occurred_at)
+        ), ledger AS (
+          INSERT INTO data.message_mutations
+            (space_id, channel_id, message_id, entity_version, mutation_kind, mutation_json,
+             actor_kind, actor_id, occurred_at)
+          SELECT $1, $2, i.message_id, i.entity_version, i.mutation_kind, i.mutation_json,
+                 $10, $11, i.occurred_at
+          FROM items i
+        ), outbox AS (
+          INSERT INTO data.outbox
+            (outbox_id, space_id, topic, aggregate_kind, aggregate_id, aggregate_sequence,
+             payload_json, status, attempts, available_at, lease_until, created_at, updated_at)
+          SELECT i.outbox_id, $1, 'message', 'message', i.message_id, i.entity_version,
+                 i.result_json, 'pending', 0, i.occurred_at, NULL, i.occurred_at, i.occurred_at
+          FROM items i
+        ), rev AS (
+          INSERT INTO data.channel_content_counters
+            (space_id, channel_id, content_revision, updated_at) VALUES ($1, $2, 1, $12)
+          ON CONFLICT (space_id, channel_id) DO UPDATE SET
+            content_revision = data.channel_content_counters.content_revision + EXCLUDED.content_revision,
+            updated_at = EXCLUDED.updated_at
+          RETURNING content_revision
+        ), doc_head AS (
+          INSERT INTO data.channel_documents (space_id, channel_id, content_revision, updated_at)
+          SELECT $1, $2, rev.content_revision, $12 FROM rev
+          ON CONFLICT (space_id, channel_id) DO UPDATE SET
+            content_revision = GREATEST(data.channel_documents.content_revision, EXCLUDED.content_revision),
+            updated_at = GREATEST(data.channel_documents.updated_at, EXCLUDED.updated_at)
+        ), replay AS (
+          INSERT INTO data.idempotency_keys
+            (space_id, idempotency_key, command_kind, request_digest, result_json, commit_sequence, created_at, expires_at)
+          SELECT $1, $13, 'message-document-patch', $14,
+                 $15::jsonb || jsonb_build_object('contentRevision', rev.content_revision),
+                 NULL, $12, $16
+          FROM rev
+        )
+        SELECT content_revision FROM rev`,
+      values: [
         spaceId,
         channelId,
-        contentRevision,
-        now: batchCommittedAt,
-      });
-    }
+        batchMutations.map((entry) => entry.messageId),
+        batchMutations.map((entry) => entry.entityVersion),
+        batchMutations.map((entry) => entry.mutationKind),
+        batchMutations.map((entry) => entry.mutationJson),
+        batchMutations.map((entry) => entry.outboxId),
+        batchMutations.map((entry) => entry.resultJson),
+        batchMutations.map((entry) => entry.now),
+        principal.kind,
+        principal.id,
+        batchCommittedAt,
+        commandId,
+        requestDigest,
+        baseReceiptJson,
+        expiresAt,
+      ],
+      maxRows: 1,
+    });
+    const contentRevision = parseContentRevision(finalizeRows[0]?.content_revision);
     if (input.settledClearProofOpIds && input.settledClearProofOpIds.length > 0) {
       const normalizedProofIds = normalizeDocumentRecoveryOpIds(input.settledClearProofOpIds);
       await settleDocumentRecoveryOpsInTx(transaction, {
@@ -422,16 +499,6 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
       ...(contentRevision !== undefined ? { contentRevision } : {}),
       operations: opResults,
     };
-    await storeSpaceCommandReplay(transaction, "message_mutation_idempotency_write_v1", {
-      spaceId,
-      commandId,
-      commandKind: "message-document-patch",
-      requestDigest,
-      result: storedReceipt as unknown as Record<string, unknown>,
-      commitSequence: null,
-      at: batchCommittedAt,
-      ttlMs: IDEMPOTENCY_TTL_MS,
-    });
     const liveRouting = await optionalMutationLiveRouting(
       transaction, spaceId, channelId, principal, input.includeLiveRouting,
     );
