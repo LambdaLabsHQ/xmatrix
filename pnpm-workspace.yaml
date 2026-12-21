@@ -31,6 +31,7 @@ overrides:
   "ws@>=8.0.0 <8.21.0": "^8.21.0"
 
 allowBuilds:
+  '@ast-grep/cli': false
   '@embedded-postgres/darwin-arm64': true
   '@embedded-postgres/darwin-x64': true
   '@embedded-postgres/linux-arm64': true
