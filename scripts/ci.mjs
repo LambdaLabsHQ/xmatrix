@@ -386,13 +386,6 @@ const nodeSetupStages = [
 ];
 const nodeTestLanes = [
   {
-    label: "Check Oxlint (--type-aware --deny-warnings)",
-    command: pnpm,
-    args: ["exec", "oxlint", "--config", ".oxlintrc.json", "--type-aware", "--deny-warnings", "."],
-    parallelGroup: nodeTestParallelGroup,
-    parallelLane: "oxlint",
-  },
-  {
     // Content-addressed Turbo cache replays unchanged MoonBit Z3 proofs in
     // <0.2s while re-verifying automatically on any core-mbt or prover change.
     label: "Verify MoonBit core (check, test, Z3 moon prove, zero-drift ESM)",
@@ -456,6 +449,15 @@ const nodeTestLanes = [
 ];
 const nodeStaticParallelGroup = nodeTestParallelGroup;
 const nodeStaticStages = [
+  {
+    // Runs on the static runner so multi-threaded type-aware oxlint never
+    // starves CPU-timing-sensitive protocol/db unit tests in `node-checks`.
+    label: "Check Oxlint (--type-aware --deny-warnings)",
+    command: pnpm,
+    args: ["exec", "oxlint", "--config", ".oxlintrc.json", "--type-aware", "--deny-warnings", "."],
+    parallelGroup: nodeStaticParallelGroup,
+    parallelLane: "oxlint",
+  },
   {
     label: "Check pinned Apple API types and operation catalog",
     command: process.execPath,
