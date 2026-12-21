@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Keep repeated selections safe during a full save
+
+When you split one paragraph and delete a repeated phrase from another, the discussion stays available without highlighting the surviving copy. Flow and Memory use the same selection rules for a full save and a range edit.
+
+Ship Hub and beta Web. No migration is needed. Verify a deleted duplicate and an unchanged selection after a split and reload. Recover with a CI-validated revert.
+
 ## Unreleased — Keep discussions when a paragraph changes shape
 
 Flow and Memory keep a discussion on its original text when a paragraph splits, joins another paragraph, or becomes a heading, quote or list item. A deleted occurrence cannot borrow the position of a surviving copy.

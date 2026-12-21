@@ -1510,13 +1510,11 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
         && typeof input.previousBody === "string" && typeof input.nextBody === "string") {
         await reanchorDocumentCommentAnnotationsInTx(transaction, {
           spaceId, channelId, messageId, now, document, previousBody: input.previousBody, nextBody: input.nextBody,
-          exact: Boolean(input.treeEdits?.length),
         });
       }
       const movedComments = document && candidate.has_document_comments && typeof input.previousBody === "string" && typeof input.nextBody === "string"
         && input.previousBody !== input.nextBody && await commitFlowBlockInTx(transaction, {
           spaceId, channelId, blockId: messageId, now, document, previousBody: input.previousBody, nextBody: input.nextBody,
-          edits: input.treeEdits,
         });
       const result = {
         messageId, channelId, sequence: Number(candidate.timeline_sequence), entityVersion,
