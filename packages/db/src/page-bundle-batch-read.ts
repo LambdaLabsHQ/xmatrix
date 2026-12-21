@@ -153,10 +153,10 @@ const HUMAN_OPEN_BUNDLE_GATE_HEAD_CTES_SQL = `member AS (
 
 const HUMAN_OPEN_BUNDLE_GATE_TAIL_CTES_SQL = `edited AS MATERIALIZED (
         SELECT DISTINCT page_id FROM (
-          SELECT page_id, source FROM data.page_links
+          SELECT page_id, source, last_edited_at FROM data.page_links
           WHERE (SELECT ok FROM auth_channel) AND space_id = $1 AND conversation_id = $2
           ORDER BY last_seen_at DESC, link_id LIMIT $4
-        ) links WHERE source = 'edit' ORDER BY page_id
+        ) links WHERE (source = 'edit' OR last_edited_at IS NOT NULL) ORDER BY page_id
       ),
       target_ids AS MATERIALIZED (
         SELECT page_id FROM edited
@@ -786,10 +786,10 @@ export async function queryMessageEditsWithWindowInTx(
           COALESCE((SELECT content_revision FROM data.channel_content_counters
             WHERE space_id=$1 AND channel_id=$2), 0) AS content_revision,
           ARRAY(SELECT DISTINCT page_id FROM (
-            SELECT page_id, source FROM data.page_links
+            SELECT page_id, source, last_edited_at FROM data.page_links
             WHERE space_id=$1 AND conversation_id=$2
             ORDER BY last_seen_at DESC, link_id LIMIT $6
-          ) links WHERE source='edit' ORDER BY page_id) AS edited_ids,
+          ) links WHERE (source='edit' OR last_edited_at IS NOT NULL) ORDER BY page_id) AS edited_ids,
           COALESCE((SELECT json_agg(row_to_json(matched)) FROM matched), '[]'::json) AS rows_json`,
     values: [input.spaceId, input.conversationId, [...input.messageIds], [...input.pageIds], input.maxEditRevisions, input.maxLinks],
     maxRows: 1,

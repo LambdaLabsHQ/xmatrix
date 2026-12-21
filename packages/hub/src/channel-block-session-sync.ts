@@ -55,6 +55,35 @@ export async function notifyLiveChannelDocumentSessionExternalSync(
   })).catch(() => undefined);
 }
 
+const PURGE_DO_BATCH_SIZE = 16;
+
+async function purgeSessionStubs(stubs: readonly DurableObjectStub[]): Promise<void> {
+  for (let i = 0; i < stubs.length; i += PURGE_DO_BATCH_SIZE) {
+    const slice = stubs.slice(i, i + PURGE_DO_BATCH_SIZE);
+    await Promise.allSettled(slice.map((stub) =>
+      stub.fetch(new Request("https://page-session/internal/purge", { method: "POST" }))));
+  }
+}
+
+/**
+ * Purges persisted Durable Object storage for a deleted Channel's live document
+ * session and any live-edited block sessions (best-effort).
+ */
+export async function purgeLiveChannelDocumentSessions(
+  env: Pick<Env, "RELAY_PAGE_SESSION" | "XMATRIX_RUNTIME_LOCATION_HINT">,
+  channelId: string,
+  blockIds: readonly string[],
+): Promise<void> {
+  const stubs: DurableObjectStub[] = [];
+  const docStub = channelDocumentSessionStub(env as Env, channelId, CHANNEL_DOC_LIVE_SCOPE);
+  if (docStub) stubs.push(docStub);
+  for (const blockId of blockIds) {
+    const blockStub = channelBlockSessionStub(env as Env, channelId, blockId);
+    if (blockStub) stubs.push(blockStub);
+  }
+  await purgeSessionStubs(stubs);
+}
+
 /**
  * Helpers for addressing a Channel block's on-demand per-block Y.Doc DO
  * (hosted inside the existing `RELAY_PAGE_SESSION` namespace under a disjoint

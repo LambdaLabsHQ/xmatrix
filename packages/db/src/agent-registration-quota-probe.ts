@@ -23,7 +23,7 @@ export const REGISTRATION_QUOTA_POOL_SQL =
 /** Whether the pool reading `alias` is current: its account part, its scoped
  * part, or a scoped billing refusal still counts (see migration 0254). */
 export function currentRegistrationQuotaSql(alias: string): string {
-  return `${alias}.observed_at<=statement_timestamp() AND (${alias}.expires_at>statement_timestamp()
+  return `${alias}.observed_at<=statement_timestamp()+(${ROUTING_QUOTA_MAX_CLOCK_SKEW_MS}*interval '1 millisecond') AND (${alias}.expires_at>statement_timestamp()
     OR ${alias}.scoped_expires_at>statement_timestamp()
     OR (${alias}.account_json ? 'billingRefusalScopes'
       AND jsonb_typeof(${alias}.account_json->'billingRefusalScopes')='object'
@@ -279,11 +279,10 @@ export async function registrationQuotaProbeTargets(directory: AuthorityDatabase
   if (!registrations.length) return [];
   const rows = await directory.transaction({ requestId: input.requestId,
     operation: "registration.quota-probe.daemons", statement: "single_read" }, tx => tx.query<QueryResultRow>({
-    name: "registration_quota_probe_daemons_v10", text: `SELECT requested.owner,requested.machine,requested.harness,
+    name: "registration_quota_probe_daemons_v11", text: `SELECT requested.owner,requested.machine,requested.harness,
         e.version AS environment_version,${REGISTRATION_QUOTA_POOL_SQL} AS quota_pool_id,
-        d.hostname,d.connection_epoch,CASE WHEN ${UNREAD_HOLD_SQL}
-          OR (q.remaining=0 AND q.expires_at>statement_timestamp())
-          THEN to_json(q.observed_at)#>>'{}' END AS held_since,
+        d.hostname,d.connection_epoch,(${UNREAD_HOLD_SQL}) AS unread_hold,
+        to_json(q.observed_at)#>>'{}' AS quota_observed_at,${registrationQuotaColumns("q")},
         $2::integer IS NOT NULL AND EXISTS (SELECT 1 FROM data.machine_daemon_commands probe
           WHERE probe.owner_user_id=requested.owner AND probe.machine_id=requested.machine
             AND probe.command_type='quota_probe'
@@ -301,6 +300,7 @@ export async function registrationQuotaProbeTargets(directory: AuthorityDatabase
       ORDER BY requested.owner,requested.machine,requested.harness,d.hostname LIMIT 200`,
     values: [JSON.stringify(registrations.map(row => ({ owner: row.ownerUserId, machine: row.machineId,
       harness: row.harness }))), input.probedWithinMs ?? null, input.onlyUnread === true], maxRows: 200 }));
+  const now = Date.now();
   const hosts = new Map<string, number>();
   for (const row of rows) {
     const key = JSON.stringify([row.owner, row.machine, row.harness]);
@@ -316,11 +316,23 @@ export async function registrationQuotaProbeTargets(directory: AuthorityDatabase
     if (row.recently_probed === true) continue;
     if (!Number.isSafeInteger(connectionEpoch) || connectionEpoch < 1 ||
         !Number.isSafeInteger(environmentVersion) || environmentVersion < 1) continue;
+    const usage = registrationQuotaUsage(row, now);
+    const quotaObservedAt = typeof row.quota_observed_at === "string" ? row.quota_observed_at : undefined;
+    const accountUsedUp = usage !== undefined && routingQuotaVerdict(usage, now).state === "usedUp";
+    const scopedExhausted = usage !== undefined && (
+      (usage.billingHolds?.scopes?.length ?? 0) > 0
+      || (usage.scopedQuotaUsages?.some(window => typeof window.percent === "number" && window.percent >= 100) ?? false)
+    );
+    const heldSince = row.unread_hold === true || accountUsedUp
+      ? quotaObservedAt
+      : scopedExhausted
+        ? (usage?.scopedQuotaObservedAt ?? usage?.quotaObservedAt ?? quotaObservedAt)
+        : undefined;
     targets.push({ ownerUserId, machineId, hostId, harness, connectionEpoch,
       quotaPoolId: String(row.quota_pool_id),
       configurationDigest: await registrationQuotaProbeDigest({ ownerUserId, machineId, harness, environmentVersion }),
       targetId: `${REGISTRATION_QUOTA_PROBE_TARGET_PREFIX}${harness}`,
-      ...(typeof row.held_since === "string" ? { heldSince: row.held_since } : {}) });
+      ...(typeof heldSince === "string" ? { heldSince } : {}) });
   }
   return targets;
 }
@@ -594,7 +606,6 @@ export async function upsertRegistrationQuotaObservation(tx: DatabaseTransaction
   const incoming = input.record;
   const incomingAccountExpiry = routingQuotaAccountPartExpiry(incoming);
   const incomingScopedExpiry = incoming.scoped?.expiresAt ?? null;
-  let effectiveAccountRemaining = incoming.account?.value ?? 100;
 
   for (let attempt = 0; attempt < 2; attempt++) {
     const inserted = await tx.query<QueryResultRow>({ name: "registration_quota_observe_insert_v2", text: `INSERT INTO
@@ -630,7 +641,6 @@ export async function upsertRegistrationQuotaObservation(tx: DatabaseTransaction
     const maxExpiry = Math.max(Date.parse(incomingAccountExpiry),
       incomingScopedExpiry ? Date.parse(incomingScopedExpiry) : -Infinity);
     if (clampedObserved === undefined || !(maxExpiry > serverNow)) {
-      effectiveAccountRemaining = Number(existing.remaining);
       break;
     }
 
@@ -665,7 +675,6 @@ export async function upsertRegistrationQuotaObservation(tx: DatabaseTransaction
     const scopedPartNewer = record.scoped !== undefined
       && (!Number.isFinite(existingScopedObserved) || clampedObserved >= existingScopedObserved);
     if (!accountPartNewer && !scopedPartNewer) {
-      effectiveAccountRemaining = Number(existing.remaining);
       break;
     }
 
@@ -686,7 +695,6 @@ export async function upsertRegistrationQuotaObservation(tx: DatabaseTransaction
       mergePart(record.windows, existing.windows_json, existingObserved),
       record.scoped && mergePart(record.scoped.windows, existing.scoped_windows_json, existingScopedObserved), serverNow);
     if (!merged) {
-      effectiveAccountRemaining = Number(existing.remaining);
       break;
     }
     if (accountPartNewer) {
@@ -700,9 +708,6 @@ export async function upsertRegistrationQuotaObservation(tx: DatabaseTransaction
       } else {
         nextAccountJson = record.quotaAccount ?? null;
       }
-      effectiveAccountRemaining = nextRemaining;
-    } else {
-      effectiveAccountRemaining = Number(existing.remaining);
     }
 
     if (scopedPartNewer && merged.scoped) {
@@ -731,7 +736,7 @@ export async function upsertRegistrationQuotaObservation(tx: DatabaseTransaction
   // pool's unready waiters. Any remainder stays durably pending via the cursor.
   const current = await readCurrentRegistrationQuotaPoolObservation(tx, input.ownerUserId, input.quotaPoolId);
   if (!current) return false;
-  const poolOpen = effectiveAccountRemaining > 0 && registrationQuotaVerdict(current).state !== "usedUp";
+  const poolOpen = registrationQuotaVerdict(current).state !== "usedUp";
   await recordPoolReconciliationTransition(tx, input.ownerUserId, input.quotaPoolId, poolOpen);
   if (!poolOpen) return false;
   const page = await reconcileRegistrationQuotaPoolPage(tx, {

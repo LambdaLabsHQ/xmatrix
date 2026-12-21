@@ -351,14 +351,18 @@ export async function readPageEditWindow(tx: DatabaseTransaction, spaceId: strin
     content_revision: string | number;
     edited_ids: string[];
   }>({
-    name: "page_conversation_edit_window_v1",
-    text: `SELECT COALESCE((SELECT content_revision FROM data.channel_content_counters
-             WHERE space_id=$1 AND channel_id=$2), 0) AS content_revision,
+    name: "page_conversation_edit_window_v2",
+    text: `SELECT GREATEST(
+             COALESCE((SELECT content_revision FROM data.channel_content_counters
+               WHERE space_id=$1 AND channel_id=$2), 0),
+             COALESCE((SELECT content_revision FROM data.channel_documents
+               WHERE space_id=$1 AND channel_id=$2), 0)
+           ) AS content_revision,
            ARRAY(SELECT DISTINCT page_id FROM (
-             SELECT page_id, source FROM data.page_links
+             SELECT page_id, source, last_edited_at FROM data.page_links
              WHERE space_id=$1 AND conversation_id=$2
              ORDER BY last_seen_at DESC, link_id LIMIT ${MAX_LINKS}
-           ) links WHERE source='edit' ORDER BY page_id) AS edited_ids`,
+           ) links WHERE (source='edit' OR last_edited_at IS NOT NULL) ORDER BY page_id) AS edited_ids`,
     values: [spaceId, conversationId],
     maxRows: 1,
   });
@@ -367,6 +371,31 @@ export async function readPageEditWindow(tx: DatabaseTransaction, spaceId: strin
     throw new PageControlError("invalid_content_revision", 503);
   }
   return { contentAuthority: { protocolVersion: 1 as const, contentRevision: revision }, editedIds: row.edited_ids };
+}
+
+/**
+ * Checks inside an open shard transaction whether `principal` may read EVERY
+ * page in `pageIds` (including recursive ancestor restriction inheritance).
+ * Fails closed (`false`) if any page is missing or unreadable.
+ */
+export async function canReadAllPagesInTx(
+  tx: DatabaseTransaction,
+  spaceId: string,
+  principal: PagePrincipal,
+  pageIds: readonly string[],
+): Promise<boolean> {
+  const unique = [...new Set(pageIds.filter(Boolean))];
+  if (unique.length === 0) return true;
+  try {
+    const actor = await pageActor(tx, spaceId, principal, false);
+    const visible = await accessibleTree(tx, spaceId, actor, unique, unique);
+    return visible.length === unique.length;
+  } catch (error) {
+    if (error instanceof PageControlError && (error.status === 403 || error.status === 404)) {
+      return false;
+    }
+    throw error;
+  }
 }
 
 /** A discussion's anchor as a client sent it: a bounded quote and two opaque positions. */
@@ -921,13 +950,22 @@ export class PostgresPageRepositoryCore {
     await this.requireConversationReaders(tx, spaceId, conversationId, actor, principal);
     const now = new Date().toISOString();
     const row = (await tx.query<LinkRow>({
-      name: "page_link_upsert_v3",
+      name: "page_link_upsert_v4",
       text: `INSERT INTO data.page_links (space_id,link_id,conversation_id,page_id,block_id,source,
-          created_by_kind,created_by_id,created_at,last_seen_at,anchor_json)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9,$10::jsonb)
+          created_by_kind,created_by_id,created_at,last_seen_at,last_edited_at,anchor_json)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9,CASE WHEN $6='edit' THEN $9::timestamptz ELSE NULL END,$10::jsonb)
         ON CONFLICT (space_id,conversation_id,page_id,block_id) DO UPDATE SET
-          source=CASE WHEN EXCLUDED.source='edit' THEN 'edit' ELSE data.page_links.source END,
+          source=CASE
+            WHEN (CASE EXCLUDED.source WHEN 'manual' THEN 4 WHEN 'edit' THEN 3 WHEN 'reference' THEN 2 ELSE 1 END)
+              > (CASE data.page_links.source WHEN 'manual' THEN 4 WHEN 'edit' THEN 3 WHEN 'reference' THEN 2 ELSE 1 END)
+            THEN EXCLUDED.source
+            ELSE data.page_links.source
+          END,
           last_seen_at=EXCLUDED.last_seen_at,
+          last_edited_at=CASE
+            WHEN EXCLUDED.source='edit' THEN GREATEST(COALESCE(data.page_links.last_edited_at, EXCLUDED.last_seen_at), EXCLUDED.last_seen_at)
+            ELSE data.page_links.last_edited_at
+          END,
           anchor_json=COALESCE(EXCLUDED.anchor_json, data.page_links.anchor_json)
         RETURNING ${LINK_COLUMNS}`,
       values: [spaceId, crypto.randomUUID(), conversationId, input.pageId, input.blockId, input.source,

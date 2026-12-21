@@ -1193,13 +1193,14 @@ export async function readChannelDocumentCommentInTx(
     readonly spaceId: string;
     readonly channelId: string;
     readonly commentId: string;
+    readonly forUpdate?: boolean;
   },
 ): Promise<StoredDocumentCommentRow | null> {
   const rows = await tx.query<QueryResultRow>({
-    name: "document_comment_read_one_v1",
+    name: input.forUpdate ? "document_comment_lock_one_v1" : "document_comment_read_one_v1",
     text: `SELECT * FROM data.document_comments
       WHERE space_id = $1 AND channel_id = $2 AND comment_id = $3
-      LIMIT 1`,
+      LIMIT 1${input.forUpdate ? " FOR UPDATE" : ""}`,
     values: [input.spaceId, input.channelId, input.commentId],
     maxRows: 1,
   });
@@ -1316,11 +1317,12 @@ export async function lockFlowCommentAnchorsInTx(tx: DatabaseTransaction, input:
   const rows: QueryResultRow[] = [];
   for (;;) {
     const batch: readonly QueryResultRow[] = await tx.query<QueryResultRow>({
-      name: "document_flow_comment_lock_v2",
+      name: "document_flow_comment_lock_v3",
       text: `SELECT comment_id, anchor_block_id, version, payload_json
         FROM data.document_comments WHERE space_id=$1 AND channel_id=$2
           AND NOT cross_source AND payload_json->>'anchorKind'='document'
-          AND anchor_block_id=ANY($3::text[]) AND comment_id > $4
+          AND (anchor_block_id=ANY($3::text[]) OR end_block_id=ANY($3::text[]))
+          AND comment_id > $4
         ORDER BY comment_id LIMIT 500 FOR UPDATE`,
       values: [input.spaceId, input.channelId, input.blockIds, rows.at(-1)?.comment_id ?? ""], maxRows: 500,
     });
