@@ -18,6 +18,8 @@ import {
 export type ReductionRequestStatus = "open" | "resolving" | "resolved";
 
 export interface ParsedReductionRequest {
+  readonly detached?: boolean;
+  readonly exactRange?: boolean;
   readonly targetMessageId: string;
   readonly quote: string;
   readonly range?: AnchorTextRange;
@@ -26,6 +28,8 @@ export interface ParsedReductionRequest {
 }
 
 export interface ReductionAnchorReference {
+  readonly detached?: boolean;
+  readonly exactRange?: boolean;
   readonly commentMessageId: string;
   /** Stable DOM/React key across pending (`client:<uuid>`) -> confirmed (`messageId`) transitions. */
   readonly stableKey?: string;
@@ -414,12 +418,15 @@ export function findAnchorQuoteRange(
  * comment anchor arrives).
  */
 export function resolveLiveCommentAnchorRange(input: {
+  readonly exactRange?: boolean;
   readonly body: string;
   readonly quote: string;
   readonly range?: AnchorTextRange;
   readonly previousBody?: string;
   readonly previousRange?: AnchorTextRange;
 }): AnchorTextRange | null {
+  if (input.exactRange) return input.range && input.body.slice(input.range.start, input.range.end) === input.quote
+    ? input.range : null;
   const direct = findAnchorQuoteRange(input.body, input.quote, input.range);
   if (direct) return direct;
   if (input.previousBody !== undefined && input.previousBody !== input.body) {

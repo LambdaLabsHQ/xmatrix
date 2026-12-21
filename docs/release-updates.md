@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Keep discussions on the selected occurrence after reopening
+
+Flow and Memory remember which occurrence you selected through edits and reformatting. Removing the selection keeps the discussion without highlighting another copy. Embedded comments keep their original Page access checks.
+
+Apply expand migrations 0339 and 0340 before Hub, then ship Web. Verify a cold load after deleting either adjacent copy, a restricted embed and a cross-block undo. Recover through a CI-validated service revert. Keep the nullable CRDT columns and the existing Markdown projections.
+
 ## Unreleased — Continue typing beside a mention
 
 Chinese text beside a confirmed mention saves immediately, including when the first save lands during composition. New edits can proceed after a missing receipt without repeating the earlier save. In a new Flow, an uploaded picture saves immediately and the first caption character can start a reply. On phones, the last paragraph stays in place while the editor loads.

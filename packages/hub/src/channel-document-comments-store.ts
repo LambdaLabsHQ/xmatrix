@@ -1,3 +1,4 @@
+import { flowDocumentInTx, saveFlowDocumentInTx } from "@xmatrix/db";
 import {
   listChannelDocumentCommentsInTx, readSpaceCommandReplay, storeSpaceCommandReplay,
   requireDocumentMutationInTx,
@@ -43,9 +44,11 @@ function projectStoredCommentToView(
   const endBlockId = row.endBlockId ?? flowSpan?.endBlockId ?? startBlockId;
   const startChunk = startBlockId ? window.chunks.find((ch) => ch.chunkId === startBlockId) : undefined;
   const endChunk = endBlockId ? window.chunks.find((ch) => ch.chunkId === endBlockId) : undefined;
-  const docStart = startChunk ? startChunk.start + Math.min(row.payload.charStart, startChunk.body.length) : 0;
+  const start = flowSpan?.startCharOffset ?? row.sourceSpans[0]?.placement?.tokenStart ?? row.payload.charStart;
+  const end = flowSpan?.endCharOffset ?? row.sourceSpans[0]?.placement?.tokenStart ?? row.payload.endCharOffset ?? row.payload.charEnd;
+  const docStart = startChunk ? startChunk.start + Math.min(start, startChunk.body.length) : 0;
   const docEnd = endChunk
-    ? endChunk.start + Math.min(row.payload.endCharOffset ?? row.payload.charEnd, endChunk.body.length)
+    ? endChunk.start + Math.min(end, endChunk.body.length)
     : docStart;
   return {
     id: row.commentId,
@@ -53,10 +56,11 @@ function projectStoredCommentToView(
     ...(!startChunk || !endChunk ? { outsideWindow: true } : {}),
     docStart,
     docEnd: Math.max(docStart, docEnd),
-    ...(startBlockId ? { startBlockId, startCharOffset: row.payload.charStart } : {}),
+    ...(startBlockId ? { startBlockId, startCharOffset: start } : {}),
     ...(endBlockId
-      ? { endBlockId, endCharOffset: row.payload.endCharOffset ?? row.payload.charEnd }
+      ? { endBlockId, endCharOffset: end }
       : {}),
+    ...(row.payload.passage ? { passage: row.payload.passage } : {}),
     quote: row.payload.quote,
     body: row.payload.body,
     ...(row.payload.attachments ? { attachments: row.payload.attachments } : {}),
@@ -236,15 +240,20 @@ export async function createFlowDocumentComment(env: Env, input: {
   const requestId = `doc-comment-create:${crypto.randomUUID()}`;
   return withChannelCommentDb(env, { channelId, requestId }, async ({ db, spaceId, placement }) => {
     const files = await prepareAttachments(env, spaceId, channelId, actor, input.uploads);
-    const payload = {
-      ...input.payload, ...commentInstance(actor),
-      ...(files.attachments.length ? { attachments: files.attachments } : {}),
-    };
+    const chunk = window.chunks.find(item => item.chunkId === anchorBlockId);
     const { stored, publish, reused } = await db.transaction({ requestId, operation: "document.comment.create", placement }, async tx => {
       await new PostgresMessageRepository(db).lockDocumentRevisionInTx(tx, spaceId, channelId, window.view.contentRevision ?? 0);
       await requireDocumentMutationInTx(tx, spaceId, channelId, actor.principal);
       const command = await commentCommand(tx, spaceId, channelId, actor, input.command);
       if (command?.stored) return { stored: command.stored, reused: true as const, publish: undefined };
+      const key = { spaceId, channelId, blockId: anchorBlockId };
+      const document = chunk && !input.payload.endChunkId ? await flowDocumentInTx(tx, key, chunk.body) : undefined;
+      const passage = document?.pin({ start: input.payload.charStart, end: input.payload.charEnd });
+      if (document) await saveFlowDocumentInTx(tx, key, document);
+      const payload = {
+        ...input.payload, ...commentInstance(actor), ...(passage ? { passage } : {}),
+        ...(files.attachments.length ? { attachments: files.attachments } : {}),
+      };
       const publish = await files.bind(tx, payload);
       const stored = await upsertDocumentCommentInTx(tx, {
         spaceId, channelId, commentId: crypto.randomUUID(), anchorBlockId, endBlockId: payload.endChunkId ?? anchorBlockId,
@@ -388,27 +397,6 @@ export async function createCrossSourceDocumentComment(
             endCharOffset = span.placement.tokenStart;
           }
         }
-        const read = await pageRepo.read({
-          requestId: crypto.randomUUID(),
-          spaceId,
-          pageId: span.source.pageId,
-          principal: pagePrincipal,
-        });
-        if (read.page.headRevision !== span.expectedRevision) {
-          throw new DocumentTransactionHttpError(
-            "revision_conflict",
-            409,
-            `Page revision changed (expected ${span.expectedRevision}, current ${read.page.headRevision}).`,
-          );
-        }
-        const actualPageSlice = read.page.body.slice(span.startCharOffset, span.endCharOffset);
-        if (actualPageSlice !== span.quote) {
-          throw new DocumentTransactionHttpError(
-            "revision_conflict",
-            409,
-            "Embedded Memory Page excerpt changed since the comment selection was captured.",
-          );
-        }
         restrictedPageIds.push(span.source.pageId);
       }
     }
@@ -444,6 +432,37 @@ export async function createCrossSourceDocumentComment(
       async (tx) => {
         await new PostgresMessageRepository(db).lockDocumentRevisionInTx(tx, spaceId, channelId, window.view.contentRevision ?? 0);
         await requireDocumentMutationInTx(tx, spaceId, channelId, actor.principal);
+        // Pin under the same revision locks as the insert. A preflight read
+        // could otherwise race an edit or a restriction change on the Page.
+        const pages = new Map<string, Awaited<ReturnType<typeof pageRepo.pageCommentDocumentInTx>>>();
+        for (const pageId of [...new Set(restrictedPageIds)].sort()) {
+          pages.set(pageId, await pageRepo.pageCommentDocumentInTx(tx, { spaceId, pageId, principal: pagePrincipal }));
+        }
+        const blocks = new Map<string, Awaited<ReturnType<typeof flowDocumentInTx>>>();
+        const sourceSpans: CrossSourceCommentSpan[] = [];
+        for (const span of request.sourceSpans) {
+          const start = span.startCharOffset;
+          const end = span.endCharOffset;
+          const { passage: _untrusted, ...clean } = span;
+          if (span.source.kind === "page") {
+            const page = pages.get(span.source.pageId)!;
+            if (page.revision !== span.expectedRevision || page.body.slice(start, end) !== span.quote) {
+              throw new DocumentTransactionHttpError("revision_conflict", 409, "Embedded Memory Page selection changed.");
+            }
+            sourceSpans.push({ ...clean, passage: page.document.pin({ start, end }) });
+          } else if (span.startBlockId && (!span.endBlockId || span.endBlockId === span.startBlockId)) {
+            const blockId = span.startBlockId;
+            let document = blocks.get(blockId);
+            if (!document) {
+              const body = window.chunks.find(chunk => chunk.chunkId === blockId)!.body;
+              const key = { spaceId, channelId, blockId };
+              document = await flowDocumentInTx(tx, key, body);
+              await saveFlowDocumentInTx(tx, key, document);
+              blocks.set(blockId, document);
+            }
+            sourceSpans.push({ ...clean, passage: document.pin({ start, end }) });
+          } else sourceSpans.push(clean);
+        }
         const publish = await files.bind(tx, payload);
         const stored = await upsertDocumentCommentInTx(tx, {
           spaceId,
@@ -452,9 +471,9 @@ export async function createCrossSourceDocumentComment(
           anchorBlockId,
           endBlockId,
           crossSource: restrictedPageIds.length > 0,
-          sourceSpans: request.sourceSpans,
+          sourceSpans,
           restrictedPageIds,
-          payload,
+          payload: { ...payload, sourceSpans },
           authorUserId: actor.principal.id,
           authorLabel,
           expectedVersion: 0,

@@ -1,3 +1,4 @@
+import { documentPassageTransform, markdownToPageDocSources, passageOfSourceRange } from "@xmatrix/protocol/page-document";
 import {
   commentAnchorTransformEdit,
   channelDocClampCharSpan,
@@ -149,6 +150,7 @@ export type ChannelDocumentPatchPlan =
       readonly totalChars: number;
       readonly clearsEntireWindow?: boolean;
       readonly clearedAnchorBlockId?: string;
+      readonly forwardEdits?: readonly RangeEditInput[];
       readonly inverseEdits?: readonly PlannedRangeInverseEdit[];
       readonly cursorAnchor?: ResolvedDocumentAnchor;
     }
@@ -839,6 +841,7 @@ export function planChannelDocumentRangeEdits(
       appliedStart: prefix?.appliedStart ?? appliedStart,
       appliedEnd,
       totalChars: appliedEnd,
+      forwardEdits: prefix?.forwardEdits ?? [],
       inverseEdits: [
         ...(prefix?.inverseEdits ?? []),
         { from: before, to: appliedEnd, expectedText: separator + appendedBody, restoreText: "" },
@@ -1282,6 +1285,7 @@ export function planChannelDocumentRangeEdits(
     totalChars: nextTotalChars,
     ...(clearsEntireWindow ? { clearsEntireWindow: true } : {}),
     ...(clearedAnchorBlockId ? { clearedAnchorBlockId } : {}),
+    forwardEdits: sorted,
     inverseEdits,
     ...(cursorAnchor ? { cursorAnchor } : {}),
   };
@@ -1429,6 +1433,7 @@ export function buildDocumentCommentView(
     docEnd,
     ...(startBlockId ? { startBlockId, startCharOffset: startSpan.start } : {}),
     ...(resolvedEndBlockId ? { endBlockId: resolvedEndBlockId, endCharOffset: resolvedEndCharOffset } : {}),
+    ...(payload.passage ? { passage: payload.passage } : {}),
     quote: payload.quote,
     body: payload.body,
     status: payload.status,
@@ -1453,9 +1458,14 @@ export function planDocumentCommentMoves(
   edits: readonly PlannedRangeInverseEdit[],
   undo = false,
   entries = iterateDocumentCommentEntries(before),
+  documents?: ReadonlyMap<string, import("@xmatrix/db").DocumentCrdt>,
+  operations?: ReadonlyMap<string, readonly import("@xmatrix/db").TreeEdit[]>,
 ) {
   if (!edits.length || !before.chunks.length) return [];
   const byId = new Map(before.chunks.map(chunk => [chunk.chunkId, chunk]));
+  const nextById = new Map(after.chunks.map(chunk => [chunk.chunkId, chunk]));
+  const transforms = new Map<string, ReturnType<typeof documentPassageTransform>>();
+  const projections = new Map<string, ReturnType<typeof markdownToPageDocSources>>();
   return entries.flatMap(({ id, version, chunkId, chunkStart, payload }) => {
     const tail = payload.endChunkId ? byId.get(payload.endChunkId) : undefined;
     if (payload.endChunkId && (!tail || payload.endCharOffset === undefined)) return [];
@@ -1473,18 +1483,23 @@ export function planDocumentCommentMoves(
       }];
     }
     let touched = false;
+    let enclosingRewrite = false;
     for (const edit of edits) {
       const delLen = edit.restoreText.length;
       const insLen = edit.expectedText.length;
       if (start === end) {
         // A deleted range is a point. Never expand it onto the next character.
-        if (undo && !delLen && edit.from === start && edit.expectedText === payload.quote) {
+        if (undo && payload.passage?.kind !== "detached" && !delLen && edit.from === start && edit.expectedText === payload.quote) {
           end += insLen;
           touched = true;
         } else if (edit.from < start) {
           start = end = Math.max(edit.from, start - delLen) + insLen;
         }
       } else {
+        // A flush can package unrelated edits into one replacement. An
+        // explicit insertion/deletion still has stronger occurrence evidence.
+        enclosingRewrite ||= insLen > 0 && delLen > 0 && edit.from < end && edit.from + delLen > start
+          && (edit.from < start || edit.from + delLen > end);
         const moved = commentAnchorTransformEdit({
           anchorStart: start, anchorEnd: end, editStart: edit.from, delLen, insLen, oldLen: length,
         });
@@ -1494,9 +1509,65 @@ export function planDocumentCommentMoves(
       }
       length += insLen - delLen;
     }
+    let passage: ChannelDocumentCommentPayload["passage"];
+    const previous = byId.get(chunkId);
+    const next = nextById.get(chunkId);
+    const sameDocument = documents?.get(chunkId);
+    const oldRange = { start: payload.charStart, end: payload.charEnd };
+    const relative = payload.passage?.kind === "tree" ? payload.passage.relative
+      : !payload.passage && !tail ? sameDocument?.pinPrevious?.(oldRange)?.relative : undefined;
+    const located = relative && relative.epoch === sameDocument?.epoch ? sameDocument.locate(relative) : undefined;
+    const live = operations?.get(chunkId);
+    const operation = !tail && live?.length && payload.charStart < payload.charEnd
+      ? sameDocument?.operationRange?.(oldRange) : undefined;
+    if (next && operation) {
+      start = next.start + operation.start;
+      end = next.start + operation.end;
+      touched = true;
+    } else if (operation === null) {
+      end = start;
+    } else if (!tail && next && located && (start !== end || live?.length)) {
+      start = next.start + located.range.start;
+      end = next.start + located.range.end;
+      passage = located.passage;
+    } else if (!tail && next && located === null && live?.length) {
+      end = start;
+    } else if (enclosingRewrite && !tail && previous && next && payload.charEnd > payload.charStart) {
+      let project = transforms.get(chunkId);
+      if (!project) {
+        project = documentPassageTransform(previous.body, next.body);
+        transforms.set(chunkId, project);
+      }
+      const mapped = project({ start: payload.charStart, end: payload.charEnd }, payload.passage);
+      if (mapped) {
+        start = next.start + mapped.range.start;
+        end = next.start + mapped.range.end;
+        passage = mapped.passage;
+      } else if (mapped === null) {
+        end = start;
+      }
+    }
     const point = buildResolvedAnchorFromDocSpan(after, start, end);
     const sameBlock = point.singleChunk || start === end;
+    if (payload.passage && sameBlock && !passage) {
+      if (start === end) passage = { kind: "detached" };
+      else {
+        const target = nextById.get(point.startChunkId)!;
+        let source = projections.get(target.chunkId);
+        if (!source) {
+          source = markdownToPageDocSources(target.body);
+          projections.set(target.chunkId, source);
+        }
+        passage = passageOfSourceRange(source, { start: point.startCharOffset, end: point.charEnd }) ?? undefined;
+      }
+    }
+    const committed = documents?.get(point.startChunkId);
+    if (sameBlock && committed) {
+      passage = start === end ? { kind: "detached" }
+        : committed.pin({ start: point.startCharOffset, end: point.charEnd });
+    }
     const anchor = {
+      ...(passage ? { passage } : {}),
       charStart: point.startCharOffset,
       charEnd: start === end ? point.startCharOffset : point.charEnd,
       ...(!sameBlock ? { endChunkId: point.endChunkId, endCharOffset: point.endCharOffset } : {}),
@@ -1504,7 +1575,7 @@ export function planDocumentCommentMoves(
     };
     if (chunkId === point.startChunkId && anchor.charStart === payload.charStart && anchor.charEnd === payload.charEnd
         && anchor.endChunkId === payload.endChunkId && anchor.endCharOffset === payload.endCharOffset
-        && anchor.quote === payload.quote) return [];
+        && anchor.quote === payload.quote && JSON.stringify(passage) === JSON.stringify(payload.passage)) return [];
     return [{
       id, previousBlockId: chunkId, blockId: point.startChunkId, anchor,
       ...(version !== undefined ? { expectedVersion: version } : {}),

@@ -1,3 +1,5 @@
+import { reanchorSourceSpansInTx } from "./document-source-spans.js";
+import { openDocumentCrdt, sourceEdits, type TreeEdit } from "./document-crdt.js";
 import { storedIso as iso } from "./stored-values.js";
 import type { QueryResultRow } from "pg";
 import { derivePublicSlugFromTitle, extractParagraphExcerptAtOffset, pageBlocks, pageChangeGist, pagePublishGateStatus, pageTitleLine, reassemblePageMarkdownFromBlocks } from "@xmatrix/protocol";
@@ -80,7 +82,35 @@ import {
   type TreeRow,
 } from "./page-control-shared.js";
 
+type SourceEdit = { from: number; to: number; insert: string };
+
 export class PostgresPageDocumentRepository extends PostgresPageRepositoryCore {
+  protected async lockPageHead(tx: DatabaseTransaction, spaceId: string, pageId: string) {
+    const locked = (await tx.query<QueryResultRow & {
+      crdt_state?: Uint8Array | null;
+      head_revision: string | number;
+      storage_mode: "legacy" | "blocks" | null;
+      head_body: string | null;
+      head_authors_json: PageAuthor[] | null;
+    }>({
+      name: "page_head_lock_v3",
+      text: `SELECT p.crdt_state, p.head_revision, p.storage_mode, r.body AS head_body, r.authors_json AS head_authors_json
+        FROM data.pages p
+        LEFT JOIN data.page_revisions r
+          ON r.space_id = p.space_id AND r.page_id = p.page_id AND r.revision = p.head_revision
+        WHERE p.space_id=$1 AND p.page_id=$2 FOR UPDATE OF p`,
+      values: [spaceId, pageId], maxRows: 1,
+    }))[0];
+    const currentStorageMode: "legacy" | "blocks" = locked?.storage_mode === "blocks" ? "blocks" : "legacy";
+    const existingBlocks = currentStorageMode === "blocks"
+      ? await readActivePageBlocks(tx, spaceId, pageId)
+      : null;
+    const headBody = existingBlocks !== null
+      ? reassemblePageMarkdownFromBlocks(existingBlocks)
+      : (locked?.head_body ?? null);
+    return { locked, currentStorageMode, existingBlocks, headBody };
+  }
+
   /** The Space a conversation belongs to, for a principal that may read it. */
   async spaceOfConversation(input: { requestId: string; conversationId: string; principal: PagePrincipal }):
     Promise<{ spaceId: string }> {
@@ -810,9 +840,10 @@ export class PostgresPageDocumentRepository extends PostgresPageRepositoryCore {
     });
   }
 
-  async read(input: { requestId: string; spaceId: string; pageId: string; principal: PagePrincipal;
+  async read(input: { loadDocument?: boolean; requestId: string; spaceId: string; pageId: string; principal: PagePrincipal;
     revision?: number; conversationId?: string; blockId?: string;
     skipImplicitLink?: boolean; cursorScope?: PageCursorTrailScope }): Promise<{
+    crdtState?: Uint8Array;
     page: PageDocument;
     storageMode: "legacy" | "blocks";
     blocks?: readonly StoredPageBlock[];
@@ -821,6 +852,7 @@ export class PostgresPageDocumentRepository extends PostgresPageRepositoryCore {
     const pageId = bounded(input.pageId, "pageId");
     const requestId = bounded(input.requestId, "requestId");
     const load = async (tx: DatabaseTransaction): Promise<{
+      crdtState?: Uint8Array;
       page: PageDocument;
       storageMode: "legacy" | "blocks";
       blocks?: readonly StoredPageBlock[];
@@ -831,9 +863,9 @@ export class PostgresPageDocumentRepository extends PostgresPageRepositoryCore {
       if (!Number.isSafeInteger(revision) || revision < 1) {
         throw new PageControlError("invalid_request", 400, "revision is invalid");
       }
-      const rev = (await tx.query<RevisionRow>({
-        name: "page_revision_read_v2",
-        text: `SELECT r.revision,r.kind,r.body,r.authors_json,r.conversation_ids,r.based_on_revision,r.created_at,
+      const rev = (await tx.query<RevisionRow & { crdt_state?: Uint8Array }>({
+        name: input.loadDocument ? "page_revision_read_document_v1" : "page_revision_read_v2",
+        text: `SELECT ${input.loadDocument ? "(SELECT p.crdt_state FROM data.pages p WHERE p.space_id=r.space_id AND p.page_id=r.page_id AND p.head_revision=r.revision) AS crdt_state," : ""} r.revision,r.kind,r.body,r.authors_json,r.conversation_ids,r.based_on_revision,r.created_at,
             pr.kind AS result_kind,pr.text AS result_text
           FROM data.page_revisions r
             LEFT JOIN data.page_results pr
@@ -875,6 +907,7 @@ export class PostgresPageDocumentRepository extends PostgresPageRepositoryCore {
         }]);
       }
       return {
+        ...(input.loadDocument && rev.crdt_state ? { crdtState: rev.crdt_state } : {}),
         page: { ...this.summary(row), body, revisionInfo: revisionOf(rev) },
         storageMode,
         ...(blocks ? { blocks } : {}),
@@ -937,9 +970,9 @@ export class PostgresPageDocumentRepository extends PostgresPageRepositoryCore {
       await tx.query({
         name: "page_create_v4",
         text: `INSERT INTO data.pages (space_id,page_id,parent_page_id,position,access_mode,
-            public_id,head_revision,agent_suggest_only,storage_mode,version,created_by_user_id,created_at,updated_at)
-          VALUES ($1,$2,$3,$4,$5,$6,1,FALSE,$7,1,$8,$9,$9)`,
-        values: [spaceId, pageId, parentPageId, position, accessMode, initialPublicId, storageMode, actor.userId, now],
+            public_id,head_revision,agent_suggest_only,storage_mode,version,created_by_user_id,created_at,updated_at,crdt_state)
+          VALUES ($1,$2,$3,$4,$5,$6,1,FALSE,$7,1,$8,$9,$9,$10)`,
+        values: [spaceId, pageId, parentPageId, position, accessMode, initialPublicId, storageMode, actor.userId, now, openDocumentCrdt(newBody).encode()],
         maxRows: 0,
       });
       if (accessMode === "restricted") {
@@ -1115,7 +1148,7 @@ export class PostgresPageDocumentRepository extends PostgresPageRepositoryCore {
    * head has moved the edit is refused with the current head so the caller can
    * rebase. Agents on a suggest-only page produce a suggestion instead.
    */
-  async edit(input: { requestId: string; spaceId: string; pageId: string; principal: PagePrincipal;
+  async edit(input: { treeEdits?: readonly TreeEdit[]; requestId: string; spaceId: string; pageId: string; principal: PagePrincipal;
     baseRevision: number; body: string; conversationIds?: string[]; coAuthors?: PageAuthor[];
     blockIds?: string[]; cursorAnchor?: PageEditCursorAnchor | null }): Promise<PageCommit> {
     const spaceId = bounded(input.spaceId, "spaceId");
@@ -1123,7 +1156,7 @@ export class PostgresPageDocumentRepository extends PostgresPageRepositoryCore {
     return this.inSpace(bounded(input.requestId, "requestId"), "page.edit", spaceId, async (tx) => {
       const actor = await pageActor(tx, spaceId, input.principal, true);
       return this.commitEdit(tx, spaceId, actor, input.principal, pageId, {
-        baseRevision: input.baseRevision, body: input.body, conversationIds: input.conversationIds ?? [],
+        baseRevision: input.baseRevision, body: input.body, treeEdits: input.treeEdits, conversationIds: input.conversationIds ?? [],
         coAuthors: input.coAuthors ?? [], blockIds: input.blockIds ?? [], kind: "edit",
         ...(input.cursorAnchor !== undefined ? { cursorAnchor: input.cursorAnchor } : {}),
       });
@@ -1205,6 +1238,7 @@ export class PostgresPageDocumentRepository extends PostgresPageRepositoryCore {
       coAuthors?: PageAuthor[];
       blockIds?: string[];
       cursorAnchor?: PageEditCursorAnchor | null;
+      sourceEdits?: readonly SourceEdit[];
       forbidSuggestion?: boolean;
     },
   ): Promise<PageCommit> {
@@ -1223,7 +1257,7 @@ export class PostgresPageDocumentRepository extends PostgresPageRepositoryCore {
     }
     return this.commitEdit(tx, spaceId, actor, input.principal, pageId, {
       baseRevision: input.baseRevision,
-      body: input.body,
+      body: input.body, sourceEdits: input.sourceEdits,
       conversationIds: input.conversationIds ?? [],
       coAuthors: input.coAuthors ?? [],
       blockIds: input.blockIds ?? [],
@@ -1238,7 +1272,7 @@ export class PostgresPageDocumentRepository extends PostgresPageRepositoryCore {
    * rebase. Agents on a suggest-only page produce a suggestion instead.
    */
   private async commitEdit(tx: DatabaseTransaction, spaceId: string, actor: Actor, principal: PagePrincipal,
-    pageId: string, input: { baseRevision: number; body: string; conversationIds: string[];
+    pageId: string, input: { sourceEdits?: readonly SourceEdit[]; treeEdits?: readonly TreeEdit[]; baseRevision: number; body: string; conversationIds: string[];
       coAuthors: PageAuthor[]; blockIds: string[]; kind: "edit" | "accepted" | "restore";
       cursorAnchor?: PageEditCursorAnchor | null }):
     Promise<PageCommit> {
@@ -1250,28 +1284,8 @@ export class PostgresPageDocumentRepository extends PostgresPageRepositoryCore {
       throw new PageControlError("invalid_request", 400, "baseRevision is invalid");
     }
     const row = await this.page(tx, spaceId, actor, pageId, "edit");
-    const locked = (await tx.query<QueryResultRow & {
-      head_revision: string | number;
-      storage_mode: "legacy" | "blocks" | null;
-      head_body: string | null;
-      head_authors_json: PageAuthor[] | null;
-    }>({
-      name: "page_head_lock_v3",
-      text: `SELECT p.head_revision, p.storage_mode, r.body AS head_body, r.authors_json AS head_authors_json
-        FROM data.pages p
-        LEFT JOIN data.page_revisions r
-          ON r.space_id = p.space_id AND r.page_id = p.page_id AND r.revision = p.head_revision
-        WHERE p.space_id=$1 AND p.page_id=$2 FOR UPDATE OF p`,
-      values: [spaceId, pageId], maxRows: 1,
-    }))[0];
+    const { locked, currentStorageMode, existingBlocks, headBody } = await this.lockPageHead(tx, spaceId, pageId);
     const head = Number(locked?.head_revision ?? row.head_revision);
-    const currentStorageMode: "legacy" | "blocks" = locked?.storage_mode === "blocks" ? "blocks" : "legacy";
-    const existingBlocks = currentStorageMode === "blocks"
-      ? await readActivePageBlocks(tx, spaceId, pageId)
-      : null;
-    const headBody = existingBlocks !== null
-      ? reassemblePageMarkdownFromBlocks(existingBlocks)
-      : (locked?.head_body ?? null);
     const next = (await tx.query<QueryResultRow & { next: string }>({
       name: "page_revision_next_v1",
       text: "SELECT (COALESCE(MAX(revision),0)+1)::text AS next FROM data.page_revisions WHERE space_id=$1 AND page_id=$2",
@@ -1357,16 +1371,23 @@ export class PostgresPageDocumentRepository extends PostgresPageRepositoryCore {
       // titles lock bare-ID (`""`) so renaming later never changes their public URL.
       const previousTitle = (headBody ? pageTitleLine(headBody)?.title : null) ?? resolvedPageTitle(row.title);
       const legacyLockedSlug = derivePublicSlugFromTitle(previousTitle) ?? "";
+      const previous = headBody === null ? undefined : openDocumentCrdt(headBody, locked?.crdt_state);
+      const edits = input.treeEdits ?? (previous && input.sourceEdits
+        ? sourceEdits(previous, text, input.sourceEdits) : undefined);
+      const document = previous?.advance(text, edits) ?? openDocumentCrdt(text);
       await tx.query({
         name: "page_head_advance_v3",
-        text: `UPDATE data.pages SET head_revision=$3, storage_mode=$5,
+        text: `UPDATE data.pages SET head_revision=$3, storage_mode=$5, crdt_state=$7,
             public_slug = CASE WHEN $6::text IS NOT NULL AND published_at IS NOT NULL AND public_slug IS NULL THEN $6 ELSE public_slug END,
             version=version+1, updated_at=$4
           WHERE space_id=$1 AND page_id=$2`,
-        values: [spaceId, pageId, revision, now, targetStorageMode, legacyLockedSlug], maxRows: 0,
+        values: [spaceId, pageId, revision, now, targetStorageMode, legacyLockedSlug, document.encode()], maxRows: 0,
       });
       if (headBody !== null && headBody !== text) {
-        reanchoredCommentCount = await reanchorPageCommentsInTx(tx, { spaceId, pageId, previousBody: headBody, nextBody: text, now });
+        const change = { spaceId, pageId, previousBody: headBody, nextBody: text, document,
+          exact: Boolean(edits?.length), previousRevision: head, revision, now };
+        reanchoredCommentCount = await reanchorPageCommentsInTx(tx, change)
+          + await reanchorSourceSpansInTx(tx, change);
       }
     }
     const trailEntries: InsertPageCursorTrailInput[] = [];

@@ -1,3 +1,4 @@
+import { LiveDocumentEdits, liveIdentity } from "./document-live-edits";
 import { documentFlushPlan } from "@xmatrix/core-mbt";
 import { DocumentFlushRejected } from "./document-flush-rejection";
 import {
@@ -80,6 +81,7 @@ export interface ChannelDocumentLoadedHead {
 }
 
 export interface ChannelDocumentSectionChange {
+  readonly liveEdits?: LiveDocumentEdits;
   readonly blockId: string;
   readonly previousBody: string;
   readonly nextBody: string;
@@ -155,9 +157,10 @@ export class ChannelDocumentSession {
   private readonly clients = new Map<string, ChannelDocumentSessionClient>();
   private readonly clientAwarenessIds = new Map<string, Set<number>>();
   private head: ChannelDocumentLoadedHead | null = null;
-  // The editor serializes equivalent Markdown differently (e.g. * vs - lists).
-  // Compare in editor form, but retain the exact source for range edits.
-  private committedBodies = new Map<string, { source: string; editor: string }>();
+  // Only the committed head owns text. Its editor projection is a disposable
+  // cache keyed by immutable section identity, never an independent baseline.
+  private readonly identities = new Map<string, ReturnType<typeof liveIdentity>>();
+  private readonly projections = new WeakMap<ChannelDocumentSectionSnapshot, string>();
   private editableByBlockId = new Map<string, boolean>();
   private crdtEpoch = crypto.randomUUID();
   private flushing: Promise<void> | null = null;
@@ -233,7 +236,7 @@ export class ChannelDocumentSession {
     const { doc } = this.ensureDoc();
     this.head = head;
     this.tail = { since: head.contentRevision };
-    this.committedBodies.clear();
+    this.identities.clear();
     this.editableByBlockId = new Map(head.sections.map((s) => [s.blockId, s.editable]));
     const root = doc.getXmlFragment(CHANNEL_DOC_YJS_FRAGMENT);
     doc.transact(() => {
@@ -256,19 +259,19 @@ export class ChannelDocumentSession {
       const docEl = this.findSectionDocElement(sec.blockId);
       if (!docEl) throw new Error("Missing document section during hydration");
       writeShardFragment(docEl, sec.body, ORIGIN_HYDRATE);
-      this.committedBodies.set(sec.blockId, { source: sec.body, editor: readShardFragment(docEl) });
+      this.projections.set(sec, readShardFragment(docEl));
+      this.identities.set(sec.blockId, liveIdentity(docEl));
     }
     const tailDocEl = this.findSectionDocElement(CHANNEL_DOC_YJS_TAIL_BLOCK_ID);
     if (tailDocEl) writeShardFragment(tailDocEl, "", ORIGIN_HYDRATE);
   }
 
-  private baselineFor(sections: readonly ChannelDocumentSectionSnapshot[]) {
-    return new Map(sections.map(({ blockId, body }) => {
-      const prev = this.committedBodies.get(blockId);
-      return [blockId, prev?.source === body ? prev : {
-        source: body, editor: normalizeBlockBody(canonicalPageMarkdown(body)),
-      }] as const;
-    }));
+  private projectionOf(section: ChannelDocumentSectionSnapshot) {
+    const cached = this.projections.get(section);
+    if (cached !== undefined) return cached;
+    const text = normalizeBlockBody(canonicalPageMarkdown(section.body));
+    this.projections.set(section, text);
+    return text;
   }
 
   private findSectionElement(blockId: string): Y.XmlElement | null {
@@ -301,11 +304,11 @@ export class ChannelDocumentSession {
   }
 
   private readAllSections(): {
-    readonly sections: Array<{ readonly blockId: string; readonly body: string }>;
+    readonly sections: Array<{ readonly blockId: string; readonly body: string; readonly identity?: ReturnType<typeof liveIdentity> }>;
     readonly tailBody: string;
     readonly tail: Readonly<{ since: number }>;
   } {
-    const sections: Array<{ readonly blockId: string; readonly body: string }> = [];
+    const sections: Array<{ readonly blockId: string; readonly body: string; readonly identity?: ReturnType<typeof liveIdentity> }> = [];
     let tailBody = "";
     if (!this.doc) return { sections, tailBody, tail: this.tail };
     const root = this.doc.getXmlFragment(CHANNEL_DOC_YJS_FRAGMENT);
@@ -318,7 +321,7 @@ export class ChannelDocumentSession {
       if (blockId === CHANNEL_DOC_YJS_TAIL_BLOCK_ID) {
         tailBody = body;
       } else {
-        sections.push({ blockId, body });
+        sections.push({ blockId, body, ...(docEl ? { identity: liveIdentity(docEl) } : {}) });
       }
     }
     return { sections, tailBody, tail: this.tail };
@@ -541,15 +544,22 @@ export class ChannelDocumentSession {
       this.sendFailure(client, options.opId, "rejected", "document_readonly", "This document section is read-only.");
       return;
     }
+    const committedById = new Map(this.head.sections.map(section => [section.blockId, section]));
     const edits: ChannelDocumentSectionChange[] = [];
     for (const sec of sections) {
       if (options.blockId && sec.blockId !== options.blockId) continue;
-      const prev = this.committedBodies.get(sec.blockId);
-      if (prev && sec.body !== prev.editor) {
-        const projection = automatic ? resolveBlockFlushPlan(reason, prev.editor, sec.body) : undefined;
+      const prev = committedById.get(sec.blockId);
+      if (!prev) continue;
+      const editor = this.projectionOf(prev);
+      if (sec.body !== editor) {
+        const projection = automatic ? resolveBlockFlushPlan(reason, editor, sec.body) : undefined;
         if (projection && projection.action !== "commit") continue;
         const nextBody = projection?.body ?? sec.body;
-        if (nextBody !== prev.editor) edits.push({ blockId: sec.blockId, previousBody: prev.source, nextBody });
+        if (nextBody !== editor) {
+          const changes = sec.identity && new LiveDocumentEdits(this.identities.get(sec.blockId), sec.identity);
+          edits.push({ blockId: sec.blockId, previousBody: prev.body, nextBody,
+            ...(nextBody === sec.body && changes?.edits.length ? { liveEdits: changes } : {}) });
+        }
       }
     }
     const planAt = (revision: number) => documentFlushPlan({
@@ -630,7 +640,7 @@ export class ChannelDocumentSession {
         blocks: committed.blocks,
         sections: committed.sections,
       };
-      this.committedBodies = this.baselineFor(committed.sections);
+      for (const sec of sections) if (sec.identity && edits.some(e => e.blockId === sec.blockId)) this.identities.set(sec.blockId, sec.identity);
       this.editableByBlockId = new Map(committed.sections.map((s) => [s.blockId, s.editable]));
 
       // Keep the Y.Doc section count aligned with `head.sections` after deletions
@@ -738,11 +748,13 @@ export class ChannelDocumentSession {
     }
 
     if (input.head.contentRevision <= this.head.contentRevision) return { applied: false };
-    const incoming = this.baselineFor(input.head.sections);
+    const previous = new Map(this.head.sections.map(section => [section.blockId, section]));
     let hadConflict = false;
     for (const incomingSec of input.head.sections) {
-      const baseBody = this.committedBodies.get(incomingSec.blockId)?.editor ?? "";
-      const incomingBody = incoming.get(incomingSec.blockId)!.editor;
+      const prior = previous.get(incomingSec.blockId);
+      if (prior?.body === incomingSec.body) continue;
+      const baseBody = prior ? this.projectionOf(prior) : "";
+      const incomingBody = this.projectionOf(incomingSec);
       if (baseBody === incomingBody) continue;
       const docEl = this.findSectionDocElement(incomingSec.blockId);
       if (!docEl) continue;
@@ -753,11 +765,11 @@ export class ChannelDocumentSession {
         : mergePageConverging(baseBody, liveBody, incomingBody);
       if (merged.overlaps > 0) hadConflict = true;
       writeShardFragment(docEl, merged.text, ORIGIN_EXTERNAL);
+      this.identities.set(incomingSec.blockId, liveIdentity(docEl));
     }
 
     this.editBases.clear();
     this.head = input.head;
-    this.committedBodies = incoming;
     this.editableByBlockId = new Map(input.head.sections.map((s) => [s.blockId, s.editable]));
 
     this.ports.broadcast(
@@ -785,7 +797,6 @@ export class ChannelDocumentSession {
     this.clients.clear();
     this.clientAwarenessIds.clear();
     this.editBases.clear();
-    this.committedBodies.clear();
     this.editableByBlockId.clear();
   }
 }

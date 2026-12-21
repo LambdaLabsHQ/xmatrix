@@ -84,6 +84,7 @@ export interface MessageInlineRowUpdateInput {
   now: string;
   prepared: PreparedPostgresMessageRecord;
   previewJson: string | null;
+  crdtState?: Uint8Array;
   nextBody?: string | null;
 }
 
@@ -93,20 +94,21 @@ const DOC_BLOCK_EDIT_CTE_TAIL = `, doc_block AS (
   INSERT INTO data.channel_document_blocks
     (space_id, channel_id, block_id, position, legacy_sequence, block_kind, body,
      entity_version, author_kind, author_id, attachments_json, metadata_json,
-     media_refs_json, archived_at, created_at, updated_at)
+     media_refs_json, archived_at, created_at, updated_at, crdt_state)
   SELECT updated.space_id, updated.channel_id, updated.message_id, updated.eff_pos,
     updated.timeline_sequence,
     CASE WHEN updated.message_kind = 'xmatrix.message.text' THEN 'prose' ELSE updated.message_kind END,
     COALESCE($16::text, ''),
     updated.entity_version, updated.author_kind, updated.author_id,
     updated.attachments_json, COALESCE($17::jsonb, '{}'::jsonb), '[]'::jsonb, NULL,
-    LEAST(updated.created_at, $6::timestamptz), $6::timestamptz
+    LEAST(updated.created_at, $6::timestamptz), $6::timestamptz, $18::bytea
   FROM updated
   WHERE updated.container_kind = 'channel'
   ON CONFLICT (space_id, channel_id, block_id) DO UPDATE SET
     position = EXCLUDED.position,
     legacy_sequence = COALESCE(EXCLUDED.legacy_sequence, data.channel_document_blocks.legacy_sequence),
     block_kind = EXCLUDED.block_kind,
+    crdt_state = COALESCE(EXCLUDED.crdt_state, data.channel_document_blocks.crdt_state),
     body = CASE WHEN $16::text IS NOT NULL THEN EXCLUDED.body ELSE data.channel_document_blocks.body END,
     entity_version = EXCLUDED.entity_version,
     metadata_json = COALESCE($17::jsonb, data.channel_document_blocks.metadata_json),
@@ -133,6 +135,7 @@ export async function runMessageEditRowUpdate(
     input.expectedVersion, input.previewJson,
     input.prepared.document?.body ?? input.nextBody ?? null,
     input.prepared.document ? JSON.stringify(input.prepared.document.metadata ?? {}) : null,
+    input.crdtState ?? null,
   ];
   const hasLaunchTargets = input.agentInvocationTargetsJson !== undefined;
   const updated = await transaction.query({
@@ -142,7 +145,7 @@ export async function runMessageEditRowUpdate(
         updated_at = $6, codec_id = $7, payload_schema_version = $8,
         field_presence_base64 = $9, payload_bundle_base64 = $10, body_hash = $5,
         sender_snapshot_digest = $11, record_digest = $12, record_encoded_bytes = $13,
-        preview_json = $15::jsonb${hasLaunchTargets ? ", agent_invocation_targets_json = $18::jsonb" : ""}
+        preview_json = $15::jsonb${hasLaunchTargets ? ", agent_invocation_targets_json = $19::jsonb" : ""}
         WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
           AND entity_version = $14
         ${UPDATED_MESSAGE_RETURNING}
@@ -196,7 +199,7 @@ export async function runMessageTombstoneRowUpdate(
         position = EXCLUDED.position,
         legacy_sequence = COALESCE(EXCLUDED.legacy_sequence, data.channel_document_blocks.legacy_sequence),
         block_kind = EXCLUDED.block_kind,
-        body = '',
+        body = '', crdt_state = NULL,
         entity_version = EXCLUDED.entity_version,
         attachments_json = '[]'::jsonb, metadata_json = '{}'::jsonb, media_refs_json = '[]'::jsonb,
         archived_at = $4::timestamptz,
@@ -219,7 +222,7 @@ export async function runMessageRestoreRowUpdate(
     name: "message_document_restore_update_v1",
     text: `WITH updated AS (
       UPDATE data.messages SET entity_version = $4, invocation_input_version = $4,
-          content_hash = $5, payload_kind = 'hot-inline', payload_ref = $18,
+          content_hash = $5, payload_kind = 'hot-inline', payload_ref = $19,
           edited_at = $6, recalled_at = NULL, updated_at = $6, codec_id = $7,
           payload_schema_version = $8, field_presence_base64 = $9, payload_bundle_base64 = $10,
           body_hash = $5, sender_snapshot_digest = $11, record_digest = $12,
@@ -237,7 +240,7 @@ export async function runMessageRestoreRowUpdate(
       input.expectedVersion, input.previewJson,
       input.prepared.document?.body ?? input.nextBody ?? null,
       input.prepared.document ? JSON.stringify(input.prepared.document.metadata ?? {}) : null,
-      `inline:${input.bodyHash}`,
+      null, `inline:${input.bodyHash}`,
     ],
     maxRows: 1,
   });

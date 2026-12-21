@@ -1,8 +1,9 @@
+import { anchorPosition, sharedPosition } from "../document/document-relative-passage";
+export { anchorPosition, sharedPosition };
 import { documentNativeKeyProps } from "../document/document-native-input";
-import { editorQuoteRange } from "../dashboard/reduction-request";
-import { markdownCursorOffsetsOf } from "../dashboard/live-block-editor-helpers";
+import type { PageLinkAnchor } from "@xmatrix/protocol";
 import {
-  pageDocBlockAt, pageDocBlocks, pageSchema,
+  pageDocBlockAt, pageDocBlocks, pageSchema, markdownToPageDocSources, pageDocToMarkdown, sourceRangeOfPassage,
 } from "@xmatrix/protocol/page-document";
 import { keymap } from "prosemirror-keymap";
 import type { Node as DocNode } from "prosemirror-model";
@@ -10,7 +11,7 @@ import { splitListItem } from "prosemirror-schema-list";
 import { type EditorState, Plugin, PluginKey, TextSelection, type Transaction } from "prosemirror-state";
 import { Decoration, DecorationSet, type EditorView } from "prosemirror-view";
 import {
-  absolutePositionToRelativePosition, defaultDeleteFilter, defaultProtectedNodes, redo, relativePositionToAbsolutePosition,
+  defaultDeleteFilter, defaultProtectedNodes, redo,
   undo, ySyncPluginKey, yUndoPlugin,
 } from "y-prosemirror";
 import type { Awareness } from "y-protocols/awareness";
@@ -378,19 +379,6 @@ export interface ReadCard { conversationId: string; blockId: string }
 export const discussionsKey = new PluginKey<{ discussions: Discussion[]; focused: string | null;
   read: ReadCard | null; decorations: DecorationSet }>("page-discussions");
 
-/** Where a Yjs relative position (as JSON) is in the editor's document now, or null where it is gone. */
-export function anchorPosition(state: EditorState, fragment: Y.XmlFragment, position: unknown): number | null {
-  const mapping = yMapping(state);
-  if (!mapping || !fragment.doc) return null;
-  try {
-    const at = relativePositionToAbsolutePosition(fragment.doc, fragment, Y.createRelativePositionFromJSON(position),
-      mapping as never);
-    return at === null || at > state.doc.content.size ? null : at;
-  } catch {
-    return null;
-  }
-}
-
 function discussionDecorations(state: EditorState, fragment: Y.XmlFragment, discussions: Discussion[],
   focused: string | null, read: ReadCard | null,
   openConversation: (conversationId: string) => void): DecorationSet {
@@ -510,12 +498,7 @@ export function selectionAnchor(state: EditorState, fragment: Y.XmlFragment): Di
   return empty ? null : rangeAnchor(state, fragment, from, to);
 }
 
-type DiscussionAnchor = {
-  quote: string;
-  from: unknown;
-  to: unknown;
-  range?: { start: number; end: number };
-};
+type DiscussionAnchor = PageLinkAnchor;
 
 /** The paragraph (or other text block) the caret is in, as a discussion anchor. */
 export function caretBlockAnchor(state: EditorState, fragment: Y.XmlFragment): DiscussionAnchor | null {
@@ -524,26 +507,18 @@ export function caretBlockAnchor(state: EditorState, fragment: Y.XmlFragment): D
   return rangeAnchor(state, fragment, $from.start(), $from.end());
 }
 
-/** `pos` as a Yjs relative position (as JSON), which stays on the same character through everyone's edits. */
-export function sharedPosition(state: EditorState, fragment: Y.XmlFragment, pos: number): unknown {
-  const mapping = yMapping(state);
-  return mapping ? Y.relativePositionToJSON(absolutePositionToRelativePosition(pos, fragment, mapping as never)) : null;
-}
-
-function rangeAnchor(state: EditorState, fragment: Y.XmlFragment, from: number, to: number): DiscussionAnchor | null {
+export function rangeAnchor(state: EditorState, fragment: Y.XmlFragment, from: number, to: number): DiscussionAnchor | null {
   const mapping = yMapping(state);
   if (!mapping) return null;
   const quote = state.doc.textBetween(from, to, " ", " ").trim();
   if (!quote) return null;
-  const mdOffsets = markdownCursorOffsetsOf(state.doc, from, to, to);
-  const bounds = mdOffsets.selectionEnd > mdOffsets.selectionStart
-    ? { start: mdOffsets.selectionStart, end: mdOffsets.selectionEnd }
-    : undefined;
-  const range = bounds && (editorQuoteRange(mdOffsets.markdown, quote, bounds) ?? bounds);
+  const source = markdownToPageDocSources(pageDocToMarkdown(state.doc));
+  const range = sourceRangeOfPassage(source, from, to);
   return {
+    passage: { kind: "tree", from, to },
     quote: quote.slice(0, 1000),
-    from: Y.relativePositionToJSON(absolutePositionToRelativePosition(from, fragment, mapping as never)),
-    to: Y.relativePositionToJSON(absolutePositionToRelativePosition(to, fragment, mapping as never)),
+    from: sharedPosition(state, fragment, from),
+    to: sharedPosition(state, fragment, to, true),
     ...(range ? { range } : {}),
   };
 }
