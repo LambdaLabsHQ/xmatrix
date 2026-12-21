@@ -91,7 +91,7 @@ function useSourceHighlights(
 
 export function useSourceComments(
   channelId: string | undefined, token: string | null, messages: ReadonlyMap<string, TimelineItem>,
-  base: Threads, ref: RefObject<HTMLElement | null>, contentRevision?: number,
+  base: Threads, ref: RefObject<HTMLElement | null>, contentRevision?: number | null,
 ) {
   const [generation, setGeneration] = useState(0);
   const refreshSourceComments = useCallback(() => setGeneration(n => n + 1), []);
