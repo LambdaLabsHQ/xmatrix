@@ -17,7 +17,10 @@ pinned for 50 holding every slot, and it was set back on 2026-11-16.
 
 Both databases share one origin. `scripts/production-hyperdrive-prepare.mjs`
 sets the primary connection limit to **10** and shard 1 to **5** (the provider
-minimum). Running preparation writes these values to the provider. The Hub
+minimum), and automatically targets PlanetScale's PgBouncer port **6432** while
+accepting direct `:5432` runtime URLs from `XMATRIX_POSTGRES_ORIGIN` (set
+`XMATRIX_POSTGRES_HYPERDRIVE_PORT=5432` only for an explicit emergency rollback).
+Running preparation writes these values to the provider. The Hub
 release's `verify-config` step checks the rendered bindings without changing
 the pools.
 
