@@ -102,3 +102,88 @@ export function documentPassageTransform(previous: string, next: string) {
     };
   };
 }
+
+/** A source-only rewrite can erase the only distinction between two equal
+ * occurrences. Without item evidence, neither alignment can be preferred. */
+export function ambiguousSplice(before: string, after: string, range: InlineCommentRange) {
+  if (before.length === after.length) return false;
+  const length = Math.min(before.length, after.length);
+  let prefix = 0;
+  let suffix = 0;
+  while (prefix < length && before[prefix] === after[prefix]) prefix++;
+  while (suffix < length && before.at(-1 - suffix) === after.at(-1 - suffix)) suffix++;
+  return prefix + suffix > length && range.start < prefix + Math.max(0, before.length - after.length)
+    && range.end > length - suffix;
+}
+
+/** A split, join or wrapper can replace a whole XmlText while retaining its
+ * content. Index inline runs in document order, without the container slots.
+ * Use UTF-16 offsets within runs, so marks and repeated text need no search. */
+function inlineContent(doc: DocNode) {
+  const runs: { pos: number; offset: number; size: number }[] = [];
+  const parts: string[] = [];
+  let offset = 0;
+  doc.descendants((node, pos) => {
+    if (!node.isInline) return true;
+    const content = node.text ?? "\uFFFC";
+    runs.push({ pos, offset, size: content.length });
+    offset += content.length;
+    parts.push(content);
+    return false;
+  });
+  function map(point: number, key: "pos" | "offset") {
+    let lo = 0;
+    let hi = runs.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      const run = runs[mid]!;
+      const index = point - run[key];
+      if (index < 0) hi = mid;
+      else if (index >= run.size) lo = mid + 1;
+      else return run[key === "pos" ? "offset" : "pos"] + index;
+    }
+    return -1;
+  }
+  return { text: parts.join(""), map };
+}
+
+/** A change in multiplicity can veto a transfer after both identity and
+ * container were lost. Counts supply no position. Never use a matching
+ * substring to choose the destination. */
+function lostCopy(before: string, after: string, value: string) {
+  if (before === after || !value || before.indexOf(value) === before.lastIndexOf(value)) return false;
+  const count = (text: string) => {
+    let occurrences = 0;
+    for (let i = text.indexOf(value); i >= 0; i = text.indexOf(value, i + 1)) occurrences++;
+    return occurrences;
+  };
+  const remaining = count(after);
+  return remaining > 0 && remaining < count(before);
+}
+
+/** Transfer only a retained run. The caller also verifies that the target
+ * was created by this revision, never a different surviving occurrence. */
+export function retainedInlinePassage(before: Source, after: Source) {
+  const old = inlineContent(before.doc);
+  const next = inlineContent(after.doc);
+  const move = createCommentTransform(old.text, next.text);
+  return (passage: TreePassage) => {
+    const start = old.map(passage.from, "pos");
+    const last = old.map(passage.to - 1, "pos");
+    if (start < 0 || last < start) return null;
+    const range = { start, end: last + 1 };
+    const original = old.text.slice(start, last + 1);
+    if (ambiguousSplice(old.text, next.text, range) || lostCopy(old.text, next.text, original)) {
+      return "ambiguous" as const;
+    }
+    const result = move(range);
+    if (!result.range || result.status !== "preserved") return null;
+    const { start: left, end: right } = result.range;
+    if (original !== next.text.slice(left, right)) return null;
+    const from = next.map(left, "offset");
+    const to = next.map(right - 1, "offset") + 1;
+    if (from < 0 || to <= from) return null;
+    const projected = sourceRangeOfPassage(after, from, to);
+    return projected && { range: projected, passage: { kind: "tree" as const, from, to } };
+  };
+}

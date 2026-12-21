@@ -588,3 +588,53 @@ integration("Flow and Memory keep the selected Yjs item across cold loads with i
     await f.close();
   }
 });
+
+integration("a section rewrite rebinds a retained suffix before storing each Flow and Memory revision", async () => {
+  const spaceId = "reparent-space";
+  const channelId = "reparent-flow";
+  const ctx = await openDocumentChannelFixture("doc_reparent", { spaceId, channelId });
+  const { env, ownerAuth, ownerId, f } = ctx;
+  const { openDocumentCrdt } = await import("@xmatrix/db");
+  const principal = { kind: "user", id: ownerId, label: "Owner" };
+  const quote = "选中句子保留。";
+  const initial = "前文。" + quote;
+  const blockId = "passage";
+  try {
+    const pages = new PostgresPageRepository(f.session);
+    await appendOwnerBlock(ctx, channelId, blockId, initial);
+    const actor = await messageMutationActor(env, ownerAuth, channelId);
+    const post = await commentClient(env, channelId, ownerAuth);
+    const thread = await post("", {
+      startBlockId: blockId, endBlockId: blockId,
+      startCharOffset: 3, endCharOffset: initial.length, quote, body: "on the suffix" }, 201);
+    const { page } = await pages.create({ requestId: randomUUID(), spaceId, principal, body: initial });
+    const key = { spaceId, principal, pageId: page.pageId };
+    await pages.createComment({ ...key, requestId: randomUUID(), body: "same",
+      anchor: { from: {}, to: {}, range: { start: 3, end: initial.length }, quote } });
+    let baseBody = initial;
+    let revision = page.headRevision;
+    for (const prefix of ["改写前文。\n\n", "改写前文。", "改写前文。\n\n> ", "改写前文。\n\n- ", "改写前文。\n\n## "]) {
+      const body = prefix + quote;
+      await channelMessageCommand(env, channelId, "edit-message", {
+        commandId: randomUUID(), messageId: blockId, channelId, body, baseBody,
+        principal: actor.principal, skipYjsSync: true,
+      });
+      await pages.edit({ ...key, requestId: randomUUID(), baseRevision: revision, body });
+      const load = await pages.read({ ...key, requestId: randomUUID(), loadDocument: true });
+      revision = load.page.headRevision;
+      const saved = (await post("")).find(item => item.id === thread.id);
+      const [memory] = (await pages.listComments({ ...key, requestId: randomUUID() })).comments;
+      const [flow] = await f.run(
+        "SELECT crdt_state FROM data.channel_document_blocks WHERE space_id=$1 AND channel_id=$2 AND block_id=$3",
+        [spaceId, channelId, blockId]);
+      for (const [passage, bytes] of [[saved.passage, flow.crdt_state], [memory.anchor.passage, load.crdtState]]) {
+        assert.equal(passage.kind, "tree", body);
+        const position = openDocumentCrdt(body, bytes).locate(passage.relative);
+        assert.deepEqual(position?.range, { start: prefix.length, end: body.length }, body);
+      }
+      baseBody = body;
+    }
+  } finally {
+    await f.close();
+  }
+});

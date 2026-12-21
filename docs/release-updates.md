@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Keep discussions when a paragraph changes shape
+
+Flow and Memory keep a discussion on its original text when a paragraph splits, joins another paragraph, or becomes a heading, quote or list item. A deleted occurrence cannot borrow the position of a surviving copy.
+
+Ship Hub. No migration is needed. Verify that a discussion on an unchanged sentence after a rewritten introduction survives a section save and a fresh read. Recover with a CI-validated Hub revert.
+
 ## Unreleased — Keep discussions on the selected occurrence after reopening
 
 Flow and Memory remember which occurrence you selected through edits and reformatting. Removing the selection keeps the discussion without highlighting another copy. Embedded comments keep their original Page access checks.

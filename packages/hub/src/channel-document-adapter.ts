@@ -1516,7 +1516,8 @@ export function planDocumentCommentMoves(
     const oldRange = { start: payload.charStart, end: payload.charEnd };
     const relative = payload.passage?.kind === "tree" ? payload.passage.relative
       : !payload.passage && !tail ? sameDocument?.pinPrevious?.(oldRange)?.relative : undefined;
-    const located = relative && relative.epoch === sameDocument?.epoch ? sameDocument.locate(relative) : undefined;
+    const located = relative && relative.epoch === sameDocument?.epoch
+      ? (sameDocument.locatePrevious ?? sameDocument.locate)(relative) : undefined;
     const live = operations?.get(chunkId);
     const operation = !tail && live?.length && payload.charStart < payload.charEnd
       ? sameDocument?.operationRange?.(oldRange) : undefined;
@@ -1524,7 +1525,7 @@ export function planDocumentCommentMoves(
       start = next.start + operation.start;
       end = next.start + operation.end;
       touched = true;
-    } else if (operation === null) {
+    } else if (operation === null || located === "ambiguous") {
       end = start;
     } else if (!tail && next && located && (start !== end || live?.length)) {
       start = next.start + located.range.start;
