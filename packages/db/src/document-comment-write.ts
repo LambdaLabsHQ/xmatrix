@@ -1,19 +1,18 @@
 import { reanchorSourceSpansInTx } from "./document-source-spans.js";
 import type { DatabaseTransaction } from "./contracts.js";
-import { passageTransition, type DocumentCrdt, type TreeEdit } from "./document-crdt.js";
+import { passageTransition, type DocumentCrdt } from "./document-crdt.js";
 import { lockFlowCommentAnchorsInTx, moveFlowCommentAnchorInTx } from "./document-comment-control.js";
 
 /** Block edits from live sockets and legacy message writers use the same
  * transactional CRDT and carrier locks as range transactions. */
 export async function commitFlowBlockInTx(tx: DatabaseTransaction, input: {
   spaceId: string; channelId: string; blockId: string; now: string;
-  document: DocumentCrdt; previousBody: string; nextBody: string; edits?: readonly TreeEdit[];
+  document: DocumentCrdt; previousBody: string; nextBody: string;
 }) {
-  const { previousBody, nextBody, blockId, edits } = input;
-  const { document } = input;
+  const { nextBody, blockId } = input;
   const entries = await lockFlowCommentAnchorsInTx(tx, { ...input, blockIds: [blockId] });
-  const project = passageTransition({ previousBody, nextBody, document, exact: Boolean(edits?.length) });
-  let changed = await reanchorSourceSpansInTx(tx, { ...input, exact: Boolean(edits?.length) }) > 0;
+  const project = passageTransition(input);
+  let changed = await reanchorSourceSpansInTx(tx, input) > 0;
   for (const { id, version, payload } of entries) {
     if (payload.passage?.kind === "detached" || payload.charStart === payload.charEnd || payload.endChunkId) continue;
     const range = { start: payload.charStart, end: payload.charEnd };

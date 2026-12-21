@@ -1,9 +1,9 @@
 import { PAGE_DOCUMENT_FRAGMENT, reanchorCommentSpan, type InlineCommentRange, type PageLinkAnchor } from "@xmatrix/protocol";
 import {
-  ambiguousSplice, documentPassageTransform, editorOperationTransform, markdownToPageDocSources,
-  pageSchema, passageOfSourceRange, retainedInlinePassage, sourceRangeOfPassage, type TreePassage,
+  documentPassageTransform, editorOperationTransform, markdownToPageDocSources,
+  pageSchema, passageOfSourceRange, sourceRangeOfPassage, type TreePassage,
 } from "@xmatrix/protocol/page-document";
-import { absolutePositionToRelativePosition, initProseMirrorDoc, relativePositionToAbsolutePosition, updateYFragment } from "y-prosemirror";
+import { absolutePositionToRelativePosition, initProseMirrorDoc, relativePositionToAbsolutePosition, prosemirrorToYXmlFragment } from "y-prosemirror";
 import * as Y from "yjs";
 import { MessageAuthorityError } from "./message-authority-error.js";
 
@@ -41,19 +41,13 @@ function applyStructure(root: Y.XmlFragment, next: Source, changes: StructureEdi
     if (parent?.get(index) instanceof Y.XmlElement) parent.delete(index, 1);
   }
   if (!changes.added.length) return;
-  const target = new Y.Doc().getXmlFragment(PAGE_DOCUMENT_FRAGMENT);
-  writeTree(target, next.doc);
+  const target = prosemirrorToYXmlFragment(next.doc, new Y.Doc().getXmlFragment(PAGE_DOCUMENT_FRAGMENT));
   for (const path of changes.added.slice().sort(pathOrder)) {
     const parent = parentAt(root, path);
     const index = path.at(-1)!;
     const node = parentAt(target, path)?.get(index);
     if (parent && index <= parent.length && node instanceof Y.XmlElement) parent.insert(index, [node.clone()]);
   }
-}
-
-function writeTree(fragment: Y.XmlFragment, target: Source["doc"]) {
-  const doc = fragment.doc!;
-  doc.transact(() => updateYFragment(doc, fragment, target, { mapping: new Map(), isOMark: new Map() }));
 }
 
 /** Only server-owned bytes ever enter this document. The raw Markdown is the
@@ -63,10 +57,8 @@ export interface DocumentCrdt {
   source: Source;
   epoch: string;
   locate(relative: Bound): { range: InlineCommentRange; passage: TreePassage } | null;
-  locatePrevious?(relative: Bound): ReturnType<DocumentCrdt["locate"]> | "ambiguous";
+  move?: (range: InlineCommentRange, saved?: PageLinkAnchor["passage"]) => ReturnType<DocumentCrdt["locate"]> | undefined;
   bind(passage: TreePassage): TreePassage;
-  operationRange?: ReturnType<typeof editorOperationTransform>;
-  pinPrevious?(range: InlineCommentRange): TreePassage | undefined;
   pin(range: InlineCommentRange): TreePassage | undefined;
   encode(): Uint8Array;
   advance(next: string, edits?: readonly TreeEdit[]): DocumentCrdt;
@@ -80,7 +72,7 @@ export function openDocumentCrdt(markdown: string, state?: Uint8Array | null): D
   const meta = doc.getMap<string>("document");
   if (!meta.has("epoch")) {
     meta.set("epoch", crypto.randomUUID());
-    writeTree(fragment, source.doc);
+    prosemirrorToYXmlFragment(source.doc, fragment);
   }
   const epoch = meta.get("epoch")!;
   const tree = initProseMirrorDoc(fragment, pageSchema);
@@ -108,8 +100,7 @@ export function openDocumentCrdt(markdown: string, state?: Uint8Array | null): D
     const absolute = (p: unknown) => relativePositionToAbsolutePosition(
       doc, fragment, Y.createRelativePositionFromJSON(p), tree.mapping,
     );
-    const from = absolute(relative.from);
-    const to = absolute(relative.to);
+    const from = absolute(relative.from), to = absolute(relative.to);
     if (from === null || to === null || from >= to) return null;
     const range = sourceRangeOfPassage(source, from, to);
     return range && { range, passage: { kind: "tree" as const, from, to, relative } };
@@ -125,8 +116,7 @@ export function openDocumentCrdt(markdown: string, state?: Uint8Array | null): D
      * reconciliation then applies marks, changed node types and block splits. */
     advance(next: string, edits: readonly TreeEdit[] = []) {
       const target = markdownToPageDocSources(next);
-      // Pre-upgrade annotations are bound against the unmodified tree. Decode
-      // it lazily only when a comment still lacks persistent endpoints.
+      // Bind legacy ranges lazily against the original revision.
       const original = state?.length ? state : Y.encodeStateAsUpdate(doc);
       let prior: DocumentCrdt | undefined;
       const text = edits.filter((edit): edit is TextEdit => "from" in edit);
@@ -146,30 +136,35 @@ export function openDocumentCrdt(markdown: string, state?: Uint8Array | null): D
           removed: structural.flatMap(edit => edit.removed), added: structural.flatMap(edit => edit.added),
         });
       });
-      writeTree(fragment, target.doc);
+      prosemirrorToYXmlFragment(target.doc, fragment);
       const result = openDocumentCrdt(next, Y.encodeStateAsUpdate(doc));
-      if (text.length === edits.length) result.operationRange = editorOperationTransform(source, target, text);
+      const replay = text.length === edits.length && editorOperationTransform(source, target, text);
       const previous = () => prior ??= openDocumentCrdt(markdown, original);
-      result.pinPrevious = range => previous().pin(range);
-      let transfer: ReturnType<typeof retainedInlinePassage> | undefined;
-      result.locatePrevious = relative => {
-        const current = result.locate(relative);
-        // Relative positions can resolve beside a tombstone. Re-bind both
-        // ends to distinguish surviving items from their former neighbours.
-        if (current) {
-          const endpoints = result.bind(current.passage).relative!;
-          if (sameEndpoint(relative.from, endpoints.from) && sameEndpoint(relative.to, endpoints.to)) return current;
+      let project: ReturnType<typeof documentPassageTransform> | undefined;
+      result.move = (range, saved) => {
+        if (range.end <= range.start || saved?.kind === "detached") return null;
+        if (replay) {
+          const moved = replay(range);
+          if (moved === null) return null;
+          const passage = moved && result.pin(moved);
+          if (moved && passage) return { range: moved, passage };
         }
-        const old = previous().locate(relative);
-        if (!old) return current;
-        transfer ??= retainedInlinePassage(source, target);
-        const moved = transfer(old.passage);
-        if (moved === "ambiguous") return moved;
-        if (!moved) return current;
+        // A snapshot reconciliation may reuse items by child index even
+        // when their original content was deleted. Only operations prove
+        // survival. All snapshot writers must project the previous range.
+        if (edits.length) {
+          const relative = saved?.relative ?? previous().pin(range)?.relative;
+          const live = relative && result.locate(relative);
+          if (live) {
+            const endpoints = result.bind(live.passage).relative!;
+            if (sameEndpoint(relative.from, endpoints.from) && sameEndpoint(relative.to, endpoints.to)) return live;
+          }
+        }
+        project ??= documentPassageTransform(source, target);
+        const moved = project(range, saved);
+        if (!moved) return moved;
         const passage = result.bind(moved.passage);
-        // A surviving sibling already has an identity in the original tree.
-        // Never adopt it when the selected occurrence itself was removed.
-        if (!passage.relative || previous().locate(passage.relative)) return current;
+        if (edits.length && (!moved.preserved || previous().locate(passage.relative!))) return null;
         return { range: moved.range, passage };
       };
       return result;
@@ -258,63 +253,30 @@ export function sourceEdits(document: DocumentCrdt, nextMarkdown: string,
       if (added.length) edits.push({ removed: [], added });
       continue;
     }
-    const edit = textEdit(document, from, to, insert);
-    if (edit) edits.push(edit);
+    if (insert.includes("\n")) continue;
+    const { sources, ends } = document.source;
+    const left = sources.indexOf(from), right = ends.lastIndexOf(to) + 1;
+    const pos = left < 0 ? right : left;
+    if (from === to && pos > 0) edits.push({ from: pos, to: pos, insert });
+    else if (left >= 0 && right > left) edits.push({ from: left, to: right, insert });
   }
   return edits;
 }
 
-function textEdit(document: DocumentCrdt, start: number, end: number, insert: string): TextEdit | undefined {
-  if (start === end && insert && !insert.includes("\n")) {
-    const at = document.source.sources.indexOf(start);
-    const pos = at < 0 ? document.source.ends.lastIndexOf(start) + 1 : at;
-    if (pos > 0) return { from: pos, to: pos, insert };
-  }
-  const selected = passageOfSourceRange(document.source, { start, end });
-  if (!selected) return undefined;
-  const { from, to } = selected;
-  const bounds = sourceRangeOfPassage(document.source, from, to);
-  return bounds?.start === start && bounds.end === end && !insert.includes("\n")
-    ? { from, to, insert } : undefined;
-}
-
 export type RevisionChange = {
-  previousBody: string; nextBody: string; document?: DocumentCrdt; exact?: boolean;
+  previousBody: string; nextBody: string; document?: DocumentCrdt;
 };
 
-/** A surviving item owns its location. A collapsed pair cannot authorize a
- * quote match. Only an explicit replacement can carry an edited selection. */
-export function passageTransition({ previousBody, nextBody, document, exact }: RevisionChange) {
-  let projection: ReturnType<typeof documentPassageTransform> | undefined;
+export function passageTransition({ previousBody, nextBody, document }: RevisionChange) {
+  const move = document?.move ?? documentPassageTransform(previousBody, nextBody);
   return (range: InlineCommentRange, saved?: PageLinkAnchor["passage"]) => {
     if (saved?.kind === "detached" || range.end <= range.start) return null;
-    const operation = document?.operationRange?.(range);
-    if (operation === null) return null;
-    if (operation && document) {
-      const passage = document.pin(operation);
-      if (passage) return { range: operation, passage,
-        text: document.source.doc.textBetween(passage.from, passage.to, " ", " ").trim() };
-    }
-    if (!exact && ambiguousSplice(previousBody, nextBody, range)) return null;
-    const relative = saved?.relative?.epoch === document?.epoch && saved?.relative
-      ? saved.relative : document?.pinPrevious?.(range)?.relative;
-    if (relative && document?.epoch === relative.epoch) {
-      const current = (document.locatePrevious ?? document.locate)(relative);
-      if (current === "ambiguous") return null;
-      if (current) {
-        const { from, to } = current.passage;
-        return { ...current, text: document.source.doc.textBetween(from, to, " ", " ").trim() };
-      }
-      if (exact) return null;
-    }
-    projection ??= documentPassageTransform(previousBody, nextBody);
-    const mapped = projection(range, saved);
-    if (mapped) {
-      if (relative && document?.epoch === relative.epoch && mapped.preserved) return null;
-      return { ...mapped, passage: document?.bind(mapped.passage) ?? mapped.passage };
-    }
-    if (mapped === null || saved) return null;
-    // Older CLI selections sometimes include delimiters with no tree slot.
+    const result = move(range, saved);
+    if (result) return { ...result, text: document
+      ? document.source.doc.textBetween(result.passage.from, result.passage.to, " ", " ").trim()
+      : nextBody.slice(result.range.start, result.range.end) };
+    if (result === null || saved) return null;
+    // Legacy CLI ranges may include delimiters without a tree position.
     const moved = reanchorCommentSpan({ previousBody, nextBody, range });
     return moved.range ? { range: moved.range, passage: document?.pin(moved.range), text: moved.quote } : null;
   };

@@ -2,7 +2,7 @@ import { passageTransition, type DocumentCrdt } from "./document-crdt.js";
 import type { QueryResultRow } from "pg";
 import {
   CHANNEL_DOCUMENT_COMMENT_NAMESPACE,
-  parseChannelDocumentCommentPayload, reanchorCommentSpan,
+  parseChannelDocumentCommentPayload, createCommentTransform,
 } from "@xmatrix/protocol";
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import { databaseRequestContext } from "./context.js";
@@ -17,45 +17,16 @@ import { PostgresSpacePlacementDirectory } from "./placement.js";
 const MAX_INLINE_COMMENT_CANDIDATES = 200;
 const MAX_DOC_COMMENT_ANNOTATIONS = 200;
 
-export interface InlineCommentCandidate {
-  readonly messageId: string;
-  readonly channelId: string;
-  readonly sequence: number;
-  readonly entityVersion: number;
-  readonly position?: string;
-  readonly parentMessageId?: string;
-  readonly sentAt: string;
-  readonly editedAt: string | null;
-  readonly movedAt?: string | null;
-  readonly recalledAt: string | null;
-  readonly deletedAt: string | null;
-  readonly senderKind: string;
-  readonly senderId: string;
-  readonly messageKind: string;
-  readonly reactions: unknown[];
-  readonly annotations: unknown[];
-  readonly attachments: unknown[];
-  readonly payloadBundleBase64: string;
-  readonly bodyHash: string | null;
-  readonly senderSnapshotDigest: string | null;
-  readonly recordDigest: string | null;
-  readonly codecId: string | null;
-  readonly payloadSchemaVersion: number | null;
-  readonly fieldPresenceBase64: string | null;
-  readonly recordEncodedBytes: number | null;
-  readonly searchRankSeq: string | number | null;
-}
+export type InlineCommentCandidate = ReturnType<typeof mapCandidate>;
 
 function isoString(value: Date | string): string {
   return (value instanceof Date ? value : new Date(value)).toISOString();
 }
 
-function isoNullable(value: Date | string | null): string | null {
-  return value === null ? null : isoString(value);
-}
-
-function mapCandidate(row: MessageRow): InlineCommentCandidate {
-  return serializeMessageRow(row, isoNullable) as unknown as InlineCommentCandidate;
+function mapCandidate(row: MessageRow) {
+  // The scan excludes rows without a stored payload.
+  return { ...serializeMessageRow(row, date => date === null ? null : isoString(date)),
+    messageId: row.message_id, entityVersion: Number(row.entity_version), payloadBundleBase64: row.payload_bundle_base64! };
 }
 
 async function runInPlacedSpaceTransaction<T>(
@@ -239,7 +210,6 @@ interface DocCommentAnnotationRow extends QueryResultRow {
 
 export interface ReanchorDocumentCommentAnnotationsInput {
   readonly document?: DocumentCrdt;
-  readonly exact?: boolean;
   readonly spaceId: string;
   readonly channelId: string;
   readonly messageId: string;
@@ -274,6 +244,7 @@ export async function reanchorDocumentCommentAnnotationsInTx(
     readonly updatedAt: string;
   }>();
   const project = passageTransition(input);
+  const raw = createCommentTransform(input.previousBody, input.nextBody);
   for (const row of rows) {
     const parsed = parseChannelDocumentCommentPayload(row.payload_json);
     if (!parsed || parsed.status === "resolved" || parsed.charEnd === parsed.charStart || parsed.passage?.kind === "detached") continue;
@@ -281,7 +252,7 @@ export async function reanchorDocumentCommentAnnotationsInTx(
     // Legacy annotation excerpts include surrounding Markdown and use the
     // inline-comment quote encoding. Keep delimiters when both projections
     // describe the same editor interval.
-    const legacy = reanchorCommentSpan({ previousBody: input.previousBody, nextBody: input.nextBody, range });
+    const legacy = raw(range);
     const moved = input.document ? project(range, row.payload_json.passage as typeof parsed.passage)
       : legacy.range ? { range: legacy.range, passage: undefined } : null;
     const syntax = legacy.range && input.document?.pin(legacy.range);

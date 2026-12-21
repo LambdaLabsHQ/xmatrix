@@ -1385,7 +1385,7 @@ export class PostgresPageDocumentRepository extends PostgresPageRepositoryCore {
       });
       if (headBody !== null && headBody !== text) {
         const change = { spaceId, pageId, previousBody: headBody, nextBody: text, document,
-          exact: Boolean(edits?.length), previousRevision: head, revision, now };
+          previousRevision: head, revision, now };
         reanchoredCommentCount = await reanchorPageCommentsInTx(tx, change)
           + await reanchorSourceSpansInTx(tx, change);
       }
