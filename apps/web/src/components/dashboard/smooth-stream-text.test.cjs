@@ -144,6 +144,41 @@ test("reconcileSmoothStreamTarget drains monotonically across streaming -> persi
   assert.equal(reconcileSmoothStreamTarget(midDrain, "Hello world, done.", true, true), null);
 });
 
+test("non-prefix rewrite to shorter text never blanks the first frame (both streaming and persisted)", () => {
+  // Synthetic case: end_call JSON with 105 unrevealed chars replaced by a 3-char goodbye.
+  const rawJson = JSON.stringify({
+    voiceAction: {
+      kind: "end_call",
+      callId: "11111111-1111-4111-8111-111111111111",
+      handoffId: "22222222-2222-4222-8222-222222222222",
+    },
+    goodbye: "拜拜！",
+  });
+  const reveal = { target: rawJson, shown: rawJson.length - 105 };
+  assert.ok(reveal.shown > 0);
+
+  // While still active, retargeting to shorter non-prefix text paints the full 3 chars instead of "".
+  const activeRewrite = retargetStreamReveal(reveal, "拜拜！");
+  assert.equal(activeRewrite.target.slice(0, activeRewrite.shown), "拜拜！");
+
+  // On persist (`active = false`), a non-prefix rewrite returns null so authoritative text paints immediately.
+  assert.equal(reconcileSmoothStreamTarget(reveal, "拜拜！", false, false), null);
+
+  // Ordinary long Chinese draft rewritten shorter mid-stream also never collapses to "".
+  const longChinese = "这是一段正在流式输出的长中文回复内容，包含很多尚未逐字展示完的后续说明文字。".repeat(4);
+  const midChinese = { target: longChinese, shown: 18 };
+  const shortChinese = "简短改写结果";
+  const retargeted = retargetStreamReveal(midChinese, shortChinese);
+  assert.equal(retargeted.target.slice(0, retargeted.shown), shortChinese);
+  assert.equal(reconcileSmoothStreamTarget(midChinese, shortChinese, false, false), null);
+
+  // Mid-stream rewrite that is still longer than `shown` keeps at least `shown` visible immediately.
+  const mediumChinese = "改写后的中等长度中文回复正文，仍然比之前已展示的字数稍长一些。";
+  const mediumRetargeted = retargetStreamReveal(midChinese, mediumChinese);
+  assert.equal(mediumRetargeted.shown, 18);
+  assert.equal(mediumRetargeted.target.slice(0, mediumRetargeted.shown), mediumChinese.slice(0, 18));
+});
+
 test("a phone streaming a reply advances the reveal at most 10 times a second", (t) => {
   const { scheduleRevealStep } = require("./smooth-stream-text.ts");
   t.mock.timers.enable({ apis: ["setTimeout"] });

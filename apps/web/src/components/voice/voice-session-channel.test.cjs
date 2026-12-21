@@ -842,6 +842,51 @@ test("structured voiceAction hangs up ONLY when both callId and handoffId match,
   }
 });
 
+test("steered handoff does not settle on an earlier handoff's reply while running and hangs up on its own end_call", async () => {
+  const receipts = new Map();
+  const { bridge, replies } = createBridgeHarness({
+    callId: "call-hangup-steered",
+    fetchHandoffReceipt: async (_ch, sourceId) => receipts.get(sourceId) ?? null,
+  });
+
+  try {
+    const h1 = await bridge.delegateTask("拜拜", undefined, { itemId: "item-1" });
+    const h2 = await bridge.delegateTask("拜拜", undefined, { itemId: "item-2" });
+    const h3 = await bridge.delegateTask("这就挂断了", undefined, { itemId: "item-3" });
+    assert.equal(h1.dispatched && h2.dispatched && h3.dispatched, true);
+
+    // Even if an older Hub or stale payload attaches h1's voiceAction while still running,
+    // h3 must stay pending and NOT settle with shouldEndCall=false.
+    bridge.handleLiveEvent(channelMessageEvent({ id: "reply-h1", author: "antigravity", kind: "agent", body: "好的，拜拜！有需要随时叫我。" }));
+    receipts.set(h3.handoffId, {
+      executionState: "running",
+      finalReplyMessageId: "reply-h1",
+      voiceAction: { kind: "end_call", callId: "call-hangup-steered", handoffId: h1.handoffId },
+    });
+    bridge.handleLiveEvent(invocationsChanged());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(replies.length, 0, "must not settle h3 on h1's voiceAction while running");
+    assert.notEqual(bridge.getHandoffs().find((h) => h.handoffId === h3.handoffId)?.status, "completed");
+
+    // Once h3's matching end_call lands, it settles and triggers auto-hangup.
+    bridge.handleLiveEvent(channelMessageEvent({ id: "reply-h3", author: "antigravity", kind: "agent", body: "好的，拜拜！" }));
+    receipts.set(h3.handoffId, {
+      executionState: "running",
+      finalReplyMessageId: "reply-h3",
+      voiceAction: { kind: "end_call", callId: "call-hangup-steered", handoffId: h3.handoffId },
+    });
+    bridge.handleLiveEvent(invocationsChanged());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(replies.length, 1);
+    assert.equal(replies[0].handoffId, h3.handoffId);
+    assert.equal(replies[0].messageId, "reply-h3");
+    assert.equal(replies[0].shouldEndCall, true);
+    assert.equal(replies[0].spokenText, "好的，拜拜！");
+  } finally {
+    bridge.dispose();
+  }
+});
+
 test("handoff-only Voice Block seals using the handoff intent as its summary when no user transcript arrived", async () => {
   const { bridge, patched } = createBridgeHarness({
     callId: "call-intent-fallback",

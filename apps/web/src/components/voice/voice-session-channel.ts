@@ -1331,6 +1331,14 @@ export class VoiceSessionChannelBridge {
       if (!message) return false;
 
       const voiceAction = parseVoiceFinalReplyAction(receipt.voiceAction);
+      // Defense in depth: while the execution is still running, a final reply
+      // whose voiceAction explicitly names an earlier/different handoff must
+      // never prematurely settle this handoff or discard its upcoming reply.
+      const executionStillActive =
+        receipt.executionState === "accepted" || receipt.executionState === "running";
+      if (executionStillActive && voiceAction && voiceAction.handoffId !== taskMessageId) {
+        return false;
+      }
       const shouldEndCall = Boolean(
         voiceAction
         && voiceAction.kind === "end_call"

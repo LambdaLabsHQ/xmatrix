@@ -197,3 +197,42 @@ test("auto-hangup controller enforces maxWaitMs hard bound even if output audio 
   t.mock.timers.tick(100);
   assert.equal(state.hangupCount, 1);
 });
+
+test("auto-hangup controller cancels when reply signal aborts (new handoff) and respects replyReceivedAt barge-in before speechSentAt", (t) => {
+  const { ctrl, state } = createMockHangupHarness(t);
+
+  // 1. User barges in between receipt arrival (`replyReceivedAt`) and later `speechSentAt`.
+  const replyReceivedAt = Date.now();
+  t.mock.timers.tick(150);
+  ctrl.recordUserSpeechStarted();
+  t.mock.timers.tick(250);
+  const speechSentAt = Date.now();
+  assert.equal(
+    ctrl.arm({ expectSpeech: true, replyReceivedAt, speechSentAt }),
+    false,
+    "barge-in between replyReceivedAt and speechSentAt must block arming",
+  );
+  t.mock.timers.tick(VOICE_HANGUP_MAX_WAIT_MS);
+  assert.equal(state.hangupCount, 0);
+
+  // 2. Already-aborted signal refuses arming; aborting signal after arming cancels hangup without speech_started.
+  const aborted = new AbortController();
+  aborted.abort();
+  assert.equal(ctrl.arm({ expectSpeech: false, signal: aborted.signal }), false);
+
+  const live = new AbortController();
+  assert.equal(ctrl.arm({ expectSpeech: true, signal: live.signal }), true);
+  assert.equal(ctrl.isArmed(), true);
+
+  // Delayed user transcript within grace still does not self-cancel.
+  t.mock.timers.tick(400);
+  ctrl.recordUserTranscript();
+  assert.equal(ctrl.isArmed(), true);
+
+  // New handoff aborts the old reply's signal -> hangup cancels immediately.
+  live.abort();
+  assert.equal(ctrl.isArmed(), false);
+  assert.deepEqual(state.cancelled, ["signal_aborted"]);
+  t.mock.timers.tick(VOICE_HANGUP_MAX_WAIT_MS);
+  assert.equal(state.hangupCount, 0, "aborted reply must never hang up after a new handoff");
+});

@@ -1,8 +1,9 @@
 import {
   isVoiceHandoffId, parseMessageInteraction, parseVoiceAction, parseVoiceHandoff, plainRecord,
-  VOICE_HANDOFF_KEY, isVoiceTranscriptBlock, voiceBlockOf, voiceHandoffOf,
+  projectStreamingVoiceFinalBody, VOICE_HANDOFF_KEY, isVoiceTranscriptBlock, voiceBlockOf, voiceHandoffOf,
   type ChannelMessage, type VoiceHandoff,
 } from "@xmatrix/protocol";
+import { MessageAuthorityError } from "@xmatrix/db";
 
 /** An explicit human handoff may launch an Agent. It is never a hidden document edit, connector
  * command, actor override or attachment upload. All ids are data, never authority. */
@@ -67,10 +68,11 @@ export function voiceTurnInstructions(message: ChannelMessage): string | undefin
   ].join("\n");
 }
 
-/** Decode only a complete structured final, never a substring, example or markdown fence.
+/** Decode only a complete structured final with unique keys, never a substring, example or markdown fence.
  * The execution query additionally binds the action to the actual source, Run and body hash. */
 export function voiceFinal(body: string, executionId: unknown) {
   if (!executionId || body.length > 600 || !body.trimStart().startsWith("{")) return;
+  if (projectStreamingVoiceFinalBody(body).kind !== "goodbye") return;
   let parsed: Record<string, unknown> | undefined;
   try { parsed = plainRecord(JSON.parse(body)); } catch { return; }
   if (!parsed || Object.keys(parsed).length !== 2 || typeof parsed.goodbye !== "string") return;
@@ -78,4 +80,40 @@ export function voiceFinal(body: string, executionId: unknown) {
   const goodbye = parsed.goodbye.trim();
   if (!voiceAction || !goodbye || goodbye.length > 80 || /[\p{C}@＠[\]⟦⟧]/u.test(goodbye)) return;
   return { voiceAction, goodbye };
+}
+
+function isDefinitiveVoiceSourceRejection(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const record = error as { status?: unknown; retryable?: unknown };
+  if (record.retryable === true) return false;
+  return typeof record.status === "number" && record.status >= 400 && record.status < 500
+    && record.status !== 408 && record.status !== 429;
+}
+
+/** Verifies a structured voice final against its persisted handoff source.
+ * Definitive missing/forbidden/recalled rejections or call mismatches fall back
+ * to ordinary prose (no action), while transient read failures fail closed with
+ * a retryable 503 so raw control JSON is never committed as a final reply. */
+export async function resolveVoiceFinalWithSource(
+  body: string,
+  executionId: unknown,
+  principalKind: string,
+  readSource: (blockId: string) => Promise<Pick<VoiceSource, "metadata">>,
+) {
+  const final = voiceFinal(body, executionId);
+  if (!final || principalKind !== "agent") return undefined;
+  let source: Pick<VoiceSource, "metadata">;
+  try {
+    source = await readSource(final.voiceAction.handoffId);
+  } catch (error) {
+    if (isDefinitiveVoiceSourceRejection(error)) return undefined;
+    throw new MessageAuthorityError(
+      "voice_source_unavailable",
+      503,
+      "Temporarily unable to verify voice handoff source",
+      true,
+    );
+  }
+  if (voiceHandoffOf(source.metadata)?.callId === final.voiceAction.callId) return final;
+  return undefined;
 }

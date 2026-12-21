@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { callerMessageMetadata, isDocumentBlockRecord, voiceHandoffOf, activityMessageKind } from "@xmatrix/protocol";
-import { voiceFinal, voiceRequest, voiceHandoffMetadata } from "../src/voice-handoff.ts";
+import { resolveVoiceFinalWithSource, voiceFinal, voiceRequest, voiceHandoffMetadata } from "../src/voice-handoff.ts";
 import { renderAgentTurnMessage } from "../src/agent-turn-message.ts";
 import { renderLaunchContext } from "../src/agent-launch-context.ts";
 import { agentChannelMessageDeliveryIntent, agentChannelMessageMaySteer, shouldResolveDefaultWorkTarget }
@@ -78,14 +78,52 @@ test("handoff input cannot confer authority, hide an edit, or include arbitrary 
   assert.equal(await voiceHandoffMetadata(crossView, "u", anchored, async () => false), undefined);
 });
 
-test("only an exact structured goodbye can carry a call action", () => {
+test("only an exact structured goodbye with unique keys can carry a call action", () => {
   const voiceAction = { kind: "end_call", callId, handoffId };
   const farewell = { goodbye: "拜拜！", voiceAction };
   const raw = JSON.stringify(farewell);
   assert.deepEqual(voiceFinal(raw, "execution"), farewell);
   assert.equal(voiceFinal(raw, undefined), undefined);
+  const dupGoodbye = `{"voiceAction":${JSON.stringify(voiceAction)},"goodbye":"第一句","goodbye":"第二句"}`;
+  const dupAction = `{"voiceAction":${JSON.stringify(voiceAction)},"voiceAction":${JSON.stringify(voiceAction)},"goodbye":"拜拜！"}`;
   for (const value of ["拜拜！[[end_call]]", "Example: " + raw, "```json\n" + raw + "\n```",
-    JSON.stringify({ ...farewell, goodbye: "" }), JSON.stringify({ ...farewell, extra: "x" })]) {
+    JSON.stringify({ ...farewell, goodbye: "" }), JSON.stringify({ ...farewell, extra: "x" }),
+    dupGoodbye, dupAction]) {
     assert.equal(voiceFinal(value, "execution"), undefined);
   }
+});
+
+test("resolveVoiceFinalWithSource fails closed on transient read errors while rejecting wrong calls and missing sources", async () => {
+  const voiceAction = { kind: "end_call", callId, handoffId };
+  const raw = JSON.stringify({ goodbye: "拜拜！", voiceAction });
+  const matched = await resolveVoiceFinalWithSource(raw, "execution", "agent", async () => ({
+    metadata: { xmatrixVoiceHandoff: { callId, voiceBlockId: "transcript" } },
+  }));
+  assert.deepEqual(matched, { goodbye: "拜拜！", voiceAction });
+
+  // Wrong callId never triggers voiceAction.
+  assert.equal(await resolveVoiceFinalWithSource(raw, "execution", "agent", async () => ({
+    metadata: { xmatrixVoiceHandoff: { callId: "other-call", voiceBlockId: "transcript" } },
+  })), undefined);
+
+  // Definitive 404/403/409 source rejections return undefined instead of throwing 503.
+  for (const status of [403, 404, 409]) {
+    assert.equal(await resolveVoiceFinalWithSource(raw, "execution", "agent", async () => {
+      throw Object.assign(new Error("missing"), { status });
+    }), undefined);
+  }
+
+  // Transient DB timeout / 5xx must fail closed with retryable 503 so raw JSON is never committed as a final reply.
+  await assert.rejects(
+    resolveVoiceFinalWithSource(raw, "execution", "agent", async () => {
+      throw new Error("statement timeout");
+    }),
+    (err) => err?.status === 503 && err?.code === "voice_source_unavailable" && err?.retryable === true,
+  );
+  await assert.rejects(
+    resolveVoiceFinalWithSource(raw, "execution", "agent", async () => {
+      throw Object.assign(new Error("timeout"), { status: 408 });
+    }),
+    (err) => err?.status === 503 && err?.code === "voice_source_unavailable" && err?.retryable === true,
+  );
 });
