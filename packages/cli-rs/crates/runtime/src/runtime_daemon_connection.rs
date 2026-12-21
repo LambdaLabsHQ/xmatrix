@@ -350,10 +350,14 @@ async fn execute_leased_harness_action(
             }
         }
     };
-    if let Some(inventory) = result.inventory.clone()
-        && let Err(error) = relay.report_harness_inventory(inventory)
+    if let Some(inventory) = result.inventory.clone() {
+        if let Err(error) = relay.report_harness_inventory(inventory) {
+            eprintln!("Harness inventory report deferred: {error}");
+        }
+    } else if let Some(item) = result.item.clone()
+        && let Err(error) = relay.record_harness_inventory_item(item)
     {
-        eprintln!("Harness inventory report deferred: {error}");
+        eprintln!("Harness inventory cache update skipped: {error}");
     }
     Some(MachineDaemonReport::MachineHarnessActionResult {
         request_id,
