@@ -80,6 +80,8 @@ test("edited blocks include full downstream passage text for structural review w
   const text = renderAgentTurnMessage(edited, { document: [upstream, edited, downstream] }, AT);
   assert.match(text, /full downstream text/u);
   assert.match(text, /Review the downstream passages below this edit for structural, causal, and factual consistency/u);
+  assert.match(text, /Rewrite outdated passages in place to reflect current facts, or delete blocks that are completely obsolete/u);
+  assert.doesNotMatch(text, /superseded/iu);
   assert.ok(!text.includes("UPSTREAM_TAIL"), "upstream context stays excerpted");
   assert.ok(text.includes("DOWNSTREAM_END_MARKER"), "downstream passage keeps full text beyond 200 chars");
 });

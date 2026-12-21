@@ -51,7 +51,7 @@ test("normalizeBlockFold validates, bounds summary, and falls back to derived pr
   assert.equal(deriveDefaultBlockFoldSummary("   \n\n  "), "Collapsed block");
 });
 
-test("resolveBlockFold unifies structured xmatrixFold metadata and legacy superseded fences", () => {
+test("resolveBlockFold resolves structured xmatrixFold metadata and ignores superseded fences", () => {
   const fromMeta = resolveBlockFold({
     body: "Detailed appendix content",
     metadata: {
@@ -70,17 +70,17 @@ test("resolveBlockFold unifies structured xmatrixFold metadata and legacy supers
     displayBody: "Detailed appendix content",
   });
 
-  const fromLegacy = resolveBlockFold({
-    body: "```superseded\nby: #12\nreason: Replaced by unified wake\n```\nOld conclusion text",
-  });
-  assert.deepEqual(fromLegacy, {
-    defaultCollapsed: true,
-    summary: "已随 #12 变更过时：Replaced by unified wake",
-    kind: "superseded",
-    by: "#12",
-    source: "legacy_superseded_fence",
-    displayBody: "Old conclusion text",
-  });
+  assert.equal(
+    resolveBlockFold({
+      body: "```superseded\nby: #12\nreason: Replaced by unified wake\n```\nOld conclusion text",
+    }),
+    null,
+  );
+
+  assert.deepEqual(
+    normalizeBlockFold({ defaultCollapsed: true, summary: "Summary", kind: "superseded" }),
+    { defaultCollapsed: true, summary: "Summary" },
+  );
 
   assert.equal(resolveBlockFold({ body: "Regular prose block" }), null);
 });

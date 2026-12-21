@@ -9,12 +9,9 @@
  *   source blocks: keeps them out of unread counts, sidebar previews, push
  *   notifications, and `activity_at` bumps, WITHOUT suppressing unified Agent
  *   evaluation wake (`isAgentContextMessage` remains `false`).
- * - Legacy ` ```superseded ` fenced blocks resolve into the exact same
- *   `ResolvedBlockFold` shape so clients render one unified disclosure shell.
  */
 import { unwrapMarkdownLinks } from "./conversation-name.js";
 import { plainRecord } from "./plain-record.js";
-import { parseSupersededBlock } from "./superseded-block.js";
 
 /** Reserved metadata key storing a block's shared default fold declaration. */
 export const BLOCK_FOLD_METADATA_KEY = "xmatrixFold" as const;
@@ -33,7 +30,6 @@ export const BLOCK_FOLD_KINDS = [
   "source",
   "appendix",
   "process",
-  "superseded",
   "context",
   "voice",
 ] as const;
@@ -49,8 +45,8 @@ export interface BlockFold {
 }
 
 export interface ResolvedBlockFold extends BlockFold {
-  readonly source: "metadata" | "legacy_superseded_fence";
-  /** Prose body shown when expanded (strips legacy ` ```superseded ` fence header). */
+  readonly source: "metadata";
+  /** Prose body shown when expanded. */
   readonly displayBody: string;
 }
 
@@ -139,8 +135,8 @@ export function isQuietMessage(metadata: unknown): boolean {
 }
 
 /**
- * Resolves a block's unified fold presentation from either structured
- * `xmatrixFold` metadata or a legacy ` ```superseded ` fenced header.
+ * Resolves a block's unified fold presentation from structured `xmatrixFold`
+ * metadata.
  */
 export function resolveBlockFold(input: {
   readonly body?: string;
@@ -153,20 +149,6 @@ export function resolveBlockFold(input: {
       ...fromMeta,
       source: "metadata",
       displayBody: body,
-    };
-  }
-  const legacy = parseSupersededBlock(body);
-  if (legacy) {
-    const summary = legacy.by
-      ? `已随 ${legacy.by} 变更过时：${legacy.reason}`
-      : `已过时：${legacy.reason}`;
-    return {
-      defaultCollapsed: true,
-      summary,
-      kind: "superseded",
-      ...(legacy.by ? { by: legacy.by } : {}),
-      source: "legacy_superseded_fence",
-      displayBody: legacy.originalBody,
     };
   }
   return null;

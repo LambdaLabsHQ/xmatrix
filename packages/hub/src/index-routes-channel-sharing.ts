@@ -7,7 +7,6 @@ import {
 } from "@xmatrix/db";
 import {
   CHANNEL_DOCUMENT_SEPARATOR,
-  parseSupersededBlock,
   unifiedSharePath,
   type PublicPage,
   type SharedPageRead,
@@ -63,7 +62,7 @@ function decodeVisiblePublicBlock(
     })) {
       return null;
     }
-    if (!bundle.body.trim() || parseSupersededBlock(bundle.body)) return null;
+    if (!bundle.body.trim()) return null;
     const kind: "user" | "agent" = row.authorKind === "agent" ? "agent" : "user";
     const snapshotName = typeof bundle.senderSnapshot?.name === "string" ? bundle.senderSnapshot.name.trim() : "";
     return {
