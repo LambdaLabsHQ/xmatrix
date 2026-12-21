@@ -7,21 +7,10 @@ import {
   databaseFailureEvidence,
 } from "../dist/index.js";
 import { activePlacementRow } from "./recording-database.fixture.mjs";
-import { wireRecoveryDatabase } from "./wire-recovery.fixture.mjs";
+import { placedSingleReadRow, wireRecoveryDatabase } from "./wire-recovery.fixture.mjs";
 
 const lost = () => Object.assign(new Error("Connection to the origin database was lost."), { code: "08006" });
 const lockTimeout = () => Object.assign(new Error("canceling statement due to lock timeout"), { code: "55P03" });
-
-const placedFence = {
-  __xmatrix_fence_shard_id: "shard-0",
-  __xmatrix_fence_placement_epoch: 1,
-  __xmatrix_fence_state: "active",
-  __xmatrix_fence_target_shard_id: null,
-};
-
-function placedRow(row) {
-  return [{ ...placedFence, __xmatrix_read_row: true, ...row }];
-}
 
 function contentFixture(stage, failures) {
   const hash = "a".repeat(64);
@@ -41,10 +30,10 @@ function contentFixture(stage, failures) {
         return [{ channel_id: "channel-1", space_id: "space-1", shard_id: "shard-0", placement_epoch: 1, entity_version: 1 }];
       }
       if (text.includes("FROM data.channels")) {
-        return placedRow({ channel_id: "channel-1", space_id: "space-1", mode: "open", archived_at: null, space_role: "member" });
+        return placedSingleReadRow({ channel_id: "channel-1", space_id: "space-1", mode: "open", archived_at: null, space_role: "member" });
       }
       if (text.includes("r.owner_id = ANY($4::text[])")) {
-        return placedRow({
+        return placedSingleReadRow({
           ref_id: "connector-result:msg-1",
           root_set_id: scope,
           owner_kind: "connector_result",
@@ -59,7 +48,7 @@ function contentFixture(stage, failures) {
         return [{ cutoff: new Date("2026-11-20T00:00:00.000Z"), executions: 2 }];
       }
       if (text.includes("WITH cutoff_row AS MATERIALIZED")) {
-        return placedRow({
+        return placedSingleReadRow({
           cutoff: new Date("2026-11-20T00:00:00.000Z"),
           oldest: new Date("2026-11-25T00:00:00.000Z"),
         });
