@@ -727,6 +727,7 @@ export function useDocumentRows(
     inPageMargin,
     mediaStore,
     activeReductionComposer,
+    commentTarget: activeReductionComposer ? precomputedBase.messageById.get(activeReductionComposer.blockId) : undefined,
     setActiveReductionComposer,
     threadById: inlineComments.threadById,
     threadsByTarget: inlineComments.threadsByTarget,

@@ -462,3 +462,18 @@ test("liveBlockCommentDecorationList re-anchors inline across live partial delet
   const wUndo = decsUndo.find((d) => d.from === d.to);
   assert.ok(hlUndo && wUndo && wUndo.from < doc1.content.size, "undo must restore inline anchor immediately");
 });
+
+test("a draft keeps its tree selection through a formatting-only save, never another copy of the text", () => {
+  const { createCommentSource } = require("./live-block-comment-source.ts");
+  const compact = "| A | B |\n|---|---|\n| 1 | 2 |\n\n**字字**";
+  const normalized = compact.replace("|---|---|", "| --- | --- |");
+  const doc = markdownToPageDoc(compact);
+  const from = doc.content.size - 2;
+  const draft = createCommentSource(compact)(doc).draft("block", from, from + 1, false);
+  assert.equal(draft.documentRange.anchor.charOffset, compact.lastIndexOf("字"));
+  const saved = draft.projectSelection(normalized);
+  assert.equal(saved.documentRange.anchor.charOffset, normalized.lastIndexOf("字"));
+  assert.equal(saved.documentRange.quote, "字");
+  assert.deepEqual(createCommentSource(normalized)(doc).editorRange(saved.range), { from, to: from + 1 });
+  assert.equal(draft.projectSelection(compact.replace("字字", "字乙")), null);
+});

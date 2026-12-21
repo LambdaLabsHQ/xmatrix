@@ -15,13 +15,11 @@ import { commentAnchorStyle, REDUCTION_ANCHOR_COLOR } from "@/components/dashboa
 import {
   INLINE_COMMENT_SLOT_CLASS_NAME,
   mapsEqualAlignments,
-  mapsEqualNumbers,
   type InlineCommentAnchorAlignment,
 } from "@/components/dashboard/inline-comment-anchor-layout";
 import {
   measureProseMirrorInlineCommentLayout,
   observeProseMirrorCommentLayout,
-  preserveFocusedCommentLinePositions,
   resolveProseMirrorInlineCommentPlacement,
   resolveProseMirrorInlineCommentWidgetDom,
   type ProseMirrorCommentMeasurementTarget,
@@ -499,17 +497,10 @@ export function usePageInlineComments(input: {
       return;
     }
     pendingMeasureAfterImeRef.current = false;
-    const measured = measureProseMirrorInlineCommentLayout(activeView, targets);
+    const measured = measureProseMirrorInlineCommentLayout(activeView, targets, visualLinePosRef.current);
     if (!measured) return;
-
-    const nextLinePos = preserveFocusedCommentLinePositions(
-      activeView,
-      targets,
-      visualLinePosRef.current,
-      measured.linePos,
-    );
-    if (!mapsEqualNumbers(visualLinePosRef.current, nextLinePos)) {
-      visualLinePosRef.current = nextLinePos;
+    if (measured.linePos !== visualLinePosRef.current) {
+      visualLinePosRef.current = measured.linePos;
       triggerRefresh(activeView);
     }
     setAlignments((prev) => (mapsEqualAlignments(prev, measured.alignments) ? prev : measured.alignments));
