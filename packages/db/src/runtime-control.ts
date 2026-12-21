@@ -518,6 +518,7 @@ export class PostgresRuntimeRepository {
 
   /** Bounded historical outcomes only. They neither reserve capacity nor authorize a launch. */
   async recordRoutingRejections(input: { channelId: string; sourceMessageId: string; actorUserId: string;
+    expectedBodyHash?: string;
     commandPrefix?: "routing-preflight" | "resting-wake-rejections";
     rejected: Array<{ sourceMention: string; targetRef?: string; code: string; routingDecision?: unknown;
       answerFailure?: unknown; tooOld?: unknown; offline?: unknown; machineAgents?: unknown; quotaExhausted?: unknown }> }) {
@@ -557,8 +558,11 @@ export class PostgresRuntimeRepository {
     return this.spaces.transaction(commandId, "runtime.routing-rejections.record", placement, async tx => {
       const channel = await runtimeChannelCapability(tx, channelId, input.actorUserId, "runtime_new_work");
       if (channel.spaceId !== placement.spaceId) throw new RuntimeControlError("conflict", 409, "Space changed");
-      const sourceRecord = await readInitialMessageSource(tx, { spaceId: channel.spaceId, channelId, messageId: sourceMessageId, actorUserId: input.actorUserId });
-      if (!sourceRecord) throw new RuntimeControlError("conflict", 409, "Source message changed or unavailable");
+      const sourceRecord = await readInitialMessageSource(tx, {
+        spaceId: channel.spaceId, channelId, messageId: sourceMessageId, actorUserId: input.actorUserId,
+        ...(input.expectedBodyHash ? { expectedBodyHash: input.expectedBodyHash } : {}),
+      });
+      if (!sourceRecord) throw new RuntimeControlError("invocation_source_unavailable", 409, "Source message changed or unavailable");
       const sourceInputVersion = sourceRecord.inputVersion;
       const sourceBodyHash = sourceRecord.source.bodyHash;
       const requestDigest = await digest({ channelId, sourceMessageId, actorUserId: input.actorUserId, sourceInputVersion, sourceBodyHash });
