@@ -1,5 +1,5 @@
 import {
-  CHANNEL_DOCUMENT_SEPARATOR,
+  CHANNEL_DOCUMENT_SEPARATOR, pageReferenceSpans,
   type ChannelDocumentCommentReply,
   type ChannelDocumentCommentView,
 } from "@xmatrix/protocol";
@@ -37,20 +37,26 @@ export function projectDocumentComments(
     const start = first?.placement?.tokenStart ?? first?.startCharOffset ?? comment.startCharOffset;
     const endBlockId = first?.endBlockId ?? comment.endBlockId;
     const endCharOffset = first?.endCharOffset ?? comment.endCharOffset;
-    const end = endBlockId && endBlockId !== blockId ? host.body.length : endCharOffset;
+    // A Memory quote may also appear as unrelated prose in the host. Mount
+    // on the exact reference, leaving the excerpt to the source highlighter.
+    const pageId = first?.source.kind === "page" ? first.source.pageId : undefined;
+    const placement = pageId && first?.placement
+      ? pageReferenceSpans(host.body).find(ref => ref.pageId === pageId && ref.start === start)
+      : undefined;
+    const end = pageId ? placement?.end : endBlockId && endBlockId !== blockId ? host.body.length : endCharOffset;
     const quote = comment.sourceSpans?.map(span => span.quote).join(CHANNEL_DOCUMENT_SEPARATOR)
       || comment.quote || "（原文已修改）";
-    const range = !first?.placement && start !== undefined && end !== undefined && start >= 0 && end > start
+    const range = start !== undefined && end !== undefined && start >= 0 && end > start
       ? { start, end } : undefined;
     // The editor resolves its anchor inside the first block only. Keep the
     // entire quote on the thread for the discussion and multi-block highlight.
+    const hostQuote = pageId ? placement?.text ?? "" : first?.quote ?? quote;
     const prefix = range && endBlockId !== blockId && end === host.body.length
       ? host.body.slice(range.start) : undefined;
-    const anchorQuote = prefix && (first?.quote ?? quote).startsWith(prefix + CHANNEL_DOCUMENT_SEPARATOR)
-      ? prefix : first?.quote ?? quote;
+    const anchorQuote = prefix && hostQuote.startsWith(prefix + CHANNEL_DOCUMENT_SEPARATOR) ? prefix : hostQuote;
     const thread: InlineCommentThread<TimelineItem> = {
       id: comment.id, blockId, quote, endBlockId, endCharOffset, annotationVersion: comment.version,
-      sourceSpans: comment.sourceSpans,
+      startCharOffset: start, sourceSpans: comment.sourceSpans,
       parsed: { quote: anchorQuote, range, status: comment.status, content: comment.body },
       root: entry(comment), replies: comment.replies.map(entry),
     };

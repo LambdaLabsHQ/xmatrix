@@ -72,10 +72,10 @@ function useSourceHighlights(
     // sourceSpans. Paint every selected fragment but mount just one card.
     const spans: HighlightSpan[] = [];
     for (const thread of threads.threadById.values()) {
-      const { blockId, endBlockId, endCharOffset, quote, sourceSpans, parsed } = thread;
+      const { blockId, startCharOffset, endBlockId, endCharOffset, quote, sourceSpans } = thread;
       if (sourceSpans) spans.push(...sourceSpans);
-      else if (endBlockId && blockId !== endBlockId && parsed.range && endCharOffset !== undefined) {
-        spans.push({ startBlockId: blockId, startCharOffset: parsed.range.start, endBlockId, endCharOffset, quote });
+      else if (endBlockId && blockId !== endBlockId && startCharOffset !== undefined && endCharOffset !== undefined) {
+        spans.push({ startBlockId: blockId, startCharOffset, endBlockId, endCharOffset, quote });
       }
     }
     if (!spans.length) return;

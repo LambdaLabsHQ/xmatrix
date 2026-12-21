@@ -684,6 +684,7 @@ export interface InlineCommentThread<T extends CommentTimelineLike = CommentTime
   readonly id: string;
   readonly blockId: string;
   readonly quote: string;
+  readonly startCharOffset?: number;
   readonly endBlockId?: string;
   readonly endCharOffset?: number;
   /** Old fenced threads remain readable and support version-checked removal. */

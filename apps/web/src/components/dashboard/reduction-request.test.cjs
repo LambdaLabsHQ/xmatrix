@@ -267,6 +267,26 @@ test("a comment outside the tail attaches only to its original blocks as history
   assert.equal(thread.endCharOffset, 5);
 });
 
+test("a Memory-first comment uses its exact placement even if host prose matches the quote", () => {
+  const pageId = "44444444-4444-4444-4444-444444444444";
+  const token = "page:" + pageId + "#notes";
+  const body = "Bravo " + token + " again " + token;
+  const start = body.lastIndexOf(token);
+  const comment = {
+    id: "memory", version: 3, crossSource: true, status: "open", body: "Check", replies: [],
+    authorKind: "user", authorLabel: "Reader", sourceSpans: [{
+      source: { kind: "page", pageId, spaceId: "space" }, quote: "Bravo",
+      placement: { blockId: "host", tokenStart: start }, startCharOffset: 0, endCharOffset: 5,
+    }],
+  };
+  const project = text => projectDocumentComments(collectInlineCommentThreads([]),
+    new Map([["host", { body: text }]]), [comment]).threadById.get("memory");
+  assert.equal(project(body).quote, "Bravo");
+  assert.equal(project(body).parsed.quote, token);
+  assert.deepEqual(project(body).parsed.range, { start, end: start + token.length });
+  assert.equal(project(body.slice(0, start)).parsed.quote, "");
+});
+
 test("persisted range disambiguates repeated quotes, survives resolving/resolved transitions, and relocates to nearest match after edits", () => {
   const body = "第一段：方案 A 适合读态。\n\n第二段：方案 A 适合编辑态。";
   const secondPassageStart = body.indexOf("第二段");
