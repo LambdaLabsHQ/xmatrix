@@ -64,11 +64,14 @@ export async function appCommand(env: SubscriptionIndexEnv, kind: AppCommandKind
  * Record the GitHub user GitHub Connect named as the one handing these
  * installations to the Space; only installations it links now are recorded.
  */
-export async function recordGitHubInstallationLinks(env: PostgresAuthorityBindingEnv & WorkspaceResourceEnv, input: {
+export async function recordGitHubInstallationLinks(env: SubscriptionIndexEnv, input: {
   spaceId: string; actorUserId: string; githubUserId: number; installationIds: string[];
 }): Promise<string[]> {
   const result = await appRepository(env).recordGitHubInstallationLinks({ requestId: crypto.randomUUID(), ...input,
     at: new Date().toISOString() });
+  // Linking an installation to a Space widens webhook routing for that installation;
+  // clear its negative cache before answering so deliveries are never dropped for 10 min.
+  await forgetGitHubSubscriptions(env, result.recorded);
   await notifyWorkspaceResource(env, { spaceId: input.spaceId, resource: "launch_targets" });
   return result.recorded;
 }

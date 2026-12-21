@@ -294,11 +294,22 @@ export type ChannelBlockAgentStreamCloseResult = ChannelBlockAgentStreamStepResu
 export const BLOCK_STREAM_KEYFRAME_MS = 1_000;
 /** Most deltas a streaming block sends between full-body keyframes. */
 export const BLOCK_STREAM_KEYFRAME_REVS = 24;
+/** Inactivity ceiling after which a stranded Agent stream auto-aborts so Human flushes/other Agents are never deadlocked. */
+export const AGENT_STREAM_INACTIVITY_TTL_MS = 90_000;
 const STREAM_PREFIX_MISMATCH = {
   ok: false,
   code: "block_stream_prefix_mismatch",
   error: "Reopen with the full current draft",
 } as const;
+
+/** Distinguishes DO storage persistence errors from malformed client Yjs frames (1003). */
+export class ChannelBlockPersistError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause));
+    this.name = "ChannelBlockPersistError";
+    this.cause = cause;
+  }
+}
 
 /** Whether the next streaming frame must carry the whole body instead of an append. */
 export function blockStreamKeyframeDue(input: {
@@ -322,6 +333,8 @@ interface ActiveAgentBlockStream {
   /** Wall-clock ms and `liveRev` of the last full-body frame, for periodic self-healing keyframes. */
   lastKeyframeAt: number;
   lastKeyframeLiveRev: number;
+  /** Wall-clock ms of the last open or delta activity, for stranded-stream TTL expiry. */
+  lastActivityAt: number;
   readonly placement?: BlockStreamPlacement;
   readonly from?: MessageSender;
   readonly since: number;
@@ -3143,6 +3156,20 @@ export class ChannelBlockSession {
     };
   }
 
+  /**
+   * Auto-aborts an Agent stream that stopped receiving deltas beyond
+   * `AGENT_STREAM_INACTIVITY_TTL_MS` (e.g. if `RelayRuntimeLive` evicted
+   * mid-stream), unlocking Human flushes and subsequent Agent writes.
+   */
+  expireStaleAgentStream(now = Date.now()): boolean {
+    const stream = this.activeAgentStream;
+    if (!stream || now - stream.lastActivityAt < AGENT_STREAM_INACTIVITY_TTL_MS) {
+      return false;
+    }
+    this.abortAgentStream({ ownerId: stream.ownerId });
+    return true;
+  }
+
   private guardAgentStreamOp(
     ownerId: string,
     op: "open" | "delta" | "close" | "abort",
@@ -3150,6 +3177,9 @@ export class ChannelBlockSession {
   ): "apply" | "duplicate" | ChannelBlockAgentStreamStepResult {
     if (!this.doc || !this.fragment) {
       return { ok: false, code: "session_inactive", error: "Block session is not loaded" };
+    }
+    if (op === "open") {
+      this.expireStaleAgentStream();
     }
     const plan = blockStreamDoOpPlan({
       hasActiveStream: this.activeAgentStream !== null,
@@ -3226,6 +3256,7 @@ export class ChannelBlockSession {
     const since = active?.since ?? input.since ?? Date.now();
     const placement = active?.placement ?? input.placement;
     const from = active?.from ?? input.from;
+    const now = Date.now();
     this.activeAgentStream = {
       ownerId: input.ownerId,
       authorLabel: input.authorLabel || "agent",
@@ -3234,8 +3265,9 @@ export class ChannelBlockSession {
       entityVersion: active?.entityVersion ?? this.entityVersion,
       streamedText: initialText,
       lastSeq: input.initialSeq ?? 0,
-      lastKeyframeAt: Date.now(),
+      lastKeyframeAt: now,
       lastKeyframeLiveRev: this.liveRev,
+      lastActivityAt: now,
       ...(placement ? { placement } : {}),
       ...(from ? { from } : {}),
       since,
@@ -3270,6 +3302,7 @@ export class ChannelBlockSession {
     // later delta as a gap. A periodic full-body keyframe lets it heal within about a second
     // instead of showing nothing until the stream closes.
     const now = Date.now();
+    stream.lastActivityAt = now;
     const keyframeDue = isPureSuffix && blockStreamKeyframeDue({
       sinceKeyframeMs: now - stream.lastKeyframeAt,
       revsSinceKeyframe: this.liveRev - stream.lastKeyframeLiveRev,
@@ -3440,7 +3473,7 @@ export class ChannelBlockSession {
         if (this.clients.size > 0) {
           await this.persistSnapshot();
           this.emitExternalSyncNotice(nextVersion, stream.authorLabel);
-        } else if (this.ports.persist) {
+        } else if (this.ports.persist && (!isCreate || this.dirty)) {
           await this.persistSnapshot();
         }
         return {
@@ -4428,6 +4461,16 @@ export class ChannelBlockSession {
         ? "permanent_error"
         : "transient_error";
       if (isFailClosedConflict && this.doc && this.fragment) {
+        // Always advance entityVersion and clear settled recovery ops even when
+        // the user typed while the conflicting flush was in flight, preventing
+        // infinite 409 loops on subsequent flushes.
+        if (typeof errDetails?.currentEntityVersion === "number") {
+          this.advanceEntityVersion(errDetails.currentEntityVersion);
+        }
+        if (code === "recovery_op_already_settled") {
+          const settledList = settledIds.length > 0 ? settledIds : effectiveRecoveryOpIds;
+          this.clearSettledRecoveryOpIds(settledList);
+        }
         if (this.editEpoch === epochBefore) {
           // Roll back the rejected duplicate/conflicting payload so immediate disconnect
           // or idle alarm NEVER retries and bypasses the 409 decision.
@@ -4436,14 +4479,10 @@ export class ChannelBlockSession {
             writeShardFragment(this.fragment, rollbackTarget, ORIGIN_EXTERNAL);
           }
           this.committedBody = rollbackTarget;
-          if (typeof errDetails?.currentEntityVersion === "number") {
-            this.advanceEntityVersion(errDetails.currentEntityVersion);
-          }
+          this.lastNotifiedBody = rollbackTarget;
+          this.committedIdentity = liveIdentity(this.fragment);
           this.dirty = false;
-          if (code === "recovery_op_already_settled") {
-            const settledList = settledIds.length > 0 ? settledIds : effectiveRecoveryOpIds;
-            this.clearSettledRecoveryOpIds(settledList);
-          }
+          this.unnotifiedCommit = false;
         }
       }
       // Persist pendingFlushRecoveryOps (and any rollback) across disconnect/hibernation/alarm retries!
@@ -4781,55 +4820,60 @@ export class ChannelBlockSession {
     const run = (async () => {
       while (this.persistPending && this.doc && this.ports.persist) {
         this.persistPending = false;
-        await this.ports.persist({
-          update: Y.encodeStateAsUpdate(this.doc),
-          committedBody: this.committedBody,
-          lastNotifiedBody: this.lastNotifiedBody,
-          entityVersion: this.entityVersion,
-          dirty: this.dirty,
-          unnotifiedCommit: this.unnotifiedCommit,
-          ...(this.hasAttachments ? { hasAttachments: true } : {}),
-          crdtEpoch: this.crdtEpoch,
-          ...(this.lastEditor ? { lastEditor: this.lastEditor } : {}),
-          ...(this.pendingFlushRecoveryOps
-            ? {
-                pendingFlushRecoveryOps: {
-                  body: this.pendingFlushRecoveryOps.body,
-                  opIds: [...this.pendingFlushRecoveryOps.opIds],
-                },
-              }
-            : {}),
-          ...(this.revokedYjsRecoveryOpIds.size > 0
-            ? { revokedRecoveryOpIds: [...this.revokedYjsRecoveryOpIds] }
-            : {}),
-          ...(this.pendingRevokedAnchorCandidates.size > 0
-            ? {
-                pendingRevokedAnchorCandidates: Array.from(this.pendingRevokedAnchorCandidates.values()).map((c) => ({
-                  idKey: c.idKey,
-                  client: c.client,
-                  clock: c.clock,
-                  directOpId: c.directOpId,
-                  startBytes: c.startBytes ? Array.from(c.startBytes) : null,
-                  endBytes: c.endBytes ? Array.from(c.endBytes) : null,
-                  text: c.text,
-                  ...(c.deletedIds !== undefined ? { deletedIds: c.deletedIds } : {}),
-                  ...(c.createdRange !== undefined ? { createdRange: c.createdRange } : {}),
-                  ...(c.formatChanges !== undefined ? { formatChanges: c.formatChanges } : {}),
-                  ...(c.attrChanges !== undefined ? { attrChanges: c.attrChanges } : {}),
-                  ...(c.deletedTextSlices !== undefined ? { deletedTextSlices: c.deletedTextSlices } : {}),
-                  ...(c.deletedChildren !== undefined ? { deletedChildren: c.deletedChildren } : {}),
-                })),
-              }
-            : {}),
-          ...(this.pendingOutOfOrderUpdates.length > 0
-            ? {
-                pendingOutOfOrderUpdates: this.pendingOutOfOrderUpdates.map((q) => ({
-                  update: Array.from(q.update),
-                  clientId: q.clientId,
-                })),
-              }
-            : {}),
-        });
+        try {
+          await this.ports.persist({
+            update: Y.encodeStateAsUpdate(this.doc),
+            committedBody: this.committedBody,
+            lastNotifiedBody: this.lastNotifiedBody,
+            entityVersion: this.entityVersion,
+            dirty: this.dirty,
+            unnotifiedCommit: this.unnotifiedCommit,
+            ...(this.hasAttachments ? { hasAttachments: true } : {}),
+            crdtEpoch: this.crdtEpoch,
+            ...(this.lastEditor ? { lastEditor: this.lastEditor } : {}),
+            ...(this.pendingFlushRecoveryOps
+              ? {
+                  pendingFlushRecoveryOps: {
+                    body: this.pendingFlushRecoveryOps.body,
+                    opIds: [...this.pendingFlushRecoveryOps.opIds],
+                  },
+                }
+              : {}),
+            ...(this.revokedYjsRecoveryOpIds.size > 0
+              ? { revokedRecoveryOpIds: [...this.revokedYjsRecoveryOpIds] }
+              : {}),
+            ...(this.pendingRevokedAnchorCandidates.size > 0
+              ? {
+                  pendingRevokedAnchorCandidates: Array.from(this.pendingRevokedAnchorCandidates.values()).map((c) => ({
+                    idKey: c.idKey,
+                    client: c.client,
+                    clock: c.clock,
+                    directOpId: c.directOpId,
+                    startBytes: c.startBytes ? Array.from(c.startBytes) : null,
+                    endBytes: c.endBytes ? Array.from(c.endBytes) : null,
+                    text: c.text,
+                    ...(c.deletedIds !== undefined ? { deletedIds: c.deletedIds } : {}),
+                    ...(c.createdRange !== undefined ? { createdRange: c.createdRange } : {}),
+                    ...(c.formatChanges !== undefined ? { formatChanges: c.formatChanges } : {}),
+                    ...(c.attrChanges !== undefined ? { attrChanges: c.attrChanges } : {}),
+                    ...(c.deletedTextSlices !== undefined ? { deletedTextSlices: c.deletedTextSlices } : {}),
+                    ...(c.deletedChildren !== undefined ? { deletedChildren: c.deletedChildren } : {}),
+                  })),
+                }
+              : {}),
+            ...(this.pendingOutOfOrderUpdates.length > 0
+              ? {
+                  pendingOutOfOrderUpdates: this.pendingOutOfOrderUpdates.map((q) => ({
+                    update: Array.from(q.update),
+                    clientId: q.clientId,
+                  })),
+                }
+              : {}),
+          });
+        } catch (error) {
+          this.persistPending = true;
+          throw new ChannelBlockPersistError(error);
+        }
       }
     })();
     const tracked = run.then(() => undefined, () => undefined);
