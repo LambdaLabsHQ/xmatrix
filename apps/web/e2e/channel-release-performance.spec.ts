@@ -1,5 +1,5 @@
 import { expect, test } from "./fixtures";
-import { assertSwitchVisible, deferAllChannelReads, openWithPendingMemory, type SwitchShape } from "./memory-switch-fixtures";
+import { assertSwitchVisible, deferAllChannelReads, openWithPendingMemory, SAMPLE_TAIL_LIMIT, type SwitchShape } from "./memory-switch-fixtures";
 import { paintedRowMoves, paintedRowOverlaps, paintedTimelineFrames, recordPaintedTimelineFrames } from "./painted-timeline-frames";
 import { E2E_DESKTOP_CONTEXT, fixtureRequestBodies, releaseFixture } from "./workspace-fixtures";
 
@@ -12,7 +12,7 @@ if (process.env.XMATRIX_CHANNEL_WEB_ROOT && !raw) throw new Error("Missing Chann
 const shapes: SwitchShape[] = raw ? JSON.parse(raw) : [];
 if (raw && (!Array.isArray(shapes) || !shapes.length || shapes.length > 4 || shapes.some(shape =>
   !Number.isSafeInteger(shape.count) || !Array.isArray(shape.lengths) || shape.lengths.length < 3 ||
-  shape.lengths.length > Math.min(44, shape.count) || shape.lengths.some(n => !Number.isInteger(n) || n < 1 || n > 2048)
+  shape.lengths.length > Math.min(SAMPLE_TAIL_LIMIT, shape.count) || shape.lengths.some(n => !Number.isInteger(n) || n < 1 || n > 2048)
 ))) throw new Error("Invalid Channel release sample");
 
 for (const [index, shape] of shapes.entries()) {
