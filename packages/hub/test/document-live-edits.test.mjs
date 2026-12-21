@@ -3,6 +3,7 @@ import test from "node:test";
 import * as Y from "yjs";
 import { openDocumentCrdt, sourceEdits } from "@xmatrix/db";
 import { PAGE_DOCUMENT_FRAGMENT } from "@xmatrix/protocol";
+import { passageTransition } from "../../db/src/document-crdt.ts";
 import { LiveDocumentEdits, liveIdentity } from "../src/document-live-edits.ts";
 
 function replica(saved) {
@@ -125,4 +126,55 @@ test("independent paragraph insertions use final paths in either input order", (
     const cold = openDocumentCrdt(text, original.advance(text, edits).encode());
     assert.deepEqual(pins.map(pin => cold.locate(pin)?.range.start), [5, 15]);
   }
+});
+
+test("a retained passage transfers to a newly created container, even with identical siblings", () => {
+  const quote = "选中句子保留。";
+  for (const [before, after] of [
+    ["前文。" + quote, "改写前文。\n\n" + quote],
+    ["第一段。\n\n" + quote, "第一段。" + quote],
+    [quote, "> " + quote],
+    [quote, "- " + quote],
+    [quote, "## " + quote],
+    [quote + quote, quote + "\n\n" + quote],
+    [quote + "\n\n" + quote, quote + quote],
+    ["🐈 " + quote.repeat(2), "> 🐈 " + quote + "**" + quote + "**"],
+  ]) for (const live of [false, true]) {
+    const original = openDocumentCrdt(before);
+    const start = before.lastIndexOf(quote);
+    const pin = original.pin({ start, end: start + quote.length }).relative;
+    const { root } = replica(original);
+    const old = liveIdentity(root);
+    const changed = replica(openDocumentCrdt(after));
+    root.delete(0, root.length);
+    root.insert(0, changed.root.toArray().map(node => node.clone()));
+    const edits = new LiveDocumentEdits(old, liveIdentity(root)).edits;
+    const next = original.advance(after, live ? edits : []);
+    const moved = next.locatePrevious(pin);
+    const at = after.lastIndexOf(quote);
+    assert.equal(moved?.range.start, at, JSON.stringify({ before, after, live }));
+    const cold = openDocumentCrdt(after, next.encode());
+    assert.deepEqual(cold.locate(moved.passage.relative)?.range, { start: at, end: at + quote.length });
+  }
+});
+
+test("a deleted occurrence cannot adopt a surviving sibling during a simultaneous rewrite", () => {
+  const saved = openDocumentCrdt("cat\n\ncat\n\nend");
+  const range = { start: 0, end: 3 };
+  const pin = saved.pin(range);
+  const { root } = replica(saved);
+  const old = liveIdentity(root);
+  root.delete(0, 1);
+  root.get(1).get(0).insert(3, "!");
+  const next = saved.advance("cat\n\nend!", new LiveDocumentEdits(old, liveIdentity(root)).edits);
+  assert.equal(next.locate(pin.relative), null);
+  const move = passageTransition({ document: next, previousBody: saved.markdown, nextBody: next.markdown, exact: true });
+  assert.equal(move(range, pin), null);
+});
+
+test("a simultaneous prefix rewrite cannot disambiguate which of two lost copies survived", () => {
+  const doc = openDocumentCrdt("old cat cat");
+  const pins = [4, 8].map(start => doc.pin({ start, end: start + 3 }).relative);
+  const next = doc.advance("new\n\ncat");
+  for (const pin of pins) assert.equal(next.locatePrevious(pin), "ambiguous");
 });
