@@ -289,33 +289,36 @@ async function runVisualWalkthrough(page: Page, viewport: ViewportSpec): Promise
   await expect(cursorPopover).toHaveCount(0);
   emitLive({ segmentId: "vr-work", state: "idle" });
 
-  // 3. Draft / headless WYSIWYG (`draft-repl`) — verify zero bottom input box on both desktop & mobile, open tail block on demand.
+  // 3. The phone already has a tail editor. Only a tap should focus it.
   await expect(page.locator(".app-composer")).toHaveCount(0);
   await expect(page.locator('[id="message:vr-goal-21"]').getByTestId("goal-command-receipt")).toBeVisible();
-  const tailSlot = timeline.locator("[data-testid='document-tail-slot']");
-  await expect(tailSlot).toHaveCount(0);
-  if (viewport.isMobile) {
-    await timeline.locator("[data-testid='document-tail-trigger']").tap();
-  } else {
-    await timeline.locator("[data-testid='document-tail-trigger']").click();
-  }
-  await expect(tailSlot).toBeVisible();
+  const tailSlot = timeline.getByTestId("document-tail-slot");
   const tailEditor = tailSlot.locator('[data-live-block-editor="insert"]').first();
-  await expect(tailEditor).toBeVisible();
-  await tailEditor.click();
-  await page.keyboard.type(viewport.isMobile ? "@agent0:1 移动端无输入框原地书写核验" : "@agent0:1 核对双宽排版");
+  if (viewport.isMobile) {
+    await expect(tailEditor).toBeVisible();
+    await expect(tailEditor).not.toBeFocused();
+    await tailEditor.tap();
+  } else {
+    await expect(tailSlot).toHaveCount(0);
+    await timeline.getByTestId("document-tail-trigger").click();
+    await expect(tailEditor).toBeVisible();
+    await tailEditor.click();
+  }
+  await expect(tailEditor).toBeFocused();
+  // Use an unconfirmed launch to keep the screenshot a draft across live saves.
+  const draft = viewport.isMobile ? "移动端无输入框原地书写核验" : "核对双宽排版";
+  await page.keyboard.insertText(`@codex ${draft}`);
+  await expect(tailEditor).toContainText(draft);
   await capture("draft-repl", "草稿");
 
-  // Clear and dismiss tail editor before jumping up to older blocks.
-  // If the 450ms auto-commit timer already closed the tail slot during capture(),
-  // avoid firing Mod+A against document.body (which would leave a page-wide
-  // selection that suppresses subsequent block right-click context menus).
-  if (await tailSlot.isVisible()) {
-    await page.keyboard.press("ControlOrMeta+a");
-    await page.keyboard.press("Backspace");
-    await page.keyboard.press("Escape");
+  await tailEditor.fill("");
+  await page.keyboard.press("Escape");
+  if (viewport.isMobile) {
+    await expect(tailEditor).toBeVisible();
+    await expect(tailEditor).toHaveText("");
+  } else {
+    await expect(tailSlot).toHaveCount(0);
   }
-  await expect(tailSlot).toHaveCount(0);
   await page.evaluate(() => window.getSelection()?.removeAllRanges());
 
   // 4. Agent editing old block (`agent-editing-old-block`)

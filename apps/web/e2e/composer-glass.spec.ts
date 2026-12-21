@@ -8,6 +8,7 @@ import {
   fixtureRequests,
   fixtureRule,
   installApiFixtures,
+  releaseFixture,
 } from "./in-page-api-fixtures";
 import { fixtureSpaceResources } from "./workspace-fixtures";
 
@@ -100,7 +101,7 @@ test.describe("mock-auth app fixture", () => {
       id: "r2-upload-intents",
       pattern: "**/relay-v2/private-r2/upload-intents",
       method: "POST",
-      responder: { kind: "relayV2UploadIntent" },
+      responder: { kind: "relayV2UploadIntent", held: true },
     });
     await fixtureJson(page, "r2-blob-refs", "**/relay-v2/private-r2/blob-refs", { ok: true }, { method: "POST" });
     await fixtureJson(page, "r2-uploads", "**/relay-v2/private-r2/uploads/**", { ok: true }, { method: "PUT" });
@@ -109,14 +110,14 @@ test.describe("mock-auth app fixture", () => {
     await fixtureJson(page, LEGACY_BIND_RULE, "**/channels/launch/messages/*/attachments", {}, { method: "POST" });
     /* The send itself: a rule of its own so the composed payload is recorded
        and can be asserted after the commit shortcut. */
-    await fixtureJson(page, SEND_MESSAGE_RULE, "**/api/xmatrix/channels/launch/messages", {}, { method: "POST" });
+    await fixtureRule(page, { id: SEND_MESSAGE_RULE, pattern: "**/api/xmatrix/channels/launch/messages", method: "POST",
+      responder: { kind: "deferred", json: { message: { messageId: "upload" } } } });
 
     await page.goto("/app/fixture-space/channels/launch");
     await expect(page.locator(".app-message-timeline").getByText("Mobile list pass is ready for screenshot review.")).toBeVisible();
 
     await page.getByTestId("document-tail-trigger").tap();
-    const editor = page.locator('[data-testid="document-tail-slot"] [data-live-block-editor="insert"]').first();
-    await editor.fill("iOS video bug");
+    const editor = page.locator('[data-testid="document-tail-slot"] [data-live-block-editor]').first();
     const buffer = Buffer.from("mobile video fixture");
     const { markdown, contentHash } = channelMediaFixture("mobile-bug.mp4", buffer);
     await page.locator('[data-testid="document-tail-slot"] input[type="file"]').setInputFiles({
@@ -124,6 +125,12 @@ test.describe("mock-auth app fixture", () => {
       mimeType: "video/mp4",
       buffer,
     });
+    // Compose while the transfer is pending. The very first append must
+    // contain the verified binding, even with immediate saves enabled.
+    await expect(editor.getByTestId("live-block-upload-placeholder")).toBeVisible();
+    await page.keyboard.insertText("iOS video bug");
+    expect(await fixtureRequests(page, SEND_MESSAGE_RULE)).toEqual([]);
+    await releaseFixture(page, "r2-upload-intents");
     await expect(editor.getByTestId("live-block-inline-video")).toBeVisible();
     await expect(editor.locator("video")).toHaveAttribute("src", /^blob:/u);
     await expect(page.getByTestId("live-block-attachments")).toHaveCount(0);
@@ -141,7 +148,8 @@ test.describe("mock-auth app fixture", () => {
         objectKey?: string;
       }>;
     }>;
-    expect(sentPayload.body).toBe(`iOS video bug\n\n${markdown}`);
+    expect(sentPayload.body).toBe(`${markdown}\n\niOS video bug`);
+    await releaseFixture(page, SEND_MESSAGE_RULE);
     expect(sentPayload.attachments).toEqual([
       expect.objectContaining({
         attachmentId: expect.any(String),

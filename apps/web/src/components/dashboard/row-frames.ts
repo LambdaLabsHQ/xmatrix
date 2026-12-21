@@ -22,6 +22,7 @@ export const DESKTOP_TAIL_TRIGGER_SPACER_CLASS_NAME = "min-h-24 w-full";
 /** Footprint of the persistent phone editor's attachment controls. */
 export const TAIL_ATTACHMENT_ROW_CLASS_NAME =
   "mt-1.5 min-h-8 [@media(pointer:coarse)]:mt-2.5 [@media(pointer:coarse)]:min-h-9";
+export const TAIL_TOUCH_ATTACHMENT_CLASS_NAME = "md:hidden [@media(hover:none)]:flex";
 /** Top header bar shared by ChannelHeader and the desktop cold-start Channel skeleton. */
 export const CHANNEL_HEADER_BAR_CLASS_NAME =
   "app-panel-header flex shrink-0 justify-between gap-3 px-4 py-2";

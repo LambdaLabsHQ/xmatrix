@@ -118,3 +118,25 @@ test("cross-row pointer drag neither promotes a single row editor nor opens comm
   await expect(row1.locator('.ProseMirror[contenteditable="true"]')).toHaveCount(0);
   await expect(row2.locator('.ProseMirror[contenteditable="true"]')).toHaveCount(0);
 });
+
+test("the phone tail reserves its attachment controls while the editor loads", async ({ page }) => {
+  let release!: () => void;
+  const loading = new Promise<void>((resolve) => { release = resolve; });
+  await page.route(/\/live-block-editor-[\w-]+\.js(?:\?|$)/u, async (route) => {
+    await loading;
+    await route.continue();
+  });
+  const slot = page.getByTestId("document-tail-slot");
+  const height = () => slot.evaluate(element => element.getBoundingClientRect().height);
+  let before: number;
+  try {
+    await openMobileTouchFixture(page);
+    await expect(slot.locator("[data-live-block-editor-loading]")).toBeVisible();
+    before = await height();
+  } finally {
+    release();
+  }
+  await expect(slot.getByTestId("live-block-attach-button")).toBeVisible();
+  expect(Math.abs(await height() - before)).toBeLessThanOrEqual(1);
+  await expect(slot.getByRole("textbox")).not.toBeFocused();
+});
