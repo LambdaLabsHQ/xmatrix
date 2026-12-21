@@ -1,4 +1,4 @@
-import { test, expect } from "./fixtures";
+import { test, expect, type Page } from "./fixtures";
 import { E2E_CHANNEL, E2E_NOW, E2E_SPACE, E2E_USER_SENDER, fixtureJson, fixtureRequestBodies, fixtureRequests, fixtureRule, releaseFixture, routeHumanSocket, installWorkspaceStubs } from "./workspace-fixtures";
 
 const PAGE = { pageId: "p-plan", parentPageId: null, title: "Bali plan", position: "V", accessMode: "open",
@@ -245,12 +245,24 @@ test("opening an old edit while the current Page is loading never presents the o
   await expect(preview).toContainText("Confirmed for December.");
 });
 
+// One or more edits can arrive during a save. Every request must advance
+// from the acknowledged revision and keep the same section and conversation.
+async function expectSectionSaves(page: Page, id: string, revision: number,
+  sectionId: string, finalBody: string | ReturnType<typeof expect.stringMatching>) {
+  await expect.poll(async () => (await fixtureRequestBodies(page, id)).at(-1)?.body).toEqual(finalBody);
+  const writes = await fixtureRequestBodies(page, id);
+  expect(writes.length).toBeGreaterThan(1);
+  for (const [i, write] of writes.entries()) {
+    expect(write).toMatchObject({ sectionId, baseRevision: revision + i, conversationIds: [E2E_CHANNEL.id] });
+    if (i) expect(write.body).not.toBe(writes[i - 1]!.body);
+  }
+}
+
 test("PageEditCard opens focused multi-slice Memory windows inside Flow without inner scroll traps", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await setupPageEditCardFixtures(page);
-  await fixtureJson(page, "edit-page", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-plan$/u,
-    { page: { ...PAGE, headRevision: 5, body: "# Bali plan\n\n## Itinerary\n\nLeave on 4 November on GA 859.\n\n## Budget\n\n## Stay\n\nTwo weeks in Ubud, then Canggu.\n\n## Notes\n\nReady.\n" } },
-    { method: "PUT" });
+  await fixtureRule(page, { id: "edit-page", pattern: /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-plan$/u,
+    method: "PUT", responder: { kind: "memoryEdit", revision: 4 } });
   await page.goto("/app/personal-sspaceperso/channels/channel-general");
 
   // No duplicate top bookmark bar or right-rail Memory card — edited Memory lives strictly inline inside the Flow.
@@ -307,14 +319,8 @@ test("PageEditCard opens focused multi-slice Memory windows inside Flow without 
   await wysiwyg.pressSequentially("Leave on 4 November on GA 859.");
   await wysiwyg.press("ControlOrMeta+Enter");
   await expect(itinerarySlice.getByTestId("memory-live-window-saved")).toBeVisible();
-  await expect.poll(async () => fixtureRequestBodies(page, "edit-page")).toEqual([
-    expect.objectContaining({
-      baseRevision: 4,
-      sectionId: "itinerary",
-      body: "## Itinerary\n\nLeave on 4 November on GA 859.\n",
-      conversationIds: [E2E_CHANNEL.id],
-    }),
-  ]);
+  await expectSectionSaves(page, "edit-page", 4, "itinerary",
+    "## Itinerary\n\nLeave on 4 November on GA 859.\n");
 
   // Toggle collapses live slices back to compact preview; clicking a preview line opens live WYSIWYG directly.
   await card.getByTestId("page-edit-live-window-toggle").click();
@@ -392,11 +398,8 @@ test("Flow keeps unedited page and section refs as inline chips while embedding 
       revisionInfo: { revision: 3, kind: "edit", authors: [], conversationIds: [], createdAt: E2E_NOW },
     },
   }, { method: "GET" });
-  await fixtureJson(page, "edit-page-inline", new RegExp(`/api/xmatrix/spaces/[^/]+/pages/${refPageId}$`, "u"), {
-    // The save acknowledges r5. A following GET still answers r4, and must
-    // not erase this edit or bring back a stale diff in the other window.
-    revision: 5, headRevision: 5,
-  }, { method: "PUT" });
+  await fixtureRule(page, { id: "edit-page-inline", pattern: new RegExp(`/api/xmatrix/spaces/[^/]+/pages/${refPageId}$`, "u"),
+    method: "PUT", responder: { kind: "memoryEdit", revision: 4 } });
 
   await page.goto("/app/personal-sspaceperso/channels/channel-general");
 
@@ -464,14 +467,8 @@ test("Flow keeps unedited page and section refs as inline chips while embedding 
   await wysiwyg.pressSequentially("Updated via direct WYSIWYG click in Flow.");
   await wysiwyg.press("ControlOrMeta+Enter");
   await expect(liveWindow.getByTestId("memory-live-window-saved")).toBeVisible();
-  await expect.poll(async () => fixtureRequestBodies(page, "edit-page-inline")).toEqual([
-    expect.objectContaining({
-      baseRevision: 4,
-      sectionId: "itinerary",
-      body: "## Itinerary\n\nUpdated via direct WYSIWYG click in Flow.\n",
-      conversationIds: [E2E_CHANNEL.id],
-    }),
-  ]);
+  await expectSectionSaves(page, "edit-page-inline", 4, "itinerary",
+    "## Itinerary\n\nUpdated via direct WYSIWYG click in Flow.\n");
 
   // Collapse button folds the Memory body without removing its header bar.
   await liveWindow.getByTestId("memory-live-window-collapse").click();
@@ -519,9 +516,8 @@ test("Long edited Memory section renders only the focused changed range and pres
   await fixtureJson(page, "rev-4", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-plan\?revision=4$/u, {
     page: { ...PAGE, title: "Launch Plan", body: longAfter, revisionInfo: { revision: 4, basedOnRevision: 3, kind: "edit", authors: [], conversationIds: [], createdAt: E2E_NOW } },
   });
-  await fixtureJson(page, "save-focused", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-plan$/u, {
-    page: { ...PAGE, title: "Launch Plan", headRevision: 5, body: longAfter.replace("canary rolled to 50%.", "canary rolled to 100%.") },
-  }, { method: "PUT" });
+  await fixtureRule(page, { id: "save-focused", pattern: /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-plan$/u,
+    method: "PUT", responder: { kind: "memoryEdit", revision: 4 } });
 
   await page.goto("/app/personal-sspaceperso/channels/channel-general");
 
@@ -555,14 +551,8 @@ test("Long edited Memory section renders only the focused changed range and pres
   await wysiwyg.press("ControlOrMeta+Enter");
   await expect(slice.getByTestId("memory-live-window-saved")).toBeVisible();
 
-  await expect.poll(async () => fixtureRequestBodies(page, "save-focused")).toEqual([
-    expect.objectContaining({
-      baseRevision: 4,
-      sectionId: "checklist",
-      conversationIds: [E2E_CHANNEL.id],
-      body: expect.stringMatching(/^## Checklist[\s\S]*- Step 1: baseline detail 1\.[\s\S]*Step 9: canary rolled to 100%\.[\s\S]*- Step 12: baseline detail 12\.[\s\S]*### Post-launch[\s\S]*Monitor latency for 48 hours\./u),
-    }),
-  ]);
+  await expectSectionSaves(page, "save-focused", 4, "checklist",
+    expect.stringMatching(/^## Checklist[\s\S]*- Step 1: baseline detail 1\.[\s\S]*Step 9: canary rolled to 100%\.[\s\S]*- Step 12: baseline detail 12\.[\s\S]*### Post-launch[\s\S]*Monitor latency for 48 hours\./u));
 });
 
 test("Open page from PageEditCard lands instantaneously at the exact edited line far below the fold", async ({ page }) => {
@@ -1326,10 +1316,8 @@ test("clicking live prose in Flow Memory Diff opens focused WYSIWYG editing dire
       revisionInfo: { revision: 196, kind: "edit", authors: [], conversationIds: [], createdAt: E2E_NOW },
     },
   }, { method: "GET" });
-  await fixtureJson(page, "onboarding-save", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-onboarding$/u, {
-    revision: 198,
-    headRevision: 198,
-  }, { method: "PUT" });
+  await fixtureRule(page, { id: "onboarding-save", pattern: /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-onboarding$/u,
+    method: "PUT", responder: { kind: "memoryEdit", revision: 197 } });
   await fixtureJson(page, "readonly-r12", /\/api\/xmatrix\/spaces\/[^/]+\/pages\/p-readonly-diff$/u, {
     page: {
       ...readonlyPage,
@@ -1394,14 +1382,8 @@ test("clicking live prose in Flow Memory Diff opens focused WYSIWYG editing dire
   await page.keyboard.press("ControlOrMeta+Enter");
   await expect(win.getByTestId("memory-live-window-saved")).toBeVisible();
 
-  await expect.poll(async () => fixtureRequestBodies(page, "onboarding-save")).toEqual([
-    expect.objectContaining({
-      baseRevision: 197,
-      sectionId: "已知流失点",
-      conversationIds: [E2E_CHANNEL.id],
-      body: expect.stringMatching(/^## 已知流失点[\s\S]*早期流失点 1[\s\S]*（人工补充）[\s\S]*后续观察 3/u),
-    }),
-  ]);
+  await expectSectionSaves(page, "onboarding-save", 197, "已知流失点",
+    expect.stringMatching(/^## 已知流失点[\s\S]*早期流失点 1[\s\S]*（人工补充）[\s\S]*后续观察 3/u));
 
   // After saving, stays in live editable mode instead of snapping back into read-only Diff.
   await expect(win.getByTestId("memory-live-window-body")).toBeVisible();

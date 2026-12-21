@@ -1,3 +1,4 @@
+import { stubLiveMessage } from "./live-message-fixture";
 import { FIXTURE_AGENT_REGISTRATION, E2E_SPACE, fixtureJson, installWorkspaceStubs } from "./workspace-fixtures";
 import { expect, test } from "./fixtures";
 import { type Page } from "@playwright/test";
@@ -196,12 +197,14 @@ test("a growing desktop tail draft stays in flow above the pending approvals doc
   const { tailSlot, before, beforeGeometry } = await openDesktopTailSlot(page);
   expect(beforeGeometry.dockTop).toBeGreaterThan(beforeGeometry.lastRowBottom);
 
-  const textarea = tailSlot.locator('[data-live-block-editor="insert"]');
+  const textarea = await stubLiveMessage(page, "growing-tail", MESSAGE_COUNT + 1);
   await textarea.click();
   for (let line = 0; line < 10; line += 1) {
     if (line > 0) await page.keyboard.press("Enter");
     await page.keyboard.type(`draft line ${line}`);
   }
+  await expect(textarea).toHaveAttribute("data-live-block-id", "growing-tail");
+  await expect(textarea).toContainText("draft line 9");
   await expect
     .poll(async () => (await tailSlot.boundingBox())?.height ?? 0)
     .toBeGreaterThan((before?.height ?? 0) + 20);
@@ -234,10 +237,11 @@ test("a completion panel in the desktop tail draft expands upward clear of the p
   await openChannelWithAgents(page, 2, [
     { ...E2E_CHANNEL, id: "5f0c2d4e-8a1b-4c3d-9e2f-1a2b3c4d5e6f", name: "release-train" },
   ], { pendingApproval: true });
-  const { tailSlot, beforeGeometry } = await openDesktopTailSlot(page);
-
-  await tailSlot.locator('[data-live-block-editor="insert"]').click();
+  const { beforeGeometry } = await openDesktopTailSlot(page);
+  const editor = await stubLiveMessage(page, "reference-tail", MESSAGE_COUNT + 1);
+  await editor.click();
   await page.keyboard.type("ship in #rel");
+  await expect(editor).toHaveAttribute("data-live-block-id", "reference-tail");
   await expect(page.getByTestId("composer-reference-suggestions")
     .getByRole("option", { name: /release-train/u })).toBeVisible();
   const [popoverBox, dockBox] = await Promise.all([

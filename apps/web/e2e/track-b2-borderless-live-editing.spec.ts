@@ -71,39 +71,20 @@ test.describe("Track B2 desktop borderless live editing", () => {
           id: "track-b2-patch-agent-block",
           pattern: `**/api/xmatrix/channels/${E2E_CHANNEL.id}/messages/b2-agent-block`,
           method: "PATCH",
-          responder: {
-            kind: "static",
-            json: {
-              message: {
-                ...history[2],
-                body: "Agent 撰写的第三段分析：点击这里可以直接原地编辑（人已直接补充），零弹窗零保存键。",
-                editedAt: new Date().toISOString(),
-              },
-            },
-          },
+          responder: { kind: "messageEdit", message: history[2]! },
         });
+        const inserted = { messageId: "b2-inserted-1", channelId: E2E_CHANNEL.id, sequence: 4,
+          entityVersion: 1, underMessageId: "b2-agent-block", from: history[0]!.from, sentAt: new Date().toISOString() };
         await fixtureRule(page, {
           id: "track-b2-post-gap-insert",
           pattern: `**/api/xmatrix/channels/${E2E_CHANNEL.id}/messages`,
           method: "POST",
-          responder: {
-            kind: "static",
-            status: 201,
-            json: {
-              message: {
-                messageId: "b2-inserted-1",
-                channelId: E2E_CHANNEL.id,
-                sequence: 4,
-                body: "在块间隙直插新段",
-                afterMessageId: "b2-agent-block",
-                from: history[0]!.from,
-                sentAt: new Date().toISOString(),
-                reactions: [],
-                annotations: [],
-                attachments: [],
-              },
-            },
-          },
+          responder: { kind: "messageAppend", message: inserted },
+        });
+        await fixtureRule(page, {
+          id: "gap-edit", method: "PATCH",
+          pattern: `**/api/xmatrix/channels/${E2E_CHANNEL.id}/messages/${inserted.messageId}`,
+          responder: { kind: "messageEdit", message: inserted },
         });
       },
     });
@@ -125,7 +106,7 @@ test.describe("Track B2 desktop borderless live editing", () => {
     const editorBox = (await liveEditor.boundingBox())!;
     expect(Math.abs(editorBox.height - proseBoxBefore.height)).toBeLessThanOrEqual(4);
 
-    // 3. Type into the Agent block -> streams `user_live_block_draft` with valid offsets, then auto-commits after a pause.
+    // 3. Type into the Agent block -> streams `user_live_block_draft` with valid offsets, then saves confirmed text.
     await expect(liveEditor).toBeFocused();
     await page.keyboard.type("（人已直接补充）");
     await expect.poll(() => sent.some((frame) => (
@@ -136,7 +117,7 @@ test.describe("Track B2 desktop borderless live editing", () => {
       && frame.draft?.body?.includes("（人已直接补充）")
     ))).toBe(true);
 
-    // The first pause commits the edit without a second handoff request.
+    // The final change is saved without an extra handoff request.
     await expect.poll(async () => {
       const patches = await fixtureRequestBodies(page, "track-b2-patch-agent-block") as Array<Record<string, unknown>>;
       return patches.some((p) => String(p.body).includes("（人已直接补充）"));
@@ -221,7 +202,7 @@ test.describe("Track B2 desktop borderless live editing", () => {
     await expect(liveEditor).toBeVisible();
 
     // 6. Returning to view mode and opening an inline block via right-click `Write here` shows zero Send button
-    //    and auto-commits automatically after a brief pause (no double-Enter or ⌘↵ required).
+    //    and auto-commits on the first confirmed character (no double-Enter or ⌘↵ required).
     await page.keyboard.press("Escape");
     await expect(page.locator("[data-message-body='b2-agent-block']")).toBeVisible();
     await page.locator("[data-message-body='b2-agent-block']").click({ button: "right" });
@@ -233,12 +214,11 @@ test.describe("Track B2 desktop borderless live editing", () => {
     await expect(page.getByTestId("live-block-mention-menu")).toBeVisible();
     await page.keyboard.press("Enter");
 
-    await expect.poll(async () => (await fixtureRequestBodies(page, "track-b2-post-gap-insert")).length, {
-      timeout: 5_000,
-    }).toBeGreaterThanOrEqual(1);
-    const postBody = (await fixtureRequestBodies(page, "track-b2-post-gap-insert"))[0] as Record<string, unknown>;
-    expect(postBody.underMessageId).toBe("b2-agent-block");
-    expect(String(postBody.body)).toContain("在块下直插新段 @");
+    await expect.poll(() => fixtureRequestBodies(page, "track-b2-post-gap-insert")).toEqual([
+      expect.objectContaining({ underMessageId: "b2-agent-block", body: "在" }),
+    ]);
+    await expect.poll(async () => (await fixtureRequestBodies(page, "gap-edit")).at(-1)?.body)
+      .toContain("在块下直插新段 @");
     // Once the first insert lands, further typing must address the saved block;
     // broadcasting it as an insert would render a second copy for collaborators.
     const boundInsert = page.locator('[data-live-block-editor="edit"][data-live-block-id="b2-inserted-1"]');
@@ -288,11 +268,14 @@ test.describe("Track B2 desktop borderless live editing", () => {
     await page.keyboard.press("End");
     await page.keyboard.type(" local");
     await page.keyboard.press("ControlOrMeta+Enter");
-    await expect.poll(() => fixtureRequestBodies(page, "preview-patch")).toContainEqual(
-      expect.objectContaining({ body: "Saved text local", baseBody: first.body }),
-    );
+    const final = "Saved text local";
+    await expect.poll(async () => (await fixtureRequestBodies(page, "preview-patch")).at(-1)?.body).toBe(final);
+    let base = first.body;
     for (const patch of await fixtureRequestBodies(page, "preview-patch")) {
-      expect(patch.body).toBe("Saved text local");
+      expect(patch.baseBody).toBe(base);
+      expect(String(patch.body)).toContain(base);
+      expect(final.startsWith(String(patch.body))).toBe(true);
+      base = String(patch.body);
     }
   });
 
@@ -362,6 +345,8 @@ test.describe("Track B2 desktop borderless live editing", () => {
     expect(firstPatch).not.toHaveProperty("notifyAgents");
 
     // A join edits the separator once, leaving the resulting caret ready for more typing.
+    const beforeJoin = await fixtureRequestBodies(page, "track-b2-patch-first");
+    expect(beforeJoin.at(-1)).toEqual(firstPatch);
     const first = { ...rawHistory[0]!, entityVersion: 2, body: String(firstPatch.body) };
     await documentWindow(page, [first, rawHistory[1]!]);
     await transaction(page, {
@@ -382,7 +367,7 @@ test.describe("Track B2 desktop borderless live editing", () => {
       insertText: "\n", spans: [expect.objectContaining({ expectedText: "\n\n", startBlockId: firstId, endBlockId: secondId })],
     })]);
     expect(await fixtureRequestRecords(page, "track-b2-recall-second")).toEqual([]);
-    expect(await fixtureRequestBodies(page, "track-b2-patch-first")).toHaveLength(1);
+    expect(await fixtureRequestBodies(page, "track-b2-patch-first")).toEqual(beforeJoin);
 
     // Newly focused first block editor must already hold the merged text (not stale pre-merge body) and keep saving edits!
     const reopenedFirstEditor = firstRow.locator('[data-live-block-editor="edit"]');
@@ -397,7 +382,7 @@ test.describe("Track B2 desktop borderless live editing", () => {
 
     await expect.poll(async () => {
       const patches = await fixtureRequestBodies(page, "track-b2-patch-first");
-      return patches.length >= 2 && String(patches[patches.length - 1]?.body ?? "").includes("第二段可合并正文 继续写");
+      return patches.length > beforeJoin.length && String(patches.at(-1)?.body ?? "").includes("第二段可合并正文 继续写");
     }, {
       timeout: 5_000,
     }).toBe(true);

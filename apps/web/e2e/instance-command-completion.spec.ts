@@ -1,7 +1,8 @@
+import { stubLiveMessage } from "./live-message-fixture";
 import { expect, test } from "./fixtures";
 import { expectDraft } from "./composer-draft";
 import { E2E_CHANNEL, E2E_DESKTOP_CONTEXT, E2E_MOBILE_CONTEXT, E2E_SPACE, codexInstanceRecord,
-  installWorkspaceStubs, routeHumanSocket } from "./workspace-fixtures";
+  fixtureRequestBodies, installWorkspaceStubs, routeHumanSocket } from "./workspace-fixtures";
 
 // Resolver unit fixtures already carry presence. This exercises the real split:
 // Channel metadata holds no Instances; the composer must subscribe to their store.
@@ -21,12 +22,17 @@ for (const mobile of [false, true]) test.describe(mobile ? "phone" : "desktop", 
     if (mobile) {
       await page.getByTestId("document-tail-trigger").tap();
     }
-    const input = page.locator('[data-live-block-editor="insert"]').first();
+    const input = await stubLiveMessage(page, "compact");
     const suggestions = page.locator(".app-mention-suggestions");
     const compact = suggestions.getByRole("option").filter({ hasText: "Compact context" });
     await input.fill("/");
     await expect(compact).toBeVisible();
+    expect(await fixtureRequestBodies(page, "compact")).toEqual([]);
     await compact.click();
+    await expect(input).toHaveAttribute("data-live-block-id", "compact");
+    expect(await fixtureRequestBodies(page, "compact")).toEqual([
+      expect.objectContaining({ body: "@codex:1 /compact" }),
+    ]);
     await expectDraft(input, "@codex:1 /compact ");
 
     await input.fill("@codex:1 /");

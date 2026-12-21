@@ -262,9 +262,9 @@ test("phone Flow renders placed Memory live window with zero overflow and writes
   };
   await fixtureJson(page, "container-blocks", /\/api\/xmatrix\/spaces\/[^/]+\/containers\/channel-general\/blocks$/u,
     { containerId: E2E_CHANNEL.id, blocks: [placedBlock] }, { method: "GET" });
-  await fixtureJson(page, "patch-mobile-block", /\/api\/xmatrix\/spaces\/[^/]+\/containers\/channel-general\/blocks\/blk-mobile$/u,
-    { kind: "edit", blockId: "blk-mobile", homeContainerId: "p-plan", entityVersion: 3, body: "## Mobile Checklist\n\nVerified on 390px.", updatedAt: NOW },
-    { method: "PATCH" });
+  await fixtureRule(page, { id: "patch-mobile-block",
+    pattern: /\/api\/xmatrix\/spaces\/[^/]+\/containers\/channel-general\/blocks\/blk-mobile$/u,
+    method: "PATCH", responder: { kind: "memoryEdit", revision: placedBlock.entityVersion } });
 
   await page.goto("/app/personal-sspaceperso/channels/general--channel-general", { waitUntil: "domcontentloaded" });
   const liveWindow = page.getByTestId("memory-live-window");
@@ -280,9 +280,11 @@ test("phone Flow renders placed Memory live window with zero overflow and writes
   await editor.press("ControlOrMeta+a");
   await page.keyboard.type("## Mobile Checklist\nVerified on 390px.");
   await editor.press("ControlOrMeta+Enter");
-  await expect.poll(async () => fixtureRequestBodies(page, "patch-mobile-block")).toEqual([
-    expect.objectContaining({ body: "## Mobile Checklist\n\nVerified on 390px.", expectedVersion: 2 }),
-  ]);
+  await expect.poll(async () => (await fixtureRequestBodies(page, "patch-mobile-block")).at(-1)?.body)
+    .toBe("## Mobile Checklist\n\nVerified on 390px.");
+  const writes = await fixtureRequestBodies(page, "patch-mobile-block");
+  expect(writes.length).toBeGreaterThan(1);
+  expect(writes.map(edit => edit.expectedVersion)).toEqual(writes.map((_, i) => placedBlock.entityVersion + i));
 });
 
 test("phone Memory page keeps live back gesture enabled and hides markdown # syntax until focused", async ({ page }) => {
