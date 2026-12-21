@@ -774,3 +774,127 @@ test("skipOpaqueIo resolves static fs/loader reads and pure tmpdir tests while f
   const afterDynamicTmp = partitionCachedTests(opts);
   assert.equal(afterDynamicTmp.uncacheableFiles.includes(files[3]), true);
 });
+
+test("pure generated ESM modules slice named imports by symbol closure and fail closed on impurity or namespace imports", async (t) => {
+  const makeCoreJs = ({
+    alphaBody = "return _M0FP27xmatrix4core10helper__fn(x) + 1;",
+    betaRecNum = 10,
+    betaRecVal = 42,
+    helperBody = "return v * 2;",
+    extraTopLevel = "",
+    mutateVar = false,
+  } = {}) => [
+    "// Generated pure module fixture",
+    "function _M0TP27xmatrix4core7Outcome(a, b) { this.a = a; this.b = b; }",
+    "class $PanicError extends Error {}",
+    `var _M0FP27xmatrix4core9beta__fnN6recordS${betaRecNum} = new _M0TP27xmatrix4core7Outcome(${betaRecVal}, true);`,
+    `function _M0FP27xmatrix4core10helper__fn(v) { ${helperBody} }`,
+    `function _M0FP27xmatrix4core8alpha__fn(x) { ${mutateVar ? `_M0FP27xmatrix4core9beta__fnN6recordS${betaRecNum} = new _M0TP27xmatrix4core7Outcome(0, false); ` : ""}${alphaBody} }`,
+    `function _M0FP27xmatrix4core7beta__fn() { return _M0FP27xmatrix4core9beta__fnN6recordS${betaRecNum}; }`,
+    extraTopLevel,
+    "export { _M0FP27xmatrix4core8alpha__fn as alpha_fn, _M0FP27xmatrix4core7beta__fn as beta_fn };",
+    "",
+  ].filter(Boolean).join("\n");
+
+  const { root, env } = await setupFixture(t, {
+    "packages/core-mbt/package.json": JSON.stringify({
+      name: "@xmatrix/core-mbt",
+      exports: { ".": { default: "./dist/index.js" } },
+      imports: { "#mbt": { default: "./generated/core.js" } },
+    }),
+    "packages/core-mbt/generated/core.js": makeCoreJs(),
+    "packages/core-mbt/src/alpha.ts": "import { alpha_fn } from '#mbt';\nexport const runAlpha = (x: number) => alpha_fn(x);\n",
+    "packages/core-mbt/src/beta.ts": "import { beta_fn } from '#mbt';\nexport const runBeta = () => beta_fn();\n",
+    "packages/core-mbt/src/ns.ts": "import * as mbt from '#mbt';\nexport const runNs = () => mbt.beta_fn();\n",
+    "packages/core-mbt/src/index.ts": [
+      "export * from './alpha.js';",
+      "export * from './beta.js';",
+      "export * from './ns.js';",
+      "",
+    ].join("\n"),
+    "packages/protocol/package.json": JSON.stringify({
+      name: "@xmatrix/protocol",
+      dependencies: { "@xmatrix/core-mbt": "workspace:*" },
+    }),
+    "packages/protocol/test/alpha.test.mjs": "import { runAlpha } from '@xmatrix/core-mbt';\nconsole.log(runAlpha(1));\n",
+    "packages/protocol/test/beta.test.mjs": "import { runBeta } from '@xmatrix/core-mbt';\nconsole.log(runBeta());\n",
+    "packages/protocol/test/ns.test.mjs": "import { runNs } from '@xmatrix/core-mbt';\nconsole.log(runNs());\n",
+  });
+
+  const files = [
+    "packages/protocol/test/alpha.test.mjs",
+    "packages/protocol/test/beta.test.mjs",
+    "packages/protocol/test/ns.test.mjs",
+  ];
+  const coreJsPath = path.join(root, "packages/core-mbt/generated/core.js");
+
+  partitionCachedTests({ rootDir: root, scope: "protocol-unit", files, env }).recordPassed();
+
+  // 1. Changing alpha_fn AND renumbering beta_fn's compiler record suffix S10 -> S11
+  // invalidates alpha and namespace-import ns, while keeping beta cached.
+  await writeFile(coreJsPath, makeCoreJs({
+    alphaBody: "return _M0FP27xmatrix4core10helper__fn(x) + 2;",
+    betaRecNum: 11,
+  }));
+  const afterAlpha = partitionCachedTests({ rootDir: root, scope: "protocol-unit", files, env });
+  assert.deepEqual(afterAlpha.cachedFiles, ["packages/protocol/test/beta.test.mjs"]);
+  assert.deepEqual(afterAlpha.uncachedFiles, [
+    "packages/protocol/test/alpha.test.mjs",
+    "packages/protocol/test/ns.test.mjs",
+  ]);
+  afterAlpha.recordPassed();
+
+  // 2. Changing transitive helper used by alpha_fn invalidates alpha and ns, not beta.
+  await writeFile(coreJsPath, makeCoreJs({
+    alphaBody: "return _M0FP27xmatrix4core10helper__fn(x) + 2;",
+    betaRecNum: 11,
+    helperBody: "return v * 3;",
+  }));
+  const afterHelper = partitionCachedTests({ rootDir: root, scope: "protocol-unit", files, env });
+  assert.deepEqual(afterHelper.cachedFiles, ["packages/protocol/test/beta.test.mjs"]);
+  assert.deepEqual(afterHelper.uncachedFiles, [
+    "packages/protocol/test/alpha.test.mjs",
+    "packages/protocol/test/ns.test.mjs",
+  ]);
+  afterHelper.recordPassed();
+
+  // 3. Changing beta_fn's record constant value invalidates beta and ns, not alpha.
+  await writeFile(coreJsPath, makeCoreJs({
+    alphaBody: "return _M0FP27xmatrix4core10helper__fn(x) + 2;",
+    betaRecNum: 11,
+    helperBody: "return v * 3;",
+    betaRecVal: 99,
+  }));
+  const afterBetaVal = partitionCachedTests({ rootDir: root, scope: "protocol-unit", files, env });
+  assert.deepEqual(afterBetaVal.cachedFiles, ["packages/protocol/test/alpha.test.mjs"]);
+  assert.deepEqual(afterBetaVal.uncachedFiles, [
+    "packages/protocol/test/beta.test.mjs",
+    "packages/protocol/test/ns.test.mjs",
+  ]);
+  afterBetaVal.recordPassed();
+
+  // 4. Introducing a top-level var mutation fails closed and invalidates every importer.
+  await writeFile(coreJsPath, makeCoreJs({
+    alphaBody: "return _M0FP27xmatrix4core10helper__fn(x) + 2;",
+    betaRecNum: 11,
+    helperBody: "return v * 3;",
+    betaRecVal: 99,
+    mutateVar: true,
+  }));
+  const afterMutate = partitionCachedTests({ rootDir: root, scope: "protocol-unit", files, env });
+  assert.deepEqual(afterMutate.cachedFiles, []);
+  assert.deepEqual(afterMutate.uncachedFiles, files);
+  afterMutate.recordPassed();
+
+  // 5. Introducing a side-effectful top-level call fails closed and invalidates every importer.
+  await writeFile(coreJsPath, makeCoreJs({
+    alphaBody: "return _M0FP27xmatrix4core10helper__fn(x) + 2;",
+    betaRecNum: 11,
+    helperBody: "return v * 3;",
+    betaRecVal: 99,
+    extraTopLevel: "var sideEffect = _M0FP27xmatrix4core10helper__fn(1);",
+  }));
+  const afterSideEffect = partitionCachedTests({ rootDir: root, scope: "protocol-unit", files, env });
+  assert.deepEqual(afterSideEffect.cachedFiles, []);
+  assert.deepEqual(afterSideEffect.uncachedFiles, files);
+});
