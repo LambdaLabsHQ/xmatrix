@@ -352,7 +352,7 @@ export function mergeAdminUserShardDetails(
     merged.runs.active += part.runs.active;
     merged.runs.last30d += part.runs.last30d;
     for (const [status, value] of Object.entries(part.runs.byStatus)) {
-      byStatus[status] = (byStatus[status] ?? 0) + value;
+      byStatus[status] = (byStatus[status] ?? 0) + Number(value);
     }
     const lastRunAt = laterOf(merged.runs.lastRunAt, part.runs.lastRunAt);
     if (lastRunAt) merged.runs.lastRunAt = lastRunAt;

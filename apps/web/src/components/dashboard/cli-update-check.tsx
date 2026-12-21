@@ -49,6 +49,8 @@ export function CliBehind({ token, machineId, daemon, latestVersion, publishedAt
       return <NotUpdated label="Update">
         Automatic updates are off for this daemon (XMATRIX_SKIP_DAEMON_SELF_UPDATE). <ComponentUpdateSteps component="cli" />
       </NotUpdated>;
+    case "checking":
+      break;
   }
   const status = newest(ask.data.cliUpdate, parseMachineCliUpdateStatus(daemon?.metadata?.cliUpdate));
   switch (status?.state) {

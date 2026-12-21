@@ -1033,7 +1033,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
         // Notify parent row immediately on pause/keepup/unmount CRDT flushes so Read mode
         // holds the flushed body even if the user clicks away before Hub's `committed` notice
         // arrives (preventing a flash or apparent loss back to the previous PG snapshot).
-        propsRef.current.onCommit(committedBody, { ...meta, flushId, keepOpen: true });
+        void propsRef.current.onCommit(committedBody, { ...meta, flushId, keepOpen: true });
         return undefined;
       };
       if (attachments.length === 0) {
