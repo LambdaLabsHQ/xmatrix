@@ -744,7 +744,7 @@ async function runUnifiedTransactionCore(
                 await saveFlowDocumentInTx(tx, key, document);
                 documents.set(blockId, document);
                 if (await reanchorSourceSpansInTx(tx, { ...key, previousBody: prior.body, nextBody: chunk.body,
-                  document, exact: Boolean(edits.length), revision: newRevision })) effects.movedComments = true;
+                  document, revision: newRevision })) effects.movedComments = true;
               }
               const anchors = await lockFlowCommentAnchorsInTx(tx, { ...commentScope, blockIds: [...byBlock.keys()] });
               const entries = anchors.map(entry => {
@@ -752,7 +752,7 @@ async function runUnifiedTransactionCore(
                 return { ...entry, chunkStart: chunk.start, chunkLength: chunk.body.length };
               });
               for (const change of planDocumentCommentMoves(flowWindow, nextFlowWindow, plan.inverseEdits ?? [],
-                Boolean(input.incomingClearProofPrefix), entries, documents, input.treeEdits)) {
+                Boolean(input.incomingClearProofPrefix), entries, documents)) {
                 effects.movedComments = true;
                 await moveFlowCommentAnchorInTx(tx, { ...commentScope, change });
               }

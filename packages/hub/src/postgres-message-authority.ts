@@ -48,8 +48,9 @@ import {
 import type { AppendMessageCommand, AuthorityPrincipal } from "./product-message-command";
 import { blockSessionPgMergeMode, trimOuterChar } from "@xmatrix/core-mbt";
 import { commonAffixLengths, activityMessageKind, agentAvatarUrlFromMetadata, agentModelLabel, attachmentKind, BLOCK_FOLD_METADATA_KEY, BROWSER_PAGE_METADATA_KEY, CHANNEL_ACTIVITY_MESSAGE_KIND, CHANNEL_ACTIVITY_PROVENANCE, CHANNEL_CONTROL_CONTRACT, CHANNEL_QUIET_MESSAGE_KIND, channelActivityLine, channelActivityOf, COMMAND_RESULT_ANNOTATION_NAMESPACE, evaluateMessageAdmission, hasValidAppMessagePresentation, isDismissibleProblemMessageKind, isDismissibleProblemNoticeMetadata, isNornAskProgramMessage, MAX_BATCH_FOLD_EXPANDED_HISTORY_LIMIT, MAX_FOLD_EXPANDED_HISTORY_LIMIT, mergePageConverging, mergePageWords, messagePublicationEvidence, normalizeAgentPresetRuntime, normalizeBlockFold,
-  voiceHandoffOf, voiceBlockOf, HARNESS_QUESTIONNAIRE_KIND, harnessProgramId, isQuestionnaireAnswerMetadata, extractAgentInboxWakeSpec, AGENT_INBOX_INSTRUCTIONS, AGENT_INSTRUCTION_MESSAGE_KINDS, COLLABORATOR_INSTRUCTION_MESSAGE_KIND, plainRecord, questionnaireStateOf, commandResultOf, isOutlineEligibleChannelBody, isRetiredPlanActivity, parseInlineCommentBlock, plainOutlineHeadingText, reanchorCommentSpan, scanMarkdownHeadingLine, selectFoldAwareHistoryWindow, SettledCache, sha256Hex, tombstoneMutationGate, utf8ByteLength, withInlineCommentAnchor, type AgentModelInfo, type BlockEvaluationTraceRecord, type ChannelActivity, type ChannelOutlineEntry, type ChannelOutlineHeadingLevel, type ChannelOutlineResponse, type FoldableHistoryMessageLike, type MarkdownFenceTracker, type MessageSearchHit, type MessageSearchPage,
+  voiceHandoffOf, voiceBlockOf, HARNESS_QUESTIONNAIRE_KIND, harnessProgramId, isQuestionnaireAnswerMetadata, extractAgentInboxWakeSpec, AGENT_INBOX_INSTRUCTIONS, AGENT_INSTRUCTION_MESSAGE_KINDS, COLLABORATOR_INSTRUCTION_MESSAGE_KIND, plainRecord, questionnaireStateOf, commandResultOf, isOutlineEligibleChannelBody, isRetiredPlanActivity, parseInlineCommentBlock, plainOutlineHeadingText, scanMarkdownHeadingLine, selectFoldAwareHistoryWindow, SettledCache, sha256Hex, tombstoneMutationGate, utf8ByteLength, withInlineCommentAnchor, type AgentModelInfo, type BlockEvaluationTraceRecord, type ChannelActivity, type ChannelOutlineEntry, type ChannelOutlineHeadingLevel, type ChannelOutlineResponse, type FoldableHistoryMessageLike, type MarkdownFenceTracker, type MessageSearchHit, type MessageSearchPage,
   type ChannelMessage, type QuestionnaireState, type WorkActivityStep } from "@xmatrix/protocol";
+import { documentPassageTransform } from "@xmatrix/protocol/page-document";
 import { REDACTED_CONTENT_HASH } from "./product-message-command";
 import { XMATRIX_SYSTEM_AVATAR_URL, XMATRIX_SYSTEM_LABEL } from "./xmatrix-system-identity";
 import {
@@ -1999,6 +2000,7 @@ export async function reanchorTargetInlineComments(
   });
 
   const updatedFrames: Record<string, unknown>[] = [];
+  let project: ReturnType<typeof documentPassageTransform> | undefined;
   for (const commentRow of candidates) {
     let commentBundle: ReturnType<typeof decodeRelayV2MessagePayloadBundle>;
     try {
@@ -2012,23 +2014,17 @@ export async function reanchorTargetInlineComments(
     if (!parsed || parsed.targetMessageId !== input.targetMessageId || parsed.status === "resolved") {
       continue;
     }
-    const reanchored = reanchorCommentSpan({
-      previousBody: input.previousBody,
-      nextBody: input.nextBody,
-      range: parsed.range,
-      quote: parsed.quote,
-    });
-    if (reanchored.status === "unmatched" || !reanchored.changed) continue;
-    const nextCommentBody = reanchored.status === "deleted"
-      ? withInlineCommentAnchor(commentBundle.body, { clearRange: true })
-      : withInlineCommentAnchor(commentBundle.body, {
-          range: reanchored.range,
-          quote: reanchored.quote,
-        });
+    // A cleared legacy fence retains its quote as evidence. It has no position.
+    if (!parsed.range) continue;
+    project ??= documentPassageTransform(input.previousBody, input.nextBody);
+    const moved = project(parsed.range);
+    const nextCommentBody = withInlineCommentAnchor(commentBundle.body, moved
+      ? { range: moved.range, quote: moved.text || parsed.quote }
+      : { clearRange: true });
     if (nextCommentBody === commentBundle.body) continue;
     try {
       const prepared = await prepareUpdatedRelayRecord(
-        commentRow as unknown as Record<string, unknown>,
+        commentRow,
         {
           messageId: commentRow.messageId,
           channelId: input.channelId,
@@ -2052,7 +2048,7 @@ export async function reanchorTargetInlineComments(
       if (!persisted.updated) continue;
       updatedFrames.push({
         ...postgresProductMessage({
-          ...(commentRow as unknown as Record<string, unknown>),
+          ...commentRow,
           payloadBundleBase64: stored.payloadBundleBase64,
           bodyHash: stored.bodyHash,
           senderSnapshotDigest: stored.senderSnapshotDigest,

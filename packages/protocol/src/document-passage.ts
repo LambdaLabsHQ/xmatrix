@@ -8,14 +8,16 @@ import { sha256Hex } from "./hex.js";
 export type TreePassage = Extract<DocumentPassage, { kind: "tree" }>;
 type Source = ReturnType<typeof markdownToPageDocSources>;
 
-/** Structural slots occupy their own positions. Marks, Markdown delimiters and
- * table padding occupy none. Offsets in this string are ProseMirror positions. */
-function documentText(doc: DocNode): string {
+/** Operations address tree positions. Snapshot comparison records the
+ * positions separately, so changing containers leaves inline order intact. */
+function documentText(doc: DocNode, slots?: number[]): string {
   const parts: string[] = [];
   let cursor = 0;
   doc.descendants((node, pos) => {
     if (!node.isInline) return true;
-    parts.push("\n".repeat(pos - cursor), node.text ?? "\uFFFC");
+    if (slots) for (let i = 0; i < node.nodeSize; i++) slots.push(pos + i);
+    else parts.push("\n".repeat(pos - cursor));
+    parts.push(node.text ?? "\uFFFC");
     cursor = pos + node.nodeSize;
     return false;
   });
@@ -77,113 +79,54 @@ export function editorOperationTransform(before: Source, after: Source,
   };
 }
 
-/** Share parsing and the verified edit sequence across every discussion on
- * this revision. An absent projection is distinct from a deleted passage. */
-export function documentPassageTransform(previous: string, next: string) {
-  const before = markdownToPageDocSources(previous);
-  const after = markdownToPageDocSources(next);
-  const transform = createCommentTransform(documentText(before.doc), documentText(after.doc));
+/** If a snapshot lost one of several copies, the text cannot say which
+ * survived. Counts may veto a position but can never supply one. */
+function ambiguous(before: string, after: string, start: number, end: number) {
+  if (before === after) return false;
+  const value = before.slice(start, end);
+  const count = (text: string) => {
+    let total = 0;
+    for (let i = text.indexOf(value); i >= 0; i = text.indexOf(value, i + 1)) total++;
+    return total;
+  };
+  if (before.indexOf(value) !== before.lastIndexOf(value)) {
+    const remaining = count(after);
+    if (remaining && remaining < count(before)) return true;
+  }
+  // A single splice has multiple valid alignments where its unchanged
+  // prefix and suffix overlap. Only ranges outside the overlap are stable.
+  if (before.length === after.length) return false;
+  const n = Math.min(before.length, after.length);
+  let left = 0, right = 0;
+  while (left < n && before[left] === after[left]) left++;
+  while (right < n && before.at(-1-right) === after.at(-1-right)) right++;
+  return left + right > n && start < left + before.length - n && end > n - right;
+}
+
+/** One revision transform serves drafts, imported snapshots and retired
+ * Yjs containers. A spelling can veto a transfer, never choose its target. */
+export function documentPassageTransform(previous: string | Source, next: string | Source) {
+  const before = typeof previous === "string" ? markdownToPageDocSources(previous) : previous;
+  const after = typeof next === "string" ? markdownToPageDocSources(next) : next;
+  const oldSlots: number[] = [], slots: number[] = [];
+  const a = documentText(before.doc, oldSlots), b = documentText(after.doc, slots);
+  const move = createCommentTransform(a, b);
   return (range: InlineCommentRange, saved?: DocumentPassage) => {
     if (saved?.kind === "detached") return null;
     const original = saved ?? passageOfSourceRange(before, range);
     if (!original) return undefined;
-    const base = sourceRangeOfPassage(before, original.from, original.to);
-    if (!base || base.start !== range.start || base.end !== range.end) return undefined;
-    const result = transform({ start: original.from, end: original.to });
+    const start = oldSlots.indexOf(original.from), end = oldSlots.indexOf(original.to - 1, start) + 1;
+    if (start < 0 || end <= start) return undefined;
+    if (ambiguous(a, b, start, end)) return null;
+    const result = move({ start, end });
     if (!result.range) return null;
-    const { start: from, end: to } = result.range;
-    const projected = sourceRangeOfPassage(after, from, to);
+    const from = slots[result.range.start], last = slots[result.range.end - 1];
+    if (from === undefined || last === undefined) return null;
+    const to = last + 1, projected = sourceRangeOfPassage(after, from, to);
     if (!projected) return null;
     const passage: TreePassage = { kind: "tree", from, to };
-    return {
-      passage, range: projected, text: after.doc.textBetween(from, to, " ", " ").trim(),
+    return { passage, range: projected, text: after.doc.textBetween(from, to, " ", " ").trim(),
       originalText: before.doc.textBetween(original.from, original.to, " ", " ").trim(),
-      preserved: result.status === "preserved",
-    };
-  };
-}
-
-/** A source-only rewrite can erase the only distinction between two equal
- * occurrences. Without item evidence, neither alignment can be preferred. */
-export function ambiguousSplice(before: string, after: string, range: InlineCommentRange) {
-  if (before.length === after.length) return false;
-  const length = Math.min(before.length, after.length);
-  let prefix = 0;
-  let suffix = 0;
-  while (prefix < length && before[prefix] === after[prefix]) prefix++;
-  while (suffix < length && before.at(-1 - suffix) === after.at(-1 - suffix)) suffix++;
-  return prefix + suffix > length && range.start < prefix + Math.max(0, before.length - after.length)
-    && range.end > length - suffix;
-}
-
-/** A split, join or wrapper can replace a whole XmlText while retaining its
- * content. Index inline runs in document order, without the container slots.
- * Use UTF-16 offsets within runs, so marks and repeated text need no search. */
-function inlineContent(doc: DocNode) {
-  const runs: { pos: number; offset: number; size: number }[] = [];
-  const parts: string[] = [];
-  let offset = 0;
-  doc.descendants((node, pos) => {
-    if (!node.isInline) return true;
-    const content = node.text ?? "\uFFFC";
-    runs.push({ pos, offset, size: content.length });
-    offset += content.length;
-    parts.push(content);
-    return false;
-  });
-  function map(point: number, key: "pos" | "offset") {
-    let lo = 0;
-    let hi = runs.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >>> 1;
-      const run = runs[mid]!;
-      const index = point - run[key];
-      if (index < 0) hi = mid;
-      else if (index >= run.size) lo = mid + 1;
-      else return run[key === "pos" ? "offset" : "pos"] + index;
-    }
-    return -1;
-  }
-  return { text: parts.join(""), map };
-}
-
-/** A change in multiplicity can veto a transfer after both identity and
- * container were lost. Counts supply no position. Never use a matching
- * substring to choose the destination. */
-function lostCopy(before: string, after: string, value: string) {
-  if (before === after || !value || before.indexOf(value) === before.lastIndexOf(value)) return false;
-  const count = (text: string) => {
-    let occurrences = 0;
-    for (let i = text.indexOf(value); i >= 0; i = text.indexOf(value, i + 1)) occurrences++;
-    return occurrences;
-  };
-  const remaining = count(after);
-  return remaining > 0 && remaining < count(before);
-}
-
-/** Transfer only a retained run. The caller also verifies that the target
- * was created by this revision, never a different surviving occurrence. */
-export function retainedInlinePassage(before: Source, after: Source) {
-  const old = inlineContent(before.doc);
-  const next = inlineContent(after.doc);
-  const move = createCommentTransform(old.text, next.text);
-  return (passage: TreePassage) => {
-    const start = old.map(passage.from, "pos");
-    const last = old.map(passage.to - 1, "pos");
-    if (start < 0 || last < start) return null;
-    const range = { start, end: last + 1 };
-    const original = old.text.slice(start, last + 1);
-    if (ambiguousSplice(old.text, next.text, range) || lostCopy(old.text, next.text, original)) {
-      return "ambiguous" as const;
-    }
-    const result = move(range);
-    if (!result.range || result.status !== "preserved") return null;
-    const { start: left, end: right } = result.range;
-    if (original !== next.text.slice(left, right)) return null;
-    const from = next.map(left, "offset");
-    const to = next.map(right - 1, "offset") + 1;
-    if (from < 0 || to <= from) return null;
-    const projected = sourceRangeOfPassage(after, from, to);
-    return projected && { range: projected, passage: { kind: "tree" as const, from, to } };
+      preserved: result.status === "preserved" && a.slice(start, end) === b.slice(result.range.start, result.range.end) };
   };
 }
