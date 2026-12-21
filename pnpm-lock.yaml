@@ -480,6 +480,9 @@ importers:
       '@xmatrix/core-mbt':
         specifier: workspace:*
         version: link:../core-mbt
+      diff:
+        specifier: 9.0.0
+        version: 9.0.0
       mdast-util-from-markdown:
         specifier: 2.0.3
         version: 2.0.3

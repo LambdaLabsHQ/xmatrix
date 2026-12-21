@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Keep highlights on the selected words in Flow and Memory
+
+Discussions follow the occurrence you selected across edits to nearby paragraphs, including in long documents. Both editors highlight the full selection through bold text and table cells. If the selection is deleted, the discussion stays available without highlighting a different copy.
+
+Ship Hub and beta Web. Verify duplicate-word deletion and replacement, a compact table with bold text, and distant edits around an unchanged selection. No migration is needed. Recover with a CI-validated revert.
+
 ## Unreleased — Keep typing through the first Flow save
 
 An empty Flow keeps focus and its references when the first paragraph is saved. A complete instance mention wakes immediately. Continuing with a retired handoff suffix leaves that suffix in the draft without an extra write for the colon.

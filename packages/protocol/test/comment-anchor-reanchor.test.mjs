@@ -307,3 +307,13 @@ test("a legacy quote without coordinates cannot identify one of several original
 test("a shared high surrogate is never a retained character", () => {
   assert.deepEqual(diffTextEditHunks("a🐈b", "a🐕b"), [{ start: 1, delLen: 2, insLen: 2 }]);
 });
+
+test("a costly snapshot cannot expand a short selection to the whole changed area", () => {
+  const previousBody = "prefix " + "甲".repeat(4000) + " suffix";
+  const nextBody = "prefix " + "乙".repeat(4000) + " suffix";
+  const move = range => reanchorCommentSpan({ previousBody, nextBody, range });
+  assert.equal(move({ start: 1200, end: 1204 }).range, undefined);
+  assert.deepEqual(move({ start: 0, end: 6 }).range, { start: 0, end: 6 });
+  const end = { start: previousBody.length - 6, end: previousBody.length };
+  assert.deepEqual(move(end).range, end);
+});
