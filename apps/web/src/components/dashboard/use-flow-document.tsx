@@ -353,9 +353,10 @@ export function useFlowDocument({
   const visibleInvocationIds = visibleInvocationScope?.channelId === channel?.id ? visibleInvocationScope?.ids : undefined;
   const precomputedBase = useMemo(() => getPrecomputedTimelineBase(timeline), [timeline]);
   const messageById = precomputedBase.messageById;
+  const [timelineScrollRoot, setTimelineScrollRootElement] = useState<HTMLDivElement | null>(null);
   const { inlineComments, refreshSourceComments } = useSourceComments(
     isJoined && !provisional && !inPageMargin && messageById.size ? channel?.id : undefined, token, messageById,
-    precomputedBase.inlineComments, timelineScrollRef, openingFrameVersion?.history?.contentRevision,
+    precomputedBase.inlineComments, timelineScrollRoot, openingFrameVersion?.history?.contentRevision,
   );
   // Mention receipts are scoped to their entry IDs. They never turn a
   // comment into a timeline row or put private excerpts in the shared query.
@@ -695,7 +696,6 @@ export function useFlowDocument({
   const stableOnJumpCanLand = useStableCallback(() => onJumpCanLand?.());
 
   const timelineVirtuosoRef = useRef<VirtuosoHandle | null>(null);
-  const [timelineScrollRoot, setTimelineScrollRootElement] = useState<HTMLDivElement | null>(null);
   const timelineUserGestureRef = useRef(false);
   const postPrependWaitForUpwardGestureRef = useRef(false);
   const olderSkeletonHostRef = useRef<HTMLDivElement | null>(null);

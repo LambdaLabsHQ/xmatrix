@@ -42,10 +42,16 @@ export function projectDocumentComments(
       || comment.quote || "（原文已修改）";
     const range = !first?.placement && start !== undefined && end !== undefined && start >= 0 && end > start
       ? { start, end } : undefined;
+    // The editor resolves its anchor inside the first block only. Keep the
+    // entire quote on the thread for the discussion and multi-block highlight.
+    const prefix = range && endBlockId !== blockId && end === host.body.length
+      ? host.body.slice(range.start) : undefined;
+    const anchorQuote = prefix && (first?.quote ?? quote).startsWith(prefix + CHANNEL_DOCUMENT_SEPARATOR)
+      ? prefix : first?.quote ?? quote;
     const thread: InlineCommentThread<TimelineItem> = {
       id: comment.id, blockId, quote, endBlockId, endCharOffset, annotationVersion: comment.version,
       sourceSpans: comment.sourceSpans,
-      parsed: { quote, range, status: comment.status, content: comment.body },
+      parsed: { quote: anchorQuote, range, status: comment.status, content: comment.body },
       root: entry(comment), replies: comment.replies.map(entry),
     };
     threadById.set(thread.id, thread);

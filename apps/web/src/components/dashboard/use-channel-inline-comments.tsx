@@ -278,7 +278,7 @@ export function useChannelInlineComments(options: {
           ...(rowCommentThreads ?? []).map((thread) => ({
             commentMessageId: thread.id,
             stableKey: commentThreadMountKey(thread.root) || thread.id,
-            quote: thread.quote,
+            quote: thread.parsed.quote,
             range: thread.parsed.range,
             ...(thread.root.author ? { author: thread.root.author } : {}),
           })),

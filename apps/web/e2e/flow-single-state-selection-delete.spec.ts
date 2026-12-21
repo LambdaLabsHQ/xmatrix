@@ -128,7 +128,7 @@ async function textPointIn(block: ReturnType<Page["locator"]>, needle: string, a
   }, { needle, atEnd });
 }
 
-async function openTwoSources(page: Page, embedded: boolean) {
+async function openTwoSources(page: Page, embedded: boolean, operation: "edit" | "comment" = "edit") {
   const bodies = ["Keep Alpha", embedded ? `Review \`page:${PAGE_ID}#notes\`` : "Bravo end"];
   const rows = bodies.map((body, i) => ({
     channelId: E2E_CHANNEL.id, messageId: "range-" + i, sequence: i + 1, entityVersion: 1, body,
@@ -136,7 +136,7 @@ async function openTwoSources(page: Page, embedded: boolean) {
     from: i === 0 ? E2E_USER_SENDER : { kind: "user", userId: "other", label: "Other", email: "other@xmatrix.test" },
   }));
   await openFlow(page, rows, embedded ? { pageBody: "# Live Note\n\n## Notes\n\nBravo end" } : { patchBody: "Keep pasted end" });
-  if (embedded) await transaction(page, { status: 409, messages: rows });
+  if (embedded || operation === "comment") await transaction(page, { status: 409, messages: rows });
   else await transaction(page, { messages: [{ ...rows[0], body: "Keep pasted end" }], removed: ["range-1"] });
   return rows;
 }
@@ -294,7 +294,7 @@ test("native selection handles copy only projected prose in DOM order", async ({
 });
 
 for (const method of ["native", "pointer"]) test("a reverse " + method + " selection creates a single two-ended document comment", async ({ page }) => {
-  await openTwoSources(page, false);
+  await openTwoSources(page, false, "comment");
   await fixtureJson(page, "comment", docUrl + "/comments", { ok: true }, { method: "POST" });
   if (method === "pointer") {
     await dragAcross(page, await textPoint(page, "range-1", "Bravo", true), await textPoint(page, "range-0", "Alpha", false));
@@ -325,6 +325,9 @@ for (const method of ["native", "pointer"]) test("a reverse " + method + " selec
   await expect(page.getByText("Both paragraphs", { exact: true })).toBeVisible();
   await page.reload({ waitUntil: "domcontentloaded" });
   await expect(page.getByText("Both paragraphs", { exact: true })).toBeVisible();
+  await expect(page.locator("[data-comment-card-id='comment-range']")).toHaveCount(1);
+  expect(await fixtureRequests(page, "apply")).toEqual([]);
+  await expect.poll(() => page.evaluate(() => Array.from(CSS.highlights.get("flow-discussion") ?? [], String))).toEqual(["Alpha", "Bravo"]);
   await fixtureJson(page, "thread-reply", docUrl + "/comments/comment-range", { ok: true }, { method: "POST" });
   const reply = page.getByTestId("inline-comment-thread").locator("textarea");
   await reply.fill("Follow the passage");

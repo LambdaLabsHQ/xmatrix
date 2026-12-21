@@ -1,10 +1,10 @@
 "use client";
 
 import {
-  WEB_PROXY_ROUTES, pageReferenceSpans,
+  CHANNEL_DOCUMENT_SEPARATOR, WEB_PROXY_ROUTES, pageReferenceSpans,
   type ChannelDocumentCommentView, type CrossSourceCommentSpan,
 } from "@xmatrix/protocol";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { xmatrixApiRequest } from "@/lib/query/api-client";
 import { subscribeSpaceLiveEvents } from "../voice/space-live-events";
 import { projectDocumentComments } from "./document-comments";
@@ -14,9 +14,14 @@ import { documentProjection } from "./document-projection";
 
 type Threads = InlineCommentCollection<TimelineItem>;
 
-function sourceRanges(root: HTMLElement, messages: ReadonlyMap<string, TimelineItem>, span: CrossSourceCommentSpan): Range[] {
+type HighlightSpan = CrossSourceCommentSpan | (
+  Pick<CrossSourceCommentSpan, "startBlockId" | "startCharOffset" | "endBlockId" | "endCharOffset" | "quote">
+  & { source?: never; placement?: never }
+);
+
+function sourceRanges(root: HTMLElement, messages: ReadonlyMap<string, TimelineItem>, span: HighlightSpan): Range[] {
   const { placement, source } = span;
-  if (source.kind === "flow") {
+  if (!source || source.kind === "flow") {
     const start = span.startBlockId;
     const end = span.endBlockId ?? start;
     if (!start || !end) return [];
@@ -30,7 +35,7 @@ function sourceRanges(root: HTMLElement, messages: ReadonlyMap<string, TimelineI
       selected.push({ id, body: row.body, from, to });
       if (id === end) break;
     }
-    if (selected.at(-1)?.id !== end || selected.map(s => s.body.slice(s.from, s.to)).join("\n\n") !== span.quote) return [];
+    if (selected.at(-1)?.id !== end || selected.map(s => s.body.slice(s.from, s.to)).join(CHANNEL_DOCUMENT_SEPARATOR) !== span.quote) return [];
     return selected.flatMap(({ id, body, from, to }) => {
       const node = root.querySelector<HTMLElement>(`[data-message-body="${CSS.escape(id)}"]`);
       return node ? documentProjection(node).flowRanges(body, from, to) : [];
@@ -59,12 +64,20 @@ function sourceRanges(root: HTMLElement, messages: ReadonlyMap<string, TimelineI
 }
 
 function useSourceHighlights(
-  ref: RefObject<HTMLElement | null>, messages: ReadonlyMap<string, TimelineItem>, threads: Threads,
+  root: HTMLElement | null, messages: ReadonlyMap<string, TimelineItem>, threads: Threads,
 ) {
   useLayoutEffect(() => {
-    const root = ref.current;
     if (!root || !globalThis.CSS?.highlights || typeof Highlight === "undefined") return;
-    const spans = [...threads.threadById.values()].flatMap(thread => thread.sourceSpans ?? []);
+    // An ordinary multi-block selection has two Flow endpoints, without
+    // sourceSpans. Paint every selected fragment but mount just one card.
+    const spans: HighlightSpan[] = [];
+    for (const thread of threads.threadById.values()) {
+      const { blockId, endBlockId, endCharOffset, quote, sourceSpans, parsed } = thread;
+      if (sourceSpans) spans.push(...sourceSpans);
+      else if (endBlockId && blockId !== endBlockId && parsed.range && endCharOffset !== undefined) {
+        spans.push({ startBlockId: blockId, startCharOffset: parsed.range.start, endBlockId, endCharOffset, quote });
+      }
+    }
     if (!spans.length) return;
     const key = "flow-discussion";
     const highlight = CSS.highlights.get(key) ?? new Highlight();
@@ -86,12 +99,12 @@ function useSourceHighlights(
       attributeFilter: ["data-document-revision", "data-document-source", "data-document-start"] });
     paint();
     return () => { observer.disconnect(); cancelAnimationFrame(frame); clear(); };
-  }, [ref, messages, threads]);
+  }, [root, messages, threads]);
 }
 
 export function useSourceComments(
   channelId: string | undefined, token: string | null, messages: ReadonlyMap<string, TimelineItem>,
-  base: Threads, ref: RefObject<HTMLElement | null>, contentRevision?: number | null,
+  base: Threads, root: HTMLElement | null, contentRevision?: number | null,
 ) {
   const [generation, setGeneration] = useState(0);
   const refreshSourceComments = useCallback(() => setGeneration(n => n + 1), []);
@@ -125,6 +138,6 @@ export function useSourceComments(
   }, [scope, generation, contentRevision]);
   const inlineComments = useMemo(() => scope && result?.scope === scope
     ? projectDocumentComments(base, messages, result.comments) : base, [scope, result, base, messages]);
-  useSourceHighlights(ref, messages, inlineComments);
+  useSourceHighlights(root, messages, inlineComments);
   return { inlineComments, refreshSourceComments };
 }

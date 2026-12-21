@@ -247,6 +247,26 @@ test("the authorized view preserves entry IDs, versions and media independently 
   assert.equal(base.threadById.size, 0);
 });
 
+test("a comment outside the tail attaches only to its original blocks as history loads", () => {
+  const base = collectInlineCommentThreads([]);
+  const comments = [{
+    id: "old", version: 4, outsideWindow: true, docStart: 0, docEnd: 0,
+    startBlockId: "first", startCharOffset: 5, endBlockId: "second", endCharOffset: 5,
+    quote: "Alpha\n\nBravo", body: "Check both", replies: [], status: "open", authorKind: "user", authorLabel: "Reader",
+  }];
+  const blocks = new Map([["tail", { body: "Keep Alpha" }]]);
+  assert.equal(projectDocumentComments(base, blocks, comments).threadById.size, 0);
+  const loaded = new Map([["first", { body: "Keep Alpha" }], ["second", { body: "Bravo end" }], ...blocks]);
+  const result = projectDocumentComments(base, loaded, comments);
+  const thread = result.threadById.get("old");
+  assert.deepEqual([...result.threadsByTarget.keys()], ["first"]);
+  assert.equal(thread.quote, "Alpha\n\nBravo");
+  assert.equal(thread.parsed.quote, "Alpha");
+  assert.deepEqual(thread.parsed.range, { start: 5, end: 10 });
+  assert.equal(thread.endBlockId, "second");
+  assert.equal(thread.endCharOffset, 5);
+});
+
 test("persisted range disambiguates repeated quotes, survives resolving/resolved transitions, and relocates to nearest match after edits", () => {
   const body = "第一段：方案 A 适合读态。\n\n第二段：方案 A 适合编辑态。";
   const secondPassageStart = body.indexOf("第二段");

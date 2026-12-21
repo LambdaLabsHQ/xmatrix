@@ -1,6 +1,6 @@
 import { dragSelectSnippet } from "./drag-select-snippet";
 import { expect, test } from "./fixtures";
-import { fixtureRule } from "./in-page-api-fixtures";
+import { fixtureJson, fixtureRequestBodies } from "./in-page-api-fixtures";
 import {
   E2E_CHANNEL,
   E2E_DESKTOP_CONTEXT,
@@ -35,25 +35,16 @@ test("Flow inline comment CJK IME, reply box, resize layout measurement, and win
     },
   ]);
 
-  await fixtureRule(page, {
-    id: "comment-post",
-    pattern: `**/api/xmatrix/channels/${E2E_CHANNEL.id}/messages`,
-    method: "POST",
-    responder: {
-      kind: "json",
-      json: {
-        message: {
-          messageId: "c-fleet-1",
-          channelId: E2E_CHANNEL.id,
-          sequence: 2,
-          parentMessageId: "m-fleet",
-          sentAt: new Date(Date.parse(E2E_NOW) + 1000).toISOString(),
-          from: E2E_USER_SENDER,
-          body: `\`\`\`comment\ntarget: m-fleet\nquote: ${quote}\nrange: ${quoteStart}:${quoteEnd}\n\`\`\`\n这是什么`,
-        },
-      },
-    },
-  });
+  const url = `**/api/xmatrix/channels/${E2E_CHANNEL.id}/document/comments`;
+  const endpoints = {
+    startBlockId: "m-fleet", startCharOffset: quoteStart, endBlockId: "m-fleet", endCharOffset: quoteEnd,
+    quote, body: "这是什么",
+  };
+  const comment = {
+    ...endpoints, id: "c-fleet-1", version: 1, createdAt: E2E_NOW,
+    authorKind: "user", authorLabel: E2E_USER_SENDER.label, status: "open", replies: [],
+  };
+  await fixtureJson(page, "comment-post", url, { comment }, { method: "POST" });
 
   const targetMsg = page.locator("[data-message-body='m-fleet']");
   const firstItem = targetMsg.locator("li").first();
@@ -119,8 +110,10 @@ test("Flow inline comment CJK IME, reply box, resize layout measurement, and win
   await expect(textarea).toBeFocused();
 
   // Submit the comment and verify the thread renders while the outer block text remains 100% clean.
+  await fixtureJson(page, "comment-view", url, { comments: [comment] }, { method: "GET" });
   await textarea.press("Enter");
-  const thread = targetMsg.getByTestId("inline-comment-thread");
+  await expect.poll(() => fixtureRequestBodies(page, "comment-post")).toEqual([endpoints]);
+  const thread = targetMsg.locator("[data-comment-card-id='c-fleet-1']");
   await expect(thread).toBeVisible();
   await expect(thread).toContainText("这是什么");
 
@@ -145,7 +138,8 @@ test("Flow inline comment CJK IME, reply box, resize layout measurement, and win
   // Click back into the outer block's last list item and type to confirm outer DocumentImeGuard is NOT stuck.
   const lastLi = targetMsg.locator("li").last();
   await lastLi.click();
-  await page.keyboard.press("End");
+  // The last item can wrap at this width. End alone stops at a visual line.
+  await page.keyboard.press("Control+End");
   await page.keyboard.type("OK");
   await page.waitForTimeout(80);
   await expect(lastLi).toContainText("全自动接入。OK");

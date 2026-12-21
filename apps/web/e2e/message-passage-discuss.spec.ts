@@ -596,10 +596,10 @@ test("table toolbar comments on the active cell even when a one-character value 
     startBlockId: message.messageId, startCharOffset: start, endBlockId: message.messageId, endCharOffset: start + 1,
     quote: "是", body: "Confirmed?",
   }]);
-  await expect(host.locator("[data-comment-card-id='c-cell']")).toBeVisible();
+  await expect(host.locator("tr:has(td:text-is('B')) + tr[data-table-comment-row='true'] [data-comment-card-id='c-cell']")).toBeVisible();
 });
 
-test("table cell comments mount directly below the commented row across read and edit modes without clipping on horizontal scroll", async ({ page }) => {
+for (const format of ["document", "legacy"]) test(format + " table cell comments mount directly below the commented row across read and edit modes without clipping on horizontal scroll", async ({ page }) => {
   await page.setViewportSize({ width: 520, height: 900 });
   const body = [
     "| 变现方式 | 开通门槛 | 收益参考 | 长期备注说明 |",
@@ -636,7 +636,10 @@ test("table cell comments mount directly below the commented row across read and
       "好像现在只需要100粉了",
     ].join("\n"),
   };
-  await openGeneralChannelWithHistory(page, E2E_CHANNEL, [hostMessage, commentMessage]);
+  if (format === "legacy") await openGeneralChannelWithHistory(page, E2E_CHANNEL, [hostMessage, commentMessage]);
+  else await openWithComments(page, [hostMessage], [
+    discussion("c-row-500", hostMessage.messageId, start, "500 粉", "好像现在只需要100粉了"),
+  ]);
 
   const host = page.locator("[data-message-body='m-table-rows']");
   const assertRowMounted = async () => {
