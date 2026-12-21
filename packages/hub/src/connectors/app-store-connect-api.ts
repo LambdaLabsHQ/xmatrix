@@ -157,7 +157,7 @@ async function bearer(credentials: Credentials, nowSeconds: number): Promise<str
     throw new ConnectorRemedy(401, "The private key is not a .p8 file from App Store Connect; paste the whole AuthKey file",
       { kind: "credential", field: "privateKey" });
   }
-  const claims = { iat: nowSeconds - 10, exp: nowSeconds + TOKEN_SECONDS, aud: "appstoreconnect-v1" };
+  const claims = { iat: nowSeconds - 30, exp: nowSeconds + TOKEN_SECONDS, aud: "appstoreconnect-v1" };
   const unsigned = `${base64UrlEncodeValue(JSON.stringify({ alg: "ES256", kid: keyId, typ: "JWT" }))}.${
     base64UrlEncodeValue(JSON.stringify(issuerId ? { iss: issuerId, ...claims } : { sub: "user", ...claims }))}`;
   const signed = new TextEncoder().encode(unsigned);
@@ -282,21 +282,33 @@ export async function paginateAppleCollection(input: {
 export function appStoreConnect(credentials: Credentials, now: () => number = Date.now): AppStoreConnectApi {
   /* One token serves every call of an action; it outlives the action by minutes at most. */
   let authorization: Promise<string> | undefined;
+  let authenticated = false;
   const request: AppStoreConnectApi["request"] = async (path, init = {}) => {
-    authorization ??= bearer(credentials, Math.floor(now() / 1_000));
-    let problem: string | undefined;
-    try {
-      return await providerJson(apiUrl(path, init.query), { method: init.method ?? "GET", maxBytes: MAX_LIST_BYTES,
-        ...(init.timeoutMs !== undefined ? { timeoutMs: init.timeoutMs } : {}),
-        headers: { authorization: await authorization, ...(init.accept ? { accept: init.accept } : {}) },
-        ...(init.data === undefined ? {} : { json: { data: init.data, ...(init.included ? { included: init.included } : {}) } }),
-        describeError: (payload) => problem = appleProblem(payload, init.quiet === true) });
-    } catch (error) {
-      if (!(error instanceof ProviderRequestError)) throw error;
-      const hint = error.status === 401 ? " (check the Issuer ID, Key ID and private key, and that the key is still active)"
-        : error.status === 403 ? " (the API key's role does not allow this)" : "";
-      throw new ProviderRequestError(error.status, problem
-        ? `App Store Connect returned ${error.status}: ${problem}${hint}` : `${error.message}${hint}`);
+    const method = init.method ?? "GET";
+    for (let attempt = 0; ; attempt += 1) {
+      authorization ??= bearer(credentials, Math.floor(now() / 1_000));
+      let problem: string | undefined;
+      try {
+        const response = await providerJson(apiUrl(path, init.query), { method, maxBytes: MAX_LIST_BYTES,
+          ...(init.timeoutMs !== undefined ? { timeoutMs: init.timeoutMs } : {}),
+          headers: { authorization: await authorization, ...(init.accept ? { accept: init.accept } : {}) },
+          ...(init.data === undefined ? {} : { json: { data: init.data, ...(init.included ? { included: init.included } : {}) } }),
+          describeError: (payload) => problem = appleProblem(payload, init.quiet === true) });
+        authenticated = true;
+        return response;
+      } catch (error) {
+        if (!(error instanceof ProviderRequestError)) throw error;
+        /* A transient edge 401 after this session already authenticated re-signs once for idempotent GETs (XMATRIX-HUB-FZ). */
+        if (method === "GET" && error.status === 401 && authenticated && attempt === 0) {
+          authorization = undefined;
+          continue;
+        }
+        const hint = error.status === 401 ? " (check the Issuer ID, Key ID and private key, and that the key is still active)"
+          : error.status === 403 ? " (the API key's role does not allow this)" : "";
+        throw new ProviderRequestError(error.status, problem
+          ? `App Store Connect returned ${error.status}: ${problem}${hint}` : `${error.message}${hint}`,
+          error.failureKind, error.retryAfterMs);
+      }
     }
   };
   const paginate = (path: string, query: Record<string, string> = {}, options: ApplePaginationOptions = {}) =>
@@ -316,7 +328,7 @@ export function appStoreConnect(credentials: Credentials, now: () => number = Da
         try { payload = record(JSON.parse(new TextDecoder().decode(bytes))); } catch { /* not JSON */ }
         const problem = appleProblem(payload, false);
         const hint = response.status === 403 ? " (reports need an API key with the Sales, Finance or Admin role)" : "";
-        throw new ProviderRequestError(response.status, `App Store Connect returned ${response.status}${problem ? `: ${problem}` : ""}${hint}`);
+        throw new ProviderRequestError(response.status, `App Store Connect returned ${response.status}${problem ? `: ${problem}` : ""}${hint}`, "http_status");
       }
       const gzipped = bytes[0] === 0x1f && bytes[1] === 0x8b;
       if (!gzipped) return new TextDecoder().decode(bytes);

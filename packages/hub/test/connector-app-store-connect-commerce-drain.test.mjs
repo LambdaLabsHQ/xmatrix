@@ -106,3 +106,18 @@ test("commerce watch diagnostics drop provider text and malformed rows (HUB-C0)"
       body: "private-body" } }), [], JSON.stringify(invalid));
   }
 });
+
+test("XMATRIX-HUB-FZ: provider HTTP 401 preserves http_status classification in watch failure evidence", async t => {
+  const drain = drainer({
+    request: async () => {
+      throw new ProviderRequestError(401, "App Store Connect returned 401: private-apple-detail", "http_status");
+    },
+    stage: () => [],
+    finish: async () => {},
+  });
+  const { event, metadata } = await reported(t, drain.run);
+  assert.deepEqual(JSON.parse(event.extra.apple_commerce_watch_failure), [
+    { phase: "snapshot", status: 401, kind: "provider", code: "http_status", retryRecorded: true },
+  ]);
+  assert.match(metadata, /Apple commerce watch failure: snapshot · provider · HTTP 401 · http_status · retry recorded/);
+});
