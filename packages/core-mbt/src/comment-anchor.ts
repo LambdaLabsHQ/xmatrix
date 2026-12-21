@@ -22,7 +22,7 @@ import {
   selection_bar_vertical_placement,
   selection_toolbar_capabilities,
 } from "#mbt";
-import { i64, num } from "./primitives.js";
+import { clampInt, i64, num } from "./primitives.js";
 
 // --- Unified Comment Anchor, Slot Conservation & Page In-Place Lifecycle Algebra ---
 
@@ -30,7 +30,7 @@ const COMMENT_MAX_OFFSET = 100_000_000;
 const COMMENT_MAX_SPAN_LEN = 10_000_000;
 
 const clampCommentOffset = (v: number): number =>
-  Math.min(COMMENT_MAX_OFFSET, Math.max(0, Math.trunc(v)));
+  clampInt(v, 0, COMMENT_MAX_OFFSET, 0);
 
 export interface CommentMappedSpanResult {
   readonly hit: boolean;

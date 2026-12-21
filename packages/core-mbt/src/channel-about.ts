@@ -4,7 +4,7 @@ import {
   channel_about_trigger_delay_ms,
   channel_about_watermark_staleness,
 } from "#mbt";
-import { i64, num } from "./primitives.js";
+import { clampInt, i64, num } from "./primitives.js";
 
 // --- Channel About scheduling, title-settling & watermark staleness algebra ---
 
@@ -40,8 +40,8 @@ export function channelAboutCoalesceSchedule(i: {
   readonly maxWaitMs: number;
 }): { readonly dirtySinceMs: number; readonly dueAtMs: number } {
   const nowMs = clampAboutEpochMs(i.nowMs);
-  const delayMs = Math.min(60_000, Math.max(1, Math.trunc(i.delayMs)));
-  const maxWaitMs = Math.min(3_600_000, Math.max(1_000, Math.trunc(i.maxWaitMs)));
+  const delayMs = clampInt(i.delayMs, 1, 60_000, 1);
+  const maxWaitMs = clampInt(i.maxWaitMs, 1_000, 3_600_000, 1_000);
   const hasExisting = i.existingDirtySinceMs !== undefined && Number.isFinite(i.existingDirtySinceMs);
   const existingDirty = hasExisting ? Math.min(nowMs, clampAboutEpochMs(i.existingDirtySinceMs!)) : 0;
   const raw = channel_about_coalesce_schedule(

@@ -357,7 +357,8 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
     const { facts, ownDeclaration } = key ? await this.directory.transaction({ requestId: commandId,
       operation: "registration.switch.quota", statement: "single_read" }, async tx => {
       const facts = await tx.query({
-        name: "registration_switch_quota_v3", text: `SELECT m.owner_user_id,m.machine_id,m.name,e.harness IS NOT NULL AS declared,
+        name: "registration_switch_quota_v4", text: `SELECT m.owner_user_id,m.machine_id,m.name,e.harness IS NOT NULL AS declared,
+            CASE WHEN $4::boolean AND m.owner_user_id=$5 AND m.machine_id=$6 THEN e.declaration_json END AS own_declaration,
             EXISTS (SELECT 1 FROM data.machine_daemons d WHERE d.owner_user_id=m.owner_user_id
               AND d.machine_id=m.machine_id AND d.status='online') AS online,
             EXISTS (SELECT 1 FROM data.machine_daemons d WHERE d.owner_user_id=m.owner_user_id
@@ -368,12 +369,16 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
             AND e.machine_id=m.machine_id AND e.harness=$3
           ${currentRegistrationQuotaJoin("q")}
           WHERE (m.owner_user_id,m.machine_id) IN (SELECT * FROM unnest($1::text[],$2::text[])) AND m.retired_at IS NULL`,
-        values: [machines.map(item => item.ownerUserId), machines.map(item => item.machineId), key.harness],
+        values: [
+          machines.map(item => item.ownerUserId),
+          machines.map(item => item.machineId),
+          key.harness,
+          needsDeclaredModels,
+          key.ownerUserId,
+          key.machineId,
+        ],
         maxRows: 100 });
-      const ownDeclaration = needsDeclaredModels ? (await tx.query({
-        name: "registration_switch_own_environment_v1",
-        text: `SELECT declaration_json FROM control.agent_registration_environments WHERE owner_user_id=$1 AND machine_id=$2 AND harness=$3`,
-        values: [key.ownerUserId, key.machineId, key.harness], maxRows: 1 }))[0]?.declaration_json : undefined;
+      const ownDeclaration = needsDeclaredModels ? facts.find(sameMachine)?.own_declaration : undefined;
       return { facts, ownDeclaration };
     }) : { facts: [], ownDeclaration: undefined };
     const nameCount = new Map<string, number>();

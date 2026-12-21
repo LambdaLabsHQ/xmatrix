@@ -12,7 +12,7 @@ import { configurationFields } from "./configuration-fields.js";
 import { parseLaunchParameterEvidence, type LaunchParameterEvidence } from "./launch-parameter-evidence.js";
 import { canonicalRegistrationHarness } from "./agent-registration.js";
 import { cleanAgentModelCatalog } from "./agent-instance-catalogs.js";
-import { parseLlmQuotaAccount, quotaAccountBalance } from "./llm-quota-helpers.js";
+import { isQuotaBalanceExhausted, parseLlmQuotaAccount, quotaAccountBalance } from "./llm-quota-helpers.js";
 import { hasControlCharacter, replaceControlCharacters } from "./field-validation.js";
 import { asOpaqueErrorCode, rawErrorCodeForTransport, type OpaqueErrorCode } from "./opaque-error-code.js";
 
@@ -786,7 +786,7 @@ export function routingQuotaObservation(usage: unknown, now: number,
       return { value: ROUTING_SERVED_PAST_LIMIT_REMAINING, observedAt: new Date(observed).toISOString(),
         expiresAt: new Date(expires).toISOString(), source: "provider" };
     }
-    return { value: (allowed ?? balance.amount > 0) ? 100 : 0, observedAt: new Date(observed).toISOString(),
+    return { value: !isQuotaBalanceExhausted({ amount: balance.amount, allowed }) ? 100 : 0, observedAt: new Date(observed).toISOString(),
       expiresAt: new Date(expires).toISOString(), source: "provider" };
   }
   // The tightest window counts; an exhausted window holds until its reset.

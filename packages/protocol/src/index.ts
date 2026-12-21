@@ -88,6 +88,7 @@ export {
   localLlmUsage,
   parseLlmQuotaAccount,
   parseQuotaObservedAt,
+  isQuotaBalanceExhausted,
   quotaAccountBalance,
   withRegistrationQuota,
 } from "./llm-quota-helpers.js";

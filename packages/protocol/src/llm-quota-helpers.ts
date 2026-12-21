@@ -32,6 +32,15 @@ export function quotaAccountBalance(account: LlmQuotaAccount | undefined): { amo
     ? { amount: credits.balance, currency: credits.currency } : undefined;
 }
 
+/**
+ * Single cross-package exhaustion predicate for prepaid accounts: the provider's
+ * explicit `allowed` verdict wins when present; otherwise any positive monetary
+ * balance keeps the account open.
+ */
+export function isQuotaBalanceExhausted(balance: { readonly amount: number; readonly allowed?: boolean }): boolean {
+  return !(balance.allowed ?? balance.amount > 0);
+}
+
 const BALANCE_CURRENCY_SIGN: Record<string, string> = { CNY: "¥", USD: "$" };
 
 /** `¥12.34`, `$3.50`; a currency without a sign here is written after the amount. */
