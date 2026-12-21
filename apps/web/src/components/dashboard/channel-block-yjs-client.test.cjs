@@ -1390,8 +1390,17 @@ test("DocumentWindow classifies Hub error notices as XMatrixApiError, resets sta
   });
 
   // 3) Once a tail Section ("") is promoted to a real blockId, canPark() becomes false
-  await withSyncedTail("E3", async ({ socket, server, tail }) => {
+  //    while synced stays true so subsequent typing flushes continue working in place.
+  await withSyncedTail("E3", async ({ socket, server, tail, events }) => {
     assert.equal(tail.canPark(), true);
+    assert.equal(tail.synced, true);
+    prosemirrorToYXmlFragment(markdownToPageDoc("first draft"), tail.fragment);
+    const appendPromise = tail.append(false, "pause");
+    const appendDec = decoding.createDecoder(socket.sent.at(-1));
+    assert.equal(decoding.readVarUint(appendDec), 3);
+    const appendPayload = parseChannelDocumentYjsFlushPayload(JSON.parse(decoding.readVarString(appendDec)));
+    assert.equal(appendPayload?.mode, "append");
+
     const root = server.getXmlFragment("prosemirror");
     const tailEl = root.get(root.length - 1);
     const before = Y.encodeStateVector(server);
@@ -1402,9 +1411,96 @@ test("DocumentWindow classifies Hub error notices as XMatrixApiError, resets sta
     encoding.writeVarUint(updateEnc, 0);
     syncProtocol.writeUpdate(updateEnc, Y.encodeStateAsUpdate(server, before));
     socket.receiveBinary(encoding.toUint8Array(updateEnc));
+    socket.receiveBinary(encodeNotice({
+      type: "committed",
+      opId: appendPayload.opId,
+      channelId: "c-err",
+      contentRevision: 43,
+      blocks: [
+        { blockId: "a", entityVersion: 1, editable: true },
+        { blockId: "fresh", entityVersion: 1, editable: true },
+      ],
+      removedBlockIds: [],
+      updatedBlocks: [{ blockId: "fresh", body: "first draft", entityVersion: 1 }],
+      editedAt: "2026-12-21T09:40:01Z",
+    }));
+    assert.equal((await appendPromise).blockId, "fresh");
 
     assert.equal(tail.id, "fresh");
     assert.equal(tail.canPark(), false);
+    assert.equal(tail.synced, true, "promoted tail section must remain synced for subsequent edits");
+
+    assert.equal(tail.flush({ reason: "pause" }), true, "subsequent typing flush must send FLUSH");
+    const editDec = decoding.createDecoder(socket.sent.at(-1));
+    assert.equal(decoding.readVarUint(editDec), 3);
+    const editPayload = parseChannelDocumentYjsFlushPayload(JSON.parse(decoding.readVarString(editDec)));
+    assert.equal(editPayload?.mode, "edit");
+    assert.equal(editPayload?.expectedContentRevision, 43);
+
+    socket.receiveBinary(encodeNotice({
+      type: "committed",
+      opId: editPayload.opId,
+      channelId: "c-err",
+      contentRevision: 44,
+      blocks: [
+        { blockId: "a", entityVersion: 1, editable: true },
+        { blockId: "fresh", entityVersion: 2, editable: true },
+      ],
+      removedBlockIds: [],
+      updatedBlocks: [{ blockId: "fresh", body: "first draft continued", entityVersion: 2 }],
+      editedAt: "2026-12-21T09:40:03Z",
+    }));
+    assert.equal(events.some((e) => e.type === "committed" && e.blockId === "fresh" && e.entityVersion === 2), true);
+  });
+
+  // 4) Even if inboundDefer holds the Yjs SYNC frame that sets blockId="fresh" while the
+  //    user keeps typing, the committed notice immediately promotes Section.id so subsequent
+  //    flushes send mode:"edit" and committed events match the promoted blockId.
+  await withSyncedTail("E4", async ({ socket, server, tail, events }) => {
+    prosemirrorToYXmlFragment(markdownToPageDoc("lead"), tail.fragment);
+    const appendPromise = tail.append(false, "pause");
+    const appendDec = decoding.createDecoder(socket.sent.at(-1));
+    assert.equal(decoding.readVarUint(appendDec), 3);
+    const appendPayload = parseChannelDocumentYjsFlushPayload(JSON.parse(decoding.readVarString(appendDec)));
+
+    // User resumes typing before Hub responds: inbound SYNC frames are deferred.
+    tail.bindInboundDeferGate(() => true);
+    const root = server.getXmlFragment("prosemirror");
+    const tailEl = root.get(root.length - 1);
+    const before = Y.encodeStateVector(server);
+    server.transact(() => {
+      tailEl.setAttribute("blockId", "fresh-deferred");
+    });
+    const updateEnc = encoding.createEncoder();
+    encoding.writeVarUint(updateEnc, 0);
+    syncProtocol.writeUpdate(updateEnc, Y.encodeStateAsUpdate(server, before));
+    socket.receiveBinary(encoding.toUint8Array(updateEnc));
+    socket.receiveBinary(encodeNotice({
+      type: "committed",
+      opId: appendPayload.opId,
+      channelId: "c-err",
+      contentRevision: 43,
+      blocks: [
+        { blockId: "a", entityVersion: 1, editable: true },
+        { blockId: "fresh-deferred", entityVersion: 1, editable: true },
+      ],
+      removedBlockIds: [],
+      updatedBlocks: [{ blockId: "fresh-deferred", body: "lead", entityVersion: 1 }],
+      editedAt: "2026-12-21T09:40:01Z",
+    }));
+    assert.equal((await appendPromise).blockId, "fresh-deferred");
+    assert.equal(tail.id, "fresh-deferred");
+    assert.equal(tail.synced, true);
+    assert.equal(tail.canPark(), false);
+    assert.equal(events.some((e) => e.type === "committed" && e.blockId === "fresh-deferred"), true);
+
+    assert.equal(tail.flush({ reason: "pause" }), true);
+    const editDec = decoding.createDecoder(socket.sent.at(-1));
+    assert.equal(decoding.readVarUint(editDec), 3);
+    const editPayload = parseChannelDocumentYjsFlushPayload(JSON.parse(decoding.readVarString(editDec)));
+    assert.equal(editPayload?.mode, "edit");
+    assert.equal(editPayload?.expectedContentRevision, 43);
+    tail.bindInboundDeferGate(null);
   });
 });
 
