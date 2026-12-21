@@ -125,7 +125,7 @@ impl InboundChannelMessage {
     fn reply_anchor(&self) -> Option<crate::runtime_live_output::ReplyAnchor<'_>> {
         use crate::runtime_live_output::ReplyAnchor;
         let id = self.message_id.trim();
-        if id.is_empty() {
+        if id.is_empty() || protocol::is_inbox_instruction(id) {
             return None;
         }
         if self.is_inline_comment_turn() || self.parent_message_id.is_some() {

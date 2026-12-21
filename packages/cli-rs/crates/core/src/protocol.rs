@@ -713,7 +713,8 @@ fn hub_instruction_metadata(message: &ChannelMessage) -> Option<&serde_json::Val
     (message.from.kind == "system"
         && metadata["xmatrixProvenance"] == "system_fact"
         && metadata["xmatrixSystemNotice"] == true
-        && message.sequence.is_some_and(|sequence| sequence > 0)
+        && (message.sequence.is_some_and(|sequence| sequence > 0)
+            || (message.sequence.is_none() && is_inbox_instruction(&message.message_id)))
         && !message.body.is_empty()
         && message.body.len() <= 2_000
         && message.edited_at.is_none()
@@ -1445,6 +1446,75 @@ pub const BLOCK_STREAM_V1_CAPABILITY: &str = "block_stream_v1";
 /// Runtime capability: consumes durable Agent Inbox wakes as typed frames
 /// (`AGENT_INBOX_FRAME_CAPABILITY` in protocol/connections/agent-instance.ts).
 pub const AGENT_INBOX_FRAME_CAPABILITY: &str = "agent_inbox_frame";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InboxInstructions {
+    pub capability: String,
+    id_prefix: String,
+    kinds: HashMap<String, String>,
+}
+pub static INBOX_INSTRUCTIONS: std::sync::LazyLock<InboxInstructions> =
+    std::sync::LazyLock::new(|| {
+        serde_json::from_str(include_str!(
+            "../../../../protocol/src/agent-inbox-instructions.json"
+        ))
+        .expect("embedded Agent Inbox contract")
+    });
+
+pub fn is_inbox_instruction(id: &str) -> bool {
+    id.starts_with(&INBOX_INSTRUCTIONS.id_prefix)
+}
+
+/// Adapt once at socket ingress so retry rendezvous, co-writing, switches
+/// and the harness queues consume their existing typed inputs. An inbox id
+/// carries no publication evidence and never advances a document cursor.
+pub(crate) fn runtime_instruction(
+    frame: AgentInstanceServerMessage,
+) -> Option<AgentInstanceServerMessage> {
+    use AgentInstanceServerMessage::{AgentInboxWake, ChannelMessageReceived};
+    let AgentInboxWake {
+        channel_id,
+        inbox_id,
+        wake_kind,
+        source_block_id,
+        payload,
+    } = frame
+    else {
+        return Some(frame);
+    };
+    if !is_inbox_instruction(&inbox_id) {
+        return Some(AgentInboxWake {
+            channel_id,
+            inbox_id,
+            wake_kind,
+            source_block_id,
+            payload,
+        });
+    }
+    let mode = INBOX_INSTRUCTIONS.kinds.get(&wake_kind)?;
+    let message: ChannelMessage = serde_json::from_value(serde_json::json!({
+        "messageId": inbox_id, "channelId": channel_id, "replyToMessageId": source_block_id,
+        "from": payload["from"], "metadata": payload["metadata"], "body": payload["body"],
+        "sentAt": payload["sentAt"],
+    }))
+    .ok()?;
+    let interrupt = payload["interruptRequested"] == true;
+    Some(ChannelMessageReceived {
+        prompt: Some(format!(
+            "xMatrix {} [{}]: {}",
+            message.from.label, wake_kind, message.body
+        )),
+        message,
+        client_message_id: None,
+        ack_required: Some(true),
+        interrupt_requested: Some(interrupt),
+        steer_allowed: Some(interrupt),
+        delivery_intent: (mode == "control").then(|| "context".to_string()),
+        wake_entity_version: None,
+    })
+}
+
 /// Maximum characters per `block_stream_delta` chunk (`BLOCK_STREAM_DELTA_MAX_CHARS` in protocol/block-stream.ts).
 pub const BLOCK_STREAM_DELTA_MAX_CHARS: usize = 8_000;
 /// Maximum UTF-8 bytes per `block_stream_open` / `block_stream_close` body (`BLOCK_STREAM_BODY_MAX_BYTES` in protocol/block-stream.ts).
@@ -2937,6 +3007,31 @@ mod tests {
         .unwrap();
         assert_eq!(legacy.channels[0].id, "ch-legacy");
         assert_eq!(legacy.channels[0].updated_at, "");
+    }
+
+    #[test]
+    fn inbox_controls_do_not_need_a_document_sequence() {
+        let frame = AgentInstanceServerMessage::AgentInboxWake {
+            channel_id: "c".into(),
+            inbox_id: "instruction:page-co-write:1".into(),
+            source_block_id: None,
+            wake_kind: "page-co-write".into(),
+            payload: serde_json::json!({
+                "from": {"kind": "system", "label": "xMatrix"},
+                "body": "Co-writing", "sentAt": "2026-12-21T08:00:00Z",
+                "metadata": { "xmatrixProvenance": "system_fact", "xmatrixSystemNotice": true,
+                  "xmatrixPageCoWrite": {"version":1, "pageId":"p", "spaceId":"s", "active":true} }
+            }),
+        };
+        let Some(AgentInstanceServerMessage::ChannelMessageReceived { mut message, .. }) =
+            runtime_instruction(frame)
+        else {
+            panic!("missing instruction")
+        };
+        assert_eq!(message.sequence, None);
+        assert!(channel_page_co_write(&message).unwrap().active);
+        message.message_id = "ordinary".into();
+        assert!(channel_page_co_write(&message).is_none());
     }
 
     #[test]

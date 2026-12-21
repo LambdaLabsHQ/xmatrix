@@ -1786,6 +1786,9 @@ impl AgentInstanceConnectionClient {
         channel_id: String,
         sequence: Option<u64>,
     ) -> Result<()> {
+        if sequence.is_none() && is_inbox_instruction(&message_id) {
+            return self.ack_agent_inbox(message_id, channel_id);
+        }
         let ack = AgentInstanceClientMessage::ChannelMessageAck {
             message_id,
             channel_id: channel_id.clone(),

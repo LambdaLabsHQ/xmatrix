@@ -1,0 +1,13 @@
+{
+  "capability": "agent_inbox_instructions_v1",
+  "idPrefix": "instruction:",
+  "kinds": {
+    "switch-continuation": "control",
+    "capacity-retry": "control",
+    "page-co-write": "control",
+    "norn-end-wake": "work",
+    "connector-receipt-wake": "work",
+    "settings-ready": "work",
+    "collaborator-goal-sync": "goal"
+  }
+}
