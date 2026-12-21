@@ -92,12 +92,19 @@ function isDefinitiveVoiceSourceRejection(error: unknown): boolean {
 
 const VOICE_SOURCE_READ_BACKOFF_MS = [50, 150] as const;
 
+const voiceSourceMismatchError = () => new MessageAuthorityError(
+  "voice_action_source_mismatch",
+  403,
+  "Voice action does not match an active handoff in this channel",
+  false,
+);
+
 /** Verifies a structured voice final against its persisted handoff source.
- * Retries transient read failures a bounded number of times before failing
- * closed with a retryable 503 so the live goodbye preview stays intact across
- * brief DB blips while raw control JSON is never committed as a final reply.
- * Definitive missing/forbidden/recalled rejections or call mismatches fall back
- * immediately to ordinary prose (no action). */
+ * Ordinary prose returns `undefined`. A recognized structured voice control
+ * JSON retries transient read failures a bounded number of times before failing
+ * closed with retryable 503, and definitively rejects missing/forbidden/recalled
+ * or mismatched-call sources with 403 so raw control JSON is never committed as
+ * an ordinary final reply or spoken aloud. */
 export async function resolveVoiceFinalWithSource(
   body: string,
   executionId: unknown,
@@ -114,7 +121,7 @@ export async function resolveVoiceFinalWithSource(
       source = await readSource(final.voiceAction.handoffId);
       break;
     } catch (error) {
-      if (isDefinitiveVoiceSourceRejection(error)) return undefined;
+      if (isDefinitiveVoiceSourceRejection(error)) throw voiceSourceMismatchError();
       if (attempt + 1 < maxAttempts) {
         await wait(VOICE_SOURCE_READ_BACKOFF_MS[attempt]!);
         continue;
@@ -128,5 +135,5 @@ export async function resolveVoiceFinalWithSource(
     }
   }
   if (source && voiceHandoffOf(source.metadata)?.callId === final.voiceAction.callId) return final;
-  return undefined;
+  throw voiceSourceMismatchError();
 }

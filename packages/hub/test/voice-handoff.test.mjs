@@ -93,26 +93,41 @@ test("only an exact structured goodbye with unique keys can carry a call action"
   }
 });
 
-test("resolveVoiceFinalWithSource fails closed on transient read errors while rejecting wrong calls and missing sources", async () => {
+test("resolveVoiceFinalWithSource separates ordinary prose from rejected or unavailable voice actions", async () => {
   const voiceAction = { kind: "end_call", callId, handoffId };
   const raw = JSON.stringify({ goodbye: "拜拜！", voiceAction });
+
+  // Ordinary prose bypasses voice source verification and returns undefined.
+  let proseCalls = 0;
+  assert.equal(await resolveVoiceFinalWithSource("普通中文回复", "execution", "agent", async () => {
+    proseCalls += 1;
+    return { metadata: {} };
+  }), undefined);
+  assert.equal(proseCalls, 0);
+
   const matched = await resolveVoiceFinalWithSource(raw, "execution", "agent", async () => ({
     metadata: { xmatrixVoiceHandoff: { callId, voiceBlockId: "transcript" } },
   }));
   assert.deepEqual(matched, { goodbye: "拜拜！", voiceAction });
 
-  // Wrong callId never triggers voiceAction.
-  assert.equal(await resolveVoiceFinalWithSource(raw, "execution", "agent", async () => ({
-    metadata: { xmatrixVoiceHandoff: { callId: "other-call", voiceBlockId: "transcript" } },
-  })), undefined);
+  // Wrong callId rejects control JSON with 403 instead of committing raw JSON as ordinary prose.
+  await assert.rejects(
+    resolveVoiceFinalWithSource(raw, "execution", "agent", async () => ({
+      metadata: { xmatrixVoiceHandoff: { callId: "other-call", voiceBlockId: "transcript" } },
+    })),
+    (err) => err?.status === 403 && err?.code === "voice_action_source_mismatch" && err?.retryable === false,
+  );
 
-  // Definitive 404/403/409 source rejections return undefined immediately without retrying.
+  // Definitive 404/403/409 source rejections fail immediately with 403 (no retry, no raw JSON commit).
   for (const status of [403, 404, 409]) {
     let calls = 0;
-    assert.equal(await resolveVoiceFinalWithSource(raw, "execution", "agent", async () => {
-      calls += 1;
-      throw Object.assign(new Error("missing"), { status });
-    }, async () => {}), undefined);
+    await assert.rejects(
+      resolveVoiceFinalWithSource(raw, "execution", "agent", async () => {
+        calls += 1;
+        throw Object.assign(new Error("missing"), { status });
+      }, async () => {}),
+      (err) => err?.status === 403 && err?.code === "voice_action_source_mismatch" && err?.retryable === false,
+    );
     assert.equal(calls, 1, `status ${status} must not retry`);
   }
 
