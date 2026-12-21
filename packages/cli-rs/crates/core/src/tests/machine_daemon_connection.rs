@@ -1332,6 +1332,97 @@ fn online_harness_report_is_partial_and_uses_the_authenticated_epoch() {
 }
 
 #[test]
+fn single_harness_item_update_refreshes_cached_reconnect_inventory_and_ignores_older_scans() {
+    let mut client = MachineDaemonConnectionClient::new(
+        "wss://example.test/ws".into(),
+        "token".into(),
+        "daemon".into(),
+        "machine-1".into(),
+        "host-1".into(),
+        Some(serde_json::json!({"xmatrixCliVersion": "5.1.36"})),
+        Vec::new(),
+    );
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    client.instruction_tx = tx;
+    client.connected.store(true, Ordering::Release);
+    client.connection_epoch.store(1, Ordering::Release);
+
+    let initial = serde_json::json!({
+        "schemaVersion": 1,
+        "capturedAt": "2026-12-21T08:00:00Z",
+        "items": [
+            {"id": "claude", "installed": true, "probeStatus": "ok", "version": "2.0.0"},
+            {"id": "codex", "installed": false, "probeStatus": "missing"}
+        ]
+    });
+    client.report_harness_inventory(initial).unwrap();
+    assert!(rx.try_recv().is_ok());
+
+    // A single-harness install action updates only codex in the cached reconnect metadata.
+    client
+        .record_harness_inventory_item(serde_json::json!({
+            "id": "codex",
+            "installed": true,
+            "probeStatus": "ok",
+            "version": "0.180.0",
+            "login": "signed_in"
+        }))
+        .unwrap();
+    // Adding an item that was not yet in the initial list appends it cleanly.
+    client
+        .record_harness_inventory_item(serde_json::json!({
+            "id": "opencode",
+            "installed": true,
+            "probeStatus": "ok",
+            "version": "2.3.0"
+        }))
+        .unwrap();
+
+    let connect = machine_daemon_connect_message("token", &client.identity);
+    let cached = &connect["machineMetadata"]["harnesses"];
+    assert_eq!(cached["capturedAt"], "2026-12-21T08:00:00Z");
+    assert_eq!(cached["items"].as_array().unwrap().len(), 3);
+    assert_eq!(cached["items"][0]["id"], "claude");
+    assert_eq!(cached["items"][0]["version"], "2.0.0");
+    assert_eq!(cached["items"][1]["id"], "codex");
+    assert_eq!(cached["items"][1]["installed"], true);
+    assert_eq!(cached["items"][1]["version"], "0.180.0");
+    assert_eq!(cached["items"][2]["id"], "opencode");
+
+    // An older or same-timestamp full scan cannot regress the cached inventory.
+    let stale_scan = serde_json::json!({
+        "schemaVersion": 1,
+        "capturedAt": "2026-12-21T08:00:00Z",
+        "items": [
+            {"id": "codex", "installed": false, "probeStatus": "missing"}
+        ]
+    });
+    client.report_harness_inventory(stale_scan).unwrap();
+    assert!(rx.try_recv().is_err(), "stale scan should not emit a report");
+    let connect_after_stale = machine_daemon_connect_message("token", &client.identity);
+    assert_eq!(
+        connect_after_stale["machineMetadata"]["harnesses"]["items"][1]["installed"],
+        true
+    );
+
+    // A genuinely newer full scan replaces the cached inventory and reports it.
+    let fresh_scan = serde_json::json!({
+        "schemaVersion": 1,
+        "capturedAt": "2026-12-21T08:05:00Z",
+        "items": [
+            {"id": "codex", "installed": true, "probeStatus": "ok", "version": "0.181.0"}
+        ]
+    });
+    client.report_harness_inventory(fresh_scan.clone()).unwrap();
+    assert!(rx.try_recv().is_ok());
+    let connect_after_fresh = machine_daemon_connect_message("token", &client.identity);
+    assert_eq!(
+        connect_after_fresh["machineMetadata"]["harnesses"],
+        fresh_scan
+    );
+}
+
+#[test]
 fn registry_causality_is_stable_across_effect_replay() {
     let client = test_machine_daemon_client();
     client.connected.store(true, Ordering::Release);
