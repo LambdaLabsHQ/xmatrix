@@ -31,6 +31,7 @@ import {
   type UnifiedDocumentRef,
 } from "@xmatrix/protocol";
 import { publishDocumentCommentsChanged } from "./channel-live-judgment";
+import { captureServerErrorDiagnostic } from "./server-error-diagnostic";
 import type { AuthUser } from "./auth";
 import type { messageMutationActor } from "./agent-run-channel-delegation";
 import {
@@ -1058,11 +1059,23 @@ async function runUnifiedTransactionCore(
 
       for (const committedPage of effects.committedPages) {
         if (env.RELAY_PAGE_SESSION) {
-          sideEffects.push(
-            sessionCall(env, committedPage.spaceId, committedPage.pageId, "/internal/reload", {
-              principal: sessionPrincipal(authUser, hostChannelId),
-            }).catch(() => undefined),
-          );
+          sideEffects.push((async () => {
+            const payload = { principal: sessionPrincipal(authUser, hostChannelId) };
+            let lastError: unknown;
+            for (let attempt = 0; attempt < 2; attempt += 1) {
+              try {
+                const res = await sessionCall(env, committedPage.spaceId, committedPage.pageId, "/internal/reload", payload);
+                if (res.ok) return;
+                lastError = new Error(`page session reload returned ${res.status}`);
+              } catch (error) {
+                lastError = error;
+              }
+            }
+            captureServerErrorDiagnostic("document.transaction.page_reload", lastError, {
+              spaceId: committedPage.spaceId,
+              pageId: committedPage.pageId,
+            });
+          })());
         }
       }
 

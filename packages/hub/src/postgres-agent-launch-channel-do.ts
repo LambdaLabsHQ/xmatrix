@@ -47,6 +47,8 @@ export class RelayPostgresAgentLaunchChannel extends DurableObject<Env> {
   private admissionRetryAt: number | undefined;
   /** Consecutive permit refusals since the last granted pass or fresh wake. */
   private admissionRefusals = 0;
+  /** Monotonic counter incremented on every wake() so mid-pass wakes are never deleted by a finishing pass. */
+  private wakeGeneration = 0;
 
   constructor(private readonly state: DurableObjectState, env: Env) {
     super(state, env);
@@ -59,9 +61,11 @@ export class RelayPostgresAgentLaunchChannel extends DurableObject<Env> {
       claim: async () => {
         const route = await this.routeKey();
         if (!route) return 0;
-        // A wake since the last pass makes this pass interactive.
+        // A wake since the last pass makes this pass interactive. Keep "wake"
+        // durable until the pass finishes so a crash or mid-pass throw never
+        // drops newly committed work onto a stale "due" map on fallback alarm.
+        const wakeGenBefore = this.wakeGeneration;
         const wake = storedWake(await this.state.storage.get<PendingWake>("wake"));
-        if (wake) await this.state.storage.delete("wake");
         const woken = wake !== undefined;
         const admission = backgroundAdmissionFor(this.env,
           route.shardId ?? this.env.RELAY_POSTGRES_SHARD_ID ?? "default", route.channelId);
@@ -72,8 +76,6 @@ export class RelayPostgresAgentLaunchChannel extends DurableObject<Env> {
           const decision = await admission.acquire(holder, woken ? "interactive" : "maintenance")
             .catch(() => ({ granted: false as const, retryAfterMs: ADMISSION_UNAVAILABLE_RETRY_MS }));
           if (!decision.granted) {
-            if (wake) await this.state.storage.put("wake", mergeWake(await this.state.storage.get<PendingWake>("wake"),
-              wake.all ? undefined : wake.named));
             this.admissionRefusals += 1;
             this.admissionRetryAt = Date.now() + admissionRetryDelayMs(decision.retryAfterMs, this.admissionRefusals);
             return 0;
@@ -85,15 +87,20 @@ export class RelayPostgresAgentLaunchChannel extends DurableObject<Env> {
           const plan = await this.plan(route, wake);
           this.lastPass = { ran: plan.plan.steps, ...(plan.due && plan.plan.steps?.size === 0 ? { due: plan.due } : {}) };
           // Nothing due and nothing named: the read was the whole pass.
-          if (plan.plan.steps?.size === 0) return 0;
-          return await this.service.runChannel(route, plan.plan).catch((error: unknown) => {
-            recordAgentLaunchCoordinator({
-              env: this.env, outcome: "error", preparedToWakeMs: 0, wakeToClaimMs: 0,
-              claimBatchSize: 0, eligibleCount: 0, oldestEligibleAgeMs: 0,
-              maintainMs: performance.now() - startedAt,
-            });
-            throw error;
-          });
+          const moved = plan.plan.steps?.size === 0
+            ? 0
+            : await this.service.runChannel(route, plan.plan).catch((error: unknown) => {
+                recordAgentLaunchCoordinator({
+                  env: this.env, outcome: "error", preparedToWakeMs: 0, wakeToClaimMs: 0,
+                  claimBatchSize: 0, eligibleCount: 0, oldestEligibleAgeMs: 0,
+                  maintainMs: performance.now() - startedAt,
+                });
+                throw error;
+              });
+          if (wake && this.wakeGeneration === wakeGenBefore) {
+            await this.state.storage.delete("wake");
+          }
+          return moved;
         } finally {
           if (admission) await admission.release(holder).catch(() => undefined);
         }
@@ -214,6 +221,7 @@ export class RelayPostgresAgentLaunchChannel extends DurableObject<Env> {
     // (or an unknown kind) wakes every kind.
     const work = Array.isArray(body.work) && body.work.every(isScheduledStep) ? body.work as ScheduledStep[] : undefined;
     this.admissionRefusals = 0;
+    this.wakeGeneration += 1;
     await this.remember({ channelId, ...(shardId ? { shardId } : {}) });
     // The wake is durable before it is answered: a pass lost with this isolate
     // still takes it on the fallback alarm, which the pass replaces.

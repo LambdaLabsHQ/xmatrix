@@ -434,9 +434,10 @@ export function createRelayRuntimeProductAdapter(
     (route) => {
       // The Instances on this machine did not change; how they must be shown did.
       if (restore.pending) return;
-      agentInstance.reprojectMachine((session) => sameRouteIdentity(liveAgentMachineRoute(session), route));
+      return agentInstance.reprojectMachine((session) => sameRouteIdentity(liveAgentMachineRoute(session), route));
     },
     options.admit,
+    context.waitUntil ? (task) => context.waitUntil!(task) : undefined,
   );
   const adapter = new RelayRuntimeProductCallbackAdapter(
     context,
@@ -804,6 +805,11 @@ export class RelayRuntimeProductCallbackAdapter {
     const heartbeatAt = this.context.getWebSocketAutoResponseTimestamp;
     if (!heartbeatAt) return 0;
     return this.machineDaemon.evictSilent((ws) => heartbeatAt.call(this.context, ws), { except });
+  }
+
+  /** Awaits PG offline persistence and Instance reprojection for evicted machine daemons. */
+  drainSilentMachineDaemonEvictions(): Promise<void> {
+    return this.machineDaemon.drainPendingEvictions();
   }
 
   /**
