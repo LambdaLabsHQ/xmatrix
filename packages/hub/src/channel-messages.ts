@@ -58,6 +58,7 @@ import { fanoutBlockUpdatedToNonHomeContainers } from "./block-placement-fanout"
 import { blockSessionWriteRoute } from "@xmatrix/core-mbt";
 import {
   closeLiveChannelBlockSession,
+  notifyLiveChannelDocumentSessionExternalSync,
   submitLiveChannelBlockExternalEdit,
   syncLiveChannelBlockEdit,
   syncLiveChannelBlockMeta,
@@ -535,16 +536,20 @@ export async function channelMessageCommand(
   input: Record<string, unknown>,
 ): Promise<Record<string, unknown>> {
   const isTombstoneCommand = family === "delete-message" || family === "recall-message";
+  const editWriteRoute = family === "edit-message"
+    ? blockSessionWriteRoute({
+        hasLiveEditors: Boolean(env.RELAY_PAGE_SESSION),
+        skipYjsSync: input.skipYjsSync === true,
+        isTombstone: isTombstoneCommand,
+        hasExpectedVersion: input.expectedEntityVersion !== undefined,
+      })
+    : "direct_pg";
   if (
     family === "edit-message" &&
     typeof input.messageId === "string" &&
     typeof input.body === "string" &&
-    blockSessionWriteRoute({
-      hasLiveEditors: Boolean(env.RELAY_PAGE_SESSION),
-      skipYjsSync: input.skipYjsSync === true,
-      isTombstone: isTombstoneCommand,
-      hasExpectedVersion: input.expectedEntityVersion !== undefined,
-    }) === "route_through_do"
+    (editWriteRoute === "route_through_do" ||
+      (input.expectedEntityVersion !== undefined && input.skipYjsSync !== true && Boolean(env.RELAY_PAGE_SESSION)))
   ) {
     const actorSnapshot = input.actorSnapshot && typeof input.actorSnapshot === "object" && !Array.isArray(input.actorSnapshot)
       ? input.actorSnapshot as Record<string, unknown>
@@ -716,6 +721,9 @@ export async function channelMessageCommand(
           syncEditedChannelBlockToYjs(env, channelId, edited, actorUserId),
         );
       }
+      postWakeTasks.push(
+        notifyLiveChannelDocumentSessionExternalSync(env, channelId),
+      );
       if (postWakeTasks.length > 0) await Promise.all(postWakeTasks);
       const editCursorSpan = computeEditCursorSpan(prevBody, editedBody);
       if (editMentionScope) {
@@ -769,13 +777,24 @@ export async function channelMessageCommand(
           reason: family === "delete-message" ? "deleted" : "recalled",
         });
       }
+      await notifyLiveChannelDocumentSessionExternalSync(env, channelId);
     }
-    if (family === "message-attachment" && typeof receipt.messageId === "string" && input.skipYjsSync !== true) {
+    if (
+      (family === "message-attachment"
+        || family === "message-reaction"
+        || family === "message-annotation"
+        || family === "document-comment-annotation"
+        || family === "message-rich-reply-app-metadata")
+      && typeof receipt.messageId === "string"
+      && input.skipYjsSync !== true
+    ) {
       await syncLiveChannelBlockMeta(env, {
         channelId,
         blockId: receipt.messageId,
         ...(typeof receipt.entityVersion === "number" ? { entityVersion: receipt.entityVersion } : {}),
-        ...(Array.isArray(receipt.attachments) ? { hasAttachments: receipt.attachments.length > 0 } : {}),
+        ...(family === "message-attachment" && Array.isArray(receipt.attachments)
+          ? { hasAttachments: receipt.attachments.length > 0 }
+          : {}),
       });
     }
     return receipt;
@@ -965,6 +984,9 @@ export async function deliverDocumentPatchBatchSideEffects(
       }));
     }
   }
+  if (edits.length > 0 || tombstones.length > 0) {
+    postTasks.push(notifyLiveChannelDocumentSessionExternalSync(env, channelId));
+  }
   if (postTasks.length > 0) await Promise.all(postTasks);
   return { receipt, editedMessages: edits, tombstoneMessages: tombstones, wokenInstanceIds: [...allWoken], editPostCommits };
 }
@@ -989,10 +1011,22 @@ export async function channelMessageMove(
         }
       }
     }
-    await broadcastMessageUpdateFrames(
-      env, channelId, updates, "Message move", scope, undefined,
-      { contentAuthority: contentAuthorityFromReceipt(receipt) },
-    );
+    await Promise.all([
+      broadcastMessageUpdateFrames(
+        env, channelId, updates, "Message move", scope, undefined,
+        { contentAuthority: contentAuthorityFromReceipt(receipt) },
+      ),
+      ...updates.map((moved) =>
+        typeof moved.messageId === "string" && typeof moved.entityVersion === "number"
+          ? syncLiveChannelBlockMeta(env, {
+              channelId,
+              blockId: moved.messageId,
+              entityVersion: moved.entityVersion,
+            })
+          : Promise.resolve(),
+      ),
+      notifyLiveChannelDocumentSessionExternalSync(env, channelId),
+    ]);
     return {
       ...receipt,
       ...(movedMessage ? { message: movedMessage } : {}),
@@ -1034,6 +1068,7 @@ export async function channelBlockUndo(
         ),
         maybeFanoutEditedChannelBlock(env, fanoutSpaceId, restored),
         syncEditedChannelBlockToYjs(env, channelId, restored, undefined),
+        notifyLiveChannelDocumentSessionExternalSync(env, channelId),
       ]);
     }
     return {
@@ -1058,16 +1093,20 @@ async function deliverEditedRelayMessage(
       const { attachments: _attachments, reactions: _reactions, annotations: _annotations, thread: _thread,
         ...message } = editedMessage as Record<string, unknown>;
       const contentAuthority = contentAuthorityFromReceipt(receipt);
-      const broadcast = deliverChannelMessage(env, {
-        ...message,
-        deliveryKind: "update",
-        ...(contentAuthority ? { contentAuthority } : {}),
-      }, {
-        recipientUserIds, recipientNotifications: [], instanceOwnerUserIds: [],
-      }).catch((error: unknown) => {
-        console.warn(`${label} live update failed`, { channelId,
-          error: error instanceof Error ? error.message : String(error) });
-      });
+      const broadcast = Promise.all([
+        deliverChannelMessage(env, {
+          ...message,
+          deliveryKind: "update",
+          ...(contentAuthority ? { contentAuthority } : {}),
+        }, {
+          recipientUserIds, recipientNotifications: [], instanceOwnerUserIds: [],
+        }).catch((error: unknown) => {
+          console.warn(`${label} live update failed`, { channelId,
+            error: error instanceof Error ? error.message : String(error) });
+        }),
+        syncEditedChannelBlockToYjs(env, channelId, editedMessage as Record<string, unknown>, undefined),
+        notifyLiveChannelDocumentSessionExternalSync(env, channelId),
+      ]);
       if (scheduleBackground) scheduleBackground(broadcast);
       else await broadcast;
     } catch (error) {
@@ -1308,6 +1347,10 @@ export async function upsertChannelAppFact<TMerge extends GitHubFactUpsertOutcom
               instanceOwnerUserIds: audience.instanceOwnerUserIds,
             });
             wokenLiveInstanceIds = delivery.wokenInstanceIds;
+            await Promise.all([
+              syncEditedChannelBlockToYjs(env, channelId, updated.editedMessage as Record<string, unknown>, undefined),
+              notifyLiveChannelDocumentSessionExternalSync(env, channelId),
+            ]);
           } catch (error) {
             console.warn("App fact block live update failed", {
               appAuthorId: authorLogId, channelId, messageId, error: error instanceof Error ? error.message : String(error),
@@ -1533,6 +1576,7 @@ export async function appendChannelMessage(
     await armAppResultRetention(env, spaceId, command.appAuthorId).catch((error: unknown) =>
       console.warn("App result retention could not be armed", { error: error instanceof Error ? error.message : String(error) }));
   }
+  await notifyLiveChannelDocumentSessionExternalSync(env, channelId);
   return committed;
 }
 

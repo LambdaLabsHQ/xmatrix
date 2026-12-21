@@ -313,7 +313,7 @@ async function renamePage(env: Env, spaceId: string, pageId: string, authUser: A
 
 /** Tells a live session that the head or its settings changed outside it. */
 async function refreshSession(env: Env, spaceId: string, pageId: string, authUser: AuthUser,
-  settings: { agentSuggestOnly?: boolean; redact?: { needle: string; replacement: string } } = {}): Promise<void> {
+  settings: { agentSuggestOnly?: boolean; redact?: { needle: string; replacement: string }; replace?: boolean } = {}): Promise<void> {
   if (!env.RELAY_PAGE_SESSION) return;
   await sessionCall(env, spaceId, pageId, "/internal/reload", { principal: sessionPrincipal(authUser), ...settings });
 }
@@ -1452,7 +1452,7 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
     });
     await syncPagePrograms(c.env, { spaceId: c.req.param("spaceId"), pageId: c.req.param("pageId"),
       userId: authUser.agentRun?.ownerUserId ?? authUser.id });
-    await refreshSession(c.env, c.req.param("spaceId"), c.req.param("pageId"), authUser);
+    await refreshSession(c.env, c.req.param("spaceId"), c.req.param("pageId"), authUser, { replace: true });
     if (result.reanchoredCommentCount && result.reanchoredCommentCount > 0) {
       const notify = notifyWorkspaceResource(c.env, {
         spaceId: c.req.param("spaceId")!,

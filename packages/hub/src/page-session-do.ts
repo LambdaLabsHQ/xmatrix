@@ -13,9 +13,13 @@ import type { Env } from "./types";
 import { isPageSessionBlockShardsEnabled, pageRepositoryOptions } from "./page-blocks-flag";
 import {
   BASE_BODY_CHUNK_STORAGE_PREFIX,
+  BLOCK_MANIFEST_CHUNK_STORAGE_PREFIX,
+  BLOCK_SHARD_CHUNK_STORAGE_PREFIX,
   BLOCK_SHARD_STORAGE_PREFIX,
+  concatByteChunks,
   DOC_UPDATE_CHUNK_STORAGE_PREFIX,
-  type BlockShardPersistDelta,
+  MAX_INLINE_BLOCK_SHARD_BYTES,
+  splitBytesIntoChunks,
   type PersistedBlockShard,
 } from "./page-block-shards";
 import { base64UrlDecodeBytes } from "./relay-v2-primitives";
@@ -65,26 +69,133 @@ interface ProgramsDue { userId: string; attempt: number }
 const MAX_CONNECTIONS = 64;
 const DO_STORAGE_BATCH_LIMIT = 128;
 
-async function persistBlockShardDelta(
+type StoredBlockShardRecord = PersistedBlockShard & {
+  chunkGen?: string;
+  chunkCount?: number;
+};
+
+function encodeBlockShardPayload(shard: PersistedBlockShard): Uint8Array {
+  const bodyBytes = new TextEncoder().encode(shard.baseBody);
+  const out = new Uint8Array(4 + bodyBytes.byteLength + shard.update.byteLength);
+  new DataView(out.buffer).setUint32(0, bodyBytes.byteLength, false);
+  out.set(bodyBytes, 4);
+  out.set(shard.update, 4 + bodyBytes.byteLength);
+  return out;
+}
+
+function decodeBlockShardPayload(bytes: Uint8Array): { baseBody: string; update: Uint8Array } | null {
+  if (bytes.byteLength < 4) return null;
+  const bodyLen = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0, false);
+  if (4 + bodyLen > bytes.byteLength) return null;
+  return {
+    baseBody: new TextDecoder().decode(bytes.subarray(4, 4 + bodyLen)),
+    update: bytes.slice(4 + bodyLen),
+  };
+}
+
+/**
+ * Writes dirty `block:<blockId>` shards BEFORE `"state"` flips, chunking any
+ * shard over 64 KiB into `blockChunk:<blockId>:<gen>:<idx>` so no single DO KV
+ * entry breaches Cloudflare's 128 KiB limit. Returns stale chunk descriptors to
+ * delete only AFTER `"state"` commits.
+ */
+async function writeDirtyBlockShards(
   storage: DurableObjectStorage,
-  delta: BlockShardPersistDelta,
-): Promise<void> {
-  if (delta.dirtyShards.length > 0) {
-    for (let i = 0; i < delta.dirtyShards.length; i += DO_STORAGE_BATCH_LIMIT) {
-      const batch: Record<string, PersistedBlockShard> = {};
-      for (const shard of delta.dirtyShards.slice(i, i + DO_STORAGE_BATCH_LIMIT)) {
-        batch[`${BLOCK_SHARD_STORAGE_PREFIX}${shard.blockId}`] = shard;
+  dirtyShards: readonly PersistedBlockShard[],
+): Promise<Array<{ prefix: string; count: number; gen: string }>> {
+  if (dirtyShards.length === 0) return [];
+  const staleChunks: Array<{ prefix: string; count: number; gen: string }> = [];
+  const existingKeys = dirtyShards.map((shard) => `${BLOCK_SHARD_STORAGE_PREFIX}${shard.blockId}`);
+  const existingMap = new Map<string, StoredBlockShardRecord>();
+  for (let i = 0; i < existingKeys.length; i += DO_STORAGE_BATCH_LIMIT) {
+    const loaded = await storage.get<StoredBlockShardRecord>(existingKeys.slice(i, i + DO_STORAGE_BATCH_LIMIT));
+    for (const [k, v] of loaded) existingMap.set(k, v);
+  }
+  const recordsToPut: Array<[string, StoredBlockShardRecord]> = [];
+  for (const shard of dirtyShards) {
+    const key = `${BLOCK_SHARD_STORAGE_PREFIX}${shard.blockId}`;
+    const prev = existingMap.get(key);
+    const bodyBytes = new TextEncoder().encode(shard.baseBody);
+    const totalBytes = bodyBytes.byteLength + shard.update.byteLength;
+    if (totalBytes > MAX_INLINE_BLOCK_SHARD_BYTES) {
+      const chunkGen = crypto.randomUUID();
+      const chunks = splitBytesIntoChunks(encodeBlockShardPayload(shard));
+      const chunkPrefix = `${BLOCK_SHARD_CHUNK_STORAGE_PREFIX}${shard.blockId}:`;
+      await writeByteChunks(storage, chunkPrefix, chunks, chunkGen);
+      recordsToPut.push([key, {
+        ...shard,
+        baseBody: "",
+        update: new Uint8Array(0),
+        chunkGen,
+        chunkCount: chunks.length,
+      }]);
+      if (prev?.chunkGen && prev.chunkCount && prev.chunkGen !== chunkGen) {
+        staleChunks.push({ prefix: chunkPrefix, count: prev.chunkCount, gen: prev.chunkGen });
       }
-      await storage.put(batch);
+    } else {
+      recordsToPut.push([key, shard]);
+      if (prev?.chunkGen && prev.chunkCount) {
+        staleChunks.push({
+          prefix: `${BLOCK_SHARD_CHUNK_STORAGE_PREFIX}${shard.blockId}:`,
+          count: prev.chunkCount,
+          gen: prev.chunkGen,
+        });
+      }
     }
   }
-  if (delta.removedBlockIds.length > 0) {
-    for (let i = 0; i < delta.removedBlockIds.length; i += DO_STORAGE_BATCH_LIMIT) {
-      const keys = delta.removedBlockIds
-        .slice(i, i + DO_STORAGE_BATCH_LIMIT)
-        .map((id) => `${BLOCK_SHARD_STORAGE_PREFIX}${id}`);
-      await storage.delete(keys);
+  for (let i = 0; i < recordsToPut.length; i += DO_STORAGE_BATCH_LIMIT) {
+    const batch: Record<string, StoredBlockShardRecord> = {};
+    for (const [key, record] of recordsToPut.slice(i, i + DO_STORAGE_BATCH_LIMIT)) {
+      batch[key] = record;
     }
+    await storage.put(batch);
+  }
+  return staleChunks;
+}
+
+async function readStoredBlockShardRecords(
+  storage: DurableObjectStorage,
+  blockIds: readonly string[],
+): Promise<Map<string, StoredBlockShardRecord>> {
+  const records = new Map<string, StoredBlockShardRecord>();
+  for (let i = 0; i < blockIds.length; i += DO_STORAGE_BATCH_LIMIT) {
+    const slice = blockIds.slice(i, i + DO_STORAGE_BATCH_LIMIT);
+    const keys = slice.map((id) => `${BLOCK_SHARD_STORAGE_PREFIX}${id}`);
+    const loaded = await storage.get<StoredBlockShardRecord>(keys);
+    for (const id of slice) {
+      const record = loaded.get(`${BLOCK_SHARD_STORAGE_PREFIX}${id}`);
+      if (record) records.set(id, record);
+    }
+  }
+  return records;
+}
+
+/**
+ * Deletes removed `block:<blockId>` shards (and any associated chunked payloads)
+ * AFTER `"state"` has committed the updated manifest.
+ */
+async function deleteRemovedBlockShards(
+  storage: DurableObjectStorage,
+  removedBlockIds: readonly string[],
+): Promise<void> {
+  if (removedBlockIds.length === 0) return;
+  const records = await readStoredBlockShardRecords(storage, removedBlockIds);
+  for (const [id, record] of records) {
+    if (record.chunkGen && record.chunkCount) {
+      await deleteSurplusByteChunks(
+        storage,
+        `${BLOCK_SHARD_CHUNK_STORAGE_PREFIX}${id}:`,
+        0,
+        record.chunkCount,
+        record.chunkGen,
+      );
+    }
+  }
+  for (let i = 0; i < removedBlockIds.length; i += DO_STORAGE_BATCH_LIMIT) {
+    const keys = removedBlockIds
+      .slice(i, i + DO_STORAGE_BATCH_LIMIT)
+      .map((id) => `${BLOCK_SHARD_STORAGE_PREFIX}${id}`);
+    await storage.delete(keys);
   }
 }
 
@@ -93,13 +204,22 @@ async function loadBlockShardsFromStorage(
   blockIds: readonly string[],
 ): Promise<Map<string, PersistedBlockShard>> {
   const out = new Map<string, PersistedBlockShard>();
-  for (let i = 0; i < blockIds.length; i += DO_STORAGE_BATCH_LIMIT) {
-    const slice = blockIds.slice(i, i + DO_STORAGE_BATCH_LIMIT);
-    const keys = slice.map((id) => `${BLOCK_SHARD_STORAGE_PREFIX}${id}`);
-    const loaded = await storage.get<PersistedBlockShard>(keys);
-    for (const id of slice) {
-      const record = loaded.get(`${BLOCK_SHARD_STORAGE_PREFIX}${id}`);
-      if (record) out.set(id, record);
+  const records = await readStoredBlockShardRecords(storage, blockIds);
+  for (const [id, record] of records) {
+    if (record.chunkGen && (record.chunkCount ?? 0) > 0) {
+      const chunks = await loadByteChunksFromStorage(
+        storage,
+        `${BLOCK_SHARD_CHUNK_STORAGE_PREFIX}${id}:`,
+        record.chunkCount!,
+        record.chunkGen,
+      );
+      if (!chunks) continue;
+      const decoded = decodeBlockShardPayload(concatByteChunks(chunks));
+      if (!decoded) continue;
+      const { chunkGen: _g, chunkCount: _c, ...rest } = record;
+      out.set(id, { ...rest, baseBody: decoded.baseBody, update: decoded.update });
+    } else {
+      out.set(id, record);
     }
   }
   return out;
@@ -286,6 +406,8 @@ export class RelayPageSession extends DurableObject<Env> {
   private persistedDocChunkGen: string | undefined;
   private persistedBaseBodyChunkCount = 0;
   private persistedBaseBodyChunkGen: string | undefined;
+  private persistedManifestChunkCount = 0;
+  private persistedManifestChunkGen: string | undefined;
   private summaryStarting: Promise<void> | null = null;
   /** Co-writers already told to join, until their socket is here. One tell, not one per keystroke. */
   private readonly waking = new Set<string>();
@@ -328,6 +450,15 @@ export class RelayPageSession extends DurableObject<Env> {
           storageMode,
           ...(blocks ? { blocks } : {}),
         };
+      },
+      loadHeadMeta: async (principal) => {
+        const access = await pages(this.env).access({
+          requestId: crypto.randomUUID(),
+          spaceId: this.need("space"),
+          pageId: this.need("page"),
+          principal: pagePrincipalFromSession(principal),
+        });
+        return { revision: access.headRevision, agentSuggestOnly: access.agentSuggestOnly };
       },
       loadRevision: async (principal, revision) => {
         const { page } = await pages(this.env).read({ requestId: crypto.randomUUID(), spaceId: this.need("space"),
@@ -409,20 +540,35 @@ export class RelayPageSession extends DurableObject<Env> {
       loadShards: (blockIds) => loadBlockShardsFromStorage(this.ctx.storage, blockIds),
       loadDocChunks: (count, gen) => loadByteChunksFromStorage(this.ctx.storage, DOC_UPDATE_CHUNK_STORAGE_PREFIX, count, gen),
       loadBaseBodyChunks: (count, gen) => loadByteChunksFromStorage(this.ctx.storage, BASE_BODY_CHUNK_STORAGE_PREFIX, count, gen),
-      persist: async (state, shardDelta, docChunks, baseBodyChunks) => {
+      loadBlockManifestChunks: (count, gen) => loadByteChunksFromStorage(this.ctx.storage, BLOCK_MANIFEST_CHUNK_STORAGE_PREFIX, count, gen),
+      persist: async (state, shardDelta, docChunks, baseBodyChunks, blockManifestChunks) => {
         const nextDocChunkCount = docChunks?.length ?? 0;
         const nextDocChunkGen = state.docChunkGen;
         const nextBaseBodyChunkCount = baseBodyChunks?.length ?? 0;
         const nextBaseBodyChunkGen = state.baseBodyChunkGen;
+        const nextManifestChunkCount = blockManifestChunks?.length ?? 0;
+        const nextManifestChunkGen = state.blockManifestChunkGen;
         if (docChunks && nextDocChunkCount > 0) {
           await writeByteChunks(this.ctx.storage, DOC_UPDATE_CHUNK_STORAGE_PREFIX, docChunks, nextDocChunkGen);
         }
         if (baseBodyChunks && nextBaseBodyChunkCount > 0) {
           await writeByteChunks(this.ctx.storage, BASE_BODY_CHUNK_STORAGE_PREFIX, baseBodyChunks, nextBaseBodyChunkGen);
         }
-        if (shardDelta) await persistBlockShardDelta(this.ctx.storage, shardDelta);
-        // Atomic commit point: `"state"` flips to the new generation only after all new chunks landed.
+        if (blockManifestChunks && nextManifestChunkCount > 0) {
+          await writeByteChunks(this.ctx.storage, BLOCK_MANIFEST_CHUNK_STORAGE_PREFIX, blockManifestChunks, nextManifestChunkGen);
+        }
+        const staleShardChunks = shardDelta
+          ? await writeDirtyBlockShards(this.ctx.storage, shardDelta.dirtyShards)
+          : [];
+        // Atomic commit point: `"state"` flips to the new generation only after all new chunks & dirty shards landed.
         await this.ctx.storage.put("state", state);
+        // Clean up superseded/removed shards and chunks strictly AFTER `"state"` commits.
+        if (shardDelta && shardDelta.removedBlockIds.length > 0) {
+          await deleteRemovedBlockShards(this.ctx.storage, shardDelta.removedBlockIds);
+        }
+        for (const stale of staleShardChunks) {
+          await deleteSurplusByteChunks(this.ctx.storage, stale.prefix, 0, stale.count, stale.gen);
+        }
         const docDeleteFrom = nextDocChunkGen && nextDocChunkGen !== this.persistedDocChunkGen ? 0 : nextDocChunkCount;
         await deleteSurplusByteChunks(
           this.ctx.storage,
@@ -439,10 +585,20 @@ export class RelayPageSession extends DurableObject<Env> {
           this.persistedBaseBodyChunkCount,
           this.persistedBaseBodyChunkGen,
         );
+        const manifestDeleteFrom = nextManifestChunkGen && nextManifestChunkGen !== this.persistedManifestChunkGen ? 0 : nextManifestChunkCount;
+        await deleteSurplusByteChunks(
+          this.ctx.storage,
+          BLOCK_MANIFEST_CHUNK_STORAGE_PREFIX,
+          manifestDeleteFrom,
+          this.persistedManifestChunkCount,
+          this.persistedManifestChunkGen,
+        );
         this.persistedDocChunkCount = nextDocChunkCount;
         this.persistedDocChunkGen = nextDocChunkGen;
         this.persistedBaseBodyChunkCount = nextBaseBodyChunkCount;
         this.persistedBaseBodyChunkGen = nextBaseBodyChunkGen;
+        this.persistedManifestChunkCount = nextManifestChunkCount;
+        this.persistedManifestChunkGen = nextManifestChunkGen;
       },
       send: (connectionId, data) => {
         for (const socket of this.ctx.getWebSockets()) {
@@ -510,6 +666,8 @@ export class RelayPageSession extends DurableObject<Env> {
         this.persistedDocChunkGen = persisted?.docChunkGen;
         this.persistedBaseBodyChunkCount = persisted?.baseBodyChunkCount ?? 0;
         this.persistedBaseBodyChunkGen = persisted?.baseBodyChunkGen;
+        this.persistedManifestChunkCount = persisted?.blockManifestChunkCount ?? 0;
+        this.persistedManifestChunkGen = persisted?.blockManifestChunkGen;
         const persistedEditor = persisted?.editors?.length
           ? persisted.editors[persisted.editors.length - 1]?.principal
           : undefined;
@@ -733,13 +891,16 @@ export class RelayPageSession extends DurableObject<Env> {
       }
       if (request.method === "POST" && url.pathname === "/internal/reload") {
         const body = await request.json() as { principal: PageSessionPrincipal; agentSuggestOnly?: boolean;
-          redact?: { needle: string; replacement: string } };
+          redact?: { needle: string; replacement: string }; replace?: boolean };
         // A session kept in storage must adopt the change too, even with nobody connected,
         // or it would bring back what was promoted over or redacted when it next loads.
         if (!this.session.loaded && !(await this.ctx.storage.get("state"))) return Response.json({ ok: true });
         await this.ready(body.principal);
-        if (typeof body.agentSuggestOnly === "boolean") this.session.setAgentSuggestOnly(body.agentSuggestOnly);
-        else await this.session.reload(body.principal, body.redact);
+        if (typeof body.agentSuggestOnly === "boolean") await this.session.setAgentSuggestOnly(body.agentSuggestOnly);
+        else await this.session.reload(body.principal, {
+          ...(body.redact ? { redact: body.redact } : {}),
+          ...(body.replace ? { replace: true } : {}),
+        });
         return Response.json({ ok: true });
       }
       if (request.method === "POST" && url.pathname === "/internal/co-write-undo") {
@@ -847,6 +1008,13 @@ export class RelayPageSession extends DurableObject<Env> {
     const attachment = socket.deserializeAttachment() as Attachment | null;
     await this.ready();
     if (attachment) this.session.disconnect(attachment.connectionId);
+    // Ensure any in-flight keystroke snapshot finishes persisting before settle()
+    // so a refused or transient commit failure cannot lose the last edit on eviction.
+    if (typeof this.session.flushPersist === "function") {
+      await this.session.flushPersist().catch((error: unknown) => {
+        captureServerErrorDiagnostic("page.session.persist", error, { pageId: this.pageId ?? undefined });
+      });
+    }
     await this.settle();
     // The last person leaving is when a page they edited gets its summary.
     this.later(this.summaryDue(socket));

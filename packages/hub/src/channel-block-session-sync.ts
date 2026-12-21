@@ -8,9 +8,52 @@ import type {
   ChannelBlockAgentStreamStepResult,
   ChannelBlockSessionPrincipal,
 } from "./channel-block-session";
-import { channelBlockSessionId } from "./page-session-id";
+import { channelBlockSessionId, channelDocumentSessionId } from "./page-session-id";
 import { relayRuntimeLocationHint } from "./relay-authority-locator";
+import { captureServerErrorDiagnostic } from "./server-error-diagnostic";
 import type { Env } from "./types";
+
+/**
+ * Canonical DO routing scope for a Channel's live tail co-editing window.
+ * Keeps all live tail editors on a single DO across tail appends and block
+ * deletions (preventing per-hash DO split-brain) and provides a deterministic
+ * target for external-sync notifications from REST / CLI / Agent mutations.
+ */
+export const CHANNEL_DOC_LIVE_SCOPE = "live";
+
+export function channelDocumentSessionStub(
+  env: Env,
+  channelId: string,
+  windowScopeHash: string,
+): DurableObjectStub | null {
+  if (!env.RELAY_PAGE_SESSION) return null;
+  // XMATRIX-HUB-J9/K6/G0: Pin ChannelDocumentDoHost beside PostgreSQL via
+  // locationHint and include the hint in the DO name to migrate existing remote sessions.
+  const locationHint = relayRuntimeLocationHint(env.XMATRIX_RUNTIME_LOCATION_HINT);
+  const baseName = channelDocumentSessionId(channelId, windowScopeHash);
+  const objectName = locationHint ? `${baseName}@${locationHint}` : baseName;
+  const id = env.RELAY_PAGE_SESSION.idFromName(objectName);
+  return locationHint ? env.RELAY_PAGE_SESSION.get(id, { locationHint }) : env.RELAY_PAGE_SESSION.get(id);
+}
+
+/**
+ * Notifies a Channel's live document co-editing DO (`CHANNEL_DOC_LIVE_SCOPE`)
+ * that PG content changed externally (REST, Agent, CLI, or ChannelBlockSession).
+ * Short-circuits with 0 PG reads inside the DO when no editors are attached.
+ */
+export async function notifyLiveChannelDocumentSessionExternalSync(
+  env: Env,
+  channelId: string,
+  authorLabel = "external",
+): Promise<void> {
+  const stub = channelDocumentSessionStub(env, channelId, CHANNEL_DOC_LIVE_SCOPE);
+  if (!stub) return;
+  await stub.fetch(new Request("https://page-session/internal/channel-doc/external-sync", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ channelId, authorLabel, reload: true }),
+  })).catch(() => undefined);
+}
 
 /**
  * Helpers for addressing a Channel block's on-demand per-block Y.Doc DO
@@ -47,8 +90,21 @@ async function postChannelBlockInternal(
 ): Promise<void> {
   const stub = channelBlockSessionStub(env, channelId, blockId);
   if (!stub) return;
-  await stub.fetch(channelBlockJsonRequest(path, payload)).catch(() => {
-    /* best-effort live CRDT notification; PostgreSQL remains authoritative */
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const response = await stub.fetch(channelBlockJsonRequest(path, payload));
+      if (response.ok) return;
+      lastError = new Error(`channel block internal ${path} returned ${response.status}`);
+      if (response.status < 500 && response.status !== 408 && response.status !== 429) break;
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  captureServerErrorDiagnostic("channel_block.internal_sync", lastError, {
+    channelId,
+    blockId,
+    path,
   });
 }
 
@@ -75,27 +131,41 @@ export async function submitLiveChannelBlockExternalEdit(
 > {
   const stub = channelBlockSessionStub(env, input.channelId, input.blockId);
   if (!stub) return { handled: false };
-  try {
-    const response = await stub.fetch(
-      new Request("https://page-session/internal/channel-block/submit-edit", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(input),
-      }),
-    );
-    if (!response.ok) return { handled: false };
-    const json = await response.json<{
-      handled?: boolean;
-      receipt?: Record<string, unknown>;
-      error?: { status: number; code: string; message: string; retryable?: boolean; detail?: unknown; details?: Record<string, unknown> };
-    }>().catch(() => null);
-    if (!json || json.handled !== true) return { handled: false };
-    if (json.error) return { handled: true, error: json.error };
-    if (json.receipt) return { handled: true, receipt: json.receipt };
-    return { handled: false };
-  } catch {
-    return { handled: false };
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const response = await stub.fetch(
+        new Request("https://page-session/internal/channel-block/submit-edit", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(input),
+        }),
+      );
+      if (!response.ok) {
+        lastError = new Error(`channel block submit-edit returned ${response.status}`);
+        if (response.status >= 500 || response.status === 408 || response.status === 429) continue;
+        break;
+      }
+      const json = await response.json<{
+        handled?: boolean;
+        receipt?: Record<string, unknown>;
+        error?: { status: number; code: string; message: string; retryable?: boolean; detail?: unknown; details?: Record<string, unknown> };
+      }>().catch(() => null);
+      if (!json || json.handled !== true) return { handled: false };
+      if (json.error) return { handled: true, error: json.error };
+      if (json.receipt) return { handled: true, receipt: json.receipt };
+      return { handled: false };
+    } catch (error) {
+      lastError = error;
+    }
   }
+  if (lastError !== undefined) {
+    captureServerErrorDiagnostic("channel_block.submit_edit", lastError, {
+      channelId: input.channelId,
+      blockId: input.blockId,
+    });
+  }
+  return { handled: false };
 }
 
 /**

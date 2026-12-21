@@ -1,3 +1,4 @@
+import { relayRuntimeLocationHint } from "./relay-authority-locator";
 import { armEarlierSpaceAlarm, requireSpaceClockSpace, type SpaceClockStorage } from "./space-clock-storage";
 
 const RECOVERY_MS = 300_000;
@@ -35,13 +36,15 @@ export class SpaceDeletionClock {
 
 /** Arms the purge clock of one scheduled Space deletion. */
 export async function armSpaceDeletionClock(
-  env: { RELAY_SPACE_DELETION_CLOCK?: DurableObjectNamespace },
+  env: { RELAY_SPACE_DELETION_CLOCK?: DurableObjectNamespace; XMATRIX_RUNTIME_LOCATION_HINT?: string },
   spaceId: string,
   purgeAfter: string,
 ): Promise<void> {
   const namespace = env.RELAY_SPACE_DELETION_CLOCK;
   if (!namespace) throw new Error("Space deletion clock is unavailable");
-  const stub = namespace.get(namespace.idFromName(spaceId)) as unknown as {
+  const id = namespace.idFromName(spaceId);
+  const locationHint = relayRuntimeLocationHint(env.XMATRIX_RUNTIME_LOCATION_HINT);
+  const stub = (locationHint ? namespace.get(id, { locationHint }) : namespace.get(id)) as unknown as {
     arm(spaceId: string, dueAt: number): Promise<void>;
   };
   await stub.arm(spaceId, Date.parse(purgeAfter));
