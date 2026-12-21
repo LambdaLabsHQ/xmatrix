@@ -149,11 +149,7 @@ async function deliverPassages() {
   for (const passage of await ask("takePassages")) postToApp({ type: "passage", ...passage });
 }
 
-window.addEventListener("message", onAsync(async (event) => {
-  // Only the app's own frame, from its own origin, in this protocol.
-  if (event.origin !== APP_ORIGIN || event.source !== appWindow()) return;
-  const data = event.data;
-  if (!data || data.protocol !== PROTOCOL) return;
+async function handleAppMessage(data) {
   if (data.type === "session-request" && typeof data.id === "string") {
     let outcome;
     try {
@@ -261,7 +257,15 @@ window.addEventListener("message", onAsync(async (event) => {
     await ask("signOut");
     await render();
   }
-}));
+}
+
+window.addEventListener("message", (event) => {
+  // Only the app's own frame, from its own origin, in this protocol.
+  if (event.origin !== APP_ORIGIN || event.source !== appWindow()) return;
+  const data = event.data;
+  if (!data || data.protocol !== PROTOCOL) return;
+  void handleAppMessage(data);
+});
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === "session" && changes.passages?.newValue?.length) deliverPassages().catch(() => undefined);
