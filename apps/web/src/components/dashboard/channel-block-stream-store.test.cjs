@@ -516,3 +516,71 @@ test("pre-stream history at same entityVersion does not clear awaitingHistorySyn
     streaming: true,
   });
 });
+
+test("streaming voice end_call JSON stays hidden from the first '{', reveals goodbye incrementally, and persists seamlessly", () => {
+  const { store, drain } = createSyncStore();
+  store.focus("ch-1");
+  const fullJson = JSON.stringify({
+    voiceAction: {
+      kind: "end_call",
+      callId: "11111111-1111-4111-8111-111111111111",
+      handoffId: "22222222-2222-4222-8222-222222222222",
+    },
+    goodbye: "好的，拜拜！",
+  });
+  const splitAtGoodbye = fullJson.indexOf("好的，拜拜！");
+  const part1 = "{";
+  const part2 = fullJson.slice(1, splitAtGoodbye);
+  const part3 = "好的，";
+  const part4 = fullJson.slice(splitAtGoodbye + part3.length);
+
+  // First '{' and entire voiceAction header stay suppressed (zero empty/JSON row in newBlocks).
+  store.receive(stateFrame("b-voice", 0, 1, "streaming", { body: part1, from: agentFrom, since: 100 }));
+  drain();
+  assert.deepEqual(store.newBlocks(), []);
+  assert.equal(resolveBlockStreamView(store.entry("b-voice"), undefined), undefined);
+
+  store.receive(stateFrame("b-voice", 0, 2, "streaming", { baseLiveRev: 1, append: part2 }));
+  drain();
+  assert.deepEqual(store.newBlocks(), []);
+  assert.equal(resolveBlockStreamView(store.entry("b-voice"), undefined), undefined);
+
+  // First goodbye characters flush immediately and show only goodbye prose.
+  store.receive(stateFrame("b-voice", 0, 3, "streaming", { baseLiveRev: 2, append: part3 }));
+  assert.equal(store.newBlocks().length, 1);
+  assert.deepEqual(resolveBlockStreamView(store.entry("b-voice"), undefined), {
+    text: "好的，",
+    streaming: true,
+  });
+
+  // Remaining goodbye characters extend monotonically; persisted goodbye matches seamlessly.
+  store.receive(stateFrame("b-voice", 0, 4, "streaming", { baseLiveRev: 3, append: part4 }));
+  drain();
+  assert.deepEqual(resolveBlockStreamView(store.entry("b-voice"), undefined), {
+    text: "好的，拜拜！",
+    streaming: true,
+  });
+  store.receive(stateFrame("b-voice", 1, 0, "persisted", { body: "好的，拜拜！" }));
+  assert.deepEqual(resolveBlockStreamView(store.entry("b-voice"), undefined), {
+    text: "好的，拜拜！",
+    streaming: false,
+  });
+
+  // Unrelated JSON starting with '{' reveals as soon as it diverges from voiceAction/goodbye.
+  store.receive(stateFrame("b-json", 0, 1, "streaming", { body: '{"', from: agentFrom, since: 200 }));
+  drain();
+  assert.equal(resolveBlockStreamView(store.entry("b-json"), undefined), undefined);
+  store.receive(stateFrame("b-json", 0, 2, "streaming", { baseLiveRev: 1, append: 'status":"ok"}' }));
+  assert.deepEqual(resolveBlockStreamView(store.entry("b-json"), undefined), {
+    text: '{"status":"ok"}',
+    streaming: true,
+  });
+
+  // In-place edits on persisted blocks (`entityVersion >= 1`) are never suppressed.
+  store.receive(stateFrame("m-existing", 2, 1, "streaming", { body: "{" }));
+  drain();
+  assert.deepEqual(resolveBlockStreamView(store.entry("m-existing"), 2), {
+    text: "{",
+    streaming: true,
+  });
+});

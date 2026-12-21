@@ -44,9 +44,27 @@ export function messageExecutionsSelectSql(params: InvocationSubqueryParams): st
         AND message.agent_final_reply_json->>'instanceId'=report.instance_id
         AND message.agent_final_reply_json->>'bodyHash'=message.body_hash
         AND message.author_kind='agent' AND message.author_id=report.instance_id
+        AND message.timeline_sequence>report.source_sequence
         AND COALESCE(message.invocation_input_version,message.entity_version)=1
         AND message.deleted_at IS NULL AND message.recalled_at IS NULL
-      ORDER BY message.timeline_sequence DESC LIMIT 1) reply ON true
+        AND (
+          (
+            message.agent_final_reply_json->'voiceAction' IS NULL
+            AND (
+              source.author_kind<>'user'
+              OR source.message_kind<>'${CHANNEL_QUIET_MESSAGE_KIND}'
+              OR report.source_count<=1
+              OR report.state NOT IN ('accepted','running')
+            )
+          )
+          OR (
+            source.author_kind='user'
+            AND source.message_kind='${CHANNEL_QUIET_MESSAGE_KIND}'
+            AND message.agent_final_reply_json->'voiceAction'->>'handoffId'=source.message_id
+          )
+        )
+      ORDER BY CASE WHEN message.agent_final_reply_json->'voiceAction'->>'handoffId'=source.message_id THEN 0 ELSE 1 END,
+        message.timeline_sequence DESC LIMIT 1) reply ON true
     WHERE ${params.extraWhere ? `${params.extraWhere} AND ` : ""}report.space_id=${params.spaceId} AND report.channel_id=${params.channelId} AND report.source_message_id=ANY(${params.messageIds}::text[])
       AND report.expires_at>clock_timestamp()
       AND (${params.cursorAt}::timestamptz IS NULL OR (report.created_at,report.binding_id)>(${params.cursorAt}::timestamptz,${params.cursorId}::text))

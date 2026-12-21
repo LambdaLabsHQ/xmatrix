@@ -128,8 +128,8 @@ export function atSafeRevealBoundary(text: string, rawShown: number): number {
 
 /**
  * The reveal once `next` has arrived. Words appended keep what was shown; a
- * text that does not continue what was shown (its start clipped, or
- * rewritten) keeps only how far behind the reveal was.
+ * text that does not continue what was shown (head-clipped or rewritten
+ * shorter) never collapses non-empty prose back to `""` on the first frame.
  */
 export function retargetStreamReveal(reveal: StreamReveal, next: string): StreamReveal {
   if (next === reveal.target) return reveal;
@@ -137,7 +137,8 @@ export function retargetStreamReveal(reveal: StreamReveal, next: string): Stream
     return { target: next, shown: Math.min(reveal.shown, next.length) };
   }
   const behind = reveal.target.length - reveal.shown;
-  return { target: next, shown: atCharBoundary(next, Math.max(0, next.length - behind)) };
+  const nextShown = Math.min(next.length, Math.max(reveal.shown, next.length - behind));
+  return { target: next, shown: atCharBoundary(next, nextShown) };
 }
 
 export interface VelocityAdvanceResult {
@@ -230,6 +231,9 @@ export function reconcileSmoothStreamTarget(
   if (text === undefined || reduced || (active && !text.trimStart())) return null;
   if (!active) {
     if (!prev) return null;
+    // Once persisted, a non-prefix rewrite (e.g. voice goodbye substitution or
+    // shortened revision) paints immediately in full rather than rewinding.
+    if (!text.startsWith(prev.target.slice(0, prev.shown))) return null;
     const next = retargetStreamReveal(prev, text);
     return next.shown < next.target.length ? next : null;
   }
