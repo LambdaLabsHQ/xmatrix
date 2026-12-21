@@ -62,7 +62,7 @@
 }
 
 :is(.xmatrix-app, .site-canvas) .app-liquid-glass-surface.app-liquid-glass-surface,
-.xmatrix-app :is(.app-agent-work-action-menu):not(.message-image-attachment):not(.composer-image-attachment) {
+.xmatrix-app :is(.app-agent-work-action-menu):not(.message-image-attachment) {
   position: relative !important;
   isolation: isolate !important;
   overflow: hidden;
@@ -108,7 +108,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app .app-sidebar.app-sidebar .app-chan
   backdrop-filter: none !important;
 }
 
-html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app .app-sidebar.app-sidebar .app-channel-row.app-liquid-glass-fill:not(.message-image-attachment):not(.composer-image-attachment):not(.app-agent-work-kill):not(.message-collapse-button):not(.app-member-row):not(.app-agent-work-card):not(.bg-primary):not(.inline-flex) {
+html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app .app-sidebar.app-sidebar .app-channel-row.app-liquid-glass-fill:not(.message-image-attachment):not(.message-collapse-button):not(.bg-primary):not(.inline-flex) {
   overflow: visible !important;
 }
 

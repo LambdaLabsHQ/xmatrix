@@ -2471,11 +2471,6 @@ test "formal_witness_remaining_public_core_functions" {
   assert_eq(@core.draft_normalize_write_target_mode(false, 1), 0)
   assert_eq(@core.draft_normalize_write_target_mode(true, 2), 2)
   assert_eq(@core.draft_normalize_write_target_mode(true, 9), 0)
-  let mention = @core.draft_plan_mention_insert(10, 4, 5, true)
-  assert_eq(mention.split_at, 4)
-  assert_eq(mention.next_cursor, 12)
-  let mention_no_space = @core.draft_plan_mention_insert(10, 0, 5, false)
-  assert_eq(mention_no_space.next_cursor, 7)
 
   // github_fact, history_window, live_block_draft, live_insert_owner, live_media_buffer
   assert_eq(@core.gh_pr_ci_is_terminal(true, true), false)

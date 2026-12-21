@@ -462,7 +462,7 @@ html .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-page-conversation :is
 }
 /* The themes pin the capsule's glass with long selectors; the paper outweighs them here. */
 html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .page-comment-box.page-comment-box
-  .app-composer-box.app-composer-box:not(.app-agent-work-card).app-material-liquid-pill {
+  .app-composer-box.app-composer-box.app-material-liquid-pill {
   border: none !important;
   border-radius: 0 !important;
   background: transparent !important;

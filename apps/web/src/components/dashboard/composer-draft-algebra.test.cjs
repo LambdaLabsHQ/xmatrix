@@ -5,7 +5,7 @@ require("./typescript-require.cjs").installTypeScriptRequire();
 const { selectComposerReference, updateComposerInvocationDraft } = require("./composer-invocation-bindings.ts");
 const {
   accountId, channelKey, commitSent, createDraftBook, decodeDraftBook, editText,
-  emptyDraft, emptyDraftBook, encodeDraftBook, insertMention,
+  emptyDraft, emptyDraftBook, encodeDraftBook,
   mergeHydratedDraftBook, normalizeDraft, overChannel, patchDraft,
   persistDraftBook, readChannel, reconcileRecalled, splitDraftForSend,
 } = require("./composer-draft-algebra.ts");
@@ -53,8 +53,8 @@ test("Lens laws, isolation against nested-mutating transforms, and cross-channel
   assert.equal(readChannel(next, chB), beforeB, "untouched channel keeps === identity");
   assert.equal(Object.isFrozen(readChannel(next, chA).attachments[0]), true);
 
-  const ab = overChannel(overChannel(book, chA, (d) => editText(d, "x")), chB, (d) => insertMention(d, "codex"));
-  const ba = overChannel(overChannel(book, chB, (d) => insertMention(d, "codex")), chA, (d) => editText(d, "x"));
+  const ab = overChannel(overChannel(book, chA, (d) => editText(d, "x")), chB, (d) => editText(d, "y"));
+  const ba = overChannel(overChannel(book, chB, (d) => editText(d, "y")), chA, (d) => editText(d, "x"));
   assert.deepEqual(readChannel(ab, chA), readChannel(ba, chA));
   assert.deepEqual(readChannel(ab, chB), readChannel(ba, chB));
   assert.deepEqual(readChannel(overChannel(book, chA, () => editText(emptyDraft(), "hello", 2)), chA), normalizeDraft(editText(emptyDraft(), "hello", 2)));
@@ -114,16 +114,6 @@ test("Send conservation, recall iff-clearing, mention/handoff preservation, bind
   assert.equal(reconcileRecalled(draft, "m-1").writeTargetMode, null);
 
   // Reference bindings stay exact or drop cleanly after edits and insertions.
-  const base = patchDraft(editText(emptyDraft(), "look at #docs"), {
-    invocationDraft: selectComposerReference(undefined, "look at #docs", {
-      start: 8, end: 13, text: "#docs", reference: "channel:docs",
-    }),
-  });
-  for (const out of [
-    insertMention(base, "claude"),
-  ]) {
-    for (const b of out.invocationDraft?.bindings ?? []) assert.equal(out.text.slice(b.start, b.end), b.text);
-  }
   const picked = selectComposerReference(undefined, "ab a ab", { start: 3, end: 4, text: "a", reference: "[[p]]" });
   for (const mutated of ["x ab a ab", "ab a ab y", "completely changed"]) {
     const updated = updateComposerInvocationDraft(picked, mutated);
