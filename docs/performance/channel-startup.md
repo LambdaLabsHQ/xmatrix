@@ -821,7 +821,11 @@ The probe checks the public build before and after testing. It skips identical
 Web content keys. A hash of the deployed commit and Channel ID selects up to
 one open Channel per size band (3–50, 51–500, 501–5000, above 5000). Only
 rounded lengths from at most 44 trailing messages and a representative
-sequence head enter the fixtures. The list changes over time. Keep the
+sequence head enter the fixtures. A catalog count can exceed the number
+of readable messages even when there is no older page. Only model
+`hasMore` when the read reached its 44-row limit and the sequence head
+is higher. Keep the separate short, incomplete batch case to verify that
+an actual pending fill still counts as a preload. The list changes over time. Keep the
 anonymous shape vector locally to reproduce a run with the same harness.
 The last two rows use a fixed Memory reference and edit. This tests different
 text lengths with a known dependency race. It does not recreate original

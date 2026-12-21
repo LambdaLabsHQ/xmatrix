@@ -271,6 +271,31 @@ test("a stalled Memory bundle does not hold back independent reads or lose its c
   await assertNoReplacementOpen(page, id);
 });
 
+async function clickAndVerifyWarmFrame(page: Page, id: string, text: string) {
+  const row = `[data-channel-row-id="${id}"]`;
+  await recordPaintedTimelineFrames(page, row + ".app-channel-row-active");
+  await page.locator(row).click();
+  await assertSwitchVisible(page, id, text);
+  await expect.poll(() => fixtureRequestBodies(page, "sample-timing")).toEqual([
+    expect.objectContaining({ cache: "hit", messagesMs: 0 }),
+  ]);
+  const first = (await paintedTimelineFrames(page)).find(frame => frame.open);
+  expect(first?.tops[`message:${id}-m2`]).toBeDefined();
+  await assertNoReplacementOpen(page, id);
+}
+
+// A catalog count is not proof of another page. A complete history can
+// have sequence gaps. A genuine partial window is covered separately below.
+test("a short sampled history with a sequence gap paints on its first active frame", async ({ page }) => {
+  const { id, text } = await openWithPendingMemory(page, {
+    count: 11, lengths: [32, 16, 16, 80, 96, 16, 16, 48, 16, 80],
+  });
+  await releaseFixture(page, "open-bundle-b");
+  await page.waitForTimeout(600);
+  await deferAllChannelReads(page, id);
+  await clickAndVerifyWarmFrame(page, id, text);
+});
+
 // A truncated batch can cover the viewport before the full /open arrives.
 // It is still a preload, but its current messages are already here at press.
 test("a short preloaded window can paint and report message readiness while the full window is pending", async ({ page }) => {
@@ -346,16 +371,8 @@ test("scrolling to a message-only tail prepares its Memory before a sidebar clic
   await pane.evaluate(el => { el.scrollTop = el.scrollHeight; });
   await expect(row).toBeInViewport();
   await page.waitForTimeout(1600);
-  await recordPaintedTimelineFrames(page, `[data-channel-row-id="${id}"].app-channel-row-active`);
-  await row.click();
-  await assertSwitchVisible(page, id, text);
-  await assertNoReplacementOpen(page, id);
+  await clickAndVerifyWarmFrame(page, id, text);
   expect((await batches()).filter(channelId => channelId === id)).toHaveLength(1);
-  await expect.poll(() => fixtureRequestBodies(page, "sample-timing")).toEqual([
-    expect.objectContaining({ cache: "hit", messagesMs: 0 }),
-  ]);
-  const first = (await paintedTimelineFrames(page)).find(frame => frame.open);
-  expect(first?.tops[`message:${id}-m2`]).toBeDefined();
 });
 
 test("search prepares missing Memory while its Channel stays outside the sidebar viewport", async ({ page }) => {
