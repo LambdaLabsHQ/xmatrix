@@ -412,8 +412,8 @@ test("MessageNeedsYouBar Done button uses flat borderless paper style without gl
   const globalsSrc = strippedOfComments(tree.read(globalsFile[0]));
   assert.match(
     globalsSrc,
-    /:is\(\.app-tool-detail,\s*\.app-tool-list,\s*\.app-paper-card,\s*\.app-message-timeline,\s*\.app-page-overview\)/u,
-    "globals.css paper action overrides must cover .app-message-timeline and .app-page-overview"
+    /:is\(\.app-tool-detail,\s*\.app-tool-list,\s*\.app-paper-card,\s*\.app-message-timeline,\s*\.app-page-overview,\s*\.app-details,\s*\.app-page-article,\s*\.app-sidebar,\s*\.app-main\)/u,
+    "globals.css paper action overrides must cover all paper containers (.app-message-timeline, .app-page-overview, .app-details, .app-page-article, .app-sidebar, .app-main)"
   );
 });
 
@@ -648,5 +648,78 @@ test("portaled selection comment popovers preserve xmatrix-app scope so PaperPop
     assert.ok(tokens.has("xmatrix-app"), "document selection toolbar portal must carry .xmatrix-app scope");
     assert.ok(tokens.has("bg-transparent!"), "document selection toolbar portal must stay transparent");
     assert.ok(tokens.has("p-0!"), "document selection toolbar portal must clear .xmatrix-app safe-area padding");
+  }
+});
+
+test("paper surfaces forbid liquid-glass chips, global border/bg-primary glass leaks, and glass popovers on paper", () => {
+  /* Product owner ruling (2026-12-22): liquid glass sits only on wood planks/rail
+     and explicit floating OS chrome — never on paper surfaces. PR #3917 once
+     accidentally pruned the `.app-shared-chip` paper override, reverting every
+     paper status chip (`待评审`, PR status, counts, meters, tags) to white glass
+     capsules with drop shadows; legacy CSS sweeps also leaked glass blur/shadow
+     onto `.rounded-{md,lg}.border`, `.bg-primary`, `.app-details` fields, and
+     `.bg-popover` menus over paper. */
+  const globalsSrc = strippedOfComments(tree.readRelative("app/globals.css"));
+  const materialsSrc = strippedOfComments(tree.readRelative("app/themes/materials.css"));
+
+  // 1. Paper-chip rules must survive every CSS prune/consolidation pass.
+  assert.match(
+    globalsSrc,
+    /\.app-shared-chip(?:\.app-shared-chip){8}:not\(:is\(\.app-rail,\s*\.app-material-wood-panel,\s*\.app-message-surface-space-setup\)\s*\*\)\s*\{[^}]*app-flat-control-recipe/u,
+    "globals.css must flatten non-wood .app-shared-chip tags/status chips/counts onto paper with app-flat-control-recipe",
+  );
+  assert.match(
+    globalsSrc,
+    /\.app-shared-chip(?:\.app-shared-chip){8}:not\(:is\(\.app-rail,\s*\.app-material-wood-panel,\s*\.app-message-surface-space-setup\)\s*\*\):not\(\.app-overflow-count\)\s*\{[^}]*border-radius:\s*0\.375rem\s*!important/u,
+    "globals.css must keep non-wood .app-shared-chip as 6px rounded paper rectangles (not 999px glass pills)",
+  );
+  assert.match(
+    globalsSrc,
+    /\.app-shared-chip(?:\.app-shared-chip){8}:not\(:is\(\.app-rail,\s*\.app-material-wood-panel,\s*\.app-message-surface-space-setup\)\s*\*\)\s*>\s*\.app-usage-meter-fill\s*\{[^}]*opacity:\s*0\.38/u,
+    "globals.css must soften usage meter fills on paper chips",
+  );
+  assert.match(
+    globalsSrc,
+    /\.app-shared-chip(?:\.app-shared-chip){8}:not\(:is\(\.app-rail,\s*\.app-material-wood-panel,\s*\.app-message-surface-space-setup\)\s*\*\)\s+\.text-white\s*\{[^}]*color:\s*inherit\s*!important/u,
+    "globals.css must keep usage meter chip text dark ink on paper",
+  );
+
+  // 2. Global CSS must not inject glass blur/shadows onto generic paper borders, bg-primary, details fields, or bg-popover.
+  assert.doesNotMatch(
+    globalsSrc,
+    /\.xmatrix-app\s*:is\([^)]*\.rounded-lg\.border[^)]*\)\s*\{[^}]*app-glass-filter-recipe/u,
+    "globals.css must not globally paint .rounded-lg.border / .rounded-md.border / section.border as glass",
+  );
+  assert.doesNotMatch(
+    globalsSrc,
+    /\.xmatrix-app\s*:is\(\.bg-primary:not\(\.identity-avatar-face\),/u,
+    "globals.css must not turn non-rail .bg-primary elements on paper into translucent glass",
+  );
+  assert.doesNotMatch(
+    materialsSrc,
+    /:is\(\.app-tool-surface,\s*\.app-details\)\s*:is\(input[^{]*\{[^}]*backdrop-filter:\s*blur\(/u,
+    "materials.css must not apply backdrop-filter blur or glass trough shadows to .app-details / .app-tool-surface inputs",
+  );
+  assert.doesNotMatch(
+    materialsSrc,
+    /\.xmatrix-app\s+\.bg-popover[^{]*\{[^}]*blur\(10px\)/u,
+    "materials.css must not apply frosted blur(10px) glass to .bg-popover",
+  );
+
+  // 3. Paper components must not compose LiquidGlass* or backdrop-blur on paper.
+  const paperComponentGuards = [
+    { file: /mention-invocation-chip\.tsx$/, forbidden: /\bLiquidGlass(?:Card|Pill|Surface)\b/u, label: "InvocationPopoverFrame" },
+    { file: /workspace-admin-views\.tsx$/, forbidden: /\bLiquidGlass(?:Card|Pill|Surface)\b/u, label: "EmptyToolState" },
+    { file: /channel-subscriptions-block\.tsx$/, forbidden: /\bLiquidGlass(?:Card|Pill|Surface)\b/u, label: "ChannelSubscriptionsBlock" },
+    { file: /workspace-channel-sidebar\.tsx$/, forbidden: /\bLiquidGlass(?:Card|Pill|Surface)\b/u, label: "Sidebar SpaceSwitcher & ChannelRow" },
+    { file: /page-chrome\.tsx$/, forbidden: /\bLiquidGlassPill\b/u, label: "PageChangeMark" },
+    { file: /segmented-tabs\.tsx$/, forbidden: /backdrop-filter:var\(--app-glass-filter\)/u, label: "SegmentedTabs" },
+    { file: /flow-history-view\.tsx$/, forbidden: /\bbackdrop-blur(?!-none\b)/u, label: "FlowHistoryView" },
+  ];
+  for (const guard of paperComponentGuards) {
+    const matches = tree.files(guard.file);
+    assert.equal(matches.length, 1, `expected ${guard.file}`);
+    const src = strippedOfComments(tree.read(matches[0]));
+    assert.doesNotMatch(src, guard.forbidden, `${guard.label} sits on paper and must not render liquid glass or backdrop blur`);
   }
 });

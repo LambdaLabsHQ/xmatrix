@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check } from "lucide-react";
+import { PaperPopover } from "@/components/ui/material-surfaces";
 import { useReaderLocale } from "@/lib/onboarding-locale";
 import { CLIPBOARD_FEEDBACK_EVENT, type ClipboardFeedback } from "./selection-clipboard";
 
@@ -34,15 +35,19 @@ export function SelectionClipboardFeedback() {
   const success = result === "copied" || result === "cut";
   return createPortal(
     <div
-      role="status"
-      className="xmatrix-app pointer-events-none fixed z-[var(--z-toast)] flex -translate-x-1/2 select-none items-center gap-1.5 whitespace-nowrap rounded-lg border border-border bg-popover px-2.5 py-1.5 text-xs font-medium text-popover-foreground shadow-md motion-safe:animate-in motion-safe:fade-in"
+      className="xmatrix-app pointer-events-none fixed z-[var(--z-toast)] -translate-x-1/2 bg-transparent! p-0! motion-safe:animate-in motion-safe:fade-in"
       style={{
         left: `clamp(6rem, ${x}px, 100vw - 6rem)`,
         top: `clamp(8px, ${y + 54 < window.innerHeight ? y + 12 : y - 56}px, 100vh - 44px)`,
       }}
     >
-      {success && <Check aria-hidden className="size-3.5 text-primary" />}
-      {labels[locale][result]}
+      <PaperPopover
+        role="status"
+        className="flex select-none items-center gap-1.5 whitespace-nowrap px-2.5 py-1.5 text-xs font-medium"
+      >
+        {success && <Check aria-hidden className="size-3.5 text-primary" />}
+        {labels[locale][result]}
+      </PaperPopover>
     </div>,
     document.body,
   );

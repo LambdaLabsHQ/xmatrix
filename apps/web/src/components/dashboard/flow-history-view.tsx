@@ -146,7 +146,7 @@ export function FlowHistoryView({
         )}
       </div>
       {phone && isReplaying && (
-        <div className="shrink-0 border-t border-border bg-background/95 px-4 py-2.5 backdrop-blur max-md:backdrop-blur-none pointer-coarse:backdrop-blur-none">
+        <div className="shrink-0 border-t border-border bg-[var(--app-panel-paper,var(--background))] px-4 py-2.5">
           <PageRewindDock history={history} />
         </div>
       )}

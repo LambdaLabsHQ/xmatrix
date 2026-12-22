@@ -24,9 +24,8 @@ export type SegmentedTabItem<Key extends string> = {
 const SEGMENTED_TAB_CLASS = cn(
   "app-segmented-tab relative z-2 inline-flex border-0 h-9 shrink-0 items-center justify-center gap-2 rounded-[7px] px-3",
   "text-sm font-[760] whitespace-nowrap text-(--app-action-ink-muted)",
-  "hover:not-aria-selected:bg-(--app-action-fill-hover) hover:not-aria-selected:text-(--app-action-ink)",
-  "aria-selected:bg-(--app-action-fill-primary) aria-selected:text-(--app-action-ink) aria-selected:[backdrop-filter:var(--app-glass-filter)]",
-  "aria-selected:[box-shadow:inset_0_0_0_0.5px_oklch(1_0.02_90_/_0.55),inset_0_1px_0_oklch(1_0.02_90_/_0.4)]",
+  "hover:not-aria-selected:bg-foreground/[0.05] hover:not-aria-selected:text-(--app-action-ink)",
+  "aria-selected:bg-[var(--app-panel-paper,var(--background))] aria-selected:text-(--app-action-ink) aria-selected:shadow-none aria-selected:backdrop-blur-none",
   "max-md:w-full max-md:min-w-0 max-md:gap-1.5 max-md:rounded-[999px] max-md:px-1.5 max-md:text-[0.75rem] max-md:[&_svg]:size-[0.9375rem]"
 );
 
@@ -34,8 +33,8 @@ const SEGMENTED_TAB_CLASS = cn(
    its labels clips them; the header it sits in wraps the whole control onto
    its own line first. On a phone the track scrolls sideways instead. */
 const SEGMENTED_TRACK_CLASS = cn(
-  "app-segmented-track inline-flex w-fit max-w-full shrink-0 items-center overflow-hidden rounded-[10px] border border-transparent p-[2px]",
-  "bg-(--app-action-fill) [box-shadow:var(--app-action-edge)] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
+  "app-segmented-track inline-flex w-fit max-w-full shrink-0 items-center overflow-hidden rounded-[10px] border-0 p-[2px]",
+  "bg-foreground/[0.06] shadow-none [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
   "max-md:grid max-md:h-11 max-md:w-full max-md:auto-cols-[minmax(max-content,1fr)] max-md:grid-flow-col max-md:gap-0.5 max-md:overflow-x-auto max-md:rounded-[999px]"
 );
 

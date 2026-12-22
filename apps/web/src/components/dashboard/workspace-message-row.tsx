@@ -254,6 +254,7 @@ MESSAGE_JUMP_CARD_HIGHLIGHT_CLASS_NAME,MESSAGE_META_CLASS_NAME,
 MESSAGE_ROW_CLASS_NAME,
 RICH_MESSAGE_CLASS_NAME,
 } from "./row-frames";
+import { PaperPopover } from "@/components/ui/material-surfaces";
 import { LIVE_BLOCK_EDITOR_TYPOGRAPHY_CLASS } from "./document-prose-typography";
 import {
   isFastPlainSingleLineRowBody,
@@ -3024,7 +3025,7 @@ function FullMessageRow({
           )}
           style={rebornToolbarPosition}
         >
-          <div ref={rebornToolbarRef} className="app-agent-work-action-menu flex w-max items-center gap-0.5 rounded-xl border border-[color-mix(in_oklch,var(--border)_72%,var(--foreground)_28%)] bg-[color-mix(in_oklch,var(--popover)_94%,var(--foreground)_6%)]! p-1 text-popover-foreground shadow-[0_8px_22px_oklch(0_0_0/0.16)]! backdrop-filter-none!" role="toolbar" aria-label={`Reborn controls for ${message.author}`}
+          <PaperPopover ref={rebornToolbarRef} className="app-agent-work-action-menu flex w-max items-center gap-0.5 rounded-lg p-1 shadow-none! backdrop-filter-none!" role="toolbar" aria-label={`Reborn controls for ${message.author}`}
             onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()} onTouchStart={(e) => e.stopPropagation()} onFocus={positionRebornToolbar}>
             <button type="button" aria-label={rebornSenderArmed ? `Confirm reborn ${message.author}` : `Reborn ${message.author}`}
               disabled={reborningSender || !isJoined} className={AGENT_WORK_ACTION_CLASS} data-action="reborn" data-armed={rebornSenderArmed || undefined}
@@ -3036,7 +3037,7 @@ function FullMessageRow({
               {reborningSender ? <AnimatedIcon icon={Loader2} className="size-3.5 animate-spin" aria-hidden="true" /> : <RefreshCw className="size-3.5" aria-hidden="true" />}
               <span>{rebornSenderArmed ? "Confirm" : "Reborn"}</span>
             </button>
-          </div>
+          </PaperPopover>
         </div>
       )}
     </div>

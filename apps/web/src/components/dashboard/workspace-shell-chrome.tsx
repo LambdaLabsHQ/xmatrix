@@ -7,7 +7,7 @@ import { useRealtimeChannel, useRealtimeChannelValue } from "./realtime-channels
 
 import { normalizeChannelSearchText } from "./workspace-shell-search-model";
 import type { LiquidGlassMaterial } from "@/components/ui/liquid-glass-material";
-import { LiquidGlassCard, LiquidGlassPill, WoodPanel } from "@/components/ui/material-surfaces";
+import { LiquidGlassCard, LiquidGlassPill, PaperPopover, WoodPanel } from "@/components/ui/material-surfaces";
 import type { CreateAction } from "./list-create";
 import { useGlobalSearchClearance } from "./global-search-clearance";
 import { StarAsk, openRepositoryToStar, useStarPrompt } from "./star-prompt";
@@ -337,26 +337,30 @@ function HelpRailMenu({ onReportIssue }: { onReportIssue?: () => void }) {
       {open && pos && typeof document !== "undefined" && createPortal(
         <div
           ref={menuRef}
-          role="menu"
-          aria-label="Help"
-          className="xmatrix-app app-rail-help-menu fixed z-[var(--z-popover)] w-52 rounded-lg border border-border bg-popover p-1.5 text-popover-foreground shadow-xl"
+          className="xmatrix-app fixed z-[var(--z-popover)] bg-transparent! p-0!"
           style={{ left: pos.left, bottom: pos.bottom }}
         >
-          <button type="button" role="menuitem" className={itemClassName}
-            onClick={() => choose(() => window.open("/docs", "_blank"))}>
-            <BookText className="size-4 shrink-0 text-muted-foreground" />
-            <span>Documentation</span>
-          </button>
-          {onReportIssue && (
-            <button type="button" role="menuitem" className={itemClassName} onClick={() => choose(onReportIssue)}>
-              <MessageSquareText className="size-4 shrink-0 text-muted-foreground" />
-              <span>Report an issue</span>
+          <PaperPopover
+            role="menu"
+            aria-label="Help"
+            className="app-rail-help-menu w-52 p-1.5!"
+          >
+            <button type="button" role="menuitem" className={itemClassName}
+              onClick={() => choose(() => window.open("/docs", "_blank"))}>
+              <BookText className="size-4 shrink-0 text-muted-foreground" />
+              <span>Documentation</span>
             </button>
-          )}
-          <button type="button" role="menuitem" className={itemClassName} onClick={() => choose(star)}>
-            <Star className="size-4 shrink-0 text-muted-foreground" />
-            <span>Star on GitHub</span>
-          </button>
+            {onReportIssue && (
+              <button type="button" role="menuitem" className={itemClassName} onClick={() => choose(onReportIssue)}>
+                <MessageSquareText className="size-4 shrink-0 text-muted-foreground" />
+                <span>Report an issue</span>
+              </button>
+            )}
+            <button type="button" role="menuitem" className={itemClassName} onClick={() => choose(star)}>
+              <Star className="size-4 shrink-0 text-muted-foreground" />
+              <span>Star on GitHub</span>
+            </button>
+          </PaperPopover>
         </div>,
         document.body
       )}
@@ -1075,11 +1079,10 @@ export function TopWorkspaceBar({
       </div>
       {mobileToast && typeof document !== "undefined" &&
         createPortal(
-          <div
-            aria-live="polite"
-            className="xmatrix-app pointer-events-none fixed bottom-5 left-1/2 z-[var(--z-toast)] -translate-x-1/2 rounded-md border border-border bg-popover px-3 py-2 text-sm font-medium text-popover-foreground shadow-xl md:hidden"
-          >
-            {mobileToast}
+          <div className="xmatrix-app pointer-events-none fixed bottom-5 left-1/2 z-[var(--z-toast)] -translate-x-1/2 bg-transparent! p-0! md:hidden">
+            <PaperPopover aria-live="polite" className="px-3 py-2 text-sm font-medium">
+              {mobileToast}
+            </PaperPopover>
           </div>,
           document.body
         )}
@@ -1420,7 +1423,7 @@ export function ChannelVisibilityGlyph({
           role="group"
           aria-label={`Confirm making #${title} private`}
           data-testid="channel-visibility-confirm"
-          className="inline-flex items-center gap-1 rounded-md border border-border/80 bg-popover px-1.5 py-0.5 text-[11px] font-medium text-foreground shadow-sm"
+          className="inline-flex items-center gap-1 rounded-md bg-foreground/[0.06] px-1.5 py-0.5 text-[11px] font-medium text-foreground"
         >
           <button
             type="button"
