@@ -535,22 +535,18 @@ export const ChannelSidebar = memo(function ChannelSidebar({
     invokeChannelRowSelect(channel, { onSelect, hasUnreadMention: false });
   });
   const [justPinned, setJustPinned] = useState<{ channelId: string; seq: number } | null>(null);
-  const justPinnedTimerRef = useRef<number | null>(null);
-  useEffect(() => () => {
-    if (justPinnedTimerRef.current !== null) window.clearTimeout(justPinnedTimerRef.current);
-  }, []);
+  // Only replacing or removing the animated pin should cancel its cleanup.
+  useEffect(() => {
+    if (!justPinned) return;
+    const timer = window.setTimeout(() => {
+      setJustPinned((current) => current === justPinned ? null : current);
+    }, 650);
+    return () => window.clearTimeout(timer);
+  }, [justPinned]);
   const togglePinnedRow = useStableCallback((channel: ChannelSnapshot) => {
     const willPin = !channelPinLookup.pinnedChannelIds.has(channel.id);
-    if (justPinnedTimerRef.current !== null) {
-      window.clearTimeout(justPinnedTimerRef.current);
-      justPinnedTimerRef.current = null;
-    }
     if (willPin) {
       setJustPinned((current) => ({ channelId: channel.id, seq: (current?.seq ?? 0) + 1 }));
-      justPinnedTimerRef.current = window.setTimeout(() => {
-        justPinnedTimerRef.current = null;
-        setJustPinned((current) => (current?.channelId === channel.id ? null : current));
-      }, 650);
     } else {
       setJustPinned((current) => (current?.channelId === channel.id ? null : current));
     }
