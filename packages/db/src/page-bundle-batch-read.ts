@@ -4,7 +4,6 @@ import {
   normalizeCursorAnchorExcerpt,
   pageEditRevisionNumbers,
   reassemblePageMarkdownFromBlocks,
-  type BlockEvaluationTraceRecord,
   type PageAuthor,
   type PageDocument,
   type PageEditCursorAnchor,
@@ -15,11 +14,6 @@ import {
   type PageRevision,
   type PageSummary,
 } from "@xmatrix/protocol";
-import {
-  BLOCK_EVALUATION_TRACE_COLUMNS,
-  blockEvaluationTraceFromRow,
-  DEFAULT_LIST_TRACES,
-} from "./block-evaluation-trace-control.js";
 import { channelCapabilityPredicate } from "./channel-capability-policy.js";
 import type { DatabaseTransaction } from "./contracts.js";
 import type { DatabasePlacementContext } from "./context.js";
@@ -109,7 +103,7 @@ export interface HumanMemoryContextSeed {
   readonly channelAuthorized: boolean;
   readonly links: HumanMemoryContextSeedLinkRow[];
   readonly trailPageIds: string[];
-  readonly evaluationTraces?: BlockEvaluationTraceRecord[];
+  readonly hasEvaluationTraces?: boolean;
   readonly crossSpaceReadNotices?: CrossSpaceReadNoticeSeed[];
   readonly hasPendingActionRequests?: boolean;
 }
@@ -322,15 +316,10 @@ export async function readHumanMemoryContextSeedInTx(
   const includeActionRequestProbe = includeChannelSidecars && input.includePrimaryActionRequestProbe === true;
   const sidecarSelectSql = includeChannelSidecars
     ? `,
-        CASE WHEN (SELECT ok FROM auth_channel) THEN COALESCE((
-          SELECT json_agg(row_to_json(et)) FROM (
-            SELECT ${BLOCK_EVALUATION_TRACE_COLUMNS}
-            FROM data.block_evaluation_traces
-            WHERE space_id = $1 AND channel_id = $2
-            ORDER BY updated_at DESC, evaluation_id ASC
-            LIMIT ${DEFAULT_LIST_TRACES}
-          ) et
-        ), '[]'::json) ELSE '[]'::json END AS eval_traces_json,
+        CASE WHEN (SELECT ok FROM auth_channel) THEN EXISTS (
+          SELECT 1 FROM data.block_evaluation_traces
+          WHERE space_id = $1 AND channel_id = $2
+        ) ELSE false END AS has_evaluation_traces,
         CASE WHEN (SELECT ok FROM auth_channel) THEN COALESCE((
           SELECT json_agg(row_to_json(csn)) FROM (
             SELECT grant_id, grant_space_id
@@ -354,14 +343,14 @@ export async function readHumanMemoryContextSeedInTx(
     channel_authorized: boolean;
     links_json: HumanMemoryContextSeedLinkRow[] | null;
     trail_page_ids: string[] | null;
-    eval_traces_json?: QueryResultRow[] | null;
+    has_evaluation_traces?: boolean;
     cross_space_notices_json?: Array<{ grant_id?: unknown; grant_space_id?: unknown }> | null;
     has_pending_action_requests?: boolean;
   }>({
     name: includeActionRequestProbe
-      ? "page_conversation_memory_context_seed_v3"
+      ? "page_conversation_memory_context_seed_v5"
       : includeChannelSidecars
-        ? "page_conversation_memory_context_seed_v2"
+        ? "page_conversation_memory_context_seed_v4"
         : "page_conversation_memory_context_seed_v1",
     text: `WITH ${HUMAN_OPEN_BUNDLE_GATE_HEAD_CTES_SQL}
       SELECT
@@ -396,11 +385,6 @@ export async function readHumanMemoryContextSeedInTx(
     trailPageIds: Array.isArray(row?.trail_page_ids) ? row.trail_page_ids : [],
   };
   if (!includeChannelSidecars) return base;
-  const evaluationTraces = Array.isArray(row?.eval_traces_json)
-    ? row.eval_traces_json
-      .filter((entry): entry is QueryResultRow => Boolean(entry && typeof entry.evaluation_id === "string" && entry.evaluation_id.length > 0))
-      .map(blockEvaluationTraceFromRow)
-    : [];
   const crossSpaceReadNotices: CrossSpaceReadNoticeSeed[] = Array.isArray(row?.cross_space_notices_json)
     ? row.cross_space_notices_json
       .filter((entry) => typeof entry?.grant_id === "string" && typeof entry?.grant_space_id === "string")
@@ -408,7 +392,7 @@ export async function readHumanMemoryContextSeedInTx(
     : [];
   return {
     ...base,
-    evaluationTraces,
+    hasEvaluationTraces: row?.has_evaluation_traces === true,
     crossSpaceReadNotices,
     ...(includeActionRequestProbe ? { hasPendingActionRequests: row?.has_pending_action_requests === true } : {}),
   };
@@ -547,7 +531,7 @@ export async function executeHumanMemoryContextInTx<Row extends BundleBatchPageR
   entries: TrailEntry[];
   links: LinkOut[];
   memberRole?: string | null;
-  evaluationTraces?: BlockEvaluationTraceRecord[];
+  hasEvaluationTraces?: boolean;
   crossSpaceReadNotices?: CrossSpaceReadNoticeSeed[];
   hasPendingActionRequests?: boolean;
 }> {
@@ -564,7 +548,7 @@ export async function executeHumanMemoryContextInTx<Row extends BundleBatchPageR
   const sidecars = input.includeChannelSidecars
     ? {
         memberRole: seed.role,
-        evaluationTraces: seed.evaluationTraces ?? [],
+        hasEvaluationTraces: seed.hasEvaluationTraces === true,
         crossSpaceReadNotices: seed.crossSpaceReadNotices ?? [],
         ...(seed.hasPendingActionRequests !== undefined ? { hasPendingActionRequests: seed.hasPendingActionRequests } : {}),
       }

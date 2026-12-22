@@ -738,7 +738,7 @@ integration("pages: in-place comments, cursor trail, and delegated agent / syste
     });
     assert.deepEqual(combinedContext.entries, ownerTrail.entries);
     assert.equal(combinedContext.memberRole, "owner");
-    assert.deepEqual(combinedContext.evaluationTraces, []);
+    assert.equal(combinedContext.hasEvaluationTraces, false);
     assert.deepEqual(combinedContext.crossSpaceReadNotices, []);
     assert.equal(combinedContext.hasPendingActionRequests, false);
     assert.deepEqual(ownerTrail.entries.map((e) => [e.pageId === openPage.pageId ? "open" : "secret", e.blockId, e.verb, e.scope]), [

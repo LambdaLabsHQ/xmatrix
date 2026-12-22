@@ -266,8 +266,11 @@ export function registerIndexRoutesChannelAgent(app: Hono<{ Bindings: Env }>): v
 
   const parseHumanChannelPost = async (c: ChannelAgentContext) => {
     const startedAt = performance.now();
-    const auth = await requireSignedAuthWithRevocation(c.req.raw, c.env);
-    return { startedAt, auth, authUser: requireHumanAuth(auth.user), body: await c.req.json().catch(() => null) as Record<string, unknown> | null };
+    const [auth, body] = await Promise.all([
+      requireSignedAuthWithRevocation(c.req.raw, c.env),
+      c.req.json().catch(() => null) as Promise<Record<string, unknown> | null>,
+    ]);
+    return { startedAt, auth, authUser: requireHumanAuth(auth.user), body };
   };
   registerChannelMetadataRoutes(app);
 
