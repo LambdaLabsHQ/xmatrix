@@ -1,5 +1,19 @@
-import { asRecord as record, bool, decodeRecord, isOneOf, lit, oneOf, opt, str } from "./codec.js";
-import { hasControlCharacter, postgresJsonText, replaceControlCharacters, sliceCodeUnitsSafe } from "./field-validation.js";
+import {
+  compareHarnessVersions as mbtCompareHarnessVersions,
+  harnessActionAvailableCore,
+  harnessCommandLabelCore,
+  harnessCommandLineCore,
+  harnessDisplayVersion as mbtHarnessDisplayVersion,
+  harnessItemObservedAtCore,
+  harnessOutputTail as mbtHarnessOutputTail,
+  harnessTooOldCore,
+  harnessTooOldSentenceCore,
+  parseHarnessActionRequestJson,
+  parseHarnessActionResultJson,
+  parseHarnessInventoryJson,
+  validHarnessLoginCode as mbtValidHarnessLoginCode,
+} from "#mbt/voice_harness";
+import { encodeMbtSentinelJson, encodeTrackedMbtSentinelJson, unshieldLoneSurrogatesInValue } from "./plain-record.js";
 
 /** Upstream recipes are documentation data. Executing one requires owner approval. */
 export interface HarnessCommand {
@@ -131,9 +145,7 @@ export interface HarnessInventoryItem {
 
 /** When this item was last observed: its own re-probe, else the whole inventory's capture. */
 export function harnessItemObservedAt(inventory: HarnessInventory, item: HarnessInventoryItem): number {
-  const captured = Date.parse(inventory.capturedAt);
-  const observed = item.observedAt === undefined ? Number.NaN : Date.parse(item.observedAt);
-  return Number.isFinite(observed) && observed > captured ? observed : captured;
+  return harnessItemObservedAtCore(inventory.capturedAt, item.observedAt);
 }
 
 export const HARNESS_LOGIN_STATES = ["signed_in", "signed_out", "unknown"] as const;
@@ -148,102 +160,17 @@ export interface HarnessInventory {
   items: HarnessInventoryItem[];
 }
 
-const autoUpdateDec = oneOf(["enabled", "disabled", "unknown"] as const);
-const probeStatusDec = oneOf(["ok", "missing", "unsupported", "timeout", "failed", "unrecognized"] as const);
-const loginStateDec = oneOf(HARNESS_LOGIN_STATES);
-const quotaAccessDec = oneOf(HARNESS_QUOTA_ACCESS_STATES);
-const ID = /^[a-z][a-z0-9-]{0,63}$/u;
-const LOGIN_DETAIL_MAX = 300;
-const LOGIN_DETAIL_RAW_MAX = 2048;
-
-function cleanStr(max: number) {
-  return (v: unknown): string | undefined =>
-    typeof v === "string" && v.length > 0 && v.length <= max && !hasControlCharacter(v) ? v : undefined;
-}
-
-function parseLoginDetail(value: unknown): { ok: true; detail?: string } | { ok: false } {
-  if (value === undefined) return { ok: true };
-  if (typeof value !== "string" || value.length > LOGIN_DETAIL_RAW_MAX) return { ok: false };
-  const line = replaceControlCharacters(value, " ").replace(/\s+/gu, " ").trim();
-  const detail = sliceCodeUnitsSafe(postgresJsonText(line), LOGIN_DETAIL_MAX);
-  return { ok: true, ...(detail ? { detail } : {}) };
-}
-
-function openCodeModelIds(value: unknown): string[] | undefined {
-  if (!Array.isArray(value) || value.length > 4096 ||
-      !value.every(id => typeof id === "string" && id.length <= 160 && /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_./:+-]+$/u.test(id)) ||
-      JSON.stringify(value).length > 16 * 1024) return undefined;
-  return [...value];
-}
-
-const TIMESTAMP = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/u;
-const validTimestamp = (v: unknown): string | undefined =>
-  typeof v === "string" && TIMESTAMP.test(v) && Number.isFinite(Date.parse(v)) ? v : undefined;
-
 export function parseHarnessInventory(value: unknown): HarnessInventory | undefined {
-  const input = decodeRecord(value, {
-    schemaVersion: lit(1),
-    capturedAt: validTimestamp,
-  });
-  const raw = record(value);
-  if (!input || !raw || !Array.isArray(raw.items) || raw.items.length > 64) return undefined;
-  const ids = new Set<string>();
-  const items: HarnessInventoryItem[] = [];
-  for (const entry of raw.items) {
-    const rawItem = record(entry);
-    const p = decodeRecord(rawItem, {
-      id: str(64, { pattern: ID }),
-      installed: bool,
-      probeStatus: probeStatusDec,
-      autoUpdate: opt(autoUpdateDec),
-      login: opt(loginStateDec),
-      quotaAccess: opt(quotaAccessDec),
-      path: opt(cleanStr(4096)),
-      version: opt(cleanStr(128)),
-      latestVersion: opt(cleanStr(128)),
-      loginAccount: opt(cleanStr(160)),
-    });
-    if (!p || !rawItem || ids.has(p.id)) return undefined;
-    const loginDetail = parseLoginDetail(rawItem.loginDetail);
-    if (!loginDetail.ok) return undefined;
-    if (!p.installed && (p.path !== undefined || p.version !== undefined) ||
-        p.probeStatus === "ok" && (!p.installed || p.version === undefined) ||
-        p.probeStatus === "missing" && p.installed) return undefined;
-    const modelIds = p.installed && p.id === "opencode" ? openCodeModelIds(rawItem.modelIds) : undefined;
-    const observedAt = validTimestamp(rawItem.observedAt);
-    const { loginAccount, ...rest } = p;
-    ids.add(p.id);
-    items.push({
-      ...rest,
-      ...(modelIds ? { modelIds } : {}),
-      ...(loginAccount !== undefined && p.installed && p.login !== "signed_out" ? { loginAccount } : {}),
-      ...(loginDetail.detail !== undefined && p.login === "signed_out" ? { loginDetail: loginDetail.detail } : {}),
-      ...(p.quotaAccess === "granted" && rawItem.quotaSignIn === "expired" ? { quotaSignIn: "expired" as const } : {}),
-      ...(observedAt ? { observedAt } : {}),
-    });
-  }
-  const inventory: HarnessInventory = { schemaVersion: 1, capturedAt: input.capturedAt, items };
-  return JSON.stringify(inventory).length <= 24 * 1024 ? inventory : undefined;
+  const { raw, shielded } = encodeTrackedMbtSentinelJson(value);
+  const out = parseHarnessInventoryJson(raw, shielded);
+  if (out === undefined) return undefined;
+  const parsed = JSON.parse(out) as HarnessInventory;
+  return shielded ? unshieldLoneSurrogatesInValue(parsed) : parsed;
 }
 
 /**
  * Owner-requested work on one harness. A command names only the preset and the
  * action; the daemon runs the recipe compiled into it, never one sent to it.
- * `refresh` re-probes every preset and ignores `presetId`'s recipe.
- * `release` says the preset's official registry published a version this
- * machine has not seen: the daemon reads the registry itself and applies its
- * automatic-update policy.
- * `login_start` or `login_start_account` runs the preset's official sign-in and answers with its URL and
- * code; `login_finish` hands it the code the owner pasted (for `url_paste_code`)
- * and waits for it to finish; `login_cancel` ends it.
- * `logout` runs the preset's official non-interactive sign-out command (`login.logout`)
- * and re-probes its sign-in state.
- * `check` asks the one preset's program, now, whether it is installed and
- * signed in, and answers with what it says (`item`): a page that shows a
- * sign-in asks when it is looked at, since only the program knows.
- * `quota_access_on` / `quota_access_off` allow or stop xMatrix reading the
- * preset's local sign-in on that machine to show its quota, for a preset with
- * no official quota interface (`management.quotaRead`).
  */
 export const HARNESS_ACTIONS = ["install", "update", "uninstall", "auto_update_on", "auto_update_off", "refresh", "release",
   "login_start", "login_start_account", "login_finish", "login_cancel", "logout", "check", "quota_access_on", "quota_access_off", "quota_reset"] as const;
@@ -279,14 +206,8 @@ export const HARNESS_ACTION_TIMEOUT_MS = 15 * 60_000;
  * After this long from issue, a claimed action whose lease lapsed can no longer
  * be running: it was claimed before the claim TTL, ran for at most the action
  * timeout, and its lease (renewed every 15 s, 60 s at most) has since lapsed.
- * Status reads settle it as `expired` so the owner is not left waiting on a
- * daemon that stopped answering. A late result still replaces that reading.
  */
 export const HARNESS_ACTION_SETTLE_MS = HARNESS_ACTION_CLAIM_TTL_MS + HARNESS_ACTION_TIMEOUT_MS + 2 * 60_000;
-const LOGIN_CODE_MAX = 2_048;
-const LOGIN_URL_MAX = 2_048;
-const LOGIN_USER_CODE_MAX = 64;
-const OUTPUT_TAIL_MAX = 4 * 1024;
 
 export interface HarnessActionRequest {
   requestId: string;
@@ -333,77 +254,30 @@ export interface HarnessActionStatus {
   completedAt?: string;
 }
 
-const isHarnessAction = isOneOf(HARNESS_ACTIONS);
-
 /** A pasted sign-in code: one printable line. */
 export function validHarnessLoginCode(value: unknown): value is string {
-  return typeof value === "string" && value.trim().length > 0 && value.length <= LOGIN_CODE_MAX &&
-    !hasControlCharacter(value);
+  return typeof value === "string" && mbtValidHarnessLoginCode(value);
 }
 
 export function parseHarnessActionRequest(value: unknown): HarnessActionRequest {
-  const input = record(value);
-  if (!input || typeof input.requestId !== "string" || !/^harness:[0-9a-f-]{36}$/u.test(input.requestId) ||
-      typeof input.presetId !== "string" || !ID.test(input.presetId) || !isHarnessAction(input.action) ||
-      (input.code !== undefined && (input.action !== "login_finish" || !validHarnessLoginCode(input.code)))) {
-    throw new Error("Invalid harness action request");
-  }
-  return { requestId: input.requestId, presetId: input.presetId, action: input.action,
-    ...(input.code === undefined ? {} : { code: input.code as string }) };
-}
-
-function parseLoginProgress(value: unknown, action: HarnessAction): HarnessLoginProgress {
-  const input = record(value);
-  const state = input?.state;
-  if (!input || !HARNESS_LOGIN_ACTIONS.includes(action) ||
-      !["awaiting_user", "signed_in", "failed", "cancelled"].includes(state as string) ||
-      (input.flow !== undefined && input.flow !== "device_code" && input.flow !== "url_paste_code")) {
-    throw new Error("Harness login progress is invalid");
-  }
-  const uri = input.verificationUri;
-  if (uri !== undefined && (state !== "awaiting_user" || typeof uri !== "string" || uri.length > LOGIN_URL_MAX ||
-      hasControlCharacter(uri) || !/^https:\/\/[^\s]+$/u.test(uri))) throw new Error("Harness login URL is invalid");
-  const code = input.userCode;
-  if (code !== undefined && (state !== "awaiting_user" || typeof code !== "string" || code.length === 0 ||
-      code.length > LOGIN_USER_CODE_MAX || hasControlCharacter(code))) throw new Error("Harness login code is invalid");
-  if (state === "awaiting_user" && uri === undefined) throw new Error("Harness login is missing its URL");
-  return { state: state as HarnessLoginProgress["state"],
-    ...(input.flow === undefined ? {} : { flow: input.flow as HarnessLogin["flow"] }),
-    ...(uri === undefined ? {} : { verificationUri: uri }),
-    ...(code === undefined ? {} : { userCode: code }) };
+  const res = parseHarnessActionRequestJson(encodeMbtSentinelJson(value));
+  if (!res.ok) throw new Error(res.value);
+  return JSON.parse(res.value) as HarnessActionRequest;
 }
 
 /** Bounded tail of process output with control characters (except newline and tab) removed. */
+/** @testonly */
 export function harnessOutputTail(value: string): string {
-  const cleaned = replaceControlCharacters(value, "", "\t\n");
-  return cleaned.length > OUTPUT_TAIL_MAX ? cleaned.slice(cleaned.length - OUTPUT_TAIL_MAX) : cleaned;
+  return mbtHarnessOutputTail(value);
 }
 
 /** Fail closed: a result must answer exactly the issued request. */
 export function parseHarnessActionResult(value: unknown, issued: HarnessActionRequest): HarnessActionResult {
-  const input = record(value);
-  if (!input || input.presetId !== issued.presetId || input.action !== issued.action ||
-      !["succeeded", "failed", "unsupported"].includes(input.status as string) ||
-      (input.exitCode !== undefined && !Number.isSafeInteger(input.exitCode)) ||
-      (input.outputTail !== undefined && (typeof input.outputTail !== "string" || input.outputTail.length > OUTPUT_TAIL_MAX))) {
-    throw new Error("Harness action result differs from the issued request");
-  }
-  let item: HarnessInventoryItem | undefined;
-  if (input.item !== undefined) {
-    const parsed = parseHarnessInventory({ schemaVersion: 1, capturedAt: new Date(0).toISOString().replace(".000", ""), items: [input.item] });
-    item = parsed?.items[0];
-    if (!item || item.id !== issued.presetId) throw new Error("Harness action result item is invalid");
-  }
-  let inventory: HarnessInventory | undefined;
-  if (input.inventory !== undefined) {
-    inventory = parseHarnessInventory(input.inventory);
-    if (!inventory || issued.action !== "refresh") throw new Error("Harness action result inventory is invalid");
-  }
-  const login = input.login === undefined ? undefined : parseLoginProgress(input.login, issued.action);
-  return { presetId: issued.presetId, action: issued.action, status: input.status as HarnessActionResult["status"],
-    ...(input.exitCode === undefined ? {} : { exitCode: input.exitCode as number }),
-    ...(input.outputTail === undefined ? {} : { outputTail: harnessOutputTail(input.outputTail as string) }),
-    ...(item ? { item } : {}), ...(inventory ? { inventory } : {}), ...(login ? { login } : {}) };
+  const { raw, shielded } = encodeTrackedMbtSentinelJson(value);
+  const res = parseHarnessActionResultJson(raw, issued.presetId, issued.action, shielded);
+  if (!res.ok) throw new Error(res.value);
+  const parsed = JSON.parse(res.value) as HarnessActionResult;
+  return shielded ? unshieldLoneSurrogatesInValue(parsed) : parsed;
 }
 
 /**
@@ -413,47 +287,28 @@ export function parseHarnessActionResult(value: unknown, issued: HarnessActionRe
  */
 export function harnessActionAvailable(management: HarnessManagement | undefined, action: HarnessAction): boolean {
   if (!management) return false;
-  const any = (recipe: { unix: HarnessCommand | null; windows: HarnessCommand | null }) =>
-    recipe.unix !== null || recipe.windows !== null;
-  switch (action) {
-    case "refresh":
-    case "check":
-      return true;
-    case "install": return any(management.install);
-    case "release":
-    case "update": return any(management.update);
-    case "uninstall": return any(management.uninstall);
-    case "login_start_account":
-      return Boolean(management.login && management.accountLogin);
-    case "login_start":
-    case "login_finish":
-    case "login_cancel":
-      return management.login !== undefined;
-    case "logout":
-      return management.login?.logout !== undefined;
-    case "quota_access_on":
-    case "quota_access_off":
-      return management.quotaRead === "sign_in_grant";
-    case "quota_reset":
-      return management.quotaReset === true;
-    case "auto_update_on":
-    case "auto_update_off":
-      return management.autoUpdate.controls.length > 0 ||
-        (["notify", "manual", "unknown"].includes(management.autoUpdate.behavior) && any(management.update));
-  }
+  return harnessActionAvailableCore(
+    management.install?.unix !== null && management.install?.unix !== undefined
+      || management.install?.windows !== null && management.install?.windows !== undefined,
+    management.update?.unix !== null && management.update?.unix !== undefined
+      || management.update?.windows !== null && management.update?.windows !== undefined,
+    management.uninstall?.unix !== null && management.uninstall?.unix !== undefined
+      || management.uninstall?.windows !== null && management.uninstall?.windows !== undefined,
+    management.login !== undefined,
+    management.accountLogin !== undefined,
+    management.login?.logout !== undefined,
+    management.quotaRead ?? "",
+    management.quotaReset === true,
+    management.autoUpdate?.behavior ?? "",
+    (management.autoUpdate?.controls?.length ?? 0) > 0,
+    action,
+  );
 }
 
 /** Numeric dot segments in order; a build suffix such as `-4852336` carries no order. */
+/** @testonly */
 export function compareHarnessVersions(left: string, right: string): number | undefined {
-  const segments = (value: string) => value.trim().match(/^v?(\d+(?:\.\d+){0,3})/u)?.[1]?.split(".").map(Number);
-  const a = segments(left);
-  const b = segments(right);
-  if (!a || !b) return undefined;
-  for (let index = 0; index < Math.max(a.length, b.length); index += 1) {
-    const difference = (a[index] ?? 0) - (b[index] ?? 0);
-    if (difference !== 0) return difference < 0 ? -1 : 1;
-  }
-  return 0;
+  return mbtCompareHarnessVersions(left, right);
 }
 
 /** What is too old, wherever xMatrix says so: the program, the version its
@@ -469,34 +324,35 @@ export interface HarnessTooOld {
 }
 
 /** An installed version older than the one xMatrix needs; an unknown version is not judged. */
-export function harnessTooOld(management: Pick<HarnessManagement, "minimumVersion"> | undefined,
-  version: string | undefined): HarnessTooOld | undefined {
+export function harnessTooOld(
+  management: Pick<HarnessManagement, "minimumVersion"> | undefined,
+  version: string | undefined,
+): HarnessTooOld | undefined {
   const minimum = management?.minimumVersion;
-  if (!minimum || !version || compareHarnessVersions(version, minimum.version) !== -1) return undefined;
-  return { program: minimum.program, version, minimumVersion: minimum.version };
+  if (!minimum || !version) return undefined;
+  const res = harnessTooOldCore(minimum.program, minimum.version, version);
+  return res === undefined
+    ? undefined
+    : { program: res.program, version: res.version, minimumVersion: res.minimumVersion };
 }
 
 /** A dated build without its hash: `2025.09.12-4852336` reads as `2025.09.12`. */
 export function harnessDisplayVersion(version: string): string {
-  return version.replace(/-[0-9a-f]{6,}$/iu, "");
+  return mbtHarnessDisplayVersion(version);
 }
 
 /** "Cursor CLI on Laptop is 2025.09.12, too old for xMatrix, which needs 2026.01.01 or later." */
 export function harnessTooOldSentence(tooOld: HarnessTooOld): string {
-  return `${tooOld.program}${tooOld.machineName ? ` on ${tooOld.machineName}` : ""} is ${harnessDisplayVersion(tooOld.version)}, ` +
-    `too old for xMatrix, which needs ${tooOld.minimumVersion} or later.`;
+  return harnessTooOldSentenceCore(tooOld.program, tooOld.version, tooOld.minimumVersion, tooOld.machineName);
 }
 
 /** Display argv as documentation; this text is never sent for execution. */
 export function harnessCommandLabel(recipe: HarnessCommand | null | undefined): string | undefined {
-  return recipe ? [recipe.command, ...recipe.args.map((arg) => /\s|["'`]/u.test(arg) ? JSON.stringify(arg) : arg)].join(" ") : undefined;
+  return recipe ? harnessCommandLabelCore(recipe.command, recipe.args) : undefined;
 }
 
 /** A recipe as a person types it in a terminal: the script, not the shell
  * wrapping it (`bash -c`, `powershell -Command`). */
 export function harnessCommandLine(recipe: HarnessCommand): string {
-  const script = recipe.command === "powershell" && recipe.args.includes("-Command")
-    ? recipe.args[recipe.args.indexOf("-Command") + 1]
-    : (recipe.command === "bash" || recipe.command === "sh") && recipe.args[0] === "-c" ? recipe.args[1] : undefined;
-  return script ?? harnessCommandLabel(recipe)!;
+  return harnessCommandLineCore(recipe.command, recipe.args);
 }

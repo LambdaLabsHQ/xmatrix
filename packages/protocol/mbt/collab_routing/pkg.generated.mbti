@@ -1,0 +1,462 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "xmatrix/protocol_mbt/collab_routing"
+
+// Values
+pub fn activity_classify_record_surface(Bool, Bool, Bool, Bool, Bool, Bool) -> String
+
+pub fn activity_extract_inbox_wake_spec_json(String, Bool) -> MbtAgentInboxWakeSpec?
+
+pub fn activity_format_line_json(String) -> String
+
+pub fn activity_harness_program_id(String) -> String
+
+pub fn activity_is_agent_instruction_json(String, Bool) -> Bool
+
+pub fn activity_is_bounded_multi_line_diff(String, Int32) -> Bool
+
+pub fn activity_is_reserved_metadata_key(String) -> Bool
+
+pub fn activity_is_settled_system_transition_json(String) -> Bool
+
+pub fn activity_merge_command_result_json(String, String, String, String?, String?, String?) -> String
+
+pub fn activity_merge_command_results_json(String, String) -> String
+
+pub fn activity_normalize_json(String) -> MbtNormalizeActivityResult
+
+pub fn activity_resolve_message_kind(String?, Bool, Bool) -> String?
+
+pub fn collab_birthplace_delta_fields(Bool, String, String?, String?, String?, String?, String?, String?, String?, String?, String?, String?, String?, String?, String?, String?, String?, String?, String?, String?, String?, String?) -> MbtBirthplaceDelta
+
+pub fn collab_commands_signature_equal(FixedArray[String], FixedArray[String]) -> Bool
+
+pub fn collab_compute_typed_command_end(String, Int32, Bool, Bool, FixedArray[String]) -> Int32
+
+pub fn collab_diff_block_commands_core(String, String, FixedArray[MbtWrittenCommand], FixedArray[MbtWrittenCommand]) -> MbtBlockCommandDiffCore
+
+pub fn collab_extract_fence_blocks(FixedArray[String], FixedArray[MbtCollabFenceSpan]) -> FixedArray[String]
+
+pub fn collab_format_declaration(FixedArray[MbtCollabFact]) -> String
+
+pub fn collab_is_collaborator_fence_info(String) -> Bool
+
+pub fn collab_is_condition_summon_prefix_field(String) -> Bool
+
+pub fn collab_is_launch_field_prefix_word(String, FixedArray[String]) -> Bool
+
+pub fn collab_is_norn_fence_info(String) -> Bool
+
+pub fn collab_line_start_offsets(String, FixedArray[String]) -> FixedArray[Int32]
+
+pub fn collab_locate_unbound_birthplace_span(FixedArray[MbtUnboundSpanCandidate], Bool, Int32, String?) -> Int32
+
+pub fn collab_normalize_agent_name(String) -> String
+
+pub fn collab_parse_declaration(String) -> MbtCollabParseResult
+
+pub fn collab_parse_positive_ordinal(String?) -> Int32
+
+pub fn collab_parse_self_reconcile(String, String, FixedArray[String]) -> MbtCollabSelfParseResult
+
+pub fn collab_pending_block_commands(FixedArray[MbtWrittenCommand], FixedArray[MbtWrittenCommand]) -> FixedArray[MbtWrittenCommand]
+
+pub fn collab_resolve_block_flush_decision(String, String, Bool, Bool, Bool, String) -> MbtBlockFlushDecision
+
+pub fn collab_scan_immediate_incomplete_field_length(String, Int32) -> Int32
+
+pub fn collab_scan_incomplete_condition_candidates(String) -> FixedArray[MbtSpanOffset]
+
+pub fn collab_scan_incomplete_field_token_end(String, Int32) -> Int32
+
+pub fn collab_scan_trailing_error_fields(String, Int32, FixedArray[String]) -> Int32
+
+pub fn collab_slot_delta_fields(String, String?, String?, String?, String?, String?, String?, String, String?, String?, String?, String?, String?, String?, String?, String?) -> MbtCollabSlotDelta
+
+pub fn collab_sort_commands_by_start(FixedArray[MbtWrittenCommand]) -> FixedArray[MbtWrittenCommand]
+
+pub fn collab_spawn_signature(MbtCollabFact) -> String
+
+pub fn collab_strip_fence_spans(FixedArray[String], FixedArray[MbtCollabFenceSpan]) -> String
+
+pub fn problem_fill_template(String, FixedArray[String], FixedArray[String]) -> String
+
+pub fn problem_generic_cause(String, String) -> String
+
+pub fn problem_handoff_refusals() -> FixedArray[MbtProblemRowEntry]
+
+pub fn problem_launch_rejection_cause_zh(String) -> String?
+
+pub fn problem_launch_rejection_causes_zh() -> FixedArray[MbtLocaleEntry]
+
+pub fn problem_launch_rejection_words(String, String, String?) -> MbtProblemWords
+
+pub fn problem_lifecycle_refusal_code(String?, String) -> String?
+
+pub fn problem_lifecycle_refusal_row_key(String, String) -> String
+
+pub fn problem_lifecycle_refusal_words(String, String, String, String, String?) -> MbtProblemWords
+
+pub fn problem_other_handoff(String, String?) -> String
+
+pub fn problem_parse_stored_failure_reason(String) -> MbtStoredFailureReason
+
+pub fn problem_permanent_wake_refusal_codes() -> FixedArray[String]
+
+pub fn problem_reborn_cause_zh(String) -> String?
+
+pub fn problem_reborn_failure_causes_zh() -> FixedArray[MbtLocaleEntry]
+
+pub fn problem_reborn_refusals() -> FixedArray[MbtProblemRowEntry]
+
+pub fn problem_routing_cause(String, String) -> String?
+
+pub fn problem_routing_failure_causes() -> FixedArray[MbtBilingualEntry]
+
+pub fn problem_startup_cause(String, String) -> String?
+
+pub fn problem_startup_failure_words(String, String, String, String?) -> MbtProblemWords
+
+pub fn problem_startup_failures() -> FixedArray[MbtProblemRowEntry]
+
+pub fn problem_wake_extra_cause(String, String) -> String?
+
+pub fn problem_wake_extra_causes() -> FixedArray[MbtBilingualEntry]
+
+pub fn quota_probe_analyze_refusal_candidates(FixedArray[MbtRefusalCandidateInput], String?) -> MbtRefusalAttributionSummary
+
+pub fn quota_probe_from_pre_scope_cursor_json(String, String) -> String?
+
+pub fn quota_probe_merge_window_high_water(Double, Bool, FixedArray[MbtMergeWindowEntry]) -> MbtMergeWindowResult
+
+pub fn quota_probe_pace_json(Double, String, Double, Bool, FixedArray[String]) -> Double
+
+pub fn quota_probe_parse_request_json(String) -> MbtProbeParseResult
+
+pub fn quota_probe_parse_response_json(String, String, Double) -> MbtProbeParseResult
+
+pub fn quota_probe_read_windows_json(String, Double, Bool) -> String
+
+pub fn quota_probe_window_length_ms(String?) -> Double
+
+pub fn quota_probe_window_match_same_bucket(String?, String?, String?, String?) -> Bool
+
+pub fn routing_bounded_label(String) -> String?
+
+pub fn routing_choice_identity(String?, String, String?, String, String?, FixedArray[MbtHarnessLabelEntry]) -> String
+
+pub fn routing_compute_quota_expiry_summary(Bool, FixedArray[MbtQuotaWindowReading], FixedArray[MbtQuotaWindowReading], FixedArray[MbtQuotaWindowReading]) -> MbtQuotaExpirySummary
+
+pub fn routing_decision_copy_json(String, String, String?, FixedArray[MbtHarnessLabelEntry]) -> MbtRoutingDecisionCopy
+
+pub fn routing_default_catalog_indices(FixedArray[MbtRoutingModelOption], String?) -> MbtDefaultCatalogIndices
+
+pub fn routing_exclusion_text(FixedArray[String]) -> String
+
+pub fn routing_extract_provider_usage_json(String, Double, Bool, FixedArray[String], Bool) -> MbtProviderUsageExtract
+
+pub fn routing_failure_text(String?) -> String
+
+pub fn routing_failure_text_entries() -> FixedArray[MbtLocaleEntry]
+
+pub fn routing_harness_label(String, FixedArray[MbtHarnessLabelEntry]) -> String
+
+pub fn routing_host_observed_requirements(FixedArray[String]) -> FixedArray[String]
+
+pub fn routing_is_valid_failure_code_shape(String) -> Bool
+
+pub fn routing_lookup_failure_text(String) -> String?
+
+pub fn routing_model_effort_options(FixedArray[MbtRoutingModelOption], String?) -> FixedArray[String]
+
+pub fn routing_model_option_named(String, FixedArray[String]?, String) -> Bool
+
+pub fn routing_model_options_json(String) -> String
+
+pub fn routing_model_written_name(MbtRoutingModelOption, FixedArray[MbtRoutingModelOption]) -> String
+
+pub fn routing_parse_declaration_json(String) -> MbtJsonValidationResult
+
+pub fn routing_parse_machine_resources_json(String, Double, Bool) -> String?
+
+pub fn routing_parse_presented_decision_json(String) -> String?
+
+pub fn routing_parse_requirements_json(String) -> MbtJsonValidationResult
+
+pub fn routing_quota_reset_time_json(String) -> Double
+
+pub fn routing_quota_scope_constrains(String?, FixedArray[String]?) -> Bool
+
+pub fn routing_quota_text(Bool, Double, Bool) -> String
+
+// Errors
+
+// Types and methods
+pub(all) struct MbtAgentInboxWakeSpec {
+  wakeKind : String
+  targetInstanceId : String?
+  sourceBlockId : String?
+}
+
+pub(all) struct MbtBilingualEntry {
+  code : String
+  en : String
+  zh : String
+}
+
+pub(all) struct MbtBirthplaceDelta {
+  identityChanged : Bool
+  configChanged : Bool
+  modelChanged : Bool
+  modelCleared : Bool
+  effortChanged : Bool
+  effortCleared : Bool
+  goalChanged : Bool
+  goalCleared : Bool
+}
+
+pub(all) struct MbtBlockCommandDiffCore {
+  pending : FixedArray[MbtWrittenCommand]
+  deleted : FixedArray[MbtWrittenCommand]
+  hasPending : Bool
+  hasDeleted : Bool
+  projectedRaw : String
+  needsTrimEnd : Bool
+  needsIncompleteCheck : Bool
+}
+
+pub(all) struct MbtBlockFlushDecision {
+  action : String
+  useCurrentBody : Bool
+  holdsCommands : Bool
+  allowAutoSummon : Bool
+}
+
+pub(all) struct MbtCollabFact {
+  agent : String
+  hasOrdinal : Bool
+  ordinal : Int32
+  instanceId : String?
+  machine : String?
+  model : String?
+  effort : String?
+  repo : String?
+  pwd : String?
+  goal : String?
+  parameters : FixedArray[MbtCollabParamEntry]
+  hasSourceLine : Bool
+  sourceLine : Int32
+}
+
+pub(all) struct MbtCollabFenceSpan {
+  startLine : Int32
+  endLine : Int32
+}
+
+pub(all) struct MbtCollabParamEntry {
+  key : String
+  value : String
+}
+
+pub(all) struct MbtCollabParseError {
+  line : Int32
+  text : String
+  message : String
+}
+
+pub(all) struct MbtCollabParseResult {
+  facts : FixedArray[MbtCollabFact]
+  errors : FixedArray[MbtCollabParseError]
+}
+
+pub(all) struct MbtCollabSelfParseResult {
+  isSelf : Bool
+  machine : String?
+  model : String?
+  effort : String?
+  repo : String?
+  pwd : String?
+  goal : String?
+  errors : FixedArray[MbtCollabParseError]
+}
+
+pub(all) struct MbtCollabSlotDelta {
+  identityChanged : Bool
+  configChanged : Bool
+  modelChanged : Bool
+  modelCleared : Bool
+  effortChanged : Bool
+  effortCleared : Bool
+  goalChanged : Bool
+}
+
+pub(all) struct MbtDefaultCatalogIndices {
+  explicitDefaultIndex : Int32
+  paramModelIndex : Int32
+}
+
+pub(all) struct MbtHarnessLabelEntry {
+  key : String
+  label : String
+}
+
+pub(all) struct MbtJsonValidationResult {
+  ok : Bool
+  errorMessage : String
+  valueJson : String
+}
+
+pub(all) struct MbtLocaleEntry {
+  code : String
+  text : String
+}
+
+pub(all) struct MbtMergeWindowEntry {
+  usedPercent : Double
+  refused : Bool
+  preserve : Bool
+}
+
+pub(all) struct MbtMergeWindowResult {
+  usedPercent : Double
+  refused : Bool
+}
+
+pub(all) struct MbtNormalizeActivityResult {
+  ok : Bool
+  errorReason : String
+  diffStepLens : FixedArray[Int32]
+  valueJson : String
+}
+
+pub(all) struct MbtProbeParseResult {
+  ok : Bool
+  isValidationError : Bool
+  errorReason : String
+  errorMessage : String
+  hasFutureObservedMs : Bool
+  futureObservedMs : Double
+  valueJson : String
+}
+
+pub(all) struct MbtProblemRowEntry {
+  code : String
+  en : MbtProblemWords
+  zh : MbtProblemWords
+}
+
+pub(all) struct MbtProblemWords {
+  title : String
+  explanation : String
+  steps : FixedArray[String]
+}
+
+pub(all) struct MbtProviderUsageExtract {
+  ok : Bool
+  hasRawObserved : Bool
+  rawObservedMs : Double
+  hasScopedObserved : Bool
+  rawScopedObservedMs : Double
+  hasAllowed : Bool
+  allowed : Bool
+  hasQuotaUsagesNonEmpty : Bool
+  accountWindows : FixedArray[MbtRawQuotaWindow]
+  scopedWindows : FixedArray[MbtRawQuotaWindow]
+  allNamedScopedWindows : FixedArray[MbtRawQuotaWindow]
+  holds : FixedArray[MbtQuotaWindowReading]
+}
+
+pub(all) struct MbtQuotaExpirySummary {
+  hasAccount : Bool
+  accountMinBp : Int32
+  hasScoped : Bool
+  scopedMinBp : Int32
+  hasHold : Bool
+  expires : Double
+}
+
+pub(all) struct MbtQuotaWindowReading {
+  remaining : Double
+  expires : Double
+}
+
+pub(all) struct MbtRawQuotaWindow {
+  percent : Double
+  hasResetMs : Bool
+  resetMs : Double
+}
+
+pub(all) struct MbtRefusalAttributionSummary {
+  wantedUnresolved : Bool
+  candidateCount : Int32
+  usedUpCount : Int32
+  hasAccountUsedUp : Bool
+  distinctUsedUpScopes : Int32
+  soleCandidateIsAccount : Bool
+  soleCandidateIndex : Int32
+  soleCandidateScope : String
+  firstUsedUpIsAccount : Bool
+  firstUsedUpIndex : Int32
+  firstUsedUpScope : String
+  accountUsedUpIndex : Int32
+}
+
+pub(all) struct MbtRefusalCandidateInput {
+  isAccount : Bool
+  index : Int32
+  scope : String
+  usedPercent : Double
+  resetMatches : Bool
+}
+
+pub(all) struct MbtRoutingDecisionCopy {
+  verdict : String
+  rule : String
+}
+
+pub(all) struct MbtRoutingEffortOption {
+  value : String
+  description : String
+}
+
+pub(all) struct MbtRoutingModelOption {
+  model : String
+  description : String
+  efforts : FixedArray[MbtRoutingEffortOption]
+  defaultEffort : String?
+  names : FixedArray[String]?
+  isDefault : Bool
+  quotaScopes : FixedArray[String]?
+}
+
+pub(all) struct MbtSpanOffset {
+  start : Int32
+  end : Int32
+}
+
+pub(all) struct MbtStoredFailureReason {
+  code : String
+  detail : String?
+  hasColonDetail : Bool
+  allTokenChars : Bool
+  hasSeparator : Bool
+  isUpperCode : Bool
+  isLowerWord : Bool
+}
+
+pub(all) struct MbtUnboundSpanCandidate {
+  harness : String?
+  tagHarness : String?
+  isAuto : Bool
+  isCondition : Bool
+}
+
+pub(all) struct MbtWrittenCommand {
+  kind : String
+  start : Int32
+  end : Int32
+  key : String
+}
+
+// Type aliases
+
+// Traits
