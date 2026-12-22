@@ -1015,7 +1015,7 @@ function FastRestingProseMessageRow({
                   onPointerDown={(event: ReactPointerEvent<HTMLDivElement>) => {
                     if (
                       event.target instanceof Element
-                      && event.target.closest("a, button, summary, [data-inline-edit-bypass='true']")
+                      && event.target.closest("a:not([data-prose-link]), button, summary, [data-inline-edit-bypass='true']")
                     ) {
                       gestureRef.current.pressedInBlock = false;
                       return;
@@ -1076,7 +1076,7 @@ function FastRestingProseMessageRow({
                   onClick={(event: ReactMouseEvent<HTMLDivElement>) => {
                     if (
                       event.target instanceof Element
-                      && event.target.closest("a, button, summary, [data-inline-edit-bypass='true']")
+                      && event.target.closest("a:not([data-prose-link]), button, summary, [data-inline-edit-bypass='true']")
                     ) {
                       gestureRef.current.pressedInBlock = false;
                       return;
@@ -1097,11 +1097,7 @@ function FastRestingProseMessageRow({
                       return;
                     }
                     const sel = root.ownerDocument.defaultView?.getSelection?.();
-                    if (sel && !sel.isCollapsed) {
-                      if (!sel.anchorNode || !sel.focusNode || !root.contains(sel.anchorNode) || !root.contains(sel.focusNode)) {
-                        return;
-                      }
-                    }
+                    if (sel && !sel.isCollapsed) return;
                     const resolution = resolveClickEditCaretTarget(
                       draftId,
                       root,
@@ -1127,6 +1123,7 @@ function FastRestingProseMessageRow({
                   }}
                   onBlur={() => { gestureRef.current.nonPrimaryPress = false; }}
                   onKeyDown={(event: ReactKeyboardEvent<HTMLDivElement>) => {
+                    if (event.target instanceof Element && event.target.closest("a[href]")) return;
                     if (wvm.wvmIsFastRestingEditKey(event.key)) {
                       promoteEdit({ kind: "end" });
                     }

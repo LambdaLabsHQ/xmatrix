@@ -4,6 +4,7 @@
  * Single-engine React renderer for Channel Read mode directly over
  * `@xmatrix/protocol`'s `pageSchema` JSON AST (`markdownToPageJson` -> `pageJsonToHast`).
  */
+import { activatesDocumentLink, isEditableProseLink, startLinkSelection } from "../document/document-link";
 import {
   Fragment,
   useEffect,
@@ -1110,15 +1111,36 @@ const TAG_RENDERERS: Record<string, TagRenderer> = {
       return <MediaLink key={key} href={safeHref}>{children}</MediaLink>;
     }
     const onOpenInternalAppLink = options.onOpenInternalAppLink;
+    const handleClick = (event: ReactMouseEvent<HTMLAnchorElement>) => {
+      if (event.defaultPrevented || event.button !== 0) return;
+      if (isEditableProseLink(event.currentTarget)) {
+        if (!activatesDocumentLink(event.nativeEvent)) {
+          // Cancel native navigation but bubble to the block's caret handler.
+          event.preventDefault();
+          return;
+        }
+        event.stopPropagation();
+        if (!event.currentTarget.ownerDocument.getSelection()?.isCollapsed) {
+          event.preventDefault();
+          return;
+        }
+      } else if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+        return;
+      }
+      if (onOpenInternalAppLink?.(safeHref)) event.preventDefault();
+    };
     return (
       <a
         key={key}
         href={safeHref}
+        data-prose-link=""
+        onPointerDown={(event) => {
+          if (isEditableProseLink(event.currentTarget)) startLinkSelection(event.nativeEvent);
+        }}
+        className="[[data-coeditable-block]_&]:cursor-text [[data-coeditable-block]_&]:[-webkit-user-drag:none]"
         title={strProp(props, "title")}
         {...(isDocumentHash ? {} : { target: "_blank", rel: "noreferrer" })}
-        onClick={onOpenInternalAppLink ? (event) => {
-          if (isPlainLeftClick(event) && onOpenInternalAppLink(safeHref)) event.preventDefault();
-        } : undefined}
+        onClick={handleClick}
       >
         {children}
       </a>

@@ -9,6 +9,47 @@ struct NotionPrepareResp {
     parent_page_id: Option<String>,
 }
 
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NotionPageCounts {
+    created: usize,
+    updated: usize,
+    skipped: usize,
+    unchanged: usize,
+}
+
+impl NotionPageCounts {
+    fn add(&mut self, other: &Self) {
+        self.created += other.created;
+        self.updated += other.updated;
+        self.skipped += other.skipped;
+        self.unchanged += other.unchanged;
+    }
+}
+
+async fn post_notion_json<T: serde::de::DeserializeOwned>(
+    hub_url: &str,
+    route: &str,
+    auth_token: &str,
+    body: serde_json::Value,
+) -> error::Result<T> {
+    http::request_json(
+        &with_route(hub_url, route),
+        "POST",
+        Some(auth_token),
+        Some(body),
+    )
+    .await
+}
+
+fn notion_wrap_source_key(parent_page: Option<&str>, root_title: &str) -> String {
+    format!(
+        "notion-root:{}:{}",
+        parent_page.unwrap_or("top"),
+        root_title.to_lowercase()
+    )
+}
+
 async fn prepare_notion_migration_target(
     hub_url: &str,
     auth_token: &str,
@@ -35,13 +76,35 @@ async fn prepare_notion_migration_target(
             "candidateSourceKeys": candidate_keys,
         })
     };
-    http::request_json(
-        &with_route(hub_url, HubRoutes::MIGRATIONS_NOTION_PREPARE),
-        "POST",
-        Some(auth_token),
-        Some(prep_body),
+    post_notion_json(
+        hub_url,
+        HubRoutes::MIGRATIONS_NOTION_PREPARE,
+        auth_token,
+        prep_body,
     )
     .await
+}
+
+fn report_notion_migration_header(
+    kind: &str,
+    prepared: &NotionPrepareResp,
+    failures: usize,
+    failure_label: &str,
+) {
+    if failures == 0 {
+        println!(
+            "{} Migrated Notion {kind} into space {} ({}){}",
+            "✓".green().bold(),
+            prepared.space.name,
+            prepared.space.id.dimmed(),
+            if prepared.created_space { " [new]" } else { "" }
+        );
+    } else {
+        eprintln!(
+            "Notion {kind} migration into space {} ({}) {failure_label}",
+            prepared.space.name, prepared.space.id
+        );
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -60,7 +123,6 @@ async fn cmd_migrate_notion(
     on_duplicate: NotionDuplicatePolicy,
     dry_run: bool,
 ) -> error::Result<()> {
-
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct DiscoverItem {
@@ -69,7 +131,6 @@ async fn cmd_migrate_notion(
         title: String,
         parent_id: Option<String>,
     }
-
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct DiscoverResp {
@@ -78,16 +139,6 @@ async fn cmd_migrate_notion(
         has_more: bool,
         next_cursor: Option<String>,
     }
-
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct BatchResp {
-        created: usize,
-        updated: usize,
-        skipped: usize,
-        unchanged: usize,
-    }
-
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct DiscoveredChild {
@@ -96,27 +147,22 @@ async fn cmd_migrate_notion(
         title: String,
         parent_id: String,
     }
-
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct SyncFailed {
         title: String,
         error: String,
     }
-
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct SyncResp {
-        created: usize,
-        updated: usize,
-        skipped: usize,
-        unchanged: usize,
+        #[serde(flatten)]
+        counts: NotionPageCounts,
         discovered_children: Vec<DiscoveredChild>,
         media_uploaded: usize,
         warnings: Vec<String>,
         failed: Vec<SyncFailed>,
     }
-
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct MediaUploadResp {
@@ -129,6 +175,11 @@ async fn cmd_migrate_notion(
         NotionDuplicatePolicy::Update => "update",
     };
     let access_mode = if restricted { "restricted" } else { "open" };
+    let clean_root_title = root_title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
 
     if let Some(export_path) = export_path {
         let loaded = slack_migrate::notion::load_notion_export(&export_path)?;
@@ -157,28 +208,16 @@ async fn cmd_migrate_notion(
         }
 
         let auth_token = resolve_auth_token(token_override, hub_url).await?;
-        let stable_key = import_key.unwrap_or_else(|| {
-            format!("cli-export:{}:{}", ws_name, export_path.display())
-        });
-        let wrap_title = root_title
+        let stable_key =
+            import_key.unwrap_or_else(|| format!("cli-export:{ws_name}:{}", export_path.display()));
+        let wrap_source_key = clean_root_title
             .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-        let wrap_source_key = wrap_title.as_ref().map(|wt| {
-            format!(
-                "notion-root:{}:{}",
-                parent_page.as_deref().unwrap_or("top"),
-                wt.to_lowercase()
-            )
-        });
-
-        let mut candidate_keys: Vec<String> = Vec::with_capacity(loaded.pages.len() + 1);
-        if let Some(ref wk) = wrap_source_key {
-            candidate_keys.push(wk.clone());
-        }
-        candidate_keys.extend(loaded.pages.iter().map(|p| p.source_key.clone()));
-
+            .map(|wt| notion_wrap_source_key(parent_page.as_deref(), wt));
+        let candidate_keys: Vec<String> = wrap_source_key
+            .iter()
+            .cloned()
+            .chain(loaded.pages.iter().map(|p| p.source_key.clone()))
+            .collect();
         let prepared = prepare_notion_migration_target(
             hub_url,
             &auth_token,
@@ -192,9 +231,8 @@ async fn cmd_migrate_notion(
 
         let (by_path, by_notion_id, row_pages_by_db) =
             slack_migrate::notion::build_export_page_maps(&prepared.space.id, &loaded.pages);
-
         let mut final_pages: Vec<slack_migrate::notion::NotionMigrationPagePayload> = Vec::new();
-        if let (Some(wt), Some(wk)) = (&wrap_title, &wrap_source_key) {
+        if let (Some(wt), Some(wk)) = (&clean_root_title, &wrap_source_key) {
             final_pages.push(slack_migrate::notion::NotionMigrationPagePayload {
                 source_key: wk.clone(),
                 parent_source_key: None,
@@ -206,21 +244,21 @@ async fn cmd_migrate_notion(
         }
 
         let http_client = xmatrix_cli_core::http::client()?;
+        let empty_rows = std::collections::HashMap::new();
+        let empty_assets = std::collections::HashMap::new();
         let mut media_uploaded = 0usize;
         let mut attachment_failed_pages = 0usize;
         let mut warnings = Vec::new();
 
         for page in &loaded.pages {
             let raw_md = if page.source_kind == "database" {
-                let empty = std::collections::HashMap::new();
-                let row_map = row_pages_by_db.get(&page.source_key).unwrap_or(&empty);
+                let row_map = row_pages_by_db.get(&page.source_key).unwrap_or(&empty_rows);
                 slack_migrate::notion::csv_to_markdown_table(&page.raw_body, row_map)
             } else {
                 page.raw_body.clone()
             };
 
             let mut referenced = Vec::new();
-            let empty_assets = std::collections::HashMap::new();
             let _ = slack_migrate::notion::rewrite_export_markdown(
                 &raw_md,
                 &page.export_path,
@@ -248,25 +286,26 @@ async fn cmd_migrate_notion(
                 if let Some(ref pp) = prepared.parent_page_id {
                     url.push_str(&format!("&parentPageId={}", urlencoding::encode(pp)));
                 }
-                let resp = http_client
+                match http_client
                     .post(&url)
                     .header("authorization", format!("Bearer {auth_token}"))
                     .header("content-type", "application/octet-stream")
                     .body(bytes.clone())
                     .send()
-                    .await;
-                match resp {
-                    Ok(r) if r.status().is_success() => {
-                        if let Ok(parsed) = r.json::<MediaUploadResp>().await {
+                    .await
+                {
+                    Ok(r) if r.status().is_success() => match r.json::<MediaUploadResp>().await {
+                        Ok(parsed) => {
                             uploaded_for_page.insert(lower, (parsed.url, parsed.inline_image));
                             media_uploaded += 1;
-                        } else {
+                        }
+                        Err(_) => {
                             attachment_failed = true;
                             warnings.push(format!(
                                 "Attachment \"{orig_path}\" returned invalid upload metadata"
                             ));
                         }
-                    }
+                    },
                     Ok(r) => {
                         attachment_failed = true;
                         warnings.push(format!(
@@ -281,37 +320,31 @@ async fn cmd_migrate_notion(
                 }
             }
 
-            let mut ignored = Vec::new();
             let rewritten = slack_migrate::notion::rewrite_export_markdown(
                 &raw_md,
                 &page.export_path,
                 &by_path,
                 &by_notion_id,
                 &uploaded_for_page,
-                &mut ignored,
+                &mut Vec::new(),
             );
-            let effective_parent = page
-                .parent_source_key
-                .clone()
-                .or_else(|| wrap_source_key.clone());
-
             if attachment_failed {
                 attachment_failed_pages += 1;
             }
             final_pages.push(slack_migrate::notion::NotionMigrationPagePayload {
                 source_key: page.source_key.clone(),
-                parent_source_key: effective_parent,
+                parent_source_key: page
+                    .parent_source_key
+                    .clone()
+                    .or_else(|| wrap_source_key.clone()),
                 title: page.title.clone(),
                 body: rewritten,
                 source_kind: Some(page.source_kind.clone()),
-                preserve_existing: if attachment_failed { Some(true) } else { None },
+                preserve_existing: attachment_failed.then_some(true),
             });
         }
 
-        let mut created = 0usize;
-        let mut updated = 0usize;
-        let mut skipped = 0usize;
-        let mut unchanged = 0usize;
+        let mut counts = NotionPageCounts::default();
         for (idx, chunk) in final_pages.chunks(50).enumerate() {
             let mut body = serde_json::json!({
                 "spaceId": prepared.space.id,
@@ -321,41 +354,33 @@ async fn cmd_migrate_notion(
                 "pages": chunk,
             });
             if idx == 0 {
-                let est_new = final_pages
-                    .len()
-                    .saturating_sub(prepared.already_imported_count);
-                body["plannedNewPages"] = serde_json::json!(est_new);
+                body["plannedNewPages"] = serde_json::json!(
+                    final_pages
+                        .len()
+                        .saturating_sub(prepared.already_imported_count)
+                );
             }
-            let res: BatchResp = http::request_json(
-                &with_route(hub_url, HubRoutes::MIGRATIONS_NOTION_IMPORT_BATCH),
-                "POST",
-                Some(&auth_token),
-                Some(body),
+            let res: NotionPageCounts = post_notion_json(
+                hub_url,
+                HubRoutes::MIGRATIONS_NOTION_IMPORT_BATCH,
+                &auth_token,
+                body,
             )
             .await?;
-            created += res.created;
-            updated += res.updated;
-            skipped += res.skipped;
-            unchanged += res.unchanged;
+            counts.add(&res);
         }
 
-        if attachment_failed_pages == 0 {
-            println!(
-                "{} Migrated Notion export into space {} ({}){}",
-                "✓".green().bold(),
-                prepared.space.name,
-                prepared.space.id.dimmed(),
-                if prepared.created_space { " [new]" } else { "" }
-            );
-        } else {
-            eprintln!(
-                "Notion export migration into space {} ({}) completed with {attachment_failed_pages} page(s) with failed attachments",
-                prepared.space.name, prepared.space.id
-            );
-        }
+        report_notion_migration_header(
+            "export",
+            &prepared,
+            attachment_failed_pages,
+            &format!("completed with {attachment_failed_pages} page(s) with failed attachments"),
+        );
         println!(
-            "  Pages: {created} created, {updated} updated, {} skipped/unchanged  Attachments: {media_uploaded}",
-            skipped + unchanged
+            "  Pages: {} created, {} updated, {} skipped/unchanged  Attachments: {media_uploaded}",
+            counts.created,
+            counts.updated,
+            counts.skipped + counts.unchanged
         );
         for w in warnings {
             eprintln!("  warning: {w}");
@@ -382,25 +407,23 @@ async fn cmd_migrate_notion(
 
     for _ in 0..50 {
         let mut body = serde_json::Map::new();
-        if let Some(ref sid) = from_space {
-            body.insert("sourceSpaceId".into(), serde_json::json!(sid));
+        for (k, v) in [
+            ("sourceSpaceId", from_space.as_ref()),
+            ("notionToken", notion_token.as_ref()),
+            ("cursor", cursor.as_ref()),
+        ] {
+            if let Some(val) = v {
+                body.insert(k.into(), serde_json::json!(val));
+            }
         }
-        if let Some(ref tok) = notion_token {
-            body.insert("notionToken".into(), serde_json::json!(tok));
-        }
-        if let Some(ref c) = cursor {
-            body.insert("cursor".into(), serde_json::json!(c));
-        }
-        let resp: DiscoverResp = http::request_json(
-            &with_route(hub_url, HubRoutes::MIGRATIONS_NOTION_DISCOVER),
-            "POST",
-            Some(&auth_token),
-            Some(serde_json::Value::Object(body)),
+        let resp: DiscoverResp = post_notion_json(
+            hub_url,
+            HubRoutes::MIGRATIONS_NOTION_DISCOVER,
+            &auth_token,
+            serde_json::Value::Object(body),
         )
         .await?;
-        if ws_name_detected.is_none() {
-            ws_name_detected = resp.workspace_name;
-        }
+        ws_name_detected = ws_name_detected.or(resp.workspace_name);
         for item in resp.items {
             if seen_ids.insert(item.id.clone()) {
                 discovered_items.push(item);
@@ -443,17 +466,13 @@ async fn cmd_migrate_notion(
     .await?;
 
     let mut effective_parent = prepared.parent_page_id.clone();
-    if let Some(wt) = root_title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        let wk = format!(
-            "notion-root:{}:{}",
-            parent_page.as_deref().unwrap_or("top"),
-            wt.to_lowercase()
-        );
-        let _: BatchResp = http::request_json(
-            &with_route(hub_url, HubRoutes::MIGRATIONS_NOTION_IMPORT_BATCH),
-            "POST",
-            Some(&auth_token),
-            Some(serde_json::json!({
+    if let Some(wt) = clean_root_title.as_deref() {
+        let wk = notion_wrap_source_key(parent_page.as_deref(), wt);
+        let _: NotionPageCounts = post_notion_json(
+            hub_url,
+            HubRoutes::MIGRATIONS_NOTION_IMPORT_BATCH,
+            &auth_token,
+            serde_json::json!({
                 "spaceId": prepared.space.id,
                 "parentPageId": prepared.parent_page_id,
                 "accessMode": access_mode,
@@ -464,14 +483,12 @@ async fn cmd_migrate_notion(
                     "title": wt,
                     "body": format!("Imported from Notion ({ws_name})."),
                 }],
-            })),
+            }),
         )
         .await?;
         effective_parent = Some(protocol::notion_migrated_page_id(&prepared.space.id, &wk));
     }
 
-    // Topologically order search results (parents strictly before children) before starting
-    // the BFS queue that also traverses discovered child_page / child_database / database rows.
     let ordered_initial = slack_migrate::notion::order_discovered_notion_items(
         discovered_items
             .into_iter()
@@ -491,10 +508,7 @@ async fn cmd_migrate_notion(
     let mut enqueued = seen_ids;
 
     let mut idx = 0usize;
-    let mut created = 0usize;
-    let mut updated = 0usize;
-    let mut skipped = 0usize;
-    let mut unchanged = 0usize;
+    let mut counts = NotionPageCounts::default();
     let mut media_uploaded = 0usize;
     let mut extra_traversed = 0usize;
     let mut failed_total = 0usize;
@@ -532,17 +546,14 @@ async fn cmd_migrate_notion(
         if let Some(ref tok) = notion_token {
             body["notionToken"] = serde_json::json!(tok);
         }
-        let res: SyncResp = http::request_json(
-            &with_route(hub_url, HubRoutes::MIGRATIONS_NOTION_SYNC_PAGES),
-            "POST",
-            Some(&auth_token),
-            Some(body),
+        let res: SyncResp = post_notion_json(
+            hub_url,
+            HubRoutes::MIGRATIONS_NOTION_SYNC_PAGES,
+            &auth_token,
+            body,
         )
         .await?;
-        created += res.created;
-        updated += res.updated;
-        skipped += res.skipped;
-        unchanged += res.unchanged;
+        counts.add(&res.counts);
         media_uploaded += res.media_uploaded;
         for w in res.warnings {
             eprintln!("  warning: {w}");
@@ -565,23 +576,17 @@ async fn cmd_migrate_notion(
         }
     }
 
-    if failed_total == 0 {
-        println!(
-            "{} Migrated Notion workspace into space {} ({}){}",
-            "✓".green().bold(),
-            prepared.space.name,
-            prepared.space.id.dimmed(),
-            if prepared.created_space { " [new]" } else { "" }
-        );
-    } else {
-        eprintln!(
-            "Notion workspace migration into space {} ({}) finished with {failed_total} failed item(s)",
-            prepared.space.name, prepared.space.id
-        );
-    }
+    report_notion_migration_header(
+        "workspace",
+        &prepared,
+        failed_total,
+        &format!("finished with {failed_total} failed item(s)"),
+    );
     println!(
-        "  Pages: {created} created, {updated} updated, {} skipped/unchanged, {failed_total} failed  Extra traversed: {extra_traversed}  Attachments: {media_uploaded}",
-        skipped + unchanged
+        "  Pages: {} created, {} updated, {} skipped/unchanged, {failed_total} failed  Extra traversed: {extra_traversed}  Attachments: {media_uploaded}",
+        counts.created,
+        counts.updated,
+        counts.skipped + counts.unchanged
     );
     if failed_total > 0 {
         return Err(error::CliError::Launch(format!(

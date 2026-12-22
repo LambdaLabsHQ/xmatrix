@@ -185,7 +185,8 @@ async fn pending_reports_admissions_and_lease_renew_correlation() {
 
     // Command admission & lease renew.
     let (tx, rx) = oneshot::channel();
-    let mut adm = HashMap::from([("admit:spawn-1".to_string(), tx)]);
+    let mut adm = PendingMap::default();
+    adm.insert("admit:spawn-1".to_string(), tx);
     assert!(!resolve_pending_command_admission(
         &mut adm,
         r#"{"type":"pong","requestId":"other"}"#
@@ -196,7 +197,7 @@ async fn pending_reports_admissions_and_lease_renew_correlation() {
     ));
     assert_eq!(rx.await.unwrap().unwrap(), "2026-09-04T01:00:00.000Z");
 
-    let mut leases = HashMap::new();
+    let mut leases = PendingMap::default();
     let (tx, rx) = oneshot::channel();
     leases.insert("r1".to_string(), tx);
     assert!(resolve_pending_lease_renew(

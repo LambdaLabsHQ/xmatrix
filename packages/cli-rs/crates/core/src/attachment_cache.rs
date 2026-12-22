@@ -1,7 +1,7 @@
 use crate::hex::sha256_hex;
 use std::path::{Path, PathBuf};
 
-use crate::config::{replace_file_atomically, unique_temporary_path};
+use crate::config::{replace_file_atomically, unique_temporary_path, unix_now_secs};
 use crate::protocol::ChannelAttachment;
 
 /// Durable machine-local attachment bodies, keyed by identity or URL path so
@@ -59,13 +59,6 @@ pub(crate) const REFUSED_ATTACHMENT_TTL_SECS: u64 = 60 * 60;
 
 fn refused_marker_path(dir: &Path, stem: &str) -> PathBuf {
     dir.join(format!("{stem}.refused"))
-}
-
-fn unix_now_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_secs())
-        .unwrap_or(0)
 }
 
 /// Whether the Hub refused this attachment (403 or 404) within the TTL. Asking

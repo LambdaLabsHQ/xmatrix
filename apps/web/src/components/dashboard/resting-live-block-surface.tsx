@@ -1,5 +1,6 @@
 "use client";
 
+import { activatesDocumentLink, startLinkSelection } from "../document/document-link";
 import {
   useEffect,
   useLayoutEffect,
@@ -9,6 +10,7 @@ import {
   type FocusEvent as ReactFocusEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
 } from "react";
 import { tableScrollWrapperTabIndex } from "@xmatrix/core-mbt";
 import { pageSchema } from "@xmatrix/protocol/page-document";
@@ -85,7 +87,7 @@ import type { LiveBlockCaretTarget, LiveBlockEditorProps } from "./live-block-ed
 const CHANNEL_REF_HINT_RE = /(?:^|[\s(])#(?!#)(?=[a-zA-Z0-9_-])/u;
 const NON_RESTING_BODY_TOKENS = ["@", "＠", "[[", "page:", "attachment:", "![", "github.com/", "```norn"] as const;
 const RESTING_INTERACTIVE_TARGET =
-  "a[href], button, [data-task-checkbox], [data-resting-code-action], [data-resting-mermaid-canvas], [data-working-cursor-caret]";
+  "a, button, [data-task-checkbox], [data-resting-code-action], [data-resting-mermaid-canvas], [data-working-cursor-caret]";
 const RESTING_MATH_SPECS = [
   {
     selector: "pre[data-markdown]",
@@ -609,13 +611,14 @@ export function RestingLiveBlockSurface({
 
   const clearNonPrimaryPointer = () => { nonPrimaryPointerDownRef.current = false; };
 
-  const handlePointerDown = (event: ReactMouseEvent<HTMLDivElement>) => {
+  const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || isAppleContextMenuCtrlClick(event)) {
       nonPrimaryPointerDownRef.current = true;
       pointerDownRef.current = null;
       return;
     }
     nonPrimaryPointerDownRef.current = false;
+    startLinkSelection(event.nativeEvent);
     rememberTaskPress(event.target, initialBody);
     pointerDownRef.current = { x: event.clientX, y: event.clientY, inBlock: true };
     armPointerDownEditIntent({
@@ -708,6 +711,10 @@ export function RestingLiveBlockSurface({
     if (anchor && root.contains(anchor)) {
       event.preventDefault();
       if (!root.ownerDocument.getSelection()?.isCollapsed) return;
+      if (!activatesDocumentLink(event.nativeEvent)) {
+        onPromote({ kind: "coords", left: event.clientX, top: event.clientY });
+        return;
+      }
       if (!["http:", "https:", "mailto:", "tel:"].includes(anchor.protocol)) return;
       if (onOpenInternalAppLink?.(anchor.href)) return;
       window.open(anchor.href, "_blank", "noopener,noreferrer");
@@ -734,7 +741,7 @@ export function RestingLiveBlockSurface({
   };
 
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (event.target instanceof Element && event.target.closest("button")) return;
+    if (event.target instanceof Element && event.target.closest("button, a[href]")) return;
     if (event.key === "Enter" || event.key === "Backspace" || event.key === "Delete") {
       onPromote({ kind: "end" });
     }

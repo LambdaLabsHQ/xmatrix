@@ -1,4 +1,197 @@
-fn shutdown_requested_error_message(reason: Option<&str>) -> String {
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    path::PathBuf,
+    sync::{
+        Arc, Mutex, RwLock,
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+
+use futures_util::StreamExt;
+use tokio::sync::{Notify, mpsc, oneshot};
+use tokio_tungstenite::tungstenite::Message;
+
+use crate::agent_instance_delivery::{
+    PROMPT_CARRIED_HISTORY, RegisteredAuthor, accept_or_deduplicate_edit_wake,
+    delivery_is_acknowledged_and_dropped, join_after_sequence, join_edit_watermark,
+    keep_context_for_next_turn, keep_updated_block_for_next_turn, spawn_initial_message_id,
+};
+use crate::agent_trace_read::{
+    TRACE_HISTORY_MAX_WAIT_MS, TraceHistoryRead, read_trace_history, try_start_trace_wait,
+    wait_for_trace_history,
+};
+use crate::agent_trace_store::{AgentHostTraceStore, trace_timestamp_now};
+use crate::config;
+use crate::error::{CliError, Result};
+use crate::http;
+use crate::websocket::{
+    self, ClientWebSocket, TaskSlot, TimedWrite, hub_restarting, upgrade_required_close_reason,
+};
+
+use super::*;
+
+pub(super) type UnansweredReports = Mutex<VecDeque<(String, AgentInstanceClientMessage)>>;
+type WsRead = futures_util::stream::SplitStream<ClientWebSocket>;
+type WsWrite = futures_util::stream::SplitSink<ClientWebSocket, Message>;
+
+const PENDING_ACK_LIMIT: usize = 512;
+const UNANSWERED_REPORT_LIMIT: usize = 64;
+
+#[derive(Default, Clone, Debug)]
+pub(super) struct ChannelEditCursorState {
+    pub(super) joined: bool,
+    pub(super) truncated: bool,
+    pub(super) confirmed: Option<(i128, String)>,
+    pub(super) pending_join: Option<(i128, String, usize)>,
+    pub(super) pending_continuation: Option<(EditCatchupCursor, usize)>,
+}
+
+/// Shared runtime state owned by one `AgentInstanceConnectionClient` and cloned
+/// via a single `Arc<SessionIo>` into the writer, reader, ping, reaper, and
+/// reconnect supervisor tasks.
+pub(super) struct SessionIo {
+    pub(super) write_tx: Mutex<Option<mpsc::Sender<String>>>,
+    pub(super) event_tx: mpsc::UnboundedSender<AgentInstanceConnectionEvent>,
+    pub(super) pending:
+        tokio::sync::Mutex<HashMap<String, oneshot::Sender<AgentInstanceServerMessage>>>,
+    pub(super) last_server_activity_ms: AtomicU64,
+    pub(super) generation: AtomicU64,
+    pub(super) disconnect_notify: Notify,
+    pub(super) disconnect_generation: AtomicU64,
+    pub(super) intentional_close: AtomicBool,
+    pub(super) writer_handle: TaskSlot,
+    pub(super) read_handle: TaskSlot,
+    pub(super) ping_handle: TaskSlot,
+    pub(super) channel_waterlines: Mutex<HashMap<String, u64>>,
+    pub(super) channel_edit_cursors: Mutex<HashMap<String, ChannelEditCursorState>>,
+    pub(super) latest_presence: Mutex<Option<AgentPresenceSnapshot>>,
+    pub(super) trace_store: Mutex<AgentHostTraceStore>,
+    pub(super) registered_author: Mutex<Option<RegisteredAuthor>>,
+    pub(super) last_channel_acks: Mutex<HashMap<String, AgentInstanceClientMessage>>,
+    pub(super) unanswered_reports: UnansweredReports,
+    pub(super) channel_deliveries: Mutex<ChannelDeliveryDeduper>,
+    pub(super) live_output: Mutex<LiveOutputLink>,
+    pub(super) live_output_notify: Arc<Notify>,
+    pub(super) instance_resume_key: Option<String>,
+}
+
+impl SessionIo {
+    pub(super) fn new(
+        event_tx: mpsc::UnboundedSender<AgentInstanceConnectionEvent>,
+        instance_resume_key: Option<String>,
+    ) -> Self {
+        Self {
+            write_tx: Mutex::new(None),
+            event_tx,
+            pending: tokio::sync::Mutex::new(HashMap::new()),
+            last_server_activity_ms: AtomicU64::new(now_ms()),
+            generation: AtomicU64::new(0),
+            disconnect_notify: Notify::new(),
+            disconnect_generation: AtomicU64::new(0),
+            intentional_close: AtomicBool::new(false),
+            writer_handle: TaskSlot::default(),
+            read_handle: TaskSlot::default(),
+            ping_handle: TaskSlot::default(),
+            channel_waterlines: Mutex::new(HashMap::new()),
+            channel_edit_cursors: Mutex::new(HashMap::new()),
+            latest_presence: Mutex::new(None),
+            trace_store: Mutex::new(AgentHostTraceStore::default()),
+            registered_author: Mutex::new(None),
+            last_channel_acks: Mutex::new(HashMap::new()),
+            unanswered_reports: Mutex::new(VecDeque::new()),
+            channel_deliveries: Mutex::new(ChannelDeliveryDeduper::default()),
+            live_output: Mutex::new(LiveOutputLink::default()),
+            live_output_notify: Arc::new(Notify::new()),
+            instance_resume_key,
+        }
+    }
+
+    pub(super) fn abort_io_tasks(&self) {
+        self.writer_handle.abort();
+        self.ping_handle.abort();
+        self.read_handle.abort();
+    }
+
+    pub(super) fn signal_disconnect(&self, generation_id: u64, reason: String) {
+        signal_disconnect_raw(
+            generation_id,
+            &self.generation,
+            &self.intentional_close,
+            &self.disconnect_notify,
+            &self.disconnect_generation,
+            &self.event_tx,
+            reason,
+        );
+    }
+
+    pub(super) fn stop_with_reason(&self, reason: String) {
+        self.intentional_close.store(true, Ordering::Release);
+        let _ = self.event_tx.send(AgentInstanceConnectionEvent::Server(
+            AgentInstanceServerMessage::ShutdownRequested {
+                reason: Some(reason),
+            },
+        ));
+    }
+
+    pub(super) fn bind_registered_agent(&self, agent: &SerializedAgent) {
+        if let Ok(mut store) = self.trace_store.lock() {
+            store.bind_session(agent, now_ms());
+        }
+        if let Ok(mut author) = self.registered_author.lock() {
+            *author = crate::agent_instance_delivery::registered_author_from(agent);
+        }
+        save_persisted_instance_id(
+            self.instance_resume_key.as_deref(),
+            agent.instance_id.as_deref(),
+        );
+    }
+
+    pub(super) fn shutdown(&self, message: AgentInstanceServerMessage) {
+        self.intentional_close.store(true, Ordering::Release);
+        clear_persisted_instance_id(self.instance_resume_key.as_deref());
+        terminate_trace_store(&self.trace_store, None);
+        let _ = self
+            .event_tx
+            .send(AgentInstanceConnectionEvent::Server(message));
+    }
+
+    pub(super) fn terminate_on_shutdown(&self, reason: Option<String>) {
+        self.shutdown(AgentInstanceServerMessage::ShutdownRequested { reason });
+    }
+
+    pub(super) fn install(
+        self: &Arc<Self>,
+        write: WsWrite,
+        read: WsRead,
+        generation_id: u64,
+    ) -> Result<mpsc::Sender<String>> {
+        let (write_tx, write_rx) = mpsc::channel::<String>(WRITE_CHANNEL_CAPACITY);
+        self.writer_handle
+            .replace(spawn_writer(write, write_rx, generation_id, self.clone()));
+        if let Err(err) =
+            install_connected_writer(&self.write_tx, &self.latest_presence, write_tx.clone())
+        {
+            self.writer_handle.abort();
+            return Err(err);
+        }
+        self.read_handle.replace(spawn_reader(
+            read,
+            ReaderContext {
+                generation_id,
+                io: self.clone(),
+                trace_waits: Arc::default(),
+                write_tx: write_tx.clone(),
+                spawn_initial_message_id: spawn_initial_message_id(),
+            },
+        ));
+        self.ping_handle
+            .replace(spawn_ping(write_tx.clone(), generation_id, self.clone()));
+        Ok(write_tx)
+    }
+}
+
+pub(super) fn shutdown_requested_error_message(reason: Option<&str>) -> String {
     reason
         .map(str::trim)
         .filter(|value| !value.is_empty())
@@ -6,27 +199,26 @@ fn shutdown_requested_error_message(reason: Option<&str>) -> String {
         .unwrap_or_else(|| "Shutdown requested by server".to_string())
 }
 
-/// A reconnect to a different Hub replaces what the previous one accepted.
-fn store_hub_capabilities(store: &Arc<RwLock<Vec<String>>>, advertised: Option<Vec<String>>) {
+pub(super) fn store_hub_capabilities(
+    store: &Arc<RwLock<Vec<String>>>,
+    advertised: Option<Vec<String>>,
+) {
     if let Ok(mut capabilities) = store.write() {
         *capabilities = advertised.unwrap_or_default();
     }
 }
 
-fn terminate_trace_store(store: &Arc<Mutex<AgentHostTraceStore>>, instance_id: Option<&str>) {
+pub(super) fn terminate_trace_store(store: &Mutex<AgentHostTraceStore>, instance_id: Option<&str>) {
     if let Ok(mut store) = store.lock() {
         store.terminate(instance_id);
     }
 }
 
-fn install_connected_writer(
-    slot: &Arc<Mutex<Option<mpsc::Sender<String>>>>,
-    latest_presence: &Arc<Mutex<Option<AgentPresenceSnapshot>>>,
+pub(super) fn install_connected_writer(
+    slot: &Mutex<Option<mpsc::Sender<String>>>,
+    latest_presence: &Mutex<Option<AgentPresenceSnapshot>>,
     writer: mpsc::Sender<String>,
 ) -> Result<()> {
-    // Keep the presentation lock until the writer becomes visible. Outbound
-    // presence updates acquire this lock before reading `slot`, so an update
-    // races either before this replay or after it, never into the gap.
     let latest = latest_presence
         .lock()
         .map_err(|_| CliError::Relay("Agent presence replay state poisoned".into()))?;
@@ -42,139 +234,52 @@ fn install_connected_writer(
     Ok(())
 }
 
-fn spawn_trace_reaper<F>(
-    trace_store: Arc<Mutex<AgentHostTraceStore>>,
-    intentional_close: Arc<std::sync::atomic::AtomicBool>,
-    latest_presence: Arc<Mutex<Option<AgentPresenceSnapshot>>>,
-    write_tx: Arc<Mutex<Option<mpsc::Sender<String>>>>,
-    now: F,
-) -> tokio::task::JoinHandle<()>
+pub(super) fn spawn_trace_reaper<F>(io: Arc<SessionIo>, now: F) -> tokio::task::JoinHandle<()>
 where
     F: Fn() -> u64 + Send + Sync + 'static,
 {
     tokio::spawn(async move {
-        let mut interval =
-            tokio::time::interval(std::time::Duration::from_millis(TRACE_REAP_INTERVAL_MS));
+        let mut interval = tokio::time::interval(Duration::from_millis(TRACE_REAP_INTERVAL_MS));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             interval.tick().await;
-            if intentional_close.load(std::sync::atomic::Ordering::Acquire) {
+            if io.intentional_close.load(Ordering::Acquire) {
                 return;
             }
-            if let Ok(mut store) = trace_store.lock() {
+            if let Ok(mut store) = io.trace_store.lock() {
                 store.reap_expired(now());
             }
-            if let Ok(mut latest) = latest_presence.lock()
+            if let Ok(mut latest) = io.latest_presence.lock()
                 && let Some(snapshot) = latest.as_mut()
             {
-                let previous = snapshot.runtime_issue.public_state();
-                snapshot.runtime_issue.tick(now());
-                snapshot.issue_dirty |= previous != snapshot.runtime_issue.public_state();
-                snapshot.publish_issue(&write_tx);
+                snapshot.observe_issue_in_place(&io.write_tx, |tracker| tracker.tick(now()));
             }
         }
     })
 }
 
-// ── Free functions for spawning tasks ────────────────────────────────────────
-// These are used by both initial registration and reconnection to avoid
-// duplicating the reader/ping task logic.
-
-type WsRead = futures_util::stream::SplitStream<
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
->;
-type WsWrite = futures_util::stream::SplitSink<
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
-    Message,
->;
-type WsStream =
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
-
-async fn connect_with_timeout(relay_url: &str) -> Result<WsStream> {
-    let request = http::websocket_request(relay_url, http::ClientComponent::Daemon).await?;
-    match tokio::time::timeout(
-        std::time::Duration::from_millis(CONNECT_TIMEOUT_MS),
-        crate::websocket::connect(request),
-    )
-    .await
-    {
-        Ok(Ok(stream)) => Ok(stream),
-        Ok(Err(err)) => Err(err),
-        Err(_) => Err(CliError::Relay(format!(
-            "WebSocket handshake timed out after {CONNECT_TIMEOUT_MS}ms"
-        ))),
-    }
-}
-
-async fn send_ws_text_with_timeout(write: &mut WsWrite, text: String) -> Result<()> {
-    match tokio::time::timeout(
-        std::time::Duration::from_millis(WS_SEND_TIMEOUT_MS),
-        write.send(Message::Text(text.into())),
-    )
-    .await
-    {
-        Ok(Ok(())) => Ok(()),
-        Ok(Err(err)) => Err(CliError::Relay(format!("WebSocket write failed: {err}"))),
-        Err(_) => Err(CliError::Relay(format!(
-            "WebSocket write timed out after {WS_SEND_TIMEOUT_MS}ms"
-        ))),
-    }
-}
-
-fn replace_task_handle(
-    slot: &Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
-    handle: tokio::task::JoinHandle<()>,
-) {
-    if let Ok(mut guard) = slot.lock() {
-        if let Some(previous) = guard.take() {
-            previous.abort();
-        }
-        *guard = Some(handle);
-    } else {
-        handle.abort();
-    }
-}
-
-fn abort_task_handle(slot: &Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>) {
-    if let Ok(mut guard) = slot.lock()
-        && let Some(handle) = guard.take()
-    {
-        handle.abort();
-    }
-}
-
-fn signal_disconnect(
+pub(super) fn signal_disconnect_raw(
     generation_id: u64,
-    generation: &std::sync::Arc<std::sync::atomic::AtomicU64>,
-    intentional_close: &std::sync::Arc<std::sync::atomic::AtomicBool>,
-    disconnect_notify: &std::sync::Arc<Notify>,
-    disconnect_generation: &std::sync::Arc<std::sync::atomic::AtomicU64>,
+    generation: &AtomicU64,
+    intentional_close: &AtomicBool,
+    disconnect_notify: &Notify,
+    disconnect_generation: &AtomicU64,
     event_tx: &mpsc::UnboundedSender<AgentInstanceConnectionEvent>,
     reason: String,
 ) {
-    if generation.load(std::sync::atomic::Ordering::Acquire) != generation_id
-        || intentional_close.load(std::sync::atomic::Ordering::Acquire)
+    if generation.load(Ordering::Acquire) != generation_id
+        || intentional_close.load(Ordering::Acquire)
     {
         return;
     }
-
-    let previous = disconnect_generation.swap(generation_id, std::sync::atomic::Ordering::AcqRel);
-    if previous == generation_id {
+    if disconnect_generation.swap(generation_id, Ordering::AcqRel) == generation_id {
         return;
     }
     let _ = event_tx.send(AgentInstanceConnectionEvent::Disconnected { reason });
     disconnect_notify.notify_one();
 }
 
-#[derive(Clone)]
-struct ConnectionSignals {
-    generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
-    intentional_close: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    disconnect_notify: std::sync::Arc<Notify>,
-    disconnect_generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
-}
-
-fn serialize_connect_message(
+pub(super) fn serialize_connect_message(
     token: String,
     identity_id: Option<String>,
     name: String,
@@ -194,8 +299,8 @@ fn serialize_connect_message(
         runtime: AgentInstanceRuntimeIdentity {
             kind: agent_type,
             client_version: Some(client_version.into()),
-            release_channel: crate::protocol::infer_release_channel(client_version),
-            platform: crate::protocol::coarse_client_platform(),
+            release_channel: infer_release_channel(client_version),
+            platform: coarse_client_platform(),
             protocol_version: http::CLIENT_COMPATIBILITY_PROTOCOL_VERSION,
             capabilities,
         },
@@ -204,68 +309,64 @@ fn serialize_connect_message(
     })?)
 }
 
-#[derive(Default, Clone, Debug)]
-struct ChannelEditCursorState {
-    joined: bool,
-    truncated: bool,
-    confirmed: Option<(i128, String)>,
-    pending_join: Option<(i128, String, usize)>,
-    pending_continuation: Option<(crate::protocol::EditCatchupCursor, usize)>,
-}
-
-#[derive(Clone)]
-struct AgentSessionIoHandles {
-    write_tx: Arc<Mutex<Option<mpsc::Sender<String>>>>,
-    latest_presence: Arc<Mutex<Option<AgentPresenceSnapshot>>>,
-    writer_handle: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
-    read_handle: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
-    ping_handle: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
-    signals: ConnectionSignals,
-    event_tx: mpsc::UnboundedSender<AgentInstanceConnectionEvent>,
-    pending: Arc<tokio::sync::Mutex<HashMap<String, oneshot::Sender<AgentInstanceServerMessage>>>>,
-    last_server_activity_ms: Arc<AtomicU64>,
-    channel_waterlines: Arc<Mutex<HashMap<String, u64>>>,
-    channel_edit_cursors: Arc<Mutex<HashMap<String, ChannelEditCursorState>>>,
-    last_channel_acks: Arc<Mutex<HashMap<String, AgentInstanceClientMessage>>>,
-    unanswered_reports: UnansweredReports,
-    instance_resume_key: Option<String>,
-    trace_store: Arc<Mutex<AgentHostTraceStore>>,
-    registered_author: Arc<Mutex<Option<RegisteredAuthor>>>,
-    channel_deliveries: Arc<Mutex<ChannelDeliveryDeduper>>,
-    live_output: Arc<Mutex<LiveOutputLink>>,
-    live_output_notify: Arc<Notify>,
-}
-
-struct HandshakeFailure {
-    outcome: &'static str,
-    reason: &'static str,
-    error: CliError,
+pub(super) struct HandshakeFailure {
+    pub(super) outcome: &'static str,
+    pub(super) reason: &'static str,
+    pub(super) error: CliError,
 }
 
 impl HandshakeFailure {
-    fn failed(reason: &'static str, error: CliError) -> Self {
-        Self { outcome: "failed", reason, error }
+    pub(super) fn failed(reason: &'static str, error: CliError) -> Self {
+        Self {
+            outcome: "failed",
+            reason,
+            error,
+        }
     }
 
     fn timeout(error: CliError) -> Self {
-        Self { outcome: "timeout", reason: "registration_response_timeout", error }
+        Self {
+            outcome: "timeout",
+            reason: "registration_response_timeout",
+            error,
+        }
     }
 }
 
-async fn open_and_register_socket<T>(
+pub(super) async fn open_and_register_socket<T>(
     relay_url: &str,
     build_register: impl FnOnce() -> std::result::Result<(String, T), HandshakeFailure>,
 ) -> std::result::Result<(WsWrite, WsRead, AgentInstanceServerMessage, T), HandshakeFailure> {
-    let ws_stream = connect_with_timeout(relay_url)
-        .await
-        .map_err(|err| HandshakeFailure::failed("websocket_connect_failed", err))?;
+    let ws_stream = match websocket::connect_endpoint(
+        relay_url,
+        http::ClientComponent::Daemon,
+        Duration::from_millis(CONNECT_TIMEOUT_MS),
+    )
+    .await
+    {
+        Ok(Ok(stream)) => stream,
+        Ok(Err(err)) => return Err(HandshakeFailure::failed("websocket_connect_failed", err)),
+        Err(_) => {
+            return Err(HandshakeFailure::failed(
+                "websocket_connect_failed",
+                CliError::Relay(format!(
+                    "WebSocket handshake timed out after {CONNECT_TIMEOUT_MS}ms"
+                )),
+            ));
+        }
+    };
     let (mut write, mut read) = ws_stream.split();
     let (json, extra) = build_register()?;
-    send_ws_text_with_timeout(&mut write, json)
-        .await
-        .map_err(|err| HandshakeFailure::failed("register_send_failed", err))?;
+    websocket::send_frame_with_timeout(
+        &mut write,
+        Message::Text(json.into()),
+        WS_SEND_TIMEOUT,
+        "WebSocket",
+    )
+    .await
+    .map_err(|err| HandshakeFailure::failed("register_send_failed", CliError::Relay(err)))?;
     let first_msg = match tokio::time::timeout(
-        std::time::Duration::from_secs(REGISTER_RESPONSE_TIMEOUT_SECS),
+        Duration::from_secs(REGISTER_RESPONSE_TIMEOUT_SECS),
         read.next(),
     )
     .await
@@ -297,139 +398,46 @@ async fn open_and_register_socket<T>(
             ));
         }
     };
-    let text = first_msg
-        .into_text()
-        .map_err(|e| HandshakeFailure::failed("registration_non_text_message", CliError::Relay(format!("Non-text message: {e}"))))?;
-    let server_msg = serde_json::from_str::<AgentInstanceServerMessage>(&text)
-        .map_err(|e| HandshakeFailure::failed("unexpected_registration_response", CliError::Relay(format!("Parse error: {e}"))))?;
+    let text = first_msg.into_text().map_err(|e| {
+        HandshakeFailure::failed(
+            "registration_non_text_message",
+            CliError::Relay(format!("Non-text message: {e}")),
+        )
+    })?;
+    let server_msg = serde_json::from_str::<AgentInstanceServerMessage>(&text).map_err(|e| {
+        HandshakeFailure::failed(
+            "unexpected_registration_response",
+            CliError::Relay(format!("Parse error: {e}")),
+        )
+    })?;
     Ok((write, read, server_msg, extra))
 }
 
-impl AgentSessionIoHandles {
-    fn shutdown(&self, message: AgentInstanceServerMessage) {
-        self.signals
-            .intentional_close
-            .store(true, std::sync::atomic::Ordering::Release);
-        clear_persisted_instance_id(self.instance_resume_key.as_deref());
-        terminate_trace_store(&self.trace_store, None);
-        let _ = self
-            .event_tx
-            .send(AgentInstanceConnectionEvent::Server(message));
-    }
-
-    fn terminate_on_shutdown(&self, reason: Option<String>) {
-        self.shutdown(AgentInstanceServerMessage::ShutdownRequested { reason });
-    }
-
-    fn install(&self, write: WsWrite, read: WsRead, generation_id: u64) -> Result<mpsc::Sender<String>> {
-        let (write_tx, write_rx) = mpsc::channel::<String>(WRITE_CHANNEL_CAPACITY);
-        replace_task_handle(
-            &self.writer_handle,
-            spawn_writer(
-                write,
-                write_rx,
-                generation_id,
-                self.signals.clone(),
-                self.event_tx.clone(),
-            ),
-        );
-        if let Err(err) =
-            install_connected_writer(&self.write_tx, &self.latest_presence, write_tx.clone())
-        {
-            abort_task_handle(&self.writer_handle);
-            return Err(err);
-        }
-        replace_task_handle(
-            &self.read_handle,
-            spawn_reader(
-                read,
-                ReaderContext {
-                    generation_id,
-                    io: self.clone(),
-                    trace_waits: Arc::default(),
-                    write_tx: write_tx.clone(),
-                    spawn_initial_message_id: spawn_initial_message_id(),
-                },
-            ),
-        );
-        replace_task_handle(
-            &self.ping_handle,
-            spawn_ping(
-                write_tx.clone(),
-                generation_id,
-                self.last_server_activity_ms.clone(),
-                self.signals.clone(),
-                self.event_tx.clone(),
-            ),
-        );
-        Ok(write_tx)
-    }
-}
-
-impl ConnectionSignals {
-    fn disconnect(
-        &self,
-        generation_id: u64,
-        events: &mpsc::UnboundedSender<AgentInstanceConnectionEvent>,
-        reason: String,
-    ) {
-        signal_disconnect(
-            generation_id,
-            &self.generation,
-            &self.intentional_close,
-            &self.disconnect_notify,
-            &self.disconnect_generation,
-            events,
-            reason,
-        );
-    }
-}
-
 fn spawn_writer(
-    mut write: WsWrite,
-    mut write_rx: mpsc::Receiver<String>,
+    write: WsWrite,
+    write_rx: mpsc::Receiver<String>,
     generation_id: u64,
-    signals: ConnectionSignals,
-    event_tx: mpsc::UnboundedSender<AgentInstanceConnectionEvent>,
+    io: Arc<SessionIo>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        while let Some(msg) = write_rx.recv().await {
-            if signals
-                .generation
-                .load(std::sync::atomic::Ordering::Acquire)
-                != generation_id
-            {
-                return;
-            }
-            let result = tokio::time::timeout(
-                std::time::Duration::from_millis(WS_SEND_TIMEOUT_MS),
-                write.send(Message::Text(msg.into())),
-            )
-            .await;
-            match result {
-                Ok(Ok(())) => {}
-                Ok(Err(err)) => {
-                    signals.disconnect(
-                        generation_id,
-                        &event_tx,
-                        format!("WebSocket write failed: {err}"),
-                    );
-                    return;
-                }
-                Err(_) => {
-                    signals.disconnect(
-                        generation_id,
-                        &event_tx,
-                        format!("WebSocket write timed out after {WS_SEND_TIMEOUT_MS}ms"),
-                    );
-                    return;
-                }
-            }
+        let gen_ref = &io.generation;
+        if let Err(reason) = websocket::run_timed_ws_writer(
+            write,
+            write_rx,
+            WS_SEND_TIMEOUT,
+            "WebSocket",
+            false,
+            || gen_ref.load(Ordering::Acquire) == generation_id,
+            |msg| TimedWrite::from(Message::Text(msg.into())),
+        )
+        .await
+        {
+            io.signal_disconnect(generation_id, reason);
         }
     })
 }
 
-async fn send_trace_history_response(
+pub(super) async fn send_trace_history_response(
     write_tx: &mpsc::Sender<String>,
     response: &AgentInstanceClientMessage,
 ) -> bool {
@@ -441,20 +449,10 @@ async fn send_trace_history_response(
 
 struct ReaderContext {
     generation_id: u64,
-    io: AgentSessionIoHandles,
-    /// Trace reads currently waiting for a newer event on this reader.
-    trace_waits: Arc<std::sync::atomic::AtomicUsize>,
+    io: Arc<SessionIo>,
+    trace_waits: Arc<AtomicUsize>,
     write_tx: mpsc::Sender<String>,
-    /// Set for daemon-spawned runs; see `spawn_initial_message_id`.
     spawn_initial_message_id: Option<String>,
-}
-
-impl std::ops::Deref for ReaderContext {
-    type Target = AgentSessionIoHandles;
-
-    fn deref(&self) -> &Self::Target {
-        &self.io
-    }
 }
 
 impl ReaderContext {
@@ -472,12 +470,12 @@ impl ReaderContext {
                 sequence: message.sequence,
             }
         };
-        remember_last_channel_ack(&self.last_channel_acks, &ack);
+        remember_last_channel_ack(&self.io.last_channel_acks, &ack);
         if let Ok(json) = serde_json::to_string(&ack) {
             let _ = self.write_tx.try_send(json);
         }
         advance_channel_waterline(
-            &self.channel_waterlines,
+            &self.io.channel_waterlines,
             message.channel_id.clone(),
             message.sequence,
         );
@@ -485,18 +483,13 @@ impl ReaderContext {
 }
 
 #[derive(Default)]
-struct ChannelDeliveryDeduper {
+pub(super) struct ChannelDeliveryDeduper {
     keys: HashSet<(String, String, u64)>,
     order: VecDeque<(String, String, u64)>,
 }
 
 impl ChannelDeliveryDeduper {
-    /// Returns false when this process already handed the exact committed
-    /// message revision (`channel_id`, `message_id`, `entity_version`) to its
-    /// runtime. A reconnect's catch-up replays the same revision so it is
-    /// dropped, while a later in-place edit of the same `message_id` carries a
-    /// higher `entity_version` and starts a new turn.
-    fn accept(&mut self, server_msg: &AgentInstanceServerMessage) -> bool {
+    pub(super) fn accept(&mut self, server_msg: &AgentInstanceServerMessage) -> bool {
         let key = match server_msg {
             AgentInstanceServerMessage::ChannelMessageReceived { message, .. }
             | AgentInstanceServerMessage::ChannelHistoryReplay { message, .. } => (
@@ -521,80 +514,62 @@ impl ChannelDeliveryDeduper {
 
 fn spawn_reader(mut read: WsRead, ctx: ReaderContext) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
+        let io = &ctx.io;
         while let Some(result) = read.next().await {
-            if ctx
-                .signals
-                .generation
-                .load(std::sync::atomic::Ordering::Acquire)
-                != ctx.generation_id
-            {
+            if io.generation.load(Ordering::Acquire) != ctx.generation_id {
                 return;
             }
-            let msg = match result {
-                Ok(m) => m,
-                Err(_) => break,
+            let Ok(msg) = result else {
+                break;
             };
             let text = match msg {
                 Message::Text(text) => text.to_string(),
                 Message::Close(frame) => {
+                    if let Some(message) = upgrade_required_close_reason(
+                        frame.as_ref(),
+                        "This xMatrix daemon must be updated before reconnecting.",
+                    ) {
+                        io.stop_with_reason(message);
+                        return;
+                    }
                     let reason = frame
                         .as_ref()
                         .map(|frame| frame.reason.to_string())
                         .unwrap_or_default();
-                    if http::is_upgrade_required_close(frame.as_ref()) {
-                        ctx.signals
-                            .intentional_close
-                            .store(true, std::sync::atomic::Ordering::Release);
-                        let message = if reason.is_empty() {
-                            "This xMatrix daemon must be updated before reconnecting.".into()
-                        } else {
-                            reason
-                        };
-                        let _ = ctx.event_tx.send(AgentInstanceConnectionEvent::Server(
-                            AgentInstanceServerMessage::ShutdownRequested {
-                                reason: Some(message),
-                            },
-                        ));
-                        return;
-                    }
                     if is_remote_shutdown_close_reason(&reason) {
-                        ctx.shutdown(AgentInstanceServerMessage::ShutdownRequested {
-                            reason: Some(reason),
-                        });
+                        io.terminate_on_shutdown(Some(reason));
                         return;
                     }
                     break;
                 }
                 _ => continue,
             };
-            ctx.last_server_activity_ms
-                .store(now_ms(), std::sync::atomic::Ordering::Release);
-            let server_msg: AgentInstanceServerMessage = match serde_json::from_str(&text) {
-                Ok(m) => m,
-                Err(_) => continue,
+            io.last_server_activity_ms
+                .store(now_ms(), Ordering::Release);
+            let Ok(server_msg) = serde_json::from_str::<AgentInstanceServerMessage>(&text) else {
+                continue;
             };
             let Some(server_msg) = runtime_instruction(server_msg) else {
                 continue;
             };
             if let Some((cont_channel_id, cont_cursor)) =
-                remember_channel_edit_cursor(&ctx.channel_edit_cursors, &server_msg)
+                remember_channel_edit_cursor(&io.channel_edit_cursors, &server_msg)
             {
                 send_edit_catchup_continuation(
                     &ctx.write_tx,
-                    &ctx.channel_waterlines,
-                    &ctx.channel_edit_cursors,
+                    &io.channel_waterlines,
+                    &io.channel_edit_cursors,
                     cont_channel_id,
                     cont_cursor,
                 );
             }
-            // A poisoned window delivers: a duplicate turn is better than a lost message.
-            let first_delivery = match ctx.channel_deliveries.lock() {
-                Ok(mut deliveries) => deliveries.accept(&server_msg),
-                Err(_) => true,
-            };
+            let first_delivery = io
+                .channel_deliveries
+                .lock()
+                .map_or(true, |mut deliveries| deliveries.accept(&server_msg));
             if !first_delivery {
-                // A lost inbox ack is not covered by the document waterline.
-                if let AgentInstanceServerMessage::ChannelMessageReceived { message, .. } = &server_msg
+                if let AgentInstanceServerMessage::ChannelMessageReceived { message, .. } =
+                    &server_msg
                     && is_inbox_instruction(&message.message_id)
                 {
                     ctx.acknowledge_channel_delivery(message);
@@ -609,12 +584,11 @@ fn spawn_reader(mut read: WsRead, ctx: ReaderContext) -> tokio::task::JoinHandle
                 && hub_restarting(failure.as_ref())
             {
                 if let Some(request_id) = request_id {
-                    let mut guard = ctx.pending.lock().await;
-                    if let Some(tx) = guard.remove(request_id) {
+                    if let Some(tx) = io.pending.lock().await.remove(request_id) {
                         let _ = tx.send(server_msg.clone());
                     }
                 } else {
-                    let _ = ctx
+                    let _ = io
                         .event_tx
                         .send(AgentInstanceConnectionEvent::Server(server_msg.clone()));
                 }
@@ -640,29 +614,25 @@ fn spawn_reader(mut read: WsRead, ctx: ReaderContext) -> tokio::task::JoinHandle
                     since: since.clone(),
                     before: before.clone(),
                 };
-                // Only a live `since` delta waits; paging and head reads answer now.
                 let wait = wait_ms
                     .filter(|_| since.is_some() && before.is_none())
-                    .map(|ms| {
-                        std::time::Duration::from_millis(u64::from(
-                            ms.min(TRACE_HISTORY_MAX_WAIT_MS),
-                        ))
-                    })
+                    .map(|ms| Duration::from_millis(u64::from(ms.min(TRACE_HISTORY_MAX_WAIT_MS))))
                     .filter(|wait| !wait.is_zero());
                 match wait {
                     Some(wait) if try_start_trace_wait(&ctx.trace_waits) => {
-                        let store = ctx.trace_store.clone();
+                        let io = io.clone();
                         let write_tx = ctx.write_tx.clone();
                         let waits = ctx.trace_waits.clone();
                         tokio::spawn(async move {
-                            let history = wait_for_trace_history(&store, &read, wait).await;
-                            waits.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+                            let history =
+                                wait_for_trace_history(&io.trace_store, &read, wait).await;
+                            waits.fetch_sub(1, Ordering::AcqRel);
                             let _ = send_trace_history_response(&write_tx, &read.response(history))
                                 .await;
                         });
                     }
                     _ => {
-                        let history = read_trace_history(&ctx.trace_store, &read);
+                        let history = read_trace_history(&io.trace_store, &read);
                         let _ = send_trace_history_response(&ctx.write_tx, &read.response(history))
                             .await;
                     }
@@ -671,8 +641,8 @@ fn spawn_reader(mut read: WsRead, ctx: ReaderContext) -> tokio::task::JoinHandle
             }
             if let AgentInstanceServerMessage::LiveOutputWanted { channel_id, for_ms } = server_msg
             {
-                note_live_output_wanted(&ctx.live_output, ctx.generation_id, channel_id, for_ms);
-                ctx.live_output_notify.notify_waiters();
+                note_live_output_wanted(&io.live_output, ctx.generation_id, channel_id, for_ms);
+                io.live_output_notify.notify_waiters();
                 continue;
             }
             if let AgentInstanceServerMessage::ChannelMessageUpdated {
@@ -680,7 +650,7 @@ fn spawn_reader(mut read: WsRead, ctx: ReaderContext) -> tokio::task::JoinHandle
                 message,
             } = &server_msg
             {
-                let own_author = ctx
+                let own_author = io
                     .registered_author
                     .lock()
                     .ok()
@@ -692,49 +662,40 @@ fn spawn_reader(mut read: WsRead, ctx: ReaderContext) -> tokio::task::JoinHandle
                 &server_msg,
                 AgentInstanceServerMessage::ShutdownRequested { .. }
             ) {
-                ctx.shutdown(server_msg);
+                io.shutdown(server_msg);
                 return;
             }
-            // Both frame kinds are unpacked here: a summon echo reaches this
-            // instance as history replay, never as live delivery.
             if let AgentInstanceServerMessage::ChannelMessageReceived { message, .. }
             | AgentInstanceServerMessage::ChannelHistoryReplay { message, .. } = &server_msg
             {
                 let channel_id = &message.channel_id;
-                let own_author = ctx
+                let own_author = io
                     .registered_author
                     .lock()
                     .ok()
                     .and_then(|author| author.clone());
-                // Only the exact waiting report may consume a recovery
-                // permit, including when an inbox wake is replayed.
                 if let Some(retry) = channel_turn_retry(message)
                     && retry.expires_at > now_ms()
                     && own_author
                         .as_ref()
                         .is_some_and(|author| author.is_instance(&retry.instance_id))
                 {
-                    let matches_report =
-                        ctx.unanswered_reports.lock().ok().is_some_and(|reports| {
-                            reports.iter().any(|(id, report)| {
-                                id == &retry.request_id
-                                    && matches!(report,
-                            AgentInstanceClientMessage::AgentTurnRetry { operation_id, action, .. }
-                                if operation_id == &retry.operation_id && action == "failed")
-                            })
-                        });
-                    if matches_report {
-                        let waiting = ctx.pending.lock().await.remove(&retry.request_id);
-                        if let Some(waiting) = waiting
-                            && waiting.send(server_msg.clone()).is_ok()
-                        {
-                            ctx.acknowledge_channel_delivery(message);
-                            continue;
-                        }
+                    let matches_report = io.unanswered_reports.lock().ok().is_some_and(|reports| {
+                        reports.iter().any(|(id, report)| {
+                            id == &retry.request_id
+                                && matches!(report,
+                                    AgentInstanceClientMessage::AgentTurnRetry { operation_id, action, .. }
+                                    if operation_id == &retry.operation_id && action == "failed")
+                        })
+                    });
+                    if matches_report
+                        && let Some(waiting) = io.pending.lock().await.remove(&retry.request_id)
+                        && waiting.send(server_msg.clone()).is_ok()
+                    {
+                        ctx.acknowledge_channel_delivery(message);
+                        continue;
                     }
                 }
-                // A switch continuation for this Instance reaches its run
-                // loop, which runs it only while it still owes that turn.
                 let own_continuation = channel_switch_continuation(message).is_some_and(|c| {
                     own_author
                         .as_ref()
@@ -747,7 +708,7 @@ fn spawn_reader(mut read: WsRead, ctx: ReaderContext) -> tokio::task::JoinHandle
                         ctx.spawn_initial_message_id.as_deref(),
                     )
                 {
-                    let waterline = ctx
+                    let waterline = io
                         .channel_waterlines
                         .lock()
                         .ok()
@@ -758,8 +719,6 @@ fn spawn_reader(mut read: WsRead, ctx: ReaderContext) -> tokio::task::JoinHandle
                         ctx.spawn_initial_message_id.as_deref(),
                         waterline,
                     );
-                    // Ack it so the hub's durable cursor still advances;
-                    // otherwise reconnect replay would resurrect it forever.
                     ctx.acknowledge_channel_delivery(message);
                     continue;
                 }
@@ -768,13 +727,11 @@ fn spawn_reader(mut read: WsRead, ctx: ReaderContext) -> tokio::task::JoinHandle
                     continue;
                 }
             }
-            remember_channel_waterline(&ctx.channel_waterlines, &server_msg);
-            settle_unanswered_report(&ctx.unanswered_reports, &server_msg);
+            remember_channel_waterline(&io.channel_waterlines, &server_msg);
+            settle_unanswered_report(&io.unanswered_reports, &server_msg);
 
-            let request_id = server_message_request_id(&server_msg);
-            if let Some(rid) = request_id {
-                let mut guard = ctx.pending.lock().await;
-                if let Some(tx) = guard.remove(&rid) {
+            if let Some(rid) = server_message_request_id(&server_msg) {
+                if let Some(tx) = io.pending.lock().await.remove(&rid) {
                     let _ = tx.send(server_msg);
                 }
                 continue;
@@ -796,49 +753,77 @@ fn spawn_reader(mut read: WsRead, ctx: ReaderContext) -> tokio::task::JoinHandle
                     .or_else(|| code.clone())
                     .unwrap_or_else(|| "block_stream_open_rejected".to_string());
                 note_block_stream_open_rejected(
-                    &ctx.live_output,
+                    &io.live_output,
                     ctx.generation_id,
                     channel_id.clone(),
                     block_id.clone(),
                     reason,
                 );
-                ctx.live_output_notify.notify_one();
+                io.live_output_notify.notify_one();
                 continue;
             }
 
-            let _ = ctx
+            let _ = io
                 .event_tx
                 .send(AgentInstanceConnectionEvent::Server(server_msg));
         }
 
-        // Connection lost
-        if ctx
-            .signals
-            .generation
-            .load(std::sync::atomic::Ordering::Acquire)
-            == ctx.generation_id
-            && !ctx
-                .signals
-                .intentional_close
-                .load(std::sync::atomic::Ordering::Acquire)
-        {
-            signal_disconnect(
-                ctx.generation_id,
-                &ctx.signals.generation,
-                &ctx.signals.intentional_close,
-                &ctx.signals.disconnect_notify,
-                &ctx.signals.disconnect_generation,
-                &ctx.event_tx,
-                "WebSocket read stream ended".into(),
-            );
-        }
+        io.signal_disconnect(ctx.generation_id, "WebSocket read stream ended".into());
     })
 }
 
-/// Build a message that Relay authority can persist without weakening its append
-/// contract. Recipient acknowledgement is a live-delivery concern and is not
-/// represented by the Authority append command.
-fn authority_compatible_channel_message(
+fn confirmed_or_carried_edit_watermark(
+    channel_edit_cursors: &Mutex<HashMap<String, ChannelEditCursorState>>,
+    channel_id: &str,
+) -> AgentInstanceJoinEditWatermark {
+    channel_edit_cursors
+        .lock()
+        .ok()
+        .and_then(|cursors| {
+            cursors
+                .get(channel_id)
+                .and_then(|state| state.confirmed.as_ref())
+                .map(|(_, ts)| AgentInstanceJoinEditWatermark {
+                    edited_after: Some(ts.clone()),
+                    ..Default::default()
+                })
+        })
+        .unwrap_or_else(|| join_edit_watermark(channel_id, PROMPT_CARRIED_HISTORY.get()))
+}
+
+pub(super) fn send_reconnect_channel_catchups(
+    io: &SessionIo,
+    history_channels: &Mutex<HashSet<String>>,
+    hub_capabilities: &RwLock<Vec<String>>,
+    new_write_tx: &mpsc::Sender<String>,
+) {
+    let channels_for_catchup: Vec<String> = history_channels
+        .lock()
+        .map(|set| set.iter().cloned().collect())
+        .unwrap_or_default();
+    let supports_edit_catchup = hub_capabilities.read().ok().is_some_and(|caps| {
+        caps.iter()
+            .any(|cap| cap == AGENT_JOIN_EDIT_CATCHUP_CAPABILITY)
+    });
+    for channel_id in channels_for_catchup {
+        let after_sequence = io
+            .channel_waterlines
+            .lock()
+            .ok()
+            .and_then(|waterlines| waterlines.get(&channel_id).copied());
+        let edit_watermark = if supports_edit_catchup {
+            confirmed_or_carried_edit_watermark(&io.channel_edit_cursors, &channel_id)
+        } else {
+            AgentInstanceJoinEditWatermark::default()
+        };
+        let msg = reconnect_channel_catchup_message(channel_id, after_sequence, edit_watermark);
+        if let Ok(json) = serde_json::to_string(&msg) {
+            let _ = new_write_tx.try_send(json);
+        }
+    }
+}
+
+pub(super) fn authority_compatible_channel_message(
     channel_id: String,
     body: String,
 ) -> AgentInstanceClientMessage {
@@ -846,81 +831,68 @@ fn authority_compatible_channel_message(
         request_id: None,
         channel_id,
         body,
-        // TODO(reply): expose a CLI/app-server reply path that can pass
-        // the inbound message id back as `replyToMessageId`.
         reply_to_message_id: None,
         app_mentions: None,
         metadata: None,
     }
 }
 
-fn server_message_request_id(server_msg: &AgentInstanceServerMessage) -> Option<String> {
+pub(super) fn server_message_request_id(server_msg: &AgentInstanceServerMessage) -> Option<String> {
     match server_msg {
         AgentInstanceServerMessage::AgentTurnRetryDecision { request_id, .. } => {
             Some(request_id.clone())
         }
-        AgentInstanceServerMessage::Error { request_id, .. } => request_id.clone(),
-        AgentInstanceServerMessage::Pong { request_id, .. } => request_id.clone(),
-        AgentInstanceServerMessage::Unregistered { request_id, .. } => request_id.clone(),
-        AgentInstanceServerMessage::ChannelJoined { request_id, .. } => request_id.clone(),
-        AgentInstanceServerMessage::ChannelLeft { request_id, .. } => request_id.clone(),
-        AgentInstanceServerMessage::ChannelHistory { request_id, .. } => request_id.clone(),
-        AgentInstanceServerMessage::ChannelMessageDispatched { request_id, .. } => {
-            request_id.clone()
-        }
-        AgentInstanceServerMessage::BlockStreamResult { request_id, .. } => request_id.clone(),
+        AgentInstanceServerMessage::Error { request_id, .. }
+        | AgentInstanceServerMessage::Pong { request_id, .. }
+        | AgentInstanceServerMessage::Unregistered { request_id, .. }
+        | AgentInstanceServerMessage::ChannelJoined { request_id, .. }
+        | AgentInstanceServerMessage::ChannelLeft { request_id, .. }
+        | AgentInstanceServerMessage::ChannelHistory { request_id, .. }
+        | AgentInstanceServerMessage::ChannelMessageDispatched { request_id, .. }
+        | AgentInstanceServerMessage::BlockStreamResult { request_id, .. } => request_id.clone(),
         _ => None,
     }
 }
 
-fn remember_channel_waterline(
-    channel_waterlines: &Arc<Mutex<HashMap<String, u64>>>,
+pub(super) fn remember_channel_waterline(
+    channel_waterlines: &Mutex<HashMap<String, u64>>,
     server_msg: &AgentInstanceServerMessage,
 ) {
-    let update = match server_msg {
-        AgentInstanceServerMessage::ChannelHistory {
-            channel_id,
-            messages,
-            ..
-        } => messages
-            .iter()
-            .filter_map(|message| message.sequence)
-            .max()
-            .map(|sequence| (channel_id.clone(), sequence)),
-        _ => None,
-    };
-    let Some((channel_id, sequence)) = update else {
+    let AgentInstanceServerMessage::ChannelHistory {
+        channel_id,
+        messages,
+        ..
+    } = server_msg
+    else {
         return;
     };
-    advance_channel_waterline(channel_waterlines, channel_id, Some(sequence));
+    let sequence = messages.iter().filter_map(|message| message.sequence).max();
+    advance_channel_waterline(channel_waterlines, channel_id.clone(), sequence);
 }
 
 fn commit_confirmed_edit_cursor(state: &mut ChannelEditCursorState, nanos: i128, raw: String) {
-    match state.confirmed {
-        Some((existing, _)) if nanos <= existing => {}
-        _ => {
-            state.confirmed = Some((nanos, raw));
-        }
+    if !matches!(state.confirmed, Some((existing, _)) if nanos <= existing) {
+        state.confirmed = Some((nanos, raw));
     }
 }
 
 fn advance_channel_edit_cursor(
-    channel_edit_cursors: &Arc<Mutex<HashMap<String, ChannelEditCursorState>>>,
+    channel_edit_cursors: &Mutex<HashMap<String, ChannelEditCursorState>>,
     channel_id: &str,
     server_ts: Option<&str>,
     is_edit_catchup_frame: bool,
-) -> Option<(String, crate::protocol::EditCatchupCursor)> {
+) -> Option<(String, EditCatchupCursor)> {
     let parsed = server_ts
         .map(str::trim)
         .filter(|ts| !ts.is_empty())
-        .and_then(|raw| crate::instant::parse_rfc3339_nanos(raw).map(|nanos| (nanos, raw.to_string())));
+        .and_then(|raw| {
+            crate::instant::parse_rfc3339_nanos(raw).map(|nanos| (nanos, raw.to_string()))
+        });
     let Ok(mut cursors) = channel_edit_cursors.lock() else {
         return None;
     };
     let state = cursors.entry(channel_id.to_string()).or_default();
-    if is_edit_catchup_frame
-        && let Some((cursor, remaining)) = state.pending_continuation.clone()
-    {
+    if is_edit_catchup_frame && let Some((cursor, remaining)) = state.pending_continuation.clone() {
         if remaining <= 1 {
             state.pending_continuation = None;
             return Some((channel_id.to_string(), cursor));
@@ -928,8 +900,6 @@ fn advance_channel_edit_cursor(
         state.pending_continuation = Some((cursor, remaining - 1));
         return None;
     }
-    // Freeze `confirmed` until `channel_joined` confirms this connection's join
-    // and any pending or truncated edit catch-up batch has finished delivering.
     if !state.joined || state.truncated {
         return None;
     }
@@ -954,8 +924,8 @@ fn advance_channel_edit_cursor(
     None
 }
 
-fn clear_pending_join_edit_cursors(
-    channel_edit_cursors: &Arc<Mutex<HashMap<String, ChannelEditCursorState>>>,
+pub(super) fn clear_pending_join_edit_cursors(
+    channel_edit_cursors: &Mutex<HashMap<String, ChannelEditCursorState>>,
 ) {
     if let Ok(mut cursors) = channel_edit_cursors.lock() {
         for state in cursors.values_mut() {
@@ -966,31 +936,19 @@ fn clear_pending_join_edit_cursors(
     }
 }
 
-fn send_edit_catchup_continuation(
+pub(super) fn send_edit_catchup_continuation(
     write_tx: &mpsc::Sender<String>,
-    channel_waterlines: &Arc<Mutex<HashMap<String, u64>>>,
-    channel_edit_cursors: &Arc<Mutex<HashMap<String, ChannelEditCursorState>>>,
+    channel_waterlines: &Mutex<HashMap<String, u64>>,
+    channel_edit_cursors: &Mutex<HashMap<String, ChannelEditCursorState>>,
     channel_id: String,
-    cursor: crate::protocol::EditCatchupCursor,
+    cursor: EditCatchupCursor,
 ) {
     let after_sequence = channel_waterlines
         .lock()
         .ok()
         .and_then(|waterlines| waterlines.get(&channel_id).copied())
         .or_else(|| join_after_sequence(&channel_id, PROMPT_CARRIED_HISTORY.get()));
-    let mut edit_watermark = channel_edit_cursors
-        .lock()
-        .ok()
-        .and_then(|cursors| {
-            cursors
-                .get(&channel_id)
-                .and_then(|state| state.confirmed.as_ref())
-                .map(|(_, ts)| crate::protocol::AgentInstanceJoinEditWatermark {
-                    edited_after: Some(ts.clone()),
-                    ..Default::default()
-                })
-        })
-        .unwrap_or_else(|| join_edit_watermark(&channel_id, PROMPT_CARRIED_HISTORY.get()));
+    let mut edit_watermark = confirmed_or_carried_edit_watermark(channel_edit_cursors, &channel_id);
     edit_watermark.edit_catchup_cursor = Some(cursor);
     let msg = AgentInstanceClientMessage::JoinChannel {
         request_id: Some(format!("edit-catchup-{}", uuid::Uuid::new_v4())),
@@ -1009,10 +967,10 @@ fn send_edit_catchup_continuation(
     }
 }
 
-fn remember_channel_edit_cursor(
-    channel_edit_cursors: &Arc<Mutex<HashMap<String, ChannelEditCursorState>>>,
+pub(super) fn remember_channel_edit_cursor(
+    channel_edit_cursors: &Mutex<HashMap<String, ChannelEditCursorState>>,
     server_msg: &AgentInstanceServerMessage,
-) -> Option<(String, crate::protocol::EditCatchupCursor)> {
+) -> Option<(String, EditCatchupCursor)> {
     match server_msg {
         AgentInstanceServerMessage::ChannelJoined {
             channel_id,
@@ -1028,9 +986,6 @@ fn remember_channel_edit_cursor(
             state.joined = true;
             let pending = pending_edit_catchup_count.unwrap_or(0);
             if let Some(cursor) = edit_catchup_cursor.clone() {
-                // Batch hit the Hub's per-batch page cap: hold `confirmed` and
-                // request the next page over the same socket once this batch's
-                // frames arrive (or immediately when 0 frames survived filtering).
                 state.truncated = true;
                 state.pending_join = None;
                 if pending == 0 {
@@ -1042,14 +997,16 @@ fn remember_channel_edit_cursor(
             }
             state.truncated = false;
             state.pending_continuation = None;
-            let Some(raw) = server_time.as_deref().map(str::trim).filter(|ts| !ts.is_empty()) else {
+            let Some(raw) = server_time
+                .as_deref()
+                .map(str::trim)
+                .filter(|ts| !ts.is_empty())
+            else {
                 state.pending_join = None;
                 return None;
             };
             let nanos = crate::instant::parse_rfc3339_nanos(raw)?;
             if pending > 0 {
-                // Hold advancing `confirmed` until every follow-up edit catch-up frame
-                // actually arrives; disconnecting before delivery keeps the prior cursor.
                 state.pending_join = Some((nanos, raw.to_string(), pending));
             } else {
                 state.pending_join = None;
@@ -1063,14 +1020,14 @@ fn remember_channel_edit_cursor(
         } => advance_channel_edit_cursor(
             channel_edit_cursors,
             channel_id,
-            message.edited_at.as_deref().or(Some(message.sent_at.as_str())),
+            message_edit_ts(message),
             true,
         ),
         AgentInstanceServerMessage::ChannelMessageReceived { message, .. } => {
             advance_channel_edit_cursor(
                 channel_edit_cursors,
                 &message.channel_id,
-                message.edited_at.as_deref().or(Some(message.sent_at.as_str())),
+                message_edit_ts(message),
                 message.edited_at.is_some(),
             )
         }
@@ -1078,7 +1035,7 @@ fn remember_channel_edit_cursor(
             advance_channel_edit_cursor(
                 channel_edit_cursors,
                 &message.channel_id,
-                message.edited_at.as_deref().or(Some(message.sent_at.as_str())),
+                message_edit_ts(message),
                 false,
             )
         }
@@ -1091,7 +1048,7 @@ fn remember_channel_edit_cursor(
                 let _ = advance_channel_edit_cursor(
                     channel_edit_cursors,
                     channel_id,
-                    message.edited_at.as_deref().or(Some(message.sent_at.as_str())),
+                    message_edit_ts(message),
                     false,
                 );
             }
@@ -1101,26 +1058,23 @@ fn remember_channel_edit_cursor(
     }
 }
 
-/// Records the newest ack per channel so a reconnect can replay it.
-///
-/// Only a strictly greater sequence replaces the stored ack: acks for a channel
-/// are not ordered against each other once several are in flight, and a stale
-/// one must not overwrite a newer mark.
-fn remember_last_channel_ack(
-    last_channel_acks: &Arc<Mutex<HashMap<String, AgentInstanceClientMessage>>>,
+fn message_edit_ts(message: &ChannelMessage) -> Option<&str> {
+    message
+        .edited_at
+        .as_deref()
+        .or(Some(message.sent_at.as_str()))
+}
+
+pub(super) fn remember_last_channel_ack(
+    last_channel_acks: &Mutex<HashMap<String, AgentInstanceClientMessage>>,
     ack: &AgentInstanceClientMessage,
 ) {
     let AgentInstanceClientMessage::ChannelMessageAck {
         channel_id,
-        sequence,
+        sequence: Some(sequence),
         ..
     } = ack
     else {
-        return;
-    };
-    // Authority folds acks by sequence, so one without a sequence cannot move the
-    // cursor and is not worth replaying.
-    let Some(sequence) = *sequence else {
         return;
     };
     let Ok(mut acks) = last_channel_acks.lock() else {
@@ -1130,7 +1084,7 @@ fn remember_last_channel_ack(
         Some(AgentInstanceClientMessage::ChannelMessageAck {
             sequence: Some(stored),
             ..
-        }) => sequence > *stored,
+        }) => *sequence > *stored,
         _ => true,
     };
     if newer {
@@ -1138,36 +1092,29 @@ fn remember_last_channel_ack(
     }
 }
 
-/// Replays the newest ack per channel onto a freshly connected writer.
-///
-/// Returns how many were sent so a test can prove the convergence happened.
-fn replay_last_channel_acks(
-    last_channel_acks: &Arc<Mutex<HashMap<String, AgentInstanceClientMessage>>>,
+fn replay_serialized_frames<'a>(
+    frames: impl Iterator<Item = &'a AgentInstanceClientMessage>,
     write_tx: &mpsc::Sender<String>,
 ) -> usize {
-    let acks: Vec<AgentInstanceClientMessage> = match last_channel_acks.lock() {
-        Ok(acks) => acks.values().cloned().collect(),
-        Err(_) => return 0,
-    };
-    let mut sent = 0;
-    for ack in acks {
-        // Kept on failure rather than dropped: the next reconnect replays it
-        // again, and Authority discards it as soon as the cursor is already ahead.
-        if let Ok(json) = serde_json::to_string(&ack)
-            && write_tx.try_send(json).is_ok()
-        {
-            sent += 1;
-        }
-    }
-    sent
+    frames
+        .filter_map(|frame| serde_json::to_string(frame).ok())
+        .filter(|json| write_tx.try_send(json.clone()).is_ok())
+        .count()
 }
 
-/// Bounded so a long outage cannot grow the queue without limit; the hub's
-/// durable cursor still recovers anything evicted here.
-const PENDING_ACK_LIMIT: usize = 512;
+pub(super) fn replay_last_channel_acks(
+    last_channel_acks: &Mutex<HashMap<String, AgentInstanceClientMessage>>,
+    write_tx: &mpsc::Sender<String>,
+) -> usize {
+    let acks: Vec<_> = last_channel_acks
+        .lock()
+        .map(|acks| acks.values().cloned().collect())
+        .unwrap_or_default();
+    replay_serialized_frames(acks.iter(), write_tx)
+}
 
-fn queue_pending_ack(
-    pending_acks: &Arc<Mutex<VecDeque<AgentInstanceClientMessage>>>,
+pub(super) fn queue_pending_ack(
+    pending_acks: &Mutex<VecDeque<AgentInstanceClientMessage>>,
     ack: AgentInstanceClientMessage,
 ) {
     let Ok(mut queue) = pending_acks.lock() else {
@@ -1179,12 +1126,7 @@ fn queue_pending_ack(
     queue.push_back(ack);
 }
 
-type UnansweredReports = Arc<Mutex<VecDeque<(String, AgentInstanceClientMessage)>>>;
-
-/// A Run reports rarely; a Hub that never answers must not grow this.
-const UNANSWERED_REPORT_LIMIT: usize = 64;
-
-fn remember_unanswered_report(
+pub(super) fn remember_unanswered_report(
     reports: &UnansweredReports,
     request_id: String,
     report: AgentInstanceClientMessage,
@@ -1194,18 +1136,16 @@ fn remember_unanswered_report(
     };
     if let AgentInstanceClientMessage::ChannelActivity {
         message_id: Some(work_id),
-        activity: crate::protocol::ChannelActivity::Work { .. },
+        activity: ChannelActivity::Work { .. },
         ..
     } = &report
     {
-        // A newer checkpoint or final commit supersedes any earlier queued snapshot
-        // of the same work span, so reconnects replay only the latest state.
         queue.retain(|(_, existing)| {
             !matches!(
                 existing,
                 AgentInstanceClientMessage::ChannelActivity {
                     message_id: Some(other_id),
-                    activity: crate::protocol::ChannelActivity::Work { .. },
+                    activity: ChannelActivity::Work { .. },
                     ..
                 } if other_id == work_id
             )
@@ -1217,9 +1157,10 @@ fn remember_unanswered_report(
     queue.push_back((request_id, report));
 }
 
-/// The Hub answered a report: it is settled, unless the Hub failed in a way it
-/// says to try again, which the next connection does.
-fn settle_unanswered_report(reports: &UnansweredReports, answer: &AgentInstanceServerMessage) {
+pub(super) fn settle_unanswered_report(
+    reports: &UnansweredReports,
+    answer: &AgentInstanceServerMessage,
+) {
     let Some(request_id) = server_message_request_id(answer) else {
         return;
     };
@@ -1234,29 +1175,22 @@ fn settle_unanswered_report(reports: &UnansweredReports, answer: &AgentInstanceS
     }
 }
 
-/// Sends every unanswered report again on a freshly connected writer.
-fn replay_unanswered_reports(
+pub(super) fn replay_unanswered_reports(
     reports: &UnansweredReports,
     write_tx: &mpsc::Sender<String>,
 ) -> usize {
-    let unanswered: Vec<AgentInstanceClientMessage> = match reports.lock() {
-        Ok(queue) => queue.iter().map(|(_, report)| report.clone()).collect(),
-        Err(_) => return 0,
-    };
-    unanswered
-        .iter()
-        .filter_map(|report| serde_json::to_string(report).ok())
-        .filter(|json| write_tx.try_send(json.clone()).is_ok())
-        .count()
+    let unanswered: Vec<_> = reports
+        .lock()
+        .map(|queue| queue.iter().map(|(_, report)| report.clone()).collect())
+        .unwrap_or_default();
+    replay_serialized_frames(unanswered.iter(), write_tx)
 }
 
-/// Replays queued acks onto a freshly connected writer, oldest first, so the
-/// hub's channel cursor catches up before catch-up replay is requested.
-fn flush_pending_acks(
-    pending_acks: &Arc<Mutex<VecDeque<AgentInstanceClientMessage>>>,
+pub(super) fn flush_pending_acks(
+    pending_acks: &Mutex<VecDeque<AgentInstanceClientMessage>>,
     write_tx: &mpsc::Sender<String>,
 ) -> usize {
-    let queued: Vec<AgentInstanceClientMessage> = match pending_acks.lock() {
+    let queued: Vec<_> = match pending_acks.lock() {
         Ok(mut queue) => queue.drain(..).collect(),
         Err(_) => return 0,
     };
@@ -1266,8 +1200,6 @@ fn flush_pending_acks(
             continue;
         };
         if write_tx.try_send(json).is_err() {
-            // The replacement writer is already saturated or gone: keep the
-            // remaining acks for the next reconnect rather than losing them.
             if let Ok(mut queue) = pending_acks.lock() {
                 for pending in queued[index..].iter().rev() {
                     queue.push_front(pending.clone());
@@ -1280,8 +1212,8 @@ fn flush_pending_acks(
     flushed
 }
 
-fn advance_channel_waterline(
-    channel_waterlines: &Arc<Mutex<HashMap<String, u64>>>,
+pub(super) fn advance_channel_waterline(
+    channel_waterlines: &Mutex<HashMap<String, u64>>,
     channel_id: String,
     sequence: Option<u64>,
 ) {
@@ -1294,11 +1226,11 @@ fn advance_channel_waterline(
     }
 }
 
-fn is_remote_shutdown_close_reason(reason: &str) -> bool {
+pub(super) fn is_remote_shutdown_close_reason(reason: &str) -> bool {
     reason.starts_with("Stopped from xMatrix") || reason == "Session expired"
 }
 
-fn metadata_with_previous_instance_id(
+pub(super) fn metadata_with_previous_instance_id(
     metadata: Option<serde_json::Value>,
     agent: &SerializedAgent,
 ) -> Option<serde_json::Value> {
@@ -1308,7 +1240,7 @@ fn metadata_with_previous_instance_id(
     metadata_with_previous_instance_id_value(metadata, instance_id)
 }
 
-fn metadata_with_persisted_previous_instance_id(
+pub(super) fn metadata_with_persisted_previous_instance_id(
     metadata: Option<serde_json::Value>,
     resume_key: Option<&str>,
 ) -> Option<serde_json::Value> {
@@ -1321,7 +1253,7 @@ fn metadata_with_persisted_previous_instance_id(
     metadata_with_previous_instance_id_value(metadata, &instance_id)
 }
 
-fn metadata_with_previous_instance_id_value(
+pub(super) fn metadata_with_previous_instance_id_value(
     metadata: Option<serde_json::Value>,
     instance_id: &str,
 ) -> Option<serde_json::Value> {
@@ -1342,15 +1274,16 @@ fn metadata_with_previous_instance_id_value(
 }
 
 fn metadata_string(metadata: Option<&serde_json::Value>, key: &str) -> Option<String> {
-    let value = metadata?.as_object()?.get(key)?;
-    value
+    metadata?
+        .as_object()?
+        .get(key)?
         .as_str()
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_string)
 }
 
-fn instance_resume_key(
+pub(super) fn instance_resume_key(
     relay_url: &str,
     agent_id: Option<&str>,
     agent_name: &str,
@@ -1367,7 +1300,7 @@ fn instance_resume_key(
     )
 }
 
-fn instance_resume_key_with_headless(
+pub(super) fn instance_resume_key_with_headless(
     relay_url: &str,
     agent_id: Option<&str>,
     agent_name: &str,
@@ -1398,36 +1331,34 @@ fn instance_resume_key_with_headless(
     )
 }
 
-fn instance_resume_path(key: &str) -> PathBuf {
+fn resume_path_for(key: Option<&str>) -> Option<PathBuf> {
+    let key = key.map(str::trim).filter(|value| !value.is_empty())?;
     let mut digest = 0xcbf29ce484222325u64;
     for byte in key.as_bytes() {
         digest ^= u64::from(*byte);
         digest = digest.wrapping_mul(0x100000001b3);
     }
-    config::config_dir()
-        .join("instance-resume")
-        .join(format!("{digest:016x}.instance"))
+    Some(
+        config::config_dir()
+            .join("instance-resume")
+            .join(format!("{digest:016x}.instance")),
+    )
 }
 
 fn load_persisted_instance_id(key: Option<&str>) -> Option<String> {
-    let key = key?.trim();
-    if key.is_empty() {
-        return None;
-    }
-    std::fs::read_to_string(instance_resume_path(key))
+    std::fs::read_to_string(resume_path_for(key)?)
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
 }
 
-fn save_persisted_instance_id(key: Option<&str>, instance_id: Option<&str>) {
-    let Some(key) = key.map(str::trim).filter(|value| !value.is_empty()) else {
+pub(super) fn save_persisted_instance_id(key: Option<&str>, instance_id: Option<&str>) {
+    let (Some(path), Some(instance_id)) = (
+        resume_path_for(key),
+        instance_id.map(str::trim).filter(|value| !value.is_empty()),
+    ) else {
         return;
     };
-    let Some(instance_id) = instance_id.map(str::trim).filter(|value| !value.is_empty()) else {
-        return;
-    };
-    let path = instance_resume_path(key);
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -1435,48 +1366,34 @@ fn save_persisted_instance_id(key: Option<&str>, instance_id: Option<&str>) {
 }
 
 fn clear_persisted_instance_id(key: Option<&str>) {
-    let Some(key) = key.map(str::trim).filter(|value| !value.is_empty()) else {
-        return;
-    };
-    let _ = std::fs::remove_file(instance_resume_path(key));
+    if let Some(path) = resume_path_for(key) {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
-fn spawn_ping(
+pub(super) fn spawn_ping(
     write_tx: mpsc::Sender<String>,
     generation_id: u64,
-    last_server_activity_ms: std::sync::Arc<std::sync::atomic::AtomicU64>,
-    signals: ConnectionSignals,
-    event_tx: mpsc::UnboundedSender<AgentInstanceConnectionEvent>,
+    io: Arc<SessionIo>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut next_delay_ms = HEARTBEAT_INTERVAL_MS;
         let mut awaiting_since_ms: Option<u64> = None;
 
         loop {
-            tokio::time::sleep(std::time::Duration::from_millis(next_delay_ms)).await;
-
-            if signals
-                .generation
-                .load(std::sync::atomic::Ordering::Acquire)
-                != generation_id
-            {
+            tokio::time::sleep(Duration::from_millis(next_delay_ms)).await;
+            if io.generation.load(Ordering::Acquire) != generation_id {
                 return;
             }
-
-            let last_activity_ms =
-                last_server_activity_ms.load(std::sync::atomic::Ordering::Acquire);
+            let last_activity_ms = io.last_server_activity_ms.load(Ordering::Acquire);
             let silence_ms = now_ms().saturating_sub(last_activity_ms);
-
             if silence_ms >= HEARTBEAT_TIMEOUT_MS {
-                // Heartbeat timeout — connection is dead
-                signals.disconnect(
+                io.signal_disconnect(
                     generation_id,
-                    &event_tx,
                     format!("No server activity for {silence_ms}ms"),
                 );
                 return;
             }
-
             if let Some(waiting_since_ms) = awaiting_since_ms
                 && last_activity_ms > waiting_since_ms
             {
@@ -1484,39 +1401,43 @@ fn spawn_ping(
                 next_delay_ms = HEARTBEAT_INTERVAL_MS;
                 continue;
             }
-
             if write_tx.try_send(EDGE_HEARTBEAT_FRAME.to_string()).is_err() {
-                signals.disconnect(generation_id, &event_tx, "Write channel closed".into());
+                io.signal_disconnect(generation_id, "Write channel closed".into());
                 return;
             }
-
             awaiting_since_ms = Some(last_activity_ms);
-            next_delay_ms = match awaiting_since_ms {
-                Some(_) if next_delay_ms >= HEARTBEAT_INTERVAL_MS => HEARTBEAT_RETRY_BASE_MS,
-                Some(_) => (next_delay_ms.saturating_mul(2)).min(HEARTBEAT_RETRY_MAX_MS),
-                None => HEARTBEAT_INTERVAL_MS,
+            next_delay_ms = if next_delay_ms >= HEARTBEAT_INTERVAL_MS {
+                HEARTBEAT_RETRY_BASE_MS
+            } else {
+                (next_delay_ms.saturating_mul(2)).min(HEARTBEAT_RETRY_MAX_MS)
             };
         }
     })
 }
 
-fn emit_client_network_samples(
+#[derive(Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ClientNetworkSample {
+    pub(super) mode: &'static str,
+    pub(super) network_state: &'static str,
+    pub(super) result: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) latency_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) reconnect_attempt: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) last_server_activity_age_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) reason: Option<&'static str>,
+}
+
+pub(super) fn emit_client_network_samples(
     relay_url: &str,
     token: &Arc<RwLock<String>>,
     history_channels: &Arc<Mutex<HashSet<String>>>,
-    mode: &'static str,
-    network_state: &'static str,
-    result: &'static str,
-    latency_ms: Option<u64>,
-    reconnect_attempt: Option<u32>,
-    last_server_activity_age_ms: Option<u64>,
-    // A code this file names (`websocket_connect_failed`), never an error's own
-    // text: the Hub refuses any other reason (protocol diagnostic-events).
-    reason: Option<&'static str>,
+    sample: ClientNetworkSample,
 ) {
-    // Connected again: possibly a new network and country, so the next
-    // send asks the Hub afresh.
-    if network_state == "online" {
+    if sample.network_state == "online" {
         crate::telemetry_consent::invalidate_consent();
     }
     let channels: Vec<String> = history_channels
@@ -1529,66 +1450,44 @@ fn emit_client_network_samples(
                 .collect()
         })
         .unwrap_or_default();
-    if channels.is_empty() {
+    let (false, Ok(token_value)) = (channels.is_empty(), token.read().map(|t| t.clone())) else {
         return;
-    }
-
-    let token_value = match token.read() {
-        Ok(token) => token.clone(),
-        Err(_) => return,
     };
-    let url = with_route(
-        &derive_http_base_url(relay_url),
-        HubRoutes::OBSERVABLE_CLIENT_METRICS,
-    );
-
     let hub_base_url = derive_http_base_url(relay_url);
+    let url = with_route(&hub_base_url, HubRoutes::OBSERVABLE_CLIENT_METRICS);
+
     tokio::spawn(async move {
-        // Decided before anything leaves the machine (telemetry_consent.rs).
         if !crate::telemetry_consent::telemetry_allowed_now(&hub_base_url, &token_value).await {
             return;
         }
+        let Ok(base) = serde_json::to_value(&sample) else {
+            return;
+        };
         for channel_id in channels {
-            let mut body = serde_json::json!({
-                "clientKind": "cli",
-                "mode": mode,
-                "networkState": network_state,
-                "result": result,
-                "channelId": channel_id,
-            });
-            if let Some(latency_ms) = latency_ms {
-                body["latencyMs"] = serde_json::json!(latency_ms);
-            }
-            if let Some(reconnect_attempt) = reconnect_attempt {
-                body["reconnectAttempt"] = serde_json::json!(reconnect_attempt);
-            }
-            if let Some(last_server_activity_age_ms) = last_server_activity_age_ms {
-                body["lastServerActivityAgeMs"] = serde_json::json!(last_server_activity_age_ms);
-            }
-            if let Some(reason) = reason {
-                body["reason"] = serde_json::json!(reason);
-            }
-
+            let mut body = base.clone();
+            body["clientKind"] = serde_json::json!("cli");
+            body["channelId"] = serde_json::json!(channel_id);
             if http::request_json::<serde_json::Value>(&url, "POST", Some(&token_value), Some(body))
                 .await
                 .is_err()
-            {
-                let now = now_ms();
-                if should_log_client_network_sample_failure(
-                    now,
+                && should_log_client_network_sample_failure(
+                    now_ms(),
                     &LAST_CLIENT_NETWORK_SAMPLE_FAILURE_LOG_MS,
-                ) {
-                    eprintln!(
-                        "{} xMatrix client network telemetry upload failed; later failures are suppressed for 60s",
-                        trace_timestamp_now()
-                    );
-                }
+                )
+            {
+                eprintln!(
+                    "{} xMatrix client network telemetry upload failed; later failures are suppressed for 60s",
+                    trace_timestamp_now()
+                );
             }
         }
     });
 }
 
-fn should_log_client_network_sample_failure(now_ms: u64, last_log_ms: &AtomicU64) -> bool {
+pub(super) fn should_log_client_network_sample_failure(
+    now_ms: u64,
+    last_log_ms: &AtomicU64,
+) -> bool {
     let last = last_log_ms.load(Ordering::Relaxed);
     now_ms.saturating_sub(last) >= CLIENT_NETWORK_SAMPLE_FAILURE_LOG_INTERVAL_MS
         && last_log_ms
@@ -1603,10 +1502,9 @@ pub(crate) fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
-
-fn agent_operation_error(
+pub(super) fn agent_operation_error(
     message: String,
-    failure: Option<crate::protocol::AgentOperationFailure>,
+    failure: Option<AgentOperationFailure>,
 ) -> CliError {
     match failure {
         Some(failure) => crate::error::AgentOperationError { message, failure }.into(),

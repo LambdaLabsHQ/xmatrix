@@ -14,8 +14,6 @@
 
 use std::path::PathBuf;
 
-use serde::{Deserialize, Serialize};
-
 use crate::config;
 use crate::error::{CliError, Result};
 
@@ -24,27 +22,22 @@ const MAX_RECORD_BYTES: u64 = 8 * 1024;
 pub(crate) const DAEMON_RECORD_SCHEMA_VERSION: u32 = 1;
 const DAEMON_RECORD_FILE: &str = "daemon-record.json";
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct DaemonRecord {
-    pub schema_version: u32,
-    /// The daemon process that owns this record and the singleton lock.
-    pub pid: u32,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub generation: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub auth_broker_url: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub request_broker_url: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub host_control_url: Option<String>,
-    /// Preferred over the TCP locator when present. Absent means this daemon
-    /// predates socket support, not that the socket failed.
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub auth_broker_socket: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub request_broker_socket: Option<String>,
-    pub updated_at: String,
+wire_struct! {
+    #[derive(Default, PartialEq, Eq)]
+    pub struct DaemonRecord {
+        pub schema_version: u32,
+        /// The daemon process that owns this record and the singleton lock.
+        pub pid: u32,
+        pub generation?: String,
+        pub auth_broker_url?: String,
+        pub request_broker_url?: String,
+        pub host_control_url?: String,
+        /// Preferred over the TCP locator when present. Absent means this daemon
+        /// predates socket support, not that the socket failed.
+        pub auth_broker_socket?: String,
+        pub request_broker_socket?: String,
+        pub updated_at: String,
+    }
 }
 
 /// The directory the record lives in.

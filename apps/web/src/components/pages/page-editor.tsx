@@ -1,5 +1,6 @@
 "use client";
 
+import { EDITABLE_LINK_CLASS, activatesDocumentLink, reserveLinkPress } from "../document/document-link";
 import { startTransition, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
 import { ErrorSlip } from "@/components/ui/error-notice";
 import { selectionToolbarCapabilities } from "@xmatrix/core-mbt";
@@ -1100,6 +1101,7 @@ export function PageEditor(props: PageEditorProps) {
           return false;
         },
         ...imeGuard.domEvents,
+        mousedown: reserveLinkPress,
         focus: (focused) => {
           recommitFocusedSelection(focused.dom);
           showToolbar(readToolbar(focused, imeGuard.isBusy(focused), linkDraftRef.current !== null));
@@ -1144,6 +1146,7 @@ export function PageEditor(props: PageEditorProps) {
             dl.remove();
             return true;
           }
+          if (current.editable && !activatesDocumentLink(event)) return true;
           if (!["http:", "https:", "mailto:", "tel:"].includes(anchor.protocol)) return true;
           if (liveRef.current.props.onOpenInternalLink?.(anchor.href)) return true;
           window.open(anchor.href, "_blank", "noopener,noreferrer");
@@ -1581,7 +1584,7 @@ export function PageEditor(props: PageEditorProps) {
           onDismiss={() => setMediaFailure(null)}
         />
       )}
-      <div ref={host} className={canEdit ? "min-h-[50vh] [@media(hover:hover)]:cursor-text" : "min-h-[50vh]"} />
+      <div ref={host} className={canEdit ? `min-h-[50vh] [@media(hover:hover)]:cursor-text ${EDITABLE_LINK_CLASS}` : "min-h-[50vh]"} />
       <LocalHumanEditorCursor
         view={drawn?.view ?? null}
         containerRef={frame}

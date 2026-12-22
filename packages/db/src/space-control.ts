@@ -294,7 +294,7 @@ function serializeChannel(row: ChannelRow, visibleHumanIds: readonly string[],
   const res = serializeChannelJson(
     JSON.stringify(channelIdentity(row)),
     metadata ? JSON.stringify(metadata) : undefined,
-    createdBy ? JSON.stringify(createdBy) : undefined,
+    createdBy || undefined,
     row.mode,
     channelVisibilityScope({ mode: row.mode, channelId: row.channel_id, spaceId: row.space_id }),
     Number(row.history_head_sequence ?? 0),

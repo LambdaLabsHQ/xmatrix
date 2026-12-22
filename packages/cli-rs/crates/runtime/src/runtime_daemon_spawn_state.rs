@@ -121,14 +121,14 @@ fn apply_spawn_working_mode(
     local_env.remove(WorkingMode::ENV);
     if let Some(working_mode) = working_mode {
         WorkingMode::parse(working_mode).map_err(CliError::Launch)?;
-        local_env.insert(WorkingMode::ENV.to_string(), working_mode.trim().to_string());
+        local_env.insert(
+            WorkingMode::ENV.to_string(),
+            working_mode.trim().to_string(),
+        );
     }
     Ok(local_env)
 }
 
-/// Names the Space's rules page for the Run, replacing any value a local
-/// profile left behind. The id goes into the launch prompt and a shell
-/// command there, so anything but an opaque id fails the launch.
 fn apply_spawn_space_rules(
     mut local_env: BTreeMap<String, String>,
     page_id: Option<&str>,
@@ -137,19 +137,15 @@ fn apply_spawn_space_rules(
     local_env.remove(SPACE_RULES_PAGE_ENV);
     if let Some(page_id) = page_id {
         if !xmatrix_cli_core::bootstrap::is_opaque_page_id(page_id) {
-            return Err(CliError::Launch(format!(
+            return Err(launch_err!(
                 "the Space rules page id `{page_id}` is not an opaque page id"
-            )));
+            ));
         }
         local_env.insert(SPACE_RULES_PAGE_ENV.to_string(), page_id.to_string());
     }
     Ok(local_env)
 }
 
-/// Names the Space's connected apps for the Run's launch prompt, replacing
-/// any value a local profile left behind. Each name sits in the prompt as
-/// written, so a name that is blank, long or not a single line fails the
-/// launch.
 fn apply_spawn_connected_apps(
     mut local_env: BTreeMap<String, String>,
     apps: &[String],
@@ -157,9 +153,9 @@ fn apply_spawn_connected_apps(
     use xmatrix_cli_core::bootstrap::{CONNECTED_APPS_ENV, is_app_name};
     local_env.remove(CONNECTED_APPS_ENV);
     if let Some(name) = apps.iter().find(|name| !is_app_name(name)) {
-        return Err(CliError::Launch(format!(
+        return Err(launch_err!(
             "the connected app name `{name}` is not a short single-line name"
-        )));
+        ));
     }
     if !apps.is_empty() {
         local_env.insert(CONNECTED_APPS_ENV.to_string(), apps.join("\n"));
@@ -295,6 +291,13 @@ fn append_daemon_registry_audit(event: &str) {
     let _ = writeln!(file, "{} {event}", unix_millis_now());
 }
 
+fn persisted_capability_digest(raw: Option<&str>) -> Option<String> {
+    raw.map(|capability| {
+        persisted_daemon_capability_key(capability)
+            .unwrap_or_else(|| daemon_capability_key(capability))
+    })
+}
+
 fn persisted_daemon_run_from_child(managed: &DaemonRunChild) -> PersistedDaemonRun {
     PersistedDaemonRun {
         #[cfg(windows)]
@@ -319,14 +322,8 @@ fn persisted_daemon_run_from_child(managed: &DaemonRunChild) -> PersistedDaemonR
         // admits it), so the registry entry is a bearer credential for anyone
         // who can read config_dir — the same boundary that already holds
         // the raw capability in the managed wrapper environment.
-        auth_capability: managed.auth_capability.as_deref().map(|capability| {
-            persisted_daemon_capability_key(capability)
-                .unwrap_or_else(|| daemon_capability_key(capability))
-        }),
-        request_capability: managed.request_capability.as_deref().map(|capability| {
-            persisted_daemon_capability_key(capability)
-                .unwrap_or_else(|| daemon_capability_key(capability))
-        }),
+        auth_capability: persisted_capability_digest(managed.auth_capability.as_deref()),
+        request_capability: persisted_capability_digest(managed.request_capability.as_deref()),
         request_context: managed.request_context.clone(),
         updated_at: config::unix_now_secs().to_string(),
     }
@@ -540,14 +537,13 @@ fn seal_daemon_update_recovery(tracker: &DaemonStateTracker) -> error::Result<()
     let snapshot = tracker.snapshot()?;
     let config_dir = tracker.config_dir();
     let config_path = config_dir.join("config.json");
-    let machine_id = read_bounded_recovery_json(&config_path, MAX_RECOVERY_FILE_BYTES)?.and_then(
-        |value| {
+    let machine_id =
+        read_bounded_recovery_json(&config_path, MAX_RECOVERY_FILE_BYTES)?.and_then(|value| {
             value
                 .get("machineId")
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_string)
-        },
-    );
+        });
     let run_registry_path = config_dir.join("daemon-run-registry.json");
     let run_registry = digest_bounded_recovery_file(&run_registry_path, MAX_RECOVERY_FILE_BYTES)?;
     let runs_root = config_dir.join("runs");
@@ -658,82 +654,91 @@ fn read_bounded_recovery_file(path: &Path, max_bytes: u64) -> error::Result<Opti
     Ok(Some(std::fs::read(path)?))
 }
 
-fn persist_daemon_auth_broker_state(url: &str, session_reload_capability: &str) {
-    // Also record the locator in the one place every reader is moving to. The
-    // per-broker file stays until that record is proven in production, so a
-    // failure here degrades to the old path instead of losing the daemon.
-    if let Err(error) = xmatrix_cli_core::daemon_record::update_record(|record| {
-        record.auth_broker_url = Some(url.to_string());
-    }) {
-        eprintln!("⚠ daemon record could not record the auth broker locator: {error}");
+fn persist_daemon_broker_state<T: Serialize>(
+    label: &str,
+    path: &Path,
+    state: &T,
+    update_record: impl FnOnce(&mut xmatrix_cli_core::daemon_record::DaemonRecord),
+) {
+    if let Err(error) = xmatrix_cli_core::daemon_record::update_record(update_record) {
+        eprintln!("⚠ daemon record could not record the {label} locator: {error}");
     }
-    let path = daemon_auth_broker_state_path();
     if let Some(parent) = path.parent()
-        && let Err(err) = std::fs::create_dir_all(parent) {
-            eprintln!(
-                "{} failed to create daemon auth broker state directory: {err}",
-                "⚠".yellow().bold()
-            );
+        && let Err(err) = std::fs::create_dir_all(parent)
+    {
+        daemon_warn!("failed to create daemon {label} state directory: {err}");
+        return;
+    }
+    let bytes = match serde_json::to_vec_pretty(state) {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            daemon_warn!("failed to serialize daemon {label} state: {err}");
             return;
         }
+    };
+    if let Err(err) = config::write_private_file_atomically(path, &bytes) {
+        daemon_warn!("failed to persist daemon {label} state: {err}");
+    }
+}
+
+fn read_daemon_json_file<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
+    let text = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+fn read_daemon_json_file_logged<T: for<'de> Deserialize<'de>>(
+    label: &str,
+    path: &Path,
+) -> Option<T> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(err) => {
+            daemon_warn!("failed to read daemon {label}: {err}");
+            return None;
+        }
+    };
+    serde_json::from_str(&text)
+        .inspect_err(|err| daemon_warn!("failed to parse daemon {label}: {err}"))
+        .ok()
+}
+
+fn persist_daemon_auth_broker_state(url: &str, session_reload_capability: &str) {
     let state = DaemonAuthBrokerState {
         url: url.to_string(),
         updated_at: config::unix_now_secs().to_string(),
         session_reload_capability: Some(session_reload_capability.to_string()),
     };
-    let bytes = match serde_json::to_vec_pretty(&state) {
-        Ok(bytes) => bytes,
-        Err(err) => {
-            eprintln!(
-                "{} failed to serialize daemon auth broker state: {err}",
-                "⚠".yellow().bold()
-            );
-            return;
-        }
-    };
-    if let Err(err) = config::write_private_file_atomically(&path, &bytes) {
-        eprintln!(
-            "{} failed to persist daemon auth broker state: {err}",
-            "⚠".yellow().bold()
-        );
-    }
+    persist_daemon_broker_state(
+        "auth broker",
+        &daemon_auth_broker_state_path(),
+        &state,
+        |record| record.auth_broker_url = Some(url.to_string()),
+    );
 }
 
 fn read_daemon_auth_broker_state() -> Option<DaemonAuthBrokerState> {
-    let path = daemon_auth_broker_state_path();
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
-        Err(err) => {
-            eprintln!(
-                "{} failed to read daemon auth broker state: {err}",
-                "⚠".yellow().bold()
-            );
-            return None;
-        }
-    };
-    match serde_json::from_str::<DaemonAuthBrokerState>(&text) {
-        Ok(state) => Some(state),
-        Err(err) => {
-            eprintln!(
-                "{} failed to parse daemon auth broker state: {err}",
-                "⚠".yellow().bold()
-            );
-            None
-        }
-    }
+    read_daemon_json_file_logged("auth broker state", &daemon_auth_broker_state_path())
+}
+
+fn daemon_run_key_for(
+    run_id: Option<&str>,
+    execution_key: Option<&str>,
+    pid: Option<u32>,
+) -> Option<String> {
+    run_id
+        .map(|value| daemon_run_key("run", value))
+        .or_else(|| execution_key.map(|value| daemon_run_key("execution", value)))
+        .or_else(|| pid.map(|value| daemon_run_key("pid", &value.to_string())))
 }
 
 fn persisted_daemon_run_key(run: &PersistedDaemonRun) -> String {
-    run.run_id
-        .as_ref()
-        .map(|value| daemon_run_key("run", value))
-        .or_else(|| {
-            run.execution_key
-                .as_ref()
-                .map(|value| daemon_run_key("execution", value))
-        })
-        .unwrap_or_else(|| daemon_run_key("pid", &run.pid.to_string()))
+    daemon_run_key_for(
+        run.run_id.as_deref(),
+        run.execution_key.as_deref(),
+        Some(run.pid),
+    )
+    .expect("pid fallback always produces a key")
 }
 
 fn normalized_persisted_daemon_runs(mut runs: Vec<PersistedDaemonRun>) -> Vec<PersistedDaemonRun> {
@@ -756,10 +761,7 @@ fn persisted_daemon_run_sidecars_match(expected: &[PersistedDaemonRun]) -> bool 
         let Some(path) = daemon_run_sidecar_path(run) else {
             return run.status_file_path.is_none();
         };
-        let Some(observed) = std::fs::read_to_string(path)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<PersistedDaemonRun>(&raw).ok())
-        else {
+        let Some(observed): Option<PersistedDaemonRun> = read_daemon_json_file(&path) else {
             return false;
         };
         persisted_daemon_run_snapshots_match(vec![observed], vec![run.clone()])
@@ -768,10 +770,10 @@ fn persisted_daemon_run_sidecars_match(expected: &[PersistedDaemonRun]) -> bool 
 
 fn persist_daemon_run_registry_locked(guard: &HashMap<String, DaemonRunChild>) -> bool {
     let path = daemon_run_registry_path();
-    let runs = guard
+    let runs: Vec<_> = guard
         .values()
         .map(persisted_daemon_run_from_child)
-        .collect::<Vec<_>>();
+        .collect();
     for run in &runs {
         if run.status_file_path.is_some() && !persist_daemon_run_sidecar(run) {
             append_daemon_registry_audit(&format!(
@@ -781,35 +783,24 @@ fn persist_daemon_run_registry_locked(guard: &HashMap<String, DaemonRunChild>) -
             ));
         }
     }
+    let fail = |stage: &str, detail: &str, err: &dyn std::fmt::Display| {
+        daemon_warn!("failed to {detail} daemon run registry: {err}");
+        append_daemon_registry_audit(&format!(
+            "registry_persist_failed stage={stage} error={err}"
+        ));
+        false
+    };
     if let Some(parent) = path.parent()
-        && let Err(err) = std::fs::create_dir_all(parent) {
-            eprintln!(
-                "{} failed to create daemon run registry directory: {err}",
-                "⚠".yellow().bold()
-            );
-            append_daemon_registry_audit(&format!(
-                "registry_persist_failed stage=create_dir error={err}"
-            ));
-            return false;
-        }
+        && let Err(err) = std::fs::create_dir_all(parent)
+    {
+        return fail("create_dir", "create directory for", &err);
+    }
     let bytes = match serde_json::to_vec_pretty(&runs) {
         Ok(bytes) => bytes,
-        Err(err) => {
-            eprintln!(
-                "{} failed to serialize daemon run registry: {err}",
-                "⚠".yellow().bold()
-            );
-            append_daemon_registry_audit(&format!(
-                "registry_persist_failed stage=serialize error={err}"
-            ));
-            return false;
-        }
+        Err(err) => return fail("serialize", "serialize", &err),
     };
     if let Err(err) = config::write_private_file_atomically(&path, &bytes) {
-        eprintln!(
-            "{} failed to persist daemon run registry: {err}",
-            "⚠".yellow().bold()
-        );
+        daemon_warn!("failed to persist daemon run registry: {err}");
         append_daemon_registry_audit(&format!(
             "registry_persist_failed stage=promote runs={} error={err}",
             runs.len()
@@ -821,28 +812,25 @@ fn persist_daemon_run_registry_locked(guard: &HashMap<String, DaemonRunChild>) -
 
 async fn reconcile_daemon_run_registry(registry: &DaemonRunRegistry) {
     let guard = registry.lock().await;
-    let expected = guard
+    let expected: Vec<_> = guard
         .values()
         .map(persisted_daemon_run_from_child)
-        .collect::<Vec<_>>();
-    let path = daemon_run_registry_path();
-    let observed = std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<Vec<PersistedDaemonRun>>(&raw).ok());
-    let registry_matches = observed
+        .collect();
+    let observed: Option<Vec<PersistedDaemonRun>> =
+        read_daemon_json_file(&daemon_run_registry_path());
+    if observed
         .as_ref()
-        .is_some_and(|runs| persisted_daemon_run_snapshots_match(runs.clone(), expected.clone()));
-    if registry_matches && persisted_daemon_run_sidecars_match(&expected) {
+        .is_some_and(|runs| persisted_daemon_run_snapshots_match(runs.clone(), expected.clone()))
+        && persisted_daemon_run_sidecars_match(&expected)
+    {
         return;
     }
-
-    let observed_count = observed.as_ref().map(Vec::len);
     if persist_daemon_run_registry_locked(&guard) {
         append_daemon_registry_audit(&format!(
             "registry_reconciled observed={} expected={}",
-            observed_count
-                .map(|count| count.to_string())
-                .unwrap_or_else(|| "missing_or_invalid".to_string()),
+            observed
+                .as_ref()
+                .map_or_else(|| "missing_or_invalid".to_string(), |r| r.len().to_string()),
             expected.len()
         ));
     }
@@ -857,41 +845,43 @@ fn restore_daemon_run_grants(
     let mut restored = false;
     if child._auth_grant.is_none()
         && let (Some(broker), Some(context)) = (auth_broker, run.request_context.as_ref())
-            && let (Some(agent_id), Some(run_id), Some(execution_key)) = (
-                context.agent_id.as_deref(),
-                context.run_id.as_deref(),
-                context.execution_key.as_deref(),
-            ) {
-                let grant = run.auth_capability.as_ref().and_then(|capability_key| {
-                    broker.restore_grant_key(
-                        capability_key.clone(),
-                        DaemonAgentAuthContext {
-                            agent_id: agent_id.to_string(),
-                            agent_name: context.agent_name.clone(),
-                            space_id: context.space_id.clone(),
-                            channel_id: context.channel_id.clone(),
-                            run_id: run_id.to_string(),
-                            execution_key: execution_key.to_string(),
-                        },
-                    )
-                });
-                if let Some(grant) = grant {
-                    child.auth_capability = run.auth_capability.clone();
-                    child._auth_grant = Some(grant);
-                    restored = true;
-                }
-            }
+        && let (Some(agent_id), Some(run_id), Some(execution_key)) = (
+            context.agent_id.as_deref(),
+            context.run_id.as_deref(),
+            context.execution_key.as_deref(),
+        )
+    {
+        let grant = run.auth_capability.as_ref().and_then(|capability_key| {
+            broker.restore_grant_key(
+                capability_key.clone(),
+                DaemonAgentAuthContext {
+                    agent_id: agent_id.to_string(),
+                    agent_name: context.agent_name.clone(),
+                    space_id: context.space_id.clone(),
+                    channel_id: context.channel_id.clone(),
+                    run_id: run_id.to_string(),
+                    execution_key: execution_key.to_string(),
+                },
+            )
+        });
+        if let Some(grant) = grant {
+            child.auth_capability = run.auth_capability.clone();
+            child._auth_grant = Some(grant);
+            restored = true;
+        }
+    }
     if child._request_grant.is_none()
         && let (Some(broker), Some(context), Some(capability_key)) = (
             request_broker,
             run.request_context.clone(),
             run.request_capability.clone(),
         )
-            && let Some(grant) = broker.restore_agent_grant_key(capability_key.clone(), context) {
-                child.request_capability = Some(capability_key);
-                child._request_grant = Some(grant);
-                restored = true;
-            }
+        && let Some(grant) = broker.restore_agent_grant_key(capability_key.clone(), context)
+    {
+        child.request_capability = Some(capability_key);
+        child._request_grant = Some(grant);
+        restored = true;
+    }
     restored
 }
 
@@ -901,12 +891,7 @@ fn daemon_run_child_from_persisted(
     request_broker: Option<&DaemonRequestBroker>,
 ) -> DaemonRunChild {
     let mut child = DaemonRunChild {
-        handoff: None,
-        child: None,
-        process_tree: None,
         pid: run.pid,
-        stop_in_progress: false,
-        exit_audited: false,
         cwd: run.cwd.clone(),
         run_id: run.run_id.clone(),
         execution_key: run.execution_key.clone(),
@@ -916,14 +901,11 @@ fn daemon_run_child_from_persisted(
         agent_id: run.agent_id.clone(),
         agent_name: run.agent_name.clone(),
         agent_preset_id: run.agent_preset_id.clone(),
-        auth_capability: None,
-        request_capability: None,
         request_context: run.request_context.clone(),
         status_file_path: run.status_file_path.clone(),
         stdout_log_path: run.stdout_log_path.clone(),
         stderr_log_path: run.stderr_log_path.clone(),
-        _auth_grant: None,
-        _request_grant: None,
+        ..Default::default()
     };
     let _ = restore_daemon_run_grants(&mut child, &run, auth_broker, request_broker);
     retain_unrestored_daemon_run_grant_keys(&mut child, &run);
@@ -991,9 +973,10 @@ async fn recover_daemon_run_registry_from_sidecars_in_dir(
         }
         if let Some(existing) = guard.get_mut(&key) {
             if existing.pid == run.pid
-                && restore_daemon_run_grants(existing, &run, auth_broker, request_broker) {
-                    restored += 1;
-                }
+                && restore_daemon_run_grants(existing, &run, auth_broker, request_broker)
+            {
+                restored += 1;
+            }
             continue;
         }
         append_daemon_registry_audit(&format!(
@@ -1062,23 +1045,14 @@ async fn rehydrate_daemon_run_registry(
     }
     let path = daemon_run_registry_path();
     let persisted = match std::fs::read_to_string(&path) {
-        Ok(text) => match serde_json::from_str::<Vec<PersistedDaemonRun>>(&text) {
-            Ok(runs) => runs,
-            Err(err) => {
-                eprintln!(
-                    "{} failed to parse daemon run registry: {err}",
-                    "⚠".yellow().bold()
-                );
-                append_daemon_registry_audit(&format!("registry_parse_failed error={err}"));
-                Vec::new()
-            }
-        },
+        Ok(text) => serde_json::from_str::<Vec<PersistedDaemonRun>>(&text).unwrap_or_else(|err| {
+            daemon_warn!("failed to parse daemon run registry: {err}");
+            append_daemon_registry_audit(&format!("registry_parse_failed error={err}"));
+            Vec::new()
+        }),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(err) => {
-            eprintln!(
-                "{} failed to read daemon run registry: {err}",
-                "⚠".yellow().bold()
-            );
+            daemon_warn!("failed to read daemon run registry: {err}");
             append_daemon_registry_audit(&format!("registry_read_failed error={err}"));
             Vec::new()
         }
@@ -1114,9 +1088,7 @@ fn map_terminate_daemon_pid_result(pid: u32, result: std::io::Result<()>) -> err
         {
             Ok(())
         }
-        Err(err) => Err(CliError::Launch(format!(
-            "failed to terminate process tree {pid}: {err}"
-        ))),
+        Err(err) => Err(launch_err!("failed to terminate process tree {pid}: {err}")),
     }
 }
 
@@ -1135,41 +1107,34 @@ fn terminate_daemon_pid_excluding(pid: u32, excluded_pid: u32) -> error::Result<
 fn daemon_repo_pool_layout(
     binding: &DaemonRepoPoolBinding,
 ) -> error::Result<repo_pool::RepoPoolLayout> {
-    let identity =
-        repo_pool::canonical_repo_identity(&binding.canonical_repo_identity).map_err(|error| {
-            CliError::Launch(format!("invalid persisted repo pool identity ({error})"))
-        })?;
+    let identity = repo_pool::canonical_repo_identity(&binding.canonical_repo_identity)
+        .map_err(|e| launch_err!("invalid persisted repo pool identity ({e})"))?;
     if repo_pool::repo_key_id(&identity).as_str() != binding.repo_key_id {
         return Err(CliError::Launch(
             "persisted repo pool key does not match its canonical identity".into(),
         ));
     }
     let pools_root = repo_pool::default_repo_pools_root()
-        .map_err(|error| CliError::Launch(format!("repo pool root unavailable ({error})")))?;
+        .map_err(|e| launch_err!("repo pool root unavailable ({e})"))?;
     repo_pool::RepoPoolLayout::from_persisted_lease(
         &pools_root,
         &binding.repo_key_id,
         None,
         &binding.slot_id,
     )
-    .map_err(|error| CliError::Launch(format!("persisted repo pool layout invalid ({error})")))
+    .map_err(|e| launch_err!("persisted repo pool layout invalid ({e})"))
 }
 
 fn daemon_repo_pool_request(managed: &DaemonRunChild) -> error::Result<repo_pool::LeaseRequest> {
+    let req = |val: Option<&String>, name: &str| {
+        val.cloned()
+            .ok_or_else(|| launch_err!("repo pool registry row is missing {name}"))
+    };
     Ok(repo_pool::LeaseRequest {
-        session_key: managed.resume_session_key.clone().ok_or_else(|| {
-            CliError::Launch("repo pool registry row is missing sessionKey".into())
-        })?,
-        instance_id: managed.instance_id.clone().ok_or_else(|| {
-            CliError::Launch("repo pool registry row is missing instanceId".into())
-        })?,
-        run_id: managed
-            .run_id
-            .clone()
-            .ok_or_else(|| CliError::Launch("repo pool registry row is missing runId".into()))?,
-        execution_key: managed.execution_key.clone().ok_or_else(|| {
-            CliError::Launch("repo pool registry row is missing executionKey".into())
-        })?,
+        session_key: req(managed.resume_session_key.as_ref(), "sessionKey")?,
+        instance_id: req(managed.instance_id.as_ref(), "instanceId")?,
+        run_id: req(managed.run_id.as_ref(), "runId")?,
+        execution_key: req(managed.execution_key.as_ref(), "executionKey")?,
     })
 }
 
@@ -1186,46 +1151,37 @@ fn daemon_repo_pool_run_authority(
 }
 
 async fn settle_repo_pool_after_failed_spawn(managed: &DaemonRunChild) -> error::Result<()> {
-    let Some(binding) = managed.repo_pool_binding.as_ref() else {
+    let Some(authority) = daemon_repo_pool_run_authority(managed)? else {
         return Ok(());
     };
-    let layout = daemon_repo_pool_layout(binding)?;
-    let request = daemon_repo_pool_request(managed)?;
-    let result = if binding.resumed {
-        repo_pool::mark_retained_at(&layout, &request).await
+    let layout = daemon_repo_pool_layout(&authority.binding)?;
+    let result = if authority.binding.resumed {
+        repo_pool::mark_retained_at(&layout, &authority.request).await
     } else {
         repo_pool::return_abandoned_authority_at(
             &layout,
-            &binding.base_repo,
-            &repo_pool::BindingAuthority {
-                session_key: request.session_key.clone(),
-                instance_id: request.instance_id.clone(),
-                run_id: request.run_id.clone(),
-                execution_key: request.execution_key.clone(),
-                slot_id: binding.slot_id.clone(),
-            },
+            &authority.binding.base_repo,
+            &authority.binding_authority(),
         )
         .await
     };
-    result.map_err(|error| CliError::Launch(format!("repo pool rollback failed ({error})")))
+    result.map_err(|e| launch_err!("repo pool rollback failed ({e})"))
 }
 
 async fn retain_repo_pool_authority(authority: &DaemonRepoPoolRunAuthority) -> error::Result<()> {
     let layout = daemon_repo_pool_layout(&authority.binding)?;
     repo_pool::mark_retained_at(&layout, &authority.request)
         .await
-        .map_err(|error| CliError::Launch(format!("repo pool retain failed ({error})")))
+        .map_err(|e| launch_err!("repo pool retain failed ({e})"))
 }
 
-/// `Ok(false)`: the session's slot was rebound to a successor Run, so this
-/// exited Run has nothing to retain.
 async fn retain_exited_repo_pool_authority(
     authority: &DaemonRepoPoolRunAuthority,
 ) -> error::Result<bool> {
     let layout = daemon_repo_pool_layout(&authority.binding)?;
     repo_pool::retain_exited_at(&layout, &authority.request)
         .await
-        .map_err(|error| CliError::Launch(format!("repo pool retain failed ({error})")))
+        .map_err(|e| launch_err!("repo pool retain failed ({e})"))
 }
 
 async fn abandon_repo_pool_authority(authority: &DaemonRepoPoolRunAuthority) -> error::Result<()> {
@@ -1236,7 +1192,7 @@ async fn abandon_repo_pool_authority(authority: &DaemonRepoPoolRunAuthority) -> 
         &authority.binding_authority(),
     )
     .await
-    .map_err(|error| CliError::Launch(format!("repo pool abandon failed ({error})")))
+    .map_err(|e| launch_err!("repo pool abandon failed ({e})"))
 }
 
 async fn repo_pool_return_receipt_matches(
@@ -1245,9 +1201,7 @@ async fn repo_pool_return_receipt_matches(
     let layout = daemon_repo_pool_layout(&authority.binding)?;
     repo_pool::completed_return_receipt_matches_at(&layout, &authority.binding_authority())
         .await
-        .map_err(|error| {
-            CliError::Launch(format!("repo pool return receipt check failed ({error})"))
-        })
+        .map_err(|e| launch_err!("repo pool return receipt check failed ({e})"))
 }
 
 async fn reconcile_completed_repo_pool_return(
@@ -1255,34 +1209,7 @@ async fn reconcile_completed_repo_pool_return(
     key: &str,
     authority: &DaemonRepoPoolRunAuthority,
 ) -> error::Result<bool> {
-    let layout = daemon_repo_pool_layout(&authority.binding)?;
-    reconcile_completed_repo_pool_return_at(
-        registry,
-        key,
-        authority,
-        &layout,
-        persist_daemon_run_registry_locked,
-    )
-    .await
-}
-
-async fn reconcile_completed_repo_pool_return_at<F>(
-    registry: &DaemonRunRegistry,
-    key: &str,
-    authority: &DaemonRepoPoolRunAuthority,
-    layout: &repo_pool::RepoPoolLayout,
-    persist_registry: F,
-) -> error::Result<bool>
-where
-    F: Fn(&HashMap<String, DaemonRunChild>) -> bool,
-{
-    let receipt_matches =
-        repo_pool::completed_return_receipt_matches_at(layout, &authority.binding_authority())
-            .await
-            .map_err(|error| {
-                CliError::Launch(format!("repo pool return receipt check failed ({error})"))
-            })?;
-    if !receipt_matches {
+    if !repo_pool_return_receipt_matches(authority).await? {
         return Ok(false);
     }
     let mut guard = registry.lock().await;
@@ -1290,9 +1217,6 @@ where
         CliError::Launch("daemon registry row disappeared during repo pool receipt recovery".into())
     })?;
     if current.stop_in_progress {
-        // The typed stop that owns this exact row is still between process
-        // termination and durable registry removal. Let that operation consume
-        // its own receipt; the exit monitor must not race it.
         return Ok(false);
     }
     if daemon_repo_pool_run_authority(current)?.as_ref() != Some(authority) {
@@ -1303,14 +1227,13 @@ where
     let managed = guard
         .remove(key)
         .expect("exact receipt-owned daemon row remains present until recovery persists");
-    if !persist_registry(&guard) {
+    if !persist_daemon_run_registry_locked(&guard) {
         guard.insert(key.to_string(), managed);
         return Err(CliError::Launch(
             "failed to persist daemon registry after repo pool receipt recovery".into(),
         ));
     }
-    let persisted = persisted_daemon_run_from_child(&managed);
-    remove_daemon_run_sidecar(&persisted);
+    remove_daemon_run_sidecar(&persisted_daemon_run_from_child(&managed));
     append_daemon_registry_audit(&format!(
         "removed key={key} pid={} run={} reason=completed_pool_return_receipt",
         managed.pid,
@@ -1326,29 +1249,21 @@ async fn register_daemon_child(
     _instance_id: Option<String>,
 ) -> error::Result<()> {
     let mut guard = registry.lock().await;
-    let key = spawned
-        .run_id
-        .as_ref()
-        .map(|value| daemon_run_key("run", value))
-        .or_else(|| {
-            spawned
-                .execution_key
-                .as_ref()
-                .map(|value| daemon_run_key("execution", value))
-        })
-        .unwrap_or_else(|| daemon_run_key("pid", &spawned.pid.to_string()));
+    let key = daemon_run_key_for(
+        spawned.run_id.as_deref(),
+        spawned.execution_key.as_deref(),
+        Some(spawned.pid),
+    )
+    .expect("pid fallback always produces a key");
     let audit_key = key.clone();
     let audit_pid = spawned.pid;
     let audit_run_id = spawned.run_id.clone();
     guard.insert(
         key,
         DaemonRunChild {
-            handoff: None,
             child: Some(spawned.child),
             process_tree: Some(spawned.process_tree),
             pid: spawned.pid,
-            stop_in_progress: false,
-            exit_audited: false,
             cwd: Some(spawned.cwd),
             run_id: spawned.run_id,
             execution_key: spawned.execution_key,
@@ -1358,10 +1273,7 @@ async fn register_daemon_child(
             agent_id: spawned.agent_id,
             agent_name: Some(spawned.agent_name),
             agent_preset_id: spawned.agent_preset_id,
-            auth_capability: spawned
-                ._auth_grant
-                .as_ref()
-                .map(|grant| grant.capability.clone()),
+            auth_capability: spawned._auth_grant.as_ref().map(|g| g.capability.clone()),
             status_file_path: spawned.status_file_path,
             stdout_log_path: spawned.stdout_log_path,
             stderr_log_path: spawned.stderr_log_path,
@@ -1369,12 +1281,10 @@ async fn register_daemon_child(
             request_capability: spawned
                 ._request_grant
                 .as_ref()
-                .map(|grant| grant.capability.clone()),
-            request_context: spawned
-                ._request_grant
-                .as_ref()
-                .map(|grant| grant.context.clone()),
+                .map(|g| g.capability.clone()),
+            request_context: spawned._request_grant.as_ref().map(|g| g.context.clone()),
             _request_grant: spawned._request_grant,
+            ..Default::default()
         },
     );
     if !persist_daemon_run_registry_locked(&guard) {
@@ -1382,18 +1292,7 @@ async fn register_daemon_child(
             .remove(&audit_key)
             .expect("new daemon child remains registered until persistence succeeds");
         let persisted = persisted_daemon_run_from_child(&managed);
-        let termination: error::Result<()> =
-            if let Some(process_tree) = managed.process_tree.as_mut() {
-                process_tree.terminate().map_err(|error| {
-                    CliError::Launch(format!(
-                        "failed to terminate daemon-owned process tree for pid {}: {error}",
-                        managed.pid
-                    ))
-                })
-            } else {
-                terminate_daemon_pid(managed.pid)
-            };
-        if let Err(terminate_error) = termination {
+        if let Err(terminate_error) = managed.terminate_tree() {
             guard.insert(audit_key.clone(), managed);
             append_daemon_registry_audit(&format!(
                 "spawn_registry_persist_failed_process_live key={audit_key} pid={audit_pid} error={terminate_error}"
