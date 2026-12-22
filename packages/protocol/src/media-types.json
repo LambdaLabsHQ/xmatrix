@@ -24,8 +24,10 @@
     { "type": "audio/webm", "extensions": ["weba"] },
     { "type": "text/markdown", "aliases": ["text/x-markdown"], "extensions": ["md", "markdown", "mdown", "mkd"] },
     { "type": "text/plain", "extensions": ["txt", "log"] },
+    { "type": "text/csv", "extensions": ["csv"] },
     { "type": "application/json", "extensions": ["json"] },
     { "type": "application/pdf", "extensions": ["pdf"] },
-    { "type": "application/zip", "extensions": ["zip"] }
+    { "type": "application/zip", "extensions": ["zip"] },
+    { "type": "application/gzip", "extensions": ["gz", "gzip"] }
   ]
 }

@@ -19,7 +19,7 @@ a CLI release once the daemon supports this field.
 | `session-recovery*.md` | Named text: the first input of a resumed session, with its three continuations |
 | `reply-marker.md`, `reply-marker-turn.md` | Legacy named texts retained for older CLIs that append the `⟦say⟧` addendum to `channel-contract.md` / `channel-turn.md` |
 | `question-marker.md` | Legacy named text retained for older CLIs that append marked question cards to `channel-contract.md` |
-| `channel-contract-marked.md`, `channel-turn-marked.md` | Marker-native Channel contract and per-turn reminder for runtimes that read `⟦say …⟧ … ⟦/say⟧` (no `xmatrix send`, `xmatrix channel edit-message`, or `xmatrix confirm\|choose\|ask`) |
+| `channel-contract-marked.md`, `channel-turn-marked.md` | Marker-native Channel contract and per-turn reminder for runtimes that read `⟦doc <target> …⟧ … ⟦/doc⟧` (no `xmatrix send`, `xmatrix channel edit-message`, or `xmatrix confirm\|choose\|ask`) |
 
 Named texts travel in the bundle's `texts` map, keyed by file name without
 `.md`, and the runtime reads them with `official_text(<name>)`. The Hub sends
@@ -34,11 +34,11 @@ The marker-native Channel contract (`channel-contract-marked.md` and
 `channel-turn-marked.md`) is delivered as named texts rather than replacing
 `channel-contract.md` and `channel-turn.md`, because those base fields still
 reach older CLI releases and the PTY backend, which cannot read marked text
-and would drop `⟦say⟧` replies silently. For every runtime that reads text
+and would drop `⟦doc …⟧` replies silently. For every runtime that reads text
 (`runtime_say_marker`), the wrapper selects `channel-contract-marked` and
 `channel-turn-marked`, retiring `xmatrix send`, `xmatrix channel edit-message`,
-and `xmatrix confirm|choose|ask` from Agent prompts while keeping those CLI
-commands available for humans, scripts, and non-marked backends.
+and `xmatrix confirm|choose|ask` from Agent prompts; those retired CLI commands
+were replaced by the live-document `⟦doc …⟧` stream.
 
 The daemon validates the version, required nonempty text, NUL exclusion and
 32 KiB serialized envelope limit before starting the child. The wrapper renders
