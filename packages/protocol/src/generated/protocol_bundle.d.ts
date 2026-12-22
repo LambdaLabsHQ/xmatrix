@@ -1532,6 +1532,21 @@ export interface SpaceDreamMetrics {
   spentOneShotPrograms: number;
 }
 
+export interface DiagnosticsDecision {
+  readonly send: boolean;
+  readonly prompt: string;
+}
+
+export interface NeutralHumanIdentity {
+  readonly displayName: string;
+  readonly handle: string;
+}
+
+export interface PositionBetweenResult {
+  readonly position: string;
+  readonly saturated: boolean;
+}
+
 export interface AgentInstanceContractConstants {
   readonly connect_join_channel_capability: string;
   readonly join_edit_catchup_capability: string;
@@ -2560,6 +2575,50 @@ export function isWithinPageBodySafetyCeiling(utf8_byte_length: number): boolean
 export function pageBodySafetyMaxBytes(): number;
 
 export function pageBodySafetyMaxMib(): number;
+
+export function pmDiagnosticsDecision(build: string, hasConsent: boolean, accountRegime: string, requestRegime: string, hasChoice: boolean, choice: string, consentAgeMs: number, privacySignal: boolean): DiagnosticsDecision;
+
+export function pmDiagnosticsRegimeForCountry(country: string | undefined): string;
+
+export function pmMessagePositionBetween(lo: string, hi: string, maxLength: number): PositionBetweenResult;
+
+export function pmCompareMessagePosition(leftPosition: string, leftMessageId: string, rightPosition: string, rightMessageId: string): number;
+
+export function pmCompareBytewise(left: string, right: string): number;
+
+export function pmIsValidMessagePosition(value: string): boolean;
+
+export function pmHumanAvatarBytesMatchMimeType(bytes: Uint8Array, mimeType: string): boolean;
+
+export function pmIsHumanAvatarObjectPath(value: string): boolean;
+
+export function pmHumanAvatarObjectKey(userId: string, contentHash: string, mimeType: string): string;
+
+export function pmHumanAvatarMimeTypeForObjectKey(key: string): string | undefined;
+
+export function pmHumanAvatarExtension(mimeType: string): string;
+
+export function pmHumanAvatarMimeType(value: string | undefined): string | undefined;
+
+export function pmHumanHandleMintCandidates(displayName: string | undefined, userId: string): string[];
+
+export function pmIsPlaceholderHumanName(displayName: string | undefined, userId: string): boolean;
+
+export function pmHumanHandleShortCode(userId: string): string | undefined;
+
+export function pmNeutralHumanIdentity(shortCode: string): NeutralHumanIdentity | undefined;
+
+export function pmSuggestHumanHandle(displayName: string | undefined): string | undefined;
+
+export function pmIsUnusableHumanIdentitySource(displayName: string | undefined): boolean;
+
+export function pmHumanDisplayNameRefusal(value: string | undefined): string | undefined;
+
+export function pmHumanHandleRefusal(value: string | undefined): string | undefined;
+
+export function pmIsReservedHumanHandle(handle: string): boolean;
+
+export function pmCanonicalHumanHandle(handle: string): string;
 
 export function serverErrorReportJson(event_json: string): string;
 

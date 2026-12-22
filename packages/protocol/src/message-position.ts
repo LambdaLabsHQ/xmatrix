@@ -1,8 +1,8 @@
 import {
-  positionBase62Rank,
-  positionClampMaxLen,
-  positionMidDigit,
-} from "@xmatrix/core-mbt";
+  pmCompareMessagePosition,
+  pmIsValidMessagePosition,
+  pmMessagePositionBetween,
+} from "#mbt/protocol_models";
 
 /**
  * Fractional document-order position keys for channel message blocks.
@@ -24,9 +24,6 @@ import {
  *   lets `messageId` break ties deterministically.
  */
 
-export const MESSAGE_POSITION_DIGITS =
-  "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
-
 /** Fixed width matching the full PostgreSQL signed BIGINT decimal range. */
 export const DEFAULT_MESSAGE_POSITION_WIDTH = 19;
 
@@ -47,15 +44,7 @@ export function defaultMessagePosition(sequence: number | bigint): string {
 
 /** Whether `value` is a syntactically valid non-empty Base-62 position key. */
 export function isValidMessagePosition(value: unknown): value is string {
-  return typeof value === "string" &&
-    value.length >= 1 &&
-    value.length <= MAX_MESSAGE_POSITION_LENGTH &&
-    /^[0-9A-Za-z]+$/u.test(value);
-}
-
-/** Bytewise (`COLLATE "C"`) string comparison. */
-export function compareBytewise(left: string, right: string): number {
-  return left < right ? -1 : left > right ? 1 : 0;
+  return typeof value === "string" && pmIsValidMessagePosition(value);
 }
 
 /** Total document order comparator: `(position COLLATE "C", messageId COLLATE "C")`. */
@@ -63,9 +52,7 @@ export function compareMessagePosition(
   left: { position: string; messageId: string },
   right: { position: string; messageId: string },
 ): number {
-  const byPosition = compareBytewise(left.position, right.position);
-  if (byPosition !== 0) return byPosition;
-  return compareBytewise(left.messageId, right.messageId);
+  return pmCompareMessagePosition(left.position, left.messageId, right.position, right.messageId);
 }
 
 export interface MessagePositionBetweenResult {
@@ -95,31 +82,6 @@ export function messagePositionBetween(
   if (!isValidMessagePosition(lo) || !isValidMessagePosition(hi) || !(lo < hi)) {
     throw new RangeError("messagePositionBetween requires valid Base-62 keys with lo < hi");
   }
-  const limit = positionClampMaxLen(maxLength, MAX_MESSAGE_POSITION_LENGTH);
-  const radix = MESSAGE_POSITION_DIGITS.length;
-  let result = "";
-  let diverged = false;
-  for (let i = 0; i < limit; i++) {
-    if (!diverged && i >= hi.length) {
-      // `lo` was a prefix of `hi` with trailing `'0'`s; no Base-62 key fits strictly between them.
-      return { position: lo, saturated: true };
-    }
-    const a = i < lo.length ? positionBase62Rank(lo.charCodeAt(i)) : 0;
-    const b = diverged || i >= hi.length
-      ? radix
-      : positionBase62Rank(hi.charCodeAt(i));
-    const mid = positionMidDigit(a, b);
-    if (mid >= 0) {
-      const candidate = result + MESSAGE_POSITION_DIGITS[mid]!;
-      if (candidate > lo && candidate < hi) {
-        return { position: candidate, saturated: false };
-      }
-      return { position: lo, saturated: true };
-    }
-    result += MESSAGE_POSITION_DIGITS[a]!;
-    if (!diverged && i < hi.length && a < b) {
-      diverged = true;
-    }
-  }
-  return { position: lo, saturated: true };
+  const result = pmMessagePositionBetween(lo, hi, maxLength);
+  return { position: result.position, saturated: result.saturated };
 }

@@ -13,6 +13,7 @@ import {
   "xmatrix/protocol_mbt/page_diff_cards",
   "xmatrix/protocol_mbt/page_presence_contracts",
   "xmatrix/protocol_mbt/preview",
+  "xmatrix/protocol_mbt/protocol_models",
   "xmatrix/protocol_mbt/runtime_contracts",
   "xmatrix/protocol_mbt/voice_harness",
   "xmatrix/protocol_mbt/workspace_import",
@@ -934,6 +935,50 @@ pub fn preview__space_dream_proposal_kinds() -> FixedArray[String]
 pub fn preview__space_dream_severities() -> FixedArray[String]
 
 pub fn preview__strip_comment_header_for_preview(String) -> String
+
+pub fn protocol_models__canonical_human_handle(String) -> String
+
+pub fn protocol_models__compare_bytewise(String, String) -> Int32
+
+pub fn protocol_models__compare_message_position(String, String, String, String) -> Int32
+
+pub fn protocol_models__diagnostics_decision(String, Bool, String, String, Bool, String, Double, Bool) -> @protocol_models.DiagnosticsDecision
+
+pub fn protocol_models__diagnostics_regime_for_country(String?) -> String
+
+pub fn protocol_models__human_avatar_bytes_match_mime_type(Bytes, String) -> Bool
+
+pub fn protocol_models__human_avatar_extension(String) -> String
+
+pub fn protocol_models__human_avatar_mime_type(String?) -> String?
+
+pub fn protocol_models__human_avatar_mime_type_for_object_key(String) -> String?
+
+pub fn protocol_models__human_avatar_object_key(String, String, String) -> String
+
+pub fn protocol_models__human_display_name_refusal(String?) -> String?
+
+pub fn protocol_models__human_handle_mint_candidates(String?, String) -> FixedArray[String]
+
+pub fn protocol_models__human_handle_refusal(String?) -> String?
+
+pub fn protocol_models__human_handle_short_code(String) -> String?
+
+pub fn protocol_models__is_human_avatar_object_path(String) -> Bool
+
+pub fn protocol_models__is_placeholder_human_name(String?, String) -> Bool
+
+pub fn protocol_models__is_reserved_human_handle(String) -> Bool
+
+pub fn protocol_models__is_unusable_human_identity_source(String?) -> Bool
+
+pub fn protocol_models__is_valid_message_position(String) -> Bool
+
+pub fn protocol_models__message_position_between(String, String, Int32) -> @protocol_models.PositionBetweenResult
+
+pub fn protocol_models__neutral_human_identity(String) -> @protocol_models.NeutralHumanIdentity?
+
+pub fn protocol_models__suggest_human_handle(String?) -> String?
 
 pub fn runtime_contracts__admin_audit_limit(Bool, Double) -> Int32
 

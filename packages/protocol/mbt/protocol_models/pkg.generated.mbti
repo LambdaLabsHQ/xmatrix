@@ -1,0 +1,69 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "xmatrix/protocol_mbt/protocol_models"
+
+// Values
+pub fn canonical_human_handle(String) -> String
+
+pub fn compare_bytewise(String, String) -> Int32
+
+pub fn compare_message_position(String, String, String, String) -> Int32
+
+pub fn diagnostics_decision(String, Bool, String, String, Bool, String, Double, Bool) -> DiagnosticsDecision
+
+pub fn diagnostics_regime_for_country(String?) -> String
+
+pub fn human_avatar_bytes_match_mime_type(Bytes, String) -> Bool
+
+pub fn human_avatar_extension(String) -> String
+
+pub fn human_avatar_mime_type(String?) -> String?
+
+pub fn human_avatar_mime_type_for_object_key(String) -> String?
+
+pub fn human_avatar_object_key(String, String, String) -> String
+
+pub fn human_display_name_refusal(String?) -> String?
+
+pub fn human_handle_mint_candidates(String?, String) -> FixedArray[String]
+
+pub fn human_handle_refusal(String?) -> String?
+
+pub fn human_handle_short_code(String) -> String?
+
+pub fn is_human_avatar_object_path(String) -> Bool
+
+pub fn is_placeholder_human_name(String?, String) -> Bool
+
+pub fn is_reserved_human_handle(String) -> Bool
+
+pub fn is_unusable_human_identity_source(String?) -> Bool
+
+pub fn is_valid_message_position(String) -> Bool
+
+pub fn message_position_between(String, String, Int32) -> PositionBetweenResult
+
+pub fn neutral_human_identity(String) -> NeutralHumanIdentity?
+
+pub fn suggest_human_handle(String?) -> String?
+
+// Errors
+
+// Types and methods
+pub(all) struct DiagnosticsDecision {
+  send : Bool
+  prompt : String
+}
+
+pub(all) struct NeutralHumanIdentity {
+  displayName : String
+  handle : String
+}
+
+pub(all) struct PositionBetweenResult {
+  position : String
+  saturated : Bool
+}
+
+// Type aliases
+
+// Traits
