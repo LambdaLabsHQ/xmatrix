@@ -1064,13 +1064,27 @@ async fn startup_quota_read_and_acp_recovery_continuation_policies() {
     }
 }
 
+async fn start_settled_acp_run<'a>(
+    app: AcpSession,
+    config: &'a AcpVendorConfig,
+    relay: &'a Arc<AgentInstanceConnectionClient>,
+    agent: &'a SerializedAgent,
+    runtime_state: &'a AgentRuntimeStateTracker,
+) -> super::AcpRun<'a> {
+    let mut run = build_test_acp_run(app, config, relay, agent, runtime_state);
+    let mut runtime_turn = runtime_state.begin_turn(Some("channel-1"), None);
+    let turn = submit_acp_waiting_turn(&mut run.app, agent, relay, runtime_state).await;
+    let cancelled = run
+        .settle_turn(turn, Some("channel-1"), None, Some(&mut runtime_turn))
+        .await
+        .expect("settle turn");
+    assert!(!cancelled);
+    run
+}
+
 async fn run_antigravity_reactive_failure_fixture(
     mode: &str,
-    timeout_secs: Option<u64>,
 ) -> (TraceFixtureLog, TraceFixtureLog) {
-    let _env_guard = crate::tests::test_process_env_lock();
-    let _app_data = ScopedAppDataDir::new(mode);
-    let _timeout = timeout_secs.map(ScopedAcpTurnTimeout::secs);
     let config = AcpVendorConfig::generic("antigravity");
     let (agent, relay, frames, traces, app) =
         spawn_acp_waiting_fixture_with_traces(mode, "antigravity", mode, config.clone()).await;
@@ -1093,11 +1107,11 @@ async fn run_antigravity_reactive_failure_fixture(
     (frames, traces)
 }
 
-#[tokio::test]
-async fn antigravity_reactive_wakeup_quota_refusal_without_usage_update_fails_and_goes_idle() {
-    tokio::time::timeout(Duration::from_secs(15), async {
+#[test]
+fn antigravity_reactive_wakeup_quota_refusal_without_usage_update_fails_and_goes_idle() {
+    run_with_acp_env("antigravity-reactive-quota", None, 15, || async {
         let (frames, traces) =
-            run_antigravity_reactive_failure_fixture("antigravity-reactive-quota", None).await;
+            run_antigravity_reactive_failure_fixture("antigravity-reactive-quota").await;
         wait_for_frame(&frames, 0, |frame| {
             frame["type"] == "agent_lifecycle"
                 && frame["reason"] == "turn_failed"
@@ -1112,16 +1126,14 @@ async fn antigravity_reactive_wakeup_quota_refusal_without_usage_update_fails_an
                 && frame["metadata"]["payload"]["payload"]["reactiveWakeup"] == true
         })
         .await;
-    })
-    .await
-    .expect("reactive wakeup quota fixture must not hang");
+    });
 }
 
-#[tokio::test]
-async fn antigravity_reactive_wakeup_silence_without_usage_update_times_out_to_idle() {
-    tokio::time::timeout(Duration::from_secs(15), async {
+#[test]
+fn antigravity_reactive_wakeup_silence_without_usage_update_times_out_to_idle() {
+    run_with_acp_env("antigravity-reactive-stall", Some(1), 15, || async {
         let (frames, traces) =
-            run_antigravity_reactive_failure_fixture("antigravity-reactive-stall", Some(1)).await;
+            run_antigravity_reactive_failure_fixture("antigravity-reactive-stall").await;
         wait_for_frame(&traces, 0, |frame| {
             frame["metadata"]["payload"]["payload"]["category"] == "stall"
                 && frame["metadata"]["payload"]["payload"]["details"]["stallCode"]
@@ -1136,7 +1148,5 @@ async fn antigravity_reactive_wakeup_silence_without_usage_update_times_out_to_i
                     .is_some_and(|detail| detail.contains("acp_reactive_wakeup_stalled"))
         })
         .await;
-    })
-    .await
-    .expect("reactive wakeup stall fixture must not hang");
+    });
 }

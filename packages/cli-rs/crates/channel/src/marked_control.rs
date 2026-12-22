@@ -1580,9 +1580,10 @@ mod tests {
         let out = exec(&hub, &cmt_reply("m-9"), "Confirmed plan B", None).await;
         server.await.unwrap();
         assert_eq!((out.block_id.as_deref(), out.sequence), (Some("m-10"), Some(10)));
-        let keys = seen.lock().unwrap();
-        assert!(keys.len() == 2 && !keys[0].is_empty() && keys[0] == keys[1]);
-        drop(keys);
+        {
+            let keys = seen.lock().unwrap();
+            assert!(keys.len() == 2 && !keys[0].is_empty() && keys[0] == keys[1]);
+        }
 
         let plistener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let phub = format!("http://{}", plistener.local_addr().unwrap());

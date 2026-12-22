@@ -151,9 +151,17 @@ mod tests {
                 now_ms(),
             );
         });
-        let started = Instant::now();
-        let history = wait_for_trace_history(&store, &req, Duration::from_secs(10)).await;
-        assert!(started.elapsed() < Duration::from_secs(5));
+        async fn wait_promptly(
+            store: &Arc<Mutex<AgentHostTraceStore>>,
+            req: &TraceHistoryRead,
+        ) -> AgentHostTraceHistory {
+            let started = Instant::now();
+            let history = wait_for_trace_history(store, req, Duration::from_secs(10)).await;
+            assert!(started.elapsed() < Duration::from_secs(5));
+            history
+        }
+
+        let history = wait_promptly(&store, &req).await;
         assert_eq!(
             history
                 .events
@@ -180,9 +188,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
             term.lock().unwrap().terminate(None);
         });
-        let started = Instant::now();
-        let history = wait_for_trace_history(&store, &req, Duration::from_secs(10)).await;
-        assert!(started.elapsed() < Duration::from_secs(5));
+        let history = wait_promptly(&store, &req).await;
         assert_eq!(history.availability, AgentHostTraceAvailability::Expired);
 
         // 4. Per-connection wait cap.

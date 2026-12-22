@@ -400,14 +400,7 @@ fn daemon_admission_labels_and_codex_event_trace_invariants() {
         ),
     ] {
         let ev = serde_json::json!({"threadId":"thread-1","turnId":"turn-1","item":item});
-        let p = codex_runtime_trace_payload("item/completed", &ev, "thread-1", Some("turn-1"));
-        assert_eq!(
-            (p["category"].as_str(), p["itemType"].as_str()),
-            (Some("tool"), Some(item_type))
-        );
-        assert!(
-            should_publish_codex_runtime_trace("item/completed", &ev) && p.get("details").is_some()
-        );
+        assert_codex_tool_trace("item/completed", &ev, item_type);
     }
     let cmd_delta = serde_json::json!({"threadId":"thread-1","turnId":"turn-1","itemId":"cmd-1","delta":"Exit code: 0\n"});
     let p = codex_runtime_trace_payload(
@@ -1408,25 +1401,18 @@ async fn inline_spawn_protocols_repo_pool_authority_and_spawn_claims() {
             ..test_empty_daemon_run_child()
         },
     );
-    assert!(matches!(
-        claim_daemon_spawn(&registry, &inflight, &intent, None, None).await,
-        DaemonSpawnClaim::Existing(DaemonSpawnResultParts { ok: true, .. })
-    ));
-    {
+    for (next_instance_id, next_resume_key) in [
+        (None, None),
+        (intent.instance_id.clone(), intent.resume_session_key.clone()),
+    ] {
+        assert!(matches!(
+            claim_daemon_spawn(&registry, &inflight, &intent, None, None).await,
+            DaemonSpawnClaim::Existing(DaemonSpawnResultParts { ok: true, .. })
+        ));
         let mut g = registry.lock().await;
         let row = g.get_mut("run:run-a").unwrap();
-        row.instance_id = None;
-        row.resume_session_key = None;
-    }
-    assert!(matches!(
-        claim_daemon_spawn(&registry, &inflight, &intent, None, None).await,
-        DaemonSpawnClaim::Existing(DaemonSpawnResultParts { ok: true, .. })
-    ));
-    {
-        let mut g = registry.lock().await;
-        let row = g.get_mut("run:run-a").unwrap();
-        row.instance_id = intent.instance_id.clone();
-        row.resume_session_key = intent.resume_session_key.clone();
+        row.instance_id = next_instance_id;
+        row.resume_session_key = next_resume_key;
     }
     let mut conflict = intent;
     conflict.instance_id = Some("instance-conflict".into());

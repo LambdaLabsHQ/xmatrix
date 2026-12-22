@@ -592,160 +592,6 @@ mod platform {
         !super::process_birth_within_parent_lifetime(parent_created, parent_exited, child_created)
     }
 
-    #[cfg(test)]
-    mod ownership_tests {
-        use super::*;
-        use std::process::{Child, Command, Stdio};
-
-        struct Fixture(Child);
-        impl Fixture {
-            fn spawn() -> Self {
-                Self(
-                    Command::new("ping.exe")
-                        .args(["-n", "60", "127.0.0.1"])
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::null())
-                        .spawn()
-                        .unwrap(),
-                )
-            }
-        }
-        impl Drop for Fixture {
-            fn drop(&mut self) {
-                let _ = self.0.kill();
-                let _ = self.0.wait();
-            }
-        }
-
-        fn run_cmd_exit(code: i32) -> u32 {
-            let mut child = Command::new("cmd.exe")
-                .args(["/C", &format!("exit {code}")])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .unwrap();
-            let pid = child.id();
-            assert_eq!(child.wait().unwrap().code(), Some(code));
-            pid
-        }
-
-        fn older_protected_pid() -> u32 {
-            let mut found = None;
-            visit_process_entries(|entry| {
-                if found.is_none() {
-                    let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(0);
-                    if String::from_utf16_lossy(&entry.szExeFile[..len])
-                        .eq_ignore_ascii_case("csrss.exe")
-                    {
-                        found = Some(entry.th32ProcessID);
-                    }
-                }
-            })
-            .unwrap();
-            found.expect("csrss.exe is always running on Windows")
-        }
-
-        fn snapshot_handles(
-            root: &Fixture,
-            snap: impl FnMut() -> io::Result<HashMap<u32, Vec<u32>>>,
-        ) -> io::Result<Vec<OwnedHandle>> {
-            owned_tree_handles_with_snapshot(stop_handle(root.0.id()).unwrap(), snap)
-        }
-
-        #[test]
-        fn snapshot_ownership_guards_against_recycled_changed_and_protected_edges() {
-            let tick = || std::thread::sleep(Duration::from_millis(25));
-            let pair = |p: u32, c: u32| HashMap::from([(p, vec![c])]);
-
-            // Recycled parent edge to an older owned process is skipped.
-            let mut unrelated = Fixture::spawn();
-            tick();
-            let mut root = Fixture::spawn();
-            let parents = pair(root.0.id(), unrelated.0.id());
-            let handles = snapshot_handles(&root, || Ok(parents.clone())).unwrap();
-            assert_eq!(handles.len(), 1);
-            terminate_one(&handles[0]).unwrap();
-            wait_for_process_exit(&handles[0], 3_000).unwrap();
-            assert!(root.0.try_wait().unwrap().is_some() && unrelated.0.try_wait().unwrap().is_none());
-
-            // Unopenable protected older process cannot block cleanup.
-            let root = Fixture::spawn();
-            let parents = pair(root.0.id(), older_protected_pid());
-            assert_eq!(
-                snapshot_handles(&root, || Ok(parents.clone()))
-                    .unwrap()
-                    .len(),
-                1
-            );
-
-            // Changed parent between snapshots aborts without terminating either process.
-            let mut root = Fixture::spawn();
-            tick();
-            let mut other = Fixture::spawn();
-            let mut reads = 0;
-            let res = snapshot_handles(&root, || {
-                reads += 1;
-                Ok(if reads == 1 {
-                    pair(root.0.id(), other.0.id())
-                } else {
-                    HashMap::new()
-                })
-            });
-            assert!(res.is_err());
-            assert!(root.0.try_wait().unwrap().is_none() && other.0.try_wait().unwrap().is_none());
-
-            // Exited child missing from re-verification snapshot is skipped cleanly.
-            let root = Fixture::spawn();
-            tick();
-            let mut short_lived = Fixture::spawn();
-            let short_pid = short_lived.0.id();
-            let mut reads = 0;
-            let handles = snapshot_handles(&root, || {
-                reads += 1;
-                if reads == 1 {
-                    Ok(pair(root.0.id(), short_pid))
-                } else {
-                    let _ = short_lived.0.kill();
-                    let _ = short_lived.0.wait();
-                    Ok(HashMap::new())
-                }
-            })
-            .unwrap();
-            assert_eq!(handles.len(), 1);
-        }
-
-        #[test]
-        fn exit_status_wait_and_termination_error_classification() {
-            assert!(!process_alive(run_cmd_exit(259)));
-            terminate_process_tree(run_cmd_exit(0)).expect("gone wrapper is an empty tree");
-
-            assert!(termination_target_is_gone(&io::Error::from_raw_os_error(
-                ERROR_INVALID_PARAMETER as i32
-            )));
-            assert!(!termination_target_is_gone(&io::Error::from(
-                io::ErrorKind::PermissionDenied
-            )));
-
-            for kind in [io::ErrorKind::PermissionDenied, io::ErrorKind::Other] {
-                let mut child = Fixture::spawn();
-                let handle = stop_handle(child.0.id()).unwrap();
-                let outcome = terminate_one_checked(&handle, |_| Err(io::Error::from(kind)));
-                assert_eq!(outcome.unwrap_err().kind(), kind);
-                assert!(child.0.try_wait().unwrap().is_none());
-            }
-
-            let mut child = Fixture::spawn();
-            let handle = process_handle(child.0.id(), PROCESS_SYNCHRONIZE).unwrap();
-            assert_eq!(
-                wait_for_process_exit(&handle, 0).unwrap_err().kind(),
-                io::ErrorKind::TimedOut
-            );
-            let _ = child.0.kill();
-            let _ = child.0.wait();
-            wait_for_process_exit(&handle, 0).expect("reaped process handle is signaled");
-        }
-    }
-
     fn wait_for_process_exit(handle: &OwnedHandle, timeout_ms: u32) -> io::Result<()> {
         match unsafe { WaitForSingleObject(handle.as_raw_handle() as HANDLE, timeout_ms) } {
             WAIT_OBJECT_0 => Ok(()),
@@ -840,6 +686,156 @@ mod platform {
         match first_error {
             Some(error) => Err(error),
             None => Ok(()),
+        }
+    }
+
+    #[cfg(test)]
+    mod ownership_tests {
+        use super::*;
+        use std::process::{Child, Command, Stdio};
+
+        struct Fixture(Child);
+        impl Fixture {
+            fn spawn() -> Self {
+                Self(
+                    Command::new("ping.exe")
+                        .args(["-n", "60", "127.0.0.1"])
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .spawn()
+                        .unwrap(),
+                )
+            }
+        }
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+
+        fn run_cmd_exit(code: i32) -> u32 {
+            let mut child = Command::new("cmd.exe")
+                .args(["/C", &format!("exit {code}")])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let pid = child.id();
+            assert_eq!(child.wait().unwrap().code(), Some(code));
+            pid
+        }
+
+        fn older_protected_pid() -> u32 {
+            let mut found = None;
+            visit_process_entries(|entry| {
+                if found.is_none() {
+                    let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(0);
+                    if String::from_utf16_lossy(&entry.szExeFile[..len])
+                        .eq_ignore_ascii_case("csrss.exe")
+                    {
+                        found = Some(entry.th32ProcessID);
+                    }
+                }
+            })
+            .unwrap();
+            found.expect("csrss.exe is always running on Windows")
+        }
+
+        fn snapshot_handles(
+            root: &Fixture,
+            snap: impl FnMut() -> io::Result<HashMap<u32, Vec<u32>>>,
+        ) -> io::Result<Vec<OwnedHandle>> {
+            owned_tree_handles_with_snapshot(stop_handle(root.0.id()).unwrap(), snap)
+        }
+
+        #[test]
+        fn snapshot_ownership_guards_against_recycled_changed_and_protected_edges() {
+            let tick = || std::thread::sleep(Duration::from_millis(25));
+            let pair = |p: u32, c: u32| HashMap::from([(p, vec![c])]);
+
+            let mut unrelated = Fixture::spawn();
+            tick();
+            let mut root = Fixture::spawn();
+            let parents = pair(root.0.id(), unrelated.0.id());
+            let handles = snapshot_handles(&root, || Ok(parents.clone())).unwrap();
+            assert_eq!(handles.len(), 1);
+            terminate_one(&handles[0]).unwrap();
+            wait_for_process_exit(&handles[0], 3_000).unwrap();
+            assert!(root.0.try_wait().unwrap().is_some() && unrelated.0.try_wait().unwrap().is_none());
+
+            let root = Fixture::spawn();
+            let parents = pair(root.0.id(), older_protected_pid());
+            assert_eq!(
+                snapshot_handles(&root, || Ok(parents.clone()))
+                    .unwrap()
+                    .len(),
+                1
+            );
+
+            let mut root = Fixture::spawn();
+            tick();
+            let mut other = Fixture::spawn();
+            let mut reads = 0;
+            let res = snapshot_handles(&root, || {
+                reads += 1;
+                Ok(if reads == 1 {
+                    pair(root.0.id(), other.0.id())
+                } else {
+                    HashMap::new()
+                })
+            });
+            assert!(res.is_err());
+            assert!(root.0.try_wait().unwrap().is_none() && other.0.try_wait().unwrap().is_none());
+
+            let root = Fixture::spawn();
+            tick();
+            let mut short_lived = Fixture::spawn();
+            let short_pid = short_lived.0.id();
+            let mut reads = 0;
+            let handles = snapshot_handles(&root, || {
+                reads += 1;
+                if reads == 1 {
+                    Ok(pair(root.0.id(), short_pid))
+                } else {
+                    let _ = short_lived.0.kill();
+                    let _ = short_lived.0.wait();
+                    Ok(HashMap::new())
+                }
+            })
+            .unwrap();
+            assert_eq!(handles.len(), 1);
+        }
+
+        #[test]
+        fn exit_status_wait_and_termination_error_classification() {
+            assert!(!process_alive(run_cmd_exit(259)));
+            terminate_process_tree(run_cmd_exit(0)).expect("gone wrapper is an empty tree");
+
+            assert!(termination_target_is_gone(&io::Error::from_raw_os_error(
+                ERROR_INVALID_PARAMETER as i32
+            )));
+            assert!(!termination_target_is_gone(&io::Error::from(
+                io::ErrorKind::PermissionDenied
+            )));
+
+            for kind in [io::ErrorKind::PermissionDenied, io::ErrorKind::Other] {
+                let mut child = Fixture::spawn();
+                let handle = stop_handle(child.0.id()).unwrap();
+                let outcome = terminate_one_checked(&handle, |_| Err(io::Error::from(kind)));
+                assert_eq!(outcome.unwrap_err().kind(), kind);
+                assert!(child.0.try_wait().unwrap().is_none());
+            }
+
+            let mut child = Fixture::spawn();
+            let handle = process_handle(child.0.id(), PROCESS_SYNCHRONIZE).unwrap();
+            assert_eq!(
+                wait_for_process_exit(&handle, 0).unwrap_err().kind(),
+                io::ErrorKind::TimedOut
+            );
+            let _ = child.0.kill();
+            let _ = child.0.wait();
+            wait_for_process_exit(&handle, 0).expect("reaped process handle is signaled");
         }
     }
 }
@@ -1497,13 +1493,21 @@ mod test_support {
         reap_descendant(&mut parent, desc);
     }
 
+    fn spawn_tracked_tree(
+        slug: &str,
+        spawn: impl FnOnce(&Path) -> Child,
+    ) -> (PidFile, Child, u32, u32) {
+        let pf = PidFile::new(slug);
+        let parent = spawn(pf.path());
+        let (ppid, desc) = (parent.id(), read_descendant_pid(pf.path()));
+        (pf, parent, ppid, desc)
+    }
+
     pub(super) fn detached_tracker_preserves_and_stops_tree(
         slug: &str,
         spawn: impl FnOnce(&Path) -> Child,
     ) {
-        let pf = PidFile::new(slug);
-        let mut parent = spawn(pf.path());
-        let (ppid, desc) = (parent.id(), read_descendant_pid(pf.path()));
+        let (_pf, mut parent, ppid, desc) = spawn_tracked_tree(slug, spawn);
         drop(track_detached_std_child(&parent));
         assert!(process_alive(ppid) && process_alive(desc));
         track_detached_std_child(&parent)
@@ -1517,9 +1521,7 @@ mod test_support {
         spawn: impl FnOnce(&Path) -> Child,
         kill_root: impl FnOnce(&mut Child),
     ) {
-        let pf = PidFile::new(slug);
-        let mut parent = spawn(pf.path());
-        let (ppid, desc) = (parent.id(), read_descendant_pid(pf.path()));
+        let (_pf, mut parent, ppid, desc) = spawn_tracked_tree(slug, spawn);
         assert!(process_alive(desc));
         kill_root(&mut parent);
         let _ = parent.wait();

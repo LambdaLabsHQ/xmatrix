@@ -2370,21 +2370,23 @@ mod tests {
         rep.turn_ended();
         deliver_all(&relay, &agent, ch, [first, rev, patch]).await;
         server.await.unwrap();
-        let ops = requests.lock().unwrap();
-        assert_eq!(ops.len(), 5);
-        assert!(ops[0].1.ends_with("/document/append") && ops[0].2["underBlockId"] == "q");
-        assert_eq!(
-            (
-                ops[1].0.as_str(),
-                ops[2].2["range"]["anchor"]["blockId"].as_str(),
-                ops[2].2["text"].as_str()
-            ),
-            ("GET", Some(id.as_str()), Some("完成😀"))
-        );
-        assert_eq!(
-            (ops[3].1.as_str(), ops[4].2["text"].as_str()),
-            (ops[1].1.as_str(), Some("Revised"))
-        );
+        {
+            let ops = requests.lock().unwrap();
+            assert_eq!(ops.len(), 5);
+            assert!(ops[0].1.ends_with("/document/append") && ops[0].2["underBlockId"] == "q");
+            assert_eq!(
+                (
+                    ops[1].0.as_str(),
+                    ops[2].2["range"]["anchor"]["blockId"].as_str(),
+                    ops[2].2["text"].as_str()
+                ),
+                ("GET", Some(id.as_str()), Some("完成😀"))
+            );
+            assert_eq!(
+                (ops[3].1.as_str(), ops[4].2["text"].as_str()),
+                (ops[1].1.as_str(), Some("Revised"))
+            );
+        }
 
         // Both patch:self and edit:self refuse on missing document read without posting a duplicate.
         for (rch, marker) in [
@@ -2445,12 +2447,14 @@ mod tests {
         let r4 = parse_closed(&mut rep, "⟦say final⟧All checks green.⟦/say⟧");
         deliver_all(&relay, &agent, ch, [r2, r3, r4]).await;
         server.await.unwrap();
-        let ops = rec.lock().unwrap();
-        assert_eq!(ops.len(), 4);
-        assert_eq!(ops[1].2["range"]["anchor"]["blockId"], first_id);
-        assert_eq!(ops[1].2["text"], "Found root cause.\n\nApplied fix.");
-        assert_eq!(ops[2].2["insertText"], "@claude:7 please verify.");
-        assert_eq!(ops[3].2["insertText"], "All checks green.");
+        {
+            let ops = rec.lock().unwrap();
+            assert_eq!(ops.len(), 4);
+            assert_eq!(ops[1].2["range"]["anchor"]["blockId"], first_id);
+            assert_eq!(ops[1].2["text"], "Found root cause.\n\nApplied fix.");
+            assert_eq!(ops[2].2["insertText"], "@claude:7 please verify.");
+            assert_eq!(ops[3].2["insertText"], "All checks green.");
+        }
         assert_eq!(
             active_turn(ch).unwrap().progress(&SayAttrs::default()),
             None
@@ -2472,10 +2476,12 @@ mod tests {
         assert_eq!(next.target_block_id.as_deref(), Some(id.as_str()));
         deliver_all(&relay, &agent, lch, [next]).await;
         server.await.unwrap();
-        let ops = rec.lock().unwrap();
-        assert_eq!(ops.len(), 4);
-        assert!(ops[1].1.ends_with("/document/patch") && ops[2].2["insertText"] == "Retained");
-        assert_eq!(ops[3].2["text"], "Retained\n\nLast");
+        {
+            let ops = rec.lock().unwrap();
+            assert_eq!(ops.len(), 4);
+            assert!(ops[1].1.ends_with("/document/patch") && ops[2].2["insertText"] == "Retained");
+            assert_eq!(ops[3].2["text"], "Retained\n\nLast");
+        }
 
         // 3. Overflow opens one new block and appends to it.
         let och = "88888888-8888-4888-8888-888888888888";

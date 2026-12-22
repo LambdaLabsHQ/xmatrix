@@ -374,7 +374,12 @@ fn attachments_materialization_decoding_bootstrap_env_and_agent_names() {
         Some(std::slice::from_ref(&att)),
     );
     let files = write_local_image_files(Some(std::slice::from_ref(&att))).unwrap();
-    let input = codex_turn_input_items(&prompt, Some(&[att.clone()]), Some(files.paths())).unwrap();
+    let input = codex_turn_input_items(
+        &prompt,
+        Some(std::slice::from_ref(&att)),
+        Some(files.paths()),
+    )
+    .unwrap();
     assert_eq!(
         (
             input.len(),
@@ -948,17 +953,17 @@ fn codex_errors_transport_recovery_and_trace_normalization() {
         ),
     ] {
         let ev = serde_json::json!({ "item": item });
-        let p =
-            codex_runtime_trace_payload("responseItem/completed", &ev, "thread-1", Some("turn-1"));
-        assert_eq!(
-            (p["category"].as_str(), p["itemType"].as_str()),
-            (Some("tool"), Some(item_type))
-        );
-        assert!(
-            should_publish_codex_runtime_trace("responseItem/completed", &ev)
-                && p.get("details").is_some()
-        );
+        assert_codex_tool_trace("responseItem/completed", &ev, item_type);
     }
+}
+
+fn assert_codex_tool_trace(method: &str, ev: &Value, item_type: &str) {
+    let p = codex_runtime_trace_payload(method, ev, "thread-1", Some("turn-1"));
+    assert_eq!(
+        (p["category"].as_str(), p["itemType"].as_str()),
+        (Some("tool"), Some(item_type))
+    );
+    assert!(should_publish_codex_runtime_trace(method, ev) && p.get("details").is_some());
 }
 
 #[tokio::test]

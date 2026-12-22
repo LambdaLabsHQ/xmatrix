@@ -735,11 +735,16 @@ mod tests {
         to.send(Piece::Text("⟦after \"x\"⟧ one".into())).unwrap();
         to.send(Piece::Text(" two".into())).unwrap();
         to.send(Piece::End { failed: false }).unwrap();
-        hub.expect(&[
-            json!({ "type": "write", "turn": 1 }),
+        let paced_one_two = [
             json!({ "type": "delta", "turn": 1, "text": "⟦after \"x\"", "paced": { "at": 0 } }),
             json!({ "type": "delta", "turn": 1, "text": "⟧ one two", "paced": { "at": 10 } }),
             json!({ "type": "done", "turn": 1, "paced": { "at": 19 } }),
+        ];
+        hub.expect(&[
+            json!({ "type": "write", "turn": 1 }),
+            paced_one_two[0].clone(),
+            paced_one_two[1].clone(),
+            paced_one_two[2].clone(),
         ])
         .await;
         let ticket = (&mut hub.ticket).await.unwrap();
@@ -819,12 +824,7 @@ mod tests {
         hub.send
             .send(json!({ "type": "limited", "turn": 1, "at": 0, "retryAfterMs": 100 }))
             .unwrap();
-        hub.expect(&[
-            json!({ "type": "delta", "turn": 1, "text": "⟦after \"x\"", "paced": { "at": 0 } }),
-            json!({ "type": "delta", "turn": 1, "text": "⟧ one two", "paced": { "at": 10 } }),
-            json!({ "type": "done", "turn": 1, "paced": { "at": 19 } }),
-        ])
-        .await;
+        hub.expect(&paced_one_two).await;
 
         // 4. write_once delivers atOnce turn and returns problems.
         let mut hub = FakePageHub::start().await;

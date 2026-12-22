@@ -105,7 +105,8 @@ fn acp_initialize_and_cursor_antigravity_deepseek_model_presentation() {
         ])]
     });
     let pool = |n: &str| Some(vec![n.to_string()]);
-    let (_, cursor_pools) = observe_acp_presentation("cursor", &[pool_payload.clone()], false);
+    let (_, cursor_pools) =
+        observe_acp_presentation("cursor", std::slice::from_ref(&pool_payload), false);
     assert_eq!(
         cursor_pools
             .models
@@ -998,7 +999,7 @@ fn presentation_meters_grok_kimi_cursor_effort_and_quota_merge() {
             acp_select_option("mode", "Mode", None, "plan", &[("plan", "Plan")]),
         ]
     });
-    let (_, kimi1) = observe_acp_presentation("kimi", &[kimi_init.clone()], false);
+    let (_, kimi1) = observe_acp_presentation("kimi", std::slice::from_ref(&kimi_init), false);
     assert_eq!(
         (
             kimi1.model.as_deref(),

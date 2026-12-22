@@ -1,10 +1,6 @@
 // --- tests ---
 
 #[cfg(test)]
-#[expect(
-    clippy::await_holding_lock,
-    reason = "each #[tokio::test] runs on its own thread; the guard only serializes process-global env across test threads"
-)]
 mod tests {
     use super::*;
     use PoolErrorCode as E;
