@@ -178,33 +178,33 @@ export class RelayChannelSwitchAlertMonitor extends DurableObject<Env> {
     }
   }
 
-  async observe(sample: ChannelSwitchAlertSample): Promise<void> {
+  private async runTransition(
+    loadAndStep: () => Promise<{ hadOpenIncident: boolean; step: ReturnType<typeof recordChannelSwitchAlertSample> } | null>,
+  ): Promise<void> {
     const alert = await this.serialize(async () => {
-      const current = await this.loadState(sample.device, sample.cache);
-      const hadOpenIncident = current.incident !== null;
-      const step = recordChannelSwitchAlertSample(current, sample);
-      await this.saveAndSchedule(step.state, step.nextAlarmAtMs, hadOpenIncident);
-      return step.alert;
+      const result = await loadAndStep();
+      if (!result) return undefined;
+      await this.saveAndSchedule(result.step.state, result.step.nextAlarmAtMs, result.hadOpenIncident);
+      return result.step.alert;
     });
-    if (alert) {
-      await dispatchChannelSwitchAlert(this.env, alert);
-    }
+    if (alert) await dispatchChannelSwitchAlert(this.env, alert);
+  }
+
+  async observe(sample: ChannelSwitchAlertSample): Promise<void> {
+    await this.runTransition(async () => {
+      const current = await this.loadState(sample.device, sample.cache);
+      return { hadOpenIncident: current.incident !== null, step: recordChannelSwitchAlertSample(current, sample) };
+    });
   }
 
   async alarm(): Promise<void> {
-    const alert = await this.serialize(async () => {
+    await this.runTransition(async () => {
       const stored = this.stateCache ?? await this.ctx.storage.get<ChannelSwitchAlertState>(STORAGE_STATE_KEY);
-      if (!stored) return undefined;
+      if (!stored) return null;
       this.stateCache = stored;
       this.scheduledAlarmAtMs = null;
-      const hadOpenIncident = stored.incident !== null;
-      const step = evaluateChannelSwitchAlertAlarm(stored, Date.now());
-      await this.saveAndSchedule(step.state, step.nextAlarmAtMs, hadOpenIncident);
-      return step.alert;
+      return { hadOpenIncident: stored.incident !== null, step: evaluateChannelSwitchAlertAlarm(stored, Date.now()) };
     });
-    if (alert) {
-      await dispatchChannelSwitchAlert(this.env, alert);
-    }
   }
 }
 
