@@ -3,7 +3,7 @@ import {
   PageControlError, type PageBriefingChange, type PageBriefingReader, type PageBriefingSpan,
   type PageBriefingStanding,
 } from "@xmatrix/db";
-import { PAGE_BRIEFING_TONES, PAGE_BRIEFING_WINDOWS, pageBriefingWindow, sha256Hex, sliceCodeUnitsSafe, TEXT_TASK_CLAIM_TTL_MS, utf8ByteLength, type PageBriefing,
+import { PAGE_BRIEFING_TONES, PAGE_BRIEFING_WINDOWS, pageBriefingWindow, postgresJsonText, sha256Hex, sliceCodeUnitsSafe, TEXT_TASK_CLAIM_TTL_MS, TEXT_TASK_INPUT_MAX_BYTES, utf8ByteLength, type PageBriefing,
   type PageBriefingPage, type PageBriefingRead, type PageBriefingTone, type TextTaskResult } from "@xmatrix/protocol";
 import { pageChangeLines, summaryPages } from "./page-summary";
 import { createPostgresAuthorityFleet } from "./postgres-authority-fleet";
@@ -84,6 +84,7 @@ const DUE_READERS_PER_PASS = 20;
 /** What the writer is shown of the changes, in bytes: a task carries 256 KiB in all. */
 const CHANGES_MAX_BYTES = 200 * 1024;
 const STANDING_MAX_BYTES = 32 * 1024;
+const CHANGE_PATH_MAX_BYTES = 512;
 /** The most of each part that is kept: a writer that runs on is cut, not refused. */
 const BRIEFING_LIMITS = { items: 8, notes: 12, calls: 6, figures: 3, pages: 6, line: 240, body: 2_400 };
 
@@ -97,6 +98,7 @@ export function pageBriefingRequest(requestId: string): { spaceId: string; sourc
 
 const pathOf = (path: readonly string[]) => path.join(" › ");
 const cutToBytes = (text: string, bytes: number) => {
+  if (bytes <= 0) return "";
   let cut = sliceCodeUnitsSafe(text, bytes);
   while (utf8ByteLength(cut) > bytes) cut = sliceCodeUnitsSafe(cut, Math.floor(cut.length * 0.9));
   return cut;
@@ -114,26 +116,52 @@ export interface PageBriefingStretch { from: string; to: string; now: number; of
 
 /**
  * What the writer reads: the stretch of time and the present moment, how the workspace stands, then each
- * changed page under its place in the tree and its reference. The changes share the room a task has: a
- * short one is shown whole, and the long ones divide what the short ones leave.
+ * changed page under its place in the tree and its reference. The changes share the room a task has after
+ * accounting for the wrapper, workspace standing, and every per-page heading so the sanitized UTF-8 payload
+ * never exceeds `TEXT_TASK_INPUT_MAX_BYTES`: short diffs are shown whole, and long ones divide what remains.
  */
 export function pageBriefingInput(changes: readonly PageBriefingChange[], standing: readonly PageBriefingStanding[],
   stretch: PageBriefingStretch): string {
-  const diffs = changes.map((change) => pageChangeLines(change.before, change.after));
-  let room = CHANGES_MAX_BYTES;
-  const shown = new Map<number, string>();
-  const shortestFirst = diffs.map((diff, index) => ({ index, bytes: utf8ByteLength(diff) })).sort((a, b) => a.bytes - b.bytes);
-  shortestFirst.forEach(({ index, bytes }, at) => {
-    const share = Math.floor(room / (shortestFirst.length - at));
-    const text = bytes <= share ? diffs[index]! : cutToBytes(diffs[index]!, share);
-    shown.set(index, text);
-    room -= utf8ByteLength(text);
-  });
-  const workspace = cutToBytes(standing.map((page) => `- ${pathOf(page.path)}: ${page.summary}`).join("\n"), STANDING_MAX_BYTES);
-  const parts = changes.map((change, index) => `## ${pathOf(change.path)} (page:${change.pageId})\n${shown.get(index) ?? ""}`);
   const time = (at: string | number) => readerTime(at, stretch.offsetMinutes);
   const window = `<stretch from="${time(stretch.from)}" to="${time(stretch.to)}" now="${time(stretch.now)}" />`;
-  return `${window}\n\n<workspace>\n${workspace}\n</workspace>\n\n<changes>\n${parts.join("\n\n")}\n</changes>`;
+  const workspace = cutToBytes(
+    postgresJsonText(standing.map((page) => `- ${pathOf(page.path)}: ${page.summary}`).join("\n")),
+    STANDING_MAX_BYTES,
+  );
+  const envelopeBytes = utf8ByteLength(`${window}\n\n<workspace>\n${workspace}\n</workspace>\n\n<changes>\n\n</changes>`);
+  const availableForChanges = Math.max(0, TEXT_TASK_INPUT_MAX_BYTES - envelopeBytes);
+
+  // `briefingChanges` returns most recently changed pages first. Reserve exact UTF-8 bytes for each
+  // heading and "\n\n" separator inside the overall task budget before allocating remaining room to diffs.
+  const included: Array<{ heading: string; diff: string }> = [];
+  let fixedChangeBytes = 0;
+  for (const change of changes) {
+    const safePath = cutToBytes(postgresJsonText(pathOf(change.path)), CHANGE_PATH_MAX_BYTES);
+    const heading = `## ${safePath} (page:${postgresJsonText(change.pageId)})\n`;
+    const separatorBytes = included.length > 0 ? 2 : 0;
+    const headingBytes = utf8ByteLength(heading);
+    if (fixedChangeBytes + separatorBytes + headingBytes > availableForChanges) break;
+    fixedChangeBytes += separatorBytes + headingBytes;
+    included.push({ heading, diff: postgresJsonText(pageChangeLines(change.before, change.after)) });
+  }
+
+  let room = Math.min(CHANGES_MAX_BYTES, Math.max(0, availableForChanges - fixedChangeBytes));
+  const shown = new Map<number, string>();
+  const shortestFirst = included
+    .map(({ diff }, index) => ({ index, bytes: utf8ByteLength(diff) }))
+    .sort((a, b) => a.bytes - b.bytes);
+  shortestFirst.forEach(({ index, bytes }, at) => {
+    const share = Math.floor(room / (shortestFirst.length - at));
+    const text = bytes <= share ? included[index]!.diff : cutToBytes(included[index]!.diff, share);
+    shown.set(index, text);
+    room = Math.max(0, room - utf8ByteLength(text));
+  });
+
+  const parts = included.map(({ heading }, index) => `${heading}${shown.get(index) ?? ""}`);
+  const assembled = `${window}\n\n<workspace>\n${workspace}\n</workspace>\n\n<changes>\n${parts.join("\n\n")}\n</changes>`;
+  return utf8ByteLength(assembled) <= TEXT_TASK_INPUT_MAX_BYTES
+    ? assembled
+    : cutToBytes(assembled, TEXT_TASK_INPUT_MAX_BYTES);
 }
 
 /** What was written, as it is kept: the briefing without the pages it was written from, which its reader's own access gives. */
@@ -314,6 +342,8 @@ async function briefingOf(env: Env, input: PageBriefingAsked, asking: "reader" |
   const { changes, standing } = await pages.briefingChanges({ requestId: crypto.randomUUID(), ...stretch,
     principal: { kind: "user", id: machine.ownerUserId }, allowedPageIds: readablePageIds });
   if (changes.length === 0) return { read: { state: "none" }, again: null };
+  const taskInput = pageBriefingInput(changes, standing,
+    { from: input.from, to: input.to, now, offsetMinutes: input.offsetMinutes });
   const sourceHash = await briefingSourceHash(stretch, changes, restrictedReadablePageIds);
   const { started } = await pages.startBriefing({ requestId: crypto.randomUUID(), ...stretch, sourceHash,
     source: changes.map((change) => ({ pageId: change.pageId, title: change.path.at(-1) ?? "", at: change.at })),
@@ -321,8 +351,7 @@ async function briefingOf(env: Env, input: PageBriefingAsked, asking: "reader" |
   // Not begun: someone else began it this moment, or its writer failed again and again and it is left for a while.
   if (!started) return { read: shown("waiting", kept.briefing ? "unwritten" : "writing"), again: now + BRIEFING_RETRY_AFTER_MS };
   await issueTextTask(env, machine, { requestId: `page-briefing:${input.spaceId}:${sourceHash}:${crypto.randomUUID()}`,
-    instruction: PAGE_BRIEFING_INSTRUCTION, input: pageBriefingInput(changes, standing,
-      { from: input.from, to: input.to, now, offsetMinutes: input.offsetMinutes }) });
+    instruction: PAGE_BRIEFING_INSTRUCTION, input: taskInput });
   return { read: shown("writing", "writing"), again: now + BRIEFING_STALE_MS };
 }
 

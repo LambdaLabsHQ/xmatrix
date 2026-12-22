@@ -55,8 +55,7 @@
   @apply app-liquid-material-recipe;
 }
 
-:is(.xmatrix-app, .site-canvas) .app-liquid-glass-surface.app-liquid-glass-surface,
-.xmatrix-app :is(.app-agent-work-action-menu):not(.message-image-attachment) {
+:is(.xmatrix-app, .site-canvas) .app-liquid-glass-surface.app-liquid-glass-surface {
   position: relative !important;
   isolation: isolate !important;
   overflow: hidden;
@@ -83,11 +82,7 @@
 
 /* On-slab glass and sidebar channel rows stay off nested backdrop-filter. */
 :is(.xmatrix-app, .site-canvas) .app-liquid-glass-surface.app-liquid-glass-surface.app-liquid-glass-fill.app-glass-on-slab,
-html[data-app-theme] .xmatrix-app.xmatrix-app .app-sidebar.app-sidebar .app-channel-row:is(.app-liquid-glass-fill, .app-channel-row-active, :focus-within) {
+html[data-app-theme] .xmatrix-app.xmatrix-app .app-sidebar.app-sidebar .app-channel-row:is(.app-channel-row-active, :focus-within) {
   --app-liquid-backdrop-filter: none !important;
   @apply app-no-backdrop;
-}
-
-html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app .app-sidebar.app-sidebar .app-channel-row.app-liquid-glass-fill:not(.message-image-attachment):not(.message-collapse-button):not(.bg-primary):not(.inline-flex) {
-  overflow: visible !important;
 }

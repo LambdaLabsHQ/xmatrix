@@ -262,6 +262,7 @@ import {
   MESSAGE_ROW_CLASS_NAME,
   RICH_MESSAGE_CLASS_NAME,
 } from "./row-frames";
+import { PaperPopover } from "@/components/ui/material-surfaces";
 import { LIVE_BLOCK_EDITOR_TYPOGRAPHY_CLASS } from "./document-prose-typography";
 import {
   isFastPlainSingleLineRowBody,
@@ -1429,9 +1430,9 @@ function RowBlockMeta({
             )}
             style={rebornToolbarPosition}
           >
-            <div
+            <PaperPopover
               ref={rebornToolbarRef}
-              className="app-agent-work-action-menu flex w-max items-center gap-0.5 rounded-xl border border-[color-mix(in_oklch,var(--border)_72%,var(--foreground)_28%)] bg-[color-mix(in_oklch,var(--popover)_94%,var(--foreground)_6%)]! p-1 text-popover-foreground shadow-[0_8px_22px_oklch(0_0_0/0.16)]! backdrop-filter-none!"
+              className="app-agent-work-action-menu flex w-max items-center gap-0.5 rounded-lg p-1 shadow-none! backdrop-filter-none!"
               role="toolbar"
               aria-label={`Reborn controls for ${message.author}`}
               onClick={(e) => e.stopPropagation()}
@@ -1467,7 +1468,7 @@ function RowBlockMeta({
                 />}
                 <span>{rebornSenderArmed ? "Confirm" : "Reborn"}</span>
               </button>
-            </div>
+            </PaperPopover>
           </div>
         )}
       </div>

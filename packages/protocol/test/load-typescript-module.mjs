@@ -11,7 +11,7 @@ const distRoot = path.join(packageRoot, "dist");
 const compiledBase64 = new Map();
 const relativeModulePattern = /(?<=\bfrom\s+["']|\bimport\s+["'])(\.[^"']+\.js)(?=["'])/gu;
 const relativeJsonPattern = /(?<=\bfrom\s+["']|\bimport\s+["'])(\.[^"']+\.json)(?=["'])/gu;
-const workspaceModulePattern = /(?<=\bfrom\s+["']|\bimport\s+["'])(@xmatrix\/[^"']+)(?=["'])/gu;
+const workspaceModulePattern = /(?<=\bfrom\s+["']|\bimport\s+["'])((?:@xmatrix\/|#mbt\/)[^"']+)(?=["'])/gu;
 
 function resolveBuiltDistPath(sourceUrl) {
   if (!process.env.CI) return null;

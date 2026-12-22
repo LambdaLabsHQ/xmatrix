@@ -1,10 +1,12 @@
 /**
  * Unified block identity, placement, and incremental diff frames shared by
- * Channel and Page containers (Phase 0 of storage unification).
+ * Channel and Page containers (Phase 0 of storage unification; backed by `#mbt/cbor_crypto`).
  *
  * All diff frame types introduced here are additive: older clients and runtimes
  * ignore unrecognized server frame types.
  */
+import { parseUnifiedBlockDiffFrameJson } from "#mbt/cbor_crypto";
+import { encodeMbtSentinelJson, unshieldLoneSurrogatesInValue } from "./plain-record.js";
 
 /**
  * Hard ceiling on simultaneous non-home cross-container placements for a single
@@ -124,172 +126,102 @@ export type UnifiedBlockDiffFrame =
   | BlockUpdatedDiffFrame
   | BlockConflictDiffFrame;
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isBoundedString(value: unknown, maxLen: number): value is string {
-  return typeof value === "string" && value.length > 0 && value.length <= maxLen;
-}
-
-function isContainerKind(value: unknown): value is ContainerKind {
-  return value === "channel" || value === "page";
-}
-
-function isContainerBlockRole(value: unknown): value is ContainerBlockRole {
-  return value === "body" || value === "stream" || value === "pinned";
-}
-
-function isPositiveSafeInt(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
-}
-
-function isIsoTimestamp(value: unknown): value is string {
-  return isBoundedString(value, 64) && Number.isFinite(Date.parse(value));
-}
-
-function parseMovedChildren(value: unknown): readonly BlockPlacementChildDiff[] | undefined {
-  if (!Array.isArray(value) || value.length > 500) return undefined;
-  const parsed: BlockPlacementChildDiff[] = [];
-  for (const item of value) {
-    if (!isPlainRecord(item) ||
-        !isBoundedString(item.blockId, 300) ||
-        !isBoundedString(item.position, 512)) {
-      return undefined;
-    }
-    if (item.entityVersion !== undefined && !isPositiveSafeInt(item.entityVersion)) {
-      return undefined;
-    }
-    parsed.push({
-      blockId: item.blockId,
-      position: item.position,
-      ...(item.entityVersion !== undefined ? { entityVersion: item.entityVersion } : {}),
-    });
-  }
-  return parsed;
-}
-
 /**
  * Strictly decode an incremental unified block diff frame. Returns `undefined`
  * for unrecognized or malformed frames so callers fail closed cleanly.
  */
 export function parseUnifiedBlockDiffFrame(value: unknown): UnifiedBlockDiffFrame | undefined {
-  if (!isPlainRecord(value)) return undefined;
-  if (!isBoundedString(value.containerId, 300) ||
-      !isContainerKind(value.containerKind) ||
-      !isBoundedString(value.blockId, 300) ||
-      !isIsoTimestamp(value.updatedAt)) {
-    return undefined;
-  }
+  const parsed = parseUnifiedBlockDiffFrameJson(encodeMbtSentinelJson(value));
+  if (!parsed) return undefined;
 
-  if (value.type === "block_collapsed") {
-    if (typeof value.collapsed !== "boolean") return undefined;
-    if (value.summary !== undefined && !isBoundedString(value.summary, 2000)) return undefined;
-    if (value.entityVersion !== undefined && !isPositiveSafeInt(value.entityVersion)) return undefined;
+  const containerId = unshieldLoneSurrogatesInValue(parsed.containerId);
+  const containerKind = parsed.containerKind as ContainerKind;
+  const blockId = unshieldLoneSurrogatesInValue(parsed.blockId);
+  const updatedAt = unshieldLoneSurrogatesInValue(parsed.updatedAt);
+
+  if (parsed.frameType === "block_collapsed") {
     return {
       type: "block_collapsed",
-      containerId: value.containerId,
-      containerKind: value.containerKind,
-      blockId: value.blockId,
-      collapsed: value.collapsed,
-      ...(value.summary !== undefined ? { summary: value.summary } : {}),
-      ...(value.entityVersion !== undefined ? { entityVersion: value.entityVersion } : {}),
-      updatedAt: value.updatedAt,
+      containerId,
+      containerKind,
+      blockId,
+      collapsed: parsed.collapsed,
+      ...(parsed.summary !== undefined
+        ? { summary: unshieldLoneSurrogatesInValue(parsed.summary) }
+        : {}),
+      ...(parsed.hasEntityVersion ? { entityVersion: parsed.entityVersion } : {}),
+      updatedAt,
     };
   }
 
-  if (value.type === "block_placement_changed") {
-    const action = value.action;
-    if (action !== "placed" && action !== "moved" && action !== "removed" &&
-        action !== "reverted" && action !== "home_transferred") {
-      return undefined;
-    }
-    if (value.homeContainerId !== undefined && !isBoundedString(value.homeContainerId, 300)) {
-      return undefined;
-    }
-    if (value.position !== undefined && !isBoundedString(value.position, 512)) return undefined;
-    if (value.parentBlockId !== undefined &&
-        value.parentBlockId !== null &&
-        !isBoundedString(value.parentBlockId, 300)) {
-      return undefined;
-    }
-    if (value.role !== undefined && !isContainerBlockRole(value.role)) return undefined;
-    if (value.localSequence !== undefined && !isPositiveSafeInt(value.localSequence)) return undefined;
-    let movedChildren: readonly BlockPlacementChildDiff[] | undefined;
-    if (value.movedChildren !== undefined) {
-      movedChildren = parseMovedChildren(value.movedChildren);
-      if (!movedChildren) return undefined;
-    }
+  if (parsed.frameType === "block_placement_changed") {
+    const movedChildren: readonly BlockPlacementChildDiff[] | undefined = parsed.movedChildren
+      ? parsed.movedChildren.map((child) => ({
+          blockId: unshieldLoneSurrogatesInValue(child.blockId),
+          position: unshieldLoneSurrogatesInValue(child.position),
+          ...(child.hasEntityVersion ? { entityVersion: child.entityVersion } : {}),
+        }))
+      : undefined;
     return {
       type: "block_placement_changed",
-      containerId: value.containerId,
-      containerKind: value.containerKind,
-      blockId: value.blockId,
-      ...(value.homeContainerId !== undefined ? { homeContainerId: value.homeContainerId } : {}),
-      action,
-      ...(value.position !== undefined ? { position: value.position } : {}),
-      ...(value.parentBlockId !== undefined ? { parentBlockId: value.parentBlockId } : {}),
-      ...(value.role !== undefined ? { role: value.role } : {}),
-      ...(value.localSequence !== undefined ? { localSequence: value.localSequence } : {}),
+      containerId,
+      containerKind,
+      blockId,
+      ...(parsed.homeContainerId !== undefined
+        ? { homeContainerId: unshieldLoneSurrogatesInValue(parsed.homeContainerId) }
+        : {}),
+      action: parsed.action as BlockPlacementChangedDiffFrame["action"],
+      ...(parsed.position !== undefined
+        ? { position: unshieldLoneSurrogatesInValue(parsed.position) }
+        : {}),
+      ...(parsed.hasParentBlockId
+        ? {
+            parentBlockId: parsed.parentBlockId !== undefined
+              ? unshieldLoneSurrogatesInValue(parsed.parentBlockId)
+              : null,
+          }
+        : {}),
+      ...(parsed.role !== undefined ? { role: parsed.role as ContainerBlockRole } : {}),
+      ...(parsed.hasLocalSequence ? { localSequence: parsed.localSequence } : {}),
       ...(movedChildren !== undefined ? { movedChildren } : {}),
-      updatedAt: value.updatedAt,
+      updatedAt,
     };
   }
 
-  if (value.type === "block_updated") {
-    if (!isBoundedString(value.homeContainerId, 300) ||
-        !isContainerKind(value.homeContainerKind) ||
-        !isPositiveSafeInt(value.entityVersion) ||
-        value.readOnlyView !== true) {
-      return undefined;
-    }
-    if (value.contentHash !== undefined && !isBoundedString(value.contentHash, 300)) {
-      return undefined;
-    }
-    if (value.body !== undefined && (typeof value.body !== "string" || value.body.length > 262_144)) {
-      return undefined;
-    }
-    if (value.tombstone !== undefined &&
-        value.tombstone !== "recalled" &&
-        value.tombstone !== "deleted") {
-      return undefined;
-    }
+  if (parsed.frameType === "block_updated") {
     return {
       type: "block_updated",
-      containerId: value.containerId,
-      containerKind: value.containerKind,
-      blockId: value.blockId,
-      homeContainerId: value.homeContainerId,
-      homeContainerKind: value.homeContainerKind,
-      entityVersion: value.entityVersion,
-      ...(value.contentHash !== undefined ? { contentHash: value.contentHash } : {}),
-      ...(value.body !== undefined ? { body: value.body } : {}),
-      ...(value.tombstone !== undefined ? { tombstone: value.tombstone } : {}),
+      containerId,
+      containerKind,
+      blockId,
+      homeContainerId: unshieldLoneSurrogatesInValue(parsed.homeContainerId as string),
+      homeContainerKind: parsed.homeContainerKind as ContainerKind,
+      entityVersion: parsed.entityVersion,
+      ...(parsed.contentHash !== undefined
+        ? { contentHash: unshieldLoneSurrogatesInValue(parsed.contentHash) }
+        : {}),
+      ...(parsed.body !== undefined
+        ? { body: unshieldLoneSurrogatesInValue(parsed.body) }
+        : {}),
+      ...(parsed.tombstone !== undefined
+        ? { tombstone: parsed.tombstone as "recalled" | "deleted" }
+        : {}),
       readOnlyView: true,
-      updatedAt: value.updatedAt,
+      updatedAt,
     };
   }
 
-  if (value.type === "block_conflict") {
-    if (!isPositiveSafeInt(value.entityVersion) ||
-        !isPositiveSafeInt(value.baseRevision) ||
-        typeof value.hasConflict !== "boolean" ||
-        typeof value.conflictCount !== "number" ||
-        !Number.isSafeInteger(value.conflictCount) ||
-        value.conflictCount < 0) {
-      return undefined;
-    }
-    if (value.hasConflict && value.conflictCount === 0) return undefined;
+  if (parsed.frameType === "block_conflict") {
     return {
       type: "block_conflict",
-      containerId: value.containerId,
-      containerKind: value.containerKind,
-      blockId: value.blockId,
-      entityVersion: value.entityVersion,
-      baseRevision: value.baseRevision,
-      hasConflict: value.hasConflict,
-      conflictCount: value.conflictCount,
-      updatedAt: value.updatedAt,
+      containerId,
+      containerKind,
+      blockId,
+      entityVersion: parsed.entityVersion,
+      baseRevision: parsed.baseRevision,
+      hasConflict: parsed.hasConflict,
+      conflictCount: parsed.conflictCount,
+      updatedAt,
     };
   }
 

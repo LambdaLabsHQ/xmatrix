@@ -2,6 +2,7 @@ const { hash, randomUUID } = require("node:crypto");
 const fs = require("node:fs");
 const Module = require("node:module");
 const path = require("node:path");
+const { pathToFileURL } = require("node:url");
 const vm = require("node:vm");
 
 let installed = false;
@@ -102,20 +103,26 @@ function evalTypeScriptModule(
     if (fallbackRequire === null) throw new Error(`Unexpected import: ${specifier}`);
     return fallbackRequire(specifier);
   };
+  const sourceUrl = fileName && path.isAbsolute(fileName) ? pathToFileURL(fileName).href : undefined;
   if (bindings) {
-    new Function("module", "exports", "require", ...Object.keys(bindings), code)(
+    const body = sourceUrl ? `${code}\n//# sourceURL=${sourceUrl}` : code;
+    new Function("module", "exports", "require", ...Object.keys(bindings), body)(
       loaded,
       loaded.exports,
       resolveRequire,
       ...Object.values(bindings),
     );
   } else {
-    vm.runInNewContext(code, {
-      module: loaded,
-      exports: loaded.exports,
-      ...globals,
-      require: resolveRequire,
-    });
+    vm.runInNewContext(
+      code,
+      {
+        module: loaded,
+        exports: loaded.exports,
+        ...globals,
+        require: resolveRequire,
+      },
+      sourceUrl ? { filename: sourceUrl } : undefined,
+    );
   }
   return loaded.exports;
 }

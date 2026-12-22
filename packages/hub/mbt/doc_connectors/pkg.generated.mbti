@@ -1,0 +1,143 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "xmatrix/hub_mbt/doc_connectors"
+
+// Values
+pub fn admin_activity_utc_window_mbt(Double, Double) -> AdminActivityWindowResult
+
+pub fn admin_day_after_mbt(String) -> AdminDayAfterResult
+
+pub fn admin_day_number_mbt(String) -> AdminDayNumberResult
+
+pub fn build_channel_document_history_json(String, String) -> String
+
+pub fn build_oauth_diagnostic_payload_json(String, Bool, String) -> String
+
+pub fn co_writer_action_outcome_message(String, Int32, String) -> String
+
+pub fn co_writer_build_turn_prompt_json(String) -> String
+
+pub fn co_writer_evaluate_paced_allowance(Double, Double, Double, Double, Double, String, Int32, Int32) -> CoWriterAllowanceResult
+
+pub fn co_writer_is_local_image(String) -> Bool
+
+pub fn co_writer_occurrences(String, String) -> Int32
+
+pub fn co_writer_plan_begin_action(String, String, FixedArray[String], FixedArray[Int32], FixedArray[String]) -> CoWriterBeginPlan
+
+pub fn co_writer_refusal_message(Bool) -> String
+
+pub fn co_writer_replace_markdown(String, String, String) -> String
+
+pub fn co_writer_shortened(String) -> String
+
+pub fn connector_oauth_failure_metadata_json(String) -> String
+
+pub fn diagnose_google_grant_validation_json(String, Bool, String, String, String, String) -> String
+
+pub fn dingtalk_structured_json_mbt(String) -> String
+
+pub fn empty_admin_platform_totals_json() -> String
+
+pub fn find_chunk_indices_for_span(FixedArray[Int32], FixedArray[Int32], Int32, Int32) -> ChunkSpanIndices
+
+pub fn is_collaborative_editable_chunk_json(String, Bool) -> Bool
+
+pub fn locate_unique_text_span_mbt(String, String, Bool, String, Bool, String) -> UniqueTextSpanResult
+
+pub fn merge_admin_overview_partitions_json(String, Int32, Int32, Int32, String) -> String
+
+pub fn parse_dingtalk_sync_http_json(String, String, String, Double) -> String
+
+pub fn parse_modifier_line_json(String) -> String
+
+pub fn parse_repl_statement_json(String, String, Bool, Bool, String, Bool, Bool, Bool) -> String
+
+pub fn parse_repl_target_json(String, Bool) -> String
+
+pub fn plan_locate_document_anchor_json(String, String, Int32, Bool, Int32, Int32) -> String
+
+pub fn plan_range_edits_expand_step_json(String, String, String, Int32, Bool, Bool) -> String
+
+pub fn plan_range_edits_finalize_json(String, String, String, String, String) -> String
+
+pub fn plan_range_edits_prepare_json(String, String, Bool, String) -> String
+
+pub fn prepare_window_token_alignment(FixedArray[String], FixedArray[Int32], FixedArray[Int32], Int32, Bool, String, Bool, String) -> WindowTokenAlignmentPrep
+
+pub fn project_channel_document_window_json(String, String, Bool, Bool, Double, Bool, Double) -> String
+
+pub fn scan_transclusion_candidate_lines_json(String) -> String
+
+pub fn sentry_event_metadata_json(String, String) -> String
+
+pub fn sentry_exception_mechanism_str(String) -> String
+
+pub fn sentry_issue_metadata_json(String) -> String
+
+pub fn truncate_comment_quote_mbt(String) -> String
+
+pub fn with_active_users_json(String, String) -> String
+
+pub fn with_signups_json(String) -> String
+
+// Errors
+
+// Types and methods
+pub(all) struct AdminActivityWindowResult {
+  ok : Bool
+  since : String
+  before : String
+  firstDay : String
+  lastDay : String
+}
+
+pub(all) struct AdminDayAfterResult {
+  ok : Bool
+  date : String
+}
+
+pub(all) struct AdminDayNumberResult {
+  ok : Bool
+  day : Int32
+}
+
+pub(all) struct ChunkSpanIndices {
+  startIdx : Int32
+  endIdx : Int32
+}
+
+pub(all) struct CoWriterAllowanceResult {
+  allowed : Bool
+  nextAllowance : Double
+  nextReceived : Int32
+  retryAfterMs : Int32
+}
+
+pub(all) struct CoWriterBeginPlan {
+  status : String
+  blockIndex : Int32
+  message : String
+}
+
+pub(all) struct UniqueTextSpanResult {
+  ok : Bool
+  code : String
+  start : Int32
+  end : Int32
+  matchCount : Int32
+}
+
+pub(all) struct WindowTokenAlignmentPrep {
+  isEmptyToken : Bool
+  validSubslice : Bool
+  firstChunkIndex : Int32
+  lastChunkIndex : Int32
+  offsetShift : Int32
+  actualTotalChars : Int32
+  firstBlockMatches : Bool
+  lastBlockMatches : Bool
+}
+
+// Type aliases
+
+// Traits

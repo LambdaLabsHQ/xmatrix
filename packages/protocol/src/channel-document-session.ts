@@ -1,3 +1,4 @@
+import { asRecord, bool, decodeRecord, lit, nonNegInt, oneOf, opt, posInt, trimmedStr } from "./codec.js";
 import { PAGE_DOCUMENT_FRAGMENT } from "./pages.js";
 import type {
   ChannelDocumentBlockSpan,
@@ -37,13 +38,13 @@ export type ChannelDocumentYjsFlushReason =
   | "navigate"
   | "submit";
 
-const VALID_DOC_FLUSH_REASONS = new Set<ChannelDocumentYjsFlushReason>([
+const VALID_DOC_FLUSH_REASONS = [
   "pause",
   "blur",
   "shortcut",
   "navigate",
   "submit",
-]);
+] as const;
 
 export interface ChannelDocumentYjsTicketRequest {
   readonly document?: typeof CHANNEL_DOC_YJS_FRAGMENT;
@@ -148,118 +149,49 @@ export function channelDocumentSessionSocketPath(
   return windowScopeHash ? `${base}?scope=${encodeURIComponent(windowScopeHash)}` : base;
 }
 
-function parseOptionalBoundedId(raw: unknown): string | undefined | null {
-  if (raw === undefined) return undefined;
-  if (typeof raw !== "string") return null;
-  const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > 300) return null;
-  return trimmed;
-}
+const boundedId = (max = 300) => trimmedStr(max);
+const optId = opt(boundedId(300));
+const ticketLimit = (v: unknown) => {
+  const n = posInt(v);
+  return n !== undefined && n <= 200 ? n : undefined;
+};
 
 export function parseChannelDocumentYjsTicketRequest(
   value: unknown,
 ): ChannelDocumentYjsTicketRequest | undefined {
   if (value === undefined) return {};
-  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const raw = value as Record<string, unknown>;
-  if (raw.document !== undefined && raw.document !== CHANNEL_DOC_YJS_FRAGMENT) return undefined;
-  let limit: number | undefined;
-  if (raw.limit !== undefined) {
-    if (
-      typeof raw.limit !== "number"
-      || !Number.isSafeInteger(raw.limit)
-      || raw.limit < 1
-      || raw.limit > 200
-    ) {
-      return undefined;
-    }
-    limit = raw.limit;
-  }
-  const anchorBlockId = parseOptionalBoundedId(raw.anchorBlockId);
-  const focusBlockId = parseOptionalBoundedId(raw.focusBlockId);
-  const beforePosition = parseOptionalBoundedId(raw.beforePosition);
-  const beforeMessageId = parseOptionalBoundedId(raw.beforeMessageId);
-  if (
-    anchorBlockId === null
-    || focusBlockId === null
-    || beforePosition === null
-    || beforeMessageId === null
-  ) {
-    return undefined;
-  }
-  if ((anchorBlockId !== undefined) !== (focusBlockId !== undefined)) return undefined;
-  if (beforeMessageId !== undefined && beforePosition === undefined) return undefined;
-  if (anchorBlockId !== undefined && beforePosition !== undefined) return undefined;
-  return {
-    ...(raw.document !== undefined ? { document: CHANNEL_DOC_YJS_FRAGMENT } : {}),
-    ...(limit !== undefined ? { limit } : {}),
-    ...(anchorBlockId !== undefined ? { anchorBlockId, focusBlockId: focusBlockId! } : {}),
-    ...(beforePosition !== undefined ? { beforePosition } : {}),
-    ...(beforeMessageId !== undefined ? { beforeMessageId } : {}),
-  };
+  const decoded = decodeRecord(value, {
+    document: opt(lit(CHANNEL_DOC_YJS_FRAGMENT)),
+    limit: opt(ticketLimit),
+    anchorBlockId: optId,
+    focusBlockId: optId,
+    beforePosition: optId,
+    beforeMessageId: optId,
+  });
+  if (!decoded) return undefined;
+  if ((decoded.anchorBlockId !== undefined) !== (decoded.focusBlockId !== undefined)) return undefined;
+  if (decoded.beforeMessageId !== undefined && decoded.beforePosition === undefined) return undefined;
+  if (decoded.anchorBlockId !== undefined && decoded.beforePosition !== undefined) return undefined;
+  return decoded;
 }
 
 export function documentFlushId(value: unknown): string | undefined {
-  if (!value || typeof value !== "object" || !("opId" in value) || typeof value.opId !== "string") return;
-  const id = value.opId.trim();
-  return id && id.length <= 200 ? id : undefined;
+  return boundedId(200)(asRecord(value)?.opId);
 }
 
 export function parseChannelDocumentYjsFlushPayload(
   value: unknown,
 ): ChannelDocumentYjsFlushPayload | undefined {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const raw = value as Record<string, unknown>;
-  let reason: ChannelDocumentYjsFlushReason | undefined;
-  if (raw.reason !== undefined) {
-    if (
-      typeof raw.reason !== "string"
-      || !VALID_DOC_FLUSH_REASONS.has(raw.reason as ChannelDocumentYjsFlushReason)
-    ) {
-      return undefined;
-    }
-    reason = raw.reason as ChannelDocumentYjsFlushReason;
-  }
-  const opId = documentFlushId(raw);
-  if (raw.opId !== undefined && !opId) return undefined;
-  let expectedContentRevision: number | undefined;
-  if (raw.expectedContentRevision !== undefined) {
-    if (
-      typeof raw.expectedContentRevision !== "number"
-      || !Number.isSafeInteger(raw.expectedContentRevision)
-      || raw.expectedContentRevision < 0
-    ) {
-      return undefined;
-    }
-    expectedContentRevision = raw.expectedContentRevision;
-  }
-  if (
-    raw.invocationSelections !== undefined
-    && (typeof raw.invocationSelections !== "object"
-      || raw.invocationSelections === null
-      || Array.isArray(raw.invocationSelections))
-  ) {
-    return undefined;
-  }
-  let mode: "edit" | "append" | undefined;
-  if (raw.mode !== undefined) {
-    if (raw.mode !== "edit" && raw.mode !== "append") return undefined;
-    mode = raw.mode;
-  }
-  const blockId = parseOptionalBoundedId(raw.blockId);
-  if (blockId === null || (blockId && mode !== "edit")) return undefined;
-  if (raw.launch !== undefined && typeof raw.launch !== "boolean") return undefined;
-  if (raw.wait !== undefined && typeof raw.wait !== "boolean") return undefined;
-  return {
-    ...(reason ? { reason } : {}),
-    ...(mode ? { mode } : {}),
-    ...(blockId ? { blockId } : {}),
-    ...(opId ? { opId } : {}),
-    ...(expectedContentRevision !== undefined ? { expectedContentRevision } : {}),
-    ...(raw.invocationSelections !== undefined
-      ? { invocationSelections: raw.invocationSelections }
-      : {}),
-    ...(raw.launch !== undefined ? { launch: raw.launch } : {}),
-    ...(raw.wait !== undefined ? { wait: raw.wait } : {}),
-  };
+  const decoded = decodeRecord(value, {
+    reason: opt(oneOf(VALID_DOC_FLUSH_REASONS)),
+    mode: opt(oneOf(["edit", "append"] as const)),
+    blockId: optId,
+    opId: opt(boundedId(200)),
+    expectedContentRevision: opt(nonNegInt),
+    invocationSelections: opt(asRecord),
+    launch: opt(bool),
+    wait: opt(bool),
+  });
+  if (!decoded || (decoded.blockId && decoded.mode !== "edit")) return undefined;
+  return decoded;
 }

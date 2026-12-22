@@ -2,6 +2,7 @@
 
 import { listenForOverlayDismissal } from "./use-overlay-dismiss";
 import { createContext, Fragment, memo, use, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { PaperPopover } from "@/components/ui/material-surfaces";
 import type {
   AutoLaunchMention,
   ConnectorInvocation,
@@ -531,16 +532,19 @@ export function MentionReadChip({ target, text, token }: {
         </span>
       </button>
       {receiptOpen && (
-        <span
-          role="dialog" aria-label={`Read receipt for ${label}`} data-testid="mention-read-receipt"
-          className="app-mention-chip-receipt-popover absolute left-0 top-[calc(100%+0.35rem)] z-20 flex min-w-[9.5rem] items-center justify-between gap-3 px-[0.55rem] py-[0.45rem] border border-border rounded-[0.45rem] bg-popover text-popover-foreground shadow-[0_0.55rem_1.2rem_color-mix(in_oklab,var(--foreground)_16%,transparent)] text-[0.75rem] leading-[1.2] whitespace-nowrap"
+        <PaperPopover
+          as="span"
+          role="dialog"
+          aria-label={`Read receipt for ${label}`}
+          data-testid="mention-read-receipt"
+          className="app-mention-chip-receipt-popover absolute left-0 top-[calc(100%+0.35rem)] z-20 flex min-w-[9.5rem] items-center justify-between gap-3 px-[0.55rem] py-[0.45rem] text-[0.75rem] leading-[1.2] whitespace-nowrap"
         >
           <span className="app-mention-chip-receipt-name max-w-[8rem] overflow-hidden font-bold text-ellipsis">@{label}</span>
           {wasInterrupted && <span className={statusInkClass("attention", "font-bold")}>Interrupted current turn</span>}
           <span className="app-mention-chip-receipt-state flex-none font-extrabold text-[oklch(0.54_0.12_235)] data-[read-state=unread]:text-[oklch(0.54_0.1_82)] data-[read-state=unknown]:text-muted-foreground" data-read-state={resolution.state}>
             {stateCopy}
           </span>
-        </span>
+        </PaperPopover>
       )}
     </span>
   );

@@ -1,6 +1,7 @@
 import type { QueryResultRow } from "pg";
 
 import type { DatabaseTransaction } from "./contracts.js";
+import { queryOne, queryRequired, queryRows } from "./space-members.js";
 
 export type ChannelPrincipal = { kind: "user" | "agent"; id: string };
 
@@ -227,6 +228,12 @@ function notFound(error: ChannelCapabilityErrorAdapter): Error {
   return error({ code: "channel_not_found", status: 404, message: "Channel not found" });
 }
 
+function requiredLockClause(capability: ChannelCapability): string {
+  const lock = lockClause(CHANNEL_CAPABILITY_POLICIES[capability].lock);
+  if (!lock) throw new Error(`Channel capability ${capability} takes no Channel lock`);
+  return lock;
+}
+
 export async function requireChannelCapability(
   transaction: DatabaseTransaction,
   input: ChannelCapabilityScope & {
@@ -235,19 +242,14 @@ export async function requireChannelCapability(
   },
 ): Promise<ChannelCapabilityGrant> {
   const policy = CHANNEL_CAPABILITY_POLICIES[input.capability];
-  const rows = await transaction.query<AuthorizedChannelRow>({
-    name: `channel_capability_${input.capability}_v3`,
-    text: `SELECT c.channel_id,c.space_id,c.mode,c.metadata_json,c.version
-      FROM data.channels c
+  const row = await queryRequired<AuthorizedChannelRow>(transaction, `channel_capability_${input.capability}_v3`,
+    `SELECT c.channel_id,c.space_id,c.mode,c.metadata_json,c.version FROM data.channels c
       WHERE c.channel_id=$1 AND ($2::text IS NULL OR c.space_id=$2)
         AND ${channelCapabilityPredicate({ capability: input.capability, channelAlias: "c",
           principalKindSql: "$3", principalIdSql: "$4" })}
       LIMIT 1${lockClause(policy.lock)}`,
-    values: [input.channelId, input.spaceId ?? null, input.principal.kind, input.principal.id],
-    maxRows: 1,
-  });
-  const row = rows[0];
-  if (!row) throw notFound(input.error);
+    [input.channelId, input.spaceId ?? null, input.principal.kind, input.principal.id],
+    () => notFound(input.error));
   return { channelId: row.channel_id, spaceId: row.space_id, mode: row.mode,
     metadata: row.metadata_json, version: Number(row.version) };
 }
@@ -261,11 +263,9 @@ export async function lockChannelLifecycle(
   transaction: DatabaseTransaction,
   input: { channelId: string; capability: ChannelCapability },
 ): Promise<void> {
-  const lock = lockClause(CHANNEL_CAPABILITY_POLICIES[input.capability].lock);
-  if (!lock) throw new Error(`Channel capability ${input.capability} takes no Channel lock`);
-  await transaction.query({ name: `channel_lifecycle_lock_${input.capability}_v1`,
-    text: `SELECT 1 FROM data.channels c WHERE c.channel_id=$1${lock}`,
-    values: [input.channelId], maxRows: 1 });
+  const lock = requiredLockClause(input.capability);
+  await queryOne(transaction, `channel_lifecycle_lock_${input.capability}_v1`,
+    `SELECT 1 FROM data.channels c WHERE c.channel_id=$1${lock}`, [input.channelId]);
 }
 
 /**
@@ -278,17 +278,11 @@ export async function lockChannelLifecycles(
 ): Promise<void> {
   const unique = [...new Set(input.channelIds)].sort();
   if (unique.length === 0) return;
-  if (unique.length === 1) {
-    await lockChannelLifecycle(transaction, { channelId: unique[0]!, capability: input.capability });
-    return;
-  }
-  const lock = lockClause(CHANNEL_CAPABILITY_POLICIES[input.capability].lock);
-  if (!lock) throw new Error(`Channel capability ${input.capability} takes no Channel lock`);
-  await transaction.query({
-    name: `channel_lifecycle_lock_${input.capability}_v2`,
-    text: `SELECT 1 FROM data.channels c WHERE c.channel_id = ANY($1::text[]) ORDER BY c.channel_id${lock}`,
-    values: [unique], maxRows: unique.length,
-  });
+  if (unique.length === 1) return lockChannelLifecycle(transaction, { channelId: unique[0]!, capability: input.capability });
+  const lock = requiredLockClause(input.capability);
+  await queryRows(transaction, `channel_lifecycle_lock_${input.capability}_v2`,
+    `SELECT 1 FROM data.channels c WHERE c.channel_id = ANY($1::text[]) ORDER BY c.channel_id${lock}`,
+    [unique], unique.length);
 }
 
 export function channelCapabilityCte(input: {

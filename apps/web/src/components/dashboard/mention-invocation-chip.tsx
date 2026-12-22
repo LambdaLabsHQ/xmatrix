@@ -6,7 +6,7 @@ import {
   type Dispatch, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type SetStateAction,
 } from "react";
 import { Popover } from "@base-ui/react/popover";
-import { LiquidGlassCard } from "@/components/ui/material-surfaces";
+import { PaperPopover } from "@/components/ui/material-surfaces";
 import { statusInkClass } from "@/components/ui/status-tone";
 import { cn } from "@/lib/utils";
 import { Pencil, X, Zap } from "lucide-react";
@@ -466,7 +466,7 @@ function InvocationPopoverFrame({
     <Popover.Portal container={container}>
       <Popover.Positioner side="bottom" align="start" sideOffset={8} collisionPadding={12} className="app-invocation-positioner z-[80]">
         <Popover.Popup
-          render={<LiquidGlassCard />}
+          render={<PaperPopover />}
           className={className}
           data-tone={tone}
           onClick={(e) => e.stopPropagation()}

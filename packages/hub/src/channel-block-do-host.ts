@@ -22,6 +22,16 @@ import {
   type ChannelBlockSessionPrincipal,
 } from "./channel-block-session";
 import { concatByteChunks, DOC_UPDATE_CHUNK_SIZE_BYTES, splitBytesIntoChunks } from "./page-block-shards";
+import {
+  consumeDoTicket,
+  decodeLengthPrefixedBytes,
+  deleteByteChunks,
+  encodeLengthPrefixedBytes,
+  forEachAttachedSocket,
+  issueDoTicket,
+  loadByteChunks,
+  writeByteChunks,
+} from "./do-chunked-storage";
 import { captureServerErrorDiagnostic } from "./server-error-diagnostic";
 import {
   appendChannelMessage,
@@ -56,7 +66,6 @@ const STORAGE_STATE_KEY = "channelBlockState";
 const STORAGE_STATE_CHUNK_PREFIX = "channelBlockChunk:";
 const STORAGE_ALARM_RETRY_KEY = "channelBlockAlarmRetryCount";
 const STORAGE_INLINE_STATE_LIMIT_BYTES = 64 * 1024;
-const STORAGE_CHUNK_BATCH_LIMIT = 128;
 
 interface StoredChannelBlockStateEnvelope {
   readonly chunked?: true;
@@ -67,21 +76,15 @@ interface StoredChannelBlockStateEnvelope {
 
 function encodeChannelBlockPersistedState(state: ChannelBlockPersistedState): Uint8Array {
   const { update, ...rest } = state;
-  const metaBytes = new TextEncoder().encode(JSON.stringify(rest));
-  const out = new Uint8Array(4 + metaBytes.byteLength + update.byteLength);
-  new DataView(out.buffer).setUint32(0, metaBytes.byteLength, false);
-  out.set(metaBytes, 4);
-  out.set(update, 4 + metaBytes.byteLength);
-  return out;
+  return encodeLengthPrefixedBytes(JSON.stringify(rest), update);
 }
 
 function decodeChannelBlockPersistedState(bytes: Uint8Array): ChannelBlockPersistedState | null {
-  if (bytes.byteLength < 4) return null;
-  const metaLen = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0, false);
-  if (4 + metaLen > bytes.byteLength) return null;
+  const decoded = decodeLengthPrefixedBytes(bytes);
+  if (!decoded) return null;
   try {
-    const rest = JSON.parse(new TextDecoder().decode(bytes.subarray(4, 4 + metaLen))) as Omit<ChannelBlockPersistedState, "update">;
-    return { ...rest, update: bytes.slice(4 + metaLen) };
+    const rest = JSON.parse(decoded.headText) as Omit<ChannelBlockPersistedState, "update">;
+    return { ...rest, update: decoded.tailBytes };
   } catch {
     return null;
   }
@@ -99,14 +102,7 @@ async function saveChannelBlockPersistedState(
     const chunks = splitBytesIntoChunks(encoded, DOC_UPDATE_CHUNK_SIZE_BYTES);
     nextGen = crypto.randomUUID();
     nextCount = chunks.length;
-    const prefix = `${STORAGE_STATE_CHUNK_PREFIX}${nextGen}:`;
-    for (let i = 0; i < chunks.length; i += STORAGE_CHUNK_BATCH_LIMIT) {
-      const batch: Record<string, Uint8Array> = {};
-      for (let j = i; j < Math.min(i + STORAGE_CHUNK_BATCH_LIMIT, chunks.length); j += 1) {
-        batch[`${prefix}${j}`] = chunks[j]!;
-      }
-      await storage.put(batch);
-    }
+    await writeByteChunks(storage, STORAGE_STATE_CHUNK_PREFIX, chunks, nextGen);
     await storage.put(STORAGE_STATE_KEY, {
       chunked: true,
       chunkGen: nextGen,
@@ -116,11 +112,7 @@ async function saveChannelBlockPersistedState(
     await storage.put(STORAGE_STATE_KEY, state);
   }
   if (prevChunk.count > 0 && prevChunk.gen && prevChunk.gen !== nextGen) {
-    const oldPrefix = `${STORAGE_STATE_CHUNK_PREFIX}${prevChunk.gen}:`;
-    const keys = Array.from({ length: prevChunk.count }, (_, idx) => `${oldPrefix}${idx}`);
-    for (let i = 0; i < keys.length; i += STORAGE_CHUNK_BATCH_LIMIT) {
-      await storage.delete(keys.slice(i, i + STORAGE_CHUNK_BATCH_LIMIT));
-    }
+    await deleteByteChunks(storage, STORAGE_STATE_CHUNK_PREFIX, prevChunk.count, prevChunk.gen);
   }
   return { gen: nextGen, count: nextCount };
 }
@@ -132,18 +124,8 @@ async function loadChannelBlockPersistedState(
   if (!raw) return { state: null, chunk: { count: 0 } };
   const envelope = raw as StoredChannelBlockStateEnvelope;
   if (envelope.chunked === true && envelope.chunkGen && (envelope.chunkCount ?? 0) > 0) {
-    const prefix = `${STORAGE_STATE_CHUNK_PREFIX}${envelope.chunkGen}:`;
-    const keys = Array.from({ length: envelope.chunkCount! }, (_, idx) => `${prefix}${idx}`);
-    const chunks: Uint8Array[] = [];
-    for (let i = 0; i < keys.length; i += STORAGE_CHUNK_BATCH_LIMIT) {
-      const slice = keys.slice(i, i + STORAGE_CHUNK_BATCH_LIMIT);
-      const loaded = await storage.get<Uint8Array>(slice);
-      for (const key of slice) {
-        const chunk = loaded.get(key);
-        if (!(chunk instanceof Uint8Array)) return { state: null, chunk: { count: 0 } };
-        chunks.push(chunk);
-      }
-    }
+    const chunks = await loadByteChunks(storage, STORAGE_STATE_CHUNK_PREFIX, envelope.chunkCount!, envelope.chunkGen);
+    if (!chunks) return { state: null, chunk: { count: 0 } };
     return {
       state: decodeChannelBlockPersistedState(concatByteChunks(chunks)),
       chunk: { gen: envelope.chunkGen, count: envelope.chunkCount! },
@@ -213,9 +195,12 @@ export function buildBlockStreamCreateCommand(input: {
   };
 }
 
+function isChannelBlockAttachment(att: unknown): att is ChannelBlockSocketAttachment {
+  return Boolean(att && typeof att === "object" && (att as { kind?: unknown }).kind === "channel-block");
+}
+
 export function isChannelBlockSocket(socket: WebSocket): boolean {
-  const att = socket.deserializeAttachment() as { kind?: unknown } | null;
-  return att?.kind === "channel-block";
+  return isChannelBlockAttachment(socket.deserializeAttachment());
 }
 
 export class ChannelBlockDoHost {
@@ -381,15 +366,7 @@ export class ChannelBlockDoHost {
   }
 
   private forEachSocket(fn: (socket: WebSocket, att: ChannelBlockSocketAttachment) => void): void {
-    for (const socket of this.ctx.getWebSockets()) {
-      const att = socket.deserializeAttachment() as ChannelBlockSocketAttachment | null;
-      if (!att || att.kind !== "channel-block") continue;
-      try {
-        fn(socket, att);
-      } catch {
-        /* socket already closed */
-      }
-    }
+    forEachAttachedSocket(this.ctx, isChannelBlockAttachment, fn);
   }
 
   private async persistIdentityIfNeeded(channelId: string, blockId: string): Promise<void> {
@@ -637,13 +614,6 @@ export class ChannelBlockDoHost {
         return Response.json({ error: "Invalid channel block ticket request" }, { status: 400 });
       }
       this.bind(body.channelId, body.blockId);
-      const now = Date.now();
-      for (const [key, ticket] of this.tickets) {
-        if (ticket.expiresAt < now) this.tickets.delete(key);
-      }
-      if (this.tickets.size >= CHANNEL_BLOCK_MAX_CONNECTIONS) {
-        return Response.json({ error: "Too many pending block co-editing connections" }, { status: 503 });
-      }
       const prefetchedHead: ChannelBlockLoadedHead | undefined =
         body.head && typeof body.head.body === "string" && typeof body.head.entityVersion === "number"
           ? {
@@ -653,14 +623,15 @@ export class ChannelBlockDoHost {
               ...(body.head.hasAttachments === true ? { hasAttachments: true } : {}),
             }
           : undefined;
-      this.tickets.set(body.ticket, {
+      if (!issueDoTicket(this.tickets, body.ticket, {
         channelId: body.channelId,
         blockId: body.blockId,
         principal: body.principal,
         canEdit: body.canEdit === true,
         ...(prefetchedHead ? { head: prefetchedHead } : {}),
-        expiresAt: now + CHANNEL_BLOCK_TICKET_TTL_MS,
-      });
+      }, CHANNEL_BLOCK_TICKET_TTL_MS, CHANNEL_BLOCK_MAX_CONNECTIONS)) {
+        return Response.json({ error: "Too many pending block co-editing connections" }, { status: 503 });
+      }
       // Overlap DO hydration and storage warm-up with the browser's ticket-response + WS-upgrade RTT.
       if (!this.session?.loaded) {
         const prewarmTask = (async () => {
@@ -1121,10 +1092,8 @@ export class ChannelBlockDoHost {
     if (request.headers.get("Upgrade") !== "websocket") {
       return new Response("Expected WebSocket", { status: 426 });
     }
-    const ticketValue = request.headers.get("x-xmatrix-channel-block-ticket") ?? "";
-    const ticket = this.tickets.get(ticketValue);
-    this.tickets.delete(ticketValue);
-    if (!ticket || ticket.expiresAt < Date.now()) {
+    const ticket = consumeDoTicket(this.tickets, request.headers.get("x-xmatrix-channel-block-ticket") ?? "");
+    if (!ticket) {
       return new Response("Invalid channel block ticket", { status: 401 });
     }
     if (this.ctx.getWebSockets().length >= CHANNEL_BLOCK_MAX_CONNECTIONS) {

@@ -1,3 +1,7 @@
+import {
+  computeLiveOverlayFields,
+  computeSerializeAgentFields,
+} from "#mbt/runtime_policies";
 import { ChannelPresenceConflict, decodeChannelSnapshot, encodeChannelSnapshot, emptyChannelPresence, presenceInstanceId, reduceChannelPresence, withRegistrationQuota, type AgentInstancePresence, type LiveChannel } from "@xmatrix/protocol";
 import type {
   LlmUsage,
@@ -44,7 +48,6 @@ export function overlayAgentPresenceOnChannel(
     session: Readonly<AgentInstanceLivePresenceSession>;
     status?: SerializedAgentInstance["status"];
     offlineReason?: SerializedAgentInstance["offlineReason"];
-
   },
 ): SerializedChannel {
   return encodeChannelSnapshot(overlayAgentPresenceSnapshot(decodeChannelSnapshot(channel), input));
@@ -76,18 +79,35 @@ function overlayBoundInstance(channel: LiveChannel,
     console.warn("[presence] unbound_live_instance", channel.id, id);
     return channel;
   }
-  const channelInstanceId = session.run.channelInstanceId || existing.channelInstanceId;
-  if (!channelInstanceId) throw new ChannelPresenceConflict(channel.id);
-  const now = new Date().toISOString();
+  const fields = computeLiveOverlayFields({
+    sessionChannelInstanceId: session.run.channelInstanceId,
+    existingChannelInstanceId: existing.channelInstanceId,
+    existingAgentName: existing.agentName,
+    sessionAgentName: session.principal.agentName,
+    existingLabel: existing.label,
+    existingConnectedAt: existing.connectedAt,
+    sessionConnectedAt: session.connectedAt,
+    sessionLastSeenAt: session.lastSeenAt,
+    nowIso: new Date().toISOString(),
+    inputStatus: input.status,
+    runInstanceStatus: session.run.instanceStatus,
+    inputOfflineReason: input.offlineReason,
+  });
+  if (!fields.ok) throw new ChannelPresenceConflict(channel.id);
   const reported = sanitizeAgentInstancePresentation(session.presentation) || {};
-  const status = input.status || session.run.instanceStatus || "online";
   const next: AgentInstancePresence = {
-    ...existing, ...reported, id, channelId: channel.id, channelInstanceId,
-    agentName: existing?.agentName || session.principal.agentName || "Agent",
-    label: existing?.label || `${session.principal.agentName || "agent"}:${channelInstanceId}`,
-    connectedAt: earliestIsoTimestamp(existing?.connectedAt, session.connectedAt, now),
-    lastSeenAt: session.lastSeenAt || now, status, rest: undefined,
-    offlineReason: status === "offline" ? input.offlineReason : undefined,
+    ...existing,
+    ...reported,
+    id,
+    channelId: channel.id,
+    channelInstanceId: fields.channelInstanceId,
+    agentName: fields.agentName,
+    label: fields.label,
+    connectedAt: fields.connectedAt,
+    lastSeenAt: fields.lastSeenAt,
+    status: fields.status as SerializedAgentInstance["status"],
+    rest: undefined,
+    offlineReason: fields.offlineReason as SerializedAgentInstance["offlineReason"],
     usage: withRegistrationQuota(reported.usage, existing?.usage),
     ...(session.run.machineId ? { machineId: session.run.machineId } : {}),
     ...(session.run.hostId ? { hostId: session.run.hostId } : {}),
@@ -96,19 +116,6 @@ function overlayBoundInstance(channel: LiveChannel,
   };
   presence = reduceChannelPresence(presence, { type: "upsert", source: "live", authoritative: true, instance: next });
   return { ...channel, presence };
-}
-
-function earliestIsoTimestamp(...values: Array<string | undefined>): string {
-  let earliest: string | undefined;
-  let earliestMs = Number.POSITIVE_INFINITY;
-  for (const value of values) {
-    if (!value) continue;
-    const ms = Date.parse(value);
-    if (!Number.isFinite(ms) || ms >= earliestMs) continue;
-    earliestMs = ms;
-    earliest = value;
-  }
-  return earliest || values.find((value): value is string => Boolean(value)) || new Date().toISOString();
 }
 
 export function serializeAgentFromSession(
@@ -144,8 +151,6 @@ export function agentPresenceCard(
   } = {},
 ): Extract<HumanServerMessage, { type: "enhanced_presence" }> {
   const status = input.status ?? session.run.instanceStatus;
-  // Carry the Agent's account windows, not just this Instance's last read, so
-  // the Human UI patches every Channel showing the Agent with the same meters.
   const usage = withRegistrationQuota(session.presentation?.usage, input.registrationQuota);
   const { usage: _instanceUsage, ...presentation } = session.presentation ?? {};
   return {
@@ -177,15 +182,21 @@ export function serializeAgentFromLivePresence(
   } = {},
 ): SerializedAgent {
   const presentation = sanitizeAgentInstancePresentation(input.presentation ?? session.presentation);
-  const status = input.status ?? session.run.instanceStatus;
-  const offline = status === "offline" && input.offlineReason
-    ? { offlineReason: input.offlineReason }
+  const fields = computeSerializeAgentFields({
+    agentName: session.principal.agentName,
+    sessionChannelInstanceId: session.run.channelInstanceId,
+    inputStatus: input.status,
+    runInstanceStatus: session.run.instanceStatus,
+    inputOfflineReason: input.offlineReason,
+  });
+  const status = fields.status as SerializedAgentInstance["status"];
+  const offline = fields.offlineReason
+    ? { offlineReason: fields.offlineReason as SerializedAgentInstance["offlineReason"] }
     : {};
-  const channelInstanceId = session.run.channelInstanceId || "1";
   return {
     id: session.principal.agentId,
     instanceId: session.run.instanceId,
-    channelInstanceId,
+    channelInstanceId: fields.channelInstanceId,
     userId: session.principal.ownerUserId,
     name: session.principal.agentName,
     type: "agent",
@@ -200,9 +211,9 @@ export function serializeAgentFromLivePresence(
     instances: [{
       ...presentation,
       id: session.run.instanceId,
-      channelInstanceId,
+      channelInstanceId: fields.channelInstanceId,
       channelId: session.run.channelId,
-      label: `${session.principal.agentName || "agent"}:${channelInstanceId}`,
+      label: fields.label,
       status,
       ...offline,
       connectedAt: session.connectedAt,

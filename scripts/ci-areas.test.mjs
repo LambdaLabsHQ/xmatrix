@@ -224,6 +224,7 @@ test("new script tests always select Node checks and enter the discovered test p
 test("Hub deploy gate changes run both contract checks and the required Hub suite", () => {
   for (const file of [
     ".github/workflows/server-release.yml",
+    "scripts/check-hub-db-write-ports.mjs",
     "scripts/hub-deploy-source-guard.mjs",
     "scripts/hub-deploy-source-guard.test.mjs",
     "scripts/hub-postdeploy-smoke.mjs",

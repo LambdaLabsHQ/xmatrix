@@ -1,7 +1,14 @@
 import {
+  parseReusableInstanceRowJson,
+  selectReusableChannelInstanceCandidate,
+  stripRepoPrefix,
+} from "#mbt/db_core";
+import {
   TERMINAL_RUN_STATUS_SQL,
   canonicalRegistrationHarness,
+  encodeMbtSentinelJson,
   repoSummonReference,
+  unshieldLoneSurrogatesInValue,
   type AutoLaunchTags,
   type LaunchReusePolicy,
 } from "@xmatrix/protocol";
@@ -164,39 +171,11 @@ WHERE i.channel_id = $1
 ORDER BY i.updated_at DESC, i.channel_instance_id DESC
 LIMIT 64`;
 
-function recordOf(value: unknown): Record<string, unknown> | undefined {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
-}
-
-function firstNonEmptyString(...values: unknown[]): string | null {
-  for (const value of values) {
-    if (typeof value === "string") {
-      const trimmed = value.trim();
-      if (trimmed.length > 0) return trimmed;
-    }
-  }
-  return null;
-}
-
-function stringArray(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  const items: string[] = [];
-  for (const item of value) {
-    if (typeof item === "string") {
-      const trimmed = item.trim();
-      if (trimmed.length > 0) items.push(trimmed);
-    }
-  }
-  return items;
-}
-
-function normalizedRepo(value: string | null | undefined): string | null {
-  if (!value) return null;
-  const raw = value.startsWith("repo:") ? value.slice("repo:".length) : value;
+function normalizedRepo(value: string | null | undefined): string | undefined {
+  if (!value) return undefined;
+  const raw = stripRepoPrefix(value);
   const ref = repoSummonReference(raw) ?? raw.trim();
-  return ref ? ref.toLowerCase() : null;
+  return ref ? ref.toLowerCase() : undefined;
 }
 
 function canonicalHarnessOrLower(raw: string | null | undefined): string | undefined {
@@ -211,88 +190,9 @@ function canonicalHarnessOrLower(raw: string | null | undefined): string | undef
 
 /** Parses one SQL row from {@link REUSABLE_CHANNEL_INSTANCES_SQL} into a typed candidate. */
 export function parseReusableInstanceRow(raw: Record<string, unknown>): ReusableInstanceCandidateRow | null {
-  const instanceId = firstNonEmptyString(raw.instance_id);
-  const runId = firstNonEmptyString(raw.run_id);
-  const ownerUserId = firstNonEmptyString(raw.owner_user_id);
-  if (!instanceId || !runId || !ownerUserId) return null;
-  const presentation = recordOf(raw.presentation_json);
-  const metadata = recordOf(raw.metadata_json);
-  const launchConditions = recordOf(metadata?.launchConditions);
-  const routingDecision = recordOf(metadata?.routingDecision);
-  const routingParameters = recordOf(routingDecision?.parameters);
-  const routingSelections = recordOf(routingParameters?.selections);
-  const requested = recordOf(raw.requested_json);
-  const requestedWorkspaces = stringArray(requested?.workspaces);
-  const requestedModels = stringArray(requested?.models);
-  const checkedOutRepos = stringArray(metadata?.checkedOutRepos);
-  const harness = firstNonEmptyString(raw.harness, metadata?.harness);
-  const agentName = firstNonEmptyString(raw.display_name, metadata?.agentName, harness) ?? instanceId;
-  const machineId = firstNonEmptyString(raw.machine_id, raw.workspace_machine_id);
-  const repo = firstNonEmptyString(
-    presentation?.repository,
-    presentation?.repo,
-    metadata?.remoteRepo,
-    metadata?.checkoutRepo,
-    checkedOutRepos[checkedOutRepos.length - 1],
-    metadata?.repo,
-    launchConditions?.repo,
-    requested?.repo,
-    typeof requested?.workspaceReference === "string" && requested.workspaceReference.startsWith("repo:")
-      ? requested.workspaceReference
-      : undefined,
-    requestedWorkspaces.find(entry => entry.startsWith("repo:")),
-  );
-  const model = firstNonEmptyString(
-    presentation?.model,
-    metadata?.wakeRuntimeModel,
-    metadata?.preferredRuntimeModel,
-    metadata?.requestedRuntimeModel,
-    metadata?.modelResource,
-    metadata?.model,
-    launchConditions?.model,
-    requested?.model,
-    requestedModels[0],
-  );
-  const effort = firstNonEmptyString(
-    presentation?.effort,
-    metadata?.wakeRuntimeEffort,
-    routingSelections?.effort,
-    metadata?.effort,
-    launchConditions?.effort,
-    requested?.effort,
-  );
-  const channelInstanceId = Number(raw.channel_instance_id);
-  const updatedAtMs = Number(raw.updated_at_ms);
-  const lastCompletedMs = raw.last_completed_ms === null || raw.last_completed_ms === undefined
-    ? null
-    : Number(raw.last_completed_ms);
-  return {
-    instanceId,
-    runId,
-    channelInstanceId: Number.isSafeInteger(channelInstanceId) && channelInstanceId > 0 ? channelInstanceId : 1,
-    instanceStatus: String(raw.instance_status ?? "offline"),
-    restState: firstNonEmptyString(raw.rest_state),
-    updatedAtMs: Number.isFinite(updatedAtMs) ? updatedAtMs : 0,
-    ownerUserId,
-    machineId,
-    harness,
-    agentName,
-    workspaceCanonicalCwd: firstNonEmptyString(raw.workspace_canonical_cwd),
-    repo,
-    ...(checkedOutRepos.length > 0 ? { checkedOutRepos } : {}),
-    model,
-    effort,
-    bindingSpaceId: firstNonEmptyString(raw.binding_space_id),
-    grantState: firstNonEmptyString(raw.grant_state),
-    policyState: firstNonEmptyString(raw.policy_state),
-    ownerIsMember: raw.owner_is_member === true,
-    callerMayLaunch: raw.caller_may_launch === true,
-    executionFenceValid: raw.execution_fence_valid === true,
-    hasActiveExec: raw.has_active_exec === true,
-    lastCompletedMs: lastCompletedMs !== null && Number.isFinite(lastCompletedMs) ? lastCompletedMs : null,
-    isLiveEligible: raw.is_live_eligible === true,
-    isRestingEligible: raw.is_resting_eligible === true,
-  };
+  const encoded = parseReusableInstanceRowJson(encodeMbtSentinelJson(raw));
+  if (!encoded) return null;
+  return unshieldLoneSurrogatesInValue(JSON.parse(encoded) as ReusableInstanceCandidateRow);
 }
 
 /**
@@ -322,97 +222,78 @@ export function selectReusableChannelInstance(
 ): ReusableChannelInstanceMatch | undefined {
   const targetHarness = canonicalHarnessOrLower(criteria.target?.harness ?? criteria.tags?.harness);
   const requestedRepo = normalizedRepo(criteria.tags?.repo);
-  const requestedPwd = criteria.tags?.pwd?.trim();
-  const requestedModel = criteria.tags?.model?.trim().toLowerCase();
-  const requestedEffort = criteria.tags?.effort?.trim().toLowerCase();
+  const tagMachine = criteria.tags?.machine;
 
-  const ranked: Array<{
-    rank: number;
-    mode: "live" | "resting";
-    row: ReusableInstanceCandidateRow;
-  }> = [];
-
-  for (const row of rows) {
-    if (criteria.excludeInstanceIds?.has(row.instanceId)) continue;
-    // Every reusable Run must hold a current Space-scoped registration binding
-    // whose owner is still a Space member, whose caller is allowed to launch it,
-    // and whose active grant/policy and execution revision fence still match.
-    if (
-      !row.bindingSpaceId ||
-      (criteria.spaceId && row.bindingSpaceId !== criteria.spaceId) ||
-      !row.ownerIsMember ||
-      !row.callerMayLaunch ||
-      row.grantState !== "active" ||
-      row.policyState !== "enabled" ||
-      !row.executionFenceValid
-    ) {
-      continue;
-    }
-    if (criteria.target?.ownerUserId && row.ownerUserId !== criteria.target.ownerUserId) continue;
-    if (criteria.target?.machineId && row.machineId !== criteria.target.machineId) continue;
-    if (targetHarness) {
-      const rowHarness = canonicalHarnessOrLower(row.harness);
-      if (!rowHarness || rowHarness !== targetHarness) continue;
-    }
-    if (criteria.tags?.machine) {
-      if (!row.machineId) continue;
-      if (criteria.machineMatches) {
-        if (!criteria.machineMatches(row.ownerUserId, row.machineId)) continue;
-      } else if (row.machineId !== criteria.tags.machine) {
-        continue;
+  const candidates = rows.map((row, index) => {
+    const machineTagMatches = !tagMachine
+      ? true
+      : row.machineId === null
+        ? false
+        : criteria.machineMatches
+          ? criteria.machineMatches(row.ownerUserId, row.machineId)
+          : row.machineId === tagMachine;
+    const restingMachineOnline = !criteria.restingMachineOnline
+      ? true
+      : row.machineId !== null && criteria.restingMachineOnline(row.ownerUserId, row.machineId);
+    const checkedOut: string[] = [];
+    if (requestedRepo && row.checkedOutRepos) {
+      for (const entry of row.checkedOutRepos) {
+        const norm = normalizedRepo(entry);
+        if (norm) checkedOut.push(norm);
       }
     }
-    if (requestedRepo) {
-      const matchesPrimary = normalizedRepo(row.repo) === requestedRepo;
-      const matchesCheckedOut = row.checkedOutRepos?.some(entry => normalizedRepo(entry) === requestedRepo) ?? false;
-      if (!matchesPrimary && !matchesCheckedOut) continue;
-    }
-    if (requestedPwd) {
-      if (!row.workspaceCanonicalCwd || row.workspaceCanonicalCwd !== requestedPwd) continue;
-    }
-    if (requestedModel) {
-      if (!row.model || row.model.trim().toLowerCase() !== requestedModel) continue;
-    }
-    if (requestedEffort) {
-      if (!row.effort || row.effort.trim().toLowerCase() !== requestedEffort) continue;
-    }
-
-    const isLiveIdle = row.isLiveEligible &&
-      (row.instanceStatus === "online" || row.instanceStatus === "idle") &&
-      !row.hasActiveExec;
-    const isResting = row.isRestingEligible && (
-      !criteria.restingMachineOnline
-      || (row.machineId !== null && criteria.restingMachineOnline(row.ownerUserId, row.machineId))
-    );
-    const isLiveBusy = row.isLiveEligible && !isLiveIdle;
-
-    if (isLiveIdle) {
-      ranked.push({ rank: 0, mode: "live", row });
-    } else if (isResting) {
-      ranked.push({ rank: 1, mode: "resting", row });
-    } else if (criteria.policy === "any" && isLiveBusy) {
-      ranked.push({ rank: 2, mode: "live", row });
-    }
-  }
-
-  if (ranked.length === 0) return undefined;
-  ranked.sort((a, b) => {
-    if (a.rank !== b.rank) return a.rank - b.rank;
-    const aDone = a.row.lastCompletedMs ?? -1;
-    const bDone = b.row.lastCompletedMs ?? -1;
-    if (aDone !== bDone) return bDone - aDone;
-    if (a.row.updatedAtMs !== b.row.updatedAtMs) return b.row.updatedAtMs - a.row.updatedAtMs;
-    return b.row.channelInstanceId - a.row.channelInstanceId;
+    return {
+      index,
+      excluded: Boolean(criteria.excludeInstanceIds?.has(row.instanceId)),
+      binding_space_id: row.bindingSpaceId ?? undefined,
+      owner_is_member: row.ownerIsMember,
+      caller_may_launch: row.callerMayLaunch,
+      grant_state: row.grantState ?? undefined,
+      policy_state: row.policyState ?? undefined,
+      execution_fence_valid: row.executionFenceValid,
+      owner_user_id: row.ownerUserId,
+      machine_id: row.machineId ?? undefined,
+      canonical_harness: canonicalHarnessOrLower(row.harness),
+      machine_tag_matches: machineTagMatches,
+      normalized_repo: requestedRepo ? normalizedRepo(row.repo) : undefined,
+      normalized_checked_out_repos: checkedOut,
+      workspace_canonical_cwd: row.workspaceCanonicalCwd ?? undefined,
+      model: row.model ?? undefined,
+      effort: row.effort ?? undefined,
+      instance_status: row.instanceStatus,
+      has_active_exec: row.hasActiveExec,
+      is_live_eligible: row.isLiveEligible,
+      is_resting_eligible: row.isRestingEligible,
+      resting_machine_online: restingMachineOnline,
+      has_last_completed_ms: row.lastCompletedMs !== null,
+      last_completed_ms: row.lastCompletedMs ?? -1,
+      updated_at_ms: row.updatedAtMs,
+      channel_instance_id: row.channelInstanceId,
+    };
   });
 
-  const best = ranked[0]!;
+  const selection = selectReusableChannelInstanceCandidate(
+    candidates,
+    criteria.policy === "any",
+    criteria.spaceId,
+    criteria.target?.ownerUserId,
+    criteria.target?.machineId,
+    targetHarness,
+    Boolean(tagMachine),
+    requestedRepo,
+    criteria.tags?.pwd,
+    criteria.tags?.model,
+    criteria.tags?.effort,
+  );
+  if (!selection.found) return undefined;
+  const best = rows[selection.selected_index]!;
   return {
-    mode: best.mode,
-    instanceId: best.row.instanceId,
-    runId: best.row.runId,
-    ownerUserId: best.row.ownerUserId,
-    harness: best.row.harness,
-    agentName: best.row.agentName,
-    channelInstanceId: best.row.channelInstanceId,
+    mode: selection.mode === "resting" ? "resting" : "live",
+    instanceId: best.instanceId,
+    runId: best.runId,
+    ownerUserId: best.ownerUserId,
+    harness: best.harness,
+    agentName: best.agentName,
+    channelInstanceId: best.channelInstanceId,
   };
 }

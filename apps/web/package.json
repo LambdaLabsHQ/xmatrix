@@ -3,6 +3,20 @@
   "version": "1.0.0",
   "private": true,
   "license": "FSL-1.1-ALv2",
+  "imports": {
+    "#mbt/dashboard_models": {
+      "types": "./src/generated/dashboard_models.d.ts",
+      "default": "./src/generated/dashboard_models.js"
+    },
+    "#mbt/lib_core": {
+      "types": "./src/generated/lib_core.d.ts",
+      "default": "./src/generated/lib_core.js"
+    },
+    "#mbt/ui_models": {
+      "types": "./src/generated/ui_models.d.ts",
+      "default": "./src/generated/ui_models.js"
+    }
+  },
   "scripts": {
     "dev": "node scripts/dev.mjs",
     "dev:local": "pnpm dev -p 3001",

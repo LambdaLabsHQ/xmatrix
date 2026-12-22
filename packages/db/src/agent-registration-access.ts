@@ -56,24 +56,41 @@ export async function requireRegistrationAdmission(tx: DatabaseTransaction, inpu
 }
 
 
-/** The Hub must bind actorUserId to its authenticated human principal. Agent Runs
- * have no implicit capability to call these permission mutation methods. */
+async function recordAccessChange(
+  tx: DatabaseTransaction, key: SpaceAgentRegistrationKey, authority: "owner" | "space",
+  revision: number, actorUserId: string, commandId: string, requestDigest: string,
+): Promise<void> {
+  await tx.query({
+    name: "registration_access_change_record_v1",
+    text: `INSERT INTO data.registration_access_changes
+      (space_id,owner_user_id,machine_id,harness,authority,revision,actor_user_id,command_id,request_digest,reconcile_state,created_at)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'pending',clock_timestamp())`,
+    values: [...registrationKeyValues(key), authority, revision, actorUserId, commandId, requestDigest], maxRows: 0,
+  });
+  await completeRegistrationAccessChanges(tx, { key });
+}
+
+function validateAccessCommandInput(placement: DatabasePlacementContext, input: {
+  key: SpaceAgentRegistrationKey; actorUserId: string; commandId: string; expectedRevision: number;
+}): SpaceAgentRegistrationKey {
+  const key = parseSpaceAgentRegistrationKey(input.key);
+  if (key.spaceId !== placement.spaceId) throw new RegistrationAccessError("registration_not_found", 404);
+  if (!input.actorUserId || input.actorUserId.length > 300 || !input.commandId || input.commandId.length > 200 ||
+      !Number.isSafeInteger(input.expectedRevision) || input.expectedRevision < 1) {
+    throw new RegistrationAccessError("invalid_access_command", 400);
+  }
+  return key;
+}
+
 export class PostgresRegistrationAccessRepository {
   constructor(private readonly database: AuthorityDatabase, private readonly placement: DatabasePlacementContext) {
     if (database.cacheMode !== "disabled") throw new RegistrationAccessError("cached_authority_forbidden", 500);
   }
 
-  /** The owner's grant of a registration to this Space. A Space has no pause:
-   * its owner/admins remove an agent (revoke) and its owner adds it back. */
   async change(input: { key: SpaceAgentRegistrationKey; actorUserId: string; commandId: string;
     expectedRevision: number; state: "active" | "revoked"; limits: RegistrationResourceLimits }) {
-    const key = parseSpaceAgentRegistrationKey(input.key);
-    if (key.spaceId !== this.placement.spaceId) throw new RegistrationAccessError("registration_not_found", 404);
+    const key = validateAccessCommandInput(this.placement, input);
     const limits = parseRegistrationResourceLimits(input.limits);
-    if (!input.actorUserId || input.actorUserId.length > 300 || !input.commandId || input.commandId.length > 200 ||
-        !Number.isSafeInteger(input.expectedRevision) || input.expectedRevision < 1) {
-      throw new RegistrationAccessError("invalid_access_command", 400);
-    }
     parseRegistrationOwnerGrant({ revision: input.expectedRevision, executionRevision: input.expectedRevision,
       state: input.state, limits });
     // `authority` stays in the digest so a replay recorded before Space pause
@@ -134,12 +151,7 @@ export async function writeRegistrationOwnerGrant(tx: DatabaseTransaction, key: 
     SET grant_state=$5,grant_revision=$6,grant_limits=$7::jsonb,policy_limits=$7::jsonb,grant_execution_revision=$8,
       updated_at=clock_timestamp() WHERE ${REGISTRATION_KEY_SQL}`,
   values: [...registrationKeyValues(key), input.state, next, JSON.stringify(limits), grantExecutionRevision], maxRows: 0 });
-  await tx.query({ name: "registration_access_change_record_v1", text: `INSERT INTO data.registration_access_changes
-    (space_id,owner_user_id,machine_id,harness,authority,revision,actor_user_id,command_id,request_digest,reconcile_state,created_at)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'pending',clock_timestamp())`,
-  values: [...registrationKeyValues(key), "owner", next, input.actorUserId, input.commandId, input.requestDigest], maxRows: 0 });
-  // A change that affects no unsettled execution is complete as it is recorded.
-  await completeRegistrationAccessChanges(tx, { key });
+  await recordAccessChange(tx, key, "owner", next, input.actorUserId, input.commandId, input.requestDigest);
   return next;
 }
 
@@ -153,17 +165,11 @@ async function replayed(tx: DatabaseTransaction, actorUserId: string, commandId:
   return { revision: Number(prior[0].revision), reused: true };
 }
 
-/** The Agent's owner or a Space owner/admin disables or enables it in this Space. Disabling
- * advances the Space's execution revision, so the Channel coordinators stop
- * its running work here; enabling admits new work only. */
 export async function changeSpaceState(database: AuthorityDatabase, placement: DatabasePlacementContext, input: {
   key: SpaceAgentRegistrationKey; actorUserId: string; commandId: string; expectedRevision: number;
   state: "enabled" | "disabled" }) {
-  const key = parseSpaceAgentRegistrationKey(input.key);
-  if (key.spaceId !== placement.spaceId) throw new RegistrationAccessError("registration_not_found", 404);
-  if (!input.actorUserId || input.actorUserId.length > 300 || !input.commandId || input.commandId.length > 200 ||
-      !Number.isSafeInteger(input.expectedRevision) || input.expectedRevision < 1 ||
-      (input.state !== "enabled" && input.state !== "disabled")) throw new RegistrationAccessError("invalid_access_command", 400);
+  const key = validateAccessCommandInput(placement, input);
+  if (input.state !== "enabled" && input.state !== "disabled") throw new RegistrationAccessError("invalid_access_command", 400);
   const hash = await sha256Hex(JSON.stringify({ key, authority: "space-state",
     expectedRevision: input.expectedRevision, state: input.state }));
   return database.transaction({ requestId: input.commandId, operation: "registration.space-state.change", placement }, async tx => {
@@ -189,11 +195,7 @@ export async function changeSpaceState(database: AuthorityDatabase, placement: D
       SET policy_state=CASE WHEN $5 THEN ${SPACE_DISABLED_SQL} ELSE 'enabled' END,policy_revision=$6,
         policy_execution_revision=$7,updated_at=clock_timestamp() WHERE ${REGISTRATION_KEY_SQL}`,
     values: [...registrationKeyValues(key), input.state === "disabled", next, executionRevision], maxRows: 0 });
-    await tx.query({ name: "registration_access_change_record_v1", text: `INSERT INTO data.registration_access_changes
-      (space_id,owner_user_id,machine_id,harness,authority,revision,actor_user_id,command_id,request_digest,reconcile_state,created_at)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'pending',clock_timestamp())`,
-    values: [...registrationKeyValues(key), "space", next, input.actorUserId, input.commandId, hash], maxRows: 0 });
-    await completeRegistrationAccessChanges(tx, { key });
+    await recordAccessChange(tx, key, "space", next, input.actorUserId, input.commandId, hash);
     return { revision: next, reused: false };
   });
 }

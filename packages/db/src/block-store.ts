@@ -1,3 +1,4 @@
+import { defaultBlockRevisionRetentionPolicy } from "#mbt/db_core";
 import type {
   BlockRevisionKind,
   ContainerBlockEventKind,
@@ -84,14 +85,16 @@ export interface BlockRevisionRetentionPolicy {
   maxFactBlockRevisions: number;
 }
 
+const _defaultRetention = defaultBlockRevisionRetentionPolicy();
+
 /** @dormant Staged Phase 0 default retention policy for Phase 2 writers. */
 export const DEFAULT_BLOCK_REVISION_RETENTION_POLICY: Readonly<BlockRevisionRetentionPolicy> =
   Object.freeze({
-    skipWorkActivityUpdates: true,
-    copyOnFirstEdit: true,
-    coalesceSameExecution: true,
-    coalesceWindowSeconds: 60,
-    maxFactBlockRevisions: 50,
+    skipWorkActivityUpdates: _defaultRetention.skip_work_activity_updates as true,
+    copyOnFirstEdit: _defaultRetention.copy_on_first_edit as true,
+    coalesceSameExecution: _defaultRetention.coalesce_same_execution as true,
+    coalesceWindowSeconds: _defaultRetention.coalesce_window_seconds,
+    maxFactBlockRevisions: _defaultRetention.max_fact_block_revisions,
   });
 
 /** @dormant Staged Phase 0 unified block storage boundary type. */

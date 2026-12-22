@@ -1,0 +1,146 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "xmatrix/protocol_mbt/voice_harness"
+
+// Values
+pub fn compare_harness_versions(String, String) -> Int32?
+
+pub fn daemon_offline_refusal_json(String) -> String
+
+pub fn decide_voice_block_placement_core(Bool, String, Int32, Double, String?, Bool, String?, Double, Double) -> MbtVoiceBlockPlacementDecision
+
+pub fn derive_voice_block_summary_core(FixedArray[String], FixedArray[String], Bool, Int32, Bool, Double, Int32) -> String
+
+pub fn format_voice_duration(Double) -> String
+
+pub fn harness_action_available_core(Bool, Bool, Bool, Bool, Bool, Bool, String, Bool, String, Bool, String) -> Bool
+
+pub fn harness_command_label_core(String, FixedArray[String]) -> String
+
+pub fn harness_command_line_core(String, FixedArray[String]) -> String
+
+pub fn harness_display_version(String) -> String
+
+pub fn harness_item_observed_at_core(String, String?) -> Double
+
+pub fn harness_output_tail(String) -> String
+
+pub fn harness_sign_in_request_notice_core(String, String?, String, String?) -> MbtSignInRequestNotice
+
+pub fn harness_signed_out_notice_of_json(String) -> String?
+
+pub fn harness_signed_out_sentence_core(String, String?) -> String
+
+pub fn harness_too_old_core(String, String, String) -> MbtHarnessTooOld?
+
+pub fn harness_too_old_sentence_core(String, String, String, String?) -> String
+
+pub fn is_codex_voice_name(String) -> Bool
+
+pub fn is_codex_voice_request_id(String) -> Bool
+
+pub fn is_codex_voice_session_id(String) -> Bool
+
+pub fn is_launch_hint_rejection_core(String) -> Bool
+
+pub fn is_mention_only_rejection_core(String) -> Bool
+
+pub fn is_voice_handoff_id(String) -> Bool
+
+pub fn is_voice_transcript_block_json(Bool, String, String) -> Bool
+
+pub fn launch_refusal_json(String, String?, String) -> String
+
+pub fn launch_rejection_notice_of_core(String?, Bool, String?, String?, String?, String?) -> MbtLaunchRejectionNotice?
+
+pub fn machine_offline_notice_of_json(String) -> String?
+
+pub fn normalize_voice_block_metadata_json(String) -> String?
+
+pub fn parameter_failure_code_from_decision_record_json(String) -> String?
+
+pub fn parse_codex_voice_preference_json(String) -> MbtJsonParseResult
+
+pub fn parse_codex_voice_request_json(String) -> MbtJsonParseResult
+
+pub fn parse_codex_voice_result_json(String, Bool, String, String) -> MbtJsonParseResult
+
+pub fn parse_decision_answer_failure_json(String) -> String?
+
+pub fn parse_harness_action_request_json(String) -> MbtJsonParseResult
+
+pub fn parse_harness_action_result_json(String, String, String, Bool) -> MbtJsonParseResult
+
+pub fn parse_harness_inventory_json(String, Bool) -> String?
+
+pub fn parse_harness_signed_out_json(String) -> String?
+
+pub fn parse_harness_too_old_json(String) -> String?
+
+pub fn parse_machine_agents_json(String) -> String?
+
+pub fn parse_offline_machines_json(String) -> String?
+
+pub fn parse_quota_exhausted_json(String) -> String?
+
+pub fn parse_voice_action_json(String) -> String?
+
+pub fn parse_voice_handoff_json(String) -> String?
+
+pub fn parse_voice_transcript_block_json(Bool, String, String) -> String?
+
+pub fn preparation_failure_summary_json(String, Bool, String) -> String?
+
+pub fn preparation_rejection_message_json(String, Bool, String) -> String?
+
+pub fn preparation_rejection_messages_json() -> String
+
+pub fn project_streaming_voice_final_body(String) -> MbtStreamingVoiceFinalPreview
+
+pub fn rejection_cause(String) -> String
+
+pub fn valid_harness_login_code(String) -> Bool
+
+// Errors
+
+// Types and methods
+pub(all) struct MbtHarnessTooOld {
+  program : String
+  version : String
+  minimumVersion : String
+}
+
+pub(all) struct MbtJsonParseResult {
+  ok : Bool
+  value : String
+}
+
+pub(all) struct MbtLaunchRejectionNotice {
+  code : String
+  hubBody : String
+  sourceMention : String?
+  sourceMessageId : String?
+}
+
+pub(all) struct MbtSignInRequestNotice {
+  body : String
+  requestedBy : String
+}
+
+pub(all) struct MbtStreamingVoiceFinalPreview {
+  kind : String
+  text : String?
+}
+
+pub(all) struct MbtVoiceBlockPlacementDecision {
+  action : String
+  segmentIndex : Int32?
+  messageId : String?
+  sealMessageId : String?
+  nextSegmentIndex : Int32?
+  underMessageId : String?
+  reason : String?
+}
+
+// Type aliases
+
+// Traits

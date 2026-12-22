@@ -1,4 +1,5 @@
 /** Lexicographic unsigned-byte ordering, with shorter prefixes ordered first. */
+/** @testonly */
 export function compareBytes(left: Uint8Array, right: Uint8Array): number {
   const length = Math.min(left.length, right.length);
   for (let index = 0; index < length; index += 1) {

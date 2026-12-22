@@ -1,5 +1,4 @@
 "use client";
-
 import {
   faceInitials,
   type ChannelMemberPresence,
@@ -70,7 +69,7 @@ import {
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { useDecorationAnimationGroup } from "@/components/ui/decoration-animation";
 import type { LiquidGlassMaterial } from "@/components/ui/liquid-glass-material";
-import { LiquidGlassCard, LiquidGlassPill, WoodPanel } from "@/components/ui/material-surfaces";
+import { LiquidGlassCard, LiquidGlassPill, PaperPopover, WoodPanel } from "@/components/ui/material-surfaces";
 import { SearchGlyph } from "@/components/ui/search-glyph";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { statusInkClass } from "@/components/ui/status-tone";
@@ -343,26 +342,30 @@ function HelpRailMenu({ onReportIssue }: { onReportIssue?: () => void }) {
       {open && pos && typeof document !== "undefined" && createPortal(
         <div
           ref={menuRef}
-          role="menu"
-          aria-label="Help"
-          className="xmatrix-app app-rail-help-menu fixed z-[var(--z-popover)] w-52 rounded-lg border border-border bg-popover p-1.5 text-popover-foreground shadow-xl"
+          className="xmatrix-app fixed z-[var(--z-popover)] bg-transparent! p-0!"
           style={{ left: pos.left, bottom: pos.bottom }}
         >
-          {menuItems.map(({ key, icon: Icon, label, action }) => (
-            <button
-              key={key}
-              type="button"
-              role="menuitem"
-              className={itemClassName}
-              onClick={() => {
-                setOpen(false);
-                action();
-              }}
-            >
-              <Icon className="size-4 shrink-0 text-muted-foreground" />
-              <span>{label}</span>
-            </button>
-          ))}
+          <PaperPopover
+            role="menu"
+            aria-label="Help"
+            className="app-rail-help-menu w-52 p-1.5!"
+          >
+            {menuItems.map(({ key, icon: Icon, label, action }) => (
+              <button
+                key={key}
+                type="button"
+                role="menuitem"
+                className={itemClassName}
+                onClick={() => {
+                  setOpen(false);
+                  action();
+                }}
+              >
+                <Icon className="size-4 shrink-0 text-muted-foreground" />
+                <span>{label}</span>
+              </button>
+            ))}
+          </PaperPopover>
         </div>,
         document.body,
       )}
@@ -1011,15 +1014,15 @@ export function TopWorkspaceBar({
           </button>
         )}
       </div>
-      {mobileToast && typeof document !== "undefined" && createPortal(
-        <div
-          aria-live="polite"
-          className="xmatrix-app pointer-events-none fixed bottom-5 left-1/2 z-[var(--z-toast)] -translate-x-1/2 rounded-md border border-border bg-popover px-3 py-2 text-sm font-medium text-popover-foreground shadow-xl md:hidden"
-        >
-          {mobileToast}
-        </div>,
-        document.body,
-      )}
+      {mobileToast && typeof document !== "undefined" &&
+        createPortal(
+          <div className="xmatrix-app pointer-events-none fixed bottom-5 left-1/2 z-[var(--z-toast)] -translate-x-1/2 bg-transparent! p-0! md:hidden">
+            <PaperPopover aria-live="polite" className="px-3 py-2 text-sm font-medium">
+              {mobileToast}
+            </PaperPopover>
+          </div>,
+          document.body,
+        )}
     </header>
   );
 }
@@ -1363,7 +1366,7 @@ export function ChannelVisibilityGlyph({
           role="group"
           aria-label={`Confirm making #${title} private`}
           data-testid="channel-visibility-confirm"
-          className="inline-flex items-center gap-1 rounded-md border border-border/80 bg-popover px-1.5 py-0.5 text-[11px] font-medium text-foreground shadow-sm"
+          className="inline-flex items-center gap-1 rounded-md bg-foreground/[0.06] px-1.5 py-0.5 text-[11px] font-medium text-foreground"
         >
           <button
             type="button"

@@ -1,6 +1,6 @@
 import type { QueryResultRow } from "pg";
 import { hmacHex } from "@xmatrix/protocol";
-import { ControlError } from "./control-error.js";
+import { ControlError, defineControlError } from "./control-error.js";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -13,9 +13,8 @@ export interface CiphertextEnvelope {
   ciphertext: string;
 }
 
-export class SecretValueControlError extends ControlError {
-  override name = "SecretValueControlError";
-}
+export const SecretValueControlError = defineControlError("SecretValueControlError", ControlError);
+export type SecretValueControlError = InstanceType<typeof SecretValueControlError>;
 
 export function secretHmac(material: string, value: string): Promise<string> {
   return hmacHex("SHA-256", material, value);

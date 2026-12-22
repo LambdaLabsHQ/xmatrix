@@ -1,0 +1,272 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "xmatrix/protocol_mbt/cbor_crypto"
+
+// Values
+pub fn decode_canonical_clone_cbor_v1_core(Bytes) -> CborDecodeResult
+
+pub fn digest_canonical_clone_cbor_v1_bytes_core(Bytes) -> CborDigestResult
+
+pub fn digest_canonical_clone_cbor_v1_core(CborNode) -> CborDigestResult
+
+pub fn encode_canonical_clone_cbor_v1_core(CborNode) -> CborEncodeResult
+
+pub fn max_block_cross_container_placements() -> Int32
+
+pub fn parse_agent_block_stream_abort_json(String, Int32, Int32, Int32) -> RawAgentBlockStreamAbort?
+
+pub fn parse_agent_block_stream_close_json(String, Int32, Int32, Int32) -> RawAgentBlockStreamClose?
+
+pub fn parse_agent_block_stream_delta_json(String, Int32, Int32, Int32) -> RawAgentBlockStreamDelta?
+
+pub fn parse_agent_block_stream_open_json(String, Int32, Int32, Int32) -> RawAgentBlockStreamOpen?
+
+pub fn parse_block_stream_placement_json(String, Int32) -> RawBlockStreamPlacementResult
+
+pub fn parse_human_channel_block_state_json(String, Int32, Int32, Int32, Int32) -> RawHumanChannelBlockState?
+
+pub fn parse_relay_v2_message_attachment_authority_json(String) -> ParseAttachmentAuthorityResult
+
+pub fn parse_unified_block_diff_frame_json(String) -> RawUnifiedBlockDiffFrame?
+
+pub fn relay_v2_blob_part_bytes(Double) -> Double
+
+pub fn relay_v2_blob_part_count(Double, Double) -> Double
+
+pub fn relay_v2_blob_upload_paths_core(String, String) -> RawAttachmentUploadPaths
+
+pub fn sha256_bytes_count(Sha256State) -> Double
+
+pub fn sha256_digest_bytes(Sha256State) -> Bytes
+
+pub fn sha256_digest_hex(Sha256State) -> String
+
+pub fn sha256_initial_state() -> String
+
+pub fn sha256_new() -> Sha256State
+
+pub fn sha256_resume(String, Double) -> Sha256State?
+
+pub fn sha256_save(Sha256State) -> String?
+
+pub fn sha256_update(Sha256State, Bytes) -> Unit
+
+pub fn validate_field_presence(FixedArray[Double], FixedArray[Int32]) -> FieldPresenceValidateResult
+
+pub fn validate_logical_record(FixedArray[Double], FixedArray[Bool]) -> LogicalRecordValidateResult
+
+pub fn verify_multipart_sha256_chain(Double, String, FixedArray[MultipartSha256PartInput?]) -> FixedArray[String]?
+
+// Errors
+
+// Types and methods
+pub(all) struct CborDecodeResult {
+  ok : Bool
+  errorCode : String?
+  errorMessage : String?
+  node : CborNode?
+}
+
+pub(all) struct CborDigestResult {
+  ok : Bool
+  errorCode : String?
+  errorMessage : String?
+  digest : String?
+}
+
+pub(all) struct CborEncodeResult {
+  ok : Bool
+  errorCode : String?
+  errorMessage : String?
+  bytes : Bytes?
+}
+
+pub(all) struct CborNode {
+  kind : Int32
+  boolVal : Bool
+  numVal : Double
+  strVal : String
+  bytesVal : Bytes
+  intVal : Int32
+  numVal2 : Double
+  numVal3 : Double
+  keys : FixedArray[String]
+  fieldIds : FixedArray[Double]
+  states : FixedArray[Int32]
+  children : FixedArray[CborNode]
+}
+
+pub(all) struct FieldPresenceValidateResult {
+  ok : Bool
+  errorMessage : String?
+  fieldIds : FixedArray[Double]
+  states : FixedArray[Int32]
+}
+
+pub(all) struct LogicalRecordValidateResult {
+  ok : Bool
+  errorMessage : String?
+  order : FixedArray[Int32]
+}
+
+pub(all) struct MultipartSha256PartInput {
+  etag : String
+  inState : String
+  outState : String
+}
+
+pub(all) struct ParseAttachmentAuthorityResult {
+  ok : Bool
+  errorCode : String?
+  errorMessage : String?
+  authority : RawAttachmentAuthority?
+}
+
+pub(all) struct RawAgentBlockStreamAbort {
+  requestId : String?
+  channelId : String
+  blockId : String
+  reason : String?
+}
+
+pub(all) struct RawAgentBlockStreamClose {
+  requestId : String
+  channelId : String
+  blockId : String
+  finalBody : String?
+  finalReplyExecutionId : String?
+  hasLaunch : Bool
+  launch : Bool
+  hasWait : Bool
+  wait : Bool
+  hasReadThroughSequence : Bool
+  readThroughSequence : Double
+  hasMetadata : Bool
+}
+
+pub(all) struct RawAgentBlockStreamDelta {
+  channelId : String
+  blockId : String
+  seq : Double
+  append : String
+}
+
+pub(all) struct RawAgentBlockStreamOpen {
+  requestId : String?
+  channelId : String
+  blockId : String
+  mode : String
+  placement : RawBlockStreamPlacement?
+  initialText : String?
+  baseBody : String?
+  hasExpectedEntityVersion : Bool
+  expectedEntityVersion : Double
+}
+
+pub(all) struct RawAttachmentAuthority {
+  attachment : RawAttachmentDescriptor
+  object : RawProjectionObjectRef
+}
+
+pub(all) struct RawAttachmentDescriptor {
+  id : String
+  name : String
+  mimeType : String
+  size : Double
+  version : Double
+  hasDurationMs : Bool
+  durationMs : Double
+  hasWidth : Bool
+  width : Double
+  hasHeight : Bool
+  height : Double
+  transcodingStatus : String?
+}
+
+pub(all) struct RawAttachmentUploadPaths {
+  single : String
+  multipart : String
+  partPrefix : String
+  scopeSuffix : String
+  complete : String
+}
+
+pub(all) struct RawBlockPlacementChildDiff {
+  blockId : String
+  position : String
+  hasEntityVersion : Bool
+  entityVersion : Double
+}
+
+pub(all) struct RawBlockStreamPlacement {
+  afterMessageId : String?
+  underMessageId : String?
+  replyToMessageId : String?
+}
+
+pub(all) struct RawBlockStreamPlacementResult {
+  status : Int32
+  placement : RawBlockStreamPlacement?
+}
+
+pub(all) struct RawHumanChannelBlockState {
+  channelId : String
+  blockId : String
+  entityVersion : Double
+  liveRev : Double
+  status : String
+  body : String?
+  hasBaseLiveRev : Bool
+  baseLiveRev : Double
+  append : String?
+  hasFrom : Bool
+  placement : RawBlockStreamPlacement?
+  hasSince : Bool
+  since : Double
+}
+
+pub(all) struct RawProjectionObjectRef {
+  objectKey : String
+  contentHash : String
+  encodedBytes : Double
+  checksum : String
+}
+
+pub(all) struct RawUnifiedBlockDiffFrame {
+  frameType : String
+  containerId : String
+  containerKind : String
+  blockId : String
+  updatedAt : String
+  collapsed : Bool
+  summary : String?
+  hasEntityVersion : Bool
+  entityVersion : Double
+  homeContainerId : String?
+  action : String?
+  position : String?
+  hasParentBlockId : Bool
+  parentBlockId : String?
+  role : String?
+  hasLocalSequence : Bool
+  localSequence : Double
+  movedChildren : FixedArray[RawBlockPlacementChildDiff]?
+  homeContainerKind : String?
+  contentHash : String?
+  body : String?
+  tombstone : String?
+  baseRevision : Double
+  hasConflict : Bool
+  conflictCount : Double
+}
+
+pub(all) struct Sha256State {
+  words : FixedArray[UInt32]
+  block : FixedArray[Byte]
+  schedule : FixedArray[UInt32]
+  mut pending : Int32
+  mut processed : Double
+}
+
+// Type aliases
+
+// Traits
