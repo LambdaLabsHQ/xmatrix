@@ -79,7 +79,13 @@ pub fn ss_plan_channel_switch_intent(
     !input.underfilled &&
     input.hasUserId &&
     input.hasOpeningContext
-  let triggerPreload = !cachedWindowReady && input.hasToken && input.isWarming
+  // A switch claims a sidebar warmup synchronously via preloadChannelHistory.
+  // The input describes the instant before that claim, so hasPriorPreload can
+  // still be false. Only a previously settled claim can be adopted below.
+  let triggerPreload = !cachedWindowReady &&
+    input.hasToken &&
+    input.hasUserId &&
+    input.isWarming
   let hasPriorPreload = !cachedWindowReady &&
     input.hasToken &&
     input.hasPriorPreload
@@ -92,7 +98,7 @@ pub fn ss_plan_channel_switch_intent(
   let messagesAlreadyPresent = !input.cachedStale && input.cachedMessageCount > 0
   let cache = if cachedWindowReady {
     "hit"
-  } else if hasPriorPreload {
+  } else if hasPriorPreload || triggerPreload {
     "preload"
   } else {
     "miss"
