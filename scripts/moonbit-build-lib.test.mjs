@@ -5,6 +5,7 @@ import path from "node:path";
 import test from "node:test";
 
 import {
+  checkMoonBitOutput,
   countMoonBitSourceFiles,
   hashMoonBitRootInputs,
   loadMoonBitPassCache,
@@ -239,4 +240,32 @@ test("runWithConcurrency bounds active workers and preserves result order", asyn
   });
   assert.ok(maxActive <= 2, `expected maxActive <= 2, got ${maxActive}`);
   assert.deepEqual(results, [20, 40, 60, 80, 100]);
+});
+
+test("MoonBit output budgets bound JS bytes and separately linked runtime copies independently", (t) => {
+  const generatedDir = fs.mkdtempSync(path.join(os.tmpdir(), "mbt-output-"));
+  t.after(() => fs.rmSync(generatedDir, { recursive: true, force: true }));
+  const task = { id: "apps/future", generatedDir };
+  const limits = { rawKiB: 1, gzipKiB: 1, jsonParsers: 1, numberTables: 1 };
+  const check = (overrides) => checkMoonBitOutput(task, { ...limits, ...overrides });
+  const parser = "moon-core://json/parse.mbt";
+  const table = "moon-core://internal/strconv/strconv_eisel_lemire_table.mbt";
+  function emit(name, code, sources) {
+    const file = path.join(generatedDir, name + ".js");
+    fs.writeFileSync(file, code);
+    fs.writeFileSync(file + ".map", JSON.stringify({ sources, sourcesContent: ["x".repeat(4096)] }));
+  }
+  emit("one", "a".repeat(1024), [parser, parser, table]);
+  fs.writeFileSync(path.join(generatedDir, "one.d.ts"), "x".repeat(4096));
+  assert.doesNotThrow(() => check());
+  assert.throws(() => checkMoonBitOutput(task), /missing or invalid rawKiB budget/u);
+  assert.throws(() => check({ gzipKiB: 0 }), /gzipKiB 1 > 0/u);
+  emit("two", "b", [parser]);
+  assert.throws(() => check(), /rawKiB 2 > 1/u);
+  emit("one", "a", [parser, table]);
+  assert.throws(() => check(), /jsonParsers 2 > 1/u);
+  emit("two", "b", [table]);
+  assert.throws(() => check(), /numberTables 2 > 1/u);
+  fs.unlinkSync(path.join(generatedDir, "two.js.map"));
+  assert.throws(() => check(), /two\.js\.map/u);
 });
