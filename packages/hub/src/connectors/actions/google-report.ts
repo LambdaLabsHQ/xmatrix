@@ -66,12 +66,6 @@ export function extractFlagWord(input: string, flag: string): { present: boolean
   return count > 1 ? `${flag} is given at most once` : { present: count === 1, rest: words.filter(w => w !== flag).join(" ") };
 }
 
-export function formatCompactDate(value: string, kind: "day" | "month"): string {
-  if (kind === "day" && /^\d{8}$/u.test(value)) return `${value.slice(0, 4)}-${value.slice(4, 6)}-${value.slice(6)}`;
-  if (kind === "month" && /^\d{6}$/u.test(value)) return `${value.slice(0, 4)}-${value.slice(4)}`;
-  return value;
-}
-
 export function googleListArray(value: unknown, errorMessage: string): Record<string, unknown>[] {
   if (value === undefined) return [];
   if (!Array.isArray(value)) throw new ProviderRequestError(502, errorMessage);

@@ -1,75 +1,52 @@
-import {
-  appStoreConnect, appleResource, ascAction, ascCreate, ascData, ascPatch, ascUpsert,
-  optional404, relatedId, relation, type AppleResource, type AppStoreConnectApi,
-} from "../app-store-connect-api";
+import * as mbt from "#mbt/connectors_and_product_core";
 import { text } from "../event-format";
 import { ProviderRequestError } from "../http";
-import type { ConnectorAction } from "../provider";
+import type { ConnectorAction, ConnectorActionStatement } from "../provider";
+import { shieldJson, shieldText, unshieldValue } from "../../mbt-json";
+import { appStoreConnect, appleResource, optional404, relatedId, relation, type AppleResource, type AppStoreConnectApi } from "../app-store-connect-api";
 import {
-  appAction, appVersion, appVersionBuild, appVersionFields, appVersions, bundleId, compareVersions,
-  EDITABLE_STATES, LOCALE, namedBuild, openSubmissions, platformRef, reviewDetail, textFieldProblem,
-  versionAction, versionRef, versionState,
+  appAction, appVersion, appVersions, compareVersions, EDITABLE_STATES, namedBuild,
+  openSubmissions, reviewDetail, versionAction, versionState,
 } from "./app-store-connect";
-import { requireText } from "./common";
-import { keyedOptions } from "./google-report";
 
-const REVIEW = /^[A-Za-z0-9._-]{1,128}$/u;
-const MAX_METADATA_TEXT = 16_000;
-const RELEASE_TYPES: Readonly<Record<string, string>> = { manual: "MANUAL", after_approval: "AFTER_APPROVAL" };
-const METADATA_LIMITS: Readonly<Record<string, number>> = {
-  description: 4_000, keywords: 100, promotionalText: 170, whatsNew: 4_000, supportUrl: 1_000, marketingUrl: 1_000, copyright: 200,
-};
-const REVIEW_FIELDS = [
-  "contactFirstName", "contactLastName", "contactEmail", "contactPhone", "demoAccountRequired", "demoAccountName", "demoAccountPassword", "notes",
-];
+const REVIEW_FIELDS = ["contactFirstName", "contactLastName", "contactEmail", "contactPhone", "demoAccountRequired", "demoAccountName", "demoAccountPassword", "notes"];
 const versionPath = (version: AppleResource) => `/v1/appStoreVersions/${encodeURIComponent(version.id)}`;
+
+function parseReleaseAction(action: string, s: ConnectorActionStatement): Record<string, string> | string {
+  const sT = shieldText(s.target), sX = shieldText(s.text);
+  const res = unshieldValue(JSON.parse(mbt.ascParseReleaseActionJson(action, sT.text, sX.text)) as { ok: boolean; value?: Record<string, string>; error?: string }, sT.shielded || sX.shielded);
+  return res.ok ? res.value! : res.error!;
+}
 
 const phasedRelease = async (api: AppStoreConnectApi, version: AppleResource) =>
   appleResource((await optional404(api.request(`${versionPath(version)}/appStoreVersionPhasedRelease`)))?.data);
 
-const phasedDay = (row: AppleResource): string => {
-  const d = text(row.attributes.currentDayNumber);
-  return /^[1-7]$/u.test(d) ? `, day ${d} of 7` : "";
-};
-
-const PHASED_MOVES: Readonly<Record<string, { from: ReadonlySet<string>; done: string; same: string; blocked: string }>> = {
-  PAUSED: { from: new Set(["ACTIVE"]), done: "Paused", same: "already paused", blocked: "only an active phased release can be paused" },
-  ACTIVE: { from: new Set(["PAUSED"]), done: "Resumed", same: "already rolling out", blocked: "only a paused phased release can be resumed" },
-  COMPLETE: { from: new Set(["ACTIVE", "PAUSED"]), done: "Published", same: "already published to everyone",
-    blocked: "only a phased release that has started can be published to everyone" },
-};
+const phasedDay = (row: AppleResource) => (/^[1-7]$/u.test(text(row.attributes.currentDayNumber)) ? `, day ${text(row.attributes.currentDayNumber)} of 7` : "");
 
 async function movePhasedRelease(api: AppStoreConnectApi, input: Record<string, string>, version: AppleResource, target: string): Promise<string> {
-  const move = PHASED_MOVES[target]!, current = await phasedRelease(api, version);
-  if (!current) {
-    throw new ProviderRequestError(404, `Version ${input.version} has no phased release. Release it with phased; the first version of an app cannot use one`);
-  }
-  const state = text(current.attributes.phasedReleaseState);
-  if (state === target) return `The phased release of ${input.app} ${input.version} is ${move.same}${phasedDay(current)}.`;
-  if (state === "INACTIVE") {
-    throw new ProviderRequestError(409, `The phased release of ${input.version} has not started; it starts when the version is released`);
-  }
-  if (!move.from.has(state)) throw new ProviderRequestError(409, `The phased release of ${input.version} is ${state || "unknown"}; ${move.blocked}`);
-  const updated = appleResource((await ascPatch(api, "appStoreVersionPhasedReleases", current.id,
-    { attributes: { phasedReleaseState: target } })).data) ?? current;
-  return `${move.done} the phased release of ${input.app} ${input.version}; it is `
-    + `${text(updated.attributes.phasedReleaseState) || target}${phasedDay(updated)}.${target === "COMPLETE" ? " This cannot be undone." : ""}`;
+  const current = await phasedRelease(api, version);
+  const plan = JSON.parse(mbt.ascPlanPhasedMoveJson(
+    input.app!, input.version!, Boolean(current), current ? text(current.attributes.phasedReleaseState) : "", current ? text(current.attributes.currentDayNumber) : "", target,
+  )) as { ok: boolean; action?: string; summary?: string; doneVerb?: string; ending?: string; status?: number; error?: string };
+  if (!plan.ok) throw new ProviderRequestError(plan.status ?? 409, plan.error ?? "Phased release error");
+  if (plan.action === "noop") return plan.summary!;
+  const updated = appleResource((await api.request(`/v1/appStoreVersionPhasedReleases/${encodeURIComponent(current!.id)}`, {
+    method: "PATCH", data: { type: "appStoreVersionPhasedReleases", id: current!.id, attributes: { phasedReleaseState: target } },
+  })).data) ?? current!;
+  return `${plan.doneVerb} the phased release of ${input.app} ${input.version}; it is ${text(updated.attributes.phasedReleaseState) || target}${phasedDay(updated)}.${plan.ending ?? ""}`;
 }
 
 async function inheritReviewDetail(api: AppStoreConnectApi, version: AppleResource, earlier: AppleResource[]): Promise<string> {
   if (await reviewDetail(api, version)) return "";
-  const sources = earlier.filter(r => r.id !== version.id)
-    .sort((a, b) => compareVersions(text(b.attributes.versionString), text(a.attributes.versionString))).slice(0, 5);
+  const sources = earlier.filter(r => r.id !== version.id).sort((a, b) => compareVersions(text(b.attributes.versionString), text(a.attributes.versionString))).slice(0, 5);
   for (const source of sources) {
     const detail = await reviewDetail(api, source);
     if (!detail || !text(detail.attributes.contactEmail)) continue;
     const attributes = Object.fromEntries(REVIEW_FIELDS.flatMap(f => detail.attributes[f] == null ? [] : [[f, detail.attributes[f]]]));
     try {
-      await ascCreate(api, "appStoreReviewDetails", {
-        attributes, relationships: { appStoreVersion: relation("appStoreVersions", version.id) },
-      }, { quiet: true });
-    } catch (error) {
-      if (!(error instanceof ProviderRequestError)) throw error;
+      await api.request("/v1/appStoreReviewDetails", { method: "POST", quiet: true, data: { type: "appStoreReviewDetails", attributes, relationships: { appStoreVersion: relation("appStoreVersions", version.id) } } });
+    } catch (e) {
+      if (!(e instanceof ProviderRequestError)) throw e;
       return " Its App Review contact details could not be copied; configure private reviewSetup Credentials and run set_review_setup before submitting.";
     }
     return ` App Review contact and sign-in details were copied from ${text(source.attributes.versionString)}.`;
@@ -77,190 +54,133 @@ async function inheritReviewDetail(api: AppStoreConnectApi, version: AppleResour
   return " No earlier version has App Review contact details; configure private reviewSetup Credentials and run set_review_setup before submitting.";
 }
 
-const patchSubmission = async (api: AppStoreConnectApi, submission: AppleResource, attributes: { submitted: true } | { canceled: true }) =>
-  text(appleResource((await ascPatch(api, "reviewSubmissions", submission.id, { attributes })).data)?.attributes.state);
-
-async function resubmit(api: AppStoreConnectApi, submission: AppleResource, items: AppleResource[], what: string): Promise<string> {
-  const rejected = items.filter(i => text(i.attributes.state) === "REJECTED");
-  try {
-    for (const item of rejected) await ascPatch(api, "reviewSubmissionItems", item.id, { attributes: { resolved: true } });
-    const sent = await patchSubmission(api, submission, { submitted: true });
-    return `Resubmitted ${what} to App Review with ${rejected.length} rejected item(s) marked resolved; the submission is ${sent || "accepted"}. `
-      + "If App Review asked a question, answer through review_draft and send_review_draft (web session required), or in App Store Connect.";
-  } catch (error) {
-    if (!(error instanceof ProviderRequestError)) throw error;
-    throw new ProviderRequestError(error.status, `${error.message}. To start over instead, run cancel_submission and then submit`);
-  }
-}
-
-function metadata(statement: { target: string; text: string }): Record<string, string> | string {
-  const parsed = appVersionFields(statement,
-    'name an app, a version and the fields to change: <com.example.app> <1.2.0> {"locale":"en-US","description":"…","keywords":"…","whatsNew":"…"}',
-    MAX_METADATA_TEXT);
-  if (typeof parsed === "string") return parsed;
-  const { locale, ...fields } = parsed.fields, names = Object.keys(fields);
-  if (!names.length || names.some(n => !Object.hasOwn(METADATA_LIMITS, n))) {
-    return `set at least one of ${Object.keys(METADATA_LIMITS).join(", ")}; locale names the language`;
-  }
-  const problem = names.map(n => textFieldProblem(n, fields[n], METADATA_LIMITS[n]!)).find(Boolean);
-  if (problem) return problem;
-  if (names.some(n => n !== "copyright") && (typeof locale !== "string" || !LOCALE.test(locale))) {
-    return 'name the language of the listing text: "locale":"en-US"';
-  }
-  return { app: parsed.app, platform: parsed.platform, version: parsed.version, locale: typeof locale === "string" ? locale : "", fields: JSON.stringify(fields) };
+async function patchSubmission(api: AppStoreConnectApi, submission: AppleResource, attributes: { submitted: true } | { canceled: true }): Promise<string> {
+  return text(appleResource((await api.request(`/v1/reviewSubmissions/${encodeURIComponent(submission.id)}`, {
+    method: "PATCH", data: { type: "reviewSubmissions", id: submission.id, attributes },
+  })).data)?.attributes.state);
 }
 
 export const APP_STORE_CONNECT_RELEASE_ACTIONS: Record<string, ConnectorAction> = {
-  create_version: appAction("write", statement => {
-    const usage = "name an app and the new version: <com.example.app> <1.2.0> [release=after_approval|manual]";
-    const app = bundleId(statement.target), [word = "", ...rest] = statement.text.trim().split(/\s+/u);
-    const ref = versionRef(word), options = keyedOptions(rest.join(" "), ["release"], usage);
-    if (!app || !ref || typeof options === "string") return usage;
-    const release = RELEASE_TYPES[options.get("release") ?? "after_approval"];
-    return release ? { app, ...ref, release } : usage;
-  }, async ({ api, app, input }) => {
+  create_version: appAction("write", s => parseReleaseAction("create_version", s), async ({ api, app, input }) => {
     const { rows } = await appVersions(api, app.id, input.platform);
-    const existing = rows.find(r => text(r.attributes.versionString) === input.version);
-    if (existing) return `Version ${input.version} of ${input.app} already exists (${versionState(existing)}).`;
-    const editable = rows.filter(r => EDITABLE_STATES.has(versionState(r)));
-    if (editable.length > 1) throw new ProviderRequestError(409, "More than one version is open for editing; settle them in App Store Connect first");
-    const open = editable[0];
-    if (open) {
-      const from = text(open.attributes.versionString);
-      if (compareVersions(from, input.version!) > 0) {
-        throw new ProviderRequestError(409, `Version ${from} is open for editing; ${input.version} would be lower. Submit or remove ${from} first`);
-      }
-      await ascPatch(api, "appStoreVersions", open.id, { attributes: { versionString: input.version, releaseType: input.release } });
-      return `Version ${from} of ${input.app} was still open (${versionState(open)}); it is now ${input.version}, release ${input.release}.`
-        + await inheritReviewDetail(api, open, rows);
+    const plan = JSON.parse(mbt.ascPlanCreateVersionJson(input.app!, input.version!, shieldJson(rows).json)) as {
+      ok: boolean; action?: string; summary?: string; openId?: string; fromVersion?: string; openState?: string; status?: number; error?: string;
+    };
+    if (!plan.ok) throw new ProviderRequestError(plan.status ?? 409, plan.error ?? "Cannot create version");
+    if (plan.action === "exists") return plan.summary!;
+    if (plan.action === "patch_open") {
+      const open = rows.find(r => r.id === plan.openId)!;
+      await api.request(versionPath(open), { method: "PATCH", data: { type: "appStoreVersions", id: open.id, attributes: { versionString: input.version, releaseType: input.release } } });
+      return `Version ${plan.fromVersion} of ${input.app} was still open (${plan.openState}); it is now ${input.version}, release ${input.release}.` + await inheritReviewDetail(api, open, rows);
     }
-    const created = ascData(await ascCreate(api, "appStoreVersions", {
-      attributes: { platform: input.platform, versionString: input.version, releaseType: input.release },
-      relationships: { app: relation("apps", app.id) },
-    }), "App Store Connect did not return the new version");
+    const created = appleResource((await api.request("/v1/appStoreVersions", {
+      method: "POST", data: { type: "appStoreVersions", attributes: { platform: input.platform, versionString: input.version, releaseType: input.release }, relationships: { app: relation("apps", app.id) } },
+    })).data);
+    if (!created) throw new ProviderRequestError(502, "App Store Connect did not return the new version");
     return `Created version ${input.version} of ${input.app} (${input.platform}), release ${input.release}.` + await inheritReviewDetail(api, created, rows);
   }),
-  set_metadata: versionAction("write", metadata, async ({ api, input, version }) => {
-    const { copyright, ...attributes } = JSON.parse(input.fields!) as Record<string, string>, changed = Object.keys(attributes);
+  set_metadata: versionAction("write", s => parseReleaseAction("set_metadata", s), async ({ api, input, version }) => {
+    const { copyright, ...attributes } = JSON.parse(input.fields!) as Record<string, string>;
+    const changed = Object.keys(attributes);
     if (changed.length) {
       const { rows } = await api.listComplete(`${versionPath(version)}/appStoreVersionLocalizations`, { "fields[appStoreVersionLocalizations]": "locale", limit: "200" });
       const existing = rows.find(r => text(r.attributes.locale).toLowerCase() === input.locale!.toLowerCase());
-      await ascUpsert(api, existing, "appStoreVersionLocalizations", attributes, {
-        attributes: { locale: input.locale, ...attributes }, relationships: { appStoreVersion: relation("appStoreVersions", version.id) },
-      });
+      if (existing) {
+        await api.request(`/v1/appStoreVersionLocalizations/${encodeURIComponent(existing.id)}`, { method: "PATCH", data: { type: "appStoreVersionLocalizations", id: existing.id, attributes } });
+      } else {
+        await api.request("/v1/appStoreVersionLocalizations", { method: "POST", data: { type: "appStoreVersionLocalizations", attributes: { locale: input.locale, ...attributes }, relationships: { appStoreVersion: relation("appStoreVersions", version.id) } } });
+      }
     }
-    if (copyright) await ascPatch(api, "appStoreVersions", version.id, { attributes: { copyright } });
-    return `Updated ${[...(changed.length ? [`${input.locale} ${changed.join(", ")}`] : []), ...(copyright ? ["copyright"] : [])].join(" "
-      + "and ")} of ${input.app} ${input.version}.`;
+    if (copyright) await api.request(versionPath(version), { method: "PATCH", data: { type: "appStoreVersions", id: version.id, attributes: { copyright } } });
+    return mbt.ascFormatMetadataSummary(input.app!, input.version!, input.locale!, JSON.stringify(changed), Boolean(copyright));
   }),
-  set_build: versionAction("write", statement => {
-    const parsed = appVersionBuild(statement);
-    return parsed && !parsed.rest.length
-      ? { app: parsed.app, platform: parsed.platform, version: parsed.version, build: parsed.build }
-      : "name an app, a version and the build number to ship: <com.example.app> <1.2.0> <build number>";
-  }, async ({ api, app, input, version }) => {
-    if (!EDITABLE_STATES.has(versionState(version))) {
-      throw new ProviderRequestError(409, `Version ${input.version} is ${versionState(version)}; its build can no longer change`);
-    }
-    const build = await namedBuild(api, app.id, input), processing = text(build.attributes.processingState);
-    if (build.attributes.expired === true) throw new ProviderRequestError(409, `Build ${input.build} has expired; upload a new one`);
-    if (processing !== "VALID") {
-      throw new ProviderRequestError(409, processing === "PROCESSING"
-        ? `Build ${input.build} is still processing; try again in a few minutes`
-        : `Apple marked build ${input.build} ${processing || "unusable"}; upload a new one`);
-    }
-    await ascPatch(api, "appStoreVersions", version.id, { relationships: { build: relation("builds", build.id) } });
-    const bound = appleResource((await api.request(`${versionPath(version)}/relationships/build`)).data);
-    if (bound?.id !== build.id) throw new ProviderRequestError(502, "App Store Connect did not attach the build");
-    return `Attached build ${input.build} to ${input.app} ${input.version}.`
-      + (build.attributes.usesNonExemptEncryption == null
-        ? " The build does not declare export compliance; run declare_encryption, or Apple will ask before review." : "");
+  set_build: versionAction("write", s => parseReleaseAction("set_build", s), async ({ api, app, input, version }) => {
+    const vState = versionState(version);
+    if (!EDITABLE_STATES.has(vState)) throw new ProviderRequestError(409, `Version ${input.version} is ${vState}; its build can no longer change`);
+    const build = await namedBuild(api, app.id, input);
+    const check = JSON.parse(mbt.ascCheckSetBuildJson(
+      input.version!, vState, input.build!, build.attributes.expired === true, text(build.attributes.processingState),
+      build.attributes.usesNonExemptEncryption !== null && build.attributes.usesNonExemptEncryption !== undefined,
+    )) as { ok: boolean; complianceWarning?: string; status?: number; error?: string };
+    if (!check.ok) throw new ProviderRequestError(check.status ?? 409, check.error ?? "Cannot attach build");
+    await api.request(versionPath(version), { method: "PATCH", data: { type: "appStoreVersions", id: version.id, relationships: { build: relation("builds", build.id) } } });
+    if (appleResource((await api.request(`${versionPath(version)}/relationships/build`)).data)?.id !== build.id) throw new ProviderRequestError(502, "App Store Connect did not attach the build");
+    return `Attached build ${input.build} to ${input.app} ${input.version}.${check.complianceWarning ?? ""}`;
   }),
   submit: versionAction("write", appVersion, async ({ api, app, input, version, buildNumber }) => {
-    const state = versionState(version);
-    if (!EDITABLE_STATES.has(state)) return `Version ${input.version} of ${input.app} is already ${state}; nothing was submitted.`;
-    if (!relatedId(version, "build")) throw new ProviderRequestError(409, `Version ${input.version} has no build; run set_build first`);
+    const vState = versionState(version), hasBuild = Boolean(relatedId(version, "build"));
+    if (!EDITABLE_STATES.has(vState)) return `Version ${input.version} of ${input.app} is already ${vState}; nothing was submitted.`;
+    if (!hasBuild) throw new ProviderRequestError(409, `Version ${input.version} has no build; run set_build first`);
     const open = await openSubmissions(api, app.id, input.platform);
-    if (open.length > 1) throw new ProviderRequestError(409, "More than one review submission is open; settle them in App Store Connect first");
-    let submission = open[0];
-    const submissionState = text(submission?.attributes.state), rejected = submissionState === "UNRESOLVED_ISSUES";
-    if (submission && !rejected && submissionState !== "READY_FOR_REVIEW") throw new ProviderRequestError(409, `Another review submission is ${submissionState}`);
-    const items = submission ? (await api.listComplete(`/v1/reviewSubmissions/${encodeURIComponent(submission.id)}/items`,
-      { include: "appStoreVersion", limit: "200" })).rows : [];
-    const versions = items.flatMap(i => relatedId(i, "appStoreVersion") ?? []);
-    if (versions.some(id => id !== version.id)) {
-      throw new ProviderRequestError(409, "The open submission holds another version; finish or cancel it in App Store Connect first");
+    let submission: AppleResource | undefined = open[0];
+    const pre = JSON.parse(mbt.ascPlanSubmitCheckJson(
+      input.app!, input.version!, vState, hasBuild, open.length, text(submission?.attributes.state), "[]", version.id,
+    )) as { ok: boolean; action?: string; summary?: string; status?: number; error?: string };
+    if (!pre.ok) throw new ProviderRequestError(pre.status ?? 409, pre.error ?? "Cannot submit");
+    if (pre.action === "noop") return pre.summary!;
+    const items = submission ? (await api.listComplete(`/v1/reviewSubmissions/${encodeURIComponent(submission.id)}/items`, { include: "appStoreVersion", limit: "200" })).rows : [];
+    const versions = items.flatMap(item => relatedId(item, "appStoreVersion") ?? []);
+    const plan = JSON.parse(mbt.ascPlanSubmitCheckJson(
+      input.app!, input.version!, vState, hasBuild, open.length, text(submission?.attributes.state), JSON.stringify(versions), version.id,
+    )) as { ok: boolean; action?: string; summary?: string; status?: number; error?: string };
+    if (!plan.ok) throw new ProviderRequestError(plan.status ?? 409, plan.error ?? "Cannot submit");
+    if (plan.action === "resubmit" && submission) {
+      const rejected = items.filter(item => text(item.attributes.state) === "REJECTED");
+      try {
+        for (const item of rejected) await api.request(`/v1/reviewSubmissionItems/${encodeURIComponent(item.id)}`, { method: "PATCH", data: { type: "reviewSubmissionItems", id: item.id, attributes: { resolved: true } } });
+        const sent = await patchSubmission(api, submission, { submitted: true });
+        return `Resubmitted ${input.app} ${input.version} to App Review with ${rejected.length} rejected item(s) marked resolved; the submission is ${sent || "accepted"}. If App Review asked a question, answer through review_draft and send_review_draft (web session required), or in App Store Connect.`;
+      } catch (e) {
+        if (!(e instanceof ProviderRequestError)) throw e;
+        throw new ProviderRequestError(e.status, `${e.message}. To start over instead, run cancel_submission and then submit`);
+      }
     }
-    if (submission && rejected) return resubmit(api, submission, items, `${input.app} ${input.version}`);
-    submission ??= ascData(await ascCreate(api, "reviewSubmissions", {
-      attributes: { platform: input.platform }, relationships: { app: relation("apps", app.id) },
-    }), "App Store Connect did not return the review submission");
+    submission ??= appleResource((await api.request("/v1/reviewSubmissions", { method: "POST", data: { type: "reviewSubmissions", attributes: { platform: input.platform }, relationships: { app: relation("apps", app.id) } } })).data);
+    if (!submission) throw new ProviderRequestError(502, "App Store Connect did not return the review submission");
     if (!versions.length) {
-      await ascCreate(api, "reviewSubmissionItems", {
-        relationships: { reviewSubmission: relation("reviewSubmissions", submission.id), appStoreVersion: relation("appStoreVersions", version.id) },
-      });
+      await api.request("/v1/reviewSubmissionItems", { method: "POST", data: { type: "reviewSubmissionItems", relationships: { reviewSubmission: relation("reviewSubmissions", submission.id), appStoreVersion: relation("appStoreVersions", version.id) } } });
     }
     const sent = await patchSubmission(api, submission, { submitted: true }), others = items.length - versions.length;
-    return `Submitted ${input.app} ${input.version} (build ${buildNumber(version) || "attached"}) for App Review`
-      + `${others > 0 ? ` with ${others} other item(s) of the draft` : ""}; the submission is ${sent || "accepted"}. `
-      + "Approval is Apple's decision; subscribe the channel to the app to hear the outcome.";
+    return `Submitted ${input.app} ${input.version} (build ${buildNumber(version) || "attached"}) for App Review${others > 0 ? ` with ${others} other item(s) of the draft` : ""}; the submission is ${sent || "accepted"}. Approval is Apple's decision; subscribe the channel to the app to hear the outcome.`;
   }),
-  cancel_submission: appAction("write", statement => {
-    const app = bundleId(statement.target), platform = platformRef(statement.text.trim());
-    return app && platform ? { app, platform } : "name an app, and its platform unless it is iOS: <com.example.app> [ios|macos|tvos|visionos]";
-  }, async ({ api, app, input }) => {
+  cancel_submission: appAction("write", s => parseReleaseAction("cancel_submission", s), async ({ api, app, input }) => {
     const open = await openSubmissions(api, app.id, input.platform);
-    if (open.length !== 1) {
-      throw new ProviderRequestError(409, open.length ? "More than one review submission is open; cancel the right one in App Store Connect"
-        : `${input.app} has no open review submission`);
-    }
+    if (open.length !== 1) throw new ProviderRequestError(409, open.length ? "More than one review submission is open; cancel the right one in App Store Connect" : `${input.app} has no open review submission`);
     const after = await patchSubmission(api, open[0]!, { canceled: true });
-    return `Canceled the ${text(open[0]!.attributes.state)} review submission of ${input.app}; it is now `
-      + `${after || "canceling"}. The version can be edited and submitted again.`;
+    return `Canceled the ${text(open[0]!.attributes.state)} review submission of ${input.app}; it is now ${after || "canceling"}. The version can be edited and submitted again.`;
   }),
-  release: versionAction("write", statement => {
-    const app = bundleId(statement.target), [word = "", flag, ...rest] = statement.text.trim().split(/\s+/u), ref = versionRef(word);
-    if (!app || !ref || rest.length || (flag && flag !== "phased")) return "name an app and a version: <com.example.app> <1.2.0> [phased]";
-    return { app, ...ref, ...(flag ? { phased: "yes" } : {}) };
-  }, async ({ api, input, version }) => {
+  release: versionAction("write", s => parseReleaseAction("release", s), async ({ api, input, version }) => {
     const state = versionState(version);
-    if (state !== "PENDING_DEVELOPER_RELEASE") {
-      throw new ProviderRequestError(409, `Version ${input.version} is ${state}; only an approved version waiting for developer release can be released`);
-    }
+    if (state !== "PENDING_DEVELOPER_RELEASE") throw new ProviderRequestError(409, `Version ${input.version} is ${state}; only an approved version waiting for developer release can be released`);
     let rollout = await phasedRelease(api, version);
     if (input.phased) {
       if (!rollout) {
         try {
-          rollout = ascData(await ascCreate(api, "appStoreVersionPhasedReleases", {
-            attributes: { phasedReleaseState: "INACTIVE" }, relationships: { appStoreVersion: relation("appStoreVersions", version.id) },
-          }), "App Store Connect did not return the phased release");
-        } catch (error) {
-          if (!(error instanceof ProviderRequestError)) throw error;
-          throw new ProviderRequestError(error.status, /first version/iu.test(error.message)
-            ? `${error.message}. Phased release is only for an update, not the first version of an app` : error.message);
+          rollout = appleResource((await api.request("/v1/appStoreVersionPhasedReleases", { method: "POST", data: { type: "appStoreVersionPhasedReleases", attributes: { phasedReleaseState: "INACTIVE" }, relationships: { appStoreVersion: relation("appStoreVersions", version.id) } } })).data);
+        } catch (e) {
+          if (!(e instanceof ProviderRequestError)) throw e;
+          throw new ProviderRequestError(e.status, /first version/iu.test(e.message) ? `${e.message}. Phased release is only for an update, not the first version of an app` : e.message);
         }
+        if (!rollout) throw new ProviderRequestError(502, "App Store Connect did not return the phased release");
       } else if (text(rollout.attributes.phasedReleaseState) !== "INACTIVE") {
         throw new ProviderRequestError(409, `Version ${input.version} already has a phased release (${text(rollout.attributes.phasedReleaseState)}); it cannot be enabled again`);
       }
     }
-    await ascCreate(api, "appStoreVersionReleaseRequests", { relationships: { appStoreVersion: relation("appStoreVersions", version.id) } });
+    await api.request("/v1/appStoreVersionReleaseRequests", { method: "POST", data: { type: "appStoreVersionReleaseRequests", relationships: { appStoreVersion: relation("appStoreVersions", version.id) } } });
     return rollout
-      ? `Released ${input.app} ${input.version} to the App Store as a 7-day phased release. Apple publishes it to more users each day. `
-        + "pause_phased_release holds it, resume_phased_release continues it, and complete_phased_release publishes it "
-          + "to everyone. The release itself cannot be undone."
+      ? `Released ${input.app} ${input.version} to the App Store as a 7-day phased release. Apple publishes it to more users each day. pause_phased_release holds it, resume_phased_release continues it, and complete_phased_release publishes it to everyone. The release itself cannot be undone.`
       : `Released ${input.app} ${input.version} to the App Store; Apple is publishing it. This cannot be undone.`;
   }),
   pause_phased_release: versionAction("write", appVersion, ({ api, input, version }) => movePhasedRelease(api, input, version, "PAUSED")),
   resume_phased_release: versionAction("write", appVersion, ({ api, input, version }) => movePhasedRelease(api, input, version, "ACTIVE")),
   complete_phased_release: versionAction("write", appVersion, ({ api, input, version }) => movePhasedRelease(api, input, version, "COMPLETE")),
-  reply_review: ascAction("write", statement => {
-    const reply = requireText(statement);
-    return REVIEW.test(statement.target) && reply ? { review: statement.target,
-      reply } : "name a review id from reviews and write the reply: <review id> <text>";
-  }, async ({ credentials }, input) => {
-    await ascCreate(appStoreConnect(credentials), "customerReviewResponses", {
-      attributes: { responseBody: input.reply }, relationships: { review: relation("customerReviews", input.review!) },
-    });
-    return { summary: `Replied to App Store review ${input.review}; Apple publishes the reply after its own check, replacing any earlier one.` };
-  }),
+  reply_review: {
+    effect: "write", requires: ["keyId", "privateKey"], parse: s => parseReleaseAction("reply_review", s),
+    async execute({ credentials }, input) {
+      await appStoreConnect(credentials).request("/v1/customerReviewResponses", {
+        method: "POST", data: { type: "customerReviewResponses", attributes: { responseBody: input.reply }, relationships: { review: relation("customerReviews", input.review!) } },
+      });
+      return { summary: `Replied to App Store review ${input.review}; Apple publishes the reply after its own check, replacing any earlier one.` };
+    },
+  },
 };

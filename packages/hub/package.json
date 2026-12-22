@@ -9,6 +9,10 @@
       "types": "./src/generated/hub_bundle.d.ts",
       "default": "./src/generated/hub_bundle.js"
     },
+    "#mbt/connectors_and_product_core": {
+      "types": "./src/generated/hub_bundle.d.ts",
+      "default": "./src/generated/hub_bundle.js"
+    },
     "#mbt/connectors_core": {
       "types": "./src/generated/hub_bundle.d.ts",
       "default": "./src/generated/hub_bundle.js"
