@@ -23,12 +23,14 @@ import { storedIso } from "./stored-values.js";
 
 const MAX_STORED_TURNS_PER_EVALUATION = 64;
 const MAX_LIST_TRACES = 500;
-const DEFAULT_LIST_TRACES = 200;
+export const DEFAULT_LIST_TRACES = 200;
 
-const TRACE_COLUMNS = `space_id, channel_id, evaluation_id, subject_block_id,
+export const BLOCK_EVALUATION_TRACE_COLUMNS = `space_id, channel_id, evaluation_id, subject_block_id,
   actor_instance_id, actor_name, status, turns_json,
   total_duration_ms, action_count, added_lines, removed_lines,
   created_at, updated_at`;
+
+const TRACE_COLUMNS = BLOCK_EVALUATION_TRACE_COLUMNS;
 
 const TRACE_INPUT_CTE = `trace_input AS (
   SELECT $1::text AS space_id, $2::text AS channel_id,
@@ -151,7 +153,7 @@ function traceMetricValues(turns: readonly BlockEvaluationTraceTurn[]): unknown[
   ];
 }
 
-function rowToRecord(row: QueryResultRow): BlockEvaluationTraceRecord {
+export function blockEvaluationTraceFromRow(row: QueryResultRow): BlockEvaluationTraceRecord {
   return {
     spaceId: String(row.space_id),
     channelId: String(row.channel_id),
@@ -169,6 +171,8 @@ function rowToRecord(row: QueryResultRow): BlockEvaluationTraceRecord {
     updatedAt: storedIso(row.updated_at),
   };
 }
+
+const rowToRecord = blockEvaluationTraceFromRow;
 
 /**
  * Pure Monoid turn merge: idempotently updates `turnId` in place (refusing to

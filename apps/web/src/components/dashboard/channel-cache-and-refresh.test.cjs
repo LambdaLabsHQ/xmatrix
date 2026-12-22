@@ -195,7 +195,9 @@ test("channel-open-bundle-cache hydrates caches, enforces revision gates, snapsh
   }];
   const held = { messages, hasOlderMessages: false, cachedAt: 1, contentRevision: 5 };
   assert.equal(hasOpeningMemory(qc, userId, spaceId, channelId, held), true);
-  assert.deepEqual(openingEditIds(held), ["m1"]);
+  const firstEditIds = openingEditIds(held);
+  assert.deepEqual(firstEditIds, ["m1"]);
+  assert.equal(openingEditIds(held), firstEditIds, "openingEditIds memoizes by held.messages reference");
   assert.equal(hasOpeningContext(qc, userId, spaceId, channelId, held), true);
   assert.equal(hasMissingWindowLayoutDeps({ queryClient: qc, userId, spaceId, channelId, messages }), false);
   assert.equal(needsMoreOpeningRows(messages), true);
@@ -471,12 +473,29 @@ test("decideChannelFrame and openingFrameRepair enforce version watermarks and s
   assert.equal(tracker.attempted.size, 0);
 });
 
+function restoreGlobals(saved) {
+  for (const [key, value] of Object.entries(saved)) {
+    if (value === undefined) delete global[key];
+    else global[key] = value;
+  }
+}
+
 test("createFastChannelSwitchStore stages snapshot, schedules post-paint commit, and cancels cleanly", () => {
-  const prevWin = global.window;
-  const prevMsgChannel = global.MessageChannel;
+  const saved = { window: global.window, document: global.document, MessageChannel: global.MessageChannel };
   const rafs = [];
   const timers = [];
+  const order = [];
   global.MessageChannel = undefined;
+  global.document = {
+    querySelectorAll: () => [{
+      dataset: { channelRowId: "ch-1" },
+      classList: {
+        remove: (cls) => {
+          order.push(`remove:${cls}`);
+        },
+      },
+    }],
+  };
   global.window = {
     requestAnimationFrame: (cb) => {
       rafs.push(cb);
@@ -492,7 +511,11 @@ test("createFastChannelSwitchStore stages snapshot, schedules post-paint commit,
   try {
     const store = createFastChannelSwitchStore();
     const events = [];
-    const unsub = store.subscribe(() => events.push(store.getSnapshot()?.channel.id ?? null));
+    const unsub = store.subscribe(() => {
+      const id = store.getSnapshot()?.channel.id ?? null;
+      events.push(id);
+      if (id) order.push(`notify:${id}`);
+    });
     let committed = 0;
     const snap = {
       channel: { id: "ch-2", spaceId: "sp-1", name: "Two" },
@@ -501,6 +524,7 @@ test("createFastChannelSwitchStore stages snapshot, schedules post-paint commit,
       openingFrameVersion: { headSequence: 1, contentRevision: 1 },
     };
     store.stage(snap, () => { committed += 1; });
+    assert.deepEqual(order.slice(0, 2), ["notify:ch-2", "remove:app-channel-row-active"]);
     assert.equal(store.getSnapshot(), snap);
     assert.equal(committed, 0);
     // Cancel discards pending commit cleanly.
@@ -517,9 +541,7 @@ test("createFastChannelSwitchStore stages snapshot, schedules post-paint commit,
     assert.ok(events.includes("ch-2"));
     unsub();
   } finally {
-    if (prevWin === undefined) delete global.window;
-    else global.window = prevWin;
-    global.MessageChannel = prevMsgChannel;
+    restoreGlobals(saved);
   }
 });
 

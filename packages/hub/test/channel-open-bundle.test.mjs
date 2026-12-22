@@ -474,6 +474,48 @@ test("extractBundleWindowTargets filtering/caps, finishChannelOpenBundle single-
     assert.equal(metrics.memoryContextWallMs, expectedMs);
   }
 
+  // Combined Wave-1 memoryContext + sidecars on primary shard avoids extra DB checkouts
+  const combinedSidecarCalls = [];
+  const sampleTrace = {
+    spaceId: "sp-1", channelId: "ch-combined", evaluationId: "ev-1", subjectBlockId: "m1",
+    actorInstanceId: "ins-1", actorName: "codex:1", status: "settled", turns: [],
+    totalDurationMs: 42, actionCount: 1, addedLines: 2, removedLines: 0,
+    createdAt: "2026-12-22T00:00:00.000Z", updatedAt: "2026-12-22T00:00:00.000Z",
+  };
+  const prCombined = startChannelOpenParallelReads(
+    { RELAY_POSTGRES_SHARD_ID: "shard-0" },
+    { channelId: "ch-combined", actorUserId: "u1" },
+    {
+      route: Promise.resolve({ placement: ACTIVE_PLACEMENT, fromCache: true }),
+      pageRepo: {
+        readConversationMemoryContext: async (args) => {
+          combinedSidecarCalls.push(args);
+          return {
+            spaceId: "sp-1",
+            entries: [],
+            links: [],
+            memberRole: "owner",
+            evaluationTraces: [sampleTrace],
+            crossSpaceReadNotices: [],
+            hasPendingActionRequests: false,
+          };
+        },
+      },
+    },
+  );
+  assert.equal(combinedSidecarCalls.length, 0);
+  const [tracesRes, grantsRes, actionsRes] = await Promise.all([
+    prCombined.evaluationTraces,
+    prCombined.pendingCrossSpaceReads,
+    prCombined.connectorActionRequests,
+  ]);
+  assert.equal(combinedSidecarCalls.length, 1);
+  assert.equal(combinedSidecarCalls[0].includeChannelSidecars, true);
+  assert.equal(combinedSidecarCalls[0].includePrimaryActionRequestProbe, true);
+  assert.deepEqual(tracesRes, [sampleTrace]);
+  assert.deepEqual(grantsRes, []);
+  assert.deepEqual(actionsRes, []);
+
   // Private results timings, partial corruption, all-corrupt skip, and reauth revocation
   const encodePayload = async (detail) => {
     const bytes = new TextEncoder().encode(JSON.stringify({ version: 1, detail }));

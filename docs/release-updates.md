@@ -6,6 +6,18 @@ Inline comments in Flow, Memory Pages, and cross-source selections always submit
 
 Ship Hub and beta Web. Verify commenting on a Flow paragraph, a Memory Page, and a cross-source selection after modifying or deleting the selected text before submitting. No migration is needed. Recover with a CI-validated revert.
 
+## Unreleased — Eliminate forced synchronous layout reflows on cached Flow switches
+
+Fast Flow switch staging now notifies the preview render before clearing departing sidebar row classes, caches the timeline scroll root dimensions passively via `ResizeObserver`, avoids unconditional `scrollHeight` reads during opening renders, and memoizes opening edit scopes per message array.
+
+Ship beta Web. Verify channel visibility and opening-tail geometry suites. No migration is needed. Recover with a CI-validated Web revert.
+
+## Unreleased — Coalesce Channel open sidecar reads and eliminate preload waterfall stalls
+
+Opening a Flow now reads Memory links, cursor trail, evaluation traces, cross-space read notices, and primary approval probes in one Wave-1 PostgreSQL session instead of four separate pool checkouts. On Web, in-flight `/open` requests hold standalone fallback waterfalls for 500 ms, stalled low-priority warmups are bypassed on click, timed-out edge hops briefly cool down to direct Hub, and cache-hit switches bypass unnecessary JSON folding and channel-reference reallocations.
+
+Ship Hub and beta Web. Verify single-session sidecar reads in Hub/DB tests and preload/transport cooldown in Web tests. No migration is needed. Recover with a CI-validated revert.
+
 ## Unreleased — Count sidebar reads claimed during a Flow switch
 
 A switch that joins a pending sidebar read counts as a preload even when only the newest messages have arrived. Complete cache hits and message readiness keep their existing definitions.
