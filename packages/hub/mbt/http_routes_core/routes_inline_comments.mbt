@@ -2,7 +2,6 @@
 /// Effect-as-Data planners for `index-routes-channel-inline-comments.ts`.
 
 ///|
-#export_name("planInlineMessagePrecheck")
 pub fn plan_inline_message_precheck(
   has_principal : Bool,
   has_instance_id : Bool,
@@ -32,7 +31,6 @@ pub fn plan_inline_message_precheck(
 }
 
 ///|
-#export_name("planInlineCommandOptions")
 pub fn plan_inline_command_options(
   has_run : Bool,
   has_final_id : Bool,
@@ -57,7 +55,6 @@ pub fn plan_inline_command_options(
 }
 
 ///|
-#export_name("parseOptionalInlineRequestJson")
 pub fn parse_optional_inline_request_json(
   raw_text : String,
   invalid_message : String,
@@ -78,7 +75,6 @@ pub fn parse_optional_inline_request_json(
 }
 
 ///|
-#export_name("buildInlineAppendCommandJson")
 pub fn build_inline_append_command_json(input_json : String) -> String {
   let obj = match parse_json_obj(input_json) {
     Some(o) => o
@@ -171,7 +167,6 @@ pub fn build_inline_append_command_json(input_json : String) -> String {
 }
 
 ///|
-#export_name("buildInlinePostCommitPlanJson")
 pub fn build_inline_post_commit_plan_json(input_json : String) -> String {
   let obj = match parse_json_obj(input_json) {
     Some(o) => o
@@ -293,7 +288,6 @@ pub fn build_inline_post_commit_plan_json(input_json : String) -> String {
 }
 
 ///|
-#export_name("shapeInlineThreadUpdateResponse")
 pub fn shape_inline_thread_update_response(
   result_json : String,
   action : String,
@@ -372,7 +366,6 @@ pub fn shape_inline_thread_update_response(
 }
 
 ///|
-#export_name("scopeCrystallizeFinalId")
 pub fn scope_crystallize_final_id(
   final_id : String,
   channel_id : String,
@@ -386,7 +379,6 @@ pub fn scope_crystallize_final_id(
 }
 
 ///|
-#export_name("shapeInlineCrystallizeResponse")
 pub fn shape_inline_crystallize_response(
   is_delegated : Bool,
   comment_summary_json : String,

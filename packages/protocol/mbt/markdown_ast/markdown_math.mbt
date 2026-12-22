@@ -176,7 +176,6 @@ fn push_op(st : MathTokenState, op : Int) -> Unit {
 }
 
 ///|
-#export_name("mathFlowInit")
 pub fn math_flow_init(is_interrupt : Bool) -> MathTokenState {
   {
     phase: 0,
@@ -195,7 +194,6 @@ pub fn math_flow_init(is_interrupt : Bool) -> MathTokenState {
 }
 
 ///|
-#export_name("mathFlowStep")
 pub fn math_flow_step(st : MathTokenState, code : Int) -> Int {
   st.op_count = 0
   while true {
@@ -358,13 +356,11 @@ pub fn math_flow_step(st : MathTokenState, code : Int) -> Int {
 }
 
 ///|
-#export_name("mathCloseFenceInit")
 pub fn math_close_fence_init() -> MathTokenState {
   math_flow_init(false)
 }
 
 ///|
-#export_name("mathCloseFenceStep")
 pub fn math_close_fence_step(st : MathTokenState, code : Int) -> Int {
   st.op_count = 0
   while true {
@@ -448,7 +444,6 @@ pub fn math_close_fence_step(st : MathTokenState, code : Int) -> Int {
 }
 
 ///|
-#export_name("mathTextPrevious")
 pub fn math_text_previous(code : Int) -> Bool {
   if code == math_code_dollar {
     return false
@@ -460,13 +455,11 @@ pub fn math_text_previous(code : Int) -> Bool {
 }
 
 ///|
-#export_name("mathTextInit")
 pub fn math_text_init() -> MathTokenState {
   math_flow_init(false)
 }
 
 ///|
-#export_name("mathTextStep")
 pub fn math_text_step(st : MathTokenState, code : Int) -> Int {
   st.op_count = 0
   while true {
@@ -613,7 +606,6 @@ pub(all) struct MathFlowFinalized {
 }
 
 ///|
-#export_name("finalizeMathFlow")
 pub fn finalize_math_flow(
   parts : FixedArray[String],
   is_multi_line : Bool,
@@ -640,7 +632,6 @@ pub fn finalize_math_flow(
 }
 
 ///|
-#export_name("standaloneDisplayMathTex")
 pub fn standalone_display_math_tex(raw : String, value : String) -> String? {
   if !starts_with_at(raw, 0, "$$") || !ends_with_str(raw, "$$") {
     return None
@@ -661,7 +652,6 @@ pub(all) struct RawParsedMath {
 }
 
 ///|
-#export_name("parseMathMarkdownSource")
 pub fn parse_math_markdown_source(
   source : String,
   block_context : Bool,

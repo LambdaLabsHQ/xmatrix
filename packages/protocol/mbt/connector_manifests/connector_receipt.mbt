@@ -16,7 +16,6 @@ let private_connector_result_str : String = "Result: [hidden — private call]"
 let connector_receipt_fixes_key : String = "xmatrixConnectorFixes"
 
 ///|
-#export_name("connectorReceiptMessageId")
 pub fn connector_receipt_message_id(
   executionMessageId : String,
   appId : String,
@@ -25,7 +24,6 @@ pub fn connector_receipt_message_id(
 }
 
 ///|
-#export_name("appResultRetentionDays")
 pub fn app_result_retention_days(appId : String) -> Int? {
   for manifest in cached_all_manifests {
     if manifest.id == appId {
@@ -43,7 +41,6 @@ fn format_retention_notice(days : Int) -> String {
 }
 
 ///|
-#export_name("appResultRetentionNotice")
 pub fn app_result_retention_notice(appId : String) -> String? {
   match app_result_retention_days(appId) {
     Some(days) => Some(format_retention_notice(days))
@@ -125,7 +122,6 @@ fn strip_trailing_retention_notice(line : String) -> String {
 }
 
 ///|
-#export_name("connectorReceiptBody")
 pub fn connector_receipt_body(lines : FixedArray[String]) -> String {
   let buf = StringBuilder()
   buf.write_string(connector_receipt_heading)
@@ -274,7 +270,6 @@ fn strip_detail_trailing_dot(raw : String) -> String {
 }
 
 ///|
-#export_name("parseConnectorReceipt")
 pub fn parse_connector_receipt(
   body : String,
 ) -> FixedArray[MbtConnectorReceiptEntry]? {
@@ -359,7 +354,6 @@ fn is_bullet_char(c : Int) -> Bool {
 }
 
 ///|
-#export_name("connectorReceiptPreview")
 pub fn connector_receipt_preview(preview : String) -> String? {
   if !str_starts_with(preview, connector_receipt_heading) {
     return None
@@ -429,7 +423,6 @@ fn is_fix_id(s : String) -> Bool {
 }
 
 ///|
-#export_name("proposedValueStr")
 pub fn proposed_value_str(value : String) -> String? {
   let trimmed = trim_js(value)
   let len = trimmed.length()
@@ -446,7 +439,6 @@ pub fn proposed_value_str(value : String) -> String? {
 }
 
 ///|
-#export_name("proposedValueJson")
 pub fn proposed_value_json(rawJson : String) -> String? {
   match parse_wrapped_json(rawJson) {
     Some(String(s)) => proposed_value_str(s)
@@ -556,7 +548,6 @@ fn parse_single_fix_record(fix : Map[String, Json]) -> Json? {
 }
 
 ///|
-#export_name("connectorReceiptFixesOfJson")
 pub fn connector_receipt_fixes_of_json(metadataJson : String) -> String {
   let out : Array[Json] = []
   match parse_wrapped_json(metadataJson) {
@@ -587,7 +578,6 @@ pub fn connector_receipt_fixes_of_json(metadataJson : String) -> String {
 }
 
 ///|
-#export_name("settingAddress")
 pub fn setting_address(
   providerId : String,
   remedyKind : String,
@@ -635,7 +625,6 @@ fn is_setting_field_slug(s : String) -> Bool {
 }
 
 ///|
-#export_name("settingAddressFixJson")
 pub fn setting_address_fix_json(address : String) -> String? {
   let trimmed = trim_js(address)
   let prefix = "connector:"
@@ -670,7 +659,6 @@ pub fn setting_address_fix_json(address : String) -> String? {
 }
 
 ///|
-#export_name("connectorFixSettled")
 pub fn connector_fix_settled(
   remedyKind : String,
   remedyField : String?,

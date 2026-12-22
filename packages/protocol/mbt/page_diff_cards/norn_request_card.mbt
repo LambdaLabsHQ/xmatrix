@@ -99,7 +99,6 @@ fn strip_leading_recommended_prefix(s : String) -> (String, Bool) {
 }
 
 ///|
-#export_name("nornOptionStripLeadingMbt")
 pub fn norn_option_strip_leading_mbt(raw : String) -> RawNornOptionLeading? {
   let trimmed = trim_js_ws(raw)
   if trimmed.length() == 0 {
@@ -110,7 +109,6 @@ pub fn norn_option_strip_leading_mbt(raw : String) -> RawNornOptionLeading? {
 }
 
 ///|
-#export_name("nornOptionSplitPartsMbt")
 pub fn norn_option_split_parts_mbt(
   text : String,
   recommended : Bool,
@@ -164,7 +162,6 @@ pub fn norn_option_split_parts_mbt(
 }
 
 ///|
-#export_name("nornOptionFinalizeMbt")
 pub fn norn_option_finalize_mbt(
   value : String,
   label : String,
@@ -456,7 +453,6 @@ fn normalize_presentation_obj(rec : Map[String, Json]) -> Map[String, Json]? {
 }
 
 ///|
-#export_name("normalizeNornCardPresentationJsonMbt")
 pub fn normalize_norn_card_presentation_json_mbt(raw_json : String) -> String? {
   let root = match parse_sentinel_envelope(raw_json) {
     Some(v) => v
@@ -473,7 +469,6 @@ pub fn normalize_norn_card_presentation_json_mbt(raw_json : String) -> String? {
 }
 
 ///|
-#export_name("serializeNornCardPresentationJsonMbt")
 pub fn serialize_norn_card_presentation_json_mbt(raw_json : String) -> String? {
   let normalized = match normalize_norn_card_presentation_json_mbt(raw_json) {
     Some(s) => s
@@ -486,7 +481,6 @@ pub fn serialize_norn_card_presentation_json_mbt(raw_json : String) -> String? {
 }
 
 ///|
-#export_name("parseNornCardPresentationMbt")
 pub fn parse_norn_card_presentation_mbt(source : String) -> String? {
   let lines = split_lines_lf(source)
   for line in lines {
@@ -522,7 +516,6 @@ pub fn parse_norn_card_presentation_mbt(source : String) -> String? {
 }
 
 ///|
-#export_name("parseNornRequestResolutionJsonMbt")
 pub fn parse_norn_request_resolution_json_mbt(raw_json : String) -> String? {
   let root = match parse_sentinel_envelope(raw_json) {
     Some(v) => v
@@ -651,7 +644,6 @@ pub fn parse_norn_request_resolution_json_mbt(raw_json : String) -> String? {
 }
 
 ///|
-#export_name("parseNornRequestCardMetadataJsonMbt")
 pub fn parse_norn_request_card_metadata_json_mbt(raw_json : String) -> String? {
   let root = match parse_sentinel_envelope(raw_json) {
     Some(v) => v
@@ -784,7 +776,6 @@ pub fn parse_norn_request_card_metadata_json_mbt(raw_json : String) -> String? {
 }
 
 ///|
-#export_name("nornFormAnswersPlanMbt")
 pub fn norn_form_answers_plan_mbt(
   answer_text : String,
   questions : FixedArray[RawNornFormQuestionKey],
@@ -924,7 +915,6 @@ pub fn norn_form_answers_plan_mbt(
 }
 
 ///|
-#export_name("nornInferSelectedSingleMbt")
 pub fn norn_infer_selected_single_mbt(
   answer_text : String,
   option_values : FixedArray[String],
@@ -966,7 +956,6 @@ pub fn norn_infer_selected_single_mbt(
 }
 
 ///|
-#export_name("nornMatchSelectedPartsMbt")
 pub fn norn_match_selected_parts_mbt(
   parts : FixedArray[String],
   option_values : FixedArray[String],

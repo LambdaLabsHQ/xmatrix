@@ -1,5 +1,4 @@
 ///|
-#export_name("viewDefaultUploadName")
 pub fn view_default_upload_name(file_name : String, kind : String) -> String {
   if file_name.length() > 0 {
     return file_name
@@ -22,7 +21,6 @@ pub(all) struct UploadCompletePlan {
 }
 
 ///|
-#export_name("viewPlanUploadComplete")
 pub fn view_plan_upload_complete(
   has_pending_live : Bool,
   has_uploaded : Bool,
@@ -52,7 +50,6 @@ pub(all) struct InlineAttachmentSyncPlan {
 }
 
 ///|
-#export_name("viewPlanInlineAttachmentSync")
 pub fn view_plan_inline_attachment_sync(
   attached_ids : FixedArray[String],
   attached_is_media : FixedArray[Bool],
@@ -99,7 +96,6 @@ pub fn view_plan_inline_attachment_sync(
 }
 
 ///|
-#export_name("viewShouldPasteTransferFiles")
 pub fn view_should_paste_transfer_files(
   file_names : FixedArray[String],
   file_types : FixedArray[String],
@@ -150,7 +146,6 @@ pub(all) struct EscapeKeyPlan {
 }
 
 ///|
-#export_name("viewPlanEscapeKey")
 pub fn view_plan_escape_key(
   ime_busy : Bool,
   has_armed_delete : Bool,
@@ -184,7 +179,6 @@ pub fn view_plan_escape_key(
 }
 
 ///|
-#export_name("viewPlanVerticalNavIndex")
 pub fn view_plan_vertical_nav_index(
   current_index : Int,
   count : Int,
@@ -197,7 +191,6 @@ pub fn view_plan_vertical_nav_index(
 }
 
 ///|
-#export_name("viewBuildInvocationScopeKey")
 pub fn view_build_invocation_scope_key(
   has_scope : Bool,
   sequence : Int,
@@ -236,7 +229,6 @@ pub fn view_build_invocation_scope_key(
 }
 
 ///|
-#export_name("viewPlanCrdtUserDisplayName")
 pub fn view_plan_crdt_user_display_name(
   user_name : String,
   user_email : String,
@@ -255,7 +247,6 @@ pub fn view_plan_crdt_user_display_name(
 }
 
 ///|
-#export_name("viewCanMountCrdtFrameZero")
 pub fn view_can_mount_crdt_frame_zero(
   synced : Bool,
   fallback : Bool,
@@ -283,7 +274,6 @@ pub(all) struct CrdtScheduleGuardPlan {
 }
 
 ///|
-#export_name("viewPlanCrdtScheduleGuard")
 pub fn view_plan_crdt_schedule_guard(
   expected_version : Int,
   entity_version : Int,
@@ -314,7 +304,6 @@ pub(all) struct CrdtCommittedEventPlan {
 }
 
 ///|
-#export_name("viewPlanCrdtCommittedEvent")
 pub fn view_plan_crdt_committed_event(
   has_local_http_commit : Bool,
   has_received_post_commit_sync : Bool,
@@ -360,7 +349,6 @@ pub(all) struct CrdtExternalSyncPlan {
 }
 
 ///|
-#export_name("viewPlanCrdtExternalSyncEvent")
 pub fn view_plan_crdt_external_sync_event(
   crdt_attached : Bool,
   has_user_doc_change : Bool,
@@ -394,7 +382,6 @@ pub(all) struct CrdtFallbackEventPlan {
 }
 
 ///|
-#export_name("viewPlanCrdtFallbackEvent")
 pub fn view_plan_crdt_fallback_event(
   was_attached : Bool,
   reason : String,
@@ -425,7 +412,6 @@ pub(all) struct CrdtErrorEventPlan {
 }
 
 ///|
-#export_name("viewPlanCrdtErrorEvent")
 pub fn view_plan_crdt_error_event(
   has_op_id : Bool,
   op_id : String,
@@ -470,7 +456,6 @@ pub(all) struct DispatchDocChangePlan {
 }
 
 ///|
-#export_name("viewPlanDispatchDocChange")
 pub fn view_plan_dispatch_doc_change(
   is_remote_yjs_change : Bool,
   is_attachment_rewrite : Bool,
@@ -530,7 +515,6 @@ pub(all) struct ClickLinkActionPlan {
 }
 
 ///|
-#export_name("viewPlanClickLink")
 pub fn view_plan_click_link(
   has_download_url : Bool,
   is_persistent_edit : Bool,
@@ -565,7 +549,6 @@ pub(all) struct AnchoredCaretScrollPlan {
 }
 
 ///|
-#export_name("viewPlanAnchoredCaretScroll")
 pub fn view_plan_anchored_caret_scroll(
   landed_top : Double,
   anchor_viewport_top : Double,
@@ -590,7 +573,6 @@ pub(all) struct ViewKeyDownPlan {
 }
 
 ///|
-#export_name("viewPlanKeyDown")
 pub fn view_plan_key_down(
   ime_busy : Bool,
   key : String,
@@ -613,7 +595,6 @@ pub(all) struct LandCommandEnterPlan {
 }
 
 ///|
-#export_name("viewPlanLandCommandOnEnter")
 pub fn view_plan_land_command_on_enter(
   inline_count : Int,
   has_deleted_command : Bool,
@@ -636,7 +617,6 @@ pub fn view_plan_land_command_on_enter(
 }
 
 ///|
-#export_name("viewPlanBackspaceGuard")
 pub fn view_plan_backspace_guard(
   mode : String,
   write_in_flight : Bool,
@@ -653,7 +633,6 @@ pub(all) struct DispatchSelectionPlan {
 }
 
 ///|
-#export_name("viewPlanDispatchSelection")
 pub fn view_plan_dispatch_selection(
   is_init : Bool,
   is_sync : Bool,
@@ -674,7 +653,6 @@ pub(all) struct MountFocusPlan {
 }
 
 ///|
-#export_name("viewPlanMountFocus")
 pub fn view_plan_mount_focus(
   auto_focus_not_false : Bool,
   mode : String,
@@ -690,7 +668,6 @@ pub fn view_plan_mount_focus(
 }
 
 ///|
-#export_name("viewPlanInitialDraftEmit")
 pub fn view_plan_initial_draft_emit(
   suppress_presence : Bool,
   persistent_edit : Bool,
@@ -716,7 +693,6 @@ pub(all) struct DetachCrdtPlan {
 }
 
 ///|
-#export_name("viewPlanDetachCrdtIdle")
 pub fn view_plan_detach_crdt_idle(
   persistent_edit : Bool,
   is_destroyed : Bool,
@@ -747,7 +723,6 @@ pub fn view_plan_detach_crdt_idle(
 }
 
 ///|
-#export_name("viewPlanMentionMenuRoute")
 pub fn view_plan_mention_menu_route(
   completion_enabled : Bool,
   ime_busy : Bool,
@@ -773,7 +748,6 @@ pub fn view_plan_mention_menu_route(
 }
 
 ///|
-#export_name("viewPlanCrdtClosedAction")
 pub fn view_plan_crdt_closed_action(
   has_access_error : Bool,
   persistent_edit : Bool,
@@ -795,7 +769,6 @@ pub(all) struct CrdtFlushConfirmedPlan {
 }
 
 ///|
-#export_name("viewPlanCrdtFlushConfirmed")
 pub fn view_plan_crdt_flush_confirmed(
   op_id : String,
   inline_flush_id : String,

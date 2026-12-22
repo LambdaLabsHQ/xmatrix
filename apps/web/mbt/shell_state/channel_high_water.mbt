@@ -27,7 +27,6 @@ pub(all) struct MbtHighWaterMergeResult {
 }
 
 ///|
-#export_name("ssMergeChannelHighWater")
 pub fn ss_merge_channel_high_water(
   input : MbtHighWaterMergeInput,
 ) -> MbtHighWaterMergeResult {
@@ -95,7 +94,6 @@ pub(all) struct MbtPreloadPlan {
 }
 
 ///|
-#export_name("ssPlanPreloadChannelHistory")
 pub fn ss_plan_preload_channel_history(
   input : MbtPreloadPlanInput,
 ) -> MbtPreloadPlan {
@@ -150,7 +148,6 @@ pub(all) struct MbtSidecarApplyPlan {
 }
 
 ///|
-#export_name("ssPlanSidecarApplication")
 pub fn ss_plan_sidecar_application(
   input : MbtSidecarApplyInput,
 ) -> MbtSidecarApplyPlan {
@@ -220,7 +217,6 @@ pub(all) struct MbtHistoryQueryScopePlan {
 }
 
 ///|
-#export_name("ssPlanHistoryQueryScope")
 pub fn ss_plan_history_query_scope(
   input : MbtHistoryQueryScopeInput,
 ) -> MbtHistoryQueryScopePlan {
@@ -305,7 +301,6 @@ pub(all) struct MbtAuthoritativeHeadUpdateResult {
 }
 
 ///|
-#export_name("ssPlanAuthoritativeHeadUpdate")
 pub fn ss_plan_authoritative_head_update(
   input : MbtAuthoritativeHeadUpdateInput,
 ) -> MbtAuthoritativeHeadUpdateResult {
@@ -352,7 +347,6 @@ pub(all) struct MbtHistoryPagePostProcessPlan {
 }
 
 ///|
-#export_name("ssPlanHistoryPagePostProcess")
 pub fn ss_plan_history_page_post_process(
   input : MbtHistoryPagePostProcessInput,
 ) -> MbtHistoryPagePostProcessPlan {
@@ -390,7 +384,6 @@ pub(all) struct MbtHistoryClearOrInvalidatePlan {
 }
 
 ///|
-#export_name("ssPlanHistoryClearOrInvalidate")
 pub fn ss_plan_history_clear_or_invalidate(
   input : MbtHistoryClearOrInvalidateInput,
 ) -> MbtHistoryClearOrInvalidatePlan {
@@ -432,7 +425,6 @@ pub(all) struct MbtRevisionSidecarInvalidationPlan {
 }
 
 ///|
-#export_name("ssPlanSidecarInvalidationOnRevision")
 pub fn ss_plan_sidecar_invalidation_on_revision(
   input : MbtRevisionSidecarInvalidationInput,
 ) -> MbtRevisionSidecarInvalidationPlan {
@@ -471,7 +463,6 @@ pub(all) struct MbtApplyChannelHistoryPlan {
 }
 
 ///|
-#export_name("ssPlanApplyChannelHistory")
 pub fn ss_plan_apply_channel_history(
   input : MbtApplyChannelHistoryInput,
 ) -> MbtApplyChannelHistoryPlan {
@@ -517,7 +508,6 @@ pub(all) struct MbtChannelSummarySyncPlan {
 }
 
 ///|
-#export_name("ssPlanChannelSummarySync")
 pub fn ss_plan_channel_summary_sync(
   input : MbtChannelSummarySyncInput,
 ) -> MbtChannelSummarySyncPlan {
@@ -565,7 +555,6 @@ pub(all) struct MbtApplyFocusHistoryPlan {
 }
 
 ///|
-#export_name("ssPlanApplyFocusHistory")
 pub fn ss_plan_apply_focus_history(
   input : MbtApplyFocusHistoryInput,
 ) -> MbtApplyFocusHistoryPlan {
@@ -601,7 +590,6 @@ pub(all) struct MbtHeadCatchUpStepPlan {
 }
 
 ///|
-#export_name("ssPlanHeadCatchUpStep")
 pub fn ss_plan_head_catch_up_step(
   input : MbtHeadCatchUpStepInput,
 ) -> MbtHeadCatchUpStepPlan {
@@ -645,7 +633,6 @@ pub(all) struct MbtMergeHistoryRevisionCheckInput {
 }
 
 ///|
-#export_name("ssShouldRevalidateOnMergeRevision")
 pub fn ss_should_revalidate_on_merge_revision(
   input : MbtMergeHistoryRevisionCheckInput,
 ) -> Bool {

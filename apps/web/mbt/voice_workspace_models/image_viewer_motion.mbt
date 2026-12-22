@@ -75,14 +75,12 @@ fn normalize_zero(v : Double) -> Double {
 }
 
 ///|
-#export_name("ivmClamp")
 pub fn ivm_clamp(value : Double, min_v : Double, max_v : Double) -> Double {
   let lo = if value < min_v { min_v } else { value }
   if lo > max_v { max_v } else { lo }
 }
 
 ///|
-#export_name("ivmPanLimits")
 pub fn ivm_pan_limits(
   image_w : Double,
   image_h : Double,
@@ -96,7 +94,6 @@ pub fn ivm_pan_limits(
 }
 
 ///|
-#export_name("ivmPinchView")
 pub fn ivm_pinch_view(
   start_scale : Double,
   start_x : Double,
@@ -116,7 +113,6 @@ pub fn ivm_pinch_view(
 }
 
 ///|
-#export_name("ivmSettleView")
 pub fn ivm_settle_view(
   view_scale : Double,
   view_x : Double,
@@ -154,7 +150,6 @@ pub fn ivm_settle_view(
 }
 
 ///|
-#export_name("ivmRubberband")
 pub fn ivm_rubberband(overshoot : Double, dimension : Double, constant : Double) -> Double {
   if dimension <= 0.0 {
     return 0.0
@@ -163,7 +158,6 @@ pub fn ivm_rubberband(overshoot : Double, dimension : Double, constant : Double)
 }
 
 ///|
-#export_name("ivmResist")
 pub fn ivm_resist(value : Double, min_v : Double, max_v : Double, dimension : Double) -> Double {
   if value < min_v {
     min_v - ivm_rubberband(min_v - value, dimension, 0.55)
@@ -175,7 +169,6 @@ pub fn ivm_resist(value : Double, min_v : Double, max_v : Double, dimension : Do
 }
 
 ///|
-#export_name("ivmElasticView")
 pub fn ivm_elastic_view(
   view_scale : Double,
   view_x : Double,
@@ -194,7 +187,6 @@ pub fn ivm_elastic_view(
 }
 
 ///|
-#export_name("ivmElasticScale")
 pub fn ivm_elastic_scale(scale : Double, max_scale : Double) -> Double {
   if scale < 1.0 {
     1.0 - ivm_rubberband(1.0 - scale, 1.0, 0.55)
@@ -206,7 +198,6 @@ pub fn ivm_elastic_scale(scale : Double, max_scale : Double) -> Double {
 }
 
 ///|
-#export_name("ivmThumbnailView")
 pub fn ivm_thumbnail_view(
   thumb_x : Double,
   thumb_y : Double,
@@ -225,7 +216,6 @@ pub fn ivm_thumbnail_view(
 }
 
 ///|
-#export_name("ivmReleaseVelocityPlan")
 pub fn ivm_release_velocity_plan(
   samples : FixedArray[MbtMotionSample],
   window_ms : Double,
@@ -257,13 +247,11 @@ pub fn ivm_release_velocity_plan(
 }
 
 ///|
-#export_name("ivmProject")
 pub fn ivm_project(velocity : Double, deceleration_rate : Double) -> Double {
   (velocity * deceleration_rate) / (1.0 - deceleration_rate)
 }
 
 ///|
-#export_name("ivmStepSpring")
 pub fn ivm_step_spring(
   value : Double,
   velocity : Double,
@@ -298,7 +286,6 @@ pub fn ivm_step_spring(
 }
 
 ///|
-#export_name("ivmStepCoast")
 pub fn ivm_step_coast(
   value : Double,
   velocity : Double,
@@ -320,7 +307,6 @@ pub fn ivm_step_coast(
 }
 
 ///|
-#export_name("ivmLandingVelocity")
 pub fn ivm_landing_velocity(
   value : Double,
   target : Double,
@@ -332,7 +318,6 @@ pub fn ivm_landing_velocity(
 }
 
 ///|
-#export_name("ivmAdvanceChannel")
 pub fn ivm_advance_channel(
   value : Double,
   velocity : Double,
@@ -361,7 +346,6 @@ pub fn ivm_advance_channel(
 }
 
 ///|
-#export_name("ivmEvaluateSpring")
 pub fn ivm_evaluate_spring(
   from_value : Double,
   from_velocity : Double,
@@ -378,7 +362,6 @@ pub fn ivm_evaluate_spring(
 }
 
 ///|
-#export_name("ivmSpringDurationMs")
 pub fn ivm_spring_duration_ms(
   tracks : FixedArray[MbtSpringTrackInput],
   max_ms : Double,
@@ -434,7 +417,6 @@ fn eval_track_at(track : MbtSpringTrackInput, t : Double, is_last : Bool) -> Dou
 }
 
 ///|
-#export_name("ivmSampleImageKeyframes")
 pub fn ivm_sample_image_keyframes(
   x_track : MbtSpringTrackInput,
   y_track : MbtSpringTrackInput,
@@ -468,7 +450,6 @@ pub fn ivm_sample_image_keyframes(
 }
 
 ///|
-#export_name("ivmSampleOpacityKeyframes")
 pub fn ivm_sample_opacity_keyframes(
   track : MbtSpringTrackInput,
   duration : Double,

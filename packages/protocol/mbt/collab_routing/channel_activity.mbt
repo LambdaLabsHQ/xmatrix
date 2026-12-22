@@ -18,7 +18,6 @@ pub(all) struct MbtNormalizeActivityResult {
 }
 
 ///|
-#export_name("activityHarnessProgramId")
 pub fn activity_harness_program_id(card_id : String) -> String {
   let full = "norn-harness:" + card_id
   if full.length() > 240 {
@@ -29,7 +28,6 @@ pub fn activity_harness_program_id(card_id : String) -> String {
 }
 
 ///|
-#export_name("activityResolveMessageKind")
 pub fn activity_resolve_message_kind(
   requested : String?,
   is_activity : Bool,
@@ -45,7 +43,6 @@ pub fn activity_resolve_message_kind(
 }
 
 ///|
-#export_name("activityIsAgentInstructionJson")
 pub fn activity_is_agent_instruction_json(
   metadata_json : String,
   has_voice_handoff : Bool,
@@ -141,7 +138,6 @@ fn json_is_falsy(j : Json?) -> Bool {
 }
 
 ///|
-#export_name("activityIsSettledSystemTransitionJson")
 pub fn activity_is_settled_system_transition_json(entry_json : String) -> Bool {
   let entry = match parse_sentinel_envelope(entry_json) {
     Some(v) =>
@@ -183,7 +179,6 @@ pub fn activity_is_settled_system_transition_json(entry_json : String) -> Bool {
 }
 
 ///|
-#export_name("activityClassifyRecordSurface")
 pub fn activity_classify_record_surface(
   is_agent_instruction : Bool,
   is_questionnaire_answer : Bool,
@@ -223,7 +218,6 @@ fn first_nonempty(a : String?, b : String?) -> String? {
 }
 
 ///|
-#export_name("activityExtractInboxWakeSpecJson")
 pub fn activity_extract_inbox_wake_spec_json(
   input_json : String,
   is_agent_instruction : Bool,
@@ -344,7 +338,6 @@ fn validate_single_line_text(value : String, max_chars : Int) -> Bool {
 }
 
 ///|
-#export_name("activityIsBoundedMultiLineDiff")
 pub fn activity_is_bounded_multi_line_diff(value : String, max_chars : Int) -> Bool {
   if trim_js(value).length() == 0 {
     return false
@@ -416,7 +409,6 @@ fn norm_activity_err(reason : String) -> MbtNormalizeActivityResult {
 }
 
 ///|
-#export_name("activityNormalizeJson")
 pub fn activity_normalize_json(value_json : String) -> MbtNormalizeActivityResult {
   let input = match parse_sentinel_envelope(value_json) {
     Some(v) =>
@@ -627,7 +619,6 @@ fn format_work_duration_ms(diff_ms : Double) -> String {
 }
 
 ///|
-#export_name("activityFormatLineJson")
 pub fn activity_format_line_json(activity_json : String) -> String {
   let obj = match parse_sentinel_envelope(activity_json) {
     Some(v) =>
@@ -702,7 +693,6 @@ pub fn activity_format_line_json(activity_json : String) -> String {
 }
 
 ///|
-#export_name("activityIsReservedMetadataKey")
 pub fn activity_is_reserved_metadata_key(key : String) -> Bool {
   if key == "crossChannelReply" || key == "appMentions" || key == "nornRequest" {
     return true
@@ -865,7 +855,6 @@ fn merge_command_results_maps(
 }
 
 ///|
-#export_name("activityMergeCommandResultsJson")
 pub fn activity_merge_command_results_json(
   held_json : String,
   incoming_json : String,
@@ -956,7 +945,6 @@ fn parse_connector_receipt_json(
 }
 
 ///|
-#export_name("activityMergeCommandResultJson")
 pub fn activity_merge_command_result_json(
   result_json : String,
   annotation_id : String,

@@ -138,13 +138,11 @@ fn gh_split_ws_or_comma(s : String) -> Array[String] {
 }
 
 ///|
-#export_name("githubIssueSourceRef")
 pub fn github_issue_source_ref(repository : String, number : Int) -> String {
   ("github:issue:" + repository + "#" + number.to_string()).to_lower()
 }
 
 ///|
-#export_name("githubRepositoryIsPublic")
 pub fn github_repository_is_public(
   hasPrivate : Bool,
   isPrivate : Bool,
@@ -155,7 +153,6 @@ pub fn github_repository_is_public(
 }
 
 ///|
-#export_name("githubWebhookRepositoryIdentity")
 pub fn github_webhook_repository_identity(
   ownerLogin : String,
   ownerName : String,
@@ -228,7 +225,6 @@ fn gh_find_repo_command_tail(body : String) -> String {
 }
 
 ///|
-#export_name("githubSubscriptionSelectionFromCommand")
 pub fn github_subscription_selection_from_command(
   body : String,
 ) -> MbtGitHubSubscriptionSelection {
@@ -410,7 +406,6 @@ fn gh_find_issue_unsubscribe_tail(body : String) -> String {
 }
 
 ///|
-#export_name("githubIssueUnsubscribeFeaturesFromCommand")
 pub fn github_issue_unsubscribe_features_from_command(
   body : String,
 ) -> FixedArray[String] {
@@ -442,7 +437,6 @@ pub fn github_issue_unsubscribe_features_from_command(
 }
 
 ///|
-#export_name("githubSubscriptionExceptions")
 pub fn github_subscription_exceptions(
   stored : FixedArray[String],
 ) -> FixedArray[String] {
@@ -457,7 +451,6 @@ pub fn github_subscription_exceptions(
 }
 
 ///|
-#export_name("githubSubscriptionSubscriberToken")
 pub fn github_subscription_subscriber_token(instanceId : String?) -> String? {
   match instanceId {
     None => None
@@ -469,7 +462,6 @@ pub fn github_subscription_subscriber_token(instanceId : String?) -> String? {
 }
 
 ///|
-#export_name("githubSubscriptionSubscribers")
 pub fn github_subscription_subscribers(
   stored : FixedArray[String],
 ) -> FixedArray[String] {
@@ -490,7 +482,6 @@ pub fn github_subscription_subscribers(
 }
 
 ///|
-#export_name("withGitHubSubscriptionSubscribers")
 pub fn with_github_subscription_subscribers(
   features : FixedArray[String],
   instanceIds : FixedArray[String],
@@ -525,7 +516,6 @@ pub fn with_github_subscription_subscribers(
 }
 
 ///|
-#export_name("githubSubscriptionAnchorToken")
 pub fn github_subscription_anchor_token(
   underMessageId : String?,
   afterMessageId : String?,
@@ -552,7 +542,6 @@ pub fn github_subscription_anchor_token(
 }
 
 ///|
-#export_name("githubSubscriptionAnchor")
 pub fn github_subscription_anchor(
   stored : FixedArray[String],
 ) -> MbtGitHubSubscriptionAnchor? {
@@ -574,7 +563,6 @@ pub fn github_subscription_anchor(
 }
 
 ///|
-#export_name("withGitHubSubscriptionAnchor")
 pub fn with_github_subscription_anchor(
   features : FixedArray[String],
   underMessageId : String?,
@@ -603,7 +591,6 @@ pub fn with_github_subscription_anchor(
 }
 
 ///|
-#export_name("nextGitHubRepositoryFeatures")
 pub fn next_github_repository_features(
   current : FixedArray[String],
   requested : FixedArray[String],
@@ -704,7 +691,6 @@ fn parse_json_obj_or_empty(raw : String) -> Map[String, Json] {
 }
 
 ///|
-#export_name("githubDeliveryExcepted")
 pub fn github_delivery_excepted(
   payloadJson : String,
   exceptions : FixedArray[String],
@@ -733,7 +719,6 @@ pub fn github_delivery_excepted(
 }
 
 ///|
-#export_name("githubFeatureForWebhookEvent")
 pub fn github_feature_for_webhook_event(
   event : String,
   refType : String,
@@ -948,7 +933,6 @@ fn gh_webhook_body_from_obj(
 }
 
 ///|
-#export_name("githubWebhookMessageBody")
 pub fn github_webhook_message_body(
   event : String,
   payloadJson : String,
@@ -961,7 +945,6 @@ pub fn github_webhook_message_body(
 }
 
 ///|
-#export_name("githubRepositoryWebhookEventSpec")
 pub fn github_repository_webhook_event_spec(
   event : String,
   payloadJson : String,

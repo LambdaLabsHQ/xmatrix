@@ -41,7 +41,6 @@ let max_update_body_chars : Int = 520
 let max_speech_prompt_chars : Int = 3400
 
 ///|
-#export_name("svwNormalizeBody")
 pub fn svw_normalize_body(raw : String) -> String {
   let buf = StringBuilder()
   let len = raw.length()
@@ -60,7 +59,6 @@ pub fn svw_normalize_body(raw : String) -> String {
 }
 
 ///|
-#export_name("svwNormalizeTokenList")
 pub fn svw_normalize_token_list(values : FixedArray[String]) -> FixedArray[String] {
   let seen : Map[String, Bool] = Map([])
   let out : Array[String] = []
@@ -80,7 +78,6 @@ pub fn svw_normalize_token_list(values : FixedArray[String]) -> FixedArray[Strin
 }
 
 ///|
-#export_name("svwClampIntervalSeconds")
 pub fn svw_clamp_interval_seconds(mode : String, has_raw : Bool, raw : Double) -> Int {
   if mode == "event" {
     return -1
@@ -104,7 +101,6 @@ pub fn svw_clamp_interval_seconds(mode : String, has_raw : Bool, raw : Double) -
 }
 
 ///|
-#export_name("svwDescribeWatchTargets")
 pub fn svw_describe_watch_targets(
   scope : String,
   channel_display_names : FixedArray[String],
@@ -125,7 +121,6 @@ pub fn svw_describe_watch_targets(
 }
 
 ///|
-#export_name("svwBuildWatchLabel")
 pub fn svw_build_watch_label(custom_label : String, targets : FixedArray[String]) -> String {
   let trimmed = vw_trim(custom_label)
   if trimmed.length() > 0 {
@@ -144,7 +139,6 @@ pub fn svw_build_watch_label(custom_label : String, targets : FixedArray[String]
 }
 
 ///|
-#export_name("svwMatchesWatchFilters")
 pub fn svw_matches_watch_filters(
   authors : FixedArray[String],
   keywords : FixedArray[String],
@@ -181,7 +175,6 @@ pub fn svw_matches_watch_filters(
 }
 
 ///|
-#export_name("svwIsRemoveAllTarget")
 pub fn svw_is_remove_all_target(target : String) -> Bool {
   let clean = vw_trim(target)
   let lower = vw_lower_ascii(clean)
@@ -189,7 +182,6 @@ pub fn svw_is_remove_all_target(target : String) -> Bool {
 }
 
 ///|
-#export_name("svwMatchesRemoveTarget")
 pub fn svw_matches_remove_target(
   target : String,
   watch_id : String,
@@ -233,7 +225,6 @@ pub fn svw_matches_remove_target(
 }
 
 ///|
-#export_name("svwSelectPollBatch")
 pub fn svw_select_poll_batch(
   candidate_ids : FixedArray[String],
   cursor : Int,
@@ -249,7 +240,6 @@ pub fn svw_select_poll_batch(
 }
 
 ///|
-#export_name("svwFormatChannelUpdate")
 pub fn svw_format_channel_update(
   channel_id : String,
   channel_name : String,
@@ -280,7 +270,6 @@ pub fn svw_format_channel_update(
 }
 
 ///|
-#export_name("svwFormatPageUpdate")
 pub fn svw_format_page_update(
   page_id : String,
   title : String,
@@ -304,7 +293,6 @@ pub fn svw_format_page_update(
 }
 
 ///|
-#export_name("svwFormatOverviewUpdate")
 pub fn svw_format_overview_update(
   page_id : String,
   title : String,
@@ -329,7 +317,6 @@ pub fn svw_format_overview_update(
 }
 
 ///|
-#export_name("svwFormatWaitingRequestUpdate")
 pub fn svw_format_waiting_request_update(
   req_id : String,
   channel_name : String,
@@ -354,7 +341,6 @@ pub fn svw_format_waiting_request_update(
 }
 
 ///|
-#export_name("svwCheckResourceChanged")
 pub fn svw_check_resource_changed(scope : String, resource : String) -> MbtResourceChangedPlan {
   let res_lower = vw_lower_ascii(resource)
   let poll_pages = (scope == "pages" || scope == "space") &&
@@ -370,7 +356,6 @@ pub fn svw_check_resource_changed(scope : String, resource : String) -> MbtResou
 }
 
 ///|
-#export_name("svwBuildAnnouncementJson")
 pub fn svw_build_announcement_json(input_json : String) -> String {
   let root = match vw_parse_sentinel(input_json) {
     Some(v) =>

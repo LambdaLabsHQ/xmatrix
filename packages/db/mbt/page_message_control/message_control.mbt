@@ -104,7 +104,6 @@ pub(all) struct SearchCandidatesValidation {
 }
 
 ///|
-#export_name("planDocumentPatchBatchOrder")
 pub fn plan_document_patch_batch_order(
   message_ids : FixedArray[String],
 ) -> PatchBatchOrderPlan {
@@ -150,7 +149,6 @@ pub fn plan_document_patch_batch_order(
 }
 
 ///|
-#export_name("checkLockedPatchCandidate")
 pub fn check_locked_patch_candidate(
   op_kind : String,
   candidate_version : Double,
@@ -204,7 +202,6 @@ pub fn check_locked_patch_candidate(
 }
 
 ///|
-#export_name("planReactionMutationJson")
 pub fn plan_reaction_mutation_json(
   reactions_json : String,
   emoji : String,
@@ -308,7 +305,6 @@ pub fn plan_reaction_mutation_json(
 }
 
 ///|
-#export_name("planAnnotationMutationJson")
 pub fn plan_annotation_mutation_json(
   kind : String,
   action : String,
@@ -436,7 +432,6 @@ pub fn plan_annotation_mutation_json(
 }
 
 ///|
-#export_name("planAttachmentMutationJson")
 pub fn plan_attachment_mutation_json(
   action : String,
   attachments_json : String,
@@ -562,7 +557,6 @@ pub fn plan_attachment_mutation_json(
 }
 
 ///|
-#export_name("decideQuestionnaireSettlement")
 pub fn decide_questionnaire_settlement(
   has_candidate : Bool,
   has_asked_by : Bool,
@@ -589,7 +583,6 @@ pub fn decide_questionnaire_settlement(
 }
 
 ///|
-#export_name("planSenderSnapshotRepairs")
 pub fn plan_sender_snapshot_repairs(
   principal_kind : String,
   message_ids : FixedArray[String],
@@ -636,7 +629,6 @@ pub fn plan_sender_snapshot_repairs(
 }
 
 ///|
-#export_name("verifyLockedSenderRepairCandidatesJson")
 pub fn verify_locked_sender_repair_candidates_json(
   repairs_json : String,
   rows_json : String,
@@ -677,7 +669,6 @@ pub fn verify_locked_sender_repair_candidates_json(
 }
 
 ///|
-#export_name("planAcknowledgeSequence")
 pub fn plan_acknowledge_sequence(
   has_sequence : Bool,
   requested_sequence : Double,
@@ -735,7 +726,6 @@ pub fn plan_acknowledge_sequence(
 }
 
 ///|
-#export_name("filterValidSha256Hashes")
 pub fn filter_valid_sha256_hashes(
   hashes : FixedArray[String],
   cap : Int,
@@ -753,7 +743,6 @@ pub fn filter_valid_sha256_hashes(
 }
 
 ///|
-#export_name("projectInlineMediaSizesJson")
 pub fn project_inline_media_sizes_json(rows_json : String) -> String {
   let out : Array[Json] = []
   for item in parse_json_arr(rows_json).unwrap_or([]) {
@@ -779,7 +768,6 @@ pub fn project_inline_media_sizes_json(rows_json : String) -> String {
 }
 
 ///|
-#export_name("validateAttachmentAuthorityRow")
 pub fn validate_attachment_authority_row(
   source_channel_id : String?,
   source_mode : String?,
@@ -870,7 +858,6 @@ pub fn validate_attachment_authority_row(
 }
 
 ///|
-#export_name("validateSearchCandidatesInput")
 pub fn validate_search_candidates_input(
   principal_kind : String,
   limit : Double,
@@ -906,7 +893,6 @@ pub fn validate_search_candidates_input(
 }
 
 ///|
-#export_name("planMessageHistoryQuery")
 pub fn plan_message_history_query(
   order : String,
   raw_limit : Double,

@@ -7,7 +7,6 @@
 /// - `nornStep` v2->v3 eligibility, draining classification, and write/wake finalization
 
 ///|
-#export_name("nornFormatDiagnosticsStr")
 pub fn norn_format_diagnostics_str(prefix : String, diagnostics_json : String) -> String {
   let arr = match parse_json_arr(diagnostics_json) {
     Some(a) => a
@@ -58,7 +57,6 @@ pub fn norn_format_diagnostics_str(prefix : String, diagnostics_json : String) -
 }
 
 ///|
-#export_name("nornBlockTagStr")
 pub fn norn_block_tag_str(
   kind : String,
   name : String,
@@ -73,7 +71,6 @@ pub fn norn_block_tag_str(
 }
 
 ///|
-#export_name("nornGuardRunningBlocksPlanJson")
 pub fn norn_guard_running_blocks_plan_json(
   current_blocks_json : String,
   target_blocks_json : String,
@@ -194,7 +191,6 @@ pub fn norn_guard_running_blocks_plan_json(
 }
 
 ///|
-#export_name("nornNormalizeOptionObjJson")
 pub fn norn_normalize_option_obj_json(item_json : String) -> String {
   let item = match parse_json_obj(item_json) {
     Some(o) => o
@@ -235,7 +231,6 @@ pub fn norn_normalize_option_obj_json(item_json : String) -> String {
 }
 
 ///|
-#export_name("nornClassifyReadAnswer")
 pub fn norn_classify_read_answer(
   verb : String,
   has_form : Bool,
@@ -265,7 +260,6 @@ pub fn norn_classify_read_answer(
 }
 
 ///|
-#export_name("nornPassesUndeliverableReason")
 pub fn norn_passes_undeliverable_reason(
   deliverable_ok : Bool,
   holder : String,
@@ -295,7 +289,6 @@ pub fn norn_passes_undeliverable_reason(
 }
 
 ///|
-#export_name("nornStepPlanDrainingJson")
 pub fn norn_step_plan_draining_json(
   requests_json : String,
   delivered_ids_json : String,
@@ -370,7 +363,6 @@ pub fn norn_step_plan_draining_json(
 }
 
 ///|
-#export_name("nornStepFinalizeWriteJson")
 pub fn norn_step_finalize_write_json(
   status : String,
   channel_id : String,

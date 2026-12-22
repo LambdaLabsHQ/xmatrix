@@ -121,7 +121,6 @@ fn build_rejection(
 }
 
 ///|
-#export_name("connectivityBreakerInitial")
 pub fn connectivity_breaker_initial() -> BreakerSnapshot {
   {
     kind: "closed",
@@ -140,7 +139,6 @@ pub fn connectivity_breaker_initial() -> BreakerSnapshot {
 }
 
 ///|
-#export_name("connectivityBreakerAdmit")
 pub fn connectivity_breaker_admit(
   snap : BreakerSnapshot,
   now : Double,
@@ -194,13 +192,11 @@ pub fn connectivity_breaker_admit(
 }
 
 ///|
-#export_name("connectivityBreakerSuccess")
 pub fn connectivity_breaker_success() -> BreakerSnapshot {
   connectivity_breaker_initial()
 }
 
 ///|
-#export_name("connectivityBreakerFailure")
 pub fn connectivity_breaker_failure(
   snap : BreakerSnapshot,
   now : Double,
@@ -254,7 +250,6 @@ pub fn connectivity_breaker_failure(
 }
 
 ///|
-#export_name("connectivityBreakerReleaseProbe")
 pub fn connectivity_breaker_release_probe(
   snap : BreakerSnapshot,
   now : Double,

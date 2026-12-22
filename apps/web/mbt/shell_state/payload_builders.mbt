@@ -73,7 +73,6 @@ fn encode_uri_component(s : String) -> String {
 }
 
 ///|
-#export_name("ssBuildEmbedChannelPath")
 pub fn ss_build_embed_channel_path(
   spaceId : String,
   channelId : String,
@@ -85,7 +84,6 @@ pub fn ss_build_embed_channel_path(
 }
 
 ///|
-#export_name("ssBuildHistoryPreloadKey")
 pub fn ss_build_history_preload_key(
   userId : String?,
   accessToken : String,
@@ -105,7 +103,6 @@ pub fn ss_build_history_preload_key(
 }
 
 ///|
-#export_name("ssBuildStringTupleKey")
 pub fn ss_build_string_tuple_key(parts : FixedArray[String]) -> String {
   make_json_tuple_key(parts)
 }
@@ -125,7 +122,6 @@ pub(all) struct MbtWorkspaceRefetchIntervalResult {
 }
 
 ///|
-#export_name("ssPlanWorkspaceRefetchInterval")
 pub fn ss_plan_workspace_refetch_interval(
   input : MbtWorkspaceRefetchIntervalInput,
 ) -> MbtWorkspaceRefetchIntervalResult {
@@ -155,7 +151,6 @@ pub(all) struct MbtChannelReadSeqUpdate {
 }
 
 ///|
-#export_name("ssDiffObservedChannelReadSequences")
 pub fn ss_diff_observed_channel_read_sequences(
   channels : FixedArray[MbtChannelReadSeqEntry],
   observed : FixedArray[MbtObservedReadSeqEntry],
@@ -183,7 +178,6 @@ pub fn ss_diff_observed_channel_read_sequences(
 }
 
 ///|
-#export_name("ssCollectEventViewChannelIds")
 pub fn ss_collect_event_view_channel_ids(
   eventChannelIds : FixedArray[String],
 ) -> FixedArray[String] {
@@ -198,7 +192,6 @@ pub fn ss_collect_event_view_channel_ids(
 }
 
 ///|
-#export_name("ssCollectAgentSenderIds")
 pub fn ss_collect_agent_sender_ids(
   senderIds : FixedArray[String],
 ) -> FixedArray[String] {
@@ -233,7 +226,6 @@ pub(all) struct MbtRenderableOutgoingMatch {
 }
 
 ///|
-#export_name("ssProjectRenderableOutgoing")
 pub fn ss_project_renderable_outgoing(
   outgoing : FixedArray[MbtOutgoingFilterItem],
   authorized : FixedArray[MbtAuthorizedHistoryItem],
@@ -312,7 +304,6 @@ pub(all) struct MbtRegistrationCommandBuildInput {
 }
 
 ///|
-#export_name("ssBuildAgentRegistrationCommandJson")
 pub fn ss_build_agent_registration_command_json(
   input : MbtRegistrationCommandBuildInput,
 ) -> String {
@@ -391,7 +382,6 @@ pub(all) struct MbtCollaboratorActionPayloadInput {
 }
 
 ///|
-#export_name("ssBuildCollaboratorActionJson")
 pub fn ss_build_collaborator_action_json(
   input : MbtCollaboratorActionPayloadInput,
 ) -> String {
@@ -429,7 +419,6 @@ pub(all) struct MbtDismissProblemPlan {
 }
 
 ///|
-#export_name("ssPlanDismissProblemMessage")
 pub fn ss_plan_dismiss_problem_message(
   input : MbtDismissProblemPlanInput,
 ) -> MbtDismissProblemPlan {
@@ -440,7 +429,6 @@ pub fn ss_plan_dismiss_problem_message(
 }
 
 ///|
-#export_name("ssIsDismissRecallTolerableError")
 pub fn ss_is_dismiss_recall_tolerable_error(
   isApiError : Bool,
   status : Int,
@@ -461,7 +449,6 @@ pub(all) struct MbtInstallDesktopCliResultPlan {
 }
 
 ///|
-#export_name("ssPlanInstallDesktopCliResult")
 pub fn ss_plan_install_desktop_cli_result(
   input : MbtInstallDesktopCliResultInput,
 ) -> MbtInstallDesktopCliResultPlan {
@@ -494,7 +481,6 @@ pub(all) struct MbtSpaceDeletePlan {
 }
 
 ///|
-#export_name("ssPlanDeleteSpace")
 pub fn ss_plan_delete_space(
   input : MbtSpaceDeletePlanInput,
 ) -> MbtSpaceDeletePlan {
@@ -524,7 +510,6 @@ pub fn ss_plan_delete_space(
 }
 
 ///|
-#export_name("ssBuildSpaceChannelsPath")
 pub fn ss_build_space_channels_path(spacePath : String) -> String {
   if str_starts_with(spacePath, "/") {
     spacePath + "/channels"
@@ -534,7 +519,6 @@ pub fn ss_build_space_channels_path(spacePath : String) -> String {
 }
 
 ///|
-#export_name("ssBuildSpacePagesPath")
 pub fn ss_build_space_pages_path(spacePath : String) -> String {
   if str_starts_with(spacePath, "/") {
     spacePath + "/pages"
@@ -560,7 +544,6 @@ pub(all) struct MbtTimelineFastPathPlan {
 }
 
 ///|
-#export_name("ssPlanTimelineAssemblyMode")
 pub fn ss_plan_timeline_assembly_mode(
   input : MbtTimelineFastPathCheckInput,
 ) -> MbtTimelineFastPathPlan {
@@ -586,7 +569,6 @@ pub(all) struct MbtRecallCrdtErrorInput {
 }
 
 ///|
-#export_name("ssShouldFallbackRecallAfterCrdtError")
 pub fn ss_should_fallback_recall_after_crdt_error(
   input : MbtRecallCrdtErrorInput,
 ) -> Bool {
@@ -603,7 +585,6 @@ pub(all) struct MbtLiveRequestCompleteInput {
 }
 
 ///|
-#export_name("ssShouldRequestLiveChannelSnapshot")
 pub fn ss_should_request_live_channel_snapshot(
   input : MbtLiveRequestCompleteInput,
 ) -> Bool {

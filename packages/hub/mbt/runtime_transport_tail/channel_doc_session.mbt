@@ -15,7 +15,6 @@ fn same_string_list(a : FixedArray[String], b : FixedArray[String]) -> Bool {
 }
 
 ///|
-#export_name("planSessionConnectActionMbt")
 pub fn plan_session_connect_action(
   has_head : Bool,
   head_ids : FixedArray[String],
@@ -40,7 +39,6 @@ pub fn plan_session_connect_action(
 }
 
 ///|
-#export_name("allowsSectionYjsUpdateMbt")
 pub fn allows_section_yjs_update(
   block_id : String,
   tail_block_id : String,
@@ -65,7 +63,6 @@ pub(all) struct FlushPlanGateInputs {
 }
 
 ///|
-#export_name("computeFlushGateInputsMbt")
 pub fn compute_flush_gate_inputs(
   mode : String,
   has_block_id : Bool,
@@ -115,7 +112,6 @@ pub(all) struct FlushVerdictPlan {
 }
 
 ///|
-#export_name("planFlushVerdictMbt")
 pub fn plan_flush_verdict(
   plan_str : String,
   stale : Bool,
@@ -167,7 +163,6 @@ pub fn plan_flush_verdict(
 }
 
 ///|
-#export_name("canReanchorStaleAppendMbt")
 pub fn can_reanchor_stale_append(
   mode : String,
   has_op_id : Bool,
@@ -185,7 +180,6 @@ pub fn can_reanchor_stale_append(
 }
 
 ///|
-#export_name("planExternalSyncSectionsJson")
 pub fn plan_external_sync_sections_json(
   head_rev : Int,
   incoming_rev : Int,
@@ -258,7 +252,6 @@ pub fn plan_external_sync_sections_json(
 }
 
 ///|
-#export_name("buildFailureNoticeJson")
 pub fn build_failure_notice_json(
   has_op_id : Bool,
   op_id : String,
@@ -280,7 +273,6 @@ pub fn build_failure_notice_json(
 }
 
 ///|
-#export_name("buildSessionNoticeJson")
 pub fn build_session_notice_json(
   channel_id : String,
   window_scope_hash : String,
@@ -307,7 +299,6 @@ pub fn build_session_notice_json(
 }
 
 ///|
-#export_name("buildCoveredCommittedNoticeJson")
 pub fn build_covered_committed_notice_json(
   channel_id : String,
   op_id : String,
@@ -331,7 +322,6 @@ pub fn build_covered_committed_notice_json(
 }
 
 ///|
-#export_name("buildExternalSyncNoticeJson")
 pub fn build_external_sync_notice_json(
   channel_id : String,
   content_revision : Int,
@@ -352,7 +342,6 @@ pub fn build_external_sync_notice_json(
 }
 
 ///|
-#export_name("resolveFlushLaunchOptionMbt")
 pub fn resolve_flush_launch_option(
   want_tail_append : Bool,
   tail_plan_is_commit : Bool,
@@ -371,7 +360,6 @@ pub fn resolve_flush_launch_option(
 }
 
 ///|
-#export_name("buildCommittedNoticesJson")
 pub fn build_committed_notices_json(
   channel_id : String,
   op_id : String,

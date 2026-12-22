@@ -190,7 +190,6 @@ fn is_bounded_progress_millis(ms : Double, observed_at_ms : Double) -> Bool {
 }
 
 ///|
-#export_name("projectInvocationProgressJson")
 pub fn project_invocation_progress_json(
   sentinel_json : String,
   observed_at : String,
@@ -441,7 +440,6 @@ fn parse_cursor_triple(j : Json) -> (Bool, Bool, String, String, Int) {
 }
 
 ///|
-#export_name("decodeInvocationPageCursorStruct")
 pub fn decode_invocation_page_cursor_struct(
   raw : String,
   scope : String,
@@ -529,7 +527,6 @@ pub fn decode_invocation_page_cursor_struct(
 }
 
 ///|
-#export_name("encodeInvocationPageCursorFields")
 pub fn encode_invocation_page_cursor_fields(
   scope : String,
   has_launch : Bool,
@@ -618,7 +615,6 @@ fn bounded_nonempty_utf8(value : String?, max_bytes : Int) -> String? {
 }
 
 ///|
-#export_name("resolveContinuationMachineConstraint")
 pub fn resolve_continuation_machine_constraint(
   machine_id : String?,
   has_source_message_id : Bool,
@@ -642,7 +638,6 @@ pub fn resolve_continuation_machine_constraint(
 }
 
 ///|
-#export_name("stripContinuationMentionPrefix")
 pub fn strip_continuation_mention_prefix(source_mention : String) -> String? {
   if source_mention.length() == 0 {
     return None
@@ -656,7 +651,6 @@ pub fn strip_continuation_mention_prefix(source_mention : String) -> String? {
 }
 
 ///|
-#export_name("validateContinuationSourceFields")
 pub fn validate_continuation_source_fields(
   has_schema_version : Bool,
   schema_version : Double,
@@ -748,7 +742,6 @@ pub fn validate_continuation_source_fields(
 }
 
 ///|
-#export_name("isResumableChannelRun")
 pub fn is_resumable_channel_run(
   resume_session_key : String?,
   has_instance_deletion : Bool,
@@ -771,7 +764,6 @@ pub fn is_resumable_channel_run(
 }
 
 ///|
-#export_name("computeRunEndRestState")
 pub fn compute_run_end_rest_state(
   resumable : Bool,
   has_stop_request : Bool,
@@ -808,7 +800,6 @@ pub fn compute_run_end_rest_state(
 }
 
 ///|
-#export_name("publicRuntimeErrorCode")
 pub fn public_runtime_error_code(value : String) -> String? {
   let len = value.length()
   if len < 1 || len > 80 || !is_ascii_lower(value.code_unit_at(0).to_int()) {
@@ -828,13 +819,11 @@ pub fn public_runtime_error_code(value : String) -> String? {
 }
 
 ///|
-#export_name("isSpawnFailureCode")
 pub fn is_spawn_failure_code(code : String) -> Bool {
   code == "daemon_spawn_failed" || code == "machine_spawn_failed"
 }
 
 ///|
-#export_name("resolvePublicLaunchFailureCode")
 pub fn resolve_public_launch_failure_code(
   code : String?,
   startup_failure_code : String?,
@@ -850,7 +839,6 @@ pub fn resolve_public_launch_failure_code(
 }
 
 ///|
-#export_name("resolvePublicLaunchFailureMessage")
 pub fn resolve_public_launch_failure_message(
   code : String?,
   startup_failure_summary : String?,

@@ -2,7 +2,6 @@
 /// Effect-as-Data pure presence, quota, history & signal shaping for `production-product-port-factory.ts`.
 
 ///|
-#export_name("isSupportedRuntimeSignalTypeMbt")
 pub fn is_supported_runtime_signal_type(signal_type : String) -> Bool {
   signal_type == "client_network_sample" ||
   signal_type == "presence_update" ||
@@ -14,13 +13,11 @@ pub fn is_supported_runtime_signal_type(signal_type : String) -> Bool {
 }
 
 ///|
-#export_name("hasCurrentQuotaReadingMbt")
 pub fn has_current_quota_reading(quota_state : String) -> Bool {
   quota_state == "observed"
 }
 
 ///|
-#export_name("planAudienceQuotaDecisionMbt")
 pub fn plan_audience_quota_decision(
   has_registration : Bool,
   has_held : Bool,
@@ -48,7 +45,6 @@ pub(all) struct PresenceShownStatus {
 }
 
 ///|
-#export_name("resolvePresenceShownStatusMbt")
 pub fn resolve_presence_shown_status(
   reason : String,
   reported_status : String,
@@ -63,7 +59,6 @@ pub fn resolve_presence_shown_status(
 }
 
 ///|
-#export_name("dedupeCappedOwnersMbt")
 pub fn dedupe_capped_owners(
   owners : FixedArray[String],
   max_count : Int,
@@ -83,7 +78,6 @@ pub fn dedupe_capped_owners(
 }
 
 ///|
-#export_name("normalizeControlResultJson")
 pub fn normalize_control_result_json(result_json : String) -> String {
   let obj = parse_json_obj(result_json).unwrap_or(Map([]))
   let out : Map[String, Json] = Map([])
@@ -113,7 +107,6 @@ pub fn normalize_control_result_json(result_json : String) -> String {
 }
 
 ///|
-#export_name("buildAgentLifecycleOfflineFrameJson")
 pub fn build_agent_lifecycle_offline_frame_json(
   agent_id : String,
   agent_name : String,
@@ -140,7 +133,6 @@ pub fn build_agent_lifecycle_offline_frame_json(
 }
 
 ///|
-#export_name("buildAgentDisconnectedObservableJson")
 pub fn build_agent_disconnected_observable_json(
   event_id : String,
   owner_user_id : String,
@@ -169,7 +161,6 @@ pub fn build_agent_disconnected_observable_json(
 }
 
 ///|
-#export_name("buildLiveAgentSignalMessageJson")
 pub fn build_live_agent_signal_message_json(
   session_json : String,
   message_json : String,
@@ -300,14 +291,12 @@ fn normalize_sender_obj(entry : Map[String, Json]) -> Json {
 }
 
 ///|
-#export_name("normalizePresentableSenderJson")
 pub fn normalize_presentable_sender_json(entry_json : String) -> String {
   let entry = parse_json_obj(entry_json).unwrap_or(Map([]))
   normalize_sender_obj(entry).stringify()
 }
 
 ///|
-#export_name("normalizeAgentChannelHistoryJson")
 pub fn normalize_agent_channel_history_json(payload_json : String) -> String {
   let payload = parse_json_obj(payload_json).unwrap_or(Map([]))
   let raw_msgs = obj_arr(payload, "messages").unwrap_or([])
@@ -352,7 +341,6 @@ pub fn normalize_agent_channel_history_json(payload_json : String) -> String {
 }
 
 ///|
-#export_name("planFastPresenceRecipientsJson")
 pub fn plan_fast_presence_recipients_json(
   owner_user_id : String,
   viewers : FixedArray[String],
@@ -384,7 +372,6 @@ pub fn plan_fast_presence_recipients_json(
 }
 
 ///|
-#export_name("planFullPresenceRecipientsJson")
 pub fn plan_full_presence_recipients_json(
   visible_user_ids : FixedArray[String],
   owner_user_id : String,
@@ -419,7 +406,6 @@ pub fn plan_full_presence_recipients_json(
 }
 
 ///|
-#export_name("normalizeEditedSinceEntriesJson")
 pub fn normalize_edited_since_entries_json(entries_json : String) -> String {
   let arr = parse_json_arr(entries_json).unwrap_or([])
   let out : Array[Json] = []
@@ -447,7 +433,6 @@ pub fn normalize_edited_since_entries_json(entries_json : String) -> String {
 }
 
 ///|
-#export_name("planDisconnectPresenceJson")
 pub fn plan_disconnect_presence_json(
   event_id : String,
   owner_user_id : String,

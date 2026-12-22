@@ -11,7 +11,6 @@ pub(all) struct MbtLifecycleGuardInput {
 }
 
 ///|
-#export_name("ssIsLifecycleControlBlocked")
 pub fn ss_is_lifecycle_control_blocked(input : MbtLifecycleGuardInput) -> Bool {
   !input.hasToken ||
   !input.hasSelectedChannel ||
@@ -40,7 +39,6 @@ pub(all) struct MbtStopAgentPlan {
 }
 
 ///|
-#export_name("ssPlanStopAgentInstance")
 pub fn ss_plan_stop_agent_instance(
   input : MbtStopAgentPlanInput,
 ) -> MbtStopAgentPlan {
@@ -105,7 +103,6 @@ pub(all) struct MbtInterruptAgentPlan {
 }
 
 ///|
-#export_name("ssPlanInterruptAgentInstance")
 pub fn ss_plan_interrupt_agent_instance(
   input : MbtInterruptAgentPlanInput,
 ) -> MbtInterruptAgentPlan {
@@ -171,7 +168,6 @@ pub(all) struct MbtRebornAgentPlan {
 }
 
 ///|
-#export_name("ssPlanRebornAgentInstance")
 pub fn ss_plan_reborn_agent_instance(
   input : MbtRebornAgentPlanInput,
 ) -> MbtRebornAgentPlan {
@@ -248,7 +244,6 @@ pub(all) struct MbtHandoffAgentPlan {
 }
 
 ///|
-#export_name("ssPlanHandoffAgentInstance")
 pub fn ss_plan_handoff_agent_instance(
   input : MbtHandoffAgentPlanInput,
 ) -> MbtHandoffAgentPlan {
@@ -366,7 +361,6 @@ pub(all) struct MbtRebornSenderPlan {
 }
 
 ///|
-#export_name("ssPlanRebornMessageSender")
 pub fn ss_plan_reborn_message_sender(
   input : MbtRebornSenderPlanInput,
 ) -> MbtRebornSenderPlan {
@@ -451,7 +445,6 @@ pub(all) struct MbtReconcileEvalResult {
 }
 
 ///|
-#export_name("ssEvaluateCollaboratorReconcile")
 pub fn ss_evaluate_collaborator_reconcile(
   input : MbtReconcileEvalInput,
 ) -> MbtReconcileEvalResult {
@@ -526,7 +519,6 @@ pub(all) struct MbtLiveTraceActivityInput {
 }
 
 ///|
-#export_name("ssResolveLiveTraceActivity")
 pub fn ss_resolve_live_trace_activity(
   input : MbtLiveTraceActivityInput,
 ) -> String? {
@@ -566,7 +558,6 @@ pub(all) struct MbtOpenAgentCreateGuardResult {
 }
 
 ///|
-#export_name("ssCheckOpenAgentCreate")
 pub fn ss_check_open_agent_create(
   input : MbtOpenAgentCreateGuardInput,
 ) -> MbtOpenAgentCreateGuardResult {
@@ -609,7 +600,6 @@ pub(all) struct MbtSaveAgentConfigValidation {
 }
 
 ///|
-#export_name("ssValidateSaveAgentConfig")
 pub fn ss_validate_save_agent_config(
   input : MbtSaveAgentConfigValidateInput,
 ) -> MbtSaveAgentConfigValidation {

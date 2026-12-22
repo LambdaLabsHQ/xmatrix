@@ -18,7 +18,6 @@ fn is_agent_instruction_message_kind(kind : String) -> Bool {
 /// `{ isQuestionnaireAnswer, hasAgentInboxWakeSpec, hasAppProvider,
 ///    hasValidAppPresentation, activityMessageKind, isSentAtValid,
 ///    importedHistory, sanitizedAppMetadata, resolveWorkTarget }`.
-#export_name("planAppendPreflightJson")
 pub fn plan_append_preflight_json(
   channel_id_raw : String,
   command_json : String,
@@ -307,7 +306,6 @@ pub fn plan_append_preflight_json(
 /// Builds `effectiveAppMetadata`, `silent`, `effectiveResidual`,
 /// `digestCommand`, `attachmentOwnerUserId`, and `workTargetRequest` after
 /// `prepareAppend` returns.
-#export_name("planAppendCommitJson")
 pub fn plan_append_commit_json(input_json : String) -> MbtAuthorityDecision {
   let inp = match parse_json_obj(input_json) {
     Some(m) => m
@@ -444,7 +442,6 @@ pub fn plan_append_commit_json(input_json : String) -> MbtAuthorityDecision {
 ///|
 /// Finalizes `postgresMessageAppend` result: attaches `billingNotice.userId`,
 /// attaches `workTarget`, and builds the inline media hydration record.
-#export_name("finalizeAppendResultJson")
 pub fn finalize_append_result_json(
   result_json : String,
   actor_kind : String,
@@ -505,7 +502,6 @@ pub fn finalize_append_result_json(
 
 ///|
 /// Validates and builds the `postgresMessageAcknowledge` fields and digest payload.
-#export_name("planAcknowledgeJson")
 pub fn plan_acknowledge_json(
   channel_id : String,
   actor_json : String,

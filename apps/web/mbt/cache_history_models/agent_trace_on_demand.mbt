@@ -60,7 +60,6 @@ pub(all) struct MbtOrderWatermarkResult {
 }
 
 ///|
-#export_name("atodLiveSyncDelayMs")
 pub fn atod_live_sync_delay_ms(
   held : Bool,
   failed : Bool,
@@ -79,14 +78,12 @@ pub fn atod_live_sync_delay_ms(
 }
 
 ///|
-#export_name("atodIsExactInstanceId")
 pub fn atod_is_exact_instance_id(value : String) -> Bool {
   let len = value.length()
   len > 0 && len <= 160 && trim_str(value) == value
 }
 
 ///|
-#export_name("atodBoundedReason")
 pub fn atod_bounded_reason(
   has_value : Bool,
   is_string : Bool,
@@ -107,7 +104,6 @@ pub fn atod_bounded_reason(
 }
 
 ///|
-#export_name("atodPlanHistoryRequests")
 pub fn atod_plan_history_requests(
   candidates : FixedArray[String],
   max_instances : Int,
@@ -135,7 +131,6 @@ pub fn atod_plan_history_requests(
 }
 
 ///|
-#export_name("atodValidateBootstrapConfig")
 pub fn atod_validate_bootstrap_config(
   limit : Double,
   head_limit : Double,
@@ -162,7 +157,6 @@ pub fn atod_validate_bootstrap_config(
 }
 
 ///|
-#export_name("atodValidateResponseEnvelope")
 pub fn atod_validate_response_envelope(
   expected_instance_id : String,
   limit : Double,
@@ -255,7 +249,6 @@ pub fn atod_validate_response_envelope(
 }
 
 ///|
-#export_name("atodMergeHistoryResponsesPlan")
 pub fn atod_merge_history_responses_plan(
   requested_ids : FixedArray[String],
   resp_instance_ids : FixedArray[String],
@@ -327,7 +320,6 @@ pub fn atod_merge_history_responses_plan(
 }
 
 ///|
-#export_name("atodStatusCopy")
 pub fn atod_status_copy(
   phase : String,
   complete : Bool,
@@ -399,7 +391,6 @@ pub fn atod_status_copy(
 }
 
 ///|
-#export_name("atodHoldReadThroughFailure")
 pub fn atod_hold_read_through_failure(
   has_prev : Bool,
   prev_phase : String,
@@ -430,7 +421,6 @@ pub fn atod_hold_read_through_failure(
 }
 
 ///|
-#export_name("atodOlderPageErrorCopy")
 pub fn atod_older_page_error_copy(phase : String, reason : String) -> String {
   if reason == "host_paging_unsupported" {
     return "This Agent host predates trace paging. Update it with xmatrix update to load earlier steps."
@@ -448,7 +438,6 @@ pub fn atod_older_page_error_copy(phase : String, reason : String) -> String {
 }
 
 ///|
-#export_name("atodBoundedHttpFailureCode")
 pub fn atod_bounded_http_failure_code(
   has_code : Bool,
   raw_code : String,
@@ -464,7 +453,6 @@ pub fn atod_bounded_http_failure_code(
 }
 
 ///|
-#export_name("atodPickNewestOrderWatermark")
 pub fn atod_pick_newest_order_watermark(
   stream_ids : FixedArray[String],
   sequences : FixedArray[Double],

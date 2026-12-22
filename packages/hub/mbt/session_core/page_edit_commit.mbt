@@ -7,7 +7,6 @@ pub const SCHEDULE_LINE_PROBLEM : String = "Schedule lines no longer run. Write 
 
 ///|
 /// Agents and Layer-2 Memory Organizer (which may commit as `kind: "user"`) hit the write budget.
-#export_name("principalSubjectToWriteBudget")
 pub fn principal_subject_to_write_budget(
   kind : String,
   label : String,
@@ -21,7 +20,6 @@ pub fn principal_subject_to_write_budget(
 ///|
 /// Format the user-facing refusal message for running Norn program guard violations.
 /// Input JSON: array of `{ name: string, reason: "removed"|"broken", detail?: string }`
-#export_name("formatProgramGuardMessageJson")
 pub fn format_program_guard_message_json(violations_json : String) -> String {
   let arr = match parse_json_opt(violations_json) {
     Some(Array(a)) => a
@@ -82,7 +80,6 @@ pub fn format_program_guard_message_json(violations_json : String) -> String {
 ///|
 /// Format the user-facing error message for `PageSessionBloatGrowthError`.
 /// Input JSON: `{ sectionTitle?, beforeChars, afterChars, pageBeforeChars, pageAfterChars }`
-#export_name("formatBloatGrowthErrorMessageJson")
 pub fn format_bloat_growth_error_message_json(detail_json : String) -> String {
   let obj = match parse_json_obj_opt(detail_json) {
     Some(m) => m
@@ -126,7 +123,6 @@ pub fn format_bloat_growth_error_message_json(detail_json : String) -> String {
 /// Build bloat hygiene warnings array when `memoryPageWriteBudgetDecision` returns `"allow_with_warning"`.
 /// Input JSON: `{ softSections: [{ title, chars }], pageNetGrew, afterPageChars, sectionSoftBudget, pageSoftBudget }`
 /// Output JSON: string array of warnings.
-#export_name("buildBloatHygieneWarningsJson")
 pub fn build_bloat_hygiene_warnings_json(input_json : String) -> String {
   let root = match parse_json_obj_opt(input_json) {
     Some(m) => m
@@ -174,7 +170,6 @@ pub fn build_bloat_hygiene_warnings_json(input_json : String) -> String {
 /// Effect-as-Data planner for `PageSession.commitNow` pre-commit checks and author/coAuthor attribution.
 /// Input JSON: `{ snapshot, baseBody, maxBytes, snapshotSeq, editors: [{ principal: { kind, id, label, ownerUserId?, conversationId? }, seq }] }`
 /// Output JSON: `{ action: "settled_unchanged"|"too_large"|"no_author"|"commit", authorIndex, authorKey, conversationIds, coAuthors }`
-#export_name("planPageCommitAttributionJson")
 pub fn plan_page_commit_attribution_json(input_json : String) -> String {
   let root = match parse_json_obj_opt(input_json) {
     Some(m) => m
@@ -258,7 +253,6 @@ pub fn plan_page_commit_attribution_json(input_json : String) -> String {
 /// `replace`, or `rebase`.
 /// Input JSON: `{ loaded, hasRedact, needle, replacement, replace, currentMarkdown }`
 /// Output JSON: `{ mode: "noop"|"redact"|"replace"|"rebase", scrubbedChanged, scrubbedMarkdown }`
-#export_name("planPageReloadJson")
 pub fn plan_page_reload_json(input_json : String) -> String {
   let root = match parse_json_obj_opt(input_json) {
     Some(m) => m
@@ -293,7 +287,6 @@ pub fn plan_page_reload_json(input_json : String) -> String {
 /// Build schedule line problems from parsed schedule items (`status !== "done"`).
 /// Input JSON: array of `{ source: string, status: string }`
 /// Output JSON: array of `{ source: string, problem: string }`
-#export_name("buildPageScheduleProblemsJson")
 pub fn build_page_schedule_problems_json(schedules_json : String) -> String {
   let arr = match parse_json_opt(schedules_json) {
     Some(Array(a)) => a
@@ -319,7 +312,6 @@ pub fn build_page_schedule_problems_json(schedules_json : String) -> String {
 ///|
 /// Build a PageSession notice payload JSON string (`session`, `session-reset`, `access`,
 /// `committed`, `suggestion`, `error`).
-#export_name("buildPageNoticeJson")
 pub fn build_page_notice_json(input_json : String) -> String {
   let root = match parse_json_obj_opt(input_json) {
     Some(m) => m
@@ -375,7 +367,6 @@ pub fn build_page_notice_json(input_json : String) -> String {
 ///|
 /// Combine `memoryPageWriteBudgetDecision` result with measured metrics into structured
 /// bloat-error detail or hygiene warnings.
-#export_name("planPageSubmitEditBloatJson")
 pub fn plan_page_submit_edit_bloat_json(input_json : String) -> String {
   let root = match parse_json_obj_opt(input_json) {
     Some(m) => m

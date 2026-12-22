@@ -8,14 +8,12 @@ pub(all) struct MbtUnwatchReply {
 }
 
 ///|
-#export_name("svdIsCurrentChannelAlias")
 pub fn svd_is_current_channel_alias(target : String) -> Bool {
   let clean = vw_lower_ascii(vw_trim(target))
   clean == "current" || clean == "this" || clean == "当前" || clean == "当前频道"
 }
 
 ///|
-#export_name("svdPlanWatchDirectiveJson")
 pub fn svd_plan_watch_directive_json(
   target_text : String,
   has_watcher : Bool,
@@ -116,7 +114,6 @@ pub fn svd_plan_watch_directive_json(
 }
 
 ///|
-#export_name("svdFormatWatchStartedReply")
 pub fn svd_format_watch_started_reply(label : String, id : String, mode : String) -> String {
   "Started live watch \"" +
   label +
@@ -128,7 +125,6 @@ pub fn svd_format_watch_started_reply(label : String, id : String, mode : String
 }
 
 ///|
-#export_name("svdFormatUnwatchReply")
 pub fn svd_format_unwatch_reply(
   removed_labels : FixedArray[String],
   remaining : Int,
@@ -151,7 +147,6 @@ pub fn svd_format_unwatch_reply(
 }
 
 ///|
-#export_name("svdPlanSendStageJson")
 pub fn svd_plan_send_stage_json(
   active_surface_kind : String,
   active_surface_id : String,

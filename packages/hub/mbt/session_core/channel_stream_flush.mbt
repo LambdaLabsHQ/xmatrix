@@ -13,7 +13,6 @@ pub const AGENT_STREAM_INACTIVITY_TTL_MS : Int = 90000
 
 ///|
 /// Whether the next streaming frame must carry the whole body instead of an append.
-#export_name("blockStreamKeyframeDue")
 pub fn block_stream_keyframe_due(
   since_keyframe_ms : Int,
   revs_since_keyframe : Int,
@@ -25,7 +24,6 @@ pub fn block_stream_keyframe_due(
 ///|
 /// Whether a flush/tombstone error is permanent (non-retryable 4xx excluding 408/429,
 /// explicit `retryable === false`, or fail-closed conflict).
-#export_name("isPermanentFlushError")
 pub fn is_permanent_flush_error(
   is_fail_closed_conflict : Bool,
   has_retryable : Bool,
@@ -48,7 +46,6 @@ pub fn is_permanent_flush_error(
 ///|
 /// Combine `baseBody` and `streamedText` according to stream `mode` (`"append"` vs others).
 /// Caller applies `normalizeBlockBody` on the returned string when needed.
-#export_name("combineAgentStreamBody")
 pub fn combine_agent_stream_body(
   mode : String,
   base_body : String,
@@ -71,7 +68,6 @@ pub fn combine_agent_stream_body(
 
 ///|
 /// Check whether an active Agent stream has exceeded its inactivity TTL.
-#export_name("isAgentStreamExpired")
 pub fn is_agent_stream_expired(now_ms : Double, last_activity_at : Double) -> Bool {
   now_ms - last_activity_at >= AGENT_STREAM_INACTIVITY_TTL_MS.to_double()
 }
@@ -80,7 +76,6 @@ pub fn is_agent_stream_expired(now_ms : Double, last_activity_at : Double) -> Bo
 /// Map `blockStreamDoOpPlan` string result into a structured guard response.
 /// Input JSON: `{ loaded, plan }`
 /// Output JSON: `{ decision: "apply"|"duplicate"|"reject", code?, error? }`
-#export_name("evaluateAgentStreamGuardJson")
 pub fn evaluate_agent_stream_guard_json(input_json : String) -> String {
   let root = match parse_json_obj_opt(input_json) {
     Some(m) => m
@@ -156,7 +151,6 @@ fn build_state_frame_obj(
 ///|
 /// Effect-as-Data planner for `openAgentStream`.
 /// Input JSON: `{ channelId, blockId, currentEntityVersion, currentLiveRev, committedBody, hasActive, activeMode, activeStreamedText, activeBaseBody, activeEntityVersion, activeSince, activeFrom, activePlacement, mode, ownerId, authorLabel, initialText, hasBaseBody, baseBody, hasExpectedVersion, expectedEntityVersion, hasMinLiveRev, minLiveRev, hasInitialSeq, initialSeq, hasSince, since, from, placement, nowMs, normalizedNewBaseBody, nextLiveRev, computedBody }`
-#export_name("planAgentStreamOpenJson")
 pub fn plan_agent_stream_open_json(input_json : String) -> String {
   let root = match parse_json_obj_opt(input_json) {
     Some(m) => m
@@ -247,7 +241,6 @@ pub fn plan_agent_stream_open_json(input_json : String) -> String {
 /// Effect-as-Data planner for `applyAgentStreamDelta`.
 /// Input JSON: `{ channelId, blockId, entityVersion, prevLiveRev, nextLiveRev, hasLastSeq, lastSeq, incomingSeq, prevAgentBody, nextAgentBody, lastKeyframeAt, lastKeyframeLiveRev, nowMs, from, placement, since }`
 /// Output JSON: `{ ok, code?, error?, updateKeyframe, stateFrame }`
-#export_name("planAgentStreamDeltaJson")
 pub fn plan_agent_stream_delta_json(input_json : String) -> String {
   let root = match parse_json_obj_opt(input_json) {
     Some(m) => m
@@ -315,7 +308,6 @@ pub fn plan_agent_stream_delta_json(input_json : String) -> String {
 
 ///|
 /// Effect-as-Data planner for `openAgentStream` stateFrame construction.
-#export_name("buildStreamingStateFrameJson")
 pub fn build_streaming_state_frame_json(input_json : String) -> String {
   let root = match parse_json_obj_opt(input_json) {
     Some(m) => m
@@ -342,7 +334,6 @@ pub fn build_streaming_state_frame_json(input_json : String) -> String {
 /// and determines whether human edits moved past `stream.baseBody`.
 /// Input JSON: `{ hasLastSeq, streamedText, hasFinalBody, finalBody, isCreate, streamMode, streamBaseBody, canonicalStreamBase, safeLocalForCommit }`
 /// Output JSON: `{ ok, code?, error?, finalStreamedText, humanMovedPastBase, mergeStrategy: "target"|"append_local"|"three_way_merge" }`
-#export_name("planAgentStreamClosePreJson")
 pub fn plan_agent_stream_close_pre_json(input_json : String) -> String {
   let root = match parse_json_obj_opt(input_json) {
     Some(m) => m
@@ -386,7 +377,6 @@ pub fn plan_agent_stream_close_pre_json(input_json : String) -> String {
 /// Effect-as-Data planner for `rollbackActiveAgentStream`.
 /// Input JSON: `{ channelId, blockId, unpersisted, clientsCount, currentEntityVersion, streamEntityVersion, nextLiveRev, committedBody }`
 /// Output JSON: `{ nextLiveRev, shouldHibernate, stateFrame }`
-#export_name("planAgentStreamRollbackJson")
 pub fn plan_agent_stream_rollback_json(input_json : String) -> String {
   let root = match parse_json_obj_opt(input_json) {
     Some(m) => m
@@ -445,7 +435,6 @@ pub fn plan_agent_stream_rollback_json(input_json : String) -> String {
 /// Map a `BlockFlushReason` to flush policy flags (`commitReason`, `allowTombstoneEmpty`, `deferEmptyWhileEditing`).
 /// Input JSON: `{ reason, hasAttachments, hasTombstonePort }`
 /// Output JSON: `{ commitReason, allowTombstoneEmpty, deferEmptyWhileEditing }`
-#export_name("planFlushPolicyJson")
 pub fn plan_flush_policy_json(input_json : String) -> String {
   let root = match parse_json_obj_opt(input_json) {
     Some(m) => m
@@ -485,7 +474,6 @@ pub fn plan_flush_policy_json(input_json : String) -> String {
 /// settled opId clearing, permanent vs transient classification, unicast vs broadcast error notice).
 /// Input JSON: `{ code, message, hasRetryable, retryable, hasStatus, status, settledIds, effectiveRecoveryOpIds, hasCurrentEntityVersion, currentEntityVersion, epochUnchanged, body, preConflictBaseBody, serverCurrentBody, initiatorConnectionId, lastEditorConnectionId }`
 /// Output JSON: `{ outcome, isFailClosedConflict, advanceEntityVersion, nextEntityVersion, clearSettledOpIds, shouldRollbackDoc, rollbackTarget, errorNotice, delivery: "unicast"|"broadcast"|"none", targetConnectionId }`
-#export_name("planFlushCommitErrorJson")
 pub fn plan_flush_commit_error_json(input_json : String) -> String {
   let root = match parse_json_obj_opt(input_json) {
     Some(m) => m
@@ -574,7 +562,6 @@ pub fn plan_flush_commit_error_json(input_json : String) -> String {
 /// Effect-as-Data planner for `settleSessionLifecycle` post-await hibernation guard.
 /// Input JSON: `{ clientsCount, hasActiveAgentStream, lastFlushOutcome, dirty, unnotifiedCommit, mode }`
 /// `mode`: "after_flush" | "after_persist"
-#export_name("shouldHibernateAfterSettle")
 pub fn should_hibernate_after_settle(
   clients_count : Int,
   has_active_agent_stream : Bool,
@@ -597,7 +584,6 @@ pub fn should_hibernate_after_settle(
 
 ///|
 /// Build a `ChannelBlockYjsNotice` JSON string for `session`, `committed`, `external_sync`, `error`, or `closed`.
-#export_name("buildChannelBlockNoticeJson")
 pub fn build_channel_block_notice_json(input_json : String) -> String {
   let root = match parse_json_obj_opt(input_json) {
     Some(m) => m
@@ -665,7 +651,6 @@ pub fn build_channel_block_notice_json(input_json : String) -> String {
 
 ///|
 /// Effect-as-Data planner for `applyExternalMetadata`.
-#export_name("planExternalMetadataJson")
 pub fn plan_external_metadata_json(input_json : String) -> String {
   let root = match parse_json_obj_opt(input_json) {
     Some(m) => m

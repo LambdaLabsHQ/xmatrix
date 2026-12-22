@@ -15,19 +15,16 @@ let sentry_scopes_project_admin : FixedArray[String] = [
 ]
 
 ///|
-#export_name("sentryPublicIntegrationScopes")
 pub fn sentry_public_integration_scopes() -> FixedArray[String] {
   sentry_scopes_base
 }
 
 ///|
-#export_name("sentryPublicIntegrationProjectWriteScopes")
 pub fn sentry_public_integration_project_write_scopes() -> FixedArray[String] {
   sentry_scopes_project_write
 }
 
 ///|
-#export_name("sentryPublicIntegrationProjectAdminScopes")
 pub fn sentry_public_integration_project_admin_scopes() -> FixedArray[String] {
   sentry_scopes_project_admin
 }
@@ -85,7 +82,6 @@ fn match_sorted_scope_set(
 }
 
 ///|
-#export_name("normalizeSentryPublicIntegrationScopesJson")
 pub fn normalize_sentry_public_integration_scopes_json(
   rawJson : String,
 ) -> String? {
@@ -137,19 +133,16 @@ let github_default_repo_features_list : FixedArray[String] = [
 ]
 
 ///|
-#export_name("githubRepositoryFeatures")
 pub fn github_repository_features() -> FixedArray[String] {
   github_repo_features_list
 }
 
 ///|
-#export_name("githubDefaultRepositoryFeatures")
 pub fn github_default_repository_features() -> FixedArray[String] {
   github_default_repo_features_list
 }
 
 ///|
-#export_name("githubRepositoryFeatureLabel")
 pub fn github_repository_feature_label(feature : String) -> String? {
   if feature == "issues" {
     Some("Issues")
@@ -175,7 +168,6 @@ pub fn github_repository_feature_label(feature : String) -> String? {
 }
 
 ///|
-#export_name("githubRequiredCapabilities")
 pub fn github_required_capabilities(
   features : FixedArray[String],
 ) -> FixedArray[String] {
@@ -585,19 +577,16 @@ fn build_all_connector_manifests() -> FixedArray[MbtConnectorManifest] {
 let cached_all_manifests : FixedArray[MbtConnectorManifest] = build_all_connector_manifests()
 
 ///|
-#export_name("eventConnectorManifests")
 pub fn event_connector_manifests() -> FixedArray[MbtConnectorManifest] {
   cached_event_manifests
 }
 
 ///|
-#export_name("appConnectorProviderManifests")
 pub fn app_connector_provider_manifests() -> FixedArray[MbtConnectorManifest] {
   cached_provider_manifests
 }
 
 ///|
-#export_name("spaceConnectorManifest")
 pub fn space_connector_manifest() -> MbtConnectorManifest {
   build_space_connector_manifest()
 }
@@ -619,7 +608,6 @@ pub fn resolve_connector_result_preview(
 }
 
 ///|
-#export_name("connectorResultPreviewOf")
 pub fn connector_result_preview_of(
   providerId : String,
   actionId : String,

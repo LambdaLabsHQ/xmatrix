@@ -8,7 +8,6 @@ pub(all) struct BlockRevisionRetentionPolicyData {
 }
 
 ///|
-#export_name("defaultBlockRevisionRetentionPolicy")
 pub fn default_block_revision_retention_policy() -> BlockRevisionRetentionPolicyData {
   {
     skip_work_activity_updates: true,
@@ -63,7 +62,6 @@ fn sanitize_preview_json(j : Json, replace_pua_surrogates : Bool) -> Json {
 }
 
 ///|
-#export_name("encodeStoredMessagePreview")
 pub fn encode_stored_message_preview(
   body_preview : String,
   snapshot_sentinel_json : String,
@@ -93,7 +91,6 @@ pub fn encode_stored_message_preview(
 }
 
 ///|
-#export_name("classifyReadMessagePreview")
 pub fn classify_read_message_preview(
   is_nullish : Bool,
   is_plain_obj : Bool,
@@ -120,7 +117,6 @@ pub(all) struct MessageRowScalars {
 }
 
 ///|
-#export_name("resolveMessageRowScalars")
 pub fn resolve_message_row_scalars(
   timeline_seq_num : Double,
   position : String?,
@@ -157,7 +153,6 @@ pub fn resolve_message_row_scalars(
 }
 
 ///|
-#export_name("resolveChannelCreator")
 pub fn resolve_channel_creator(
   xmatrix_created_by : String?,
   created_by : String?,
@@ -174,7 +169,6 @@ pub fn resolve_channel_creator(
 }
 
 ///|
-#export_name("resolveChannelPublished")
 pub fn resolve_channel_published(mode : String, has_published_at : Bool) -> Bool {
   mode == "open" && has_published_at
 }
@@ -186,7 +180,6 @@ let default_page_recent_changes_limit : Int = 12
 let max_page_recent_changes_limit : Int = 25
 
 ///|
-#export_name("clampRecentChangesLimit")
 pub fn clamp_recent_changes_limit(has_raw : Bool, raw : Double) -> Int {
   if !has_raw || !is_finite_double(raw) {
     return default_page_recent_changes_limit
@@ -208,7 +201,6 @@ pub(all) struct BaseRevisionResult {
 }
 
 ///|
-#export_name("baseRevisionForChange")
 pub fn base_revision_for_change(
   revision : Int,
   has_based_on : Bool,
@@ -232,7 +224,6 @@ pub(all) struct PageChangeGlimpseSummary {
 }
 
 ///|
-#export_name("summarizePageChangeGlimpses")
 pub fn summarize_page_change_glimpses(
   kinds : FixedArray[String],
   max_glimpses : Int,

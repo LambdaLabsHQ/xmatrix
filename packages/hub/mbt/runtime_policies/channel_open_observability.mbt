@@ -36,7 +36,6 @@ fn clamp_pos_row_count(n : Double) -> Double {
 }
 
 ///|
-#export_name("createChannelOpenPhaseMetrics")
 pub fn create_channel_open_phase_metrics(
   mode : String,
 ) -> MbtChannelOpenPhaseMetrics {
@@ -60,7 +59,6 @@ pub fn create_channel_open_phase_metrics(
 }
 
 ///|
-#export_name("buildChannelOpenObservationPoint")
 pub fn build_channel_open_observation_point(
   outcomeRaw : String,
   versionRaw : String?,

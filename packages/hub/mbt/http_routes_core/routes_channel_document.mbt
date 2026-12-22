@@ -2,7 +2,6 @@
 /// Effect-as-Data planners for `index-routes-channel-document.ts`.
 
 ///|
-#export_name("parseDocumentGetQuery")
 pub fn parse_document_get_query(query_json : String) -> RoutePlan {
   let q = parse_json_obj(query_json).unwrap_or(Map([]))
   let before_pos = j_get_trimmed(q, "beforePosition")
@@ -56,7 +55,6 @@ pub fn parse_document_get_query(query_json : String) -> RoutePlan {
 }
 
 ///|
-#export_name("planOrderedWindowQuery")
 pub fn plan_ordered_window_query(
   has_limit : Bool,
   limit_val : Int,
@@ -81,7 +79,6 @@ pub fn plan_ordered_window_query(
 }
 
 ///|
-#export_name("validateDocumentSessionRequest")
 pub fn validate_document_session_request(
   is_agent : Bool,
   raw_body_json : String,
@@ -109,7 +106,6 @@ pub fn validate_document_session_request(
 }
 
 ///|
-#export_name("validateDocumentSessionWsUpgrade")
 pub fn validate_document_session_ws_upgrade(
   upgrade_header : String,
   protocol_header : String,
@@ -143,7 +139,6 @@ pub fn validate_document_session_ws_upgrade(
 }
 
 ///|
-#export_name("validateLegacyLinkQuery")
 pub fn validate_legacy_link_query(
   block_id_raw : String,
   seq_raw : String,
@@ -177,7 +172,6 @@ pub fn validate_legacy_link_query(
 }
 
 ///|
-#export_name("buildDocumentCursorPlanJson")
 pub fn build_document_cursor_plan_json(
   anchor_json : String,
   verb_raw : String,
@@ -231,7 +225,6 @@ pub fn build_document_cursor_plan_json(
 }
 
 ///|
-#export_name("mergeAndSortDocumentCommentsJson")
 pub fn merge_and_sort_document_comments_json(
   legacy_json : String,
   cross_source_json : String,
@@ -287,7 +280,6 @@ pub fn merge_and_sort_document_comments_json(
 }
 
 ///|
-#export_name("buildDocumentCommentPayload")
 pub fn build_document_comment_payload(
   anchor_json : String,
   start_chunk_body_len : Int,
@@ -339,7 +331,6 @@ pub fn build_document_comment_payload(
 }
 
 ///|
-#export_name("planDocumentCommentUpdateGuards")
 pub fn plan_document_comment_update_guards(
   action : String,
   principal_kind : String,
@@ -363,7 +354,6 @@ pub fn plan_document_comment_update_guards(
 }
 
 ///|
-#export_name("selectEditedHistoryBlockIds")
 pub fn select_edited_history_block_ids(messages_json : String) -> FixedArray[String] {
   let ids : Array[String] = []
   match parse_json_opt(messages_json) {
@@ -409,7 +399,6 @@ pub fn select_edited_history_block_ids(messages_json : String) -> FixedArray[Str
 }
 
 ///|
-#export_name("parsePositiveRevisionParam")
 pub fn parse_positive_revision_param(raw : String) -> RoutePlan {
   match parse_int_prefix(raw) {
     Some(rev) =>
@@ -425,7 +414,6 @@ pub fn parse_positive_revision_param(raw : String) -> RoutePlan {
 }
 
 ///|
-#export_name("buildDocumentSessionTicketJson")
 pub fn build_document_session_ticket_json(input_json : String) -> String {
   let obj = parse_json_obj(input_json).unwrap_or(Map([]))
   let chunks = j_get_arr(obj, "chunks").unwrap_or([])

@@ -17,7 +17,6 @@ fn default_pos_from_seq(seq : Double) -> String? {
 }
 
 ///|
-#export_name("effectiveBlockPosition")
 pub fn effective_block_position(
   position : String?,
   has_seq : Bool,
@@ -35,7 +34,6 @@ pub fn effective_block_position(
 }
 
 ///|
-#export_name("compareBlockOrderCore")
 pub fn compare_block_order_core(
   pos_a : String?,
   pos_b : String?,
@@ -124,7 +122,6 @@ fn excluded_set(excluded : FixedArray[String]) -> Map[String, Bool] {
 }
 
 ///|
-#export_name("resolveAppendPlacementJson")
 pub fn resolve_append_placement_json(
   ordered_json : String,
   excluded : FixedArray[String],
@@ -169,7 +166,6 @@ pub fn resolve_append_placement_json(
 }
 
 ///|
-#export_name("findInsertPlacementTarget")
 pub fn find_insert_placement_target(
   ordered_json : String,
   target_id : String,
@@ -216,7 +212,6 @@ pub fn find_insert_placement_target(
 }
 
 ///|
-#export_name("scanInsertPlacementBounds")
 pub fn scan_insert_placement_bounds(
   ordered_json : String,
   target_index : Int,

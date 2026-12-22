@@ -29,13 +29,11 @@ const CAP_LIVE_BLOCK_DRAFT : Int = 128
 const CAP_BLOCK_STREAM : Int = 256
 
 ///|
-#export_name("isMobileHumanPlatformMbt")
 pub fn is_mobile_human_platform(platform : String) -> Bool {
   platform == "ios" || platform == "android"
 }
 
 ///|
-#export_name("isMobileGlobalAttentionEventMbt")
 pub fn is_mobile_global_attention_event(event_type : String) -> Bool {
   event_type == "channel_mention" ||
   event_type == "channel_attention_updated" ||
@@ -44,7 +42,6 @@ pub fn is_mobile_global_attention_event(event_type : String) -> Bool {
 }
 
 ///|
-#export_name("humanCompatibilityComponentMbt")
 pub fn human_compatibility_component(client : String) -> String {
   let n = to_ascii_lower(trim_str(client))
   if n == "cli" || starts_with(n, "xmatrix-cli") {
@@ -57,7 +54,6 @@ pub fn human_compatibility_component(client : String) -> String {
 }
 
 ///|
-#export_name("humanSessionAcceptsFrameMbt")
 pub fn human_session_accepts_frame(
   caps_mask : Int,
   message_type : String,
@@ -79,7 +75,6 @@ pub fn human_session_accepts_frame(
 }
 
 ///|
-#export_name("humanLiveFrameDeliverableMbt")
 pub fn human_live_frame_deliverable(
   has_focus : Bool,
   focused_channel_id : String,
@@ -104,7 +99,6 @@ pub fn human_live_frame_deliverable(
 }
 
 ///|
-#export_name("parseHumanConnectDeviceJson")
 pub fn parse_human_connect_device_json(device_json : String) -> String {
   let device = parse_json_obj(device_json).unwrap_or(Map([]))
   let out : Map[String, Json] = Map([])
@@ -168,7 +162,6 @@ pub fn parse_human_connect_device_json(device_json : String) -> String {
 }
 
 ///|
-#export_name("refusedClientFieldsJson")
 pub fn refused_client_fields_json(device_json : String) -> String {
   let device = match parse_json_obj(device_json) {
     Some(m) => m
@@ -187,7 +180,6 @@ pub fn refused_client_fields_json(device_json : String) -> String {
 }
 
 ///|
-#export_name("validateHumanAuthenticationMbt")
 pub fn validate_human_authentication(
   token : String,
   connected_type : String,
@@ -210,7 +202,6 @@ pub(all) struct FocusChannelValidation {
 }
 
 ///|
-#export_name("validateFocusChannelMessageJson")
 pub fn validate_focus_channel_message_json(msg_json : String) -> FocusChannelValidation {
   let obj = parse_json_obj(msg_json).unwrap_or(Map([]))
   match obj_get(obj, "channelId") {
@@ -255,7 +246,6 @@ pub fn validate_focus_channel_message_json(msg_json : String) -> FocusChannelVal
 }
 
 ///|
-#export_name("validateHumanChannelIdMbt")
 pub fn validate_human_channel_id(raw : String) -> String {
   let t = trim_str(raw)
   if t.length() > 0 && t.length() <= 180 {
@@ -273,7 +263,6 @@ pub(all) struct ConnectFailureClosePlan {
 }
 
 ///|
-#export_name("planHumanConnectFailureCloseMbt")
 pub fn plan_human_connect_failure_close(
   failure_code : String,
   auth_invalid_code : String,
@@ -296,7 +285,6 @@ pub fn plan_human_connect_failure_close(
 }
 
 ///|
-#export_name("planHumanChannelDeliveryFrameJson")
 pub fn plan_human_channel_delivery_frame_json(
   input_json : String,
   message_json : String,
@@ -395,7 +383,6 @@ pub fn plan_human_channel_delivery_frame_json(
 }
 
 ///|
-#export_name("extractRecipientUserIdsMbt")
 pub fn extract_recipient_user_ids(raw_json : String) -> FixedArray[String] {
   let arr = parse_json_arr(raw_json).unwrap_or([])
   let seen : Map[String, Bool] = Map([])
@@ -416,7 +403,6 @@ pub fn extract_recipient_user_ids(raw_json : String) -> FixedArray[String] {
 }
 
 ///|
-#export_name("planHumanLiveBlockDraftErrorMbt")
 pub fn plan_human_live_block_draft_error(outcome : String) -> String {
   if outcome == "not_found" {
     "Channel not found"
@@ -428,7 +414,6 @@ pub fn plan_human_live_block_draft_error(outcome : String) -> String {
 }
 
 ///|
-#export_name("planDeliverToUserActivitySplitJson")
 pub fn plan_deliver_to_user_activity_split_json(
   activities_json : String,
   has_focus : Bool,
@@ -457,7 +442,6 @@ pub fn plan_deliver_to_user_activity_split_json(
 }
 
 ///|
-#export_name("planHumanDeliverRecordsFilterJson")
 pub fn plan_human_deliver_records_filter_json(
   records_json : String,
   has_focus : Bool,
@@ -482,7 +466,6 @@ pub fn plan_human_deliver_records_filter_json(
 }
 
 ///|
-#export_name("buildHumanRuntimeSessionJson")
 pub fn build_human_runtime_session_json(
   user_json : String,
   now_iso : String,

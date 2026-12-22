@@ -91,7 +91,6 @@ fn is_foldable_pr_event(ev : String) -> Bool {
 }
 
 ///|
-#export_name("visibleOwnedPrivateConnectorResultIdsMbt")
 pub fn visible_owned_private_connector_result_ids_mbt(
   messages : FixedArray[RawOwnedPrivateConnectorMsg],
   owner_user_id : String,
@@ -152,7 +151,6 @@ pub fn visible_owned_private_connector_result_ids_mbt(
 }
 
 ///|
-#export_name("actorKeyMbt")
 pub fn actor_key_mbt(
   sender_kind : String,
   identity_id : String,
@@ -170,7 +168,6 @@ pub fn actor_key_mbt(
 }
 
 ///|
-#export_name("explicitSubjectMbt")
 pub fn explicit_subject_mbt(
   activity_subject : String,
   meta_subject : String,
@@ -197,7 +194,6 @@ pub fn explicit_subject_mbt(
 }
 
 ///|
-#export_name("classifyFoldableHistoryRowMbt")
 pub fn classify_foldable_history_row_mbt(input : RawFoldRowInput) -> String {
   if !input.is_document_block {
     return "zero"
@@ -268,7 +264,6 @@ fn option_str_eq_nonempty(a : String?, b : String?) -> Bool {
 }
 
 ///|
-#export_name("projectFoldSliceMbt")
 pub fn project_fold_slice_mbt(
   entries : FixedArray[RawFoldClassifiedEntry],
   start_index : Int,
@@ -411,7 +406,6 @@ pub fn project_fold_slice_mbt(
 }
 
 ///|
-#export_name("countFoldVisibleRowsMbt")
 pub fn count_fold_visible_rows_mbt(
   base_row_count : Int,
   pending_traces : FixedArray[RawPendingFoldTrace],
@@ -455,7 +449,6 @@ pub fn count_fold_visible_rows_mbt(
 }
 
 ///|
-#export_name("foldWindowBoundsMbt")
 pub fn fold_window_bounds_mbt(
   total_len : Int,
   target_visible : Int,
@@ -487,7 +480,6 @@ fn is_connector_like_kind(kind : String) -> Bool {
 }
 
 ///|
-#export_name("absorbConnectorStretchStartMbt")
 pub fn absorb_connector_stretch_start_mbt(
   entries : FixedArray[RawFoldClassifiedEntry],
   start_index : Int,
@@ -514,7 +506,6 @@ pub fn absorb_connector_stretch_start_mbt(
 }
 
 ///|
-#export_name("shouldAbsorbSmallHeadMbt")
 pub fn should_absorb_small_head_mbt(
   absorb_flag : Bool,
   start_index : Int,

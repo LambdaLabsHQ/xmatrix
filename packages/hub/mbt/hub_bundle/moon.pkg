@@ -1,0 +1,23 @@
+import {
+  "xmatrix/hub_mbt/agent_ports",
+  "xmatrix/hub_mbt/doc_connectors",
+  "xmatrix/hub_mbt/domain_policies",
+  "xmatrix/hub_mbt/http_routes_core",
+  "xmatrix/hub_mbt/message_authority",
+  "xmatrix/hub_mbt/norn_core",
+  "xmatrix/hub_mbt/routes_orchestration",
+  "xmatrix/hub_mbt/runtime_and_do_core",
+  "xmatrix/hub_mbt/runtime_policies",
+  "xmatrix/hub_mbt/runtime_transport_tail",
+  "xmatrix/hub_mbt/session_core",
+}
+
+pkgtype(kind: "foreign_library")
+
+options(
+  link: {
+    "js": {
+      "format": "esm",
+    },
+  },
+)

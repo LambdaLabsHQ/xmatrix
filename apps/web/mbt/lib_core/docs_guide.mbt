@@ -14,7 +14,6 @@ pub(all) struct MbtGuideLinkRewrite {
 }
 
 ///|
-#export_name("guideBasePath")
 pub fn guide_base_path(file : String) -> String {
   if file == "index" {
     "/docs"
@@ -25,7 +24,6 @@ pub fn guide_base_path(file : String) -> String {
 
 ///|
 /// Parses front matter matching `/^---\ntitle: "([^"\n]+)"\ndescription: "([^"\n]+)"\n---\n+/u`.
-#export_name("parseGuideFrontMatter")
 pub fn parse_guide_front_matter(raw : String) -> MbtGuideFrontMatter? {
   let source = normalize_crlf(raw)
   let title_prefix = "---\ntitle: \""
@@ -89,7 +87,6 @@ pub fn parse_guide_front_matter(raw : String) -> MbtGuideFrontMatter? {
 }
 
 ///|
-#export_name("extractGuideBodyAfterHeading")
 pub fn extract_guide_body_after_heading(
   markdown : String,
   title_start : Int,
@@ -107,7 +104,6 @@ pub fn extract_guide_body_after_heading(
 }
 
 ///|
-#export_name("resolveGuideSlugFile")
 pub fn resolve_guide_slug_file(slug : FixedArray[String]) -> String? {
   if slug.length() > 1 {
     return None
@@ -124,7 +120,6 @@ pub fn resolve_guide_slug_file(slug : FixedArray[String]) -> String? {
 
 ///|
 /// Matches `/^([a-z-]+)\.md(#.*)?$/u` and returns `{ basePath, hash }`.
-#export_name("rewriteGuideLinkHref")
 pub fn rewrite_guide_link_href(href : String) -> MbtGuideLinkRewrite? {
   let len = href.length()
   let mut i = 0

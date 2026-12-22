@@ -667,25 +667,21 @@ fn escape_docs_csv_cell(cell : String) -> String {
 }
 
 ///|
-#export_name("extractFrontmatterTitle")
 pub fn extract_frontmatter_title(yaml : String) -> String? {
   extract_frontmatter_title_opt(yaml)
 }
 
 ///|
-#export_name("extractFirstMarkdownH1")
 pub fn extract_first_markdown_h1(markdown : String) -> MbtMarkdownH1Result? {
   extract_first_markdown_h1_opt(markdown)
 }
 
 ///|
-#export_name("htmlToMarkdown")
 pub fn html_to_markdown(html : String) -> String {
   convert_html_to_markdown(html)
 }
 
 ///|
-#export_name("parseObsidianExportMbt")
 pub fn parse_obsidian_export_mbt(
   files : FixedArray[MbtWorkspaceImportRawFile],
   default_workspace_name : String,
@@ -790,7 +786,6 @@ pub fn parse_obsidian_export_mbt(
 }
 
 ///|
-#export_name("parseEvernoteExportMbt")
 pub fn parse_evernote_export_mbt(
   files : FixedArray[MbtWorkspaceImportRawFile],
   default_workspace_name : String,
@@ -925,7 +920,6 @@ pub fn parse_evernote_export_mbt(
 }
 
 ///|
-#export_name("parseDocxXmlToMarkdownMbt")
 pub fn parse_docx_xml_to_markdown_mbt(
   document_xml : String,
   rels_xml : String,
@@ -1124,7 +1118,6 @@ fn strip_generic_doc_ext(path : String) -> String {
 }
 
 ///|
-#export_name("parseGenericDocsExportMbt")
 pub fn parse_generic_docs_export_mbt(
   files : FixedArray[MbtWorkspaceImportRawFile],
   default_workspace_name : String,

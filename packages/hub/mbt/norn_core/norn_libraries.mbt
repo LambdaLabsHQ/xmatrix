@@ -238,7 +238,6 @@ fn static_event_manifests() -> Array[(String, Array[Json])] {
 }
 
 ///|
-#export_name("buildConnectorEventManifestsJson")
 pub fn build_connector_event_manifests_json(
   provider_manifests_json : String,
 ) -> String {
@@ -372,7 +371,6 @@ fn norn_action_statement_result(
 }
 
 ///|
-#export_name("nornActionStatementJson")
 pub fn norn_action_statement_json(
   app : String,
   action : String,
@@ -448,7 +446,6 @@ fn extract_emails_from_line(s : String) -> Array[String] {
 }
 
 ///|
-#export_name("extractGmailEventDataJson")
 pub fn extract_gmail_event_data_json(
   message_id : String,
   mailbox_address : String,
@@ -517,25 +514,21 @@ pub fn extract_gmail_event_data_json(
 }
 
 ///|
-#export_name("nornGithubLibrary")
 pub fn norn_github_library() -> String {
   "/** GitHub repository events built on the standard Events capability. */\npub type issue = { number: int, title: string, author: string, url: string }\npub type ciFailure = { workflow: string, branch: string, conclusion: string, url: string }\npub type mergedPr = { number: int, title: string, branch: string, url: string }\n\ntype workflowData = { workflow: string, conclusion: string, branch: string, defaultBranch: string, url: string }\ntype pullData = { number: int, title: string, merged: bool, branch: string, defaultBranch: string, url: string }\n\nlet issueKind: Events.kind<issue> = Events.kind(\"github\", \"issues.opened\")\nlet workflowKind: Events.kind<workflowData> = Events.kind(\"github\", \"workflow_run.completed\")\nlet pullKind: Events.kind<pullData> = Events.kind(\"github\", \"pull_request.closed\")\n\n/** Stream of newly opened issues on `repo` (\"owner/repo\"). */\npub let issueOpened = (repo: string) =>\n  Events.events(issueKind, ~source=repo)->map(env => env.data)\n\n/** Stream of failed workflow runs on `repo`'s default branch. */\npub let ciFailed = (repo: string) =>\n  Events.events(workflowKind, ~source=repo)->filterMap(env =>\n    if env.data.conclusion == \"failure\" && env.data.branch == env.data.defaultBranch {\n      Some({ workflow: env.data.workflow, branch: env.data.branch, conclusion: env.data.conclusion, url: env.data.url })\n    } else {\n      None\n    })\n\n/** Stream of pull requests merged into `repo`'s default branch. */\npub let prMerged = (repo: string) =>\n  Events.events(pullKind, ~source=repo)->filterMap(env =>\n    if env.data.merged && env.data.branch == env.data.defaultBranch {\n      Some({ number: env.data.number, title: env.data.title, branch: env.data.branch, url: env.data.url })\n    } else {\n      None\n    })\n"
 }
 
 ///|
-#export_name("nornGmailLibrary")
 pub fn norn_gmail_library() -> String {
   "/** Gmail mailbox events built on the standard Events capability. */\npub type mailRef = { messageId: string }\n\ntype mailData = { messageId: string, to: list<string>, subject: string }\n\nlet mailKind: Events.kind<mailData> = Events.kind(\"gmail\", \"message.received\")\n\n/**\n * Stream of stable message references for mail addressed to `address`\n * (and optionally matching `~subjectContains`). Filtering happens inside the\n * authorized scope; downstream requests receive only `mailRef` (zero PII).\n */\npub let receivedAt = (address: string, ~subjectContains: string=\"\") =>\n  Events.events(mailKind)->filterMap(env => {\n    let target = String.toLowerCase(address)\n    let matchedTo = List.some(env.data.to, a => String.toLowerCase(a) == target)\n    let matchedSubject = subjectContains == \"\" || String.includes(String.toLowerCase(env.data.subject), String.toLowerCase(subjectContains))\n    if matchedTo && matchedSubject {\n      Some({ messageId: env.data.messageId })\n    } else {\n      None\n    }\n  })\n"
 }
 
 ///|
-#export_name("nornXLibrary")
 pub fn norn_x_library() -> String {
   "/** Posts on X, built on the standard Actions capability. */\npub type posted = { summary: string, url: option<string> }\n\ntype post = { account: string, text: string }\ntype videoPost = { account: string, text: string, video: string }\n\nlet postAction: Actions.action<post, posted> = Actions.action(\"x\", \"post\")\nlet videoAction: Actions.action<videoPost, posted> = Actions.action(\"x\", \"publish_video\")\n\n/**\n * Fixes one text post as `account` (\"@handle\" or the account ID) and has it\n * admitted under the X connection's permission. Nothing is posted yet.\n */\npub let preparePost = (account: string, text: string) =>\n  Actions.prepare(postAction, { account, text })\n\n/**\n * Fixes one post with a video: `video` is \"<message ID>/<attachment ID>\" of an\n * MP4 in the program's conversation. Nothing is uploaded or posted yet.\n */\npub let prepareVideo = (account: string, video: string, text: string) =>\n  Actions.prepare(videoAction, { account, text, video })\n\n/** Publishes what was prepared, once. The video is uploaded now. */\npub let publish = ready => Actions.perform(ready)\n"
 }
 
 ///|
-#export_name("nornAppStoreConnectLibrary")
 pub fn norn_app_store_connect_library() -> String {
   "/** App Store Connect & TestFlight events built on the standard Events capability. */\npub type feedback = {\n  summary: string,\n  feedbackKind: string,\n  feedbackId: string,\n  app: string,\n  build: string,\n  device: string,\n  os: string,\n  comment: string,\n}\n\nlet feedbackKind: Events.kind<feedback> = Events.kind(\"appstoreconnect\", \"feedback\")\n\nlet feedbackStream = (bundleId: string) =>\n  if bundleId == \"*\" {\n    Events.events(feedbackKind)\n  } else {\n    Events.events(feedbackKind, ~source=\"appstoreconnect:\" ++ String.toLowerCase(bundleId))\n  }\n\n/** Stream of TestFlight tester feedback (both crash reports and screenshot feedback) for `bundleId` (or `\"*\"` for all apps). */\npub let testflightFeedback = (bundleId: string) =>\n  feedbackStream(bundleId)->map(env => env.data)\n\n/** Stream of TestFlight crash reports for `bundleId` (or `\"*\"` for all apps). */\npub let testflightCrash = (bundleId: string) =>\n  feedbackStream(bundleId)->filterMap(env =>\n    if env.data.feedbackKind == \"crash\" {\n      Some(env.data)\n    } else {\n      None\n    })\n\n/** Stream of TestFlight screenshot feedback for `bundleId` (or `\"*\"` for all apps). */\npub let testflightScreenshot = (bundleId: string) =>\n  feedbackStream(bundleId)->filterMap(env =>\n    if env.data.feedbackKind == \"screenshot\" {\n      Some(env.data)\n    } else {\n      None\n    })\n"
 }

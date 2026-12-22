@@ -1,0 +1,1182 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "xmatrix/protocol_mbt/protocol_bundle"
+
+import {
+  "xmatrix/protocol_mbt/authority_mentions",
+  "xmatrix/protocol_mbt/cbor_crypto",
+  "xmatrix/protocol_mbt/channel_doc",
+  "xmatrix/protocol_mbt/collab_routing",
+  "xmatrix/protocol_mbt/connector_manifests",
+  "xmatrix/protocol_mbt/feed_cards",
+  "xmatrix/protocol_mbt/markdown_ast",
+  "xmatrix/protocol_mbt/notion",
+  "xmatrix/protocol_mbt/page_diff_cards",
+  "xmatrix/protocol_mbt/page_presence_contracts",
+  "xmatrix/protocol_mbt/preview",
+  "xmatrix/protocol_mbt/runtime_contracts",
+  "xmatrix/protocol_mbt/voice_harness",
+  "xmatrix/protocol_mbt/workspace_import",
+}
+
+// Values
+pub fn authority_mentions__agent_invocation_tail_length(String) -> Int32
+
+pub fn authority_mentions__app_sign_in_finish_path() -> String
+
+pub fn authority_mentions__assign_condition_field_json(String, String, String) -> @authority_mentions.AssignConditionResultMbt
+
+pub fn authority_mentions__auto_launch_summon_prefix_len(String) -> Int32
+
+pub fn authority_mentions__build_completion_route(String, String, String, String, String, String) -> String
+
+pub fn authority_mentions__build_github_app_install_route(String, String, String, String) -> String
+
+pub fn authority_mentions__build_space_app_connections_route(String, String, String) -> String
+
+pub fn authority_mentions__build_web_proxy_agent_instance_route(String, String, String) -> String
+
+pub fn authority_mentions__check_trailing_condition_error(String) -> String?
+
+pub fn authority_mentions__client_defect_action(String) -> String?
+
+pub fn authority_mentions__decode_condition_value(String) -> String
+
+pub fn authority_mentions__default_hub_url() -> String
+
+pub fn authority_mentions__derive_human_connection_url_fast(String) -> String?
+
+pub fn authority_mentions__direct_hub_methods(String) -> FixedArray[String]
+
+pub fn authority_mentions__encode_form_component(String) -> String
+
+pub fn authority_mentions__encode_uri_component(String) -> String
+
+pub fn authority_mentions__expand_route_template(String, String, FixedArray[String]) -> String
+
+pub fn authority_mentions__format_auto_launch_mention_json(String, String) -> String
+
+pub fn authority_mentions__format_handoff_mention_json(String, String, String, Bool, Bool) -> String
+
+pub fn authority_mentions__github_repository_reference(String) -> @authority_mentions.GitHubRepoRefMbt?
+
+pub fn authority_mentions__has_reuse_sugar_suffix(String) -> Bool
+
+pub fn authority_mentions__hub_transport(String, String) -> String?
+
+pub fn authority_mentions__hub_transport_routes() -> FixedArray[@authority_mentions.HubTransportRouteEntry]
+
+pub fn authority_mentions__is_absolute_local_path(String) -> Bool
+
+pub fn authority_mentions__is_agent_name(String) -> Bool
+
+pub fn authority_mentions__is_auto_handoff_successor(String) -> Bool
+
+pub fn authority_mentions__is_condition_summon_text(String) -> Bool
+
+pub fn authority_mentions__is_edge_hub_route_allowed(String, String) -> Bool
+
+pub fn authority_mentions__is_handoff_successor_name(String) -> Bool
+
+pub fn authority_mentions__launch_reuse_policy(String) -> String?
+
+pub fn authority_mentions__machine_launch_tag_value(String) -> String
+
+pub fn authority_mentions__machine_mention_value(String, String) -> String
+
+pub fn authority_mentions__machine_tag_selects(String, String, Bool, String) -> Bool
+
+pub fn authority_mentions__matches_hub_transport_segment(String, String) -> Bool
+
+pub fn authority_mentions__normalize_hub_url(String) -> String
+
+pub fn authority_mentions__parse_auto_launch_tags_json(String, Bool, String) -> @authority_mentions.TagValidationResultMbt
+
+pub fn authority_mentions__parse_client_defect_report_json(String) -> @authority_mentions.ClientDefectReportMbt?
+
+pub fn authority_mentions__parse_handoff_instance_target(String) -> @authority_mentions.ParsedHandoffInstanceMentionMbt?
+
+pub fn authority_mentions__parse_launch_parameter_evidence_json(String) -> String?
+
+pub fn authority_mentions__quote_condition_value(String) -> String
+
+pub fn authority_mentions__repo_summon_reference(String) -> String?
+
+pub fn authority_mentions__validate_auto_launch_tags_json(String, Bool, String) -> @authority_mentions.TagValidationResultMbt
+
+pub fn authority_mentions__web_proxy_hub_path(String) -> String?
+
+pub fn authority_mentions__with_route_fast(String, String) -> String?
+
+pub fn cbor_crypto__decode_canonical_clone_cbor_v1_core(Bytes) -> @cbor_crypto.CborDecodeResult
+
+pub fn cbor_crypto__digest_canonical_clone_cbor_v1_bytes_core(Bytes) -> @cbor_crypto.CborDigestResult
+
+pub fn cbor_crypto__digest_canonical_clone_cbor_v1_core(@cbor_crypto.CborNode) -> @cbor_crypto.CborDigestResult
+
+pub fn cbor_crypto__encode_canonical_clone_cbor_v1_core(@cbor_crypto.CborNode) -> @cbor_crypto.CborEncodeResult
+
+pub fn cbor_crypto__max_block_cross_container_placements() -> Int32
+
+pub fn cbor_crypto__parse_agent_block_stream_abort_json(String, Int32, Int32, Int32) -> @cbor_crypto.RawAgentBlockStreamAbort?
+
+pub fn cbor_crypto__parse_agent_block_stream_close_json(String, Int32, Int32, Int32) -> @cbor_crypto.RawAgentBlockStreamClose?
+
+pub fn cbor_crypto__parse_agent_block_stream_delta_json(String, Int32, Int32, Int32) -> @cbor_crypto.RawAgentBlockStreamDelta?
+
+pub fn cbor_crypto__parse_agent_block_stream_open_json(String, Int32, Int32, Int32) -> @cbor_crypto.RawAgentBlockStreamOpen?
+
+pub fn cbor_crypto__parse_block_stream_placement_json(String, Int32) -> @cbor_crypto.RawBlockStreamPlacementResult
+
+pub fn cbor_crypto__parse_human_channel_block_state_json(String, Int32, Int32, Int32, Int32) -> @cbor_crypto.RawHumanChannelBlockState?
+
+pub fn cbor_crypto__parse_relay_v2_message_attachment_authority_json(String) -> @cbor_crypto.ParseAttachmentAuthorityResult
+
+pub fn cbor_crypto__parse_unified_block_diff_frame_json(String) -> @cbor_crypto.RawUnifiedBlockDiffFrame?
+
+pub fn cbor_crypto__relay_v2_blob_part_bytes(Double) -> Double
+
+pub fn cbor_crypto__relay_v2_blob_part_count(Double, Double) -> Double
+
+pub fn cbor_crypto__relay_v2_blob_upload_paths_core(String, String) -> @cbor_crypto.RawAttachmentUploadPaths
+
+pub fn cbor_crypto__sha256_bytes_count(@cbor_crypto.Sha256State) -> Double
+
+pub fn cbor_crypto__sha256_digest_bytes(@cbor_crypto.Sha256State) -> Bytes
+
+pub fn cbor_crypto__sha256_digest_hex(@cbor_crypto.Sha256State) -> String
+
+pub fn cbor_crypto__sha256_initial_state() -> String
+
+pub fn cbor_crypto__sha256_new() -> @cbor_crypto.Sha256State
+
+pub fn cbor_crypto__sha256_resume(String, Double) -> @cbor_crypto.Sha256State?
+
+pub fn cbor_crypto__sha256_save(@cbor_crypto.Sha256State) -> String?
+
+pub fn cbor_crypto__sha256_update(@cbor_crypto.Sha256State, Bytes) -> Unit
+
+pub fn cbor_crypto__validate_field_presence(FixedArray[Double], FixedArray[Int32]) -> @cbor_crypto.FieldPresenceValidateResult
+
+pub fn cbor_crypto__validate_logical_record(FixedArray[Double], FixedArray[Bool]) -> @cbor_crypto.LogicalRecordValidateResult
+
+pub fn cbor_crypto__verify_multipart_sha256_chain(Double, String, FixedArray[@cbor_crypto.MultipartSha256PartInput?]) -> FixedArray[String]?
+
+pub fn channel_doc__extract_channel_document_outline_mbt(String) -> FixedArray[@channel_doc.ExtractedOutlineHeading]
+
+pub fn channel_doc__is_outline_eligible_channel_body_mbt(String, String) -> Bool
+
+pub fn channel_doc__plain_outline_heading_text(String) -> String
+
+pub fn channel_doc__scan_markdown_heading_step(String, String?, Int32) -> @channel_doc.ScannedHeadingStep
+
+pub fn channel_doc__validate_channel_document_comment_create_request_json(String) -> String?
+
+pub fn channel_doc__validate_channel_document_comment_payload_json(String) -> String?
+
+pub fn channel_doc__validate_channel_document_comment_update_request_json(String) -> String?
+
+pub fn channel_doc__validate_channel_document_cursor_request_json(String) -> String?
+
+pub fn channel_doc__validate_channel_document_patch_request_json(String) -> String?
+
+pub fn channel_doc__validate_cross_source_comment_span_json(String) -> String?
+
+pub fn channel_doc__validate_directed_document_range_json(String) -> String?
+
+pub fn channel_doc__validate_document_endpoint_json(String) -> String?
+
+pub fn channel_doc__validate_document_transaction_request_json(String) -> String?
+
+pub fn channel_doc__validate_document_transaction_undo_request_json(String) -> String?
+
+pub fn channel_doc__validate_document_window_token_json(String) -> String?
+
+pub fn channel_doc__validate_unified_document_ref_json(String) -> String?
+
+pub fn collab_routing__activity_classify_record_surface(Bool, Bool, Bool, Bool, Bool, Bool) -> String
+
+pub fn collab_routing__activity_extract_inbox_wake_spec_json(String, Bool) -> @collab_routing.MbtAgentInboxWakeSpec?
+
+pub fn collab_routing__activity_format_line_json(String) -> String
+
+pub fn collab_routing__activity_harness_program_id(String) -> String
+
+pub fn collab_routing__activity_is_agent_instruction_json(String, Bool) -> Bool
+
+pub fn collab_routing__activity_is_bounded_multi_line_diff(String, Int32) -> Bool
+
+pub fn collab_routing__activity_is_reserved_metadata_key(String) -> Bool
+
+pub fn collab_routing__activity_is_settled_system_transition_json(String) -> Bool
+
+pub fn collab_routing__activity_merge_command_result_json(String, String, String, String?, String?, String?) -> String
+
+pub fn collab_routing__activity_merge_command_results_json(String, String) -> String
+
+pub fn collab_routing__activity_normalize_json(String) -> @collab_routing.MbtNormalizeActivityResult
+
+pub fn collab_routing__activity_resolve_message_kind(String?, Bool, Bool) -> String?
+
+pub fn collab_routing__collab_birthplace_delta_fields(Bool, String, String?, String?, String?, String?, String?, String?, String?, String?, String?, String?, String?, String?, String?, String?, String?, String?, String?, String?, String?, String?) -> @collab_routing.MbtBirthplaceDelta
+
+pub fn collab_routing__collab_commands_signature_equal(FixedArray[String], FixedArray[String]) -> Bool
+
+pub fn collab_routing__collab_compute_typed_command_end(String, Int32, Bool, Bool, FixedArray[String]) -> Int32
+
+pub fn collab_routing__collab_diff_block_commands_core(String, String, FixedArray[@collab_routing.MbtWrittenCommand], FixedArray[@collab_routing.MbtWrittenCommand]) -> @collab_routing.MbtBlockCommandDiffCore
+
+pub fn collab_routing__collab_extract_fence_blocks(FixedArray[String], FixedArray[@collab_routing.MbtCollabFenceSpan]) -> FixedArray[String]
+
+pub fn collab_routing__collab_format_declaration(FixedArray[@collab_routing.MbtCollabFact]) -> String
+
+pub fn collab_routing__collab_is_collaborator_fence_info(String) -> Bool
+
+pub fn collab_routing__collab_is_condition_summon_prefix_field(String) -> Bool
+
+pub fn collab_routing__collab_is_launch_field_prefix_word(String, FixedArray[String]) -> Bool
+
+pub fn collab_routing__collab_is_norn_fence_info(String) -> Bool
+
+pub fn collab_routing__collab_line_start_offsets(String, FixedArray[String]) -> FixedArray[Int32]
+
+pub fn collab_routing__collab_locate_unbound_birthplace_span(FixedArray[@collab_routing.MbtUnboundSpanCandidate], Bool, Int32, String?) -> Int32
+
+pub fn collab_routing__collab_normalize_agent_name(String) -> String
+
+pub fn collab_routing__collab_parse_declaration(String) -> @collab_routing.MbtCollabParseResult
+
+pub fn collab_routing__collab_parse_positive_ordinal(String?) -> Int32
+
+pub fn collab_routing__collab_parse_self_reconcile(String, String, FixedArray[String]) -> @collab_routing.MbtCollabSelfParseResult
+
+pub fn collab_routing__collab_pending_block_commands(FixedArray[@collab_routing.MbtWrittenCommand], FixedArray[@collab_routing.MbtWrittenCommand]) -> FixedArray[@collab_routing.MbtWrittenCommand]
+
+pub fn collab_routing__collab_resolve_block_flush_decision(String, String, Bool, Bool, Bool, String) -> @collab_routing.MbtBlockFlushDecision
+
+pub fn collab_routing__collab_scan_immediate_incomplete_field_length(String, Int32) -> Int32
+
+pub fn collab_routing__collab_scan_incomplete_condition_candidates(String) -> FixedArray[@collab_routing.MbtSpanOffset]
+
+pub fn collab_routing__collab_scan_incomplete_field_token_end(String, Int32) -> Int32
+
+pub fn collab_routing__collab_scan_trailing_error_fields(String, Int32, FixedArray[String]) -> Int32
+
+pub fn collab_routing__collab_slot_delta_fields(String, String?, String?, String?, String?, String?, String?, String, String?, String?, String?, String?, String?, String?, String?, String?) -> @collab_routing.MbtCollabSlotDelta
+
+pub fn collab_routing__collab_sort_commands_by_start(FixedArray[@collab_routing.MbtWrittenCommand]) -> FixedArray[@collab_routing.MbtWrittenCommand]
+
+pub fn collab_routing__collab_spawn_signature(@collab_routing.MbtCollabFact) -> String
+
+pub fn collab_routing__collab_strip_fence_spans(FixedArray[String], FixedArray[@collab_routing.MbtCollabFenceSpan]) -> String
+
+pub fn collab_routing__problem_fill_template(String, FixedArray[String], FixedArray[String]) -> String
+
+pub fn collab_routing__problem_generic_cause(String, String) -> String
+
+pub fn collab_routing__problem_handoff_refusals() -> FixedArray[@collab_routing.MbtProblemRowEntry]
+
+pub fn collab_routing__problem_launch_rejection_cause_zh(String) -> String?
+
+pub fn collab_routing__problem_launch_rejection_causes_zh() -> FixedArray[@collab_routing.MbtLocaleEntry]
+
+pub fn collab_routing__problem_launch_rejection_words(String, String, String?) -> @collab_routing.MbtProblemWords
+
+pub fn collab_routing__problem_lifecycle_refusal_code(String?, String) -> String?
+
+pub fn collab_routing__problem_lifecycle_refusal_row_key(String, String) -> String
+
+pub fn collab_routing__problem_lifecycle_refusal_words(String, String, String, String, String?) -> @collab_routing.MbtProblemWords
+
+pub fn collab_routing__problem_other_handoff(String, String?) -> String
+
+pub fn collab_routing__problem_parse_stored_failure_reason(String) -> @collab_routing.MbtStoredFailureReason
+
+pub fn collab_routing__problem_permanent_wake_refusal_codes() -> FixedArray[String]
+
+pub fn collab_routing__problem_reborn_cause_zh(String) -> String?
+
+pub fn collab_routing__problem_reborn_failure_causes_zh() -> FixedArray[@collab_routing.MbtLocaleEntry]
+
+pub fn collab_routing__problem_reborn_refusals() -> FixedArray[@collab_routing.MbtProblemRowEntry]
+
+pub fn collab_routing__problem_routing_cause(String, String) -> String?
+
+pub fn collab_routing__problem_routing_failure_causes() -> FixedArray[@collab_routing.MbtBilingualEntry]
+
+pub fn collab_routing__problem_startup_cause(String, String) -> String?
+
+pub fn collab_routing__problem_startup_failure_words(String, String, String, String?) -> @collab_routing.MbtProblemWords
+
+pub fn collab_routing__problem_startup_failures() -> FixedArray[@collab_routing.MbtProblemRowEntry]
+
+pub fn collab_routing__problem_wake_extra_cause(String, String) -> String?
+
+pub fn collab_routing__problem_wake_extra_causes() -> FixedArray[@collab_routing.MbtBilingualEntry]
+
+pub fn collab_routing__quota_probe_analyze_refusal_candidates(FixedArray[@collab_routing.MbtRefusalCandidateInput], String?) -> @collab_routing.MbtRefusalAttributionSummary
+
+pub fn collab_routing__quota_probe_from_pre_scope_cursor_json(String, String) -> String?
+
+pub fn collab_routing__quota_probe_merge_window_high_water(Double, Bool, FixedArray[@collab_routing.MbtMergeWindowEntry]) -> @collab_routing.MbtMergeWindowResult
+
+pub fn collab_routing__quota_probe_pace_json(Double, String, Double, Bool, FixedArray[String]) -> Double
+
+pub fn collab_routing__quota_probe_parse_request_json(String) -> @collab_routing.MbtProbeParseResult
+
+pub fn collab_routing__quota_probe_parse_response_json(String, String, Double) -> @collab_routing.MbtProbeParseResult
+
+pub fn collab_routing__quota_probe_read_windows_json(String, Double, Bool) -> String
+
+pub fn collab_routing__quota_probe_window_length_ms(String?) -> Double
+
+pub fn collab_routing__quota_probe_window_match_same_bucket(String?, String?, String?, String?) -> Bool
+
+pub fn collab_routing__routing_bounded_label(String) -> String?
+
+pub fn collab_routing__routing_choice_identity(String?, String, String?, String, String?, FixedArray[@collab_routing.MbtHarnessLabelEntry]) -> String
+
+pub fn collab_routing__routing_compute_quota_expiry_summary(Bool, FixedArray[@collab_routing.MbtQuotaWindowReading], FixedArray[@collab_routing.MbtQuotaWindowReading], FixedArray[@collab_routing.MbtQuotaWindowReading]) -> @collab_routing.MbtQuotaExpirySummary
+
+pub fn collab_routing__routing_decision_copy_json(String, String, String?, FixedArray[@collab_routing.MbtHarnessLabelEntry]) -> @collab_routing.MbtRoutingDecisionCopy
+
+pub fn collab_routing__routing_default_catalog_indices(FixedArray[@collab_routing.MbtRoutingModelOption], String?) -> @collab_routing.MbtDefaultCatalogIndices
+
+pub fn collab_routing__routing_exclusion_text(FixedArray[String]) -> String
+
+pub fn collab_routing__routing_extract_provider_usage_json(String, Double, Bool, FixedArray[String], Bool) -> @collab_routing.MbtProviderUsageExtract
+
+pub fn collab_routing__routing_failure_text(String?) -> String
+
+pub fn collab_routing__routing_failure_text_entries() -> FixedArray[@collab_routing.MbtLocaleEntry]
+
+pub fn collab_routing__routing_harness_label(String, FixedArray[@collab_routing.MbtHarnessLabelEntry]) -> String
+
+pub fn collab_routing__routing_host_observed_requirements(FixedArray[String]) -> FixedArray[String]
+
+pub fn collab_routing__routing_is_valid_failure_code_shape(String) -> Bool
+
+pub fn collab_routing__routing_lookup_failure_text(String) -> String?
+
+pub fn collab_routing__routing_model_effort_options(FixedArray[@collab_routing.MbtRoutingModelOption], String?) -> FixedArray[String]
+
+pub fn collab_routing__routing_model_option_named(String, FixedArray[String]?, String) -> Bool
+
+pub fn collab_routing__routing_model_options_json(String) -> String
+
+pub fn collab_routing__routing_model_written_name(@collab_routing.MbtRoutingModelOption, FixedArray[@collab_routing.MbtRoutingModelOption]) -> String
+
+pub fn collab_routing__routing_parse_declaration_json(String) -> @collab_routing.MbtJsonValidationResult
+
+pub fn collab_routing__routing_parse_machine_resources_json(String, Double, Bool) -> String?
+
+pub fn collab_routing__routing_parse_presented_decision_json(String) -> String?
+
+pub fn collab_routing__routing_parse_requirements_json(String) -> @collab_routing.MbtJsonValidationResult
+
+pub fn collab_routing__routing_quota_reset_time_json(String) -> Double
+
+pub fn collab_routing__routing_quota_scope_constrains(String?, FixedArray[String]?) -> Bool
+
+pub fn collab_routing__routing_quota_text(Bool, Double, Bool) -> String
+
+pub fn connector_manifests__app_connector_provider_manifests() -> FixedArray[@connector_manifests.MbtConnectorManifest]
+
+pub fn connector_manifests__app_result_retention_days(String) -> Int32?
+
+pub fn connector_manifests__app_result_retention_notice(String) -> String?
+
+pub fn connector_manifests__connector_fix_settled(String, String?, Bool, String, String?, Bool, FixedArray[String], String) -> Bool
+
+pub fn connector_manifests__connector_receipt_body(FixedArray[String]) -> String
+
+pub fn connector_manifests__connector_receipt_fixes_of_json(String) -> String
+
+pub fn connector_manifests__connector_receipt_message_id(String, String) -> String
+
+pub fn connector_manifests__connector_receipt_preview(String) -> String?
+
+pub fn connector_manifests__connector_result_preview_of(String, String) -> String
+
+pub fn connector_manifests__event_connector_manifests() -> FixedArray[@connector_manifests.MbtConnectorManifest]
+
+pub fn connector_manifests__format_github_pull_request_status_body(@connector_manifests.MbtGitHubPullRequestStatusFact) -> String
+
+pub fn connector_manifests__format_github_workflow_run_fact_json(String) -> String?
+
+pub fn connector_manifests__github_commit_run_block_message_id(String, String, String) -> String
+
+pub fn connector_manifests__github_default_repository_features() -> FixedArray[String]
+
+pub fn connector_manifests__github_pull_request_block_message_id(String, Double, String) -> String
+
+pub fn connector_manifests__github_pull_request_fact_of_json(String) -> String?
+
+pub fn connector_manifests__github_pull_request_status_label(String, String?, String?, Int32) -> String
+
+pub fn connector_manifests__github_repository_feature_label(String) -> String?
+
+pub fn connector_manifests__github_repository_features() -> FixedArray[String]
+
+pub fn connector_manifests__github_required_capabilities(FixedArray[String]) -> FixedArray[String]
+
+pub fn connector_manifests__github_standalone_run_block_message_id(Double, String) -> String
+
+pub fn connector_manifests__github_workflow_run_entry_status_label(String, String?, Double) -> String
+
+pub fn connector_manifests__github_workflow_run_fact_of_json(String) -> String?
+
+pub fn connector_manifests__github_workflow_run_group_state_label(String) -> String
+
+pub fn connector_manifests__google_identity_scopes() -> FixedArray[String]
+
+pub fn connector_manifests__normalize_github_workflow_run_name(String) -> String
+
+pub fn connector_manifests__normalize_sentry_public_integration_scopes_json(String) -> String?
+
+pub fn connector_manifests__parse_connector_receipt(String) -> FixedArray[@connector_manifests.MbtConnectorReceiptEntry]?
+
+pub fn connector_manifests__parse_legacy_github_workflow_run_body_json(String) -> String?
+
+pub fn connector_manifests__proposed_value_json(String) -> String?
+
+pub fn connector_manifests__proposed_value_str(String) -> String?
+
+pub fn connector_manifests__sentry_public_integration_project_admin_scopes() -> FixedArray[String]
+
+pub fn connector_manifests__sentry_public_integration_project_write_scopes() -> FixedArray[String]
+
+pub fn connector_manifests__sentry_public_integration_scopes() -> FixedArray[String]
+
+pub fn connector_manifests__setting_address(String, String, String?) -> String
+
+pub fn connector_manifests__setting_address_fix_json(String) -> String?
+
+pub fn connector_manifests__space_connector_manifest() -> @connector_manifests.MbtConnectorManifest
+
+pub fn feed_cards__agent_message_presentation_json(String) -> String?
+
+pub fn feed_cards__agent_model_label(String, Bool, FixedArray[@feed_cards.MbtModelLabelEntry], String?) -> String
+
+pub fn feed_cards__agent_runtime_presentation_json(String) -> String?
+
+pub fn feed_cards__allows_space_flow_fanout_edge(String, String, Bool, String) -> Bool
+
+pub fn feed_cards__app_store_connect_event_card(@feed_cards.MbtAppStoreCardInput) -> @feed_cards.MbtEventCard
+
+pub fn feed_cards__compact_agent_instance_presentation_for_hibernation_json(String) -> String?
+
+pub fn feed_cards__decide_space_feed_wake(String?, String?, String, Bool, Double) -> @feed_cards.MbtWakeDecision
+
+pub fn feed_cards__flush_space_flow_feed_pending_wake_json(String, String, Bool, Double) -> @feed_cards.MbtSpaceFlowFlushResult
+
+pub fn feed_cards__flush_space_page_feed_pending_wake_json(String, String, Bool, Double) -> @feed_cards.MbtSpacePageFlushResult
+
+pub fn feed_cards__format_space_flow_feed_body(@feed_cards.MbtSpaceFlowFeedFact) -> String
+
+pub fn feed_cards__format_space_page_feed_body(@feed_cards.MbtSpacePageFeedFact) -> String
+
+pub fn feed_cards__generic_connector_event_card(String?, String?, String, String?, String, String?, FixedArray[String], String?) -> @feed_cards.MbtEventCard
+
+pub fn feed_cards__initial_agent_instance_presentation_json(String, String, Bool, String) -> String?
+
+pub fn feed_cards__is_space_live_source_metadata_json(String) -> Bool
+
+pub fn feed_cards__legacy_connector_event_card(String?, String?, String) -> @feed_cards.MbtEventCard?
+
+pub fn feed_cards__legacy_connector_event_fact_identity(String?, String?, String) -> @feed_cards.MbtFactIdentity?
+
+pub fn feed_cards__legacy_space_flow_feed_message_id(String) -> String
+
+pub fn feed_cards__merge_agent_instance_presentation_json(String, String, String) -> String?
+
+pub fn feed_cards__merge_space_flow_feed_fact_json(String, String) -> @feed_cards.MbtSpaceFlowMergeResult
+
+pub fn feed_cards__merge_space_page_feed_fact_json(String, String) -> @feed_cards.MbtSpacePageMergeResult
+
+pub fn feed_cards__normalize_agent_instance_durable_presentation_json(String) -> String
+
+pub fn feed_cards__sanitize_agent_instance_presentation_json(String) -> String?
+
+pub fn feed_cards__space_flow_feed_block_fold(@feed_cards.MbtSpaceFlowFeedFact) -> @feed_cards.MbtBlockFold
+
+pub fn feed_cards__space_flow_feed_fact_of_json(String) -> @feed_cards.MbtSpaceFlowFeedFact?
+
+pub fn feed_cards__space_flow_feed_message_id(String) -> String
+
+pub fn feed_cards__space_page_feed_block_fold(@feed_cards.MbtSpacePageFeedFact) -> @feed_cards.MbtBlockFold
+
+pub fn feed_cards__space_page_feed_fact_of_json(String) -> @feed_cards.MbtSpacePageFeedFact?
+
+pub fn feed_cards__space_page_feed_message_id(String) -> String
+
+pub fn markdown_ast__can_build_plain_paragraph_fast(String) -> Bool
+
+pub fn markdown_ast__co_write_parser_finish(@markdown_ast.CoWriteParserState) -> @markdown_ast.CoWriteStepResult
+
+pub fn markdown_ast__co_write_parser_init() -> @markdown_ast.CoWriteParserState
+
+pub fn markdown_ast__co_write_parser_push(@markdown_ast.CoWriteParserState, String) -> @markdown_ast.CoWriteStepResult
+
+pub fn markdown_ast__extract_live_overview_digest(FixedArray[@markdown_ast.RawLiveOverviewSourceBlock], String) -> @markdown_ast.RawLiveOverviewDigest?
+
+pub fn markdown_ast__extract_live_overview_document_blocks(FixedArray[@markdown_ast.RawLiveOverviewSourceBlock], String) -> FixedArray[@markdown_ast.RawLiveOverviewDocumentBlock]
+
+pub fn markdown_ast__extract_paragraph_excerpt_from_md(String, @markdown_ast.RawMdNode, Bool, Double) -> String?
+
+pub fn markdown_ast__finalize_math_flow(FixedArray[String], Bool) -> @markdown_ast.MathFlowFinalized
+
+pub fn markdown_ast__is_live_overview_channel(Bool, String, String, String) -> Bool
+
+pub fn markdown_ast__math_close_fence_init() -> @markdown_ast.MathTokenState
+
+pub fn markdown_ast__math_close_fence_step(@markdown_ast.MathTokenState, Int32) -> Int32
+
+pub fn markdown_ast__math_flow_init(Bool) -> @markdown_ast.MathTokenState
+
+pub fn markdown_ast__math_flow_step(@markdown_ast.MathTokenState, Int32) -> Int32
+
+pub fn markdown_ast__math_text_init() -> @markdown_ast.MathTokenState
+
+pub fn markdown_ast__math_text_previous(Int32) -> Bool
+
+pub fn markdown_ast__math_text_step(@markdown_ast.MathTokenState, Int32) -> Int32
+
+pub fn markdown_ast__md_tree_to_page_ast(String, @markdown_ast.RawMdNode, Bool, Bool) -> @markdown_ast.PageAstBuildResult
+
+pub fn markdown_ast__normalize_cursor_anchor_excerpt(String) -> String?
+
+pub fn markdown_ast__normalize_line_endings(String) -> String
+
+pub fn markdown_ast__parse_math_markdown_source(String, Bool) -> @markdown_ast.RawParsedMath?
+
+pub fn markdown_ast__parse_page_co_write_reply_json(String) -> @markdown_ast.RawCoWriteReply?
+
+pub fn markdown_ast__standalone_display_math_tex(String, String) -> String?
+
+pub fn notion__clean_notion_export_markdown(String) -> String
+
+pub fn notion__csv_to_markdown_table(String, FixedArray[@notion.MbtKeyValue], Int32) -> @notion.MbtCsvTableResult
+
+pub fn notion__extract_notion_id_from_url(String) -> String?
+
+pub fn notion__format_notion_property_value_json(String, FixedArray[@notion.MbtKeyValue]) -> String
+
+pub fn notion__normalize_notion_id(String) -> String?
+
+pub fn notion__normalize_notion_posix_path(String) -> String
+
+pub fn notion__notion_blocks_to_markdown_json(String, String, FixedArray[@notion.MbtKeyValue]) -> @notion.MbtBlocksRenderResult
+
+pub fn notion__notion_database_to_markdown_json(String, String, FixedArray[@notion.MbtKeyValue]) -> String
+
+pub fn notion__notion_migrated_page_seed(String, String) -> String
+
+pub fn notion__notion_migration_space_seed(String, String) -> String
+
+pub fn notion__notion_object_title_json(String) -> String
+
+pub fn notion__notion_page_properties_to_markdown_json(String, FixedArray[@notion.MbtKeyValue]) -> String
+
+pub fn notion__notion_rich_text_plain_json(String) -> String
+
+pub fn notion__notion_rich_text_to_markdown_json(String, FixedArray[@notion.MbtKeyValue]) -> String
+
+pub fn notion__parse_csv_rows(String) -> FixedArray[FixedArray[String]]
+
+pub fn notion__parse_notion_export_entries(FixedArray[@notion.MbtExportFileEntry], String) -> @notion.MbtParsedNotionExport
+
+pub fn notion__plan_notion_migration_tree_sync(FixedArray[@notion.MbtMigrationTreeNodeInput], Int32, Int32, Int32, Int32, String?, String?) -> @notion.MbtMigrationTreePlan
+
+pub fn notion__rewrite_notion_markdown_links_core(String, String, FixedArray[@notion.MbtKeyValue], FixedArray[@notion.MbtKeyValue], FixedArray[@notion.MbtKeyValue]) -> @notion.MbtLinkRewriteResult
+
+pub fn notion__safe_notion_page_title(String?, String) -> String
+
+pub fn notion__strip_notion_id_suffix(String) -> @notion.MbtNotionIdSuffix
+
+pub fn page_diff_cards__absorb_connector_stretch_start_mbt(FixedArray[@page_diff_cards.RawFoldClassifiedEntry], Int32, Int32) -> Int32
+
+pub fn page_diff_cards__actor_key_mbt(String, String, String) -> String?
+
+pub fn page_diff_cards__align_from_scores_mbt(Int32, Int32, FixedArray[Double]) -> FixedArray[@page_diff_cards.RawAlignPair]
+
+pub fn page_diff_cards__classify_crystallize_target_mbt(Bool, String) -> @page_diff_cards.RawClassifiedCrystallizeTarget
+
+pub fn page_diff_cards__classify_foldable_history_row_mbt(@page_diff_cards.RawFoldRowInput) -> String
+
+pub fn page_diff_cards__count_fold_visible_rows_mbt(Int32, FixedArray[@page_diff_cards.RawPendingFoldTrace], FixedArray[Bool]) -> Int32
+
+pub fn page_diff_cards__diff_key_indices_mbt(FixedArray[String], FixedArray[String]) -> FixedArray[@page_diff_cards.RawDiffKeyHunk]
+
+pub fn page_diff_cards__explicit_subject_mbt(String, String, String, String) -> @page_diff_cards.RawExplicitSubject
+
+pub fn page_diff_cards__extract_diff_sections_json_mbt(String) -> FixedArray[@page_diff_cards.RawPageDocDiffSection]
+
+pub fn page_diff_cards__extract_github_file_raw_links_mbt(String) -> FixedArray[String]
+
+pub fn page_diff_cards__extract_rich_diff_raw_json_mbt(String, String, String) -> @page_diff_cards.RawRichDiffPlan
+
+pub fn page_diff_cards__extract_scheme_hash_files_mbt(String, String) -> FixedArray[String]
+
+pub fn page_diff_cards__finalize_word_merge_json_mbt(String, String, FixedArray[Int32], FixedArray[Bool]) -> @page_diff_cards.RawFinalizedWordMerge?
+
+pub fn page_diff_cards__finish_rich_diff_reconcile_json_mbt(String, Bool) -> String
+
+pub fn page_diff_cards__fold_window_bounds_mbt(Int32, Int32, Bool, Int32, Bool, Int32) -> @page_diff_cards.RawFoldWindowBounds
+
+pub fn page_diff_cards__format_channel_comment_resolve_message_mbt(String, String, String, String, String) -> String
+
+pub fn page_diff_cards__format_inline_comment_block_mbt(String, String, Bool, Int32, Int32, String, String) -> String
+
+pub fn page_diff_cards__format_page_comment_resolve_message_mbt(String, String, String, String, String, FixedArray[String], FixedArray[String], String, String) -> String
+
+pub fn page_diff_cards__format_page_discussion_resolve_message_mbt(String, String, String, String, String, String) -> String
+
+pub fn page_diff_cards__is_duplicated_full_page_corruption_mbt(String, String) -> Bool
+
+pub fn page_diff_cards__is_sha256_hex_mbt(String) -> Bool
+
+pub fn page_diff_cards__lead_topic_mbt(String) -> String
+
+pub fn page_diff_cards__markdown_lines_mbt(String) -> FixedArray[@page_diff_cards.RawMarkdownLine]
+
+pub fn page_diff_cards__merge_page_converging_mbt(String, String, String, Bool) -> @page_diff_cards.RawPageConvergingMergeResult
+
+pub fn page_diff_cards__merge_page_text_mbt(String, String, String) -> @page_diff_cards.RawPageMergeResult
+
+pub fn page_diff_cards__merge_page_words_mbt(String, String, String, Int32) -> @page_diff_cards.RawPageMergeResult
+
+pub fn page_diff_cards__normalize_norn_card_presentation_json_mbt(String) -> String?
+
+pub fn page_diff_cards__norn_form_answers_plan_mbt(String, FixedArray[@page_diff_cards.RawNornFormQuestionKey], FixedArray[String], FixedArray[FixedArray[String]]) -> FixedArray[@page_diff_cards.RawNornFormAnswerPlanEntry]
+
+pub fn page_diff_cards__norn_infer_selected_single_mbt(String, FixedArray[String], FixedArray[String]) -> String?
+
+pub fn page_diff_cards__norn_match_selected_parts_mbt(FixedArray[String], FixedArray[String], FixedArray[String]) -> FixedArray[String]
+
+pub fn page_diff_cards__norn_option_finalize_mbt(String, String, Bool, String?, Bool, Bool, String) -> @page_diff_cards.RawNornOption?
+
+pub fn page_diff_cards__norn_option_split_parts_mbt(String, Bool) -> @page_diff_cards.RawNornOptionSplit
+
+pub fn page_diff_cards__norn_option_strip_leading_mbt(String) -> @page_diff_cards.RawNornOptionLeading?
+
+pub fn page_diff_cards__page_block_at_mbt(String, Int32) -> String
+
+pub fn page_diff_cards__page_blocks_mbt(String) -> FixedArray[@page_diff_cards.RawPageBlock]
+
+pub fn page_diff_cards__page_change_gist_mbt(String, String) -> @page_diff_cards.RawPageChangeGist
+
+pub fn page_diff_cards__page_changed_blocks_mbt(String, String) -> FixedArray[String]
+
+pub fn page_diff_cards__page_diff_node_plain_text_json_mbt(String, Bool) -> String
+
+pub fn page_diff_cards__page_edit_glimpses_mbt(String, String) -> FixedArray[@page_diff_cards.RawPageEditGlimpse]
+
+pub fn page_diff_cards__page_edit_window_mbt(FixedArray[String], FixedArray[String]) -> @page_diff_cards.RawPageEditWindow
+
+pub fn page_diff_cards__page_file_entry_mbt(String) -> @page_diff_cards.RawPageFileAttachment?
+
+pub fn page_diff_cards__page_file_reference_mbt(String, String, String, String, String) -> String?
+
+pub fn page_diff_cards__page_heading_slug_mbt(String) -> String
+
+pub fn page_diff_cards__page_line_diff_mbt(String, String) -> FixedArray[@page_diff_cards.RawPageLineDiffPart]
+
+pub fn page_diff_cards__page_outline_mbt(String) -> FixedArray[@page_diff_cards.RawPageOutlineEntry]
+
+pub fn page_diff_cards__page_reference_spans_mbt(String) -> FixedArray[@page_diff_cards.RawPageReferenceSpan]
+
+pub fn page_diff_cards__page_reference_token_mbt(String, String) -> String
+
+pub fn page_diff_cards__page_references_in_mbt(String) -> FixedArray[String]
+
+pub fn page_diff_cards__page_removed_sections_mbt(String, String) -> FixedArray[String]
+
+pub fn page_diff_cards__page_section_mbt(String, String) -> @page_diff_cards.RawPageSection?
+
+pub fn page_diff_cards__page_title_line_mbt(String) -> @page_diff_cards.RawPageTitleLine?
+
+pub fn page_diff_cards__parse_channel_inline_comment_create_request_json_mbt(String) -> String?
+
+pub fn page_diff_cards__parse_channel_inline_comment_reply_request_json_mbt(String) -> String?
+
+pub fn page_diff_cards__parse_channel_inline_comment_update_request_json_mbt(String) -> String?
+
+pub fn page_diff_cards__parse_crystallize_request_json_mbt(String, Bool, Bool) -> String?
+
+pub fn page_diff_cards__parse_hash_dot_ext_mbt(String) -> @page_diff_cards.RawPageMedia?
+
+pub fn page_diff_cards__parse_inline_comment_block_mbt(String) -> @page_diff_cards.RawParsedInlineComment?
+
+pub fn page_diff_cards__parse_norn_card_presentation_mbt(String) -> String?
+
+pub fn page_diff_cards__parse_norn_request_card_metadata_json_mbt(String) -> String?
+
+pub fn page_diff_cards__parse_norn_request_resolution_json_mbt(String) -> String?
+
+pub fn page_diff_cards__prepare_comment_reply_order_mbt(String, Bool, Bool, Double, Bool, Double, String, Bool, Bool, Double, Bool, Double) -> @page_diff_cards.RawCommentReplyOrderInput
+
+pub fn page_diff_cards__prepare_word_merge_json_mbt(String, String) -> @page_diff_cards.RawPreparedWordMerge
+
+pub fn page_diff_cards__project_fold_slice_mbt(FixedArray[@page_diff_cards.RawFoldClassifiedEntry], Int32) -> @page_diff_cards.RawFoldSliceProjection
+
+pub fn page_diff_cards__replace_page_section_at_mbt(String, Int32, Int32, Int32, String) -> String
+
+pub fn page_diff_cards__sanitize_inline_comment_quote_mbt(String) -> String
+
+pub fn page_diff_cards__sanitize_page_title_mbt(String, String) -> String?
+
+pub fn page_diff_cards__select_comment_resolver_agent_mbt(FixedArray[@page_diff_cards.RawResolverCandidate], FixedArray[@page_diff_cards.RawCommentAuthor], Bool, String, String, String, String) -> String?
+
+pub fn page_diff_cards__select_page_discussion_resolver_mbt(FixedArray[@page_diff_cards.RawResolverCandidate], FixedArray[@page_diff_cards.RawListedAgent], String) -> String?
+
+pub fn page_diff_cards__serialize_norn_card_presentation_json_mbt(String) -> String?
+
+pub fn page_diff_cards__shared_words_stats_json_mbt(String, String) -> @page_diff_cards.RawSharedWordsStats
+
+pub fn page_diff_cards__should_absorb_small_head_mbt(Bool, Int32, Int32, Int32, Int32, Int32) -> Bool
+
+pub fn page_diff_cards__topics_alike_mbt(String, String) -> Bool
+
+pub fn page_diff_cards__validate_github_file_ref_mbt(String, String, FixedArray[String], String?) -> @page_diff_cards.RawGitHubFileRef?
+
+pub fn page_diff_cards__visible_owned_private_connector_result_ids_mbt(FixedArray[@page_diff_cards.RawOwnedPrivateConnectorMsg], String, Bool, Int32) -> FixedArray[String]
+
+pub fn page_diff_cards__with_inline_comment_anchor_mbt(String, Bool, String, Bool, Int32, Int32, Bool) -> String
+
+pub fn page_diff_cards__with_inline_comment_status_mbt(String, String) -> String
+
+pub fn page_presence_contracts__build_attention_diff_events_json(String, String, Double, String) -> String
+
+pub fn page_presence_contracts__can_derive_public_slug_from_title(String) -> Bool
+
+pub fn page_presence_contracts__can_have_markdown_literal_or_emphasis(String) -> Bool
+
+pub fn page_presence_contracts__can_serialize_top_level_blocks_independently(FixedArray[String]) -> Bool
+
+pub fn page_presence_contracts__collapse_public_slug_from_nfkd(String) -> String
+
+pub fn page_presence_contracts__common_affix_lengths(String, String) -> @page_presence_contracts.CommonAffixResult
+
+pub fn page_presence_contracts__compare_block_order_core(String?, String?, String, String, Bool, Bool, Bool, Double, Bool, Double) -> Double
+
+pub fn page_presence_contracts__compile_channel_load_plan_dag_json(String, String, String) -> @page_presence_contracts.CompiledLoadPlanResult
+
+pub fn page_presence_contracts__compute_page_source_text_spans(String, String, Int32, Int32, String, Bool, String) -> FixedArray[Int32]
+
+pub fn page_presence_contracts__effective_block_position(String?, Bool, Double) -> String?
+
+pub fn page_presence_contracts__extract_operational_context_from_ast_json(String, String, String) -> String
+
+pub fn page_presence_contracts__finalize_attention_locus_json(String, String, String, String, Double, Bool, String) -> String
+
+pub fn page_presence_contracts__find_insert_placement_target(String, String, FixedArray[String]) -> @page_presence_contracts.BlockPlacementInsertTarget
+
+pub fn page_presence_contracts__format_public_share_segment(String, String?) -> String
+
+pub fn page_presence_contracts__is_operational_mention_start(Int32, FixedArray[Int32], FixedArray[Int32]) -> Bool
+
+pub fn page_presence_contracts__is_valid_public_share_id_json(String) -> Bool
+
+pub fn page_presence_contracts__list_page_norn_run_names_from_blocks_json(String) -> FixedArray[String]
+
+pub fn page_presence_contracts__literal_mention_source_offsets_json(String, String, String) -> String?
+
+pub fn page_presence_contracts__locus_to_working_presence_record_json(String) -> String
+
+pub fn page_presence_contracts__measure_page_write_budget_from_sizes_json(Int32, Int32, String, String) -> String
+
+pub fn page_presence_contracts__merge_launch_ranges_only_json(String) -> String
+
+pub fn page_presence_contracts__normalize_hub_open_timings_us_json(String) -> FixedArray[Int32]
+
+pub fn page_presence_contracts__normalize_page_markdown_lf(String) -> String
+
+pub fn page_presence_contracts__page_doc_block_at_index(FixedArray[Int32], Int32) -> Int32
+
+pub fn page_presence_contracts__page_doc_block_key(String) -> String
+
+pub fn page_presence_contracts__page_doc_build_word_hunk_changes_json(FixedArray[String], FixedArray[String], FixedArray[Int32], FixedArray[Int32], FixedArray[Bool], FixedArray[Int32]) -> String
+
+pub fn page_presence_contracts__page_doc_drop_all_unprotected_escapes(String) -> String
+
+pub fn page_presence_contracts__page_doc_drop_plain_escapes(String) -> String
+
+pub fn page_presence_contracts__page_doc_is_markup_escape_at(String, Int32) -> Bool
+
+pub fn page_presence_contracts__page_doc_is_offset_protected(FixedArray[Int32], Int32) -> Bool
+
+pub fn page_presence_contracts__page_doc_line_runs_flat(FixedArray[String]) -> FixedArray[Int32]
+
+pub fn page_presence_contracts__page_doc_merge_word_hunks_flat(FixedArray[Int32], Int32, FixedArray[Bool], FixedArray[String]) -> FixedArray[Int32]
+
+pub fn page_presence_contracts__page_doc_original_offsets(String) -> FixedArray[Int32]
+
+pub fn page_presence_contracts__page_doc_preprocess_unescape_lines(FixedArray[String]) -> @page_presence_contracts.UnescapePreprocessResult
+
+pub fn page_presence_contracts__page_doc_protected_inline_spans_flat(String) -> FixedArray[Int32]
+
+pub fn page_presence_contracts__page_doc_removed_text_from_tokens(FixedArray[String]) -> String
+
+pub fn page_presence_contracts__page_doc_run_allows_local(FixedArray[String], Int32, Int32) -> Bool
+
+pub fn page_presence_contracts__page_doc_span_starts(FixedArray[String], Int32, Int32) -> FixedArray[Int32]
+
+pub fn page_presence_contracts__page_doc_trim_common_string_span(FixedArray[String], FixedArray[String]) -> @page_presence_contracts.CommonAffixResult
+
+pub fn page_presence_contracts__page_prose_length_in_range_from_blocks_json(String, Int32, Int32, Int32) -> Int32
+
+pub fn page_presence_contracts__parse_public_share_segment(String) -> @page_presence_contracts.ParsedPublicShareSegment?
+
+pub fn page_presence_contracts__parse_working_presence_input_json(String) -> String?
+
+pub fn page_presence_contracts__parse_working_presence_record_json(String) -> String?
+
+pub fn page_presence_contracts__plan_page_doc_hunks_flat(FixedArray[Int32], FixedArray[Int32], FixedArray[Int32], Int32, Int32) -> FixedArray[Int32]
+
+pub fn page_presence_contracts__plan_preserve_live_empty_paragraphs(FixedArray[Bool], FixedArray[Bool], FixedArray[String], FixedArray[String]) -> FixedArray[Int32]
+
+pub fn page_presence_contracts__prepare_attention_step_json(String, String) -> String
+
+pub fn page_presence_contracts__resolve_append_placement_json(String, FixedArray[String]) -> String
+
+pub fn page_presence_contracts__resolve_ast_close_boundary_pos(String, Int32, FixedArray[Int32], FixedArray[Int32]) -> Int32
+
+pub fn page_presence_contracts__resolve_ast_open_boundary_pos(String, Int32, FixedArray[Int32], FixedArray[Int32]) -> Int32
+
+pub fn page_presence_contracts__same_attention_locus_json(String, String) -> Bool
+
+pub fn page_presence_contracts__scan_insert_placement_bounds(String, Int32, String?, String?, FixedArray[String], String?) -> @page_presence_contracts.BlockPlacementScanResult
+
+pub fn page_presence_contracts__scan_share_short_link_candidates(String, String) -> FixedArray[@page_presence_contracts.ShareCandidateSpan]
+
+pub fn page_presence_contracts__slug_has_ascii_letter(String) -> Bool
+
+pub fn page_presence_contracts__split_page_markdown_to_blocks_json(String, String, String) -> String
+
+pub fn page_presence_contracts__working_presence_actor_key(String, String) -> String
+
+pub fn page_presence_contracts__working_presence_from_live_frame_json(String, Bool, Double, String?, String, Bool, String) -> String
+
+pub fn page_presence_contracts__working_presence_from_runtime_waiting_json(String, String, String) -> String
+
+pub fn preview__compact_message_body_preview_plain(String) -> String
+
+pub fn preview__compute_page_author_color(String, String) -> String
+
+pub fn preview__compute_page_briefing_window(Double, String) -> @preview.PageBriefingWindowRange
+
+pub fn preview__finalize_labeled_preview(String) -> String
+
+pub fn preview__format_page_author_label(String, String?, String?) -> String
+
+pub fn preview__inline_preview_segments_core(String) -> FixedArray[@preview.RawPreviewSegment]
+
+pub fn preview__is_page_briefing_tone(String) -> Bool
+
+pub fn preview__is_page_cursor_trail_scope(String) -> Bool
+
+pub fn preview__is_page_cursor_trail_verb(String) -> Bool
+
+pub fn preview__is_page_result_kind(String) -> Bool
+
+pub fn preview__is_space_dream_finding_kind(String) -> Bool
+
+pub fn preview__is_space_dream_proposal_kind(String) -> Bool
+
+pub fn preview__is_space_dream_severity(String) -> Bool
+
+pub fn preview__is_supported_norn_edition(String) -> Bool
+
+pub fn preview__is_within_page_body_safety_ceiling(Double) -> Bool
+
+pub fn preview__max_message_norn_programs() -> Int32
+
+pub fn preview__norn_message_program_id(String, Double) -> String
+
+pub fn preview__page_body_safety_max_bytes() -> Int32
+
+pub fn preview__page_body_safety_max_mib() -> Int32
+
+pub fn preview__page_briefing_max_days() -> Int32
+
+pub fn preview__page_briefing_tones() -> FixedArray[String]
+
+pub fn preview__page_briefing_window_specs() -> FixedArray[@preview.PageBriefingWindowSpec]
+
+pub fn preview__page_cursor_trail_scopes() -> FixedArray[String]
+
+pub fn preview__page_cursor_trail_verbs() -> FixedArray[String]
+
+pub fn preview__page_document_fragment() -> String
+
+pub fn preview__page_result_kinds() -> FixedArray[String]
+
+pub fn preview__parse_norn_facts_block(String) -> @preview.RawNornFactsBlock?
+
+pub fn preview__parse_norn_lib_block(String) -> @preview.RawNornNamedBlock?
+
+pub fn preview__parse_norn_message_program_id_core(String) -> @preview.NornMessageProgramRef
+
+pub fn preview__parse_norn_run_block(String) -> @preview.RawNornNamedBlock?
+
+pub fn preview__plain_preview_text(String) -> String
+
+pub fn preview__prepare_body_for_preview_label(String) -> String
+
+pub fn preview__space_dream_channel_created_by() -> String
+
+pub fn preview__space_dream_channel_title() -> String
+
+pub fn preview__space_dream_finding_kinds() -> FixedArray[String]
+
+pub fn preview__space_dream_proposal_kinds() -> FixedArray[String]
+
+pub fn preview__space_dream_severities() -> FixedArray[String]
+
+pub fn preview__strip_comment_header_for_preview(String) -> String
+
+pub fn runtime_contracts__admin_audit_limit(Bool, Double) -> Int32
+
+pub fn runtime_contracts__admin_handle_backfill_limit(Bool, Double) -> Int32
+
+pub fn runtime_contracts__admin_overview_activity_days(Bool, Double) -> Int32
+
+pub fn runtime_contracts__admin_overview_row_limit(Bool, Double) -> Int32
+
+pub fn runtime_contracts__admin_overview_user_limit(Bool, Double) -> Int32
+
+pub fn runtime_contracts__admin_user_delete_hub_route(String) -> String
+
+pub fn runtime_contracts__admin_user_delete_web_route(String) -> String
+
+pub fn runtime_contracts__admin_user_deletion_hub_route(String) -> String
+
+pub fn runtime_contracts__admin_user_deletion_web_route(String) -> String
+
+pub fn runtime_contracts__admin_user_detail_hub_route(String) -> String
+
+pub fn runtime_contracts__admin_user_detail_web_route(String) -> String
+
+pub fn runtime_contracts__agent_access_grant_json(String, String) -> String
+
+pub fn runtime_contracts__agent_access_modes_json(String) -> FixedArray[String]
+
+pub fn runtime_contracts__agent_avatar_url_from_metadata_json(String, String?) -> String?
+
+pub fn runtime_contracts__agent_harness_spec_json(String?, String?) -> String?
+
+pub fn runtime_contracts__agent_instance_command_completion_schema_json() -> String
+
+pub fn runtime_contracts__agent_instance_contract_constants() -> @runtime_contracts.AgentInstanceContractConstants
+
+pub fn runtime_contracts__agent_launch_executable(String) -> String
+
+pub fn runtime_contracts__agent_preset_index_by_id(String?) -> Int32
+
+pub fn runtime_contracts__agent_preset_index_for_launcher(String?) -> Int32
+
+pub fn runtime_contracts__agent_usage_limit_from_error(String?) -> @runtime_contracts.UsageLimitResult
+
+pub fn runtime_contracts__bound_agent_turn_failure_detail(String?) -> String
+
+pub fn runtime_contracts__client_error_report_json(String, String?) -> String?
+
+pub fn runtime_contracts__format_agent_turn_failure_notice_body(String, String, FixedArray[String]) -> String
+
+pub fn runtime_contracts__init_agent_presets_json(String) -> Int32
+
+pub fn runtime_contracts__is_account_billing_refusal_error(String?) -> Bool
+
+pub fn runtime_contracts__is_active_run_status_json(String) -> Bool
+
+pub fn runtime_contracts__is_addressable_agent_instance_json(String) -> Bool
+
+pub fn runtime_contracts__is_agent_instance_offline_reason_json(String) -> Bool
+
+pub fn runtime_contracts__is_agent_instance_rest_json(String) -> Bool
+
+pub fn runtime_contracts__is_agent_status_json(String) -> Bool
+
+pub fn runtime_contracts__is_agent_turn_failure_lifecycle(String?, String?, String?) -> Bool
+
+pub fn runtime_contracts__is_agent_usage_limit_lifecycle(String?, String?, String?) -> Bool
+
+pub fn runtime_contracts__is_channel_resident_instance_json(String) -> Bool
+
+pub fn runtime_contracts__is_code_identifier_list_json(String) -> Bool
+
+pub fn runtime_contracts__is_harness_credential_refusal_error(String?) -> Bool
+
+pub fn runtime_contracts__is_live_agent_status_json(String) -> Bool
+
+pub fn runtime_contracts__is_run_status_json(String) -> Bool
+
+pub fn runtime_contracts__is_scoped_billing_refusal_error(String?) -> Bool
+
+pub fn runtime_contracts__is_space_secret_access_json(String) -> Bool
+
+pub fn runtime_contracts__is_terminal_run_status_json(String) -> Bool
+
+pub fn runtime_contracts__machine_daemon_contract_constants() -> @runtime_contracts.MachineDaemonContractConstants
+
+pub fn runtime_contracts__mention_command_completion_schema_json() -> String
+
+pub fn runtime_contracts__normalize_agent_preset_runtime(String?) -> String?
+
+pub fn runtime_contracts__parse_browser_read_answer_json(String) -> String?
+
+pub fn runtime_contracts__parse_human_channel_catalog_changed_message_json(String) -> String?
+
+pub fn runtime_contracts__parse_human_trace_access_server_message_json(String) -> String?
+
+pub fn runtime_contracts__parse_human_workspace_resource_changed_message_json(String) -> String?
+
+pub fn runtime_contracts__parse_secret_access_request_card_json(String) -> String?
+
+pub fn runtime_contracts__parse_secret_request_card_json(String) -> String?
+
+pub fn runtime_contracts__parse_trace_access_grant_json(String) -> String?
+
+pub fn runtime_contracts__redact_app_shell_location(String) -> String
+
+pub fn runtime_contracts__refused_agent_harness_id(String?) -> String?
+
+pub fn runtime_contracts__refused_agent_harness_message(String?) -> String?
+
+pub fn runtime_contracts__registration_access_ask_capability(String?) -> String
+
+pub fn runtime_contracts__resolve_machine_spawn_harness_json(String) -> String?
+
+pub fn runtime_contracts__scrub_diagnostic_text(String) -> String
+
+pub fn runtime_contracts__server_error_report_json(String) -> String
+
+pub fn voice_harness__compare_harness_versions(String, String) -> Int32?
+
+pub fn voice_harness__daemon_offline_refusal_json(String) -> String
+
+pub fn voice_harness__decide_voice_block_placement_core(Bool, String, Int32, Double, String?, Bool, String?, Double, Double) -> @voice_harness.MbtVoiceBlockPlacementDecision
+
+pub fn voice_harness__derive_voice_block_summary_core(FixedArray[String], FixedArray[String], Bool, Int32, Bool, Double, Int32) -> String
+
+pub fn voice_harness__format_voice_duration(Double) -> String
+
+pub fn voice_harness__harness_action_available_core(Bool, Bool, Bool, Bool, Bool, Bool, String, Bool, String, Bool, String) -> Bool
+
+pub fn voice_harness__harness_command_label_core(String, FixedArray[String]) -> String
+
+pub fn voice_harness__harness_command_line_core(String, FixedArray[String]) -> String
+
+pub fn voice_harness__harness_display_version(String) -> String
+
+pub fn voice_harness__harness_item_observed_at_core(String, String?) -> Double
+
+pub fn voice_harness__harness_output_tail(String) -> String
+
+pub fn voice_harness__harness_sign_in_request_notice_core(String, String?, String, String?) -> @voice_harness.MbtSignInRequestNotice
+
+pub fn voice_harness__harness_signed_out_notice_of_json(String) -> String?
+
+pub fn voice_harness__harness_signed_out_sentence_core(String, String?) -> String
+
+pub fn voice_harness__harness_too_old_core(String, String, String) -> @voice_harness.MbtHarnessTooOld?
+
+pub fn voice_harness__harness_too_old_sentence_core(String, String, String, String?) -> String
+
+pub fn voice_harness__is_codex_voice_name(String) -> Bool
+
+pub fn voice_harness__is_codex_voice_request_id(String) -> Bool
+
+pub fn voice_harness__is_codex_voice_session_id(String) -> Bool
+
+pub fn voice_harness__is_launch_hint_rejection_core(String) -> Bool
+
+pub fn voice_harness__is_mention_only_rejection_core(String) -> Bool
+
+pub fn voice_harness__is_voice_handoff_id(String) -> Bool
+
+pub fn voice_harness__is_voice_transcript_block_json(Bool, String, String) -> Bool
+
+pub fn voice_harness__launch_refusal_json(String, String?, String) -> String
+
+pub fn voice_harness__launch_rejection_notice_of_core(String?, Bool, String?, String?, String?, String?) -> @voice_harness.MbtLaunchRejectionNotice?
+
+pub fn voice_harness__machine_offline_notice_of_json(String) -> String?
+
+pub fn voice_harness__normalize_voice_block_metadata_json(String) -> String?
+
+pub fn voice_harness__parameter_failure_code_from_decision_record_json(String) -> String?
+
+pub fn voice_harness__parse_codex_voice_preference_json(String) -> @voice_harness.MbtJsonParseResult
+
+pub fn voice_harness__parse_codex_voice_request_json(String) -> @voice_harness.MbtJsonParseResult
+
+pub fn voice_harness__parse_codex_voice_result_json(String, Bool, String, String) -> @voice_harness.MbtJsonParseResult
+
+pub fn voice_harness__parse_decision_answer_failure_json(String) -> String?
+
+pub fn voice_harness__parse_harness_action_request_json(String) -> @voice_harness.MbtJsonParseResult
+
+pub fn voice_harness__parse_harness_action_result_json(String, String, String, Bool) -> @voice_harness.MbtJsonParseResult
+
+pub fn voice_harness__parse_harness_inventory_json(String, Bool) -> String?
+
+pub fn voice_harness__parse_harness_signed_out_json(String) -> String?
+
+pub fn voice_harness__parse_harness_too_old_json(String) -> String?
+
+pub fn voice_harness__parse_machine_agents_json(String) -> String?
+
+pub fn voice_harness__parse_offline_machines_json(String) -> String?
+
+pub fn voice_harness__parse_quota_exhausted_json(String) -> String?
+
+pub fn voice_harness__parse_voice_action_json(String) -> String?
+
+pub fn voice_harness__parse_voice_handoff_json(String) -> String?
+
+pub fn voice_harness__parse_voice_transcript_block_json(Bool, String, String) -> String?
+
+pub fn voice_harness__preparation_failure_summary_json(String, Bool, String) -> String?
+
+pub fn voice_harness__preparation_rejection_message_json(String, Bool, String) -> String?
+
+pub fn voice_harness__preparation_rejection_messages_json() -> String
+
+pub fn voice_harness__project_streaming_voice_final_body(String) -> @voice_harness.MbtStreamingVoiceFinalPreview
+
+pub fn voice_harness__rejection_cause(String) -> String
+
+pub fn voice_harness__valid_harness_login_code(String) -> Bool
+
+pub fn workspace_import__extract_first_markdown_h1(String) -> @workspace_import.MbtMarkdownH1Result?
+
+pub fn workspace_import__extract_frontmatter_title(String) -> String?
+
+pub fn workspace_import__html_to_markdown(String) -> String
+
+pub fn workspace_import__parse_docx_xml_to_markdown_mbt(String, String, String, String, FixedArray[String]) -> String
+
+pub fn workspace_import__parse_evernote_export_mbt(FixedArray[@workspace_import.MbtWorkspaceImportRawFile], String) -> @workspace_import.MbtWorkspaceImportResult
+
+pub fn workspace_import__parse_generic_docs_export_mbt(FixedArray[@workspace_import.MbtWorkspaceImportRawFile], String) -> @workspace_import.MbtWorkspaceImportResult
+
+pub fn workspace_import__parse_multica_export_mbt(FixedArray[@workspace_import.MbtWorkspaceImportRawFile], String) -> @workspace_import.MbtWorkspaceImportResult
+
+pub fn workspace_import__parse_obsidian_export_mbt(FixedArray[@workspace_import.MbtWorkspaceImportRawFile], String) -> @workspace_import.MbtWorkspaceImportResult
+
+pub fn workspace_import__parse_orca_export_mbt(FixedArray[@workspace_import.MbtWorkspaceImportRawFile], String) -> @workspace_import.MbtWorkspaceImportResult
+
+pub fn workspace_import__parse_raft_export_mbt(FixedArray[@workspace_import.MbtWorkspaceImportRawFile], String) -> @workspace_import.MbtWorkspaceImportResult
+
+pub fn workspace_import__parse_slack_export_mbt(FixedArray[@workspace_import.MbtWorkspaceImportRawFile], String) -> @workspace_import.MbtWorkspaceImportResult
+
+pub fn workspace_import__parse_t3_export_mbt(FixedArray[@workspace_import.MbtWorkspaceImportRawFile], String) -> @workspace_import.MbtWorkspaceImportResult
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

@@ -268,7 +268,6 @@ fn arr_contains_str(arr : Array[String], s : String) -> Bool {
 }
 
 ///|
-#export_name("mctProjectJson")
 pub fn mct_project_json(input_json : String) -> String {
   let root = match vw_parse_sentinel(input_json) {
     Some(v) =>

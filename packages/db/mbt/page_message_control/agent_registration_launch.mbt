@@ -41,7 +41,6 @@ pub(all) struct ReconnectingPartitionPlan {
 }
 
 ///|
-#export_name("computeRegistrationAllowedModels")
 pub fn compute_registration_allowed_models(
   routing_models : FixedArray[String],
   has_config_model : Bool,
@@ -77,7 +76,6 @@ pub fn compute_registration_allowed_models(
 }
 
 ///|
-#export_name("parseNornRetrySourceMessageId")
 pub fn parse_norn_retry_source_message_id(
   source_message_id : String,
 ) -> NornRetrySource {
@@ -110,7 +108,6 @@ pub fn parse_norn_retry_source_message_id(
 }
 
 ///|
-#export_name("validateLaunchTextField")
 pub fn validate_launch_text_field(
   value : String,
   is_string : Bool,
@@ -129,7 +126,6 @@ pub fn validate_launch_text_field(
 }
 
 ///|
-#export_name("validateSelectedModelSelection")
 pub fn validate_selected_model_selection(
   has_preferred_model : Bool,
   use_runtime_default : Bool,
@@ -158,7 +154,6 @@ pub fn validate_selected_model_selection(
 }
 
 ///|
-#export_name("sameHarnessParameterValuesJson")
 pub fn same_harness_parameter_values_json(
   left_json : String,
   right_json : String,
@@ -178,7 +173,6 @@ pub fn same_harness_parameter_values_json(
 }
 
 ///|
-#export_name("validatePrepareLaunchRequest")
 pub fn validate_prepare_launch_request(
   harness_refused : Bool,
   space_matches : Bool,
@@ -244,7 +238,6 @@ pub fn validate_prepare_launch_request(
 }
 
 ///|
-#export_name("isBareSummonBurst")
 pub fn is_bare_summon_burst(
   summon_text : String?,
   has_source_message_id : Bool,
@@ -266,7 +259,6 @@ pub fn is_bare_summon_burst(
 }
 
 ///|
-#export_name("validateLaunchConditionsMatch")
 pub fn validate_launch_conditions_match(
   has_options_error : Bool,
   use_runtime_default : Bool,
@@ -321,7 +313,6 @@ pub fn validate_launch_conditions_match(
 }
 
 ///|
-#export_name("evaluateCommitIntentFence")
 pub fn evaluate_commit_intent_fence(
   row_exists : Bool,
   same_run_id : Bool,
@@ -345,7 +336,6 @@ pub fn evaluate_commit_intent_fence(
 }
 
 ///|
-#export_name("evaluateRecoverIntentRow")
 pub fn evaluate_recover_intent_row(
   same_channel : Bool,
   same_source_msg : Bool,
@@ -370,7 +360,6 @@ pub fn evaluate_recover_intent_row(
 }
 
 ///|
-#export_name("computeAllowedSummonSkipCountsJson")
 pub fn compute_allowed_summon_skip_counts_json(
   allowed_texts : FixedArray[String],
   selected_texts : FixedArray[String],
@@ -400,7 +389,6 @@ pub fn compute_allowed_summon_skip_counts_json(
 }
 
 ///|
-#export_name("evaluateCandidateSignedOut")
 pub fn evaluate_candidate_signed_out(
   harness_login : String,
   has_inventory_observed_ms : Bool,
@@ -425,7 +413,6 @@ pub fn evaluate_candidate_signed_out(
 }
 
 ///|
-#export_name("evaluateAccountBillingRefusal")
 pub fn evaluate_account_billing_refusal(
   is_billing_refusal_row : Bool,
   has_replied_at_ms : Bool,
@@ -440,7 +427,6 @@ pub fn evaluate_account_billing_refusal(
 }
 
 ///|
-#export_name("evaluateRoutableLaunchPlan")
 pub fn evaluate_routable_launch_plan(
   daemon_count : Int,
   runtime_default_only : Bool,
@@ -471,7 +457,6 @@ pub fn evaluate_routable_launch_plan(
 }
 
 ///|
-#export_name("resolveHarnessUpdatePlatform")
 pub fn resolve_harness_update_platform(platform : String) -> String? {
   if platform == "windows" || platform == "win32" {
     Some("windows")
@@ -483,7 +468,6 @@ pub fn resolve_harness_update_platform(platform : String) -> String? {
 }
 
 ///|
-#export_name("planReconnectingPartition")
 pub fn plan_reconnecting_partition(
   offered_count : Int,
   waiting_count : Int,
@@ -507,7 +491,6 @@ pub fn plan_reconnecting_partition(
 }
 
 ///|
-#export_name("evaluateRecheckEditedByActor")
 pub fn evaluate_recheck_edited_by_actor(
   targets_json : String,
   actor_user_id : String,
@@ -524,7 +507,6 @@ pub fn evaluate_recheck_edited_by_actor(
 }
 
 ///|
-#export_name("buildMachineWorkspaceBatchJson")
 pub fn build_machine_workspace_batch_json(candidates_json : String) -> String {
   let candidates = parse_json_arr(candidates_json).unwrap_or([])
   let order : Array[String] = []
@@ -586,7 +568,6 @@ pub fn build_machine_workspace_batch_json(candidates_json : String) -> String {
 }
 
 ///|
-#export_name("buildDispatchedInferredConditionsJson")
 pub fn build_dispatched_inferred_conditions_json(
   selection_index : Int,
   has_tag_harness : Bool,
@@ -672,7 +653,6 @@ pub fn build_dispatched_inferred_conditions_json(
 }
 
 ///|
-#export_name("projectCandidateWorkspacesJson")
 pub fn project_candidate_workspaces_json(
   workspace_references : FixedArray[String],
   valid_repo_refs : FixedArray[String],

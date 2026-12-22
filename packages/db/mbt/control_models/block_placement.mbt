@@ -64,7 +64,6 @@ pub(all) struct ContainerPositionDecision {
 }
 
 ///|
-#export_name("validateBlockBoundedText")
 pub fn validate_block_bounded_text(value : String, max_len : Int) -> String? {
   let trimmed = trim_js(value)
   if trimmed.length() == 0 || value.length() > max_len {
@@ -75,7 +74,6 @@ pub fn validate_block_bounded_text(value : String, max_len : Int) -> String? {
 }
 
 ///|
-#export_name("normalizeBlockRole")
 pub fn normalize_block_role(
   has_role : Bool,
   role : String?,
@@ -93,7 +91,6 @@ pub fn normalize_block_role(
 }
 
 ///|
-#export_name("normalizeBlockContainerKind")
 pub fn normalize_block_container_kind(value : String?) -> String {
   match value {
     Some("page") => "page"
@@ -102,7 +99,6 @@ pub fn normalize_block_container_kind(value : String?) -> String {
 }
 
 ///|
-#export_name("normalizeUnifiedBlockKind")
 pub fn normalize_unified_block_kind(
   value : String?,
   container_kind : String,
@@ -120,7 +116,6 @@ pub fn normalize_unified_block_kind(
 }
 
 ///|
-#export_name("normalizeBlockAuthorKind")
 pub fn normalize_block_author_kind(value : String?) -> String {
   match value {
     Some("agent") => "agent"
@@ -131,7 +126,6 @@ pub fn normalize_block_author_kind(value : String?) -> String {
 }
 
 ///|
-#export_name("normalizeBlockHeadingSlug")
 pub fn normalize_block_heading_slug(value : String?) -> String? {
   match value {
     Some(raw) => {
@@ -147,7 +141,6 @@ pub fn normalize_block_heading_slug(value : String?) -> String? {
 }
 
 ///|
-#export_name("extractBlockBodyText")
 pub fn extract_block_body_text(
   head_revision_body : String?,
   preview_body : String?,
@@ -168,7 +161,6 @@ pub fn extract_block_body_text(
 }
 
 ///|
-#export_name("decideBlockActorRef")
 pub fn decide_block_actor_ref(
   principal_kind : String,
   principal_id : String?,
@@ -205,7 +197,6 @@ pub fn decide_block_actor_ref(
 }
 
 ///|
-#export_name("clampBlockQueryLimit")
 pub fn clamp_block_query_limit(
   has_limit : Bool,
   limit : Double,
@@ -227,7 +218,6 @@ pub fn clamp_block_query_limit(
 }
 
 ///|
-#export_name("parseBlockSearchTerms")
 pub fn parse_block_search_terms(
   query : String,
   max_terms : Int,
@@ -254,7 +244,6 @@ pub fn parse_block_search_terms(
 
 
 ///|
-#export_name("filterBlockSearchIndices")
 pub fn filter_block_search_indices(
   bodies : FixedArray[String],
   terms : FixedArray[String],
@@ -291,7 +280,6 @@ fn exposure_level_rank(level : String) -> Int {
 }
 
 ///|
-#export_name("evaluateTransferExposureWidening")
 pub fn evaluate_transfer_exposure_widening(
   from_level : String,
   from_kind : String,
@@ -347,7 +335,6 @@ pub fn evaluate_transfer_exposure_widening(
 }
 
 ///|
-#export_name("classifyPageExposureProfile")
 pub fn classify_page_exposure_profile(
   is_open : Bool,
   is_published : Bool,
@@ -393,7 +380,6 @@ pub fn classify_page_exposure_profile(
 }
 
 ///|
-#export_name("resolvePageRestrictionChain")
 pub fn resolve_page_restriction_chain(
   page_ids : FixedArray[String],
   parent_page_ids : FixedArray[String],
@@ -442,7 +428,6 @@ pub fn resolve_page_restriction_chain(
 }
 
 ///|
-#export_name("decidePlaceBlockPolicy")
 pub fn decide_place_block_policy(
   home_can_read : Bool,
   target_can_read : Bool,
@@ -480,7 +465,6 @@ pub fn decide_place_block_policy(
 }
 
 ///|
-#export_name("decideTransferHomeAccess")
 pub fn decide_transfer_home_access(
   old_can_read : Bool,
   old_can_write : Bool,
@@ -534,7 +518,6 @@ pub fn decide_transfer_home_access(
 }
 
 ///|
-#export_name("decideTransferHomeWideningAndCap")
 pub fn decide_transfer_home_widening_and_cap(
   widens : Bool,
   reason : String?,
@@ -590,7 +573,6 @@ pub fn decide_transfer_home_widening_and_cap(
 }
 
 ///|
-#export_name("decideEditBlockContentPolicy")
 pub fn decide_edit_block_content_policy(
   view_can_read : Bool,
   home_can_read : Bool,
@@ -693,7 +675,6 @@ pub fn decide_edit_block_content_policy(
 }
 
 ///|
-#export_name("decideContainerPosition")
 pub fn decide_container_position(
   after_block_id : String?,
   under_block_id : String?,
@@ -822,7 +803,6 @@ fn can_edit_placed_block_content(
 }
 
 ///|
-#export_name("intersectUserIds")
 pub fn intersect_user_ids(
   left : FixedArray[String],
   right : FixedArray[String],
@@ -841,7 +821,6 @@ pub fn intersect_user_ids(
 }
 
 ///|
-#export_name("projectPlacementRowJson")
 pub fn project_placement_row_json(
   row_json : String,
   placed_at_iso : String,
@@ -871,7 +850,6 @@ pub fn project_placement_row_json(
 }
 
 ///|
-#export_name("projectEventRowJson")
 pub fn project_event_row_json(
   row_json : String,
   occurred_at_iso : String,
@@ -906,7 +884,6 @@ pub fn project_event_row_json(
 }
 
 ///|
-#export_name("projectAuthorizedBlocksJson")
 pub fn project_authorized_blocks_json(
   rows_json : String,
   container_can_write : Bool,

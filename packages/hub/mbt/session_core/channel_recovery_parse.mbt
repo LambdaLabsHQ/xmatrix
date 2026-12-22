@@ -1053,7 +1053,6 @@ fn build_candidate_json(
 /// Parse & validate decoded Yjs update structs for recovery-op anchor candidates.
 /// Input JSON: `{ recoveryOpsMapName: string, structs: [{ client, clock, parentIsRecoveryMap, parentSub, values: [...] }] }`
 /// Output JSON: array of validated candidate objects (with `startBytes`/`endBytes` as `number[] | null`).
-#export_name("decodeRecoveryAnchorCandidatesJson")
 pub fn decode_recovery_anchor_candidates_json(input_json : String) -> String {
   let root = match parse_json_obj_opt(input_json) {
     Some(m) => m
@@ -1156,7 +1155,6 @@ pub fn decode_recovery_anchor_candidates_json(input_json : String) -> String {
 ///|
 /// Hydrate and sanitize persisted recovery metadata (`pendingFlushRecoveryOps`,
 /// `revokedRecoveryOpIds`, `pendingRevokedAnchorCandidates`, `pendingOutOfOrderUpdates`).
-#export_name("hydratePersistedRecoveryStateJson")
 pub fn hydrate_persisted_recovery_state_json(input_json : String) -> String {
   let root = match parse_json_obj_opt(input_json) {
     Some(m) => m
@@ -1323,7 +1321,6 @@ pub fn hydrate_persisted_recovery_state_json(input_json : String) -> String {
 /// and raw `Y.Map` history chains extracted from the live doc.
 /// Input JSON: `{ candidates: [...], revokedOpIds: [...], mapHistory: { [opId]: ["client:clock", ...] } }`
 /// Output JSON: array of `{ opId, idKey }` matches (preserving candidate order + history chain order).
-#export_name("resolveIncomingRevokedAnchorMatchesJson")
 pub fn resolve_incoming_revoked_anchor_matches_json(
   input_json : String,
 ) -> String {
@@ -1675,7 +1672,6 @@ fn build_presync_xml_node_from_raw(
 
 ///|
 /// Build a canonical `YjsSerializedXmlNode` from raw Yjs linked-list descriptors.
-#export_name("buildPreSyncXmlNodeJson")
 pub fn build_presync_xml_node_json(input_json : String) -> String {
   let root = match parse_json_obj_opt(input_json) {
     Some(m) => m
@@ -1696,7 +1692,6 @@ pub fn build_presync_xml_node_json(input_json : String) -> String {
 
 ///|
 /// Build `SavedPreSyncTextRange[]` from raw Yjs text item descriptors.
-#export_name("buildPreSyncTextRangesJson")
 pub fn build_presync_text_ranges_json(input_json : String) -> String {
   let root = match parse_json_obj_opt(input_json) {
     Some(m) => m
@@ -1760,7 +1755,6 @@ pub fn build_presync_text_ranges_json(input_json : String) -> String {
 
 ///|
 /// Partition pending candidate anchors into newly integrated vs still pending against `svAfter`.
-#export_name("partitionIntegratedCandidatesJson")
 pub fn partition_integrated_candidates_json(input_json : String) -> String {
   let root = match parse_json_obj_opt(input_json) {
     Some(m) => m
@@ -1796,7 +1790,6 @@ pub fn partition_integrated_candidates_json(input_json : String) -> String {
 
 ///|
 /// Extract all `deletedIds` tuples belonging to revoked (or unattributed) pending anchor candidates.
-#export_name("filterRevokedDeletedRangesJson")
 pub fn filter_revoked_deleted_ranges_json(input_json : String) -> String {
   let root = match parse_json_obj_opt(input_json) {
     Some(m) => m

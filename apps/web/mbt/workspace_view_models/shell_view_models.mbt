@@ -30,7 +30,6 @@ pub(all) struct WvmActiveNavMeta {
 }
 
 ///|
-#export_name("wvmDeriveActiveNavMeta")
 pub fn wvm_derive_active_nav_meta(
   input : WvmActiveNavMetaInput,
 ) -> WvmActiveNavMeta {
@@ -81,7 +80,6 @@ pub(all) struct WvmNavRouteSettledInput {
 }
 
 ///|
-#export_name("wvmIsNavRouteSettled")
 pub fn wvm_is_nav_route_settled(input : WvmNavRouteSettledInput) -> Bool {
   if input.view != input.routeView {
     return false
@@ -163,7 +161,6 @@ pub(all) struct WvmMobileDockState {
 }
 
 ///|
-#export_name("wvmPlanMobileDockState")
 pub fn wvm_plan_mobile_dock_state(
   input : WvmMobileDockStateInput,
 ) -> WvmMobileDockState {
@@ -293,7 +290,6 @@ pub(all) struct WvmChangeDockTabPlan {
 }
 
 ///|
-#export_name("wvmPlanChangeDockTab")
 pub fn wvm_plan_change_dock_tab(
   input : WvmChangeDockTabInput,
 ) -> WvmChangeDockTabPlan {
@@ -361,7 +357,6 @@ pub fn wvm_plan_change_dock_tab(
 }
 
 ///|
-#export_name("wvmPlanLeavePageAction")
 pub fn wvm_plan_leave_page_action(
   selected_page_id : String?,
   page_from_overview : String?,
@@ -396,7 +391,6 @@ pub(all) struct WvmMobileBackActionInput {
 }
 
 ///|
-#export_name("wvmPlanMobileBackAction")
 pub fn wvm_plan_mobile_back_action(input : WvmMobileBackActionInput) -> String {
   if input.mobileChannelDetailsOpen {
     "close_details"
@@ -423,7 +417,6 @@ pub(all) struct WvmOpenedPageBarModel {
 }
 
 ///|
-#export_name("wvmResolveOpenedPageBar")
 pub fn wvm_resolve_opened_page_bar(
   phone_page_open : Bool,
   selected_page_id : String?,
@@ -528,7 +521,6 @@ pub(all) struct WvmOnboardingVisibility {
 }
 
 ///|
-#export_name("wvmPlanSpaceOnboardingVisibility")
 pub fn wvm_plan_space_onboarding_visibility(
   input : WvmOnboardingVisibilityInput,
 ) -> WvmOnboardingVisibility {
@@ -610,7 +602,6 @@ pub(all) struct WvmVoiceActiveSurface {
 }
 
 ///|
-#export_name("wvmPlanVoiceActiveSurface")
 pub fn wvm_plan_voice_active_surface(
   input : WvmVoiceActiveSurfaceInput,
 ) -> WvmVoiceActiveSurface {
@@ -689,7 +680,6 @@ pub(all) struct WvmOverviewRegDerived {
 }
 
 ///|
-#export_name("wvmDeriveOverviewRegRow")
 pub fn wvm_derive_overview_reg_row(
   input : WvmOverviewRegInput,
 ) -> WvmOverviewRegDerived {
@@ -732,7 +722,6 @@ pub fn wvm_derive_overview_reg_row(
 }
 
 ///|
-#export_name("wvmBuildIssueReportClientLabel")
 pub fn wvm_build_issue_report_client_label(
   has_desktop_bridge : Bool,
   bridge_client : String?,
@@ -790,7 +779,6 @@ pub(all) struct WvmMentionCandidate {
 }
 
 ///|
-#export_name("wvmBuildInlineMentionCandidates")
 pub fn wvm_build_inline_mention_candidates(
   agents : FixedArray[WvmMentionAgentInput],
   members : FixedArray[WvmMentionMemberInput],
@@ -879,7 +867,6 @@ pub(all) struct WvmOwnWebPageItem {
 }
 
 ///|
-#export_name("wvmCollectOwnWebPages")
 pub fn wvm_collect_own_web_pages(
   items : FixedArray[WvmOwnWebPageInput],
   max_count : Int,
@@ -962,7 +949,6 @@ pub(all) struct WvmConversationSurfaceLayout {
 }
 
 ///|
-#export_name("wvmPlanConversationSurfaceLayout")
 pub fn wvm_plan_conversation_surface_layout(
   input : WvmConversationSurfaceLayoutInput,
 ) -> WvmConversationSurfaceLayout {
@@ -1068,7 +1054,6 @@ pub(all) struct WvmChannelPermissions {
 }
 
 ///|
-#export_name("wvmPlanChannelPermissions")
 pub fn wvm_plan_channel_permissions(
   input : WvmChannelPermissionsInput,
 ) -> WvmChannelPermissions {
@@ -1107,7 +1092,6 @@ pub fn wvm_plan_channel_permissions(
 }
 
 ///|
-#export_name("wvmIsNewFlowShortcut")
 pub fn wvm_is_new_flow_shortcut(
   default_prevented : Bool,
   is_composing : Bool,
@@ -1132,7 +1116,6 @@ pub(all) struct WvmEditorPreloadSchedule {
 }
 
 ///|
-#export_name("wvmPlanEditorPreloadSchedule")
 pub fn wvm_plan_editor_preload_schedule(
   composing_conversation : Bool,
   startup_background_ready : Bool,
@@ -1153,7 +1136,6 @@ pub fn wvm_plan_editor_preload_schedule(
 }
 
 ///|
-#export_name("wvmPlanStartupReportDelayMs")
 pub fn wvm_plan_startup_report_delay_ms(
   has_selected_channel_id : Bool,
   resolving_conversation : Bool,
@@ -1168,7 +1150,6 @@ pub fn wvm_plan_startup_report_delay_ms(
 }
 
 ///|
-#export_name("wvmResolveIosNativeActiveView")
 pub fn wvm_resolve_ios_native_active_view(
   pending_view : String?,
   is_mobile_viewport : Bool,
@@ -1194,7 +1175,6 @@ pub fn wvm_resolve_ios_native_active_view(
 }
 
 ///|
-#export_name("wvmShouldOfferCreateForView")
 pub fn wvm_should_offer_create_for_view(
   target_view : String,
   can_create_channel : Bool,
@@ -1209,7 +1189,6 @@ pub(all) struct WvmCatalogLoadState {
 }
 
 ///|
-#export_name("wvmDeriveCatalogLoadState")
 pub fn wvm_derive_catalog_load_state(
   has_token : Bool,
   has_current_space_id : Bool,
@@ -1235,7 +1214,6 @@ pub(all) struct WvmHarnessSetupFlags {
 }
 
 ///|
-#export_name("wvmDeriveHarnessSetupFlags")
 pub fn wvm_derive_harness_setup_flags(
   has_token : Bool,
   loading_workspace : Bool,
@@ -1254,7 +1232,6 @@ pub fn wvm_derive_harness_setup_flags(
 }
 
 ///|
-#export_name("wvmIsWorkspaceAppPath")
 pub fn wvm_is_workspace_app_path(pathname : String) -> Bool {
   pathname == "/app" ||
   wvm_starts_with(pathname, "/app/") ||
@@ -1263,7 +1240,6 @@ pub fn wvm_is_workspace_app_path(pathname : String) -> Bool {
 }
 
 ///|
-#export_name("wvmHasPageSectionFocus")
 pub fn wvm_has_page_section_focus(
   block_id : String?,
   has_from : Bool,
@@ -1274,7 +1250,6 @@ pub fn wvm_has_page_section_focus(
 }
 
 ///|
-#export_name("wvmResolveToolSurfaceViews")
 pub fn wvm_resolve_tool_surface_views(
   view : String,
   dock_tab : String,

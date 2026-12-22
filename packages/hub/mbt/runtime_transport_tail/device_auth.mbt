@@ -37,7 +37,6 @@ pub(all) struct DeviceAuthRoutePlan {
 }
 
 ///|
-#export_name("planDeviceAuthRouteMbt")
 pub fn plan_device_auth_route(
   http_method : String,
   pathname : String,
@@ -217,7 +216,6 @@ pub fn plan_device_auth_route(
 }
 
 ///|
-#export_name("normalizeDeviceUserCodeMbt")
 pub fn normalize_device_user_code(value : String) -> String {
   let t = trim_str(value)
   let sb = StringBuilder()
@@ -233,7 +231,6 @@ pub fn normalize_device_user_code(value : String) -> String {
 }
 
 ///|
-#export_name("formatUserCodeFromBytesMbt")
 pub fn format_user_code_from_bytes(bytes : FixedArray[Int]) -> String {
   let sb = StringBuilder()
   let n = if bytes.length() < 8 { bytes.length() } else { 8 }
@@ -265,7 +262,6 @@ fn sanitize_bounded_text(value : Json?) -> String {
 }
 
 ///|
-#export_name("planAttemptAdmitJson")
 pub fn plan_attempt_admit_json(
   body_json : String,
   default_window_ms : Double,
@@ -318,7 +314,6 @@ pub fn plan_attempt_admit_json(
 }
 
 ///|
-#export_name("attemptWindowOfStorageKeyMbt")
 pub fn attempt_window_of_storage_key(
   storage_key : String,
   default_window_ms : Double,
@@ -347,7 +342,6 @@ pub fn attempt_window_of_storage_key(
 }
 
 ///|
-#export_name("planDeviceStartSessionJson")
 pub fn plan_device_start_session_json(
   body_json : String,
   client_location : String,
@@ -397,7 +391,6 @@ pub fn plan_device_start_session_json(
 }
 
 ///|
-#export_name("buildDeviceDescribeJson")
 pub fn build_device_describe_json(session_json : String) -> String {
   let s = parse_json_obj(session_json).unwrap_or(Map([]))
   let out : Map[String, Json] = Map([])
@@ -418,7 +411,6 @@ pub fn build_device_describe_json(session_json : String) -> String {
 }
 
 ///|
-#export_name("computeDeclinedExpiryMsMbt")
 pub fn compute_declined_expiry_ms(
   session_expires_ms : Double,
   now_ms : Double,
@@ -432,13 +424,11 @@ pub fn compute_declined_expiry_ms(
 }
 
 ///|
-#export_name("isValidHexIdMbt")
 pub fn is_valid_hex_id(value : String, exact_len : Int) -> Bool {
   is_lower_hex_exact(value, exact_len)
 }
 
 ///|
-#export_name("stripSetupIntentDeviceCodeJson")
 pub fn strip_setup_intent_device_code_json(intent_json : String) -> String {
   let obj = parse_json_obj(intent_json).unwrap_or(Map([]))
   let out = clone_map(obj)
@@ -447,7 +437,6 @@ pub fn strip_setup_intent_device_code_json(intent_json : String) -> String {
 }
 
 ///|
-#export_name("buildSetupIntentReadJson")
 pub fn build_setup_intent_read_json(
   intent_json : String,
   has_active_terminal : Bool,
@@ -482,7 +471,6 @@ pub fn build_setup_intent_read_json(
 }
 
 ///|
-#export_name("planSetupIntentCreateJson")
 pub fn plan_setup_intent_create_json(
   body_json : String,
   intent_id : String,
@@ -509,7 +497,6 @@ pub fn plan_setup_intent_create_json(
 }
 
 ///|
-#export_name("planAppSignInStartJson")
 pub fn plan_app_sign_in_start_json(
   body_json : String,
   flow_id : String,
@@ -537,7 +524,6 @@ pub fn plan_app_sign_in_start_json(
 }
 
 ///|
-#export_name("planPruneDeviceAuthKeysJson")
 pub fn plan_prune_device_auth_keys_json(input_json : String) -> String {
   let input = match parse_json_obj(input_json) {
     Some(m) => m
@@ -611,7 +597,6 @@ pub fn plan_prune_device_auth_keys_json(input_json : String) -> String {
 }
 
 ///|
-#export_name("planDeviceApproveGateResponseJson")
 pub fn plan_device_approve_gate_response_json(
   stage : String,
   gate_status : Int,
@@ -665,7 +650,6 @@ pub fn plan_device_approve_gate_response_json(
 }
 
 ///|
-#export_name("planSetupIntentAttachErrorJson")
 pub fn plan_setup_intent_attach_error_json(attach_status : Int) -> String {
   if attach_status == 404 {
     "{\"blocked\":true,\"status\":404,\"outcome\":\"unknown_setup_intent\",\"code\":\"setup_intent_expired\",\"error\":\"This setup command has expired. Copy a fresh one from xMatrix.\"}"
@@ -677,7 +661,6 @@ pub fn plan_setup_intent_attach_error_json(attach_status : Int) -> String {
 }
 
 ///|
-#export_name("planWaitingRequestErrorJson")
 pub fn plan_waiting_request_error_json(wait_status : Int) -> String {
   if wait_status == 404 {
     "{\"blocked\":true,\"status\":404,\"code\":\"unknown_device_code\",\"error\":\"Unknown device code\"}"
@@ -689,7 +672,6 @@ pub fn plan_waiting_request_error_json(wait_status : Int) -> String {
 }
 
 ///|
-#export_name("planAppSignInAuthorizeJson")
 pub fn plan_app_sign_in_authorize_json(
   challenge_valid : Bool,
   state_valid : Bool,
@@ -738,7 +720,6 @@ pub fn plan_app_sign_in_authorize_json(
 }
 
 ///|
-#export_name("planIntentMachineValidationMbt")
 pub fn plan_intent_machine_validation(
   has_machine_id : Bool,
   machine_id : String,
@@ -754,7 +735,6 @@ pub fn plan_intent_machine_validation(
 }
 
 ///|
-#export_name("planDeviceTokenStepJson")
 pub fn plan_device_token_step_json(
   has_device_code : Bool,
   rate_limited : Bool,
@@ -847,7 +827,6 @@ pub fn plan_device_token_step_json(
 }
 
 ///|
-#export_name("buildDeviceTokenApprovedJson")
 pub fn build_device_token_approved_json(
   issued_session_json : String,
   hub_url : String,
@@ -869,7 +848,6 @@ pub fn build_device_token_approved_json(
 }
 
 ///|
-#export_name("planAppSignInAnswerJson")
 pub fn plan_app_sign_in_answer_json(
   has_flow : Bool,
   flow_json : String,
@@ -915,7 +893,6 @@ pub fn plan_app_sign_in_answer_json(
 }
 
 ///|
-#export_name("planDeviceStartResponseJson")
 pub fn plan_device_start_response_json(
   device_code : String,
   user_code : String,

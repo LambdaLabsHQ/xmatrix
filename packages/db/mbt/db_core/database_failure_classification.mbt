@@ -184,7 +184,6 @@ fn driver_spec_for_message(message : String) -> DatabaseDriverMessageSpecRow? {
 }
 
 ///|
-#export_name("databaseDriverErrorSpecs")
 pub fn database_driver_error_specs() -> FixedArray[DatabaseDriverMessageSpecRow] {
   let messages : FixedArray[String] = [
     "Query read timeout",
@@ -211,7 +210,6 @@ pub fn database_driver_error_specs() -> FixedArray[DatabaseDriverMessageSpecRow]
 }
 
 ///|
-#export_name("databaseFailureCodeTables")
 pub fn database_failure_code_tables() -> DatabaseFailureCodeTables {
   let transport : FixedArray[String] = [
     "ECONNREFUSED",
@@ -292,13 +290,11 @@ pub fn database_failure_code_tables() -> DatabaseFailureCodeTables {
 }
 
 ///|
-#export_name("isSqlstateClass08")
 pub fn is_sqlstate_class_08(code : String) -> Bool {
   is_sqlstate_class_08_normalized(ascii_to_upper(trim_js(code)))
 }
 
 ///|
-#export_name("isDatabaseConnectivityCode")
 pub fn is_database_connectivity_code(code : String) -> Bool {
   let norm = ascii_to_upper(trim_js(code))
   is_transport_code_normalized(norm) ||
@@ -307,14 +303,12 @@ pub fn is_database_connectivity_code(code : String) -> Bool {
 }
 
 ///|
-#export_name("isDatabaseTransportCode")
 pub fn is_database_transport_code(code : String) -> Bool {
   let norm = ascii_to_upper(trim_js(code))
   is_transport_code_normalized(norm) || is_sqlstate_class_08_normalized(norm)
 }
 
 ///|
-#export_name("isDatabaseRetryableEvidenceCode")
 pub fn is_database_retryable_evidence_code(code : String) -> Bool {
   let norm = ascii_to_upper(trim_js(code))
   is_retryable_network_code_normalized(norm) ||
@@ -324,7 +318,6 @@ pub fn is_database_retryable_evidence_code(code : String) -> Bool {
 }
 
 ///|
-#export_name("classifyHyperdriveProviderReasonFields")
 pub fn classify_hyperdrive_provider_reason_fields(
   is_error : Bool,
   supplied_code : String?,
@@ -344,7 +337,6 @@ pub fn classify_hyperdrive_provider_reason_fields(
 }
 
 ///|
-#export_name("isRetryablePlainDatabaseDriverMessage")
 pub fn is_retryable_plain_database_driver_message(message : String) -> Bool {
   match driver_spec_for_message(message) {
     Some(spec) => spec.retryable_plain_message
@@ -353,7 +345,6 @@ pub fn is_retryable_plain_database_driver_message(message : String) -> Bool {
 }
 
 ///|
-#export_name("classifyDatabaseErrorCodeFields")
 pub fn classify_database_error_code_fields(
   is_error : Bool,
   supplied_code : String?,

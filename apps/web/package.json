@@ -5,40 +5,40 @@
   "license": "FSL-1.1-ALv2",
   "imports": {
     "#mbt/cache_history_models": {
-      "types": "./src/generated/cache_history_models.d.ts",
-      "default": "./src/generated/cache_history_models.js"
+      "types": "./src/generated/web_bundle.d.ts",
+      "default": "./src/generated/web_bundle.js"
     },
     "#mbt/dashboard_models": {
-      "types": "./src/generated/dashboard_models.d.ts",
-      "default": "./src/generated/dashboard_models.js"
+      "types": "./src/generated/web_bundle.d.ts",
+      "default": "./src/generated/web_bundle.js"
     },
     "#mbt/editor_bridge_models": {
-      "types": "./src/generated/editor_bridge_models.d.ts",
-      "default": "./src/generated/editor_bridge_models.js"
+      "types": "./src/generated/web_bundle.d.ts",
+      "default": "./src/generated/web_bundle.js"
     },
     "#mbt/lib_core": {
-      "types": "./src/generated/lib_core.d.ts",
-      "default": "./src/generated/lib_core.js"
+      "types": "./src/generated/web_bundle.d.ts",
+      "default": "./src/generated/web_bundle.js"
     },
     "#mbt/memory_selection": {
-      "types": "./src/generated/memory_selection.d.ts",
-      "default": "./src/generated/memory_selection.js"
+      "types": "./src/generated/web_bundle.d.ts",
+      "default": "./src/generated/web_bundle.js"
     },
     "#mbt/shell_state": {
-      "types": "./src/generated/shell_state.d.ts",
-      "default": "./src/generated/shell_state.js"
+      "types": "./src/generated/web_bundle.d.ts",
+      "default": "./src/generated/web_bundle.js"
     },
     "#mbt/ui_models": {
-      "types": "./src/generated/ui_models.d.ts",
-      "default": "./src/generated/ui_models.js"
+      "types": "./src/generated/web_bundle.d.ts",
+      "default": "./src/generated/web_bundle.js"
     },
     "#mbt/voice_workspace_models": {
-      "types": "./src/generated/voice_workspace_models.d.ts",
-      "default": "./src/generated/voice_workspace_models.js"
+      "types": "./src/generated/web_bundle.d.ts",
+      "default": "./src/generated/web_bundle.js"
     },
     "#mbt/workspace_view_models": {
-      "types": "./src/generated/workspace_view_models.d.ts",
-      "default": "./src/generated/workspace_view_models.js"
+      "types": "./src/generated/web_bundle.d.ts",
+      "default": "./src/generated/web_bundle.js"
     }
   },
   "scripts": {

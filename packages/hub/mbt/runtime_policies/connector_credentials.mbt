@@ -16,7 +16,6 @@ pub(all) struct MbtConnectorAppPolicyDbConfig {
 const BASE64URL_ALPHABET : String = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 
 ///|
-#export_name("encodeConnectorSecretBase64Url")
 pub fn encode_connector_secret_base64url(bytes : Bytes) -> String {
   let len = bytes.length()
   let buf = StringBuilder()
@@ -106,7 +105,6 @@ fn encode_uri_component_mbt(s : String) -> String {
 }
 
 ///|
-#export_name("buildConnectorIngressUrl")
 pub fn build_connector_ingress_url(
   origin : String,
   providerId : String,
@@ -128,7 +126,6 @@ pub fn build_connector_ingress_url(
 }
 
 ///|
-#export_name("connectorAppPolicyDbConfig")
 pub fn connector_app_policy_db_config(
   connectionString : String?,
   shardIdRaw : String?,

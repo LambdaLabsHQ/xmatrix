@@ -1,11 +1,9 @@
 ///|
-#export_name("nornHostInterface")
 pub fn norn_host_interface() -> String {
   "// A workflow failed on the default branch of the repository \"owner/repo\".\nexternal ciFailed: (string) => stream<string>\n\n// A pull request was merged into the default branch of the repository \"owner/repo\".\nexternal prMerged: (string) => stream<string>\n\n// A connected app delivered an event: appEvent(\"sentry\", ~feature=\"issue.created\").\nexternal appEvent: (string, ~feature: string=?) => stream<string>\n"
 }
 
 ///|
-#export_name("reservedNornLibraryNames")
 pub fn reserved_norn_library_names() -> FixedArray[String] {
   [
     "Std", "Events", "Actions", "Holds", "Admission", "GitHub", "Gmail", "X",
@@ -27,7 +25,6 @@ fn is_reserved_library_name(name : String) -> Bool {
 }
 
 ///|
-#export_name("nornBlockSource")
 pub fn norn_block_source(
   name : String,
   has_edition : Bool,
@@ -79,7 +76,6 @@ fn finalize_named_blocks(
 }
 
 ///|
-#export_name("finalizeNornLibBlocksJson")
 pub fn finalize_norn_lib_blocks_json(raw_blocks_json : String) -> String {
   finalize_named_blocks(
     raw_blocks_json,
@@ -90,7 +86,6 @@ pub fn finalize_norn_lib_blocks_json(raw_blocks_json : String) -> String {
 }
 
 ///|
-#export_name("finalizeNornFactBlocksJson")
 pub fn finalize_norn_fact_blocks_json(raw_blocks_json : String) -> String {
   finalize_named_blocks(
     raw_blocks_json,
@@ -101,7 +96,6 @@ pub fn finalize_norn_fact_blocks_json(raw_blocks_json : String) -> String {
 }
 
 ///|
-#export_name("finalizeNornRunBlocksJson")
 pub fn finalize_norn_run_blocks_json(raw_blocks_json : String) -> String {
   finalize_named_blocks(
     raw_blocks_json,
@@ -112,7 +106,6 @@ pub fn finalize_norn_run_blocks_json(raw_blocks_json : String) -> String {
 }
 
 ///|
-#export_name("nornProgramsInJson")
 pub fn norn_programs_in_json(
   raw_blocks_json : String,
   max_programs : Int,
@@ -150,7 +143,6 @@ pub fn norn_programs_in_json(
 }
 
 ///|
-#export_name("pageFactsKeyJson")
 pub fn page_facts_key_json(fact_blocks_json : String) -> String {
   let blocks = match parse_json_opt(fact_blocks_json) {
     Some(Array(a)) => a
@@ -175,7 +167,6 @@ pub fn page_facts_key_json(fact_blocks_json : String) -> String {
 }
 
 ///|
-#export_name("collectSpaceLibrariesJson")
 pub fn collect_space_libraries_json(
   pages_blocks_json : String,
   has_override : Bool,
@@ -307,7 +298,6 @@ fn collect_ast_module_refs_rec(node : Json, out : Map[String, Bool]) -> Unit {
 }
 
 ///|
-#export_name("collectAstModuleRefsJson")
 pub fn collect_ast_module_refs_json(ast_json : String) -> String {
   let out : Map[String, Bool] = Map([])
   if parse_json_opt(ast_json) is Some(root) {
@@ -321,7 +311,6 @@ pub fn collect_ast_module_refs_json(ast_json : String) -> String {
 }
 
 ///|
-#export_name("resolveProgramLibrariesJson")
 pub fn resolve_program_libraries_json(
   roots_json : String,
   catalog_json : String,
@@ -432,7 +421,6 @@ fn is_positive_seq_digits(s : String, start : Int, end : Int) -> Bool {
 }
 
 ///|
-#export_name("isInstanceHolder")
 pub fn is_instance_holder(holder : String) -> Bool {
   let len = holder.length()
   if len < 4 || cu_at(holder, 0) != 64 {
@@ -451,7 +439,6 @@ pub fn is_instance_holder(holder : String) -> Bool {
 }
 
 ///|
-#export_name("isAgentHolder")
 pub fn is_agent_holder(holder : String, harness_mention_count : Int) -> Bool {
   holder == "@auto" ||
   holder == "@auto?" ||
@@ -459,7 +446,6 @@ pub fn is_agent_holder(holder : String, harness_mention_count : Int) -> Bool {
 }
 
 ///|
-#export_name("isPersonHolder")
 pub fn is_person_holder(holder : String, harness_mention_count : Int) -> Bool {
   starts_with_at(holder, 0, "@") &&
   index_of_char(holder, 58, 0) < 0 &&
@@ -519,7 +505,6 @@ fn norn_request_words_internal(
 }
 
 ///|
-#export_name("nornRequestWordsJson")
 pub fn norn_request_words_json(
   request_json : String,
   app_display_name : String,
@@ -536,7 +521,6 @@ pub fn norn_request_words_json(
 }
 
 ///|
-#export_name("nornActionAnswerJson")
 pub fn norn_action_answer_json(
   summary : String,
   has_url : Bool,
@@ -573,7 +557,6 @@ pub fn norn_action_answer_json(
 }
 
 ///|
-#export_name("nornAppRefusalStr")
 pub fn norn_app_refusal_str(
   request_json : String,
   specs_json : String,
@@ -850,7 +833,6 @@ fn summon_conditions_internal(
 }
 
 ///|
-#export_name("summonConditionsJson")
 pub fn summon_conditions_json(conditions_json : String) -> String {
   let conds = match parse_json_opt(conditions_json) {
     Some(Object(m)) => m
@@ -935,7 +917,6 @@ fn build_delegation_lines(
 }
 
 ///|
-#export_name("nornDeliveryJson")
 pub fn norn_delivery_json(
   request_json : String,
   request_ref : String,
@@ -1081,7 +1062,6 @@ pub fn norn_delivery_json(
 }
 
 ///|
-#export_name("nornRequestCardJson")
 pub fn norn_request_card_json(
   request_json : String,
   request_ref : String,
@@ -1198,7 +1178,6 @@ pub fn norn_request_card_json(
 }
 
 ///|
-#export_name("nornAskingOtherwiseJson")
 pub fn norn_asking_otherwise_json(
   source : String,
   asked_with_command : Bool,
@@ -1245,7 +1224,6 @@ pub fn norn_asking_otherwise_json(
 }
 
 ///|
-#export_name("nornPersonBodyJson")
 pub fn norn_person_body_json(
   request_json : String,
   asking_json : String,
@@ -1347,7 +1325,6 @@ pub fn norn_person_body_json(
 }
 
 ///|
-#export_name("formatNornReplyValueStr")
 pub fn format_norn_reply_value_str(value_json : String) -> String {
   match parse_json_opt(value_json) {
     Some(v) => format_norn_reply_value_json(v)
@@ -1390,7 +1367,6 @@ fn format_norn_reply_text_internal(
 }
 
 ///|
-#export_name("formatNornReplyTextJson")
 pub fn format_norn_reply_text_json(
   reply_json : String,
   has_otherwise : Bool,
@@ -1409,7 +1385,6 @@ pub fn format_norn_reply_text_json(
 }
 
 ///|
-#export_name("nornOutcomeTextStr")
 pub fn norn_outcome_text_str(
   holder : String,
   reply_json : String,
@@ -1435,7 +1410,6 @@ pub fn norn_outcome_text_str(
 }
 
 ///|
-#export_name("nornRequestResolutionJson")
 pub fn norn_request_resolution_json(input_json : String) -> String {
   let inp = match parse_json_opt(input_json) {
     Some(Object(m)) => m
@@ -1641,7 +1615,6 @@ fn is_valid_question_by(raw : String) -> Bool {
 }
 
 ///|
-#export_name("extractBodyBulletLinesJson")
 pub fn extract_body_bullet_lines_json(question : String) -> String {
   let norm = normalize_crlf(question)
   let lines = split_lines_lf(norm)
@@ -1706,7 +1679,6 @@ pub fn extract_body_bullet_lines_json(question : String) -> String {
 }
 
 ///|
-#export_name("nornQuestionBuildJson")
 pub fn norn_question_build_json(input_json : String) -> String {
   let inp = match parse_json_opt(input_json) {
     Some(Object(m)) => m
@@ -1922,7 +1894,6 @@ pub fn norn_question_build_json(input_json : String) -> String {
 }
 
 ///|
-#export_name("nornHarnessQuestionPromptJson")
 pub fn norn_harness_question_prompt_json(questions_json : String) -> String {
   let qs = match parse_json_opt(questions_json) {
     Some(Array(a)) => a
@@ -1946,7 +1917,6 @@ pub fn norn_harness_question_prompt_json(questions_json : String) -> String {
 }
 
 ///|
-#export_name("nornHarnessQuestionBuildJson")
 pub fn norn_harness_question_build_json(
   who : String,
   questions_json : String,
@@ -2034,7 +2004,6 @@ fn norn_end_body_internal(ended_opt : Map[String, Json]?, on_page : Bool) -> Str
 }
 
 ///|
-#export_name("nornEndBodyStr")
 pub fn norn_end_body_str(ended_json : String, on_page : Bool) -> String {
   let ended = match parse_json_opt(ended_json) {
     Some(Object(m)) => Some(m)
@@ -2044,7 +2013,6 @@ pub fn norn_end_body_str(ended_json : String, on_page : Bool) -> String {
 }
 
 ///|
-#export_name("nornEndDeliveryJson")
 pub fn norn_end_delivery_json(
   has_author_instance : Bool,
   author_instance_id : String,
@@ -2067,7 +2035,6 @@ pub fn norn_end_delivery_json(
 }
 
 ///|
-#export_name("plainResultStr")
 pub fn plain_result_str(value_json : String) -> String {
   match parse_json_opt(value_json) {
     Some(v) => format_norn_reply_value_json(unwrap_answered_json(v))
@@ -2108,7 +2075,6 @@ fn is_valid_at_mention(name : String) -> Bool {
 }
 
 ///|
-#export_name("nornPageEndJson")
 pub fn norn_page_end_json(
   program_json : String,
   app_names_json : String,
@@ -2302,7 +2268,6 @@ pub fn norn_page_end_json(
 }
 
 ///|
-#export_name("delegationRefusalStr")
 pub fn delegation_refusal_str(
   conditions_count : Int,
   to : String,
@@ -2321,7 +2286,6 @@ pub fn delegation_refusal_str(
 }
 
 ///|
-#export_name("compactNornSeenEventsJson")
 pub fn compact_norn_seen_events_json(
   seen_events_json : String,
   now_ms : Double,
@@ -2397,7 +2361,6 @@ fn scope_matches_prefix(child_norm : String, parent_norm : String) -> Bool {
 }
 
 ///|
-#export_name("nornStepPlanBranchesJson")
 pub fn norn_step_plan_branches_json(payload_json : String) -> String {
   let root = match parse_json_opt(payload_json) {
     Some(Object(m)) => m
@@ -2534,7 +2497,6 @@ pub fn norn_step_plan_branches_json(payload_json : String) -> String {
 }
 
 ///|
-#export_name("nornStepExtractV2CarryoverJson")
 pub fn norn_step_extract_v2_carryover_json(entries_json : String) -> String {
   let entries = match parse_json_opt(entries_json) {
     Some(Object(m)) => m
@@ -2576,7 +2538,6 @@ pub fn norn_step_extract_v2_carryover_json(entries_json : String) -> String {
 }
 
 ///|
-#export_name("nornStepAbandonedReason")
 pub fn norn_step_abandoned_reason(
   is_app : Bool,
   verb : String,
@@ -2602,7 +2563,6 @@ pub fn norn_step_abandoned_reason(
 }
 
 ///|
-#export_name("isNornStreamJson")
 pub fn is_norn_stream_json(value_json : String) -> Bool {
   match parse_json_opt(value_json) {
     Some(Object(m)) =>
@@ -2628,7 +2588,6 @@ fn stream_string_val(val : Json?) -> String? {
 }
 
 ///|
-#export_name("matchesEventsStreamJson")
 pub fn matches_events_stream_json(
   stream_json : String,
   app : String,
@@ -2693,7 +2652,6 @@ pub fn matches_events_stream_json(
 }
 
 ///|
-#export_name("matchesGithubStreamJson")
 pub fn matches_github_stream_json(
   stream_json : String,
   kind : String,
@@ -2712,7 +2670,6 @@ pub fn matches_github_stream_json(
 }
 
 ///|
-#export_name("matchesAppStreamJson")
 pub fn matches_app_stream_json(
   stream_json : String,
   provider : String,

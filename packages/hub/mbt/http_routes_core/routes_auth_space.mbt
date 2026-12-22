@@ -56,7 +56,6 @@ fn is_github_transient_api_reason(s : String) -> Bool {
 }
 
 ///|
-#export_name("buildRootHealthPayload")
 pub fn build_root_health_payload(
   version_id_raw : String,
   tag_raw : String,
@@ -85,7 +84,6 @@ pub fn build_root_health_payload(
 }
 
 ///|
-#export_name("buildCliLoginRedirectUrl")
 pub fn build_cli_login_redirect_url(
   app_origin : String,
   redirect_uri : String,
@@ -107,7 +105,6 @@ pub fn build_cli_login_redirect_url(
 }
 
 ///|
-#export_name("validateLoginEmailRequest")
 pub fn validate_login_email_request(body_json : String) -> RoutePlan {
   let email = match parse_json_obj(body_json) {
     Some(obj) => j_get_trimmed(obj, "email")
@@ -122,7 +119,6 @@ pub fn validate_login_email_request(body_json : String) -> RoutePlan {
 }
 
 ///|
-#export_name("classifyBetterAuthRouteError")
 pub fn classify_better_auth_route_error(
   kind : String,
   status : Int,
@@ -215,7 +211,6 @@ pub fn classify_better_auth_route_error(
 }
 
 ///|
-#export_name("formatRequestLocation")
 pub fn format_request_location(city : String, country : String) -> String {
   if city.length() > 0 && country.length() > 0 {
     city + ", " + country
@@ -227,7 +222,6 @@ pub fn format_request_location(city : String, country : String) -> String {
 }
 
 ///|
-#export_name("validateLaunchPreviewRequest")
 pub fn validate_launch_preview_request(body_json : String) -> RoutePlan {
   let raw = match parse_json_obj(body_json) {
     Some(o) => o
@@ -267,7 +261,6 @@ pub fn validate_launch_preview_request(body_json : String) -> RoutePlan {
 }
 
 ///|
-#export_name("validateMachineDaemonCredRequest")
 pub fn validate_machine_daemon_cred_request(
   body_json : String,
   owner_id : String,
@@ -300,7 +293,6 @@ pub fn validate_machine_daemon_cred_request(
 }
 
 ///|
-#export_name("normalizeEnrolledDaemonJson")
 pub fn normalize_enrolled_daemon_json(daemon_json : String) -> RoutePlan {
   let obj = match parse_json_obj(daemon_json) {
     Some(o) => o
@@ -319,7 +311,6 @@ pub fn normalize_enrolled_daemon_json(daemon_json : String) -> RoutePlan {
 }
 
 ///|
-#export_name("validateMachineDaemonMigrationFence")
 pub fn validate_machine_daemon_migration_fence(body_json : String) -> RoutePlan {
   let raw = match parse_json_obj(body_json) {
     Some(o) => o
@@ -377,7 +368,6 @@ pub fn validate_machine_daemon_migration_fence(body_json : String) -> RoutePlan 
 }
 
 ///|
-#export_name("parseMachineDaemonRepoBody")
 pub fn parse_machine_daemon_repo_body(body_json : String) -> String {
   let obj = parse_json_obj(body_json).unwrap_or(Map([]))
   let out : Map[String, Json] = Map([])
@@ -393,7 +383,6 @@ pub fn parse_machine_daemon_repo_body(body_json : String) -> String {
 }
 
 ///|
-#export_name("planGithubRepoTokenRequest")
 pub fn plan_github_repo_token_request(
   channel_id : String,
   has_target : Bool,
@@ -420,7 +409,6 @@ pub fn plan_github_repo_token_request(
 }
 
 ///|
-#export_name("classifyGithubMintError")
 pub fn classify_github_mint_error(reason : String) -> RoutePlan {
   let valid_code = is_github_reason_code(reason)
   if !valid_code || is_github_transient_api_reason(reason) {
@@ -435,7 +423,6 @@ pub fn classify_github_mint_error(reason : String) -> RoutePlan {
 }
 
 ///|
-#export_name("validateRunCheckoutRequest")
 pub fn validate_run_checkout_request(
   channel_id : String,
   run_id : String,
@@ -457,7 +444,6 @@ pub fn validate_run_checkout_request(
 }
 
 ///|
-#export_name("checkRunCheckoutBinding")
 pub fn check_run_checkout_binding(
   run_json : String,
   channel_id : String,
@@ -480,7 +466,6 @@ pub fn check_run_checkout_binding(
 }
 
 ///|
-#export_name("planDaemonControlPoll")
 pub fn plan_daemon_control_poll(
   wait_ms_raw : String,
   wait_mode_raw : String,
@@ -502,7 +487,6 @@ pub fn plan_daemon_control_poll(
 }
 
 ///|
-#export_name("validateDaemonLeaseRenew")
 pub fn validate_daemon_lease_renew(body_json : String) -> RoutePlan {
   let body = parse_json_obj(body_json).unwrap_or(Map([]))
   let request_id = j_get_trimmed(body, "requestId")
@@ -523,7 +507,6 @@ pub fn validate_daemon_lease_renew(body_json : String) -> RoutePlan {
 }
 
 ///|
-#export_name("planDaemonControlResultPost")
 pub fn plan_daemon_control_result_post(
   body_json : String,
   completed_json : String,

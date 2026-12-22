@@ -148,13 +148,11 @@ fn compress_schedule(state : FixedArray[UInt], w : FixedArray[UInt]) -> Unit {
 }
 
 ///|
-#export_name("sha256InitialState")
 pub fn sha256_initial_state() -> String {
   sha256_initial_hex
 }
 
 ///|
-#export_name("sha256New")
 pub fn sha256_new() -> Sha256State {
   let words = FixedArray::make(8, 0U)
   for i = 0; i < 8; i = i + 1 {
@@ -170,7 +168,6 @@ pub fn sha256_new() -> Sha256State {
 }
 
 ///|
-#export_name("sha256Resume")
 pub fn sha256_resume(state_hex : String, processed_bytes : Double) -> Sha256State? {
   if !is_lowercase_sha256(state_hex) ||
     !is_safe_int(processed_bytes) ||
@@ -192,13 +189,11 @@ pub fn sha256_resume(state_hex : String, processed_bytes : Double) -> Sha256Stat
 }
 
 ///|
-#export_name("sha256BytesCount")
 pub fn sha256_bytes_count(ctx : Sha256State) -> Double {
   ctx.processed + ctx.pending.to_double()
 }
 
 ///|
-#export_name("sha256Update")
 pub fn sha256_update(ctx : Sha256State, data : Bytes) -> Unit {
   let len = data.length()
   let mut offset = 0
@@ -232,7 +227,6 @@ pub fn sha256_update(ctx : Sha256State, data : Bytes) -> Unit {
 }
 
 ///|
-#export_name("sha256Save")
 pub fn sha256_save(ctx : Sha256State) -> String? {
   if ctx.pending != 0 {
     return None
@@ -275,13 +269,11 @@ fn sha256_finish_words(ctx : Sha256State) -> FixedArray[UInt] {
 }
 
 ///|
-#export_name("sha256DigestHex")
 pub fn sha256_digest_hex(ctx : Sha256State) -> String {
   words_to_hex(sha256_finish_words(ctx))
 }
 
 ///|
-#export_name("sha256DigestBytes")
 pub fn sha256_digest_bytes(ctx : Sha256State) -> Bytes {
   let words = sha256_finish_words(ctx)
   let out = FixedArray::make(32, b'\x00')
@@ -297,7 +289,6 @@ pub fn sha256_digest_bytes(ctx : Sha256State) -> Bytes {
 }
 
 ///|
-#export_name("verifyMultipartSha256Chain")
 pub fn verify_multipart_sha256_chain(
   part_count : Double,
   expected_digest : String,

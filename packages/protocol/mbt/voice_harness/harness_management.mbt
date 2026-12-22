@@ -82,7 +82,6 @@ fn is_harness_login_action_str(s : String) -> Bool {
 }
 
 ///|
-#export_name("harnessItemObservedAtCore")
 pub fn harness_item_observed_at_core(
   captured_at : String,
   observed_at : String?,
@@ -466,7 +465,6 @@ fn parse_harness_inventory_from_json(
 }
 
 ///|
-#export_name("parseHarnessInventoryJson")
 pub fn parse_harness_inventory_json(
   raw : String,
   shielded_surrogates : Bool,
@@ -478,7 +476,6 @@ pub fn parse_harness_inventory_json(
 }
 
 ///|
-#export_name("validHarnessLoginCode")
 pub fn valid_harness_login_code(value : String) -> Bool {
   trim_js(value).length() > 0 &&
   value.length() <= login_code_max &&
@@ -486,7 +483,6 @@ pub fn valid_harness_login_code(value : String) -> Bool {
 }
 
 ///|
-#export_name("parseHarnessActionRequestJson")
 pub fn parse_harness_action_request_json(raw : String) -> MbtJsonParseResult {
   let root = match parse_sentinel_root(raw) {
     Some(v) => v
@@ -656,7 +652,6 @@ fn parse_login_progress_json(
 }
 
 ///|
-#export_name("harnessOutputTail")
 pub fn harness_output_tail(value : String) -> String {
   let cleaned = replace_control_characters(value, "", true)
   if cleaned.length() > output_tail_max {
@@ -667,7 +662,6 @@ pub fn harness_output_tail(value : String) -> String {
 }
 
 ///|
-#export_name("parseHarnessActionResultJson")
 pub fn parse_harness_action_result_json(
   raw : String,
   issued_preset_id : String,
@@ -807,7 +801,6 @@ pub fn parse_harness_action_result_json(
 }
 
 ///|
-#export_name("harnessActionAvailableCore")
 pub fn harness_action_available_core(
   has_install : Bool,
   has_update : Bool,
@@ -892,7 +885,6 @@ fn parse_version_segments(raw : String) -> Array[Double]? {
 }
 
 ///|
-#export_name("compareHarnessVersions")
 pub fn compare_harness_versions(left : String, right : String) -> Int? {
   let a = match parse_version_segments(left) {
     Some(v) => v
@@ -917,7 +909,6 @@ pub fn compare_harness_versions(left : String, right : String) -> Int? {
 }
 
 ///|
-#export_name("harnessTooOldCore")
 pub fn harness_too_old_core(
   min_program : String,
   min_version : String,
@@ -933,7 +924,6 @@ pub fn harness_too_old_core(
 }
 
 ///|
-#export_name("harnessDisplayVersion")
 pub fn harness_display_version(version : String) -> String {
   let len = version.length()
   let mut i = len
@@ -949,7 +939,6 @@ pub fn harness_display_version(version : String) -> String {
 }
 
 ///|
-#export_name("harnessTooOldSentenceCore")
 pub fn harness_too_old_sentence_core(
   program : String,
   version : String,
@@ -981,7 +970,6 @@ fn arg_needs_quoting(arg : String) -> Bool {
 }
 
 ///|
-#export_name("harnessCommandLabelCore")
 pub fn harness_command_label_core(
   command : String,
   args : FixedArray[String],
@@ -1000,7 +988,6 @@ pub fn harness_command_label_core(
 }
 
 ///|
-#export_name("harnessCommandLineCore")
 pub fn harness_command_line_core(
   command : String,
   args : FixedArray[String],

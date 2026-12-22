@@ -171,7 +171,6 @@ fn is_valid_opaque_tail(s : String, pos : Int) -> Bool {
 }
 
 ///|
-#export_name("wcIsWaitingOnViewer")
 pub fn wc_is_waiting_on_viewer(
   verb : String,
   waiting_kind : String,
@@ -188,7 +187,6 @@ pub fn wc_is_waiting_on_viewer(
 }
 
 ///|
-#export_name("wcFormatAction")
 pub fn wc_format_action(
   verb : String,
   object_text : String,
@@ -224,7 +222,6 @@ pub fn wc_format_action(
 }
 
 ///|
-#export_name("wcIsOpaqueActorId")
 pub fn wc_is_opaque_actor_id(value : String) -> Bool {
   let trimmed = strip_leading_at_and_trim(value)
   if trimmed.length() == 0 {
@@ -262,7 +259,6 @@ pub fn wc_is_opaque_actor_id(value : String) -> Bool {
 }
 
 ///|
-#export_name("wcCleanActorName")
 pub fn wc_clean_actor_name(value : String) -> String? {
   let cleaned = strip_leading_at_and_trim(value)
   if cleaned.length() > 0 && !wc_is_opaque_actor_id(cleaned) {
@@ -273,7 +269,6 @@ pub fn wc_clean_actor_name(value : String) -> String? {
 }
 
 ///|
-#export_name("wcResolveActorDisplayName")
 pub fn wc_resolve_actor_display_name(
   resolved_name : String,
   actor_name : String,
@@ -323,7 +318,6 @@ fn preferred_working_cursor_slot(actor_key : String, actor_name : String) -> Int
 }
 
 ///|
-#export_name("wcResolveCursorColor")
 pub fn wc_resolve_cursor_color(
   actor_key : String,
   actor_name : String,
@@ -332,7 +326,6 @@ pub fn wc_resolve_cursor_color(
 }
 
 ///|
-#export_name("wcAssignCursorColors")
 pub fn wc_assign_cursor_colors(
   records : FixedArray[MbtCursorColorInput],
 ) -> FixedArray[MbtCursorColorEntry] {
@@ -634,7 +627,6 @@ fn skip_markdown_link_dest_backward(
 }
 
 ///|
-#export_name("wcMapRawRangeToRendered")
 pub fn wc_map_raw_range_to_rendered(
   raw_text : String,
   rendered_text : String,
@@ -794,7 +786,6 @@ pub fn wc_map_raw_range_to_rendered(
 }
 
 ///|
-#export_name("wcFormatElapsed")
 pub fn wc_format_elapsed(since : Double, now : Double) -> String {
   let diff_sec = ((now - since) / 1000.0).floor().to_int()
   let total_seconds = if diff_sec > 0 { diff_sec } else { 0 }
@@ -820,7 +811,6 @@ pub fn wc_format_elapsed(since : Double, now : Double) -> String {
 }
 
 ///|
-#export_name("wcResolveRecentOffscreenActor")
 pub fn wc_resolve_recent_offscreen_actor(
   input : MbtOffscreenActorInput,
 ) -> MbtResolvedOffscreenActor? {
@@ -933,7 +923,6 @@ priv struct MutableLayoutEntry {
 }
 
 ///|
-#export_name("wcLayoutOffscreenCursorOffsets")
 pub fn wc_layout_offscreen_cursor_offsets(
   entries : FixedArray[MbtLayoutCursorEntry],
   available_width : Double,
@@ -1002,7 +991,6 @@ pub fn wc_layout_offscreen_cursor_offsets(
 }
 
 ///|
-#export_name("wcSortOffscreenItems")
 pub fn wc_sort_offscreen_items(
   items : FixedArray[MbtOffscreenSortEntry],
 ) -> FixedArray[Int] {
@@ -1031,7 +1019,6 @@ pub fn wc_sort_offscreen_items(
 }
 
 ///|
-#export_name("wcReconcileEvictions")
 pub fn wc_reconcile_evictions(
   current_evicted : FixedArray[String],
   has_prev_ids : Bool,

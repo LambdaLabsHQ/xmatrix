@@ -109,7 +109,6 @@ fn has_release_tag_ref(s : String) -> Bool {
 }
 
 ///|
-#export_name("commitGroupShaForWorkflowRun")
 pub fn commit_group_sha_for_workflow_run(
   headSha : String?,
   headBranch : String?,
@@ -161,7 +160,6 @@ pub fn commit_group_sha_for_workflow_run(
 }
 
 ///|
-#export_name("githubSubscriptionBlockToken")
 pub fn github_subscription_block_token(messageId : String?) -> String? {
   match messageId {
     None => None
@@ -173,7 +171,6 @@ pub fn github_subscription_block_token(messageId : String?) -> String? {
 }
 
 ///|
-#export_name("githubSubscriptionBlockMessageId")
 pub fn github_subscription_block_message_id(
   stored : FixedArray[String],
 ) -> String? {
@@ -190,7 +187,6 @@ pub fn github_subscription_block_message_id(
 }
 
 ///|
-#export_name("workflowRunConclusionStatus")
 pub fn workflow_run_conclusion_status(conclusion : String) -> String {
   let norm = trim_js(conclusion).to_lower()
   if norm == "success" || norm == "skipped" || norm == "neutral" {
@@ -373,7 +369,6 @@ fn pending_array_to_json(items : Array[Map[String, Json]]) -> Json {
 }
 
 ///|
-#export_name("preparePrStatusTransition")
 pub fn prepare_pr_status_transition(
   priorJson : String?,
   updateJson : String,
@@ -724,7 +719,6 @@ pub fn prepare_pr_status_transition(
 }
 
 ///|
-#export_name("finalizePrStatusTransition")
 pub fn finalize_pr_status_transition(
   draftFactJson : String,
   nextState : String,
@@ -836,7 +830,6 @@ fn upsert_workflow_run_json(
 }
 
 ///|
-#export_name("prepareWorkflowRunGroupTransition")
 pub fn prepare_workflow_run_group_transition(
   priorJson : String?,
   updateJson : String,
@@ -946,7 +939,6 @@ pub fn prepare_workflow_run_group_transition(
 }
 
 ///|
-#export_name("finalizeWorkflowRunGroupTransition")
 pub fn finalize_workflow_run_group_transition(
   draftFactJson : String,
   groupState : String,

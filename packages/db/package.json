@@ -8,16 +8,16 @@
   "types": "./src/index.ts",
   "imports": {
     "#mbt/control_models": {
-      "types": "./src/generated/control_models.d.ts",
-      "default": "./src/generated/control_models.js"
+      "types": "./src/generated/db_bundle.d.ts",
+      "default": "./src/generated/db_bundle.js"
     },
     "#mbt/db_core": {
-      "types": "./src/generated/db_core.d.ts",
-      "default": "./src/generated/db_core.js"
+      "types": "./src/generated/db_bundle.d.ts",
+      "default": "./src/generated/db_bundle.js"
     },
     "#mbt/page_message_control": {
-      "types": "./src/generated/page_message_control.d.ts",
-      "default": "./src/generated/page_message_control.js"
+      "types": "./src/generated/db_bundle.d.ts",
+      "default": "./src/generated/db_bundle.js"
     }
   },
   "scripts": {

@@ -80,7 +80,6 @@ fn pdh_is_safe_url_scheme(scheme : String) -> Bool {
 }
 
 ///|
-#export_name("pdhAttachmentPlaceFromSrc")
 pub fn pdh_attachment_place_from_src(
   src : String,
   media_hash : String?,
@@ -99,7 +98,6 @@ pub fn pdh_attachment_place_from_src(
 }
 
 ///|
-#export_name("pdhMessageUrlTransform")
 pub fn pdh_message_url_transform(
   url : String,
   is_media_hash : Bool,
@@ -217,7 +215,6 @@ fn pdh_is_attachment_picture_row_obj(
 }
 
 ///|
-#export_name("pdhIsAttachmentPictureRowJson")
 pub fn pdh_is_attachment_picture_row_json(
   node_json : String,
   media_hashes_json : String,
@@ -743,7 +740,6 @@ fn pdh_convert_block_nodes(
 }
 
 ///|
-#export_name("pdhPageJsonToHastJson")
 pub fn pdh_page_json_to_hast_json(
   doc_json : String,
   allow_pending_streaming_link : Bool,

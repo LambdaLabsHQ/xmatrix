@@ -74,13 +74,11 @@ fn is_condition_break_char(c : Int) -> Bool {
 }
 
 ///|
-#export_name("hasReuseSugarSuffix")
 pub fn has_reuse_sugar_suffix(text : String) -> Bool {
   text.has_suffix("?")
 }
 
 ///|
-#export_name("launchReusePolicy")
 pub fn launch_reuse_policy(reuse : String) -> String? {
   if reuse == "idle" || reuse == "any" {
     Some(reuse)
@@ -108,7 +106,6 @@ fn is_machine_uuid(s : String) -> Bool {
 }
 
 ///|
-#export_name("machineLaunchTagValue")
 pub fn machine_launch_tag_value(machine_id : String) -> String {
   if machine_id.has_prefix("machine:") {
     let value = slice_str(machine_id, 8, machine_id.length())
@@ -120,7 +117,6 @@ pub fn machine_launch_tag_value(machine_id : String) -> String {
 }
 
 ///|
-#export_name("machineMentionValue")
 pub fn machine_mention_value(machine_id : String, machine_name : String) -> String {
   let name = trim_js(machine_name)
   if name.length() == 0 ||
@@ -135,7 +131,6 @@ pub fn machine_mention_value(machine_id : String, machine_name : String) -> Stri
 }
 
 ///|
-#export_name("machineTagSelects")
 pub fn machine_tag_selects(
   tag : String,
   machine_id : String,
@@ -153,7 +148,6 @@ pub fn machine_tag_selects(
 }
 
 ///|
-#export_name("quoteConditionValue")
 pub fn quote_condition_value(value : String) -> String {
   let len = value.length()
   let mut needs_quote = false
@@ -181,7 +175,6 @@ pub fn quote_condition_value(value : String) -> String {
 }
 
 ///|
-#export_name("decodeConditionValue")
 pub fn decode_condition_value(source : String) -> String {
   let len = source.length()
   if len >= 2 && source.code_unit_at(0).to_int() == 0x22 {
@@ -412,7 +405,6 @@ fn is_condition_field_name(s : String) -> Bool {
 }
 
 ///|
-#export_name("isConditionSummonText")
 pub fn is_condition_summon_text(text : String) -> Bool {
   let len = text.length()
   if len < 3 || !is_at_sign(text.code_unit_at(0).to_int()) {
@@ -436,7 +428,6 @@ pub fn is_condition_summon_text(text : String) -> Bool {
 }
 
 ///|
-#export_name("autoLaunchSummonPrefixLen")
 pub fn auto_launch_summon_prefix_len(text : String) -> Int {
   let len = text.length()
   if len < 5 || !is_at_sign(text.code_unit_at(0).to_int()) {
@@ -453,7 +444,6 @@ pub fn auto_launch_summon_prefix_len(text : String) -> Int {
 }
 
 ///|
-#export_name("checkTrailingConditionError")
 pub fn check_trailing_condition_error(slice : String) -> String? {
   let len = slice.length()
   let mut pos = 0
@@ -641,7 +631,6 @@ fn validate_tags_map(
 }
 
 ///|
-#export_name("validateAutoLaunchTagsJson")
 pub fn validate_auto_launch_tags_json(
   tags_json : String,
   has_resolved_harness : Bool,
@@ -675,7 +664,6 @@ pub fn validate_auto_launch_tags_json(
 }
 
 ///|
-#export_name("parseAutoLaunchTagsJson")
 pub fn parse_auto_launch_tags_json(
   raw_envelope : String,
   has_resolved_harness : Bool,
@@ -728,7 +716,6 @@ pub fn parse_auto_launch_tags_json(
 }
 
 ///|
-#export_name("assignConditionFieldJson")
 pub fn assign_condition_field_json(
   raw_key : String,
   raw_value : String,
@@ -820,7 +807,6 @@ pub fn assign_condition_field_json(
 }
 
 ///|
-#export_name("formatAutoLaunchMentionJson")
 pub fn format_auto_launch_mention_json(
   tags_json : String,
   direct_harness_id : String,
@@ -874,7 +860,6 @@ pub fn format_auto_launch_mention_json(
 }
 
 ///|
-#export_name("formatHandoffMentionJson")
 pub fn format_handoff_mention_json(
   source_address : String,
   tags_json : String,

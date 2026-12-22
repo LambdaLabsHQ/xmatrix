@@ -75,7 +75,6 @@ fn is_valid_wf_entry_status(s : String) -> Bool {
 }
 
 ///|
-#export_name("githubPullRequestBlockMessageId")
 pub fn github_pull_request_block_message_id(
   repository : String,
   number : Double,
@@ -89,7 +88,6 @@ pub fn github_pull_request_block_message_id(
 }
 
 ///|
-#export_name("githubPullRequestStatusLabel")
 pub fn github_pull_request_status_label(
   state : String,
   reviewState : String?,
@@ -153,7 +151,6 @@ fn format_pending_review_bullet(item : MbtGitHubPullRequestPendingReview) -> Str
 }
 
 ///|
-#export_name("formatGitHubPullRequestStatusBody")
 pub fn format_github_pull_request_status_body(
   fact : MbtGitHubPullRequestStatusFact,
 ) -> String {
@@ -401,7 +398,6 @@ fn parse_pr_pending_reviews_json(raw : Json?) -> Array[Json] {
 }
 
 ///|
-#export_name("githubPullRequestFactOfJson")
 pub fn github_pull_request_fact_of_json(metadataJson : String) -> String? {
   let root = match parse_wrapped_json(metadataJson) {
     Some(v) =>
@@ -576,7 +572,6 @@ pub fn github_pull_request_fact_of_json(metadataJson : String) -> String? {
 }
 
 ///|
-#export_name("normalizeGitHubWorkflowRunName")
 pub fn normalize_github_workflow_run_name(name : String) -> String {
   let trimmed = trim_js(name)
   let base = if trimmed.length() > 0 { trimmed } else { "Workflow run" }
@@ -610,7 +605,6 @@ pub fn normalize_github_workflow_run_name(name : String) -> String {
 }
 
 ///|
-#export_name("githubCommitRunBlockMessageId")
 pub fn github_commit_run_block_message_id(
   repository : String,
   commitSha : String,
@@ -625,7 +619,6 @@ pub fn github_commit_run_block_message_id(
 }
 
 ///|
-#export_name("githubStandaloneRunBlockMessageId")
 pub fn github_standalone_run_block_message_id(
   runId : Double,
   channelId : String,
@@ -638,7 +631,6 @@ pub fn github_standalone_run_block_message_id(
 }
 
 ///|
-#export_name("githubWorkflowRunGroupStateLabel")
 pub fn github_workflow_run_group_state_label(state : String) -> String {
   if state == "running" {
     "运行中"
@@ -673,7 +665,6 @@ fn workflow_run_failure_verdict_label(verdict : String?) -> String {
 }
 
 ///|
-#export_name("githubWorkflowRunEntryStatusLabel")
 pub fn github_workflow_run_entry_status_label(
   status : String,
   verdict : String?,
@@ -728,7 +719,6 @@ fn extract_run_ref_fields(m : Map[String, Json]) -> (String, Double?, String)? {
 }
 
 ///|
-#export_name("formatGitHubWorkflowRunFactJson")
 pub fn format_github_workflow_run_fact_json(factJson : String) -> String? {
   let fact = match parse_wrapped_json(factJson) {
     Some(v) =>
@@ -971,7 +961,6 @@ fn parse_wf_group_entry_json(value : Json) -> Json? {
 }
 
 ///|
-#export_name("githubWorkflowRunFactOfJson")
 pub fn github_workflow_run_fact_of_json(metadataJson : String) -> String? {
   let root = match parse_wrapped_json(metadataJson) {
     Some(v) =>
@@ -1203,7 +1192,6 @@ fn parse_legacy_run_link_from(
 }
 
 ///|
-#export_name("parseLegacyGitHubWorkflowRunBodyJson")
 pub fn parse_legacy_github_workflow_run_body_json(body : String) -> String? {
   let trimmed = trim_js(body)
   let lead = "Workflow run "

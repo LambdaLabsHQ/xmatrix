@@ -132,7 +132,6 @@ fn write_voice_block_meta(buf : StringBuilder, m : VoiceBlockMeta) -> Unit {
 }
 
 ///|
-#export_name("normalizeVoiceBlockMetadataJson")
 pub fn normalize_voice_block_metadata_json(raw : String) -> String? {
   let root = match parse_sentinel_root(raw) {
     Some(v) => v
@@ -174,7 +173,6 @@ fn has_voice_transcript_header(body : String) -> Bool {
 }
 
 ///|
-#export_name("isVoiceTranscriptBlockJson")
 pub fn is_voice_transcript_block_json(
   has_body : Bool,
   body : String,
@@ -262,7 +260,6 @@ fn parse_turn_line(line : String) -> (String, String)? {
 }
 
 ///|
-#export_name("parseVoiceTranscriptBlockJson")
 pub fn parse_voice_transcript_block_json(
   has_body : Bool,
   body : String,
@@ -348,7 +345,6 @@ pub fn parse_voice_transcript_block_json(
 }
 
 ///|
-#export_name("formatVoiceDuration")
 pub fn format_voice_duration(duration_ms : Double) -> String {
   let floored = if duration_ms.is_nan() || duration_ms <= 0.0 {
     0L
@@ -378,7 +374,6 @@ pub fn format_voice_duration(duration_ms : Double) -> String {
 }
 
 ///|
-#export_name("deriveVoiceBlockSummaryCore")
 pub fn derive_voice_block_summary_core(
   roles : FixedArray[String],
   texts : FixedArray[String],
@@ -441,7 +436,6 @@ pub fn derive_voice_block_summary_core(
 }
 
 ///|
-#export_name("decideVoiceBlockPlacementCore")
 pub fn decide_voice_block_placement_core(
   has_active : Bool,
   active_message_id : String,

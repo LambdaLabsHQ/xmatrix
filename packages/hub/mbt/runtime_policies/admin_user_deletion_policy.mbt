@@ -77,7 +77,6 @@ fn space_blocker(
 }
 
 ///|
-#export_name("buildAdminUserDeletionPreview")
 pub fn build_admin_user_deletion_preview(
   input : MbtDeletionPolicyInput,
 ) -> MbtDeletionPreview {
@@ -149,7 +148,6 @@ pub fn build_admin_user_deletion_preview(
 }
 
 ///|
-#export_name("adminUserDeletionBlockerFailure")
 pub fn admin_user_deletion_blocker_failure(
   kind : String,
   spaceId : String?,

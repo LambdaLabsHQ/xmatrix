@@ -5,7 +5,6 @@ const OPENAPI_MAX_OUTPUT_MBT : Int = 12000
 const OPENAPI_MAX_DEPTH_MBT : Int = 24
 
 ///|
-#export_name("isOpenApiSecretKey")
 pub fn is_openapi_secret_key(key : String) -> Bool {
   let lower = ascii_to_lower(key)
   str_contains(lower, "password") ||
@@ -64,7 +63,6 @@ fn validate_openapi_secrets_val(
 }
 
 ///|
-#export_name("validateOpenApiNoSecretsJson")
 pub fn validate_openapi_no_secrets_json(
   valueJson : String,
   message : String,
@@ -141,7 +139,6 @@ fn strip_openapi_secrets_val(
 }
 
 ///|
-#export_name("stripOpenApiSecretsJson")
 pub fn strip_openapi_secrets_json(
   valueJson : String,
   stripReviewDetails : Bool,
@@ -157,7 +154,6 @@ pub fn strip_openapi_secrets_json(
 }
 
 ///|
-#export_name("formatOpenApiOutputText")
 pub fn format_openapi_output_text(
   hasValue : Bool,
   cleanedJson : String,
@@ -181,7 +177,6 @@ pub fn format_openapi_output_text(
 }
 
 ///|
-#export_name("splitOpenApiSchemaSelector")
 pub fn split_openapi_schema_selector(selector : String?) -> FixedArray[String] {
   match selector {
     None => []
@@ -199,7 +194,6 @@ pub fn split_openapi_schema_selector(selector : String?) -> FixedArray[String] {
 }
 
 ///|
-#export_name("formatOpenApiOperationList")
 pub fn format_openapi_operation_list(
   header : String,
   lines : FixedArray[String],

@@ -1801,7 +1801,6 @@ fn truncate_trace_header_detail(value : String) -> String {
 }
 
 ///|
-#export_name("buildAgentTraceResult")
 pub fn build_agent_trace_result(
   events : FixedArray[MbtRawTraceEvent],
   has_trace_order : Bool,
@@ -2078,7 +2077,6 @@ pub fn build_agent_trace_result(
 }
 
 ///|
-#export_name("buildChannelMessageTraceStream")
 pub fn build_channel_message_trace_stream(
   messages : FixedArray[MbtChannelTraceMessage],
   target : MbtTraceTarget,
@@ -2138,7 +2136,6 @@ pub fn build_channel_message_trace_stream(
 }
 
 ///|
-#export_name("buildTraceStatusFallback")
 pub fn build_trace_status_fallback(
   status : String,
   activity : String,

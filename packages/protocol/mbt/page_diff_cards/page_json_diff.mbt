@@ -457,7 +457,6 @@ fn j_node_plain_text_walk(node : Json, include_deleted : Bool) -> String {
 }
 
 ///|
-#export_name("pageDiffNodePlainTextJsonMbt")
 pub fn page_diff_node_plain_text_json_mbt(
   node_json : String,
   include_deleted : Bool,
@@ -508,7 +507,6 @@ fn shared_bag_counts_internal(
 }
 
 ///|
-#export_name("diffKeyIndicesMbt")
 pub fn diff_key_indices_mbt(
   old_keys : FixedArray[String],
   new_keys : FixedArray[String],
@@ -529,7 +527,6 @@ pub fn diff_key_indices_mbt(
 }
 
 ///|
-#export_name("sharedWordsStatsJsonMbt")
 pub fn shared_words_stats_json_mbt(
   was_json : String,
   is_json : String,
@@ -586,7 +583,6 @@ pub fn shared_words_stats_json_mbt(
 }
 
 ///|
-#export_name("alignFromScoresMbt")
 pub fn align_from_scores_mbt(
   removed_len : Int,
   added_len : Int,
@@ -931,7 +927,6 @@ fn finalize_word_spans(
 }
 
 ///|
-#export_name("prepareWordMergeJsonMbt")
 pub fn prepare_word_merge_json_mbt(
   was_json : String,
   is_json : String,
@@ -1011,7 +1006,6 @@ pub fn prepare_word_merge_json_mbt(
 }
 
 ///|
-#export_name("finalizeWordMergeJsonMbt")
 pub fn finalize_word_merge_json_mbt(
   was_json : String,
   is_json : String,
@@ -1356,7 +1350,6 @@ fn j_title_of(node : Json) -> String {
 }
 
 ///|
-#export_name("extractDiffSectionsJsonMbt")
 pub fn extract_diff_sections_json_mbt(
   content_json : String,
 ) -> FixedArray[RawPageDocDiffSection] {
@@ -1688,7 +1681,6 @@ fn extract_list_entries_internal(
 }
 
 ///|
-#export_name("extractRichDiffRawJsonMbt")
 pub fn extract_rich_diff_raw_json_mbt(
   diff_doc_json : String,
   before_md : String,
@@ -2003,7 +1995,6 @@ pub fn extract_rich_diff_raw_json_mbt(
 }
 
 ///|
-#export_name("finishRichDiffReconcileJsonMbt")
 pub fn finish_rich_diff_reconcile_json_mbt(
   plan_json : String,
   allow_rewrite_pairing : Bool,

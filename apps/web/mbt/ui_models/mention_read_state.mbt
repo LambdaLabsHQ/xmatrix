@@ -1,5 +1,4 @@
 ///|
-#export_name("mentionChipLabel")
 pub fn mention_chip_label(
   text : String,
   target_label : String,
@@ -28,7 +27,6 @@ pub fn mention_chip_label(
 }
 
 ///|
-#export_name("mentionAgentSubjectId")
 pub fn mention_agent_subject_id(id : String) -> String {
   if str_starts_with(id, "agent:") {
     id
@@ -38,7 +36,6 @@ pub fn mention_agent_subject_id(id : String) -> String {
 }
 
 ///|
-#export_name("mentionStatusSubjectId")
 pub fn mention_status_subject_id(
   target_id : String,
   target_kind : String,
@@ -66,7 +63,6 @@ fn is_ordinal_boundary(c : Int) -> Bool {
 }
 
 ///|
-#export_name("mentionHasOrdinalSuffix")
 pub fn mention_has_ordinal_suffix(text : String) -> Bool {
   let len = text.length()
   for i = 0; i < len; i = i + 1 {
@@ -94,7 +90,6 @@ pub fn mention_has_ordinal_suffix(text : String) -> Bool {
 }
 
 ///|
-#export_name("mentionExtractWrittenLaunchToken")
 pub fn mention_extract_written_launch_token(
   source_mention : String?,
   instance_id : String,
@@ -148,7 +143,6 @@ fn is_positive_ordinal_token(token : String) -> Bool {
 }
 
 ///|
-#export_name("mentionDirectoryPartitionJson")
 pub fn mention_directory_partition_json(
   by_token_keys : FixedArray[String],
   all_tokens : FixedArray[String],
@@ -183,7 +177,6 @@ pub fn mention_directory_partition_json(
 }
 
 ///|
-#export_name("mentionSplitSegmentsPlanJson")
 pub fn mention_split_segments_plan_json(
   text_len : Int,
   matches_json : String,
@@ -232,7 +225,6 @@ pub fn mention_split_segments_plan_json(
 }
 
 ///|
-#export_name("mentionMergeInvocationTargetsJson")
 pub fn mention_merge_invocation_targets_json(input_json : String) -> String {
   let root = match parse_sentinel_root(input_json) {
     Some(v) => as_plain_obj(v).unwrap_or(Map([]))
@@ -312,7 +304,6 @@ pub fn mention_merge_invocation_targets_json(input_json : String) -> String {
 }
 
 ///|
-#export_name("mentionPlanComposerSpansJson")
 pub fn mention_plan_composer_spans_json(input_json : String) -> String {
   let root = match parse_sentinel_root(input_json) {
     Some(v) => as_plain_obj(v).unwrap_or(Map([]))

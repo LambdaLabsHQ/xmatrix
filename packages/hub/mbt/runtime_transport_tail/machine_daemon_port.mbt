@@ -53,7 +53,6 @@ pub(all) struct MachineExecutePlan {
 }
 
 ///|
-#export_name("planMachineExecuteRouteMbt")
 pub fn plan_machine_execute_route(
   message_type : String,
   capabilities : FixedArray[String],
@@ -192,7 +191,6 @@ pub fn plan_machine_execute_route(
 }
 
 ///|
-#export_name("claimLeaseMsMbt")
 pub fn claim_lease_ms(capabilities : FixedArray[String]) -> Int {
   if has_capability(capabilities, "machine_spawn_inline_auth_v1") {
     60000
@@ -204,7 +202,6 @@ pub fn claim_lease_ms(capabilities : FixedArray[String]) -> Int {
 }
 
 ///|
-#export_name("computeEffectiveClaimCommandTypesMbt")
 pub fn compute_effective_claim_command_types(
   command_types : FixedArray[String],
   capabilities : FixedArray[String],
@@ -246,7 +243,6 @@ pub fn compute_effective_claim_command_types(
 }
 
 ///|
-#export_name("redactAuditPayloadJson")
 pub fn redact_audit_payload_json(message_json : String) -> String {
   let obj = parse_json_obj(message_json).unwrap_or(Map([]))
   let out : Map[String, Json] = Map([])
@@ -259,7 +255,6 @@ pub fn redact_audit_payload_json(message_json : String) -> String {
 }
 
 ///|
-#export_name("routeIdentityKeyMbt")
 pub fn route_identity_key(
   owner_user_id : String,
   machine_id : String,
@@ -269,7 +264,6 @@ pub fn route_identity_key(
 }
 
 ///|
-#export_name("machineLeaseKeyMbt")
 pub fn machine_lease_key(
   owner_user_id : String,
   machine_id : String,
@@ -280,7 +274,6 @@ pub fn machine_lease_key(
 }
 
 ///|
-#export_name("extractProbeChangedHarnessesJson")
 pub fn extract_probe_changed_harnesses_json(
   result_json : String,
   now_iso : String,
@@ -326,7 +319,6 @@ fn is_valid_activation_phase(phase : String) -> Bool {
 }
 
 ///|
-#export_name("parseActivationReceiptJson")
 pub fn parse_activation_receipt_json(
   value_json : String,
   request_id : String,
@@ -433,7 +425,6 @@ fn is_valid_agent_status(s : String) -> Bool {
 }
 
 ///|
-#export_name("parseSerializedDaemonJson")
 pub fn parse_serialized_daemon_json(value_json : String) -> String {
   let obj = match parse_json_obj(value_json) {
     Some(m) => m
@@ -523,7 +514,6 @@ pub fn parse_serialized_daemon_json(value_json : String) -> String {
 }
 
 ///|
-#export_name("validateTerminalInstanceIdsJson")
 pub fn validate_terminal_instance_ids_json(result_json : String) -> String {
   let obj = parse_json_obj(result_json).unwrap_or(Map([]))
   match obj_get(obj, "terminalInstanceIds") {
@@ -550,7 +540,6 @@ pub fn validate_terminal_instance_ids_json(result_json : String) -> String {
 }
 
 ///|
-#export_name("planSnapshotChannelsJson")
 pub fn plan_snapshot_channels_json(
   result_json : String,
   active_channels : FixedArray[String],
@@ -599,7 +588,6 @@ pub fn plan_snapshot_channels_json(
 }
 
 ///|
-#export_name("planPostExecuteAckJson")
 pub fn plan_post_execute_ack_json(
   message_type : String,
   action : String,
@@ -664,7 +652,6 @@ pub fn plan_post_execute_ack_json(
 }
 
 ///|
-#export_name("buildMachineConnectCommandJson")
 pub fn build_machine_connect_command_json(
   command_id : String,
   action : String,
@@ -714,7 +701,6 @@ pub fn build_machine_connect_command_json(
 }
 
 ///|
-#export_name("buildMachineSessionCommandJson")
 pub fn build_machine_session_command_json(
   command_id : String,
   action : String,
@@ -810,7 +796,6 @@ pub fn build_machine_session_command_json(
 }
 
 ///|
-#export_name("planPositiveIntOrFallbackMbt")
 pub fn plan_positive_int_or_fallback(
   has_value : Bool,
   value : Double,
@@ -824,7 +809,6 @@ pub fn plan_positive_int_or_fallback(
 }
 
 ///|
-#export_name("buildSpawnLaunchUpdateJson")
 pub fn build_spawn_launch_update_json(
   launch_id : String,
   channel_id : String,
@@ -853,7 +837,6 @@ pub fn build_spawn_launch_update_json(
 }
 
 ///|
-#export_name("planRunLifecyclePostActionMbt")
 pub fn plan_run_lifecycle_post_action(
   terminal_recorded : Bool,
   has_channel_id : Bool,

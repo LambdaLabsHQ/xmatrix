@@ -32,7 +32,6 @@ pub(all) struct MbtHubHopResponseDecision {
 }
 
 ///|
-#export_name("planHubTransportAttempt")
 pub fn plan_hub_transport_attempt(
   input : MbtHubTransportAttemptInput,
 ) -> MbtHubTransportPlan {
@@ -88,7 +87,6 @@ pub fn plan_hub_transport_attempt(
 }
 
 ///|
-#export_name("decideHubRenewalOutcome")
 pub fn decide_hub_renewal_outcome(result : String) -> String {
   if result == "aborted" {
     "abort"
@@ -100,7 +98,6 @@ pub fn decide_hub_renewal_outcome(result : String) -> String {
 }
 
 ///|
-#export_name("decideHubHopError")
 pub fn decide_hub_hop_error(transport : String, aborted : Bool) -> String {
   if aborted || transport == "command" {
     "rethrow"
@@ -110,7 +107,6 @@ pub fn decide_hub_hop_error(transport : String, aborted : Bool) -> String {
 }
 
 ///|
-#export_name("decideHubHopResponse")
 pub fn decide_hub_hop_response(
   hop : String,
   status : Int,

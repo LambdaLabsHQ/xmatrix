@@ -503,7 +503,6 @@ let cached_route_index_by_pattern : Map[String, Int] = {
 }
 
 ///|
-#export_name("getXMatrixProxyRouteMeta")
 pub fn get_xmatrix_proxy_route_meta(pattern : String) -> MbtProxyRouteMeta? {
   match cached_route_index_by_pattern.get(pattern) {
     Some(idx) => {
@@ -834,7 +833,6 @@ fn eval_target_spec(
 }
 
 ///|
-#export_name("resolveXMatrixProxyTarget")
 pub fn resolve_xmatrix_proxy_target(
   route_id : Int,
   method_name : String,

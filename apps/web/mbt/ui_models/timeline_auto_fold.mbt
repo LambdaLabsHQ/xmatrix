@@ -1,11 +1,9 @@
 ///|
-#export_name("timelinePrFactKey")
 pub fn timeline_pr_fact_key(repository : String, number : Int) -> String {
   to_ascii_lower(repository) + "#" + number.to_string()
 }
 
 ///|
-#export_name("timelinePrReviewBadgeCopyJson")
 pub fn timeline_pr_review_badge_copy_json(
   badge_kind : String,
   pending_count : Int,
@@ -96,7 +94,6 @@ fn scan_commit_sha_in_text(text : String) -> String? {
 }
 
 ///|
-#export_name("timelineExtractCommitSha")
 pub fn timeline_extract_commit_sha(
   candidates : FixedArray[String],
   body : String,
@@ -303,7 +300,6 @@ fn scan_release_tag(text : String) -> String? {
 }
 
 ///|
-#export_name("timelineParsePrRefFromTextJson")
 pub fn timeline_parse_pr_ref_from_text_json(text : String) -> String? {
   let found = match scan_repo_hash_pr_ref(text) {
     Some(r) => Some(r)
@@ -335,7 +331,6 @@ fn verdict_is_failure(verdict : String) -> Bool {
 }
 
 ///|
-#export_name("timelineParseWorkflowPrEventJson")
 pub fn timeline_parse_workflow_pr_event_json(
   run_names : String,
   body : String,
@@ -443,7 +438,6 @@ pub fn timeline_parse_workflow_pr_event_json(
 }
 
 ///|
-#export_name("timelineFormatPrStatusLabel")
 pub fn timeline_format_pr_status_label(
   status : String,
   release_label : String?,
@@ -484,7 +478,6 @@ priv struct PrFoldAcc {
 }
 
 ///|
-#export_name("timelineFoldPlanJson")
 pub fn timeline_fold_plan_json(input_json : String) -> String {
   let root = match parse_sentinel_root(input_json) {
     Some(v) => as_plain_obj(v).unwrap_or(Map([]))

@@ -1,5 +1,4 @@
 ///|
-#export_name("parseSlackExportMbt")
 pub fn parse_slack_export_mbt(
   files : FixedArray[MbtWorkspaceImportRawFile],
   default_workspace_name : String,
@@ -310,7 +309,6 @@ pub fn parse_slack_export_mbt(
 }
 
 ///|
-#export_name("parseRaftExportMbt")
 pub fn parse_raft_export_mbt(
   files : FixedArray[MbtWorkspaceImportRawFile],
   default_workspace_name : String,
@@ -697,7 +695,6 @@ fn csv_cell_trimmed(row : Array[String], col : Int) -> String {
 }
 
 ///|
-#export_name("parseMulticaExportMbt")
 pub fn parse_multica_export_mbt(
   files : FixedArray[MbtWorkspaceImportRawFile],
   default_workspace_name : String,
