@@ -249,6 +249,8 @@ function makeTsFixtureRepo(t, extraBaseCompilerOptions = {}) {
     `${JSON.stringify({
       compilerOptions: {
         target: "ES2022",
+        lib: ["es2022"],
+        types: [],
         module: "ESNext",
         moduleResolution: "bundler",
         strict: true,
@@ -606,7 +608,7 @@ test("runIncrementalTypecheck expands pure .d.ts barrels per imported symbol wit
   const useStarPath = path.join(srcDir, "use-star.ts");
   fs.writeFileSync(
     bridgePath,
-    'import type { Alpha } from "@xmatrix/protocol";\ndeclare global { interface Window { __alpha?: Alpha } }\nexport function readAlpha(): Alpha | undefined { return window.__alpha; }\n',
+    'import type { Alpha } from "@xmatrix/protocol";\ndeclare global { interface Window { __alpha?: Alpha } var window: Window; }\nexport function readAlpha(): Alpha | undefined { return window.__alpha; }\n',
   );
   fs.writeFileSync(useAPath, 'import type { Alpha } from "@xmatrix/protocol";\nexport const aVal: Alpha = { a: "ok" };\n');
   fs.writeFileSync(useBPath, 'import type { Beta } from "@xmatrix/protocol";\nexport const bVal: Beta = { b: 1 };\n');

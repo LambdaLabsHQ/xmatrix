@@ -723,8 +723,8 @@ test("documentViewFactory shares one socket, isolates outcomes, promotes tails, 
       exchangeSync(socket, server);
       await run({ socket, reconnect, ticket, server, tail, edit, events });
     } finally {
-      edit.destroy();
-      tail.destroy();
+      edit.destroy({ drainFlush: false });
+      tail.destroy({ drainFlush: false });
       server.destroy();
     }
   };
