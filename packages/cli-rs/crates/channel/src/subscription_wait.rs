@@ -378,7 +378,7 @@ where
             StructuredWaitOutcome::Pending => {}
         }
         for m in &messages {
-            if !m.sequence.is_some_and(|seq| seq > after) || !is_report(&target, channel_id, m) {
+            if m.sequence.is_none_or(|seq| seq <= after) || !is_report(&target, channel_id, m) {
                 continue;
             }
             if let Some(next) = handed_to(&target, &m.body) {
