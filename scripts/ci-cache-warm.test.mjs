@@ -37,6 +37,7 @@ test("cacheWarmTargets selects only the fast-tier cache scopes affected by a mai
     [["pnpm-lock.yaml"], ["node", "web", "hubTypecheck", "hubPackages", "hubFiles"]],
     [["scripts/ci-budget.mjs"], ["node"]],
     [["scripts/check-hub-db-write-ports.mjs"], ["node", "hubTypecheck"]],
+    [["scripts/generated/scripts_bundle.js"], ["node", "web", "hubTypecheck"]],
     [["packages/db/src/message-control.ts"], ["node", "hubTypecheck", "hubPackages", "hubFiles"]],
     [["scripts/run-auto-routing-repro.mjs"], ["node", "hubPackages", "hubFiles"]],
     [["packages/hub/test/support/platform-preload.mjs"], ["hubPackages", "hubFiles"]],

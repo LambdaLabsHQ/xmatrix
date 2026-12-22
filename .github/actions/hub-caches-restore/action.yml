@@ -104,8 +104,8 @@ runs:
       uses: actions/cache/restore@v6
       with:
         path: ~/.cache/xmatrix/hub-typecheck
-        key: hub-typecheck-cache-${{ runner.os }}-${{ hashFiles('tsconfig.base.json', 'packages/hub/tsconfig.json', 'packages/hub/package.json', 'pnpm-lock.yaml', 'scripts/check-hub-db-write-ports.mjs') }}-${{ github.sha }}
-        restore-keys: hub-typecheck-cache-${{ runner.os }}-${{ hashFiles('tsconfig.base.json', 'packages/hub/tsconfig.json', 'packages/hub/package.json', 'pnpm-lock.yaml', 'scripts/check-hub-db-write-ports.mjs') }}-
+        key: hub-typecheck-cache-${{ runner.os }}-${{ hashFiles('tsconfig.base.json', 'packages/hub/tsconfig.json', 'pnpm-lock.yaml', 'scripts/check-hub-db-write-ports.mjs', 'scripts/generated/scripts_bundle.js') }}-${{ github.sha }}
+        restore-keys: hub-typecheck-cache-${{ runner.os }}-${{ hashFiles('tsconfig.base.json', 'packages/hub/tsconfig.json', 'pnpm-lock.yaml', 'scripts/check-hub-db-write-ports.mjs', 'scripts/generated/scripts_bundle.js') }}-
         lookup-only: ${{ inputs.hub-typecheck-lookup-only == 'true' }}
     - name: Fingerprint restored Hub typecheck cache
       id: hub-typecheck-fingerprint
