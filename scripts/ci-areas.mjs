@@ -30,6 +30,8 @@ const rootSharedPaths = [
   "scripts/release-version-order.mjs",
   "scripts/release-version-order.test.mjs",
   "scripts/ci.mjs",
+  "scripts/mbt",
+  "scripts/generated",
   "scripts/ci-host-admission.mjs",
   "scripts/host-task-slots.mjs",
   ".oxlintrc.json",
@@ -227,7 +229,7 @@ export function affectedPartitions(changedFiles) {
   // and newly introduced languages; a changed-path suffix must not bypass it.
   const duplicates = files.length > 0;
   const nodeChecks =
-    files.some(file => /^(?:apps|packages)\/[^/]+\/(?:mbt|src\/generated)\//u.test(file)) ||
+    files.some(file => /^(?:(?:apps|packages)\/[^/]+\/(?:mbt|src\/generated)|scripts\/(?:mbt|generated))\//u.test(file)) ||
     githubWorkflow ||
     githubAction ||
     ciAggregate ||
