@@ -80,6 +80,7 @@ Leave unset to keep the feature off.
 | `PAGE_SESSION_BLOCK_SHARDS_SPACE_IDS` | secret | Comma-separated Space ids allowed to run Phase 3b-2 `RelayPageSession` per-block `Y.Doc` sharding when `PAGE_SESSION_BLOCK_SHARDS_ENABLED` is unset (delivered as an optional Worker secret from the `production` environment; requires `PAGE_BLOCKS` for the Space; absent keeps it off by default). |
 | `PUSH_CONFIG` | secret | JSON with the Hub's push identities, each optional: `vapid` (publicKey, privateKey, subject) for browsers, `apns` (keyP8, keyId, teamId, topic, and macTopic for the Mac app) for Apple devices, `fcm` (the Firebase service account key) for Android. Unset: nothing is pushed and notifications appear only while a client is open. |
 | `RELAY_AUTHORITY_OBSERVABILITY_AE` | binding | Analytics Engine dataset for authority and PostgreSQL timing. Unset: observation is off. |
+| `RELAY_CHANNEL_SWITCH_ALERT_MONITOR` | binding | Per-`(device, cache)` event-driven channel-switch latency regression monitor; aggregates slow bursts and `>=4x` relative slowdowns without periodic polling and verifies recovery once quiet. Unset: real-time Hub alerting is off. |
 | `RELAY_POSTGRES_SHARD_1` | binding | Hyperdrive binding to a second database shard. Unset: every Space is placed on the primary shard. |
 | `RELAY_POSTGRES_SHARD_1_ID` | var | Shard id served by RELAY_POSTGRES_SHARD_1; set with it in the deployment profile. |
 | `RELAY_POSTGRES_SHARD_2` | binding | Optional further database shard. |
@@ -158,6 +159,10 @@ Used only by the operators of the hosted xMatrix deployment. Leave unset.
 | --- | --- | --- |
 | `BILLING_GRANT_OPERATOR_TOKEN` | secret | Machine credential for ONLY the complimentary-Pro grant routes. |
 | `CONTROL_PLANE_OPERATOR_TOKEN` | secret | Machine credential for control-plane partition operator routes. |
+| `PERFORMANCE_ALERT_AUTHOR_USER_ID` | var | User id authoring real-time channel-switch regression alerts in PERFORMANCE_ALERT_CHANNEL_ID. |
+| `PERFORMANCE_ALERT_CHANNEL_ID` | var | Channel id receiving real-time channel-switch regression alerts when paired with PERFORMANCE_ALERT_AUTHOR_USER_ID. |
+| `PERFORMANCE_ALERT_MENTION` | var | Optional mention prefix (e.g. `@antigravity`) included when a channel-switch incident opens or escalates. |
+| `PERFORMANCE_ALERT_SPACE_ID` | var | Space id receiving `performance.channel_switch_alert` Norn events; unset keeps fleet alert Norn emission off. |
 | `XMATRIX_ADMIN_TOKEN` | secret | Legacy internal admin bearer. |
 
 ## Local and test deployments

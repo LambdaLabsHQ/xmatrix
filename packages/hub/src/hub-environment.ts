@@ -110,6 +110,7 @@ export const HUB_ENVIRONMENT = {
   RELAY_AUTHORITY_OBSERVABILITY_AE: { kind: "binding", scope: "feature", summary: "Analytics Engine dataset for authority and PostgreSQL timing. Unset: observation is off." },
   XMATRIX_USAGE_COST_AE: { kind: "binding", scope: "feature", summary: "Analytics Engine dataset metering operator-paid Jev, Composio and X calls per Space. Unset: metering is off." },
   RELAY_REQUEST_ALLOWANCE: { kind: "binding", scope: "feature", summary: "Exact request allowances, one Durable Object per counted key: bearer credential, anonymous client IP, Human socket sign-ins per user, and the always-refused Jev allowances (`POST /api/ai/jev/evaluate` per owning Human and Space, `POST /api/search/rerank` per Human). Unset: nothing is counted." },
+  RELAY_CHANNEL_SWITCH_ALERT_MONITOR: { kind: "binding", scope: "feature", summary: "Per-`(device, cache)` event-driven channel-switch latency regression monitor; aggregates slow bursts and `>=4x` relative slowdowns without periodic polling and verifies recovery once quiet. Unset: real-time Hub alerting is off." },
   RATE_LIMIT_ENFORCED: product("var", "Refuses over-limit request allowances (credential, anonymous, Human sign-in) with 429 and Retry-After only when \"true\"; otherwise they are only logged. Production pins true."),
   RELAY_AUTHORITY_OBSERVABILITY_ENABLED: product("var", "Writes authority observation only when \"true\"."),
   RELAY_AUTHORITY_OBSERVABILITY_SLOW_MS: tuning("Requests at or above this wall time are never sampled away."),
@@ -190,6 +191,10 @@ export const HUB_ENVIRONMENT = {
   XMATRIX_ADMIN_TOKEN: operator("secret", "Legacy internal admin bearer."),
   CONTROL_PLANE_OPERATOR_TOKEN: operator("secret", "Machine credential for control-plane partition operator routes."),
   BILLING_GRANT_OPERATOR_TOKEN: operator("secret", "Machine credential for ONLY the complimentary-Pro grant routes."),
+  PERFORMANCE_ALERT_SPACE_ID: operator("var", "Space id receiving `performance.channel_switch_alert` Norn events; unset keeps fleet alert Norn emission off."),
+  PERFORMANCE_ALERT_CHANNEL_ID: operator("var", "Channel id receiving real-time channel-switch regression alerts when paired with PERFORMANCE_ALERT_AUTHOR_USER_ID."),
+  PERFORMANCE_ALERT_AUTHOR_USER_ID: operator("var", "User id authoring real-time channel-switch regression alerts in PERFORMANCE_ALERT_CHANNEL_ID."),
+  PERFORMANCE_ALERT_MENTION: operator("var", "Optional mention prefix (e.g. `@antigravity`) included when a channel-switch incident opens or escalates."),
 
   // Local and test deployments.
   XMATRIX_MOCK_AUTH_TOKEN: test("secret", "Bearer token that signs in the mock user; never set in production."),

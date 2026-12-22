@@ -1,0 +1,181 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  CHANNEL_SWITCH_ESCALATION_COOLDOWN_MS,
+  CHANNEL_SWITCH_RECOVERY_EARLY_QUIET_MS,
+  CHANNEL_SWITCH_RECOVERY_QUIET_MS,
+  createChannelSwitchAlertState,
+  evaluateChannelSwitchAlertAlarm,
+  formatChannelSwitchAlertSummary,
+  recordChannelSwitchAlertSample,
+} from "../src/channel-switch-alert-policy.ts";
+import { dispatchChannelSwitchAlert } from "../src/channel-switch-alert-do.ts";
+
+const baseSample = (overrides = {}) => ({
+  nowMs: 1_000_000,
+  device: "desktop_app",
+  cache: "preload",
+  appVersion: "5.1.41-beta.14",
+  hubVersion: "0.6.0",
+  elapsedMs: 120,
+  waiting: false,
+  userHash: "u-1",
+  ...overrides,
+});
+
+test("single slow sample stays silent; stall burst opens once, coalesces duplicates, escalates on 2x worsening, and recovers", () => {
+  let state = createChannelSwitchAlertState("desktop_app", "preload");
+
+  // Single stray slow sample must not alert or arm polling alarms.
+  let step = recordChannelSwitchAlertSample(state, baseSample({ nowMs: 10_000, elapsedMs: 1_800 }));
+  assert.equal(step.alert, undefined);
+  assert.equal(step.nextAlarmAtMs, null);
+  state = step.state;
+
+  // Second slow sample still below burst threshold (3).
+  step = recordChannelSwitchAlertSample(state, baseSample({ nowMs: 20_000, elapsedMs: 1_600 }));
+  assert.equal(step.alert, undefined);
+  state = step.state;
+
+  // Third slow sample with worst >= 1500ms opens ONE aggregated incident and sets one-shot recovery alarm.
+  step = recordChannelSwitchAlertSample(state, baseSample({ nowMs: 30_000, elapsedMs: 2_100, userHash: "u-2" }));
+  assert.equal(step.alert?.kind, "opened");
+  assert.equal(step.alert?.reason, "stall_burst");
+  assert.equal(step.alert?.slowCount, 3);
+  assert.equal(step.alert?.worstMs, 2_100);
+  assert.equal(step.alert?.affectedUsers, 2);
+  assert.equal(step.nextAlarmAtMs, 30_000 + CHANNEL_SWITCH_RECOVERY_QUIET_MS);
+  state = step.state;
+
+  // Duplicate similar slow samples coalesce without re-alerting.
+  step = recordChannelSwitchAlertSample(state, baseSample({ nowMs: 60_000, elapsedMs: 2_400 }));
+  assert.equal(step.alert, undefined);
+  assert.equal(step.state.incident?.slowCount, 4);
+  state = step.state;
+
+  // 2x worsening inside 5-minute anti-flap guard is suppressed.
+  step = recordChannelSwitchAlertSample(state, baseSample({ nowMs: 120_000, elapsedMs: 5_000 }));
+  assert.equal(step.alert, undefined);
+  state = step.state;
+
+  // 2x worsening after cooldown emits ONE escalation to re-wake AI.
+  const escalateAt = 30_000 + CHANNEL_SWITCH_ESCALATION_COOLDOWN_MS + 1_000;
+  step = recordChannelSwitchAlertSample(state, baseSample({ nowMs: escalateAt, elapsedMs: 6_200 }));
+  assert.equal(step.alert?.kind, "worsened");
+  assert.equal(step.alert?.worstMs, 6_200);
+  assert.match(formatChannelSwitchAlertSummary(step.alert, "@codex"), /^@codex \[实时性能告警 · 持续恶化\]/u);
+  state = step.state;
+
+  // 5 consecutive fast samples after 10 minutes quiet verify recovery early and clear alarm.
+  const recoverStart = escalateAt + CHANNEL_SWITCH_RECOVERY_EARLY_QUIET_MS + 1_000;
+  for (let i = 0; i < 4; i += 1) {
+    step = recordChannelSwitchAlertSample(state, baseSample({ nowMs: recoverStart + i * 1_000, elapsedMs: 80 + i * 10 }));
+    assert.equal(step.alert, undefined);
+    state = step.state;
+  }
+  step = recordChannelSwitchAlertSample(state, baseSample({ nowMs: recoverStart + 5_000, elapsedMs: 90 }));
+  assert.equal(step.alert?.kind, "recovered");
+  assert.equal(step.alert?.recoveryVerified, true);
+  assert.equal(step.alert?.recoverySampleCount, 5);
+  assert.equal(step.nextAlarmAtMs, null);
+  assert.equal(step.state.incident, null);
+  assert.doesNotMatch(formatChannelSwitchAlertSummary(step.alert, "@codex"), /^@codex/u);
+});
+
+test("detects >=4x relative regression even on an already-slow path and reports quiet alarm recovery honestly", () => {
+  let state = createChannelSwitchAlertState("desktop_app", "miss");
+
+  // Seed an already-over-budget 220ms baseline (6 healthy samples under 1s).
+  for (let i = 0; i < 6; i += 1) {
+    const step = recordChannelSwitchAlertSample(state, baseSample({
+      device: "desktop_app",
+      cache: "miss",
+      nowMs: 1_000 + i * 1_000,
+      elapsedMs: 220,
+    }));
+    assert.equal(step.alert, undefined);
+    state = step.state;
+  }
+  assert.equal(state.baselineMedianMs, 220);
+
+  // Jump > 20 min later to a sudden 1,350ms median (>4x of 220ms and +1000ms delta) — 3 samples trigger relative_regression!
+  const jumpBase = 30 * 60_000;
+  let lastStep;
+  for (let i = 0; i < 3; i += 1) {
+    lastStep = recordChannelSwitchAlertSample(state, baseSample({
+      device: "desktop_app",
+      cache: "miss",
+      nowMs: jumpBase + i * 1_000,
+      elapsedMs: 1_350,
+    }));
+    state = lastStep.state;
+  }
+  assert.equal(lastStep.alert?.kind, "opened");
+  assert.equal(lastStep.alert?.reason, "relative_regression");
+  assert.equal(lastStep.alert?.baselineMedianMs, 220);
+  assert.match(formatChannelSwitchAlertSummary(lastStep.alert), /相对基线 ≥4× 退化/u);
+
+  // Quiet alarm after 30m with 0 fast samples closes incident with recoveryVerified=false (INSUFFICIENT SAMPLES).
+  const alarmStep = evaluateChannelSwitchAlertAlarm(state, jumpBase + 2_000 + CHANNEL_SWITCH_RECOVERY_QUIET_MS);
+  assert.equal(alarmStep.alert?.kind, "recovered");
+  assert.equal(alarmStep.alert?.recoveryVerified, false);
+  assert.equal(alarmStep.nextAlarmAtMs, null);
+  assert.match(formatChannelSwitchAlertSummary(alarmStep.alert), /INSUFFICIENT SAMPLES/u);
+});
+
+test("dispatchChannelSwitchAlert enforces space-scoped Norn emission and optional Channel posting", async () => {
+  const alert = {
+    kind: "opened",
+    eventId: "desktop_app:preload:100:opened:100",
+    incidentId: "desktop_app:preload:100",
+    device: "desktop_app",
+    cache: "preload",
+    reason: "stall_burst",
+    atMs: 100,
+    slowCount: 3,
+    worstMs: 2_500,
+    recentP50Ms: 1_800,
+    baselineMedianMs: 250,
+    affectedUsers: 1,
+    appVersions: ["5.1.41-beta.14"],
+    hubVersions: ["0.6.0"],
+    recoveryVerified: false,
+    recoverySampleCount: 0,
+    recoveryP50Ms: null,
+  };
+
+  const aePoints = [];
+  const events = [];
+  const messages = [];
+  const baseEnv = { DIAGNOSTICS_AE: { writeDataPoint: (pt) => aePoints.push(pt) } };
+  const deps = {
+    occurEvent: async (_env, input) => { events.push(input); return 1; },
+    appendMessage: async (_env, channelId, cmd) => { messages.push({ channelId, cmd }); return {}; },
+  };
+
+  // Without operator env vars, writes only Analytics Engine telemetry and never leaks across Spaces.
+  await dispatchChannelSwitchAlert(baseEnv, alert, deps);
+  assert.equal(aePoints.length, 1);
+  assert.equal(events.length, 0);
+  assert.equal(messages.length, 0);
+
+  // With operator space + alert channel configured, emits scoped Norn event and channel alert with mention.
+  await dispatchChannelSwitchAlert(
+    {
+      ...baseEnv,
+      PERFORMANCE_ALERT_SPACE_ID: "space-ops",
+      PERFORMANCE_ALERT_CHANNEL_ID: "ch-perf",
+      PERFORMANCE_ALERT_AUTHOR_USER_ID: "user-ops",
+      PERFORMANCE_ALERT_MENTION: "@codex",
+    },
+    alert,
+    deps,
+  );
+  assert.equal(aePoints.length, 2);
+  assert.equal(events.length, 1);
+  assert.equal(events[0].spaceId, "space-ops");
+  assert.equal(events[0].cloudEvent.kind, "performance.channel_switch_alert");
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0].channelId, "ch-perf");
+  assert.match(messages[0].cmd.body, /^@codex \[实时性能告警 · 新异常\]/u);
+});
