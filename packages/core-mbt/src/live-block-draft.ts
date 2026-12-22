@@ -26,13 +26,13 @@ import {
   live_insert_window_keydown_eligible,
   live_media_can_revoke_local_url,
   live_media_should_clear_editor_buffer,
-  position_base62_rank,
-  position_clamp_max_len,
-  position_mid_digit,
   tail_begin_read_mark,
   tail_claim_epoch,
   tail_is_contiguous,
   tail_next_drop_epoch,
+  position_base62_rank,
+  position_clamp_max_len,
+  position_mid_digit,
 } from "#mbt";
 import { bi64, i64, int, nat, num } from "./primitives.js";
 
@@ -187,6 +187,8 @@ export const positionClampMaxLen = (requested: number, hardMax: number): number 
   position_clamp_max_len(int(requested), Math.max(1, int(hardMax)));
 export const positionBase62Rank = (code: number): number => position_base62_rank(int(code));
 export const positionMidDigit = (a: number, b: number): number => position_mid_digit(int(a), int(b));
+
+
 
 const PARENT_KINDS = ["none", "target_parent", "target_self"] as const;
 const REPLY_INTENTS = ["edit_replace", "edit_append", "insert_under", "insert_after", "insert_default_under", "append"] as const;
