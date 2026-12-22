@@ -1,0 +1,208 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "xmatrix/hub_mbt/http_routes_core"
+
+// Values
+pub fn analyze_page_comment_create_anchor(String) -> String
+
+pub fn build_append_command_json(String) -> String
+
+pub fn build_append_commit_plan_json(String) -> String
+
+pub fn build_cli_login_redirect_url(String, String, String, String) -> String
+
+pub fn build_document_comment_payload(String, Int32, Bool, String, String, String, String, String) -> RoutePlan
+
+pub fn build_document_cursor_plan_json(String, String, String) -> String
+
+pub fn build_document_session_ticket_json(String) -> String
+
+pub fn build_inline_append_command_json(String) -> String
+
+pub fn build_inline_post_commit_plan_json(String) -> String
+
+pub fn build_page_awareness_json(String, Int32, String, String, String, String, String, String) -> String
+
+pub fn build_page_file_headers_json(String, String, String, Bool, String, String) -> String
+
+pub fn build_root_health_payload(String, String, String, String) -> String
+
+pub fn check_crystallize_audience_containment(Bool, Bool, String, String) -> RoutePlan
+
+pub fn check_page_media_holding(Bool, Bool, Bool, Bool) -> Bool
+
+pub fn check_run_checkout_binding(String, String, String, String) -> RoutePlan
+
+pub fn classify_better_auth_route_error(String, Int32, String, Bool, Bool, String, String) -> String
+
+pub fn classify_github_mint_error(String) -> RoutePlan
+
+pub fn collect_page_subtree_ids(String, String) -> FixedArray[String]
+
+pub fn etag_matches_if_none_match(Bool, String, String) -> Bool
+
+pub fn expand_settled_op_ids(FixedArray[String]) -> FixedArray[String]
+
+pub fn filter_sort_page_changes_revisions(String, Int32) -> String
+
+pub fn format_request_location(String, String) -> String
+
+pub fn merge_and_sort_document_comments_json(String, String) -> String
+
+pub fn merge_page_comment_anchor_json(String, String, Bool, Bool) -> String
+
+pub fn normalize_append_message_body(String, Bool) -> RoutePlan
+
+pub fn normalize_enrolled_daemon_json(String) -> RoutePlan
+
+pub fn parse_channels_list_query(String, String) -> RoutePlan
+
+pub fn parse_document_get_query(String) -> RoutePlan
+
+pub fn parse_machine_daemon_repo_body(String) -> String
+
+pub fn parse_memory_cursor_trail_limit(String) -> Int32
+
+pub fn parse_optional_inline_request_json(String, String) -> RoutePlan
+
+pub fn parse_page_error_payload(String, Int32) -> RoutePlan
+
+pub fn parse_placement_anchors_json(String, Bool) -> RoutePlan
+
+pub fn parse_positive_int_query(String) -> Int32
+
+pub fn parse_positive_revision_param(String) -> RoutePlan
+
+pub fn pick_history_attention_block(String, String, String) -> String
+
+pub fn plan_annotation_create(String, String) -> RoutePlan
+
+pub fn plan_channel_create_post_space(String, String, String) -> RoutePlan
+
+pub fn plan_channel_create_pre_space(String) -> RoutePlan
+
+pub fn plan_channel_history_query(String) -> RoutePlan
+
+pub fn plan_channel_patch(String) -> RoutePlan
+
+pub fn plan_channel_read_post_ack(String, String, String) -> String
+
+pub fn plan_collaborator_reconcile(String, Bool, String, String) -> RoutePlan
+
+pub fn plan_daemon_control_poll(String, String, String) -> String
+
+pub fn plan_daemon_control_result_post(String, String, Bool) -> String
+
+pub fn plan_document_comment_update_guards(String, String, Bool, String) -> RoutePlan
+
+pub fn plan_github_repo_token_request(String, Bool, String, String, Bool) -> RoutePlan
+
+pub fn plan_inline_command_options(Bool, Bool, String, Bool) -> RoutePlan
+
+pub fn plan_inline_message_precheck(Bool, Bool, Bool, Bool, String) -> RoutePlan
+
+pub fn plan_ordered_window_query(Bool, Int32, Int32, Bool, Bool) -> String
+
+pub fn plan_page_get_query(String, String) -> String
+
+pub fn plan_page_live_ticket_request(String, Bool, Bool, Bool, String) -> RoutePlan
+
+pub fn plan_page_patch_body(String) -> String
+
+pub fn plan_space_flow_subscription(String, Bool, Bool, String, String) -> RoutePlan
+
+pub fn resolve_attributed_agent_run(String, String, String, String, String) -> RoutePlan
+
+pub fn resolve_collaborator_request_id(String, String) -> String
+
+pub fn scope_crystallize_final_id(String, String, String) -> String
+
+pub fn select_edited_history_block_ids(String) -> FixedArray[String]
+
+pub fn shape_inline_crystallize_response(Bool, String, String, Bool, Bool, String, Double) -> String
+
+pub fn shape_inline_thread_update_response(String, String, String) -> RoutePlan
+
+pub fn shape_message_edit_content_json(String, String) -> String
+
+pub fn validate_agent_append_identity(Bool, String, String, Bool, Bool) -> RoutePlan
+
+pub fn validate_append_message_guards(String, Bool) -> RoutePlan
+
+pub fn validate_block_yjs_request(Bool, String, String) -> RoutePlan
+
+pub fn validate_block_yjs_ws_upgrade(String, String, String) -> RoutePlan
+
+pub fn validate_channel_open_request(String) -> RoutePlan
+
+pub fn validate_channel_read_ack_body(String) -> RoutePlan
+
+pub fn validate_channel_tails_request(String) -> RoutePlan
+
+pub fn validate_channel_view_preference_patch(String) -> RoutePlan
+
+pub fn validate_daemon_lease_renew(String) -> RoutePlan
+
+pub fn validate_delete_message_query(String, String) -> RoutePlan
+
+pub fn validate_document_session_request(Bool, String, String) -> RoutePlan
+
+pub fn validate_document_session_ws_upgrade(String, String, String, String) -> RoutePlan
+
+pub fn validate_dream_proposal_state_body(String) -> RoutePlan
+
+pub fn validate_dream_rules_body(String) -> RoutePlan
+
+pub fn validate_launch_preview_request(String) -> RoutePlan
+
+pub fn validate_legacy_link_query(String, String) -> RoutePlan
+
+pub fn validate_live_overview_init_body(String) -> RoutePlan
+
+pub fn validate_live_overview_put_body(String) -> RoutePlan
+
+pub fn validate_locale_preference_patch(String) -> RoutePlan
+
+pub fn validate_login_email_request(String) -> RoutePlan
+
+pub fn validate_machine_daemon_cred_request(String, String, String, String, String) -> RoutePlan
+
+pub fn validate_machine_daemon_migration_fence(String) -> RoutePlan
+
+pub fn validate_message_edit_body(String, String, Bool) -> RoutePlan
+
+pub fn validate_move_message_request(String, String, Bool) -> RoutePlan
+
+pub fn validate_overview_briefing_body(String) -> String
+
+pub fn validate_page_changes_query(String) -> RoutePlan
+
+pub fn validate_page_comment_patch(String) -> RoutePlan
+
+pub fn validate_page_edits_query(String) -> RoutePlan
+
+pub fn validate_page_output_request(Bool, String, String, String, String) -> RoutePlan
+
+pub fn validate_page_ws_upgrade(String, String, String) -> RoutePlan
+
+pub fn validate_pre_review_request(Bool, String) -> RoutePlan
+
+pub fn validate_revision_moment_query(String, String) -> RoutePlan
+
+pub fn validate_run_checkout_request(String, String, String, String) -> RoutePlan
+
+pub fn validate_unlink_page_query(String, String) -> RoutePlan
+
+// Errors
+
+// Types and methods
+pub(all) struct RoutePlan {
+  ok : Bool
+  status : Int32
+  code : String
+  error : String
+  payload_json : String
+}
+
+// Type aliases
+
+// Traits
