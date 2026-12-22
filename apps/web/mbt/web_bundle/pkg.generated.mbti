@@ -1686,6 +1686,12 @@ pub fn shell_state__ss_validate_save_agent_config(@shell_state.MbtSaveAgentConfi
 
 pub fn shell_state__ss_view_preserves_return_location(String) -> Bool
 
+pub fn site_content_models__adjacent_platforms_json() -> String
+
+pub fn site_content_models__control_planes_json() -> String
+
+pub fn site_content_models__direct_competitors_json() -> String
+
 pub fn ui_models__invocation_chip_status_json(String, String, Bool) -> String
 
 pub fn ui_models__invocation_continuation_view_json(String, Bool, String?, String?) -> String

@@ -198,13 +198,10 @@ test("robots.txt and sitemap.xml match canonical site policy and stay in parity 
     const fileKey = basePath === "/docs" ? "index" : basePath.slice("/docs/".length);
     assert.match(guideSrc, new RegExp(`\\["${fileKey}"`, "u"), `guide.ts must contain ${fileKey}`);
   }
-  const altSourceFiles = ["direct-competitors.ts", "control-planes.ts", "adjacent-platforms.ts"];
+  const altSource = readFileSync(new URL("../mbt/site_content_models/site_content.mbt", import.meta.url), "utf8");
   const discoveredSlugs = [];
-  for (const file of altSourceFiles) {
-    const content = readFileSync(new URL(`../src/lib/alternatives/${file}`, import.meta.url), "utf8");
-    for (const match of content.matchAll(/^\s*slug:\s*"([^"]+)"/gmu)) {
-      discoveredSlugs.push(match[1]);
-    }
+  for (const match of altSource.matchAll(/^\s*#\|\s*"slug":\s*"([^"]+)"/gmu)) {
+    discoveredSlugs.push(match[1]);
   }
   assert.deepEqual([...ALTERNATIVE_SLUGS].sort(), [...discoveredSlugs].sort());
 
