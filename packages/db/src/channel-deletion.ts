@@ -3,88 +3,12 @@ import type { QueryResultRow } from "pg";
 import type { DatabaseTransaction } from "./contracts.js";
 import { recountBlobStorage } from "./storage-usage.js";
 import { SpaceControlError } from "./space-control.js";
+import { CHANNEL_PURGE_STEPS, CHANNEL_UPLOAD_SCOPE } from "./table-lifecycle-registry.js";
 import { ACTIVE_RUN_STATUS_SQL, parseRestrictedChannelContentScope, sha256Hex } from "@xmatrix/protocol";
 
+export { CHANNEL_PURGE_STEPS };
+
 const RUNS = "(SELECT run_id FROM data.runs WHERE channel_id=$2)";
-const INSTANCES = "(SELECT instance_id FROM data.instances WHERE channel_id=$2)";
-const CONTENT_SCOPE = "(root_set_id='channel:'||$2 OR starts_with(root_set_id,$3) OR (owner_kind='channel_media' AND owner_id=$2))";
-const UPLOAD_SCOPE = "(scope_id='channel:'||$2 OR starts_with(scope_id,$3))";
-// Match the narrow GIN expressions in the Channel replay lookup migration.
-// An OR across unindexed JSON paths scanned every receipt for every batch,
-// repeatedly exhausting the deadline and rolling back all prior progress.
-const REPLAY_CHANNEL_IDS = "result_json->>'channelId', result_json->'message'->>'channelId', result_json->'channel'->>'id', result_json->'task'->>'channelId'";
-const REPLAY_CHANNEL = `ARRAY[${REPLAY_CHANNEL_IDS}] @> ARRAY[$2]`;
-
-// Tables whose Channel-lookup indexes lead with (space_id, channel_id) and whose
-// rows move with their Channel on Space transfer. Omitting space_id=$1 forced a
-// full table scan during erasure.
-const SPACE_SCOPED_CHANNEL_TABLES = new Set([
-  "data.agent_inbox", "data.block_evaluation_traces", "data.channel_access", "data.channel_content_counters",
-  "data.channel_document_blocks", "data.channel_documents", "data.channel_guests", "data.channel_message_sequences",
-  "data.delivery_cursors", "data.document_comments", "data.message_annotations", "data.message_moves", "data.message_mutations",
-  "data.message_reactions", "data.message_sequence_reservations", "data.messages",
-]);
-
-/** Order preserves the identities needed to find indirectly owned records. */
-export const CHANNEL_PURGE_STEPS: readonly { table: string; predicate: string }[] = [
-  ...["data.norn_shadow_observations","data.norn_shadow_transitions","data.norn_shadow_comparisons",
-    "data.norn_event_deliveries","data.norn_notices","data.norn_requests","data.norn_programs"].map(table => ({ table,predicate: "channel_id=$2" })),
-  ...["data.run_agent_registrations", "data.run_secret_approvals",
-    "control.registration_execution_allocations", "control.registration_preparation_cancellations"]
-    .map(table => ({ table, predicate: `run_id IN ${RUNS}` })),
-  { table: "control.entity_space_routes", predicate:
-    `(entity_kind='instance' AND entity_id IN ${INSTANCES})` },
-  { table: "data.cross_space_read_grants", predicate:
-    `channel_id=$2 OR source_channel_id=$2 OR run_id IN ${RUNS}` },
-  // A result someone answered in this Channel is no longer handled there: its mark goes, and it waits on them again.
-  ...["data.page_links", "data.page_unlinks", "data.page_cursor_trail", "data.page_co_writing", "data.page_result_marks"]
-    .map(table => ({ table, predicate: "conversation_id=$2" })),
-  { table: "control.scoped_control_command_replays", predicate:
-    `ARRAY[CASE WHEN scope_kind='channel' THEN scope_id END, ${REPLAY_CHANNEL_IDS}] @> ARRAY[$2]` },
-  // A refused summon's wait on quota names only the Channel to wake.
-  { table: "control.registration_quota_waiters", predicate: "channel_id=$2" },
-  ...["control.public_page_reactions", "control.public_page_poll_votes", "control.public_page_comments"]
-    .map(table => ({ table, predicate: "kind='channel' AND public_id IN (SELECT public_id FROM data.channels WHERE space_id=$1 AND channel_id=$2 AND public_id IS NOT NULL)" })),
-  { table: "control.public_share_routes", predicate: "kind='channel' AND space_id=$1 AND target_id=$2" },
-  { table: "data.block_revisions", predicate:
-    "space_id=$1 AND block_id IN (SELECT message_id FROM data.messages WHERE space_id=$1 AND channel_id=$2 AND COALESCE(container_kind,'channel')='channel' AND (home_container_id IS NULL OR home_container_id=$2))" },
-  { table: "data.document_settled_ops", predicate:
-    "space_id=$1 AND (doc_id=$2 OR doc_id IN (SELECT message_id FROM data.messages WHERE space_id=$1 AND channel_id=$2 AND COALESCE(container_kind,'channel')='channel'))" },
-  { table: "data.content_refs", predicate: `space_id=$1 AND ${CONTENT_SCOPE}` },
-  { table: "data.blob_upload_intents", predicate: `space_id=$1 AND ${UPLOAD_SCOPE}` },
-  ...["data.content_objects", "data.content_gc_candidates"]
-    .map(table => ({ table, predicate: "space_id=$1 AND starts_with(storage_key,$4)" })),
-  ...[
-    "data.agent_launches", "data.agent_message_executions", "data.agent_reborn_intents",
-    "data.app_connector_action_requests",
-    "data.app_connector_executions", "data.app_source_relations",
-    "data.registration_launch_intents", "data.registration_stop_intents", "data.agent_quota_retries",
-    "data.channel_access", "data.channel_content_counters", "data.channel_document_blocks", "data.channel_documents",
-    "data.channel_guests", "data.channel_message_sequences",
-    "data.channel_metadata_revisions", "data.channel_transfer_proposals",
-    "data.cross_space_read_notices", "data.delivery_cursors", "data.document_comments",
-    "data.first_message_launch_choices", "data.message_asks",
-    "data.message_annotations", "data.message_attachment_refs", "data.message_attachments",
-    "data.message_attention", "data.message_attention_revisions", "data.message_moves", "data.message_mutations",
-    "data.message_reactions", "data.message_sequence_reservations", "data.messages", "data.agent_inbox", "data.block_evaluation_traces",
-    "data.machine_run_routes", "data.machine_run_snapshot_heads", "data.machine_run_terminal_reports",
-    "data.trace_access_grants", "data.natural_key_counters", "data.natural_key_reservations",
-    "data.instances", "data.runs",
-  ].map(table => ({
-    table,
-    predicate: table === "data.messages"
-      ? "space_id=$1 AND channel_id=$2 AND COALESCE(container_kind,'channel')='channel' AND (home_container_id IS NULL OR home_container_id=$2)"
-      : SPACE_SCOPED_CHANNEL_TABLES.has(table) ? "space_id=$1 AND channel_id=$2" : "channel_id=$2",
-  })),
-  { table: "data.container_revisions", predicate: "space_id=$1 AND container_id=$2 AND container_kind='channel'" },
-  { table: "data.container_block_events", predicate: "space_id=$1 AND container_id=$2" },
-  { table: "data.container_blocks", predicate: "space_id=$1 AND (container_id=$2 OR home_container_id=$2)" },
-  // Message receipts and outbox rows may contain replay copies of erased bytes.
-  { table: "data.idempotency_keys", predicate:
-    REPLAY_CHANNEL },
-  { table: "data.outbox", predicate:
-    `ARRAY[CASE WHEN aggregate_kind='channel' THEN aggregate_id END, ${REPLAY_CHANNEL_IDS.replaceAll("result_json", "payload_json")}] @> ARRAY[$2]` },
-];
 
 export interface ChannelDeletionRow extends QueryResultRow {
   space_id: string; channel_id: string; state: "purging" | "completed";
@@ -195,7 +119,7 @@ export async function channelPurgeObjects(tx: DatabaseTransaction, spaceId: stri
   const rows = await tx.query<{ key: string }>({ name: "channel_purge_object_keys_v1", text: `SELECT key FROM (
       SELECT storage_key AS key FROM data.content_objects WHERE space_id=$1 AND starts_with(storage_key,$4)
       UNION SELECT object_key FROM data.message_attachments WHERE space_id=$1 AND channel_id=$2
-      UNION SELECT object_key FROM data.blob_upload_intents WHERE space_id=$1 AND ${UPLOAD_SCOPE.replaceAll("$3", "$5")}
+      UNION SELECT object_key FROM data.blob_upload_intents WHERE space_id=$1 AND ${CHANNEL_UPLOAD_SCOPE.replaceAll("$3", "$5")}
       UNION SELECT storage_key FROM data.content_gc_candidates WHERE space_id=$1 AND starts_with(storage_key,$4)
     ) keys WHERE key LIKE 'restricted/%' AND key>$3 ORDER BY key LIMIT 100`,
     values: [spaceId, channelId, job.object_cursor, objectPrefix(channelId), restrictedPrefix(channelId)], maxRows: 100 });
