@@ -1,4 +1,4 @@
-import { relayRuntimeLocationHint } from "./relay-authority-locator";
+import { getLocatedDurableObjectStub } from "./relay-authority-locator";
 import { createPostgresAuthorityDatabase, type PostgresAuthorityFleetEnv } from "./postgres-authority-fleet";
 import { PostgresChannelSpaceDirectory, PostgresContentRepository } from "@xmatrix/db";
 import { digestCanonicalCloneCborV1 } from "@xmatrix/protocol";
@@ -94,10 +94,8 @@ export function summonDecisionEvaluator(env: PostgresAuthorityFleetEnv & { RELAY
     }
   };
   const namespace = env.RELAY_SUMMON_DECISION_CLOCK;
-  const locationHint = relayRuntimeLocationHint(env.XMATRIX_RUNTIME_LOCATION_HINT);
   const clockOf = (spaceId: string) => {
-    const id = namespace.idFromName(spaceId);
-    const stub = (locationHint ? namespace.get(id, { locationHint }) : namespace.get(id)) as unknown as {
+    const stub = getLocatedDurableObjectStub(namespace, spaceId, env) as unknown as {
       arm(spaceId: string): Promise<void>;
     };
     return { arm: () => stub.arm(spaceId) };

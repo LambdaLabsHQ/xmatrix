@@ -69,6 +69,7 @@ import {
 } from "./space-deletion.js";
 import { channelPresentation, channelIdentity, type ChannelPresentationRow } from "./channel-metadata.js";
 import { generatePublicShareId, hydrateMissingChannelPublicIds, PostgresPublicShareRouteDirectory } from "./public-share-routes.js";
+import { CHANNEL_MOVE_FACT_STEPS, CONVERSATION_LINKED_PAGE_TABLES } from "./table-lifecycle-registry.js";
 
 const MAX_PAGE = 200;
 const IDEMPOTENCY_TTL_MS = 30 * 24 * 60 * 60 * 1_000;
@@ -695,37 +696,6 @@ function uniqueViolation(error: unknown): boolean {
     (error as { code?: unknown }).code === "23505");
 }
 
-const CHANNEL_MOVE_FACT_STEPS: ReadonlyArray<readonly [name: string, table: string, kind: "update" | "delete"]> = [
-  ["channel_move_messages_v2", "messages", "update"],
-  ["channel_move_agent_inbox_v1", "agent_inbox", "update"],
-  ["channel_move_block_evaluation_traces_v1", "block_evaluation_traces", "update"],
-  ["channel_move_message_reactions_v1", "message_reactions", "update"],
-  ["channel_move_message_annotations_v1", "message_annotations", "update"],
-  ["channel_move_message_mutations_v1", "message_mutations", "update"],
-  ["channel_move_message_moves_v1", "message_moves", "update"],
-  ["channel_move_message_attachments_v1", "message_attachments", "update"],
-  ["channel_move_message_attachment_refs_v1", "message_attachment_refs", "update"],
-  ["channel_move_delivery_cursors_v1", "delivery_cursors", "update"],
-  ["channel_move_message_attention_v1", "message_attention", "update"],
-  ["channel_move_message_attention_revisions_v1", "message_attention_revisions", "update"],
-  ["channel_move_channel_content_counters_v1", "channel_content_counters", "update"],
-  ["channel_move_channel_documents_v1", "channel_documents", "update"],
-  ["channel_move_channel_document_blocks_v1", "channel_document_blocks", "update"],
-  ["channel_move_document_comments_v1", "document_comments", "update"],
-  ["channel_move_message_asks_v1", "message_asks", "delete"],
-  ["channel_move_quota_retries_v1", "agent_quota_retries", "delete"],
-  ["channel_move_agent_message_executions_v1", "agent_message_executions", "update"],
-  // A program and its requests move together: their foreign key is checked at commit.
-  ["channel_move_norn_programs_v1", "norn_programs", "update"],
-  ["channel_move_norn_requests_v1", "norn_requests", "update"],
-  ["channel_move_norn_notices_v1", "norn_notices", "update"],
-  ["channel_move_norn_event_deliveries_v1", "norn_event_deliveries", "update"],
-  ["channel_move_channel_message_sequences_v1", "channel_message_sequences", "update"],
-  ["channel_move_message_sequence_reservations_v1", "message_sequence_reservations", "update"],
-  ["channel_move_channel_guests_v1", "channel_guests", "update"],
-  ["channel_move_first_message_launch_choices_v1", "first_message_launch_choices", "update"],
-];
-
 async function moveChannelSpaceFacts(
   transaction: DatabaseTransaction,
   sourceSpaceId: string,
@@ -793,8 +763,8 @@ async function moveChannelSpaceFacts(
           values: [sourceSpaceId, channelIds], maxRows: 0 });
     }
     // Detach source-Space Page provenance & cross-source Page spans so moved Channels
-    // never leave dangling links or cross-Space restricted_page_ids.
-    for (const table of ["data.page_links", "data.page_unlinks", "data.page_co_writing", "data.page_cursor_trail"]) {
+    // never leave dangling links, result marks, or cross-Space restricted_page_ids.
+    for (const table of CONVERSATION_LINKED_PAGE_TABLES) {
       await transaction.query({
         name: `channel_move_detach_${table.slice(5)}_v1`,
         text: `DELETE FROM ${table} WHERE space_id = $1 AND conversation_id = ANY($2::text[])`,

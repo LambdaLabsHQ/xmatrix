@@ -4,6 +4,9 @@ import { parseRestrictedChannelContentScope } from "@xmatrix/protocol";
 import type { DatabaseTransaction } from "./contracts.js";
 import { insertSpaceMember } from "./space-members.js";
 import { SpaceControlError } from "./space-control.js";
+import { SPACE_PURGE_EXCLUDED_TABLES, SPACE_PURGE_STEPS } from "./table-lifecycle-registry.js";
+
+export { SPACE_PURGE_EXCLUDED_TABLES, SPACE_PURGE_STEPS };
 
 /** How long an owner can restore a Space after asking to delete it. */
 export const SPACE_DELETION_RESTORE_WINDOW_MS = 7 * 24 * 60 * 60 * 1_000;
@@ -228,103 +231,6 @@ export async function restoreSpaceDeletion(
   });
   return members;
 }
-
-const SPACE_CHANNELS = "(SELECT channel_id FROM data.channels WHERE space_id=$1)";
-
-/**
- * Every row a deleted Space owns, removed in this order. Channel-keyed facts
- * go before the Channels that locate them; the Space row, its head and its
- * placement go last in the finalizing transaction. The classification test
- * fails when a table with a Space or Channel key is missing from this list and
- * from SPACE_PURGE_EXCLUDED_TABLES.
- */
-export const SPACE_PURGE_STEPS: readonly { table: string; predicate: string }[] = Object.freeze([
-  ...["data.norn_shadow_observations","data.norn_shadow_transitions","data.norn_shadow_comparisons",
-    "data.norn_event_deliveries","data.norn_notices","data.norn_requests","data.norn_programs"].map(table => ({ table,predicate: "space_id=$1" })),
-  ...["data.run_agent_registrations", "data.registration_stop_intents"]
-    .map((table) => ({ table, predicate: "space_id=$1" })),
-  ...[
-    "data.instances", "data.runs", "data.natural_key_counters", "data.natural_key_reservations",
-    "data.machine_run_routes", "data.machine_run_snapshot_heads", "data.machine_run_terminal_reports",
-    "data.trace_access_grants",
-  ].map((table) => ({ table, predicate: `channel_id IN ${SPACE_CHANNELS}` })),
-  { table: "control.scoped_control_command_replays", predicate: `(scope_kind='space' AND scope_id=$1) OR (scope_kind='channel' AND scope_id IN ${SPACE_CHANNELS})` },
-  { table: "control.registration_quota_waiters", predicate: `channel_id IN ${SPACE_CHANNELS}` },
-  { table: "data.cross_space_read_grants", predicate: "space_id=$1 OR source_space_id=$1" },
-  { table: "data.channel_transfer_proposals", predicate: "space_id=$1 OR target_space_id=$1" },
-  ...[
-    "data.agent_launches", "data.agent_message_executions", "data.agent_reborn_intents",
-    "data.agent_registration_commands",
-    "data.app_gmail_routes", "data.app_stripe_account_grants", "data.app_connector_action_requests",
-    "data.app_sentry_event_jobs", "data.app_dingtalk_inbound_jobs", "data.app_dingtalk_inbound_scopes",
-    "data.app_dingtalk_inbound_attempts", "data.app_dingtalk_company_attempts", "data.app_dingtalk_company_grants",
-    "data.app_feishu_link_attempts", "data.app_feishu_room_bindings",
-    "data.app_telegram_link_attempts", "data.app_telegram_room_bindings", "data.app_connector_connections",
-    "data.app_connector_credentials", "data.app_connector_oauth_installations", "data.app_github_installation_links",
-    "data.app_wecom_install_attempts", "data.app_wecom_installations",
-    "data.app_teams_link_attempts", "data.app_teams_room_bindings",
-    "data.app_googlechat_link_attempts", "data.app_googlechat_room_bindings",
-    "data.app_connector_executions", "data.app_source_relations", "data.blob_upload_intents",
-    "data.channel_guests",
-    "data.channel_metadata_revisions",
-    "data.channel_access", "data.channel_content_counters", "data.channel_document_blocks", "data.channel_documents", "data.channel_message_sequences",
-    "data.content_gc_candidates", "data.content_objects",
-    "data.content_refs", "data.cross_space_read_notices", "data.delivery_cursors", "data.document_comments", "data.first_message_launch_choices", "data.message_asks",
-    "data.message_annotations",
-    "data.message_attachment_refs", "data.message_attachments", "data.message_attention",
-    "data.message_attention_revisions", "data.message_moves", "data.message_mutations", "data.message_reactions",
-    "data.message_sequence_reservations", "data.messages",
-    "data.agent_inbox", "data.block_evaluation_traces", "data.block_revisions", "data.container_blocks", "data.container_revisions", "data.container_block_events",
-    "data.document_settled_ops",
-    "data.page_access",
-    "data.page_briefing_readers", "data.page_briefings", "data.page_co_writing", "data.page_comments", "data.page_cursor_trail", "data.page_guests", "data.page_links", "data.page_unlinks", "data.page_migrations",
-    "data.page_overview_reads",
-    "data.page_reads", "data.page_result_marks", "data.page_results",
-    "data.page_revisions", "data.pages", "data.registration_access_changes",
-    "data.registration_launch_intents", "data.agent_quota_retries",
-    "data.space_agent_registration_access", "data.space_agent_registrations",
-    "data.space_billing_checkout_intents", "data.space_harness_profiles",
-    "data.space_billing_subscriptions", "data.space_billing_usage", "data.space_billing_webhook_events",
-    "data.space_credit_state", "data.space_credit_usage",
-    "data.space_credit_purchases",
-    "data.space_dreams",
-    "data.paid_call_receipts",
-    "data.space_invites", "data.space_join_requests",
-    "data.space_member_creation_policies", "data.space_members",
-    "data.space_secrets", "data.run_secret_approvals", "data.space_admission_policies",
-    "data.space_storage_usage", "data.admin_activity_days", "data.user_space_channel_view_preferences",
-    "data.user_space_locale_preferences", "data.idempotency_keys", "data.outbox",
-    "control.agent_registration_enrollments", "control.channel_space_directory",
-    "control.channel_space_routes", "control.entity_space_routes",
-    "control.registration_execution_allocations",
-    "control.registration_preparation_cancellations", "control.user_space_membership_routes",
-    "control.user_space_memberships", "control.space_shard_movements",
-  ].map((table) => ({ table, predicate: "space_id=$1" })),
-  // Delete public engagement rows via their share routes BEFORE removing the routes.
-  ...["control.public_page_reactions", "control.public_page_poll_votes", "control.public_page_comments"]
-    .map((table) => ({ table, predicate: "(kind, public_id) IN (SELECT kind, public_id FROM control.public_share_routes WHERE space_id=$1)" })),
-  { table: "control.public_share_routes", predicate: "space_id=$1" },
-  { table: "data.channels", predicate: "space_id=$1" },
-]);
-
-/**
- * Space- or Channel-keyed tables the purge deliberately does not empty. The
- * purge test checks every keyed table is either purged or listed here.
- * @testonly
- */
-export const SPACE_PURGE_EXCLUDED_TABLES: Readonly<Record<string, string>> = Object.freeze({
-  "data.spaces": "removed by the finalizing transaction",
-  "data.space_control_heads": "removed by the finalizing transaction",
-  "control.space_placement": "removed by the finalizing transaction",
-  "data.space_deletions": "the audit record of the deletion itself",
-  "data.channel_deletions": "minimal Channel retirement records prevent identity reuse",
-  "control.apple_account_tokens": "immutable purchase ownership must prevent rebinding after Space deletion",
-  "control.apple_seat_groups": "immutable organization purchase ownership must prevent rebinding",
-  "control.google_play_account_tokens": "immutable purchase ownership must prevent rebinding after Space deletion",
-  "data.secret_grant_audit": "content-free credential-access audit survives Space deletion",
-  "data.app_slack_workspace_claims": "the workspace's bot stays in its channels until Slack uninstalls it",
-  "control.billing_grants": "the one-grant-per-person ledger must outlive the Space, or deleting one would earn another",
-});
 
 function stepName(index: number): string {
   return `rows:${SPACE_PURGE_STEPS[index]!.table}`;
