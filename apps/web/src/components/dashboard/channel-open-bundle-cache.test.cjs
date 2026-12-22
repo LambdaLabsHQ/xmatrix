@@ -864,6 +864,39 @@ test("seeded opening context and page snapshots adopt flowLayoutRetention gcTime
   }
 });
 
+test("opening needs reference labels and the actual diff endpoints even if the edit scope survives eviction", (t) => {
+  const { hasOpeningContext } = require("./channel-opening-context.ts");
+  const client = new QueryClient();
+  t.after(() => client.clear());
+  const pageId = "55555555-5555-4555-8555-555555555555";
+  const message = { messageId: "m1", from: { kind: "agent" }, body: "See page:" + pageId + "#intro" };
+  const held = { contentRevision: 7, messages: [message] };
+  const ready = () => hasOpeningContext(client, "u", "sp", "ch", held);
+  seedEmptyConversationMemory(client, "u", "sp", "ch");
+  const seed = edits => seedBundledPageEdits(client, "u", "ch", { spaceId: "sp", messageIds: ["m1"], edits }, Date.now(), held.contentRevision);
+  seed([]);
+  assert.equal(ready(), false);
+  const summaries = { [pageId]: { pageId, title: "Spec", headRevision: 4 } };
+  seedBundledPageSummaries(client, "u", "other", summaries);
+  assert.equal(ready(), false);
+  seedBundledPageSummaries(client, "u", "sp", summaries);
+  assert.equal(ready(), true, "a citation alone does not require the full document");
+  held.contentRevision = 8;
+  seed([{ messageId: "m1", pageId, title: "Spec", revisions: [{ revision: 3, basedOnRevision: 1 }, { revision: 4 }] }]);
+  const put = revision => client.setQueryData(
+    xmatrixQueryKeys.domain({ userId: "u" }, "page-document-revision", ["sp", pageId, revision]),
+    { pageId, headRevision: 4, body: "Revision " + revision },
+  );
+  put(4);
+  assert.equal(ready(), false, "the head cannot replace a missing base");
+  put(1);
+  assert.equal(ready(), true, "the middle of a continuous edit run is not drawn");
+  client.removeQueries({ queryKey: pageReferenceSummaryQueryKey("u", "sp", pageId) });
+  assert.equal(ready(), false, "a historical version cannot supply a current title");
+  client.setQueryData(xmatrixQueryKeys.domain({ userId: "u" }, "page-document", ["sp", pageId]), { pageId, headRevision: 4 });
+  assert.equal(ready(), true);
+});
+
 test("unmounted bundle revisions share the idle Flow limit and release invalidated bodies", async (t) => {
   const { boundIdleFlowLayout, flowLayoutRetention } = require("../../lib/query/flow-layout-retention.ts");
   const client = new QueryClient({ defaultOptions: { queries: { gcTime: 600_000 } } });

@@ -5,7 +5,7 @@ import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { readBundledPageEditsEntry } from "./channel-open-bundle-cache";
 import { ArrowUpRight, ChevronDown } from "lucide-react";
 import { memoryTransclusionRenderMode, type ChannelFrameDependency } from "@xmatrix/core-mbt";
-import { pageRichDiffBlocks, type PageMessageEdit, type PageRichDiffEntry } from "@xmatrix/protocol";
+import { pageEditRuns, pageRichDiffBlocks, type PageMessageEdit, type PageRichDiffEntry } from "@xmatrix/protocol";
 import { flowLayoutRetention } from "@/lib/query/flow-layout-retention";
 import { useAuth } from "@/lib/auth-context";
 import { useScopedEffect } from "@/lib/lifecycle/use-scope";
@@ -133,18 +133,6 @@ export function useMessagePageEdits(channelId: string | null, token: string | nu
   };
 }
 
-/** The revisions an edit holds as runs that each follow on from the last: one diff per run. */
-function editRuns(edit: PageMessageEdit): Array<{ from: number; to: number }> {
-  const runs: Array<{ from: number; to: number }> = [];
-  for (const { revision, basedOnRevision } of edit.revisions) {
-    const base = basedOnRevision ?? revision - 1;
-    const last = runs.at(-1);
-    if (last && last.to === base) last.to = revision;
-    else runs.push({ from: base, to: revision });
-  }
-  return runs;
-}
-
 /**
  * The pages an Agent's message changed, drawn with it as a tool call's result is: one folded card per page. Folded,
  * it names the page and the sections changed, counts the lines added and taken out, and previews two changes each
@@ -188,7 +176,7 @@ function PageEditCard({ edit, channelId, spaceId, token, onOpen }: {
   const [autoEditBlockId, setAutoEditBlockId] = useState<string | null>(null);
   const liveWindowOpen = liveWindowChoice ?? false;
   const [showAllSlices, setShowAllSlices] = useState(false);
-  const runs = useMemo(() => editRuns(edit), [edit]);
+  const runs = useMemo(() => pageEditRuns(edit), [edit]);
   const revisions = useMemo(() => [...new Set(runs.flatMap(({ from, to }) => [from, to]))], [runs]);
   const latestRevision = useMemo(() => (revisions.length ? Math.max(...revisions) : 0), [revisions]);
   const read = useQueries({
