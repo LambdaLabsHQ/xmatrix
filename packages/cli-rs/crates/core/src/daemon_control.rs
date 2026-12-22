@@ -111,6 +111,31 @@ pub fn remove_control_state_if_generation(config_dir: &Path, generation: &str) -
     Ok(())
 }
 
+async fn request_control_json<T: serde::de::DeserializeOwned>(
+    state: &DaemonControlState,
+    path: &str,
+    method: &str,
+    body: &[u8],
+    ok_statuses: &[u16],
+    label: &str,
+) -> Result<DaemonControlOutcome<T>> {
+    let Some((status, response_body)) = send_control_request(state, path, method, body).await?
+    else {
+        return Ok(DaemonControlOutcome::Unavailable);
+    };
+    if status == 404 {
+        return Ok(DaemonControlOutcome::Unsupported);
+    }
+    if !ok_statuses.contains(&status) {
+        return Err(CliError::Auth(format!(
+            "Daemon {label} request failed with status {status}"
+        )));
+    }
+    let response = serde_json::from_slice(&response_body)
+        .map_err(|err| CliError::Auth(format!("Malformed daemon {label}: {err}")))?;
+    Ok(DaemonControlOutcome::Available(response))
+}
+
 pub async fn daemon_status(config_dir: &Path) -> Result<DaemonControlOutcome<DaemonStatus>> {
     let Some(state) = load_control_state(config_dir)? else {
         return Ok(DaemonControlOutcome::Unavailable);
@@ -121,22 +146,7 @@ pub async fn daemon_status(config_dir: &Path) -> Result<DaemonControlOutcome<Dae
 async fn status_with_state(
     state: &DaemonControlState,
 ) -> Result<DaemonControlOutcome<DaemonStatus>> {
-    let Some((status, response_body)) =
-        send_control_request(state, DAEMON_STATUS_PATH, "GET", &[]).await?
-    else {
-        return Ok(DaemonControlOutcome::Unavailable);
-    };
-    if status == 404 {
-        return Ok(DaemonControlOutcome::Unsupported);
-    }
-    if status != 200 {
-        return Err(CliError::Auth(format!(
-            "Daemon status request failed with status {status}"
-        )));
-    }
-    let response = serde_json::from_slice(&response_body)
-        .map_err(|err| CliError::Auth(format!("Malformed daemon status: {err}")))?;
-    Ok(DaemonControlOutcome::Available(response))
+    request_control_json(state, DAEMON_STATUS_PATH, "GET", &[], &[200], "status").await
 }
 
 pub async fn request_daemon_restart(
@@ -157,22 +167,15 @@ async fn restart_with_state(
     } else {
         b"{}"
     };
-    let Some((status, response_body)) =
-        send_control_request(state, DAEMON_RESTART_PATH, "POST", body).await?
-    else {
-        return Ok(DaemonControlOutcome::Unavailable);
-    };
-    if status == 404 {
-        return Ok(DaemonControlOutcome::Unsupported);
-    }
-    if status != 200 && status != 202 {
-        return Err(CliError::Auth(format!(
-            "Daemon restart request failed with status {status}"
-        )));
-    }
-    let response = serde_json::from_slice(&response_body)
-        .map_err(|err| CliError::Auth(format!("Malformed daemon restart response: {err}")))?;
-    Ok(DaemonControlOutcome::Available(response))
+    request_control_json(
+        state,
+        DAEMON_RESTART_PATH,
+        "POST",
+        body,
+        &[200, 202],
+        "restart",
+    )
+    .await
 }
 
 /// A removed Machine may still have a supervisor but no session broker.
@@ -208,25 +211,25 @@ fn load_control_state(config_dir: &Path) -> Result<Option<DaemonControlState>> {
     Ok(Some(state))
 }
 
+pub(crate) fn valid_capability_token(value: &str, min_len: usize) -> bool {
+    (min_len..=256).contains(&value.len())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
 fn validate_control_state(state: &DaemonControlState) -> Result<()> {
     if state.schema_version != DAEMON_CONTROL_SCHEMA_VERSION
         || state.pid == 0
         || uuid::Uuid::parse_str(&state.generation)
             .ok()
             .is_none_or(|parsed| parsed.to_string() != state.generation)
-        || !valid_capability(&state.capability)
+        || !valid_capability_token(&state.capability, 32)
         || normalize_loopback_control_url(&state.url).as_deref() != Some(state.url.as_str())
     {
         return Err(CliError::Auth("Invalid daemon control state".into()));
     }
     Ok(())
-}
-
-fn valid_capability(value: &str) -> bool {
-    (32..=256).contains(&value.len())
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
 pub(crate) fn normalize_loopback_control_url(value: &str) -> Option<String> {
@@ -259,34 +262,54 @@ async fn send_control_request(
     method: &str,
     body: &[u8],
 ) -> Result<Option<(u16, Vec<u8>)>> {
-    let url = normalize_loopback_control_url(&state.url)
-        .ok_or_else(|| CliError::Auth("Invalid daemon control URL".into()))?;
-    let address = url
-        .strip_prefix("http://")
-        .ok_or_else(|| CliError::Auth("Invalid daemon control URL".into()))?;
-    let request = format!(
-        "{method} {path} HTTP/1.1\r\nhost: {address}\r\n{DAEMON_CONTROL_CAPABILITY_HEADER}: {}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-        state.capability,
-        body.len()
-    );
-    let Some(response) = send_loopback_http(
-        address,
-        request.as_bytes(),
+    send_loopback_json_request(
+        &state.url,
+        DAEMON_CONTROL_CAPABILITY_HEADER,
+        &state.capability,
+        method,
+        path,
         body,
         Duration::from_secs(5),
         Some(64 * 1024),
+        "Invalid daemon control URL",
+        "Malformed daemon control response",
     )
     .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn send_loopback_json_request(
+    url: &str,
+    capability_header: &str,
+    capability: &str,
+    method: &str,
+    path: &str,
+    body: &[u8],
+    timeout: Duration,
+    response_limit: Option<u64>,
+    invalid_url_error: &str,
+    malformed_response_error: &str,
+) -> Result<Option<(u16, Vec<u8>)>> {
+    let url = normalize_loopback_control_url(url)
+        .ok_or_else(|| CliError::Auth(invalid_url_error.into()))?;
+    let address = url
+        .strip_prefix("http://")
+        .ok_or_else(|| CliError::Auth(invalid_url_error.into()))?;
+    let request = format!(
+        "{method} {path} HTTP/1.1\r\nhost: {address}\r\n{capability_header}: {capability}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        body.len()
+    );
+    let Some(response) =
+        send_loopback_http(address, request.as_bytes(), body, timeout, response_limit).await
     else {
         return Ok(None);
     };
     let split = response
         .windows(4)
         .position(|window| window == b"\r\n\r\n")
-        .ok_or_else(|| CliError::Auth("Malformed daemon control response".into()))?;
-    let headers = String::from_utf8_lossy(&response[..split]);
-    let status = http_response_status(&headers)
-        .ok_or_else(|| CliError::Auth("Malformed daemon control response".into()))?;
+        .ok_or_else(|| CliError::Auth(malformed_response_error.into()))?;
+    let status = http_response_status(&String::from_utf8_lossy(&response[..split]))
+        .ok_or_else(|| CliError::Auth(malformed_response_error.into()))?;
     Ok(Some((status, response[split + 4..].to_vec())))
 }
 
@@ -310,8 +333,14 @@ pub(crate) async fn send_loopback_http(
 ) -> Option<Vec<u8>> {
     tokio::time::timeout(timeout, async {
         let mut stream = tokio::net::TcpStream::connect(address).await?;
-        stream.write_all(request).await?;
-        stream.write_all(body).await?;
+        if body.is_empty() {
+            stream.write_all(request).await?;
+        } else {
+            let mut payload = Vec::with_capacity(request.len() + body.len());
+            payload.extend_from_slice(request);
+            payload.extend_from_slice(body);
+            stream.write_all(&payload).await?;
+        }
         stream.flush().await?;
         let mut response = Vec::new();
         if let Some(limit) = response_limit {

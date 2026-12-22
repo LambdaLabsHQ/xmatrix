@@ -50,34 +50,25 @@ pub async fn login_with_browser(hub_url: &str) -> Result<AuthResponse> {
     }
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DeviceLoginStartResponse {
-    pub device_code: String,
-    pub user_code: String,
-    pub verification_uri_complete: String,
-    pub expires_in: u64,
-    pub interval: u64,
-}
+wire_struct! {
+    pub struct DeviceLoginStartResponse {
+        pub device_code: String,
+        pub user_code: String,
+        pub verification_uri_complete: String,
+        pub expires_in: u64,
+        pub interval: u64,
+    }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct DeviceLoginPollResponse {
-    status: String,
-    #[serde(default)]
-    interval: Option<u64>,
-    #[serde(default)]
-    token: Option<String>,
-    #[serde(default, rename = "refreshToken")]
-    refresh_token: Option<String>,
-    #[serde(default)]
-    user: Option<AuthUser>,
-    #[serde(default)]
-    hub_url: Option<String>,
-    #[serde(default)]
-    relay_url: Option<String>,
-    #[serde(default)]
-    error: Option<String>,
+    struct DeviceLoginPollResponse {
+        status: String,
+        interval?: u64,
+        token?: String,
+        refresh_token?: String,
+        user?: AuthUser,
+        hub_url?: String,
+        relay_url?: String,
+        error?: String,
+    }
 }
 
 pub async fn start_device_login(hub_url: &str) -> Result<DeviceLoginStartResponse> {
@@ -300,16 +291,11 @@ async fn hub_browser_login_available(login_url: &str) -> bool {
 }
 
 fn web_login_url(hub_url: &str, redirect_uri: &str, state: &str) -> Option<String> {
-    let base_url = crate::run_env::var("XMATRIX_WEB_URL")
-        .ok()
-        .map(|value| value.trim().trim_end_matches('/').to_string())
+    let base_url = crate::config::non_empty_env("XMATRIX_WEB_URL")
+        .map(|value| value.trim_end_matches('/').to_string())
         .filter(|value| !value.is_empty())
         .or_else(|| {
-            if hub_url.trim_end_matches('/') == DEFAULT_HUB_URL {
-                Some(DEFAULT_WEB_URL.to_string())
-            } else {
-                None
-            }
+            (hub_url.trim_end_matches('/') == DEFAULT_HUB_URL).then(|| DEFAULT_WEB_URL.to_string())
         })?;
 
     Some(format!(

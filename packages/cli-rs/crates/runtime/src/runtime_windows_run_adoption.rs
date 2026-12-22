@@ -65,7 +65,9 @@ fn load_or_create_adoption_authority_key() -> error::Result<SigningKey> {
     }
     let mut secret = [0u8; 32];
     getrandom::fill(&mut secret).map_err(|error| {
-        CliError::Launch(format!("Daemon adoption authority key generation failed: {error}"))
+        CliError::Launch(format!(
+            "Daemon adoption authority key generation failed: {error}"
+        ))
     })?;
     let encoded = base64::engine::general_purpose::STANDARD.encode(secret);
     let signing_key = SigningKey::from_bytes(&secret);
@@ -92,9 +94,9 @@ fn parse_verifying_key_b64(encoded: &str) -> error::Result<VerifyingKey> {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(encoded.trim())
         .map_err(|_| CliError::Launch("Run adoption authority public key is invalid".into()))?;
-    let key_bytes: [u8; 32] = bytes
-        .try_into()
-        .map_err(|_| CliError::Launch("Run adoption authority public key length is invalid".into()))?;
+    let key_bytes: [u8; 32] = bytes.try_into().map_err(|_| {
+        CliError::Launch("Run adoption authority public key length is invalid".into())
+    })?;
     VerifyingKey::from_bytes(&key_bytes)
         .map_err(|_| CliError::Launch("Run adoption authority public key is malformed".into()))
 }
@@ -181,8 +183,7 @@ pub(super) fn secure_standby_bootstrap_pipe() -> error::Result<()> {
 }
 
 pub(super) fn complete_wrapper_bootstrap() -> error::Result<()> {
-    let secured = STANDBY_BOOTSTRAP.lock_unpoisoned()
-        .take();
+    let secured = STANDBY_BOOTSTRAP.lock_unpoisoned().take();
     let Some(StandbyBootstrap {
         nonce: bootstrap_nonce,
         job_name,

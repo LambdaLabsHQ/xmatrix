@@ -19,19 +19,13 @@ static ZAI_QUOTA: ProviderUsageCache =
     ProviderUsageCache::new(Duration::from_secs(180), Duration::from_secs(60));
 
 fn zai_coding_plan_api_key() -> Option<(String, &'static str)> {
-    for (env_name, url) in [
+    [
         ("ZAI_API_KEY", ZAI_QUOTA_LIMIT_URL),
         ("ZHIPU_API_KEY", ZHIPU_QUOTA_LIMIT_URL),
         ("ZHIPUAI_API_KEY", ZHIPU_QUOTA_LIMIT_URL),
-    ] {
-        if let Ok(token) = std::env::var(env_name) {
-            let trimmed = token.trim();
-            if !trimmed.is_empty() {
-                return Some((trimmed.to_string(), url));
-            }
-        }
-    }
-    None
+    ]
+    .into_iter()
+    .find_map(|(env_name, url)| Some((crate::host::env_non_empty(env_name)?, url)))
 }
 
 /// Z.ai / BigModel Coding Plan quota.
@@ -82,86 +76,75 @@ pub fn zai_monitor_quota_usages(map: &serde_json::Map<String, Value>) -> Vec<Llm
     let Some(limits) = limits else {
         return Vec::new();
     };
-
-    let mut quotas = Vec::new();
-    for item in limits {
-        let Some(item) = item.as_object() else {
-            continue;
-        };
-        let limit_type = first_string(item, &["type", "rawType", "raw_type"]).unwrap_or_default();
-        let unit = first_f64(item, &["unit"]);
-        let number = first_f64(item, &["number"]);
-        let percent = first_f64(
-            item,
-            &[
-                "percentage",
-                "percent",
-                "pct",
-                "usedPercent",
-                "used_percent",
-                "utilization",
-            ],
-        );
-        let reset_at = first_reset_at(
-            item,
-            &[
-                "nextResetTime",
-                "next_reset_time",
-                "resets_at",
-                "resetsAt",
-                "reset_at",
-                "resetAt",
-                "reset",
-            ],
-        );
-
-        let label = if limit_type.eq_ignore_ascii_case("TOKENS_LIMIT")
-            || limit_type.to_ascii_lowercase().contains("token")
-        {
-            match (unit.map(|v| v as i64), number.map(|v| v as i64)) {
-                (Some(3), Some(5)) => Some("5h".to_string()),
-                (Some(6), Some(1)) => Some("1w".to_string()),
-                (Some(3), Some(n)) if n > 0 => Some(format!("{n}h")),
-                (Some(6), Some(n)) if n > 0 => Some(format!("{n}w")),
-                _ if limit_type.to_ascii_lowercase().contains("5")
-                    || limit_type.to_ascii_lowercase().contains("hour") =>
-                {
-                    Some("5h".to_string())
+    limits
+        .iter()
+        .filter_map(|item| {
+            let item = item.as_object()?;
+            let limit_type = first_string(item, &["type", "rawType", "raw_type"])
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            let unit = first_f64(item, &["unit"]).map(|v| v as i64);
+            let number = first_f64(item, &["number"]).map(|v| v as i64);
+            let label = if limit_type.contains("token") {
+                match (unit, number) {
+                    (Some(3), Some(5)) => Some("5h".to_string()),
+                    (Some(6), Some(1)) => Some("1w".to_string()),
+                    (Some(3), Some(n)) if n > 0 => Some(format!("{n}h")),
+                    (Some(6), Some(n)) if n > 0 => Some(format!("{n}w")),
+                    _ if limit_type.contains('5') || limit_type.contains("hour") => {
+                        Some("5h".to_string())
+                    }
+                    _ if limit_type.contains("week") => Some("1w".to_string()),
+                    _ => None,
                 }
-                _ if limit_type.to_ascii_lowercase().contains("week") => Some("1w".to_string()),
-                _ => None,
+            } else if limit_type == "time_limit" || limit_type.contains("mcp") {
+                Some("mcp".to_string())
+            } else {
+                None
+            }?;
+            let percent = first_f64(
+                item,
+                &[
+                    "percentage",
+                    "percent",
+                    "pct",
+                    "usedPercent",
+                    "used_percent",
+                    "utilization",
+                ],
+            );
+            let reset_at = first_reset_at(
+                item,
+                &[
+                    "nextResetTime",
+                    "next_reset_time",
+                    "resets_at",
+                    "resetsAt",
+                    "reset_at",
+                    "resetAt",
+                    "reset",
+                ],
+            );
+            let used = first_f64(item, &["currentValue", "current_value", "used", "usage"]);
+            if percent.is_none()
+                && reset_at.is_none()
+                && first_f64(item, &["currentValue", "current_value", "used"]).is_none()
+            {
+                return None;
             }
-        } else if limit_type.eq_ignore_ascii_case("TIME_LIMIT")
-            || limit_type.to_ascii_lowercase().contains("mcp")
-        {
-            Some("mcp".to_string())
-        } else {
-            None
-        };
-
-        let Some(label) = label else {
-            continue;
-        };
-        if percent.is_none()
-            && reset_at.is_none()
-            && first_f64(item, &["currentValue", "current_value", "used"]).is_none()
-        {
-            continue;
-        }
-        let used = first_f64(item, &["currentValue", "current_value", "used", "usage"]);
-        let limit = first_f64(item, &["total", "usage", "limit", "max"]);
-        quotas.push(LlmQuotaUsage {
-            label: Some(label),
-            window: Some("zai".to_string()),
-            used,
-            limit,
-            remaining: first_f64(item, &["remaining", "available", "left"]),
-            percent: normalized_quota_percent(percent, used, limit),
-            reset_at,
-            scope: None,
-        });
-    }
-    quotas
+            let limit = first_f64(item, &["total", "usage", "limit", "max"]);
+            Some(LlmQuotaUsage {
+                label: Some(label),
+                window: Some("zai".to_string()),
+                used,
+                limit,
+                remaining: first_f64(item, &["remaining", "available", "left"]),
+                percent: normalized_quota_percent(percent, used, limit),
+                reset_at,
+                scope: None,
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]

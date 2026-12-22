@@ -1,3 +1,27 @@
+macro_rules! daemon_warn {
+    ($($arg:tt)*) => {
+        eprintln!("{} {}", "!".yellow().bold(), format_args!($($arg)*))
+    };
+}
+
+macro_rules! daemon_info {
+    ($($arg:tt)*) => {
+        eprintln!("{} {}", "i".cyan().bold(), format_args!($($arg)*))
+    };
+}
+
+macro_rules! daemon_ok {
+    ($($arg:tt)*) => {
+        eprintln!("{} {}", "✓".green().bold(), format_args!($($arg)*))
+    };
+}
+
+macro_rules! launch_err {
+    ($($arg:tt)*) => {
+        CliError::Launch(format!($($arg)*))
+    };
+}
+
 fn ensure_reqwest_crypto_provider() {
     // reqwest's rustls-no-provider feature avoids the expensive AWS-LC native
     // build. Keep the runtime crate safe when used outside the main binary,
@@ -24,9 +48,10 @@ async fn fetch_channel_image_reference(url: &str, output: Option<&Path>) -> erro
         ));
     }
     if output.is_none()
-        && let Some(path) = existing_cached_attachment_fetch_path(&parsed) {
-            return Ok(path);
-        }
+        && let Some(path) = existing_cached_attachment_fetch_path(&parsed)
+    {
+        return Ok(path);
+    }
 
     let response = reqwest_client_builder()
         .timeout(Duration::from_secs(60))
@@ -41,11 +66,12 @@ async fn fetch_channel_image_reference(url: &str, output: Option<&Path>) -> erro
         )));
     }
     if let Some(length) = response.content_length()
-        && length > ATTACHMENT_FETCH_MAX_BYTES {
-            return Err(CliError::Http(format!(
-                "Attachment is too large to fetch ({length} bytes)"
-            )));
-        }
+        && length > ATTACHMENT_FETCH_MAX_BYTES
+    {
+        return Err(CliError::Http(format!(
+            "Attachment is too large to fetch ({length} bytes)"
+        )));
+    }
     let mime_type = http::response_mime_type(&response)
         .unwrap_or("application/octet-stream")
         .to_ascii_lowercase();
@@ -85,23 +111,17 @@ async fn fetch_channel_image_reference(url: &str, output: Option<&Path>) -> erro
 }
 
 fn cached_attachment_fetch_path(url: &reqwest::Url, extension: &str) -> PathBuf {
-    attachment_cache::attachment_cache_dir()
-        .join(format!("{}.{extension}", cached_attachment_fetch_stem(url)))
+    attachment_cache::attachment_cache_dir().join(format!(
+        "{}.{extension}",
+        attachment_cache::cache_stem_for_url(url.as_str())
+    ))
 }
 
 fn existing_cached_attachment_fetch_path(url: &reqwest::Url) -> Option<PathBuf> {
     ["png", "jpg", "webp", "gif"]
         .into_iter()
         .map(|extension| cached_attachment_fetch_path(url, extension))
-        .find(|path| {
-            std::fs::metadata(path)
-                .map(|metadata| metadata.is_file() && metadata.len() > 0)
-                .unwrap_or(false)
-        })
-}
-
-fn cached_attachment_fetch_stem(url: &reqwest::Url) -> String {
-    attachment_cache::cache_stem_for_url(url.as_str())
+        .find(|path| std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() > 0))
 }
 
 use xmatrix_cli_core::hex::lowercase_hex;
@@ -123,16 +143,9 @@ struct DaemonRunChild {
     #[cfg(not(windows))]
     handoff: Option<UnixRunHandoff>,
     child: Option<std::process::Child>,
-    /// Parent-owned process-tree fence for a freshly spawned wrapper. The
-    /// wrapper may exit before a provider-owned helper does, so the daemon
-    /// retains this Job/process-group until it has stopped every descendant.
-    /// Rehydrated rows have no inherited handle and use PID-tree cleanup.
     process_tree: Option<process_tree::ProcessTreeGuard>,
     pid: u32,
-    /// In-memory fence spanning process-tree stop through pool transition and
-    /// durable registry removal. Exit monitoring must not consume this row.
     stop_in_progress: bool,
-    /// The exit was audited once; later sweeps only retry its report.
     exit_audited: bool,
     cwd: Option<PathBuf>,
     run_id: Option<String>,
@@ -142,8 +155,6 @@ struct DaemonRunChild {
     repo_pool_binding: Option<DaemonRepoPoolBinding>,
     agent_id: Option<String>,
     agent_name: Option<String>,
-    /// The harness this Run launched; an automatic update of that harness
-    /// waits while it is live. Rows from older daemons have none.
     agent_preset_id: Option<String>,
     auth_capability: Option<String>,
     request_capability: Option<String>,
@@ -155,14 +166,8 @@ struct DaemonRunChild {
     _request_grant: Option<DaemonRequestGrant>,
 }
 
-/// Persisted inside every Run sidecar, so it is read by daemons *older* than
-/// the one that wrote it: during an update the outgoing daemon keeps loading
-/// sidecars the incoming CLI has already rewritten. `deny_unknown_fields` made
-/// that fatal — one field an older build had never heard of failed the whole
-/// `PersistedDaemonRun`, the row was dropped, and with it the capability
-/// verifier key that `restore_daemon_run_grants` needs, so a live Run silently
-/// lost the right to speak to its own daemon. Unknown fields are ignored here
-/// for the same reason `space_id` defaults: never lose the record.
+/// Persisted inside Run sidecars; intentionally ignores unknown fields so
+/// older daemons keep reading sidecars written by newer builds during updates.
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct DaemonRepoPoolBinding {
@@ -456,6 +461,26 @@ impl DaemonSpawnRequest {
             return None;
         };
 
+        let (
+            initial_message_source,
+            requested_model,
+            checkout_repo,
+            preferred_model,
+            requested_parameters,
+            requested_effort,
+            ctx_goal,
+        ) = match context {
+            Some(c) => (
+                c.initial_message_source,
+                c.requested_model,
+                c.checkout_repo,
+                c.preferred_model,
+                c.requested_parameters,
+                c.requested_effort,
+                c.goal,
+            ),
+            None => (None, None, None, None, None, None, None),
+        };
         Some(Self {
             request_id,
             registration,
@@ -495,25 +520,13 @@ impl DaemonSpawnRequest {
             handoff_source_resume_session_key,
             handoff_context,
             handoff_package,
-            initial_message_source: context
-                .as_ref()
-                .and_then(|value| value.initial_message_source.clone()),
-            requested_model: context
-                .as_ref()
-                .and_then(|value| value.requested_model.clone()),
-            checkout_repo: context
-                .as_ref()
-                .and_then(|value| value.checkout_repo.clone()),
-            preferred_model: context
-                .as_ref()
-                .and_then(|value| value.preferred_model.clone()),
-            requested_parameters: context
-                .as_ref()
-                .and_then(|value| value.requested_parameters.clone()),
-            requested_effort: context
-                .as_ref()
-                .and_then(|value| value.requested_effort.clone()),
-            goal: context.and_then(|value| value.goal).or(goal),
+            initial_message_source,
+            requested_model,
+            checkout_repo,
+            preferred_model,
+            requested_parameters,
+            requested_effort,
+            goal: ctx_goal.or(goal),
             run_worktree: run_worktree.unwrap_or(false),
             remote_repo,
             source_message_id,
@@ -571,6 +584,7 @@ struct SpawnedHeadlessAgent {
     _request_grant: Option<DaemonRequestGrant>,
 }
 
+#[derive(Default)]
 struct DaemonRunExit {
     task_execution: Option<protocol::AgentRuntimeExecutionSnapshot>,
     operation_failure: Option<protocol::AgentOperationFailure>,
@@ -668,19 +682,10 @@ struct DaemonAgentAuthGrantState {
     run_env: Option<Arc<std::collections::BTreeMap<String, String>>>,
 }
 
-/// How long after it was minted the broker hands out the same Run token again.
-///
-/// Every `xmatrix` command an Agent runs asks the broker for a token, and each
-/// fresh one costs the Hub a Run read and a registration check; an Agent
-/// running commands back to back made that a leading source of database load.
-/// The Hub signs a token for ten minutes and the wrapper holds one for up to
-/// its eight-minute refresh interval, so a token is reused only while it
-/// still outlives that interval with time to spare.
+/// How long a minted Run token may be reused across broker requests.
 const AGENT_RUN_TOKEN_REUSE: Duration = Duration::from_secs(60);
 
-/// Held by wall-clock time: the Hub's ten minutes keep running while the
-/// computer sleeps, and a monotonic clock (macOS `Instant`) does not, so a
-/// token held across a sleep would read as just minted.
+/// Wall-clock-timed Run token (monotonic clocks pause during system sleep).
 #[derive(Clone, Debug)]
 struct HeldAgentRunToken {
     token: String,
@@ -695,7 +700,6 @@ impl HeldAgentRunToken {
         }
     }
 
-    /// A clock set back before the mint reads as an error: not reused.
     fn reusable_at(&self, now: std::time::SystemTime) -> Option<&str> {
         now.duration_since(self.minted_at)
             .is_ok_and(|age| age < AGENT_RUN_TOKEN_REUSE)
@@ -703,35 +707,19 @@ impl HeldAgentRunToken {
     }
 }
 
-/// What a single run is allowed to obtain Git credentials for.
-///
-/// Kept apart from [`DaemonAgentAuthGrantState`] on purpose. That grant is the
-/// general run identity every agent holds; folding GitHub credentials into it
-/// would hand the ability to obtain repository write access to every run,
-/// including the ones that never touch Git. This table is issued only where Git
-/// work is actually going to happen.
-///
-/// Every field is fixed when the grant is issued, from the spawn command the
-/// daemon was given. Nothing the holder sends can change which Space, run, or
-/// repository the grant refers to.
+/// Scoped GitHub credential grant for one run and one `owner/repo` (kept
+/// separate from general run identity so non-Git runs cannot mint repo tokens).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct DaemonGitCredentialGrantState {
     pub(crate) channel_id: String,
     pub(crate) run_id: String,
     pub(crate) execution_key: String,
-    /// Canonical `owner/repo`. A request for anything else is refused rather
-    /// than widened.
     pub(crate) repository: String,
 }
 
 pub(crate) type DaemonGitCredentialGrants =
     Arc<Mutex<HashMap<String, DaemonGitCredentialGrantState>>>;
 
-/// Give this run a capability that speaks only for `repository`.
-///
-/// Returned as the value to place in the run's environment. The grant itself
-/// stays with the daemon, which is what keeps the run from being able to widen
-/// it.
 pub(crate) fn issue_git_credential_grant(
     grants: &DaemonGitCredentialGrants,
     state: DaemonGitCredentialGrantState,
@@ -741,10 +729,6 @@ pub(crate) fn issue_git_credential_grant(
     Some(capability)
 }
 
-/// Drop every Git credential grant belonging to one run.
-///
-/// Called when the run ends: a capability that outlived its run would keep
-/// working, and the environment holding it may still exist in a stale process.
 pub(crate) fn revoke_git_credential_grants_for_run(
     grants: &DaemonGitCredentialGrants,
     run_id: &str,
@@ -755,19 +739,12 @@ pub(crate) fn revoke_git_credential_grants_for_run(
     }
 }
 
-/// The `owner/repo` a pool identity refers to, when it refers to GitHub at all.
-///
-/// Identities for other hosts exist and simply have no connector token behind
-/// them, so they yield nothing rather than a guess.
 pub(crate) fn github_repository_of_pool_identity(identity: &str) -> Option<String> {
     let rest = identity.strip_prefix("github.com/")?;
     let mut segments = rest.split('/');
-    let owner = segments.next()?;
-    let repo = segments.next()?;
-    if owner.is_empty() || repo.is_empty() || segments.next().is_some() {
-        return None;
-    }
-    Some(format!("{owner}/{repo}"))
+    let (owner, repo) = (segments.next()?, segments.next()?);
+    (!owner.is_empty() && !repo.is_empty() && segments.next().is_none())
+        .then(|| format!("{owner}/{repo}"))
 }
 
 /// Resolve a capability to its grant, and only if it names the same repository.
@@ -806,7 +783,8 @@ fn take_daemon_agent_auth_grant(
     // could read the raw capability out of the live wrapper's environment.
     let now = std::time::SystemTime::now();
     capabilities.lock().ok().and_then(|capabilities| {
-        let grant = daemon_capability_candidates(capability).find_map(|key| capabilities.get(&key))?;
+        let grant =
+            daemon_capability_candidates(capability).find_map(|key| capabilities.get(&key))?;
         let reusable = grant
             .held_token
             .as_ref()
@@ -840,7 +818,8 @@ fn hold_daemon_agent_run_token(
     token: &str,
 ) {
     if let Ok(mut capabilities) = capabilities.lock() {
-        let key = daemon_capability_candidates(capability).find(|key| capabilities.contains_key(key));
+        let key =
+            daemon_capability_candidates(capability).find(|key| capabilities.contains_key(key));
         let grant = key.and_then(|key| capabilities.get_mut(&key));
         if let Some(grant) = grant.filter(|grant| &grant.context == context) {
             grant.held_token = Some(HeldAgentRunToken::now(token.to_string()));
@@ -848,14 +827,7 @@ fn hold_daemon_agent_run_token(
     }
 }
 
-/// Which stored keys a presented capability may name, most exact first.
-///
-/// A live Run presents the raw capability from its environment; a Run that a
-/// replacement daemon restored is spoken for by the persisted verifier key,
-/// because the raw value only ever existed in the original process. Both
-/// brokers admit Runs by this same rule — keeping two copies of it is how one
-/// broker came to accept a restored Run while the other refused it, leaving a
-/// Run that was alive and trusted unable to send for the rest of its life.
+/// Stored capability keys a presented token may match (raw hash or persisted verifier).
 fn daemon_capability_candidates(presented: &str) -> impl Iterator<Item = String> + use<> {
     [
         Some(daemon_capability_key(presented)),
@@ -873,18 +845,11 @@ fn daemon_capability_key(capability: &str) -> String {
 }
 
 fn persisted_daemon_capability_key(value: &str) -> Option<String> {
-    let value = value.trim();
-    let digest = value.strip_prefix("sha256:")?;
+    let digest = value.trim().strip_prefix("sha256:")?;
     (digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()))
         .then(|| format!("sha256:{}", digest.to_ascii_lowercase()))
 }
 
-/// The verifier key a recovery record speaks for.
-///
-/// Recovery records carry the one-way key. A pre-registration repo pool
-/// sidecar written by an older daemon carried the raw capability instead;
-/// reading that as "no key" dropped the grant of a Run that was alive and
-/// trusted, so derive its key the same way issuance did.
 fn restorable_daemon_capability_key(value: &str) -> Option<String> {
     let value = value.trim();
     if value.is_empty() {
@@ -1344,8 +1309,7 @@ fn daemon_run_file_label(
 
 fn daemon_run_status_writer_pid(path: &Path) -> Option<u32> {
     let persisted_pid = daemon_run_sidecar_path_for_status(path).and_then(|sidecar_path| {
-        let raw = std::fs::read_to_string(&sidecar_path).ok()?;
-        let run = serde_json::from_str::<PersistedDaemonRun>(&raw).ok()?;
+        let run: PersistedDaemonRun = read_daemon_json_file(&sidecar_path)?;
         (daemon_run_sidecar_path(&run).as_deref() == Some(sidecar_path.as_path())
             && run.status_file_path.as_deref() == Some(path))
         .then_some(run.pid)
@@ -1404,21 +1368,18 @@ fn write_daemon_run_status_marker_to_path(
     write_daemon_run_status_marker_with_failure(path, phase, completed, detail, None);
 }
 
-fn is_parallel_transport_registration_phase(phase: &str) -> bool {
+/// Preserve an advanced runtime phase when a parallel transport milestone arrives late.
+fn should_preserve_advanced_runtime_phase(existing_phase: &str, next_phase: &str) -> bool {
     matches!(
-        phase,
+        next_phase,
         "relay_registering"
             | "relay_registered"
             | "relay_register_retrying"
             | "relay_auth_refresh_retrying"
             | "channel_joined"
             | "channel_join_retrying"
-    )
-}
-
-fn is_advanced_runtime_phase(phase: &str) -> bool {
-    matches!(
-        phase,
+    ) && (matches!(
+        existing_phase,
         "runtime_starting"
             | "runtime_ready"
             | "turn_running"
@@ -1428,15 +1389,8 @@ fn is_advanced_runtime_phase(phase: &str) -> bool {
             | "model_selected"
             | "effort_selected"
             | "sleeping"
-    ) || phase.ends_with("_app_starting")
-        || phase.ends_with("_app_ready")
-}
-
-/// When the first turn runs in parallel with relay registration and channel
-/// join, a late transport milestone still records its `startup_steps` timestamp
-/// without pulling `marker.phase` backwards from an active or finished turn.
-fn should_preserve_advanced_runtime_phase(existing_phase: &str, next_phase: &str) -> bool {
-    is_parallel_transport_registration_phase(next_phase) && is_advanced_runtime_phase(existing_phase)
+    ) || existing_phase.ends_with("_app_starting")
+        || existing_phase.ends_with("_app_ready"))
 }
 
 fn write_daemon_run_status_marker_with_failure(
@@ -1449,81 +1403,36 @@ fn write_daemon_run_status_marker_with_failure(
     let Ok(_guard) = DAEMON_RUN_STATUS_WRITE_LOCK.lock() else {
         return;
     };
-    // Nested `xmatrix` commands inherit XMATRIX_RUN_STATUS_FILE from the
-    // managed wrapper. Only the sidecar-owned wrapper may mutate that file;
-    // otherwise a short-lived nested command can make the live run appear
-    // terminal and cause the daemon to delete its recovery sidecar.
     let Some(pid) = daemon_run_status_writer_pid(path) else {
         return;
     };
-    let existing = std::fs::read_to_string(path)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<DaemonRunStatusMarker>(&raw).ok());
-    let same_pid_existing = existing.as_ref().filter(|marker| marker.pid == pid);
-    let mut startup_steps = same_pid_existing
-        .map(|marker| marker.startup_steps.clone())
-        .unwrap_or_default();
-    record_startup_step(&mut startup_steps, phase, unix_millis_now());
-    let preserve_runtime_phase = same_pid_existing
-        .is_some_and(|marker| should_preserve_advanced_runtime_phase(&marker.phase, phase));
-    let (next_phase, next_completed, next_detail) = if preserve_runtime_phase {
-        let existing = same_pid_existing.expect("checked above");
-        (
-            existing.phase.clone(),
-            existing.completed,
-            existing.detail.clone(),
-        )
-    } else {
-        (phase.to_string(), completed, detail.map(str::to_string))
-    };
-    let marker = DaemonRunStatusMarker {
-        task_execution: same_pid_existing.and_then(|marker| marker.task_execution.clone()),
-        operation_failure: if preserve_runtime_phase {
-            same_pid_existing.and_then(|marker| marker.operation_failure.clone())
-        } else {
-            failure
-                .filter(|failure| failure.is_valid_observation())
-                .cloned()
-        },
-        startup_steps,
-        connection_retry: same_pid_existing
-            .and_then(|marker| marker.connection_retry.clone())
-            .map(|mut retry| {
-                retry.next_attempt_at_millis = None;
-                retry
-            }),
-        phase: next_phase,
-        completed: next_completed,
-        // Execution phases have no Channel commit receipt. Keep this legacy
-        // field false; reply delivery is a separate authority-owned fact.
-        delivered: false,
-        detail: next_detail,
-        model: existing.as_ref().and_then(|marker| marker.model.clone()),
-        effort: existing.as_ref().and_then(|marker| marker.effort.clone()),
-        presentation_pending: same_pid_existing.is_some_and(|marker| marker.presentation_pending),
-        pid,
-        updated_at_millis: unix_millis_now(),
-        wrapper_exe: existing
-            .as_ref()
-            .and_then(|marker| marker.wrapper_exe.clone()),
-        wrapper_args: existing
-            .as_ref()
-            .and_then(|marker| marker.wrapper_args.clone()),
-        wrapper_version: existing
-            .as_ref()
-            .and_then(|marker| marker.wrapper_version.clone()),
-        wrapper_ready_at_millis: existing
-            .as_ref()
-            .and_then(|marker| marker.wrapper_ready_at_millis),
-        background_tasks: existing
-            .as_ref()
-            .filter(|marker| marker.pid == pid)
-            .and_then(|marker| marker.background_tasks),
-        wake: existing
-            .as_ref()
-            .filter(|marker| marker.pid == pid)
-            .and_then(|marker| marker.wake.clone()),
-    };
+    let existing = read_daemon_run_status_marker(Some(path));
+    let same_pid = existing.as_ref().filter(|marker| marker.pid == pid);
+    let now = unix_millis_now();
+    let preserve_runtime_phase =
+        same_pid.is_some_and(|marker| should_preserve_advanced_runtime_phase(&marker.phase, phase));
+    let mut marker = same_pid.cloned().unwrap_or_default();
+    record_startup_step(&mut marker.startup_steps, phase, now);
+    if !preserve_runtime_phase {
+        marker.phase = phase.to_string();
+        marker.completed = completed;
+        marker.detail = detail.map(str::to_string);
+        marker.operation_failure = failure.filter(|f| f.is_valid_observation()).cloned();
+    }
+    if let Some(retry) = marker.connection_retry.as_mut() {
+        retry.next_attempt_at_millis = None;
+    }
+    marker.delivered = false;
+    marker.pid = pid;
+    marker.updated_at_millis = now;
+    if let Some(prev) = existing.as_ref() {
+        marker.model = prev.model.clone();
+        marker.effort = prev.effort.clone();
+        marker.wrapper_exe = prev.wrapper_exe.clone();
+        marker.wrapper_args = prev.wrapper_args.clone();
+        marker.wrapper_version = prev.wrapper_version.clone();
+        marker.wrapper_ready_at_millis = prev.wrapper_ready_at_millis;
+    }
     let _ = persist_daemon_run_status_marker_unlocked(path, &marker);
 }
 
@@ -1563,14 +1472,13 @@ fn write_current_run_status(phase: &str, completed: bool, detail: Option<&str>) 
     if phase == "turn_completed" {
         crate::clear_pending_turn_failure();
     }
-    let Some(path) = xmatrix_cli_core::run_env::var_os("XMATRIX_RUN_STATUS_FILE").map(PathBuf::from) else {
-        return;
-    };
-    write_daemon_run_status_marker_to_path(&path, phase, completed, detail);
+    if let Some(path) = current_run_status_file() {
+        write_daemon_run_status_marker_to_path(&path, phase, completed, detail);
+    }
 }
 
 fn write_current_run_error_status(phase: &str, completed: bool, error: &CliError) {
-    let Some(path) = xmatrix_cli_core::run_env::var_os("XMATRIX_RUN_STATUS_FILE").map(PathBuf::from) else {
+    let Some(path) = current_run_status_file() else {
         return;
     };
     let detail = truncate_chars(&error.to_string(), 2_000);
@@ -1620,13 +1528,7 @@ fn write_task_execution_to_path(path: &Path, state: protocol::AgentRuntimeState)
 }
 
 fn write_current_connection_retry(attempt: u32, delay_ms: u64) {
-    let Some(path) = xmatrix_cli_core::run_env::var_os("XMATRIX_RUN_STATUS_FILE").map(PathBuf::from) else {
-        return;
-    };
-    let Some(pid) = daemon_run_status_writer_pid(&path) else {
-        return;
-    };
-    update_daemon_run_status_marker(&path, |marker| {
+    let _ = update_current_run_status(true, |marker, pid| {
         if marker.pid != pid {
             return;
         }
@@ -1634,12 +1536,10 @@ fn write_current_connection_retry(attempt: u32, delay_ms: u64) {
             xmatrix_cli_core::machine_daemon_connection::MachineConnectionRetry {
                 attempt,
                 kind: Some(
-                    if marker.phase == "channel_join_retrying" {
-                        "channel_join"
-                    } else if marker.phase == "relay_auth_refresh_retrying" {
-                        "credential_refresh"
-                    } else {
-                        "registration"
+                    match marker.phase.as_str() {
+                        "channel_join_retrying" => "channel_join",
+                        "relay_auth_refresh_retrying" => "credential_refresh",
+                        _ => "registration",
                     }
                     .into(),
                 ),
@@ -1713,9 +1613,10 @@ async fn await_replacement_wrapper_ready(
                 replacement.pid,
                 latest_version,
                 handoff_started_millis,
-            ) {
-                return Ok(());
-            }
+            )
+        {
+            return Ok(());
+        }
         if tokio::time::Instant::now() >= deadline {
             return Err(format!(
                 "it did not report ready within {UPDATE_SELF_READY_TIMEOUT_SECS}s"
@@ -1750,13 +1651,7 @@ fn update_self_handoff_log(path: &Option<PathBuf>) -> Option<(Stdio, Stdio)> {
 /// wait for proof that the replacement actually came up before retiring the
 /// wrapper it replaces.
 pub(crate) fn mark_daemon_run_wrapper_ready() {
-    let Some(path) = xmatrix_cli_core::run_env::var_os("XMATRIX_RUN_STATUS_FILE").map(PathBuf::from) else {
-        return;
-    };
-    let Some(pid) = daemon_run_status_writer_pid(&path) else {
-        return;
-    };
-    let _ = update_daemon_run_status_marker(&path, |marker| {
+    let _ = update_current_run_status(true, |marker, pid| {
         record_wrapper_respawn_recipe(marker, pid);
         let ready_at = unix_millis_now();
         marker.wrapper_ready_at_millis = Some(ready_at);
@@ -1764,9 +1659,10 @@ pub(crate) fn mark_daemon_run_wrapper_ready() {
         if let Some(retry) = marker.connection_retry.as_mut() {
             retry.next_attempt_at_millis = None;
         }
-        if marker.phase == "relay_register_retrying"
-            || marker.phase == "relay_auth_refresh_retrying"
-        {
+        if matches!(
+            marker.phase.as_str(),
+            "relay_register_retrying" | "relay_auth_refresh_retrying"
+        ) {
             marker.phase = "runtime_starting".to_string();
         }
     });
@@ -1792,27 +1688,15 @@ struct DaemonHandoffRequest {
 }
 
 fn daemon_handoff_request_path(status_path: &Path) -> Option<PathBuf> {
-    let name = status_path.file_name()?.to_str()?;
-    let label = name.strip_suffix(".status.json")?;
+    let label = daemon_run_status_file_label(status_path)?;
     Some(status_path.with_file_name(format!("{label}.handoff.json")))
-}
-
-fn read_daemon_handoff_request(path: &Path) -> Option<DaemonHandoffRequest> {
-    let raw = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str(&raw).ok()
 }
 
 /// How often a wrapper looks for its daemon's handoff request.
 const DAEMON_HANDOFF_REQUEST_POLL_SECS: u64 = 5;
 
-/// A wrapper outlives CLI updates: an install replaces the file on disk, but
-/// this process keeps running the code it started with. The daemon decides
-/// when a run moves to a new version; this watch only carries that request
-/// out, between turns, with `update-self` from the daemon's executable. Only
-/// the wrapper the run's sidecar names answers — commands the Agent runs
-/// inherit the status file but never own it — and ownership is checked on
-/// every tick because a replacement owns the run only once its predecessor
-/// has rebound it.
+/// Watch for the daemon's `.handoff.json` request and execute `update-self`
+/// between turns when owned by this wrapper PID.
 pub(crate) fn spawn_daemon_handoff_request_watch(
     status_path: PathBuf,
 ) -> Option<tokio::task::JoinHandle<()>> {
@@ -1821,20 +1705,16 @@ pub(crate) fn spawn_daemon_handoff_request_watch(
         let mut attempted = None;
         loop {
             tokio::time::sleep(Duration::from_secs(DAEMON_HANDOFF_REQUEST_POLL_SECS)).await;
-            let owner = daemon_run_sidecar_path_for_status(&status_path).and_then(|sidecar| {
-                let raw = std::fs::read_to_string(sidecar).ok()?;
-                serde_json::from_str::<PersistedDaemonRun>(&raw)
-                    .ok()
-                    .map(|run| run.pid)
-            });
+            let owner = daemon_run_sidecar_path_for_status(&status_path)
+                .and_then(|p| read_daemon_json_file::<PersistedDaemonRun>(&p))
+                .map(|run| run.pid);
             if owner != Some(std::process::id()) {
                 continue;
             }
-            let Some(request) = read_daemon_handoff_request(&request_path) else {
+            let Some(request) = read_daemon_json_file::<DaemonHandoffRequest>(&request_path) else {
                 continue;
             };
             if request.version == xmatrix_cli_core::version::current() {
-                // This wrapper is the replacement the request asked for.
                 let _ = std::fs::remove_file(&request_path);
                 continue;
             }
@@ -1844,18 +1724,11 @@ pub(crate) fn spawn_daemon_handoff_request_watch(
             let Some(marker) = read_daemon_run_status_marker(Some(&status_path)) else {
                 continue;
             };
-            if !IDLE_RUN_PHASES.contains(&marker.phase.as_str()) {
+            if !IDLE_RUN_PHASES.contains(&marker.phase.as_str())
+                || marker.background_tasks.is_some_and(|count| count > 0)
+            {
                 continue;
             }
-            // Between turns is not enough: a background task the Agent left
-            // running (a CI wait, a Monitor) would be killed by the move and
-            // never report back. Only an explicit positive count holds the
-            // handoff; unset / zero means no reported watch.
-            if marker.background_tasks.is_some_and(|count| count > 0) {
-                continue;
-            }
-            // One attempt per request: a failed handoff keeps this wrapper
-            // serving and clears the request, and the daemon asks again later.
             attempted = Some(request.requested_at_millis);
             eprintln!(
                 "○ Daemon runs xMatrix CLI {}; handing this idle run to it",
@@ -1863,10 +1736,6 @@ pub(crate) fn spawn_daemon_handoff_request_watch(
             );
             let mut update_command = tokio::process::Command::new(&request.executable);
             crate::process_tree::hide_tokio_console_window(&mut update_command);
-            // A wrapper claimed from the standby pool holds its Run identity
-            // only in `run_env::bound()`, while its OS environment still names
-            // the discarded standby slot. Forward the bound Run environment and
-            // drop the standby marker so `update-self` sees the live Run.
             if let Some(bound) = xmatrix_cli_core::run_env::bound() {
                 update_command
                     .env_remove(xmatrix_cli_core::run_env::STANDBY_SLOT_ENV)
@@ -1887,19 +1756,13 @@ pub(crate) fn spawn_daemon_handoff_request_watch(
             };
             let _ = std::fs::remove_file(&request_path);
             eprintln!("⚠ Handoff did not complete; this wrapper keeps serving: {failure}");
-            // A refused rebind means the daemon no longer admits this Run;
-            // check now, while the current token can still carry a notice to
-            // the Channel.
-            if update_self_saw_refused_run_grant(&failure) {
+            if failure.contains("capability not granted by this daemon")
+                || failure.contains("capability_not_granted")
+            {
                 probe_local_authority_now();
             }
         }
     }))
-}
-
-fn update_self_saw_refused_run_grant(stderr: &str) -> bool {
-    stderr.contains("capability not granted by this daemon")
-        || stderr.contains("capability_not_granted")
 }
 
 /// How often the daemon looks for hosted runs behind its version.
@@ -2187,7 +2050,7 @@ fn spawn_daemon_run_handoff_task(run_registry: DaemonRunRegistry) -> tokio::task
                     key,
                     pid,
                     marker: read_daemon_run_status_marker(Some(&status_path)),
-                    pending: read_daemon_handoff_request(&request_path),
+                    pending: read_daemon_json_file(&request_path),
                 });
                 request_paths.push(request_path);
             }
@@ -2243,60 +2106,74 @@ fn spawn_run_status_heartbeat(path: PathBuf) -> tokio::task::JoinHandle<()> {
     })
 }
 
-/// Start what keeps a Run's wrapper visible to its daemon: the status
-/// heartbeat and the live-update handoff watch, both on the Run's status
-/// file, taken once. A standby wrapper starts them when a Run claims it, with
-/// that Run's file; until then it is no Run's.
 fn spawn_run_watchers() {
-    let Some(status_path) =
-        xmatrix_cli_core::run_env::var_os("XMATRIX_RUN_STATUS_FILE").map(PathBuf::from)
-    else {
-        return;
+    if let Some(status_path) = current_run_status_file() {
+        spawn_run_status_heartbeat(status_path.clone());
+        spawn_daemon_handoff_request_watch(status_path);
+    }
+}
+
+fn current_run_status_file() -> Option<PathBuf> {
+    xmatrix_cli_core::run_env::var_os("XMATRIX_RUN_STATUS_FILE").map(PathBuf::from)
+}
+
+fn update_current_run_status(
+    require_owner: bool,
+    update: impl FnOnce(&mut DaemonRunStatusMarker, u32),
+) -> bool {
+    let Some(path) = current_run_status_file() else {
+        return false;
     };
-    spawn_run_status_heartbeat(status_path.clone());
-    spawn_daemon_handoff_request_watch(status_path);
+    let pid = if require_owner {
+        let Some(pid) = daemon_run_status_writer_pid(&path) else {
+            return false;
+        };
+        pid
+    } else {
+        std::process::id()
+    };
+    update_daemon_run_status_marker(&path, |marker| update(marker, pid))
+}
+
+fn clean_run_field(value: &str, max_chars: usize) -> Option<String> {
+    let value = value.trim();
+    (!value.is_empty()).then(|| value.chars().take(max_chars).collect())
 }
 
 fn clean_run_model(value: &str) -> Option<String> {
-    let value = value.trim();
-    if value.is_empty() {
-        return None;
-    }
-    Some(value.chars().take(128).collect())
+    clean_run_field(value, 128)
 }
 
 fn clean_run_effort(value: &str) -> Option<String> {
-    let value = value.trim();
-    if value.is_empty() {
-        return None;
-    }
-    Some(value.chars().take(64).collect())
+    clean_run_field(value, 64)
 }
 
 fn write_current_run_model(model: Option<&str>) {
-    let Some(path) = xmatrix_cli_core::run_env::var_os("XMATRIX_RUN_STATUS_FILE").map(PathBuf::from) else {
+    let Some(path) = current_run_status_file() else {
         return;
     };
-    runtime_turn_timing::note_model(model.and_then(clean_run_model));
+    let cleaned = model.and_then(clean_run_model);
+    runtime_turn_timing::note_model(cleaned.clone());
     let _ = update_daemon_run_status_marker(&path, |marker| {
-        marker.model = model.and_then(clean_run_model);
+        marker.model = cleaned;
         marker.updated_at_millis = unix_millis_now();
     });
 }
 
 fn write_current_run_effort(effort: Option<&str>) {
-    let Some(path) = xmatrix_cli_core::run_env::var_os("XMATRIX_RUN_STATUS_FILE").map(PathBuf::from) else {
+    let Some(path) = current_run_status_file() else {
         return;
     };
-    runtime_turn_timing::note_effort(effort.and_then(clean_run_effort));
+    let cleaned = effort.and_then(clean_run_effort);
+    runtime_turn_timing::note_effort(cleaned.clone());
     let _ = update_daemon_run_status_marker(&path, |marker| {
-        marker.effort = effort.and_then(clean_run_effort);
+        marker.effort = cleaned;
         marker.updated_at_millis = unix_millis_now();
     });
 }
 
 fn write_current_run_presentation_pending(pending: bool) -> bool {
-    let Some(path) = xmatrix_cli_core::run_env::var_os("XMATRIX_RUN_STATUS_FILE").map(PathBuf::from) else {
+    let Some(path) = current_run_status_file() else {
         return false;
     };
     let Some(pid) = daemon_run_status_writer_pid(&path) else {
@@ -2315,10 +2192,7 @@ fn write_current_run_presentation_pending(pending: bool) -> bool {
 /// Record how many background tasks the provider reports as running, or that
 /// nobody knows (`None`).
 fn write_current_run_background_tasks(count: Option<u32>) {
-    let Some(path) = xmatrix_cli_core::run_env::var_os("XMATRIX_RUN_STATUS_FILE").map(PathBuf::from) else {
-        return;
-    };
-    let _ = update_daemon_run_status_marker(&path, |marker| {
+    let _ = update_current_run_status(false, |marker, _| {
         marker.background_tasks = count;
         marker.updated_at_millis = unix_millis_now();
     });
@@ -2326,11 +2200,7 @@ fn write_current_run_background_tasks(count: Option<u32>) {
 
 /// Record this wrapper's wake metrics in its own sidecar.
 fn write_current_run_wake_metrics(wake: &runtime_wake_metrics::RunWakeMetrics) {
-    let Some(path) = xmatrix_cli_core::run_env::var_os("XMATRIX_RUN_STATUS_FILE").map(PathBuf::from) else {
-        return;
-    };
-    let pid = std::process::id();
-    let _ = update_daemon_run_status_marker(&path, |marker| {
+    let _ = update_current_run_status(false, |marker, pid| {
         if marker.pid == pid {
             marker.wake = Some(wake.clone());
         }
@@ -2338,9 +2208,7 @@ fn write_current_run_wake_metrics(wake: &runtime_wake_metrics::RunWakeMetrics) {
 }
 
 fn read_daemon_run_status_marker(path: Option<&Path>) -> Option<DaemonRunStatusMarker> {
-    let path = path?;
-    let raw = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str(&raw).ok()
+    read_daemon_json_file(path?)
 }
 
 fn daemon_run_status_file_label(path: &Path) -> Option<String> {
@@ -2363,15 +2231,12 @@ fn daemon_run_exit_from_status_file(
     status_file_path: &Path,
     marker: &DaemonRunStatusMarker,
 ) -> Option<DaemonRunExit> {
-    if !daemon_run_status_is_terminal(marker) || !daemon_run_status_is_recent(marker) {
+    if !daemon_run_status_is_terminal(marker)
+        || !daemon_run_status_is_recent(marker)
+        || crate::process_tree::process_alive(marker.pid)
+    {
         return None;
     }
-    if crate::process_tree::process_alive(marker.pid) {
-        return None;
-    }
-    // Status/log files outlive their receipt cleanup. Only a retained registry
-    // sidecar represents an exit still eligible for recovery; a sanitized file
-    // label is neither a Run identity nor evidence that a report is pending.
     let run = read_daemon_run_sidecar(&daemon_run_sidecar_path_for_status(status_file_path)?)?;
     if run.pid != marker.pid
         || run.status_file_path.as_deref() != Some(status_file_path)
@@ -2382,40 +2247,65 @@ fn daemon_run_exit_from_status_file(
     }
     let label = daemon_run_status_file_label(status_file_path)?;
     let parent = status_file_path.parent()?;
-    let stdout_log_path = parent.join(format!("{label}.out.log"));
-    let stderr_log_path = parent.join(format!("{label}.err.log"));
+    let status = marker
+        .detail
+        .clone()
+        .unwrap_or_else(|| format!("recovered daemon run status: {}", marker.phase));
     Some(DaemonRunExit {
-        wrapper_version: marker.wrapper_version.clone(),
-        startup_steps: daemon_marker_startup_steps(Some(marker), marker.pid),
-        task_execution: marker.task_execution.clone(),
-        operation_failure: marker.operation_failure.clone(),
-        connection_retry: marker.connection_retry.clone(),
-        wrapper_ready_at_millis: marker.wrapper_ready_at_millis,
-        registry_key: None,
         run_id: run.run_id,
         execution_key: run.execution_key,
         agent_id: run.agent_id,
         agent_name: run.agent_name,
-        pid: marker.pid,
-        status: marker
-            .detail
-            .clone()
-            .unwrap_or_else(|| format!("recovered daemon run status: {}", marker.phase)),
-        exit_code: if marker.completed { Some(0) } else { None },
-        status_phase: Some(marker.phase.clone()),
-        run_status_detail: daemon_run_exit_detail(Some(marker), None),
-        completed: Some(marker.completed),
-        delivered: Some(marker.delivered),
         status_file_path: Some(status_file_path.to_path_buf()),
-        stdout_log_path: Some(stdout_log_path.display().to_string()),
-        stderr_log_path: Some(stderr_log_path.display().to_string()),
-        repo_pool_authority: None,
-        rest_reason: daemon_marker_rest_reason(Some(marker)),
+        stdout_log_path: Some(
+            parent
+                .join(format!("{label}.out.log"))
+                .display()
+                .to_string(),
+        ),
+        stderr_log_path: Some(
+            parent
+                .join(format!("{label}.err.log"))
+                .display()
+                .to_string(),
+        ),
+        ..DaemonRunExit::from_marker(
+            marker.pid,
+            Some(marker),
+            status,
+            marker.completed.then_some(0),
+        )
     })
 }
 
 impl DaemonRunExit {
-    /// The authenticated exit report for this Run, whichever path found it.
+    fn from_marker(
+        pid: u32,
+        marker: Option<&DaemonRunStatusMarker>,
+        status: String,
+        exit_code: Option<i32>,
+    ) -> Self {
+        Self {
+            wrapper_version: marker.and_then(|m| m.wrapper_version.clone()),
+            startup_steps: daemon_marker_startup_steps(marker, pid),
+            task_execution: marker.and_then(|m| m.task_execution.clone()),
+            operation_failure: marker.and_then(|m| m.operation_failure.clone()),
+            connection_retry: marker.and_then(|m| m.connection_retry.clone()),
+            wrapper_ready_at_millis: marker.and_then(|m| m.wrapper_ready_at_millis),
+            pid,
+            status,
+            exit_code,
+            status_phase: marker.map(|m| m.phase.clone()),
+            run_status_detail: daemon_run_exit_detail(marker, exit_code),
+            completed: marker.map(|m| m.completed),
+            delivered: marker.map(|m| m.delivered),
+            rest_reason: marker
+                .filter(|m| m.phase == runtime_daemon_idle_sleep::SLEEPING_PHASE)
+                .map(|_| "sleeping".to_string()),
+            ..Default::default()
+        }
+    }
+
     fn into_report(self) -> MachineDaemonReport {
         MachineDaemonReport::MachineRunExited {
             wrapper_version: self.wrapper_version,
@@ -2441,13 +2331,6 @@ impl DaemonRunExit {
             rest_reason: self.rest_reason,
         }
     }
-}
-
-/// A Run whose marker this daemon stamped before ending it slept.
-fn daemon_marker_rest_reason(marker: Option<&DaemonRunStatusMarker>) -> Option<String> {
-    marker
-        .filter(|marker| marker.phase == runtime_daemon_idle_sleep::SLEEPING_PHASE)
-        .map(|_| "sleeping".to_string())
 }
 
 fn daemon_run_exit_from_orphan_status_file(
@@ -2485,9 +2368,8 @@ fn prepare_daemon_run_files(
 ) -> Option<DaemonRunFiles> {
     let dir = daemon_run_log_dir();
     if let Err(err) = std::fs::create_dir_all(&dir) {
-        eprintln!(
-            "{} failed to create daemon run log directory {}: {err}",
-            "⚠".yellow().bold(),
+        daemon_warn!(
+            "failed to create daemon run log directory {}: {err}",
             dir.display()
         );
         return None;
@@ -2509,22 +2391,17 @@ fn daemon_run_log_stdio(path: Option<&Path>) -> Stdio {
     let Some(path) = path else {
         return Stdio::null();
     };
-    match OpenOptions::new()
-        .create(true)
-        .append(true)
-        
-        .open(path)
-    {
+    match OpenOptions::new().create(true).append(true).open(path) {
         Ok(file) => Stdio::from(file),
         Err(err) => {
-            eprintln!(
-                "{} failed to open daemon run log {}: {err}",
-                "⚠".yellow().bold(),
-                path.display()
-            );
+            daemon_warn!("failed to open daemon run log {}: {err}", path.display());
             Stdio::null()
         }
     }
+}
+
+fn is_truthy_env_value(value: Option<&str>) -> bool {
+    matches!(value, Some("1" | "true" | "TRUE" | "yes" | "YES"))
 }
 
 fn daemon_restart_waits_for_lock_from_env(
@@ -2532,8 +2409,7 @@ fn daemon_restart_waits_for_lock_from_env(
     xpc_service_name: Option<&str>,
     is_macos: bool,
 ) -> bool {
-    matches!(wait_lock, Some("1" | "true" | "TRUE" | "yes" | "YES"))
-        || is_macos && xpc_service_name == Some("sh.xmatrix.daemon")
+    is_truthy_env_value(wait_lock) || is_macos && xpc_service_name == Some("sh.xmatrix.daemon")
 }
 
 fn daemon_restart_waits_for_lock() -> bool {
@@ -2541,7 +2417,9 @@ fn daemon_restart_waits_for_lock() -> bool {
         xmatrix_cli_core::run_env::var("XMATRIX_DAEMON_RESTART_WAIT_LOCK")
             .ok()
             .as_deref(),
-        xmatrix_cli_core::run_env::var("XPC_SERVICE_NAME").ok().as_deref(),
+        xmatrix_cli_core::run_env::var("XPC_SERVICE_NAME")
+            .ok()
+            .as_deref(),
         cfg!(target_os = "macos"),
     )
 }
@@ -2586,11 +2464,10 @@ fn lock_daemon_file(wait: bool) -> error::Result<std::fs::File> {
 }
 
 fn daemon_self_update_disabled() -> bool {
-    matches!(
+    is_truthy_env_value(
         xmatrix_cli_core::run_env::var("XMATRIX_SKIP_DAEMON_SELF_UPDATE")
             .ok()
             .as_deref(),
-        Some("1" | "true" | "TRUE" | "yes" | "YES")
     )
 }
 
@@ -2682,41 +2559,45 @@ async fn daemon_self_update_attempt(
     report: &(dyn Fn(serde_json::Value) + Send + Sync),
 ) -> DaemonSelfUpdateAttempt {
     let fail = |error: String| {
-        eprintln!("{} daemon self-update during {phase}: {error}", "⚠".yellow().bold());
+        daemon_warn!("daemon self-update during {phase}: {error}");
         report(cli_update_status("failed", None, Some(&error)));
         DaemonSelfUpdateAttempt::Failed(error)
     };
     if daemon_self_update_disabled() {
-        return fail("Self-update is turned off on this machine (XMATRIX_SKIP_DAEMON_SELF_UPDATE).".into());
+        return fail(
+            "Self-update is turned off on this machine (XMATRIX_SKIP_DAEMON_SELF_UPDATE).".into(),
+        );
     }
 
     report(cli_update_status("checking", None, None));
     let release_api_url = daemon_self_update_release_api_url();
     let timeout = daemon_self_update_timeout(phase);
-    let pending = match tokio::time::timeout(timeout, check_cli_update(&release_api_url, false))
-        .await
-    {
-        Err(_) => {
-            return fail(format!(
-                "Reading the release feed {release_api_url} timed out after {}s.",
-                timeout.as_secs()
-            ));
-        }
-        Ok(Ok(CliUpdateCheck::Pending(update))) => update,
-        Ok(Ok(CliUpdateCheck::UpToDate { .. })) => {
-            report(cli_update_status(
-                "current",
-                Some(xmatrix_cli_core::version::current()),
-                None,
-            ));
-            return DaemonSelfUpdateAttempt::Current;
-        }
-        Ok(Err(err)) => return fail(format!("Reading the release feed {release_api_url} failed: {err}")),
-    };
+    let pending =
+        match tokio::time::timeout(timeout, check_cli_update(&release_api_url, false)).await {
+            Err(_) => {
+                return fail(format!(
+                    "Reading the release feed {release_api_url} timed out after {}s.",
+                    timeout.as_secs()
+                ));
+            }
+            Ok(Ok(CliUpdateCheck::Pending(update))) => update,
+            Ok(Ok(CliUpdateCheck::UpToDate { .. })) => {
+                report(cli_update_status(
+                    "current",
+                    Some(xmatrix_cli_core::version::current()),
+                    None,
+                ));
+                return DaemonSelfUpdateAttempt::Current;
+            }
+            Ok(Err(err)) => {
+                return fail(format!(
+                    "Reading the release feed {release_api_url} failed: {err}"
+                ));
+            }
+        };
 
-    eprintln!(
-        "{} daemon self-update found xMatrix CLI {} -> {}",
-        "○".cyan().bold(),
+    daemon_info!(
+        "daemon self-update found xMatrix CLI {} -> {}",
         pending.current_version,
         pending.latest_version
     );
@@ -2725,11 +2606,15 @@ async fn daemon_self_update_attempt(
         pending.current_version.as_str(),
         pending.latest_version.as_str(),
     );
-    report(cli_update_status("installing", Some(pending.latest_version.as_str()), None));
+    report(cli_update_status(
+        "installing",
+        Some(pending.latest_version.as_str()),
+        None,
+    ));
     let latest_version = pending.latest_version.clone();
 
     let installed = match tokio::time::timeout(
-        daemon_self_update_timeout(phase),
+        timeout,
         install_cli_update_for_daemon_restart(pending, hub_url, token_override),
     )
     .await
@@ -2737,16 +2622,19 @@ async fn daemon_self_update_attempt(
         Err(_) => {
             return fail(format!(
                 "Installing xMatrix CLI {latest_version} timed out after {}s.",
-                daemon_self_update_timeout(phase).as_secs()
+                timeout.as_secs()
             ));
         }
         Ok(Ok(installed)) => installed,
-        Ok(Err(err)) => return fail(format!("Installing xMatrix CLI {latest_version} failed: {err}")),
+        Ok(Err(err)) => {
+            return fail(format!(
+                "Installing xMatrix CLI {latest_version} failed: {err}"
+            ));
+        }
     };
 
-    eprintln!(
-        "{} daemon updated xMatrix CLI {} -> {}; restarting",
-        "✓".green().bold(),
+    daemon_ok!(
+        "daemon updated xMatrix CLI {} -> {}; restarting",
         installed.previous_version,
         installed.latest_version
     );
@@ -2779,7 +2667,11 @@ impl DaemonCliUpdateGate {
 
     /// Someone looking at this Machine asked for a check: start one, or say
     /// at once why one is held.
-    pub(crate) fn request(&self, notices: &tokio::sync::Notify, relay: &SharedMachineDaemonConnection) {
+    pub(crate) fn request(
+        &self,
+        notices: &tokio::sync::Notify,
+        relay: &SharedMachineDaemonConnection,
+    ) {
         match self.hold() {
             Some((_, error)) => {
                 let _ = relay.report_cli_update(cli_update_status("failed", None, Some(&error)));
@@ -2815,7 +2707,7 @@ fn spawn_daemon_self_update_task(
             let relay = relay.clone();
             move |status: serde_json::Value| {
                 if let Err(error) = relay.report_cli_update(status) {
-                    eprintln!("{} CLI update status not sent: {error}", "⚠".yellow().bold());
+                    daemon_warn!("CLI update status not sent: {error}");
                 }
             }
         };
@@ -2827,12 +2719,14 @@ fn spawn_daemon_self_update_task(
             report_finished_daemon_children(&run_registry, &relay).await;
             if let Err(error) = seal_daemon_update_recovery(&tracker) {
                 let error = format!("The update was deferred: recovery sealing failed: {error}");
-                eprintln!("{} {error}", "⚠".yellow().bold());
+                daemon_warn!("{error}");
                 report(cli_update_status("failed", None, Some(&error)));
                 gate.record(Some(error));
                 continue;
             }
-            match daemon_self_update_attempt(&hub_url, token_override.as_deref(), "notice", &report).await {
+            match daemon_self_update_attempt(&hub_url, token_override.as_deref(), "notice", &report)
+                .await
+            {
                 DaemonSelfUpdateAttempt::Restart(installed) => {
                     let _ = tx.send(installed);
                     break;
@@ -2914,52 +2808,32 @@ impl DaemonSpawnRuntime {
 
 fn spawn_daemon_spawn_intent_poll_task(runtime: DaemonSpawnRuntime) -> tokio::task::JoinHandle<()> {
     config::spawn_daemon_task(async move {
-        let DaemonSpawnRuntime {
-            hub_url,
-            machine_id,
-            host_id,
-            run_registry,
-            relay,
-            command_results,
-            request_broker,
-            handoff_p2p,
-            ..
-        } = runtime.clone();
         let mut retry_delay_ms = DAEMON_CONTROL_POLL_RETRY_BASE_MS;
         let mut last_claimed_epoch = None;
         loop {
-            let token = match relay.machine_credential() {
+            let token = match runtime.relay.machine_credential() {
                 Ok(token) => token,
                 Err(err) => {
-                    eprintln!(
-                        "{} daemon spawn poll auth failed: {err}",
-                        "⚠".yellow().bold()
-                    );
+                    daemon_warn!("daemon spawn poll auth failed: {err}");
                     sleep_daemon_control_poll_retry(retry_delay_ms).await;
                     retry_delay_ms = next_daemon_control_poll_retry_delay_ms(retry_delay_ms);
                     continue;
                 }
             };
-
-            let Some(connection_epoch) = relay.connection_epoch() else {
-                // An offline socket has no current epoch and therefore no
-                // authority to hit the HTTP claim endpoint. Observe reconnect
-                // locally at a bounded cadence instead of probing Hub.
+            let Some(connection_epoch) = runtime.relay.connection_epoch() else {
                 last_claimed_epoch = None;
-                wait_for_daemon_control_poll_window(&relay).await;
+                wait_for_daemon_control_poll_window(&runtime.relay).await;
                 continue;
             };
             if last_claimed_epoch == Some(connection_epoch) {
-                // This live epoch already had its one HTTP catch-up. Do not
-                // poll again; Hub evict + reconnect is the recovery path.
-                wait_for_daemon_control_poll_window(&relay).await;
+                wait_for_daemon_control_poll_window(&runtime.relay).await;
                 continue;
-            };
+            }
             let intents = match poll_daemon_control(
-                &hub_url,
+                &runtime.hub_url,
                 &token,
-                &machine_id,
-                &host_id,
+                &runtime.machine_id,
+                &runtime.host_id,
                 connection_epoch,
             )
             .await
@@ -2970,20 +2844,15 @@ fn spawn_daemon_spawn_intent_poll_task(runtime: DaemonSpawnRuntime) -> tokio::ta
                     intents
                 }
                 Err(err) => {
-                    eprintln!("{} daemon control poll failed: {err}", "⚠".yellow().bold());
+                    daemon_warn!("daemon control poll failed: {err}");
                     sleep_daemon_control_poll_retry(retry_delay_ms).await;
                     retry_delay_ms = next_daemon_control_poll_retry_delay_ms(retry_delay_ms);
                     continue;
                 }
             };
-
             if intents.is_empty() {
-                // signal_v1 already waited at Hub for up to 25 seconds. Start
-                // the next wait immediately so wake cannot inherit an extra
-                // client-side ten-second sleep.
                 continue;
             }
-
             let mut spawn_tasks = Vec::new();
             for message in intents {
                 match message {
@@ -2996,11 +2865,11 @@ fn spawn_daemon_spawn_intent_poll_task(runtime: DaemonSpawnRuntime) -> tokio::ta
                     }
                     command @ MachineDaemonCommand::MachineRecoverReply { .. } => {
                         let future = runtime_reply_recovery::polled(
-                            hub_url.clone(),
+                            runtime.hub_url.clone(),
                             token.clone(),
-                            relay.clone(),
-                            command_results.clone(),
-                            request_broker.clone(),
+                            runtime.relay.clone(),
+                            runtime.command_results.clone(),
+                            runtime.request_broker.clone(),
                             command,
                         );
                         spawn_tasks.push(config::spawn_daemon_task(async move {
@@ -3011,10 +2880,10 @@ fn spawn_daemon_spawn_intent_poll_task(runtime: DaemonSpawnRuntime) -> tokio::ta
                     }
                     command @ MachineDaemonCommand::MachineStopAgent { .. } => {
                         let control_id = match prepare_polled_daemon_command(
-                            &hub_url,
+                            &runtime.hub_url,
                             &token,
-                            &relay,
-                            &command_results,
+                            &runtime.relay,
+                            &runtime.command_results,
                             &command,
                         )
                         .await
@@ -3022,39 +2891,33 @@ fn spawn_daemon_spawn_intent_poll_task(runtime: DaemonSpawnRuntime) -> tokio::ta
                             Ok(Some((control_id, _))) => control_id,
                             Ok(None) => continue,
                             Err(err) => {
-                                eprintln!(
-                                    "{} failed to admit polled daemon stop: {err}",
-                                    "⚠".yellow().bold()
-                                );
+                                daemon_warn!("failed to admit polled daemon stop: {err}");
                                 continue;
                             }
                         };
                         let request = DaemonStopRequest::from_command(command)
                             .expect("matched MachineStopAgent");
-                        let export_source = request.export_source(&run_registry).await;
-                        let result = request.stop(&run_registry).await;
+                        let export_source = request.export_source(&runtime.run_registry).await;
+                        let result = request.stop(&runtime.run_registry).await;
                         let message = finalize_daemon_stop_report(
                             request,
                             result,
                             export_source,
-                            &handoff_p2p,
-                            &machine_id,
+                            &runtime.handoff_p2p,
+                            &runtime.machine_id,
                         )
                         .await;
                         if let Err(err) = report_polled_command_result_http(
-                            &hub_url,
+                            &runtime.hub_url,
                             &token,
-                            &relay,
-                            &command_results,
+                            &runtime.relay,
+                            &runtime.command_results,
                             &control_id,
                             message,
                         )
                         .await
                         {
-                            eprintln!(
-                                "{} failed to report daemon stop intent result: {err}",
-                                "⚠".yellow().bold()
-                            );
+                            daemon_warn!("failed to report daemon stop intent result: {err}");
                         }
                     }
                     _ => {}
@@ -3062,15 +2925,9 @@ fn spawn_daemon_spawn_intent_poll_task(runtime: DaemonSpawnRuntime) -> tokio::ta
             }
             for task in spawn_tasks {
                 if let Err(err) = task.await {
-                    eprintln!(
-                        "{} polled daemon spawn task failed: {err}",
-                        "⚠".yellow().bold()
-                    );
+                    daemon_warn!("polled daemon spawn task failed: {err}");
                 }
             }
-            // A non-empty bounded claim may have left additional work behind.
-            // Drain immediately; the next empty claim restores the normal
-            // healthy/disconnected wait and prevents an idle hot loop.
         }
     })
 }
@@ -3102,17 +2959,17 @@ async fn prepare_polled_daemon_command(
     match dispatch_daemon_command(command_results, command)? {
         CommandResultDispatch::Execute(control_id) => {
             match admit_daemon_spawn_command(hub_url, relay, Some(token), command).await? {
-                DaemonSpawnAdmission::Authorized(initial_token) => {
-                    Ok(Some((control_id, (!initial_token.is_empty()).then_some(initial_token))))
-                }
+                DaemonSpawnAdmission::Authorized(initial_token) => Ok(Some((
+                    control_id,
+                    (!initial_token.is_empty()).then_some(initial_token),
+                ))),
                 DaemonSpawnAdmission::Rejected(error) => {
                     let intent =
                         DaemonSpawnRequest::from_command(command.clone()).ok_or_else(|| {
                             CliError::Launch("Rejected spawn admission has no spawn intent".into())
                         })?;
-                    let report = daemon_spawn_result_message(
-                        false, None, None, Some(error), None, &intent,
-                    );
+                    let report =
+                        daemon_spawn_result_message(false, None, None, Some(error), None, &intent);
                     report_polled_command_result_http(
                         hub_url,
                         token,
@@ -3127,8 +2984,15 @@ async fn prepare_polled_daemon_command(
             }
         }
         CommandResultDispatch::Replay { control_id, report } => {
-            report_polled_command_result_http(hub_url, token, relay, command_results, &control_id, report)
-                .await?;
+            report_polled_command_result_http(
+                hub_url,
+                token,
+                relay,
+                command_results,
+                &control_id,
+                report,
+            )
+            .await?;
             Ok(None)
         }
     }
@@ -3143,7 +3007,10 @@ async fn execute_claimed_or_deduped_daemon_spawn(
 ) -> Option<(&'static str, MachineDaemonReport)> {
     let claim_key = match runtime.claim(intent).await {
         DaemonSpawnClaim::Existing(existing) => {
-            return Some(("ack duplicate daemon spawn result", existing.into_report(intent)));
+            return Some((
+                "ack duplicate daemon spawn result",
+                existing.into_report(intent),
+            ));
         }
         DaemonSpawnClaim::Conflict => {
             return Some((
@@ -3179,19 +3046,22 @@ async fn handle_polled_daemon_spawn(
     let control_id = polled_daemon_command_control_id(&command)
         .unwrap_or_default()
         .to_string();
-    let initial_agent_token =
-        match prepare_polled_daemon_command(hub_url, &token, relay, command_results, &command).await
-        {
-            Ok(Some((_, initial_agent_token))) => initial_agent_token,
-            Ok(None) => return,
-            Err(err) => {
-                eprintln!(
-                    "{} failed to admit polled daemon spawn: {err}",
-                    "⚠".yellow().bold()
-                );
-                return;
-            }
-        };
+    let initial_agent_token = match prepare_polled_daemon_command(
+        hub_url,
+        &token,
+        relay,
+        command_results,
+        &command,
+    )
+    .await
+    {
+        Ok(Some((_, initial_agent_token))) => initial_agent_token,
+        Ok(None) => return,
+        Err(err) => {
+            daemon_warn!("failed to admit polled daemon spawn: {err}");
+            return;
+        }
+    };
     let Some(intent) = DaemonSpawnRequest::from_command(command) else {
         return;
     };
@@ -3213,7 +3083,7 @@ async fn handle_polled_daemon_spawn(
         )
         .await
     {
-        eprintln!("{} failed to {label}: {err}", "⚠".yellow().bold());
+        daemon_warn!("failed to {label}: {err}");
     }
 }
 
@@ -3304,7 +3174,13 @@ mod restored_run_auth_capability_tests {
 
         // Both raw capability and persisted verifier key authorize; unrelated/malformed keys fail.
         for presented in [raw, key.as_str()] {
-            assert_eq!(take_daemon_agent_auth_grant(&map, presented).unwrap().0.run_id, "run:reborn:abc");
+            assert_eq!(
+                take_daemon_agent_auth_grant(&map, presented)
+                    .unwrap()
+                    .0
+                    .run_id,
+                "run:reborn:abc"
+            );
             assert!(daemon_capability_candidates(presented).any(|c| c == key));
         }
         for bad in [
@@ -3314,7 +3190,9 @@ mod restored_run_auth_capability_tests {
         ] {
             assert!(take_daemon_agent_auth_grant(&map, &bad).is_none());
         }
-        assert!(!daemon_capability_candidates("3f0f0b9e-0000-4000-8000-00000000000b").any(|c| c == key));
+        assert!(
+            !daemon_capability_candidates("3f0f0b9e-0000-4000-8000-00000000000b").any(|c| c == key)
+        );
         assert_eq!(
             daemon_capability_candidates("sha256:not-hex").collect::<Vec<_>>(),
             vec![daemon_capability_key("sha256:not-hex")]
@@ -3337,12 +3215,27 @@ mod restored_run_auth_capability_tests {
         // Matching grant reuses token across back-to-back calls within reuse window only.
         hold_daemon_agent_run_token(&map, raw, &context(), "minted");
         for _ in 0..2 {
-            assert_eq!(take_daemon_agent_auth_grant(&map, raw).unwrap().1.as_deref(), Some("minted"));
+            assert_eq!(
+                take_daemon_agent_auth_grant(&map, raw)
+                    .unwrap()
+                    .1
+                    .as_deref(),
+                Some("minted")
+            );
         }
         let held = HeldAgentRunToken::now("minted".into());
-        assert_eq!(held.reusable_at(held.minted_at + AGENT_RUN_TOKEN_REUSE), None);
-        assert_eq!(held.reusable_at(held.minted_at + Duration::from_secs(25 * 3600)), None);
-        assert_eq!(held.reusable_at(held.minted_at - Duration::from_secs(1)), None);
+        assert_eq!(
+            held.reusable_at(held.minted_at + AGENT_RUN_TOKEN_REUSE),
+            None
+        );
+        assert_eq!(
+            held.reusable_at(held.minted_at + Duration::from_secs(25 * 3600)),
+            None
+        );
+        assert_eq!(
+            held.reusable_at(held.minted_at - Duration::from_secs(1)),
+            None
+        );
         assert!(
             Duration::from_secs(600) - AGENT_RUN_TOKEN_REUSE
                 > Duration::from_secs(AGENT_RUN_TOKEN_REFRESH_INTERVAL_SECS)

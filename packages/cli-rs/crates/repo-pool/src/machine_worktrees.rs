@@ -1,62 +1,39 @@
 //! Every linked worktree on this machine, whoever created it.
-//!
-//! The daemon reclaims the trees it creates itself: run worktrees and
-//! repo-pool slots. Harnesses and Agents create their own as well: Claude
-//! Code's sub-agent isolation under `<repo>/.claude/worktrees`, Codex and
-//! Cursor under their home directories, and hand-made `git worktree add`
-//! trees anywhere, often in `/tmp`. Many exist before a machine ever runs
-//! xMatrix. None of them were visible to reclaim, so they filled disks.
-//!
-//! Git registers every linked tree with its repository, so the inventory asks
-//! each repository this machine knows about instead of guessing directories.
-//! Harness layouts only label what git reports, and point at repositories
-//! xMatrix never launched in.
-//!
-//! xMatrix's own trees keep their automatic reclaim. Every other tree is
-//! listed and left alone until the owner turns automatic reclaim on for this
-//! machine (`xmatrix machine worktrees auto-reclaim on`).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::Serialize;
 
+use crate::git::{
+    GitRepo, canonical_lossy, parse_worktree_porcelain, read_json_optional, str_enum,
+};
 use crate::repo_pool;
-use crate::run_worktree::{self, GIT_LOCAL_TIMEOUT, git};
+use crate::run_worktree;
 
 const POLICY_FILE: &str = "worktree-policy.json";
 const FOREIGN_AUTO_RECLAIM_KEY: &str = "foreignAutoReclaim";
-/// How deep under a harness's worktree root its trees sit
-/// (`~/.codex/worktrees/<id>/<repo>`, `~/.cursor/worktrees/<repo>/<id>`).
 const HARNESS_ROOT_DEPTH: usize = 3;
 
-/// Who created a linked worktree.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum WorktreeOrigin {
-    RepoPool,
-    RunWorktree,
-    ClaudeCode,
-    Codex,
-    Cursor,
-    /// `git worktree add` by a person or an Agent, outside any harness layout.
-    Manual,
+str_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+    #[serde(rename_all = "kebab-case")]
+    pub enum WorktreeOrigin {
+        RepoPool => "repo-pool",
+        RunWorktree => "run-worktree",
+        ClaudeCode => "claude-code",
+        Codex => "codex",
+        Cursor => "cursor",
+        Manual => "manual",
+    }
 }
 
 impl WorktreeOrigin {
     pub fn label(self) -> &'static str {
-        match self {
-            Self::RepoPool => "repo-pool",
-            Self::RunWorktree => "run-worktree",
-            Self::ClaudeCode => "claude-code",
-            Self::Codex => "codex",
-            Self::Cursor => "cursor",
-            Self::Manual => "manual",
-        }
+        self.as_str()
     }
 
-    /// Trees the daemon created and already reclaims on its own schedule.
     pub(crate) fn managed_by_xmatrix(self) -> bool {
         matches!(self, Self::RepoPool | Self::RunWorktree)
     }
@@ -66,18 +43,14 @@ impl WorktreeOrigin {
 #[serde(rename_all = "camelCase")]
 pub struct MachineWorktree {
     pub path: PathBuf,
-    /// The repository's common git directory.
     pub repository: PathBuf,
     pub origin: WorktreeOrigin,
     pub branch: Option<String>,
     pub locked: Option<String>,
-    /// Registered with git but its directory is gone.
     pub missing: bool,
     pub idle_secs: Option<u64>,
 }
 
-/// Where this machine keeps the trees and repositories the inventory knows by
-/// layout.
 #[derive(Debug, Clone)]
 pub(crate) struct InventoryRoots {
     pub pools_root: Option<PathBuf>,
@@ -89,43 +62,31 @@ pub(crate) struct InventoryRoots {
 
 impl InventoryRoots {
     pub fn current() -> Self {
-        let run_worktrees_root = run_worktree::run_worktrees_root();
-        let managed_repos_root = run_worktrees_root
-            .parent()
-            .map(|parent| parent.join("repos"))
-            .unwrap_or_else(|| run_worktrees_root.join("repos"));
         let home = dirs::home_dir();
         Self {
             pools_root: repo_pool::default_repo_pools_root().ok(),
-            run_worktrees_root,
-            managed_repos_root,
-            codex_worktrees_root: home
-                .as_ref()
-                .map(|home| home.join(".codex").join("worktrees")),
-            cursor_worktrees_root: home
-                .as_ref()
-                .map(|home| home.join(".cursor").join("worktrees")),
+            run_worktrees_root: run_worktree::run_worktrees_root(),
+            managed_repos_root: run_worktree::managed_repos_root(),
+            codex_worktrees_root: home.as_ref().map(|h| h.join(".codex").join("worktrees")),
+            cursor_worktrees_root: home.as_ref().map(|h| h.join(".cursor").join("worktrees")),
         }
     }
 
     fn classify(&self, path: &Path) -> WorktreeOrigin {
-        let path = canonical(path);
-        let under = |root: &Option<PathBuf>| {
-            root.as_ref()
-                .is_some_and(|root| path.starts_with(canonical(root)))
+        let path = canonical_lossy(path);
+        let under = |r: &Option<PathBuf>| {
+            r.as_ref()
+                .is_some_and(|r| path.starts_with(canonical_lossy(r)))
         };
         if under(&self.pools_root) {
             WorktreeOrigin::RepoPool
-        } else if path.starts_with(canonical(&self.run_worktrees_root)) {
+        } else if path.starts_with(canonical_lossy(&self.run_worktrees_root)) {
             WorktreeOrigin::RunWorktree
         } else if under(&self.codex_worktrees_root) {
             WorktreeOrigin::Codex
         } else if under(&self.cursor_worktrees_root) {
             WorktreeOrigin::Cursor
-        } else if path
-            .ancestors()
-            .any(|ancestor| ancestor.ends_with(".claude/worktrees"))
-        {
+        } else if path.ancestors().any(|a| a.ends_with(".claude/worktrees")) {
             WorktreeOrigin::ClaudeCode
         } else {
             WorktreeOrigin::Manual
@@ -133,13 +94,6 @@ impl InventoryRoots {
     }
 }
 
-pub(crate) fn canonical(path: &Path) -> PathBuf {
-    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
-}
-
-/// Every linked worktree of every repository this machine knows about.
-/// `known_cwds` are directories in use (live runs), whose repositories are
-/// asked too.
 pub async fn machine_worktrees(known_cwds: &[PathBuf]) -> Vec<MachineWorktree> {
     machine_worktrees_at(&InventoryRoots::current(), known_cwds).await
 }
@@ -149,29 +103,24 @@ pub(crate) async fn machine_worktrees_at(
     known_cwds: &[PathBuf],
 ) -> Vec<MachineWorktree> {
     let mut trees = Vec::new();
-    for repository in known_repositories(roots, known_cwds).await {
-        let Ok(listing) = git(
-            &repository,
-            &["worktree", "list", "--porcelain"],
-            GIT_LOCAL_TIMEOUT,
-        )
-        .await
+    for repo in known_repositories(roots, known_cwds).await {
+        let Ok(listing) = GitRepo(&repo)
+            .str_local(&["worktree", "list", "--porcelain"])
+            .await
         else {
             continue;
         };
-        for entry in parse_worktree_list(&listing).into_iter().skip(1) {
-            let missing = !entry.path.exists();
+        for e in parse_worktree_porcelain(&listing).into_iter().skip(1) {
+            let missing = !e.path.exists();
             trees.push(MachineWorktree {
-                origin: roots.classify(&entry.path),
-                idle_secs: if missing {
-                    None
-                } else {
-                    repo_pool::slot_idle_for(&entry.path).map(|idle| idle.as_secs())
-                },
-                repository: repository.clone(),
-                path: entry.path,
-                branch: entry.branch,
-                locked: entry.locked,
+                origin: roots.classify(&e.path),
+                idle_secs: (!missing)
+                    .then(|| repo_pool::slot_idle_for(&e.path).map(|d| d.as_secs()))
+                    .flatten(),
+                repository: repo.clone(),
+                path: e.path,
+                branch: e.branch,
+                locked: e.locked,
                 missing,
             });
         }
@@ -180,44 +129,34 @@ pub(crate) async fn machine_worktrees_at(
     trees
 }
 
-/// Common git directories, deduplicated, of: managed checkouts, the bases the
-/// repo pools are pinned to, repositories behind harness-made trees, and the
-/// repositories of `known_cwds`.
 async fn known_repositories(roots: &InventoryRoots, known_cwds: &[PathBuf]) -> Vec<PathBuf> {
-    let mut candidates: Vec<PathBuf> = Vec::new();
+    let mut cands = Vec::new();
     if let Ok(entries) = std::fs::read_dir(&roots.managed_repos_root) {
-        candidates.extend(
+        cands.extend(
             entries
                 .flatten()
-                .map(|entry| entry.path())
-                .filter(|path| path.join(".git").is_dir()),
+                .map(|e| e.path())
+                .filter(|p| p.join(".git").is_dir()),
         );
     }
-    if let Some(pools_root) = &roots.pools_root {
-        candidates.extend(repo_pool::pool_base_repos_at(pools_root));
+    if let Some(pr) = &roots.pools_root {
+        cands.extend(repo_pool::pool_base_repos_at(pr));
     }
     for root in [&roots.codex_worktrees_root, &roots.cursor_worktrees_root]
         .into_iter()
         .flatten()
     {
-        collect_linked_trees(root, HARNESS_ROOT_DEPTH, &mut candidates);
+        collect_linked_trees(root, HARNESS_ROOT_DEPTH, &mut cands);
     }
-    candidates.extend(known_cwds.iter().filter(|cwd| cwd.is_dir()).cloned());
+    cands.extend(known_cwds.iter().filter(|c| c.is_dir()).cloned());
 
-    let mut repositories = BTreeMap::new();
-    for candidate in candidates {
-        if let Ok(common) = git(
-            &candidate,
-            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-            GIT_LOCAL_TIMEOUT,
-        )
-        .await
-        {
-            let common = canonical(Path::new(&common));
-            repositories.entry(common.clone()).or_insert(common);
+    let mut repos = BTreeSet::new();
+    for c in cands {
+        if let Ok(common) = GitRepo(&c).common_dir().await {
+            repos.insert(canonical_lossy(Path::new(&common)));
         }
     }
-    repositories.into_values().collect()
+    repos.into_iter().collect()
 }
 
 fn collect_linked_trees(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
@@ -228,58 +167,15 @@ fn collect_linked_trees(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     if depth == 0 {
         return;
     }
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-            collect_linked_trees(&entry.path(), depth - 1, out);
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            if entry.file_type().is_ok_and(|k| k.is_dir()) {
+                collect_linked_trees(&entry.path(), depth - 1, out);
+            }
         }
     }
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
-struct ListedWorktree {
-    path: PathBuf,
-    branch: Option<String>,
-    locked: Option<String>,
-}
-
-/// `git worktree list --porcelain`, main worktree first.
-fn parse_worktree_list(listing: &str) -> Vec<ListedWorktree> {
-    let mut trees = Vec::new();
-    let mut current: Option<ListedWorktree> = None;
-    for line in listing.lines() {
-        if let Some(path) = line.strip_prefix("worktree ") {
-            trees.extend(current.take());
-            current = Some(ListedWorktree {
-                path: PathBuf::from(path),
-                ..ListedWorktree::default()
-            });
-            continue;
-        }
-        let Some(tree) = current.as_mut() else {
-            continue;
-        };
-        if let Some(branch) = line.strip_prefix("branch ") {
-            tree.branch = Some(
-                branch
-                    .strip_prefix("refs/heads/")
-                    .unwrap_or(branch)
-                    .to_string(),
-            );
-        } else if line == "locked" {
-            tree.locked = Some(String::new());
-        } else if let Some(reason) = line.strip_prefix("locked ") {
-            tree.locked = Some(reason.to_string());
-        }
-    }
-    trees.extend(current);
-    trees
-}
-
-/// The owner's choice for trees xMatrix did not create, read fresh at each
-/// sweep so the CLI and the daemon share one record.
 pub fn foreign_auto_reclaim_enabled() -> Result<bool, String> {
     read_foreign_auto_reclaim(&policy_path())
 }
@@ -288,45 +184,37 @@ pub fn set_foreign_auto_reclaim(enabled: bool) -> Result<(), String> {
     write_foreign_auto_reclaim(&policy_path(), enabled)
 }
 
-pub(crate) fn policy_path() -> PathBuf {
+fn policy_path() -> PathBuf {
     xmatrix_cli_core::config::config_dir().join(POLICY_FILE)
 }
 
-/// Off until the owner turns it on: a missing file means nobody has.
+fn read_policy_doc(path: &Path) -> Result<Option<serde_json::Value>, String> {
+    read_json_optional(path, "invalid worktree policy JSON")
+}
+
 fn read_foreign_auto_reclaim(path: &Path) -> Result<bool, String> {
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(format!("{}: {error}", path.display())),
-    };
-    let value: serde_json::Value = serde_json::from_slice(&bytes)
-        .map_err(|error| format!("{} is not valid JSON: {error}", path.display()))?;
-    match value.get(FOREIGN_AUTO_RECLAIM_KEY) {
+    match read_policy_doc(path)?
+        .as_ref()
+        .and_then(|d| d.get(FOREIGN_AUTO_RECLAIM_KEY))
+    {
         None => Ok(false),
-        Some(serde_json::Value::Bool(enabled)) => Ok(*enabled),
+        Some(serde_json::Value::Bool(on)) => Ok(*on),
         Some(_) => Err(format!(
-            "{} has a non-boolean {FOREIGN_AUTO_RECLAIM_KEY}",
+            "{} has non-boolean {FOREIGN_AUTO_RECLAIM_KEY}",
             path.display()
         )),
     }
 }
 
-/// Fails closed on a malformed file instead of replacing what it holds.
 fn write_foreign_auto_reclaim(path: &Path, enabled: bool) -> Result<(), String> {
-    let mut document = match std::fs::read(path) {
-        Ok(bytes) => serde_json::from_slice::<serde_json::Value>(&bytes)
-            .map_err(|error| format!("{} is not valid JSON: {error}", path.display()))?,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
-        Err(error) => return Err(format!("{}: {error}", path.display())),
-    };
-    let object = document
-        .as_object_mut()
-        .ok_or_else(|| format!("{} is not a JSON object", path.display()))?;
-    object.insert(
-        FOREIGN_AUTO_RECLAIM_KEY.to_string(),
-        serde_json::Value::Bool(enabled),
-    );
-    xmatrix_cli_core::config::write_json_atomically(path, &document)
+    let mut doc = read_policy_doc(path)?.unwrap_or_else(|| serde_json::json!({}));
+    doc.as_object_mut()
+        .ok_or_else(|| format!("{} is not a JSON object", path.display()))?
+        .insert(
+            FOREIGN_AUTO_RECLAIM_KEY.into(),
+            serde_json::Value::Bool(enabled),
+        );
+    xmatrix_cli_core::config::write_json_atomically(path, &doc)
 }
 
 #[derive(Debug, Default)]
@@ -339,21 +227,16 @@ pub struct ForeignReclaimOutcome {
 }
 
 pub(crate) fn busy_dirs(live_cwds: &HashSet<PathBuf>) -> Vec<PathBuf> {
-    let mut busy: Vec<PathBuf> = live_cwds.iter().map(|cwd| canonical(cwd)).collect();
+    let mut busy: Vec<PathBuf> = live_cwds.iter().map(|c| canonical_lossy(c)).collect();
     busy.extend(process_cwds());
     busy
 }
 
 pub(crate) fn path_in_use(path: &Path, busy: &[PathBuf]) -> bool {
-    let canonical_path = canonical(path);
-    busy.iter().any(|cwd| cwd.starts_with(&canonical_path))
+    let canon = canonical_lossy(path);
+    busy.iter().any(|cwd| cwd.starts_with(&canon))
 }
 
-/// Reclaim trees xMatrix did not create that have sat untouched for
-/// `min_idle`, behind the same gates as the daemon's own trees: foreign locks
-/// are honored, and a dirty tree or one with commits no remote has is
-/// committed and pinned under `refs/xmatrix/snapshot/foreign/` first. A tree
-/// any process on this machine works in is never touched.
 pub async fn reclaim_foreign_worktrees(
     trees: &[MachineWorktree],
     live_cwds: &HashSet<PathBuf>,
@@ -362,65 +245,55 @@ pub async fn reclaim_foreign_worktrees(
     apply: bool,
 ) -> ForeignReclaimOutcome {
     let busy = busy_dirs(live_cwds);
-    let mut outcome = ForeignReclaimOutcome {
+    let mut out = ForeignReclaimOutcome {
         apply,
-        ..ForeignReclaimOutcome::default()
+        ..Default::default()
     };
-    for tree in trees {
-        if tree.origin.managed_by_xmatrix()
-            || tree.missing
-            || origins.is_some_and(|origins| !origins.contains(&tree.origin))
+    for t in trees {
+        if t.origin.managed_by_xmatrix()
+            || t.missing
+            || origins.is_some_and(|o| !o.contains(&t.origin))
+            || t.idle_secs
+                .is_none_or(|i| Duration::from_secs(i) < min_idle)
         {
             continue;
         }
-        if tree
-            .idle_secs
-            .is_none_or(|idle| Duration::from_secs(idle) < min_idle)
-        {
+        if path_in_use(&t.path, &busy) {
+            out.in_use.push(t.path.clone());
             continue;
         }
-        if path_in_use(&tree.path, &busy) {
-            outcome.in_use.push(tree.path.clone());
-            continue;
-        }
-        match run_worktree::reclaim_linked_worktree(&tree.path, apply, &snapshot_name(tree)).await {
-            Ok(snapshotted) => {
-                if snapshotted {
-                    outcome.snapshotted.push(tree.path.clone());
+        match run_worktree::reclaim_linked_worktree(&t.path, apply, &snapshot_name(t)).await {
+            Ok(snapped) => {
+                if snapped {
+                    out.snapshotted.push(t.path.clone());
                 }
-                outcome.reclaimed.push(tree.path.clone());
+                out.reclaimed.push(t.path.clone());
             }
-            Err(reason) => outcome.skipped.push((tree.path.clone(), reason)),
+            Err(r) => out.skipped.push((t.path.clone(), r)),
         }
     }
-    outcome
+    out
 }
 
-/// Foreign trees share directory names freely (`agent-*`, `/tmp/fix`), so the
-/// snapshot ref also carries a digest of the full path.
-fn snapshot_name(tree: &MachineWorktree) -> String {
-    let dir = tree
+fn snapshot_name(t: &MachineWorktree) -> String {
+    let safe: String = t
         .path
         .file_name()
-        .map(|name| name.to_string_lossy().to_string())
-        .unwrap_or_default();
-    let safe: String = dir
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
         .chars()
-        .map(|ch| {
-            if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_') {
-                ch
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') {
+                c
             } else {
                 '-'
             }
         })
         .collect();
-    let digest = xmatrix_cli_core::hex::sha256_hex(tree.path.to_string_lossy().as_bytes());
-    format!("foreign/{}/{safe}-{}", tree.origin.label(), &digest[..8])
+    let digest = xmatrix_cli_core::hex::sha256_hex(t.path.to_string_lossy().as_bytes());
+    format!("foreign/{}/{safe}-{}", t.origin.label(), &digest[..8])
 }
 
-/// Working directories of every process on this machine. Harness sessions
-/// started outside xMatrix are not in the daemon's registry, but their cwd
-/// still sits in the tree they use.
 #[cfg(target_os = "linux")]
 pub(crate) fn process_cwds() -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir("/proc") else {
@@ -428,24 +301,20 @@ pub(crate) fn process_cwds() -> Vec<PathBuf> {
     };
     entries
         .flatten()
-        .filter(|entry| {
-            entry
-                .file_name()
+        .filter(|e| {
+            e.file_name()
                 .to_str()
-                .is_some_and(|name| name.bytes().all(|byte| byte.is_ascii_digit()))
+                .is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))
         })
-        .filter_map(|entry| std::fs::read_link(entry.path().join("cwd")).ok())
+        .filter_map(|e| std::fs::read_link(e.path().join("cwd")).ok())
         .collect()
 }
 
-/// Other platforms offer no cheap cwd listing; the idle floor alone guards
-/// trees no xMatrix run is registered in.
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn process_cwds() -> Vec<PathBuf> {
     Vec::new()
 }
 
-/// The daemon's sweep: only when the owner turned it on.
 pub(crate) async fn reclaim_foreign_worktrees_if_enabled(
     live_cwds: &HashSet<PathBuf>,
     min_idle: Duration,
@@ -453,8 +322,8 @@ pub(crate) async fn reclaim_foreign_worktrees_if_enabled(
     match foreign_auto_reclaim_enabled() {
         Ok(true) => {}
         Ok(false) => return None,
-        Err(error) => {
-            eprintln!("worktree reclaim: not reclaiming foreign worktrees: {error}");
+        Err(e) => {
+            eprintln!("worktree reclaim: not reclaiming foreign worktrees: {e}");
             return None;
         }
     }
@@ -463,14 +332,13 @@ pub(crate) async fn reclaim_foreign_worktrees_if_enabled(
     Some(reclaim_foreign_worktrees(&trees, live_cwds, None, min_idle, true).await)
 }
 
-pub(crate) fn log_foreign_reclaim_outcome(outcome: &ForeignReclaimOutcome) {
-    if outcome.reclaimed.is_empty() && outcome.skipped.is_empty() {
-        return;
+pub(crate) fn log_foreign_reclaim_outcome(o: &ForeignReclaimOutcome) {
+    if !o.reclaimed.is_empty() || !o.skipped.is_empty() {
+        eprintln!(
+            "worktree reclaim: foreign trees reclaimed {:?} (snapshotted {:?}), in use {:?}, skipped {:?}",
+            o.reclaimed, o.snapshotted, o.in_use, o.skipped
+        );
     }
-    eprintln!(
-        "worktree reclaim: foreign trees reclaimed {:?} (snapshotted {:?}), in use {:?}, skipped {:?}",
-        outcome.reclaimed, outcome.snapshotted, outcome.in_use, outcome.skipped
-    );
 }
 
 #[cfg(test)]
@@ -484,22 +352,11 @@ mod tests {
         fs::create_dir_all(&remote).unwrap();
         git::seed_remote(&remote, dir);
     }
-
     fn add_wt(base: &Path, path: &Path) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        git::run(
-            base,
-            &[
-                "worktree",
-                "add",
-                "--detach",
-                "--quiet",
-                &path.display().to_string(),
-                "HEAD",
-            ],
-        );
+        let arg = path.display().to_string();
+        git::run(base, &["worktree", "add", "--detach", "-q", &arg, "HEAD"]);
     }
-
     fn roots_under(s: &Path) -> InventoryRoots {
         InventoryRoots {
             pools_root: Some(s.join("repo-pools")),
@@ -513,31 +370,27 @@ mod tests {
     #[test]
     fn porcelain_parsing_layout_classification_and_policy_file() {
         let listing = "worktree /repo\nHEAD abc\nbranch refs/heads/main\n\nworktree /tmp/fix\nHEAD def\ndetached\nlocked held by me\n\nworktree /tmp/gone\nHEAD 123\nbranch refs/heads/feat/x\nprunable gone";
-        let trees = parse_worktree_list(listing);
+        let trees = parse_worktree_porcelain(listing);
         assert_eq!(trees.len(), 3);
         assert_eq!(trees[0].branch.as_deref(), Some("main"));
         assert_eq!(trees[1].path, PathBuf::from("/tmp/fix"));
-        assert_eq!(
-            (trees[1].branch.as_deref(), trees[1].locked.as_deref()),
-            (None, Some("held by me"))
-        );
+        assert_eq!(trees[1].branch, None);
+        assert_eq!(trees[1].locked.as_deref(), Some("held by me"));
         assert_eq!(trees[2].branch.as_deref(), Some("feat/x"));
 
         let s = TempDir::new("classify");
         let roots = roots_under(&s);
+        use WorktreeOrigin as O;
         for (p, origin) in [
-            (s.join("repo-pools/b43d/abf4"), WorktreeOrigin::RepoPool),
-            (
-                s.join("xmatrix/worktrees/run-1"),
-                WorktreeOrigin::RunWorktree,
-            ),
-            (s.join("codex/worktrees/a1/repo"), WorktreeOrigin::Codex),
-            (s.join("cursor/worktrees/repo/x"), WorktreeOrigin::Cursor),
+            (s.join("repo-pools/b43d/abf4"), O::RepoPool),
+            (s.join("xmatrix/worktrees/run-1"), O::RunWorktree),
+            (s.join("codex/worktrees/a1/repo"), O::Codex),
+            (s.join("cursor/worktrees/repo/x"), O::Cursor),
             (
                 s.join("xmatrix/repos/r/.claude/worktrees/a1"),
-                WorktreeOrigin::ClaudeCode,
+                O::ClaudeCode,
             ),
-            (PathBuf::from("/tmp/some-fix"), WorktreeOrigin::Manual),
+            (PathBuf::from("/tmp/some-fix"), O::Manual),
         ] {
             assert_eq!(roots.classify(&p), origin, "{}", p.display());
         }
@@ -548,15 +401,13 @@ mod tests {
         assert!(!read_foreign_auto_reclaim(&path).unwrap());
         write_foreign_auto_reclaim(&path, true).unwrap();
         assert!(read_foreign_auto_reclaim(&path).unwrap());
-        let kept: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        assert_eq!(kept["other"], 1);
+        let doc: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(doc["other"], 1);
         write_foreign_auto_reclaim(&path, false).unwrap();
         assert!(!read_foreign_auto_reclaim(&path).unwrap());
         fs::write(&path, "not json").unwrap();
-        assert!(
-            read_foreign_auto_reclaim(&path).is_err()
-                && write_foreign_auto_reclaim(&path, true).is_err()
-        );
+        assert!(read_foreign_auto_reclaim(&path).is_err());
+        assert!(write_foreign_auto_reclaim(&path, true).is_err());
     }
 
     #[tokio::test]
@@ -569,12 +420,10 @@ mod tests {
         let base = roots.managed_repos_root.join("owner-repo");
         fs::create_dir_all(&base).unwrap();
         published_repo(&base);
-        let (run_t, claude_t, manual_t, busy_t) = (
-            roots.run_worktrees_root.join("run-abc"),
-            base.join(".claude/worktrees/agent-1"),
-            s.join("tmp/fix"),
-            s.join("tmp/busy"),
-        );
+        let run_t = roots.run_worktrees_root.join("run-abc");
+        let claude_t = base.join(".claude/worktrees/agent-1");
+        let manual_t = s.join("tmp/fix");
+        let busy_t = s.join("tmp/busy");
         for t in [&run_t, &claude_t, &manual_t, &busy_t] {
             add_wt(&base, t);
         }
@@ -591,57 +440,44 @@ mod tests {
         add_wt(&outside, &codex_t);
 
         let trees = machine_worktrees_at(&roots, &[]).await;
-        let origin_of = |p: &Path| {
+        let origin = |p: &Path| {
             trees
                 .iter()
-                .find(|t| canonical(&t.path) == canonical(p))
+                .find(|t| canonical_lossy(&t.path) == canonical_lossy(p))
                 .map(|t| t.origin)
         };
-        assert_eq!(origin_of(&run_t), Some(WorktreeOrigin::RunWorktree));
-        assert_eq!(origin_of(&claude_t), Some(WorktreeOrigin::ClaudeCode));
-        assert_eq!(origin_of(&manual_t), Some(WorktreeOrigin::Manual));
-        assert_eq!(origin_of(&codex_t), Some(WorktreeOrigin::Codex));
-        assert_eq!(origin_of(&base), None);
+        assert_eq!(origin(&run_t), Some(WorktreeOrigin::RunWorktree));
+        assert_eq!(origin(&claude_t), Some(WorktreeOrigin::ClaudeCode));
+        assert_eq!(origin(&manual_t), Some(WorktreeOrigin::Manual));
+        assert_eq!(origin(&codex_t), Some(WorktreeOrigin::Codex));
+        assert_eq!(origin(&base), None);
 
         let live: HashSet<PathBuf> = [busy_t.clone()].into_iter().collect();
         let dry = reclaim_foreign_worktrees(&trees, &live, None, Duration::ZERO, false).await;
         assert!(dry.reclaimed.len() == 3 && manual_t.exists());
 
         let out = reclaim_foreign_worktrees(&trees, &live, None, Duration::ZERO, true).await;
-        let canon: Vec<_> = out.in_use.iter().map(|p| canonical(p)).collect();
-        assert_eq!(canon, [canonical(&busy_t)]);
-        assert!(
-            run_t.exists()
-                && busy_t.exists()
-                && !claude_t.exists()
-                && !manual_t.exists()
-                && !codex_t.exists()
-        );
+        let in_use: Vec<_> = out.in_use.iter().map(|p| canonical_lossy(p)).collect();
+        assert_eq!(in_use, [canonical_lossy(&busy_t)]);
+        assert!(run_t.exists() && busy_t.exists());
+        assert!(!claude_t.exists() && !manual_t.exists() && !codex_t.exists());
         let snapped: Vec<_> = out
             .snapshotted
             .iter()
             .filter_map(|p| p.file_name())
             .collect();
         assert_eq!(snapped, [std::ffi::OsStr::new("fix")]);
-        let refs = std::process::Command::new("git")
-            .arg("-C")
-            .arg(&base)
-            .args([
-                "for-each-ref",
-                "--format=%(refname)",
-                "refs/xmatrix/snapshot/",
-            ])
-            .output()
-            .unwrap();
-        assert!(
-            String::from_utf8_lossy(&refs.stdout)
-                .contains("refs/xmatrix/snapshot/foreign/manual/fix-")
-        );
-        assert!(
-            reclaim_foreign_worktrees(&trees, &live, None, Duration::from_secs(3600), true)
-                .await
-                .reclaimed
-                .is_empty()
-        );
+        let mut cmd = git::command();
+        cmd.arg("-C").arg(&base).args([
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/xmatrix/snapshot/",
+        ]);
+        let refs = cmd.output().unwrap();
+        let out_s = String::from_utf8_lossy(&refs.stdout);
+        assert!(out_s.contains("refs/xmatrix/snapshot/foreign/manual/fix-"));
+        let aged =
+            reclaim_foreign_worktrees(&trees, &live, None, Duration::from_secs(3600), true).await;
+        assert!(aged.reclaimed.is_empty());
     }
 }
