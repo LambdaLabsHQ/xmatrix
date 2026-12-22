@@ -343,7 +343,9 @@ export function useDocumentViewport(model: ReturnType<typeof useFlowDocument>) {
     && openingMeasuredContentPx !== null && openingMeasuredContentPx < openingViewportHeightPx;
   const openingNeedsOlderFetch =
     canFillOlderDuringOpening && openingStart === 0
-    && (allRowsFoldOnly || (openingMeasuredContentPx !== null && openingMeasuredContentPx < openingViewportHeightPx));
+    && (openingMeasuredContentPx !== null
+      ? openingMeasuredContentPx < openingViewportHeightPx
+      : allRowsFoldOnly);
   const awaitingViewportMeasure = canFillOlderDuringOpening && openingMeasuredContentPx === null;
   const holdingForViewportFill =
     opening && !openingAlreadyRevealed && !inPageMargin
