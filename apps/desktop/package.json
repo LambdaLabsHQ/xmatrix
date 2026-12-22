@@ -69,7 +69,9 @@
       "!node_modules/w3c-keyname/**",
       "!node_modules/@xmatrix/protocol/dist/**",
       "node_modules/@xmatrix/protocol/dist/desktop.js",
-      "node_modules/@xmatrix/protocol/dist/release-notes.js"
+      "node_modules/@xmatrix/protocol/dist/release-notes.js",
+      "node_modules/@xmatrix/protocol/dist/wire-contracts.js",
+      "node_modules/@xmatrix/protocol/dist/wire-contracts.json"
     ],
     "extraResources": [
       {
