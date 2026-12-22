@@ -3,6 +3,7 @@ package "xmatrix/hub_mbt/hub_bundle"
 
 import {
   "xmatrix/hub_mbt/agent_ports",
+  "xmatrix/hub_mbt/connectors_core",
   "xmatrix/hub_mbt/doc_connectors",
   "xmatrix/hub_mbt/domain_policies",
   "xmatrix/hub_mbt/http_routes_core",
@@ -296,6 +297,302 @@ pub fn agent_ports__validate_same_principal(@agent_ports.MbtPrincipalFields, @ag
 pub fn agent_ports__validate_settle_queued_switch(String, String, String) -> Bool
 
 pub fn agent_ports__validate_withdraw_question_id(String) -> Bool
+
+pub fn connectors_core__admob_build_report_body(String, String, String, String) -> String
+
+pub fn connectors_core__admob_format_accounts(String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__admob_format_adunits(String, String, String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__admob_format_apps(String, String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__admob_format_micros(String) -> String
+
+pub fn connectors_core__admob_format_report(String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__admob_parse_list_adunits(String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__admob_parse_report_options(String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__admob_report_metrics(String) -> FixedArray[String]
+
+pub fn connectors_core__admob_valid_ad_unit_id(String) -> Bool
+
+pub fn connectors_core__admob_valid_app_id(String) -> Bool
+
+pub fn connectors_core__asc_build_jwt_unsigned(String, String, Int32) -> String
+
+pub fn connectors_core__asc_decode_cursor(String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__asc_encode_cursor(String) -> String
+
+pub fn connectors_core__asc_format_error_message(Int32, String, String, Bool) -> String
+
+pub fn connectors_core__asc_format_problem(String, Bool) -> String
+
+pub fn connectors_core__asc_freeze_app_input(String, String, String) -> String
+
+pub fn connectors_core__asc_parse_resource(String) -> String
+
+pub fn connectors_core__asc_plan_webhook_sync(String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__asc_process_page_response(String, Int32, String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__asc_related_id(String, String) -> String
+
+pub fn connectors_core__asc_related_ids(String, String) -> FixedArray[String]
+
+pub fn connectors_core__asc_validate_credentials(String, String, Bool) -> @connectors_core.PlanResult
+
+pub fn connectors_core__asc_validate_relationship_snapshot(String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__asc_validate_url_parts(String, String, String, Bool, Bool, String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__cf_build_query_logs_body(String, String, Int32, Double) -> String
+
+pub fn connectors_core__cf_check_alert_type(String, String) -> String
+
+pub fn connectors_core__cf_check_api_payload(String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__cf_dns_confirm_result(String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__cf_dns_plan_change(String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__cf_format_d1_query(String) -> String
+
+pub fn connectors_core__cf_format_deployments(String, String, String) -> String
+
+pub fn connectors_core__cf_format_domain_check(String, String) -> String
+
+pub fn connectors_core__cf_format_grant_refusal(String) -> String
+
+pub fn connectors_core__cf_format_list_response(String, String) -> String
+
+pub fn connectors_core__cf_format_query_logs(String, String, String, Int32, String) -> String
+
+pub fn connectors_core__cf_format_register_domain(String, String, String, String, String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__cf_format_send_email_result(String, String, String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__cf_parse_action(String, String, String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__cf_parse_deployments(String) -> String
+
+pub fn connectors_core__cf_plan_policy_sync(String, String, String, String) -> String
+
+pub fn connectors_core__cf_plan_put_dns(String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__cf_plan_register_domain(String, String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__cf_plan_rollback(String, String, String, String, String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__cf_put_dns_content(String, String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__cf_read_only_sql(String) -> String
+
+pub fn connectors_core__cf_select_target(String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__cf_setting_confirm_result(String, String, String, Bool, String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__cf_setting_plan_change(String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__cf_split_account(String) -> String
+
+pub fn connectors_core__cf_verify_exact_zone(String, String, String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__cf_zone_suffixes(String) -> FixedArray[String]
+
+pub fn connectors_core__cmd_action_authority_failure(String, String, String) -> String
+
+pub fn connectors_core__cmd_action_preview(String, String, String, String, String) -> String
+
+pub fn connectors_core__cmd_action_refusal(String, String) -> String
+
+pub fn connectors_core__cmd_approval_receipt(String, String, String, String) -> String
+
+pub fn connectors_core__cmd_check_missing_credentials(String, String, String, String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__cmd_format_call_outcome(String, Bool, String, String, Bool, Int32, Bool, String, String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__cmd_format_queued_receipt(String, String, String) -> String
+
+pub fn connectors_core__cmd_resolve_action_policy(Bool, String, String, String) -> String
+
+pub fn connectors_core__gcp_mon_format_list_row(String, String) -> String
+
+pub fn connectors_core__gcp_mon_merge_update_uptime_check(String, String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__gcp_mon_parse_alert_policy(String, String, String, Bool) -> @connectors_core.PlanResult
+
+pub fn connectors_core__gcp_mon_parse_create_notification_channel(String, String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__gcp_mon_parse_create_uptime_check(String, String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__gcp_mon_parse_update_uptime_check(String, String, String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__gcp_mon_redact_url(String) -> String
+
+pub fn connectors_core__gmail_build_from_header(String, String) -> String
+
+pub fn connectors_core__gmail_build_raw_message(String, String) -> String
+
+pub fn connectors_core__gmail_decode_entities(String) -> String
+
+pub fn connectors_core__gmail_extract_bodies(String) -> String
+
+pub fn connectors_core__gmail_extract_links(String, String) -> String
+
+pub fn connectors_core__gmail_extract_sender_address(String, String) -> String
+
+pub fn connectors_core__gmail_file_headers(String, String) -> FixedArray[String]
+
+pub fn connectors_core__gmail_find_external_bodies(String) -> String
+
+pub fn connectors_core__gmail_format_list_summary(String, String, Bool, String) -> String
+
+pub fn connectors_core__gmail_format_message_line(String) -> String
+
+pub fn connectors_core__gmail_format_message_text(String, String, String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__gmail_format_receipt(String, String, String) -> String
+
+pub fn connectors_core__gmail_html_to_text(String) -> String
+
+pub fn connectors_core__gmail_parse_action(String, String, String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__gmail_parse_send_as_aliases(String, String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__gmail_plain_stands_in_for_html(String, String) -> Bool
+
+pub fn connectors_core__gmail_plan_reply_headers(String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__gmail_preview_json(String) -> String
+
+pub fn connectors_core__gmail_resolve_sending_identity(String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__gmail_summarize_draft(String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__gmail_validate_path(String, String, Bool) -> @connectors_core.PlanResult
+
+pub fn connectors_core__gplay_build_error_issues_query(Int32, Int32, String, Double) -> String
+
+pub fn connectors_core__gplay_build_vital_query(String, String, Int32, String, Bool, Double) -> String
+
+pub fn connectors_core__gplay_format_anomalies(String, String) -> String
+
+pub fn connectors_core__gplay_format_error_issues(String, Int32, String) -> String
+
+pub fn connectors_core__gplay_format_reviews(String, Bool, String) -> String
+
+pub fn connectors_core__gplay_format_store_reports_list(String, String, String) -> String
+
+pub fn connectors_core__gplay_format_vitals_metric(String) -> String
+
+pub fn connectors_core__gplay_format_vitals_overview(String) -> String
+
+pub fn connectors_core__gplay_format_voided_purchases(String, Int32, String) -> String
+
+pub fn connectors_core__gplay_normalize_reports_bucket(String) -> String
+
+pub fn connectors_core__gplay_parse_action(String, String, String, Double) -> @connectors_core.PlanResult
+
+pub fn connectors_core__gplay_parse_csv_rows(String, Int32) -> String
+
+pub fn connectors_core__gplay_parse_service_account(String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__gplay_parse_vitals_options(String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__gplay_plan_store_reports(String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__gplay_storage_refused_error(String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__gplay_summarize_play_csv(String, Int32) -> String
+
+pub fn connectors_core__gplay_vital_spec_info(String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__graphql_check_mutation_response(String, String, String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__graphql_classify_document(String, String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__graphql_format_plan_summary(String) -> String
+
+pub fn connectors_core__graphql_format_schema_overview(String, String, String, String) -> String
+
+pub fn connectors_core__graphql_parse_schema_target(String, String, String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__graphql_validate_extract(String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__oauth_additional_scopes(String, Bool, Bool) -> FixedArray[String]
+
+pub fn connectors_core__oauth_build_authorize_claims(String) -> String
+
+pub fn connectors_core__oauth_build_authorize_params(String) -> String
+
+pub fn connectors_core__oauth_build_token_fields(String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__oauth_check_token_payload(String, String, String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__oauth_describe_google_token_error(String, String) -> String
+
+pub fn connectors_core__oauth_extract_provider_context(String, String) -> String
+
+pub fn connectors_core__oauth_google_grant_info(String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__oauth_plan_refresh_check(String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__oauth_shared_client_prefix(String) -> String
+
+pub fn connectors_core__oauth_should_forget_on_disconnect(String, String) -> Bool
+
+pub fn connectors_core__oauth_validate_bitbucket_grant(String, Bool) -> @connectors_core.PlanResult
+
+pub fn connectors_core__oauth_validate_routed_installation(String, String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__oauth_validate_verified_state_claims(String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__sentry_extract_exception_context(String, String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__sentry_format_issue_list(String, String, String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__sentry_format_project_list(String, String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__sentry_is_group_id(String) -> Bool
+
+pub fn connectors_core__sentry_parse_action(String, String, String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__sentry_select_public_dsn(String, Bool, String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__sentry_select_team(String, String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__sentry_validate_created_project(String, String, String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__sentry_validate_issue_event(String, String, String, String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__x_ads_extract_entity_meta(String) -> String
+
+pub fn connectors_core__x_ads_format_accounts(String, String) -> String
+
+pub fn connectors_core__x_ads_format_campaigns(String, String, Int32, String) -> String
+
+pub fn connectors_core__x_ads_format_funding(String, String, Int32, String) -> String
+
+pub fn connectors_core__x_ads_format_stats_report(String) -> String
+
+pub fn connectors_core__x_ads_parse_action(String, String, String) -> @connectors_core.PlanResult
+
+pub fn connectors_core__x_ads_resolve_window(String, Double) -> @connectors_core.PlanResult
+
+pub fn connectors_core__x_media_format_publish_summary(String) -> String
+
+pub fn connectors_core__x_media_format_status_summary(String, String, String, String, Int32) -> String
+
+pub fn connectors_core__x_media_format_thread_partial_error(String) -> String
+
+pub fn connectors_core__x_media_format_thread_summary(String) -> String
+
+pub fn connectors_core__x_media_format_upload_summary(String) -> String
+
+pub fn connectors_core__x_media_parse_action(String, String, String) -> @connectors_core.PlanResult
 
 pub fn doc_connectors__admin_activity_utc_window_mbt(Double, Double) -> @doc_connectors.AdminActivityWindowResult
 

@@ -22,7 +22,7 @@ export function stripHtmlTags(html: string, replacement = ""): string {
 
 const WORD = /[A-Za-z0-9_]/u;
 
-/** `html` without the named elements and everything inside them, matched case-insensitively. */
+/** @testonly `html` without the named elements and everything inside them, matched case-insensitively. */
 export function dropHtmlElements(html: string, names: readonly string[]): string {
   const lower = html.toLowerCase();
   const unclosed = new Set<string>();
