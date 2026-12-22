@@ -843,18 +843,30 @@ async fn write_private_json_atomically(path: &Path, bytes: &[u8]) -> Result<()> 
     tokio::fs::create_dir_all(parent).await?;
     let temporary = unique_temporary_path(path);
 
-    if let Err(err) = tokio::fs::write(&temporary, bytes).await {
-        return Err(CliError::Io(err));
-    }
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let perms = std::fs::Permissions::from_mode(0o600);
-        if let Err(err) = std::fs::set_permissions(&temporary, perms) {
-            let _ = tokio::fs::remove_file(&temporary).await;
-            return Err(CliError::Io(err));
+    let write_res = tokio::task::spawn_blocking({
+        let temporary = temporary.clone();
+        let bytes = bytes.to_vec();
+        move || -> std::io::Result<()> {
+            use std::io::Write as _;
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt as _;
+                opts.mode(0o600);
+            }
+            let mut file = opts.open(&temporary)?;
+            file.write_all(&bytes)?;
+            file.sync_all()?;
+            Ok(())
         }
+    })
+    .await
+    .map_err(|err| CliError::Io(std::io::Error::other(err.to_string())))?;
+
+    if let Err(err) = write_res {
+        let _ = tokio::fs::remove_file(&temporary).await;
+        return Err(CliError::Io(err));
     }
 
     if let Err(err) = replace_file_atomically(&temporary, path) {
