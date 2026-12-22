@@ -40,7 +40,8 @@ bindings = [
   { name = "DEVICE_AUTH", class_name = "DeviceAuthBroker" },
   { name = "GITHUB_SUBSCRIPTION_INDEX", class_name = "GitHubSubscriptionIndex" },
   { name = "RELAY_X_UPLOAD_EXECUTOR", class_name = "RelayXUploadExecutor" },
-  { name = "RELAY_REQUEST_ALLOWANCE", class_name = "RelayRequestAllowance" }
+  { name = "RELAY_REQUEST_ALLOWANCE", class_name = "RelayRequestAllowance" },
+  { name = "RELAY_CHANNEL_SWITCH_ALERT_MONITOR", class_name = "RelayChannelSwitchAlertMonitor" }
 ]
 
 [[r2_buckets]]
@@ -140,6 +141,11 @@ new_sqlite_classes = ["RelayXUploadExecutor"]
 [[migrations]]
 tag = "request-allowance-test"
 new_sqlite_classes = ["RelayRequestAllowance"]
+
+# Per-(device, cache) real-time channel-switch latency regression monitor.
+[[migrations]]
+tag = "channel-switch-alert-monitor-test"
+new_sqlite_classes = ["RelayChannelSwitchAlertMonitor"]
 
 # Official Agent prompt documents are bundled with the Hub deployment.
 [[rules]]

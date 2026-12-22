@@ -12,6 +12,7 @@ import {
   type StartupTimingReport,
 } from "@xmatrix/protocol";
 import type { Hono } from "hono";
+import { observeChannelSwitchAlert } from "./channel-switch-alert-do";
 import { diagnosticsDataPoint } from "./diagnostics";
 import { withHubRoute } from "./route-helpers";
 import { resolveHubHandshakeIdentity } from "./runtime-transport/hub-handshake-metadata";
@@ -23,14 +24,24 @@ function diagnosticsReportRoute<T>(
   parse: (value: unknown) => T | undefined,
   refusal: { error: string; code: string },
   dataPoint: (report: T, userId: string, hashKey: string | undefined, env: Env) => Promise<AnalyticsEngineDataPoint>,
+  afterWrite?: (report: T, point: AnalyticsEngineDataPoint, env: Env) => Promise<void> | void,
 ): void {
   app.post(route, withHubRoute({ auth: "human" }, async ({ c, user: person }) => {
     const report = parse(await c.req.json().catch(() => undefined));
     if (!report) return c.json(refusal, 400);
     if (!c.env.DIAGNOSTICS_AE) return c.json({ error: "telemetry sink unavailable", code: "telemetry_unavailable" }, 503);
-    c.env.DIAGNOSTICS_AE.writeDataPoint(await dataPoint(
+    const point = await dataPoint(
       report, person.id, c.env.DIAGNOSTICS_HASH_SECRET || c.env.BETTER_AUTH_SECRET, c.env,
-    ));
+    );
+    c.env.DIAGNOSTICS_AE.writeDataPoint(point);
+    if (afterWrite) {
+      const work = Promise.resolve(afterWrite(report, point, c.env)).catch(() => {});
+      try {
+        c.executionCtx.waitUntil(work);
+      } catch {
+        // Test harnesses without an ExecutionContext still run best-effort in background.
+      }
+    }
     return c.body(null, 204);
   }));
 }
@@ -44,7 +55,23 @@ export function registerOnboardingFunnelRoutes(app: Hono<{ Bindings: Env }>): vo
     { error: "Not a startup timing", code: "invalid_startup_timing" }, startupTimingDataPoint);
   diagnosticsReportRoute(app, HUB_ROUTES.observable_channel_switch_timing, parseChannelSwitchObservation,
     { error: "Not a channel switch timing", code: "invalid_channel_switch_timing" },
-    (report, userId, key, env) => channelSwitchTimingDataPoint(report, userId, key, resolveHubHandshakeIdentity(env).hubVersion));
+    (report, userId, key, env) => channelSwitchTimingDataPoint(report, userId, key, resolveHubHandshakeIdentity(env).hubVersion),
+    (report, point, env) => {
+      const waiting = "waitingMs" in report;
+      const userHash = typeof point.indexes?.[0] === "string" ? point.indexes[0] : "anonymous";
+      return observeChannelSwitchAlert(env, {
+        nowMs: Date.now(),
+        device: report.device,
+        cache: report.cache,
+        appVersion: report.appVersion ?? "unknown",
+        hubVersion: resolveHubHandshakeIdentity(env).hubVersion ?? "",
+        elapsedMs: waiting ? report.waitingMs : report.visibleMs,
+        messagesMs: report.messagesMs,
+        waiting,
+        stage: waiting ? report.stage : undefined,
+        userHash,
+      });
+    });
 }
 
 export function onboardingStepDataPoint(event: OnboardingFunnelEvent, userId: string, hashKey: string | undefined) {

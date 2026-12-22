@@ -123,6 +123,20 @@ export interface Env {
    * (request-allowance.ts). Absent: unlimited.
    */
   RELAY_REQUEST_ALLOWANCE?: DurableObjectNamespace;
+  /**
+   * Per-(device, cache) real-time channel-switch latency regression monitor
+   * (channel-switch-alert-do.ts). Event-driven on incoming telemetry samples;
+   * schedules a single recovery-verification alarm only while an incident is open.
+   */
+  RELAY_CHANNEL_SWITCH_ALERT_MONITOR?: DurableObjectNamespace;
+  /** Operator-configured Space id receiving `performance.channel_switch_alert` Norn events. Unset keeps Norn emission off. */
+  PERFORMANCE_ALERT_SPACE_ID?: string;
+  /** Optional operator-configured Channel id receiving real-time channel-switch regression summaries. */
+  PERFORMANCE_ALERT_CHANNEL_ID?: string;
+  /** Author user id used when posting real-time channel-switch alerts to PERFORMANCE_ALERT_CHANNEL_ID. */
+  PERFORMANCE_ALERT_AUTHOR_USER_ID?: string;
+  /** Optional mention prefix (e.g. `@antigravity`) appended on alert open/escalation to wake AI on duty. */
+  PERFORMANCE_ALERT_MENTION?: string;
   /** Over-limit requests are refused only when this is exactly "true"; otherwise only logged. */
   RATE_LIMIT_ENFORCED?: string;
   /** Observation writes only when this is exactly "true". */

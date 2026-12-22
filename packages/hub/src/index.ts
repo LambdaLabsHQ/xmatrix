@@ -59,6 +59,7 @@ export { GitHubSubscriptionIndex } from "./github-subscription-index";
 export { RelayXUploadExecutor } from "./connectors/x-upload-executor-do";
 export { RelayPostgresBackgroundAdmission } from "./postgres-background-admission-do";
 export { RelayRequestAllowance } from "./request-allowance-do";
+export { RelayChannelSwitchAlertMonitor } from "./channel-switch-alert-do";
 export {
   RelayAgentAppPolicyAuthority,
   RelayAgentAppPolicyLocator,
