@@ -26,10 +26,32 @@ const X_OPERATIONS: ReadonlyArray<readonly [string, RegExp, string]> = [
 
 const X_ADS_OPERATIONS: ReadonlyArray<readonly [string, RegExp, string]> = [
   ["GET", /^\/12\/accounts(?:\?|$)/u, "ads_accounts_read"],
-  ["GET", /^\/12\/accounts\/[A-Za-z0-9]+\/campaigns(?:\?|$)/u, "ads_campaigns_read"],
-  ["GET", /^\/12\/accounts\/[A-Za-z0-9]+\/line_items(?:\?|$)/u, "ads_line_items_read"],
-  ["GET", /^\/12\/accounts\/[A-Za-z0-9]+\/funding_instruments(?:\?|$)/u, "ads_funding_read"],
-  ["GET", /^\/12\/stats\/accounts\/[A-Za-z0-9]+(?:\?|$)/u, "ads_stats_read"],
+  ["GET", /^\/12\/accounts\/[A-Za-z0-9]+(?:\/(?:authenticated_user_access|features|promotable_users))?(?:\?|$)/u, "ads_account_meta_read"],
+  ["GET", /^\/12\/accounts\/[A-Za-z0-9]+\/funding_instruments(?:\/[^?]+)?(?:\?|$)/u, "ads_funding_read"],
+  ["GET", /^\/12\/accounts\/[A-Za-z0-9]+\/campaigns(?:\/[^?]+)?(?:\?|$)/u, "ads_campaigns_read"],
+  ["POST", /^\/12\/accounts\/[A-Za-z0-9]+\/campaigns(?:\?|$)/u, "ads_campaigns_write"],
+  ["PUT", /^\/12\/accounts\/[A-Za-z0-9]+\/campaigns\/[^?]+(?:\?|$)/u, "ads_campaigns_write"],
+  ["DELETE", /^\/12\/accounts\/[A-Za-z0-9]+\/campaigns\/[^?]+(?:\?|$)/u, "ads_campaigns_write"],
+  ["GET", /^\/12\/accounts\/[A-Za-z0-9]+\/line_items(?:\/[^?]+)?(?:\?|$)/u, "ads_line_items_read"],
+  ["POST", /^\/12\/accounts\/[A-Za-z0-9]+\/line_items(?:\?|$)/u, "ads_line_items_write"],
+  ["PUT", /^\/12\/accounts\/[A-Za-z0-9]+\/line_items\/[^?]+(?:\?|$)/u, "ads_line_items_write"],
+  ["DELETE", /^\/12\/accounts\/[A-Za-z0-9]+\/line_items\/[^?]+(?:\?|$)/u, "ads_line_items_write"],
+  ["GET", /^\/12\/(?:accounts\/[A-Za-z0-9]+\/(?:targeting_criteria|reach_estimate|targeting_suggestions)|targeting_criteria\/)/u, "ads_targeting_read"],
+  ["POST", /^\/12\/accounts\/[A-Za-z0-9]+\/targeting_criteria(?:\?|$)/u, "ads_targeting_write"],
+  ["PUT", /^\/12\/accounts\/[A-Za-z0-9]+\/targeting_criteria(?:\?|$)/u, "ads_targeting_write"],
+  ["DELETE", /^\/12\/accounts\/[A-Za-z0-9]+\/targeting_criteria\/[^?]+(?:\?|$)/u, "ads_targeting_write"],
+  ["GET", /^\/12\/accounts\/[A-Za-z0-9]+\/(?:promoted_tweets|promoted_accounts|tweets|tweet\/preview|draft_tweets|scheduled_tweets|cards|media_library|account_media|preroll_call_to_actions)(?:\/[^?]+)?(?:\?|$)/u, "ads_creatives_read"],
+  ["POST", /^\/12\/accounts\/[A-Za-z0-9]+\/(?:promoted_tweets|promoted_accounts|tweet|draft_tweets|scheduled_tweets|cards|media_library|account_media|preroll_call_to_actions)(?:\?|$)/u, "ads_creatives_write"],
+  ["PUT", /^\/12\/accounts\/[A-Za-z0-9]+\/(?:draft_tweets|scheduled_tweets|cards|media_library|preroll_call_to_actions)\/[^?]+(?:\?|$)/u, "ads_creatives_write"],
+  ["DELETE", /^\/12\/accounts\/[A-Za-z0-9]+\/(?:promoted_tweets|promoted_accounts|draft_tweets|scheduled_tweets|cards|media_library|account_media|preroll_call_to_actions)\/[^?]+(?:\?|$)/u, "ads_creatives_write"],
+  ["GET", /^\/12\/accounts\/[A-Za-z0-9]+\/(?:custom_audiences|web_event_tags)(?:\/[^?]+)?(?:\?|$)/u, "ads_audiences_read"],
+  ["POST", /^\/12\/accounts\/[A-Za-z0-9]+\/(?:custom_audiences|web_event_tags)(?:\/[^?]+)?(?:\?|$)/u, "ads_audiences_write"],
+  ["PUT", /^\/12\/accounts\/[A-Za-z0-9]+\/web_event_tags\/[^?]+(?:\?|$)/u, "ads_audiences_write"],
+  ["DELETE", /^\/12\/accounts\/[A-Za-z0-9]+\/(?:custom_audiences|web_event_tags)\/[^?]+(?:\?|$)/u, "ads_audiences_write"],
+  ["POST", /^\/12\/batch\/accounts\/[A-Za-z0-9]+\//u, "ads_batch_write"],
+  ["GET", /^\/12\/stats\/(?:accounts|jobs\/accounts)\/[A-Za-z0-9]+/u, "ads_stats_read"],
+  ["POST", /^\/12\/stats\/jobs\/accounts\/[A-Za-z0-9]+(?:\?|$)/u, "ads_stats_jobs_write"],
+  ["DELETE", /^\/12\/stats\/jobs\/accounts\/[A-Za-z0-9]+\/[^?]+(?:\?|$)/u, "ads_stats_jobs_write"],
 ];
 
 const X_ADS_FORBIDDEN_MESSAGES: Readonly<Record<string, string>> = {
@@ -89,7 +111,7 @@ export async function xOAuth1Header(
   return `OAuth ${headerParams.map(([k, v]) => `${percentEncode(k)}="${percentEncode(v)}"`).join(", ")}`;
 }
 
-function describeXAdsError(status: number, code: unknown): string {
+function describeXAdsError(status: number, code: unknown, parameter: unknown): string {
   if (status === 401) {
     return "X Ads API rejected the OAuth 1.0a keys (401); after X Ads API approval, regenerate your Access Token & Secret in X Developer Console and update Apps → X";
   }
@@ -98,7 +120,10 @@ function describeXAdsError(status: number, code: unknown): string {
       "X Ads API refused this request. Check Standard Ads API approval, ad account access and whether the user token was generated after approval.";
   }
   if (status === 429) return "X Ads API rate-limited this request; try again shortly";
-  return "X Ads API rejected the request; check your Ad Account ID, date window (max 7 days for sync stats), and Ads API access";
+  const safeCode = typeof code === "string" && /^[A-Z0-9_]{1,64}$/u.test(code) ? code : undefined;
+  const safeParam = typeof parameter === "string" && /^[A-Za-z0-9_.[\]]{1,64}$/u.test(parameter) ? parameter : undefined;
+  const detail = safeCode ? ` (${safeCode}${safeParam ? ` on ${safeParam}` : ""})` : "";
+  return `X Ads API rejected the request${detail}; check your Ad Account ID, parameters, date window (max 7 days for sync stats), and Ads API access`;
 }
 
 async function signedXJson(
@@ -107,7 +132,7 @@ async function signedXJson(
   credentials: XOAuth1Credentials,
   init: Parameters<typeof providerJson>[1] = {},
   operation: string,
-  errorText: (status: number, code: unknown) => string,
+  errorText: (status: number, code: unknown, parameter: unknown) => string,
   meter?: UpstreamMeter,
 ) {
   const method = (init.method ?? "GET").toUpperCase();
@@ -115,17 +140,22 @@ async function signedXJson(
   const authorization = await xOAuth1Header(credentials, method, fullUrl);
   return metered(meter, "x", operation, async () => {
     let code: unknown;
+    let parameter: unknown;
     try {
       return await providerJson(fullUrl, {
         ...init, method, headers: { ...init.headers, authorization },
         describeError: (payload) => {
-          if (Array.isArray(payload.errors)) code = record(payload.errors[0]).code;
+          if (Array.isArray(payload.errors)) {
+            const first = record(payload.errors[0]);
+            code = first.code;
+            parameter = first.parameter;
+          }
           return "X rejected the request";
         },
       });
     } catch (error) {
       if (error instanceof ProviderRequestError && error.failureKind === "http_status") {
-        throw new ProviderRequestError(error.status, `X returned ${error.status}: ${errorText(error.status, code)}`, error.failureKind, error.retryAfterMs);
+        throw new ProviderRequestError(error.status, `X returned ${error.status}: ${errorText(error.status, code, parameter)}`, error.failureKind, error.retryAfterMs);
       }
       throw error;
     }

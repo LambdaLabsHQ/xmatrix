@@ -16,12 +16,13 @@ export interface XAccount extends XAccountView, XOAuth1Credentials {
   ownerUserId: string;
   needsReconnect?: boolean;
 }
+export type XAdsMethod = "GET" | "POST" | "PUT" | "DELETE";
 export interface XActionCapability {
   accounts(): Promise<XAccountView[]>;
   retiredAccounts?(): Promise<RetiredXAccountView[]>;
   request(account: XAccountView, method: "GET" | "POST" | "DELETE", path: string,
     body?: Record<string, unknown>): Promise<Record<string, unknown>>;
-  adsRequest?(account: XAccountView, method: "GET", path: string): Promise<Record<string, unknown>>;
+  adsRequest?(account: XAccountView, method: XAdsMethod, path: string, body?: unknown): Promise<Record<string, unknown>>;
   reserveMedia?(maximumRequests: number): Promise<() => Promise<void>>;
   billingSummary?(): string;
 }
