@@ -163,8 +163,11 @@ export function unsettledActionStatus(row: QueryResultRow, recheck: string): {
 export async function readHarnessActionStatus(database: AuthorityDatabase, input: {
   requestId: string; ownerUserId: string; controlId: string;
 }): Promise<HarnessActionStatus | { controlId: string; status: "missing" }> {
-  return database.transaction({ requestId: input.requestId, operation: "machine-control.harness-action-status" },
-    async (tx) => {
+  return database.transaction({
+    requestId: input.requestId,
+    operation: "machine-control.harness-action-status",
+    statement: "single_read",
+  }, async (tx) => {
       const rows = await tx.query<QueryResultRow>({ name: "machine_harness_action_status_v2", text: `SELECT
         command_id,${statusColumns(3)}
         FROM data.machine_daemon_commands WHERE command_id=$1 AND owner_user_id=$2

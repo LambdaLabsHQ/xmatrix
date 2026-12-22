@@ -13,16 +13,19 @@ integration("Machine resource history is owner-scoped, rolled up hourly and prun
   try {
     await client.query(`CREATE SCHEMA data;
       CREATE TABLE data.machines (owner_user_id text, machine_id text);
-      INSERT INTO data.machines VALUES ('alice','machine:a'), ('bob','machine:b');`);
+      INSERT INTO data.machines VALUES ('alice','machine:a'), ('bob','machine:b'), ('carol','machine:c');`);
     await client.query(await readFile(new URL("../migrations/0165_expand_machine_resource_history.sql", import.meta.url), "utf8"));
     // Holds each query to the Hub client's contract: at most 10000 result rows, and no more than it declared.
-    const database = { transaction: async (_context, callback) =>
-      callback({ query: async ({ text, values, maxRows }) => {
+    const statements = [];
+    const database = { transaction: async (context, callback) => {
+      statements.push(context.statement);
+      return callback({ query: async ({ text, values, maxRows }) => {
         assert.ok(Number.isSafeInteger(maxRows) && maxRows >= 0 && maxRows <= 10_000, `maxRows ${maxRows} is outside the client contract`);
         const { rows } = await client.query(text, values);
         assert.ok(rows.length <= maxRows);
         return rows;
-      } }) };
+      } });
+    } };
 
     const now = Date.parse("2026-10-07T12:30:00Z");
     const insert = (owner, machine, at, cpu, memoryAvailable) => client.query(`INSERT INTO
@@ -55,6 +58,15 @@ integration("Machine resource history is owner-scoped, rolled up hourly and prun
     await assert.rejects(readMachineResourceHistory(database, {
       requestId: "r", ownerUserId: "alice", machineId: "machine:b", range: "1h", now }),
     error => error.code === "machine_not_found" && error.status === 404);
+
+    // An owned Machine with no samples returns empty points on both minute and hour single_read queries.
+    const emptyMinute = await readMachineResourceHistory(database, {
+      requestId: "r", ownerUserId: "carol", machineId: "machine:c", range: "1h", now });
+    assert.deepEqual(emptyMinute.points, []);
+    const emptyHour = await readMachineResourceHistory(database, {
+      requestId: "r", ownerUserId: "carol", machineId: "machine:c", range: "30d", now });
+    assert.deepEqual(emptyHour.points, []);
+    assert.ok(statements.every(s => s === "single_read"), "all history reads use lock-free single_read");
 
     const first = await maintainMachineResourceHistory(database, { requestId: "m", now });
     assert.equal(first.prunedSamples, 1, "only the sample older than 7 days goes");
