@@ -1,10 +1,4 @@
-//! Daemon startup-service installation: the one definition of how the xMatrix
-//! daemon is registered with the user's login-session manager.
-//!
-//! `install.sh` / `install.ps1` and the Desktop App's bundled seed all call
-//! `xmatrix setup daemon` after placing the binary, so the launchd plist, the
-//! systemd user unit, and the Windows login Scheduled Task are generated here
-//! and nowhere else.
+//! Daemon startup-service installation: launchd plist, systemd user unit, and Windows login task.
 
 use std::path::{Path, PathBuf};
 
@@ -187,17 +181,11 @@ WantedBy=default.target
 }
 
 fn xml_escape(value: &str) -> String {
-    let mut escaped = String::with_capacity(value.len());
-    for character in value.chars() {
-        match character {
-            '&' => escaped.push_str("&amp;"),
-            '<' => escaped.push_str("&lt;"),
-            '>' => escaped.push_str("&gt;"),
-            '"' => escaped.push_str("&quot;"),
-            other => escaped.push(other),
-        }
-    }
-    escaped
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 fn resolve_binary(binary: Option<&Path>) -> error::Result<PathBuf> {
@@ -220,9 +208,16 @@ fn resolve_binary(binary: Option<&Path>) -> error::Result<PathBuf> {
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) fn unix_home_dir(msg: &str) -> error::Result<PathBuf> {
+    xmatrix_cli_core::run_env::var_os("HOME")
+        .map(PathBuf::from)
+        .or_else(dirs::home_dir)
+        .ok_or_else(|| CliError::Launch(msg.into()))
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn home_dir() -> error::Result<PathBuf> {
-    dirs::home_dir()
-        .ok_or_else(|| CliError::Launch("HOME is unavailable for the daemon service".into()))
+    unix_home_dir("HOME is unavailable for the daemon service")
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -231,9 +226,6 @@ fn write_definition(path: &Path, contents: &str) -> error::Result<()> {
 }
 
 /// Registers the daemon with the login-session manager and starts it now.
-///
-/// `binary` defaults to the running executable. Re-running is safe: the
-/// definition is rewritten and the service is re-bootstrapped in place.
 pub fn install_daemon_service(binary: Option<&Path>) -> error::Result<DaemonServiceInstall> {
     let binary = resolve_binary(binary)?;
     let installed = install_resolved_daemon_service(&binary)?;
@@ -252,8 +244,7 @@ pub fn install_daemon_service(binary: Option<&Path>) -> error::Result<DaemonServ
     Ok(installed)
 }
 
-/// Removes the daemon startup registration (including any Windows HKCU Run
-/// fallback value) and stops the managed daemon.
+/// Removes the daemon startup registration and stops the managed daemon.
 pub fn uninstall_daemon_service() -> error::Result<()> {
     uninstall_resolved_daemon_service()?;
     let _ = std::fs::remove_file(daemon_service_manager_state_path());
@@ -297,33 +288,39 @@ fn install_resolved_daemon_service(binary: &Path) -> error::Result<DaemonService
 }
 
 #[cfg(target_os = "linux")]
-fn install_resolved_daemon_service(binary: &Path) -> error::Result<DaemonServiceInstall> {
-    use std::process::{Command, Stdio};
+fn run_unix_service_cmd(
+    program: &str,
+    args: &[&str],
+    missing_msg: &str,
+    fail_msg: &str,
+) -> error::Result<()> {
+    let status = std::process::Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .status()
+        .map_err(|e| CliError::Launch(format!("{missing_msg}: {e}")))?;
+    status
+        .success()
+        .then_some(())
+        .ok_or_else(|| CliError::Launch(format!("{fail_msg} with {status}")))
+}
 
+#[cfg(target_os = "linux")]
+fn install_resolved_daemon_service(binary: &Path) -> error::Result<DaemonServiceInstall> {
     let home = home_dir()?;
     let unit_path = systemd_unit_path(&home);
     write_definition(&unit_path, &systemd_unit(binary, &home))?;
-    let run = |args: &[&str]| -> error::Result<()> {
-        let status = Command::new("systemctl")
-            .args(args)
-            .stdin(Stdio::null())
-            .status()
-            .map_err(|error| {
-                CliError::Launch(format!(
-                    "systemctl is required to install the xMatrix daemon service: {error}"
-                ))
-            })?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err(CliError::Launch(format!(
-                "systemctl {} failed with {status}",
-                args.join(" ")
-            )))
-        }
-    };
-    run(&["--user", "daemon-reload"])?;
-    run(&["--user", "enable", "--now", SYSTEMD_UNIT])?;
+    for args in [
+        ["--user", "daemon-reload"].as_slice(),
+        &["--user", "enable", "--now", SYSTEMD_UNIT],
+    ] {
+        run_unix_service_cmd(
+            "systemctl",
+            args,
+            "systemctl is required to install the xMatrix daemon service",
+            &format!("systemctl {} failed", args.join(" ")),
+        )?;
+    }
     enable_linux_user_linger()?;
     Ok(DaemonServiceInstall {
         manager: "systemd",
@@ -332,29 +329,22 @@ fn install_resolved_daemon_service(binary: &Path) -> error::Result<DaemonService
     })
 }
 
-/// A user manager without lingering dies with the login session, which stops
-/// the daemon even when the unit is enabled. Enable lingering for the current
-/// user so the unit keeps running after logout.
 #[cfg(target_os = "linux")]
 fn enable_linux_user_linger() -> error::Result<()> {
-    use std::process::{Command, Stdio};
-
-    let status = Command::new("loginctl")
+    let status = std::process::Command::new("loginctl")
         .args(linux_user_linger_args())
-        .stdin(Stdio::null())
+        .stdin(std::process::Stdio::null())
         .status()
-        .map_err(|error| {
+        .map_err(|e| {
             CliError::Launch(format!(
-                "loginctl is required so the user daemon keeps running after logout: {error}"
+                "loginctl is required so the user daemon keeps running after logout: {e}"
             ))
         })?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(CliError::Launch(format!(
+    status.success().then_some(()).ok_or_else(|| {
+        CliError::Launch(format!(
             "loginctl enable-linger failed with {status}. The daemon unit is installed, but it stops when this login ends."
-        )))
-    }
+        ))
+    })
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -442,36 +432,21 @@ pub fn windows_daemon_uninstall_script(caller_pid: u32) -> String {
     )
 }
 
-/// Per-user HKCU Run-key fallback when Windows policy or an elevated prior task
-/// refuses `Register-ScheduledTask` (`0x80070005`): registers login startup
-/// under the current user's hive, stops leftover daemon processes, and starts
-/// the daemon directly without requiring Task Scheduler access.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn windows_daemon_run_key_fallback_script(binary: &Path, caller_pid: u32) -> String {
-    let mut script = windows_daemon_script_prelude(binary, caller_pid);
-    script.push_str(
-        r#"if (-not (Test-Path -Path $runKey)) {
-  New-Item -Path $runKey -Force | Out-Null
-}
-New-ItemProperty -Path $runKey -Name $runValueName -Value ('"' + $InstallPath + '" daemon') -PropertyType String -Force | Out-Null
-"#,
-    );
-    script.push_str(windows_stop_daemon_processes_snippet());
-    script.push_str(
-        r#"
-Stop-XMatrixDaemonProcesses
-Start-Process -FilePath $InstallPath -ArgumentList 'daemon' -WorkingDirectory $installDirectory -WindowStyle Hidden
-"#,
-    );
-    script
+    format!(
+        "{}\
+if (-not (Test-Path -Path $runKey)) {{\n  New-Item -Path $runKey -Force | Out-Null\n}}\n\
+New-ItemProperty -Path $runKey -Name $runValueName -Value ('\"' + $InstallPath + '\" daemon') -PropertyType String -Force | Out-Null\n\
+{}\n\
+Stop-XMatrixDaemonProcesses\n\
+Start-Process -FilePath $InstallPath -ArgumentList 'daemon' -WorkingDirectory $installDirectory -WindowStyle Hidden\n",
+        windows_daemon_script_prelude(binary, caller_pid),
+        windows_stop_daemon_processes_snippet(),
+    )
 }
 
-/// PowerShell that builds the windowless Scheduled Task action.
-///
-/// `conhost.exe --headless` stays the parent for the life of the daemon, so
-/// Task Scheduler's job does not close the daemon when a launcher exits, and
-/// it does not open a console. One copy of this text is shared by setup and
-/// the self-update handoff. ASCII only.
+/// PowerShell that builds the windowless `conhost.exe --headless` Scheduled Task action (ASCII only).
 fn windows_conhost_daemon_action_ps() -> &'static str {
     r#"function New-ConhostDaemonAction {
   $conhost = Join-Path $env:SystemRoot 'System32\conhost.exe'
@@ -496,18 +471,7 @@ function Test-ConhostDaemonAction($action) {
 "#
 }
 
-/// Per-user login Scheduled Task that runs the stable CLI as `daemon`
-/// through `conhost.exe --headless`.
-///
-/// Keep an already-correct task. Replace anything else, including a direct
-/// `xmatrix.exe daemon` action and a historical WScript bridge, then stop
-/// leftover daemon processes and start the task. Pure so every host can
-/// assert the shape; only Windows runs it.
-///
-/// `caller_pid` is the `xmatrix setup daemon` process that spawned this
-/// script. The stop filter must skip it: its command line contains
-/// ` setup daemon `, which used to match a looser `\sdaemon` pattern and kill
-/// the installer mid-run.
+/// Per-user login Scheduled Task running the stable CLI as `daemon` via `conhost.exe --headless`.
 pub fn windows_daemon_scheduled_task_script(binary: &Path, caller_pid: u32) -> String {
     let mut script = windows_daemon_script_prelude(binary, caller_pid);
     script.push_str(&windows_task_names_prelude());
@@ -578,15 +542,7 @@ Start-ScheduledTask -TaskName $taskName
     script
 }
 
-/// PowerShell functions shared by setup and the self-update handoff.
-///
-/// The login task and the standalone watchdog both run
-/// `conhost.exe --headless "<cli>" daemon`. A self-update that can modify
-/// the login task sets that action and adds a missing minute trigger
-/// without stopping the task. A denial leaves the login task alone.
-/// ASCII only, including the Chinese access-denied marker built from
-/// code points: the handoff script is written without a BOM, and Windows
-/// PowerShell 5.1 would otherwise read it in the ANSI code page.
+/// PowerShell watchdog helpers shared by setup and the self-update handoff (ASCII only).
 pub(crate) fn windows_daemon_watchdog_helpers_ps() -> String {
     let mut script = String::new();
     script.push_str(windows_conhost_daemon_action_ps());
@@ -729,15 +685,7 @@ pub fn windows_daemon_watchdog_register_script(binary: &Path) -> String {
     script
 }
 
-/// Runs a generated setup script with Windows PowerShell and returns its
-/// failure text when it exits unsuccessfully.
-///
-/// The failure text must reach the CLI as UTF-8 in every Windows locale.
-/// Left alone, Windows PowerShell writes through the OEM code page (CP936 on
-/// Chinese Windows), so an error such as `拒绝访问。` arrives as U+FFFD. The
-/// prelude switches the console output encoding to UTF-8, and the catch
-/// writes through `[Console]::Error`, which .NET recreates with that
-/// encoding, rather than through the host's own error formatter.
+/// Runs a generated PowerShell setup script (UTF-8 BOM + UTF-8 error stream).
 #[cfg(windows)]
 fn run_windows_setup_script(body: &str) -> error::Result<Result<(), String>> {
     use std::process::{Command, Stdio};
@@ -886,19 +834,12 @@ fn install_resolved_daemon_service(binary: &Path) -> error::Result<DaemonService
 
 #[cfg(target_os = "macos")]
 fn uninstall_resolved_daemon_service() -> error::Result<()> {
-    use std::process::{Command, Stdio};
-
-    let home = home_dir()?;
-    let plist_path = launchd_plist_path(&home);
-    let uid = unsafe { libc::getuid() };
-    let domain = format!("gui/{uid}");
-    let plist = plist_path.to_string_lossy().to_string();
-    let _ = Command::new("launchctl")
-        .args(["bootout", &domain, &plist])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    let plist_path = launchd_plist_path(&home_dir()?);
+    let domain = format!("gui/{}", unsafe { libc::getuid() });
+    let _ = crate::quiet_service_status(
+        "launchctl",
+        &["bootout", &domain, &plist_path.to_string_lossy()],
+    );
     if plist_path.exists() {
         std::fs::remove_file(&plist_path)?;
     }
@@ -907,33 +848,24 @@ fn uninstall_resolved_daemon_service() -> error::Result<()> {
 
 #[cfg(target_os = "linux")]
 fn uninstall_resolved_daemon_service() -> error::Result<()> {
-    use std::process::{Command, Stdio};
-
-    let home = home_dir()?;
-    let unit_path = systemd_unit_path(&home);
-    let _ = Command::new("systemctl")
-        .args(["--user", "disable", "--now", SYSTEMD_UNIT])
-        .stdin(Stdio::null())
-        .status();
+    let unit_path = systemd_unit_path(&home_dir()?);
+    let _ = crate::quiet_service_status("systemctl", &["--user", "disable", "--now", SYSTEMD_UNIT]);
     if unit_path.exists() {
         std::fs::remove_file(&unit_path)?;
     }
-    let _ = Command::new("systemctl")
-        .args(["--user", "daemon-reload"])
-        .stdin(Stdio::null())
-        .status();
+    let _ = crate::quiet_service_status("systemctl", &["--user", "daemon-reload"]);
     Ok(())
 }
 
 #[cfg(windows)]
 fn uninstall_resolved_daemon_service() -> error::Result<()> {
-    let script = windows_daemon_uninstall_script(std::process::id());
-    if let Err(detail) = run_windows_setup_script(&script)? {
-        return Err(CliError::Launch(format!(
-            "Removing Windows daemon startup entries failed: {detail}"
-        )));
-    }
-    Ok(())
+    run_windows_setup_script(&windows_daemon_uninstall_script(std::process::id()))?.map_err(
+        |detail| {
+            CliError::Launch(format!(
+                "Removing Windows daemon startup entries failed: {detail}"
+            ))
+        },
+    )
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]

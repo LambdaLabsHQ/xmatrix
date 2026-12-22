@@ -1,15 +1,20 @@
-use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use urlencoding::encode as enc;
 use xmatrix_cli_core::error::{self, CliError};
-use xmatrix_cli_core::http;
-use xmatrix_cli_core::protocol::{self, with_route};
+pub(crate) use xmatrix_cli_core::hub_client::{
+    HubClient, channel_path, emit_json_or, enc, non_empty, print_json, put_flag, put_opt_str,
+    space_path, str_map, with_query,
+};
+use xmatrix_cli_core::protocol;
 
 #[derive(Clone, Copy)]
-pub(crate) struct Hub<'a> {
-    pub url: &'a str,
-    pub token: &'a str,
+pub(crate) struct Hub<'a>(pub HubClient<'a>);
+
+impl<'a> std::ops::Deref for Hub<'a> {
+    type Target = HubClient<'a>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
 }
 
 #[derive(Deserialize)]
@@ -24,40 +29,7 @@ pub(crate) struct ChannelEnvelope {
 
 impl<'a> Hub<'a> {
     pub fn new(url: &'a str, token: &'a str) -> Self {
-        Self { url, token }
-    }
-
-    pub async fn request<T: DeserializeOwned>(
-        self,
-        method: &str,
-        route: &str,
-        body: Option<Value>,
-    ) -> error::Result<T> {
-        http::request_json(&with_route(self.url, route), method, Some(self.token), body).await
-    }
-
-    pub async fn get<T: DeserializeOwned>(self, route: &str) -> error::Result<T> {
-        self.request("GET", route, None).await
-    }
-
-    pub async fn post<T: DeserializeOwned>(
-        self,
-        route: &str,
-        body: Option<Value>,
-    ) -> error::Result<T> {
-        self.request("POST", route, body).await
-    }
-
-    pub async fn patch<T: DeserializeOwned>(self, route: &str, body: Value) -> error::Result<T> {
-        self.request("PATCH", route, Some(body)).await
-    }
-
-    pub async fn delete<T: DeserializeOwned>(
-        self,
-        route: &str,
-        body: Option<Value>,
-    ) -> error::Result<T> {
-        self.request("DELETE", route, body).await
+        Self(HubClient::new(url, token))
     }
 
     pub async fn resolve_channel(self, selector: &str) -> error::Result<String> {
@@ -71,54 +43,6 @@ impl<'a> Hub<'a> {
     ) -> error::Result<(String, String)> {
         let id = self.resolve_channel(channel_ref).await?;
         Ok((id.clone(), channel_path(&id, suffix)))
-    }
-}
-
-pub(crate) fn channel_path(channel_id: &str, suffix: &str) -> String {
-    format!("/api/channels/{}{suffix}", enc(channel_id))
-}
-
-pub(crate) fn space_path(space_id: &str, suffix: &str) -> String {
-    format!("/api/spaces/{}{suffix}", enc(space_id))
-}
-
-pub(crate) fn with_query(base: &str, params: &[(&str, Option<&str>)]) -> String {
-    let query = params
-        .iter()
-        .filter_map(|(k, v)| {
-            v.filter(|v| !v.is_empty())
-                .map(|v| format!("{k}={}", enc(v)))
-        })
-        .collect::<Vec<_>>()
-        .join("&");
-    if query.is_empty() {
-        base.to_string()
-    } else {
-        format!("{base}?{query}")
-    }
-}
-
-pub(crate) fn non_empty(value: Option<&str>) -> Option<&str> {
-    value.map(str::trim).filter(|s| !s.is_empty())
-}
-
-pub(crate) fn str_map(pairs: &[(&str, Option<&str>)]) -> Map<String, Value> {
-    let mut map = Map::new();
-    for &(k, v) in pairs {
-        put_opt_str(&mut map, k, v);
-    }
-    map
-}
-
-pub(crate) fn put_opt_str(map: &mut Map<String, Value>, key: &str, value: Option<&str>) {
-    if let Some(value) = value {
-        map.insert(key.into(), Value::String(value.to_string()));
-    }
-}
-
-pub(crate) fn put_flag(map: &mut Map<String, Value>, key: &str, enabled: bool) {
-    if enabled {
-        map.insert(key.into(), Value::Bool(true));
     }
 }
 
@@ -138,24 +62,6 @@ pub(crate) fn format_block_address(id: Option<&str>, sequence: Option<u64>) -> S
         (Some(id), Some(seq)) => format!(" [#{seq} ({id})]"),
         (Some(id), None) => format!(" [{id}]"),
         _ => String::new(),
-    }
-}
-
-pub(crate) fn print_json<T: Serialize>(value: &T) -> error::Result<()> {
-    println!("{}", serde_json::to_string_pretty(value)?);
-    Ok(())
-}
-
-pub(crate) fn emit_json_or<T: Serialize>(
-    json: bool,
-    value: &T,
-    fallback: impl FnOnce(),
-) -> error::Result<()> {
-    if json {
-        print_json(value)
-    } else {
-        fallback();
-        Ok(())
     }
 }
 

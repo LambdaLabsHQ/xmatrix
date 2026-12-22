@@ -16,6 +16,7 @@ use xmatrix_cli_core::machine_daemon_connection::{
     HarnessLoginState,
 };
 
+use crate::JsonExt;
 use crate::runtime_daemon_harness_action::{
     probed_item, registry_preset, result, run_recipe, with_tail,
 };
@@ -347,6 +348,14 @@ async fn start(
     wait_for_prompt(preset, action, session).await
 }
 
+fn append_note_line(text: &str, note: &str) -> String {
+    if text.trim().is_empty() {
+        note.to_string()
+    } else {
+        format!("{}\n{note}", text.trim_end())
+    }
+}
+
 /// Register the process before waiting for output, so cancel also works while
 /// it is starting. A cancelled/replaced start cannot publish a later prompt.
 async fn wait_for_prompt(
@@ -408,12 +417,10 @@ async fn wait_for_prompt(
                 tokio::time::sleep(Duration::from_millis(50)).await;
                 let text = plain_output(&snapshot(&output));
                 let detail = if exit_code == Some(0) {
-                    let note = "The sign-in command exited without printing a sign-in link.";
-                    if text.trim().is_empty() {
-                        note.to_string()
-                    } else {
-                        format!("{}\n{note}", text.trim_end())
-                    }
+                    append_note_line(
+                        &text,
+                        "The sign-in command exited without printing a sign-in link.",
+                    )
                 } else {
                     text
                 };
@@ -421,12 +428,10 @@ async fn wait_for_prompt(
                 outcome.exit_code = exit_code.map(i64::from);
                 return outcome;
             }
-            let timeout = format!("No sign-in link after {} seconds.", START_TIMEOUT.as_secs());
-            return failed(&if text.trim().is_empty() {
-                timeout
-            } else {
-                format!("{}\n{timeout}", text.trim_end())
-            });
+            return failed(&append_note_line(
+                &text,
+                &format!("No sign-in link after {} seconds.", START_TIMEOUT.as_secs()),
+            ));
         }
         tokio::time::sleep(POLL).await;
     }
@@ -730,46 +735,41 @@ pub(crate) fn account_from_status_output(recipe: &LoginStatus, text: &str) -> Op
 }
 
 fn gemini_account_from_json(raw: &str) -> Option<String> {
-    let value: serde_json::Value = serde_json::from_str(raw).ok()?;
-    let active = value.get("active").and_then(serde_json::Value::as_str)?;
-    sanitize_login_account(active)
+    serde_json::from_str::<serde_json::Value>(raw)
+        .ok()?
+        .str_field("active")
+        .and_then(sanitize_login_account)
 }
 
 fn grok_account_from_auth_json(raw: &str) -> Option<String> {
-    let value: serde_json::Value = serde_json::from_str(raw).ok()?;
-    let root = value.as_object()?;
-    for entry in root.values() {
-        let Some(email) = entry.get("email").and_then(serde_json::Value::as_str) else {
-            continue;
-        };
-        if let Some(account) = sanitize_login_account(email) {
-            return Some(account);
-        }
-    }
-    None
+    serde_json::from_str::<serde_json::Value>(raw)
+        .ok()?
+        .as_object()?
+        .values()
+        .find_map(|entry| entry.str_field("email").and_then(sanitize_login_account))
 }
 
 fn antigravity_account_from_json(raw: &str) -> Option<String> {
-    let value: serde_json::Value = serde_json::from_str(raw).ok()?;
-    let email = value
-        .get("id_token_email")
-        .or_else(|| value.get("email"))
-        .and_then(serde_json::Value::as_str)?;
-    sanitize_login_account(email)
+    serde_json::from_str::<serde_json::Value>(raw)
+        .ok()?
+        .first_str(&["id_token_email", "email"])
+        .and_then(sanitize_login_account)
 }
+
+const MAX_LOGIN_FILE_BYTES: usize = 256 * 1024;
 
 fn read_bounded_login_file(path: &std::path::Path) -> Option<String> {
     let metadata = std::fs::metadata(path).ok()?;
-    if !metadata.is_file() || metadata.len() > 256 * 1024 {
+    if !metadata.is_file() || metadata.len() > MAX_LOGIN_FILE_BYTES as u64 {
         return None;
     }
     let mut text = String::new();
     std::fs::File::open(path)
         .ok()?
-        .take(256 * 1024 + 1)
+        .take(MAX_LOGIN_FILE_BYTES as u64 + 1)
         .read_to_string(&mut text)
         .ok()?;
-    (text.len() <= 256 * 1024).then_some(text)
+    (text.len() <= MAX_LOGIN_FILE_BYTES).then_some(text)
 }
 
 fn non_empty_env(env: &dyn Fn(&str) -> Option<String>, name: &str) -> bool {
@@ -777,10 +777,7 @@ fn non_empty_env(env: &dyn Fn(&str) -> Option<String>, name: &str) -> bool {
 }
 
 fn expand_tilde_path(raw: &str, home: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
+    let trimmed = crate::non_empty_trimmed(raw)?;
     if let Some(rest) = trimmed
         .strip_prefix("~/")
         .or_else(|| trimmed.strip_prefix("~\\"))
@@ -794,16 +791,7 @@ fn expand_tilde_path(raw: &str, home: Option<&std::path::Path>) -> Option<std::p
 }
 
 fn file_has_json_key(path: &std::path::Path, keys: &[&str]) -> bool {
-    read_login_json(path).is_some_and(|value| {
-        value.as_object().is_some_and(|object| {
-            keys.iter().any(|key| {
-                object
-                    .get(*key)
-                    .and_then(serde_json::Value::as_str)
-                    .is_some_and(|s| !s.trim().is_empty())
-            })
-        })
-    })
+    read_login_json(path).is_some_and(|value| value.first_trimmed_str(keys).is_some())
 }
 
 fn unquoted_line_value(raw: &str) -> Option<&str> {
@@ -939,29 +927,20 @@ fn deepseek_local_login(
 
 fn copilot_config_account(raw: &str) -> Option<Option<String>> {
     let value: serde_json::Value = serde_json::from_str(raw).ok()?;
-    let root = value.as_object()?;
-    if let Some(login) = root
-        .get("last_logged_in_user")
-        .and_then(|user| user.get("login"))
-        .and_then(serde_json::Value::as_str)
+    if let Some(login) = value
+        .str_at("/last_logged_in_user/login")
         .and_then(sanitize_login_account)
     {
         return Some(Some(login));
     }
-    if let Some(users) = root
-        .get("logged_in_users")
-        .and_then(serde_json::Value::as_array)
-        && !users.is_empty()
-    {
-        let first = users.iter().find_map(|entry| {
-            entry
-                .get("login")
-                .and_then(serde_json::Value::as_str)
-                .and_then(sanitize_login_account)
-        });
-        return Some(first);
-    }
-    None
+    let users = value
+        .arr_field("logged_in_users")
+        .filter(|u| !u.is_empty())?;
+    Some(
+        users
+            .iter()
+            .find_map(|entry| entry.str_field("login").and_then(sanitize_login_account)),
+    )
 }
 
 fn gh_hosts_github_account(raw: &str) -> Option<Option<String>> {

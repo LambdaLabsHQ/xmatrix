@@ -3,17 +3,13 @@ use std::sync::Arc;
 
 use tokio::sync::Notify;
 
+use crate::hub_client::non_empty;
 use crate::protocol::SerializedAgent;
 
-/// Retention: how much of one Instance's trace the host keeps readable.
 pub(crate) const HOST_TRACE_MAX_EVENTS: usize = 5_000;
 pub(crate) const HOST_TRACE_MAX_BYTES: usize = 16 * 1024 * 1024;
 pub(crate) const HOST_TRACE_MAX_AGE_MS: u64 = 24 * 60 * 60 * 1_000;
-/// One event larger than this is dropped (and the history marked incomplete)
-/// so any single event still fits one Hub page.
 pub(crate) const HOST_TRACE_MAX_EVENT_BYTES: usize = 512 * 1024;
-/// One page of a history read. Retention is paged through `before` cursors;
-/// a page never exceeds these bounds, whatever the caller asks for.
 pub(crate) const HOST_TRACE_PAGE_MAX_EVENTS: usize = 500;
 pub(crate) const HOST_TRACE_PAGE_MAX_BYTES: usize = 512 * 1024;
 const HOST_TRACE_TERMINAL_TOMBSTONES: usize = 32;
@@ -434,18 +430,13 @@ impl AgentHostTraceStore {
 }
 
 pub(crate) fn trace_timestamp_now() -> String {
-    time::OffsetDateTime::now_utc()
-        .format(&time::format_description::well_known::Rfc3339)
-        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_string())
+    crate::instant::now_utc_rfc3339().unwrap_or_else(|| "1970-01-01T00:00:00Z".into())
 }
 
 fn trace_timestamp_epoch_nanos(value: &str) -> Option<i128> {
-    if !trace_timestamp_has_supported_rfc3339_shape(value) {
-        return None;
-    }
-    time::OffsetDateTime::parse(value, &time::format_description::well_known::Rfc3339)
-        .ok()
-        .map(time::OffsetDateTime::unix_timestamp_nanos)
+    trace_timestamp_has_supported_rfc3339_shape(value)
+        .then(|| crate::instant::parse_rfc3339_nanos(value))
+        .flatten()
 }
 
 fn trace_timestamp_has_supported_rfc3339_shape(value: &str) -> bool {
@@ -529,10 +520,6 @@ fn empty_history(availability: AgentHostTraceAvailability) -> AgentHostTraceHist
     }
 }
 
-fn non_empty(value: Option<&str>) -> Option<&str> {
-    value.map(str::trim).filter(|value| !value.is_empty())
-}
-
 fn force_session_agent(
     mut payload: serde_json::Value,
     session: &BoundTraceSession,
@@ -552,9 +539,9 @@ fn force_session_agent(
         ("name", &session.agent_name),
         ("type", &session.agent_type),
     ] {
-        agent.insert(key.to_string(), serde_json::Value::String(value.clone()));
+        agent.insert(key.into(), serde_json::Value::String(value.clone()));
     }
-    record.insert("agent".to_string(), serde_json::Value::Object(agent));
+    record.insert("agent".into(), serde_json::Value::Object(agent));
     payload
 }
 

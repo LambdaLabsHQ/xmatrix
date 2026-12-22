@@ -1,107 +1,80 @@
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use urlencoding::encode as enc;
-use xmatrix_cli_args::{ChannelDocCommand, ChannelDocCommentCommand, ChannelInlineCommentCommand};
+use xmatrix_cli_args::{
+    ChannelDocCommand, ChannelDocCommentCommand, ChannelInlineCommentCommand, DocBlockRangeArgs,
+};
 use xmatrix_cli_core::error::{self, CliError};
+use xmatrix_cli_core::wire_struct;
 
 use crate::hub::{
-    Hub, channel_path, emit_json_or, format_block_address, non_empty, put_comment_flags,
+    Hub, channel_path, emit_json_or, enc, format_block_address, non_empty, put_comment_flags,
     put_opt_str, str_map, with_query,
 };
 
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct DocumentWindowToken {
-    pub content_revision: u64,
-    pub first_block_id: Option<String>,
-    pub last_block_id: Option<String>,
-    pub total_chars: usize,
-}
+wire_struct! {
+    #[derive(PartialEq, Eq)]
+    pub struct DocumentWindowToken {
+        pub content_revision: u64,
+        pub first_block_id~: Option<String>,
+        pub last_block_id~: Option<String>,
+        pub total_chars: usize,
+    }
 
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChannelDocumentPatchResponse {
-    pub ok: bool,
-    pub mode: String,
-    pub applied_start: usize,
-    pub applied_end: usize,
-    pub total_chars: usize,
-    pub mutated_chunks: usize,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub op_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub window_token: Option<DocumentWindowToken>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub undo: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub content_revision: Option<u64>,
-}
+    pub struct ChannelDocumentPatchResponse {
+        pub ok: bool,
+        pub mode: String,
+        pub applied_start: usize,
+        pub applied_end: usize,
+        pub total_chars: usize,
+        pub mutated_chunks: usize,
+        pub op_id?: String,
+        pub window_token?: DocumentWindowToken,
+        pub undo?: Value,
+        pub content_revision?: u64,
+    }
 
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChannelDocumentCursorResponse {
-    pub ok: bool,
-    pub doc_offset: usize,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub doc_end: Option<usize>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub start_block_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub start_char_offset: Option<usize>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub end_block_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub end_char_offset: Option<usize>,
-}
+    pub struct ChannelDocumentCursorResponse {
+        pub ok: bool,
+        pub doc_offset: usize,
+        pub doc_end?: usize,
+        pub start_block_id?: String,
+        pub start_char_offset?: usize,
+        pub end_block_id?: String,
+        pub end_char_offset?: usize,
+    }
 
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChannelDocumentCommentReply {
-    pub id: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub attachments: Vec<Value>,
-    pub body: String,
-    pub author_label: String,
-    pub author_kind: String,
-    pub created_at: String,
-}
+    pub struct ChannelDocumentCommentReply {
+        pub id: String,
+        pub attachments?[]: Value,
+        pub body: String,
+        pub author_label: String,
+        pub author_kind: String,
+        pub created_at: String,
+    }
 
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChannelDocumentCommentView {
-    pub id: String,
-    pub doc_start: usize,
-    pub doc_end: usize,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub outside_window: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub version: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub start_block_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub start_char_offset: Option<usize>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub end_block_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub end_char_offset: Option<usize>,
-    pub quote: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub attachments: Vec<Value>,
-    pub body: String,
-    pub status: String,
-    pub author_label: String,
-    pub author_kind: String,
-    pub created_at: String,
-    #[serde(default)]
-    pub resolved_at: Option<String>,
-    #[serde(default)]
-    pub resolved_by: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cross_source: Option<bool>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub source_spans: Vec<Value>,
-    #[serde(default)]
-    pub replies: Vec<ChannelDocumentCommentReply>,
+    pub struct ChannelDocumentCommentView {
+        pub id: String,
+        pub doc_start: usize,
+        pub doc_end: usize,
+        pub outside_window?: bool,
+        pub version?: u64,
+        pub start_block_id?: String,
+        pub start_char_offset?: usize,
+        pub end_block_id?: String,
+        pub end_char_offset?: usize,
+        pub quote: String,
+        pub attachments?[]: Value,
+        pub body: String,
+        pub status: String,
+        pub author_label: String,
+        pub author_kind: String,
+        pub created_at: String,
+        pub resolved_at~: Option<String>,
+        pub resolved_by~: Option<String>,
+        pub cross_source?: bool,
+        pub source_spans?[]: Value,
+        pub replies~: Vec<ChannelDocumentCommentReply>,
+    }
 }
 
 #[derive(Deserialize)]
@@ -195,19 +168,19 @@ fn check_target_form(block: bool, local_offsets: bool, window_offsets: bool) -> 
 }
 
 fn build_block_directed_range(
+    r: &DocBlockRangeArgs,
     start_block: &str,
-    start_char: Option<u64>,
-    end_block: Option<&str>,
-    end_char: Option<u64>,
 ) -> error::Result<Map<String, Value>> {
-    let anchor = start_char
+    let anchor = r
+        .start_char
         .ok_or_else(|| CliError::Http("--start-block requires --start-char <N>".into()))?;
-    let (focus_block, focus) = match end_block {
+    let (focus_block, focus) = match r.end_block.as_deref() {
         Some(eb) => (
             eb,
-            end_char.ok_or_else(|| CliError::Http("--end-block requires --end-char <N>".into()))?,
+            r.end_char
+                .ok_or_else(|| CliError::Http("--end-block requires --end-char <N>".into()))?,
         ),
-        None => (start_block, end_char.unwrap_or(anchor)),
+        None => (start_block, r.end_char.unwrap_or(anchor)),
     };
     Ok(Map::from_iter([
         (
@@ -221,17 +194,8 @@ fn build_block_directed_range(
     ]))
 }
 
-struct AnchorSpec<'a> {
-    quote: Option<String>,
-    offset_key: &'static str,
-    offset_flag_label: &'static str,
-    offset: Option<u64>,
-    end: Option<u64>,
-    start_block: Option<&'a str>,
-    start_char: Option<u64>,
-    end_block: Option<&'a str>,
-    end_char: Option<u64>,
-    window_token: Option<&'a str>,
+fn has_local_block_offsets(r: &DocBlockRangeArgs) -> bool {
+    r.start_char.is_some() || r.end_block.is_some() || r.end_char.is_some()
 }
 
 fn bind_range_window_token(
@@ -261,19 +225,34 @@ fn set_replace_range_payload(
     bind_range_window_token(body, range, wt)
 }
 
-fn insert_anchor_fields(body: &mut Map<String, Value>, spec: AnchorSpec<'_>) -> error::Result<()> {
+fn insert_anchor_fields(
+    body: &mut Map<String, Value>,
+    quote: Option<&str>,
+    offset_key: &str,
+    offset_flag_label: &str,
+    offset: Option<u64>,
+    end: Option<u64>,
+    block_range: &DocBlockRangeArgs,
+) -> error::Result<()> {
     check_target_form(
-        spec.start_block.is_some(),
-        spec.start_char.is_some() || spec.end_block.is_some() || spec.end_char.is_some(),
-        spec.offset.is_some() || spec.end.is_some(),
+        block_range.start_block.is_some(),
+        has_local_block_offsets(block_range),
+        offset.is_some() || end.is_some(),
     )?;
-    put_opt_str(body, "quote", spec.quote.as_deref());
-    if let Some(sb) = spec.start_block {
-        let range = build_block_directed_range(sb, spec.start_char, spec.end_block, spec.end_char)?;
-        bind_range_window_token(body, range, parse_window_token_arg(spec.window_token)?)?;
-    } else if let Some(doc_start) = spec.offset {
-        let wt = require_window_token_for_offsets(spec.window_token, spec.offset_flag_label)?;
-        let focus = spec.end.unwrap_or(doc_start);
+    put_opt_str(body, "quote", quote);
+    if let Some(sb) = block_range.start_block.as_deref() {
+        let range = build_block_directed_range(block_range, sb)?;
+        bind_range_window_token(
+            body,
+            range,
+            parse_window_token_arg(block_range.window_token.as_deref())?,
+        )?;
+    } else if let Some(doc_start) = offset {
+        let wt = require_window_token_for_offsets(
+            block_range.window_token.as_deref(),
+            offset_flag_label,
+        )?;
+        let focus = end.unwrap_or(doc_start);
         if doc_start.max(focus) > wt.total_chars as u64 {
             return Err(CliError::Http(
                 "Offset exceeds the original document window".into(),
@@ -286,17 +265,16 @@ fn insert_anchor_fields(body: &mut Map<String, Value>, spec: AnchorSpec<'_>) -> 
             ]);
             return bind_range_window_token(body, range, Some(wt));
         }
-        body.insert(spec.offset_key.into(), json!(doc_start));
-        if let Some(doc_end) = spec.end {
+        body.insert(offset_key.into(), json!(doc_start));
+        if let Some(doc_end) = end {
             body.insert("docEnd".into(), json!(doc_end));
         }
         body.insert("windowToken".into(), serde_json::to_value(wt)?);
-    } else if spec.end.is_some() {
+    } else if end.is_some() {
         return Err(CliError::Http(format!(
-            "--end requires {}",
-            spec.offset_flag_label
+            "--end requires {offset_flag_label}"
         )));
-    } else if let Some(wt) = parse_window_token_arg(spec.window_token)? {
+    } else if let Some(wt) = parse_window_token_arg(block_range.window_token.as_deref())? {
         body.insert("windowToken".into(), serde_json::to_value(wt)?);
     }
     Ok(())
@@ -393,18 +371,14 @@ async fn cmd_channel_doc_comment(
             quote,
             start,
             end,
-            start_block,
-            start_char,
-            end_block,
-            end_char,
-            window_token,
+            block_range,
             source_spans_json,
             body: text,
             json,
         } => {
             if quote.is_none()
                 && start.is_none()
-                && start_block.is_none()
+                && block_range.start_block.is_none()
                 && source_spans_json.is_none()
             {
                 return Err(CliError::Http(
@@ -423,19 +397,15 @@ async fn cmd_channel_doc_comment(
                 }
                 body.insert("sourceSpans".into(), parsed);
             }
-            let spec = AnchorSpec {
-                quote,
-                offset_key: "docStart",
-                offset_flag_label: "--start",
-                offset: start,
+            insert_anchor_fields(
+                &mut body,
+                quote.as_deref(),
+                "docStart",
+                "--start",
+                start,
                 end,
-                start_block: start_block.as_deref(),
-                start_char,
-                end_block: end_block.as_deref(),
-                end_char,
-                window_token: window_token.as_deref(),
-            };
-            insert_anchor_fields(&mut body, spec)?;
+                &block_range,
+            )?;
             let res: CommentEnvelope = post_channel_doc(hub, &channel_id, "comments", body).await?;
             warn_on_delivery_failure(res.delivery_failed);
             emit_json_or(json, &res.comment, || print_comment_summary(&res.comment))
@@ -530,11 +500,7 @@ pub async fn cmd_channel_doc(
             after_context,
             range_start,
             range_end,
-            start_block,
-            start_char,
-            end_block,
-            end_char,
-            window_token,
+            block_range,
             expected_revision,
             op_id,
             remove_attachments,
@@ -548,7 +514,8 @@ pub async fn cmd_channel_doc(
                 } else {
                     "--remove-attachment"
                 };
-                let wt = require_window_token_for_offsets(window_token.as_deref(), flag)?;
+                let wt =
+                    require_window_token_for_offsets(block_range.window_token.as_deref(), flag)?;
                 let (resolved_id, tx_route) = hub
                     .channel_route(&channel_id, "/document/transactions")
                     .await?;
@@ -580,27 +547,26 @@ pub async fn cmd_channel_doc(
                 return emit_json_or(json, &res, || println!("Committed document transaction."));
             }
             check_target_form(
-                start_block.is_some(),
-                start_char.is_some() || end_block.is_some() || end_char.is_some(),
+                block_range.start_block.is_some(),
+                has_local_block_offsets(&block_range),
                 range_start.is_some() || range_end.is_some(),
             )?;
             let mut body = str_map(&[("opId", Some(&op_id))]);
             if let Some(rev) = expected_revision {
                 body.insert("expectedRevision".into(), json!(rev));
             }
-            if let Some(sb) = start_block.as_deref() {
-                let range =
-                    build_block_directed_range(sb, start_char, end_block.as_deref(), end_char)?;
+            if let Some(sb) = block_range.start_block.as_deref() {
+                let range = build_block_directed_range(&block_range, sb)?;
                 set_replace_range_payload(
                     &mut body,
                     range,
                     old_text,
                     new_text,
-                    parse_window_token_arg(window_token.as_deref())?,
+                    parse_window_token_arg(block_range.window_token.as_deref())?,
                 )?;
             } else if let (Some(from), Some(to)) = (range_start, range_end) {
                 let wt = require_window_token_for_offsets(
-                    window_token.as_deref(),
+                    block_range.window_token.as_deref(),
                     "--range-start/--range-end",
                 )?;
                 if let Some(rev) = expected_revision
@@ -639,7 +605,7 @@ pub async fn cmd_channel_doc(
                     ("contextBefore", before_context.as_deref()),
                     ("contextAfter", after_context.as_deref()),
                 ]));
-                if let Some(wt) = parse_window_token_arg(window_token.as_deref())? {
+                if let Some(wt) = parse_window_token_arg(block_range.window_token.as_deref())? {
                     body.insert("windowToken".into(), serde_json::to_value(wt)?);
                 }
             }
@@ -658,32 +624,24 @@ pub async fn cmd_channel_doc(
             quote,
             offset,
             end,
-            start_block,
-            start_char,
-            end_block,
-            end_char,
-            window_token,
+            block_range,
             verb,
             object,
             json,
         } => {
-            if quote.is_none() && offset.is_none() && start_block.is_none() {
+            if quote.is_none() && offset.is_none() && block_range.start_block.is_none() {
                 return Err(CliError::Http("Pass --quote <text>, --offset <N> --window-token '<JSON>', or --start-block <ID> --start-char <N> to place the document cursor".into()));
             }
             let mut body = str_map(&[("verb", verb.as_deref()), ("object", object.as_deref())]);
-            let spec = AnchorSpec {
-                quote,
-                offset_key: "docOffset",
-                offset_flag_label: "--offset",
+            insert_anchor_fields(
+                &mut body,
+                quote.as_deref(),
+                "docOffset",
+                "--offset",
                 offset,
                 end,
-                start_block: start_block.as_deref(),
-                start_char,
-                end_block: end_block.as_deref(),
-                end_char,
-                window_token: window_token.as_deref(),
-            };
-            insert_anchor_fields(&mut body, spec)?;
+                &block_range,
+            )?;
             let res: ChannelDocumentCursorResponse =
                 post_channel_doc(hub, &channel_id, "cursor", body).await?;
             emit_json_or(json, &res, || {
@@ -714,7 +672,7 @@ pub async fn cmd_channel_doc(
                 println!(
                     "Undid unified document transaction across {} source(s).",
                     res["results"].as_array().map_or(0, Vec::len)
-                );
+                )
             })
         }
         ChannelDocCommand::Comment { command } => cmd_channel_doc_comment(hub, command).await,
@@ -793,10 +751,7 @@ pub async fn cmd_channel_inline_comment(
             before,
             after,
             body: text,
-            launch,
-            wait,
-            final_for,
-            json,
+            delivery: d,
         } => {
             let body = str_map(&[
                 ("quote", Some(&quote)),
@@ -811,38 +766,37 @@ pub async fn cmd_channel_inline_comment(
                 "POST",
                 "",
                 body,
-                (launch, wait, final_for.as_deref()),
+                (d.launch, d.wait, d.final_for.as_deref()),
             )
             .await?;
-            emit_json_or(json, &res, || {
-                let q = res["comment"]["quote"].as_str().unwrap_or("");
-                println!("Commented on \"{q}\"{}", comment_reference(&res["comment"]));
+            emit_json_or(d.json, &res, || {
+                println!(
+                    "Commented on \"{}\"{}",
+                    res["comment"]["quote"].as_str().unwrap_or(""),
+                    comment_reference(&res["comment"])
+                );
             })
         }
         ChannelInlineCommentCommand::Reply {
             channel_id,
             comment_id,
             body: text,
-            launch,
-            wait,
-            final_for,
-            json,
+            delivery: d,
         } => {
-            let suffix = format!("/{}/replies", enc(&comment_id));
             let res = send_inline_comment_json(
                 hub,
                 &channel_id,
                 "POST",
-                &suffix,
+                &format!("/{}/replies", enc(&comment_id)),
                 str_map(&[("body", Some(&text))]),
-                (launch, wait, final_for.as_deref()),
+                (d.launch, d.wait, d.final_for.as_deref()),
             )
             .await?;
-            emit_json_or(json, &res, || {
+            emit_json_or(d.json, &res, || {
                 println!(
                     "Replied to comment {comment_id}{}",
                     comment_reference(&res["reply"])
-                );
+                )
             })
         }
         ChannelInlineCommentCommand::Resolve {
@@ -857,12 +811,11 @@ pub async fn cmd_channel_inline_comment(
                 ("status", Some(if reopen { "open" } else { "resolved" })),
                 ("note", note.as_deref()),
             ]);
-            let suffix = format!("/{}", enc(&comment_id));
             let res = send_inline_comment_json(
                 hub,
                 &channel_id,
                 "PATCH",
-                &suffix,
+                &format!("/{}", enc(&comment_id)),
                 body,
                 (false, false, final_for.as_deref()),
             )
@@ -871,7 +824,7 @@ pub async fn cmd_channel_inline_comment(
                 println!(
                     "{} inline comment {comment_id}",
                     if reopen { "Reopened" } else { "Resolved" }
-                );
+                )
             })
         }
         ChannelInlineCommentCommand::Crystallize {
@@ -880,12 +833,11 @@ pub async fn cmd_channel_inline_comment(
             delivery: d,
         } => {
             let body = str_map(&[("to", d.to.as_deref()), ("note", d.note.as_deref())]);
-            let suffix = format!("/{}/crystallize", enc(&comment_id));
             let res = send_inline_comment_json(
                 hub,
                 &channel_id,
                 "POST",
-                &suffix,
+                &format!("/{}/crystallize", enc(&comment_id)),
                 body,
                 (d.launch, d.wait, d.final_for.as_deref()),
             )
@@ -894,9 +846,9 @@ pub async fn cmd_channel_inline_comment(
                 if res["mode"] == "self" {
                     println!("Marked inline comment {comment_id} as resolving (self)");
                 } else {
-                    let resolver = res["resolver"].as_str().unwrap_or("auto");
                     println!(
-                        "Initiated crystallization on comment {comment_id} via @{resolver}{}",
+                        "Initiated crystallization on comment {comment_id} via @{}{}",
+                        res["resolver"].as_str().unwrap_or("auto"),
                         comment_reference(&res["triggerMessage"])
                     );
                 }
@@ -909,6 +861,16 @@ pub async fn cmd_channel_inline_comment(
 mod tests {
     use super::{ChannelDocCommand as Cmd, ChannelDocCommentCommand as CmtCmd, *};
     use crate::hub::test_util::{assert_ptrs, parse};
+
+    fn block_range(wt: Option<&str>) -> DocBlockRangeArgs {
+        DocBlockRangeArgs {
+            start_block: None,
+            start_char: None,
+            end_block: None,
+            end_char: None,
+            window_token: wt.map(Into::into),
+        }
+    }
 
     fn patch_cmd(
         op: Option<&str>,
@@ -928,11 +890,7 @@ mod tests {
             after_context: None,
             range_start: range.map(|r| r.0),
             range_end: range.map(|r| r.1),
-            start_block: None,
-            start_char: None,
-            end_block: None,
-            end_char: None,
-            window_token: wt.map(|(t, _)| t.into()),
+            block_range: block_range(wt.map(|(t, _)| t)),
             expected_revision: wt.map(|(_, r)| r),
             remove_attachments: rm.iter().map(|s| (*s).into()).collect(),
             append_at_tail: tail,
@@ -951,11 +909,7 @@ mod tests {
             quote: q.map(Into::into),
             offset: range.map(|r| r.0),
             end: range.map(|r| r.1),
-            start_block: None,
-            start_char: None,
-            end_block: None,
-            end_char: None,
-            window_token: wt.map(Into::into),
+            block_range: block_range(wt),
             verb: verb.map(Into::into),
             object: None,
             json: true,
@@ -976,12 +930,8 @@ mod tests {
                 quote: q.map(Into::into),
                 start,
                 end,
-                window_token: wt.map(Into::into),
+                block_range: block_range(wt),
                 source_spans_json: None,
-                start_block: None,
-                start_char: None,
-                end_block: None,
-                end_char: None,
                 json: true,
             },
         }
@@ -1042,19 +992,16 @@ mod tests {
         let wt = r#"{"contentRevision":9,"firstBlockId":"a","lastBlockId":"b","totalChars":12}"#;
         for key in ["docOffset", "docStart"] {
             let mut body = Map::new();
-            let spec = AnchorSpec {
-                quote: Some("beta".into()),
-                offset_key: key,
-                offset_flag_label: "--start",
-                offset: Some(7),
-                end: Some(3),
-                start_block: None,
-                end_block: None,
-                start_char: None,
-                end_char: None,
-                window_token: Some(wt),
-            };
-            insert_anchor_fields(&mut body, spec).unwrap();
+            insert_anchor_fields(
+                &mut body,
+                Some("beta"),
+                key,
+                "--start",
+                Some(7),
+                Some(3),
+                &block_range(Some(wt)),
+            )
+            .unwrap();
             assert_ptrs(
                 &Value::Object(body.clone()),
                 r#"{"/range/anchor/docOffset":7,"/range/focus/docOffset":3}"#,
@@ -1181,18 +1128,15 @@ mod tests {
             r#"{"undo":{"transactionGroupId":"grp-1","inverseSpans":[{"restoreText":"P121"}]}}"#;
         let mut c_blk = comment_cmd(None, None, None, "Reverse");
         if let Cmd::Comment {
-            command:
-                CmtCmd::Add {
-                    start_block,
-                    start_char,
-                    end_block,
-                    end_char,
-                    ..
-                },
+            command: CmtCmd::Add { block_range, .. },
         } = &mut c_blk
         {
-            (*start_block, *start_char, *end_block, *end_char) =
-                (Some("b-2".into()), Some(5), Some("b-1".into()), Some(0));
+            (
+                block_range.start_block,
+                block_range.start_char,
+                block_range.end_block,
+                block_range.end_char,
+            ) = (Some("b-2".into()), Some(5), Some("b-1".into()), Some(0));
         }
         let mut c_cross = comment_cmd(None, None, Some(wt8), "Cross");
         if let Cmd::Comment {

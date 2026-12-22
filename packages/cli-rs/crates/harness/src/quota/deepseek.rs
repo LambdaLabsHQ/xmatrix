@@ -1,16 +1,5 @@
 //! DeepSeek prepaid balance, read from the official balance endpoint behind
-//! the API key DeepSeek Harness (`dsh`) already holds.
-//!
-//! DeepSeek bills an API key against a prepaid balance: there is no window, no
-//! share used and no reset, only an amount in one currency and the provider's
-//! word on whether it still covers a request. The reading therefore carries no
-//! `quota_usages`; it is the account's `allowed` verdict plus its credits as an
-//! amount and a currency.
-//!
-//! The key is resolved the way `dsh` resolves `DEEPSEEK_API_KEY`: the stored
-//! credential file under the harness home first, then the launch environment,
-//! then the harness-home `.env`. The account route (`deepseek-account`) signs
-//! in with a token this endpoint does not take, so it has no reading here.
+//! the API key DeepSeek Harness (`dsh`) holds.
 
 use std::path::{Path, PathBuf};
 
@@ -18,12 +7,11 @@ use serde_json::Value;
 
 use super::cache::ProviderUsageCache;
 use crate::fields::{first_f64, first_string};
-use crate::host::{home_dir_path, provider_client};
+use crate::host::home_dir_path;
 use crate::usage::{LlmQuotaAccount, LlmQuotaCredits, LlmUsage};
 
 const DEEPSEEK_BALANCE_URL: &str = "https://api.deepseek.com/user/balance";
 const DEEPSEEK_API_KEY_REF: &str = "DEEPSEEK_API_KEY";
-/// The `dsh` route that authenticates with the API key.
 const DEEPSEEK_API_KEY_ROUTE: &str = "deepseek-official";
 
 static DEEPSEEK_BALANCE: ProviderUsageCache = ProviderUsageCache::account_meter();
@@ -32,24 +20,21 @@ pub(crate) fn invalidate_deepseek_quota_cache() {
     DEEPSEEK_BALANCE.clear();
 }
 
-/// The harness home: `$DSH_HOME` unless blank, else `~/.dsh`.
 fn dsh_home() -> Option<PathBuf> {
     let home = home_dir_path();
     let Some(value) = crate::host::env_non_empty("DSH_HOME") else {
-        return home.map(|home| home.join(".dsh"));
+        return home.map(|h| h.join(".dsh"));
     };
     match value
         .strip_prefix("~/")
         .or_else(|| value.strip_prefix("~\\"))
     {
-        Some(rest) => home.map(|home| home.join(rest)),
+        Some(rest) => home.map(|h| h.join(rest)),
         None if value == "~" => home,
         None => Some(PathBuf::from(value)),
     }
 }
 
-/// A scalar as YAML or dotenv wrote it: one layer of matching quotes removed,
-/// and an unquoted value cut at its trailing comment.
 fn unquoted_scalar(raw: &str) -> Option<String> {
     let raw = raw.trim();
     let value = match raw.chars().next()? {
@@ -59,20 +44,17 @@ fn unquoted_scalar(raw: &str) -> Option<String> {
     (!value.is_empty()).then(|| value.to_string())
 }
 
-/// `refs.<name>` of the stored credential file (`version: 1`, a `refs:`
-/// mapping of key values by environment-variable name).
 fn credential_file_ref(document: &str, name: &str) -> Option<String> {
     let mut in_refs = false;
     for line in document.lines() {
-        if line.trim().is_empty() || line.trim_start().starts_with('#') {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
         if !line.starts_with([' ', '\t']) {
             in_refs = line.trim_end() == "refs:";
-            continue;
-        }
-        if in_refs
-            && let Some((key, value)) = line.trim().split_once(':')
+        } else if in_refs
+            && let Some((key, value)) = trimmed.split_once(':')
             && unquoted_scalar(key).as_deref() == Some(name)
         {
             return unquoted_scalar(value);
@@ -81,12 +63,13 @@ fn credential_file_ref(document: &str, name: &str) -> Option<String> {
     None
 }
 
-/// `<name>=<value>` of a dotenv file.
 fn dotenv_value(document: &str, name: &str) -> Option<String> {
     document.lines().find_map(|line| {
         let line = line.trim();
-        let line = line.strip_prefix("export ").unwrap_or(line);
-        let (key, value) = line.split_once('=')?;
+        let (key, value) = line
+            .strip_prefix("export ")
+            .unwrap_or(line)
+            .split_once('=')?;
         (key.trim() == name).then(|| unquoted_scalar(value))?
     })
 }
@@ -94,13 +77,11 @@ fn dotenv_value(document: &str, name: &str) -> Option<String> {
 fn deepseek_api_key_in(home: Option<&Path>, inherited: Option<String>) -> Option<String> {
     let read = |file: &str| std::fs::read_to_string(home?.join(file)).ok();
     read(".credentials.yaml")
-        .and_then(|document| credential_file_ref(&document, DEEPSEEK_API_KEY_REF))
-        .or_else(|| inherited.and_then(|value| unquoted_scalar(&value)))
-        .or_else(|| read(".env").and_then(|document| dotenv_value(&document, DEEPSEEK_API_KEY_REF)))
+        .and_then(|doc| credential_file_ref(&doc, DEEPSEEK_API_KEY_REF))
+        .or_else(|| inherited.and_then(|v| unquoted_scalar(&v)))
+        .or_else(|| read(".env").and_then(|doc| dotenv_value(&doc, DEEPSEEK_API_KEY_REF)))
 }
 
-/// A key sent to another endpoint (`DEEPSEEK_BASE_URL`) is not an account
-/// whose balance the official API can state.
 fn official_endpoint() -> bool {
     crate::host::env_non_empty("DEEPSEEK_BASE_URL").is_none_or(|value| {
         value
@@ -111,15 +92,11 @@ fn official_endpoint() -> bool {
     })
 }
 
-/// Whether the session's model spends the API key. `dsh` names a model as a
-/// JSON pair of route and model (`["deepseek-official","deepseek-flash"]`); a
-/// model on another route (the account login, a third-party provider) does
-/// not. An unknown or differently spelled model is taken to spend the key.
 fn model_spends_api_key(model: Option<&str>) -> bool {
     let route = model
-        .and_then(|model| serde_json::from_str::<Value>(model.trim()).ok())
-        .and_then(|value| value.get(0)?.as_str().map(str::to_string));
-    route.is_none_or(|route| route == DEEPSEEK_API_KEY_ROUTE)
+        .and_then(|m| serde_json::from_str::<Value>(m.trim()).ok())
+        .and_then(|v| v.get(0)?.as_str().map(str::to_string));
+    route.is_none_or(|r| r == DEEPSEEK_API_KEY_ROUTE)
 }
 
 /// The prepaid balance behind the key `dsh` would use for `model`.
@@ -132,41 +109,25 @@ pub async fn read_deepseek_balance_for_model(force: bool, model: Option<&str>) -
 
 /// The prepaid balance behind the DeepSeek API key `dsh` holds.
 pub async fn read_deepseek_balance(force: bool) -> Option<LlmUsage> {
-    if super::quota_probes_disabled() {
-        return None;
-    }
-    if let Some(cached) = DEEPSEEK_BALANCE.hit_unless_forced(force) {
-        return cached;
-    }
-    let key = official_endpoint()
+    let request = official_endpoint()
         .then(|| {
             deepseek_api_key_in(
                 dsh_home().as_deref(),
                 std::env::var(DEEPSEEK_API_KEY_REF).ok(),
             )
         })
-        .flatten();
-    let Some(key) = key else {
-        return DEEPSEEK_BALANCE.unavailable();
-    };
-    let value = DEEPSEEK_BALANCE
-        .fetch_json(
+        .flatten()
+        .map(|key| super::bearer_json_get(DEEPSEEK_BALANCE_URL, &key));
+    DEEPSEEK_BALANCE
+        .read_json_with(
+            force,
             "deepseek",
-            provider_client()
-                .get(DEEPSEEK_BALANCE_URL)
-                .header(reqwest::header::AUTHORIZATION, format!("Bearer {key}"))
-                .header(reqwest::header::ACCEPT, "application/json"),
+            request,
+            deepseek_balance_usage_from_value,
         )
-        .await?;
-    let usage = deepseek_balance_usage_from_value(&value);
-    DEEPSEEK_BALANCE.store(usage.clone());
-    usage
+        .await
 }
 
-/// `{ "is_available": true, "balance_infos": [ { "currency": "CNY",
-/// "total_balance": "110.00", "granted_balance": "10.00",
-/// "topped_up_balance": "100.00" } ] }`. An account holding two currencies
-/// reports the one that still has money.
 pub(crate) fn deepseek_balance_usage_from_value(value: &Value) -> Option<LlmUsage> {
     let balances: Vec<(f64, String)> = value
         .get("balance_infos")?
@@ -174,17 +135,17 @@ pub(crate) fn deepseek_balance_usage_from_value(value: &Value) -> Option<LlmUsag
         .iter()
         .filter_map(|entry| {
             let entry = entry.as_object()?;
-            let balance = first_f64(entry, &["total_balance"])
-                .filter(|balance| balance.is_finite() && *balance >= 0.0)?;
+            let balance =
+                first_f64(entry, &["total_balance"]).filter(|b| b.is_finite() && *b >= 0.0)?;
             let currency = first_string(entry, &["currency"])
-                .filter(|code| code.len() == 3 && code.bytes().all(|b| b.is_ascii_alphabetic()))?
+                .filter(|c| c.len() == 3 && c.bytes().all(|b| b.is_ascii_alphabetic()))?
                 .to_ascii_uppercase();
             Some((balance, currency))
         })
         .collect();
     let (balance, currency) = balances
         .iter()
-        .find(|(balance, _)| *balance > 0.0)
+        .find(|(b, _)| *b > 0.0)
         .or(balances.first())?
         .clone();
     Some(super::provider_usage(

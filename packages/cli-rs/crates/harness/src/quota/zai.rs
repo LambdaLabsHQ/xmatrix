@@ -28,35 +28,18 @@ fn zai_coding_plan_api_key() -> Option<(String, &'static str)> {
     .find_map(|(env_name, url)| Some((crate::host::env_non_empty(env_name)?, url)))
 }
 
-/// Z.ai / BigModel Coding Plan quota.
-/// Auth header is the raw API key without a Bearer prefix (matches Z.ai monitor API).
+/// Z.ai / BigModel Coding Plan quota (raw API key in Authorization header).
 pub async fn read_zai_coding_plan_quota_usage(force: bool) -> Option<LlmUsage> {
-    if super::quota_probes_disabled() {
-        return None;
-    }
-    if let Some(cached) = ZAI_QUOTA.hit_unless_forced(force) {
-        return cached;
-    }
-
-    let Some((token, url)) = zai_coding_plan_api_key() else {
-        return ZAI_QUOTA.unavailable();
-    };
-
-    let value = ZAI_QUOTA
-        .fetch_json(
-            "zai",
-            provider_client()
-                .get(url)
-                // Z.ai monitor APIs expect the raw key, not "Bearer …".
-                .header(reqwest::header::AUTHORIZATION, token)
-                .header(reqwest::header::ACCEPT_LANGUAGE, "en-US,en")
-                .header(reqwest::header::CONTENT_TYPE, "application/json"),
-        )
-        .await?;
-
-    let usage = zai_coding_plan_usage_from_value(&value);
-    ZAI_QUOTA.store(usage.clone());
-    usage
+    let request = zai_coding_plan_api_key().map(|(token, url)| {
+        provider_client()
+            .get(url)
+            .header(reqwest::header::AUTHORIZATION, token)
+            .header(reqwest::header::ACCEPT_LANGUAGE, "en-US,en")
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+    });
+    ZAI_QUOTA
+        .read_json_with(force, "zai", request, zai_coding_plan_usage_from_value)
+        .await
 }
 
 pub(crate) fn zai_coding_plan_usage_from_value(value: &Value) -> Option<LlmUsage> {

@@ -22,60 +22,44 @@ pub(crate) const DEFAULT_READY_TIMEOUT: Duration = Duration::from_secs(60);
 pub(crate) const DEFAULT_RECONNECT_BASE: Duration = Duration::from_secs(1);
 pub(crate) const DEFAULT_RECONNECT_MAX: Duration = Duration::from_secs(30);
 
-/// Per-address TCP budget for a Happy Eyeballs race. Families are tried in
-/// parallel, so an unroutable AAAA cannot stall IPv4 and an IPv6-only network
-/// is not starved waiting on IPv4.
 const ADDRESS_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
-
-/// The Hub's code for an operation met while it restarts: a Durable Object
-/// reset by a deploy, a dropped connection to one, or an overloaded one. The
-/// socket it arrived on belongs to the restarting Hub, so the client redials.
 pub(crate) const SERVICE_RESTARTING: &str = "service_restarting";
 
-/// Whether an error frame's structured `failure` says the Hub is restarting.
 pub(crate) fn hub_restarting(failure: Option<&AgentOperationFailure>) -> bool {
-    failure.is_some_and(|failure| failure.retryable && failure.code == SERVICE_RESTARTING)
+    failure.is_some_and(|f| f.retryable && f.code == SERVICE_RESTARTING)
 }
 
-/// The `failure` of a raw `{"type":"error", ...}` frame, when it is well formed.
 pub(crate) fn frame_failure(frame: &str) -> Option<AgentOperationFailure> {
-    let value = serde_json::from_str::<serde_json::Value>(frame).ok()?;
-    if value.get("type")?.as_str()? != "error" {
-        return None;
-    }
-    serde_json::from_value(value.get("failure")?.clone()).ok()
+    let value: serde_json::Value = serde_json::from_str(frame).ok()?;
+    (value.get("type")?.as_str()? == "error")
+        .then(|| serde_json::from_value(value.get("failure")?.clone()).ok())?
 }
 
-/// Whether a raw error frame says the Hub is restarting.
 pub(crate) fn frame_hub_restarting(frame: &str) -> bool {
     hub_restarting(frame_failure(frame).as_ref())
 }
 
-/// Extracts the operator-facing message when a WebSocket close frame carries
-/// the Hub's upgrade-required close code (`4003`).
 pub(crate) fn upgrade_required_close_reason(
     frame: Option<&CloseFrame>,
     default_reason: &str,
 ) -> Option<String> {
     http::is_upgrade_required_close(frame).then(|| {
         frame
-            .map(|frame| frame.reason.to_string())
-            .filter(|reason| !reason.is_empty())
+            .map(|f| f.reason.to_string())
+            .filter(|r| !r.is_empty())
             .unwrap_or_else(|| default_reason.to_string())
     })
 }
 
-/// Shared single-slot handle for aborting/replacing a background task.
 #[derive(Clone, Default)]
 pub(crate) struct TaskSlot(Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>);
 
 impl TaskSlot {
     pub(crate) fn replace(&self, handle: tokio::task::JoinHandle<()>) {
         if let Ok(mut guard) = self.0.lock() {
-            if let Some(previous) = guard.take() {
-                previous.abort();
+            if let Some(prev) = guard.replace(handle) {
+                prev.abort();
             }
-            *guard = Some(handle);
         } else {
             handle.abort();
         }
@@ -90,7 +74,6 @@ impl TaskSlot {
     }
 }
 
-/// Correlated `requestId -> oneshot` map shared by WebSocket request/reply loops.
 pub(crate) struct PendingMap<T>(HashMap<String, oneshot::Sender<std::result::Result<T, String>>>);
 
 impl<T> Default for PendingMap<T> {
@@ -140,7 +123,6 @@ pub(crate) fn reply_error_message(value: &serde_json::Value, fallback: &str) -> 
         .to_string()
 }
 
-/// Bounded-timeout single WebSocket frame send.
 pub(crate) async fn send_frame_with_timeout<W>(
     write: &mut W,
     frame: Message,
@@ -161,7 +143,6 @@ where
     }
 }
 
-/// Outbound frame queued for [`run_timed_ws_writer`], with optional write-completion timestamp.
 pub(crate) struct TimedWrite {
     pub frame: Message,
     pub written: Option<oneshot::Sender<tokio::time::Instant>>,
@@ -176,7 +157,6 @@ impl From<Message> for TimedWrite {
     }
 }
 
-/// Shared bounded-timeout WebSocket writer loop.
 pub(crate) async fn run_timed_ws_writer<W, T>(
     mut write: W,
     mut rx: mpsc::Receiver<T>,
@@ -206,7 +186,6 @@ where
     Ok(())
 }
 
-/// Awaits an actor's initial ready signal under `timeout`, mapping timeout/close consistently.
 pub(crate) async fn await_initial_ready<T>(
     ready_rx: oneshot::Receiver<std::result::Result<T, String>>,
     timeout: Duration,
@@ -403,6 +382,13 @@ pub(crate) struct ReconnectEvents<E> {
     pub disconnected: fn(String) -> E,
     pub error: fn(String) -> E,
 }
+
+impl<E> Clone for ReconnectEvents<E> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<E> Copy for ReconnectEvents<E> {}
 
 /// Initial readiness fails before any reconnect event. Established sessions
 /// stop on fatal failures and retain exponential backoff for transient failures.

@@ -1,9 +1,4 @@
-//! The wire between an Agent's runtime and a page's live session while the
-//! Agent co-writes the page (docs/design/pages-live-document.md §4.2). The
-//! runtime joins as the page's co-writer, not as a replica of the document:
-//! the session sends it turns, and it answers with its harness's text as the
-//! harness writes it. Frames are the session's own: a varint type, then a
-//! varint-prefixed UTF-8 JSON body (lib0 encoding).
+//! Wire framing and paced outbox for live page co-writing (`lib0` varint + JSON).
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, RwLock};
@@ -16,28 +11,17 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 
 use crate::error::{CliError, Result};
 use crate::http;
+use crate::hub_client::{HubClient, channel_path, enc, space_path};
 use crate::websocket::{self, ClientWebSocket, domain_connection_url, http_base_url};
 
-/// A frame carrying co-writing JSON, after the session's sync (0), awareness
-/// (1) and notices (2).
 pub(crate) const PAGE_MESSAGE_CO_WRITE: u64 = 3;
-/// Answered by the session's host without waking it; a socket that sends it
-/// now and then stays open while the Agent is quiet.
 pub const PAGE_SESSION_HEARTBEAT_PING: &str = "ping";
 pub const INITIAL_INPUT_CAPABILITY: &str = "page_cowrite_input_v1";
-/// The document fragment the session edits; a client naming another is told
-/// it is out of date.
 const PAGE_DOCUMENT_FRAGMENT: &str = "prosemirror";
-
-/// Where an Agent's words go into a page: `⟦write page:<id>⟧`, then the page's
-/// markers, then `⟦/write⟧`.
 pub const PAGE_WRITE_OPEN: &str = "⟦write page:";
 pub const PAGE_WRITE_CLOSE: &str = "⟦/write⟧";
-/// How long a page's session is waited on to say what became of a write.
 const WRITE_OUTCOME_WAIT: Duration = Duration::from_secs(15);
 
-/// The page `⟦write page:<id>⟧` names: a page id as the Hub names pages (a
-/// UUID), quoted or not; anything else names no page.
 pub fn page_write_target(raw: &str) -> Option<String> {
     let id = raw.trim().trim_matches(['"', '\'', '`']).trim();
     let groups: Vec<&str> = id.split('-').collect();
@@ -45,33 +29,22 @@ pub fn page_write_target(raw: &str) -> Option<String> {
         && groups
             .iter()
             .zip([8usize, 4, 4, 4, 12])
-            .all(|(group, length)| {
-                group.len() == length && group.chars().all(|c| c.is_ascii_hexdigit())
-            });
+            .all(|(g, len)| g.len() == len && g.chars().all(|c| c.is_ascii_hexdigit()));
     shaped.then(|| id.to_ascii_lowercase())
 }
 
-/// A whole text, such as a message, as what it says and what it writes into pages.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PageWritePart {
     Text(String),
-    /// What stood between `⟦write page:<page>⟧` and `⟦/write⟧`, or the text's end.
-    Write {
-        page: String,
-        body: String,
-    },
+    Write { page: String, body: String },
 }
 
-/// Splits `text` at each `⟦write page:<id>⟧ … ⟦/write⟧`. A marker that names no
-/// page is text like any other.
 pub fn page_write_parts(text: &str) -> Vec<PageWritePart> {
-    let mut parts = Vec::new();
-    let mut plain = String::new();
-    let mut rest = text;
+    let (mut parts, mut plain, mut rest) = (Vec::new(), String::new(), text);
     while let Some(at) = rest.find(PAGE_WRITE_OPEN) {
         let after = &rest[at + PAGE_WRITE_OPEN.len()..];
         let Some((page, body)) = after.find('⟧').and_then(|end| {
-            page_write_target(&after[..end]).map(|page| (page, &after[end + '⟧'.len_utf8()..]))
+            page_write_target(&after[..end]).map(|p| (p, &after[end + '⟧'.len_utf8()..]))
         }) else {
             plain.push_str(&rest[..at + PAGE_WRITE_OPEN.len()]);
             rest = after;
@@ -81,10 +54,9 @@ pub fn page_write_parts(text: &str) -> Vec<PageWritePart> {
         if !plain.is_empty() {
             parts.push(PageWritePart::Text(std::mem::take(&mut plain)));
         }
-        let (inner, next) = match body.find(PAGE_WRITE_CLOSE) {
-            Some(close) => (&body[..close], &body[close + PAGE_WRITE_CLOSE.len()..]),
-            None => (body, ""),
-        };
+        let (inner, next) = body.find(PAGE_WRITE_CLOSE).map_or((body, ""), |c| {
+            (&body[..c], &body[c + PAGE_WRITE_CLOSE.len()..])
+        });
         parts.push(PageWritePart::Write {
             page,
             body: inner.to_string(),
@@ -98,25 +70,24 @@ pub fn page_write_parts(text: &str) -> Vec<PageWritePart> {
     parts
 }
 
-/// What a page's live session asks of the Agent co-writing it, as it reaches
-/// the Agent's run loop.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PageCoWriteEvent {
-    /// The harness's next input: what changed on the page, and how to answer.
     Turn {
         channel_id: String,
         turn: u64,
         prompt: String,
     },
-    /// Someone edited what the Agent was writing: its turn stops there.
-    Interrupt { channel_id: String, turn: u64 },
-    /// What the Agent wrote into a page from its conversation did not all
-    /// reach it: the harness hears why once its turn is over. It stops no turn.
-    Outcome { channel_id: String, prompt: String },
+    Interrupt {
+        channel_id: String,
+        turn: u64,
+    },
+    Outcome {
+        channel_id: String,
+        prompt: String,
+    },
 }
 
 impl PageCoWriteEvent {
-    /// The co-writing conversation the request is for.
     pub fn channel_id(&self) -> &str {
         match self {
             Self::Turn { channel_id, .. }
@@ -126,7 +97,6 @@ impl PageCoWriteEvent {
     }
 }
 
-/// A request as the session sends it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum PageCoWriteRequest {
@@ -141,15 +111,10 @@ pub enum PageCoWriteRequest {
     Interrupt {
         turn: u64,
     },
-    /// The end of a turn the runtime opened itself (`write_frame`): what of it
-    /// did not reach the page, and why; empty when all of it did.
     Outcome {
         turn: u64,
         problems: Vec<String>,
     },
-    /// A paced write the session refused, as an HTTP 429 refuses: it took
-    /// nothing of it. The turn's words go again from character `at` once
-    /// `retry_after_ms` has passed (`PageWriteOutbox::limited`).
     Limited {
         turn: u64,
         at: usize,
@@ -158,76 +123,45 @@ pub enum PageCoWriteRequest {
     },
 }
 
-/// The session's request in a frame, or `None` for any other frame.
 pub fn decode_request(frame: &[u8]) -> Option<PageCoWriteRequest> {
-    let (kind, rest) = read_var_uint(frame)?;
-    if kind != PAGE_MESSAGE_CO_WRITE {
+    let (PAGE_MESSAGE_CO_WRITE, rest) = read_var_uint(frame)? else {
         return None;
-    }
+    };
     let (length, rest) = read_var_uint(rest)?;
-    let body = rest.get(..usize::try_from(length).ok()?)?;
-    serde_json::from_slice(body).ok()
+    serde_json::from_slice(rest.get(..usize::try_from(length).ok()?)?).ok()
 }
 
-/// Opens `turn` from this side: the Agent writes into the page from its
-/// conversation, and the session, which asks a streaming co-writer nothing,
-/// takes what follows as that turn's words. `at_once` for a message's write,
-/// whose words are all there already: they go whole, not paced.
 pub fn write_frame(turn: u64, at_once: bool) -> Vec<u8> {
-    if at_once {
-        frame(&serde_json::json!({ "type": "write", "turn": turn, "atOnce": true }))
+    frame(&if at_once {
+        serde_json::json!({ "type": "write", "turn": turn, "atOnce": true })
     } else {
-        frame(&serde_json::json!({ "type": "write", "turn": turn }))
-    }
+        serde_json::json!({ "type": "write", "turn": turn })
+    })
 }
 
-/// Tells the session the harness has begun answering `turn` (it is no longer
-/// queued behind earlier work).
 pub fn started_frame(turn: u64) -> Vec<u8> {
     frame(&serde_json::json!({ "type": "started", "turn": turn }))
 }
 
-/// Some of the harness's text for `turn`, as it came.
 pub fn delta_frame(turn: u64, text: &str) -> Vec<u8> {
     frame(&serde_json::json!({ "type": "delta", "turn": turn, "text": text }))
 }
 
-/// The end of the harness's turn; `failed` when it ended in an error.
 pub fn done_frame(turn: u64, failed: bool) -> Vec<u8> {
     frame(&serde_json::json!({ "type": if failed { "failed" } else { "done" }, "turn": turn }))
 }
 
-/// How fast a page's session takes an Agent's live words, in characters of
-/// what is sent (`PAGE_CO_WRITE_RATE` in `@xmatrix/protocol`): at most this
-/// many at a time,
 pub const PAGE_WRITE_CHUNK_CHARS: usize = 10;
-/// and this many a second on average.
 pub const PAGE_WRITE_CHARS_PER_SECOND: f64 = 20.0;
-/// The turns whose words are kept after they were sent, in case the session
-/// refuses one of their writes.
 const PAGE_WRITE_KEPT_TURNS: usize = 8;
 
-/// What a runtime sends a page's session while its Agent writes into it live,
-/// in order, at the rate the session takes an Agent's words
-/// (docs/design/pages-live-document.md §4.2). A turn's text goes in chunks of
-/// at most `PAGE_WRITE_CHUNK_CHARS`, `PAGE_WRITE_CHARS_PER_SECOND` on
-/// average, each saying where it starts; an image's markdown goes whole. What
-/// has not gone yet is still the Agent's own: the page holds what was sent,
-/// the moment it is sent, and nothing waits on its side to be shown later.
-/// A write the session refuses (`limited`) goes again from where the session
-/// says, when it says.
 #[derive(Default)]
 pub struct PageWriteOutbox {
     queue: VecDeque<Outgoing>,
-    /// Each recent turn's characters as sent so far.
     sent: HashMap<u64, Vec<char>>,
-    /// Recent turns, oldest first, whose characters are kept.
     order: VecDeque<u64>,
-    /// Turns whose end was sent.
     ended: HashMap<u64, bool>,
-    /// Turns the session stopped: nothing more of them goes.
     stopped: HashSet<u64>,
-    /// When the next chunk may go.
     next_at: Option<Instant>,
 }
 
@@ -237,24 +171,18 @@ enum Outgoing {
     Done { turn: u64, failed: bool },
 }
 
-/// What a runtime does next with its `PageWriteOutbox`.
 #[derive(Debug, PartialEq, Eq)]
 pub enum PageWriteNext {
-    /// Send this frame now.
     Send(Vec<u8>),
-    /// Nothing may go before then.
     Wait(Instant),
-    /// Nothing to send.
     Idle,
 }
 
 impl PageWriteOutbox {
-    /// A frame that goes in its place, as it is (opening a turn).
     pub fn frame(&mut self, frame: Vec<u8>) {
         self.queue.push_back(Outgoing::Frame(frame));
     }
 
-    /// Some of the Agent's words for `turn`.
     pub fn text(&mut self, turn: u64, text: &str) {
         if text.is_empty() || self.stopped.contains(&turn) {
             return;
@@ -275,22 +203,17 @@ impl PageWriteOutbox {
         });
     }
 
-    /// The end of `turn`, once all its words have gone.
     pub fn done(&mut self, turn: u64, failed: bool) {
         self.keep(turn);
         self.queue.push_back(Outgoing::Done { turn, failed });
     }
 
-    /// The session stopped `turn`: what of its words has not gone is dropped.
     pub fn stop(&mut self, turn: u64) {
         self.stopped.insert(turn);
         self.queue
             .retain(|item| !matches!(item, Outgoing::Text { turn: of, .. } if *of == turn));
     }
 
-    /// The session refused a write of `turn`: it has its words up to `at`. They
-    /// go again from there, and its end after them, once `retry_after` has
-    /// passed.
     pub fn limited(&mut self, turn: u64, at: usize, retry_after: Duration, now: Instant) {
         if self.stopped.contains(&turn) {
             return;
@@ -298,31 +221,23 @@ impl PageWriteOutbox {
         let Some(sent) = self.sent.get_mut(&turn) else {
             return;
         };
-        let again: Vec<char> = if at < sent.len() {
+        let again = if at < sent.len() {
             sent.split_off(at)
         } else {
             Vec::new()
         };
-        let ended = self.ended.remove(&turn);
         let mut rest = VecDeque::new();
-        self.queue.retain(|item| match item {
-            Outgoing::Text { turn: of, .. } | Outgoing::Done { turn: of, .. } if *of == turn => {
-                rest.push_back(match item {
-                    Outgoing::Text { text, .. } => Outgoing::Text {
-                        turn,
-                        text: text.clone(),
-                    },
-                    Outgoing::Done { failed, .. } => Outgoing::Done {
-                        turn,
-                        failed: *failed,
-                    },
-                    Outgoing::Frame(_) => unreachable!(),
-                });
-                false
+        let mut kept = VecDeque::with_capacity(self.queue.len());
+        for item in self.queue.drain(..) {
+            match item {
+                Outgoing::Text { turn: of, .. } | Outgoing::Done { turn: of, .. } if of == turn => {
+                    rest.push_back(item);
+                }
+                other => kept.push_back(other),
             }
-            _ => true,
-        });
-        if let Some(failed) = ended {
+        }
+        self.queue = kept;
+        if let Some(failed) = self.ended.remove(&turn) {
             rest.push_back(Outgoing::Done { turn, failed });
         }
         if !again.is_empty() {
@@ -339,37 +254,31 @@ impl PageWriteOutbox {
             self.queue.push_front(item);
         }
         let until = now + retry_after;
-        self.next_at = Some(self.next_at.map_or(until, |at| at.max(until)));
+        self.next_at = Some(self.next_at.map_or(until, |t| t.max(until)));
     }
 
-    /// Whether everything has gone.
     pub fn is_empty(&self) -> bool {
         self.queue.is_empty()
     }
 
-    /// The next frame to send at `now`, or when one may go.
     pub fn next(&mut self, now: Instant) -> PageWriteNext {
-        let Some(item) = self.queue.front_mut() else {
-            return PageWriteNext::Idle;
-        };
-        match item {
-            Outgoing::Frame(_) => {
-                let Some(Outgoing::Frame(frame)) = self.queue.pop_front() else {
-                    unreachable!()
-                };
-                PageWriteNext::Send(frame)
-            }
-            Outgoing::Done { .. } => {
-                let Some(Outgoing::Done { turn, failed }) = self.queue.pop_front() else {
-                    unreachable!()
-                };
-                self.ended.insert(turn, failed);
-                let at = self.sent.get(&turn).map_or(0, Vec::len);
-                PageWriteNext::Send(frame(&serde_json::json!({
-                    "type": if failed { "failed" } else { "done" }, "turn": turn, "paced": { "at": at },
-                })))
-            }
-            Outgoing::Text { turn, text } => {
+        match self.queue.front_mut() {
+            None => PageWriteNext::Idle,
+            Some(Outgoing::Frame(_)) => match self.queue.pop_front() {
+                Some(Outgoing::Frame(f)) => PageWriteNext::Send(f),
+                _ => unreachable!(),
+            },
+            Some(Outgoing::Done { .. }) => match self.queue.pop_front() {
+                Some(Outgoing::Done { turn, failed }) => {
+                    self.ended.insert(turn, failed);
+                    let at = self.sent.get(&turn).map_or(0, Vec::len);
+                    PageWriteNext::Send(frame(&serde_json::json!({
+                        "type": if failed { "failed" } else { "done" }, "turn": turn, "paced": { "at": at },
+                    })))
+                }
+                _ => unreachable!(),
+            },
+            Some(Outgoing::Text { turn, text }) => {
                 if let Some(at) = self.next_at
                     && now < at
                 {
@@ -385,7 +294,6 @@ impl PageWriteOutbox {
                 let at = sent.len();
                 sent.extend(&chunk);
                 let chunk: String = chunk.into_iter().collect();
-                // A chunk larger than a chunk (an image) costs a whole allowance.
                 let cost = size.min(PAGE_WRITE_CHUNK_CHARS * 2) as f64;
                 self.next_at =
                     Some(now + Duration::from_secs_f64(cost / PAGE_WRITE_CHARS_PER_SECOND));
@@ -396,7 +304,6 @@ impl PageWriteOutbox {
         }
     }
 
-    /// Keeps `turn`'s characters as they are sent, and forgets the oldest turns'.
     fn keep(&mut self, turn: u64) {
         if self.order.contains(&turn) {
             return;
@@ -412,8 +319,6 @@ impl PageWriteOutbox {
     }
 }
 
-/// Sends on `sink` everything `outbox` lets go now. Answers when more may go
-/// (`None`: nothing is waiting), or the socket's error.
 pub async fn send_due<S>(
     outbox: &mut PageWriteOutbox,
     sink: &mut S,
@@ -430,18 +335,12 @@ where
     }
 }
 
-/// How many of `text`'s characters go in the next chunk: at most
-/// `PAGE_WRITE_CHUNK_CHARS`, never cutting into an image's markdown, which
-/// goes whole on its own (`![…](…)`).
 fn chunk_len(text: &[char]) -> usize {
     if text.starts_with(&['!', '[']) {
-        let mut depth = 0usize;
-        let mut in_target = false;
-        for (index, &char) in text.iter().enumerate().skip(2) {
-            match (in_target, char) {
-                (false, ']') if index + 1 < text.len() && text[index + 1] == '(' => {
-                    in_target = true
-                }
+        let (mut depth, mut in_target) = (0usize, false);
+        for (index, &ch) in text.iter().enumerate().skip(2) {
+            match (in_target, ch) {
+                (false, ']') if text.get(index + 1) == Some(&'(') => in_target = true,
                 (true, '(') => depth += 1,
                 (true, ')') if depth <= 1 => return index + 1,
                 (true, ')') => depth -= 1,
@@ -450,9 +349,8 @@ fn chunk_len(text: &[char]) -> usize {
         }
     }
     let limit = text.len().min(PAGE_WRITE_CHUNK_CHARS);
-    // An image that starts within the chunk starts the next one.
     (1..limit)
-        .find(|&index| text[index] == '!' && text.get(index + 1) == Some(&'['))
+        .find(|&i| text[i] == '!' && text.get(i + 1) == Some(&'['))
         .unwrap_or(limit)
 }
 
@@ -484,25 +382,20 @@ fn write_var_uint(out: &mut Vec<u8>, mut value: u64) {
     out.push(value as u8);
 }
 
-/// How a runtime reaches a page's live session as its Run: the Hub it is
-/// connected to and the token it is connected with, renewed in place.
 #[derive(Clone)]
 pub struct PageCoWriteConnector {
     relay_url: String,
     token: Arc<RwLock<String>>,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct LiveTicket {
-    protocol: String,
-    socket_path: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PageSpace {
-    space_id: String,
+wire_struct! {
+    struct LiveTicket {
+        protocol: String,
+        socket_path: String,
+    }
+    struct PageSpace {
+        space_id: String,
+    }
 }
 
 impl PageCoWriteConnector {
@@ -511,54 +404,38 @@ impl PageCoWriteConnector {
     }
 
     fn token(&self) -> Result<String> {
-        Ok(self
-            .token
+        self.token
             .read()
-            .map_err(|_| CliError::Relay("Auth token state poisoned".into()))?
-            .clone())
+            .map(|t| t.clone())
+            .map_err(|_| CliError::Relay("Auth token state poisoned".into()))
     }
 
-    /// Snapshot of the Run's current auth token, if readable.
     pub fn current_token(&self) -> Option<String> {
-        self.token.read().ok().map(|guard| guard.clone())
+        self.token.read().ok().map(|g| g.clone())
     }
 
-    /// Independent from the control socket; only normalized assistant output
-    /// is delivered here. The caller retains the exact frame until acknowledged.
     pub async fn assistant_output(
         &self,
         channel_id: &str,
         output: &crate::page_assistant_output::AssistantOutput,
     ) -> Result<crate::page_assistant_output::AssistantOutputAck> {
-        let url = format!(
-            "{}/api/channels/{}/page-output",
-            http_base_url(&self.relay_url),
-            urlencoding::encode(channel_id)
-        );
-        http::request_json(
-            &url,
-            "POST",
-            Some(&self.token()?),
-            Some(serde_json::to_value(output)?),
-        )
-        .await
+        let (base, token) = (http_base_url(&self.relay_url), self.token()?);
+        HubClient::new(&base, &token)
+            .post(
+                &channel_path(channel_id, "/page-output"),
+                Some(serde_json::to_value(output)?),
+            )
+            .await
     }
 
-    /// The Space whose pages a conversation writes in.
     pub async fn page_space(&self, channel_id: &str) -> Result<String> {
-        let url = format!(
-            "{}/api/channels/{}/page-space",
-            http_base_url(&self.relay_url),
-            urlencoding::encode(channel_id)
-        );
-        let space: PageSpace = http::request_json(&url, "GET", Some(&self.token()?), None).await?;
+        let (base, token) = (http_base_url(&self.relay_url), self.token()?);
+        let space: PageSpace = HubClient::new(&base, &token)
+            .get(&channel_path(channel_id, "/page-space"))
+            .await?;
         Ok(space.space_id)
     }
 
-    /// Joins the page's live session as its co-writer. The Hub refuses a Run
-    /// that may not edit the page, and a page that takes Agent edits only as
-    /// suggestions. One that `streams` writes from its conversation: it opens
-    /// its own turns and is asked nothing.
     pub async fn connect(
         &self,
         space_id: &str,
@@ -587,26 +464,19 @@ impl PageCoWriteConnector {
         acknowledged: bool,
         initial_input: Option<&str>,
     ) -> Result<ClientWebSocket> {
-        let token = self.token()?;
-        let url = format!(
-            "{}/api/spaces/{}/pages/{}/live",
-            http_base_url(&self.relay_url),
-            urlencoding::encode(space_id),
-            urlencoding::encode(page_id)
-        );
+        let (base, token) = (http_base_url(&self.relay_url), self.token()?);
         let mut body = serde_json::json!({ "document": PAGE_DOCUMENT_FRAGMENT, "coWrite": true });
-        if streams {
-            body["stream"] = true.into();
-        } else {
-            body["reportsStart"] = true.into();
-        }
+        body[if streams { "stream" } else { "reportsStart" }] = true.into();
         if acknowledged {
             body["acknowledged"] = true.into();
         }
         if let Some(input) = initial_input {
             body["initialInput"] = input.into();
         }
-        let ticket: LiveTicket = http::request_json(&url, "POST", Some(&token), Some(body)).await?;
+        let route = space_path(space_id, &format!("/pages/{}/live", enc(page_id)));
+        let ticket: LiveTicket = HubClient::new(&base, &token)
+            .post(&route, Some(body))
+            .await?;
         if !ticket.socket_path.starts_with("/ws/pages/") {
             return Err(CliError::Relay(
                 "The page session named an unexpected socket".into(),
@@ -623,11 +493,6 @@ impl PageCoWriteConnector {
         websocket::connect(request).await
     }
 
-    /// Writes `body`, the page's markers and their words, into `page` from the
-    /// conversation `channel_id` in one turn, as a streamed write would but all
-    /// at once, and says what of it did not reach the page; nothing when all of
-    /// it did.
-    /// An image of a local file is left out of it, and said to be (`page_media`).
     pub async fn write_once(
         &self,
         channel_id: &str,
@@ -636,16 +501,15 @@ impl PageCoWriteConnector {
     ) -> Result<Vec<String>> {
         let (body, refused) = crate::page_media::to_page(body, Default::default());
         let space = self.page_space(channel_id).await?;
-        let socket = self.connect(&space, page, true).await?;
-        let (mut sink, mut stream) = socket.split();
-        for frame in [
+        let (mut sink, mut stream) = self.connect(&space, page, true).await?.split();
+        for f in [
             write_frame(1, true),
             delta_frame(1, &body),
             done_frame(1, false),
         ] {
-            sink.send(Message::Binary(frame.into()))
+            sink.send(Message::Binary(f.into()))
                 .await
-                .map_err(|error| CliError::Relay(format!("The page session closed: {error}")))?;
+                .map_err(|e| CliError::Relay(format!("The page session closed: {e}")))?;
         }
         let outcome = tokio::time::timeout(WRITE_OUTCOME_WAIT, async {
             while let Some(frame) = stream.next().await {

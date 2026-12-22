@@ -4,7 +4,7 @@ use xmatrix_cli_core::{config, error::Result, http};
 
 use super::runtime_send_authorization::{authorize_send, failure};
 use super::runtime_send_journal::{SendLease, SendScope};
-use super::{DaemonLocalHttpRequest, DaemonRequestBroker};
+use super::{DaemonLocalHttpRequest, DaemonRequestBroker, JsonExt};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -150,15 +150,15 @@ fn receipt_outcome(
     expected: Option<&str>,
     receipt: &Value,
 ) -> Result<ReceiptOutcome> {
-    if receipt.get("schemaVersion").and_then(Value::as_u64) != Some(1)
-        || receipt.get("channelId").and_then(Value::as_str) != Some(&scope.channel_id)
-        || receipt.get("messageId").and_then(Value::as_str) != Some(&scope.message_id)
+    if receipt.u64_field("schemaVersion") != Some(1)
+        || receipt.str_field("channelId") != Some(&scope.channel_id)
+        || receipt.str_field("messageId") != Some(&scope.message_id)
     {
         return Err(failure(
             "Receipt scope is invalid; recovery did not append a message",
         ));
     }
-    match receipt.get("status").and_then(Value::as_str) {
+    match receipt.str_field("status") {
         Some("not_found") => Ok(ReceiptOutcome::NotFound),
         Some("committed") => {
             // Only a commit needs the saved submission's fingerprint.
@@ -167,21 +167,17 @@ fn receipt_outcome(
                     "Saved send lacks complete submission evidence; automatic recovery is unavailable",
                 ));
             };
-            if receipt.get("agentSendFingerprint").and_then(Value::as_str) != Some(expected)
-                || receipt.pointer("/sender/kind").and_then(Value::as_str) != Some("agent")
-                || receipt.pointer("/sender/id").and_then(Value::as_str) != Some(&scope.agent_id)
-                || receipt
-                    .pointer("/sender/instanceId")
-                    .and_then(Value::as_str)
-                    != Some(&scope.instance_id)
+            if receipt.str_field("agentSendFingerprint") != Some(expected)
+                || receipt.str_at("/sender/kind") != Some("agent")
+                || receipt.str_at("/sender/id") != Some(&scope.agent_id)
+                || receipt.str_at("/sender/instanceId") != Some(&scope.instance_id)
             {
                 return Err(failure(
                     "Receipt does not confirm the exact saved send; recovery did not append a message",
                 ));
             }
             receipt
-                .get("sequence")
-                .and_then(Value::as_u64)
+                .u64_field("sequence")
                 .filter(|value| *value > 0 && *value <= 9_007_199_254_740_991)
                 .map(ReceiptOutcome::Committed)
                 .ok_or_else(|| failure("Receipt publication evidence is invalid"))

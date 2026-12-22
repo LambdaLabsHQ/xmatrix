@@ -4,8 +4,6 @@ use serde_json::{Map, Value};
 
 use crate::usage::LlmQuotaUsage;
 
-/// Providers report percentages with no absolute budget. Their admission and
-/// exhaustion rules stay at the caller; only the common wire meter is built here.
 pub(crate) fn percent_window(
     label: &str,
     window: &str,
@@ -13,13 +11,42 @@ pub(crate) fn percent_window(
     exhausted: bool,
     reset_at: Option<String>,
 ) -> LlmQuotaUsage {
+    scoped_percent_window(label, window, percent, exhausted, reset_at, None)
+}
+
+pub(crate) fn scoped_percent_window(
+    label: &str,
+    window: &str,
+    percent: f64,
+    exhausted: bool,
+    reset_at: Option<String>,
+    scope: Option<&str>,
+) -> LlmQuotaUsage {
     LlmQuotaUsage {
         label: Some(label.into()),
         window: Some(window.into()),
-        used: None,
-        limit: None,
         remaining: exhausted.then_some(0.0),
         percent: normalized_quota_percent(Some(percent), None, None),
+        reset_at,
+        scope: scope.map(str::to_string),
+        ..LlmQuotaUsage::default()
+    }
+}
+
+pub(crate) fn used_limit_window(
+    label: &str,
+    window: &str,
+    used: f64,
+    limit: f64,
+    reset_at: Option<String>,
+) -> LlmQuotaUsage {
+    LlmQuotaUsage {
+        label: Some(label.into()),
+        window: Some(window.into()),
+        used: Some(used),
+        limit: Some(limit),
+        remaining: Some((limit - used).max(0.0)),
+        percent: normalized_quota_percent(None, Some(used), Some(limit)),
         reset_at,
         scope: None,
     }
@@ -74,18 +101,7 @@ pub(crate) fn append_quota_usages(
     }
 }
 
-/// Settle a window's percent to 0-100 here, at the one place that still knows
-/// which provider reported it, so `LlmQuotaUsage.percent` means the same thing
-/// everywhere downstream: the status chips the runtime declares and the meters
-/// the client derives read one number instead of each applying its own rule.
-///
-/// A reported percent is taken at face value. Every provider we read reports
-/// 0-100 (`utilization: 33.0`, `used_percentage: 23.5`), and the rescale that
-/// used to guess otherwise could only misfire: it read a reported 1% as 100%
-/// and marked an idle agent as out of quota.
-///
-/// `used` and `limit` settle it outright when the window carries them, so the
-/// windows that report both never depend on that convention at all.
+/// Settle a window's percent to 0-100 (`used`/`limit` take precedence over reported percent).
 pub(crate) fn normalized_quota_percent(
     reported: Option<f64>,
     used: Option<f64>,
@@ -101,15 +117,11 @@ pub(crate) fn normalized_quota_percent(
     reported.filter(|percent| percent.is_finite() && *percent >= 0.0)
 }
 
-/// A prepaid credit balance as a provider reports it (a decimal string or a
-/// number); negative or non-finite values are not a balance.
+/// A prepaid credit balance (decimal string or number); negative/non-finite rejected.
 pub(crate) fn credit_balance(balance: Option<&Value>) -> Option<f64> {
     balance
-        .and_then(|balance| match balance {
-            Value::String(text) => text.trim().parse::<f64>().ok(),
-            other => other.as_f64(),
-        })
-        .filter(|balance| balance.is_finite() && *balance >= 0.0)
+        .and_then(crate::fields::json_f64)
+        .filter(|b| b.is_finite() && *b >= 0.0)
 }
 
 fn quota_usage_key(quota: &LlmQuotaUsage) -> String {

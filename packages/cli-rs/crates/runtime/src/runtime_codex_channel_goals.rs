@@ -607,11 +607,8 @@ fn goal_resume_turn_payload(goal: Option<&protocol::AgentGoalStatus>) -> Option<
 
 fn codex_resume_goal_objective(value: &Value) -> error::Result<String> {
     value
-        .get("goal")
-        .and_then(|goal| goal.get("objective"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|objective| !objective.is_empty())
+        .str_at("/goal/objective")
+        .and_then(non_empty_trimmed)
         .map(str::to_string)
         .ok_or_else(|| {
             CliError::Launch("Cannot resume Codex goal without a current objective".into())
@@ -760,19 +757,14 @@ fn codex_goal_status_from_response(
 ) -> protocol::AgentGoalStatus {
     let goal = value.get("goal").filter(|goal| goal.is_object());
     let objective = goal
-        .and_then(|goal| goal.get("objective"))
-        .and_then(Value::as_str)
+        .and_then(|g| g.str_field("objective"))
         .map(str::to_string);
-    let status = goal
-        .and_then(|goal| goal.get("status"))
-        .and_then(Value::as_str)
-        .map(str::to_string);
+    let status = goal.and_then(|g| g.str_field("status")).map(str::to_string);
     let active = match command {
         GoalCommand::Set { .. } | GoalCommand::Replace { .. } => Some(true),
         GoalCommand::Clear | GoalCommand::Pause => Some(false),
         GoalCommand::Get | GoalCommand::Resume => goal
-            .and_then(|goal| goal.get("active"))
-            .and_then(Value::as_bool)
+            .and_then(|g| g.bool_field("active"))
             .or_else(|| {
                 status.as_deref().map(|status| {
                     matches!(status.to_ascii_lowercase().as_str(), "active" | "blocked")
@@ -863,39 +855,24 @@ fn codex_goal_status_from_app_event_inner(
 }
 
 fn codex_goal_status_from_value(goal: &Value) -> protocol::AgentGoalStatus {
-    let objective = goal
-        .get("objective")
-        .and_then(Value::as_str)
-        .map(str::to_string);
-    let status = goal
-        .get("status")
-        .and_then(Value::as_str)
-        .map(str::to_string);
-    let active = goal.get("active").and_then(Value::as_bool).or_else(|| {
+    let status = goal.str_field("status").map(str::to_string);
+    let active = goal.bool_field("active").or_else(|| {
         status.as_deref().map(|value| {
             value.eq_ignore_ascii_case("active") || value.eq_ignore_ascii_case("in_progress")
         })
     });
-    let updated_at = goal_updated_at(goal.get("updatedAt").or_else(|| goal.get("updated_at")));
-
     protocol::AgentGoalStatus {
         active,
-        objective,
+        objective: goal.str_field("objective").map(str::to_string),
         status,
-        updated_at,
-        reason: goal
-            .get("reason")
-            .and_then(Value::as_str)
-            .map(str::to_string),
-        next_action: goal
-            .get("nextAction")
-            .and_then(Value::as_str)
-            .map(str::to_string),
-        tokens_used: goal.get("tokensUsed").and_then(Value::as_u64),
-        time_used_seconds: goal.get("timeUsedSeconds").and_then(Value::as_u64),
-        iteration_count: goal.get("iterationCount").and_then(Value::as_u64),
-        context_used: goal.get("contextUsed").and_then(Value::as_u64),
-        tool_call_count: goal.get("toolCallCount").and_then(Value::as_u64),
+        updated_at: goal_updated_at(goal.get("updatedAt").or_else(|| goal.get("updated_at"))),
+        reason: goal.str_field("reason").map(str::to_string),
+        next_action: goal.str_field("nextAction").map(str::to_string),
+        tokens_used: goal.u64_field("tokensUsed"),
+        time_used_seconds: goal.u64_field("timeUsedSeconds"),
+        iteration_count: goal.u64_field("iterationCount"),
+        context_used: goal.u64_field("contextUsed"),
+        tool_call_count: goal.u64_field("toolCallCount"),
     }
 }
 

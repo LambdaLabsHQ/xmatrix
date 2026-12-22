@@ -1,14 +1,4 @@
-//! Whether this CLI/daemon may send its network diagnostics now.
-//!
-//! The same rule as `diagnosticsDecision` in `packages/protocol/src/diagnostics-consent.ts`,
-//! which the Web, Desktop and mobile apps use. The Hub supplies the facts
-//! (`GET /api/me/diagnostics`): the regime of the country the account signed
-//! up from, the regime of the country this request comes from, and the
-//! account's explicit choice. The CLI never derives a regime itself.
-//!
-//! Before each send the answer is read again when it is older than
-//! [`CONSENT_FRESH`] or the connection was re-established; a failed or
-//! timed-out read sends nothing this time.
+//! Network diagnostics consent gate backed by `GET /api/me/diagnostics`.
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -19,9 +9,7 @@ use crate::config::{self, CliConfig, DO_NOT_TRACK_ENV, TELEMETRY_ENV, parse_bool
 use crate::http;
 use crate::protocol::{HubRoutes, with_route};
 
-/// How long an answer may be relied on (`DIAGNOSTICS_CONSENT_FRESH_MS`).
 pub const CONSENT_FRESH: Duration = Duration::from_secs(10 * 60);
-/// How long one read of the answer may take before it counts as failed.
 const CONSENT_READ_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -47,7 +35,6 @@ impl DiagnosticsChoice {
     }
 }
 
-/// What the Hub answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DiagnosticsConsent {
@@ -60,20 +47,19 @@ pub struct DiagnosticsConsent {
 fn lenient_choice<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> std::result::Result<Option<DiagnosticsChoice>, D::Error> {
-    let raw = Option::<String>::deserialize(deserializer)?;
-    Ok(match raw.as_deref() {
-        Some("opted-in") => Some(DiagnosticsChoice::OptedIn),
-        Some("opted-out") => Some(DiagnosticsChoice::OptedOut),
-        _ => None,
-    })
+    Ok(
+        match Option::<String>::deserialize(deserializer)?.as_deref() {
+            Some("opted-in") => Some(DiagnosticsChoice::OptedIn),
+            Some("opted-out") => Some(DiagnosticsChoice::OptedOut),
+            _ => None,
+        },
+    )
 }
 
-/// A beta build (`X.Y.Z-beta.N`, the dev channel) rather than a stable one.
 pub fn is_beta_version(version: &str) -> bool {
     version.contains("-beta")
 }
 
-/// This machine's own explicit setting: `XMATRIX_TELEMETRY`, else `xmatrix config telemetry`.
 pub fn local_choice_with(
     config: &CliConfig,
     env: &impl Fn(&str) -> Option<String>,
@@ -88,15 +74,6 @@ pub fn local_choice_with(
     })
 }
 
-/// The decision. `consent` is the Hub's answer and its age; `None` when the
-/// read failed or timed out.
-///
-/// - `XMATRIX_TELEMETRY=0` or `xmatrix config telemetry off` on this machine: no.
-/// - No current answer from the Hub: no, never falling back to the signup regime.
-/// - An explicit opt-in (this machine's, else the account's): yes.
-/// - The account's opt-out, or `DO_NOT_TRACK=1`: no.
-/// - A beta build where both the signup and the current regime are default-ok: yes.
-/// - Otherwise: no.
 pub fn telemetry_decision(
     local: Option<DiagnosticsChoice>,
     do_not_track: bool,
@@ -106,28 +83,25 @@ pub fn telemetry_decision(
     if local == Some(DiagnosticsChoice::OptedOut) {
         return false;
     }
-    let Some((consent, age)) = consent else {
+    let Some((consent, _)) = consent.filter(|(_, age)| *age <= CONSENT_FRESH) else {
         return false;
     };
-    if age > CONSENT_FRESH {
-        return false;
-    }
     match local.or(consent.choice) {
-        Some(DiagnosticsChoice::OptedIn) => return true,
-        Some(DiagnosticsChoice::OptedOut) => return false,
-        None => {}
+        Some(DiagnosticsChoice::OptedIn) => true,
+        Some(DiagnosticsChoice::OptedOut) => false,
+        None => {
+            !do_not_track
+                && beta
+                && consent.account_regime == DiagnosticsRegime::DefaultOk
+                && consent.request_regime == DiagnosticsRegime::DefaultOk
+        }
     }
-    !do_not_track
-        && beta
-        && consent.account_regime == DiagnosticsRegime::DefaultOk
-        && consent.request_regime == DiagnosticsRegime::DefaultOk
 }
 
 fn do_not_track_with(env: &impl Fn(&str) -> Option<String>) -> bool {
     env(DO_NOT_TRACK_ENV).and_then(|raw| parse_bool_setting(&raw)) == Some(true)
 }
 
-/// The last answer the Hub gave, and when.
 #[derive(Default)]
 pub struct ConsentGate {
     last: Mutex<Option<(DiagnosticsConsent, Instant)>>,
@@ -140,14 +114,12 @@ impl ConsentGate {
         }
     }
 
-    /// Forgets the last answer, so the next send asks again.
     pub fn invalidate(&self) {
         if let Ok(mut last) = self.last.lock() {
             *last = None;
         }
     }
 
-    /// Decides one send: reuses a fresh answer, else reads the Hub again.
     pub async fn allowed(
         &self,
         hub_base_url: &str,
@@ -165,7 +137,7 @@ impl ConsentGate {
             None => {
                 let read = read_consent(hub_base_url, token, beta)
                     .await
-                    .map(|consent| (consent, Instant::now()));
+                    .map(|c| (c, Instant::now()));
                 if let Ok(mut last) = self.last.lock() {
                     *last = read;
                 }
@@ -176,20 +148,17 @@ impl ConsentGate {
             local,
             do_not_track,
             beta,
-            answer.as_ref().map(|(consent, at)| (consent, at.elapsed())),
+            answer.as_ref().map(|(c, at)| (c, at.elapsed())),
         )
     }
 }
 
 static PROCESS_GATE: ConsentGate = ConsentGate::new();
 
-/// Forgets this process's last answer: called when the connection is
-/// (re-)established, which can mean a new network and so a new country.
 pub fn invalidate_consent() {
     PROCESS_GATE.invalidate();
 }
 
-/// Reads the Hub's answer for this account and connection.
 pub async fn read_consent(
     hub_base_url: &str,
     token: &str,
@@ -209,20 +178,21 @@ pub async fn read_consent(
     .ok()
 }
 
-/// Records an explicit choice for the account (`PUT /api/me/diagnostics`).
 pub async fn write_choice(hub_base_url: &str, token: &str, choice: DiagnosticsChoice) -> bool {
     let url = with_route(hub_base_url, HubRoutes::ME_DIAGNOSTICS);
-    let body = serde_json::json!({ "choice": choice.as_str() });
     tokio::time::timeout(
         CONSENT_READ_TIMEOUT,
-        http::request_json::<serde_json::Value>(&url, "PUT", Some(token), Some(body)),
+        http::request_json::<serde_json::Value>(
+            &url,
+            "PUT",
+            Some(token),
+            Some(serde_json::json!({ "choice": choice.as_str() })),
+        ),
     )
     .await
-    .is_ok_and(|result| result.is_ok())
+    .is_ok_and(|r| r.is_ok())
 }
 
-/// Whether this machine sends diagnostics only because of the beta's default
-/// (no explicit choice anywhere), so sign-in shows the one-line notice.
 pub async fn telemetry_on_by_default(hub_base_url: &str, token: &str) -> bool {
     let config = config::load_config_sync();
     let env = |key: &str| crate::run_env::var(key).ok();
@@ -242,7 +212,6 @@ pub async fn telemetry_on_by_default(hub_base_url: &str, token: &str) -> bool {
         )
 }
 
-/// The gate every CLI diagnostics send goes through.
 pub async fn telemetry_allowed_now(hub_base_url: &str, token: &str) -> bool {
     let config = config::load_config_sync();
     let env = |key: &str| crate::run_env::var(key).ok();

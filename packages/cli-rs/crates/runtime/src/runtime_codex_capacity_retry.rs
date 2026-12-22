@@ -4,13 +4,7 @@ const CODEX_FAILURE_TERMINAL_WAIT_SECS: u64 = 10;
 
 fn codex_event_shows_execution(method: Option<&str>, params: &Value) -> bool {
     match method {
-        Some("item/started" | "item/completed") => {
-            params
-                .get("item")
-                .and_then(|item| item.get("type"))
-                .and_then(Value::as_str)
-                != Some("userMessage")
-        }
+        Some("item/started" | "item/completed") => params.str_at("/item/type") != Some("userMessage"),
         Some(method) => method.starts_with("item/") || method.starts_with("rawResponseItem/"),
         None => false,
     }

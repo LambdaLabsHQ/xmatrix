@@ -523,10 +523,9 @@ fn extract_llm_usage(value: &Value) -> Option<protocol::LlmUsage> {
 fn collect_llm_usage(value: &Value, usage: &mut protocol::LlmUsage) {
     match value {
         Value::Object(map) => {
-            set_usage_u64(
-                &mut usage.input_tokens,
-                first_u64(
-                    map,
+            let u64_fields: [(&mut Option<u64>, &[&str]); 10] = [
+                (
+                    &mut usage.input_tokens,
                     &[
                         "inputTokens",
                         "input_tokens",
@@ -534,11 +533,8 @@ fn collect_llm_usage(value: &Value, usage: &mut protocol::LlmUsage) {
                         "prompt_tokens",
                     ],
                 ),
-            );
-            set_usage_u64(
-                &mut usage.output_tokens,
-                first_u64(
-                    map,
+                (
+                    &mut usage.output_tokens,
                     &[
                         "outputTokens",
                         "output_tokens",
@@ -546,15 +542,9 @@ fn collect_llm_usage(value: &Value, usage: &mut protocol::LlmUsage) {
                         "completion_tokens",
                     ],
                 ),
-            );
-            set_usage_u64(
-                &mut usage.total_tokens,
-                first_u64(map, &["totalTokens", "total_tokens"]),
-            );
-            set_usage_u64(
-                &mut usage.context_used_tokens,
-                first_u64(
-                    map,
+                (&mut usage.total_tokens, &["totalTokens", "total_tokens"]),
+                (
+                    &mut usage.context_used_tokens,
                     &[
                         "contextUsedTokens",
                         "context_used_tokens",
@@ -562,11 +552,8 @@ fn collect_llm_usage(value: &Value, usage: &mut protocol::LlmUsage) {
                         "context_tokens",
                     ],
                 ),
-            );
-            set_usage_u64(
-                &mut usage.context_window_tokens,
-                first_u64(
-                    map,
+                (
+                    &mut usage.context_window_tokens,
                     &[
                         "contextWindowTokens",
                         "context_window_tokens",
@@ -578,7 +565,53 @@ fn collect_llm_usage(value: &Value, usage: &mut protocol::LlmUsage) {
                         "context_limit",
                     ],
                 ),
-            );
+                (
+                    &mut usage.cached_input_tokens,
+                    &[
+                        "cachedInputTokens",
+                        "cached_input_tokens",
+                        "input_cached_tokens",
+                        "cacheReadInputTokens",
+                        "cache_read_input_tokens",
+                        "cachedReadTokens",
+                        "cached_read_tokens",
+                    ],
+                ),
+                (
+                    &mut usage.cache_creation_input_tokens,
+                    &[
+                        "cacheCreationInputTokens",
+                        "cache_creation_input_tokens",
+                        "cachedWriteTokens",
+                        "cached_write_tokens",
+                    ],
+                ),
+                (
+                    &mut usage.cache_read_input_tokens,
+                    &[
+                        "cacheReadInputTokens",
+                        "cache_read_input_tokens",
+                        "cachedReadTokens",
+                        "cached_read_tokens",
+                    ],
+                ),
+                (
+                    &mut usage.reasoning_tokens,
+                    &[
+                        "reasoningTokens",
+                        "reasoning_tokens",
+                        "thoughtTokens",
+                        "thought_tokens",
+                    ],
+                ),
+                (
+                    &mut usage.tool_call_count,
+                    &["toolCallCount", "tool_call_count"],
+                ),
+            ];
+            for (slot, keys) in u64_fields {
+                overwrite_opt(slot, first_u64(map, keys));
+            }
             if usage.context_usage_percent.is_none() {
                 usage.context_usage_percent = first_f64(
                     map,
@@ -594,64 +627,6 @@ fn collect_llm_usage(value: &Value, usage: &mut protocol::LlmUsage) {
                     ],
                 );
             }
-            set_usage_u64(
-                &mut usage.cached_input_tokens,
-                first_u64(
-                    map,
-                    &[
-                        "cachedInputTokens",
-                        "cached_input_tokens",
-                        "input_cached_tokens",
-                        "cacheReadInputTokens",
-                        "cache_read_input_tokens",
-                        // ACP End-Turn Token Usage RFD
-                        "cachedReadTokens",
-                        "cached_read_tokens",
-                    ],
-                ),
-            );
-            set_usage_u64(
-                &mut usage.cache_creation_input_tokens,
-                first_u64(
-                    map,
-                    &[
-                        "cacheCreationInputTokens",
-                        "cache_creation_input_tokens",
-                        // ACP End-Turn Token Usage RFD
-                        "cachedWriteTokens",
-                        "cached_write_tokens",
-                    ],
-                ),
-            );
-            set_usage_u64(
-                &mut usage.cache_read_input_tokens,
-                first_u64(
-                    map,
-                    &[
-                        "cacheReadInputTokens",
-                        "cache_read_input_tokens",
-                        "cachedReadTokens",
-                        "cached_read_tokens",
-                    ],
-                ),
-            );
-            set_usage_u64(
-                &mut usage.reasoning_tokens,
-                first_u64(
-                    map,
-                    &[
-                        "reasoningTokens",
-                        "reasoning_tokens",
-                        // ACP End-Turn Token Usage RFD
-                        "thoughtTokens",
-                        "thought_tokens",
-                    ],
-                ),
-            );
-            set_usage_u64(
-                &mut usage.tool_call_count,
-                first_u64(map, &["toolCallCount", "tool_call_count"]),
-            );
             if usage.cost_usd.is_none() {
                 usage.cost_usd = first_f64(map, &["costUsd", "cost_usd"]);
             }
@@ -703,36 +678,40 @@ fn merge_llm_usage(
         (None, next) => next,
         (current, None) => current,
         (Some(mut current), Some(next)) => {
-            overwrite_opt(&mut current.input_tokens, next.input_tokens);
-            overwrite_opt(&mut current.output_tokens, next.output_tokens);
-            overwrite_opt(&mut current.total_tokens, next.total_tokens);
-            overwrite_opt(&mut current.context_used_tokens, next.context_used_tokens);
-            overwrite_opt(
-                &mut current.context_window_tokens,
-                next.context_window_tokens,
-            );
+            for (slot, incoming) in [
+                (&mut current.input_tokens, next.input_tokens),
+                (&mut current.output_tokens, next.output_tokens),
+                (&mut current.total_tokens, next.total_tokens),
+                (&mut current.context_used_tokens, next.context_used_tokens),
+                (
+                    &mut current.context_window_tokens,
+                    next.context_window_tokens,
+                ),
+                (&mut current.cached_input_tokens, next.cached_input_tokens),
+                (
+                    &mut current.cache_creation_input_tokens,
+                    next.cache_creation_input_tokens,
+                ),
+                (
+                    &mut current.cache_read_input_tokens,
+                    next.cache_read_input_tokens,
+                ),
+                (&mut current.reasoning_tokens, next.reasoning_tokens),
+                (&mut current.tool_call_count, next.tool_call_count),
+            ] {
+                overwrite_opt(slot, incoming);
+            }
             overwrite_opt(
                 &mut current.context_usage_percent,
                 next.context_usage_percent,
             );
+            overwrite_opt(&mut current.cost_usd, next.cost_usd);
             if next.quota_usages.is_some() || next.has_account_quota() {
                 // Provider-account quota is a snapshot, not additive turn
                 // telemetry. Windows, source and observation time belong to
                 // the same read and must be replaced together.
                 current.replace_quota(&next);
             }
-            overwrite_opt(&mut current.cached_input_tokens, next.cached_input_tokens);
-            overwrite_opt(
-                &mut current.cache_creation_input_tokens,
-                next.cache_creation_input_tokens,
-            );
-            overwrite_opt(
-                &mut current.cache_read_input_tokens,
-                next.cache_read_input_tokens,
-            );
-            overwrite_opt(&mut current.reasoning_tokens, next.reasoning_tokens);
-            overwrite_opt(&mut current.tool_call_count, next.tool_call_count);
-            overwrite_opt(&mut current.cost_usd, next.cost_usd);
             Some(current)
         }
     }
@@ -742,10 +721,6 @@ fn overwrite_opt<T>(target: &mut Option<T>, value: Option<T>) {
     if value.is_some() {
         *target = value;
     }
-}
-
-fn set_usage_u64(target: &mut Option<u64>, value: Option<u64>) {
-    overwrite_opt(target, value);
 }
 
 fn first_u64(map: &serde_json::Map<String, Value>, keys: &[&str]) -> Option<u64> {

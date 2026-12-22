@@ -1043,6 +1043,41 @@ pub struct CrystallizeDeliveryArgs {
     pub json: bool,
 }
 
+#[derive(Debug, Clone, clap::Args)]
+pub struct InlineCommentDeliveryArgs {
+    /// Summon newly mentioned Agents in the body
+    #[arg(long)]
+    pub launch: bool,
+    /// Mark as waiting for a response
+    #[arg(long)]
+    pub wait: bool,
+    /// Execution reference ID if this action finishes the turn
+    #[arg(long = "final-for")]
+    pub final_for: Option<String>,
+    /// Print raw JSON response
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Clone, clap::Args)]
+pub struct DocBlockRangeArgs {
+    /// Optional anchor block ID for block-anchored operations
+    #[arg(long)]
+    pub start_block: Option<String>,
+    /// UTF-16 offset within `--start-block`
+    #[arg(long)]
+    pub start_char: Option<u64>,
+    /// Optional focus block ID for block-anchored operations
+    #[arg(long)]
+    pub end_block: Option<String>,
+    /// UTF-16 offset within `--end-block`
+    #[arg(long)]
+    pub end_char: Option<u64>,
+    /// Exact `windowToken` JSON from the `channel doc read --json` window offsets came from
+    #[arg(long)]
+    pub window_token: Option<String>,
+}
+
 #[derive(Subcommand)]
 pub enum ChannelInlineCommentCommand {
     /// Anchor a new inline comment on a quoted passage of a block
@@ -1064,18 +1099,8 @@ pub enum ChannelInlineCommentCommand {
         /// Comment body markdown
         #[arg(long = "message", short = 'm')]
         body: String,
-        /// Summon newly mentioned Agents in the comment body
-        #[arg(long)]
-        launch: bool,
-        /// Mark the comment as waiting for a response
-        #[arg(long)]
-        wait: bool,
-        /// Execution reference ID if this comment is the final reply for the turn
-        #[arg(long = "final-for")]
-        final_for: Option<String>,
-        /// Print raw JSON response
-        #[arg(long)]
-        json: bool,
+        #[command(flatten)]
+        delivery: InlineCommentDeliveryArgs,
     },
     /// Reply inside an existing inline comment thread
     Reply {
@@ -1086,18 +1111,8 @@ pub enum ChannelInlineCommentCommand {
         /// Reply body markdown
         #[arg(long = "message", short = 'm')]
         body: String,
-        /// Summon newly mentioned Agents in the reply body
-        #[arg(long)]
-        launch: bool,
-        /// Mark the reply as waiting for a response
-        #[arg(long)]
-        wait: bool,
-        /// Execution reference ID if this reply is the final reply for the turn
-        #[arg(long = "final-for")]
-        final_for: Option<String>,
-        /// Print raw JSON response
-        #[arg(long)]
-        json: bool,
+        #[command(flatten)]
+        delivery: InlineCommentDeliveryArgs,
     },
     /// Resolve (or reopen) an inline comment thread
     Resolve {
@@ -1173,21 +1188,8 @@ pub enum ChannelDocCommand {
         /// UTF-16 focus in the original read window, in either direction
         #[arg(long)]
         range_end: Option<u64>,
-        /// Optional anchor block ID for block-anchored `replace_range`
-        #[arg(long)]
-        start_block: Option<String>,
-        /// UTF-16 offset within `--start-block`
-        #[arg(long)]
-        start_char: Option<u64>,
-        /// Optional focus block ID for block-anchored `replace_range`
-        #[arg(long)]
-        end_block: Option<String>,
-        /// UTF-16 offset within `--end-block`
-        #[arg(long)]
-        end_char: Option<u64>,
-        /// Exact `windowToken` JSON from the `channel doc read --json` window offsets were taken from
-        #[arg(long)]
-        window_token: Option<String>,
+        #[command(flatten)]
+        block_range: DocBlockRangeArgs,
         /// Optional expected Flow `contentRevision` guard
         #[arg(long)]
         expected_revision: Option<u64>,
@@ -1217,21 +1219,8 @@ pub enum ChannelDocCommand {
         /// Optional continuous document character end offset (UTF-16 code units; requires `--window-token`)
         #[arg(long)]
         end: Option<u64>,
-        /// Optional anchor block ID for block-anchored two-endpoint selection
-        #[arg(long)]
-        start_block: Option<String>,
-        /// UTF-16 offset within `--start-block`
-        #[arg(long)]
-        start_char: Option<u64>,
-        /// Optional focus block ID for block-anchored two-endpoint selection
-        #[arg(long)]
-        end_block: Option<String>,
-        /// UTF-16 offset within `--end-block`
-        #[arg(long)]
-        end_char: Option<u64>,
-        /// Exact `windowToken` JSON from the `channel doc read --json` window `--offset` was read from
-        #[arg(long)]
-        window_token: Option<String>,
+        #[command(flatten)]
+        block_range: DocBlockRangeArgs,
         /// Cursor verb: reading | editing | writing
         #[arg(long, alias = "state")]
         verb: Option<String>,
@@ -1300,21 +1289,8 @@ pub enum ChannelDocCommentCommand {
         /// Optional continuous document UTF-16 end offset
         #[arg(long)]
         end: Option<u64>,
-        /// Optional anchor block ID for two-endpoint cross-chunk comments
-        #[arg(long)]
-        start_block: Option<String>,
-        /// UTF-16 offset within `--start-block`
-        #[arg(long)]
-        start_char: Option<u64>,
-        /// Optional focus block ID for two-endpoint cross-chunk comments
-        #[arg(long)]
-        end_block: Option<String>,
-        /// UTF-16 offset within `--end-block`
-        #[arg(long)]
-        end_char: Option<u64>,
-        /// Exact `windowToken` JSON from the `channel doc read --json` window `--start`/`--end` were read from
-        #[arg(long)]
-        window_token: Option<String>,
+        #[command(flatten)]
+        block_range: DocBlockRangeArgs,
         /// Optional JSON array of cross-source (Flow + embedded Memory Page) spans for dual-reader comments
         #[arg(long)]
         source_spans_json: Option<String>,
@@ -1546,6 +1522,55 @@ pub enum AccessCommand {
     },
 }
 
+#[derive(Debug, Clone, clap::Args)]
+pub struct BodyInputArgs {
+    /// Body text
+    #[arg(long = "message", short = 'm')]
+    pub body: Option<String>,
+    /// Read body text from a file
+    #[arg(long, short = 'f')]
+    pub file: Option<PathBuf>,
+    /// Read body text from stdin
+    #[arg(long = "stdin")]
+    pub stdin: bool,
+}
+
+#[derive(Debug, Clone, clap::Args)]
+pub struct PageTargetArgs {
+    /// Page ID
+    pub page: String,
+    /// Space ID (defaults to this Run's conversation's Space)
+    #[arg(long)]
+    pub space: Option<String>,
+}
+
+#[derive(Debug, Clone, clap::Args)]
+pub struct BlockPlacementArgs {
+    /// Placement role inside the container
+    #[arg(long, value_enum)]
+    pub role: Option<BlockRole>,
+    /// Sibling block ID to place immediately after
+    #[arg(long, conflicts_with = "under")]
+    pub after: Option<String>,
+    /// Parent block ID to place under
+    #[arg(long, conflicts_with = "after")]
+    pub under: Option<String>,
+}
+
+#[derive(Debug, Clone, clap::Args)]
+pub struct ContainerBlockTargetArgs {
+    /// Container ID (Channel ID or Page ID)
+    pub container: String,
+    /// Block ID
+    pub block: String,
+    /// Space ID (defaults to this Run's conversation's Space)
+    #[arg(long)]
+    pub space: Option<String>,
+    /// Print the raw JSON payload returned by the Hub
+    #[arg(long)]
+    pub json: bool,
+}
+
 #[derive(Subcommand)]
 pub enum PageCommand {
     /// Upload an image or video and print Markdown to insert with page edit or live writing
@@ -1584,11 +1609,8 @@ pub enum PageCommand {
     },
     /// Print a page as markdown with its revision header
     Read {
-        /// Page ID
-        page: String,
-        /// Space ID (defaults to this Run's conversation's Space)
-        #[arg(long)]
-        space: Option<String>,
+        #[command(flatten)]
+        target: PageTargetArgs,
         /// Read an older revision
         #[arg(long)]
         revision: Option<u64>,
@@ -1610,23 +1632,13 @@ pub enum PageCommand {
     },
     /// Replace a page's markdown, based on the revision you read
     Edit {
-        /// Page ID
-        page: String,
+        #[command(flatten)]
+        target: PageTargetArgs,
         /// The revision your edit is based on (from `xmatrix page read`)
         #[arg(long = "base")]
         base: u64,
-        /// Space ID (defaults to this Run's conversation's Space)
-        #[arg(long)]
-        space: Option<String>,
-        /// New markdown
-        #[arg(long = "message", short = 'm')]
-        body: Option<String>,
-        /// Read markdown from a file: the page's text, or all of what `xmatrix page read` printed (its header is left out)
-        #[arg(long, short = 'f')]
-        file: Option<PathBuf>,
-        /// Read markdown from stdin
-        #[arg(long = "stdin")]
-        stdin: bool,
+        #[command(flatten)]
+        input: BodyInputArgs,
         /// Heading slugs this edit changes (repeatable)
         #[arg(long = "block")]
         blocks: Vec<String>,
@@ -1642,14 +1654,11 @@ pub enum PageCommand {
     },
     /// Write a page's one-line summary for the revision you read
     Summary {
-        /// Page ID
-        page: String,
+        #[command(flatten)]
+        target: PageTargetArgs,
         /// The revision the summary describes (from `xmatrix page read`); it must still be the page's head
         #[arg(long = "base")]
         base: u64,
-        /// Space ID (defaults to this Run's conversation's Space)
-        #[arg(long)]
-        space: Option<String>,
         /// The summary: one line, at most 240 characters, saying how the page stands
         #[arg(long = "message", short = 'm')]
         body: Option<String>,
@@ -1673,20 +1682,13 @@ pub enum PageCommand {
         /// Space ID (defaults to this Run's conversation's Space)
         #[arg(long)]
         space: Option<String>,
-        /// Initial markdown (defaults to the title as a heading)
-        #[arg(long = "message", short = 'm')]
-        body: Option<String>,
-        /// Read initial markdown from a file
-        #[arg(long, short = 'f')]
-        file: Option<PathBuf>,
-        /// Read initial markdown from stdin
-        #[arg(long = "stdin")]
-        stdin: bool,
+        #[command(flatten)]
+        input: BodyInputArgs,
     },
     /// Move a page under another page, or to the root with --root
     Move {
-        /// Page ID
-        page: String,
+        #[command(flatten)]
+        target: PageTargetArgs,
         /// Page ID to move it under
         #[arg(long = "under", conflicts_with = "root")]
         parent: Option<String>,
@@ -1699,17 +1701,11 @@ pub enum PageCommand {
         /// Sibling page ID to place it before (put a page first: --before <the first sibling>)
         #[arg(long)]
         before: Option<String>,
-        /// Space ID (defaults to this Run's conversation's Space)
-        #[arg(long)]
-        space: Option<String>,
     },
     /// List a page's revisions
     History {
-        /// Page ID
-        page: String,
-        /// Space ID (defaults to this Run's conversation's Space)
-        #[arg(long)]
-        space: Option<String>,
+        #[command(flatten)]
+        target: PageTargetArgs,
     },
     /// Record your pre-review verdict on the pull request this review conversation is about
     PreReview {
@@ -1746,22 +1742,19 @@ pub enum PageCommand {
 pub enum PageCommentCommand {
     /// List open (or all) inline comments on a Page
     List {
-        /// Page ID
-        page: String,
+        #[command(flatten)]
+        target: PageTargetArgs,
         /// Include resolved comments
         #[arg(long)]
         all: bool,
-        /// Space ID (defaults to this Run's conversation's Space)
-        #[arg(long)]
-        space: Option<String>,
         /// Print raw JSON response
         #[arg(long)]
         json: bool,
     },
     /// Anchor a new inline comment on a quoted passage of a Page
     Add {
-        /// Page ID
-        page: String,
+        #[command(flatten)]
+        target: PageTargetArgs,
         /// Exact passage text to highlight and anchor the comment on
         #[arg(long)]
         quote: String,
@@ -1777,57 +1770,45 @@ pub enum PageCommentCommand {
         /// Comment body text
         #[arg(long = "message", short = 'm')]
         body: String,
-        /// Space ID (defaults to this Run's conversation's Space)
-        #[arg(long)]
-        space: Option<String>,
         /// Print raw JSON response
         #[arg(long)]
         json: bool,
     },
     /// Reply to an existing inline comment on a Page
     Reply {
-        /// Page ID
-        page: String,
+        #[command(flatten)]
+        target: PageTargetArgs,
         /// Comment ID
         comment_id: String,
         /// Reply body text
         #[arg(long = "message", short = 'm')]
         body: String,
-        /// Space ID (defaults to this Run's conversation's Space)
-        #[arg(long)]
-        space: Option<String>,
         /// Print raw JSON response
         #[arg(long)]
         json: bool,
     },
     /// Resolve (or reopen) an inline comment on a Page
     Resolve {
-        /// Page ID
-        page: String,
+        #[command(flatten)]
+        target: PageTargetArgs,
         /// Comment ID
         comment_id: String,
         /// Reopen a resolved comment instead of resolving it
         #[arg(long)]
         reopen: bool,
-        /// Space ID (defaults to this Run's conversation's Space)
-        #[arg(long)]
-        space: Option<String>,
         /// Print raw JSON response
         #[arg(long)]
         json: bool,
     },
     /// Initiate AI crystallization on an open inline comment on a Page
     Crystallize {
-        /// Page ID
-        page: String,
+        #[command(flatten)]
+        target: PageTargetArgs,
         /// Comment ID
         comment_id: String,
         /// Target Channel ID to dispatch the crystallization request into (optional)
         #[arg(long)]
         channel: Option<String>,
-        /// Space ID (defaults to this Run's conversation's Space)
-        #[arg(long)]
-        space: Option<String>,
         #[command(flatten)]
         delivery: CrystallizeDeliveryArgs,
     },
@@ -1926,101 +1907,40 @@ pub enum BlockCommand {
     },
     /// Read a single block through a container where it is placed
     Read {
-        /// Container ID (Channel ID or Page ID)
-        container: String,
-        /// Block ID
-        block: String,
-        /// Space ID (defaults to this Run's conversation's Space)
-        #[arg(long)]
-        space: Option<String>,
-        /// Print the raw JSON payload returned by the Hub
-        #[arg(long)]
-        json: bool,
+        #[command(flatten)]
+        target: ContainerBlockTargetArgs,
     },
     /// Place an existing block into a target container without copying its content
     Place {
-        /// Target container ID (Channel ID or Page ID)
-        container: String,
-        /// Block ID to place
-        block: String,
-        /// Space ID (defaults to this Run's conversation's Space)
-        #[arg(long)]
-        space: Option<String>,
-        /// Placement role inside the target container
-        #[arg(long, value_enum)]
-        role: Option<BlockRole>,
-        /// Sibling block ID to place immediately after
-        #[arg(long, conflicts_with = "under")]
-        after: Option<String>,
-        /// Parent block ID to place under
-        #[arg(long, conflicts_with = "after")]
-        under: Option<String>,
+        #[command(flatten)]
+        target: ContainerBlockTargetArgs,
+        #[command(flatten)]
+        placement: BlockPlacementArgs,
         /// Optional heading slug for page-section placements
         #[arg(long = "heading-slug")]
         heading_slug: Option<String>,
-        /// Print the raw JSON payload returned by the Hub
-        #[arg(long)]
-        json: bool,
     },
     /// Reposition a block inside a container (requires write access on that container only)
     Move {
-        /// Container ID (Channel ID or Page ID)
-        container: String,
-        /// Block ID to reposition
-        block: String,
-        /// Space ID (defaults to this Run's conversation's Space)
-        #[arg(long)]
-        space: Option<String>,
-        /// Sibling block ID to move immediately after
-        #[arg(long, conflicts_with = "under")]
-        after: Option<String>,
-        /// Parent block ID to move under
-        #[arg(long, conflicts_with = "after")]
-        under: Option<String>,
-        /// Optional new placement role inside this container
-        #[arg(long, value_enum)]
-        role: Option<BlockRole>,
-        /// Print the raw JSON payload returned by the Hub
-        #[arg(long)]
-        json: bool,
+        #[command(flatten)]
+        target: ContainerBlockTargetArgs,
+        #[command(flatten)]
+        placement: BlockPlacementArgs,
     },
     /// Remove a non-home block placement from a container (the block remains in its home container)
     Unplace {
-        /// Container ID (Channel ID or Page ID)
-        container: String,
-        /// Block ID to unplace
-        block: String,
-        /// Space ID (defaults to this Run's conversation's Space)
-        #[arg(long)]
-        space: Option<String>,
-        /// Print the raw JSON payload returned by the Hub
-        #[arg(long)]
-        json: bool,
+        #[command(flatten)]
+        target: ContainerBlockTargetArgs,
     },
     /// Edit a placed block's content (checked against the block's home container write policy)
     Edit {
-        /// Container ID through which the block is addressed
-        container: String,
-        /// Block ID to edit
-        block: String,
-        /// Space ID (defaults to this Run's conversation's Space)
-        #[arg(long)]
-        space: Option<String>,
-        /// New block body text
-        #[arg(long = "message", short = 'm')]
-        body: Option<String>,
-        /// Read new block body text from a file
-        #[arg(long, short = 'f')]
-        file: Option<PathBuf>,
-        /// Read new block body text from stdin
-        #[arg(long = "stdin")]
-        stdin: bool,
+        #[command(flatten)]
+        target: ContainerBlockTargetArgs,
+        #[command(flatten)]
+        input: BodyInputArgs,
         /// Expected entity version for optimistic concurrency control
         #[arg(long = "expected-version", value_parser = clap::value_parser!(u64).range(1..))]
         expected_version: Option<u64>,
-        /// Print the raw JSON payload returned by the Hub
-        #[arg(long)]
-        json: bool,
     },
     /// Transfer a block's permission and lifecycle home to another container
     TransferHome {
@@ -2037,15 +1957,8 @@ pub enum BlockCommand {
         /// Remove the placement from the old home container instead of keeping a cross-container view there
         #[arg(long = "remove-from-old-home")]
         remove_from_old_home: bool,
-        /// Placement role in the new home container
-        #[arg(long, value_enum)]
-        role: Option<BlockRole>,
-        /// Sibling block ID in the target container to place after
-        #[arg(long, conflicts_with = "under")]
-        after: Option<String>,
-        /// Parent block ID in the target container to place under
-        #[arg(long, conflicts_with = "after")]
-        under: Option<String>,
+        #[command(flatten)]
+        placement: BlockPlacementArgs,
         /// Print the raw JSON payload returned by the Hub
         #[arg(long)]
         json: bool,

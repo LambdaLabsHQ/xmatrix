@@ -10,8 +10,8 @@
 //! session, or its interrupt, stops a turn still answering the page; any other
 //! work it waits behind (see `event_requests_active_turn_interrupt_with_replay`).
 
-use crate::MutexExt;
-use crate::runtime_page_stream_write::tell;
+use crate::runtime_page_stream_write::{refused_images, tell};
+use crate::{JsonExt, MutexExt};
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
@@ -28,7 +28,7 @@ use xmatrix_cli_core::page_co_write::{
     INITIAL_INPUT_CAPABILITY, PAGE_SESSION_HEARTBEAT_PING, PageCoWriteConnector, PageCoWriteEvent,
     PageCoWriteRequest, PageWriteOutbox, decode_request, send_due, started_frame,
 };
-use xmatrix_cli_core::page_media::{ToPage, refused_images_note};
+use xmatrix_cli_core::page_media::ToPage;
 use xmatrix_cli_core::protocol::ChannelPageCoWrite;
 
 /// Kept below the idle limits between here and the session.
@@ -101,19 +101,10 @@ impl Bridge {
             self.send(Out::Text { turn, text: rest });
         }
         self.send(Out::Done { turn, failed });
-        let written = std::mem::take(&mut self.images);
-        if let Some(events) = &self.events
-            && !written.refused().is_empty()
-        {
-            tell(
-                events,
-                &self.channel_id,
-                format!(
-                    "[Page write] Not all you wrote into page:{} reached it: {}.",
-                    self.page.1,
-                    refused_images_note(written.refused())
-                ),
-            );
+        if let Some(events) = &self.events {
+            refused_images(events, &self.channel_id, &self.page.1, &mut self.images);
+        } else {
+            self.images = ToPage::default();
         }
     }
 }
@@ -307,9 +298,7 @@ pub(crate) fn observe_trace(channel_id: &str, phase: &str, payload: &serde_json:
     };
     match phase {
         // A harness that carries on with the same turn says so; that is not a new one.
-        "turn_started"
-            if payload.get("continued").and_then(|value| value.as_bool()) != Some(true) =>
-        {
+        "turn_started" if payload.bool_field("continued") != Some(true) => {
             if let Some(turn) = bridge.answering.take() {
                 bridge.end(turn, false);
             }
@@ -319,10 +308,8 @@ pub(crate) fn observe_trace(channel_id: &str, phase: &str, payload: &serde_json:
             }
         }
         "assistant_delta" if !bridge.hub_output => {
-            if let (Some(turn), Some(text)) = (
-                bridge.answering,
-                payload.get("delta").and_then(|value| value.as_str()),
-            ) && !text.is_empty()
+            if let (Some(turn), Some(text)) = (bridge.answering, payload.str_field("delta"))
+                && !text.is_empty()
             {
                 let text = bridge.images.push(text);
                 if !text.is_empty() {

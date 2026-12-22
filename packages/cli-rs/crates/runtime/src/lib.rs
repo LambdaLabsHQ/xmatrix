@@ -10,6 +10,90 @@ impl<T> MutexExt<T> for std::sync::Mutex<T> {
     }
 }
 
+pub(crate) fn non_empty_trimmed(value: &str) -> Option<&str> {
+    let trimmed = value.trim();
+    (!trimmed.is_empty()).then_some(trimmed)
+}
+
+#[allow(dead_code)]
+pub(crate) trait JsonExt {
+    fn str_field(&self, key: &str) -> Option<&str>;
+    fn trimmed_str(&self, key: &str) -> Option<&str>;
+    fn first_str(&self, keys: &[&str]) -> Option<&str>;
+    fn first_trimmed_str(&self, keys: &[&str]) -> Option<&str>;
+    fn bool_field(&self, key: &str) -> Option<bool>;
+    fn u64_field(&self, key: &str) -> Option<u64>;
+    fn i64_field(&self, key: &str) -> Option<i64>;
+    fn arr_field(&self, key: &str) -> Option<&[serde_json::Value]>;
+    fn obj_field(&self, key: &str) -> Option<&serde_json::Map<String, serde_json::Value>>;
+    fn str_at(&self, pointer: &str) -> Option<&str>;
+}
+
+impl JsonExt for serde_json::Value {
+    fn str_field(&self, key: &str) -> Option<&str> {
+        self.get(key).and_then(Self::as_str)
+    }
+
+    fn trimmed_str(&self, key: &str) -> Option<&str> {
+        self.str_field(key).and_then(non_empty_trimmed)
+    }
+
+    fn first_str(&self, keys: &[&str]) -> Option<&str> {
+        keys.iter().find_map(|k| self.str_field(k))
+    }
+
+    fn first_trimmed_str(&self, keys: &[&str]) -> Option<&str> {
+        keys.iter().find_map(|k| self.trimmed_str(k))
+    }
+
+    fn bool_field(&self, key: &str) -> Option<bool> {
+        self.get(key).and_then(Self::as_bool)
+    }
+
+    fn u64_field(&self, key: &str) -> Option<u64> {
+        self.get(key).and_then(Self::as_u64)
+    }
+
+    fn i64_field(&self, key: &str) -> Option<i64> {
+        self.get(key).and_then(Self::as_i64)
+    }
+
+    fn arr_field(&self, key: &str) -> Option<&[serde_json::Value]> {
+        self.get(key).and_then(Self::as_array).map(Vec::as_slice)
+    }
+
+    fn obj_field(&self, key: &str) -> Option<&serde_json::Map<String, serde_json::Value>> {
+        self.get(key).and_then(Self::as_object)
+    }
+
+    fn str_at(&self, pointer: &str) -> Option<&str> {
+        self.pointer(pointer).and_then(Self::as_str)
+    }
+}
+
+pub(crate) fn jsonrpc_request(
+    id: impl Into<serde_json::Value>,
+    method: &str,
+    params: Option<serde_json::Value>,
+) -> serde_json::Value {
+    let mut msg = serde_json::json!({ "jsonrpc": "2.0", "id": id.into(), "method": method });
+    if let Some(params) = params {
+        msg["params"] = params;
+    }
+    msg
+}
+
+pub(crate) fn jsonrpc_notification(
+    method: &str,
+    params: Option<serde_json::Value>,
+) -> serde_json::Value {
+    let mut msg = serde_json::json!({ "jsonrpc": "2.0", "method": method });
+    if let Some(params) = params {
+        msg["params"] = params;
+    }
+    msg
+}
+
 /// Diagnostics this crate prints carry their time once the daemon asks for it
 /// (`xmatrix_cli_core::daemon_log`); the name shadows the standard macro for
 /// everything below.

@@ -11,7 +11,7 @@
 //! when some of it did not reach the page (a quote that is not there, someone
 //! editing where it writes), the conversation hears why as its next turn.
 
-use crate::MutexExt;
+use crate::{JsonExt, MutexExt};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
@@ -192,19 +192,17 @@ pub(crate) fn observe(
     }
     let mut all = locked(&CONVERSATIONS);
     let (said, failed) = match phase {
-        "assistant_delta" => match payload.get("delta").and_then(|value| value.as_str()) {
-            Some(text) if !text.is_empty() => (
+        "assistant_delta" => match payload.str_field("delta").filter(|text| !text.is_empty()) {
+            Some(text) => (
                 all.entry(channel_id.to_string())
                     .or_default()
                     .scanner
                     .push(text),
                 false,
             ),
-            _ => return,
+            None => return,
         },
-        "turn_started"
-            if payload.get("continued").and_then(|value| value.as_bool()) != Some(true) =>
-        {
+        "turn_started" if payload.bool_field("continued") != Some(true) => {
             (finish(&mut all, channel_id), false)
         }
         "turn_completed" | "turn_interrupted" | "turn_cancelled" => {
@@ -297,7 +295,7 @@ pub(crate) fn tell(
 }
 
 /// Tells the Agent which images of local files were left out of what it wrote, and starts afresh.
-fn refused_images(
+pub(crate) fn refused_images(
     events: &mpsc::UnboundedSender<AgentInstanceConnectionEvent>,
     channel_id: &str,
     page: &str,

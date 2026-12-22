@@ -1152,10 +1152,7 @@ fn daemon_run_log_dir() -> PathBuf {
 }
 
 fn daemon_run_log_dir_is_default() -> bool {
-    xmatrix_cli_core::run_env::var("XMATRIX_RUN_LOG_DIR")
-        .ok()
-        .map(|value| value.trim().is_empty())
-        .unwrap_or(true)
+    non_empty_env("XMATRIX_RUN_LOG_DIR").is_none()
 }
 
 #[derive(Default)]
@@ -1864,24 +1861,15 @@ fn should_clear_stale_antigravity_background_tasks(
     if idle_millis < STALE_ANTIGRAVITY_BACKGROUND_GRACE_MILLIS {
         return false;
     }
-    if let (Some(brain_dir), Some(session_id)) = (
-        brain_dir,
-        session_id.map(str::trim).filter(|id| !id.is_empty()),
-    ) {
-        let subagents =
-            crate::runtime_waiting::read_antigravity_subagent_state(brain_dir, session_id);
-        if subagents.active_count > 0 {
-            return false;
-        }
-        if crate::runtime_waiting::read_antigravity_running_task_count(brain_dir, session_id) > 0 {
-            return false;
-        }
-        if crate::runtime_waiting::read_antigravity_disk_activity(brain_dir, session_id)
-            .has_recent_undelivered_wakeup
-        {
-            return false;
-        }
-        return true;
+    if let (Some(brain_dir), Some(session_id)) = (brain_dir, session_id.and_then(non_empty_trimmed))
+    {
+        return crate::runtime_waiting::read_antigravity_subagent_state(brain_dir, session_id)
+            .active_count
+            == 0
+            && crate::runtime_waiting::read_antigravity_running_task_count(brain_dir, session_id)
+                == 0
+            && !crate::runtime_waiting::read_antigravity_disk_activity(brain_dir, session_id)
+                .has_recent_undelivered_wakeup;
     }
     let stale_after_millis =
         u64::try_from(crate::runtime_waiting::ANTIGRAVITY_TASK_STALE_AFTER.as_millis())
@@ -2136,8 +2124,7 @@ fn update_current_run_status(
 }
 
 fn clean_run_field(value: &str, max_chars: usize) -> Option<String> {
-    let value = value.trim();
-    (!value.is_empty()).then(|| value.chars().take(max_chars).collect())
+    non_empty_trimmed(value).map(|v| v.chars().take(max_chars).collect())
 }
 
 fn clean_run_model(value: &str) -> Option<String> {
@@ -2212,11 +2199,11 @@ fn read_daemon_run_status_marker(path: Option<&Path>) -> Option<DaemonRunStatusM
 }
 
 fn daemon_run_status_file_label(path: &Path) -> Option<String> {
-    path.file_name()
-        .and_then(|name| name.to_str())
-        .and_then(|name| name.strip_suffix(".status.json"))
-        .map(str::to_string)
+    path.file_name()?
+        .to_str()?
+        .strip_suffix(".status.json")
         .filter(|label| !label.trim().is_empty())
+        .map(str::to_string)
 }
 
 fn daemon_run_status_is_terminal(marker: &DaemonRunStatusMarker) -> bool {

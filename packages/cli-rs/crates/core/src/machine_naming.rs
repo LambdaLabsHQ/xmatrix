@@ -1,23 +1,19 @@
-//! A Machine name is chosen by its owner before enrollment. Hostname is never a name source.
+//! Owner-chosen Machine naming before enrollment.
 use std::io::{IsTerminal, Write};
 
 use crate::error::{CliError, Result};
-use crate::{config, http, protocol};
-use serde::Deserialize;
+use crate::hub_client::{HubClient, enc};
+use crate::{config, protocol};
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct MachineNameResponse {
-    machine_id: String,
-    name: Option<String>,
+wire_struct! {
+    struct MachineNameResponse {
+        machine_id: String,
+        name?: String,
+    }
 }
 
-fn name_url(hub_url: &str, machine_id: &str) -> String {
-    format!(
-        "{}/{}/name",
-        protocol::with_route(hub_url, protocol::HubRoutes::MACHINES),
-        urlencoding::encode(machine_id)
-    )
+fn name_route(machine_id: &str) -> String {
+    format!("{}/{}/name", protocol::HubRoutes::MACHINES, enc(machine_id))
 }
 
 fn validate_name(value: &str) -> Result<String> {
@@ -31,14 +27,15 @@ fn validate_name(value: &str) -> Result<String> {
 }
 
 pub async fn machine_name(hub_url: &str, token: &str, machine_id: &str) -> Result<Option<String>> {
-    let response: MachineNameResponse =
-        http::request_json(&name_url(hub_url, machine_id), "GET", Some(token), None).await?;
+    let response: MachineNameResponse = HubClient::new(hub_url, token)
+        .get(&name_route(machine_id))
+        .await?;
     if response.machine_id != machine_id {
         return Err(CliError::Auth(
             "Hub returned a name for a different Machine".into(),
         ));
     }
-    response.name.map(|name| validate_name(&name)).transpose()
+    response.name.map(|n| validate_name(&n)).transpose()
 }
 
 pub(crate) async fn require_machine_name(
@@ -46,13 +43,14 @@ pub(crate) async fn require_machine_name(
     token: &str,
     machine_id: &str,
 ) -> Result<String> {
-    machine_name(hub_url, token, machine_id).await?.ok_or_else(|| CliError::Auth(
-        "Name this Machine before starting its daemon. Run `xmatrix login --machine-name <name>` or name it in the desktop app.".into()))
+    machine_name(hub_url, token, machine_id).await?.ok_or_else(|| {
+        CliError::Auth(
+            "Name this Machine before starting its daemon. Run `xmatrix login --machine-name <name>` or name it in the desktop app."
+                .into(),
+        )
+    })
 }
 
-/// An existing Machine keeps its chosen name unless an explicit new name is supplied.
-/// A headless invocation cannot silently choose one on behalf of the owner, unless
-/// the owner chose `default` for it (a setup command names a new machine by its hostname).
 pub async fn ensure_machine_name(
     session: &config::CliSession,
     supplied: Option<&str>,
@@ -66,10 +64,13 @@ pub async fn ensure_machine_name(
             if let Some(name) = existing {
                 return Ok(name);
             }
-            if let Some(name) = default.and_then(|value| validate_name(value).ok()) {
+            if let Some(name) = default.and_then(|v| validate_name(v).ok()) {
                 name
             } else if !std::io::stdin().is_terminal() {
-                return Err(CliError::Auth("This Machine needs a name. Pass --machine-name <name> or set XMATRIX_MACHINE_NAME; no daemon was started.".into()));
+                return Err(CliError::Auth(
+                    "This Machine needs a name. Pass --machine-name <name> or set XMATRIX_MACHINE_NAME; no daemon was started."
+                        .into(),
+                ));
             } else {
                 loop {
                     eprint!("Name this machine (for example, Laptop): ");
@@ -88,13 +89,12 @@ pub async fn ensure_machine_name(
             }
         }
     };
-    let response: MachineNameResponse = http::request_json(
-        &name_url(&session.hub_url, &identity.machine_id),
-        "POST",
-        Some(&session.token),
-        Some(serde_json::json!({ "name": name })),
-    )
-    .await?;
+    let response: MachineNameResponse = HubClient::new(&session.hub_url, &session.token)
+        .post(
+            &name_route(&identity.machine_id),
+            Some(serde_json::json!({ "name": name })),
+        )
+        .await?;
     if response.machine_id != identity.machine_id || response.name.as_deref() != Some(name.as_str())
     {
         return Err(CliError::Auth(
