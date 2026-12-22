@@ -1302,7 +1302,7 @@ pub(all) struct SerializeChannelResult {
 pub fn serialize_channel_json(
   identity_json : String,
   metadata_json : String?,
-  created_by_json : String?,
+  created_by : String?,
   mode : String,
   visibility_scope_id : String,
   history_head_sequence : Double,
@@ -1358,13 +1358,9 @@ pub fn serialize_channel_json(
   }
   out["memberPresence"] = Json::object(presence)
   out["memberReadSequences"] = Json::object(Map([]))
-  match created_by_json {
-    Some(raw) =>
-      match parse_json_obj(raw) {
-        Some(cb) => out["createdBy"] = Json::object(cb)
-        None => ()
-      }
-    None => ()
+  match created_by {
+    Some(cb) if cb.length() > 0 => out["createdBy"] = Json::string(cb)
+    _ => ()
   }
   out["createdAt"] = Json::string(created_at_iso)
   out["updatedAt"] = Json::string(updated_at_iso)
