@@ -73,13 +73,6 @@ const LIVE_AUDIENCE_SELECT_COLS = `COALESCE((SELECT MAX(recipient_count) FROM re
   COALESCE((SELECT jsonb_agg(user_id ORDER BY user_id) FROM recipients), '[]'::jsonb) AS recipient_user_ids,
   COALESCE((SELECT jsonb_agg(owner_user_id ORDER BY owner_user_id) FROM owners), '[]'::jsonb) AS instance_owner_user_ids`;
 
-export function attachmentPresentationResidual(attachment: Record<string, unknown>): Record<string, unknown> | null {
-  const entries = ["durationMs", "width", "height", "transcodingStatus"]
-    .filter((key) => attachment[key] !== undefined)
-    .map((key) => [key, attachment[key]]);
-  return entries.length > 0 ? Object.fromEntries(entries) : null;
-}
-
 export async function readChannelHeadSequence(
   transaction: DatabaseTransaction, name: string, spaceId: string, channelId: string,
 ): Promise<number> {

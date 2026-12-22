@@ -301,16 +301,15 @@ pub fn prepare_document_comment_payload_json(
   payload_json : String,
   native_doc : Bool,
 ) -> String {
-  if !native_doc {
-    return payload_json
-  }
   match parse_json_obj(payload_json) {
     Some(m) => {
       let copy : Map[String, Json] = Map([])
       for k, v in m {
         copy[k] = v
       }
-      copy["anchorKind"] = jstr("document")
+      if native_doc {
+        copy["anchorKind"] = jstr("document")
+      }
       jobj(copy).stringify()
     }
     None => payload_json
