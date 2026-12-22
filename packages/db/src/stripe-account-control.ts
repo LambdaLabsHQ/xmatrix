@@ -357,4 +357,21 @@ export class PostgresStripeAccountRepository {
       if (!next) await projectStatus(tx, connectionId, new Date().toISOString(), { advance: false });
     });
   }
+
+  /** Releases an in-flight refresh lease after a transient upstream failure, preserving the existing grant for retry. */
+  async releaseRefresh(input: { spaceId: string; claim: StripeRefreshClaim }): Promise<void> {
+    const spaceId = text(input.spaceId, "spaceId"), { claim } = input;
+    if (!claim.lease || !UUID.test(claim.lease)) return;
+    const old = checkedGrant(claim.grant);
+    await this.database.transaction({ requestId: crypto.randomUUID(), operation: "stripe.accounts.refresh-release" }, async (tx) => {
+      await tx.query({
+        name: "stripe_account_refresh_release_v1",
+        text: `UPDATE data.app_stripe_account_grants
+          SET refresh_lease=NULL,refresh_started_at=NULL,updated_at=clock_timestamp()
+          WHERE connection_id=$1 AND account_id=$2 AND grant_generation=$3 AND credential_version=$4 AND refresh_lease=$5`,
+        values: [`${spaceId}:stripe`, old.accountId, old.generation, claim.version, claim.lease],
+        maxRows: 0,
+      });
+    });
+  }
 }

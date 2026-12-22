@@ -30,6 +30,8 @@ export interface AppleSeatGroupState {
   activeSeats: number;
   productId: string;
   periodEnd: string;
+  /** Monotonic high-water mark across all seats in the group so out-of-order single-seat receipts never get dropped as stale. */
+  maxSignedAt: string;
 }
 
 /** Immutable global purchase identity; this table does not grant entitlements. */
@@ -141,7 +143,7 @@ export class PostgresAppleBillingRepository {
   private async groupState(tx: DatabaseTransaction, environment: string, groupKey: string,
     userId: string): Promise<AppleSeatGroupState> {
     const rows = await tx.query<{ space_id: string; owner_user_id: string | null; holder_role: string | null; active_seats: string | number;
-      product_id: string | null; period_end: Date | string | null }>({ name: "apple_seat_group_state_v1",
+      product_id: string | null; period_end: Date | string | null; max_signed_at: Date | string | null }>({ name: "apple_seat_group_state_v2",
       text: `SELECT g.space_id,
           (SELECT m.user_id FROM control.user_space_memberships m WHERE m.space_id=g.space_id AND m.role='owner' LIMIT 1) AS owner_user_id,
           (SELECT m.role FROM control.user_space_memberships m WHERE m.space_id=g.space_id AND m.user_id=$3 LIMIT 1) AS holder_role,
@@ -149,13 +151,19 @@ export class PostgresAppleBillingRepository {
             AND s.active AND s.expires_at > clock_timestamp()) AS active_seats,
           (SELECT s.product_id FROM control.apple_assigned_seats s WHERE s.environment=g.environment AND s.group_key=g.group_key
             ORDER BY s.signed_at DESC LIMIT 1) AS product_id,
-          (SELECT max(s.expires_at) FROM control.apple_assigned_seats s WHERE s.environment=g.environment AND s.group_key=g.group_key) AS period_end
+          COALESCE(
+            (SELECT max(s.expires_at) FROM control.apple_assigned_seats s WHERE s.environment=g.environment AND s.group_key=g.group_key AND s.active),
+            (SELECT max(s.expires_at) FROM control.apple_assigned_seats s WHERE s.environment=g.environment AND s.group_key=g.group_key)
+          ) AS period_end,
+          (SELECT max(s.signed_at) FROM control.apple_assigned_seats s WHERE s.environment=g.environment AND s.group_key=g.group_key) AS max_signed_at
         FROM control.apple_seat_groups g WHERE g.environment=$1 AND g.group_key=$2`,
       values: [environment, groupKey, userId], maxRows: 1 });
     const row = rows[0];
-    if (!row?.owner_user_id || !row.product_id || !row.period_end) throw new BillingControlError(
+    if (!row?.owner_user_id || !row.product_id || !row.period_end || !row.max_signed_at) throw new BillingControlError(
       "apple_seat_space_unavailable", 409, "The Space for these App Store seats has no owner");
     return { groupKey, spaceId: row.space_id, ownerUserId: row.owner_user_id, holderRole: row.holder_role,
-      activeSeats: Number(row.active_seats), productId: row.product_id, periodEnd: new Date(row.period_end).toISOString() };
+      activeSeats: Number(row.active_seats), productId: row.product_id,
+      periodEnd: new Date(row.period_end).toISOString(),
+      maxSignedAt: new Date(row.max_signed_at).toISOString() };
   }
 }

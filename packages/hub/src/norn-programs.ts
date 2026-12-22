@@ -11,7 +11,7 @@ import { REQUESTER_INSTANCE_KEY } from "./connector-message-delivery";
 import { installProgramActionOutcome, type ProgramActionOutcome } from "./connectors/connector-commands";
 import { deliverNornAppRequest, withdrawNornAppRequests } from "./norn-actions";
 import { ensureAndWakeNornBranches } from "./norn-branches";
-import { agentHolder, appRequest, checkNornProgram, instanceHolder, nornActionAnswer, nornAsking, nornDelivery, nornEndBody, nornEndDelivery, nornHarnessQuestionPrompt, nornHarnessQuestionSource, nornOutcomeText, nornPageEnd, nornPersonBody,
+import { agentHolder, appRequest, checkNornProgram, formatNornReplyValue, instanceHolder, nornActionAnswer, nornAsking, nornDelivery, nornEndBody, nornEndDelivery, nornHarnessQuestionPrompt, nornHarnessQuestionSource, nornOutcomeText, nornPageEnd, nornPersonBody,
   nornPreparedReply, nornProgramsIn, nornQuestionSource, nornRequestCard, nornRequestResolution, nornStartLedger, nornStep, personHolder, referencedLibraryNames, selectReferencedLibraries, type NornMessageBlock, type NornPassResult, type NornQuestion,
   type NornRequestCard } from "./norn-host";
 import { parseNornCardPresentation, parseNornFormAnswers, type NornRequestFormQuestion, type NornRequestResolution } from "@xmatrix/protocol";
@@ -347,12 +347,20 @@ export async function reconcileNornPrograms(env: Env, channelId: string, postCom
   for (const owed of initialWork.eventDeliveries) {
     const scope = { requestId: `norn-event:${owed.eventId}:${owed.programId}`, channelId, programId: owed.programId, eventId: owed.eventId };
     const payload = parseNornEventDeliveryPayload(owed.payload);
-    if (!owed.running || !owed.authorityAllowed || !payload ||
-        !(await nornEventDeliveryAllowed(env, { spaceId: owed.spaceId, authorityUserId: owed.authorityUserId, grant: payload.grant }))) {
+    if (!owed.running || !owed.authorityAllowed || !payload) {
       await programs.settleEventDelivery(scope);
       continue;
     }
     try {
+      const allowed = await nornEventDeliveryAllowed(env, {
+        spaceId: owed.spaceId,
+        authorityUserId: owed.authorityUserId,
+        grant: payload.grant,
+      });
+      if (!allowed) {
+        await programs.settleEventDelivery(scope);
+        continue;
+      }
       const stepResult = await programs.deliverEvent(scope, nornStep(undefined, {
         id: owed.eventId, streams: payload.streams, what: payload.what,
         ...(payload.cloudEvent ? { cloudEvent: payload.cloudEvent } : {}),
@@ -615,9 +623,9 @@ export async function answerNornRequest(env: Env, input: { channelId: string; ru
     // Settle the Agent's live-document request card in place with structured AI attribution.
     if (held.deliveryMessageId) {
       const actorLabel = held.holder.startsWith("@") ? held.holder : `@${input.agentName}`;
-      const replyForCard: Reply = input.outcome === "answered"
+      const replyForCard: Reply = result.settledReply ?? (input.outcome === "answered"
         ? { tag: "Answered", value: { type: "string", value: input.text } }
-        : { tag: input.outcome === "refused" ? "Refused" : "Broke", reason: input.text };
+        : { tag: input.outcome === "refused" ? "Refused" : "Broke", reason: input.text });
       const resolution: NornRequestResolution = result.returnedTo
         ? { status: "given_back", actorKind: "agent", actorLabel, actorId: input.instanceId, text: input.text,
             delegatedBy: result.returnedTo }
@@ -890,14 +898,15 @@ export async function reopenNornRequest(env: Env, input: {
   if (!settled) return undefined;
   const previousReply = settled.reply as Reply | null | undefined;
   const previousText = previousReply?.tag === "Answered"
-    ? (previousReply.value.type === "string" ? previousReply.value.value : nornOutcomeText(settled.holder, previousReply))
+    ? formatNornReplyValue(previousReply.value)
     : undefined;
   const actorLabel = (await programs.personMention({ requestId: `${requestId}:actor`, userId: input.userId })) ?? settled.holder;
+  const revisedReply: Reply = { tag: "Answered", value: { type: "string", value: input.answer } };
   const baseResolution = nornRequestResolution({
     holder: actorLabel,
     actorKind: "person",
     actorId: input.userId,
-    reply: { tag: "Answered", value: { type: "string", value: input.answer } },
+    reply: revisedReply,
     source: settled.source,
     formAnswers: input.formAnswers,
   });
@@ -907,6 +916,15 @@ export async function reopenNornRequest(env: Env, input: {
     revised: true,
     ...(previousText ? { previousText } : {}),
   };
+  await programs.recordSettledRequestRevision({
+    requestId: `${requestId}:ledger`,
+    channelId: input.channelId,
+    programId: settled.programId,
+    ledgerRequestId: settled.ledgerRequestId,
+    reply: revisedReply,
+    revisedByUserId: input.userId,
+    revisedAt: new Date().toISOString(),
+  });
   await recordCommandResult(env, {
     channelId: input.channelId,
     spaceId: programs.spaceId,
@@ -1016,7 +1034,15 @@ export async function reclaimNornRequest(env: Env, input: { channelId: string; r
   if (!result || result.refusal) return result;
   if (delegated.delegate) await closeCard(env, { channelId: input.channelId, spaceId: programs.spaceId,
     messageId: delegated.delegate.cardMessageId,
-    userId: delegated.delegate.userId, text: "Taken back by the one who delegated it to you." });
+    userId: delegated.delegate.userId,
+    text: "Taken back by the one who delegated it to you.",
+    nornResolution: {
+      status: "revoked",
+      actorKind: "person",
+      actorLabel: "Delegator",
+      actorId: input.userId,
+      text: "Taken back by the one who delegated it to you.",
+    } });
   await syncStepBranches(env, programs.spaceId, delegated, result, [input.channelId]);
   return result;
 }

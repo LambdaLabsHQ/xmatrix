@@ -189,9 +189,10 @@ export function pageBriefingBody(raw: string): PageBriefingBody | null {
  * them the reader may still read.
  */
 function briefingFor(kept: { body: unknown; writtenAt: string }, from: readonly PageBriefingPage[],
-  readable: ReadonlySet<string>): PageBriefing | null {
+  readable: ReadonlySet<string>, requireCompleteAudience = false): PageBriefing | null {
   const body = record(kept.body);
   if (!Array.isArray(body.items) || !Array.isArray(body.notes) || !Array.isArray(body.calls)) return null;
+  if (requireCompleteAudience && from.some((page) => !readable.has(page.pageId))) return null;
   const only = <Part extends { pages: string[] }>(part: Part): Part => ({ ...part, pages: part.pages.filter((id) => readable.has(id)) });
   const briefing = body as unknown as PageBriefingBody;
   return { lead: briefing.lead, items: briefing.items.map(only), notes: briefing.notes.map(only), calls: briefing.calls.map(only),
@@ -208,13 +209,18 @@ function writtenFrom(source: unknown): PageBriefingPage[] {
 const sourceKey = (spans: ReadonlyArray<Pick<PageBriefingSpan, "pageId" | "fromRevision" | "revision">>) =>
   spans.map((span) => `${span.pageId}:${span.fromRevision}:${span.revision}`).sort().join("\n");
 
+const audienceKey = (readablePageIds: readonly string[]) =>
+  [...new Set(readablePageIds)].sort().join(",");
+
 /**
- * What a briefing is kept by: the stretches of revisions it is written from, and how long a stretch it tells.
- * The same changes told as a day and as a year are told differently, so each length is written on its own.
+ * What a briefing is kept by: the stretches of revisions it is written from, how long a stretch it tells,
+ * and the reader's accessible `<workspace>` page-ID audience so two readers with different restricted-page
+ * visibility never share synthesized prose or `<workspace>` context.
  */
 const briefingSourceHash = (stretch: { from: string; to: string },
-  spans: ReadonlyArray<Pick<PageBriefingSpan, "pageId" | "fromRevision" | "revision">>) =>
-  sha256Hex(`${Math.round((Date.parse(stretch.to) - Date.parse(stretch.from)) / 60_000)}m\n${sourceKey(spans)}`);
+  spans: ReadonlyArray<Pick<PageBriefingSpan, "pageId" | "fromRevision" | "revision">>,
+  readablePageIds: readonly string[]) =>
+  sha256Hex(`${Math.round((Date.parse(stretch.to) - Date.parse(stretch.from)) / 60_000)}m\n${audienceKey(readablePageIds)}\n${sourceKey(spans)}`);
 
 /** The wall clock a moment shows in a time zone, read as if it were UTC. */
 function wallClock(at: number, timeZone: string): number {
@@ -264,16 +270,22 @@ async function briefingOf(env: Env, input: PageBriefingAsked, asking: "reader" |
   const pages = summaryPages(env);
   const stretch = { spaceId: input.spaceId, from: input.from, to: input.to };
   const spansOf = (userId: string) => pages.briefingSpans({ requestId: crypto.randomUUID(), ...stretch, principal: { kind: "user", id: userId } });
-  const spans = await spansOf(input.userId);
+  const [spans, readerTree] = await Promise.all([
+    spansOf(input.userId),
+    pages.tree({ requestId: crypto.randomUUID(), spaceId: input.spaceId, principal: { kind: "user", id: input.userId } }),
+  ]);
   if (spans.length === 0) return { read: { state: "none" }, again: null };
   const listed: PageBriefingPage[] = spans.map(({ pageId, title, at }) => ({ pageId, title, at }));
-  const readable = new Set(spans.map((span) => span.pageId));
-  const kept = await pages.readBriefing({ requestId: crypto.randomUUID(), ...stretch, sourceHash: await briefingSourceHash(stretch, spans),
+  const readablePageIds = readerTree.pages.map((page) => page.pageId);
+  const restrictedReadablePageIds = readerTree.pages.filter((page) => page.effectivelyRestricted).map((page) => page.pageId);
+  const readable = new Set([...readablePageIds, ...spans.map((span) => span.pageId)]);
+  const readerHash = await briefingSourceHash(stretch, spans, restrictedReadablePageIds);
+  const kept = await pages.readBriefing({ requestId: crypto.randomUUID(), ...stretch, sourceHash: readerHash,
     readerUserId: input.userId });
-  const current = kept.briefing?.state === "done" ? briefingFor(kept.briefing, listed, readable) : null;
+  const current = kept.briefing?.state === "done" ? briefingFor(kept.briefing, listed, readable, true) : null;
   if (current) return { read: { state: "written", briefing: current }, again: null };
-  // What this reader was last told of the stretch: shown until it is written again from how the pages stand.
-  const last = kept.earlier ? briefingFor(kept.earlier, writtenFrom(kept.earlier.source), readable) : null;
+  // What this reader was last told of the stretch: shown only if every page it was written from is still readable.
+  const last = kept.earlier ? briefingFor(kept.earlier, writtenFrom(kept.earlier.source), readable, true) : null;
   const shown = (behind: "writing" | "waiting", bare: "writing" | "unwritten"): PageBriefingRead =>
     last ? { state: "written", briefing: last, behind } : { state: bare, pages: listed };
   const now = Date.now();
@@ -283,20 +295,26 @@ async function briefingOf(env: Env, input: PageBriefingAsked, asking: "reader" |
   const next = last && Date.parse(input.to) > now ? Date.parse(last.writtenAt) + briefingEveryMs(input) : 0;
   if (next > now) return { read: shown("waiting", "writing"), again: next };
   if (last && asking === "reader") return { read: shown("waiting", "writing"), again: now };
-  // A Machine is its owner's environment: the reader's own, or one whose owner may read the very same changes.
+  // A Machine is its owner's environment: the reader's own, or one whose owner can read every page in the reader's spans.
   let machine: TextTaskMachine | null = null;
   for await (const candidate of textTaskMachines(env, input.spaceId, "page-briefing")) {
-    if (candidate.ownerUserId === input.userId || sourceKey(await spansOf(candidate.ownerUserId)) === sourceKey(spans)) {
+    if (candidate.ownerUserId === input.userId) {
+      machine = candidate;
+      break;
+    }
+    const candidateSpanIds = new Set((await spansOf(candidate.ownerUserId)).map((span) => span.pageId));
+    if (spans.every((span) => candidateSpanIds.has(span.pageId))) {
       machine = candidate;
       break;
     }
   }
   if (!machine) return { read: shown("waiting", "unwritten"), again: now + BRIEFING_RETRY_AFTER_MS };
-  // The text is read as the Machine's owner, and the briefing is kept by what was read: a page may have moved since.
+  // Restrict `<workspace>` (`standing`) and `changes` strictly to the intersection of the
+  // Machine owner's access and the requester's readable pages so wider-access Machines never leak restricted context.
   const { changes, standing } = await pages.briefingChanges({ requestId: crypto.randomUUID(), ...stretch,
-    principal: { kind: "user", id: machine.ownerUserId } });
+    principal: { kind: "user", id: machine.ownerUserId }, allowedPageIds: readablePageIds });
   if (changes.length === 0) return { read: { state: "none" }, again: null };
-  const sourceHash = await briefingSourceHash(stretch, changes);
+  const sourceHash = await briefingSourceHash(stretch, changes, restrictedReadablePageIds);
   const { started } = await pages.startBriefing({ requestId: crypto.randomUUID(), ...stretch, sourceHash,
     source: changes.map((change) => ({ pageId: change.pageId, title: change.path.at(-1) ?? "", at: change.at })),
     staleAfterMs: BRIEFING_STALE_MS, retryAfterMs: BRIEFING_RETRY_AFTER_MS, readerUserId: input.userId });

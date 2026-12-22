@@ -366,6 +366,26 @@ export async function appleApp(api: AppStoreConnectApi, bundleId: string): Promi
   return apps[0]!;
 }
 
+/** Freezes a resolved App Store Connect app identity + preview for approval-time TOCTOU checks. */
+export function freezeAppleAppInput(
+  app: AppleResource,
+  input: Record<string, string>,
+  extraPreview: Record<string, string> = {},
+): Record<string, string> {
+  const bundleId = text(app.attributes.bundleId) || input.app!;
+  const appName = oneLine(text(app.attributes.name), 120) || input.app!;
+  return {
+    ...input,
+    frozenAppId: app.id,
+    frozenBundleId: bundleId,
+    preview: JSON.stringify({
+      app: `${appName} (${bundleId})`,
+      appleAppId: app.id,
+      ...extraPreview,
+    }),
+  };
+}
+
 /** Check: the key signs a token Apple accepts. No app is needed yet. */
 export async function verifyAppStoreConnect(credentials: Credentials): Promise<void> {
   const response = await requestAppleOperation(appStoreConnect(credentials), "apps_getCollection", { query: { "fields[apps]": ["bundleId"], limit: 1 } });
