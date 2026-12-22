@@ -17,7 +17,7 @@ import { formatRelativeAge } from "@/components/dashboard/time-display";
 import { InlineRowPreview } from "@/components/dashboard/inline-row-preview";
 import { Button } from "@/components/ui/button";
 import { ErrorSlip } from "@/components/ui/error-notice";
-import { LiquidGlassCard, LiquidGlassPill } from "@/components/ui/material-surfaces";
+import { LiquidGlassCard, PaperPopover } from "@/components/ui/material-surfaces";
 import { Switch } from "@/components/ui/switch";
 import { statusInkClass } from "@/components/ui/status-tone";
 import { cn } from "@/lib/utils";
@@ -78,10 +78,10 @@ export function PageChangeMark({ top, away, label, testId, children }: {
       <div style={{ height: Math.max(0, top) }} />
       <div className="page-change-mark sticky top-3 bottom-[52px] flex flex-col items-center gap-[2px]" data-away={away ?? undefined}>
         {away === "above" && <Chevron className="page-change-way size-3 text-foreground" aria-hidden="true" strokeWidth={2.5} />}
-        <LiquidGlassPill role="toolbar" aria-label={label}
+        <PaperPopover role="toolbar" aria-label={label}
           className="pointer-events-auto flex w-10 flex-col items-center gap-1 rounded-full p-1">
           {children}
-        </LiquidGlassPill>
+        </PaperPopover>
         {away === "below" && <Chevron className="page-change-way size-3 text-foreground" aria-hidden="true" strokeWidth={2.5} />}
       </div>
     </div>
