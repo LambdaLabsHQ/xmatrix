@@ -1,17 +1,64 @@
 "use client";
 
 import { useEffect, useState, type ReactNode } from "react";
-import { Download } from "lucide-react";
+import { ArrowRight, Download } from "lucide-react";
 import Image from "@/web/image";
+import Link from "@/web/link";
 import { WoodPanel } from "@/components/ui/material-surfaces";
 import { APP_STORE_URL, GOOGLE_PLAY_URL } from "@/lib/app-stores";
+import { useOptionalAuthUserId } from "@/lib/auth-context";
 import { detectIntelMac } from "@/lib/desktop/updater-recovery";
+import { withCurrentSignupSource } from "@/lib/signup-source";
 import { type SiteLocale } from "@/lib/site-locales";
 import { sitePagesCopy, type DownloadPageCopy } from "@/lib/site-pages-copy";
 import { appHref } from "@/lib/site-url";
 
 export type Channel = "stable" | "dev";
 export type Platform = "macOS" | "Windows" | "Android" | "iOS" | "Linux" | "unknown";
+
+/** Whether a download link serves a desktop installer that will connect this computer after install. */
+export function isDesktopInstallerHref(href?: string | null): boolean {
+  return Boolean(href?.startsWith("/api/desktop/releases/"));
+}
+
+/**
+ * Quiet next-step link shown once a desktop installer download has started,
+ * letting a signed-out visitor sign in while downloading so the Desktop app
+ * can reuse the browser session immediately on first launch.
+ */
+export function PostDownloadSignInLink({
+  prompt,
+  buttonLabel,
+  surface = "paper",
+  align = "start",
+}: {
+  prompt: string;
+  buttonLabel: string;
+  surface?: "paper" | "wood";
+  align?: "start" | "center";
+}) {
+  const href = withCurrentSignupSource(appHref("/login"));
+  const promptTone = surface === "wood" ? "text-[#f7efe4]/90" : "text-[#4e4c47]";
+  const buttonTone = surface === "wood"
+    ? "bg-white/14 text-[#f7efe4] shadow-[inset_0_0_0_1px_oklch(0.95_0.02_75/0.32)] hover:bg-white/22"
+    : "bg-white/90 text-[#171714] shadow-[inset_0_0_0_1px_oklch(0.255_0.025_58/0.18)] hover:bg-white hover:shadow-[inset_0_0_0_1px_oklch(0.255_0.025_58/0.3)]";
+  const layout = align === "center"
+    ? "flex flex-col items-center gap-2 text-center sm:flex-row sm:justify-center sm:gap-3"
+    : "flex flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:gap-3";
+  return (
+    <div data-testid="post-download-sign-in" className={layout}>
+      <p className={`text-sm leading-6 ${promptTone}`}>{prompt}</p>
+      <Link
+        href={href}
+        data-testid="post-download-sign-in-button"
+        className={`inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-full px-4 text-sm font-[600] whitespace-nowrap transition-[background-color,box-shadow] duration-120 ease-in-out ${buttonTone}`}
+      >
+        <span>{buttonLabel}</span>
+        <ArrowRight className="size-3.5 shrink-0" aria-hidden />
+      </Link>
+    </div>
+  );
+}
 
 export function detectPlatform(): Platform {
   const { userAgent, platform, maxTouchPoints } = navigator;
@@ -84,13 +131,25 @@ export function DownloadRecommendation({
   channel = "stable",
   channelSwitch,
   locale = "en",
+  downloadStarted: controlledDownloadStarted,
+  onDesktopDownloadStart,
 }: {
   channel?: Channel;
   channelSwitch?: ReactNode;
   locale?: SiteLocale;
+  downloadStarted?: boolean;
+  onDesktopDownloadStart?: () => void;
 }) {
   const copy = sitePagesCopy[locale].download;
   const { platform, download, otherMac } = useDeviceDownload(copy, channel);
+  const [localDownloadStarted, setLocalDownloadStarted] = useState(false);
+  const signedInUserId = useOptionalAuthUserId();
+  const downloadStarted = controlledDownloadStarted ?? localDownloadStarted;
+  const markDesktopDownload = (href?: string | null) => {
+    if (!isDesktopInstallerHref(href)) return;
+    setLocalDownloadStarted(true);
+    onDesktopDownloadStart?.();
+  };
 
   return (
     <div className="mx-auto flex max-w-2xl flex-col items-center text-center" data-testid="download-recommendation">
@@ -99,17 +158,32 @@ export function DownloadRecommendation({
         {platform === "unknown" || download ? copy.getXMatrix : copy.useOnWeb}
       </h1>
       <div className="relative mt-9 flex w-full flex-col items-center gap-y-1 sm:w-auto">
-        <WoodPanel as="a" href={download?.href ?? webApp(channel)} className="site-wood-pill inline-flex h-12 w-full items-center justify-center gap-2 px-7 text-sm sm:w-auto">
+        <WoodPanel
+          as="a"
+          href={download?.href ?? webApp(channel)}
+          onClick={() => markDesktopDownload(download?.href)}
+          className="site-wood-pill inline-flex h-12 w-full items-center justify-center gap-2 px-7 text-sm sm:w-auto"
+        >
           {download && <Download className="size-4" />}
           {download ? download.label : copy.openWebApp}
         </WoodPanel>
         {/* Beside the button on desktop, without moving it off the page's centre line. */}
         {channelSwitch && <div className="sm:absolute sm:left-full sm:top-1/2 sm:ml-4 sm:-translate-y-1/2">{channelSwitch}</div>}
       </div>
+      {downloadStarted && !signedInUserId && (
+        <div className="mt-4 w-full sm:w-auto">
+          <PostDownloadSignInLink
+            prompt={copy.signInToConnectComputer}
+            buttonLabel={copy.signInToXMatrix}
+            surface="paper"
+            align="center"
+          />
+        </div>
+      )}
       {/* One line under the action: what this build is for, and the other Mac build when there is one. */}
       <p className="mt-5 max-w-md text-sm leading-6 text-muted-foreground">
         {otherMac && download ? download.detail.replace(/[.。]$/, "") : download ? download.detail : platform === "unknown" ? copy.chooseBelow : copy.noNative(platform)}
-        {otherMac && <> · <a href={otherMac.href} className={DOWNLOAD_QUIET_LINK_CLASS}>{copy.otherMac(otherMac.name)}</a></>}
+        {otherMac && <> · <a href={otherMac.href} onClick={() => markDesktopDownload(otherMac.href)} className={DOWNLOAD_QUIET_LINK_CLASS}>{copy.otherMac(otherMac.name)}</a></>}
       </p>
     </div>
   );
