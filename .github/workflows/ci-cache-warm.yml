@@ -44,6 +44,7 @@ jobs:
       node: ${{ steps.select.outputs.node }}
       web: ${{ steps.select.outputs.web }}
       rust: ${{ steps.select.outputs.rust }}
+      hub_typecheck: ${{ steps.select.outputs.hub_typecheck }}
       hub_packages: ${{ steps.select.outputs.hub_packages }}
       hub_files: ${{ steps.select.outputs.hub_files }}
       hub_matrix: ${{ steps.select.outputs.hub_matrix }}
@@ -65,23 +66,23 @@ jobs:
           HEAD_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          ALL_HUB_MATRIX='[{"partition":"hub-packages","save_turbo":"true","save_pg_seed":"false"},{"partition":"hub-files","save_turbo":"false","save_pg_seed":"true"}]'
+          ALL_HUB_MATRIX='[{"partition":"hub-typecheck","postgres":"false","save_turbo":"true","save_pg_seed":"false","save_hub_typecheck_cache":"true"},{"partition":"hub-packages","postgres":"true","save_turbo":"false","save_pg_seed":"false","save_hub_typecheck_cache":"false"},{"partition":"hub-files","postgres":"true","save_turbo":"false","save_pg_seed":"true","save_hub_typecheck_cache":"false"}]'
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             if [ "$DISPATCH_TARGET" = "node" ]; then
-              printf 'node=true\nweb=false\nrust=false\nhub_packages=false\nhub_files=false\nhub_matrix=[]\n' >> "$GITHUB_OUTPUT"
+              printf 'node=true\nweb=false\nrust=false\nhub_typecheck=false\nhub_packages=false\nhub_files=false\nhub_matrix=[]\n' >> "$GITHUB_OUTPUT"
             elif [ "$DISPATCH_TARGET" = "web" ]; then
-              printf 'node=false\nweb=true\nrust=false\nhub_packages=false\nhub_files=false\nhub_matrix=[]\n' >> "$GITHUB_OUTPUT"
+              printf 'node=false\nweb=true\nrust=false\nhub_typecheck=false\nhub_packages=false\nhub_files=false\nhub_matrix=[]\n' >> "$GITHUB_OUTPUT"
             elif [ "$DISPATCH_TARGET" = "rust" ]; then
-              printf 'node=false\nweb=false\nrust=true\nhub_packages=false\nhub_files=false\nhub_matrix=[]\n' >> "$GITHUB_OUTPUT"
+              printf 'node=false\nweb=false\nrust=true\nhub_typecheck=false\nhub_packages=false\nhub_files=false\nhub_matrix=[]\n' >> "$GITHUB_OUTPUT"
             elif [ "$DISPATCH_TARGET" = "hub" ]; then
-              printf 'node=false\nweb=false\nrust=false\nhub_packages=true\nhub_files=true\nhub_matrix=%s\n' "$ALL_HUB_MATRIX" >> "$GITHUB_OUTPUT"
+              printf 'node=false\nweb=false\nrust=false\nhub_typecheck=true\nhub_packages=true\nhub_files=true\nhub_matrix=%s\n' "$ALL_HUB_MATRIX" >> "$GITHUB_OUTPUT"
             else
-              printf 'node=true\nweb=true\nrust=true\nhub_packages=true\nhub_files=true\nhub_matrix=%s\n' "$ALL_HUB_MATRIX" >> "$GITHUB_OUTPUT"
+              printf 'node=true\nweb=true\nrust=true\nhub_typecheck=true\nhub_packages=true\nhub_files=true\nhub_matrix=%s\n' "$ALL_HUB_MATRIX" >> "$GITHUB_OUTPUT"
             fi
             exit 0
           fi
           if [ -z "$BEFORE_SHA" ] || [ "$BEFORE_SHA" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
-            printf 'node=true\nweb=true\nrust=true\nhub_packages=true\nhub_files=true\nhub_matrix=%s\n' "$ALL_HUB_MATRIX" >> "$GITHUB_OUTPUT"
+            printf 'node=true\nweb=true\nrust=true\nhub_typecheck=true\nhub_packages=true\nhub_files=true\nhub_matrix=%s\n' "$ALL_HUB_MATRIX" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           git diff --name-only -z "$BEFORE_SHA" "$HEAD_SHA" | node scripts/ci-cache-warm.mjs >> "$GITHUB_OUTPUT"
@@ -284,13 +285,14 @@ jobs:
           cache-hit: ${{ steps.kache-cache.outputs.cache-hit }}
           cache-matched-key: ${{ steps.kache-cache.outputs.cache-matched-key }}
 
-  # Keeps `beta`'s `turbo-Linux-hub-*`, `pg17-seeded-*`, and
-  # `test-pass-cache-Linux-hub-{packages,files}-*` warm via the exact same
-  # composite actions `ci.yml` uses. Only `hub-packages` saves `turbo-Linux-hub-*`
-  # and only `hub-files` saves `pg17-seeded-*` so sibling warm jobs never collide.
+  # Keeps `beta`'s `turbo-Linux-hub-*`, `hub-typecheck-cache-*`, `pg17-seeded-*`,
+  # and `test-pass-cache-Linux-hub-{packages,files}-*` warm via the exact same
+  # composite actions `ci.yml` uses. Only `hub-typecheck` saves `turbo-Linux-hub-*`
+  # and `hub-typecheck-cache-*`, and only `hub-files` saves `pg17-seeded-*`, so
+  # sibling warm jobs never collide.
   warm-hub:
     needs: detect
-    if: vars.XMATRIX_RUNNER_FLEET != 'self-hosted' && (needs.detect.outputs.hub_packages == 'true' || needs.detect.outputs.hub_files == 'true')
+    if: vars.XMATRIX_RUNNER_FLEET != 'self-hosted' && (needs.detect.outputs.hub_typecheck == 'true' || needs.detect.outputs.hub_packages == 'true' || needs.detect.outputs.hub_files == 'true')
     strategy:
       fail-fast: false
       matrix:
@@ -313,27 +315,31 @@ jobs:
         uses: ./.github/actions/hub-caches-restore
         with:
           partition: ${{ matrix.partition }}
-          postgres: "true"
+          postgres: ${{ matrix.postgres }}
           prepare-turbo: ${{ matrix.save_turbo }}
-          restore-test-pass-cache: "true"
+          restore-test-pass-cache: ${{ matrix.postgres }}
+          restore-hub-typecheck-cache: ${{ matrix.save_hub_typecheck_cache }}
       - name: Build isolated PostgreSQL 17 test tools
+        if: matrix.postgres == 'true'
         timeout-minutes: 15
         run: bash scripts/setup-test-postgres.sh
       - name: Warm Hub ${{ matrix.partition }} caches
         env:
           XMATRIX_HUB_TEST_CONCURRENCY: ${{ matrix.partition == 'hub-files' && '6' || '' }}
           XMATRIX_HUB_TEST_HOST_SLOTS: ${{ matrix.partition == 'hub-files' && 'off' || '' }}
-          XMATRIX_TEST_POSTGRES_SEEDED_DIR: ~/.cache/xmatrix-test-postgres-seeded
+          XMATRIX_TEST_POSTGRES_SEEDED_DIR: ${{ matrix.postgres == 'true' && '~/.cache/xmatrix-test-postgres-seeded' || '' }}
           XMATRIX_TEST_POSTGRES_SAVE_SEED: ${{ matrix.save_pg_seed == 'true' && steps.hub-caches.outputs.pg-seed-cache-hit != 'true' && '1' || '' }}
-          XMATRIX_TEST_CONTENT_CACHE_DIR: ~/.cache/xmatrix/test-pass-cache
+          XMATRIX_TEST_CONTENT_CACHE_DIR: ${{ matrix.postgres == 'true' && '~/.cache/xmatrix/test-pass-cache' || '' }}
           XMATRIX_TEST_CONTENT_CACHE_MODE: read-write
+          XMATRIX_HUB_TYPECHECK_CACHE_DIR: ${{ matrix.save_hub_typecheck_cache == 'true' && '~/.cache/xmatrix/hub-typecheck' || '' }}
+          XMATRIX_HUB_TYPECHECK_CACHE_MODE: read-write
         run: node scripts/ci.mjs ${{ matrix.partition }}
       - name: Save hosted Hub checks caches
         if: success()
         uses: ./.github/actions/hub-caches-save
         with:
           partition: ${{ matrix.partition }}
-          save-test-pass-cache: "true"
+          save-test-pass-cache: ${{ matrix.postgres }}
           test-pass-cache-hit: ${{ steps.hub-caches.outputs.test-pass-cache-hit }}
           save-pg-seed: ${{ matrix.save_pg_seed }}
           pg-seed-cache-hit: ${{ steps.hub-caches.outputs.pg-seed-cache-hit }}
@@ -341,3 +347,7 @@ jobs:
           turbo-cache-hit: ${{ steps.hub-caches.outputs.turbo-cache-hit }}
           turbo-fingerprint: ${{ steps.hub-caches.outputs.turbo-fingerprint }}
           turbo-matched-key: ${{ steps.hub-caches.outputs.turbo-matched-key }}
+          save-hub-typecheck-cache: ${{ matrix.save_hub_typecheck_cache }}
+          hub-typecheck-cache-hit: ${{ steps.hub-caches.outputs.hub-typecheck-cache-hit }}
+          hub-typecheck-matched-key: ${{ steps.hub-caches.outputs.hub-typecheck-matched-key }}
+          hub-typecheck-fingerprint: ${{ steps.hub-caches.outputs.hub-typecheck-fingerprint }}

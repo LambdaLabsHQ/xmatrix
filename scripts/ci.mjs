@@ -180,19 +180,12 @@ const hubRenderConfig = {
   command: process.execPath,
   args: ["scripts/deploy-config.mjs", "render", "ci", "hub"],
 };
-const hubTypecheck = {
-  label: "Typecheck hub",
-  command: pnpm,
-  args: ["--filter", "@xmatrix/hub", "typecheck:ci"],
+const hubTypecheckAndWritePorts = {
+  label: "Typecheck hub and check Hub/DB single-writer capability ports",
+  command: process.execPath,
+  args: ["scripts/check-hub-db-write-ports.mjs", "--typecheck"],
   parallelGroup: "hub-checks",
   parallelLane: "typecheck",
-};
-const hubWritePorts = {
-  label: "Check Hub/DB single-writer capability ports",
-  command: pnpm,
-  args: ["run", "check:hub-db-write-ports"],
-  parallelGroup: "hub-checks",
-  parallelLane: "write-ports",
 };
 const hubBundle = {
   label: "Bundle hub for deploy",
@@ -690,8 +683,7 @@ const partitions = {
   hub: [
     hubWorkspaceBuild,
     hubRenderConfig,
-    hubTypecheck,
-    hubWritePorts,
+    hubTypecheckAndWritePorts,
     hubTest,
     hubBundle,
   ],
@@ -702,8 +694,7 @@ const partitions = {
   "hub-static": [
     hubWorkspaceBuild,
     hubRenderConfig,
-    hubTypecheck,
-    hubWritePorts,
+    hubTypecheckAndWritePorts,
     {
       ...hubTest,
       label: "Test PostgreSQL workspace packages",
@@ -714,8 +705,7 @@ const partitions = {
   "hub-typecheck": [
     hubWorkspaceBuild,
     hubRenderConfig,
-    hubTypecheck,
-    hubWritePorts,
+    hubTypecheckAndWritePorts,
     hubBundle,
   ],
   "hub-packages": [

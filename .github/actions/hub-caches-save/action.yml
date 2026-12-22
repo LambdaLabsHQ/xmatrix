@@ -43,6 +43,22 @@ inputs:
     description: Exact-SHA Hub timing history cache hit flag
     required: false
     default: ""
+  save-hub-typecheck-cache:
+    description: Save the incremental Hub TypeScript buildinfo cache
+    required: false
+    default: "false"
+  hub-typecheck-cache-hit:
+    description: Exact-SHA Hub typecheck cache hit flag
+    required: false
+    default: ""
+  hub-typecheck-matched-key:
+    description: Matched Hub typecheck cache key
+    required: false
+    default: ""
+  hub-typecheck-fingerprint:
+    description: Pre-run Hub typecheck cache fingerprint
+    required: false
+    default: ""
 runs:
   using: composite
   steps:
@@ -75,3 +91,14 @@ runs:
       with:
         key: hub-timing-history-${{ runner.os }}-${{ github.sha }}
         path: artifacts/test-telemetry/hub-timing-history.json
+    - name: Detect updated Hub typecheck cache
+      id: hub-typecheck-dirty
+      if: runner.environment == 'github-hosted' && inputs.save-hub-typecheck-cache == 'true' && inputs.hub-typecheck-cache-hit != 'true'
+      shell: bash
+      run: node scripts/check-hub-db-write-ports.mjs --check-dirty --dir "$HOME/.cache/xmatrix/hub-typecheck" --before "${{ inputs.hub-typecheck-fingerprint }}" --github-output
+    - name: Save Hub typecheck incremental cache
+      if: runner.environment == 'github-hosted' && inputs.save-hub-typecheck-cache == 'true' && inputs.hub-typecheck-cache-hit != 'true' && steps.hub-typecheck-dirty.outputs.fingerprint != 'empty' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || inputs.hub-typecheck-fingerprint == '' || steps.hub-typecheck-dirty.outputs.dirty == 'true' || !startsWith(inputs.hub-typecheck-matched-key, format('hub-typecheck-cache-{0}-{1}-', runner.os, hashFiles('tsconfig.base.json', 'packages/hub/tsconfig.json', 'packages/hub/package.json', 'pnpm-lock.yaml', 'scripts/check-hub-db-write-ports.mjs'))))
+      uses: actions/cache/save@v6
+      with:
+        path: ~/.cache/xmatrix/hub-typecheck
+        key: hub-typecheck-cache-${{ runner.os }}-${{ hashFiles('tsconfig.base.json', 'packages/hub/tsconfig.json', 'packages/hub/package.json', 'pnpm-lock.yaml', 'scripts/check-hub-db-write-ports.mjs') }}-${{ github.sha }}
