@@ -1,0 +1,197 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "xmatrix/scripts_mbt/ci_and_gates_core"
+
+// Values
+pub fn ci_build_stage_plan_json(String) -> String
+
+pub fn ci_extract_ring_links_name_json(String) -> String
+
+pub fn compile_ifc_dsl_json(String) -> String
+
+pub fn dual_compute_moonbit_mask(String, FixedArray[Int32]) -> FixedArray[Int32]
+
+pub fn dual_compute_superimposed_json(String, String) -> String
+
+pub fn dual_decode_source_map_triples(String, FixedArray[Int32], Bool, Int32) -> FixedArray[Int32]
+
+pub fn dual_evaluate_ratchet_json(String, String, String, Bool, String) -> String
+
+pub fn dual_format_markdown_report(String) -> String
+
+pub fn dual_is_byte_preserving_strip_types(String, Int32, String) -> Bool
+
+pub fn dual_parse_cli_args_json(FixedArray[String], FixedArray[String], FixedArray[String]) -> String
+
+pub fn dual_project_direct_coverage_json(FixedArray[Int32], String) -> String
+
+pub fn dual_project_source_mapped_json(String, FixedArray[Int32], Bool, Int32, FixedArray[Int32], String) -> String
+
+pub fn fmut_classify_mutation_proof_json(String, Bool, String) -> String
+
+pub fn fmut_compute_module_closure(String, String, String) -> FixedArray[String]
+
+pub fn fmut_generate_mutants_json(String, String) -> String
+
+pub fn fmut_has_witness_assertion_failure(Int32, String) -> Bool
+
+pub fn fmut_is_prover_tool_error(String, String) -> Bool
+
+pub fn fmut_parse_cli_args_json(FixedArray[String], Int32) -> String
+
+pub fn fmut_select_stratified_mutants_json(String, Int32) -> String
+
+pub fn formal_analyze_contract_completeness_json(String, String) -> String
+
+pub fn formal_build_vacuity_queries_json(String) -> String
+
+pub fn formal_count_executable_sloc(String) -> Int32
+
+pub fn formal_evaluate_ratchet_json(String, String, Bool, Bool) -> String
+
+pub fn formal_format_human_report(String) -> String
+
+pub fn formal_is_vendored_third_party_path(String) -> Bool
+
+pub fn formal_parse_moon_coverage_summary_json(String) -> String
+
+pub fn formal_parse_package_json(String) -> String
+
+pub fn formal_parse_z3_vacuity_output_json(FixedArray[String], String, Int32, FixedArray[String]) -> String
+
+pub fn hm_build_clean_sandbox_env_json(String, String, String, Bool) -> String
+
+pub fn hm_build_plan_json(String) -> String
+
+pub fn hm_detect_changed_presets_json(String, String) -> String
+
+pub fn hm_parse_cli_args_json(FixedArray[String]) -> String
+
+pub fn hm_render_matrix_markdown(String) -> String
+
+pub fn hm_shard_list_json(FixedArray[String], Int32) -> String
+
+pub fn hwp_evaluate_access_events_json(String) -> String
+
+pub fn hwp_evaluate_cache_meta_json(String, Bool, Bool, String, Int32, String, String, String, String) -> String
+
+pub fn hwp_get_write_port_policies_json() -> String
+
+pub fn hwp_resolve_cache_dir_json(String, String) -> String
+
+pub fn hwp_resolve_cache_mode_json(String) -> String
+
+pub fn pgr_build_curl_api_args_json(String, String, Int32, String, Bool, String) -> String
+
+pub fn pgr_find_missing_assets(FixedArray[String], FixedArray[String]) -> FixedArray[String]
+
+pub fn pgr_is_already_exists_422(Int32, String) -> Bool
+
+pub fn pgr_is_update_manifest_asset(String) -> Bool
+
+pub fn pgr_normalize_asset_path(String, Bool) -> String
+
+pub fn pgr_parse_curl_status_response_json(String) -> String
+
+pub fn pgr_parse_env_config_json(String, Bool, Bool) -> String
+
+pub fn pgr_should_retry_error(Bool, String, String, Bool, String) -> Bool
+
+pub fn pgr_should_retry_status(Int32) -> Bool
+
+pub fn r2_build_checksums_text(String) -> String
+
+pub fn r2_content_type(String) -> String
+
+pub fn r2_format_download_failure(String, String, String, String, String) -> String
+
+pub fn r2_is_missing_object_output(String, String) -> Bool
+
+pub fn r2_normalize_prefix_json(String) -> String
+
+pub fn r2_normalize_relative_object_name_json(String) -> String
+
+pub fn r2_parse_cli_args_json(FixedArray[String]) -> String
+
+pub fn r2_redact_release_evidence(String) -> String
+
+pub fn r2_release_channel_of(String) -> String
+
+pub fn r2_release_part_prefix_json(String, String, String, String) -> String
+
+pub fn r2_resolve_s3_config_json(String, String, String) -> String
+
+pub fn r2_upload_timeout_ms(Double) -> Double
+
+pub fn r2_validate_channel_publish_json(String, String, String, String, Bool, String) -> String
+
+pub fn r2_validate_manifest_json(String, String, String) -> String
+
+pub fn release_train_bump_version_json(String, String) -> String
+
+pub fn release_train_codeql_analyses_json(FixedArray[String], String) -> String
+
+pub fn release_train_codeql_languages_json(FixedArray[String], String) -> String
+
+pub fn release_train_inflight_ref_json(String, String, FixedArray[String], String) -> String
+
+pub fn release_train_intent_ref_json(String, FixedArray[String], String) -> String
+
+pub fn release_train_next_beta_version(FixedArray[String], String) -> String
+
+pub fn release_train_normalize_ios_release_type_json(String, FixedArray[String]) -> String
+
+pub fn release_train_normalize_scope_json(String, String) -> String
+
+pub fn release_train_parse_intent_ref_json(String, String) -> String
+
+pub fn release_train_parse_tag_annotation_json(String, String, String) -> String
+
+pub fn release_train_reconcile_json(String) -> String
+
+pub fn release_train_ship_hub_alone_json(String) -> String
+
+pub fn release_train_stable_baseline(FixedArray[String]) -> String
+
+pub fn release_train_stable_version_json(FixedArray[String], String, String) -> String
+
+pub fn release_train_stable_wave_tags_json(FixedArray[String], String) -> String
+
+pub fn release_train_stable_wave_target_json(FixedArray[String], String, String, FixedArray[String], String) -> String
+
+pub fn sbd_build_receipt_json(String) -> String
+
+pub fn sbd_format_release_notes(String, String, String, String, String, String) -> String
+
+pub fn sbd_format_step_summary(String, String, String, String) -> String
+
+pub fn sbd_is_claim_race_error(String) -> Bool
+
+pub fn sbd_is_valid_sentry_dsn(String) -> Bool
+
+pub fn sbd_parse_server_beta_scope_json(String) -> String
+
+pub fn sbd_required_ledger_jobs_json(String, String) -> String
+
+pub fn sbd_server_beta_tag_message_json(String, String, String, String, String) -> String
+
+pub fn uifc_check_is_static_write_method(String) -> Bool
+
+pub fn uifc_check_is_write_cap_fn(String) -> Bool
+
+pub fn uifc_classify_write_cap_method(String, Bool, Bool, Bool, Bool) -> String
+
+pub fn uifc_evaluate_editor_hub_boundaries_json(String) -> String
+
+pub fn uifc_evaluate_purity_json(String) -> String
+
+pub fn uifc_select_web_program_files(String) -> FixedArray[String]
+
+pub fn uifc_solve_ifc_dataflow_json(String) -> String
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits
