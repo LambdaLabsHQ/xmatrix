@@ -54,8 +54,6 @@ test("codec.ts combinator kit properties (seeded PBT)", () => {
   assert.equal(codec.posInt(0), undefined);
   assert.equal(codec.posInt(1), 1);
   assert.equal(codec.anyStr(10)(""), "");
-  assert.equal(codec.nullableId()(null), null);
-  assert.equal(codec.nullableId()("  x  "), "x");
   assert.equal(codec.lit("ok")("ok"), "ok");
   assert.equal(codec.lit("ok")("no"), undefined);
   assert.deepEqual(codec.filterArr(codec.posInt)([1, -1, "a", 2]), [1, 2]);

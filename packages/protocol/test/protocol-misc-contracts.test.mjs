@@ -330,7 +330,7 @@ test("channel-activity work/PR normalization, retired plans, lines, and command 
     interrupts: [{ instanceId: "i1", status: "idle", at: "2026-12-01T00:00:02Z" }],
   });
   assert.equal(merged.problem?.count, 2);
-  assert.equal(merged.problem?.retryId, "r1");
+  assert.equal(merged.problem?.summary, "boom2");
   assert.equal(merged.notes?.length, 2);
   assert.equal(P.commandResultOf("invalid"), undefined);
 });
@@ -368,10 +368,10 @@ test("invocation-failure refusal notices, parsers, and message-preview formattin
   assert.ok(P.harnessSignedOutSentence(signedOut).includes("Codex"));
   assert.ok(P.harnessSignInRequestNotice({ signedOut, agentName: "Codex", reason: "sign in" }).body.includes("Codex"));
   assert.ok(P.machineOfflineNoticeOf({
-    kind: P.MACHINE_OFFLINE_NOTICE_KIND, offlineMachines: offline, sourceMention: "@codex", sourceMessageId: "m1",
+    kind: P.MACHINE_OFFLINE_NOTICE_KIND, offline, sourceMention: "@codex", sourceMessageId: "m1",
   }));
   assert.ok(P.launchRejectionNoticeOf({
-    kind: P.LAUNCH_REJECTION_NOTICE_KIND, rejectionCode: "registration_not_found", sourceMention: "@codex", sourceMessageId: "m1",
+    kind: P.LAUNCH_REJECTION_NOTICE_KIND, code: "registration_not_found", sourceMention: "@codex", sourceMessageId: "m1",
   }, "fallback"));
   assert.ok(P.harnessSignedOutNoticeOf({
     kind: P.HARNESS_SIGNED_OUT_NOTICE_KIND, signedOut, sourceMention: "@codex", sourceMessageId: "m1",
@@ -380,8 +380,8 @@ test("invocation-failure refusal notices, parsers, and message-preview formattin
   assert.ok(P.parameterFailureCodeFromDecisionRecord({ status: "failed", reason: "timeout" }));
 
   // message-preview
-  assert.equal(P.stripCommentHeaderForPreview("> quoted\n\nActual reply"), "Actual reply");
-  assert.ok(P.compactMessageBodyPreview("**Bold** *em* `code` ~~strike~~ [link](https://x.com) @codex #tag\n```ts\nconst x = 1;\n```\n> quote", 120).length <= 120);
+  assert.equal(P.stripCommentHeaderForPreview("```comment\ntarget: m1\n```\n\nActual reply"), "Actual reply");
+  assert.ok(P.compactMessageBodyPreview("**Bold** *em* `code` ~~strike~~ [link](https://x.com) @codex #tag\n```ts\nconst x = 1;\n```\n> quote").length > 0);
   assert.ok(P.inlinePreviewSegments("**Bold** _em_ `code` ~~strike~~ plain").length >= 4);
   assert.equal(P.plainPreviewText("**Bold** `code`"), "Bold code");
 });

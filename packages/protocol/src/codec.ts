@@ -91,9 +91,6 @@ export const trimmedStr = (maxLen?: number, pattern?: RegExp): Decoder<string> =
 
 export const anyStr = (maxLen?: number): Decoder<string> => str(maxLen, { allowEmpty: true });
 
-export const nullableId = (maxLen = 300): Decoder<string | null> => (value: unknown) =>
-  value === null ? null : trimmedStr(maxLen)(value);
-
 export const nonNegInt: Decoder<number> = (value: unknown) =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 

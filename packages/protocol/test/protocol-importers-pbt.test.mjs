@@ -126,33 +126,34 @@ test("notion-api-markdown covers every Notion block type and rich-text annotatio
   for (const expected of ["# Main Title", "**bold**", "`code`", "- [x] done", "```typescript", "💡", "E=mc^2", "| K | V |", "synced", "col1"]) {
     assert.ok(md.includes(expected), `missing ${expected}`);
   }
-  assert.equal(NAM.notionRichTextPlain([rt("Hello")]), "Hello");
-  for (const prop of [
-    { type: "title", title: [rt("T")] },
-    { type: "rich_text", rich_text: [rt("R")] },
-    { type: "number", number: 42 },
-    { type: "select", select: { name: "High" } },
-    { type: "multi_select", multi_select: [{ name: "A" }, { name: "B" }] },
-    { type: "status", status: { name: "Done" } },
-    { type: "date", date: { start: "2026-01-01", end: "2026-01-05" } },
-    { type: "checkbox", checkbox: true },
-    { type: "url", url: "https://a.test" },
-    { type: "email", email: "a@b.test" },
-    { type: "phone_number", phone_number: "+123" },
-    { type: "people", people: [{ name: "Ada" }] },
-    { type: "files", files: [{ name: "f.pdf", type: "external", external: { url: "https://a.test/f.pdf" } }] },
-    { type: "relation", relation: [{ id: "11111111-2222-3333-4444-555555555555" }] },
-    { type: "formula", formula: { type: "string", string: "ok" } },
-    { type: "formula", formula: { type: "number", number: 7 } },
-    { type: "formula", formula: { type: "boolean", boolean: false } },
-    { type: "rollup", rollup: { type: "number", number: 3 } },
-    { type: "rollup", rollup: { type: "array", array: [{ type: "number", number: 1 }] } },
-    { type: "created_time", created_time: "2026-01-01T00:00:00Z" },
-    { type: "last_edited_time", last_edited_time: "2026-01-02T00:00:00Z" },
-    { type: "unique_id", unique_id: { prefix: "TASK", number: 9 } },
-  ]) {
-    assert.equal(typeof NAM.formatNotionPropertyValue(prop, new Map()), "string");
-  }
+  assert.equal(NAM.notionObjectTitle({ properties: { Name: { type: "title", title: [rt("Hello")] } } }), "Hello");
+  const propsMd = NAM.notionPagePropertiesToMarkdown({
+    properties: {
+      Title: { type: "title", title: [rt("T")] },
+      Text: { type: "rich_text", rich_text: [rt("R")] },
+      Num: { type: "number", number: 42 },
+      Sel: { type: "select", select: { name: "High" } },
+      Multi: { type: "multi_select", multi_select: [{ name: "A" }, { name: "B" }] },
+      Status: { type: "status", status: { name: "Done" } },
+      Date: { type: "date", date: { start: "2026-01-01", end: "2026-01-05" } },
+      Check: { type: "checkbox", checkbox: true },
+      Url: { type: "url", url: "https://a.test" },
+      Email: { type: "email", email: "a@b.test" },
+      Phone: { type: "phone_number", phone_number: "+123" },
+      People: { type: "people", people: [{ name: "Ada" }] },
+      Files: { type: "files", files: [{ name: "f.pdf", type: "external", external: { url: "https://a.test/f.pdf" } }] },
+      Rel: { type: "relation", relation: [{ id: "11111111-2222-3333-4444-555555555555" }] },
+      F1: { type: "formula", formula: { type: "string", string: "ok" } },
+      F2: { type: "formula", formula: { type: "number", number: 7 } },
+      F3: { type: "formula", formula: { type: "boolean", boolean: false } },
+      R1: { type: "rollup", rollup: { type: "number", number: 3 } },
+      R2: { type: "rollup", rollup: { type: "array", array: [{ type: "number", number: 1 }] } },
+      Created: { type: "created_time", created_time: "2026-01-01T00:00:00Z" },
+      Edited: { type: "last_edited_time", last_edited_time: "2026-01-02T00:00:00Z" },
+      Uid: { type: "unique_id", unique_id: { prefix: "TASK", number: 9 } },
+    },
+  }, new Map());
+  assert.ok(propsMd.includes("High") && propsMd.includes("TASK-9"));
 });
 
 test("workspace-import-knowledge: Obsidian, Evernote ENEX, HTML/Google Docs, Generic Docs (seeded PBT)", async () => {

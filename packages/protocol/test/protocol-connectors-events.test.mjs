@@ -85,13 +85,11 @@ test("github-pull-request-fact, github-workflow-run-fact, space-flow-subscriptio
     item: { channelId: "c1", name: "Release", kind: "created", at: "2026-06-01T10:00:00Z", summary: "Ready" },
   });
   assert.ok(flowFeed.body.includes("Release"));
-  assert.ok(P.formatSpaceFlowFeedBody(flowFeed.fact).includes("Release"));
   const pageFeed = P.mergeSpacePageFeedFact(undefined, {
     spaceId: "s1", at: "2026-06-01T10:00:00Z",
     item: { pageId: "p1", title: "Roadmap", kind: "updated", at: "2026-06-01T10:00:00Z", summary: "Q3" },
   });
   assert.ok(pageFeed.body.includes("Roadmap"));
-  assert.ok(P.formatSpacePageFeedBody(pageFeed.fact).includes("Roadmap"));
   assert.equal(P.isSpaceLiveSourceMetadata(flowFeed.appMetadata), true);
 
   assert.equal(P.isLiveOverviewChannel({ id: "c1", metadata: { createdBy: P.LIVE_OVERVIEW_CHANNEL_CREATED_BY } }), true);

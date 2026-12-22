@@ -3,7 +3,6 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { forAll, WEIRD_VALUES } from "./pbt.mjs";
 import * as P from "../dist/index.js";
-import { cleanAgentCommands } from "../dist/agent-instance-catalogs.js";
 
 test("collaborator-declaration format/parse roundtrip, diff, birthplace, and flush plan (seeded PBT)", () => {
   forAll(401, 80, (r) => {
@@ -197,7 +196,6 @@ test("mentions, auto-mention, operational context, invocation selection, present
   assert.ok(P.agentMessagePresentation(merged)?.model === "opus");
   assert.ok(P.compactAgentInstancePresentationForHibernation(merged));
   assert.equal(P.agentModelEntry(merged?.models, "opus")?.displayName, "Claude Opus");
-  assert.ok(cleanAgentCommands([{ token: "review", label: "Review" }])?.length === 1);
 
   // agent-attention-stream exclusivity & atomic cross-container move
   const events = [];

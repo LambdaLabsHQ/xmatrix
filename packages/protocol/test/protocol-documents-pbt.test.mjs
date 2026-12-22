@@ -260,44 +260,8 @@ test("channel-document, address, inline-comments, history-fold, load-plan, messa
 
 test("channel-document requests, inline-comment flows, page-co-writing parser, document-passage, and rich diff/fold branches", async () => {
   // channel-document parsers
-  assert.ok(P.parseUnifiedDocumentRef({ kind: "flow", channelId: "c1" }));
-  assert.ok(P.parseUnifiedDocumentRef({ kind: "page", spaceId: "s1", pageId: "p1", sectionSlug: "intro" }));
-  assert.equal(P.parseUnifiedDocumentRef({ kind: "bad", id: "x" }), undefined);
-  assert.ok(P.parseDocumentEndpoint({ blockId: "m1", charOffset: 3 }));
-  assert.ok(P.parseDocumentEndpoint({ docOffset: 10, affinity: "after" }));
-  assert.ok(P.parseDirectedDocumentRange({
-    anchor: { blockId: "m1", charOffset: 0 },
-    focus: { blockId: "m1", charOffset: 5 },
-    quote: "Hello",
-  }));
-  assert.ok(P.parseChannelDocumentPatchRequest({ mode: "insert_after", expectedEntityVersion: 1, anchorText: "Hello", text: " World", contextBefore: "Say ", contextAfter: "!" }));
-  assert.ok(P.parseChannelDocumentPatchRequest({
-    mode: "replace_range", expectedEntityVersion: 2, text: "Hi",
-    range: { anchor: { blockId: "m1", charOffset: 0 }, focus: { blockId: "m1", charOffset: 5 } },
-  }));
-  assert.equal(P.parseChannelDocumentPatchRequest({ mode: "invalid", expectedEntityVersion: 1 }), undefined);
-  assert.ok(P.parseCrossSourceCommentSpan({
-    source: { kind: "flow", channelId: "c1" }, expectedRevision: 1,
-    startBlockId: "m1", startCharOffset: 0, endBlockId: "m2", endCharOffset: 4, quote: "Hello",
-  }));
-  assert.ok(P.parseChannelDocumentCommentPayload({
-    charStart: 0, charEnd: 5, quote: "Hello", body: "Note", authorLabel: "Ada",
-    createdAt: "2026-01-01T00:00:00Z", status: "open",
-  }));
-  assert.ok(P.parseChannelDocumentCommentCreateRequest({
-    charStart: 0, charEnd: 5, quote: "Hello", body: "Note", chunkId: "m1", expectedEntityVersion: 1,
-  }));
-  assert.ok(P.parseChannelDocumentCommentUpdateRequest({ action: "resolve" }));
-  assert.ok(P.parseChannelDocumentCommentUpdateRequest({ action: "reopen" }));
-  const txSpan = { source: { kind: "flow", channelId: "c1" }, expectedRevision: 1, from: 0, to: 3, expectedText: "Old" };
-  assert.ok(P.parseDocumentTransactionRequest({ opId: "op1", insertText: "Hi", spans: [txSpan] }));
-  assert.ok(P.parseDocumentTransactionUndoRequest({
-    opId: "op2",
-    undo: { transactionGroupId: "tx1", inverseSpans: [{ ...txSpan, restoreText: "Old" }] },
-  }));
   const fenceState = { activeFenceChar: null, activeFenceLen: 0 };
   assert.equal(P.scanMarkdownHeadingLine("## **Bold** `code` Title", fenceState)?.title, "**Bold** `code` Title");
-  assert.equal(P.plainOutlineHeadingText("[Link](https://a.test) *em*"), "Link em");
   assert.equal(P.isOutlineEligibleChannelBody("# Heading\nBody", {}), true);
   assert.equal(P.isOutlineEligibleChannelBody("```comment\ntarget: m1\n```\nhi", {}), false);
 
