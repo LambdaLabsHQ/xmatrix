@@ -135,13 +135,10 @@ export {
   classifyDatabaseErrorCode,
   classifyHyperdriveProviderReason,
   DATABASE_CAPACITY_ERROR_CODES,
-  DATABASE_CONNECTIVITY_ERROR_CODES,
-  DATABASE_DRIVER_ERROR_MESSAGES,
   DATABASE_DRIVER_TERMINATION_REASONS,
   DATABASE_EVIDENCE_CODES,
   DATABASE_RETRYABLE_NETWORK_CODES,
   DATABASE_TRANSACTION_CONFLICT_CODES,
-  DATABASE_TRANSPORT_ERROR_CODES,
   HYPERDRIVE_PROVIDER_REASON_VALUES,
   HYPERDRIVE_PROVIDER_REASONS,
   isDatabaseConnectivityCode,
@@ -552,7 +549,6 @@ export {
   databaseFailureEvidence,
   databaseFailureExtras,
   linkDatabaseFailures,
-  parseDatabaseFailureEvidence,
   parseDatabaseFailureExtras,
 } from "./database-failure-evidence.js";
 
