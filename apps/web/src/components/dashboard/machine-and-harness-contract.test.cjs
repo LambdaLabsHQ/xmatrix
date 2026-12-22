@@ -559,3 +559,18 @@ test("onboarding journey: harness_missing install target, localized zero-space c
   const chipSrc = fs.readFileSync(path.join(__dirname, "mention-invocation-chip.tsx"), "utf8");
   assert.match(chipSrc, /notice\.code === "harness_missing"[\s\S]*?<HarnessInstallButton\b/u);
 });
+
+test("the first-Space checkmark waits for this account's own online desktop", () => {
+  const { resolveZeroSpaceDesktopMachine } = require("./zero-space-start-screen.tsx");
+  const local = { client: "desktop", daemonState: "running", machineId: "here", userId: "me" };
+  const online = { machineId: "here", userId: "me", status: "online", machineName: "Office" };
+  const status = (daemons, extra = {}) => resolveZeroSpaceDesktopMachine({ ...local, daemons, ...extra });
+  assert.equal(status([]).connected, false);
+  assert.equal(status([{ ...online, status: "offline" }, { ...online, userId: "previous" },
+    { ...online, machineId: "elsewhere" }]).connected, false);
+  assert.equal(status([online], { daemonState: "stopped" }).connected, false);
+  assert.equal(status([online], { userId: undefined }).connected, false);
+  assert.equal(status([online], { machineId: undefined }).connected, false);
+  assert.equal(status([online], { client: "web" }), null);
+  assert.deepEqual(status([online]), { connected: true, label: "Office" });
+});

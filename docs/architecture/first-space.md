@@ -3,7 +3,9 @@
 A person who opens xMatrix with no Space at all lands on a start screen that
 lets them choose between **Start from scratch** (creating a blank workspace)
 or **Import existing content** (opening the standalone Import flow). No Space
-is auto-created on load.
+is auto-created on load. The desktop connection checkmark requires a running
+local service and an online Hub report matching both the current account and
+this machine ID. Neither choice depends on that checkmark.
 
 - `POST /api/personal-space` (Web: `/api/xmatrix/personal-space`) creates a
   default personal Space named after the user ("Ada Lovelace's Space", or the
