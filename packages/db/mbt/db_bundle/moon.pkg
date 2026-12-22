@@ -1,4 +1,5 @@
 import {
+  "xmatrix/db_mbt/content_and_mutations",
   "xmatrix/db_mbt/control_models",
   "xmatrix/db_mbt/db_core",
   "xmatrix/db_mbt/page_message_control",

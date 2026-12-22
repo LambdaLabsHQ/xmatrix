@@ -6,13 +6,19 @@ import { agentRunForbiddenReason, lockAgentRunChannels, requireAgentChannelAcces
 import type { QueryResultRow } from "pg";
 import { declaredWaitStandsSql } from "./message-attention-wait.js";
 import { requireRunRegistrationAccess } from "./agent-registration-run.js";
-import { ONBOARDING_MESSAGE_KIND, isDismissibleProblemMessageKind, type AgentRegistrationKey } from "@xmatrix/protocol";
+import { ONBOARDING_MESSAGE_KIND, encodeMbtSentinelJson, isDismissibleProblemMessageKind, unshieldLoneSurrogatesInValue, type AgentRegistrationKey } from "@xmatrix/protocol";
 import { ACTIVE_RUN_STATUS_SQL, parseAgentRegistrationKey, repoSummonReference, isHumanReadOnlyBlockKind, type ChannelFreshInkReadState } from "@xmatrix/protocol";
+import {
+  buildMessageLiveRoutingJson, buildPutMessageAnnotationJson, buildReplierPresentationJson,
+  checkRecallUndoAuthor, computeBilledAuthorJson, decideMutableMessageAuthorization,
+  decidePlacementTargetIds, extractAttachmentNamesJson, isBillableMessageKind,
+  parseLiveAudienceRowJson, projectRemainingAttentionJson, validateActiveMessagePlacement,
+  validateSuppliedMessagePlacement,
+} from "#mbt/content_and_mutations";
 import type { ResolvedMessageWorkTarget } from "./message-work-target.js";
 
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import { advanceChannelContentRevisionCte } from "./control-command.js";
-import { compact } from "./row-codec.js";
 import { execQuery, queryOne, queryRows } from "./space-members.js";
 import { commandFields } from "./command-fields.js";
 import { readSpaceCommandReplay } from "./command-replay.js";
@@ -66,13 +72,6 @@ const LIVE_AUDIENCE_CTES_SQL = `recipients AS MATERIALIZED (${LIVE_RECIPIENTS_SE
 const LIVE_AUDIENCE_SELECT_COLS = `COALESCE((SELECT MAX(recipient_count) FROM recipients), 0) AS recipient_count,
   COALESCE((SELECT jsonb_agg(user_id ORDER BY user_id) FROM recipients), '[]'::jsonb) AS recipient_user_ids,
   COALESCE((SELECT jsonb_agg(owner_user_id ORDER BY owner_user_id) FROM owners), '[]'::jsonb) AS instance_owner_user_ids`;
-
-export function attachmentPresentationResidual(attachment: Record<string, unknown>): Record<string, unknown> | null {
-  const entries = ["durationMs", "width", "height", "transcodingStatus"]
-    .filter((key) => attachment[key] !== undefined)
-    .map((key) => [key, attachment[key]]);
-  return entries.length > 0 ? Object.fromEntries(entries) : null;
-}
 
 export async function readChannelHeadSequence(
   transaction: DatabaseTransaction, name: string, spaceId: string, channelId: string,
@@ -351,20 +350,18 @@ export interface PostgresSenderSnapshotRepair {
  * person by their own id, an Agent by its registration name and owner, an app
  * by its id. Read from the sender snapshot this append already fixed.
  */
+function throwMessageGate(res: { ok: boolean; code: string; status: number; message: string; retryable?: boolean }): void {
+  if (!res.ok) throw new MessageAuthorityError(res.code, res.status, res.message, res.retryable ?? false);
+}
+
 export function billedAuthor(senderKind: string, senderId: string, snapshot: Record<string, unknown>,
   runOwnerUserId: string | undefined): { ownerUserId: string; name: string } {
-  const text = (value: unknown) => typeof value === "string" ? value : "";
-  if (senderKind === "user") return { ownerUserId: senderId, name: "" };
-  if (senderKind === "agent") return {
-    ownerUserId: (runOwnerUserId ?? text(snapshot.userId)).slice(0, 300),
-    name: (text(snapshot.agentName) || text(snapshot.name) || senderId).slice(0, 200),
-  };
-  return { ownerUserId: "", name: senderId.slice(0, 200) };
+  const res = computeBilledAuthorJson(senderKind, senderId, encodeMbtSentinelJson(snapshot), runOwnerUserId);
+  return { ownerUserId: res.owner_user_id, name: res.name };
 }
 
 export function isBillableMessage(senderKind: string, messageKind: string): boolean {
-  return senderKind !== "system" && !messageKind.startsWith("xmatrix.system.") &&
-    messageKind !== ONBOARDING_MESSAGE_KIND;
+  return isBillableMessageKind(senderKind, messageKind, ONBOARDING_MESSAGE_KIND);
 }
 
 export const { text: bounded, positive, nonnegative, timestamp, hexDigest: digest } = commandFields((field) =>
@@ -391,12 +388,15 @@ export async function remainingAttention(
         AND (${declaredWaitStandsSql("item")} OR item.timeline_sequence>$4)`,
     values: [spaceId, subjectId, channelId, ackedSequence], maxRows: 1,
   }))[0];
-  if (!waiting || Number(waiting.unread_count) <= 0 || !waiting.message_id || !waiting.created_at) return undefined;
-  const at = waiting.created_at instanceof Date ? waiting.created_at.toISOString() : String(waiting.created_at);
-  return { channelId, unreadAttentionCount: Number(waiting.unread_count), lastAttentionAt: at,
-    lastMessageId: waiting.message_id, lastMessageSequence: Number(waiting.timeline_sequence),
-    primaryTriggerKind: waiting.kind,
-    triggerKinds: ["broadcast", "mention", "reply"].filter(kind => waiting.kinds?.includes(kind)), updatedAt: at };
+  if (!waiting) return undefined;
+  const at = waiting.created_at
+    ? (waiting.created_at instanceof Date ? waiting.created_at.toISOString() : String(waiting.created_at))
+    : undefined;
+  const raw = projectRemainingAttentionJson(
+    channelId, Number(waiting.unread_count), waiting.message_id ?? undefined,
+    waiting.kind ?? undefined, Number(waiting.timeline_sequence ?? 0), at, waiting.kinds ?? [],
+  );
+  return raw ? JSON.parse(raw) as Record<string, unknown> : undefined;
 }
 
 export function iso(value: Date | string | null): string | null {
@@ -437,14 +437,9 @@ export function parsePlacementTargetIds(
     ? undefined : bounded(input.afterMessageId, "afterMessageId");
   const underMessageId = input.underMessageId === undefined
     ? undefined : bounded(input.underMessageId, "underMessageId");
-  if (afterMessageId !== undefined && underMessageId !== undefined) {
-    throw msgErr("invalid_command", 400, "afterMessageId and underMessageId cannot both be set");
-  }
-  if (requireOne && afterMessageId === undefined && underMessageId === undefined) {
-    throw msgErr(
-      "invalid_command", 400, "Exactly one of afterMessageId or underMessageId is required",
-    );
-  }
+  throwMessageGate(decidePlacementTargetIds(
+    afterMessageId !== undefined, underMessageId !== undefined, requireOne,
+  ));
   return { afterMessageId, underMessageId };
 }
 
@@ -493,12 +488,12 @@ export async function putMessageAnnotation(transaction: DatabaseTransaction, nam
 }) {
   const { spaceId, channelId, messageId, annotationId, namespace, collection, index, now } = input;
   const previous = index >= 0 ? collection[index] : undefined;
-  const annotation = {
-    id: annotationId, namespace, target: { kind: "message", messageId },
-    authorUserId: input.authorUserId, authorLabel: input.authorLabel, payload: input.payload,
-    version: previous ? Number(previous.version ?? 0) + 1 : 1,
-    createdAt: previous?.createdAt ?? now, updatedAt: now,
-  };
+  const annotation = unshieldLoneSurrogatesInValue(JSON.parse(buildPutMessageAnnotationJson(
+    Boolean(previous), Number(previous?.version ?? 0),
+    typeof previous?.createdAt === "string" ? previous.createdAt : undefined,
+    annotationId, namespace, messageId, input.authorUserId, input.authorLabel,
+    encodeMbtSentinelJson(input.payload), now,
+  )) as Record<string, unknown>);
   if (index >= 0) collection[index] = annotation;
   else collection.push(annotation);
   await transaction.query({
@@ -790,14 +785,9 @@ export function assertRecallUndoAuthor(
   row: MutableMessageRow,
   principal: MessagePrincipal,
 ): void {
-  if (row.recalled_at !== null &&
-      (row.author_kind !== principal.kind || row.author_id !== principal.id)) {
-    throw msgErr(
-      "forbidden",
-      403,
-      "Only the original author can undo a recalled block",
-    );
-  }
+  throwMessageGate(checkRecallUndoAuthor(
+    row.recalled_at !== null, row.author_kind, row.author_id, principal.kind, principal.id,
+  ));
 }
 
 export async function requireBlockHomeWriteCapability(
@@ -866,37 +856,14 @@ async function authorizeMutableMessageRow(
   access: MessageMutationAccess,
   checkSpaceAdmin: () => Promise<boolean>,
 ): Promise<MutableMessageRow> {
-  if (access === "participant") return message;
-  if (principal.kind === "user" && isHumanReadOnlyBlockKind(message.message_kind)) {
-    throw msgErr("message_not_editable", 409, "This system guide is read-only");
-  }
-  if (message.author_kind === principal.kind && message.author_id === principal.id) {
-    return message;
-  }
-  const isCollaborativeProse =
-    (message.author_kind === "user" || message.author_kind === "agent") &&
-    message.message_kind === "xmatrix.message.text";
-  if (access === "coedit") {
-    if (principal.kind === "user" || principal.kind === "agent") {
-      if (isCollaborativeProse) return message;
-      throw msgErr(
-        "message_not_editable", 409, "System and app blocks cannot be edited collaboratively",
-      );
-    }
-    throw msgErr("forbidden", 403, "Principal cannot mutate this message");
-  }
-  if (access === "coedit_or_admin" &&
-      (((principal.kind === "user" || principal.kind === "agent") && isCollaborativeProse) ||
-        (principal.kind === "user" && isDismissibleProblemMessageKind(message.message_kind)))) {
-    return message;
-  }
-  if (principal.kind === "user" && await checkSpaceAdmin()) return message;
-  if (access === "coedit_or_admin") {
-    throw msgErr(
-      "message_not_editable", 409, "System and app blocks cannot be removed collaboratively",
-    );
-  }
-  throw msgErr("forbidden", 403, "Principal cannot mutate this message");
+  const decision = decideMutableMessageAuthorization(
+    access, principal.kind, principal.id, message.author_kind, message.author_id,
+    message.message_kind, isHumanReadOnlyBlockKind(message.message_kind),
+    isDismissibleProblemMessageKind(message.message_kind),
+  );
+  if (decision.decision === "allow") return message;
+  if (decision.decision === "need_admin" && await checkSpaceAdmin()) return message;
+  throw new MessageAuthorityError(decision.code, decision.status, decision.message);
 }
 
 export async function mutableMessage(
@@ -1109,15 +1076,13 @@ function parseLiveAudienceRow(row: {
   recipient_user_ids?: string[] | null;
   instance_owner_user_ids?: string[] | null;
 } | undefined): ChannelLiveAudience {
-  if (Number(row?.recipient_count ?? 0) > 10_000) throw msgErr(
-    "live_recipient_limit_exceeded", 503, "Live recipients exceed 10000");
-  const recipientUserIds = Array.isArray(row?.recipient_user_ids)
-    ? row.recipient_user_ids.map((id) => String(id)) : [];
-  const instanceOwnerUserIds = Array.isArray(row?.instance_owner_user_ids)
-    ? row.instance_owner_user_ids.map((id) => String(id)) : [];
-  if (instanceOwnerUserIds.length > 512) throw msgErr(
-    "live_recipient_limit_exceeded", 503, "Active Run owners exceed 512");
-  return { recipientUserIds, instanceOwnerUserIds };
+  const res = parseLiveAudienceRowJson(
+    Number(row?.recipient_count ?? 0),
+    encodeMbtSentinelJson(row?.recipient_user_ids ?? []),
+    encodeMbtSentinelJson(row?.instance_owner_user_ids ?? []),
+  );
+  throwMessageGate(res);
+  return JSON.parse(res.json) as ChannelLiveAudience;
 }
 
 /**
@@ -1215,44 +1180,19 @@ export async function messageLiveRouting(
         )) FROM open_questions q), '[]'::jsonb) AS open_questions`,
     [spaceId, channelId, attention.map((item) => item.subject_id), holderUserId ?? null]);
   if (!row && options?.optionalOnEmptyRow) return undefined;
-  const { recipientUserIds, instanceOwnerUserIds } = parseLiveAudienceRow(row);
-  const recipientSet = new Set(recipientUserIds);
-  const notifications = new Map<string, Record<string, unknown>>();
-  const notified = attention.filter((item) => recipientSet.has(item.subject_id.slice("user:".length)));
-  const summaries = new Map((Array.isArray(row?.attention_summaries) ? row.attention_summaries : []).map((summary) => {
-    const at = iso(summary.created_at) ?? String(summary.created_at);
-    return [summary.subject_id, { channelId, unreadAttentionCount: Number(summary.unread_count), lastAttentionAt: at,
-      lastMessageId: summary.message_id, lastMessageSequence: Number(summary.timeline_sequence),
-      primaryTriggerKind: summary.kind,
-      triggerKinds: ["broadcast", "mention", "reply"].filter((kind) => summary.kinds.includes(kind)), updatedAt: at }];
+  const audience = parseLiveAudienceRow(row);
+  const normalizedSummaries = (Array.isArray(row?.attention_summaries) ? row.attention_summaries : []).map((summary) => ({
+    ...summary,
+    created_at: iso(summary.created_at) ?? String(summary.created_at),
   }));
-  for (const item of notified) {
-    const attentionSummary = summaries.get(item.subject_id);
-    notifications.set(item.subject_id.slice("user:".length), { userId: item.subject_id.slice("user:".length),
-      notification: compact({ reason: item.kind, attention: attentionSummary }) });
-  }
-  const openQuestionsByInstance: Record<string, { requestRef: string; text: string }[]> | undefined =
-    holderUserId && instanceOwnerUserIds.length > 0 && Array.isArray(row?.open_questions)
-      ? (() => {
-          const byAsker: Record<string, { requestRef: string; text: string }[]> = {};
-          for (const q of row.open_questions) {
-            const asker = typeof q?.asker_instance_id === "string" ? q.asker_instance_id.trim() : "";
-            const requestRef = typeof q?.request_ref === "string" ? q.request_ref.trim() : "";
-            if (!asker || !requestRef) continue;
-            const list = (byAsker[asker] ??= []);
-            if (list.length < 5) {
-              list.push({ requestRef, text: String(q.text ?? "").replace(/\s+/gu, " ").trim().slice(0, 120) });
-            }
-          }
-          return byAsker;
-        })()
-      : undefined;
-  return compact({
-    recipientUserIds,
-    recipientNotifications: [...notifications.values()],
-    instanceOwnerUserIds,
-    openQuestionsByInstance,
-  });
+  return unshieldLoneSurrogatesInValue(JSON.parse(buildMessageLiveRoutingJson(
+    channelId,
+    encodeMbtSentinelJson(audience),
+    encodeMbtSentinelJson(attention),
+    encodeMbtSentinelJson(normalizedSummaries),
+    encodeMbtSentinelJson(row?.open_questions ?? []),
+    Boolean(holderUserId && Array.isArray(row?.open_questions)),
+  )) as MessageLiveRouting);
 }
 
 export interface MessageLiveRouting {
@@ -1349,14 +1289,7 @@ export interface MessageSearchCandidate {
 }
 
 export function attachmentNamesOf(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  const names: string[] = [];
-  for (const item of value) {
-    if (!item || typeof item !== "object") continue;
-    const name = (item as { name?: unknown }).name;
-    if (typeof name === "string" && name.trim()) names.push(name);
-  }
-  return names;
+  return [...extractAttachmentNamesJson(encodeMbtSentinelJson(value))];
 }
 
 export interface MessageOutlineCandidatesInput {
@@ -1434,9 +1367,7 @@ export type HistoryPageRow = QueryResultRow & {
 
 /** A placement serves reads only while active on a shard; anything else is retryable unavailability. */
 export function activeMessagePlacement(spaceId: string, placement: SpacePlacement): SpacePlacement {
-  if (placement.spaceId !== spaceId || placement.state !== "active" || !placement.shardId) {
-    throw msgErr("space_placement_unavailable", 503, "Space placement is unavailable", true);
-  }
+  throwMessageGate(validateActiveMessagePlacement(spaceId, placement.spaceId, placement.state, placement.shardId ?? undefined));
   return placement;
 }
 
@@ -1448,16 +1379,12 @@ export function activeMessagePlacement(spaceId: string, placement: SpacePlacemen
 export function replierPresentation(snapshot: Record<string, unknown>): {
   kind: "user" | "agent"; label: string; avatarUrl?: string; agentId?: string; instanceId?: string; registration?: AgentRegistrationKey;
 } {
-  const text = (value: unknown) => typeof value === "string" && value.trim() ? value : undefined;
-  const agent = snapshot.kind === "agent";
-  return {
-    ...(agent && snapshot.registration ? { registration: parseAgentRegistrationKey(snapshot.registration) } : {}),
-    kind: agent ? "agent" : "user",
-    label: text(snapshot.label) ?? text(snapshot.name) ?? text(snapshot.agentName) ?? "Someone",
-    ...(text(snapshot.avatarUrl) ? { avatarUrl: text(snapshot.avatarUrl) } : {}),
-    ...(agent && text(snapshot.agentId) && text(snapshot.instanceId)
-      ? { agentId: text(snapshot.agentId), instanceId: text(snapshot.instanceId) } : {}),
-  };
+  const reg = snapshot.kind === "agent" && snapshot.registration ? parseAgentRegistrationKey(snapshot.registration) : undefined;
+  return unshieldLoneSurrogatesInValue(JSON.parse(buildReplierPresentationJson(
+    encodeMbtSentinelJson(snapshot), Boolean(reg), reg ? encodeMbtSentinelJson(reg) : "",
+  )) as {
+    kind: "user" | "agent"; label: string; avatarUrl?: string; agentId?: string; instanceId?: string; registration?: AgentRegistrationKey;
+  });
 }
 
 export class PostgresMessageRepositoryCore {
@@ -1480,12 +1407,7 @@ export class PostgresMessageRepositoryCore {
     if (supplied) {
       const suppliedSpaceId = bounded(supplied.spaceId, "placement.spaceId");
       const suppliedShardId = bounded(supplied.shardId, "placement.shardId");
-      if (suppliedSpaceId !== spaceId ||
-          !Number.isSafeInteger(supplied.placementEpoch) || supplied.placementEpoch < 1) {
-        throw msgErr(
-          "space_placement_unavailable", 503, "Space placement is unavailable", true,
-        );
-      }
+      throwMessageGate(validateSuppliedMessagePlacement(spaceId, suppliedSpaceId, supplied.placementEpoch));
       return {
         spaceId,
         shardId: suppliedShardId,

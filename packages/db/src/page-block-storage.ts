@@ -3,17 +3,24 @@ import {
   CHANNEL_LOAD_PLAN_SPEC,
   PAGE_BODY_SAFETY_MAX_BYTES,
   allocateBalancedPagePositions,
+  encodeMbtSentinelJson,
   PagePositionError,
   reassemblePageMarkdownFromBlocks,
   sha256Hex,
   splitPageMarkdownToBlocks,
-  utf8ByteLength,
+  unshieldLoneSurrogatesInValue,
   verifyOpenBundleBatchRowCap,
   type PageAuthor,
   type PageMarkdownBlock,
   type PageRevision,
 } from "@xmatrix/protocol";
 import { canonicalPageMarkdown } from "@xmatrix/protocol/page-document";
+import {
+  boundPageHeadingSlug, buildActiveBlocksAfterDiffJson, buildPageBlockPreviewJson,
+  buildPageContainerManifestJson, buildPageCreatedColumnsJson, checkPageBlocksLimits,
+  extractPageManifestPairsJson, finalizePageBlockDiffJson, mapPageBlockKind,
+  mapStoredPageBlockRowsJson, planPageBlockMatchingJson, resolvePrimaryPageAuthorJson,
+} from "#mbt/content_and_mutations";
 import type { DatabaseTransaction } from "./contracts.js";
 import { execQuery, queryOne, queryRows } from "./space-members.js";
 
@@ -120,14 +127,11 @@ export type BlockVerificationResult =
   | { ok: false; reason: string };
 
 function mapBlockKind(block: PageMarkdownBlock): PageBlockKind {
-  if (block.nodeType === "heading") return "heading";
-  if (block.nornKind !== null) return "program";
-  return "prose";
+  return mapPageBlockKind(block.nodeType, block.nornKind !== null) as PageBlockKind;
 }
 
 function boundedSlug(slug: string | null): string | null {
-  if (!slug) return null;
-  return slug.length <= 200 ? slug : slug.slice(0, 200);
+  return boundPageHeadingSlug(slug ?? undefined) ?? null;
 }
 
 /**
@@ -137,14 +141,10 @@ function boundedSlug(slug: string | null): string | null {
 export async function splitAndVerifyPageBlocks(markdown: string): Promise<BlockVerificationResult> {
   try {
     const split = splitPageMarkdownToBlocks(markdown);
-    if (split.length > MAX_PAGE_BLOCKS) {
-      return { ok: false, reason: `page_block_count_exceeds_${MAX_PAGE_BLOCKS}` };
-    }
-    for (const block of split) {
-      if (utf8ByteLength(block.body) > MAX_BLOCK_BYTES) {
-        return { ok: false, reason: "block_body_exceeds_safety_limit" };
-      }
-    }
+    const limitReason = checkPageBlocksLimits(
+      split.length, MAX_PAGE_BLOCKS, split.map((block) => block.body), MAX_BLOCK_BYTES,
+    );
+    if (limitReason !== undefined) return { ok: false, reason: limitReason };
     const reassembled = reassemblePageMarkdownFromBlocks(split);
     if (canonicalPageMarkdown(reassembled) !== canonicalPageMarkdown(markdown)) {
       return { ok: false, reason: "canonical_roundtrip_mismatch" };
@@ -167,162 +167,9 @@ export async function splitAndVerifyPageBlocks(markdown: string): Promise<BlockV
   }
 }
 
-/** Compute Longest Common Subsequence index pairs matching exact content hashes. */
-function lcsMatchPairs(
-  existing: readonly StoredPageBlock[],
-  incoming: readonly IncomingPageBlock[],
-): Array<[oldIndex: number, newIndex: number]> {
-  const n = existing.length;
-  const m = incoming.length;
-  if (n === 0 || m === 0) return [];
-  // Trim identical prefix and suffix first so single-block edits on large pages stay O(1) DP.
-  let prefix = 0;
-  while (prefix < n && prefix < m && existing[prefix]!.contentHash === incoming[prefix]!.contentHash) {
-    prefix++;
-  }
-  let suffix = 0;
-  while (
-    suffix < n - prefix &&
-    suffix < m - prefix &&
-    existing[n - 1 - suffix]!.contentHash === incoming[m - 1 - suffix]!.contentHash
-  ) {
-    suffix++;
-  }
-  const pairs: Array<[number, number]> = [];
-  for (let i = 0; i < prefix; i++) pairs.push([i, i]);
-
-  const midN = n - prefix - suffix;
-  const midM = m - prefix - suffix;
-  if (midN > 0 && midM > 0) {
-    // Guard quadratic DP memory for very large diffs; fall back to greedy order-preserving map.
-    if (midN * midM <= 250_000) {
-      const dp = new Int32Array((midN + 1) * (midM + 1));
-      const stride = midM + 1;
-      for (let i = midN - 1; i >= 0; i--) {
-        const oldHash = existing[prefix + i]!.contentHash;
-        for (let j = midM - 1; j >= 0; j--) {
-          if (oldHash === incoming[prefix + j]!.contentHash) {
-            dp[i * stride + j] = dp[(i + 1) * stride + (j + 1)]! + 1;
-          } else {
-            const down = dp[(i + 1) * stride + j]!;
-            const right = dp[i * stride + (j + 1)]!;
-            dp[i * stride + j] = down >= right ? down : right;
-          }
-        }
-      }
-      let i = 0;
-      let j = 0;
-      while (i < midN && j < midM) {
-        if (existing[prefix + i]!.contentHash === incoming[prefix + j]!.contentHash) {
-          pairs.push([prefix + i, prefix + j]);
-          i++;
-          j++;
-        } else if (dp[(i + 1) * stride + j]! >= dp[i * stride + (j + 1)]!) {
-          i++;
-        } else {
-          j++;
-        }
-      }
-    } else {
-      const queues = new Map<string, number[]>();
-      for (let i = 0; i < midN; i++) {
-        const h = existing[prefix + i]!.contentHash;
-        const q = queues.get(h);
-        if (q) q.push(prefix + i);
-        else queues.set(h, [prefix + i]);
-      }
-      let lastOld = prefix - 1;
-      for (let j = 0; j < midM; j++) {
-        const q = queues.get(incoming[prefix + j]!.contentHash);
-        if (!q) continue;
-        while (q.length > 0 && q[0]! <= lastOld) q.shift();
-        if (q.length > 0) {
-          const matchedOld = q.shift()!;
-          pairs.push([matchedOld, prefix + j]);
-          lastOld = matchedOld;
-        }
-      }
-    }
-  }
-
-  for (let k = 0; k < suffix; k++) {
-    pairs.push([n - suffix + k, m - suffix + k]);
-  }
-  return pairs;
-}
-
-/** Pair unmatched blocks inside one gap so in-place edits preserve their `blockId`. */
-function pairGapBlocks(
-  existing: readonly StoredPageBlock[],
-  incoming: readonly IncomingPageBlock[],
-  oldStart: number,
-  oldEnd: number,
-  newStart: number,
-  newEnd: number,
-): Array<[oldIndex: number, newIndex: number]> {
-  const oldIndices: number[] = [];
-  for (let i = oldStart; i < oldEnd; i++) oldIndices.push(i);
-  const newIndices: number[] = [];
-  for (let j = newStart; j < newEnd; j++) newIndices.push(j);
-  if (oldIndices.length === 0 || newIndices.length === 0) return [];
-
-  const pairedOld = new Set<number>();
-  const pairedNew = new Set<number>();
-  const pairs: Array<[number, number]> = [];
-
-  // Pass 1: exact heading slug match.
-  for (const j of newIndices) {
-    const slug = incoming[j]!.headingSlug;
-    if (!slug) continue;
-    const found = oldIndices.find((i) => !pairedOld.has(i) && existing[i]!.headingSlug === slug);
-    if (found !== undefined) {
-      pairedOld.add(found);
-      pairedNew.add(j);
-      pairs.push([found, j]);
-    }
-  }
-
-  // Pass 2: same blockKind in order.
-  for (const j of newIndices) {
-    if (pairedNew.has(j)) continue;
-    const kind = incoming[j]!.blockKind;
-    const found = oldIndices.find((i) => !pairedOld.has(i) && existing[i]!.blockKind === kind);
-    if (found !== undefined) {
-      pairedOld.add(found);
-      pairedNew.add(j);
-      pairs.push([found, j]);
-    }
-  }
-
-  // Pass 3: remaining unmatched blocks 1-to-1 in positional order.
-  const remOld = oldIndices.filter((i) => !pairedOld.has(i));
-  const remNew = newIndices.filter((j) => !pairedNew.has(j));
-  const count = Math.min(remOld.length, remNew.length);
-  for (let k = 0; k < count; k++) {
-    pairs.push([remOld[k]!, remNew[k]!]);
-  }
-  return pairs;
-}
-
-/**
- * Compute fractional positions for `desired` slots, reusing existing positions
- * when strictly increasing and allocating between neighbors for inserts/moves.
- */
-function assignPositions(existingPositions: ReadonlyArray<string | null>): string[] {
-  const n = existingPositions.length;
+function fillPositionAnchors(anchors: ReadonlyArray<string | null>): string[] {
+  const n = anchors.length;
   if (n === 0) return [];
-
-  // Keep the longest strictly increasing chain of existing positions as anchors.
-  const anchors: Array<string | null> = Array.from({ length: n }, () => null);
-  let lastKept = "";
-  for (let i = 0; i < n; i++) {
-    const pos = existingPositions[i];
-    if (pos && (!lastKept || pos > lastKept)) {
-      anchors[i] = pos;
-      lastKept = pos;
-    }
-  }
-
   try {
     const result = [...anchors];
     let i = 0;
@@ -340,9 +187,7 @@ function assignPositions(existingPositions: ReadonlyArray<string | null>): strin
     }
     return result as string[];
   } catch (error) {
-    if (error instanceof PagePositionError) {
-      return allocateBalancedPagePositions(n, null);
-    }
+    if (error instanceof PagePositionError) return allocateBalancedPagePositions(n, null);
     throw error;
   }
 }
@@ -356,118 +201,30 @@ export function planPageBlockDiff(
   incoming: readonly IncomingPageBlock[],
   allocateBlockId: () => string = () => crypto.randomUUID(),
 ): PageBlockDiffPlan {
-  const lcsPairs = lcsMatchPairs(existing, incoming);
-  const matchedOldByNew = new Map<number, { oldIndex: number; unchanged: boolean }>();
-  const usedOld = new Set<number>();
-
-  let prevOld = 0;
-  let prevNew = 0;
-  for (const [oldIdx, newIdx] of lcsPairs) {
-    for (const [gapOld, gapNew] of pairGapBlocks(existing, incoming, prevOld, oldIdx, prevNew, newIdx)) {
-      matchedOldByNew.set(gapNew, { oldIndex: gapOld, unchanged: false });
-      usedOld.add(gapOld);
-    }
-    matchedOldByNew.set(newIdx, { oldIndex: oldIdx, unchanged: true });
-    usedOld.add(oldIdx);
-    prevOld = oldIdx + 1;
-    prevNew = newIdx + 1;
-  }
-  for (const [gapOld, gapNew] of pairGapBlocks(existing, incoming, prevOld, existing.length, prevNew, incoming.length)) {
-    matchedOldByNew.set(gapNew, { oldIndex: gapOld, unchanged: false });
-    usedOld.add(gapOld);
-  }
-
-  const desiredPositions = incoming.map((_, newIdx) => {
-    const match = matchedOldByNew.get(newIdx);
-    return match ? existing[match.oldIndex]!.position : null;
-  });
-  const positions = assignPositions(desiredPositions);
-
-  const created: PlannedBlockCreate[] = [];
-  const edited: PlannedBlockEdit[] = [];
-  const placementUpdates: PlannedBlockPlacementUpdate[] = [];
-  const orderedBlocks: Array<{ blockId: string; revision: number }> = [];
-  const changedBlockIds: string[] = [];
-
-  for (let newIdx = 0; newIdx < incoming.length; newIdx++) {
-    const nextBlock = incoming[newIdx]!;
-    const position = positions[newIdx]!;
-    const match = matchedOldByNew.get(newIdx);
-    if (!match) {
-      const blockId = allocateBlockId();
-      created.push({
-        blockId,
-        body: nextBlock.body,
-        contentHash: nextBlock.contentHash,
-        blockKind: nextBlock.blockKind,
-        position,
-        headingSlug: nextBlock.headingSlug,
-      });
-      orderedBlocks.push({ blockId, revision: 1 });
-      changedBlockIds.push(blockId);
-      continue;
-    }
-
-    const oldBlock = existing[match.oldIndex]!;
-    const placementChanged =
-      oldBlock.position !== position || oldBlock.headingSlug !== nextBlock.headingSlug;
-
-    if (match.unchanged) {
-      if (placementChanged) {
-        placementUpdates.push({
-          blockId: oldBlock.blockId,
-          position,
-          headingSlug: nextBlock.headingSlug,
-        });
-        changedBlockIds.push(oldBlock.blockId);
-      }
-      orderedBlocks.push({ blockId: oldBlock.blockId, revision: oldBlock.entityVersion });
-    } else {
-      const nextVersion = oldBlock.entityVersion + 1;
-      edited.push({
-        blockId: oldBlock.blockId,
-        nextVersion,
-        body: nextBlock.body,
-        contentHash: nextBlock.contentHash,
-        blockKind: nextBlock.blockKind,
-        position,
-        headingSlug: nextBlock.headingSlug,
-        placementChanged,
-      });
-      orderedBlocks.push({ blockId: oldBlock.blockId, revision: nextVersion });
-      changedBlockIds.push(oldBlock.blockId);
-    }
-  }
-
-  const removedBlockIds: string[] = [];
-  for (let oldIdx = 0; oldIdx < existing.length; oldIdx++) {
-    if (!usedOld.has(oldIdx)) {
-      const id = existing[oldIdx]!.blockId;
-      removedBlockIds.push(id);
-      changedBlockIds.push(id);
-    }
-  }
-
-  return {
-    created,
-    edited,
-    placementUpdates,
-    removedBlockIds,
-    orderedBlocks,
-    changedBlockIds,
+  const existingJson = encodeMbtSentinelJson(existing);
+  const incomingJson = encodeMbtSentinelJson(incoming);
+  const matchingJson = planPageBlockMatchingJson(existingJson, incomingJson);
+  const matching = JSON.parse(matchingJson) as {
+    anchors: Array<string | null>;
+    matches: Array<{ oldIndex: number; unchanged: boolean }>;
   };
+  const positions = fillPositionAnchors(matching.anchors);
+  const allocatedIds: string[] = [];
+  for (const m of matching.matches) {
+    if (m.oldIndex < 0) allocatedIds.push(allocateBlockId());
+  }
+  return unshieldLoneSurrogatesInValue(JSON.parse(
+    finalizePageBlockDiffJson(existingJson, incomingJson, matchingJson, positions, allocatedIds),
+  ) as PageBlockDiffPlan);
 }
 
 function primaryAuthor(authors: readonly PageAuthor[]): { kind: "user" | "agent"; id: string } {
-  const first = authors[0];
-  if (first && (first.kind === "user" || first.kind === "agent") && first.id) {
-    return { kind: first.kind, id: first.id };
-  }
-  return { kind: "user", id: "system" };
+  const resolved = resolvePrimaryPageAuthorJson(encodeMbtSentinelJson(authors));
+  return { kind: resolved.kind as "user" | "agent", id: resolved.id };
 }
 
 function bodyPreviewJson(body: string): string {
-  return JSON.stringify({ bodyPreview: body.slice(0, 500) });
+  return buildPageBlockPreviewJson(body);
 }
 
 async function insertCreatedBlocks(
@@ -485,17 +242,14 @@ async function insertCreatedBlocks(
   if (input.created.length === 0) return;
   const author = primaryAuthor(input.authors);
   const authorsJson = JSON.stringify(input.authors);
-  const blockIds = input.created.map((b) => b.blockId);
-  const timelineSeqs = input.created.map((_, i) => String(input.nextTimelineSeq + i));
-  const localSeqs = input.created.map((_, i) => String(input.nextLocalSeq + i));
-  const contentHashes = input.created.map((b) => b.contentHash);
-  const payloadRefs = input.created.map((b) => `inline:${b.contentHash}`);
-  const rankSeqs = input.created.map((b) => `pblk:${b.blockId}`);
-  const blockKinds = input.created.map((b) => b.blockKind);
-  const previews = input.created.map((b) => bodyPreviewJson(b.body));
-  const bodies = input.created.map((b) => b.body);
-  const positions = input.created.map((b) => b.position);
-  const slugs = input.created.map((b) => b.headingSlug);
+  const { blockIds, timelineSeqs, localSeqs, contentHashes, payloadRefs, rankSeqs, blockKinds, previews, bodies, positions, slugs } =
+    unshieldLoneSurrogatesInValue(JSON.parse(buildPageCreatedColumnsJson(
+      encodeMbtSentinelJson(input.created), input.nextTimelineSeq, input.nextLocalSeq,
+    )) as {
+      blockIds: string[]; timelineSeqs: string[]; localSeqs: string[]; contentHashes: string[];
+      payloadRefs: string[]; rankSeqs: string[]; blockKinds: string[]; previews: string[];
+      bodies: string[]; positions: string[]; slugs: Array<string | null>;
+    });
 
   await execQuery(tx, "page_blocks_insert_messages_v1", `INSERT INTO data.messages (
       space_id, channel_id, message_id, timeline_sequence, entity_version,
@@ -544,18 +298,15 @@ async function insertContainerRevisionManifest(
     now: string;
   },
 ): Promise<void> {
-  const blockRevisions: Record<string, number> = {};
-  const order: string[] = [];
-  for (const item of input.orderedBlocks) {
-    order.push(item.blockId);
-    blockRevisions[item.blockId] = item.revision;
-  }
+  const { order, blockRevisions, changedBlockIds } = JSON.parse(buildPageContainerManifestJson(
+    encodeMbtSentinelJson(input.orderedBlocks), [...input.changedBlockIds], MAX_PAGE_BLOCKS,
+  )) as { order: string[]; blockRevisions: Record<string, number>; changedBlockIds: string[] };
   await execQuery(tx, "page_container_revision_insert_v1", `INSERT INTO data.container_revisions (
       space_id, container_id, revision, container_kind, kind, based_on_revision,
       authors_json, changed_block_ids, block_revisions_json, order_checkpoint_json, created_at
     ) VALUES ($1, $2, $3, 'page', $4, $5, $6::jsonb, $7::text[], $8::jsonb, $9::jsonb, $10::timestamptz)`,
     [input.spaceId, input.pageId, input.revision, input.kind, input.basedOnRevision,
-      JSON.stringify(input.authors), input.changedBlockIds.slice(0, MAX_PAGE_BLOCKS),
+      JSON.stringify(input.authors), changedBlockIds,
       JSON.stringify(blockRevisions), JSON.stringify(order), input.now]);
 }
 
@@ -642,12 +393,9 @@ export async function readActivePageBlocks(
       ORDER BY cb.position COLLATE "C" ASC, cb.block_id COLLATE "C" ASC
       LIMIT ${MAX_PAGE_BLOCKS + 1}`,
     [spaceId, pageId], MAX_PAGE_BLOCKS + 1);
-  return rows.map((row) => ({
-    blockId: row.block_id, position: row.position, localSequence: Number(row.local_sequence),
-    headingSlug: row.heading_slug, entityVersion: Number(row.entity_version),
-    blockKind: row.block_kind === "heading" || row.block_kind === "program" ? row.block_kind : "prose",
-    contentHash: row.content_hash, body: row.body ?? "",
-  }));
+  return unshieldLoneSurrogatesInValue(
+    JSON.parse(mapStoredPageBlockRowsJson(encodeMbtSentinelJson(rows))) as StoredPageBlock[],
+  );
 }
 
 export interface CommitPageBlockDiffResult extends PageBlockDiffPlan {
@@ -799,54 +547,11 @@ export async function commitPageBlockDiff(
     now: input.now,
   });
 
-  const existingById = new Map(input.existingBlocks.map((b) => [b.blockId, b]));
-  const editedById = new Map(plan.edited.map((b) => [b.blockId, b]));
-  const placementById = new Map(allPlacementUpdates.map((u) => [u.blockId, u]));
-  const createdById = new Map(
-    plan.created.map((b, index) => [
-      b.blockId,
-      {
-        blockId: b.blockId,
-        position: b.position,
-        localSequence: nextLocalSeq + index,
-        headingSlug: b.headingSlug,
-        entityVersion: 1,
-        blockKind: b.blockKind,
-        contentHash: b.contentHash,
-        body: b.body,
-      } satisfies StoredPageBlock,
-    ]),
-  );
-  const activeBlocks: StoredPageBlock[] = [];
-  for (const entry of plan.orderedBlocks) {
-    const created = createdById.get(entry.blockId);
-    if (created) {
-      activeBlocks.push(created);
-      continue;
-    }
-    const existing = existingById.get(entry.blockId);
-    if (!existing) continue;
-    const edited = editedById.get(entry.blockId);
-    if (edited) {
-      activeBlocks.push({
-        blockId: edited.blockId,
-        position: edited.position,
-        localSequence: existing.localSequence,
-        headingSlug: edited.headingSlug,
-        entityVersion: edited.nextVersion,
-        blockKind: edited.blockKind,
-        contentHash: edited.contentHash,
-        body: edited.body,
-      });
-      continue;
-    }
-    const placement = placementById.get(entry.blockId);
-    activeBlocks.push(
-      placement
-        ? { ...existing, position: placement.position, headingSlug: placement.headingSlug }
-        : existing,
-    );
-  }
+  const activeBlocks = unshieldLoneSurrogatesInValue(JSON.parse(buildActiveBlocksAfterDiffJson(
+    encodeMbtSentinelJson(input.existingBlocks),
+    encodeMbtSentinelJson(plan),
+    nextLocalSeq,
+  )) as StoredPageBlock[]);
 
   return { ...plan, activeBlocks };
 }
@@ -957,17 +662,10 @@ async function lookupBlockRevisionBodies(
 }
 
 function manifestPairs(manifest: ContainerRevisionManifestRow): Array<[string, string]> {
-  if (!Array.isArray(manifest.order_checkpoint_json)) return [];
-  const revMap = (manifest.block_revisions_json && typeof manifest.block_revisions_json === "object"
-    ? manifest.block_revisions_json : {}) as Record<string, unknown>;
-  const pairs: Array<[string, string]> = [];
-  for (const id of manifest.order_checkpoint_json) {
-    if (typeof id !== "string") continue;
-    const rev = Number(revMap[id]);
-    if (!Number.isSafeInteger(rev) || rev < 1) continue;
-    pairs.push([id, String(rev)]);
-  }
-  return pairs;
+  return JSON.parse(extractPageManifestPairsJson(
+    encodeMbtSentinelJson(manifest.order_checkpoint_json),
+    encodeMbtSentinelJson(manifest.block_revisions_json),
+  )) as Array<[string, string]>;
 }
 
 /**

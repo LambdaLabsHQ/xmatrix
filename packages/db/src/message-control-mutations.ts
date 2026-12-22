@@ -17,8 +17,15 @@ import { messageIsSpeech, messageSpeechSql } from "./message-attention-wait.js";
 import { registrationAccess } from "./agent-registration-rows.js";
 import { registrationResourcesWithinOwnerScope } from "./registration-repository-authority.js";
 import { firstMessageSummonId, messageAuthoredForActor, authorizeMessageInvocationSelections, bodyWithoutInvocationSelections, messageSummons, prepareEditInvocationTargetsJson } from "./message-invocation-selections.js";
-import { CHANNEL_QUIET_MESSAGE_KIND, parseRegistrationResourceLimits, validateRegistrationAdmission, type MessageCommitReceipt } from "@xmatrix/protocol";
+import { CHANNEL_QUIET_MESSAGE_KIND, encodeMbtSentinelJson, parseRegistrationResourceLimits, unshieldLoneSurrogatesInValue, validateRegistrationAdmission, type MessageCommitReceipt } from "@xmatrix/protocol";
 import { defaultMessagePosition, channelVisibilityScope } from "@xmatrix/protocol";
+import {
+  canCertifyMessageAsk, checkSequenceReservation, clampMessageMoveListLimit,
+  decideMoveMessagePrechecks, evaluateAgentAppendMembershipJson, extractAttachmentPresentationResidualJson,
+  projectSenderIdentityRowJson, projectThreadRootRowJson, validateAppendAttentionTargetsJson,
+  validateAppendSenderAndFinalReply, validateCrossChannelAgentAppend, validateDingtalkEffectAppend,
+  validateHttpAppendReceiptJson,
+} from "#mbt/content_and_mutations";
 import { atomicAttentionTargets, MAX_ATTENTION_TARGETS } from "./message-attention-targets.js";
 import { resolveMessageWorkTarget } from "./message-work-target.js";
 
@@ -102,7 +109,6 @@ import {
   activeAppendPrincipal,
   applyMessageEditRowUpdate,
   applyMessageTombstoneRowUpdate,
-  attachmentPresentationResidual,
   billedAuthor,
   bounded,
   channelRequest,
@@ -155,6 +161,15 @@ import {
   type PreparedPostgresMessageAppend,
   type PreparedPostgresMessageRecord,
 } from "./message-control-shared.js";
+
+function throwMutationGate(res: { ok: boolean; code: string; status: number; message: string; retryable?: boolean; detail?: string }): void {
+  if (!res.ok) throw new MessageAuthorityError(res.code, res.status, res.message, res.retryable ?? false, res.detail || undefined);
+}
+
+function parseMutationGate<T>(res: { ok: boolean; json: string; code: string; status: number; message: string; retryable?: boolean }): T {
+  throwMutationGate(res);
+  return unshieldLoneSurrogatesInValue(JSON.parse(res.json) as T);
+}
 
 export class PostgresMessageMutationRepository extends PostgresMessageRepositoryCore {
   async observedHead(input: {
@@ -373,31 +388,21 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
             profile.image AS avatar_url, member.version
           FROM data.space_members member
           LEFT JOIN control.auth_users profile ON profile.id=member.user_id
-          WHERE member.space_id=$1 AND member.user_id=$2 LIMIT 1`, [spaceId, principal.id]);
-      if (!row) throw msgErr(
-        "message_sender_unavailable", 409, "Message sender is unavailable",
-      );
-      return { kind: "user", id: String(row.user_id),
-        email: row.email == null ? null : String(row.email),
-        displayName: row.display_name == null ? null : String(row.display_name),
-        avatarUrl: row.avatar_url == null ? null : String(row.avatar_url),
-        version: Number(row.version) };
+          WHERE member.space_id=$1 AND member.user_id=$2 LIMIT 1`,
+        [spaceId, principal.id]);
+      const res = projectSenderIdentityRowJson("user", row ? encodeMbtSentinelJson(row) : "", Boolean(row));
+      return parseMutationGate<PostgresMessageSenderIdentity>(res);
     }
     // An Agent is the Instance of a registered Run, named by its Space registration.
-    const row = await queryRequired(transaction, "message_sender_agent_identity_v3",
+    const row = await queryOne<QueryResultRow>(transaction, "message_sender_agent_identity_v3",
       `SELECT instance.instance_id,registration.display_name AS name,registration.harness AS runtime,
           binding.owner_user_id,jsonb_build_object('presetId',registration.harness,'identityKind','instance') AS metadata_json,
           registration.version,owner.email AS owner_email ${AGENT_SENDER_JOIN_SQL}
         WHERE binding.space_id=$1 AND instance.instance_id=$2 LIMIT 1`,
-      [spaceId, principal.id],
-      () => msgErr("message_sender_unavailable", 409, "Message sender is unavailable"));
-    const metadata = row.metadata_json && typeof row.metadata_json === "object" &&
-        !Array.isArray(row.metadata_json)
-      ? row.metadata_json as Record<string, unknown> : {};
-    return { kind: "agent", id: String(row.instance_id), name: String(row.name),
-      runtime: String(row.runtime), ownerUserId: String(row.owner_user_id),
-      ownerEmail: row.owner_email == null ? null : String(row.owner_email), metadata,
-      version: Number(row.version) };
+      [spaceId, principal.id]);
+    return parseMutationGate<PostgresMessageSenderIdentity>(
+      projectSenderIdentityRowJson("agent", row ? encodeMbtSentinelJson(row) : "", Boolean(row)),
+    );
   }
 
   async senderIdentity(input: {
@@ -421,10 +426,12 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
     const sequence = positive(input.sequence, "sequence");
     const principal = { kind: input.principal.kind, id: bounded(input.principal.id, "principal.id") };
     const senderKind = input.senderKind;
-    if (!["user", "agent", "app", "system"].includes(senderKind)) {
-      throw msgErr("invalid_command", 400, "senderKind is invalid");
-    }
     const senderId = bounded(input.senderId, "senderId");
+    const finalId = input.finalReplyExecutionId;
+    throwMutationGate(validateAppendSenderAndFinalReply(
+      senderKind, senderId, principal.kind, principal.id, Boolean(input.runProof),
+      finalId === undefined ? undefined : (typeof finalId === "string" ? finalId : "invalid"),
+    ));
     const messageKind = bounded(input.messageKind, "messageKind", 128);
     // A replay may repair launch scheduling but must never steer a live voice turn twice.
     const replayResult = (receipt: Record<string, unknown>) =>
@@ -436,15 +443,6 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
     const recordDigest = digest(input.prepared.recordDigest, "prepared.recordDigest");
     const agentSendFingerprint = input.agentSendFingerprint === undefined ? undefined
       : digest(input.agentSendFingerprint, "agentSendFingerprint");
-    const finalId = input.finalReplyExecutionId;
-    if (finalId !== undefined && (typeof finalId !== "string" ||
-        !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u.test(finalId))) {
-      throw msgErr("invalid_final_reply", 400, "Final reply requires a canonical execution UUID");
-    }
-    if (finalId !== undefined && (!input.runProof || principal.kind !== "agent" ||
-        senderKind !== "agent" || senderId !== principal.id)) throw msgErr(
-      "final_reply_requires_run", 403, "Final reply requires its authenticated Agent Run",
-    );
     const bodyHash = digest(input.prepared.bodyHash, "prepared.bodyHash");
     const finalReply = finalId === undefined ? null : {
       executionId: finalId, runId: bounded(input.runProof!.runId, "runProof.runId"),
@@ -461,27 +459,28 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
     }
     const attachmentOwnerUserId = attachmentViews.length && input.attachmentOwnerUserId
       ? bounded(input.attachmentOwnerUserId, "attachmentOwnerUserId") : null;
-    const attachmentRows = attachmentViews.map((attachment) => ({
-      attachment_id: bounded(attachment.id, "attachment.id"),
-      object_key: bounded(attachment.objectKey, "attachment.objectKey", 2_000),
-      content_hash: digest(attachment.contentHash, "attachment.contentHash"),
-      encoded_bytes: positive(attachment.size, "attachment.size"),
-      mime_type: bounded(attachment.mimeType, "attachment.mimeType"),
-      name: bounded(attachment.name, "attachment.name", 1_000),
-      presentation_residual_json: attachmentPresentationResidual(attachment),
+    const attachmentRows = attachmentViews.map((attachment) => {
+      const residualJson = extractAttachmentPresentationResidualJson(encodeMbtSentinelJson(attachment));
+      return {
+        attachment_id: bounded(attachment.id, "attachment.id"),
+        object_key: bounded(attachment.objectKey, "attachment.objectKey", 2_000),
+        content_hash: digest(attachment.contentHash, "attachment.contentHash"),
+        encoded_bytes: positive(attachment.size, "attachment.size"),
+        mime_type: bounded(attachment.mimeType, "attachment.mimeType"),
+        name: bounded(attachment.name, "attachment.name", 1_000),
+        presentation_residual_json: residualJson !== undefined
+          ? unshieldLoneSurrogatesInValue(JSON.parse(residualJson)) : null,
+      };
+    });
+    const validatedTargets = (input.attentionTargets ?? []).map((target) => ({
+      subjectId: bounded(target.subjectId, "attentionTargets.subjectId"),
+      kind: target.kind,
     }));
-    const initialTargets = new Map<string, "mention" | "broadcast" | "reply">();
-    for (const target of input.attentionTargets ?? []) {
-      const subjectId = bounded(target.subjectId, "attentionTargets.subjectId");
-      if (!/^(?:user|agent):.+$/u.test(subjectId) ||
-          (target.kind !== "mention" && target.kind !== "broadcast")) {
-        throw msgErr("invalid_attention_target", 400, "Attention target is invalid");
-      }
-      initialTargets.set(subjectId, target.kind);
-    }
-    if (initialTargets.size > MAX_ATTENTION_TARGETS) {
-      throw msgErr("attention_target_limit_exceeded", 400, "Attention targets exceed 1000");
-    }
+    const initialTargets = new Map<string, "mention" | "broadcast" | "reply">(
+      parseMutationGate<Array<[string, "mention" | "broadcast"]>>(
+        validateAppendAttentionTargetsJson(encodeMbtSentinelJson(validatedTargets), MAX_ATTENTION_TARGETS),
+      ),
+    );
     const { afterMessageId, underMessageId } = parsePlacementTargetIds(input, false);
     const placement = await this.placement(
       requestId, "message.append", spaceId, input.placement,
@@ -498,11 +497,12 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
       }
       let targets = new Map(initialTargets);
       if (dingtalkEffect) {
-        if (principal.kind!=="user" || senderKind!=="app" || senderId!=="dingtalk" || input.runProof ||
-          input.finalReplyExecutionId || input.invocationSelections!==undefined || input.attachments?.length ||
-          input.replyToMessageId || input.attentionTargets?.length || input.messageKind!=="xmatrix.message.text" || messageId!==commandId) {
-          throw msgErr("invalid_command",400,"Invalid DingTalk effect message");
-        }
+        throwMutationGate(validateDingtalkEffectAppend(
+          principal.kind, senderKind, senderId, Boolean(input.runProof), Boolean(input.finalReplyExecutionId),
+          input.invocationSelections !== undefined, Boolean(input.attachments?.length),
+          Boolean(input.replyToMessageId), Boolean(input.attentionTargets?.length),
+          input.messageKind, messageId, commandId,
+        ));
         const source=await authorizeDingTalkEffect(transaction,dingtalkEffect,{ kind: "channel",id: channelId,channelId,spaceId,
           shardId: placement.shardId,effectId: commandId,authorityRootUserId: principal.id,bodyHash });
         if (input.attentionBody!==source.candidate.text) throw msgErr("invalid_command",400,"Invalid DingTalk effect body");
@@ -708,13 +708,13 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
           machineId: String(binding.machine_id), harness: String(binding.harness),
         };
         const actorUserId = String(binding.actor_user_id);
-        const members = Array.isArray(auth.members_json) ? auth.members_json : [];
+        const membership = evaluateAgentAppendMembershipJson(
+          encodeMbtSentinelJson(auth.members_json ?? []), key.ownerUserId, actorUserId,
+        );
         const decision = validateRegistrationAdmission({
           key, ...registrationAccess(auth.access_json),
-          ownerIsMember: members.some((member) => member.user_id === key.ownerUserId),
-          callerMayLaunch: members.some((member) => member.user_id === actorUserId &&
-            (["owner", "admin", "member"].includes(String(member.role)) ||
-              (member.role === "participant" && actorUserId === key.ownerUserId))),
+          ownerIsMember: membership.owner_is_member,
+          callerMayLaunch: membership.caller_may_launch,
           requested: registrationResourcesWithinOwnerScope(parseRegistrationResourceLimits(binding.requested_json)),
           phase: run.run_status === "starting" ? "admission" : "continuation",
           fence: {
@@ -735,16 +735,11 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
           );
         }
         if (run.channel_id !== channelId) {
-          if (key.spaceId !== spaceId) {
-            throw msgErr("agent_run_forbidden", 403, "agent_run_forbidden", false, "cross_space");
-          }
-          if (metadata.executionCancellation !== undefined) {
-            throw msgErr("agent_run_forbidden", 403, "agent_run_forbidden", false, "execution_cancelled");
-          }
-          if (!auth.source_agent_authorized || !auth.source_owner_authorized ||
-              !auth.target_agent_authorized || !auth.target_owner_authorized) {
-            throw msgErr("channel_not_found", 404, "channel_not_found");
-          }
+          throwMutationGate(validateCrossChannelAgentAppend(
+            key.spaceId, spaceId, metadata.executionCancellation !== undefined,
+            auth.source_agent_authorized, auth.source_owner_authorized,
+            auth.target_agent_authorized, auth.target_owner_authorized,
+          ));
           origin = {
             channelId: run.channel_id, runId: proof.runId,
             ...(auth.origin_message_id ? { messageId: auth.origin_message_id } : {}),
@@ -763,15 +758,11 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
         authorizedPrincipal = principal;
         runOwnerUserId = bounded(run.owner_user_id, "run.ownerUserId");
       }
-      if (!sequenceReservation.channel_id || sequenceReservation.channel_id !== channelId ||
-          Number(sequenceReservation.sequence) !== sequence ||
-          (sequenceReservation.state === "committed" &&
-            sequenceReservation.fact_digest !== recordDigest)) {
-        throw msgErr(
-          "message_sequence_reservation_invalid", 409,
-          "Message sequence reservation is unavailable",
-        );
-      }
+      throwMutationGate(checkSequenceReservation(
+        channelId, sequenceReservation.channel_id ?? undefined,
+        Number(sequenceReservation.sequence), sequence,
+        sequenceReservation.state ?? undefined, sequenceReservation.fact_digest ?? undefined, recordDigest,
+      ));
       let agentTargets: Awaited<ReturnType<typeof resolveMessageAgentTargets>> = [];
       if (input.invocationSelections !== undefined && (senderKind !== "user" || senderId !== authorizedPrincipal.id)) {
         throw msgErr("invocation_selection_forbidden", 403,
@@ -1021,11 +1012,13 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
       const searchRank = bounded(committedFacts.search_rank, "searchRank");
       const hasUserAttention = [...targets.entries()].some(([subjectId, kind]) =>
         subjectId.startsWith("user:") && (kind === "mention" || kind === "reply" || kind === "broadcast"));
-      if (input.certifyMessageAsk === true && senderKind === "user" && messageKind === "xmatrix.message.text" &&
-          authorizedPrincipal.kind === "user" && authorizedPrincipal.id === senderId &&
-          typeof input.attentionBody === "string" && agentInvocationTargetsJson === null && !hasUserAttention &&
-          (Boolean(input.attentionBody.trim()) || attachmentViews.length > 0)) {
-        await recordMessageAskAtAppend(transaction, { spaceId, channelId, messageId, actorUserId: senderId, body: input.attentionBody });
+      if (canCertifyMessageAsk(
+        input.certifyMessageAsk === true, senderKind, messageKind, authorizedPrincipal.kind,
+        authorizedPrincipal.id, senderId, typeof input.attentionBody === "string",
+        typeof input.attentionBody === "string" ? input.attentionBody : "",
+        agentInvocationTargetsJson !== null, hasUserAttention, attachmentViews.length > 0,
+      )) {
+        await recordMessageAskAtAppend(transaction, { spaceId, channelId, messageId, actorUserId: senderId, body: input.attentionBody! });
       }
       await syncChannelDocumentBlockInTx(transaction, {
         spaceId,
@@ -1211,39 +1204,10 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
               AND entity_version=1 AND deleted_at IS NULL AND recalled_at IS NULL) AS publication,
           EXISTS (SELECT 1 FROM data.messages WHERE space_id=$1 AND channel_id=$3 AND message_id=$4) AS message_exists`,
         values: [spaceId, `product:append-message:${messageId}`, channelId, messageId], maxRows: 1 }))[0];
-      if (!row) throw msgErr("receipt_unavailable", 503, "Message receipt could not be read", true);
-      const base = { schemaVersion: 1 as const, channelId, messageId, observedAt: new Date().toISOString() };
-      const raw = row?.receipt;
-      if (raw === null || raw === undefined) return {
-        ...base, status: row.message_exists === true ? "receipt_unavailable" : "not_found" };
-      if (typeof raw !== "object" || Array.isArray(raw) || !row.publication ||
-          typeof row.publication !== "object" || Array.isArray(row.publication)) {
-        return { ...base, status: "receipt_unavailable" };
-      }
-      const receipt = raw as Record<string, unknown>;
-      const publication = row.publication as Record<string, unknown>;
-      const sender = receipt.senderSnapshot && typeof receipt.senderSnapshot === "object" && !Array.isArray(receipt.senderSnapshot)
-        ? receipt.senderSnapshot as Record<string, unknown> : {};
-      const senderId = sender.kind === "agent" ? sender.agentId ?? sender.identityId : sender.userId;
-      if (receipt.channelId !== channelId || receipt.messageId !== messageId ||
-          receipt.spaceId !== spaceId || (input.runProof && (sender.kind !== "agent" ||
-            senderId !== principal.id || sender.instanceId !== input.runProof.instanceId))) {
-        return { ...base, status: "receipt_unavailable" };
-      }
-      if ((sender.kind !== "user" && sender.kind !== "agent") || typeof senderId !== "string" || !senderId ||
-          typeof receipt.bodyHash !== "string" || !/^[0-9a-f]{64}$/u.test(receipt.bodyHash) ||
-          !Number.isSafeInteger(receipt.sequence) || Number(receipt.sequence) < 1 ||
-          publication.bodyHash !== receipt.bodyHash || Number(publication.sequence) !== receipt.sequence ||
-          publication.senderKind !== sender.kind || publication.senderId !== senderId) {
-        return { ...base, status: "receipt_unavailable" };
-      }
-      if (expectedBodyHash !== undefined && expectedBodyHash !== receipt.bodyHash) throw msgErr(
-        "idempotency_conflict", 409, "This message id was committed with different content");
-      return { ...base, status: "committed", sequence: Number(receipt.sequence), bodyHash: receipt.bodyHash,
-        ...(typeof receipt.agentSendFingerprint === "string" && /^[0-9a-f]{64}$/u.test(receipt.agentSendFingerprint)
-          ? { agentSendFingerprint: receipt.agentSendFingerprint } : {}),
-        sender: { kind: sender.kind, id: senderId,
-          ...(typeof sender.instanceId === "string" ? { instanceId: sender.instanceId } : {}) } };
+      return parseMutationGate<MessageCommitReceipt>(validateHttpAppendReceiptJson(
+        row ? encodeMbtSentinelJson(row) : "", spaceId, channelId, messageId, principal.id,
+        Boolean(input.runProof), input.runProof?.instanceId, expectedBodyHash, new Date().toISOString(),
+      ));
     });
   }
 
@@ -1394,25 +1358,11 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
           WHERE space_id = $1 AND channel_id = $2 AND message_id = $3
             AND timeline_sequence = $4 AND deleted_at IS NULL LIMIT 1`,
         [spaceId, channelId, messageId, sequence]);
-      if (!row || row.recalled_at !== null ||
-          (row.author_kind !== "user" && row.author_kind !== "agent") || !row.message_kind) {
-        throw msgErr(
-          "thread_root_unavailable", 409,
-          "Thread root is no longer a live supported message in the parent Channel",
-        );
-      }
-      return compact({
-        messageId: row.message_id, channelId: row.channel_id, sequence: Number(row.timeline_sequence),
-        authorKind: row.author_kind, authorId: row.author_id, messageKind: row.message_kind,
-        entityVersion: Number(row.entity_version), sentAt: iso(row.sent_at),
-        editedAt: row.edited_at ? iso(row.edited_at) : undefined,
-        payloadKind: row.payload_kind, payloadSchemaVersion: row.payload_schema_version,
-        bodyHash: row.body_hash, senderSnapshotDigest: row.sender_snapshot_digest,
-        recordDigest: row.record_digest,
-        recordEncodedBytes: row.record_encoded_bytes === null ? null : Number(row.record_encoded_bytes),
-        searchRankSeq: row.search_rank_sequence,
-        payloadBundleBase64: row.payload_bundle_base64 || undefined,
-      });
+      return parseMutationGate<Record<string, unknown>>(projectThreadRootRowJson(
+        row ? encodeMbtSentinelJson(row) : "", Boolean(row),
+        row ? (iso(row.sent_at) ?? undefined) : undefined,
+        row?.edited_at ? (iso(row.edited_at) ?? undefined) : undefined,
+      ));
     });
   }
 
@@ -1594,41 +1544,24 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
     const { afterMessageId, underMessageId } = parsePlacementTargetIds(input, true);
     const mode: "after" | "under" = underMessageId !== undefined ? "under" : "after";
     const targetId = (underMessageId ?? afterMessageId)!;
-    if (targetId === bounded(input.messageId, "messageId")) {
-      throw msgErr(
-        "invalid_position_target", 400, "Cannot move a block relative to itself",
-      );
-    }
+    throwMutationGate(decideMoveMessagePrechecks(bounded(input.messageId, "messageId"), targetId, mode, [], false));
     return this.runChannelMoveCommand(input, "message.move", "message-move", async (ctx) => {
       const { transaction, candidate, spaceId, channelId, messageId, commandId, requestDigest, principal, now } = ctx;
       const children = await queryRows<StoredMessageRow>(transaction, "message_move_children_lock_v1",
         `SELECT * FROM data.messages
           WHERE space_id = $1 AND channel_id = $2 AND parent_message_id = $3 AND deleted_at IS NULL
           ORDER BY (COALESCE(position, lpad(timeline_sequence::text, 19, '0')) COLLATE "C") ASC,
-                   (message_id COLLATE "C") ASC FOR UPDATE`,
+                   (message_id COLLATE "C") ASC
+          FOR UPDATE`,
         [spaceId, channelId, messageId], 10_000);
-      if (children.some((child) => child.message_id === targetId)) {
-        throw msgErr(
-          "invalid_position_target", 400, "Cannot move a block relative to one of its own child blocks",
-        );
-      }
-      if (mode === "under" && children.length > 0) {
-        throw msgErr(
-          "cannot_nest_parent_block", 400,
-          "Cannot move a block that has child blocks under another block (nesting is capped at one level); move it with after:<targetId> instead",
-        );
-      }
+      const childIds = children.map((child) => child.message_id);
+      throwMutationGate(decideMoveMessagePrechecks(messageId, targetId, mode, childIds, false));
       const placement = await resolveBlockPlacement(transaction, {
         spaceId, channelId, mode, targetId,
-        excludeMessageIds: [messageId, ...children.map((child) => child.message_id)],
+        excludeMessageIds: [messageId, ...childIds],
         allowDeletedTarget: false,
       });
-      if (children.length > 0 && placement.resolvedParentId !== null) {
-        throw msgErr(
-          "cannot_nest_parent_block", 400,
-          "Cannot move a block that has child blocks inside another block's children (nesting is capped at one level); move it with after:<topLevelBlockId> instead",
-        );
-      }
+      throwMutationGate(decideMoveMessagePrechecks(messageId, targetId, mode, childIds, placement.resolvedParentId !== null));
       // Preserve eff_pos < defaultMessagePosition(max_seq + 1) when moving to the tail so
       // future tail appends with position = NULL always sort strictly after moved blocks.
       const upperBound = placement.hi ?? defaultMessagePosition(BigInt(Math.max(1, placement.maxSequence)) + 1n);
@@ -1768,7 +1701,7 @@ export class PostgresMessageMutationRepository extends PostgresMessageRepository
   }): Promise<MessageMoveRecord[]> {
     const { requestId, spaceId, channelId, principal } = messageScope(input);
     const messageId = bounded(input.messageId, "messageId");
-    const limit = Math.min(Math.max(1, Math.trunc(input.limit ?? 50)), 200);
+    const limit = clampMessageMoveListLimit(input.limit ?? 50, input.limit !== undefined);
     return this.inSpace(requestId, "message.move-list", spaceId, async (transaction) => {
       await messageChannelCapability(transaction, { spaceId, channelId, principal }, "message_content_read");
       const rows = await queryRows<MessageMoveProvenanceRow>(transaction, "message_move_list_v1",
