@@ -2686,6 +2686,26 @@ export function pageBodySafetyMaxBytes(): number;
 
 export function pageBodySafetyMaxMib(): number;
 
+export function pmLogExcerptResultProblemJson(raw: string): string | undefined;
+
+export function pmLogExcerptRequestIdValid(id: string): boolean;
+
+export function pmSupportHandoffRequestProblemJson(raw: string): string | undefined;
+
+export function pmCanCarrySignupSourceOnReturn(pathname: string): boolean;
+
+export function pmHasExplicitSignupSource(host: string, refTag: string | undefined, utmSource: string | undefined, utmMedium: string | undefined, utmCampaign: string | undefined, utmContent: string | undefined, paidClick: string | undefined): boolean;
+
+export function pmIsOwnSignupSourceHost(host: string): boolean;
+
+export function pmNormalizeSignupPaidClick(value: string | undefined): string | undefined;
+
+export function pmNormalizeSignupSourceUtm(value: string | undefined): string | undefined;
+
+export function pmNormalizeSignupSourceRef(value: string | undefined): string | undefined;
+
+export function pmNormalizeSignupSourceHost(value: string | undefined): string | undefined;
+
 export function pmDiagnosticsDecision(build: string, hasConsent: boolean, accountRegime: string, requestRegime: string, hasChoice: boolean, choice: string, consentAgeMs: number, privacySignal: boolean): DiagnosticsDecision;
 
 export function pmDiagnosticsRegimeForCountry(country: string | undefined): string;

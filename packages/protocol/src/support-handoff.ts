@@ -1,6 +1,10 @@
 import { parseDiagnosticEvent, type DiagnosticEvent, type DiagnosticEventSchema } from "./diagnostic-events.js";
 import { plainRecord as record } from "./plain-record.js";
-import { hasControlCharacter } from "./field-validation.js";
+import {
+  pmLogExcerptRequestIdValid,
+  pmLogExcerptResultProblemJson,
+  pmSupportHandoffRequestProblemJson,
+} from "#mbt/protocol_models";
 
 /**
  * Hand to xMatrix support (docs/cross-space-read-grants.md#support-handoffs).
@@ -51,27 +55,7 @@ export interface SupportHandoff {
 
 /** Why a request is refused, before it reaches the Hub or at the Hub. */
 export function supportHandoffRequestProblem(value: unknown): string | undefined {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return "The request must be an object";
-  const input = value as Record<string, unknown>;
-  for (const key of Object.keys(input)) {
-    if (!["line", "parts", "logExcerpt", "consent"].includes(key)) return `Unknown field ${key}`;
-  }
-  if (input.consent !== true) return "Tick the agreement before anything is sent";
-  if (typeof input.line !== "string" || !input.line.trim() || input.line.length > SUPPORT_HANDOFF_LINE_MAX) {
-    return `Say what went wrong in at most ${SUPPORT_HANDOFF_LINE_MAX} characters`;
-  }
-  if (!Array.isArray(input.parts) || input.parts.length > SUPPORT_HANDOFF_PARTS.length ||
-      new Set(input.parts).size !== input.parts.length ||
-      !input.parts.every((part) => (SUPPORT_HANDOFF_PARTS as readonly unknown[]).includes(part))) {
-    return "parts must name messages, diagnostics or logs at most once each";
-  }
-  const logs = input.parts.includes("logs");
-  if (logs !== (input.logExcerpt !== undefined)) return "Daemon logs go with the logs part, and only with it";
-  if (logs && (typeof input.logExcerpt !== "string" || !input.logExcerpt.trim() ||
-      input.logExcerpt.length > SUPPORT_HANDOFF_LOG_EXCERPT_MAX)) {
-    return `The log excerpt must be at most ${SUPPORT_HANDOFF_LOG_EXCERPT_MAX} characters`;
-  }
-  return undefined;
+  return pmSupportHandoffRequestProblemJson(JSON.stringify(value) ?? "null") ?? undefined;
 }
 
 export function parseSupportHandoffRequest(value: unknown): SupportHandoffRequest | undefined {
@@ -96,8 +80,6 @@ export const LOG_EXCERPT_CLAIM_TTL_MS = 2 * 60_000;
 /** Longest the daemon spends reading its logs. */
 export const LOG_EXCERPT_TIMEOUT_MS = 30_000;
 export const LOG_EXCERPT_SETTLE_MS = LOG_EXCERPT_CLAIM_TTL_MS + LOG_EXCERPT_TIMEOUT_MS + 60_000;
-const LOG_EXCERPT_REQUEST_ID = /^logs:[0-9a-f-]{36}$/u;
-const LOG_EXCERPT_ERROR_MAX = 1_024;
 
 export interface LogExcerptRequest { requestId: string }
 
@@ -117,15 +99,9 @@ export interface LogExcerptStatus {
   completedAt?: string;
 }
 
-/** Lines and tabs are a log's shape; any other control character is refused. */
-function logText(value: unknown, max: number): value is string {
-  return typeof value === "string" && value.trim().length > 0 && value.length <= max &&
-    !hasControlCharacter(value.replace(/[\n\t]/gu, ""));
-}
-
 export function parseLogExcerptRequest(value: unknown): LogExcerptRequest {
   const input = record(value);
-  if (!input || typeof input.requestId !== "string" || !LOG_EXCERPT_REQUEST_ID.test(input.requestId)) {
+  if (!input || typeof input.requestId !== "string" || !pmLogExcerptRequestIdValid(input.requestId)) {
     throw new Error("Invalid log excerpt request");
   }
   return { requestId: input.requestId };
@@ -134,17 +110,11 @@ export function parseLogExcerptRequest(value: unknown): LogExcerptRequest {
 /** Fail closed: a success carries a bounded excerpt, a failure only its reason. */
 export function parseLogExcerptResult(value: unknown): LogExcerptResult {
   const input = record(value);
-  if (!input || Object.keys(input).some((key) => !["status", "excerpt", "error"].includes(key))) {
+  if (!input || pmLogExcerptResultProblemJson(JSON.stringify(value) ?? "null")) {
     throw new Error("Log excerpt result is invalid");
   }
-  if (input.status === "succeeded" && logText(input.excerpt, SUPPORT_HANDOFF_LOG_EXCERPT_MAX) &&
-      input.error === undefined) {
-    return { status: "succeeded", excerpt: input.excerpt };
-  }
-  if (input.status === "failed" && input.excerpt === undefined && logText(input.error, LOG_EXCERPT_ERROR_MAX)) {
-    return { status: "failed", error: input.error };
-  }
-  throw new Error("Log excerpt result is invalid");
+  if (input.status === "succeeded") return { status: "succeeded", excerpt: input.excerpt as string };
+  return { status: "failed", error: input.error as string };
 }
 
 const LAUNCH_STATES = ["prepared", "queued", "admitted", "spawned", "connected", "failed", "cancelled"] as const;

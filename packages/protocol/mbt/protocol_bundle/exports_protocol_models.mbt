@@ -42,3 +42,23 @@ pub fn protocol_models__message_position_between(lo : String, hi : String, maxLe
 pub fn protocol_models__diagnostics_regime_for_country(country : String?) -> String { @protocol_models.diagnostics_regime_for_country(country) }
 #export_name("pmDiagnosticsDecision")
 pub fn protocol_models__diagnostics_decision(build : String, hasConsent : Bool, accountRegime : String, requestRegime : String, hasChoice : Bool, choice : String, consentAgeMs : Double, privacySignal : Bool) -> @protocol_models.DiagnosticsDecision { @protocol_models.diagnostics_decision(build, hasConsent, accountRegime, requestRegime, hasChoice, choice, consentAgeMs, privacySignal) }
+#export_name("pmNormalizeSignupSourceHost")
+pub fn protocol_models__normalize_signup_source_host(value : String?) -> String? { @protocol_models.normalize_signup_source_host(value) }
+#export_name("pmNormalizeSignupSourceRef")
+pub fn protocol_models__normalize_signup_source_ref(value : String?) -> String? { @protocol_models.normalize_signup_source_ref(value) }
+#export_name("pmNormalizeSignupSourceUtm")
+pub fn protocol_models__normalize_signup_source_utm(value : String?) -> String? { @protocol_models.normalize_signup_source_utm(value) }
+#export_name("pmNormalizeSignupPaidClick")
+pub fn protocol_models__normalize_signup_paid_click(value : String?) -> String? { @protocol_models.normalize_signup_paid_click(value) }
+#export_name("pmIsOwnSignupSourceHost")
+pub fn protocol_models__is_own_signup_source_host(host : String) -> Bool { @protocol_models.is_own_signup_source_host(host) }
+#export_name("pmHasExplicitSignupSource")
+pub fn protocol_models__has_explicit_signup_source(host : String, refTag : String?, utmSource : String?, utmMedium : String?, utmCampaign : String?, utmContent : String?, paidClick : String?) -> Bool { @protocol_models.has_explicit_signup_source(host, refTag, utmSource, utmMedium, utmCampaign, utmContent, paidClick) }
+#export_name("pmCanCarrySignupSourceOnReturn")
+pub fn protocol_models__can_carry_signup_source_on_return(pathname : String) -> Bool { @protocol_models.can_carry_signup_source_on_return(pathname) }
+#export_name("pmSupportHandoffRequestProblemJson")
+pub fn protocol_models__support_handoff_request_problem_json(raw : String) -> String? { @protocol_models.support_handoff_request_problem_json(raw) }
+#export_name("pmLogExcerptRequestIdValid")
+pub fn protocol_models__log_excerpt_request_id_valid(id : String) -> Bool { @protocol_models.log_excerpt_request_id_valid(id) }
+#export_name("pmLogExcerptResultProblemJson")
+pub fn protocol_models__log_excerpt_result_problem_json(raw : String) -> String? { @protocol_models.log_excerpt_result_problem_json(raw) }

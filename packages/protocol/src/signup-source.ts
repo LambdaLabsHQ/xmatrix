@@ -1,3 +1,13 @@
+import {
+  pmCanCarrySignupSourceOnReturn,
+  pmHasExplicitSignupSource,
+  pmIsOwnSignupSourceHost,
+  pmNormalizeSignupPaidClick,
+  pmNormalizeSignupSourceHost,
+  pmNormalizeSignupSourceRef,
+  pmNormalizeSignupSourceUtm,
+} from "#mbt/protocol_models";
+
 /**
  * Where a new account came from: the referring domain, `?ref=` / `utm_*`
  * campaign tags, and the ad network inferred from click parameters (`twclid` ->
@@ -29,9 +39,6 @@ export const SIGNUP_SOURCE_DIRECT = "direct";
 export const SIGNUP_PAID_CLICK_NETWORKS = ["x", "google"] as const;
 export type SignupPaidClick = (typeof SIGNUP_PAID_CLICK_NETWORKS)[number];
 
-/** Our own sites: a hop between them is not where a person came from. */
-const OWN_HOSTS = ["xmatrix.sh", "xmatrix.page"];
-
 /** `POST /api/me/signup-source`: recorded once, on a new account, if still empty. */
 export interface SignupSource {
   /** The referring site's domain without `www.`, or `direct`. */
@@ -50,50 +57,46 @@ export interface SignupSource {
   paidClick?: SignupPaidClick | null;
 }
 
-const HOST_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/u;
-const REF_PATTERN = /^[a-z0-9_-]{1,32}$/u;
-const UTM_PATTERN = /^[a-z0-9._-]{1,64}$/u;
 
 /** A referring domain as stored, or null when it is not one. */
 export function normalizeSignupSourceHost(value: unknown): string | null {
   if (typeof value !== "string") return null;
-  const host = value.trim().toLowerCase().replace(/^www\./u, "");
-  if (host === SIGNUP_SOURCE_DIRECT) return host;
-  return host.length <= 64 && HOST_PATTERN.test(host) ? host : null;
+  return pmNormalizeSignupSourceHost(value) ?? null;
 }
 
 /** A link tag as stored, or null when it is not one. */
 export function normalizeSignupSourceRef(value: unknown): string | null {
   if (typeof value !== "string") return null;
-  const ref = value.trim().toLowerCase();
-  return REF_PATTERN.test(ref) ? ref : null;
+  return pmNormalizeSignupSourceRef(value) ?? null;
 }
 
 /** A UTM campaign tag as stored, or null when it is not one. */
 export function normalizeSignupSourceUtm(value: unknown): string | null {
   if (typeof value !== "string") return null;
-  const tag = value.trim().toLowerCase();
-  return UTM_PATTERN.test(tag) ? tag : null;
+  return pmNormalizeSignupSourceUtm(value) ?? null;
 }
 
 /** An ad-network paid-click marker as stored, or null when it is not recognized. */
 export function normalizeSignupPaidClick(value: unknown): SignupPaidClick | null {
   if (typeof value !== "string") return null;
-  const network = value.trim().toLowerCase();
-  return (SIGNUP_PAID_CLICK_NETWORKS as readonly string[]).includes(network)
-    ? (network as SignupPaidClick)
-    : null;
+  return (pmNormalizeSignupPaidClick(value) as SignupPaidClick | undefined) ?? null;
 }
 
 /** Whether a host is one of our own sites (or a subdomain of one). */
 export function isOwnSignupSourceHost(host: string): boolean {
-  return OWN_HOSTS.some((own) => host === own || host.endsWith(`.${own}`));
+  return pmIsOwnSignupSourceHost(host);
 }
 
 /** Whether a visit carries any non-direct attribution signal. */
 export function hasExplicitSignupSource(source: SignupSource): boolean {
-  return source.host !== SIGNUP_SOURCE_DIRECT || Boolean(
-    source.ref || source.utmSource || source.utmMedium || source.utmCampaign || source.utmContent || source.paidClick,
+  return pmHasExplicitSignupSource(
+    source.host,
+    source.ref ?? undefined,
+    source.utmSource ?? undefined,
+    source.utmMedium ?? undefined,
+    source.utmCampaign ?? undefined,
+    source.utmContent ?? undefined,
+    source.paidClick ?? undefined,
   );
 }
 
@@ -102,11 +105,7 @@ export function hasExplicitSignupSource(source: SignupSource): boolean {
  * is safe (never an outside app's signed OAuth callback or device-code login).
  */
 export function canCarrySignupSourceOnReturn(pathname: string): boolean {
-  return pathname === "/app"
-    || pathname.startsWith("/app/")
-    || pathname === "/billing"
-    || pathname === "/console"
-    || pathname.startsWith("/spaces/");
+  return pmCanCarrySignupSourceOnReturn(pathname);
 }
 
 function paidClickOfParams(params: URLSearchParams): SignupPaidClick | null {

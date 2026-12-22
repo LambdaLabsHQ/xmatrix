@@ -937,6 +937,8 @@ pub fn preview__space_dream_severities() -> FixedArray[String]
 
 pub fn preview__strip_comment_header_for_preview(String) -> String
 
+pub fn protocol_models__can_carry_signup_source_on_return(String) -> Bool
+
 pub fn protocol_models__canonical_human_handle(String) -> String
 
 pub fn protocol_models__compare_bytewise(String, String) -> Int32
@@ -946,6 +948,8 @@ pub fn protocol_models__compare_message_position(String, String, String, String)
 pub fn protocol_models__diagnostics_decision(String, Bool, String, String, Bool, String, Double, Bool) -> @protocol_models.DiagnosticsDecision
 
 pub fn protocol_models__diagnostics_regime_for_country(String?) -> String
+
+pub fn protocol_models__has_explicit_signup_source(String, String?, String?, String?, String?, String?, String?) -> Bool
 
 pub fn protocol_models__human_avatar_bytes_match_mime_type(Bytes, String) -> Bool
 
@@ -967,6 +971,8 @@ pub fn protocol_models__human_handle_short_code(String) -> String?
 
 pub fn protocol_models__is_human_avatar_object_path(String) -> Bool
 
+pub fn protocol_models__is_own_signup_source_host(String) -> Bool
+
 pub fn protocol_models__is_placeholder_human_name(String?, String) -> Bool
 
 pub fn protocol_models__is_reserved_human_handle(String) -> Bool
@@ -975,11 +981,25 @@ pub fn protocol_models__is_unusable_human_identity_source(String?) -> Bool
 
 pub fn protocol_models__is_valid_message_position(String) -> Bool
 
+pub fn protocol_models__log_excerpt_request_id_valid(String) -> Bool
+
+pub fn protocol_models__log_excerpt_result_problem_json(String) -> String?
+
 pub fn protocol_models__message_position_between(String, String, Int32) -> @protocol_models.PositionBetweenResult
 
 pub fn protocol_models__neutral_human_identity(String) -> @protocol_models.NeutralHumanIdentity?
 
+pub fn protocol_models__normalize_signup_paid_click(String?) -> String?
+
+pub fn protocol_models__normalize_signup_source_host(String?) -> String?
+
+pub fn protocol_models__normalize_signup_source_ref(String?) -> String?
+
+pub fn protocol_models__normalize_signup_source_utm(String?) -> String?
+
 pub fn protocol_models__suggest_human_handle(String?) -> String?
+
+pub fn protocol_models__support_handoff_request_problem_json(String) -> String?
 
 pub fn protocol_tail__admin_numeric_limit_json(String, String) -> Int32
 
