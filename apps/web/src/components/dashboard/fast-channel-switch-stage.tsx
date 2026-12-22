@@ -76,6 +76,9 @@ export function createFastChannelSwitchStore(): FastChannelSwitchStore {
     clearScheduled();
     current = next;
     pendingCommit = commitShell;
+    // Notify the staged preview BEFORE mutating departing sidebar row classes so
+    // React's synchronous Frame-0 render never pays a forced style/layout recalc.
+    notify();
     if (typeof document !== "undefined") {
       const targetId = next.channel.id;
       for (const activeEl of document.querySelectorAll<HTMLElement>("[data-channel-row-id].app-channel-row-active")) {
@@ -84,7 +87,6 @@ export function createFastChannelSwitchStore(): FastChannelSwitchStore {
         }
       }
     }
-    notify();
     if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
       const win = window;
       rafId = win.requestAnimationFrame(() => {

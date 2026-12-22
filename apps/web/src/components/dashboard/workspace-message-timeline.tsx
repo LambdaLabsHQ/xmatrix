@@ -155,7 +155,7 @@ export const MessageTimeline = memo(function MessageTimeline(props: Parameters<t
   } = model;
   const {
     stableTimelineItemKey, opening, settling, tailHandedOver, tailMounted, newestRowId, focusIndex,
-    openingStart, openingRows, openingIncludesHeader, openingViewportHeightPx, resolvedOpeningMeasure,
+    openingStart, openingRows, openingIncludesHeader, openingViewportHeightPx, openingViewportWidthPx, resolvedOpeningMeasure,
     capTailSpacerActive, canFillOlderDuringOpening, retryOpening, holdOpeningList, openingHoldActive,
     openingMeasureKey, openingHosts, releaseOpeningHost, handleOpeningMeasured, openingRef,
     tailHandedOverRef, handleOpeningListLanded, handleOpeningSettled, setTimelineScrollRoot,
@@ -789,6 +789,7 @@ export const MessageTimeline = memo(function MessageTimeline(props: Parameters<t
                     <TimelineOpeningTail
                       key={`opening:${timelineListKey}`}
                       scrollRoot={timelineScrollRoot}
+                      viewportHeightPx={openingViewportHeightPx}
                       includesHeader={openingIncludesHeader}
                       focusIndex={focusIndex}
                       edit={initialOpeningAnchor.useTailOpening ? undefined : initialOpeningAnchor.edit}
@@ -854,7 +855,7 @@ export const MessageTimeline = memo(function MessageTimeline(props: Parameters<t
                       initialItemCount={openingLocalOutbox ? listRows.length : 0}
                       heightEstimates={timelineHeightEstimates}
                       increaseViewportBy={
-                        (compactLayout || timelineScrollRoot.clientWidth < 768) && !focusedLiveBlockId && !activeLiveEdit && !activeLiveInsert
+                        (compactLayout || openingViewportWidthPx < 768) && !focusedLiveBlockId && !activeLiveEdit && !activeLiveInsert
                           ? MOBILE_VIRTUAL_VIEWPORT_PRELOAD_PX
                           : TIMELINE_VIRTUAL_VIEWPORT_PRELOAD_PX
                       }
