@@ -100,7 +100,7 @@
         "$TURBO_ROOT$/apps/*/mbt/**",
         "$TURBO_ROOT$/apps/*/src/generated/**"
       ],
-      "passThroughEnv": ["PATH", "HOME", "MOON_HOME", "Z3_BIN"],
+      "passThroughEnv": ["PATH", "HOME", "MOON_HOME", "Z3_BIN", "XMATRIX_TEST_CONTENT_CACHE_DIR", "XMATRIX_TEST_CONTENT_CACHE_MODE"],
       "outputs": []
     },
     "@xmatrix/protocol#test": {

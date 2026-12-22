@@ -5,10 +5,16 @@ import path from "node:path";
 import test from "node:test";
 
 import {
+  countMoonBitSourceFiles,
+  hashMoonBitRootInputs,
+  loadMoonBitPassCache,
   moonBitTypeToTs,
   normalizeGeneratedSourceMap,
   parseMbtiDeclarations,
   readOptionalUtf8,
+  resolveMoonBitCacheConfig,
+  runWithConcurrency,
+  saveMoonBitPassCache,
   synthesizeRichMoonBitDts,
   writeFileAtomically,
 } from "./moonbit-build-lib.mjs";
@@ -103,4 +109,134 @@ test("readOptionalUtf8 and writeFileAtomically handle missing files and replace 
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("resolveMoonBitCacheConfig honors env disable, modes, and home expansion", () => {
+  assert.deepEqual(resolveMoonBitCacheConfig({}), {
+    enabled: false,
+    cacheFile: null,
+    canRead: false,
+    canWrite: false,
+  });
+  assert.deepEqual(
+    resolveMoonBitCacheConfig({ XMATRIX_TEST_CONTENT_CACHE_DIR: "/tmp/c", XMATRIX_TEST_CONTENT_CACHE: "0" }),
+    { enabled: false, cacheFile: null, canRead: false, canWrite: false },
+  );
+  assert.deepEqual(
+    resolveMoonBitCacheConfig({ XMATRIX_TEST_CONTENT_CACHE_DIR: "/tmp/c", XMATRIX_TEST_CONTENT_CACHE_MODE: "off" }),
+    { enabled: false, cacheFile: null, canRead: false, canWrite: false },
+  );
+  const rw = resolveMoonBitCacheConfig({ XMATRIX_TEST_CONTENT_CACHE_DIR: "~/cache-root" });
+  assert.equal(rw.enabled, true);
+  assert.equal(rw.canRead, true);
+  assert.equal(rw.canWrite, true);
+  assert.equal(rw.cacheFile, path.join(os.homedir(), "cache-root", "moonbit-verify.json"));
+
+  const wo = resolveMoonBitCacheConfig({
+    XMATRIX_TEST_CONTENT_CACHE_DIR: "/tmp/c",
+    XMATRIX_TEST_CONTENT_CACHE_MODE: "write-only",
+  });
+  assert.equal(wo.canRead, false);
+  assert.equal(wo.canWrite, true);
+
+  const ro = resolveMoonBitCacheConfig({
+    XMATRIX_TEST_CONTENT_CACHE_DIR: "/tmp/c",
+    XMATRIX_TEST_CONTENT_CACHE_MODE: "read-only",
+  });
+  assert.equal(ro.canRead, true);
+  assert.equal(ro.canWrite, false);
+});
+
+test("hashMoonBitRootInputs invalidates on source, generated, script, or toolchain edits and fails closed", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "moonbit-hash-test-"));
+  try {
+    const mbtDir = path.join(tmpDir, "packages", "demo", "mbt");
+    const genDir = path.join(tmpDir, "packages", "demo", "src", "generated");
+    const extraScript = path.join(tmpDir, "scripts", "helper.mjs");
+    fs.mkdirSync(path.join(mbtDir, "sub"), { recursive: true });
+    fs.mkdirSync(path.join(mbtDir, "_build", "js"), { recursive: true });
+    fs.mkdirSync(genDir, { recursive: true });
+    fs.mkdirSync(path.dirname(extraScript), { recursive: true });
+
+    fs.writeFileSync(path.join(mbtDir, "moon.mod"), 'name = "xmatrix/demo"\nversion = "0.1.0"\n', "utf8");
+    fs.writeFileSync(path.join(mbtDir, "sub", "a.mbt"), "pub fn f() -> Int { 1 }\n", "utf8");
+    fs.writeFileSync(path.join(mbtDir, "_build", "js", "temp.js"), "ignored\n", "utf8");
+    fs.writeFileSync(path.join(genDir, "sub.js"), "export function f() { return 1; }\n", "utf8");
+    fs.writeFileSync(extraScript, "export const v = 1;\n", "utf8");
+
+    const rootSpec = { id: "packages/demo", mbtDir, generatedDir: genDir, requiresZ3: false };
+    const opts = {
+      moonVersion: "moon 0.1.20261207",
+      extraFiles: ["scripts/helper.mjs"],
+      runtimeIdentity: "linux:x64:v22.0.0",
+    };
+
+    const h1 = hashMoonBitRootInputs(tmpDir, rootSpec, opts);
+    assert.match(h1, /^[0-9a-f]{64}$/u);
+    assert.equal(countMoonBitSourceFiles(mbtDir), 1);
+
+    // Build output churn under _build/ does not change hash.
+    fs.writeFileSync(path.join(mbtDir, "_build", "js", "temp.js"), "changed build artifact\n", "utf8");
+    assert.equal(hashMoonBitRootInputs(tmpDir, rootSpec, opts), h1);
+
+    // Source edit, generated edit, extra script edit, and moon version edit all invalidate.
+    fs.writeFileSync(path.join(mbtDir, "sub", "a.mbt"), "pub fn f() -> Int { 2 }\n", "utf8");
+    const hSrc = hashMoonBitRootInputs(tmpDir, rootSpec, opts);
+    assert.notEqual(hSrc, h1);
+
+    fs.writeFileSync(path.join(genDir, "sub.js"), "export function f() { return 2; }\n", "utf8");
+    assert.notEqual(hashMoonBitRootInputs(tmpDir, rootSpec, opts), hSrc);
+
+    assert.notEqual(
+      hashMoonBitRootInputs(tmpDir, rootSpec, { ...opts, moonVersion: "moon 0.1.20261208" }),
+      hashMoonBitRootInputs(tmpDir, rootSpec, opts),
+    );
+
+    // Fail-closed: missing moon version, missing Z3 when required, missing extraFile, or moon.mod deps.
+    assert.equal(hashMoonBitRootInputs(tmpDir, rootSpec, { ...opts, moonVersion: "" }), null);
+    assert.equal(
+      hashMoonBitRootInputs(tmpDir, { ...rootSpec, requiresZ3: true }, { ...opts, z3Version: "" }),
+      null,
+    );
+    assert.match(
+      hashMoonBitRootInputs(tmpDir, { ...rootSpec, requiresZ3: true }, { ...opts, z3Version: "Z3 4.13.4" }),
+      /^[0-9a-f]{64}$/u,
+    );
+    assert.equal(
+      hashMoonBitRootInputs(tmpDir, rootSpec, { ...opts, extraFiles: ["scripts/missing.mjs"] }),
+      null,
+    );
+
+    fs.writeFileSync(
+      path.join(mbtDir, "moon.mod"),
+      'name = "xmatrix/demo"\ndeps = { "xmatrix/other" = { path = "../other" } }\n',
+      "utf8",
+    );
+    assert.equal(hashMoonBitRootInputs(tmpDir, rootSpec, opts), null);
+
+    // Cache persistence round-trip and corrupt-file fail-closed fallback.
+    const cacheFile = path.join(tmpDir, "cache", "moonbit-verify.json");
+    saveMoonBitPassCache(cacheFile, new Map([["packages/demo", h1]]));
+    const loaded = loadMoonBitPassCache(cacheFile);
+    assert.equal(loaded.get("packages/demo"), h1);
+    fs.writeFileSync(cacheFile, "{not-valid-json", "utf8");
+    assert.equal(loadMoonBitPassCache(cacheFile).size, 0);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("runWithConcurrency bounds active workers and preserves result order", async () => {
+  let active = 0;
+  let maxActive = 0;
+  const items = [10, 20, 30, 40, 50];
+  const results = await runWithConcurrency(items, 2, async (value) => {
+    active += 1;
+    maxActive = Math.max(maxActive, active);
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    active -= 1;
+    return value * 2;
+  });
+  assert.ok(maxActive <= 2, `expected maxActive <= 2, got ${maxActive}`);
+  assert.deepEqual(results, [20, 40, 60, 80, 100]);
 });
