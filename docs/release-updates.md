@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Prepare missing Page labels and edit cards before opening a Flow
+
+The sidebar checks whether citations and edit cards have the data needed to draw them. Returning to a shorter history can reuse verified edits while they refresh. Touch timing includes messages received between pressing and opening a row.
+
+Ship Hub and beta Web. The bundle planner and Web use the same revision endpoints for each diff. Check the missing summary and touch cases in the Channel performance suite. No migration is needed. Recover with a CI-validated revert.
+
 ## Unreleased — Reach Agents from Flow comments
 
 A new comment or reply reaches active and resting Agents like a document edit. Addressing one Instance keeps its highlight even when several Agents share a name. A successful delivery clears the warning on that discussion.

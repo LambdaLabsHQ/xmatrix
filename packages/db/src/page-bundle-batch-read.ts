@@ -2,6 +2,7 @@ import type { QueryResultRow } from "pg";
 import {
   isPlainRecord,
   normalizeCursorAnchorExcerpt,
+  pageEditRevisionNumbers,
   reassemblePageMarkdownFromBlocks,
   type PageAuthor,
   type PageDocument,
@@ -599,22 +600,6 @@ export interface PlannedOpenBundlePageTargets {
   readonly alwaysPrevRevisionPageIds: string[];
 }
 
-function collectEditRunRevisions(edit: PageMessageEdit): number[] {
-  const runs: Array<{ from: number; to: number }> = [];
-  for (const { revision, basedOnRevision } of edit.revisions) {
-    const base = basedOnRevision ?? revision - 1;
-    const last = runs.at(-1);
-    if (last && last.to === base) last.to = revision;
-    else runs.push({ from: base, to: revision });
-  }
-  const revs = new Set<number>();
-  for (const { from, to } of runs) {
-    if (from > 0) revs.add(from);
-    if (to > 0) revs.add(to);
-  }
-  return [...revs];
-}
-
 /**
  * Selects the bounded set of head PageDocuments, historical diff revisions,
  * and chip-only summaries for a Channel open bundle, prioritizing newest-tail
@@ -656,7 +641,7 @@ export function planOpenBundlePageBatchTargets(
   const seenRevs = new Set<string>();
   const maxRevisionCandidates = input.maxRevisions + fullDocIds.size;
   for (const edit of prioritizedEdits) {
-    for (const rev of collectEditRunRevisions(edit)) {
+    for (const rev of pageEditRevisionNumbers(edit)) {
       if (rev <= 0 || revisions.length >= maxRevisionCandidates) break;
       const key = `${edit.pageId}:${rev}`;
       if (seenRevs.has(key)) continue;
