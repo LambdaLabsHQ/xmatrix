@@ -1,15 +1,17 @@
-fn daemon_auth_broker_reachable(url: &str) -> Result<(), String> {
+fn parse_http_socket_addr(url: &str, label: &str) -> Result<std::net::SocketAddr, String> {
     let address = url
         .trim()
         .trim_end_matches('/')
         .strip_prefix("http://")
-        .ok_or_else(|| "invalid broker URL".to_string())?;
-    if address.contains('/') || address.is_empty() {
-        return Err("invalid broker URL".to_string());
-    }
-    let address = address
+        .filter(|addr| !addr.contains('/') && !addr.is_empty())
+        .ok_or_else(|| format!("invalid {label} URL"))?;
+    address
         .parse::<std::net::SocketAddr>()
-        .map_err(|err| format!("invalid broker address: {err}"))?;
+        .map_err(|err| format!("invalid {label} address: {err}"))
+}
+
+fn daemon_auth_broker_reachable(url: &str) -> Result<(), String> {
+    let address = parse_http_socket_addr(url, "broker")?;
     std::net::TcpStream::connect_timeout(&address, Duration::from_millis(250))
         .map(|_| ())
         .map_err(|err| err.to_string())
@@ -51,46 +53,20 @@ fn rebind_replayed_command_result(
 }
 
 fn command_admission_report(command: &MachineDaemonCommand) -> error::Result<MachineDaemonReport> {
-    let (control_id, launch_id, channel_id) = match command {
+    let control_id = polled_daemon_command_control_id(command)
+        .ok_or_else(|| CliError::Launch("Machine request resolution has no control ID".into()))?
+        .to_string();
+    let (launch_id, channel_id) = match command {
         MachineDaemonCommand::MachineSpawnAgent {
-            request_id,
             launch_id,
             channel_id,
             ..
-        } => (
-            request_id.clone(),
-            launch_id.clone(),
-            Some(channel_id.clone()),
-        ),
-        MachineDaemonCommand::MachineRecoverReply {
-            request_id,
-            channel_id,
-            ..
-        } => (request_id.clone(), None, Some(channel_id.clone())),
-        MachineDaemonCommand::MachineStopAgent { request_id, .. } => {
-            (request_id.clone(), None, None)
+        } => (launch_id.clone(), Some(channel_id.clone())),
+        MachineDaemonCommand::MachineRecoverReply { channel_id, .. }
+        | MachineDaemonCommand::MachineWorktreeCleanup { channel_id, .. } => {
+            (None, Some(channel_id.clone()))
         }
-        MachineDaemonCommand::MachineRequestResolve { request_id, .. } => (
-            request_id.clone().ok_or_else(|| {
-                CliError::Launch("Machine request resolution has no control ID".into())
-            })?,
-            None,
-            None,
-        ),
-        MachineDaemonCommand::MachineWorktreeCleanup {
-            request_id,
-            channel_id,
-            ..
-        } => (request_id.clone(), None, Some(channel_id.clone())),
-        MachineDaemonCommand::MachineLogExcerpt { request_id, .. }
-        | MachineDaemonCommand::MachineCodexVoice { request_id, .. }
-        | MachineDaemonCommand::MachineQuotaProbe { request_id, .. }
-        | MachineDaemonCommand::MachineHarnessAction { request_id, .. }
-        | MachineDaemonCommand::MachineTextTask { request_id, .. }
-        | MachineDaemonCommand::MachineSleepAgent { request_id, .. }
-        | MachineDaemonCommand::MachineWorktreeAction { request_id, .. } => {
-            (request_id.clone(), None, None)
-        }
+        _ => (None, None),
     };
     let relay_lease = command.relay_lease().cloned().ok_or_else(|| {
         CliError::Launch("Machine command admission has no Authority lease".into())
@@ -184,9 +160,8 @@ fn dispatch_daemon_command(
     {
         Ok(report) => Ok(CommandResultDispatch::Replay { control_id, report }),
         Err(error) => {
-            eprintln!(
-                "{} unconfirmed result of daemon command {control_id} is unusable ({error}); running the command again",
-                "⚠".yellow().bold()
+            daemon_warn!(
+                "unconfirmed result of daemon command {control_id} is unusable ({error}); running the command again"
             );
             results.confirmed(&control_id);
             Ok(CommandResultDispatch::Execute(control_id))
@@ -194,9 +169,7 @@ fn dispatch_daemon_command(
     }
 }
 
-/// Keep a finished command's result until Hub confirms it. A result that
-/// cannot be written is still reported; Hub delivering the command again then
-/// runs it again under its admission.
+/// Keep a finished command's result until Hub confirms it.
 fn keep_command_result(
     results: &DaemonCommandResults,
     control_id: &str,
@@ -206,10 +179,7 @@ fn keep_command_result(
         .map_err(|error| error.to_string())
         .and_then(|value| results.keep(control_id, &value));
     if let Err(error) = kept {
-        eprintln!(
-            "{} result of daemon command {control_id} was not kept for redelivery: {error}",
-            "⚠".yellow().bold()
-        );
+        daemon_warn!("result of daemon command {control_id} was not kept for redelivery: {error}");
     }
 }
 
@@ -224,10 +194,6 @@ fn send_command_result(
     relay.send_report(report)
 }
 
-/// Admit a pushed non-spawn command from the task that will execute it.
-///
-/// A failed admission leaves Hub free to re-lease the same command to this
-/// daemon later; the caller only logs and returns. Spawn keeps its own combined admission.
 async fn admit_deferred_daemon_command(
     hub_url: &str,
     relay: &SharedMachineDaemonConnection,
@@ -235,12 +201,7 @@ async fn admit_deferred_daemon_command(
 ) -> error::Result<()> {
     admit_pushed_daemon_command(hub_url, relay, command)
         .await
-        .inspect_err(|error| {
-            eprintln!(
-                "{} failed to admit daemon command: {error}",
-                "⚠".yellow().bold()
-            );
-        })
+        .inspect_err(|error| daemon_warn!("failed to admit daemon command: {error}"))
 }
 
 struct DeferredDaemonCommandContext {
@@ -279,25 +240,25 @@ where
         if let Some(report) = execute(context, command).await
             && let Err(error) = send_command_result(&command_results, &control_id, &relay, report)
         {
-            eprintln!("{} failed to {failure_label}: {error}", "⚠".yellow().bold());
+            daemon_warn!("failed to {failure_label}: {error}");
         }
     })
 }
 
 /// Renew an owner action's lease while it runs; `None` when it cannot be held.
 async fn hold_owner_action_lease(
-    hub_url: &str,
-    relay: &SharedMachineDaemonConnection,
+    context: &DeferredDaemonCommandContext,
     request_id: &str,
-    lease: &MachineDaemonCommandLease,
+    lease: Option<&MachineDaemonCommandLease>,
     label: &str,
 ) -> Option<DaemonCommandLeaseHeartbeat> {
-    let heartbeat = match relay.machine_credential() {
+    let lease = lease?;
+    let heartbeat = match context.relay.machine_credential() {
         Ok(credential) => {
             DaemonCommandLeaseHeartbeat::start(
-                hub_url,
+                &context.hub_url,
                 &credential,
-                relay.clone(),
+                context.relay.clone(),
                 request_id,
                 lease,
                 false,
@@ -307,212 +268,9 @@ async fn hold_owner_action_lease(
         }
         Err(error) => Err(error),
     };
-    match heartbeat {
-        Ok(heartbeat) => Some(heartbeat),
-        Err(error) => {
-            eprintln!(
-                "{} {label} lease could not be held: {error}",
-                "⚠".yellow().bold()
-            );
-            None
-        }
-    }
-}
-
-/// An install may outlive the short admission lease. Renew it for the whole
-/// action, or the Hub would redeliver the command and the recipe would run a
-/// second time. A redelivery that arrives while
-/// the same request is still running is ignored rather than answered.
-async fn execute_leased_harness_action(
-    hub_url: &str,
-    relay: &SharedMachineDaemonConnection,
-    run_registry: &DaemonRunRegistry,
-    command: MachineDaemonCommand,
-) -> Option<MachineDaemonReport> {
-    let MachineDaemonCommand::MachineHarnessAction {
-        request_id,
-        preset_id,
-        action,
-        code,
-        relay_lease,
-    } = command
-    else {
-        return None;
-    };
-    let _in_flight = runtime_daemon_harness_action::claim_request(&request_id)?;
-    let lease = relay_lease.as_ref()?;
-    let _heartbeat =
-        hold_owner_action_lease(hub_url, relay, &request_id, lease, "harness action").await?;
-    // Re-reading inventory or a registry changes nothing a redelivery could repeat.
-    let result = if matches!(
-        action,
-        machine_daemon_connection::HarnessAction::LoginStart
-            | machine_daemon_connection::HarnessAction::LoginStartAccount
-            | machine_daemon_connection::HarnessAction::LoginFinish
-            | machine_daemon_connection::HarnessAction::LoginCancel
-            | machine_daemon_connection::HarnessAction::Logout
-    ) {
-        // A sign-in installs nothing; a redelivery at worst restarts it, and
-        // the code it carries is only ever handed to the sign-in it names.
-        crate::runtime_daemon_harness_login::execute(&preset_id, action, code.as_deref()).await
-    } else if action == machine_daemon_connection::HarnessAction::Release {
-        let busy = harness_has_live_run(run_registry, &preset_id).await;
-        runtime_daemon_harness_action::release(&preset_id, busy).await
-    } else if action == machine_daemon_connection::HarnessAction::QuotaReset {
-        // Codex's `account/rateLimitResetCredit/consume` takes an idempotencyKey
-        // derived from `request_id`, so a redelivery never consumes a second credit.
-        runtime_daemon_harness_action::execute_quota_reset(&preset_id, &request_id).await
-    } else if matches!(
-        action,
-        machine_daemon_connection::HarnessAction::Refresh
-            | machine_daemon_connection::HarnessAction::Check
-            // Setting a grant on or off again leaves it as it is.
-            | machine_daemon_connection::HarnessAction::QuotaAccessOn
-            | machine_daemon_connection::HarnessAction::QuotaAccessOff
-    ) {
-        runtime_daemon_harness_action::execute(&preset_id, action).await
-    } else {
-        match runtime_daemon_harness_action::begin_request_once(&request_id) {
-            Ok(()) => runtime_daemon_harness_action::execute(&preset_id, action).await,
-            Err(reason) => {
-                runtime_daemon_harness_action::refused_request(&preset_id, action, &reason)
-            }
-        }
-    };
-    if let Some(inventory) = result.inventory.clone() {
-        if let Err(error) = relay.report_harness_inventory(inventory) {
-            eprintln!("Harness inventory report deferred: {error}");
-        }
-    } else if let Some(item) = result.item.clone()
-        && let Err(error) = relay.record_harness_inventory_item(item)
-    {
-        eprintln!("Harness inventory cache update skipped: {error}");
-    }
-    Some(MachineDaemonReport::MachineHarnessActionResult {
-        request_id,
-        result,
-        relay_lease,
-    })
-}
-
-/// A text task answers once: its lease is held while the harness works, and a
-/// redelivery while the same request is still running is ignored. Running it
-/// again after a lost answer costs one more answer and changes nothing here.
-async fn execute_leased_text_task(
-    hub_url: &str,
-    relay: &SharedMachineDaemonConnection,
-    command: MachineDaemonCommand,
-) -> Option<MachineDaemonReport> {
-    let MachineDaemonCommand::MachineTextTask {
-        request_id,
-        preset_id,
-        instruction,
-        input,
-        model,
-        effort,
-        relay_lease,
-    } = command
-    else {
-        return None;
-    };
-    let _in_flight = runtime_daemon_harness_action::claim_request(&request_id)?;
-    let lease = relay_lease.as_ref()?;
-    let _heartbeat =
-        hold_owner_action_lease(hub_url, relay, &request_id, lease, "text task").await?;
-    let result = crate::runtime_daemon_text_task::execute(
-        &request_id,
-        &preset_id,
-        &instruction,
-        &input,
-        model.as_deref(),
-        effort.as_deref(),
-    )
-    .await;
-    Some(MachineDaemonReport::MachineTextTaskResult {
-        request_id,
-        result,
-        relay_lease,
-    })
-}
-
-/// The Hub decided a resting Run sleeps; this daemon checks its own facts and
-/// either ends the process as a sleep or says why it would not.
-async fn execute_sleep_on_hub_word(
-    registry: &DaemonRunRegistry,
-    command: MachineDaemonCommand,
-) -> Option<MachineDaemonReport> {
-    let MachineDaemonCommand::MachineSleepAgent {
-        request_id,
-        run_id,
-        execution_key,
-        instance_id,
-        idle_for_millis,
-        relay_lease,
-    } = command
-    else {
-        return None;
-    };
-    let declined = crate::sleep_daemon_child_on_hub_word(
-        registry,
-        &run_id,
-        &execution_key,
-        &instance_id,
-        std::time::Duration::from_millis(idle_for_millis),
-    )
-    .await
-    .err();
-    Some(MachineDaemonReport::MachineSleepResult {
-        request_id,
-        run_id,
-        execution_key,
-        instance_id,
-        slept: declined.is_none(),
-        reason: declined.map(str::to_string),
-        relay_lease,
-    })
-}
-
-/// Listing sizes every tree and reclaim snapshots un-landed work, both of
-/// which outlast the short admission lease; renew it for the whole action. A
-/// redelivery of a reclaim is harmless: trees already gone are reported kept.
-async fn execute_leased_worktree_action(
-    hub_url: &str,
-    relay: &SharedMachineDaemonConnection,
-    live_cwds: std::collections::HashSet<std::path::PathBuf>,
-    command: MachineDaemonCommand,
-) -> Option<MachineDaemonReport> {
-    let MachineDaemonCommand::MachineWorktreeAction {
-        request_id,
-        action,
-        paths,
-        relay_lease,
-    } = command
-    else {
-        return None;
-    };
-    let lease = relay_lease.as_ref()?;
-    let _heartbeat =
-        hold_owner_action_lease(hub_url, relay, &request_id, lease, "worktree action").await?;
-    use xmatrix_repo_pool::machine_worktree_actions::{
-        WorktreeActionKind, execute_worktree_action,
-    };
-    let kind = match action {
-        machine_daemon_connection::WorktreeAction::List => WorktreeActionKind::List,
-        machine_daemon_connection::WorktreeAction::Reclaim => WorktreeActionKind::Reclaim,
-        machine_daemon_connection::WorktreeAction::AutoReclaimOn => {
-            WorktreeActionKind::AutoReclaimOn
-        }
-        machine_daemon_connection::WorktreeAction::AutoReclaimOff => {
-            WorktreeActionKind::AutoReclaimOff
-        }
-    };
-    let result =
-        execute_worktree_action(kind, paths.as_deref().unwrap_or_default(), &live_cwds).await;
-    Some(MachineDaemonReport::MachineWorktreeActionResult {
-        request_id,
-        result,
-        relay_lease,
-    })
+    heartbeat
+        .inspect_err(|error| daemon_warn!("{label} lease could not be held: {error}"))
+        .ok()
 }
 
 /// The single-file effect journal this store replaced. Its unconfirmed
@@ -591,7 +349,9 @@ fn daemon_activation_from_env() -> error::Result<Option<MachineDaemonActivationC
     const ARTIFACT: &str = "XMATRIX_DAEMON_ACTIVATION_ARTIFACT_SHA256";
     const SOURCE_EPOCH: &str = "XMATRIX_DAEMON_ACTIVATION_SOURCE_EPOCH";
     let Some(transaction_id) = xmatrix_cli_core::run_env::var(TRANSACTION).ok() else {
-        if xmatrix_cli_core::run_env::var_os(ARTIFACT).is_some() || xmatrix_cli_core::run_env::var_os(SOURCE_EPOCH).is_some() {
+        if xmatrix_cli_core::run_env::var_os(ARTIFACT).is_some()
+            || xmatrix_cli_core::run_env::var_os(SOURCE_EPOCH).is_some()
+        {
             return Err(CliError::Launch(
                 "Incomplete Supervisor daemon activation environment".into(),
             ));
@@ -666,7 +426,11 @@ type SharedSupervisorControl = Arc<AsyncMutex<Option<SupervisorControlSession>>>
 async fn cmd_daemon(hub_url: &str, token_override: Option<&str>) -> error::Result<()> {
     xmatrix_cli_core::daemon_log::stamp_diagnostics();
     #[cfg(windows)]
-    if xmatrix_cli_core::run_env::var("XMATRIX_DAEMON_PREFLIGHT").ok().as_deref() == Some("1") {
+    if xmatrix_cli_core::run_env::var("XMATRIX_DAEMON_PREFLIGHT")
+        .ok()
+        .as_deref()
+        == Some("1")
+    {
         let executable = std::fs::canonicalize(std::env::current_exe()?)?;
         let metadata = std::fs::metadata(&executable)?;
         if !metadata.is_file() || metadata.len() == 0 || !config::config_dir().is_absolute() {
@@ -853,10 +617,7 @@ fn spawn_daemon_actor(
         // same registry file; every Run spawned after that failed auth.
         let cancelled = tasks.abort_all().await;
         if cancelled > 0 {
-            eprintln!(
-                "{} daemon runtime stopped; cancelled {cancelled} background task(s)",
-                "○".cyan().bold()
-            );
+            daemon_info!("daemon runtime stopped; cancelled {cancelled} background task(s)");
         }
         let _ = completion_tx
             .send(DaemonActorCompletion {
@@ -953,7 +714,8 @@ async fn control_offline_deadline(offline_since: Option<tokio::time::Instant>) {
 
 #[cfg(windows)]
 fn connect_supervisor_control() -> error::Result<Option<SupervisorControlSession>> {
-    if xmatrix_cli_core::run_env::var_os(xmatrix_windows_continuity::CONTROL_PROTOCOL_ENV).is_none() {
+    if xmatrix_cli_core::run_env::var_os(xmatrix_windows_continuity::CONTROL_PROTOCOL_ENV).is_none()
+    {
         return Ok(None);
     }
     let pipe = xmatrix_windows_continuity::connect_inherited_control_pipe().map_err(|error| {
@@ -961,9 +723,10 @@ fn connect_supervisor_control() -> error::Result<Option<SupervisorControlSession
             "Daemon inherited Supervisor pipe is invalid: {error}"
         ))
     })?;
-    let nonce = xmatrix_cli_core::run_env::var("XMATRIX_SUPERVISOR_TRANSACTION_NONCE").map_err(|_| {
-        CliError::Launch("Supervisor-launched daemon is missing its transaction nonce".into())
-    })?;
+    let nonce =
+        xmatrix_cli_core::run_env::var("XMATRIX_SUPERVISOR_TRANSACTION_NONCE").map_err(|_| {
+            CliError::Launch("Supervisor-launched daemon is missing its transaction nonce".into())
+        })?;
     let receive_guard =
         xmatrix_windows_continuity::ReplayGuard::new(nonce.clone()).map_err(|error| {
             CliError::Launch(format!(
@@ -1099,6 +862,38 @@ fn send_activation_receipt_to_supervisor(
 }
 
 #[cfg(windows)]
+fn challenge_managed_run_adoption(
+    managed: &DaemonRunChild,
+    run_id: &str,
+    transaction_id: &str,
+    transaction_nonce: &str,
+    request_broker: Option<&DaemonRequestBroker>,
+    verify_registry_identity: bool,
+) -> error::Result<xmatrix_windows_continuity::RunEvidence> {
+    let status_path = managed
+        .status_file_path
+        .as_deref()
+        .ok_or_else(|| CliError::Launch(format!("Run {run_id} has no v2 adoption sidecar")))?;
+    let evidence = runtime_windows_run_adoption::read_evidence(status_path)?;
+    if verify_registry_identity
+        && (evidence.pid != managed.pid
+            || evidence.execution_key != managed.execution_key.as_deref().unwrap_or_default()
+            || evidence.instance_id != managed.instance_id.as_deref().unwrap_or_default())
+    {
+        return Err(CliError::Launch(format!(
+            "Run {run_id} sidecar identity conflicts with the recovered registry"
+        )));
+    }
+    runtime_windows_run_adoption::challenge(
+        &evidence,
+        transaction_id,
+        transaction_nonce,
+        run_broker_rotation(managed, request_broker),
+    )?;
+    Ok(evidence)
+}
+
+#[cfg(windows)]
 async fn complete_daemon_activation(
     relay: &MachineDaemonConnectionClient,
     registry: &DaemonRunRegistry,
@@ -1129,63 +924,47 @@ async fn complete_daemon_activation(
         let expected = receipt.expected_run_ids.clone().ok_or_else(|| {
             CliError::Launch("Hub recovery receipt omitted its authoritative Run set".into())
         })?;
-        let local_runs = registry
-            .lock()
-            .await
-            .values()
-            .filter_map(|run| run.run_id.clone())
-            .collect::<std::collections::BTreeSet<_>>();
-        let expected_set = expected
-            .iter()
-            .cloned()
-            .collect::<std::collections::BTreeSet<_>>();
-        if local_runs
-            .iter()
-            .any(|run_id| !expected_set.contains(run_id))
-        {
-            let _ = relay
-                .advance_activation_at_epoch(
-                    activation.transaction_id.clone(),
-                    activation.artifact_sha256.clone(),
-                    receipt.connection_epoch,
-                    "abort",
-                )
-                .await;
-            control.send(xmatrix_windows_continuity::ControlMessage::FailClosed {
-                transaction_id: Some(activation.transaction_id.clone()),
-                reason: "local wrapper is absent from the Hub-authoritative Run set".into(),
-            })?;
-            return Err(CliError::Launch(
-                "Windows Run recovery found a local wrapper outside Hub authority".into(),
-            ));
-        }
-        let mut adopted_run_ids = Vec::new();
-        let mut adopted_runs = Vec::new();
-        {
+        let expected_set: std::collections::BTreeSet<_> = expected.iter().cloned().collect();
+        let (adopted_run_ids, adopted_runs) = {
             let guard = registry.lock().await;
-            for run_id in &expected {
-                let managed = guard
-                    .values()
-                    .find(|managed| managed.run_id.as_deref() == Some(run_id.as_str()));
-                let Some(managed) = managed else { continue };
-                let status_path = managed.status_file_path.as_deref().ok_or_else(|| {
-                    CliError::Launch(format!("Run {run_id} has no v2 adoption sidecar path"))
+            if guard
+                .values()
+                .filter_map(|run| run.run_id.as_ref())
+                .any(|run_id| !expected_set.contains(run_id))
+            {
+                drop(guard);
+                let _ = relay
+                    .advance_activation_at_epoch(
+                        activation.transaction_id.clone(),
+                        activation.artifact_sha256.clone(),
+                        receipt.connection_epoch,
+                        "abort",
+                    )
+                    .await;
+                control.send(xmatrix_windows_continuity::ControlMessage::FailClosed {
+                    transaction_id: Some(activation.transaction_id.clone()),
+                    reason: "local wrapper is absent from the Hub-authoritative Run set".into(),
                 })?;
-                let evidence = runtime_windows_run_adoption::read_evidence(status_path)?;
-                if evidence.pid != managed.pid
-                    || evidence.execution_key
-                        != managed.execution_key.as_deref().unwrap_or_default()
-                    || evidence.instance_id != managed.instance_id.as_deref().unwrap_or_default()
-                {
-                    return Err(CliError::Launch(format!(
-                        "Run {run_id} sidecar identity conflicts with the recovered registry"
-                    )));
-                }
-                runtime_windows_run_adoption::challenge(
-                    &evidence,
+                return Err(CliError::Launch(
+                    "Windows Run recovery found a local wrapper outside Hub authority".into(),
+                ));
+            }
+            let mut adopted_run_ids = Vec::new();
+            let mut adopted_runs = Vec::new();
+            for run_id in &expected {
+                let Some(managed) = guard
+                    .values()
+                    .find(|m| m.run_id.as_deref() == Some(run_id.as_str()))
+                else {
+                    continue;
+                };
+                let evidence = challenge_managed_run_adoption(
+                    managed,
+                    run_id,
                     &activation.transaction_id,
                     &activation.transaction_nonce,
-                    run_broker_rotation(managed, request_broker),
+                    request_broker,
+                    true,
                 )?;
                 adopted_run_ids.push(run_id.clone());
                 adopted_runs.push(MachineDaemonAdoptedRunEvidence {
@@ -1196,16 +975,14 @@ async fn complete_daemon_activation(
                     executable_sha256: evidence.executable_sha256,
                 });
             }
-        }
-        let adopted_set = adopted_run_ids
-            .iter()
-            .cloned()
-            .collect::<std::collections::BTreeSet<_>>();
+            (adopted_run_ids, adopted_runs)
+        };
+        let adopted_set: std::collections::BTreeSet<_> = adopted_run_ids.iter().cloned().collect();
         let natural_terminal_run_ids = expected
             .iter()
             .filter(|run_id| !adopted_set.contains(*run_id))
             .cloned()
-            .collect::<Vec<_>>();
+            .collect();
         let run_set_digest = receipt.run_set_digest.clone().ok_or_else(|| {
             CliError::Launch("Hub recovery receipt omitted its Run-set digest".into())
         })?;
@@ -1221,57 +998,55 @@ async fn complete_daemon_activation(
             )
             .await?;
     }
-    if receipt.phase == "activation_prepared" {
+    for (current_phase, next_phase, required_ack) in [
+        (
+            "activation_prepared",
+            "active_fenced",
+            Some("local_committed"),
+        ),
+        ("active_fenced", "active", None),
+        ("active", "stable_granted", Some("stable_granted")),
+    ] {
+        if receipt.phase != current_phase {
+            continue;
+        }
         send_activation_receipt_to_supervisor(control, activation, &receipt)?;
-        match control.receive()? {
-            xmatrix_windows_continuity::ControlMessage::LocalCommitted {
-                transaction_id,
-                nonce,
-            } if transaction_id == activation.transaction_id
-                && nonce == activation.transaction_nonce => {}
-            _ => {
-                return Err(CliError::Launch(
-                    "Supervisor did not bind local commit to this activation".into(),
-                ));
+        if let Some(ack_kind) = required_ack {
+            use xmatrix_windows_continuity::ControlMessage;
+            let matched = match (ack_kind, control.receive()?) {
+                (
+                    "local_committed",
+                    ControlMessage::LocalCommitted {
+                        transaction_id,
+                        nonce,
+                    },
+                )
+                | (
+                    "stable_granted",
+                    ControlMessage::StableGranted {
+                        transaction_id,
+                        nonce,
+                    },
+                ) => {
+                    transaction_id == activation.transaction_id
+                        && nonce == activation.transaction_nonce
+                }
+                _ => false,
+            };
+            if !matched {
+                let msg = if ack_kind == "local_committed" {
+                    "Supervisor did not bind local commit to this activation"
+                } else {
+                    "Supervisor did not grant Stable for this activation"
+                };
+                return Err(CliError::Launch(msg.into()));
             }
         }
         receipt = relay
             .advance_activation(
                 activation.transaction_id.clone(),
                 activation.artifact_sha256.clone(),
-                "active_fenced",
-            )
-            .await?;
-    }
-    if receipt.phase == "active_fenced" {
-        send_activation_receipt_to_supervisor(control, activation, &receipt)?;
-        receipt = relay
-            .advance_activation(
-                activation.transaction_id.clone(),
-                activation.artifact_sha256.clone(),
-                "active",
-            )
-            .await?;
-    }
-    if receipt.phase == "active" {
-        send_activation_receipt_to_supervisor(control, activation, &receipt)?;
-        match control.receive()? {
-            xmatrix_windows_continuity::ControlMessage::StableGranted {
-                transaction_id,
-                nonce,
-            } if transaction_id == activation.transaction_id
-                && nonce == activation.transaction_nonce => {}
-            _ => {
-                return Err(CliError::Launch(
-                    "Supervisor did not grant Stable for this activation".into(),
-                ));
-            }
-        }
-        receipt = relay
-            .advance_activation(
-                activation.transaction_id.clone(),
-                activation.artifact_sha256.clone(),
-                "stable_granted",
+                next_phase,
             )
             .await?;
     }
@@ -1281,8 +1056,7 @@ async fn complete_daemon_activation(
             receipt.phase
         )));
     }
-    send_activation_receipt_to_supervisor(control, activation, &receipt)?;
-    Ok(())
+    send_activation_receipt_to_supervisor(control, activation, &receipt)
 }
 
 #[cfg(windows)]
@@ -1309,6 +1083,29 @@ fn run_broker_rotation(
 }
 
 #[cfg(windows)]
+fn validate_windows_drain_receipt(
+    receipt: &MachineDaemonActivationReceipt,
+    activation: &MachineDaemonActivationConnect,
+    local: &std::collections::BTreeSet<String>,
+) -> error::Result<String> {
+    validate_activation_receipt(receipt, activation)?;
+    let expected = receipt
+        .expected_run_ids
+        .as_ref()
+        .ok_or_else(|| CliError::Launch("Hub drain receipt omitted its exact Run set".into()))?;
+    let expected_set: std::collections::BTreeSet<_> = expected.iter().cloned().collect();
+    if local != &expected_set {
+        return Err(CliError::Launch(
+            "Hub and local Run sets differ before drain; activation remains fenced".into(),
+        ));
+    }
+    receipt
+        .run_set_digest
+        .clone()
+        .ok_or_else(|| CliError::Launch("Hub drain receipt omitted its Run-set digest".into()))
+}
+
+#[cfg(windows)]
 async fn handoff_windows_daemon_candidate(
     relay: &SharedMachineDaemonConnection,
     registry: &DaemonRunRegistry,
@@ -1329,15 +1126,13 @@ async fn handoff_windows_daemon_candidate(
             let Some(run_id) = managed.run_id.as_ref() else {
                 continue;
             };
-            let status_path = managed.status_file_path.as_deref().ok_or_else(|| {
-                CliError::Launch(format!("Run {run_id} has no v2 adoption sidecar"))
-            })?;
-            let evidence = runtime_windows_run_adoption::read_evidence(status_path)?;
-            runtime_windows_run_adoption::challenge(
-                &evidence,
+            let evidence = challenge_managed_run_adoption(
+                managed,
+                run_id,
                 &transaction_id,
                 &transaction_nonce,
-                run_broker_rotation(managed, request_broker),
+                request_broker,
+                false,
             )?;
             let generation = evidence
                 .executable_path
@@ -1388,39 +1183,12 @@ async fn handoff_windows_daemon_candidate(
         mode: "recovering".into(),
         transaction_id: transaction_id.clone(),
         transaction_nonce: transaction_nonce.clone(),
-        artifact_sha256: artifact_sha256.clone(),
+        artifact_sha256,
         source_connection_epoch: source_hub_epoch,
     };
-    if let Err(error) = validate_activation_receipt(&receipt, &activation) {
-        abort_windows_daemon_activation(relay, control, &activation, provisional_epoch, &error)
-            .await;
-        return Err(error);
-    }
-    let expected = match receipt.expected_run_ids.clone() {
-        Some(expected) => expected,
-        None => {
-            let error = CliError::Launch("Hub drain receipt omitted its exact Run set".into());
-            abort_windows_daemon_activation(relay, control, &activation, provisional_epoch, &error)
-                .await;
-            return Err(error);
-        }
-    };
-    let expected_set = expected
-        .iter()
-        .cloned()
-        .collect::<std::collections::BTreeSet<_>>();
-    if local != expected_set {
-        let error = CliError::Launch(
-            "Hub and local Run sets differ before drain; activation remains fenced".into(),
-        );
-        abort_windows_daemon_activation(relay, control, &activation, provisional_epoch, &error)
-            .await;
-        return Err(error);
-    }
-    let run_set_digest = match receipt.run_set_digest {
-        Some(digest) => digest,
-        None => {
-            let error = CliError::Launch("Hub drain receipt omitted its Run-set digest".into());
+    let run_set_digest = match validate_windows_drain_receipt(&receipt, &activation, &local) {
+        Ok(digest) => digest,
+        Err(error) => {
             abort_windows_daemon_activation(relay, control, &activation, provisional_epoch, &error)
                 .await;
             return Err(error);
@@ -1549,7 +1317,7 @@ async fn register_long_lived_relay(
                         "{label} initial relay registration could not refresh its run credential: {err}"
                     );
                     write_current_run_error_status("relay_auth_refresh_retrying", false, &err);
-                    eprintln!("{} {detail}", "⚠".yellow().bold());
+                    daemon_warn!("{detail}");
                     next_daemon_auth_refresh = Some(
                         std::time::SystemTime::now()
                             + Duration::from_secs(DAEMON_AUTH_REFRESH_RETRY_SECS),
@@ -1566,10 +1334,7 @@ async fn register_long_lived_relay(
                     && is_refused_run_credential(&err) =>
             {
                 refreshed_after_refusal = true;
-                eprintln!(
-                    "{} {label} run credential was refused ({err}); refreshing it",
-                    "⚠".yellow().bold()
-                );
+                daemon_warn!("{label} run credential was refused ({err}); refreshing it");
                 next_daemon_auth_refresh = Some(std::time::SystemTime::now());
             }
             Err(err)
@@ -1631,34 +1396,32 @@ fn is_refused_run_credential(err: &CliError) -> bool {
 
 fn is_retryable_initial_register_error(err: &CliError) -> bool {
     operation_retryable_or(err, |err, message| {
-        // The Hub's `retryable` verdict or a network failure; the text
-        // matches below cover errors that reach here only as strings.
         err.is_transient()
             || matches!(err, CliError::RelayTransient(_) | CliError::Request(_))
-            || message.contains("error sending request")
-            || message.contains("websocket handshake failed")
-            || message.contains("websocket handshake timed out")
-            || message.contains("websocket write failed")
-            || message.contains("websocket write timed out")
-            || message.contains("read error:")
-            || message.contains("connection closed before registration")
-            || message.contains("timed out waiting for registration response")
+            || [
+                "error sending request",
+                "websocket handshake failed",
+                "websocket handshake timed out",
+                "websocket write failed",
+                "websocket write timed out",
+                "read error:",
+                "connection closed before registration",
+                "timed out waiting for registration response",
+            ]
+            .iter()
+            .any(|needle| message.contains(needle))
     })
 }
 
 const INITIAL_REGISTER_GENERIC_SESSION_RETRY_LIMIT: u32 = 6;
 
-fn is_generic_session_register_error(err: &CliError) -> bool {
-    if err.operation_failure().is_some() {
-        return false;
-    }
-    err.to_string()
-        .to_ascii_lowercase()
-        .contains("agent session request could not be completed")
-}
-
 fn is_bounded_retryable_session_register_error(err: &CliError, attempt: u32) -> bool {
-    is_generic_session_register_error(err) && attempt < INITIAL_REGISTER_GENERIC_SESSION_RETRY_LIMIT
+    attempt < INITIAL_REGISTER_GENERIC_SESSION_RETRY_LIMIT
+        && err.operation_failure().is_none()
+        && err
+            .to_string()
+            .to_ascii_lowercase()
+            .contains("agent session request could not be completed")
 }
 
 async fn join_long_lived_initial_channel(
@@ -1672,11 +1435,7 @@ async fn join_long_lived_initial_channel(
     loop {
         match relay.join_channel(channel_id.clone(), history_limit).await {
             Ok(()) => {
-                eprintln!(
-                    "{} Joined channel {}",
-                    "✓".green().bold(),
-                    channel_id.dimmed()
-                );
+                daemon_ok!("Joined channel {}", channel_id.dimmed());
                 return Ok(());
             }
             Err(err) if is_retryable_relay_operation_error(&err) => {
@@ -1685,10 +1444,9 @@ async fn join_long_lived_initial_channel(
                 let delay = backoff.next_delay();
                 let sleep_ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX);
                 write_current_connection_retry(attempt, sleep_ms);
-                eprintln!(
-                    "{} initial channel join failed ({err}); retrying when the relay is back, \
+                daemon_warn!(
+                    "initial channel join failed ({err}); retrying when the relay is back, \
                      within {}ms (attempt {})",
-                    "⚠".yellow().bold(),
                     sleep_ms,
                     attempt
                 );
@@ -1753,9 +1511,8 @@ async fn wait_long_lived_register_retry(
     if record_connection_retry {
         write_current_connection_retry(attempt, sleep_ms);
     }
-    eprintln!(
-        "{} {failure}; retrying in {}ms (attempt {})",
-        "⚠".yellow().bold(),
+    daemon_warn!(
+        "{failure}; retrying in {}ms (attempt {})",
         sleep_ms,
         attempt
     );
@@ -1801,16 +1558,13 @@ async fn cmd_daemon_connected(
     result
 }
 
-/// Everything this daemon can do, sent once on connect. The Hub reads this list
-/// (and its copy in the connect metadata); keeping one list stops the two from
-/// drifting, as `registration_native_model_v1` once did.
+/// Everything this daemon can do, sent once on connect.
 pub(crate) const DAEMON_CAPABILITIES: &[&str] = &[
     "agent:spawn_in_workspace",
     "pty:headless",
     "machine_command_admission_ack_v1",
     xmatrix_cli_core::machine_daemon_connection::MACHINE_SPAWN_INLINE_AUTH_CAPABILITY,
     xmatrix_cli_core::machine_daemon_connection::MACHINE_SPAWN_INLINE_LAUNCH_CONTEXT_CAPABILITY,
-    // The Hub reads this daemon's liveness from its edge heartbeat.
     xmatrix_cli_core::machine_daemon_connection::MACHINE_DAEMON_EDGE_HEARTBEAT_CAPABILITY,
     "machine_run_snapshot_causal_v1",
     "machine_routing_model_v1",
@@ -1818,70 +1572,361 @@ pub(crate) const DAEMON_CAPABILITIES: &[&str] = &[
     "machine_routing_parameters_v1",
     "registration_launch_v1",
     "registration_launch_v2",
-    // v3: registered launches use the Hub's registration and preset;
-    // the machine keeps no installation registry.
     "registration_launch_v3",
     "registration_model_default_v1",
     "registration_optional_model_v1",
-    // A requested effort applies to the runtime's default model too.
     "registration_default_effort_v1",
-    // The runtime may start on a model from its own catalog instead of its default.
     "registration_native_model_v1",
-    // An `ask` launch's permission requests are shown in its Channel.
     "registration_access_ask_v1",
-    // A Codex (`codex-app`) `ask` launch's approval requests are shown in its Channel.
     "registration_access_ask_codex_v1",
-    // A registered launch may run in a private managed directory.
     "registration_managed_v1",
-    // A Run checks out a repository worktree itself (`xmatrix repo checkout`),
-    // so a summon that names no repository starts in its managed directory.
     "run_repo_checkout_v1",
-    // A summon naming a repository starts in a managed directory too, and
-    // its Run checks the repository out first (`XMATRIX_CHECKOUT_REPO`), so
-    // it can take a standby slot.
     "managed_repo_launch_v1",
     "reply_recovery_v1",
     "machine_quota_probe_v2",
     "machine_harness_inventory_v1",
     "machine_harness_action_v1",
-    // The daemon answers one bounded text task with a fresh, tool-less harness process.
     "machine_text_task_v1",
-    // The daemon sleeps a resting Run on the Hub's word, after its own check.
     "machine_sleep_agent_v1",
     "machine_harness_cursor_launcher_v1",
-    // The daemon parses and runs the `uninstall` harness action.
     "machine_harness_uninstall_v1",
-    // The daemon parses and acts on the `release` harness action.
     "machine_harness_release_v1",
-    // The daemon parses and runs the `login_*` harness actions.
     "machine_harness_login_v1",
     "machine_harness_login_account_v1",
     "machine_harness_login_start_cancel_v1",
-    // The daemon parses and runs the `logout` harness action.
     "machine_harness_logout_v1",
-    // The daemon asks one harness, now, whether it is signed in (`check`).
     "machine_harness_check_v1",
-    // The owner allows or stops reading a harness's sign-in for its quota
-    // (`quota_access_on` / `quota_access_off`), and the inventory says which.
     "machine_harness_quota_access_v1",
-    // The owner redeems an earned quota-reset credit (`quota_reset`).
     "machine_harness_quota_reset_v1",
-    // Handoff workspaces are packed locally and transferred peer-to-peer with
-    // ephemeral E2EE (X25519 + ChaCha20-Poly1305), never stored in Hub DB/GitHub.
     "machine_handoff_p2p_v1",
-    // The owner lists and reclaims this machine's git worktrees.
     "machine_worktree_action_v1",
-    // The owner previews a redacted tail of this daemon's log for a support handoff.
     "machine_log_excerpt_v1",
-    // Full-duplex live voice negotiated through this machine's signed-in Codex app-server.
     "machine_codex_voice_v1",
-    // A spawn's prompt bundle may carry further official texts by name.
     "bootstrap_prompt_texts_v1",
-    // The daemon keeps the Hub's harness registry and uses it over its compiled copy.
     xmatrix_cli_core::hub_harness_registry::CAPABILITY,
-    // Proactive standby pool warming and live standby slot status reporting.
     xmatrix_cli_core::machine_daemon_connection::MACHINE_WARM_STANDBY_CAPABILITY,
 ];
+
+fn build_daemon_connect_metadata(
+    machine_id: &str,
+    parent_machine_id: Option<String>,
+    daemon_capabilities: &[String],
+) -> serde_json::Value {
+    let mut metadata = serde_json::json!({
+        "kind": "daemon",
+        "xmatrixDaemonVersion": xmatrix_cli_core::version::current(),
+        "xmatrixCliVersion": xmatrix_cli_core::version::current(),
+        "machineId": machine_id,
+        "hostname": observed_hostname(),
+        "capabilities": daemon_capabilities,
+    });
+    for (key, value) in [
+        (
+            "platform",
+            runtime_daemon_harness_action::daemon_platform().map(str::to_string),
+        ),
+        (
+            "daemonServiceManager",
+            xmatrix_cli_update::recorded_daemon_service_manager(),
+        ),
+        ("parentMachineId", parent_machine_id),
+        (
+            "xmatrixAppVersion",
+            xmatrix_cli_core::run_env::var("XMATRIX_APP_VERSION")
+                .ok()
+                .filter(|v| !v.trim().is_empty()),
+        ),
+    ] {
+        if let Some(value) = value {
+            metadata[key] = serde_json::json!(value);
+        }
+    }
+    if let Some(watchdog) = xmatrix_cli_update::recorded_daemon_watchdog() {
+        metadata["watchdog"] = serde_json::json!(watchdog);
+    }
+    metadata
+}
+
+async fn execute_admitted_daemon_command(
+    context: DeferredDaemonCommandContext,
+    broker: Option<DaemonRequestBroker>,
+    run_registry: DaemonRunRegistry,
+    command: MachineDaemonCommand,
+) -> Option<MachineDaemonReport> {
+    match command {
+        MachineDaemonCommand::MachineRecoverReply { .. } => {
+            runtime_reply_recovery::execute(broker.as_ref(), command)
+                .await
+                .ok()
+        }
+        MachineDaemonCommand::MachineRequestResolve {
+            request_id,
+            daemon_request_id,
+            relay_lease,
+            ..
+        } => Some(MachineDaemonReport::MachineRequestResolveResult {
+            request_id,
+            daemon_request_id,
+            machine_id: broker.as_ref().and_then(|b| b.machine_id.clone()),
+            host_id: None,
+            ok: false,
+            status: None,
+            error: Some("This xMatrix daemon no longer runs approved host commands".to_string()),
+            relay_lease,
+        }),
+        MachineDaemonCommand::MachineWorktreeCleanup {
+            request_id,
+            workspace,
+            channel_id,
+            scope_channel_id,
+            worktree_path,
+            relay_lease,
+            ..
+        } => {
+            let result = match (
+                std::fs::canonicalize(&worktree_path),
+                std::fs::canonicalize(run_worktree::run_worktrees_root()),
+            ) {
+                (Ok(path), Ok(managed_root)) if path.starts_with(&managed_root) => {
+                    run_worktree::reclaim_run_worktree(&path, true).await
+                }
+                _ => Err("cleanup target is outside the managed Run worktree root".into()),
+            };
+            let (ok, removed, needs_cleanup, error) = match result {
+                Ok(needs_snapshot) => (true, Some(true), Some(needs_snapshot), None),
+                Err(error) => (false, Some(false), Some(true), Some(error)),
+            };
+            Some(MachineDaemonReport::MachineWorktreeCleanupResult {
+                request_id,
+                workspace,
+                channel_id,
+                scope_channel_id: Some(scope_channel_id),
+                ok,
+                removed,
+                needs_cleanup,
+                error,
+                relay_lease,
+            })
+        }
+        MachineDaemonCommand::MachineQuotaProbe {
+            request_id,
+            probe,
+            relay_lease,
+        } => Some(
+            runtime_daemon_quota_probe::execute_machine_quota_probe(request_id, probe, relay_lease)
+                .await,
+        ),
+        MachineDaemonCommand::MachineHarnessAction {
+            request_id,
+            preset_id,
+            action,
+            code,
+            relay_lease,
+        } => {
+            let _in_flight = runtime_daemon_harness_action::claim_request(&request_id)?;
+            let _heartbeat = hold_owner_action_lease(
+                &context,
+                &request_id,
+                relay_lease.as_ref(),
+                "harness action",
+            )
+            .await?;
+            use machine_daemon_connection::HarnessAction;
+            let result = match action {
+                HarnessAction::LoginStart
+                | HarnessAction::LoginStartAccount
+                | HarnessAction::LoginFinish
+                | HarnessAction::LoginCancel
+                | HarnessAction::Logout => {
+                    crate::runtime_daemon_harness_login::execute(
+                        &preset_id,
+                        action,
+                        code.as_deref(),
+                    )
+                    .await
+                }
+                HarnessAction::Release => {
+                    let busy = harness_has_live_run(&run_registry, &preset_id).await;
+                    runtime_daemon_harness_action::release(&preset_id, busy).await
+                }
+                HarnessAction::QuotaReset => {
+                    runtime_daemon_harness_action::execute_quota_reset(&preset_id, &request_id)
+                        .await
+                }
+                HarnessAction::Refresh
+                | HarnessAction::Check
+                | HarnessAction::QuotaAccessOn
+                | HarnessAction::QuotaAccessOff => {
+                    runtime_daemon_harness_action::execute(&preset_id, action).await
+                }
+                _ => match runtime_daemon_harness_action::begin_request_once(&request_id) {
+                    Ok(()) => runtime_daemon_harness_action::execute(&preset_id, action).await,
+                    Err(reason) => {
+                        runtime_daemon_harness_action::refused_request(&preset_id, action, &reason)
+                    }
+                },
+            };
+            if let Some(inventory) = result.inventory.clone() {
+                if let Err(error) = context.relay.report_harness_inventory(inventory) {
+                    eprintln!("Harness inventory report deferred: {error}");
+                }
+            } else if let Some(item) = result.item.clone()
+                && let Err(error) = context.relay.record_harness_inventory_item(item)
+            {
+                eprintln!("Harness inventory cache update skipped: {error}");
+            }
+            Some(MachineDaemonReport::MachineHarnessActionResult {
+                request_id,
+                result,
+                relay_lease,
+            })
+        }
+        MachineDaemonCommand::MachineTextTask {
+            request_id,
+            preset_id,
+            instruction,
+            input,
+            model,
+            effort,
+            relay_lease,
+        } => {
+            let _in_flight = runtime_daemon_harness_action::claim_request(&request_id)?;
+            let _heartbeat =
+                hold_owner_action_lease(&context, &request_id, relay_lease.as_ref(), "text task")
+                    .await?;
+            let result = crate::runtime_daemon_text_task::execute(
+                &request_id,
+                &preset_id,
+                &instruction,
+                &input,
+                model.as_deref(),
+                effort.as_deref(),
+            )
+            .await;
+            Some(MachineDaemonReport::MachineTextTaskResult {
+                request_id,
+                result,
+                relay_lease,
+            })
+        }
+        MachineDaemonCommand::MachineSleepAgent {
+            request_id,
+            run_id,
+            execution_key,
+            instance_id,
+            idle_for_millis,
+            relay_lease,
+        } => {
+            let declined = crate::sleep_daemon_child_on_hub_word(
+                &run_registry,
+                &run_id,
+                &execution_key,
+                &instance_id,
+                std::time::Duration::from_millis(idle_for_millis),
+            )
+            .await
+            .err();
+            Some(MachineDaemonReport::MachineSleepResult {
+                request_id,
+                run_id,
+                execution_key,
+                instance_id,
+                slept: declined.is_none(),
+                reason: declined.map(str::to_string),
+                relay_lease,
+            })
+        }
+        MachineDaemonCommand::MachineLogExcerpt {
+            request_id,
+            relay_lease,
+        } => {
+            let result = crate::runtime_daemon_log_excerpt::read_redacted_daemon_log().await;
+            Some(MachineDaemonReport::MachineLogExcerptResult {
+                request_id,
+                result,
+                relay_lease,
+            })
+        }
+        MachineDaemonCommand::MachineCodexVoice {
+            request_id,
+            session_id,
+            action,
+            sdp_offer,
+            voice,
+            instructions,
+            brain_instructions,
+            initial_items,
+            dynamic_tools,
+            role,
+            text,
+            call_id,
+            success,
+            after_seq,
+            wait_ms,
+            relay_lease,
+        } => {
+            let result = crate::runtime_daemon_codex_voice::execute(
+                crate::runtime_daemon_codex_voice::CodexVoiceExecuteInput {
+                    session_id,
+                    action,
+                    sdp_offer,
+                    voice,
+                    instructions,
+                    brain_instructions,
+                    initial_items,
+                    dynamic_tools,
+                    role,
+                    text,
+                    call_id,
+                    success,
+                    after_seq,
+                    wait_ms,
+                },
+            )
+            .await;
+            Some(MachineDaemonReport::MachineCodexVoiceResult {
+                request_id,
+                result,
+                relay_lease,
+            })
+        }
+        MachineDaemonCommand::MachineWorktreeAction {
+            request_id,
+            action,
+            paths,
+            relay_lease,
+        } => {
+            let _heartbeat = hold_owner_action_lease(
+                &context,
+                &request_id,
+                relay_lease.as_ref(),
+                "worktree action",
+            )
+            .await?;
+            use machine_daemon_connection::WorktreeAction;
+            use xmatrix_repo_pool::machine_worktree_actions::{
+                WorktreeActionKind, execute_worktree_action,
+            };
+            let kind = match action {
+                WorktreeAction::List => WorktreeActionKind::List,
+                WorktreeAction::Reclaim => WorktreeActionKind::Reclaim,
+                WorktreeAction::AutoReclaimOn => WorktreeActionKind::AutoReclaimOn,
+                WorktreeAction::AutoReclaimOff => WorktreeActionKind::AutoReclaimOff,
+            };
+            let live_cwds = live_registry_cwds(&run_registry).await;
+            let result =
+                execute_worktree_action(kind, paths.as_deref().unwrap_or_default(), &live_cwds)
+                    .await;
+            Some(MachineDaemonReport::MachineWorktreeActionResult {
+                request_id,
+                result,
+                relay_lease,
+            })
+        }
+        MachineDaemonCommand::MachineSpawnAgent { .. }
+        | MachineDaemonCommand::MachineStopAgent { .. } => None,
+    }
+}
 
 #[allow(clippy::too_many_arguments)]
 async fn run_daemon_connection(
@@ -1895,7 +1940,6 @@ async fn run_daemon_connection(
 ) -> error::Result<DaemonRuntimeExit> {
     let token =
         current_daemon_access_token(token_override.as_deref(), daemon_session.as_ref()).await?;
-    // A Machine id is per owner: the daemon's session names the owner.
     let owner_user_id = match daemon_session.as_ref() {
         Some(state) => state.read().await.session.user.id.clone(),
         None => config::load_session_for_hub(hub_url)
@@ -1913,44 +1957,20 @@ async fn run_daemon_connection(
     let machine_id = machine_identity.machine_id.clone();
     let host_id = observed_hostname();
     let daemon_name = build_daemon_name(&host_id);
-    let mut metadata = serde_json::json!({
-        "kind": "daemon",
-        "xmatrixDaemonVersion": xmatrix_cli_core::version::current(),
-        "xmatrixCliVersion": xmatrix_cli_core::version::current(),
-        "machineId": machine_id,
-        "hostname": observed_hostname(),
-    });
-    if let Some(platform) = runtime_daemon_harness_action::daemon_platform() {
-        metadata["platform"] = serde_json::json!(platform);
-    }
-    if let Some(manager) = xmatrix_cli_update::recorded_daemon_service_manager() {
-        metadata["daemonServiceManager"] = serde_json::json!(manager);
-    }
-    if let Some(watchdog) = xmatrix_cli_update::recorded_daemon_watchdog() {
-        metadata["watchdog"] = serde_json::json!(watchdog);
-    }
-    if let Some(parent) = machine_identity.parent_machine_id {
-        metadata["parentMachineId"] = serde_json::json!(parent);
-    }
-    if let Ok(app_version) = xmatrix_cli_core::run_env::var("XMATRIX_APP_VERSION")
-        && !app_version.trim().is_empty()
-    {
-        metadata["xmatrixAppVersion"] = serde_json::json!(app_version);
-    }
-    // A daemon with self-update turned off asks for no release notices.
     let cli_release_capability =
         (!daemon_self_update_disabled()).then_some(CLI_RELEASE_NOTICE_CAPABILITY);
-    // With self-update off the daemon still says it can check, so the Hub can
-    // tell the owner exactly why it will not (no release capability beside it).
-    let cli_update_check_capability = Some(CLI_UPDATE_CHECK_CAPABILITY);
     let daemon_capabilities: Vec<String> = DAEMON_CAPABILITIES
         .iter()
         .copied()
         .chain(cli_release_capability)
-        .chain(cli_update_check_capability)
+        .chain(Some(CLI_UPDATE_CHECK_CAPABILITY))
         .map(str::to_string)
         .collect();
-    metadata["capabilities"] = serde_json::json!(daemon_capabilities);
+    let metadata = build_daemon_connect_metadata(
+        &machine_id,
+        machine_identity.parent_machine_id,
+        &daemon_capabilities,
+    );
 
     let mut relay = MachineDaemonConnectionClient::new(
         relay_url,
@@ -2066,10 +2086,7 @@ async fn run_daemon_connection(
     };
     let _spawn_intent_poll_handle = spawn_daemon_spawn_intent_poll_task(spawn_runtime.clone());
     if let Err(err) = persist_daemon_ready_state(tracker) {
-        eprintln!(
-            "{} failed to publish daemon ready state: {err}",
-            "⚠".yellow().bold()
-        );
+        daemon_warn!("failed to publish daemon ready state: {err}");
     }
     let run_report_maintenance_active = Arc::new(AtomicBool::new(false));
     // A probe completed after the connect frame was sent but before the
@@ -2087,9 +2104,7 @@ async fn run_daemon_connection(
             }
             _ = control_offline_deadline(control_offline_since) => {
                 let minutes = CONTROL_OFFLINE_RUNTIME_RESTART.as_secs() / 60;
-                eprintln!(
-                    "{} daemon control connection stayed offline for {minutes} minutes; restarting this profile runtime",
-                    "⚠".yellow().bold()
+                daemon_warn!("daemon control connection stayed offline for {minutes} minutes; restarting this profile runtime"
                 );
                 relay.disconnect();
                 return Err(CliError::RelayTransient(format!(
@@ -2122,12 +2137,12 @@ async fn run_daemon_connection(
                             if let Err(error) =
                                 send_command_result(&command_results, &control_id, &relay, report)
                             {
-                                eprintln!("{} failed to replay unconfirmed daemon command result: {error}", "⚠".yellow().bold());
+                                daemon_warn!("failed to replay unconfirmed daemon command result: {error}");
                             }
                             continue;
                         }
                         Err(error) => {
-                            eprintln!("{} daemon command has no control ID: {error}", "⚠".yellow().bold());
+                            daemon_warn!("daemon command has no control ID: {error}");
                             continue;
                         }
                     }
@@ -2160,17 +2175,13 @@ async fn run_daemon_connection(
                                     if let Err(report_error) = send_command_result(
                                         command_results, &control_id, relay, report,
                                     ) {
-                                        eprintln!(
-                                            "{} failed to report terminal daemon admission: {report_error}",
-                                            "⚠".yellow().bold()
+                                        daemon_warn!("failed to report terminal daemon admission: {report_error}"
                                         );
                                     }
                                     return;
                                 }
                                 Err(error) => {
-                                    eprintln!(
-                                        "{} failed to admit daemon spawn command: {error}",
-                                        "⚠".yellow().bold()
+                                    daemon_warn!("failed to admit daemon spawn command: {error}"
                                     );
                                     return;
                                 }
@@ -2190,9 +2201,7 @@ async fn run_daemon_connection(
                                     report,
                                 )
                             {
-                                eprintln!(
-                                    "{} failed to {label}; keeping daemon online: {err}",
-                                    "⚠".yellow().bold()
+                                daemon_warn!("failed to {label}; keeping daemon online: {err}"
                                 );
                             }
                         });
@@ -2272,9 +2281,7 @@ async fn run_daemon_connection(
                                 &relay,
                                 report,
                             ) {
-                                eprintln!(
-                                    "{} failed to send daemon stop result; keeping daemon online: {err}",
-                                    "⚠".yellow().bold()
+                                daemon_warn!("failed to send daemon stop result; keeping daemon online: {err}"
                                 );
                             }
                         });
@@ -2300,139 +2307,24 @@ async fn run_daemon_connection(
                         };
                         let broker = request_broker.clone();
                         let run_registry = run_registry.clone();
-                        spawn_admitted_daemon_command(hub_url, &relay, &command_results, control_id, command_guard, command, failure_label, move |context, command| async move {
-                            match command {
-                                MachineDaemonCommand::MachineRecoverReply { .. } => {
-                                    runtime_reply_recovery::execute(broker.as_ref(), command).await.ok()
-                                }
-                                MachineDaemonCommand::MachineRequestResolve {
-                                    request_id,
-                                    daemon_request_id,
-                                    relay_lease,
-                                    ..
-                                } => Some(MachineDaemonReport::MachineRequestResolveResult {
-                                    request_id,
-                                    daemon_request_id,
-                                    machine_id: broker.as_ref().and_then(|b| b.machine_id.clone()),
-                                    host_id: None,
-                                    ok: false,
-                                    status: None,
-                                    // Host-command approvals are gone: an older Hub's card learns nothing will run.
-                                    error: Some("This xMatrix daemon no longer runs approved host commands".to_string()),
-                                    relay_lease,
-                                }),
-                                MachineDaemonCommand::MachineWorktreeCleanup {
-                                    request_id,
-                                    workspace,
-                                    channel_id,
-                                    scope_channel_id,
-                                    worktree_path,
-                                    relay_lease,
-                                    ..
-                                } => {
-                                    let result = match (
-                                        std::fs::canonicalize(&worktree_path),
-                                        std::fs::canonicalize(run_worktree::run_worktrees_root()),
-                                    ) {
-                                        (Ok(path), Ok(managed_root)) if path.starts_with(&managed_root) => {
-                                            run_worktree::reclaim_run_worktree(&path, true).await
-                                        }
-                                        _ => Err("cleanup target is outside the managed Run worktree root".into()),
-                                    };
-                                    let (ok, removed, needs_cleanup, error) = match result {
-                                        Ok(needs_snapshot) => (true, Some(true), Some(needs_snapshot), None),
-                                        Err(error) => (false, Some(false), Some(true), Some(error)),
-                                    };
-                                    Some(MachineDaemonReport::MachineWorktreeCleanupResult {
-                                        request_id,
-                                        workspace,
-                                        channel_id,
-                                        scope_channel_id: Some(scope_channel_id),
-                                        ok,
-                                        removed,
-                                        needs_cleanup,
-                                        error,
-                                        relay_lease,
-                                    })
-                                }
-                                MachineDaemonCommand::MachineQuotaProbe { request_id, probe, relay_lease } => {
-                                    Some(runtime_daemon_quota_probe::execute_machine_quota_probe(request_id, probe, relay_lease).await)
-                                }
-                                MachineDaemonCommand::MachineHarnessAction { .. } => {
-                                    execute_leased_harness_action(&context.hub_url, &context.relay, &run_registry, command).await
-                                }
-                                MachineDaemonCommand::MachineTextTask { .. } => {
-                                    execute_leased_text_task(&context.hub_url, &context.relay, command).await
-                                }
-                                MachineDaemonCommand::MachineSleepAgent { .. } => {
-                                    execute_sleep_on_hub_word(&run_registry, command).await
-                                }
-                                MachineDaemonCommand::MachineLogExcerpt { request_id, relay_lease } => {
-                                    let result = crate::runtime_daemon_log_excerpt::read_redacted_daemon_log().await;
-                                    Some(MachineDaemonReport::MachineLogExcerptResult { request_id, result, relay_lease })
-                                }
-                                MachineDaemonCommand::MachineCodexVoice {
-                                    request_id,
-                                    session_id,
-                                    action,
-                                    sdp_offer,
-                                    voice,
-                                    instructions,
-                                    brain_instructions,
-                                    initial_items,
-                                    dynamic_tools,
-                                    role,
-                                    text,
-                                    call_id,
-                                    success,
-                                    after_seq,
-                                    wait_ms,
-                                    relay_lease,
-                                } => {
-                                    let result = crate::runtime_daemon_codex_voice::execute(
-                                        crate::runtime_daemon_codex_voice::CodexVoiceExecuteInput {
-                                            session_id,
-                                            action,
-                                            sdp_offer,
-                                            voice,
-                                            instructions,
-                                            brain_instructions,
-                                            initial_items,
-                                            dynamic_tools,
-                                            role,
-                                            text,
-                                            call_id,
-                                            success,
-                                            after_seq,
-                                            wait_ms,
-                                        },
-                                    )
-                                    .await;
-                                    Some(MachineDaemonReport::MachineCodexVoiceResult {
-                                        request_id,
-                                        result,
-                                        relay_lease,
-                                    })
-                                }
-                                MachineDaemonCommand::MachineWorktreeAction { .. } => {
-                                    let live_cwds: std::collections::HashSet<std::path::PathBuf> = run_registry
-                                        .lock()
-                                        .await
-                                        .values()
-                                        .filter_map(|child| child.cwd.clone())
-                                        .collect();
-                                    execute_leased_worktree_action(&context.hub_url, &context.relay, live_cwds, command).await
-                                }
-                                MachineDaemonCommand::MachineSpawnAgent { .. }
-                                | MachineDaemonCommand::MachineStopAgent { .. } => None,
-                            }
-                        });
+                        spawn_admitted_daemon_command(
+                            hub_url,
+                            &relay,
+                            &command_results,
+                            control_id,
+                            command_guard,
+                            command,
+                            failure_label,
+                            move |context, command| {
+                                execute_admitted_daemon_command(context, broker, run_registry, command)
+                            },
+                        );
                     }
                     MachineDaemonConnectionEvent::Disconnected { reason } => {
                         if daemon_enrollment_auth_rejected(&reason) {
                             daemon_auth_refresh_requested.notify_one();
                         }
-                        eprintln!("{} daemon disconnected: {reason}", "⚠".yellow().bold());
+                        daemon_warn!("daemon disconnected: {reason}");
                         control_offline_since.get_or_insert_with(tokio::time::Instant::now);
                         tracker.set_state(
                             DaemonLifecycleState::Reconnecting,
@@ -2446,9 +2338,7 @@ async fn run_daemon_connection(
                             continue;
                         }
                         control_offline_since = None;
-                        eprintln!(
-                            "{} xMatrix daemon online as {} ({})",
-                            "✓".green().bold(),
+                        daemon_ok!("xMatrix daemon online as {} ({})",
                             daemon.name,
                             daemon.id.dimmed()
                         );
@@ -2460,9 +2350,7 @@ async fn run_daemon_connection(
                             &command_results,
                             &relay,
                         ) {
-                            eprintln!(
-                                "{} failed to replay unconfirmed daemon command results: {error}",
-                                "⚠".yellow().bold()
+                            daemon_warn!("failed to replay unconfirmed daemon command results: {error}"
                             );
                         }
                         // Reconnect must return to the command loop immediately:
@@ -2482,9 +2370,7 @@ async fn run_daemon_connection(
                         let detail = reason
                             .clone()
                             .unwrap_or_else(|| "stopped from xMatrix".to_string());
-                        eprintln!(
-                            "{} daemon shutdown requested: {}",
-                            "○".cyan().bold(),
+                        daemon_info!("daemon shutdown requested: {}",
                             detail
                         );
                         relay.disconnect();
@@ -2495,18 +2381,14 @@ async fn run_daemon_connection(
                             command_results.drop_if_quota_probe(&control_id);
                         }
                         match correlation {
-                            Some(correlation) => eprintln!(
-                                "{} daemon control message rejected: {message} ({correlation})",
-                                "⚠".yellow().bold()
+                            Some(correlation) => daemon_warn!("daemon control message rejected: {message} ({correlation})"
                             ),
-                            None => eprintln!("{} daemon control message rejected: {message}", "⚠".yellow().bold()),
+                            None => daemon_warn!("daemon control message rejected: {message}"),
                         }
                     }
                     MachineDaemonConnectionEvent::RequestNoticeDelivery { .. } => {}
                     MachineDaemonConnectionEvent::CliUpdateCheck { request_id } => {
-                        eprintln!(
-                            "{} xMatrix asked for a CLI update check ({request_id}); checking",
-                            "○".cyan().bold()
+                        daemon_info!("xMatrix asked for a CLI update check ({request_id}); checking"
                         );
                         cli_update_gate.request(&cli_release_notices, &relay);
                     }
@@ -2521,9 +2403,7 @@ async fn run_daemon_connection(
                                 auth_url.as_deref(),
                                 req_url.as_deref(),
                             ) {
-                                eprintln!(
-                                    "{} standby warm request {} skipped: {error}",
-                                    "⚠".yellow().bold(),
+                                daemon_warn!("standby warm request {} skipped: {error}",
                                     cmd.request_id
                                 );
                             }
@@ -2541,9 +2421,7 @@ async fn run_daemon_connection(
                                 .serve_via_relay(&hub_url, &transfer_id, &pipe_path, &pipe_token)
                                 .await
                             {
-                                eprintln!(
-                                    "{} E2EE handoff relay transfer {transfer_id} failed: {error}",
-                                    "⚠".yellow().bold()
+                                daemon_warn!("E2EE handoff relay transfer {transfer_id} failed: {error}"
                                 );
                             }
                         });
@@ -2554,9 +2432,7 @@ async fn run_daemon_connection(
                             &version,
                             xmatrix_cli_core::version::current(),
                         ) {
-                            eprintln!(
-                                "{} Hub announced xMatrix CLI {version} on the {channel} channel; updating",
-                                "○".cyan().bold()
+                            daemon_info!("Hub announced xMatrix CLI {version} on the {channel} channel; updating"
                             );
                             cli_release_notices.notify_one();
                         }
@@ -2574,9 +2450,7 @@ async fn run_daemon_connection(
                 match update {
                     DaemonSelfUpdateOutcome::Restart(installed) => {
                         wait_for_spawn_commands_before_handoff(&spawn_commands_in_flight).await;
-                        eprintln!(
-                            "{} daemon self-update restarted version {}; exiting old daemon",
-                            "✓".green().bold(),
+                        daemon_ok!("daemon self-update restarted version {}; exiting old daemon",
                             installed.latest_version
                         );
                         relay.disconnect();
@@ -2586,7 +2460,7 @@ async fn run_daemon_connection(
                     DaemonSelfUpdateOutcome::WindowsCandidate(candidate) => {
                         wait_for_spawn_commands_before_handoff(&spawn_commands_in_flight).await;
                         let Some(control) = supervisor_control.as_deref_mut() else {
-                            eprintln!("{} staged Windows candidate has no Supervisor control pipe", "⚠".yellow().bold());
+                            daemon_warn!("staged Windows candidate has no Supervisor control pipe");
                             continue;
                         };
                         if let Err(error) = handoff_windows_daemon_candidate(
@@ -2596,7 +2470,7 @@ async fn run_daemon_connection(
                             control,
                             candidate,
                         ).await {
-                            eprintln!("{} Windows daemon handoff deferred: {error}", "⚠".yellow().bold());
+                            daemon_warn!("Windows daemon handoff deferred: {error}");
                             continue;
                         }
                         relay.disconnect();
@@ -2620,6 +2494,33 @@ fn daemon_access_token_from_saved_session(session: &CliSession) -> String {
     session.token.clone()
 }
 
+fn daemon_session_from_exchange(
+    response: protocol::AuthResponse,
+    expires_at: String,
+) -> CliSession {
+    CliSession {
+        token: response.token,
+        refresh_token: response.refresh_token,
+        user: response.user,
+        hub_url: response.hub_url,
+        relay_url: response.relay_url,
+        updated_at: config::unix_now_secs().to_string(),
+        expires_at,
+    }
+}
+
+fn new_daemon_session_state(
+    session: CliSession,
+    source: Option<DaemonSessionSource>,
+) -> DaemonSessionState {
+    Arc::new(RwLock::new(DaemonSessionValue {
+        session,
+        source,
+        generation: 0,
+        saved_session_reload_gate: Arc::new(AsyncMutex::new(())),
+    }))
+}
+
 async fn resolve_daemon_session_state(
     hub_url: &str,
     token_override: Option<&str>,
@@ -2627,26 +2528,17 @@ async fn resolve_daemon_session_state(
     if let Some(token) = token_override {
         return match auth::exchange_instance_session(hub_url, token).await {
             Ok(response) => {
-                let now = config::unix_now_secs();
-                Ok(Some(Arc::new(RwLock::new(DaemonSessionValue {
-                    session: CliSession {
-                        token: response.token,
-                        refresh_token: response.refresh_token,
-                        user: response.user,
-                        hub_url: response.hub_url,
-                        relay_url: response.relay_url,
-                        updated_at: now.to_string(),
-                        expires_at: now.saturating_add(config::SESSION_MAX_AGE_SECS).to_string(),
-                    },
-                    source: None,
-                    generation: 0,
-                    saved_session_reload_gate: Arc::new(AsyncMutex::new(())),
-                }))))
+                let expires_at = config::unix_now_secs()
+                    .saturating_add(config::SESSION_MAX_AGE_SECS)
+                    .to_string();
+                Ok(Some(new_daemon_session_state(
+                    daemon_session_from_exchange(response, expires_at),
+                    None,
+                )))
             }
             Err(err) => {
-                eprintln!(
-                    "{} daemon explicit-token session exchange failed; using non-refreshable token: {err}",
-                    "⚠".yellow().bold()
+                daemon_warn!(
+                    "daemon explicit-token session exchange failed; using non-refreshable token: {err}"
                 );
                 Ok(None)
             }
@@ -2660,21 +2552,10 @@ async fn resolve_daemon_session_state(
         })?;
     let source = DaemonSessionSource::from_saved_session(&session);
     let response = auth::exchange_instance_session(&session.hub_url, &session.token).await?;
-    let daemon_session = CliSession {
-        token: response.token,
-        refresh_token: response.refresh_token,
-        user: response.user,
-        hub_url: response.hub_url,
-        relay_url: response.relay_url,
-        updated_at: config::unix_now_secs().to_string(),
-        expires_at: session.expires_at,
-    };
-    Ok(Some(Arc::new(RwLock::new(DaemonSessionValue {
-        session: daemon_session,
-        source: Some(source),
-        generation: 0,
-        saved_session_reload_gate: Arc::new(AsyncMutex::new(())),
-    }))))
+    Ok(Some(new_daemon_session_state(
+        daemon_session_from_exchange(response, session.expires_at),
+        Some(source),
+    )))
 }
 
 async fn current_daemon_access_token(
@@ -2764,9 +2645,8 @@ async fn reload_daemon_session_from_saved_session(
     }
     if !saved_daemon_session_source_is_newer(current.source.as_ref(), &candidate_source) {
         if let Err(err) = synchronize_daemon_relay_auth(relay, session_state).await {
-            eprintln!(
-                "{} daemon session is current but relay auth resync failed; reconnect will retry the current token: {err}",
-                "⚠".yellow().bold()
+            daemon_warn!(
+                "daemon session is current but relay auth resync failed; reconnect will retry the current token: {err}"
             );
         }
         return Ok(DaemonSessionReloadResult::AlreadyCurrent);
@@ -2786,15 +2666,7 @@ async fn reload_daemon_session_from_saved_session(
             "Daemon session exchange returned a different user".into(),
         ));
     }
-    let daemon_session = CliSession {
-        token: response.token,
-        refresh_token: response.refresh_token,
-        user: response.user,
-        hub_url: response.hub_url,
-        relay_url: response.relay_url,
-        updated_at: config::unix_now_secs().to_string(),
-        expires_at: saved.expires_at,
-    };
+    let daemon_session = daemon_session_from_exchange(response, saved.expires_at);
 
     let (result, unused) = {
         let mut guard = session_state.write().await;
@@ -2819,9 +2691,8 @@ async fn reload_daemon_session_from_saved_session(
     };
 
     if let Err(err) = synchronize_daemon_relay_auth(relay, session_state).await {
-        eprintln!(
-            "{} daemon session synchronized but relay auth delivery failed; reconnect will use the current session: {err}",
-            "⚠".yellow().bold()
+        daemon_warn!(
+            "daemon session synchronized but relay auth delivery failed; reconnect will use the current session: {err}"
         );
     }
     // Whichever session lost (the one replaced, or the fresh one a concurrent reload made
@@ -2867,14 +2738,10 @@ fn spawn_daemon_auth_refresh_task(
                 {
                     Ok(DaemonSessionReloadResult::Reloaded) => continue,
                     Ok(DaemonSessionReloadResult::AlreadyCurrent) => {}
-                    Err(err) => eprintln!(
-                        "{} daemon saved-session recovery failed: {err}",
-                        "⚠".yellow().bold()
-                    ),
+                    Err(err) => daemon_warn!("daemon saved-session recovery failed: {err}"),
                 }
-                eprintln!(
-                    "{} daemon session reached 7-day limit; remote launches will request browser login in the channel",
-                    "⚠".yellow().bold()
+                daemon_warn!(
+                    "daemon session reached 7-day limit; remote launches will request browser login in the channel"
                 );
                 tokio::time::sleep(Duration::from_secs(60)).await;
                 continue;
@@ -2899,7 +2766,7 @@ fn spawn_daemon_auth_refresh_task(
             let refreshed = match auth::refresh_session_in_memory(&session).await {
                 Ok(saved) => saved,
                 Err(err) => {
-                    eprintln!("{} daemon token refresh failed: {err}", "⚠".yellow().bold());
+                    daemon_warn!("daemon token refresh failed: {err}");
                     if let Err(reload_err) = reload_daemon_session_from_saved_session(
                         &session.hub_url,
                         &session_state,
@@ -2907,10 +2774,7 @@ fn spawn_daemon_auth_refresh_task(
                     )
                     .await
                     {
-                        eprintln!(
-                            "{} daemon saved-session recovery failed: {reload_err}",
-                            "⚠".yellow().bold()
-                        );
+                        daemon_warn!("daemon saved-session recovery failed: {reload_err}");
                     }
                     tokio::time::sleep(Duration::from_secs(SESSION_REFRESH_RETRY_DELAY_SECS)).await;
                     continue;
@@ -2931,10 +2795,7 @@ fn spawn_daemon_auth_refresh_task(
             }
 
             if let Err(err) = synchronize_daemon_relay_auth(&relay, &session_state).await {
-                eprintln!(
-                    "{} daemon token refresh delivery failed: {err}",
-                    "⚠".yellow().bold()
-                );
+                daemon_warn!("daemon token refresh delivery failed: {err}");
             }
         }
     })
@@ -2975,17 +2836,19 @@ pub(crate) async fn survive_accept_error(listener: &str, error: std::io::Error) 
     tokio::time::sleep(Duration::from_millis(100)).await;
 }
 
-fn bind_daemon_broker_tcp(label: &str) -> error::Result<(tokio::net::TcpListener, std::net::SocketAddr)> {
+fn bind_daemon_broker_tcp(
+    label: &str,
+) -> error::Result<(tokio::net::TcpListener, std::net::SocketAddr)> {
     let std_listener = std::net::TcpListener::bind("127.0.0.1:0")
-        .map_err(|err| CliError::Launch(format!("Failed to bind {label}: {err}")))?;
+        .map_err(|err| launch_err!("Failed to bind {label}: {err}"))?;
     std_listener
         .set_nonblocking(true)
-        .map_err(|err| CliError::Launch(format!("Failed to configure {label}: {err}")))?;
+        .map_err(|err| launch_err!("Failed to configure {label}: {err}"))?;
     let addr = std_listener
         .local_addr()
-        .map_err(|err| CliError::Launch(format!("Failed to read {label} addr: {err}")))?;
+        .map_err(|err| launch_err!("Failed to read {label} addr: {err}"))?;
     let listener = tokio::net::TcpListener::from_std(std_listener)
-        .map_err(|err| CliError::Launch(format!("Failed to start {label}: {err}")))?;
+        .map_err(|err| launch_err!("Failed to start {label}: {err}"))?;
     Ok((listener, addr))
 }
 
@@ -3002,9 +2865,9 @@ async fn spawn_daemon_broker_unix_socket<F, Fut>(
     match crate::runtime_daemon_socket::bind_daemon_socket(socket_name).await {
         Ok(bound) => {
             let path = bound.path.display().to_string();
-            if let Err(error) =
-                xmatrix_cli_core::daemon_record::update_record(|record| record_field(record, Some(path.clone())))
-            {
+            if let Err(error) = xmatrix_cli_core::daemon_record::update_record(|record| {
+                record_field(record, Some(path.clone()))
+            }) {
                 eprintln!("⚠ daemon record could not record the {socket_name} socket: {error}");
             }
             let handler = Arc::new(handler);
@@ -3118,6 +2981,21 @@ async fn spawn_daemon_auth_broker(
     Ok(Some(broker))
 }
 
+const UNAUTHORIZED_JSON: &str = r#"{"error":"unauthorized"}"#;
+
+fn json_result_response(
+    result: error::Result<Value>,
+    error_status: &'static str,
+) -> (&'static str, String) {
+    match result {
+        Ok(value) => ("200 OK", value.to_string()),
+        Err(error) => (
+            error_status,
+            serde_json::json!({ "error": error.to_string() }).to_string(),
+        ),
+    }
+}
+
 async fn handle_daemon_auth_broker_request<
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 >(
@@ -3135,6 +3013,14 @@ async fn handle_daemon_auth_broker_request<
     else {
         return;
     };
+    let (status, body) = route_daemon_auth_broker_request(&request, state).await;
+    write_daemon_auth_broker_response(&mut stream, status, &body).await;
+}
+
+async fn route_daemon_auth_broker_request(
+    request: &DaemonLocalHttpRequest,
+    state: DaemonAuthBrokerHandler,
+) -> (&'static str, String) {
     let DaemonAuthBrokerHandler {
         session_state,
         hub_url,
@@ -3143,185 +3029,126 @@ async fn handle_daemon_auth_broker_request<
         session_reload_capability,
         relay,
     } = state;
-    let method = request.method.as_str();
-    let path = request.path.as_str();
-
-    if method == "POST" && path == daemon_auth::ENVIRONMENT_SWITCH_STOP_PATH {
-        let authorized = request
+    let reload_authorized = || {
+        request
             .header(daemon_auth::SESSION_RELOAD_CAPABILITY_HEADER)
-            .is_some_and(|value| value == session_reload_capability);
-        if !authorized {
-            write_daemon_auth_broker_response(
-                &mut stream,
-                "401 Unauthorized",
-                r#"{"error":"unauthorized"}"#,
-            )
-            .await;
-            return;
-        }
-        write_daemon_auth_broker_response(
-            &mut stream,
-            "410 Gone",
-            r#"{"error":"environment switching no longer stops the shared daemon; use profile control"}"#,
-        )
-        .await;
-        return;
-    }
-
-    if method == "POST"
-        && (path == daemon_auth::SESSION_OWNER_PATH || path == daemon_auth::SESSION_RELOAD_PATH)
-    {
-        let authorized = request
-            .header(daemon_auth::SESSION_RELOAD_CAPABILITY_HEADER)
-            .is_some_and(|value| value == session_reload_capability);
-        if !authorized {
-            write_daemon_auth_broker_response(
-                &mut stream,
-                "401 Unauthorized",
-                r#"{"error":"unauthorized"}"#,
-            )
-            .await;
-            return;
-        }
-        let Some(session_state) = session_state.as_ref() else {
-            let (status, body) = if path == daemon_auth::SESSION_OWNER_PATH {
-                ("404 Not Found", r#"{"error":"running daemon has no active session"}"#)
-            } else {
-                ("409 Conflict", r#"{"error":"running daemon has no reloadable session"}"#)
-            };
-            write_daemon_auth_broker_response(&mut stream, status, body).await;
-            return;
-        };
-        if path == daemon_auth::SESSION_OWNER_PATH {
-            let user_id = session_state.read().await.session.user.id.clone();
-            let active_runs = capabilities.lock().map(|grants| grants.len()).unwrap_or(0);
-            let body = serde_json::json!({ "userId": user_id, "activeRuns": active_runs });
-            write_daemon_auth_broker_response(&mut stream, "200 OK", &body.to_string()).await;
-            return;
-        }
-        let result = reload_daemon_session_from_saved_session(&hub_url, session_state, &relay)
-            .await
-            .map(|result| serde_json::json!({ "reloaded": result.reloaded() }));
-        // A new owner cannot replace the running owner's credentials. Signal
-        // whether the broker is idle (safe to restart) or still holding grants.
-        if matches!(result, Err(CliError::DaemonOwnerChanged)) {
-            let active_runs = capabilities.lock().map(|grants| grants.len()).unwrap_or(0);
-            eprintln!(
-                "{} daemon session reload refused: active owner differs (active_runs={active_runs})",
-                "⚠".yellow().bold()
-            );
-            let body = if active_runs == 0 {
-                serde_json::json!({
-                    "code": daemon_auth::IDLE_OWNER_CHANGED,
-                    "error": CliError::DaemonOwnerChanged.to_string(),
-                })
-            } else {
-                serde_json::json!({
-                    "code": daemon_auth::BUSY_OWNER_CHANGED,
-                    "activeRuns": active_runs,
-                    "error": CliError::DaemonOwnerBusy { active_runs }.to_string(),
-                })
-            };
-            write_daemon_auth_broker_response(&mut stream, "409 Conflict", &body.to_string()).await;
-        } else {
-            write_daemon_json_result(&mut stream, result, "409 Conflict").await;
-        }
-        return;
-    }
-
-    if method == "POST" && path == git_credential::GIT_CREDENTIAL_PATH {
-        handle_git_credential_request(&mut stream, &request, &hub_url, &relay, &git_credentials)
-            .await;
-        return;
-    }
-
-    if method == "GET" && path == xmatrix_cli_core::run_env::RUN_ENV_PATH {
-        let capability = request
-            .header(DAEMON_AUTH_CAPABILITY_ENV)
-            .or_else(|| request.header(xmatrix_cli_core::run_env::RUN_ENV_CAPABILITY_HEADER));
-        match capability.and_then(|capability| daemon_agent_run_env(&capabilities, capability)) {
-            Some(env) => {
-                let body = serde_json::to_string(env.as_ref()).unwrap_or_else(|_| "{}".into());
-                write_daemon_auth_broker_response(&mut stream, "200 OK", &body).await;
-            }
-            None => {
-                write_daemon_auth_broker_response(
-                    &mut stream,
-                    "401 Unauthorized",
-                    r#"{"error":"unauthorized"}"#,
-                )
-                .await;
-            }
-        }
-        return;
-    }
-
-    if method != "GET" || path != "/auth/token" {
-        write_daemon_auth_broker_response(&mut stream, "404 Not Found", r#"{"error":"not found"}"#)
-            .await;
-        return;
-    }
-
-    let capability = request
-        .header(DAEMON_AUTH_CAPABILITY_ENV)
-        .or_else(|| request.header("x-xmatrix-auth-capability"));
-    let grant =
-        capability.and_then(|capability| take_daemon_agent_auth_grant(&capabilities, capability));
-    let Some((context, reusable_token)) = grant else {
-        write_daemon_auth_broker_response(
-            &mut stream,
-            "401 Unauthorized",
-            r#"{"error":"unauthorized"}"#,
-        )
-        .await;
-        return;
+            .is_some_and(|value| value == session_reload_capability)
     };
-
-    if let Some(token) = reusable_token {
-        let body = serde_json::json!({ "token": token }).to_string();
-        write_daemon_auth_broker_response(&mut stream, "200 OK", &body).await;
-        return;
-    }
-
-    let result = mint_daemon_agent_run_token(&hub_url, &relay, &context)
-        .await
-        .inspect(|token| {
-            if let Some(capability) = capability {
-                hold_daemon_agent_run_token(&capabilities, capability, &context, token);
+    match (request.method.as_str(), request.path.as_str()) {
+        ("POST", daemon_auth::ENVIRONMENT_SWITCH_STOP_PATH) => {
+            if !reload_authorized() {
+                return ("401 Unauthorized", UNAUTHORIZED_JSON.into());
             }
-        })
-        .map(|token| serde_json::json!({ "token": token }));
-    write_daemon_json_result(&mut stream, result, "401 Unauthorized").await;
+            (
+                "410 Gone",
+                r#"{"error":"environment switching no longer stops the shared daemon; use profile control"}"#.into(),
+            )
+        }
+        ("POST", path @ (daemon_auth::SESSION_OWNER_PATH | daemon_auth::SESSION_RELOAD_PATH)) => {
+            if !reload_authorized() {
+                return ("401 Unauthorized", UNAUTHORIZED_JSON.into());
+            }
+            let Some(session_state) = session_state.as_ref() else {
+                return if path == daemon_auth::SESSION_OWNER_PATH {
+                    (
+                        "404 Not Found",
+                        r#"{"error":"running daemon has no active session"}"#.into(),
+                    )
+                } else {
+                    (
+                        "409 Conflict",
+                        r#"{"error":"running daemon has no reloadable session"}"#.into(),
+                    )
+                };
+            };
+            let active_runs = || capabilities.lock().map(|grants| grants.len()).unwrap_or(0);
+            if path == daemon_auth::SESSION_OWNER_PATH {
+                let user_id = session_state.read().await.session.user.id.clone();
+                return (
+                    "200 OK",
+                    serde_json::json!({ "userId": user_id, "activeRuns": active_runs() })
+                        .to_string(),
+                );
+            }
+            let result = reload_daemon_session_from_saved_session(&hub_url, session_state, &relay)
+                .await
+                .map(|result| serde_json::json!({ "reloaded": result.reloaded() }));
+            if matches!(result, Err(CliError::DaemonOwnerChanged)) {
+                let active_runs = active_runs();
+                daemon_warn!(
+                    "daemon session reload refused: active owner differs (active_runs={active_runs})"
+                );
+                let body = if active_runs == 0 {
+                    serde_json::json!({
+                        "code": daemon_auth::IDLE_OWNER_CHANGED,
+                        "error": CliError::DaemonOwnerChanged.to_string(),
+                    })
+                } else {
+                    serde_json::json!({
+                        "code": daemon_auth::BUSY_OWNER_CHANGED,
+                        "activeRuns": active_runs,
+                        "error": CliError::DaemonOwnerBusy { active_runs }.to_string(),
+                    })
+                };
+                ("409 Conflict", body.to_string())
+            } else {
+                json_result_response(result, "409 Conflict")
+            }
+        }
+        ("POST", git_credential::GIT_CREDENTIAL_PATH) => {
+            route_git_credential_request(request, &hub_url, &relay, &git_credentials).await
+        }
+        ("GET", xmatrix_cli_core::run_env::RUN_ENV_PATH) => {
+            let capability = request
+                .header(DAEMON_AUTH_CAPABILITY_ENV)
+                .or_else(|| request.header(xmatrix_cli_core::run_env::RUN_ENV_CAPABILITY_HEADER));
+            match capability.and_then(|cap| daemon_agent_run_env(&capabilities, cap)) {
+                Some(env) => (
+                    "200 OK",
+                    serde_json::to_string(env.as_ref()).unwrap_or_else(|_| "{}".into()),
+                ),
+                None => ("401 Unauthorized", UNAUTHORIZED_JSON.into()),
+            }
+        }
+        ("GET", "/auth/token") => {
+            let capability = request
+                .header(DAEMON_AUTH_CAPABILITY_ENV)
+                .or_else(|| request.header("x-xmatrix-auth-capability"));
+            let Some((context, reusable_token)) =
+                capability.and_then(|cap| take_daemon_agent_auth_grant(&capabilities, cap))
+            else {
+                return ("401 Unauthorized", UNAUTHORIZED_JSON.into());
+            };
+            if let Some(token) = reusable_token {
+                return ("200 OK", serde_json::json!({ "token": token }).to_string());
+            }
+            let result = mint_daemon_agent_run_token(&hub_url, &relay, &context)
+                .await
+                .inspect(|token| {
+                    if let Some(cap) = capability {
+                        hold_daemon_agent_run_token(&capabilities, cap, &context, token);
+                    }
+                })
+                .map(|token| serde_json::json!({ "token": token }));
+            json_result_response(result, "401 Unauthorized")
+        }
+        _ => ("404 Not Found", r#"{"error":"not found"}"#.into()),
+    }
 }
 
 #[derive(Deserialize)]
-struct AgentRunTokenResponse {
+struct BrokerTokenResponse {
     token: String,
 }
 
-/// Answer a Git credential helper with a token for one repository.
-///
-/// The Space is never taken from the request. The capability resolves to a
-/// grant the daemon issued from a spawn command, and that grant carries the
-/// channel; the Hub turns the channel into a Space. A run therefore cannot ask
-/// about a Space it does not belong to even when its machine's owner belongs to
-/// several -- which is the whole point of routing Git through here rather than
-/// through a login on the host.
-async fn handle_git_credential_request<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
-    stream: &mut S,
+async fn route_git_credential_request(
     request: &DaemonLocalHttpRequest,
     hub_url: &str,
     relay: &SharedMachineDaemonConnection,
     git_credentials: &DaemonGitCredentialGrants,
-) {
+) -> (&'static str, String) {
     let Some(capability) = request.header(git_credential::GIT_CREDENTIAL_CAPABILITY_HEADER) else {
-        write_daemon_auth_broker_response(
-            stream,
-            "401 Unauthorized",
-            r#"{"error":"unauthorized"}"#,
-        )
-        .await;
-        return;
+        return ("401 Unauthorized", UNAUTHORIZED_JSON.into());
     };
     let repository = serde_json::from_slice::<GitCredentialRequestBody>(&request.body)
         .ok()
@@ -3329,33 +3156,18 @@ async fn handle_git_credential_request<S: tokio::io::AsyncRead + tokio::io::Asyn
         .unwrap_or_default();
     let repository = repository.trim();
     if repository.is_empty() {
-        write_daemon_auth_broker_response(
-            stream,
+        return (
             "400 Bad Request",
-            r#"{"error":"repository is required"}"#,
-        )
-        .await;
-        return;
+            r#"{"error":"repository is required"}"#.into(),
+        );
     }
-
-    // Same response for an unknown capability and for a repository this grant
-    // does not cover: both mean "not yours", and neither should be a hint.
     let Some(grant) = resolve_git_credential_grant(git_credentials, capability, repository) else {
-        write_daemon_auth_broker_response(stream, "403 Forbidden", r#"{"error":"forbidden"}"#)
-            .await;
-        return;
+        return ("403 Forbidden", r#"{"error":"forbidden"}"#.into());
     };
-
-    match mint_repository_token(hub_url, relay, &grant).await {
-        Ok(token) => {
-            let body = serde_json::json!({ "token": token }).to_string();
-            write_daemon_auth_broker_response(stream, "200 OK", &body).await;
-        }
-        Err(err) => {
-            let body = serde_json::json!({ "error": err.to_string() }).to_string();
-            write_daemon_auth_broker_response(stream, "409 Conflict", &body).await;
-        }
-    }
+    let result = mint_repository_token(hub_url, relay, &grant)
+        .await
+        .map(|token| serde_json::json!({ "token": token }));
+    json_result_response(result, "409 Conflict")
 }
 
 #[derive(serde::Deserialize)]
@@ -3364,13 +3176,6 @@ struct GitCredentialRequestBody {
     repository: String,
 }
 
-#[derive(serde::Deserialize)]
-struct RepositoryTokenResponse {
-    token: String,
-}
-
-/// The Run a repository token is for, so the Hub mints only for the repository
-/// it admitted that Run into on this machine.
 fn repository_token_request(grant: &DaemonGitCredentialGrantState) -> serde_json::Value {
     serde_json::json!({
         "channelId": grant.channel_id,
@@ -3407,7 +3212,7 @@ async fn mint_repository_token_with_options(
     if defer_checkout_record {
         payload["deferCheckoutRecord"] = serde_json::json!(true);
     }
-    let response: RepositoryTokenResponse = http::request_json(
+    let response: BrokerTokenResponse = http::request_json(
         &with_route(hub_url, HubRoutes::MACHINE_DAEMON_GITHUB_REPOSITORY_TOKEN),
         "POST",
         Some(&machine_credential),
@@ -3464,7 +3269,7 @@ async fn mint_agent_run_token_with_machine_credential(
     machine_credential: &str,
     context: &DaemonAgentAuthContext,
 ) -> error::Result<String> {
-    let response: AgentRunTokenResponse = http::request_json(
+    let response: BrokerTokenResponse = http::request_json(
         &with_route(hub_url, HubRoutes::MACHINE_DAEMON_AGENT_RUN_TOKEN),
         "POST",
         Some(machine_credential),
@@ -3472,21 +3277,6 @@ async fn mint_agent_run_token_with_machine_credential(
     )
     .await?;
     Ok(response.token)
-}
-
-async fn write_daemon_json_result<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
-    stream: &mut S,
-    result: error::Result<Value>,
-    error_status: &str,
-) {
-    let (status, value) = match result {
-        Ok(value) => ("200 OK", value),
-        Err(error) => (
-            error_status,
-            serde_json::json!({ "error": error.to_string() }),
-        ),
-    };
-    write_daemon_auth_broker_response(stream, status, &value.to_string()).await;
 }
 
 async fn write_daemon_auth_broker_response<

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::de::DeserializeOwned;
@@ -169,6 +169,21 @@ fn migration_channel_topic(conversation: Option<&SlackConversation>) -> Option<S
         .filter(|value| !value.is_empty())
 }
 
+fn normalize_sorted_messages(
+    mut messages: Vec<SlackMessage>,
+    users: &HashMap<String, SlackUserIdentity>,
+    max_messages_per_channel: usize,
+) -> Vec<SlackMigrationMessage> {
+    messages.sort_by(|left, right| compare_slack_ts(&left.ts, &right.ts));
+    if max_messages_per_channel > 0 && messages.len() > max_messages_per_channel {
+        messages = messages.split_off(messages.len() - max_messages_per_channel);
+    }
+    messages
+        .into_iter()
+        .filter_map(|message| normalize_message(message, users))
+        .collect()
+}
+
 pub fn load_slack_export(
     export_path: &Path,
     include_archived: bool,
@@ -196,34 +211,21 @@ pub fn load_slack_export(
     let mut messages_by_channel = load_messages(&json_files)?;
 
     let mut channels = Vec::new();
-    for (channel_name, mut messages) in messages_by_channel.drain() {
+    for (channel_name, messages) in messages_by_channel.drain() {
         let conversation = conversations.get(&channel_name);
-        let is_archived = conversation.map(|c| c.is_archived).unwrap_or(false);
+        let is_archived = conversation.is_some_and(|c| c.is_archived);
         if is_archived && !include_archived {
             continue;
         }
-
-        messages.sort_by(|left, right| compare_slack_ts(&left.ts, &right.ts));
-        if max_messages_per_channel > 0 && messages.len() > max_messages_per_channel {
-            let start = messages.len() - max_messages_per_channel;
-            messages = messages.split_off(start);
-        }
-
-        let migrated_messages = messages
-            .into_iter()
-            .filter_map(|message| normalize_message(message, &users))
-            .collect::<Vec<_>>();
-
+        let migrated_messages =
+            normalize_sorted_messages(messages, &users, max_messages_per_channel);
         if migrated_messages.is_empty() {
             continue;
         }
-
         channels.push(SlackMigrationChannel {
             slack_id: conversation.map(|c| c.id.clone()),
-            name: conversation
-                .map(|c| c.name.clone())
-                .unwrap_or_else(|| channel_name.clone()),
-            is_private: conversation.map(|c| c.is_private).unwrap_or(false),
+            name: conversation.map_or(channel_name, |c| c.name.clone()),
+            is_private: conversation.is_some_and(|c| c.is_private),
             is_archived,
             topic: migration_channel_topic(conversation),
             messages: migrated_messages,
@@ -231,7 +233,6 @@ pub fn load_slack_export(
     }
 
     channels.sort_by(|left, right| left.name.cmp(&right.name));
-
     if channels.is_empty() {
         return Err(CliError::Launch(
             "No Slack channel messages found to migrate".into(),
@@ -266,44 +267,58 @@ pub async fn load_slack_workspace(
 ) -> Result<SlackMigrationPayload> {
     let client = reqwest::Client::new();
     let auth = slack_api_get::<SlackAuthTest>(&client, slack_token, "auth.test", &[]).await?;
-    let workspace_name = auth
-        .team
-        .map(|team| team.trim().to_string())
-        .filter(|team| !team.is_empty())
-        .unwrap_or_else(|| "Slack".to_string());
+    let workspace_name = first_non_empty(&[auth.team.as_deref()]).unwrap_or_else(|| "Slack".into());
     let space_name = migration_space_name(&workspace_name, space_name_override);
 
-    let users = load_users_from_slack_api(&client, slack_token).await?;
-    let conversations =
-        load_conversations_from_slack_api(&client, slack_token, include_archived).await?;
+    let members: Vec<SlackUser> =
+        slack_api_paginate(&client, slack_token, "users.list", &[], "members", 0).await?;
+    let users: HashMap<String, SlackUserIdentity> = members
+        .into_iter()
+        .map(|user| {
+            let identity = slack_user_identity(&user);
+            (user.id, identity)
+        })
+        .collect();
+    let conversations: Vec<SlackConversation> = slack_api_paginate(
+        &client,
+        slack_token,
+        "conversations.list",
+        &[
+            ("types", "public_channel,private_channel".to_string()),
+            (
+                "exclude_archived",
+                if include_archived { "false" } else { "true" }.to_string(),
+            ),
+        ],
+        "channels",
+        0,
+    )
+    .await?;
     if conversations.is_empty() {
         return Err(CliError::Launch(
             "Slack API returned no accessible public or private channels".into(),
         ));
     }
 
-    let oldest = if history_mode == "free" {
-        Some((unix_now_secs().saturating_sub(90 * 24 * 60 * 60)).to_string())
-    } else {
-        None
-    };
+    let oldest = (history_mode == "free")
+        .then(|| (unix_now_secs().saturating_sub(90 * 24 * 60 * 60)).to_string());
 
     let mut channels = Vec::new();
     for conversation in conversations {
-        let messages = load_channel_history_from_slack_api(
+        let mut params = vec![("channel", conversation.id.clone())];
+        if let Some(oldest) = oldest.as_deref() {
+            params.push(("oldest", oldest.to_string()));
+        }
+        let messages: Vec<SlackMessage> = slack_api_paginate(
             &client,
             slack_token,
-            &conversation.id,
+            "conversations.history",
+            &params,
+            "messages",
             max_messages_per_channel,
-            oldest.as_deref(),
         )
         .await?;
-        let mut migrated_messages = messages
-            .into_iter()
-            .filter_map(|message| normalize_message(message, &users))
-            .collect::<Vec<_>>();
-        migrated_messages.sort_by(|left, right| compare_slack_ts(&left.slack_ts, &right.slack_ts));
-
+        let migrated_messages = normalize_sorted_messages(messages, &users, 0);
         let topic = migration_channel_topic(Some(&conversation));
         channels.push(SlackMigrationChannel {
             slack_id: Some(conversation.id),
@@ -353,153 +368,41 @@ struct SlackAuthTest {
     team: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
-struct SlackResponseMetadata {
-    #[serde(default)]
-    next_cursor: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct SlackUsersListResponse {
-    #[serde(default)]
-    members: Vec<SlackUser>,
-    #[serde(default)]
-    response_metadata: Option<SlackResponseMetadata>,
-}
-
-#[derive(Debug, Deserialize)]
-struct SlackConversationsListResponse {
-    #[serde(default)]
-    channels: Vec<SlackConversation>,
-    #[serde(default)]
-    response_metadata: Option<SlackResponseMetadata>,
-}
-
-#[derive(Debug, Deserialize)]
-struct SlackHistoryResponse {
-    #[serde(default)]
-    messages: Vec<SlackMessage>,
-    #[serde(default)]
-    response_metadata: Option<SlackResponseMetadata>,
-}
-
-async fn load_users_from_slack_api(
+async fn slack_api_paginate<T: DeserializeOwned>(
     client: &reqwest::Client,
     slack_token: &str,
-) -> Result<HashMap<String, SlackUserIdentity>> {
+    method: &str,
+    base_params: &[(&str, String)],
+    items_field: &str,
+    max_items: usize,
+) -> Result<Vec<T>> {
     let mut cursor: Option<String> = None;
-    let mut users = HashMap::new();
-
+    let mut items = Vec::new();
     loop {
-        let mut params = vec![("limit", "200".to_string())];
+        let mut params = base_params.to_vec();
+        params.push(("limit", "200".to_string()));
         if let Some(cursor_value) = cursor.as_deref() {
             params.push(("cursor", cursor_value.to_string()));
         }
-        let response =
-            slack_api_get::<SlackUsersListResponse>(client, slack_token, "users.list", &params)
-                .await?;
-        for user in response.members {
-            let identity = slack_user_identity(&user);
-            users.insert(user.id, identity);
+        let payload =
+            slack_api_get::<serde_json::Value>(client, slack_token, method, &params).await?;
+        if let Some(page) = payload.get(items_field).cloned() {
+            items.extend(serde_json::from_value::<Vec<T>>(page)?);
         }
-
-        cursor = response
-            .response_metadata
-            .and_then(|metadata| metadata.next_cursor)
-            .filter(|value| !value.is_empty());
+        if max_items > 0 && items.len() >= max_items {
+            items.truncate(max_items);
+            break;
+        }
+        cursor = payload
+            .pointer("/response_metadata/next_cursor")
+            .and_then(|v| v.as_str())
+            .filter(|v| !v.is_empty())
+            .map(str::to_string);
         if cursor.is_none() {
             break;
         }
     }
-
-    Ok(users)
-}
-
-async fn load_conversations_from_slack_api(
-    client: &reqwest::Client,
-    slack_token: &str,
-    include_archived: bool,
-) -> Result<Vec<SlackConversation>> {
-    let mut cursor: Option<String> = None;
-    let mut conversations = Vec::new();
-
-    loop {
-        let exclude_archived = if include_archived { "false" } else { "true" };
-        let mut params = vec![
-            ("types", "public_channel,private_channel".to_string()),
-            ("exclude_archived", exclude_archived.to_string()),
-            ("limit", "200".to_string()),
-        ];
-        if let Some(cursor_value) = cursor.as_deref() {
-            params.push(("cursor", cursor_value.to_string()));
-        }
-        let response = slack_api_get::<SlackConversationsListResponse>(
-            client,
-            slack_token,
-            "conversations.list",
-            &params,
-        )
-        .await?;
-        conversations.extend(response.channels);
-
-        cursor = response
-            .response_metadata
-            .and_then(|metadata| metadata.next_cursor)
-            .filter(|value| !value.is_empty());
-        if cursor.is_none() {
-            break;
-        }
-    }
-
-    Ok(conversations)
-}
-
-async fn load_channel_history_from_slack_api(
-    client: &reqwest::Client,
-    slack_token: &str,
-    channel_id: &str,
-    max_messages: usize,
-    oldest: Option<&str>,
-) -> Result<Vec<SlackMessage>> {
-    let mut cursor: Option<String> = None;
-    let mut messages = Vec::new();
-
-    loop {
-        let mut params = vec![
-            ("channel", channel_id.to_string()),
-            ("limit", "200".to_string()),
-        ];
-        if let Some(cursor_value) = cursor.as_deref() {
-            params.push(("cursor", cursor_value.to_string()));
-        }
-        if let Some(oldest_value) = oldest {
-            params.push(("oldest", oldest_value.to_string()));
-        }
-
-        let response = slack_api_get::<SlackHistoryResponse>(
-            client,
-            slack_token,
-            "conversations.history",
-            &params,
-        )
-        .await?;
-        messages.extend(response.messages);
-
-        if max_messages > 0 && messages.len() >= max_messages {
-            messages.truncate(max_messages);
-            break;
-        }
-
-        cursor = response
-            .response_metadata
-            .and_then(|metadata| metadata.next_cursor)
-            .filter(|value| !value.is_empty());
-        if cursor.is_none() {
-            break;
-        }
-    }
-
-    Ok(messages)
+    Ok(items)
 }
 
 async fn slack_api_get<T: DeserializeOwned>(
@@ -553,13 +456,9 @@ fn read_json_files_from_dir(base: &Path, dir: &Path, files: &mut Vec<ExportJson>
             .and_then(|extension| extension.to_str())
             .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
         {
-            let relative_path = path
-                .strip_prefix(base)
-                .unwrap_or(&path)
-                .components()
-                .map(|component| component.as_os_str().to_string_lossy())
-                .collect::<Vec<_>>()
-                .join("/");
+            let relative_path = notion::normalize_posix(
+                &path.strip_prefix(base).unwrap_or(&path).to_string_lossy(),
+            );
             files.push(ExportJson {
                 path: relative_path,
                 contents: fs::read_to_string(&path)?,
@@ -584,7 +483,7 @@ fn read_json_files_from_zip(export_path: &Path) -> Result<Vec<ExportJson>> {
         let mut contents = String::new();
         file.read_to_string(&mut contents)?;
         files.push(ExportJson {
-            path: normalize_export_path(file.name()),
+            path: notion::normalize_posix(file.name()),
             contents,
         });
     }
@@ -613,21 +512,36 @@ fn load_users(files: &[ExportJson]) -> Result<HashMap<String, SlackUserIdentity>
     Ok(users)
 }
 
+fn first_non_empty(candidates: &[Option<&str>]) -> Option<String> {
+    candidates
+        .iter()
+        .flatten()
+        .map(|v| v.trim())
+        .find(|v| !v.is_empty())
+        .map(str::to_string)
+}
+
 fn slack_user_identity(user: &SlackUser) -> SlackUserIdentity {
     let profile = user.profile.as_ref();
-    let name = profile
-        .and_then(|profile| profile.display_name.as_ref())
-        .or(profile.and_then(|profile| profile.real_name.as_ref()))
-        .or(user.real_name.as_ref())
-        .or(user.name.as_ref())
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| user.id.clone());
-    let avatar_url = profile.and_then(profile_avatar_url);
+    let name = first_non_empty(&[
+        profile.and_then(|p| p.display_name.as_deref()),
+        profile.and_then(|p| p.real_name.as_deref()),
+        user.real_name.as_deref(),
+        user.name.as_deref(),
+    ])
+    .unwrap_or_else(|| user.id.clone());
+    let avatar_url = profile.and_then(|p| {
+        first_non_empty(&[
+            p.image_192.as_deref(),
+            p.image_72.as_deref(),
+            p.image_48.as_deref(),
+            p.image_32.as_deref(),
+        ])
+    });
     let email = profile
-        .and_then(|profile| profile.email.as_ref())
-        .map(|value| value.trim().to_lowercase())
-        .filter(|value| !value.is_empty());
+        .and_then(|p| p.email.as_deref())
+        .map(|v| v.trim().to_lowercase())
+        .filter(|v| !v.is_empty());
 
     SlackUserIdentity {
         name,
@@ -639,8 +553,7 @@ fn slack_user_identity(user: &SlackUser) -> SlackUserIdentity {
 fn load_conversations(files: &[ExportJson]) -> Result<HashMap<String, SlackConversation>> {
     let mut conversations = HashMap::new();
     for file in files {
-        let basename = export_basename(&file.path);
-        if !matches!(basename.as_str(), "channels.json" | "groups.json") {
+        if !matches!(export_basename(&file.path), "channels.json" | "groups.json") {
             continue;
         }
 
@@ -723,27 +636,13 @@ fn normalize_message(
     })
 }
 
-fn profile_avatar_url(profile: &SlackUserProfile) -> Option<String> {
-    profile
-        .image_192
-        .as_ref()
-        .or(profile.image_72.as_ref())
-        .or(profile.image_48.as_ref())
-        .or(profile.image_32.as_ref())
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-}
-
 fn bot_avatar_url(bot: &SlackBotProfile) -> Option<String> {
-    bot.icons.as_ref().and_then(|icons| {
-        icons
-            .image_72
-            .as_ref()
-            .or(icons.image_48.as_ref())
-            .or(icons.image_36.as_ref())
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty())
-    })
+    let icons = bot.icons.as_ref()?;
+    first_non_empty(&[
+        icons.image_72.as_deref(),
+        icons.image_48.as_deref(),
+        icons.image_36.as_deref(),
+    ])
 }
 
 fn is_slack_message_file(path: &str) -> bool {
@@ -763,20 +662,8 @@ fn export_channel_name(path: &str) -> Option<String> {
     path.split('/').next().map(|part| part.to_string())
 }
 
-fn export_basename(path: &str) -> String {
-    PathBuf::from(path)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or(path)
-        .to_string()
-}
-
-fn normalize_export_path(path: &str) -> String {
-    path.replace('\\', "/")
-        .split('/')
-        .filter(|part| !part.is_empty() && *part != ".")
-        .collect::<Vec<_>>()
-        .join("/")
+fn export_basename(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
 }
 
 fn clean_workspace_name(name: &str) -> String {

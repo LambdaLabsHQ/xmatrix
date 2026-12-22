@@ -1,11 +1,4 @@
 //! Read-only execution of the bounded `machine_quota_probe` machine command.
-//!
-//! The daemon resolves each registration target (`registration:<harness>`)
-//! exactly as a registered spawn of it would: through the daemon's own
-//! environment, with no local overlay. It then reads the provider quota bound
-//! to the credential that spawn would use. It never starts a Run, never
-//! resolves a target it does not recognise, and reports `unavailable` (with a
-//! reason) instead of inventing a reading.
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -19,25 +12,15 @@ use xmatrix_cli_core::machine_daemon_connection::{
 use xmatrix_cli_core::protocol::{LlmQuotaUsage, LlmUsage};
 use xmatrix_harness::quota::{self, Account, Provider, ReadOptions};
 
-/// The protocol caps a probe at this many targets.
 const MAX_PROBE_TARGETS: usize = 32;
-/// The whole probe (all targets, run concurrently) must finish inside this budget.
 const PROBE_TOTAL_BUDGET: Duration = Duration::from_secs(20);
-/// One slow provider must not consume the budget of every later target.
 const PROBE_TARGET_BUDGET: Duration = Duration::from_secs(15);
-/// The Hub rejects an observed result with more windows than this.
 const MAX_PROBE_WINDOWS: usize = 8;
-/// The Hub rejects a window label longer than this many bytes.
 const MAX_WINDOW_LABEL_BYTES: usize = 24;
-/// The longest window scope (a model family, a pool) the Hub accepts.
 const MAX_SCOPE_BYTES: usize = 64;
-/// A registration target names its harness; owner and machine are this daemon.
 const REGISTRATION_TARGET_PREFIX: &str = "registration:";
-/// The harness is read only under its owner's grant on this machine, and there
-/// is none (never given, revoked, or voided by another sign-in).
 const NOT_GRANTED: &str = "not_granted";
 
-/// The owner has not allowed reading this harness's sign-in on this machine.
 #[derive(Debug, PartialEq, Eq)]
 struct NotGranted;
 
@@ -107,47 +90,23 @@ fn unavailable(target: &MachineQuotaProbeTarget, reason: &str) -> MachineQuotaPr
     }
 }
 
-/// The only failure `read_with_budget` reports; the caller maps it to a
-/// `timeout` result.
-enum ReadOutcome {
-    Timeout,
-}
-
-/// Run the reader inside the probe's remaining budget.
-///
-/// The deadline bounds the whole probe, so the reader future is wrapped rather
-/// than only checked before the call: a reader that hangs past the budget is
-/// cancelled instead of extending the probe.
-async fn read_with_budget<F, Fut, T>(deadline: Instant, read: F) -> Result<T, ReadOutcome>
+async fn read_with_budget<F, Fut, T>(deadline: Instant, read: F) -> Option<T>
 where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = T>,
 {
-    let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-        return Err(ReadOutcome::Timeout);
-    };
-    match tokio::time::timeout(remaining, read()).await {
-        Ok(usage) => Ok(usage),
-        Err(_) => Err(ReadOutcome::Timeout),
-    }
+    let remaining = deadline.checked_duration_since(Instant::now())?;
+    tokio::time::timeout(remaining, read()).await.ok()
 }
 
-/// The provider account a spawn of the target would run under.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum QuotaAccount {
-    /// ChatGPT quota of the Codex config home.
     Codex(PathBuf),
-    /// Grok Build billing of the Grok config home's `auth.json`.
     Grok(PathBuf),
-    /// Claude subscription of the default Claude Code login.
     ClaudeDefault,
-    /// Cursor subscription of the default Cursor Agent login.
     CursorDefault,
-    /// The OpenCode Console workspace `opencode serve` is signed in to.
     OpenCodeDefault,
-    /// Prepaid balance of the API key DeepSeek Harness holds.
     DeepSeekDefault,
-    /// Google Antigravity (`agy`) default OAuth login.
     AntigravityDefault,
 }
 
@@ -156,33 +115,25 @@ impl QuotaAccount {
         match self {
             Self::Codex(home) => ("codex", home.to_string_lossy().into_owned()),
             Self::Grok(home) => ("grok", home.to_string_lossy().into_owned()),
-            Self::ClaudeDefault => ("claude", "default-login".to_string()),
-            Self::CursorDefault => ("cursor", "default-login".to_string()),
-            Self::OpenCodeDefault => ("opencode", "default-login".to_string()),
-            Self::DeepSeekDefault => ("deepseek", "default-login".to_string()),
-            Self::AntigravityDefault => ("antigravity", "default-login".to_string()),
+            Self::ClaudeDefault => ("claude", "default-login".into()),
+            Self::CursorDefault => ("cursor", "default-login".into()),
+            Self::OpenCodeDefault => ("opencode", "default-login".into()),
+            Self::DeepSeekDefault => ("deepseek", "default-login".into()),
+            Self::AntigravityDefault => ("antigravity", "default-login".into()),
         }
     }
 }
 
 #[derive(Debug, PartialEq, Eq)]
 enum Resolution {
-    /// The account plus a digest that changes when the resolved configuration
-    /// changes, so a reading taken under another configuration is discarded.
     Account {
         account: QuotaAccount,
         digest: String,
     },
-    /// Unknown target, or a harness with no pre-launch quota reader.
     Unsupported,
-    /// Known target whose spawn could use a credential this reader cannot
-    /// prove it reads (inherited token, relocated config, no home).
     ConfigurationUnavailable,
 }
 
-/// Keys every spawn removes from the daemon's inherited environment before it
-/// applies the target's own values (see `spawn_headless_agent`). Only the ones
-/// that choose a provider credential matter here.
 const SPAWN_REMOVED_KEYS: &[&str] = &[
     "CODEX_HOME",
     "GROK_HOME",
@@ -191,14 +142,11 @@ const SPAWN_REMOVED_KEYS: &[&str] = &[
     "ANTHROPIC_BASE_URL",
 ];
 
-/// The environment a registered spawn hands its runtime: the daemon's own,
-/// less the keys every spawn removes.
 struct SpawnEnv<'a> {
     inherited: &'a dyn Fn(&str) -> Option<String>,
 }
 
 impl SpawnEnv<'_> {
-    /// The non-empty value the spawned runtime would see for `key`, or `None`.
     fn effective(&self, key: &str) -> Option<String> {
         if SPAWN_REMOVED_KEYS.contains(&key) {
             return None;
@@ -213,10 +161,8 @@ impl SpawnEnv<'_> {
     }
 }
 
-/// Everything resolution reads from the host, injectable for tests.
 struct HostView<'a> {
     inherited: &'a dyn Fn(&str) -> Option<String>,
-    /// The daemon's home, which every registered spawn shares.
     home: Option<PathBuf>,
 }
 
@@ -231,14 +177,11 @@ fn resolve_target(target_id: &str) -> Resolution {
     )
 }
 
-/// Resolve a registration target's quota account exactly as a registered
-/// spawn of its harness would, through the shared preset registry. Anything
-/// else is not a target and never falls back to another account.
 fn resolve_target_on(target_id: &str, host: &HostView<'_>) -> Resolution {
     let Some(harness) = target_id.strip_prefix(REGISTRATION_TARGET_PREFIX) else {
         return Resolution::Unsupported;
     };
-    let Some(preset) = agent_preset_by_id(harness).filter(|preset| preset.id == harness) else {
+    let Some(preset) = agent_preset_by_id(harness).filter(|p| p.id == harness) else {
         return Resolution::Unsupported;
     };
     let spawn = SpawnEnv {
@@ -247,49 +190,30 @@ fn resolve_target_on(target_id: &str, host: &HostView<'_>) -> Resolution {
     if quota::quota_probes_disabled_in(|key| spawn.effective(key)) {
         return Resolution::ConfigurationUnavailable;
     }
+    let home_dir = |sub: &str| host.home.as_ref().map(|h| h.join(sub));
     let account = match preset.id.as_str() {
-        // Every spawn removes the daemon's own CODEX_HOME.
-        "codex" => match host.home.as_ref() {
-            Some(home) => QuotaAccount::Codex(home.join(".codex")),
+        "codex" => match home_dir(".codex") {
+            Some(dir) => QuotaAccount::Codex(dir),
             None => return Resolution::ConfigurationUnavailable,
         },
         "grok" => {
-            // The reader reads `<home>/.grok/auth.json`. An inherited token may
-            // or may not reach the runtime (a sandboxed runtime drops it), so
-            // it is not an account this reader can vouch for.
             if spawn.any_effective(&["GROK_CLI_OAUTH_TOKEN"]) {
                 return Resolution::ConfigurationUnavailable;
             }
-            match host.home.as_ref() {
-                Some(home) => QuotaAccount::Grok(home.join(".grok")),
+            match home_dir(".grok") {
+                Some(dir) => QuotaAccount::Grok(dir),
                 None => return Resolution::ConfigurationUnavailable,
             }
         }
         "claude" => {
-            // The reader asks a `claude` started without login overrides, so
-            // Claude Code reads its own default login. Any token, API key,
-            // gateway, or relocated config dir means the spawn may bill
-            // another account.
             if spawn.any_effective(quota::claude::CLAUDE_LOGIN_OVERRIDE_KEYS) || host.home.is_none()
             {
                 return Resolution::ConfigurationUnavailable;
             }
             QuotaAccount::ClaudeDefault
         }
-        "cursor" => {
-            // The reader prefers CURSOR_API_KEY / CURSOR_AUTH_TOKEN, then the
-            // macOS login keychain item `cursor-access-token`, then CLI
-            // auth.json under APPDATA/Cursor or ~/.cursor. Those are the
-            // account a default registered spawn bills. It opens none of them
-            // without the owner's grant on this machine (`read_account`).
-            QuotaAccount::CursorDefault
-        }
-        // OpenCode 2.2.0 and later is asked through `opencode serve`, which
-        // reads its own sign-in exactly as a spawn of it would; an earlier
-        // release's stored Go key is read only under the owner's grant.
+        "cursor" => QuotaAccount::CursorDefault,
         "opencode" => QuotaAccount::OpenCodeDefault,
-        // The reader resolves the key DeepSeek Harness would: its stored
-        // credential file first, then the environment the spawn inherits.
         "deepseek" => QuotaAccount::DeepSeekDefault,
         "antigravity" => {
             if quota::antigravity::is_quota_probe_disabled_in(|key| spawn.effective(key))
@@ -315,16 +239,10 @@ fn resolve_target_on(target_id: &str, host: &HostView<'_>) -> Resolution {
 }
 
 async fn read_account(account: QuotaAccount, fresh: bool) -> Result<Option<LlmUsage>, NotGranted> {
-    // Respect each reader's short success TTL: a probe is not a reason to
-    // hammer the provider, and a cached reading keeps its observation time.
-    // A fresh probe checks a refusal, which only a newer reading can answer;
-    // the Hub sends one per target and joins concurrent askers to it.
     let (provider, account) = match account {
         QuotaAccount::Codex(home) => (Provider::Codex, Account::Home(home)),
         QuotaAccount::Grok(home) => (Provider::Grok, Account::Home(home)),
         QuotaAccount::ClaudeDefault => (Provider::Claude, Account::DefaultLogin),
-        // Cursor has no official quota interface, and OpenCode before 2.2.0
-        // none either: read under the owner's grant where one is needed.
         QuotaAccount::CursorDefault => return read_under_grant("cursor", fresh).await,
         QuotaAccount::OpenCodeDefault => return read_under_grant("opencode", fresh).await,
         QuotaAccount::DeepSeekDefault => (Provider::DeepSeek, Account::Process),
@@ -345,8 +263,6 @@ async fn read_under_grant(harness: &str, fresh: bool) -> Result<Option<LlmUsage>
     match read_granted_quota(harness, fresh, None).await {
         GrantedQuota::Usage(usage) => Ok(usage),
         GrantedQuota::ProbesOff => Ok(None),
-        // An expired sign-in is not refreshed and nothing is asked: to the
-        // Hub that is a read without a grant, so the last reading goes too.
         GrantedQuota::NotGranted | GrantedQuota::SignInExpired => Err(NotGranted),
     }
 }
@@ -374,15 +290,13 @@ where
     };
     let target_deadline = deadline.min(Instant::now() + PROBE_TARGET_BUDGET);
     let usage = match read_with_budget(target_deadline, || read(account)).await {
-        Ok(Ok(usage)) => usage,
-        Ok(Err(NotGranted)) => return unavailable(target, NOT_GRANTED),
-        Err(ReadOutcome::Timeout) => {
+        Some(Ok(usage)) => usage,
+        Some(Err(NotGranted)) => return unavailable(target, NOT_GRANTED),
+        None => {
             eprintln!("Quota probe timeout for {}", target.target_id);
             return unavailable(target, "timeout");
         }
     };
-    // Re-resolve after the read: a target whose configuration changed mid-read
-    // must not report a reading taken under a different configuration.
     match resolve(&target.target_id) {
         Resolution::Account { digest, .. } if digest == before => {}
         _ => return unavailable(target, "configuration_unavailable"),
@@ -542,10 +456,7 @@ fn accept_only_what_the_hub_asked(
                 if !probe.account_balance || credits.balance.is_none() {
                     credits.currency = None;
                 } else {
-                    credits.currency = credits
-                        .currency
-                        .as_deref()
-                        .and_then(valid_iso_currency);
+                    credits.currency = credits.currency.as_deref().and_then(valid_iso_currency);
                 }
             }
         }
@@ -691,37 +602,36 @@ mod tests {
 
     #[test]
     fn accept_only_what_the_hub_asked_strips_currency_and_sanitizes_invalid_credits() {
-        let balance_result =
-            |target_id: &str, with_window: bool, balance: f64, currency: &str| {
-                MachineQuotaProbeTargetResult {
-                    target_id: target_id.to_string(),
-                    configuration_digest: "d".to_string(),
-                    status: "observed".to_string(),
-                    reason: None,
-                    quota_source: Some("provider_api".to_string()),
-                    quota_observed_at: Some("2026-12-21T10:00:00Z".to_string()),
-                    quota_usages: if with_window {
-                        vec![MachineQuotaProbeWindow {
-                            percent: 10.0,
-                            reset_at: Some("2026-12-21T11:00:00Z".to_string()),
-                            label: None,
-                            scope: None,
-                        }]
-                    } else {
-                        vec![]
-                    },
-                    scoped_quota_usages: None,
-                    quota_account: Some(xmatrix_cli_core::protocol::LlmQuotaAccount {
-                        allowed: Some(true),
-                        credits: Some(xmatrix_cli_core::protocol::LlmQuotaCredits {
-                            balance: Some(balance),
-                            currency: Some(currency.to_string()),
-                            unlimited: false,
-                        }),
-                        reset_credits: None,
+        let balance_result = |target_id: &str, with_window: bool, balance: f64, currency: &str| {
+            MachineQuotaProbeTargetResult {
+                target_id: target_id.to_string(),
+                configuration_digest: "d".to_string(),
+                status: "observed".to_string(),
+                reason: None,
+                quota_source: Some("provider_api".to_string()),
+                quota_observed_at: Some("2026-12-21T10:00:00Z".to_string()),
+                quota_usages: if with_window {
+                    vec![MachineQuotaProbeWindow {
+                        percent: 10.0,
+                        reset_at: Some("2026-12-21T11:00:00Z".to_string()),
+                        label: None,
+                        scope: None,
+                    }]
+                } else {
+                    vec![]
+                },
+                scoped_quota_usages: None,
+                quota_account: Some(xmatrix_cli_core::protocol::LlmQuotaAccount {
+                    allowed: Some(true),
+                    credits: Some(xmatrix_cli_core::protocol::LlmQuotaCredits {
+                        balance: Some(balance),
+                        currency: Some(currency.to_string()),
+                        unlimited: false,
                     }),
-                }
-            };
+                    reset_credits: None,
+                }),
+            }
+        };
         let mut results = vec![balance_result("registration:codex", true, 12.5, "cny")];
         // Hub asked for quota_account but NOT account_balance: currency must be stripped
         // so the Hub does not reject the entire probe batch with QuotaProbeValidationError("credits").
@@ -758,7 +668,10 @@ mod tests {
             Some("CNY")
         );
         assert_eq!(results_asked[1].status, "unavailable");
-        assert_eq!(results_asked[1].reason.as_deref(), Some("provider_unavailable"));
+        assert_eq!(
+            results_asked[1].reason.as_deref(),
+            Some("provider_unavailable")
+        );
     }
 
     #[tokio::test]
@@ -1219,24 +1132,24 @@ mod tests {
     #[tokio::test]
     async fn probe_execution_outcomes_and_budget_enforcement() {
         let now = Instant::now();
-        assert!(matches!(
+        assert!(
             read_with_budget(now + Duration::from_millis(40), || async {
                 tokio::time::sleep(Duration::from_millis(300)).await;
                 None::<LlmUsage>
             })
-            .await,
-            Err(ReadOutcome::Timeout)
-        ));
-        assert!(matches!(
+            .await
+            .is_none()
+        );
+        assert!(
             read_with_budget(now - Duration::from_millis(1), || async {
                 None::<LlmUsage>
             })
-            .await,
-            Err(ReadOutcome::Timeout)
-        ));
+            .await
+            .is_none()
+        );
         assert!(matches!(
             read_with_budget(now + Duration::from_secs(5), || async { None::<LlmUsage> }).await,
-            Ok(None)
+            Some(None)
         ));
 
         let far = Instant::now() + Duration::from_secs(5);

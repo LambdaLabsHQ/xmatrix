@@ -88,7 +88,10 @@ impl AgentPresentationFacts {
     /// Prefers the most specific id captured during initial open (e.g.
     /// `gemini-4-neon-high` for `availableModels`), falling back to the base id
     /// (`gemini-4-neon`) when a later `configOptions` snapshot carries base ids.
-    fn starting_model_for_catalog<'a>(&'a self, models: &[protocol::AgentModelInfo]) -> Option<&'a str> {
+    fn starting_model_for_catalog<'a>(
+        &'a self,
+        models: &[protocol::AgentModelInfo],
+    ) -> Option<&'a str> {
         self.starting_models
             .iter()
             .rev()
@@ -141,9 +144,9 @@ pub(crate) trait AgentPresentationAdapter {
         if matches!(self.runtime(), "cursor" | "antigravity") {
             for row in snapshot.models.iter_mut().flatten() {
                 let scope = match self.runtime() {
-                    "cursor" => Some(xmatrix_harness::quota::cursor::cursor_quota_scope_for_model(
-                        &row.model,
-                    )),
+                    "cursor" => Some(
+                        xmatrix_harness::quota::cursor::cursor_quota_scope_for_model(&row.model),
+                    ),
                     "antigravity" => {
                         xmatrix_harness::quota::antigravity::antigravity_quota_scope_for_model(
                             &row.model,
@@ -323,49 +326,23 @@ fn commands_from_catalog_json(
     let mut commands = Vec::new();
     let mut seen = HashSet::new();
     for item in items {
-        let token = item
-            .get("token")
-            .and_then(Value::as_str)
-            .map(str::trim)
+        let Some(token) = clean_string(item.get("token"), usize::MAX)
             .filter(|token| token.starts_with('/') && token.len() > 1)
-            .map(str::to_string);
-        let Some(token) = token else {
+        else {
             continue;
         };
-        let argument_source = item
-            .get("argumentSource")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string);
-        if argument_source.as_deref() == Some("agent-models") && !has_models {
+        let argument_source = clean_string(item.get("argumentSource"), usize::MAX);
+        if (argument_source.as_deref() == Some("agent-models") && !has_models)
+            || (argument_source.as_deref() == Some("agent-efforts") && !has_efforts)
+            || !seen.insert(token.to_ascii_lowercase())
+        {
             continue;
         }
-        if argument_source.as_deref() == Some("agent-efforts") && !has_efforts {
-            continue;
-        }
-        if !seen.insert(token.to_ascii_lowercase()) {
-            continue;
-        }
-        let label = item
-            .get("label")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string)
+        let label = clean_string(item.get("label"), usize::MAX)
             .unwrap_or_else(|| token.trim_start_matches('/').to_string());
-        let description = item
-            .get("description")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string);
-        let mode = item
-            .get("mode")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| *value == "typed" || *value == "passthrough")
-            .map(str::to_string)
+        let description = clean_string(item.get("description"), usize::MAX);
+        let mode = clean_string(item.get("mode"), usize::MAX)
+            .filter(|v| v == "typed" || v == "passthrough")
             .or_else(|| Some("passthrough".to_string()));
         commands.push(protocol::AgentInstanceCommand {
             token,
@@ -515,32 +492,60 @@ pub fn models_support_efforts(models: &[protocol::AgentModelInfo]) -> bool {
     })
 }
 
+fn text_chip(
+    id: &str,
+    label: impl Into<String>,
+    value: String,
+    source: Option<&str>,
+) -> protocol::AgentStatusChip {
+    protocol::AgentStatusChip {
+        id: id.to_string(),
+        label: label.into(),
+        value: Some(value),
+        source: source.map(str::to_string),
+        percent: None,
+        reset_at: None,
+    }
+}
+
+fn basic_model_info(
+    id: String,
+    display_name: Option<String>,
+    description: Option<String>,
+    default_reasoning_effort: Option<String>,
+    supported_reasoning_efforts: Option<Vec<protocol::AgentModelReasoningEffort>>,
+) -> protocol::AgentModelInfo {
+    protocol::AgentModelInfo {
+        id: id.clone(),
+        model: id,
+        display_name,
+        description,
+        hidden: None,
+        is_default: None,
+        default_reasoning_effort,
+        supported_reasoning_efforts,
+        input_modalities: None,
+        supports_personality: None,
+        upgrade: None,
+        quota_scopes: None,
+    }
+}
+
 pub(crate) fn agent_status_chips_from_model_effort(
     model: Option<&str>,
     effort: Option<&str>,
     source: Option<&str>,
 ) -> Option<Vec<protocol::AgentStatusChip>> {
-    let mut chips = Vec::new();
-    if let Some(model) = model.map(str::trim).filter(|value| !value.is_empty()) {
-        chips.push(protocol::AgentStatusChip {
-            id: "model".to_string(),
-            label: "Model".to_string(),
-            value: Some(model.chars().take(128).collect()),
-            source: source.map(str::to_string),
-            percent: None,
-            reset_at: None,
-        });
-    }
-    if let Some(effort) = effort.map(str::trim).filter(|value| !value.is_empty()) {
-        chips.push(protocol::AgentStatusChip {
-            id: "effort".to_string(),
-            label: "Effort".to_string(),
-            value: Some(effort.chars().take(64).collect()),
-            source: source.map(str::to_string),
-            percent: None,
-            reset_at: None,
-        });
-    }
+    let chips: Vec<_> = [
+        ("model", "Model", model, 128),
+        ("effort", "Effort", effort, 64),
+    ]
+    .into_iter()
+    .filter_map(|(id, label, raw, limit)| {
+        let val = raw?.trim();
+        (!val.is_empty()).then(|| text_chip(id, label, val.chars().take(limit).collect(), source))
+    })
+    .collect();
     (!chips.is_empty()).then_some(chips)
 }
 
@@ -734,6 +739,14 @@ fn normalized_presentation(
     }
 }
 
+fn json_field<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a Value> {
+    keys.iter().find_map(|key| value.get(*key))
+}
+
+fn map_field<'a>(map: &'a serde_json::Map<String, Value>, keys: &[&str]) -> Option<&'a Value> {
+    keys.iter().find_map(|key| map.get(*key))
+}
+
 fn clean_string(value: Option<&Value>, max_chars: usize) -> Option<String> {
     value
         .and_then(Value::as_str)
@@ -742,8 +755,20 @@ fn clean_string(value: Option<&Value>, max_chars: usize) -> Option<String> {
         .map(|value| value.chars().take(max_chars).collect())
 }
 
+fn first_clean_str(value: &Value, keys: &[&str], max_chars: usize) -> Option<String> {
+    clean_string(json_field(value, keys), max_chars)
+}
+
+fn first_map_str(
+    map: &serde_json::Map<String, Value>,
+    keys: &[&str],
+    max_chars: usize,
+) -> Option<String> {
+    clean_string(map_field(map, keys), max_chars)
+}
+
 fn option_value(option: &Value) -> Option<String> {
-    clean_string(option.get("value").or_else(|| option.get("id")), 128)
+    first_clean_str(option, &["value", "id"], 128)
 }
 
 /// Cursor variants-mode placeholders when parameterizedModelPicker was missing.
@@ -768,10 +793,12 @@ pub(crate) fn select_option_entries(option: &Value) -> impl Iterator<Item = &Val
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .flat_map(|entry| match entry.get("options").and_then(Value::as_array) {
-            Some(grouped) => grouped.as_slice(),
-            None => std::slice::from_ref(entry),
-        })
+        .flat_map(
+            |entry| match entry.get("options").and_then(Value::as_array) {
+                Some(grouped) => grouped.as_slice(),
+                None => std::slice::from_ref(entry),
+            },
+        )
 }
 
 fn option_current_display(option: &Value, current: &str) -> String {
@@ -811,28 +838,25 @@ fn is_default_agent_mode(value: &str, display: &str) -> bool {
 }
 
 fn reasoning_efforts_from_value(value: &Value) -> Option<Vec<protocol::AgentModelReasoningEffort>> {
-    let entries = value
-        .get("reasoningEfforts")
-        .or_else(|| value.get("reasoning_efforts"))
-        .or_else(|| value.get("supportedReasoningEfforts"))
-        .or_else(|| value.get("supported_reasoning_efforts"))
-        .or_else(|| value.get("supportEfforts"))
-        .and_then(Value::as_array)?;
+    let entries = json_field(
+        value,
+        &[
+            "reasoningEfforts",
+            "reasoning_efforts",
+            "supportedReasoningEfforts",
+            "supported_reasoning_efforts",
+            "supportEfforts",
+        ],
+    )
+    .and_then(Value::as_array)?;
     let mut seen = HashSet::new();
     let efforts: Vec<_> = entries
         .iter()
         .filter_map(|entry| {
-            let reasoning_effort = if let Some(text) = entry.as_str() {
-                text.trim().to_string()
-            } else {
-                clean_string(
-                    entry
-                        .get("reasoningEffort")
-                        .or_else(|| entry.get("value"))
-                        .or_else(|| entry.get("id")),
-                    64,
-                )?
-            };
+            let reasoning_effort = entry
+                .as_str()
+                .map(|text| text.trim().to_string())
+                .or_else(|| first_clean_str(entry, &["reasoningEffort", "value", "id"], 64))?;
             if reasoning_effort.is_empty() || !seen.insert(reasoning_effort.to_ascii_lowercase()) {
                 return None;
             }
@@ -846,55 +870,41 @@ fn reasoning_efforts_from_value(value: &Value) -> Option<Vec<protocol::AgentMode
 }
 
 pub fn acp_model_catalog_from_value(value: &Value) -> Vec<protocol::AgentModelInfo> {
-    value
-        .get("availableModels")
-        .or_else(|| value.get("available_models"))
-        .or_else(|| value.get("models"))
+    json_field(value, &["availableModels", "available_models", "models"])
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
         .filter_map(|item| {
-            let id = clean_string(item.get("modelId").or_else(|| item.get("id")), 128)?;
+            let id = first_clean_str(item, &["modelId", "id"], 128)?;
             let meta = item.get("_meta").unwrap_or(&Value::Null);
             let supported_reasoning_efforts =
                 reasoning_efforts_from_value(meta).or_else(|| reasoning_efforts_from_value(item));
-            let default_reasoning_effort = clean_string(
-                meta.get("reasoningEffort")
-                    .or_else(|| meta.get("reasoning_effort"))
-                    .or_else(|| item.get("defaultReasoningEffort"))
-                    .or_else(|| item.get("default_reasoning_effort")),
-                64,
-            )
-            .or_else(|| {
-                meta.get("reasoningEfforts")
-                    .or_else(|| meta.get("reasoning_efforts"))
-                    .and_then(Value::as_array)
-                    .and_then(|items| {
-                        items.iter().find(|entry| {
-                            entry.get("default").and_then(Value::as_bool) == Some(true)
-                        })
+            let default_reasoning_effort =
+                first_clean_str(meta, &["reasoningEffort", "reasoning_effort"], 64)
+                    .or_else(|| {
+                        first_clean_str(
+                            item,
+                            &["defaultReasoningEffort", "default_reasoning_effort"],
+                            64,
+                        )
                     })
-                    .and_then(option_value)
-            });
-            Some(protocol::AgentModelInfo {
-                id: id.clone(),
-                model: id,
-                display_name: clean_string(
-                    item.get("name")
-                        .or_else(|| item.get("displayName"))
-                        .or_else(|| item.get("display_name")),
-                    128,
-                ),
-                description: clean_string(item.get("description"), 512),
-                hidden: None,
-                is_default: None,
+                    .or_else(|| {
+                        json_field(meta, &["reasoningEfforts", "reasoning_efforts"])
+                            .and_then(Value::as_array)
+                            .and_then(|items| {
+                                items.iter().find(|entry| {
+                                    entry.get("default").and_then(Value::as_bool) == Some(true)
+                                })
+                            })
+                            .and_then(option_value)
+                    });
+            Some(basic_model_info(
+                id,
+                first_clean_str(item, &["name", "displayName", "display_name"], 128),
+                clean_string(item.get("description"), 512),
                 default_reasoning_effort,
                 supported_reasoning_efforts,
-                input_modalities: None,
-                supports_personality: None,
-                upgrade: None,
-                quota_scopes: None,
-            })
+            ))
         })
         .collect()
 }
@@ -905,7 +915,7 @@ fn commands_from_acp_value(value: &Value) -> Vec<protocol::AgentInstanceCommand>
         .into_iter()
         .flatten()
         .filter_map(|entry| {
-            let token = clean_string(entry.get("name").or_else(|| entry.get("token")), 128)
+            let token = first_clean_str(entry, &["name", "token"], 128)
                 .and_then(|name| normalize_slash_command_token(&name))?;
             let is_goal = token.eq_ignore_ascii_case("/goal");
             let freeform = is_goal || entry.get("input").is_some_and(|input| !input.is_null());
@@ -1010,33 +1020,19 @@ fn observe_config_options(options: &[Value], facts: &mut AgentPresentationFacts,
             continue;
         };
         let key = id.to_ascii_lowercase().replace(['-', ' '], "_");
-        let current = clean_string(
-            option
-                .get("currentValue")
-                .or_else(|| option.get("current_value")),
-            128,
-        );
+        let current = first_clean_str(option, &["currentValue", "current_value"], 128);
         if key == "model" || key == "models" {
-            let models: Vec<_> = select_option_entries(option)
+            facts.models = select_option_entries(option)
                 .filter_map(|entry| {
-                    let model = option_value(entry)?;
-                    Some(protocol::AgentModelInfo {
-                        id: model.clone(),
-                        model,
-                        display_name: clean_string(entry.get("name"), 128),
-                        description: clean_string(entry.get("description"), 512),
-                        hidden: None,
-                        is_default: None,
-                        default_reasoning_effort: None,
-                        supported_reasoning_efforts: None,
-                        input_modalities: None,
-                        supports_personality: None,
-                        upgrade: None,
-                        quota_scopes: None,
-                    })
+                    Some(basic_model_info(
+                        option_value(entry)?,
+                        clean_string(entry.get("name"), 128),
+                        clean_string(entry.get("description"), 512),
+                        None,
+                        None,
+                    ))
                 })
                 .collect();
-            facts.models = models;
             facts.models_reported = true;
             // Keep the raw currentValue (including Cursor's variants-mode
             // `default[]`) so display-name resolution can still map it to
@@ -1056,13 +1052,9 @@ fn observe_config_options(options: &[Value], facts: &mut AgentPresentationFacts,
             // not a reasoning level. Keep the leveled control when both exist.
             let supported: Vec<_> = select_option_entries(option)
                 .filter_map(|entry| {
-                    let reasoning_effort = option_value(entry)?;
                     Some(protocol::AgentModelReasoningEffort {
-                        reasoning_effort,
-                        description: clean_string(
-                            entry.get("description").or_else(|| entry.get("name")),
-                            256,
-                        ),
+                        reasoning_effort: option_value(entry)?,
+                        description: first_clean_str(entry, &["description", "name"], 256),
                     })
                 })
                 .collect();
@@ -1081,19 +1073,13 @@ fn observe_config_options(options: &[Value], facts: &mut AgentPresentationFacts,
             facts.status_chips.retain(|existing| existing.id != "mode");
             if let Some(current) = current {
                 let display = option_current_display(option, &current);
-                if is_default_agent_mode(&current, &display) {
-                    continue;
+                if !is_default_agent_mode(&current, &display) {
+                    let label =
+                        clean_string(option.get("name"), 64).unwrap_or_else(|| "Mode".to_string());
+                    facts
+                        .status_chips
+                        .push(text_chip("mode", label, display, Some(source)));
                 }
-                let chip = protocol::AgentStatusChip {
-                    id: "mode".to_string(),
-                    label: clean_string(option.get("name"), 64)
-                        .unwrap_or_else(|| "Mode".to_string()),
-                    value: Some(display),
-                    source: Some(source.to_string()),
-                    percent: None,
-                    reset_at: None,
-                };
-                facts.status_chips.push(chip);
             }
         }
     }
@@ -1170,84 +1156,67 @@ fn observe_acp_node(value: &Value, facts: &mut AgentPresentationFacts, source: &
 
     facts.usage = super::merge_llm_usage(facts.usage.clone(), usage_from_acp_update(map));
 
-    if let Some(options) = map
-        .get("configOptions")
-        .or_else(|| map.get("config_options"))
-        .and_then(Value::as_array)
+    if let Some(options) =
+        map_field(map, &["configOptions", "config_options"]).and_then(Value::as_array)
     {
         observe_config_options(options, facts, source);
     }
-    if let Some(commands) = map
-        .get("availableCommands")
-        .or_else(|| map.get("available_commands"))
-        .filter(|value| value.is_array())
+    if let Some(commands) =
+        map_field(map, &["availableCommands", "available_commands"]).filter(|v| v.is_array())
     {
         facts.commands = commands_from_acp_value(commands);
         facts.commands_reported = true;
         facts.acp_goal_profile =
             crate::runtime_agent_goal_status::acp_goal_profile_from_available_commands(commands);
     }
-    if map.get("availableModels").is_some()
-        || map.get("available_models").is_some()
+    if map.contains_key("availableModels")
+        || map.contains_key("available_models")
         || map.get("models").is_some_and(Value::is_array)
     {
-        let models = acp_model_catalog_from_value(value);
-        facts.models = models;
+        facts.models = acp_model_catalog_from_value(value);
         facts.models_reported = true;
-        if let Some(model) = clean_string(
-            map.get("currentModelId")
-                .or_else(|| map.get("current_model_id")),
-            128,
-        )
-        .filter(|value| !is_placeholder_model_id(value))
+        if let Some(model) = first_map_str(map, &["currentModelId", "current_model_id"], 128)
+            .filter(|v| !is_placeholder_model_id(v))
         {
             facts.note_starting_model(&model);
             facts.model = Some(model.clone());
-            if let Some(selected) = facts
+            if let Some(effort) = facts
                 .models
                 .iter()
                 .find(|item| item.id.eq_ignore_ascii_case(&model))
-                && selected.default_reasoning_effort.is_some()
+                .and_then(|item| item.default_reasoning_effort.clone())
             {
-                facts.effort = selected.default_reasoning_effort.clone();
+                facts.effort = Some(effort);
             }
         }
-    } else if let Some(model) = clean_string(
-        map.get("currentModelId")
-            .or_else(|| map.get("current_model_id"))
-            .or_else(|| map.get("modelId"))
-            .or_else(|| map.get("model_id")),
+    } else if let Some(model) = first_map_str(
+        map,
+        &["currentModelId", "current_model_id", "modelId", "model_id"],
         128,
     )
-    .filter(|value| !is_placeholder_model_id(value))
+    .filter(|v| !is_placeholder_model_id(v))
     {
         facts.note_starting_model(&model);
         facts.model = Some(model);
     }
-    if let Some(effort) = clean_string(
-        map.get("reasoningEffort")
-            .or_else(|| map.get("reasoning_effort"))
-            .or_else(|| map.get("thinkingEffort"))
-            .or_else(|| map.get("thinking_effort")),
+    if let Some(effort) = first_map_str(
+        map,
+        &[
+            "reasoningEffort",
+            "reasoning_effort",
+            "thinkingEffort",
+            "thinking_effort",
+        ],
         64,
     ) {
         facts.effort = Some(effort);
     }
-    if let Some(mode) = clean_string(
-        map.get("currentModeId")
-            .or_else(|| map.get("current_mode_id")),
-        128,
-    ) {
+    if let Some(mode) = first_map_str(map, &["currentModeId", "current_mode_id"], 128) {
         facts.status_chips.retain(|chip| chip.id != "mode");
         if !is_default_agent_mode(&mode, &mode) {
-            facts.status_chips.push(protocol::AgentStatusChip {
-                id: "mode".to_string(),
-                label: "Mode".to_string(),
-                value: Some(mode),
-                source: Some(source.to_string()),
-                percent: None,
-                reset_at: None,
-            });
+            facts
+                .status_chips
+                .push(text_chip("mode", "Mode", mode, Some(source)));
         }
     }
 

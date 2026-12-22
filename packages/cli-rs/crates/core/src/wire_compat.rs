@@ -12,8 +12,10 @@
 //! from serde's own error rather than a hand-maintained per-field list, so a
 //! field this CLI has never heard of is covered by the same code.
 
+use std::collections::HashMap;
+
 use serde::de::DeserializeOwned;
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 /// Bounds the repair loop. A payload needing more than this is a different
 /// shape, not an older one, and must fail rather than be reshaped into silence.
@@ -158,21 +160,61 @@ pub fn decode_rows_tolerant<T: DeserializeOwned>(
 /// Collapse repairs into the distinct field names, most frequent first, so the
 /// report names the shape difference instead of repeating it per row.
 pub fn repair_summary(repairs: &[WireRepair]) -> Vec<(String, usize)> {
-    let mut counts: Map<String, Value> = Map::new();
+    let mut counts: HashMap<String, usize> = HashMap::new();
     for repair in repairs {
-        let next = counts
-            .get(&repair.field)
-            .and_then(Value::as_u64)
-            .unwrap_or(0)
-            + 1;
-        counts.insert(repair.field.clone(), Value::from(next));
+        *counts.entry(repair.field.clone()).or_insert(0) += 1;
     }
-    let mut summary: Vec<(String, usize)> = counts
-        .into_iter()
-        .map(|(field, count)| (field, count.as_u64().unwrap_or(0) as usize))
-        .collect();
+    let mut summary: Vec<(String, usize)> = counts.into_iter().collect();
     summary.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
     summary
+}
+
+/// The Hub owns the compatibility policy, so the upgrade hint is read from it
+/// rather than hard-coded here: the advice stays correct when the policy moves.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HubCompatibilityPolicy {
+    #[serde(default)]
+    protocol_version: Option<u64>,
+    #[serde(default)]
+    upgrade_url: Option<String>,
+}
+
+/// One line the user can act on, naming the shape difference and what to do.
+/// `policy` is the raw `/api/client-compatibility` body when it could be read.
+pub fn compatibility_report(
+    summary: &[(String, usize)],
+    unreadable_rows: usize,
+    policy: Option<&Value>,
+) -> Option<String> {
+    if summary.is_empty() && unreadable_rows == 0 {
+        return None;
+    }
+    let mut line = String::from("⚠ This xMatrix CLI is older than the Hub's payload shape.");
+    if !summary.is_empty() {
+        let fields = summary
+            .iter()
+            .map(|(field, count)| format!("`{field}` ({count})"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        line.push_str(&format!(" Filled absent field(s): {fields}."));
+    }
+    if unreadable_rows > 0 {
+        line.push_str(&format!(
+            " {unreadable_rows} row(s) could not be read at all and were skipped."
+        ));
+    }
+    let parsed = policy
+        .and_then(|value| serde_json::from_value::<HubCompatibilityPolicy>(value.clone()).ok());
+    if let Some(version) = parsed.as_ref().and_then(|p| p.protocol_version) {
+        line.push_str(&format!(" Hub protocol version {version}."));
+    }
+    line.push_str(" Run `xmatrix update`");
+    if let Some(url) = parsed.as_ref().and_then(|p| p.upgrade_url.as_deref()) {
+        line.push_str(&format!(" ({url})"));
+    }
+    line.push('.');
+    Some(line)
 }
 
 #[cfg(test)]
@@ -343,52 +385,4 @@ mod tests {
         assert!(rows.len() == 2 && fails.is_empty());
         assert_eq!(repair_summary(&repairs), vec![("label".to_string(), 1)]);
     }
-}
-
-/// The Hub owns the compatibility policy, so the upgrade hint is read from it
-/// rather than hard-coded here: the advice stays correct when the policy moves.
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct HubCompatibilityPolicy {
-    #[serde(default)]
-    protocol_version: Option<u64>,
-    #[serde(default)]
-    upgrade_url: Option<String>,
-}
-
-/// One line the user can act on, naming the shape difference and what to do.
-/// `policy` is the raw `/api/client-compatibility` body when it could be read.
-pub fn compatibility_report(
-    summary: &[(String, usize)],
-    unreadable_rows: usize,
-    policy: Option<&Value>,
-) -> Option<String> {
-    if summary.is_empty() && unreadable_rows == 0 {
-        return None;
-    }
-    let mut line = String::from("⚠ This xMatrix CLI is older than the Hub's payload shape.");
-    if !summary.is_empty() {
-        let fields = summary
-            .iter()
-            .map(|(field, count)| format!("`{field}` ({count})"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        line.push_str(&format!(" Filled absent field(s): {fields}."));
-    }
-    if unreadable_rows > 0 {
-        line.push_str(&format!(
-            " {unreadable_rows} row(s) could not be read at all and were skipped."
-        ));
-    }
-    let parsed = policy
-        .and_then(|value| serde_json::from_value::<HubCompatibilityPolicy>(value.clone()).ok());
-    if let Some(version) = parsed.as_ref().and_then(|p| p.protocol_version) {
-        line.push_str(&format!(" Hub protocol version {version}."));
-    }
-    line.push_str(" Run `xmatrix update`");
-    if let Some(url) = parsed.as_ref().and_then(|p| p.upgrade_url.as_deref()) {
-        line.push_str(&format!(" ({url})"));
-    }
-    line.push('.');
-    Some(line)
 }

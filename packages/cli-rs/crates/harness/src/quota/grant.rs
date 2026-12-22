@@ -120,6 +120,39 @@ pub(crate) fn sign_in_fingerprint(key: &str, token: &str) -> String {
     crate::host::lowercase_hex(&digest.finalize())
 }
 
+/// Shared granted HTTP quota fetch: verifies/binds `grant` against `token`,
+/// checks the per-provider account meter cache, fetches JSON, parses, and stores.
+pub(crate) async fn read_under_grant(
+    meter: super::cache::AccountMeter,
+    vendor: &str,
+    force: bool,
+    grant: &SignInReadGrant,
+    token: &str,
+    build_request: impl FnOnce(&str) -> reqwest::RequestBuilder,
+    parse: impl FnOnce(&serde_json::Value) -> Option<LlmUsage>,
+) -> GrantedRead {
+    let cache = super::cache::account_meter_cache(meter);
+    let bound = match match_grant(grant, token) {
+        GrantMatch::Same { bound } => bound,
+        GrantMatch::Changed => {
+            cache.clear();
+            return GrantedRead::SignInChanged;
+        }
+    };
+    if let Some(cached) = cache.hit_unless_forced(force || bound.is_some()) {
+        return GrantedRead::Read {
+            usage: cached,
+            bound,
+        };
+    }
+    let Some(value) = cache.fetch_json(vendor, build_request(token)).await else {
+        return GrantedRead::Read { usage: None, bound };
+    };
+    let usage = parse(&value);
+    cache.store(usage.clone());
+    GrantedRead::Read { usage, bound }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

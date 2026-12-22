@@ -369,16 +369,14 @@ pub(crate) fn record_prompt_sent() {
 /// The model the Run is on changed, as its sidecar records it.
 pub(crate) fn note_model(model: Option<String>) {
     if let Some(recorder) = recorder() {
-        recorder.lock_unpoisoned()
-            .model = model;
+        recorder.lock_unpoisoned().model = model;
     }
 }
 
 /// The effort the Run is on changed, as its sidecar records it.
 pub(crate) fn note_effort(effort: Option<String>) {
     if let Some(recorder) = recorder() {
-        recorder.lock_unpoisoned()
-            .effort = effort;
+        recorder.lock_unpoisoned().effort = effort;
     }
 }
 

@@ -644,9 +644,7 @@ pub(crate) fn parameter_control_result(
         action: action.into(),
         current: entry.and_then(|entry| entry.current_value.clone()),
         pending,
-        choices: entry
-            .map(|entry| entry.options.clone())
-            .unwrap_or_default(),
+        choices: entry.map(|entry| entry.options.clone()).unwrap_or_default(),
         notice: entry.and_then(|entry| entry.notice.clone()),
         error,
     }
@@ -705,7 +703,13 @@ mod tests {
     use super::*;
     #[test]
     fn a_parameter_control_reports_its_facts_not_a_sentence() {
-        let mut fast = choice("fast", "Fast", vec!["on".into(), "off".into()], Some("on".into())).unwrap();
+        let mut fast = choice(
+            "fast",
+            "Fast",
+            vec!["on".into(), "off".into()],
+            Some("on".into()),
+        )
+        .unwrap();
         fast.notice = Some("cooldown".into());
         let result = parameter_control_result(
             "channel-1",

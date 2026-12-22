@@ -1,5 +1,6 @@
 //! A bounded, acknowledged assistant stream. The Hub owns its product meaning.
 use crate::MutexExt;
+use crate::runtime_page_stream_write::tell as report;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{
     Arc, LazyLock, Mutex,
@@ -14,7 +15,7 @@ use xmatrix_cli_core::error::CliError;
 use xmatrix_cli_core::page_assistant_output::{
     AssistantOutput, CAPABILITY, MAX_TEXT_BYTES, OutputStatus, OutputTarget, chunks,
 };
-use xmatrix_cli_core::page_co_write::{PageCoWriteConnector, PageCoWriteEvent};
+use xmatrix_cli_core::page_co_write::PageCoWriteConnector;
 use xmatrix_cli_core::page_media::PageReferences;
 
 // Transport limits, not product timing. At most one MiB waits for a Hub receipt.
@@ -100,7 +101,8 @@ impl Forwarder {
 static FORWARDERS: LazyLock<Mutex<HashMap<String, Forwarder>>> = LazyLock::new(Default::default);
 
 pub(crate) fn enabled(channel: &str) -> bool {
-    FORWARDERS.lock_unpoisoned()
+    FORWARDERS
+        .lock_unpoisoned()
         .get(channel)
         .is_some_and(|f| f.enabled)
 }
@@ -187,19 +189,6 @@ pub(crate) fn observe(
         );
     }
     true
-}
-
-fn report(
-    events: &mpsc::UnboundedSender<AgentInstanceConnectionEvent>,
-    channel: &str,
-    prompt: String,
-) {
-    let _ = events.send(AgentInstanceConnectionEvent::PageCoWrite(
-        PageCoWriteEvent::Outcome {
-            channel_id: channel.into(),
-            prompt,
-        },
-    ));
 }
 
 async fn forward(
@@ -388,12 +377,25 @@ mod tests {
         let connector = PageCoWriteConnector::new(format!("ws://{address}"), token);
         let (sender, receiver) = mpsc::channel(QUEUE_FRAMES);
         let (events, notices) = mpsc::unbounded_channel();
-        sender.send(Piece { stream: stream.clone(), text: Some("hello".into()) }).await.unwrap();
+        sender
+            .send(Piece {
+                stream: stream.clone(),
+                text: Some("hello".into()),
+            })
+            .await
+            .unwrap();
         sender.send(Piece { stream, text: None }).await.unwrap();
         drop(sender);
         tokio::time::timeout(
             Duration::from_secs(10),
-            forward(connector, "channel".into(), receiver, events, Arc::new(AtomicUsize::new(5)), auth_refresh),
+            forward(
+                connector,
+                "channel".into(),
+                receiver,
+                events,
+                Arc::new(AtomicUsize::new(5)),
+                auth_refresh,
+            ),
         )
         .await
         .unwrap();
@@ -416,7 +418,8 @@ mod tests {
         let auth = lines
             .find_map(|line| {
                 let (k, v) = line.split_once(':')?;
-                k.eq_ignore_ascii_case("authorization").then(|| v.trim().to_string())
+                k.eq_ignore_ascii_case("authorization")
+                    .then(|| v.trim().to_string())
             })
             .unwrap_or_default();
         (method, path, auth, serde_json::from_str(body).unwrap())
@@ -435,28 +438,58 @@ mod tests {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let raw = http::read_async_request(&mut socket).await;
                 let (method, path, _, body) = parse_http_request(&raw);
-                assert_eq!((method.as_str(), path.as_str()), ("POST", "/api/channels/channel/page-output"));
+                assert_eq!(
+                    (method.as_str(), path.as_str()),
+                    ("POST", "/api/channels/channel/page-output")
+                );
                 received.push(body.clone());
                 if attempt == 1 {
                     continue;
                 }
                 let status = if attempt == 0 { "limited" } else { "accepted" };
-                let at = if attempt == 0 { 2 } else if body["type"] == "text" { 5 } else { 0 };
-                http::write_async_json(&mut socket, "200 OK", &ack_reply(&body, status, at).to_string()).await;
+                let at = if attempt == 0 {
+                    2
+                } else if body["type"] == "text" {
+                    5
+                } else {
+                    0
+                };
+                http::write_async_json(
+                    &mut socket,
+                    "200 OK",
+                    &ack_reply(&body, status, at).to_string(),
+                )
+                .await;
             }
             received
         });
         let stream = Arc::new(Stream {
             id: "native-turn".into(),
             started_at: 1,
-            target: Some(OutputTarget { page: "page".into(), session: "socket-one".into(), turn: 42 }),
+            target: Some(OutputTarget {
+                page: "page".into(),
+                session: "socket-one".into(),
+                turn: 42,
+            }),
             cancelled: AtomicBool::new(false),
         });
-        let mut notices = forward_hello_stream(address, Arc::new(RwLock::new("test-token".into())), stream, None).await;
+        let mut notices = forward_hello_stream(
+            address,
+            Arc::new(RwLock::new("test-token".into())),
+            stream,
+            None,
+        )
+        .await;
         let received = hub.await.unwrap();
         assert!(received[0] == received[1] && received[1] == received[2]);
-        assert_eq!((&received[3]["seq"], &received[3]["type"]), (&serde_json::json!(1), &serde_json::json!("end")));
-        assert_eq!(received[3]["target"], serde_json::json!({ "page": "page", "session": "socket-one", "turn": 42 }));
+        assert_eq!(
+            (&received[3]["seq"], &received[3]["type"]),
+            (&serde_json::json!(1), &serde_json::json!("end"))
+        );
+        assert_eq!(
+            received[3]["target"],
+            serde_json::json!({ "page": "page", "session": "socket-one", "turn": 42 })
+        );
         assert!(notices.try_recv().is_err());
 
         // 2. 401 wakes auth refresh and retries with fresh token.
@@ -470,11 +503,21 @@ mod tests {
                 let (_, _, auth, body) = parse_http_request(&raw);
                 auth_headers.push(auth);
                 if attempt == 0 {
-                    http::write_async_json(&mut socket, "401 Unauthorized", r#"{"error":"Invalid or expired auth token"}"#).await;
+                    http::write_async_json(
+                        &mut socket,
+                        "401 Unauthorized",
+                        r#"{"error":"Invalid or expired auth token"}"#,
+                    )
+                    .await;
                     continue;
                 }
                 let at = if body["type"] == "text" { 5 } else { 0 };
-                http::write_async_json(&mut socket, "200 OK", &ack_reply(&body, "accepted", at).to_string()).await;
+                http::write_async_json(
+                    &mut socket,
+                    "200 OK",
+                    &ack_reply(&body, "accepted", at).to_string(),
+                )
+                .await;
             }
             auth_headers
         });
@@ -493,7 +536,14 @@ mod tests {
         });
         let mut notices = forward_hello_stream(address, token, stream, Some(auth_refresh)).await;
         refresher.await.unwrap();
-        assert_eq!(hub.await.unwrap(), ["Bearer expired-token", "Bearer fresh-token", "Bearer fresh-token"]);
+        assert_eq!(
+            hub.await.unwrap(),
+            [
+                "Bearer expired-token",
+                "Bearer fresh-token",
+                "Bearer fresh-token"
+            ]
+        );
         assert!(notices.try_recv().is_err());
     }
 }

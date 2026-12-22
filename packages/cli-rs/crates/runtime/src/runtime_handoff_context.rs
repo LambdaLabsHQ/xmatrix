@@ -519,11 +519,8 @@ pub(crate) fn materialize_handoff_bundle(
             jsonl.push('\n');
         }
     }
-    let markdown = render_handoff_markdown_with_workspaces(
-        effective_context,
-        received,
-        package_error,
-    );
+    let markdown =
+        render_handoff_markdown_with_workspaces(effective_context, received, package_error);
     let mut files: Vec<(String, Vec<u8>)> = vec![
         ("HANDOFF.md".into(), markdown.into_bytes()),
         ("transcript.jsonl".into(), jsonl.into_bytes()),
@@ -640,35 +637,37 @@ fn render_handoff_markdown_with_workspaces(
         ));
         for ws in &pkg.state.workspaces {
             let meta = &ws.meta;
-            out.push_str(&format!("### Repository: `{}`\n\n", meta.repository));
-            if let Some(branch) = &meta.branch {
-                out.push_str(&format!("- Local branch: `{branch}`\n"));
+            let branch = meta
+                .branch
+                .as_deref()
+                .map_or_else(|| "detached HEAD".to_string(), |b| format!("`{b}`"));
+            let dirty = if meta.dirty {
+                "yes (restored cleanly into working tree on checkout)"
             } else {
-                out.push_str("- Local branch: detached HEAD\n");
-            }
-            out.push_str(&format!("- Base commit: `{}`\n", meta.base_commit));
+                "no"
+            };
             out.push_str(&format!(
-                "- Uncommitted/untracked changes: {}\n",
-                if meta.dirty { "yes (restored cleanly into working tree on checkout)" } else { "no" }
+                "### Repository: `{}`\n\n\
+                 - Local branch: {branch}\n\
+                 - Base commit: `{}`\n\
+                 - Uncommitted/untracked changes: {dirty}\n\
+                 - Automatic restore: `xmatrix repo checkout {}`\n\
+                 - Local bundle copy: `$XMATRIX_HANDOFF_SESSION_DIR/{}` ({} bytes)\n",
+                meta.repository,
+                meta.base_commit,
+                meta.repository,
+                ws.bundle_file,
+                meta.bundle_size
             ));
-            out.push_str(&format!(
-                "- Automatic restore: `xmatrix repo checkout {}`\n",
-                meta.repository
-            ));
-            out.push_str(&format!(
-                "- Local bundle copy: `$XMATRIX_HANDOFF_SESSION_DIR/{}` ({} bytes)\n",
-                ws.bundle_file, meta.bundle_size
-            ));
-            if !meta.unpushed_commits.is_empty() {
-                out.push_str("- Unpushed commits:\n");
-                for commit in &meta.unpushed_commits {
-                    out.push_str(&format!("  - `{commit}`\n"));
-                }
-            }
-            if !meta.changed_files.is_empty() {
-                out.push_str("- Changed files:\n");
-                for file in &meta.changed_files {
-                    out.push_str(&format!("  - `{file}`\n"));
+            for (label, items) in [
+                ("Unpushed commits", &meta.unpushed_commits),
+                ("Changed files", &meta.changed_files),
+            ] {
+                if !items.is_empty() {
+                    out.push_str(&format!("- {label}:\n"));
+                    for item in items {
+                        out.push_str(&format!("  - `{item}`\n"));
+                    }
                 }
             }
             out.push('\n');

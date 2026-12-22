@@ -168,28 +168,28 @@ fn is_goal_tool_name(name_lower: &str) -> bool {
         || trimmed.contains("update_goal")
 }
 
+fn trim_str(value: Option<&Value>) -> Option<String> {
+    value
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
 fn goal_status_from_structured_payload(
     name_l: &str,
     raw: &Value,
 ) -> Option<protocol::AgentGoalStatus> {
     let raw_text = raw.as_str().unwrap_or("").to_string();
-    let objective = raw
-        .get("objective")
-        .or_else(|| raw.get("goal"))
-        .or_else(|| raw.get("condition"))
-        .or_else(|| raw.get("message"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
-        .or_else(|| (!raw_text.is_empty()).then_some(raw_text));
+    let objective = trim_str(
+        raw.get("objective")
+            .or_else(|| raw.get("goal"))
+            .or_else(|| raw.get("condition"))
+            .or_else(|| raw.get("message")),
+    )
+    .or_else(|| (!raw_text.is_empty()).then_some(raw_text));
 
-    let status = raw
-        .get("status")
-        .or_else(|| raw.get("state"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
+    let status = trim_str(raw.get("status").or_else(|| raw.get("state")))
         .map(|value| value.to_ascii_lowercase())
         .or_else(|| {
             if name_l.contains("complete") {
@@ -207,9 +207,10 @@ fn goal_status_from_structured_payload(
         .get("active")
         .and_then(Value::as_bool)
         .or_else(|| match status.as_deref() {
-            Some("completed" | "complete" | "cleared" | "cancelled" | "canceled" | "failed" | "paused") => {
-                Some(false)
-            }
+            Some(
+                "completed" | "complete" | "cleared" | "cancelled" | "canceled" | "failed"
+                | "paused",
+            ) => Some(false),
             Some("active" | "running" | "in_progress" | "blocked") => Some(true),
             _ if is_goal_tool_name(name_l) => Some(true),
             _ => None,
@@ -219,32 +220,17 @@ fn goal_status_from_structured_payload(
         return None;
     }
 
-    let reason = raw
-        .get("reason")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string);
-    let next_action = raw
-        .get("nextAction")
-        .or_else(|| raw.get("next_action"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string);
-    let iteration_count = raw
-        .get("iterationCount")
-        .or_else(|| raw.get("iteration_count"))
-        .and_then(Value::as_u64);
-
     Some(protocol::AgentGoalStatus {
         active,
         objective,
         status,
         updated_at: Some(unix_millis_now().to_string()),
-        reason,
-        next_action,
-        iteration_count,
+        reason: trim_str(raw.get("reason")),
+        next_action: trim_str(raw.get("nextAction").or_else(|| raw.get("next_action"))),
+        iteration_count: raw
+            .get("iterationCount")
+            .or_else(|| raw.get("iteration_count"))
+            .and_then(Value::as_u64),
         ..Default::default()
     })
 }
@@ -383,8 +369,8 @@ pub(crate) fn acp_goal_status_from_assistant_text(
     if text.is_empty() {
         return None;
     }
-    let goal_in_flight = command.is_some()
-        || current_goal.is_some_and(|goal| goal.active == Some(true));
+    let goal_in_flight =
+        command.is_some() || current_goal.is_some_and(|goal| goal.active == Some(true));
     if goal_in_flight
         && let Some(marker_status) = acp_goal_status_from_sentinel_markers(text, current_goal)
     {
@@ -398,28 +384,18 @@ pub(crate) fn acp_goal_status_from_assistant_text(
         || lower.contains("goal cancelled")
         || lower.contains("goal canceled")
     {
-        return Some(protocol::AgentGoalStatus {
-            active: Some(false),
-            objective: None,
-            status: Some("cleared".to_string()),
-            updated_at: Some(unix_millis_now().to_string()),
-            ..Default::default()
-        });
+        return Some(acp_goal_status_record(false, None, "cleared"));
     }
     if matches!(command, Some(GoalCommand::Pause)) || lower.contains("goal paused") {
-        return Some(protocol::AgentGoalStatus {
-            active: Some(false),
-            objective: current_goal.and_then(|goal| goal.objective.clone()),
-            status: Some("paused".to_string()),
-            updated_at: Some(unix_millis_now().to_string()),
-            ..Default::default()
-        });
+        return Some(acp_goal_status_record(
+            false,
+            current_goal.and_then(|goal| goal.objective.clone()),
+            "paused",
+        ));
     }
     if lower.contains("no goal") || lower.contains("no active goal") {
         return Some(protocol::AgentGoalStatus {
             active: Some(false),
-            objective: None,
-            status: None,
             updated_at: Some(unix_millis_now().to_string()),
             ..Default::default()
         });
@@ -482,6 +458,31 @@ fn extract_antigravity_stop_hook_continuation(
     (continuation, original_request)
 }
 
+/// Incrementally reads newly appended complete lines from a JSONL transcript.
+#[derive(Default)]
+struct TranscriptTailReader {
+    path: Option<PathBuf>,
+    offset: u64,
+}
+
+impl TranscriptTailReader {
+    fn reset(&mut self, path: Option<PathBuf>) {
+        self.path = path;
+        self.offset = 0;
+    }
+
+    fn read_appended(&mut self) -> Option<String> {
+        let mut file = std::fs::File::open(self.path.as_ref()?).ok()?;
+        file.seek(SeekFrom::Start(self.offset)).ok()?;
+        let mut appended = String::new();
+        std::io::Read::read_to_string(&mut file, &mut appended).ok()?;
+        let consumed = appended.rfind('\n')? + 1;
+        self.offset += consumed as u64;
+        appended.truncate(consumed);
+        Some(appended)
+    }
+}
+
 /// Incrementally follows an Antigravity conversation's local `transcript.jsonl`
 /// (`<brain>/<session_id>/.system_generated/logs/transcript.jsonl`) for `/goal`
 /// activation, stop-hook continuations, and completion/cancellation markers.
@@ -491,8 +492,7 @@ fn extract_antigravity_stop_hook_continuation(
 pub(crate) struct AntigravityTranscriptGoalWatcher {
     brain_dir: PathBuf,
     session_id: Option<String>,
-    transcript_path: Option<PathBuf>,
-    offset: u64,
+    tail: TranscriptTailReader,
     latest: Option<protocol::AgentGoalStatus>,
 }
 
@@ -501,8 +501,7 @@ impl AntigravityTranscriptGoalWatcher {
         Self {
             brain_dir,
             session_id: None,
-            transcript_path: None,
-            offset: 0,
+            tail: TranscriptTailReader::default(),
             latest: None,
         }
     }
@@ -519,40 +518,23 @@ impl AntigravityTranscriptGoalWatcher {
         };
         if self.session_id.as_deref() != Some(session_id) {
             self.session_id = Some(session_id.to_string());
-            self.transcript_path = Some(
+            self.tail.reset(Some(
                 self.brain_dir
                     .join(session_id)
                     .join(".system_generated")
                     .join("logs")
                     .join("transcript.jsonl"),
-            );
-            self.offset = 0;
+            ));
             self.latest = None;
         }
-        let Some(path) = self.transcript_path.as_ref() else {
+        let Some(appended) = self.tail.read_appended() else {
             return false;
         };
-        let Ok(mut file) = std::fs::File::open(path) else {
-            return false;
-        };
-        if file.seek(SeekFrom::Start(self.offset)).is_err() {
-            return false;
-        }
-        let mut appended = String::new();
-        if std::io::Read::read_to_string(&mut file, &mut appended).is_err() {
-            return false;
-        }
-        let consumed = match appended.rfind('\n') {
-            Some(end) => end + 1,
-            None => return false,
-        };
-        self.offset += consumed as u64;
         let mut changed = false;
-        for line in appended[..consumed].lines() {
+        for line in appended.lines() {
             let has_goal_cmd = line.contains("/goal is a [Slash Command]");
             let has_stop_hook = line.contains("Stop hook blocked termination:");
-            let has_marker =
-                line.contains("GOAL_COMPLETE") || line.contains("GOAL_CANCELLED");
+            let has_marker = line.contains("GOAL_COMPLETE") || line.contains("GOAL_CANCELLED");
             if !has_goal_cmd && !has_stop_hook && !has_marker {
                 continue;
             }
@@ -563,14 +545,11 @@ impl AntigravityTranscriptGoalWatcher {
             let content = value.get("content").and_then(Value::as_str).unwrap_or("");
             match record_type {
                 "USER_INPUT" if content.contains("/goal is a [Slash Command]") => {
-                    let objective = extract_antigravity_goal_objective(content);
-                    self.latest = Some(protocol::AgentGoalStatus {
-                        active: Some(true),
-                        objective,
-                        status: Some("active".to_string()),
-                        updated_at: Some(unix_millis_now().to_string()),
-                        ..Default::default()
-                    });
+                    self.latest = Some(acp_goal_status_record(
+                        true,
+                        extract_antigravity_goal_objective(content),
+                        "active",
+                    ));
                     changed = true;
                 }
                 "SYSTEM_MESSAGE" if content.contains("Stop hook blocked termination:") => {
@@ -581,16 +560,10 @@ impl AntigravityTranscriptGoalWatcher {
                         .as_ref()
                         .and_then(|goal| goal.objective.clone())
                         .or(original_request);
-                    let reason = continuation.map(|n| format!("Continuation #{n}"));
-                    self.latest = Some(protocol::AgentGoalStatus {
-                        active: Some(true),
-                        objective,
-                        status: Some("active".to_string()),
-                        updated_at: Some(unix_millis_now().to_string()),
-                        reason,
-                        iteration_count: continuation,
-                        ..Default::default()
-                    });
+                    let mut goal = acp_goal_status_record(true, objective, "active");
+                    goal.reason = continuation.map(|n| format!("Continuation #{n}"));
+                    goal.iteration_count = continuation;
+                    self.latest = Some(goal);
                     changed = true;
                 }
                 "PLANNER_RESPONSE"
@@ -626,31 +599,14 @@ pub(crate) fn claude_goal_status_from_transcript_line(
         return None;
     }
     let met = attachment.get("met").and_then(Value::as_bool)?;
-    let objective = attachment
-        .get("condition")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string);
-    Some(protocol::AgentGoalStatus {
-        active: Some(!met),
-        objective,
-        status: Some(if met { "complete" } else { "active" }.to_string()),
-        updated_at: Some(unix_millis_now().to_string()),
-        reason: attachment
-            .get("reason")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string),
-        next_action: attachment
-            .get("nextAction")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string),
-        ..Default::default()
-    })
+    let mut goal = acp_goal_status_record(
+        !met,
+        trim_str(attachment.get("condition")),
+        if met { "complete" } else { "active" },
+    );
+    goal.reason = trim_str(attachment.get("reason"));
+    goal.next_action = trim_str(attachment.get("nextAction"));
+    Some(goal)
 }
 
 /// Derives a goal status from the ack text Claude returns for the pure
@@ -662,36 +618,28 @@ pub(crate) fn claude_goal_status_from_transcript_line(
 pub fn claude_goal_status_from_result_text(text: &str) -> Option<protocol::AgentGoalStatus> {
     let text = text.trim();
     if let Some(rest) = text.strip_prefix("Goal active:") {
-        // Drop the trailing parenthesized evaluator state, e.g. "(not yet
-        // evaluated)"; keep the raw text when the shape is unexpected.
         let objective = match rest.rsplit_once(" (") {
             Some((condition, state)) if state.ends_with(')') => condition,
             _ => rest,
-        };
-        let objective = objective.trim();
-        return Some(protocol::AgentGoalStatus {
-            active: Some(true),
-            objective: (!objective.is_empty()).then(|| objective.to_string()),
-            status: Some("active".to_string()),
-            updated_at: Some(unix_millis_now().to_string()),
-            ..Default::default()
-        });
+        }
+        .trim();
+        return Some(acp_goal_status_record(
+            true,
+            (!objective.is_empty()).then(|| objective.to_string()),
+            "active",
+        ));
     }
     if let Some(rest) = text.strip_prefix("Goal cleared") {
         let objective = rest.trim_start_matches(':').trim();
-        return Some(protocol::AgentGoalStatus {
-            active: Some(false),
-            objective: (!objective.is_empty()).then(|| objective.to_string()),
-            status: Some("cleared".to_string()),
-            updated_at: Some(unix_millis_now().to_string()),
-            ..Default::default()
-        });
+        return Some(acp_goal_status_record(
+            false,
+            (!objective.is_empty()).then(|| objective.to_string()),
+            "cleared",
+        ));
     }
     if text.starts_with("No goal set") {
         return Some(protocol::AgentGoalStatus {
             active: Some(false),
-            objective: None,
-            status: None,
             updated_at: Some(unix_millis_now().to_string()),
             ..Default::default()
         });
@@ -790,8 +738,7 @@ fn claude_ultracode_from_transcript_line(value: &Value) -> Option<bool> {
 pub(crate) struct ClaudeTranscriptWatcher {
     cwd: PathBuf,
     session_id: Option<String>,
-    transcript_path: Option<PathBuf>,
-    offset: u64,
+    tail: TranscriptTailReader,
     latest: Option<protocol::AgentGoalStatus>,
     ultracode: bool,
 }
@@ -809,8 +756,7 @@ impl ClaudeTranscriptWatcher {
         Self {
             cwd,
             session_id: None,
-            transcript_path: None,
-            offset: 0,
+            tail: TranscriptTailReader::default(),
             latest: initial,
             ultracode: false,
         }
@@ -823,8 +769,10 @@ impl ClaudeTranscriptWatcher {
         Self {
             cwd,
             session_id: Some(session_id.to_string()),
-            transcript_path: Some(transcript),
-            offset: 0,
+            tail: TranscriptTailReader {
+                path: Some(transcript),
+                offset: 0,
+            },
             latest: None,
             ultracode: false,
         }
@@ -833,7 +781,7 @@ impl ClaudeTranscriptWatcher {
     /// Whether discovery has bound this watcher to a transcript yet.
     #[cfg(test)]
     pub(crate) fn has_transcript(&self) -> bool {
-        self.transcript_path.is_some()
+        self.tail.path.is_some()
     }
 
     /// The goal as last observed, for callers that report or attach it.
@@ -852,36 +800,16 @@ impl ClaudeTranscriptWatcher {
         };
         if self.session_id.as_deref() != Some(session_id) {
             self.session_id = Some(session_id.to_string());
-            self.transcript_path = None;
-            self.offset = 0;
+            self.tail.reset(None);
             self.ultracode = false;
         }
-        if self.transcript_path.is_none() {
-            self.transcript_path = find_claude_transcript(session_id, &self.cwd);
+        if self.tail.path.is_none() {
+            self.tail.path = find_claude_transcript(session_id, &self.cwd);
         }
-        let Some(path) = self.transcript_path.as_ref() else {
+        let Some(appended) = self.tail.read_appended() else {
             return poll;
         };
-        let Ok(mut file) = std::fs::File::open(path) else {
-            return poll;
-        };
-        if file.seek(SeekFrom::Start(self.offset)).is_err() {
-            return poll;
-        }
-        let mut appended = String::new();
-        if std::io::Read::read_to_string(&mut file, &mut appended).is_err() {
-            // Mid-write UTF-8 boundary or transient read failure: retry the
-            // same range on the next poll.
-            return poll;
-        }
-        // Only consume complete lines; a partially flushed trailing line is
-        // re-read next poll.
-        let consumed = match appended.rfind('\n') {
-            Some(end) => end + 1,
-            None => return poll,
-        };
-        self.offset += consumed as u64;
-        for line in appended[..consumed].lines() {
+        for line in appended.lines() {
             // Cheap substring gates before paying for a parse: this runs
             // over every line the turn appended, most of which are none.
             let goal_line = line.contains("\"goal_status\"");

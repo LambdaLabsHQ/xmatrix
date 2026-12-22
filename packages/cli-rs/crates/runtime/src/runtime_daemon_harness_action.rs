@@ -122,6 +122,37 @@ struct RunOutcome {
 
 /// Run one registry argv: bounded output, a hard deadline that ends the whole
 /// process tree, and nothing read from stdin.
+async fn ensure_managed_tool(command: &str) -> std::result::Result<std::path::PathBuf, String> {
+    let stem = xmatrix_cli_agent::launcher_stem(command);
+    let (label, res) = if stem.eq_ignore_ascii_case("npm") {
+        (
+            "Node.js",
+            crate::runtime_daemon_harness_native::ensure_managed_npm().await,
+        )
+    } else if stem.eq_ignore_ascii_case("bun") {
+        (
+            "Bun",
+            crate::runtime_daemon_harness_native::ensure_managed_bun().await,
+        )
+    } else if stem.eq_ignore_ascii_case("uv") {
+        (
+            "uv",
+            crate::runtime_daemon_harness_native::ensure_managed_uv().await,
+        )
+    } else {
+        return Err(ResolveProgramError::ToolNotFound {
+            command: command.to_string(),
+        }
+        .to_string());
+    };
+    res.map_err(|error| {
+        format!(
+            "Required tool `{}` was not found on PATH and automatic {label} setup failed: {error}",
+            stem.to_ascii_lowercase()
+        )
+    })
+}
+
 async fn run_bounded(
     preset_id: &str,
     recipe: &HarnessCommand,
@@ -130,37 +161,7 @@ async fn run_bounded(
     let program = match resolve_recipe_program_checked(preset_id, &recipe.command) {
         Ok(program) => program,
         Err(ResolveProgramError::ToolNotFound { ref command }) => {
-            let stem = xmatrix_cli_agent::launcher_stem(command);
-            if stem.eq_ignore_ascii_case("npm") {
-                crate::runtime_daemon_harness_native::ensure_managed_npm()
-                    .await
-                    .map_err(|error| {
-                        format!(
-                            "Required tool `npm` was not found on PATH and automatic Node.js setup failed: {error}"
-                        )
-                    })?
-            } else if stem.eq_ignore_ascii_case("bun") {
-                crate::runtime_daemon_harness_native::ensure_managed_bun()
-                    .await
-                    .map_err(|error| {
-                        format!(
-                            "Required tool `bun` was not found on PATH and automatic Bun setup failed: {error}"
-                        )
-                    })?
-            } else if stem.eq_ignore_ascii_case("uv") {
-                crate::runtime_daemon_harness_native::ensure_managed_uv()
-                    .await
-                    .map_err(|error| {
-                        format!(
-                            "Required tool `uv` was not found on PATH and automatic uv setup failed: {error}"
-                        )
-                    })?
-            } else {
-                return Err(ResolveProgramError::ToolNotFound {
-                    command: command.clone(),
-                }
-                .to_string());
-            }
+            ensure_managed_tool(command).await?
         }
         Err(error) => return Err(error.to_string()),
     };
@@ -175,10 +176,18 @@ async fn run_bounded(
     let prompt_hang = Arc::new(tokio::sync::Notify::new());
     let mut pumps = Vec::new();
     if let Some(stdout) = child.stdout.take() {
-        pumps.push(tokio::spawn(pump(stdout, buffer.clone(), prompt_hang.clone())));
+        pumps.push(tokio::spawn(pump(
+            stdout,
+            buffer.clone(),
+            prompt_hang.clone(),
+        )));
     }
     if let Some(stderr) = child.stderr.take() {
-        pumps.push(tokio::spawn(pump(stderr, buffer.clone(), prompt_hang.clone())));
+        pumps.push(tokio::spawn(pump(
+            stderr,
+            buffer.clone(),
+            prompt_hang.clone(),
+        )));
     }
     let (exit_code, timed_out, prompt_hung) = tokio::select! {
         waited = tokio::time::timeout(timeout, child.wait()) => match waited {
@@ -242,6 +251,24 @@ pub(crate) fn with_tail(mut result: HarnessActionResult, text: &str) -> HarnessA
     result
 }
 
+fn append_tail(mut outcome: HarnessActionResult, sep: &str, note: &str) -> HarnessActionResult {
+    let combined = match outcome.output_tail.take() {
+        Some(existing) if !existing.is_empty() => format!("{existing}{sep}{note}"),
+        _ => note.to_string(),
+    };
+    with_tail(outcome, &combined)
+}
+
+fn failed_tail(preset_id: &str, action: HarnessAction, text: &str) -> HarnessActionResult {
+    with_tail(result(preset_id, action, HarnessActionStatus::Failed), text)
+}
+
+fn succeeded_exit0_tail(preset_id: &str, action: HarnessAction, text: &str) -> HarnessActionResult {
+    let mut ok = result(preset_id, action, HarnessActionStatus::Succeeded);
+    ok.exit_code = Some(0);
+    with_tail(ok, text)
+}
+
 fn verify_uninstalled(
     preset_id: &str,
     mut outcome: HarnessActionResult,
@@ -255,11 +282,7 @@ fn verify_uninstalled(
             "Uninstall completed, but {preset_id} is still available at {}. Remove it using the installer or package manager that installed it, then retry.",
             path.display()
         );
-        let combined = match outcome.output_tail.as_deref() {
-            Some(existing) if !existing.is_empty() => format!("{existing}\n{message}"),
-            _ => message,
-        };
-        return with_tail(outcome, &combined);
+        return append_tail(outcome, "\n", &message);
     }
     outcome
 }
@@ -271,16 +294,14 @@ pub(crate) async fn run_recipe(
     timeout: Duration,
 ) -> HarnessActionResult {
     match run_bounded(preset_id, recipe, timeout).await {
-        Err(error) => with_tail(
-            result(preset_id, action, HarnessActionStatus::Failed),
-            &error,
-        ),
+        Err(error) => failed_tail(preset_id, action, &error),
         Ok(outcome) => {
-            let status = if outcome.exit_code == Some(0) && !outcome.timed_out && !outcome.prompt_hung {
-                HarnessActionStatus::Succeeded
-            } else {
-                HarnessActionStatus::Failed
-            };
+            let status =
+                if outcome.exit_code == Some(0) && !outcome.timed_out && !outcome.prompt_hung {
+                    HarnessActionStatus::Succeeded
+                } else {
+                    HarnessActionStatus::Failed
+                };
             let mut output = outcome.output;
             if outcome.timed_out {
                 output.extend_from_slice(
@@ -447,10 +468,7 @@ pub(crate) fn refused_request(
     action: HarnessAction,
     reason: &str,
 ) -> HarnessActionResult {
-    with_tail(
-        result(preset_id, action, HarnessActionStatus::Failed),
-        reason,
-    )
+    failed_tail(preset_id, action, reason)
 }
 
 pub(crate) fn registry_preset(preset_id: &str) -> Option<&'static AgentPreset> {
@@ -593,12 +611,7 @@ async fn verify_launcher(
         outcome.status = HarnessActionStatus::Failed;
         note.push_str(" Add that directory to PATH, then refresh.");
     }
-    let mut tail = outcome.output_tail.take().unwrap_or_default();
-    if !tail.is_empty() {
-        tail.push('\n');
-    }
-    tail.push_str(&note);
-    with_tail(outcome, &tail)
+    append_tail(outcome, "\n", &note)
 }
 
 /// A launcher that is there but cannot answer its own version (an npm
@@ -628,15 +641,14 @@ async fn verify_launcher_runs(
         })
         .unwrap_or_else(|| preset.runtime.clone());
     outcome.status = HarnessActionStatus::Failed;
-    let mut tail = outcome.output_tail.take().unwrap_or_default();
-    if !tail.is_empty() {
-        tail.push('\n');
-    }
-    tail.push_str(&format!(
-        "{} is installed but `{version}` {why}, so it cannot start. Reinstall it, then refresh.",
-        preset.display_name
-    ));
-    with_tail(outcome, &tail)
+    append_tail(
+        outcome,
+        "\n",
+        &format!(
+            "{} is installed but `{version}` {why}, so it cannot start. Reinstall it, then refresh.",
+            preset.display_name
+        ),
+    )
 }
 
 /// npm's global command directory: `<prefix>/bin` on Unix, the prefix itself
@@ -717,9 +729,9 @@ enum HomebrewPackage {
 fn is_valid_homebrew_token(token: &str) -> bool {
     !token.is_empty()
         && !token.starts_with('-')
-        && token
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'@' | b'+'))
+        && token.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'@' | b'+')
+        })
 }
 
 fn normal_path_components(path: &std::path::Path) -> Vec<String> {
@@ -760,79 +772,64 @@ fn detect_homebrew_package_from_path(path: &std::path::Path) -> Option<HomebrewP
     None
 }
 
+fn probe_launcher_path<T>(
+    launcher: &std::path::Path,
+    detect: impl Fn(&std::path::Path) -> Option<T>,
+) -> Option<T> {
+    detect(launcher).or_else(|| {
+        std::fs::canonicalize(launcher)
+            .ok()
+            .and_then(|canonical| detect(&canonical))
+    })
+}
+
 fn detect_homebrew_package(launcher: &std::path::Path) -> Option<HomebrewPackage> {
-    if let Some(found) = detect_homebrew_package_from_path(launcher) {
-        return Some(found);
-    }
-    let canonical = std::fs::canonicalize(launcher).ok()?;
-    detect_homebrew_package_from_path(&canonical)
+    probe_launcher_path(launcher, detect_homebrew_package_from_path)
 }
 
-fn homebrew_upgrade_recipe(package: &HomebrewPackage) -> HarnessCommand {
-    match package {
-        HomebrewPackage::Formula(formula) => HarnessCommand {
-            command: "brew".into(),
-            args: vec!["upgrade".into(), formula.clone()],
-        },
-        HomebrewPackage::Cask(cask) => HarnessCommand {
-            command: "brew".into(),
-            args: vec!["upgrade".into(), "--cask".into(), cask.clone()],
-        },
+fn homebrew_recipe(verb: &str, package: &HomebrewPackage) -> HarnessCommand {
+    let args = match package {
+        HomebrewPackage::Formula(formula) => vec![verb.into(), formula.clone()],
+        HomebrewPackage::Cask(cask) => vec![verb.into(), "--cask".into(), cask.clone()],
+    };
+    HarnessCommand {
+        command: "brew".into(),
+        args,
     }
 }
 
-fn homebrew_uninstall_recipe(package: &HomebrewPackage) -> HarnessCommand {
-    match package {
-        HomebrewPackage::Formula(formula) => HarnessCommand {
-            command: "brew".into(),
-            args: vec!["uninstall".into(), formula.clone()],
-        },
-        HomebrewPackage::Cask(cask) => HarnessCommand {
-            command: "brew".into(),
-            args: vec!["uninstall".into(), "--cask".into(), cask.clone()],
-        },
-    }
+/// Resolve a Homebrew recipe for `launcher` when managed by Homebrew and `brew` is on PATH.
+fn homebrew_launcher_recipe(
+    preset_id: &str,
+    launcher: Option<&std::path::Path>,
+    verb: &str,
+) -> Option<HarnessCommand> {
+    let package = launcher.and_then(detect_homebrew_package)?;
+    resolve_recipe_program(preset_id, "brew").map(|_| homebrew_recipe(verb, &package))
 }
 
 async fn run_codex_uninstall(preset: &AgentPreset, recipe: &HarnessCommand) -> HarnessActionResult {
     let removed_native = match crate::runtime_daemon_harness_native::uninstall_codex_native() {
         Ok(removed) => removed,
-        Err(error) => {
-            return with_tail(
-                result(&preset.id, HarnessAction::Uninstall, HarnessActionStatus::Failed),
-                &error,
-            );
-        }
+        Err(error) => return failed_tail(&preset.id, HarnessAction::Uninstall, &error),
     };
     let mut launcher = resolve_launcher(preset);
     if launcher.is_none() {
-        let mut ok = result(&preset.id, HarnessAction::Uninstall, HarnessActionStatus::Succeeded);
-        ok.exit_code = Some(0);
-        return with_tail(
-            ok,
-            if removed_native {
-                "Removed xMatrix-managed Codex installation."
-            } else {
-                "Codex is already not installed."
-            },
-        );
+        let note = if removed_native {
+            "Removed xMatrix-managed Codex installation."
+        } else {
+            "Codex is already not installed."
+        };
+        return succeeded_exit0_tail(&preset.id, HarnessAction::Uninstall, note);
     }
-    if let Some(package) = launcher.as_deref().and_then(detect_homebrew_package)
-        && resolve_recipe_program(&preset.id, "brew").is_some()
+    let mut last_outcome = None;
+    let brew_recipe = homebrew_launcher_recipe(&preset.id, launcher.as_deref(), "uninstall");
+    for step in brew_recipe
+        .as_ref()
+        .into_iter()
+        .chain(resolve_recipe_program(&preset.id, "npm").map(|_| recipe))
     {
-        let brew_recipe = homebrew_uninstall_recipe(&package);
-        let outcome = run_recipe(&preset.id, HarnessAction::Uninstall, &brew_recipe, ACTION_TIMEOUT).await;
-        if outcome.status != HarnessActionStatus::Succeeded {
-            return outcome;
-        }
-        launcher = resolve_launcher(preset);
-        if launcher.is_none() {
-            return outcome;
-        }
-    }
-    let mut last_outcome: Option<HarnessActionResult> = None;
-    if resolve_recipe_program(&preset.id, "npm").is_some() {
-        let outcome = run_recipe(&preset.id, HarnessAction::Uninstall, recipe, ACTION_TIMEOUT).await;
+        let outcome = run_recipe(&preset.id, HarnessAction::Uninstall, step, ACTION_TIMEOUT).await;
         if outcome.status != HarnessActionStatus::Succeeded {
             return outcome;
         }
@@ -846,49 +843,46 @@ async fn run_codex_uninstall(preset: &AgentPreset, recipe: &HarnessCommand) -> H
         && detect_homebrew_package(remaining).is_none()
     {
         match crate::runtime_daemon_harness_native::uninstall_unix_user_local_codex(remaining) {
-            Err(error) => {
-                return with_tail(
-                    result(&preset.id, HarnessAction::Uninstall, HarnessActionStatus::Failed),
-                    &error,
-                );
-            }
+            Err(error) => return failed_tail(&preset.id, HarnessAction::Uninstall, &error),
             Ok(Some(removed_path)) => {
-                let mut ok =
-                    result(&preset.id, HarnessAction::Uninstall, HarnessActionStatus::Succeeded);
-                ok.exit_code = Some(0);
-                return with_tail(
-                    ok,
-                    &format!("Removed standalone Codex binary at {}.", removed_path.display()),
+                return succeeded_exit0_tail(
+                    &preset.id,
+                    HarnessAction::Uninstall,
+                    &format!(
+                        "Removed standalone Codex binary at {}.",
+                        removed_path.display()
+                    ),
                 );
             }
             Ok(None) => {}
         }
     }
-    if let Some(outcome) = last_outcome {
-        return outcome;
-    }
-    let mut ok = result(&preset.id, HarnessAction::Uninstall, HarnessActionStatus::Succeeded);
-    ok.exit_code = Some(0);
-    if removed_native {
-        with_tail(ok, "Removed xMatrix-managed Codex installation.")
-    } else {
-        ok
-    }
+    last_outcome.unwrap_or_else(|| {
+        succeeded_exit0_tail(
+            &preset.id,
+            HarnessAction::Uninstall,
+            if removed_native {
+                "Removed xMatrix-managed Codex installation."
+            } else {
+                ""
+            },
+        )
+    })
 }
 
 async fn run_uninstall_with_fallback(
     preset: &AgentPreset,
     recipe: &HarnessCommand,
 ) -> HarnessActionResult {
-    if let Some(package) = resolve_launcher(preset)
-        .as_deref()
-        .and_then(detect_homebrew_package)
-        && resolve_recipe_program(&preset.id, "brew").is_some()
-    {
-        let brew_recipe = homebrew_uninstall_recipe(&package);
-        return run_recipe(&preset.id, HarnessAction::Uninstall, &brew_recipe, ACTION_TIMEOUT).await;
-    }
-    run_recipe(&preset.id, HarnessAction::Uninstall, recipe, ACTION_TIMEOUT).await
+    let launcher = resolve_launcher(preset);
+    let step = homebrew_launcher_recipe(&preset.id, launcher.as_deref(), "uninstall");
+    run_recipe(
+        &preset.id,
+        HarnessAction::Uninstall,
+        step.as_ref().unwrap_or(recipe),
+        ACTION_TIMEOUT,
+    )
+    .await
 }
 
 /// Detect third-party runtime/package managers (such as `orbit10`, Nix, or
@@ -896,7 +890,10 @@ async fn run_uninstall_with_fallback(
 /// otherwise block on an interactive "Install anyways?" prompt.
 fn detect_opencode_external_manager_from_path(path: &std::path::Path) -> Option<&'static str> {
     let components = normal_path_components(path);
-    if components.iter().any(|part| part.eq_ignore_ascii_case("orbit10")) {
+    if components
+        .iter()
+        .any(|part| part.eq_ignore_ascii_case("orbit10"))
+    {
         return Some("orbit10");
     }
     for window in components.windows(2) {
@@ -913,11 +910,9 @@ fn detect_opencode_external_manager_from_path(path: &std::path::Path) -> Option<
 fn detect_opencode_external_manager(
     launcher: &std::path::Path,
 ) -> Option<(&'static str, std::path::PathBuf)> {
-    if let Some(manager) = detect_opencode_external_manager_from_path(launcher) {
-        return Some((manager, launcher.to_path_buf()));
-    }
-    let canonical = std::fs::canonicalize(launcher).ok()?;
-    detect_opencode_external_manager_from_path(&canonical).map(|manager| (manager, canonical))
+    probe_launcher_path(launcher, |path| {
+        detect_opencode_external_manager_from_path(path).map(|m| (m, path.to_path_buf()))
+    })
 }
 
 /// Detect curl-installed OpenCode binaries (`$HOME/.opencode/bin/opencode`) so
@@ -930,12 +925,10 @@ fn detect_opencode_curl_install_from_path(path: &std::path::Path) -> bool {
 }
 
 fn detect_opencode_curl_install(launcher: &std::path::Path) -> bool {
-    if detect_opencode_curl_install_from_path(launcher) {
-        return true;
-    }
-    std::fs::canonicalize(launcher)
-        .ok()
-        .is_some_and(|canonical| detect_opencode_curl_install_from_path(&canonical))
+    probe_launcher_path(launcher, |path| {
+        detect_opencode_curl_install_from_path(path).then_some(())
+    })
+    .is_some()
 }
 
 #[cfg(unix)]
@@ -982,19 +975,25 @@ async fn run_update_with_fallback(
     recipe: &HarnessCommand,
 ) -> HarnessActionResult {
     let launcher = resolve_launcher(preset);
-    if let Some(package) = launcher.as_deref().and_then(detect_homebrew_package)
-        && resolve_recipe_program(&preset.id, "brew").is_some()
+    if let Some(brew_recipe) = homebrew_launcher_recipe(&preset.id, launcher.as_deref(), "upgrade")
     {
-        let brew_recipe = homebrew_upgrade_recipe(&package);
-        let outcome = run_recipe(&preset.id, HarnessAction::Update, &brew_recipe, ACTION_TIMEOUT).await;
+        let outcome = run_recipe(
+            &preset.id,
+            HarnessAction::Update,
+            &brew_recipe,
+            ACTION_TIMEOUT,
+        )
+        .await;
         return verify_launcher(preset, &brew_recipe, outcome).await;
     }
     if preset.id == "opencode"
-        && let Some((manager, managed_path)) =
-            launcher.as_deref().and_then(detect_opencode_external_manager)
+        && let Some((manager, managed_path)) = launcher
+            .as_deref()
+            .and_then(detect_opencode_external_manager)
     {
-        return with_tail(
-            result(&preset.id, HarnessAction::Update, HarnessActionStatus::Failed),
+        return failed_tail(
+            &preset.id,
+            HarnessAction::Update,
             &format!(
                 "opencode is managed by {manager} ({}); update it through {manager}",
                 managed_path.display()
@@ -1008,11 +1007,8 @@ async fn run_update_with_fallback(
         management.install.current().is_some(),
     ) {
         management.install.current().cloned()
-    } else if should_fallback_opencode_curl_to_v2_install(
-        &preset.id,
-        launcher.as_deref(),
-        &outcome,
-    ) {
+    } else if should_fallback_opencode_curl_to_v2_install(&preset.id, launcher.as_deref(), &outcome)
+    {
         #[cfg(unix)]
         {
             Some(opencode_curl_v2_install_recipe())
@@ -1025,8 +1021,13 @@ async fn run_update_with_fallback(
         None
     };
     if let Some(install_recipe) = fallback_recipe {
-        let fallback =
-            run_recipe(&preset.id, HarnessAction::Update, &install_recipe, ACTION_TIMEOUT).await;
+        let fallback = run_recipe(
+            &preset.id,
+            HarnessAction::Update,
+            &install_recipe,
+            ACTION_TIMEOUT,
+        )
+        .await;
         let mut verified = verify_launcher(preset, &install_recipe, fallback).await;
         if verified.status != HarnessActionStatus::Succeeded {
             let mut combined = outcome.output_tail.unwrap_or_default();
@@ -1119,29 +1120,15 @@ pub(crate) async fn execute(preset_id: &str, action: HarnessAction) -> HarnessAc
     } else if let Some(_lock) = try_lock_preset(&preset.id) {
         match (action, recipe) {
             (HarnessAction::Install, Some(_)) if preset.id == "codex" => {
-                let outcome =
-                    crate::runtime_daemon_harness_native::install_or_update_codex_native(action)
-                        .await;
-                if outcome.status == HarnessActionStatus::Succeeded {
-                    verify_launcher_runs(preset, outcome).await
-                } else {
-                    outcome
-                }
+                run_codex_native_verified(preset, action).await
             }
-            (HarnessAction::Update, Some(_recipe))
+            (HarnessAction::Update, Some(_))
                 if preset.id == "codex"
                     && (resolve_launcher(preset).is_some_and(|launcher| {
                         crate::runtime_daemon_harness_native::is_managed_codex_launcher(&launcher)
                     }) || resolve_recipe_program("codex", "npm").is_none()) =>
             {
-                let outcome =
-                    crate::runtime_daemon_harness_native::install_or_update_codex_native(action)
-                        .await;
-                if outcome.status == HarnessActionStatus::Succeeded {
-                    verify_launcher_runs(preset, outcome).await
-                } else {
-                    outcome
-                }
+                run_codex_native_verified(preset, action).await
             }
             (HarnessAction::Uninstall, Some(recipe)) if preset.id == "codex" => {
                 run_codex_uninstall(preset, recipe).await
@@ -1162,16 +1149,26 @@ pub(crate) async fn execute(preset_id: &str, action: HarnessAction) -> HarnessAc
             _ => result(preset_id, action, HarnessActionStatus::Unsupported),
         }
     } else {
-        with_tail(
-            result(preset_id, action, HarnessActionStatus::Failed),
-            BUSY_MESSAGE,
-        )
+        failed_tail(preset_id, action, BUSY_MESSAGE)
     };
     result.item = probed_item(preset).await;
     if action == HarnessAction::Uninstall {
         result = verify_uninstalled(&preset.id, result, resolve_launcher(preset).as_deref());
     }
     result
+}
+
+async fn run_codex_native_verified(
+    preset: &AgentPreset,
+    action: HarnessAction,
+) -> HarnessActionResult {
+    let outcome =
+        crate::runtime_daemon_harness_native::install_or_update_codex_native(action).await;
+    if outcome.status == HarnessActionStatus::Succeeded {
+        verify_launcher_runs(preset, outcome).await
+    } else {
+        outcome
+    }
 }
 
 /// The owner allows (or stops) reading this harness's local sign-in on this
@@ -1224,48 +1221,36 @@ pub(crate) async fn execute_quota_reset(preset_id: &str, request_id: &str) -> Ha
         return result(preset_id, action, HarnessActionStatus::Unsupported);
     }
     let Some(_lock) = try_lock_preset(&preset.id) else {
-        return with_tail(
-            result(preset_id, action, HarnessActionStatus::Failed),
-            BUSY_MESSAGE,
-        );
+        return failed_tail(preset_id, action, BUSY_MESSAGE);
     };
     let idempotency_key = request_id.strip_prefix("harness:").unwrap_or(request_id);
-    let mut answer =
-        match xmatrix_harness::quota::codex::consume_codex_reset_credit(None, idempotency_key).await
-        {
-            Ok(xmatrix_harness::quota::codex::CodexResetCreditOutcome::Reset) => with_tail(
-                result(preset_id, action, HarnessActionStatus::Succeeded),
-                "Quota reset applied.",
-            ),
-            Ok(xmatrix_harness::quota::codex::CodexResetCreditOutcome::AlreadyRedeemed) => {
-                with_tail(
-                    result(preset_id, action, HarnessActionStatus::Succeeded),
-                    "Quota reset was already applied.",
-                )
-            }
-            Ok(xmatrix_harness::quota::codex::CodexResetCreditOutcome::NothingToReset) => {
-                with_tail(
-                    result(preset_id, action, HarnessActionStatus::Failed),
-                    "No rate-limit window is currently eligible to reset.",
-                )
-            }
-            Ok(xmatrix_harness::quota::codex::CodexResetCreditOutcome::NoCredit) => with_tail(
-                result(preset_id, action, HarnessActionStatus::Failed),
-                "No reset credits are available on this account.",
-            ),
-            Err(xmatrix_harness::quota::codex::CodexResetCreditError::Unsupported(message)) => {
-                with_tail(
-                    result(preset_id, action, HarnessActionStatus::Unsupported),
-                    &message,
-                )
-            }
-            Err(xmatrix_harness::quota::codex::CodexResetCreditError::Failed(message)) => {
-                with_tail(
-                    result(preset_id, action, HarnessActionStatus::Failed),
-                    &message,
-                )
-            }
-        };
+    use xmatrix_harness::quota::codex::{CodexResetCreditError, CodexResetCreditOutcome};
+    let (status, message) = match xmatrix_harness::quota::codex::consume_codex_reset_credit(
+        None,
+        idempotency_key,
+    )
+    .await
+    {
+        Ok(CodexResetCreditOutcome::Reset) => (
+            HarnessActionStatus::Succeeded,
+            "Quota reset applied.".to_string(),
+        ),
+        Ok(CodexResetCreditOutcome::AlreadyRedeemed) => (
+            HarnessActionStatus::Succeeded,
+            "Quota reset was already applied.".to_string(),
+        ),
+        Ok(CodexResetCreditOutcome::NothingToReset) => (
+            HarnessActionStatus::Failed,
+            "No rate-limit window is currently eligible to reset.".to_string(),
+        ),
+        Ok(CodexResetCreditOutcome::NoCredit) => (
+            HarnessActionStatus::Failed,
+            "No reset credits are available on this account.".to_string(),
+        ),
+        Err(CodexResetCreditError::Unsupported(msg)) => (HarnessActionStatus::Unsupported, msg),
+        Err(CodexResetCreditError::Failed(msg)) => (HarnessActionStatus::Failed, msg),
+    };
+    let mut answer = with_tail(result(preset_id, action, status), &message);
     answer.item = probed_item(preset).await;
     answer
 }
@@ -1304,29 +1289,21 @@ pub(crate) async fn release(preset_id: &str, harness_busy: bool) -> HarnessActio
     else {
         return result(&preset.id, action, HarnessActionStatus::Unsupported);
     };
-    let latest = match &management.latest {
-        None => None,
+    let mut outcome = match &management.latest {
+        None => apply_release(preset, management, None, harness_busy).await,
         Some(_) => match read_latest_release(preset).await {
-            LatestRead::Ready(version) => Some(version),
-            LatestRead::PendingPlatformPackage => {
-                let mut pending = with_tail(
-                    result(&preset.id, action, HarnessActionStatus::Succeeded),
-                    "waiting for this platform's package to publish",
-                );
-                pending.item = probed_item(preset).await;
-                return pending;
+            LatestRead::Ready(version) => {
+                apply_release(preset, management, Some(&version), harness_busy).await
             }
+            LatestRead::PendingPlatformPackage => with_tail(
+                result(&preset.id, action, HarnessActionStatus::Succeeded),
+                "waiting for this platform's package to publish",
+            ),
             LatestRead::Unavailable => {
-                let mut failed = with_tail(
-                    result(&preset.id, action, HarnessActionStatus::Failed),
-                    "the registry did not answer",
-                );
-                failed.item = probed_item(preset).await;
-                return failed;
+                failed_tail(&preset.id, action, "the registry did not answer")
             }
         },
     };
-    let mut outcome = apply_release(preset, management, latest.as_deref(), harness_busy).await;
     outcome.item = probed_item(preset).await;
     outcome
 }
@@ -1376,10 +1353,7 @@ async fn apply_release(
         );
     }
     let Some(_lock) = try_lock_preset(&preset.id) else {
-        return with_tail(
-            result(&preset.id, action, HarnessActionStatus::Failed),
-            BUSY_MESSAGE,
-        );
+        return failed_tail(&preset.id, action, BUSY_MESSAGE);
     };
     let update = run_update_with_fallback(preset, management, recipe).await;
     eprintln!(
@@ -1545,11 +1519,11 @@ mod tests {
             );
         }
         assert_eq!(
-            homebrew_upgrade_recipe(&HomebrewPackage::Formula("gemini-cli".into())).args,
+            homebrew_recipe("upgrade", &HomebrewPackage::Formula("gemini-cli".into())).args,
             ["upgrade", "gemini-cli"]
         );
         assert_eq!(
-            homebrew_upgrade_recipe(&HomebrewPackage::Cask("copilot-cli".into())).args,
+            homebrew_recipe("upgrade", &HomebrewPackage::Cask("copilot-cli".into())).args,
             ["upgrade", "--cask", "copilot-cli"]
         );
 

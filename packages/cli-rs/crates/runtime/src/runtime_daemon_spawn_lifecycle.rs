@@ -1,6 +1,5 @@
-/// Apply harness defaults and access-grant arguments identically for both
-/// `machine_spawn_agent` and `machine_warm_standby` so warmed standby slots
-/// produce the exact `StandbyShape` a fresh launch claims.
+/// Apply harness defaults and access-grant arguments identically for
+/// `machine_spawn_agent` and `machine_warm_standby`.
 fn resolve_harness_args_and_access(
     harness: &xmatrix_cli_core::machine_daemon_connection::AgentHarnessSpec,
     runtime_args: &mut Vec<String>,
@@ -24,24 +23,20 @@ fn resolve_harness_args_and_access(
     if agent_acp_args.is_empty() {
         *agent_acp_args = harness.acp_args.clone().unwrap_or_default();
     }
-    // The Hub's grant is the launch's access. A Hub that predates it sends
-    // none, and the launch is what it always was: the preset's full access,
-    // except that an argv the registration declared started as declared
-    // (Grok's aside, whose flag the bridge added).
     let resolved_access = access.take().unwrap_or_else(|| {
         let mut grant = xmatrix_cli_agent::agent_preset_by_id(&harness.id)
             .map(xmatrix_cli_agent::AgentPreset::full_access_grant)
-            .unwrap_or_else(|| xmatrix_cli_core::machine_daemon_connection::AgentAccessGrant {
-                mode: "full".into(),
-                ..Default::default()
-            });
+            .unwrap_or_else(
+                || xmatrix_cli_core::machine_daemon_connection::AgentAccessGrant {
+                    mode: "full".into(),
+                    ..Default::default()
+                },
+            );
         if !declared_args.is_empty() && harness.backend != "grok-acp" {
             grant.args.retain(|arg| declared_args.contains(arg));
         }
         grant
     });
-    // Its args join the argv the harness starts with: the ACP argv for the
-    // generic ACP backend unless the launch declares its own.
     if agent_backend.as_deref() == Some("acp") && runtime_args.is_empty() {
         if !resolved_access.args.is_empty()
             && agent_acp_args.is_empty()
@@ -56,10 +51,8 @@ fn resolve_harness_args_and_access(
     *access = Some(resolved_access);
 }
 
-/// Check a launch against its registration binding before workspace
-/// preparation or process effects. Every Run is a Run of a registration; the
-/// Hub maintains it and its harness preset, and the machine keeps no
-/// installation record of its own.
+/// Validate a launch against its Hub-maintained registration binding before any
+/// workspace or process side effects.
 fn resolve_registration_spawn(
     intent: &DaemonSpawnRequest,
     machine_id: &str,
@@ -89,11 +82,8 @@ fn resolve_registration_spawn(
         ));
     }
     let workspace_reference = binding.resources.workspaces.first();
-    // A launch with no registered workspace runs in a managed directory,
-    // which the Hub places by its management Space key; so does one admitted
-    // for a repository its Run checks out itself (`managed_repo_launch_v1`).
     let checks_out_admitted_repo = intent.checkout_repo.as_deref().is_some_and(|repo| {
-        workspace_reference.and_then(|reference| reference.strip_prefix("repo:")) == Some(repo)
+        workspace_reference.and_then(|r| r.strip_prefix("repo:")) == Some(repo)
             && intent.remote_repo.is_none()
             && !intent.run_worktree
             && intent.management_space_id.is_some()
@@ -111,19 +101,15 @@ fn resolve_registration_spawn(
         .managed_key
         .as_deref()
         .filter(|key| !key.is_empty());
-    match workspace_reference.map(|reference| reference.strip_prefix("repo:")) {
-        None => {
-            if managed.is_none()
-                || intent.management_space_id.is_none()
-                || intent.remote_repo.is_some()
-                || intent.run_worktree
-            {
-                return Err(CliError::Launch(
-                    "Registered launch without a workspace must use a private managed \
-                     directory"
-                        .into(),
-                ));
-            }
+    match workspace_reference.map(|r| r.strip_prefix("repo:")) {
+        None if managed.is_none()
+            || intent.management_space_id.is_none()
+            || intent.remote_repo.is_some()
+            || intent.run_worktree =>
+        {
+            return Err(CliError::Launch(
+                "Registered launch without a workspace must use a private managed directory".into(),
+            ));
         }
         Some(Some(_)) if checks_out_admitted_repo => {}
         Some(Some(repo)) if !repo.is_empty() => {
@@ -136,9 +122,10 @@ fn resolve_registration_spawn(
                 ));
             }
         }
-        _ if intent.remote_repo.is_some()
-            || intent.run_worktree
-            || intent.workspace.managed_key.is_some() =>
+        Some(_)
+            if intent.remote_repo.is_some()
+                || intent.run_worktree
+                || intent.workspace.managed_key.is_some() =>
         {
             return Err(CliError::Launch(
                 "Registered directory cannot request a repository override".into(),
@@ -154,25 +141,18 @@ fn resolve_registration_spawn(
             CliError::Launch("Registered launch is missing the Hub's preset for its harness".into())
         })?;
     let mut resolved = intent.clone();
-    // Absence is an intentional runtime-default selection. A supplied
-    // override still resolves only to the admitted model binding.
     resolved.requested_model = intent
         .requested_model
         .as_ref()
-        .and_then(|_| binding.runtime_model.clone());
-    // On the runtime default, a preferred model from the runtime's own catalog
-    // is requested the same way: each runtime applies it through its native
-    // model switch and refuses to start when the runtime does not accept it.
-    if intent.requested_model.is_none() && binding.runtime_model.is_none() {
-        resolved.requested_model = intent
-            .preferred_model
-            .as_deref()
-            .map(str::trim)
-            .filter(|model| {
-                !model.is_empty() && model.len() <= 160 && !model.chars().any(char::is_control)
-            })
-            .map(str::to_owned);
-    }
+        .and_then(|_| binding.runtime_model.clone())
+        .or_else(|| {
+            (intent.requested_model.is_none() && binding.runtime_model.is_none())
+                .then_some(intent.preferred_model.as_deref())
+                .flatten()
+                .map(str::trim)
+                .filter(|m| !m.is_empty() && m.len() <= 160 && !m.chars().any(char::is_control))
+                .map(str::to_owned)
+        });
     resolve_harness_args_and_access(
         harness,
         &mut resolved.runtime_args,
@@ -190,6 +170,468 @@ enum DaemonSpawnDelivery {
     HttpFallback,
 }
 
+struct BaseAgentCommandSpec<'a> {
+    runtime: &'a str,
+    runtime_args: &'a [String],
+    agent_backend: Option<&'a str>,
+    agent_preset_id: Option<&'a str>,
+    agent_acp_args: &'a [String],
+    access: Option<&'a xmatrix_cli_core::machine_daemon_connection::AgentAccessGrant>,
+    role_initial_prompt: Option<&'a str>,
+    bootstrap_prompts: Option<&'a xmatrix_cli_core::bootstrap_prompts::BootstrapPrompts>,
+    working_mode: Option<&'a str>,
+    space_rules_page_id: Option<&'a str>,
+    connected_apps: &'a [String],
+    registration_key: &'a xmatrix_cli_core::agent_registration::SpaceAgentRegistrationKey,
+}
+
+struct PreparedBaseAgentEnv {
+    runtime_args: Vec<String>,
+    remove_env: Vec<String>,
+    local_env: BTreeMap<String, String>,
+}
+
+fn prepare_base_agent_env(spec: &BaseAgentCommandSpec<'_>) -> error::Result<PreparedBaseAgentEnv> {
+    let auto_update = runtime_daemon_harness_policy::spawn_auto_update_overrides(
+        spec.agent_preset_id,
+        spec.agent_backend,
+        &daemon_isolated_runtime_args(spec.runtime, spec.runtime_args)?,
+        spec.agent_acp_args,
+    );
+    let mut local_env = apply_authoritative_agent_execution_env(
+        apply_spawn_connected_apps(
+            apply_spawn_space_rules(
+                apply_spawn_working_mode(
+                    apply_spawn_initial_prompt(BTreeMap::new(), spec.role_initial_prompt),
+                    spec.working_mode,
+                )?,
+                spec.space_rules_page_id,
+            )?,
+            spec.connected_apps,
+        )?,
+        spec.agent_backend,
+        spec.agent_preset_id,
+        &auto_update.acp_args,
+    )?;
+    local_env = apply_spawn_bootstrap_prompts(local_env, spec.bootstrap_prompts)?;
+    local_env.extend(auto_update.env);
+    if let Some(access) = spec.access {
+        local_env = apply_spawn_access(local_env, access)?;
+    }
+    local_env.insert(
+        "XMATRIX_AGENT_REGISTRATION".into(),
+        serde_json::to_string(spec.registration_key)?,
+    );
+    Ok(PreparedBaseAgentEnv {
+        runtime_args: auto_update.runtime_args,
+        remove_env: auto_update.remove_env,
+        local_env,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_base_agent_command(
+    exe: &Path,
+    hub_url: &str,
+    runtime: &str,
+    agent_name: &str,
+    owner_user_id: &str,
+    prepared: &PreparedBaseAgentEnv,
+    requested_model: Option<&str>,
+    requested_effort: Option<&str>,
+) -> error::Result<std::process::Command> {
+    let mut command = std::process::Command::new(exe);
+    clear_spawn_inherited_env(&mut command);
+    command
+        .arg(runtime)
+        .args(&prepared.runtime_args)
+        .env("XMATRIX_HUB_URL", hub_url)
+        .env("XMATRIX_HEADLESS", "1")
+        .env("XMATRIX_AGENT_NAME_OVERRIDE", agent_name)
+        .env("XMATRIX_AGENT_NAME", agent_name)
+        .env("XMATRIX_SPAWN_RUNTIME", runtime);
+    apply_spawn_local_and_backend_env(
+        &mut command,
+        runtime,
+        &prepared.runtime_args,
+        &prepared.remove_env,
+        &prepared.local_env,
+        owner_user_id,
+        exe,
+    )?;
+    apply_standby_claude_model_effort_env(&mut command, requested_model, requested_effort);
+    Ok(command)
+}
+
+fn set_or_remove_env(command: &mut std::process::Command, key: &str, value: Option<&str>) {
+    match value {
+        Some(value) => {
+            command.env(key, value);
+        }
+        None => {
+            command.env_remove(key);
+        }
+    }
+}
+
+fn apply_broker_binding_env(
+    command: &mut std::process::Command,
+    url_key: &str,
+    cap_key: &str,
+    url: Option<&str>,
+    capability: Option<&str>,
+) {
+    set_or_remove_env(command, url_key, url);
+    set_or_remove_env(command, cap_key, capability);
+}
+
+#[cfg(windows)]
+fn create_windows_run_bootstrap(
+    command: &mut std::process::Command,
+    label: &str,
+) -> error::Result<(xmatrix_windows_continuity::InheritedControlPipe, String)> {
+    let control = xmatrix_windows_continuity::InheritedControlPipe::create()
+        .map_err(|error| launch_err!("{label} pipe creation failed: {error}"))?;
+    let nonce = uuid::Uuid::new_v4().simple().to_string();
+    control
+        .child_handles()
+        .map_err(|error| launch_err!("{label} handles are unavailable: {error}"))?
+        .apply(command);
+    command.env("XMATRIX_RUN_BOOTSTRAP_NONCE", &nonce);
+    Ok((control, nonce))
+}
+
+async fn live_registry_cwds(run_registry: &DaemonRunRegistry) -> HashSet<PathBuf> {
+    run_registry
+        .lock()
+        .await
+        .values()
+        .filter_map(|child| child.cwd.clone())
+        .collect()
+}
+
+struct AcquiredRepoPoolLease {
+    worktree_path: PathBuf,
+    binding: DaemonRepoPoolBinding,
+    layout: repo_pool::RepoPoolLayout,
+    request: repo_pool::LeaseRequest,
+    spawn_claim: DaemonRepoPoolSpawnClaim,
+}
+
+fn check_retained_pool_authority(
+    retained: &repo_pool::RetainedLease,
+    canonical: &str,
+    expected_instance_id: Option<&str>,
+    expected_slot_id: Option<&str>,
+    label: &str,
+) -> error::Result<()> {
+    if retained.canonical_repo_identity != canonical
+        || expected_instance_id != Some(retained.authority.instance_id.as_str())
+        || expected_slot_id != Some(retained.authority.slot_id.as_str())
+    {
+        return Err(launch_err!(
+            "{label} repo pool authority does not match its retained binding"
+        ));
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn acquire_repo_pool_lease(
+    hub_url: &str,
+    relay: &SharedMachineDaemonConnection,
+    intent: &DaemonSpawnRequest,
+    workspace: &protocol::DaemonSpawnWorkspace,
+    auth_grant: Option<&DaemonAuthGrant>,
+    run_registry: &DaemonRunRegistry,
+    admitted_at: std::time::Instant,
+    failure_repo_pool_binding: &mut Option<DaemonRepoPoolBinding>,
+) -> error::Result<(AcquiredRepoPoolLease, run_worktree::RunWorktreeSpawnEnv)> {
+    let remote_repo = intent.remote_repo.as_deref().expect("repo pool eligible");
+    fn req<'a>(val: Option<&'a str>, name: &str) -> error::Result<&'a str> {
+        val.ok_or_else(|| launch_err!("repo worktree pool spawn requires {name}"))
+    }
+    let run_id = req(intent.run_id.as_deref(), "runId")?;
+    let instance_id = req(intent.instance_id.as_deref(), "instanceId")?;
+    let execution_key = req(intent.execution_key.as_deref(), "executionKey")?;
+    let session_key = req(intent.resume_session_key.as_deref(), "resumeSessionKey")?;
+    let canonical = repo_pool::canonical_repo_identity(remote_repo)
+        .map_err(|e| launch_err!("invalid repo pool identity ({e})"))?;
+    let repo_key = repo_pool::repo_key_id(&canonical);
+    if intent.resume
+        && (intent.repo_identity.as_deref() != Some(canonical.as_str())
+            || intent.repo_key_id.as_deref() != Some(repo_key.as_str()))
+    {
+        return Err(CliError::Launch(
+            "reborn repo pool authority does not match repo identity".into(),
+        ));
+    }
+    let pools_root = repo_pool::default_repo_pools_root()
+        .map_err(|e| launch_err!("repo pool root unavailable ({e})"))?;
+    let reclaim_first = worktree_storage_needs_room(&pools_root);
+    if reclaim_first {
+        reclaim_worktree_storage_for_registry(run_registry).await;
+    }
+    let pool_sessions: Vec<&str> = std::iter::once(session_key)
+        .chain(intent.handoff_source_resume_session_key.as_deref())
+        .collect();
+    let layout =
+        repo_pool::RepoPoolLayout::for_session(&pools_root, repo_key.clone(), &pool_sessions)
+            .map_err(|e| launch_err!("repo pool layout unavailable ({e})"))?;
+    let git_capability = git_credential_grant_for_repo(
+        auth_grant,
+        canonical.as_str(),
+        &intent.channel_id,
+        Some(run_id),
+        Some(execution_key),
+    );
+    let scoped_git_capability = match (
+        git_capability.as_deref(),
+        github_repository_of_pool_identity(canonical.as_str()),
+    ) {
+        (Some(_), Some(repository)) => {
+            mint_repository_token(
+                hub_url,
+                relay,
+                &DaemonGitCredentialGrantState {
+                    channel_id: intent.channel_id.clone(),
+                    run_id: run_id.to_string(),
+                    execution_key: execution_key.to_string(),
+                    repository: repository.clone(),
+                },
+            )
+            .await
+            .map_err(|e| {
+                launch_err!("this Space's GitHub connector could not authorize {repository} ({e})")
+            })?;
+            git_capability
+        }
+        _ => None,
+    };
+    let request = repo_pool::LeaseRequest {
+        session_key: session_key.to_string(),
+        instance_id: instance_id.to_string(),
+        run_id: run_id.to_string(),
+        execution_key: execution_key.to_string(),
+    };
+    let spare_git_capability = scoped_git_capability.clone();
+    let (base_repo, lease, rehydrated) =
+        git_credential::with_scoped_capability(scoped_git_capability, async {
+            let base_repo = run_worktree::prepare_repo_pool_base(remote_repo)
+                .await
+                .map_err(|e| launch_err!("repo pool base unavailable ({e})"))?;
+            if !intent.resume
+                && let Some(existing_slot) =
+                    repo_pool::exact_bound_slot_for_request_at(&layout, &request)
+                        .await
+                        .map_err(|e| launch_err!("repo pool replay authority unavailable ({e})"))?
+            {
+                *failure_repo_pool_binding = Some(DaemonRepoPoolBinding {
+                    canonical_repo_identity: canonical.as_str().to_string(),
+                    repo_key_id: repo_key.as_str().to_string(),
+                    slot_id: existing_slot.as_str().to_string(),
+                    base_repo: base_repo.clone(),
+                    resumed: false,
+                    baseline: None,
+                });
+            }
+            let mut rehydrated = false;
+            let mut lease = if intent.handoff_transfer && intent.resume {
+                repo_pool::resume_handoff_lease_at(
+                    &layout,
+                    &base_repo,
+                    intent
+                        .handoff_source_resume_session_key
+                        .as_deref()
+                        .unwrap_or_default(),
+                    intent
+                        .handoff_source_instance_id
+                        .as_deref()
+                        .unwrap_or_default(),
+                    intent.slot_id.as_deref().unwrap_or_default(),
+                    &request,
+                )
+                .await
+            } else if intent.handoff_transfer {
+                let source_session = intent
+                    .handoff_source_resume_session_key
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .ok_or_else(|| {
+                        CliError::Launch(
+                            "handoff transfer is missing the predecessor resume session key".into(),
+                        )
+                    })?;
+                let retained = repo_pool::retained_binding_for_session_at(&layout, source_session)
+                    .await
+                    .map_err(|e| {
+                        launch_err!("handoff retained repo pool binding unavailable ({e})")
+                    })?;
+                check_retained_pool_authority(
+                    &retained,
+                    canonical.as_str(),
+                    intent.handoff_source_instance_id.as_deref(),
+                    intent.slot_id.as_deref(),
+                    "handoff",
+                )?;
+                repo_pool::transfer_retained_lease_at(
+                    &layout,
+                    &base_repo,
+                    &retained.authority,
+                    &request,
+                )
+                .await
+            } else if intent.resume {
+                repo_pool::record_lost_retained_checkout_at(&layout, &base_repo, session_key)
+                    .await
+                    .map_err(|e| {
+                        launch_err!("retained repo pool checkout could not be recovered ({e})")
+                    })?;
+                match repo_pool::retained_binding_for_session_at(&layout, session_key).await {
+                    Ok(retained) => {
+                        check_retained_pool_authority(
+                            &retained,
+                            canonical.as_str(),
+                            intent.resume_instance_id.as_deref(),
+                            intent.slot_id.as_deref(),
+                            "reborn",
+                        )?;
+                        repo_pool::rebind_retained_lease_at(
+                            &layout,
+                            &base_repo,
+                            &retained.authority,
+                            &request,
+                        )
+                        .await
+                    }
+                    Err(retained_err) => {
+                        let record = repo_pool::rehydrate_record_for_session_at(
+                            &layout,
+                            session_key,
+                        )
+                        .await
+                        .map_err(|e| {
+                            launch_err!(
+                                "retained repo pool binding unavailable ({retained_err}; {e})"
+                            )
+                        })?
+                        .filter(|r| {
+                            intent.resume_instance_id.as_deref() == Some(r.instance_id.as_str())
+                                && intent.slot_id.as_deref() == Some(r.slot_id.as_str())
+                        })
+                        .ok_or_else(|| {
+                            launch_err!("retained repo pool binding unavailable ({retained_err})")
+                        })?;
+                        rehydrated = true;
+                        repo_pool::rehydrate_retained_lease_at(
+                            &layout, &base_repo, &record, &request,
+                        )
+                        .await
+                    }
+                }
+            } else {
+                repo_pool::lease_available_or_create_at(
+                    &layout,
+                    &base_repo,
+                    canonical.as_str(),
+                    &request,
+                )
+                .await
+            }
+            .map_err(|e| launch_err!("repo pool lease unavailable ({e})"))?;
+            match repo_pool::observe_lease_baseline_at(
+                &layout,
+                &base_repo,
+                &request,
+                &lease,
+                intent.resume || intent.handoff_transfer,
+            )
+            .await
+            {
+                Ok(baseline) => lease.baseline = Some(baseline),
+                Err(error) => eprintln!("repo pool: baseline evidence unavailable ({error})"),
+            }
+            Ok::<_, CliError>((base_repo, lease, rehydrated))
+        })
+        .await?;
+    let lease_kind = if intent.handoff_transfer {
+        "handoff"
+    } else if rehydrated {
+        "rehydrated"
+    } else if intent.resume {
+        "reborn"
+    } else if lease.reused_available {
+        "reused"
+    } else {
+        "created"
+    };
+    daemon_ok!(
+        "repo pool slot {} ({lease_kind} from {}, {} ms after admission)",
+        lease.worktree_path.display(),
+        lease.base_ref,
+        admitted_at.elapsed().as_millis()
+    );
+    if !reclaim_first {
+        let run_registry = run_registry.clone();
+        tokio::spawn(async move {
+            reclaim_worktree_storage_for_registry(&run_registry).await;
+        });
+    }
+    if !intent.resume && !intent.handoff_transfer {
+        let (layout, base_repo, canonical) = (
+            layout.clone(),
+            base_repo.clone(),
+            canonical.as_str().to_string(),
+        );
+        tokio::spawn(git_credential::with_scoped_capability(
+            spare_git_capability,
+            async move {
+                if let Err(error) =
+                    repo_pool::ensure_warm_spare_at(&layout, &base_repo, &canonical).await
+                {
+                    eprintln!("repo pool: warm spare not built ({error})");
+                }
+            },
+        ));
+    }
+    let binding = DaemonRepoPoolBinding {
+        canonical_repo_identity: canonical.as_str().to_string(),
+        repo_key_id: repo_key.as_str().to_string(),
+        slot_id: lease.slot_id.as_str().to_string(),
+        base_repo,
+        resumed: intent.resume,
+        baseline: lease.baseline,
+    };
+    let spawn_claim = DaemonRepoPoolSpawnClaim {
+        canonical_repo_identity: binding.canonical_repo_identity.clone(),
+        repo_key_id: binding.repo_key_id.clone(),
+        slot_id: binding.slot_id.clone(),
+        session_key: request.session_key.clone(),
+        instance_id: request.instance_id.clone(),
+        run_id: request.run_id.clone(),
+        execution_key: request.execution_key.clone(),
+        spawn_claim_token: lease.spawn_claim_token,
+    };
+    *failure_repo_pool_binding = Some(binding.clone());
+    let worktree_env = run_worktree::RunWorktreeSpawnEnv {
+        base_machine_id: workspace.machine_id.clone(),
+        base_canonical_cwd: workspace.canonical_cwd.clone(),
+        base_ref: lease.base_ref,
+    };
+    Ok((
+        AcquiredRepoPoolLease {
+            worktree_path: lease.worktree_path,
+            binding,
+            layout,
+            request,
+            spawn_claim,
+        },
+        worktree_env,
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn handle_daemon_spawn_request(
     hub_url: &str,
     token_override: Option<&str>,
@@ -212,7 +654,7 @@ async fn handle_daemon_spawn_request(
     let registration = intent
         .registration
         .as_ref()
-        .expect("a resolved spawn carries its registration");
+        .expect("resolved spawn carries registration");
     let relay_lease = intent.relay_lease.as_ref().ok_or_else(|| {
         CliError::Launch("spawn command is missing its exact command lease".into())
     })?;
@@ -235,14 +677,13 @@ async fn handle_daemon_spawn_request(
     .await?;
 
     let mut workspace = intent.workspace.clone();
-
     if let Some(managed_workspace_key) = intent.management_space_id.as_deref() {
         if intent.run_worktree || intent.remote_repo.is_some() {
             return Err(CliError::Launch(
                 "xMatrix-managed workspace runs cannot also request a repo or run worktree".into(),
             ));
         }
-        if !workspace_belongs_to_daemon_machine(&workspace, machine_id, host_id) {
+        if workspace.machine_id != machine_id {
             return Err(CliError::Launch(
                 "xMatrix-managed workspace run targeted a different machine".into(),
             ));
@@ -254,72 +695,58 @@ async fn handle_daemon_spawn_request(
         workspace.repo_root = None;
         workspace.git_remote = None;
         workspace.git_branch = None;
-    } else if intent.remote_repo.is_some() && workspace.managed_key.is_some() {
-        // A repo summon without one unambiguous registered checkout carries a
-        // synthetic workspace whose relative path is routing metadata, not an
-        // already-authorized local directory. Resolve its server-issued,
-        // bounded key under the daemon-owned root before remote materialization
-        // instead of canonicalizing a path that cannot exist yet.
-        if !workspace_belongs_to_daemon_machine(&workspace, machine_id, host_id) {
+    } else if let Some(managed_key) = workspace
+        .managed_key
+        .as_deref()
+        .filter(|_| intent.remote_repo.is_some())
+    {
+        if workspace.machine_id != machine_id {
             return Err(CliError::Launch(
                 "xMatrix-managed remote repo run targeted a different machine".into(),
             ));
         }
-        let managed_workspace_key = workspace.managed_key.as_deref().ok_or_else(|| {
-            CliError::Launch(
-                "xMatrix-managed remote repo run is missing its managed workspace key".into(),
-            )
-        })?;
-        workspace.canonical_cwd = daemon_managed_workspace_cwd(managed_workspace_key)?
+        workspace.canonical_cwd = daemon_managed_workspace_cwd(managed_key)?
             .display()
             .to_string();
     } else if initial_agent_token.is_some() {
         validate_daemon_workspace_path_isolated(&workspace)?;
-        if !workspace_belongs_to_daemon_machine(&workspace, machine_id, host_id) {
+        if workspace.machine_id != machine_id {
             return Err(CliError::Launch(
                 "Admitted workspace targeted a different machine daemon".into(),
             ));
         }
-    } else {
-        match validate_daemon_workspace_allowed(
+    } else if let Err(err) = validate_daemon_workspace_allowed(
+        hub_url,
+        &machine_credential,
+        machine_id,
+        host_id,
+        &workspace,
+    )
+    .await
+    {
+        if token_override.is_some() || !daemon_spawn_needs_remote_login(&err) {
+            return Err(err);
+        }
+        daemon_info!(
+            "daemon session needs browser login before spawning {} in {}",
+            intent.runtime,
+            workspace.display_name
+        );
+        machine_credential = recover_daemon_session_from_channel_login(
+            hub_url,
+            session_state,
+            relay.clone(),
+            intent,
+        )
+        .await?;
+        validate_daemon_workspace_allowed(
             hub_url,
             &machine_credential,
             machine_id,
             host_id,
             &workspace,
         )
-        .await
-        {
-            Ok(()) => {}
-            Err(err) if token_override.is_none() && daemon_spawn_needs_remote_login(&err) => {
-                eprintln!(
-                    "{} daemon session needs browser login before spawning {} in {}",
-                    "○".cyan().bold(),
-                    intent.runtime,
-                    workspace.display_name
-                );
-                machine_credential = recover_daemon_session_from_channel_login(
-                    hub_url,
-                    session_state.clone(),
-                    relay.clone(),
-                    &intent.request_id,
-                    intent.run_id.as_deref(),
-                    &intent.channel_id,
-                    &intent.agent_name,
-                    intent.identity_id.as_deref(),
-                )
-                .await?;
-                validate_daemon_workspace_allowed(
-                    hub_url,
-                    &machine_credential,
-                    machine_id,
-                    host_id,
-                    &workspace,
-                )
-                .await?;
-            }
-            Err(err) => return Err(err),
-        }
+        .await?;
     }
 
     let auth_context = match (
@@ -337,13 +764,8 @@ async fn handle_daemon_spawn_request(
         }),
         _ => None,
     };
-    let auth_grant = match (auth_broker.as_ref(), auth_context.clone()) {
+    let auth_grant = match (auth_broker.as_ref(), auth_context) {
         (Some(broker), Some(context)) => {
-            // Prove the Hub accepts the exact immutable Run principal before
-            // starting any provider process. The signed token stays in the
-            // capability-protected loopback broker and serves the child's
-            // first Agent Instance registration; later requests reuse it
-            // briefly, then mint another short-lived token for the context.
             let initial_token = match initial_agent_token {
                 Some(token) => token,
                 None => {
@@ -370,450 +792,101 @@ async fn handle_daemon_spawn_request(
         (None, None) => None,
     };
 
-    // Select the execution workspace. Eligible interactive explicit-repo Runs
-    // unconditionally use the fail-closed repo-key pool. The older run-* path
-    // remains only for lifecycle-specific non-pool executors and historical
-    // reborn without pool authority; it is never an eligible pool fallback.
-    // Generated execution worktrees carry the base workspace id so the child
-    // never registers its cwd as a selectable workspace.
     let mut spawn_workspace = workspace.clone();
     let mut run_worktree_env: Option<run_worktree::RunWorktreeSpawnEnv> = None;
-    let mut repo_pool_binding: Option<DaemonRepoPoolBinding> = None;
-    let mut repo_pool_layout: Option<repo_pool::RepoPoolLayout> = None;
-    let mut repo_pool_request: Option<repo_pool::LeaseRequest> = None;
-    let mut repo_pool_spawn_claim: Option<DaemonRepoPoolSpawnClaim> = None;
     let adopted_intent = adopt_retained_repo_pool_authority(intent).await?;
     let intent = adopted_intent.as_ref().unwrap_or(intent);
     let has_resume_pool_authority = daemon_repo_pool_authority(intent)?;
-    let repo_pool_eligible = daemon_repo_pool_spawn_eligible(
-        intent.run_worktree,
-        intent.remote_repo.is_some(),
-        intent.resume,
-        has_resume_pool_authority,
-    );
-    if repo_pool_eligible {
-        let remote_repo = intent
-            .remote_repo
-            .as_deref()
-            .expect("repo pool eligibility checked");
-        let run_id = intent
-            .run_id
-            .as_deref()
-            .ok_or_else(|| CliError::Launch("repo worktree pool spawn requires runId".into()))?;
-        let instance_id = intent.instance_id.as_deref().ok_or_else(|| {
-            CliError::Launch("repo worktree pool spawn requires instanceId".into())
-        })?;
-        let execution_key = intent.execution_key.as_deref().ok_or_else(|| {
-            CliError::Launch("repo worktree pool spawn requires executionKey".into())
-        })?;
-        let session_key = intent.resume_session_key.as_deref().ok_or_else(|| {
-            CliError::Launch("repo worktree pool spawn requires resumeSessionKey".into())
-        })?;
-        let canonical = repo_pool::canonical_repo_identity(remote_repo)
-            .map_err(|error| CliError::Launch(format!("invalid repo pool identity ({error})")))?;
-        let repo_key = repo_pool::repo_key_id(&canonical);
-        if intent.resume
-            && (intent.repo_identity.as_deref() != Some(canonical.as_str())
-                || intent.repo_key_id.as_deref() != Some(repo_key.as_str()))
-        {
-            return Err(CliError::Launch(
-                "reborn repo pool authority does not match repo identity".into(),
-            ));
-        }
-        let pools_root = repo_pool::default_repo_pools_root()
-            .map_err(|error| CliError::Launch(format!("repo pool root unavailable ({error})")))?;
-        // Reclaiming disk serves the launches after this one: it waits for this
-        // lease unless this launch needs the room itself.
-        let reclaim_first = worktree_storage_needs_room(&pools_root);
-        if reclaim_first {
-            reclaim_worktree_storage_for_registry(run_registry).await;
-        }
-        // A session (and a handoff's predecessor) stays in the pool that holds
-        // it; a new one starts in the compact pool, never in a legacy one.
-        let pool_sessions: Vec<&str> = std::iter::once(session_key)
-            .chain(intent.handoff_source_resume_session_key.as_deref())
-            .collect();
-        let layout = repo_pool::RepoPoolLayout::for_session(&pools_root, repo_key.clone(), &pool_sessions)
-            .map_err(|error| CliError::Launch(format!("repo pool layout unavailable ({error})")))?;
-        // The child later receives a Space-scoped GitHub token. Issue that
-        // grant now so the required origin fetch can use it; otherwise the
-        // daemon fetch runs with GIT_TERMINAL_PROMPT=0 and whatever the host
-        // happens to have, which is how Workstation :new leases fail closed
-        // after `gh repo view` already succeeded.
-        let git_capability = git_credential_grant_for_repo(
+    let repo_pool_eligible = intent.run_worktree
+        && intent.remote_repo.is_some()
+        && (!intent.resume || has_resume_pool_authority);
+    let acquired_pool = if repo_pool_eligible {
+        let (acquired, worktree_env) = acquire_repo_pool_lease(
+            hub_url,
+            &relay,
+            intent,
+            &workspace,
             auth_grant.as_ref(),
-            canonical.as_str(),
-            &intent.channel_id,
-            Some(run_id),
-            Some(execution_key),
-        );
-        let scoped_git_capability = match (
-            git_capability.as_deref(),
-            github_repository_of_pool_identity(canonical.as_str()),
-        ) {
-            (Some(_), Some(repository)) => {
-                // A repo launch is authorized by the Space this Channel belongs
-                // to, and that authorization is the Space's GitHub token. Falling
-                // back to the host's own Git login here would let a run reach a
-                // repository its Space was never granted, which is exactly the
-                // boundary the per-repository mint exists to draw — so a mint
-                // that fails ends the launch instead of widening it.
-                mint_repository_token(
-                    hub_url,
-                    &relay,
-                    &DaemonGitCredentialGrantState {
-                        channel_id: intent.channel_id.clone(),
-                        run_id: run_id.to_string(),
-                        execution_key: execution_key.to_string(),
-                        repository: repository.clone(),
-                    },
-                )
-                .await
-                .map_err(|error| {
-                    CliError::Launch(format!(
-                        "this Space's GitHub connector could not authorize {repository} ({error})"
-                    ))
-                })?;
-                git_capability
-            }
-            _ => None,
-        };
-        // Base discovery has its own managed-checkout coordination. It must not
-        // hold the manifest lock while doing remote access or cloning: an
-        // unrelated slot launch for the same repo must remain independently
-        // startable.
-        let rehydrated = std::sync::atomic::AtomicBool::new(false);
-        let spare_git_capability = scoped_git_capability.clone();
-        let (base_repo, lease) =
-            git_credential::with_scoped_capability(scoped_git_capability, async {
-                let base_repo = run_worktree::prepare_repo_pool_base(remote_repo)
-                    .await
-                    .map_err(|error| {
-                        CliError::Launch(format!("repo pool base unavailable ({error})"))
-                    })?;
-                let request = repo_pool::LeaseRequest {
-                    session_key: session_key.to_string(),
-                    instance_id: instance_id.to_string(),
-                    run_id: run_id.to_string(),
-                    execution_key: execution_key.to_string(),
-                };
-                if !intent.resume
-                    && let Some(existing_slot) =
-                        repo_pool::exact_bound_slot_for_request_at(&layout, &request)
-                            .await
-                            .map_err(|error| {
-                                CliError::Launch(format!(
-                                    "repo pool replay authority unavailable ({error})"
-                                ))
-                            })?
-                {
-                    // A previous daemon may have crashed after pre-spawn admission but
-                    // before registry/ack persistence. Preserve the exact typed abandon
-                    // route even if just-in-time sidecar recovery raced the first child
-                    // heartbeat.
-                    *failure_repo_pool_binding = Some(DaemonRepoPoolBinding {
-                        canonical_repo_identity: canonical.as_str().to_string(),
-                        repo_key_id: repo_key.as_str().to_string(),
-                        slot_id: existing_slot.as_str().to_string(),
-                        base_repo: base_repo.clone(),
-                        resumed: false,
-                        baseline: None,
-                    });
-                }
-                let mut lease = if intent.handoff_transfer && intent.resume {
-                    repo_pool::resume_handoff_lease_at(
-                        &layout, &base_repo,
-                        intent.handoff_source_resume_session_key.as_deref().unwrap_or_default(),
-                        intent.handoff_source_instance_id.as_deref().unwrap_or_default(),
-                        intent.slot_id.as_deref().unwrap_or_default(), &request,
-                    ).await
-                } else if intent.handoff_transfer {
-                    let source_session = intent
-                        .handoff_source_resume_session_key
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|value| !value.is_empty())
-                        .ok_or_else(|| {
-                            CliError::Launch(
-                                "handoff transfer is missing the predecessor resume session key"
-                                    .into(),
-                            )
-                        })?;
-                    let retained =
-                        repo_pool::retained_binding_for_session_at(&layout, source_session)
-                            .await
-                            .map_err(|error| {
-                                CliError::Launch(format!(
-                                    "handoff retained repo pool binding unavailable ({error})"
-                                ))
-                            })?;
-                    if retained.canonical_repo_identity != canonical.as_str()
-                        || intent.handoff_source_instance_id.as_deref()
-                            != Some(retained.authority.instance_id.as_str())
-                        || intent.slot_id.as_deref() != Some(retained.authority.slot_id.as_str())
-                    {
-                        return Err(CliError::Launch(
-                            "handoff repo pool authority does not match its retained binding"
-                                .into(),
-                        ));
-                    }
-                    repo_pool::transfer_retained_lease_at(
-                        &layout,
-                        &base_repo,
-                        &retained.authority,
-                        &request,
-                    )
-                    .await
-                } else if intent.resume {
-                    // A checkout removed behind the pool's back is recorded like a
-                    // reclaimed one, so the rehydrate below recreates it in place.
-                    repo_pool::record_lost_retained_checkout_at(&layout, &base_repo, session_key)
-                        .await
-                        .map_err(|error| {
-                            CliError::Launch(format!(
-                                "retained repo pool checkout could not be recovered ({error})"
-                            ))
-                        })?;
-                    match repo_pool::retained_binding_for_session_at(&layout, session_key).await {
-                        Ok(retained) => {
-                            if retained.canonical_repo_identity != canonical.as_str()
-                                || intent.resume_instance_id.as_deref()
-                                    != Some(retained.authority.instance_id.as_str())
-                                || intent.slot_id.as_deref()
-                                    != Some(retained.authority.slot_id.as_str())
-                            {
-                                return Err(CliError::Launch(
-                                    "reborn repo pool authority does not match its retained binding"
-                                        .into(),
-                                ));
-                            }
-                            repo_pool::rebind_retained_lease_at(
-                                &layout,
-                                &base_repo,
-                                &retained.authority,
-                                &request,
-                            )
-                            .await
-                        }
-                        // The sweep reclaimed the resting session's slot, or its tree
-                        // was lost: recreate its checkout at the same path
-                        // (docs/instance-sleep.md §6).
-                        Err(retained_error) => {
-                            let record =
-                                repo_pool::rehydrate_record_for_session_at(&layout, session_key)
-                                    .await
-                                    .map_err(|error| {
-                                        CliError::Launch(format!(
-                                            "retained repo pool binding unavailable ({retained_error}; {error})"
-                                        ))
-                                    })?
-                                    .filter(|record| {
-                                        intent.resume_instance_id.as_deref()
-                                            == Some(record.instance_id.as_str())
-                                            && intent.slot_id.as_deref()
-                                                == Some(record.slot_id.as_str())
-                                    })
-                                    .ok_or_else(|| {
-                                        CliError::Launch(format!(
-                                            "retained repo pool binding unavailable ({retained_error})"
-                                        ))
-                                    })?;
-                            rehydrated.store(true, std::sync::atomic::Ordering::Relaxed);
-                            repo_pool::rehydrate_retained_lease_at(
-                                &layout, &base_repo, &record, &request,
-                            )
-                            .await
-                        }
-                    }
-                } else {
-                    repo_pool::lease_available_or_create_at(
-                        &layout,
-                        &base_repo,
-                        canonical.as_str(),
-                        &request,
-                    )
-                    .await
-                }
-                .map_err(|error| {
-                    CliError::Launch(format!("repo pool lease unavailable ({error})"))
-                })?;
-                match repo_pool::observe_lease_baseline_at(&layout, &base_repo, &request, &lease,
-                    intent.resume || intent.handoff_transfer).await {
-                    Ok(baseline) => lease.baseline = Some(baseline),
-                    Err(error) => eprintln!("repo pool: baseline evidence unavailable ({error})"),
-                }
-                Ok::<_, CliError>((base_repo, lease))
-            })
-            .await?;
-        let request = repo_pool::LeaseRequest {
-            session_key: session_key.to_string(),
-            instance_id: instance_id.to_string(),
-            run_id: run_id.to_string(),
-            execution_key: execution_key.to_string(),
-        };
-        eprintln!(
-            "{} repo pool slot {} ({} from {}, {} ms after admission)",
-            "✓".green().bold(),
-            lease.worktree_path.display(),
-            if intent.handoff_transfer {
-                "handoff"
-            } else if rehydrated.load(std::sync::atomic::Ordering::Relaxed) {
-                "rehydrated"
-            } else if intent.resume {
-                "reborn"
-            } else if lease.reused_available {
-                "reused"
-            } else {
-                "created"
-            },
-            lease.base_ref,
-            admitted_at.elapsed().as_millis()
-        );
-        if !reclaim_first {
-            let run_registry = run_registry.clone();
-            tokio::spawn(async move {
-                reclaim_worktree_storage_for_registry(&run_registry).await;
-            });
-        }
-        if !intent.resume && !intent.handoff_transfer {
-            // This lease may have taken the pool's spare; check out the next
-            // one now so the next new session skips the full checkout. Its
-            // fetch uses this launch's Space grant, never the machine's login.
-            let (layout, base_repo, canonical) = (
-                layout.clone(),
-                base_repo.clone(),
-                canonical.as_str().to_string(),
-            );
-            tokio::spawn(git_credential::with_scoped_capability(
-                spare_git_capability,
-                async move {
-                    if let Err(error) =
-                        repo_pool::ensure_warm_spare_at(&layout, &base_repo, &canonical).await
-                    {
-                        eprintln!("repo pool: warm spare not built ({error})");
-                    }
-                },
-            ));
-        }
-        spawn_workspace.canonical_cwd = lease.worktree_path.display().to_string();
-        run_worktree_env = Some(run_worktree::RunWorktreeSpawnEnv {
-            base_machine_id: workspace.machine_id.clone(),
-            base_canonical_cwd: workspace.canonical_cwd.clone(),
-            base_ref: lease.base_ref,
-        });
-        repo_pool_binding = Some(DaemonRepoPoolBinding {
-            canonical_repo_identity: canonical.as_str().to_string(),
-            repo_key_id: repo_key.as_str().to_string(),
-            slot_id: lease.slot_id.as_str().to_string(),
-            base_repo,
-            resumed: intent.resume,
-            baseline: lease.baseline,
-        });
-        repo_pool_spawn_claim = Some(DaemonRepoPoolSpawnClaim {
-            canonical_repo_identity: canonical.as_str().to_string(),
-            repo_key_id: repo_key.as_str().to_string(),
-            slot_id: lease.slot_id.as_str().to_string(),
-            session_key: request.session_key.clone(),
-            instance_id: request.instance_id.clone(),
-            run_id: request.run_id.clone(),
-            execution_key: request.execution_key.clone(),
-            spawn_claim_token: lease.spawn_claim_token,
-        });
-        // From this point onward every failure acknowledgement must retain the
-        // exact pool authority. Provider startup or its compensating Git
-        // transition can fail after the binding is already durable; losing the
-        // authority would make a typed owner abandon impossible. A successful
-        // rollback is still safe to report because its exact completed-return
-        // receipt makes the later abandon idempotent.
-        *failure_repo_pool_binding = repo_pool_binding.clone();
-        repo_pool_layout = Some(layout);
-        repo_pool_request = Some(request);
-    }
-    if !repo_pool_eligible && run_worktree::run_worktree_spawn_enabled(intent.run_worktree) {
-        // Key the tree by the resume session key when present: it is minted
-        // at first spawn and carried through reborn/resume unchanged, so a
-        // resumed session lands back in the same tree (run ids churn per
-        // spawn). Keyless spawns (e.g. Automations) fall back to run id.
-        let worktree_key = intent
+            run_registry,
+            admitted_at,
+            failure_repo_pool_binding,
+        )
+        .await?;
+        spawn_workspace.canonical_cwd = acquired.worktree_path.display().to_string();
+        run_worktree_env = Some(worktree_env);
+        Some(acquired)
+    } else {
+        None
+    };
+    if !repo_pool_eligible
+        && run_worktree::run_worktree_spawn_enabled(intent.run_worktree)
+        && let Some(worktree_key) = intent
             .resume_session_key
             .as_deref()
             .map(str::trim)
-            .filter(|key| !key.is_empty())
-            .or(intent.run_id.as_deref());
-        if let Some(worktree_key) = worktree_key {
-            let base_cwd = Path::new(&workspace.canonical_cwd);
-            let reuse_only = run_worktree::resume_reuse_only(
+            .filter(|k| !k.is_empty())
+            .or(intent.run_id.as_deref())
+    {
+        let base_cwd = Path::new(&workspace.canonical_cwd);
+        let reuse_only = run_worktree::resume_reuse_only(
+            worktree_key,
+            intent.resume,
+            intent.resume_worktree_bootstrap,
+        )
+        .map_err(|e| launch_err!("cannot determine durable worktree binding ({e})"))?;
+        if !reuse_only {
+            reclaim_worktree_storage_for_registry(run_registry).await;
+        }
+        let materialized = if let Some(remote_repo) = intent.remote_repo.as_deref() {
+            eprintln!(
+                "{} preparing remote repo worktree for {remote_repo} (streaming git fetch progress; stall only if download stops)",
+                "↓".cyan()
+            );
+            let candidates =
+                daemon_local_workspace_cwds(hub_url, &machine_credential, machine_id, &workspace)
+                    .await;
+            run_worktree::materialize_run_worktree_for_remote_with_candidates(
+                base_cwd,
+                &candidates,
+                remote_repo,
                 worktree_key,
-                intent.resume,
-                intent.resume_worktree_bootstrap,
+                reuse_only,
             )
-            .map_err(|error| {
-                CliError::Launch(format!(
-                    "cannot determine durable worktree binding ({error})"
-                ))
-            })?;
-            if !reuse_only {
-                reclaim_worktree_storage_for_registry(run_registry).await;
-            }
-            let materialized = if let Some(remote_repo) = intent.remote_repo.as_deref() {
-                eprintln!(
-                    "{} preparing remote repo worktree for {remote_repo} (streaming git fetch progress; stall only if download stops)",
-                    "↓".cyan()
+            .await
+        } else {
+            run_worktree::materialize_run_worktree(base_cwd, worktree_key, reuse_only).await
+        };
+        match materialized {
+            Ok(worktree) => {
+                daemon_ok!(
+                    "run worktree {} ({} from {})",
+                    worktree.path.display(),
+                    if worktree.reused { "reused" } else { "created" },
+                    worktree.base_ref
                 );
-                // Only this path checks out from the machine's other registered checkouts.
-                let remote_repo_checkout_candidates = daemon_local_workspace_cwds(
-                    hub_url,
-                    &machine_credential,
-                    machine_id,
-                    host_id,
-                    &workspace,
-                )
-                .await;
-                run_worktree::materialize_run_worktree_for_remote_with_candidates(
-                    base_cwd,
-                    &remote_repo_checkout_candidates,
-                    remote_repo,
-                    worktree_key,
-                    reuse_only,
-                )
-                .await
-            } else {
-                run_worktree::materialize_run_worktree(base_cwd, worktree_key, reuse_only).await
-            };
-            match materialized {
-                Ok(worktree) => {
-                    eprintln!(
-                        "{} run worktree {} ({} from {})",
-                        "✓".green().bold(),
-                        worktree.path.display(),
-                        if worktree.reused { "reused" } else { "created" },
-                        worktree.base_ref
-                    );
-                    spawn_workspace.canonical_cwd = worktree.path.display().to_string();
-                    run_worktree_env = Some(run_worktree::RunWorktreeSpawnEnv {
-                        base_machine_id: workspace.machine_id.clone(),
-                        base_canonical_cwd: workspace.canonical_cwd.clone(),
-                        base_ref: worktree.base_ref,
-                    });
-                }
-                Err(err) => {
-                    if intent.remote_repo.is_some() {
-                        return Err(CliError::Launch(format!(
-                            "remote repo worktree unavailable ({err}). If this mentions 'stalled', git made no download progress; if it mentions 'max fetch time', the transfer was still active but too slow overall."
-                        )));
-                    }
-                    eprintln!(
-                        "{} run worktree unavailable ({err}); spawning in base workspace {}",
-                        "⚠".yellow().bold(),
-                        workspace.display_name
-                    );
-                }
+                spawn_workspace.canonical_cwd = worktree.path.display().to_string();
+                run_worktree_env = Some(run_worktree::RunWorktreeSpawnEnv {
+                    base_machine_id: workspace.machine_id.clone(),
+                    base_canonical_cwd: workspace.canonical_cwd.clone(),
+                    base_ref: worktree.base_ref,
+                });
+            }
+            Err(err) if intent.remote_repo.is_some() => {
+                return Err(launch_err!(
+                    "remote repo worktree unavailable ({err}). If this mentions 'stalled', git made no download progress; if it mentions 'max fetch time', the transfer was still active but too slow overall."
+                ));
+            }
+            Err(err) => {
+                daemon_warn!(
+                    "run worktree unavailable ({err}); spawning in base workspace {}",
+                    workspace.display_name
+                );
             }
         }
     }
 
-    let mut received_handoff_package: Option<runtime_handoff_p2p::ReceivedHandoffPackage> = None;
-    let mut handoff_package_error: Option<String> = None;
+    let mut received_handoff_package = None;
+    let mut handoff_package_error = None;
     if let (Some(offer), Some(session_key)) = (
         intent.handoff_package.as_ref(),
         intent.resume_session_key.as_deref(),
@@ -828,36 +901,29 @@ async fn handle_daemon_spawn_request(
         .await
         {
             Ok(received) => {
-                eprintln!(
-                    "{} received P2P handoff package via {} ({} workspace(s))",
-                    "✓".green().bold(),
+                daemon_ok!(
+                    "received P2P handoff package via {} ({} workspace(s))",
                     received.via,
                     received.state.workspaces.len()
                 );
-                // If this legacy spawn already leased a fresh repo-pool slot,
-                // auto-restore the matching workspace bundle directly into it.
                 if !intent.resume
                     && !intent.handoff_transfer
-                    && let Some(binding) = repo_pool_binding.as_ref()
+                    && let Some(acquired) = acquired_pool.as_ref()
                     && let Err(error) = restore_inherited_handoff_into_worktree(
                         session_key,
-                        &binding.canonical_repo_identity,
+                        &acquired.binding.canonical_repo_identity,
                         Path::new(&spawn_workspace.canonical_cwd),
                     )
                     .await
                 {
-                    eprintln!(
-                        "{} could not auto-restore P2P handoff into leased worktree: {error}",
-                        "⚠".yellow().bold()
+                    daemon_warn!(
+                        "could not auto-restore P2P handoff into leased worktree: {error}"
                     );
                 }
                 received_handoff_package = Some(received);
             }
             Err(error) => {
-                eprintln!(
-                    "{} could not pull P2P handoff package: {error}",
-                    "⚠".yellow().bold()
-                );
+                daemon_warn!("could not pull P2P handoff package: {error}");
                 handoff_package_error = Some(error);
             }
         }
@@ -865,7 +931,6 @@ async fn handle_daemon_spawn_request(
         intent.handoff_context.as_ref(),
         intent.resume_session_key.as_deref(),
     ) {
-        // Persist conversation-only handoff context for nested handoffs (A -> B -> C).
         let _ = runtime_handoff_p2p::save_inherited_handoff_state(
             session_key,
             &runtime_handoff_p2p::InheritedHandoffState {
@@ -876,17 +941,21 @@ async fn handle_daemon_spawn_request(
         );
     }
 
-    let baseline_warning_prompt = repo_pool_binding.as_ref().and_then(|binding| binding.baseline.as_ref())
-        .filter(|baseline| baseline.warn_agent).map(|baseline| format!(
-            "Repository continuity warning: this continued task's recorded base {} @ {} is no longer an ancestor of the confirmed remote default branch. Your checkout and uncommitted work have been preserved. Before publishing, check the current remote history and avoid reintroducing removed commits.\n\n{}",
-            baseline.base_ref, baseline.base_oid, intent.prompt));
+    let baseline_warning_prompt = acquired_pool
+        .as_ref()
+        .and_then(|a| a.binding.baseline.as_ref())
+        .filter(|b| b.warn_agent)
+        .map(|b| {
+            format!(
+                "Repository continuity warning: this continued task's recorded base {} @ {} is no longer an ancestor of the confirmed remote default branch. Your checkout and uncommitted work have been preserved. Before publishing, check the current remote history and avoid reintroducing removed commits.\n\n{}",
+                b.base_ref, b.base_oid, intent.prompt
+            )
+        });
     let spawn_result = if let Err(error) = command_lease.confirm_live(&relay).await {
         Err(error)
     } else if let Err(error) =
         daemon_claude_reborn_cwd_preflight(intent, Path::new(&spawn_workspace.canonical_cwd))
     {
-        // Refused before any process starts; a leased pool slot is rolled back
-        // to Retained below exactly like any other pre-spawn failure.
         Err(error)
     } else {
         spawn_headless_agent(HeadlessAgentSpawn {
@@ -894,30 +963,21 @@ async fn handle_daemon_spawn_request(
             registration,
             intent,
             auth_grant,
-            request_broker: request_broker.clone(),
+            request_broker,
             workspace: &spawn_workspace,
             received_handoff_package: received_handoff_package.as_ref(),
             handoff_package_error: handoff_package_error.as_deref(),
             prompt: baseline_warning_prompt.as_deref().unwrap_or(&intent.prompt),
-            // Direct daemon routing workspace (registered cwd or management
-            // managed dir): hand the child Hub workspace id + display name so
-            // cmd_external skips upsert_workspace git probing but still reports
-            // workspaceName. Materialized run worktrees already carry base
-            // workspace id + base ref via run_worktree_env; do not also pass a
-            // routing workspace id or apply_spawn_workspace_env would drop
-            // XMATRIX_RUN_WORKTREE_BASE_REF.
-            routing_workspace: if run_worktree_env.is_some() {
-                None
-            } else {
-                Some(DaemonRoutingWorkspace {
+            routing_workspace: run_worktree_env
+                .is_none()
+                .then_some(DaemonRoutingWorkspace {
                     machine_id: workspace.machine_id.as_str(),
                     canonical_cwd: workspace.canonical_cwd.as_str(),
                     display_name: workspace.display_name.as_str(),
-                })
-            },
+                }),
             run_worktree_env: run_worktree_env.as_ref(),
-            repo_pool_binding: repo_pool_binding.as_ref(),
-            repo_pool_spawn_claim: repo_pool_spawn_claim.as_ref(),
+            repo_pool_binding: acquired_pool.as_ref().map(|a| &a.binding),
+            repo_pool_spawn_claim: acquired_pool.as_ref().map(|a| &a.spawn_claim),
             daemon_relay: &relay,
             daemon_epoch,
         })
@@ -926,20 +986,21 @@ async fn handle_daemon_spawn_request(
     let mut child = match spawn_result {
         Ok(child) => child,
         Err(error) => {
-            if let (Some(binding), Some(layout), Some(request)) = (
-                repo_pool_binding.as_ref(),
-                repo_pool_layout.as_ref(),
-                repo_pool_request.as_ref(),
-            ) {
-                let rollback = if binding.resumed {
-                    repo_pool::mark_retained_at(layout, request).await
+            if let Some(acquired) = acquired_pool.as_ref() {
+                let rollback = if acquired.binding.resumed {
+                    repo_pool::mark_retained_at(&acquired.layout, &acquired.request).await
                 } else {
-                    repo_pool::return_abandoned_slot_at(layout, &binding.base_repo, request).await
+                    repo_pool::return_abandoned_slot_at(
+                        &acquired.layout,
+                        &acquired.binding.base_repo,
+                        &acquired.request,
+                    )
+                    .await
                 };
                 if let Err(rollback_error) = rollback {
-                    return Err(CliError::Launch(format!(
+                    return Err(launch_err!(
                         "{error}; repo pool spawn rollback failed ({rollback_error})"
-                    )));
+                    ));
                 }
             }
             return Err(error);
@@ -947,7 +1008,7 @@ async fn handle_daemon_spawn_request(
     };
     child.instance_id = intent.instance_id.clone();
     child.resume_session_key = intent.resume_session_key.clone();
-    child.repo_pool_binding = repo_pool_binding;
+    child.repo_pool_binding = acquired_pool.map(|a| a.binding);
     Ok(child)
 }
 
@@ -955,47 +1016,35 @@ async fn daemon_local_workspace_cwds(
     hub_url: &str,
     token: &str,
     machine_id: &str,
-    _host_id: &str,
     selected_workspace: &protocol::DaemonSpawnWorkspace,
 ) -> Vec<PathBuf> {
-    let mut cwds = Vec::new();
-    push_unique_workspace_cwd(&mut cwds, &selected_workspace.canonical_cwd);
-
+    let mut cwds = vec![PathBuf::from(&selected_workspace.canonical_cwd)];
     match list_machine_daemon_workspaces(hub_url, token).await {
         Ok(workspaces) => {
+            let selected_key =
+                xmatrix_cli_core::fs::path_key(Path::new(&selected_workspace.canonical_cwd));
             for workspace in workspaces {
-                if workspace.machine_id == selected_workspace.machine_id
-                    && xmatrix_cli_core::fs::path_key(Path::new(&workspace.canonical_cwd))
-                        == xmatrix_cli_core::fs::path_key(Path::new(&selected_workspace.canonical_cwd))
-                {
-                    continue;
-                }
                 if workspace.owner_user_id != selected_workspace.owner_user_id
                     || workspace.machine_id != machine_id
+                    || (workspace.machine_id == selected_workspace.machine_id
+                        && xmatrix_cli_core::fs::path_key(Path::new(&workspace.canonical_cwd))
+                            == selected_key)
                 {
                     continue;
                 }
-                push_unique_workspace_cwd(&mut cwds, &workspace.canonical_cwd);
+                xmatrix_cli_core::fs::push_unique_path(
+                    &mut cwds,
+                    PathBuf::from(&workspace.canonical_cwd),
+                );
             }
         }
         Err(err) => {
-            eprintln!(
-                "{} could not list registered workspaces while resolving remote repo checkout: {err}",
-                "⚠".yellow().bold()
+            daemon_warn!(
+                "could not list registered workspaces while resolving remote repo checkout: {err}"
             );
         }
     }
-
     cwds
-}
-
-fn workspace_belongs_to_daemon_machine(
-    workspace: &protocol::DaemonSpawnWorkspace,
-    machine_id: &str,
-    host_id: &str,
-) -> bool {
-    let _ = host_id;
-    workspace.machine_id == machine_id
 }
 
 fn daemon_management_root() -> PathBuf {
@@ -1035,26 +1084,19 @@ async fn remove_idle_management_workspaces(registry: &DaemonRunRegistry) {
         .take(64);
     for path in idle {
         if let Err(err) = std::fs::remove_dir_all(&path) {
-            eprintln!(
-                "{} idle management workspace {} could not be removed: {err}",
-                "⚠".yellow().bold(),
+            daemon_warn!(
+                "idle management workspace {} could not be removed: {err}",
                 path.display()
             );
         }
     }
 }
 
-/// Resolve the daemon-owned on-disk directory for one managed workspace key.
-/// The digest leaf is required so long Space/Agent keys fit Windows path budgets.
+/// Resolve the daemon-owned on-disk directory for one managed workspace key
+/// using a 128-bit digest so long keys stay within Windows path budgets.
 pub(crate) fn daemon_managed_workspace_cwd(key: &str) -> error::Result<PathBuf> {
     let normalized = xmatrix_cli_core::config::normalized_management_workspace_key(key)
         .ok_or_else(|| CliError::Launch("invalid xMatrix managed workspace key".into()))?;
-    // The key is a composite of Space, Agent and profile ids and reaches ~88
-    // characters, which every path below it pays for against the Windows
-    // 260-character budget. Digest it instead. This also sidesteps `:` in
-    // historical message:profile keys, which Windows rejects in a path segment
-    // (ERROR_INVALID_NAME). 128 bits leave ample headroom while making a
-    // collision negligible as machines accumulate workspace keys.
     if let Some(assigned) = managed_workspace_assignments().get(normalized) {
         return Ok(PathBuf::from(assigned));
     }
@@ -1062,22 +1104,14 @@ pub(crate) fn daemon_managed_workspace_cwd(key: &str) -> error::Result<PathBuf> 
     Ok(daemon_management_root().join(dir_name))
 }
 
-/// Managed directories handed to a key other than its digest: a standby
-/// slot's directory, once the slot is claimed for that key's Run. A later
-/// launch of the same key (a reborn) works in it again, so a harness that
-/// keys its sessions by directory finds them.
 fn managed_workspace_assignments_path() -> PathBuf {
     config::config_dir().join("managed-workspace-assignments.json")
 }
 
 fn managed_workspace_assignments() -> BTreeMap<String, String> {
-    std::fs::read(managed_workspace_assignments_path())
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+    read_daemon_json_file(&managed_workspace_assignments_path()).unwrap_or_default()
 }
 
-/// Record that `key`'s managed directory is `dir`.
 fn assign_managed_workspace_dir(key: &str, dir: &Path) {
     let Some(normalized) = xmatrix_cli_core::config::normalized_management_workspace_key(key)
     else {
@@ -1094,15 +1128,8 @@ fn assign_managed_workspace_dir(key: &str, dir: &Path) {
             std::fs::rename(&staged, &path)
         });
     if let Err(err) = written {
-        eprintln!(
-            "{} managed directory of a claimed standby slot not recorded: {err}",
-            "⚠".yellow().bold()
-        );
+        daemon_warn!("managed directory of a claimed standby slot not recorded: {err}");
     }
-}
-
-fn push_unique_workspace_cwd(cwds: &mut Vec<PathBuf>, cwd: &str) {
-    xmatrix_cli_core::fs::push_unique_path(cwds, PathBuf::from(cwd));
 }
 
 async fn record_daemon_spawn_result(
@@ -1137,14 +1164,22 @@ async fn record_daemon_spawn_result(
                 metadata.insert("continuity".into(), continuity);
             }
             let metadata = (!metadata.is_empty()).then_some(Value::Object(metadata));
-            let warning_receipt = child.repo_pool_binding.as_ref()
-                .filter(|binding| binding.baseline.as_ref().is_some_and(|baseline| baseline.warn_agent))
-                .and_then(|binding| Some((binding.repo_key_id.clone(), binding.slot_id.clone(), repo_pool::LeaseRequest {
-                    session_key: child.resume_session_key.clone()?,
-                    instance_id: child.instance_id.clone()?,
-                    run_id: child.run_id.clone()?,
-                    execution_key: child.execution_key.clone()?,
-                })));
+            let warning_receipt = child
+                .repo_pool_binding
+                .as_ref()
+                .filter(|b| b.baseline.as_ref().is_some_and(|bl| bl.warn_agent))
+                .and_then(|b| {
+                    Some((
+                        b.repo_key_id.clone(),
+                        b.slot_id.clone(),
+                        repo_pool::LeaseRequest {
+                            session_key: child.resume_session_key.clone()?,
+                            instance_id: child.instance_id.clone()?,
+                            run_id: child.run_id.clone()?,
+                            execution_key: child.execution_key.clone()?,
+                        },
+                    ))
+                });
             if let Err(error) = register_daemon_child(run_registry, child, identity_id, None).await
             {
                 return DaemonSpawnResultParts {
@@ -1152,12 +1187,6 @@ async fn record_daemon_spawn_result(
                     spawned_at: Some(spawned_at),
                     pid: None,
                     error: Some(error.to_string()),
-                    // A failed acknowledgement does not prove that the child
-                    // tree or its lease was rolled back. Preserve exact pool
-                    // authority so Authority can later issue a typed abandon rather
-                    // than losing the only durable route to a live/retained
-                    // slot. An exact completed-return receipt makes the same
-                    // authority safely idempotent when rollback did finish.
                     metadata,
                 };
             }
@@ -1171,7 +1200,8 @@ async fn record_daemon_spawn_result(
                         &slot_id,
                     )?;
                     repo_pool::acknowledge_baseline_warning_at(&layout, &request).await
-                }.await;
+                }
+                .await;
                 if let Err(error) = receipt {
                     eprintln!("repo pool: warning receipt unavailable ({error})");
                 }
@@ -1186,21 +1216,10 @@ async fn record_daemon_spawn_result(
                     pid
                 );
             }
-            // The child monitor reports the new Run's progress as it changes;
-            // a spawn no longer resends every Run on this machine.
             if run_worktree::gc_sweep_enabled() {
-                // Opportunistic LRU sweep of ended-run worktrees; live runs
-                // (any cwd in the registry) are protected. Runs detached so
-                // it never delays the spawn ack.
-                let live_cwds: HashSet<PathBuf> = run_registry
-                    .lock()
-                    .await
-                    .values()
-                    .filter_map(|child| child.cwd.clone())
-                    .collect();
+                let live_cwds = live_registry_cwds(run_registry).await;
                 config::spawn_daemon_task(async move {
-                    let outcome = run_worktree::gc_run_worktrees(live_cwds).await;
-                    run_worktree::log_gc_outcome(&outcome);
+                    run_worktree::log_gc_outcome(&run_worktree::gc_run_worktrees(live_cwds).await);
                 });
             }
             DaemonSpawnResultParts {
@@ -1213,48 +1232,40 @@ async fn record_daemon_spawn_result(
         }
         Err(err) => {
             if let Some(log) = log {
-                eprintln!(
-                    "{} failed to spawn {} in {}: {err}",
-                    "⚠".yellow().bold(),
+                daemon_warn!(
+                    "failed to spawn {} in {}: {err}",
                     log.runtime,
                     log.workspace_name
                 );
             }
-            daemon_spawn_failure_parts(err.to_string(), failure_repo_pool_binding)
+            DaemonSpawnResultParts {
+                ok: false,
+                spawned_at: None,
+                pid: None,
+                error: Some(err.to_string()),
+                metadata: daemon_repo_pool_spawn_metadata(failure_repo_pool_binding),
+            }
         }
-    }
-}
-
-fn daemon_spawn_failure_parts(
-    error: String,
-    failure_repo_pool_binding: Option<&DaemonRepoPoolBinding>,
-) -> DaemonSpawnResultParts {
-    DaemonSpawnResultParts {
-        ok: false,
-        spawned_at: None,
-        pid: None,
-        error: Some(error),
-        metadata: daemon_repo_pool_spawn_metadata(failure_repo_pool_binding),
     }
 }
 
 fn daemon_spawn_needs_remote_login(err: &CliError) -> bool {
     let message = err.to_string().to_ascii_lowercase();
-    message.contains("invalid or expired auth token")
-        || message.contains("session expired")
-        || message.contains("not logged in")
-        || message.contains("saved session cannot be refreshed")
+    [
+        "invalid or expired auth token",
+        "session expired",
+        "not logged in",
+        "saved session cannot be refreshed",
+    ]
+    .iter()
+    .any(|needle| message.contains(needle))
 }
 
 async fn recover_daemon_session_from_channel_login(
     hub_url: &str,
     session_state: Option<DaemonSessionState>,
     relay: SharedMachineDaemonConnection,
-    request_id: &str,
-    run_id: Option<&str>,
-    channel_id: &str,
-    agent_name: &str,
-    identity_id: Option<&str>,
+    intent: &DaemonSpawnRequest,
 ) -> error::Result<String> {
     let session_state = session_state.ok_or_else(|| {
         CliError::Auth(
@@ -1262,23 +1273,18 @@ async fn recover_daemon_session_from_channel_login(
                 .into(),
         )
     })?;
-    let expected_user = {
-        let guard = session_state.read().await;
-        guard.session.user.clone()
-    };
+    let expected_user = session_state.read().await.session.user.clone();
     let device_login = auth::start_device_login(hub_url).await?;
-
-    send_daemon_spawn_auth_required(
-        &relay,
-        request_id,
-        run_id,
-        channel_id,
-        agent_name,
-        identity_id,
-        &device_login,
-    )
-    .await?;
-
+    relay.send_report(MachineDaemonReport::MachineSpawnAuthRequired {
+        request_id: intent.request_id.clone(),
+        run_id: intent.run_id.clone(),
+        channel_id: intent.channel_id.clone(),
+        agent_name: intent.agent_name.clone(),
+        identity_id: intent.identity_id.clone(),
+        verification_uri_complete: device_login.verification_uri_complete.clone(),
+        user_code: device_login.user_code.clone(),
+        expires_in: device_login.expires_in,
+    })?;
     let response = auth::poll_device_login(hub_url, &device_login).await?;
     if response.user.id != expected_user.id {
         return Err(CliError::Auth(format!(
@@ -1286,7 +1292,6 @@ async fn recover_daemon_session_from_channel_login(
             response.user.email, expected_user.email, expected_user.email
         )));
     }
-
     let previous_machine_credential = relay.machine_credential()?;
     config::save_session(
         response.token,
@@ -1301,28 +1306,6 @@ async fn recover_daemon_session_from_channel_login(
     relay
         .wait_for_machine_credential_change(&previous_machine_credential)
         .await
-}
-
-async fn send_daemon_spawn_auth_required(
-    relay: &SharedMachineDaemonConnection,
-    request_id: &str,
-    run_id: Option<&str>,
-    channel_id: &str,
-    agent_name: &str,
-    identity_id: Option<&str>,
-    device_login: &auth::DeviceLoginStartResponse,
-) -> error::Result<()> {
-    let relay = relay.clone();
-    relay.send_report(MachineDaemonReport::MachineSpawnAuthRequired {
-        request_id: request_id.to_string(),
-        run_id: run_id.map(str::to_string),
-        channel_id: channel_id.to_string(),
-        agent_name: agent_name.to_string(),
-        identity_id: identity_id.map(str::to_string),
-        verification_uri_complete: device_login.verification_uri_complete.clone(),
-        user_code: device_login.user_code.clone(),
-        expires_in: device_login.expires_in,
-    })
 }
 
 async fn poll_daemon_control(
@@ -1345,17 +1328,17 @@ async fn poll_daemon_control(
     )
     .await
     .map_err(|_| {
-        CliError::Launch(format!(
+        launch_err!(
             "daemon control request timed out after {}ms",
             DAEMON_CONTROL_REQUEST_TIMEOUT_MS
-        ))
+        )
     })??;
     if response.commands.len() > DAEMON_CONTROL_FALLBACK_BATCH_MAX_COMMANDS {
-        return Err(CliError::Launch(format!(
+        return Err(launch_err!(
             "daemon control returned {} commands; maximum is {}",
             response.commands.len(),
             DAEMON_CONTROL_FALLBACK_BATCH_MAX_COMMANDS,
-        )));
+        ));
     }
     Ok(response.commands)
 }
@@ -1373,16 +1356,18 @@ async fn renew_daemon_command_lease(
     {
         Ok(_) => return Ok(()),
         Err(error) if command_lease_renewal_falls_back_to_http(&error) => {
-            eprintln!(
-                "{} command lease renewal falling back to HTTP: {error}",
-                "⚠".yellow().bold(),
-            );
+            daemon_warn!("command lease renewal falling back to HTTP: {error}",);
         }
         Err(error) => {
             return Err(DaemonCommandLeaseRenewalError::FenceLost(error.to_string()));
         }
     }
     renew_daemon_command_lease_http(hub_url, token, request_id, relay_lease).await
+}
+
+fn lease_response_confirmed(payload: &Value) -> bool {
+    payload.get("ok").and_then(Value::as_bool) == Some(true)
+        && payload.get("leaseUntil").and_then(Value::as_str).is_some()
 }
 
 async fn renew_daemon_command_lease_http(
@@ -1394,17 +1379,16 @@ async fn renew_daemon_command_lease_http(
     let url = with_route(hub_url, HubRoutes::DAEMON_COMMAND_LEASE_RENEW);
     let client = http::client()
         .map_err(|error| DaemonCommandLeaseRenewalError::FenceLost(error.to_string()))?;
-    let request = client
-        .post(&url)
-        .bearer_auth(token)
-        .json(&serde_json::json!({
-            "requestId": request_id,
-            "relayLease": relay_lease,
-        }));
-    let request = request.send();
     let response = tokio::time::timeout(
         Duration::from_secs(DAEMON_COMMAND_LEASE_RENEW_REQUEST_TIMEOUT_SECS),
-        request,
+        client
+            .post(&url)
+            .bearer_auth(token)
+            .json(&serde_json::json!({
+                "requestId": request_id,
+                "relayLease": relay_lease,
+            }))
+            .send(),
     )
     .await
     .map_err(|_| {
@@ -1418,25 +1402,18 @@ async fn renew_daemon_command_lease_http(
     let body = response.text().await.unwrap_or_default();
     if !status.is_success() {
         let message = extract_hub_http_error_message(status, &body);
-        if status == reqwest::StatusCode::UPGRADE_REQUIRED {
-            return Err(DaemonCommandLeaseRenewalError::FenceLost(message));
-        }
-        if status.is_server_error()
-            || status == reqwest::StatusCode::REQUEST_TIMEOUT
-            || status == reqwest::StatusCode::TOO_MANY_REQUESTS
-        {
-            return Err(DaemonCommandLeaseRenewalError::Transient(message));
-        }
-        return Err(DaemonCommandLeaseRenewalError::FenceLost(message));
+        return Err(if control_result_status_is_retryable(status) {
+            DaemonCommandLeaseRenewalError::Transient(message)
+        } else {
+            DaemonCommandLeaseRenewalError::FenceLost(message)
+        });
     }
-    let payload = serde_json::from_str::<serde_json::Value>(&body).map_err(|error| {
+    let payload = serde_json::from_str::<Value>(&body).map_err(|error| {
         DaemonCommandLeaseRenewalError::FenceLost(format!(
             "Hub returned an invalid command lease renewal response: {error}",
         ))
     })?;
-    if payload.get("ok").and_then(Value::as_bool) != Some(true)
-        || payload.get("leaseUntil").and_then(Value::as_str).is_none()
-    {
+    if !lease_response_confirmed(&payload) {
         return Err(DaemonCommandLeaseRenewalError::FenceLost(
             "Hub did not confirm the renewed command lease".into(),
         ));
@@ -1461,9 +1438,7 @@ async fn admit_daemon_command_http(
         ),
     )
     .await?;
-    if response.get("ok").and_then(Value::as_bool) != Some(true)
-        || response.get("leaseUntil").and_then(Value::as_str).is_none()
-    {
+    if !lease_response_confirmed(&response) {
         return Err(CliError::RelayTransient(
             "Hub did not acknowledge HTTP Machine Command admission".into(),
         ));
@@ -1471,14 +1446,8 @@ async fn admit_daemon_command_http(
     Ok(())
 }
 
-/// Admit a pushed command on the control socket, falling back to the HTTP
-/// lease route when that socket cannot complete the round trip.
-///
-/// The polled path already admits these commands over HTTP; the push path had
-/// no second chance, so one stalled socket round trip dropped the command with
-/// no process, no report and no retry. Commands that carry no Launch row --
-/// a reborn spawn, its predecessor stop, handoff, management -- are exactly the
-/// ones that cannot use the combined preflight, so they were the ones lost.
+/// Admit a pushed command on the control socket, falling back to HTTP when
+/// the socket round trip cannot complete.
 async fn admit_pushed_daemon_command(
     hub_url: &str,
     relay: &SharedMachineDaemonConnection,
@@ -1490,10 +1459,7 @@ async fn admit_pushed_daemon_command(
         DaemonAdmissionOutcome::FallBackToHttp(error) => error,
         DaemonAdmissionOutcome::Failed(error) => return Err(error),
     };
-    eprintln!(
-        "{} command admission falling back to HTTP: {socket_error}",
-        "⚠".yellow().bold(),
-    );
+    daemon_warn!("command admission falling back to HTTP: {socket_error}");
     let credential = relay.machine_credential()?;
     admit_daemon_command_http(hub_url, &credential, command).await
 }
@@ -1679,7 +1645,12 @@ fn daemon_command_http_admission_payload(report: MachineDaemonReport) -> error::
 fn extract_hub_http_error_message(status: reqwest::StatusCode, body: &str) -> String {
     serde_json::from_str::<Value>(body)
         .ok()
-        .and_then(|value| value.get("error").and_then(Value::as_str).map(str::to_string))
+        .and_then(|value| {
+            value
+                .get("error")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
         .unwrap_or_else(|| format!("Hub returned HTTP {status}"))
 }
 
@@ -1757,9 +1728,8 @@ async fn report_daemon_control_result_http(
         let Some(delay) = control_result_retry_delay(retry) else {
             return Err(error);
         };
-        eprintln!(
-            "{} daemon HTTP completion {detail}; retrying in {}ms",
-            "⚠".yellow().bold(),
+        daemon_warn!(
+            "daemon HTTP completion {detail}; retrying in {}ms",
             delay.as_millis(),
         );
         tokio::time::sleep(delay).await;
@@ -1831,9 +1801,7 @@ async fn daemon_run_existing_spawn(
 }
 
 fn daemon_spawn_claim_key(run_id: Option<&str>, execution_key: Option<&str>) -> Option<String> {
-    run_id
-        .map(|value| daemon_run_key("run", value))
-        .or_else(|| execution_key.map(|value| daemon_run_key("execution", value)))
+    daemon_run_key_for(run_id, execution_key, None)
 }
 
 async fn claim_daemon_spawn(
@@ -1911,13 +1879,7 @@ fn daemon_spawn_result_message(
 
 use xmatrix_cli_core::instant::now_utc_rfc3339_or_epoch as daemon_event_at_rfc3339;
 
-/// A Claude reborn resumes its session only in the directory that session was
-/// recorded in. The stream session enforces that before `--resume`, but only
-/// after the wrapper registered, joined and accepted a turn -- so a diverged
-/// cwd surfaced as three refused turns and a 30s response timeout. Ask the
-/// same question here, before any process starts, and fail the spawn with the
-/// refusal itself. The check is never looser than the runtime guard: a cwd is
-/// accepted if either its literal or its resolved spelling owns the session.
+/// Verify a Claude reborn's cwd owns its saved session before starting a wrapper.
 fn daemon_claude_reborn_cwd_preflight(
     intent: &DaemonSpawnRequest,
     cwd: &Path,
@@ -1934,23 +1896,16 @@ fn daemon_claude_reborn_cwd_preflight(
     else {
         return Ok(());
     };
-    let resolved_accepts = std::fs::canonicalize(cwd).is_ok_and(|resolved| {
+    if std::fs::canonicalize(cwd).is_ok_and(|resolved| {
         crate::runtime_claude_turn::claude_reborn_resume_refusal(&session_id, &resolved).is_none()
-    });
-    if resolved_accepts {
+    }) {
         return Ok(());
     }
     Err(CliError::Launch(refusal))
 }
 
-/// A repo reborn that arrives without Hub-issued pool authority is still the
-/// same harness session. When this machine retained a pool slot for that
-/// session, the slot is the only directory the session can resume in, so the
-/// reborn leases it back through the ordinary pooled-reborn checks (exact
-/// Instance, repo identity, ownership) instead of cutting a fresh run-* tree
-/// the harness would refuse. A session this machine never pooled keeps the
-/// historical path; a pooled session whose slot cannot be reborn fails here,
-/// before any process starts.
+/// Adopt a locally retained repo-pool slot when a repo reborn arrives without
+/// Hub-issued pool authority, so the harness resumes in its original directory.
 async fn adopt_retained_repo_pool_authority(
     intent: &DaemonSpawnRequest,
 ) -> error::Result<Option<DaemonSpawnRequest>> {
@@ -1968,7 +1923,7 @@ async fn adopt_retained_repo_pool_authority(
         intent
             .resume_session_key
             .as_deref()
-            .filter(|key| !key.trim().is_empty()),
+            .filter(|k| !k.trim().is_empty()),
     ) else {
         return Ok(None);
     };
@@ -1977,18 +1932,16 @@ async fn adopt_retained_repo_pool_authority(
     };
     let repo_key = repo_pool::repo_key_id(&canonical);
     let pools_root = repo_pool::default_repo_pools_root()
-        .map_err(|error| CliError::Launch(format!("repo pool root unavailable ({error})")))?;
-    let retained =
+        .map_err(|e| launch_err!("repo pool root unavailable ({e})"))?;
+    let Some(retained) =
         repo_pool::retained_binding_for_unissued_reborn_at(&pools_root, &repo_key, session_key)
             .await
-            .map_err(|error| {
-                CliError::Launch(format!(
-                    "Refusing to reborn: this Instance's retained repo worktree cannot be resumed \
-                     ({error}). Its session only resumes in that directory; start a new Instance \
-                     instead."
-                ))
-            })?;
-    let Some(retained) = retained else {
+            .map_err(|e| {
+                launch_err!(
+                    "Refusing to reborn: this Instance's retained repo worktree cannot be resumed ({e}). Its session only resumes in that directory; start a new Instance instead."
+                )
+            })?
+    else {
         return Ok(None);
     };
     let mut adopted = intent.clone();
@@ -1998,13 +1951,6 @@ async fn adopt_retained_repo_pool_authority(
     Ok(Some(adopted))
 }
 
-// One repository, one pool. Run lifecycle is not part of this decision: a
-// Run takes a lease and retains its workspace on exit. Explicit abandon uses
-// the ordinary snapshot-preserving return path.
-
-/// Whether the spawn carries an exact retained repo-pool slot. Only a reborn
-/// (which resumes the slot) and a same-machine handoff (which transfers it to
-/// a new Instance) may name one; anything else must lease a fresh slot.
 fn daemon_repo_pool_authority(intent: &DaemonSpawnRequest) -> error::Result<bool> {
     let field_count = [
         intent.repo_identity.as_ref(),
@@ -2031,15 +1977,6 @@ fn daemon_repo_pool_authority(intent: &DaemonSpawnRequest) -> error::Result<bool
         ));
     }
     Ok(has_authority)
-}
-
-fn daemon_repo_pool_spawn_eligible(
-    run_worktree: bool,
-    has_remote_repo: bool,
-    resume: bool,
-    has_resume_pool_authority: bool,
-) -> bool {
-    run_worktree && has_remote_repo && (!resume || has_resume_pool_authority)
 }
 
 fn daemon_isolated_runtime_args(
@@ -2168,7 +2105,9 @@ fn apply_spawn_access(
     let name_ok = |name: &str| {
         !name.is_empty()
             && name.len() <= 128
-            && name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+            && name
+                .chars()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
             && !name.starts_with("XMATRIX_")
             && !name.starts_with("LD_")
             && !name.starts_with("DYLD_")
@@ -2184,7 +2123,10 @@ fn apply_spawn_access(
         ));
     }
     env.extend(access.env.clone());
-    env.insert("XMATRIX_AGENT_ACCESS".into(), serde_json::to_string(access)?);
+    env.insert(
+        "XMATRIX_AGENT_ACCESS".into(),
+        serde_json::to_string(access)?,
+    );
     Ok(env)
 }
 
@@ -2357,36 +2299,27 @@ fn clear_spawn_inherited_env(command: &mut std::process::Command) {
     }
 }
 
-/// Bake Claude's startup model and effort into the command env BEFORE
-/// `StandbyShape::of(&command)` so standby reservation, passive refill, and
-/// live claiming all distinguish Claude slots by their actual model/effort.
 fn apply_standby_claude_model_effort_env(
     command: &mut std::process::Command,
     model: Option<&str>,
     effort: Option<&str>,
 ) {
-    let is_claude_print = command
+    if !command
         .get_envs()
-        .any(|(k, v)| k == std::ffi::OsStr::new("XMATRIX_CLAUDE_PRINT") && v.is_some());
-    if !is_claude_print {
+        .any(|(k, v)| k == std::ffi::OsStr::new("XMATRIX_CLAUDE_PRINT") && v.is_some())
+    {
         return;
     }
-    match model.map(str::trim).filter(|v| !v.is_empty()) {
-        Some(value) => {
-            command.env("XMATRIX_STANDBY_CLAUDE_MODEL", value);
-        }
-        None => {
-            command.env_remove("XMATRIX_STANDBY_CLAUDE_MODEL");
-        }
-    }
-    match effort.map(str::trim).filter(|v| !v.is_empty()) {
-        Some(value) => {
-            command.env("XMATRIX_STANDBY_CLAUDE_EFFORT", value);
-        }
-        None => {
-            command.env_remove("XMATRIX_STANDBY_CLAUDE_EFFORT");
-        }
-    }
+    set_or_remove_env(
+        command,
+        "XMATRIX_STANDBY_CLAUDE_MODEL",
+        model.map(str::trim).filter(|v| !v.is_empty()),
+    );
+    set_or_remove_env(
+        command,
+        "XMATRIX_STANDBY_CLAUDE_EFFORT",
+        effort.map(str::trim).filter(|v| !v.is_empty()),
+    );
 }
 
 fn apply_spawn_local_and_backend_env(
@@ -2440,6 +2373,16 @@ fn apply_spawn_local_and_backend_env(
     Ok(())
 }
 
+struct ProvisionalSidecarGuard(Option<PersistedDaemonRun>);
+
+impl Drop for ProvisionalSidecarGuard {
+    fn drop(&mut self) {
+        if let Some(sidecar) = self.0.take() {
+            let _ = remove_daemon_run_sidecar(&sidecar);
+        }
+    }
+}
+
 async fn spawn_headless_agent(
     spawn: HeadlessAgentSpawn<'_>,
 ) -> error::Result<SpawnedHeadlessAgent> {
@@ -2471,38 +2414,20 @@ async fn spawn_headless_agent(
     let instance_id = intent.instance_id.as_deref();
     let resume_session_key = intent.resume_session_key.as_deref();
     let source_message_id = intent.source_message_id();
-    // Registry-defined update controls apply only to this preset's xMatrix launches.
-    let auto_update = runtime_daemon_harness_policy::spawn_auto_update_overrides(
-        agent_preset_id,
-        agent_backend,
-        &daemon_isolated_runtime_args(runtime, &intent.runtime_args)?,
-        &intent.agent_acp_args,
-    );
-    let runtime_args = auto_update.runtime_args;
-    let mut local_env = apply_authoritative_agent_execution_env(
-        apply_spawn_connected_apps(
-            apply_spawn_space_rules(
-                apply_spawn_working_mode(
-                    apply_spawn_initial_prompt(BTreeMap::new(), intent.role_initial_prompt.as_deref()),
-                    intent.working_mode.as_deref(),
-                )?,
-                intent.space_rules_page_id.as_deref(),
-            )?,
-            &intent.connected_apps,
-        )?,
+    let prepared = prepare_base_agent_env(&BaseAgentCommandSpec {
+        runtime,
+        runtime_args: &intent.runtime_args,
         agent_backend,
         agent_preset_id,
-        &auto_update.acp_args,
-    )?;
-    local_env = apply_spawn_bootstrap_prompts(local_env, intent.bootstrap_prompts.as_ref())?;
-    local_env.extend(auto_update.env);
-    if let Some(access) = intent.access.as_ref() {
-        local_env = apply_spawn_access(local_env, access)?;
-    }
-    local_env.insert(
-        "XMATRIX_AGENT_REGISTRATION".into(),
-        serde_json::to_string(&registration.key)?,
-    );
+        agent_acp_args: &intent.agent_acp_args,
+        access: intent.access.as_ref(),
+        role_initial_prompt: intent.role_initial_prompt.as_deref(),
+        bootstrap_prompts: intent.bootstrap_prompts.as_ref(),
+        working_mode: intent.working_mode.as_deref(),
+        space_rules_page_id: intent.space_rules_page_id.as_deref(),
+        connected_apps: &intent.connected_apps,
+        registration_key: &registration.key,
+    })?;
     let request_grant = request_broker.as_ref().map(|broker| {
         broker.issue_agent_grant(DaemonRequestAgentContext {
             agent_id: identity_id.map(str::to_string),
@@ -2519,20 +2444,14 @@ async fn spawn_headless_agent(
     if let Err(error) = harness_launcher_preflight(
         agent_preset_id,
         runtime,
-        local_env.get("PATH").map(String::as_str),
+        prepared.local_env.get("PATH").map(String::as_str),
     ) {
-        // Hub still believes this harness is installed here: tell it now, so
-        // the next summon is refused by name instead of failing again.
         let relay = daemon_relay.clone();
         tokio::spawn(async move {
             crate::runtime_daemon_harness_inventory::report_inventory(&relay).await;
         });
         return Err(error);
     }
-    // An external Unix update may atomically replace the installed CLI while
-    // an older daemon still owns work. Linux keeps that running image
-    // executable through /proc/self/exe even when current_exe points at the
-    // now-unlinked inode, so launches remain exact and never search PATH.
     let exe = headless_wrapper_executable()?;
     let attachment_file = write_initial_message_attachments_file(intent.attachments())?;
     let mut inline_launch_context_file = if intent.resume {
@@ -2541,14 +2460,9 @@ async fn spawn_headless_agent(
         write_inline_launch_context_file(intent.inline_launch_context.as_deref())
     };
     let run_files = prepare_daemon_run_files(run_id, execution_key, agent_name);
-    if repo_pool_binding.is_some() && (repo_pool_spawn_claim.is_none() || run_files.is_none()) {
-        return Err(CliError::Launch(
-            "repo pool spawn requires durable pre-spawn authority and sidecar".into(),
-        ));
-    }
-    let mut provisional_sidecar =
+    let provisional_sidecar_val =
         match (repo_pool_binding, repo_pool_spawn_claim, run_files.as_ref()) {
-            (Some(binding), Some(_claim), Some(files)) => Some(PersistedDaemonRun {
+            (Some(binding), Some(_), Some(files)) => Some(PersistedDaemonRun {
                 handoff: None,
                 pid: 0,
                 cwd: Some(PathBuf::from(&workspace.canonical_cwd)),
@@ -2560,37 +2474,38 @@ async fn spawn_headless_agent(
                 agent_id: identity_id.map(str::to_string),
                 agent_name: Some(agent_name.to_string()),
                 agent_preset_id: agent_preset_id.map(str::to_string),
-                // Only the one-way key goes to disk, as every later
-                // registry write does; the raw capability stays in the child.
-                auth_capability: auth_grant
-                    .as_ref()
-                    .map(|grant| grant.capability_key.clone()),
-                request_capability: request_grant
-                    .as_ref()
-                    .map(|grant| grant.capability_key.clone()),
-                request_context: request_grant.as_ref().map(|grant| grant.context.clone()),
+                auth_capability: auth_grant.as_ref().map(|g| g.capability_key.clone()),
+                request_capability: request_grant.as_ref().map(|g| g.capability_key.clone()),
+                request_context: request_grant.as_ref().map(|g| g.context.clone()),
                 status_file_path: Some(files.status_file_path.clone()),
                 stdout_log_path: Some(files.stdout_log_path.clone()),
                 stderr_log_path: Some(files.stderr_log_path.clone()),
                 updated_at: config::unix_now_secs().to_string(),
             }),
             (None, None, _) => None,
+            (Some(_), _, _) => {
+                return Err(CliError::Launch(
+                    "repo pool spawn requires durable pre-spawn authority and sidecar".into(),
+                ));
+            }
             _ => {
                 return Err(CliError::Launch(
                     "repo pool spawn claim and binding must be complete".into(),
                 ));
             }
         };
-    let mut command = std::process::Command::new(&exe);
-    clear_spawn_inherited_env(&mut command);
+    let mut command = build_base_agent_command(
+        &exe,
+        hub_url,
+        runtime,
+        agent_name,
+        &registration.key.owner_user_id,
+        &prepared,
+        intent.requested_model.as_deref(),
+        intent.requested_effort.as_deref(),
+    )?;
     command
-        .arg(runtime)
-        .args(&runtime_args)
         .current_dir(&workspace.canonical_cwd)
-        .env("XMATRIX_HUB_URL", hub_url)
-        .env("XMATRIX_HEADLESS", "1")
-        .env("XMATRIX_AGENT_NAME_OVERRIDE", agent_name)
-        .env("XMATRIX_AGENT_NAME", agent_name)
         .env("XMATRIX_AUTO_JOIN_CHANNEL_ID", &intent.channel_id)
         .env("XMATRIX_INITIAL_MESSAGE", prompt)
         .env(
@@ -2598,7 +2513,6 @@ async fn spawn_headless_agent(
             source_message_id.unwrap_or_default(),
         )
         .env("XMATRIX_SPAWN_CWD", &workspace.canonical_cwd)
-        .env("XMATRIX_SPAWN_RUNTIME", runtime)
         .stdin(std::process::Stdio::null())
         .stdout(daemon_run_log_stdio(
             run_files
@@ -2614,8 +2528,14 @@ async fn spawn_headless_agent(
         apply_daemon_run_files_env(&mut command, files);
     }
     for (key, path) in [
-        ("XMATRIX_INITIAL_MESSAGE_ATTACHMENTS_FILE", attachment_file.as_deref()),
-        ("XMATRIX_INITIAL_LAUNCH_CONTEXT_FILE", inline_launch_context_file.path()),
+        (
+            "XMATRIX_INITIAL_MESSAGE_ATTACHMENTS_FILE",
+            attachment_file.as_deref(),
+        ),
+        (
+            "XMATRIX_INITIAL_LAUNCH_CONTEXT_FILE",
+            inline_launch_context_file.path(),
+        ),
     ] {
         if let Some(path) = path {
             command.env(key, path);
@@ -2626,9 +2546,15 @@ async fn spawn_headless_agent(
         ("XMATRIX_AGENT_ID", identity_id),
         ("XMATRIX_AGENT_INSTANCE_ID", instance_id),
         ("XMATRIX_RESUME_REQUESTED", intent.resume.then_some("1")),
-        ("XMATRIX_RESUME_INSTANCE_ID", intent.resume_instance_id.as_deref()),
+        (
+            "XMATRIX_RESUME_INSTANCE_ID",
+            intent.resume_instance_id.as_deref(),
+        ),
         ("XMATRIX_RESUME_SESSION_KEY", resume_session_key),
-        (xmatrix_cli_core::bootstrap::CHECKOUT_REPO_ENV, intent.checkout_repo.as_deref()),
+        (
+            xmatrix_cli_core::bootstrap::CHECKOUT_REPO_ENV,
+            intent.checkout_repo.as_deref(),
+        ),
         ("XMATRIX_RUN_ID", run_id),
         ("XMATRIX_LAUNCHER_ID", intent.launcher_id.as_deref()),
         ("XMATRIX_MATERIALIZER_ID", intent.materializer_id.as_deref()),
@@ -2638,9 +2564,6 @@ async fn spawn_headless_agent(
             command.env(key, value);
         }
     }
-    // A cross-machine handoff carries the predecessor's conversation and any
-    // P2P E2EE workspace package; the same-machine path still points at its
-    // session files.
     let handoff_dir = if intent.handoff_context.is_some()
         || received_handoff_package.is_some()
         || handoff_package_error.is_some()
@@ -2688,126 +2611,80 @@ async fn spawn_headless_agent(
         }
     }
     apply_spawn_workspace_env(&mut command, routing_workspace, run_worktree_env);
-    apply_spawn_local_and_backend_env(
+    apply_broker_binding_env(
         &mut command,
-        runtime,
-        &runtime_args,
-        &auto_update.remove_env,
-        &local_env,
-        &registration.key.owner_user_id,
-        &exe,
-    )?;
-    apply_standby_claude_model_effort_env(
-        &mut command,
-        intent.requested_model.as_deref(),
-        intent.requested_effort.as_deref(),
+        DAEMON_AUTH_URL_ENV,
+        DAEMON_AUTH_CAPABILITY_ENV,
+        auth_grant.as_ref().map(|g| g.url.as_str()),
+        auth_grant.as_ref().map(|g| g.capability.as_str()),
     );
-    if let Some(grant) = auth_grant.as_ref() {
-        command
-            .env(DAEMON_AUTH_URL_ENV, &grant.url)
-            .env(DAEMON_AUTH_CAPABILITY_ENV, &grant.capability);
-    } else {
-        command.env_remove(DAEMON_AUTH_URL_ENV);
-        command.env_remove(DAEMON_AUTH_CAPABILITY_ENV);
-    }
-    // A Git credential capability only exists once we know which repository this
-    // run is for, and only for repositories a connector can actually speak for.
-    // Runs without one keep whatever Git already did on this host.
-    match git_credential_grant_for_spawn(
+    let git_cap = git_credential_grant_for_spawn(
         auth_grant.as_ref(),
         repo_pool_binding,
         &intent.channel_id,
         run_id,
         execution_key,
-    ) {
-        Some(capability) => {
-            command.env(git_credential::GIT_CREDENTIAL_CAPABILITY_ENV, capability);
-        }
-        None => {
-            command.env_remove(git_credential::GIT_CREDENTIAL_CAPABILITY_ENV);
-        }
-    }
-    if let (Some(broker), Some(grant)) = (request_broker.as_ref(), request_grant.as_ref()) {
-        command
-            .env(DAEMON_REQUEST_URL_ENV, &broker.url)
-            .env(DAEMON_REQUEST_CAPABILITY_ENV, &grant.capability);
-    } else {
-        command.env_remove(DAEMON_REQUEST_URL_ENV);
-        command.env_remove(DAEMON_REQUEST_CAPABILITY_ENV);
-    }
+    );
+    set_or_remove_env(
+        &mut command,
+        git_credential::GIT_CREDENTIAL_CAPABILITY_ENV,
+        git_cap.as_deref(),
+    );
+    let req_binding = request_broker.as_ref().zip(request_grant.as_ref());
+    apply_broker_binding_env(
+        &mut command,
+        DAEMON_REQUEST_URL_ENV,
+        DAEMON_REQUEST_CAPABILITY_ENV,
+        req_binding.map(|(b, _)| b.url.as_str()),
+        req_binding.map(|(_, g)| g.capability.as_str()),
+    );
 
-    if let Some(sidecar) = provisional_sidecar.as_ref()
+    if let Some(sidecar) = provisional_sidecar_val.as_ref()
         && !persist_daemon_run_sidecar(sidecar)
     {
         return Err(CliError::Launch(
             "failed to persist repo pool pre-spawn sidecar".into(),
         ));
     }
-    // This is the final online-authority fence before any local pool claim or
-    // provider side effect. A reconnect or competing daemon has already
-    // changed the shared epoch and must make this task fail closed.
+    let mut provisional_sidecar = ProvisionalSidecarGuard(provisional_sidecar_val);
     if !daemon_relay.owns_connection_epoch(daemon_epoch) {
-        if let Some(sidecar) = provisional_sidecar.as_ref() {
-            let _ = remove_daemon_run_sidecar(sidecar);
-        }
         return Err(CliError::Launch(
             "daemon connection epoch changed before agent spawn".into(),
         ));
     }
-    if let (Some(binding), Some(claim), Some(sidecar)) = (
-        repo_pool_binding,
-        repo_pool_spawn_claim,
-        provisional_sidecar.as_ref(),
-    ) {
-        let exact_binding = binding.canonical_repo_identity == claim.canonical_repo_identity
-            && binding.repo_key_id == claim.repo_key_id
-            && binding.slot_id == claim.slot_id;
-        if !exact_binding {
-            let _ = remove_daemon_run_sidecar(sidecar);
+    if let (Some(binding), Some(claim)) = (repo_pool_binding, repo_pool_spawn_claim) {
+        if binding.canonical_repo_identity != claim.canonical_repo_identity
+            || binding.repo_key_id != claim.repo_key_id
+            || binding.slot_id != claim.slot_id
+        {
             return Err(CliError::Launch(
                 "repo pool pre-spawn authority mismatch".into(),
             ));
         }
-        let layout = match daemon_repo_pool_layout(binding) {
-            Ok(layout) => layout,
-            Err(error) => {
-                let _ = remove_daemon_run_sidecar(sidecar);
-                return Err(error);
-            }
-        };
-        if let Err(error) = repo_pool::claim_starting_lease_at(
+        let layout = daemon_repo_pool_layout(binding)?;
+        repo_pool::claim_starting_lease_at(
             &layout,
             &claim.authority(),
             &claim.spawn_claim_token,
             Path::new(&workspace.canonical_cwd),
         )
         .await
-        {
-            let _ = remove_daemon_run_sidecar(sidecar);
-            return Err(CliError::Launch(format!(
-                "repo pool daemon claim rejected ({error})"
-            )));
-        }
+        .map_err(|e| launch_err!("repo pool daemon claim rejected ({e})"))?;
     }
-    // Wake metrics measure the first response from this moment.
     command.env(
         runtime_wake_metrics::RUN_SPAWNED_AT_ENV,
         unix_millis_now().to_string(),
     );
-    // A launch starting fresh work in an xMatrix-managed directory may take
-    // a standby slot already waiting with its harness up, instead of
-    // spawning one. The slot's own managed directory becomes the Run's.
     let standby_shape = managed_workspace_key
-        .filter(|_| standby_pool_enabled() && provisional_sidecar.is_none())
+        .filter(|_| standby_pool_enabled() && provisional_sidecar.0.is_none())
         .and_then(|_| StandbyShape::of(&command));
     let claimed = standby_shape
         .as_ref()
         .and_then(|shape| claim_standby_slot(shape, &command, run_files.as_ref()));
     let mut run_cwd = PathBuf::from(&workspace.canonical_cwd);
     if let (Some(claimed), Some(key)) = (claimed.as_ref(), managed_workspace_key) {
-        eprintln!("{} {agent_name} took a standby slot", "✓".green().bold());
+        daemon_ok!("{agent_name} took a standby slot");
         assign_managed_workspace_dir(key, &claimed.cwd);
-        // The directory made for this launch was never used.
         let _ = std::fs::remove_dir(&run_cwd);
         run_cwd = claimed.cwd.clone();
     }
@@ -2816,31 +2693,18 @@ async fn spawn_headless_agent(
         refill_standby_slot_later(shape, claimed.is_some());
     }
     #[cfg(windows)]
-    let (mut run_bootstrap, run_bootstrap_nonce) =
-        match (run_id, execution_key, instance_id, run_files.as_ref(), claimed.is_none()) {
-            (Some(_), Some(_), Some(_), Some(_), true) => {
-                let nonce = uuid::Uuid::new_v4().simple().to_string();
-                let control = xmatrix_windows_continuity::InheritedControlPipe::create().map_err(
-                    |error| {
-                        CliError::Launch(format!("Run bootstrap pipe creation failed: {error}"))
-                    },
-                )?;
-                (Some(control), Some(nonce))
-            }
-            _ => (None, None),
-        };
-    #[cfg(windows)]
-    if let (Some(control), Some(nonce)) = (run_bootstrap.as_ref(), run_bootstrap_nonce.as_ref()) {
-        control
-            .child_handles()
-            .map_err(|error| {
-                CliError::Launch(format!(
-                    "Run bootstrap child handles are unavailable: {error}"
-                ))
-            })?
-            .apply(&mut command);
-        command.env("XMATRIX_RUN_BOOTSTRAP_NONCE", nonce);
-    }
+    let mut run_bootstrap = match (
+        run_id,
+        execution_key,
+        instance_id,
+        run_files.as_ref(),
+        claimed.is_none(),
+    ) {
+        (Some(_), Some(_), Some(_), Some(_), true) => {
+            Some(create_windows_run_bootstrap(&mut command, "Run bootstrap")?)
+        }
+        _ => None,
+    };
     detach_daemon_child_process(&mut command);
     #[cfg(windows)]
     let mut claimed_evidence = None;
@@ -2854,55 +2718,39 @@ async fn spawn_headless_agent(
         }
         None => command.spawn(),
     };
-    let child = match spawned {
-        Ok(child) => child,
-        Err(err) => {
-            if let Some(sidecar) = provisional_sidecar.as_ref() {
-                let _ = remove_daemon_run_sidecar(sidecar);
-            }
-            if let Some(reason) = windows_working_directory_too_long(&err, &workspace.canonical_cwd)
-            {
-                return Err(CliError::Launch(reason));
-            }
-            return Err(CliError::Launch(format!(
-                "Failed to spawn headless agent: {err}"
-            )));
-        }
-    };
+    let child = spawned.map_err(|err| {
+        CliError::Launch(
+            windows_working_directory_too_long(&err, &workspace.canonical_cwd)
+                .unwrap_or_else(|| format!("Failed to spawn headless agent: {err}")),
+        )
+    })?;
     let spawned_at = daemon_event_at_rfc3339();
     inline_launch_context_file.hand_off_to_child();
     #[cfg(windows)]
-    if let Some(control) = run_bootstrap.as_mut() {
+    if let Some((control, _)) = run_bootstrap.as_mut() {
         control.release_child_handles();
     }
-    // Do not bind the wrapper to a daemon-owned kill-on-close Job: automatic
-    // daemon replacement must leave active runs alive. The wrapper owns its own
-    // descendant lifetime guard, while this PID-backed tracker preserves exact
-    // explicit stop/reborn cleanup and is intentionally inert when dropped.
     let mut process_tree = process_tree::track_detached_std_child(&child);
     let pid = child.id();
     #[cfg(windows)]
     let adoption_evidence = match claimed_evidence {
         Some(evidence) => Some(evidence),
         None => match (
-        run_bootstrap.take(),
-        run_bootstrap_nonce.as_deref(),
-        run_id,
-        execution_key,
-        instance_id,
-        run_files.as_ref(),
-    ) {
-        (
-            Some(control),
-            Some(nonce),
-            Some(run_id),
-            Some(execution_key),
-            Some(instance_id),
-            Some(files),
-        ) => {
-            match runtime_windows_run_adoption::authorize_spawned_wrapper(
+            run_bootstrap.take(),
+            run_id,
+            execution_key,
+            instance_id,
+            run_files.as_ref(),
+        ) {
+            (
+                Some((control, nonce)),
+                Some(run_id),
+                Some(execution_key),
+                Some(instance_id),
+                Some(files),
+            ) => match runtime_windows_run_adoption::authorize_spawned_wrapper(
                 control,
-                nonce,
+                &nonce,
                 pid,
                 run_id,
                 execution_key,
@@ -2914,18 +2762,17 @@ async fn spawn_headless_agent(
                     let _ = process_tree.terminate();
                     return Err(error);
                 }
-            }
-        }
-        _ => None,
+            },
+            _ => None,
         },
     };
-    if let Some(sidecar) = provisional_sidecar.as_mut() {
+    if let Some(sidecar) = provisional_sidecar.0.as_mut() {
         sidecar.pid = pid;
         sidecar.updated_at = config::unix_now_secs().to_string();
         if !persist_daemon_run_sidecar(sidecar) {
             let terminated = process_tree.terminate().is_ok();
-            if terminated {
-                let _ = remove_daemon_run_sidecar(sidecar);
+            if !terminated {
+                provisional_sidecar.0 = None;
             }
             return Err(CliError::Launch(if terminated {
                 "failed to persist repo pool child sidecar; spawned process was terminated".into()
@@ -2934,6 +2781,7 @@ async fn spawn_headless_agent(
             }));
         }
     }
+    provisional_sidecar.0 = None;
     Ok(SpawnedHeadlessAgent {
         child,
         process_tree,
@@ -2948,15 +2796,9 @@ async fn spawn_headless_agent(
         agent_preset_id: agent_preset_id.map(str::to_string),
         spawned_at,
         pid,
-        status_file_path: run_files
-            .as_ref()
-            .map(|files| files.status_file_path.clone()),
-        stdout_log_path: run_files
-            .as_ref()
-            .map(|files| files.stdout_log_path.clone()),
-        stderr_log_path: run_files
-            .as_ref()
-            .map(|files| files.stderr_log_path.clone()),
+        status_file_path: run_files.as_ref().map(|f| f.status_file_path.clone()),
+        stdout_log_path: run_files.as_ref().map(|f| f.stdout_log_path.clone()),
+        stderr_log_path: run_files.as_ref().map(|f| f.stderr_log_path.clone()),
         #[cfg(windows)]
         adoption_evidence,
         _auth_grant: auth_grant,
@@ -2974,12 +2816,7 @@ fn worktree_storage_needs_room(pools_root: &Path) -> bool {
 }
 
 async fn reclaim_worktree_storage_for_registry(run_registry: &DaemonRunRegistry) {
-    let live_cwds: HashSet<PathBuf> = run_registry
-        .lock()
-        .await
-        .values()
-        .filter_map(|child| child.cwd.clone())
-        .collect();
+    let live_cwds = live_registry_cwds(run_registry).await;
     let pool_liveness = live_repo_pool_state(run_registry).await;
     run_worktree::log_gc_outcome(
         &run_worktree::reclaim_worktree_storage_if_needed(&live_cwds, &pool_liveness).await,
@@ -3061,7 +2898,10 @@ mod harness_launcher_preflight_tests {
             .to_string();
         assert!(refusal.starts_with(HARNESS_MISSING), "{refusal}");
         assert!(refusal.contains(&preset.display_name), "{refusal}");
-        assert!(refusal.contains(preset.install_hint.as_deref().unwrap()), "{refusal}");
+        assert!(
+            refusal.contains(preset.install_hint.as_deref().unwrap()),
+            "{refusal}"
+        );
         if cfg!(windows) {
             assert!(!refusal.contains("~/.local/bin"), "{refusal}");
             assert!(refusal.contains("PATH"), "{refusal}");
@@ -3083,22 +2923,25 @@ mod harness_launcher_preflight_tests {
 
         // A launcher inventory found by full path starts even off the PATH;
         // the same full path once removed is refused by name.
-        let elsewhere = std::env::temp_dir()
-            .join(format!("xmatrix-preflight-off-path-{}", uuid::Uuid::new_v4()));
+        let elsewhere = std::env::temp_dir().join(format!(
+            "xmatrix-preflight-off-path-{}",
+            uuid::Uuid::new_v4()
+        ));
         std::fs::create_dir_all(&elsewhere).unwrap();
         let full = elsewhere.join(format!("{}{suffix}", preset.runtime));
         std::fs::write(&full, b"fixture").unwrap();
-        let empty = std::env::temp_dir()
-            .join(format!("xmatrix-preflight-empty-{}", uuid::Uuid::new_v4()));
+        let empty =
+            std::env::temp_dir().join(format!("xmatrix-preflight-empty-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&empty).unwrap();
         let empty_profile = empty.to_string_lossy().into_owned();
         let full_runtime = full.to_string_lossy().into_owned();
         harness_launcher_preflight(Some(&preset.id), &full_runtime, Some(&empty_profile))
             .expect("full launcher path off the Run's PATH");
         std::fs::remove_file(&full).unwrap();
-        let gone = harness_launcher_preflight(Some(&preset.id), &full_runtime, Some(&empty_profile))
-            .expect_err("removed launcher")
-            .to_string();
+        let gone =
+            harness_launcher_preflight(Some(&preset.id), &full_runtime, Some(&empty_profile))
+                .expect_err("removed launcher")
+                .to_string();
         assert!(gone.starts_with(HARNESS_MISSING), "{gone}");
         std::fs::remove_dir_all(elsewhere).unwrap();
         std::fs::remove_dir_all(empty).unwrap();
@@ -3134,13 +2977,15 @@ mod harness_launcher_preflight_tests {
         assert!(win_codex.starts_with(HARNESS_MISSING), "{win_codex}");
         assert!(!win_codex.contains("~/.local/bin"), "{win_codex}");
         assert!(
-            win_codex.contains("Install it, or add its folder to PATH, then send the message again."),
+            win_codex
+                .contains("Install it, or add its folder to PATH, then send the message again."),
             "{win_codex}"
         );
 
         let unix_codex = format_harness_missing_message(codex, "codex", false);
         assert!(
-            unix_codex.contains("Install it, or link it into ~/.local/bin, then send the message again."),
+            unix_codex
+                .contains("Install it, or link it into ~/.local/bin, then send the message again."),
             "{unix_codex}"
         );
 
@@ -3148,7 +2993,10 @@ mod harness_launcher_preflight_tests {
         let win_opencode = format_harness_missing_message(opencode, "opencode", true);
         assert!(win_opencode.contains("Install it with `"), "{win_opencode}");
         assert!(!win_opencode.contains("~/.local/bin"), "{win_opencode}");
-        assert!(win_opencode.contains("or add its folder to PATH"), "{win_opencode}");
+        assert!(
+            win_opencode.contains("or add its folder to PATH"),
+            "{win_opencode}"
+        );
     }
 
     #[test]

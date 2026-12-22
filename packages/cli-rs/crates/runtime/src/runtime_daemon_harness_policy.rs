@@ -90,9 +90,12 @@ fn lock_policy(path: &Path) -> Result<crate::runtime_private_journal::JournalLoc
 /// The state the harness itself would act on: its switches and disabling
 /// conditions as configured on this machine, else its upstream default.
 pub(crate) fn effective_auto_update(preset: &AgentPreset, policy: &HarnessPolicy) -> &'static str {
-    observed_auto_update(preset, policy, xmatrix_cli_agent::user_home_dir().as_deref(), |key| {
-        xmatrix_cli_core::run_env::var(key).ok()
-    })
+    observed_auto_update(
+        preset,
+        policy,
+        xmatrix_cli_agent::user_home_dir().as_deref(),
+        |key| xmatrix_cli_core::run_env::var(key).ok(),
+    )
 }
 
 fn observed_auto_update(
@@ -319,22 +322,18 @@ pub(crate) fn set_json_control(
     home: &Path,
 ) -> Result<PathBuf, String> {
     let path = expand_home(&control.path, home)?;
-    match std::fs::metadata(&path) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return create_json_control(control, enabled, home);
-        }
+    let mut document = match std::fs::metadata(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
         Err(error) => return Err(error.to_string()),
-        Ok(_) => {}
-    }
-    let mut document = match read_settings(&path) {
-        Ok(bytes) if bytes.iter().all(u8::is_ascii_whitespace) => serde_json::json!({}),
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| {
-            format!(
-                "{} is not plain JSON; it was left unchanged",
-                path.display()
-            )
-        })?,
-        Err(error) => return Err(error),
+        Ok(_) => match read_settings(&path)? {
+            bytes if bytes.iter().all(u8::is_ascii_whitespace) => serde_json::json!({}),
+            bytes => serde_json::from_slice(&bytes).map_err(|_| {
+                format!(
+                    "{} is not plain JSON; it was left unchanged",
+                    path.display()
+                )
+            })?,
+        },
     };
     if !document.is_object() {
         return Err(format!("{} is not a JSON object", path.display()));
@@ -345,26 +344,6 @@ pub(crate) fn set_json_control(
         control.disabled
     };
     set_dotted_key(&mut document, &control.key, serde_json::Value::Bool(value))?;
-    config::write_json_atomically(&path, &document)?;
-    Ok(path)
-}
-
-fn create_json_control(
-    control: &FileControl,
-    enabled: bool,
-    home: &Path,
-) -> Result<PathBuf, String> {
-    let path = expand_home(&control.path, home)?;
-    let mut document = serde_json::json!({});
-    set_dotted_key(
-        &mut document,
-        &control.key,
-        serde_json::Value::Bool(if enabled {
-            control.enabled
-        } else {
-            control.disabled
-        }),
-    )?;
     config::write_json_atomically(&path, &document)?;
     Ok(path)
 }

@@ -61,73 +61,66 @@ fn collect_unix_toolchain_paths(
     push_dir: &mut impl FnMut(PathBuf),
 ) {
     // Shim-based version managers expose stable bin/shims directories.
-    let volta_home = env_dir(env_lookup, "VOLTA_HOME").unwrap_or_else(|| home.join(".volta"));
-    push_dir(volta_home.join("bin"));
-
-    let mise_data = env_dir(env_lookup, "MISE_DATA_DIR")
-        .unwrap_or_else(|| home.join(".local").join("share").join("mise"));
-    push_dir(mise_data.join("shims"));
-
-    let asdf_data = env_dir(env_lookup, "ASDF_DATA_DIR").unwrap_or_else(|| home.join(".asdf"));
-    push_dir(asdf_data.join("shims"));
-
-    let nodenv_root = env_dir(env_lookup, "NODENV_ROOT").unwrap_or_else(|| home.join(".nodenv"));
-    push_dir(nodenv_root.join("shims"));
+    for (env_key, default_rel, sub) in [
+        ("VOLTA_HOME", ".volta", "bin"),
+        ("MISE_DATA_DIR", ".local/share/mise", "shims"),
+        ("ASDF_DATA_DIR", ".asdf", "shims"),
+        ("NODENV_ROOT", ".nodenv", "shims"),
+    ] {
+        let base = env_dir(env_lookup, env_key).unwrap_or_else(|| home.join(default_rel));
+        push_dir(base.join(sub));
+    }
 
     // fnm: macOS Application Support, XDG data dir, and legacy ~/.fnm.
-    let mut fnm_roots = Vec::new();
-    if let Some(dir) = env_dir(env_lookup, "FNM_DIR") {
-        fnm_roots.push(dir);
-    }
-    fnm_roots.push(home.join("Library").join("Application Support").join("fnm"));
-    fnm_roots.push(home.join(".local").join("share").join("fnm"));
-    fnm_roots.push(home.join(".fnm"));
+    let fnm_roots = env_dir(env_lookup, "FNM_DIR").into_iter().chain([
+        home.join("Library/Application Support/fnm"),
+        home.join(".local/share/fnm"),
+        home.join(".fnm"),
+    ]);
     for root in fnm_roots {
-        for dir in fnm_bin_dirs(&root) {
-            push_dir(dir);
-        }
+        fnm_bin_dirs(&root).into_iter().for_each(&mut *push_dir);
     }
 
     // nvm: current symlink, resolved default alias, then newest installed versions.
     let nvm_dir = env_dir(env_lookup, "NVM_DIR").unwrap_or_else(|| home.join(".nvm"));
-    for dir in nvm_bin_dirs(&nvm_dir) {
-        push_dir(dir);
-    }
+    nvm_bin_dirs(&nvm_dir).into_iter().for_each(&mut *push_dir);
 
-    // n (Node version manager).
-    let n_prefix = env_dir(env_lookup, "N_PREFIX").unwrap_or_else(|| home.join("n"));
-    push_dir(n_prefix.join("bin"));
-
-    // User-configured npm global prefixes, pnpm, bun, yarn.
+    // n, npm global prefixes, pnpm, bun, uv, yarn.
+    push_dir(
+        env_dir(env_lookup, "N_PREFIX")
+            .unwrap_or_else(|| home.join("n"))
+            .join("bin"),
+    );
     if let Some(prefix) = env_dir(env_lookup, "NPM_CONFIG_PREFIX") {
         push_dir(prefix.join("bin"));
     }
-    push_dir(home.join(".npm-global").join("bin"));
-    push_dir(home.join(".npm-packages").join("bin"));
-
+    push_dir(home.join(".npm-global/bin"));
+    push_dir(home.join(".npm-packages/bin"));
     if let Some(pnpm_home) = env_dir(env_lookup, "PNPM_HOME") {
         push_dir(pnpm_home);
     }
-    push_dir(home.join("Library").join("pnpm"));
-    push_dir(home.join(".local").join("share").join("pnpm"));
-
-    let bun_install = env_dir(env_lookup, "BUN_INSTALL").unwrap_or_else(|| home.join(".bun"));
-    push_dir(bun_install.join("bin"));
+    push_dir(home.join("Library/pnpm"));
+    push_dir(home.join(".local/share/pnpm"));
+    push_dir(
+        env_dir(env_lookup, "BUN_INSTALL")
+            .unwrap_or_else(|| home.join(".bun"))
+            .join("bin"),
+    );
     if let Some(uv_bin) = env_dir(env_lookup, "UV_TOOL_BIN_DIR") {
         push_dir(uv_bin);
     }
-    push_dir(home.join(".yarn").join("bin"));
+    push_dir(home.join(".yarn/bin"));
 
     // Keg-only Homebrew Node formulas (e.g. `brew install node@22`), sbin, MacPorts, and Nix.
     for opt_root in homebrew_opt_roots {
-        for dir in homebrew_node_opt_bins(opt_root) {
-            push_dir(dir);
-        }
+        homebrew_node_opt_bins(opt_root)
+            .into_iter()
+            .for_each(&mut *push_dir);
     }
     for dir in extra_system_bins {
         push_dir((*dir).to_path_buf());
     }
-    push_dir(home.join(".nix-profile").join("bin"));
+    push_dir(home.join(".nix-profile/bin"));
 }
 
 #[cfg(windows)]
@@ -136,38 +129,39 @@ fn collect_windows_toolchain_paths(
     env_lookup: &dyn Fn(&str) -> Option<String>,
     push_dir: &mut impl FnMut(PathBuf),
 ) {
-    if let Some(appdata) = env_dir(env_lookup, "APPDATA") {
-        push_dir(appdata.join("npm"));
-        push_dir(appdata.join("fnm").join("aliases").join("default"));
-    }
-    let volta_home = env_dir(env_lookup, "VOLTA_HOME").unwrap_or_else(|| home.join(".volta"));
-    push_dir(volta_home.join("bin"));
-    if let Some(local_appdata) = env_dir(env_lookup, "LOCALAPPDATA") {
-        push_dir(local_appdata.join("Volta").join("bin"));
-        push_dir(local_appdata.join("fnm").join("aliases").join("default"));
-        push_dir(local_appdata.join("mise").join("shims"));
-        push_dir(local_appdata.join("pnpm"));
-    }
-    if let Some(nvm_symlink) = env_dir(env_lookup, "NVM_SYMLINK") {
-        push_dir(nvm_symlink);
-    }
-    if let Some(fnm_dir) = env_dir(env_lookup, "FNM_DIR") {
-        push_dir(fnm_dir.join("aliases").join("default"));
-    }
-    if let Some(pnpm_home) = env_dir(env_lookup, "PNPM_HOME") {
-        push_dir(pnpm_home);
-    }
-    let bun_install = env_dir(env_lookup, "BUN_INSTALL").unwrap_or_else(|| home.join(".bun"));
-    push_dir(bun_install.join("bin"));
-    if let Some(npm_prefix) = env_dir(env_lookup, "NPM_CONFIG_PREFIX") {
-        push_dir(npm_prefix);
-    }
-    if let Some(uv_bin) = env_dir(env_lookup, "UV_TOOL_BIN_DIR") {
-        push_dir(uv_bin);
-    }
-    if let Some(program_files) = env_dir(env_lookup, "ProgramFiles") {
-        push_dir(program_files.join("nodejs"));
-    }
+    let push_env = |key: &str, subs: &[&str], push: &mut dyn FnMut(PathBuf)| {
+        if let Some(base) = env_dir(env_lookup, key) {
+            if subs.is_empty() {
+                push(base);
+            } else {
+                for sub in subs {
+                    push(base.join(sub));
+                }
+            }
+        }
+    };
+    push_env("APPDATA", &["npm", r"fnm\aliases\default"], push_dir);
+    push_dir(
+        env_dir(env_lookup, "VOLTA_HOME")
+            .unwrap_or_else(|| home.join(".volta"))
+            .join("bin"),
+    );
+    push_env(
+        "LOCALAPPDATA",
+        &[r"Volta\bin", r"fnm\aliases\default", r"mise\shims", "pnpm"],
+        push_dir,
+    );
+    push_env("NVM_SYMLINK", &[], push_dir);
+    push_env("FNM_DIR", &[r"aliases\default"], push_dir);
+    push_env("PNPM_HOME", &[], push_dir);
+    push_dir(
+        env_dir(env_lookup, "BUN_INSTALL")
+            .unwrap_or_else(|| home.join(".bun"))
+            .join("bin"),
+    );
+    push_env("NPM_CONFIG_PREFIX", &[], push_dir);
+    push_env("UV_TOOL_BIN_DIR", &[], push_dir);
+    push_env("ProgramFiles", &["nodejs"], push_dir);
 }
 
 #[cfg(unix)]
@@ -234,7 +228,9 @@ fn safe_relative_alias(alias: &str) -> Option<&str> {
     if trimmed.is_empty()
         || trimmed.starts_with('/')
         || trimmed.contains('\\')
-        || trimmed.split('/').any(|part| part.is_empty() || part == "." || part == "..")
+        || trimmed
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..")
     {
         return None;
     }
@@ -242,10 +238,7 @@ fn safe_relative_alias(alias: &str) -> Option<&str> {
 }
 
 #[cfg(unix)]
-fn resolve_nvm_default_bin(
-    nvm_dir: &Path,
-    installed: &[(String, PathBuf)],
-) -> Option<PathBuf> {
+fn resolve_nvm_default_bin(nvm_dir: &Path, installed: &[(String, PathBuf)]) -> Option<PathBuf> {
     let mut target = std::fs::read_to_string(nvm_dir.join("alias").join("default"))
         .ok()?
         .trim()
@@ -279,13 +272,27 @@ fn resolve_nvm_default_bin(
 }
 
 #[cfg(unix)]
+fn push_versioned_bins(root: &Path, tail: &str, out: &mut Vec<PathBuf>) {
+    for (_, path) in sorted_version_subdirs(root)
+        .into_iter()
+        .take(MAX_VERSIONED_BIN_DIRS)
+    {
+        let bin = path.join(tail);
+        if bin.is_dir() {
+            out.push(bin);
+        }
+    }
+}
+
+#[cfg(unix)]
 fn nvm_bin_dirs(nvm_dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
-    let current = nvm_dir.join("current").join("bin");
+    let current = nvm_dir.join("current/bin");
     if current.is_dir() {
         out.push(current);
     }
-    let installed = sorted_version_subdirs(&nvm_dir.join("versions").join("node"));
+    let versions_root = nvm_dir.join("versions/node");
+    let installed = sorted_version_subdirs(&versions_root);
     if let Some(default_bin) = resolve_nvm_default_bin(nvm_dir, &installed) {
         out.push(default_bin);
     }
@@ -301,19 +308,11 @@ fn nvm_bin_dirs(nvm_dir: &Path) -> Vec<PathBuf> {
 #[cfg(unix)]
 fn fnm_bin_dirs(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
-    let default_bin = root.join("aliases").join("default").join("bin");
+    let default_bin = root.join("aliases/default/bin");
     if default_bin.is_dir() {
         out.push(default_bin);
     }
-    for (_, path) in sorted_version_subdirs(&root.join("node-versions"))
-        .into_iter()
-        .take(MAX_VERSIONED_BIN_DIRS)
-    {
-        let bin = path.join("installation").join("bin");
-        if bin.is_dir() {
-            out.push(bin);
-        }
-    }
+    push_versioned_bins(&root.join("node-versions"), "installation/bin", &mut out);
     out
 }
 

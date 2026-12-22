@@ -4,8 +4,7 @@ use std::path::Path;
 
 use serde::Deserialize;
 use xmatrix_cli_core::error::{CliError, Result};
-use xmatrix_cli_core::protocol::with_route;
-use xmatrix_cli_core::{http, page_media, private_upload};
+use xmatrix_cli_core::{page_media, private_upload};
 
 #[derive(Deserialize)]
 struct PageAccessResponse {
@@ -54,13 +53,9 @@ pub(crate) async fn upload(
     }
     // Fail before uploading bytes when the target page is unavailable or read-only.
     // The Hub rechecks Page authority when the content ref is committed.
-    let access: PageAccessResponse = http::request_json(
-        &with_route(hub, &super::page::page_route(space, page)),
-        "GET",
-        Some(token),
-        None,
-    )
-    .await?;
+    let access: PageAccessResponse = crate::HubApi::new(hub, token)
+        .get(&super::page::page_route(space, page))
+        .await?;
     if !access.page.can_edit {
         return Err(CliError::Launch("You cannot edit this Page".into()));
     }

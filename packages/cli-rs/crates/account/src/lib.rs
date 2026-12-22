@@ -89,6 +89,12 @@ pub async fn cmd_login(
             &session.hub_url,
         )
         .await?;
+    let unsupported_reload_err = || {
+        CliError::Auth(
+            "Login was saved, but the running daemon is too old for live session reload; update and restart the daemon once"
+                .into(),
+        )
+    };
     match initial_sync {
         daemon_auth::DaemonSessionReloadOutcome::Reloaded => {
             println!(
@@ -97,17 +103,10 @@ pub async fn cmd_login(
             );
         }
         daemon_auth::DaemonSessionReloadOutcome::AlreadyCurrent => {}
-        daemon_auth::DaemonSessionReloadOutcome::Unavailable
-        | daemon_auth::DaemonSessionReloadOutcome::Unsupported => {
-            if matches!(
-                initial_sync,
-                daemon_auth::DaemonSessionReloadOutcome::Unsupported
-            ) {
-                return Err(CliError::Auth(
-                    "Login was saved, but the running daemon is too old for live session reload; update and restart the daemon once"
-                        .into(),
-                ));
-            }
+        daemon_auth::DaemonSessionReloadOutcome::Unsupported => {
+            return Err(unsupported_reload_err());
+        }
+        daemon_auth::DaemonSessionReloadOutcome::Unavailable => {
             if !woke_disabled
                 && let Err(err) =
                     ensure_local_daemon_started(&session.hub_url, &session.token).await
@@ -126,10 +125,7 @@ pub async fn cmd_login(
                     ));
                 }
                 daemon_auth::DaemonSessionReloadOutcome::Unsupported => {
-                    return Err(CliError::Auth(
-                        "Login was saved, but the running daemon is too old for live session reload; update and restart the daemon once"
-                            .into(),
-                    ));
+                    return Err(unsupported_reload_err());
                 }
             }
         }
@@ -408,9 +404,8 @@ pub async fn cmd_list(hub_url: &str, token: &str, json_output: bool) -> error::R
         // Narrow, read-only view of the same authorized /api/agent-instances
         // response (plus addressable resting peers in the current Channel).
         // Metadata, email, and tokens are omitted.
-        let rendered = serde_json::to_string_pretty(&views).map_err(|err| {
-            CliError::Launch(format!("Failed to serialize agent list: {err}"))
-        })?;
+        let rendered = serde_json::to_string_pretty(&views)
+            .map_err(|err| CliError::Launch(format!("Failed to serialize agent list: {err}")))?;
         xmatrix_cli_core::stdout::write_stdout_line(format_args!("{rendered}"))?;
         return Ok(());
     }
@@ -491,7 +486,13 @@ fn merge_addressable_channel_peers(
 ) {
     let mut existing: std::collections::HashSet<String> = agents
         .iter()
-        .map(|agent| agent.instance_id.as_deref().unwrap_or(&agent.id).to_string())
+        .map(|agent| {
+            agent
+                .instance_id
+                .as_deref()
+                .unwrap_or(&agent.id)
+                .to_string()
+        })
         .collect();
     let Some(presence) = channel.member_presence.as_ref() else {
         return;
@@ -558,43 +559,34 @@ fn split_instance_id(raw: &str) -> Option<(&str, &str)> {
     Some((channel_id, ordinal))
 }
 
-fn agent_channel_and_ordinal(agent: &protocol::SerializedAgent) -> (Option<String>, Option<String>) {
-    let raw_id = agent.instance_id.as_deref().unwrap_or(&agent.id);
-    let parsed = split_instance_id(raw_id);
-    let channel_id = agent
-        .metadata
-        .get("channelId")
-        .and_then(|value| value.as_str())
+fn clean_opt(value: Option<&str>) -> Option<String> {
+    value
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_string)
+}
+
+fn first_instance(agent: &protocol::SerializedAgent) -> Option<&protocol::SerializedAgentInstance> {
+    agent.instances.as_deref()?.first()
+}
+
+fn agent_channel_and_ordinal(
+    agent: &protocol::SerializedAgent,
+) -> (Option<String>, Option<String>) {
+    let parsed = split_instance_id(agent.instance_id.as_deref().unwrap_or(&agent.id));
+    let channel_id = clean_opt(agent.metadata.get("channelId").and_then(|v| v.as_str()))
         .or_else(|| parsed.map(|(channel, _)| channel.to_string()));
-    let ordinal = agent
-        .instances
-        .as_ref()
-        .and_then(|list| list.first())
-        .and_then(|instance| instance.channel_instance_id.as_deref())
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
+    let ordinal = clean_opt(first_instance(agent).and_then(|i| i.channel_instance_id.as_deref()))
         .or_else(|| parsed.map(|(_, ordinal)| ordinal.to_string()));
     (channel_id, ordinal)
 }
 
-fn agent_address(agent: &protocol::SerializedAgent) -> Option<String> {
-    let (_, ordinal) = agent_channel_and_ordinal(agent);
-    ordinal.map(|ordinal| format!("@{}:{ordinal}", agent.name.trim()))
+fn agent_address_with_ordinal(name: &str, ordinal: Option<&str>) -> Option<String> {
+    ordinal.map(|ordinal| format!("@{}:{ordinal}", name.trim()))
 }
 
 fn agent_rest_state(agent: &protocol::SerializedAgent) -> Option<String> {
-    agent
-        .instances
-        .as_ref()
-        .and_then(|list| list.first())
-        .and_then(|instance| instance.rest.as_deref())
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
+    clean_opt(first_instance(agent).and_then(|i| i.rest.as_deref()))
         .or_else(|| is_addressable_rest(Some(agent.status.as_str())).then(|| agent.status.clone()))
 }
 
@@ -635,8 +627,9 @@ fn format_agent_row(agent: &protocol::SerializedAgent, now: time::OffsetDateTime
         "offline" => status.red().to_string(),
         _ => status.yellow().to_string(),
     };
-    let (channel_id, _) = agent_channel_and_ordinal(agent);
-    let address = agent_address(agent).unwrap_or_else(|| agent.name.clone());
+    let (channel_id, ordinal) = agent_channel_and_ordinal(agent);
+    let address = agent_address_with_ordinal(&agent.name, ordinal.as_deref())
+        .unwrap_or_else(|| agent.name.clone());
     let channel_display = channel_id.unwrap_or_else(|| "-".into());
     format!(
         "{:<24} {:<11} {:<24} {}",
@@ -669,11 +662,15 @@ fn format_agent_list_lines(
         return lines;
     };
 
-    let (here, elsewhere): (Vec<_>, Vec<_>) = ordered.into_iter().partition(|agent| {
-        agent_channel_and_ordinal(agent).0.as_deref() == Some(channel_id)
-    });
+    let (here, elsewhere): (Vec<_>, Vec<_>) = ordered
+        .into_iter()
+        .partition(|agent| agent_channel_and_ordinal(agent).0.as_deref() == Some(channel_id));
     let mut lines = Vec::new();
-    lines.push(format!("In this channel ({channel_id}):").bold().to_string());
+    lines.push(
+        format!("In this channel ({channel_id}):")
+            .bold()
+            .to_string(),
+    );
     if here.is_empty() {
         lines.push("  (none)".dimmed().to_string());
     } else {
@@ -783,11 +780,8 @@ fn agent_usage_views_in_channel(
         .into_iter()
         .map(|agent| {
             let (channel_id, channel_instance_id) = agent_channel_and_ordinal(agent);
-            let address = channel_instance_id
-                .as_deref()
-                .map(|ordinal| format!("@{}:{ordinal}", agent.name.trim()));
-            let in_current_channel =
-                current_channel.map(|ch| channel_id.as_deref() == Some(ch));
+            let address = agent_address_with_ordinal(&agent.name, channel_instance_id.as_deref());
+            let in_current_channel = current_channel.map(|ch| channel_id.as_deref() == Some(ch));
             AgentUsageView {
                 id: agent.id.clone(),
                 instance_id: agent.instance_id.clone(),
@@ -811,6 +805,9 @@ fn agent_usage_views_in_channel(
 
 /// Only an explicit provider API read is a quota authority. Session estimates
 /// and malformed windows are dropped rather than presented as account quota.
+/// Freshness mirrors the routing contract: a positive balance ages out after 15
+/// minutes, while an exhausted window stays a negative signal until its reset
+/// (bounded to 31 days). A window whose reset already passed is ignored.
 fn provider_quota_view(
     usage: Option<&protocol::LlmUsage>,
     now: time::OffsetDateTime,
@@ -819,6 +816,13 @@ fn provider_quota_view(
     if usage.quota_source.as_deref() != Some("provider_api") {
         return None;
     }
+    let now_seconds = now.unix_timestamp();
+    let observed = usage
+        .quota_observed_at
+        .as_deref()
+        .and_then(parse_rfc3339_seconds)
+        .filter(|&ts| ts <= now_seconds);
+    let mut any_fresh = false;
     let windows: Vec<ProviderQuotaWindowView> = usage
         .quota_usages
         .as_deref()
@@ -827,12 +831,27 @@ fn provider_quota_view(
         .filter_map(|window| {
             let used_percent = valid_used_percent(window.percent)?;
             let reset = parse_reset_seconds(window.reset_at.as_deref());
+            let expired = reset.is_some_and(|reset| reset <= now_seconds);
+            if !expired && let Some(observed) = observed {
+                let has_reset = reset.is_some_and(|reset| reset > observed);
+                let max_age = if used_percent >= 100.0 && has_reset {
+                    QUOTA_EXHAUSTED_MAX_AGE_SECONDS
+                } else {
+                    QUOTA_MAX_AGE_SECONDS
+                };
+                let expires = reset
+                    .filter(|_| has_reset)
+                    .map_or(observed + max_age, |reset| (observed + max_age).min(reset));
+                if expires > now_seconds {
+                    any_fresh = true;
+                }
+            }
             Some(ProviderQuotaWindowView {
                 label: window.label.clone(),
                 window: window.window.clone(),
                 used_percent,
                 reset_at: window.reset_at.clone(),
-                expired: reset.is_some_and(|reset| reset <= now.unix_timestamp()),
+                expired,
             })
         })
         .collect();
@@ -842,54 +861,9 @@ fn provider_quota_view(
     Some(ProviderQuotaView {
         quota_source: "provider_api",
         quota_observed_at: usage.quota_observed_at.clone(),
-        stale: quota_is_stale(usage, now),
+        stale: !any_fresh,
         windows,
     })
-}
-
-/// Mirror the routing freshness contract: a positive balance ages out after 15
-/// minutes, while an exhausted window stays a negative signal until its reset
-/// (bounded to 31 days). A window whose reset already passed is ignored.
-fn quota_is_stale(usage: &protocol::LlmUsage, now: time::OffsetDateTime) -> bool {
-    let Some(observed) = usage
-        .quota_observed_at
-        .as_deref()
-        .and_then(parse_rfc3339_seconds)
-    else {
-        return true;
-    };
-    let now_seconds = now.unix_timestamp();
-    if observed > now_seconds {
-        return true;
-    }
-    !usage
-        .quota_usages
-        .as_deref()
-        .unwrap_or_default()
-        .iter()
-        // A malformed window (percent out of range or non-finite) is not a
-        // quota fact and must not keep a stale valid window looking fresh.
-        .filter(|window| valid_used_percent(window.percent).is_some())
-        .any(|window| {
-            let percent = window.percent.unwrap_or_default();
-            let reset = parse_reset_seconds(window.reset_at.as_deref());
-            // A window whose reset already passed is expired: it neither
-            // refreshes nor masks another window's staleness.
-            if reset.is_some_and(|reset| reset <= now_seconds) {
-                return false;
-            }
-            let has_reset = reset.is_some_and(|reset| reset > observed);
-            let max_age = if percent >= 100.0 && has_reset {
-                QUOTA_EXHAUSTED_MAX_AGE_SECONDS
-            } else {
-                QUOTA_MAX_AGE_SECONDS
-            };
-            let expires = match (has_reset, reset) {
-                (true, Some(reset)) => (observed + max_age).min(reset),
-                _ => observed + max_age,
-            };
-            expires > now_seconds
-        })
 }
 
 /// A window is a quota fact only when its reported usage is a finite 0..=100

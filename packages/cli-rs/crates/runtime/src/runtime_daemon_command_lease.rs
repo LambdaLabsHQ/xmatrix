@@ -85,10 +85,7 @@ async fn renew_daemon_command_lease_with_bounded_retry(
                 let Some(delay) = initial_renew_retry_delay(attempt) else {
                     return Err(CliError::Launch(error));
                 };
-                eprintln!(
-                    "{} command lease renewal failed transiently {phase}, retrying: {error}",
-                    "⚠".yellow().bold(),
-                );
+                daemon_warn!("command lease renewal failed transiently {phase}, retrying: {error}",);
                 tokio::time::sleep(delay).await;
                 if !relay.owns_connection_epoch(relay_lease.daemon_epoch) {
                     return Err(CliError::Launch(format!(
@@ -189,9 +186,7 @@ impl DaemonCommandLeaseHeartbeat {
                                 return;
                             }
                             Err(DaemonCommandLeaseRenewalError::Transient(error)) => {
-                                eprintln!(
-                                    "{} command lease renewal failed transiently: {error}",
-                                    "⚠".yellow().bold(),
+                                daemon_warn!("command lease renewal failed transiently: {error}",
                                 );
                             }
                         }
@@ -263,7 +258,8 @@ impl Drop for DaemonCommandLeaseHeartbeat {
 
 fn set_daemon_command_lease_failure(failure: &Arc<Mutex<Option<String>>>, error: String) {
     if let Ok(mut slot) = failure.lock()
-        && slot.is_none() {
-            *slot = Some(error);
-        }
+        && slot.is_none()
+    {
+        *slot = Some(error);
+    }
 }

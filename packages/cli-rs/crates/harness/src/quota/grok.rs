@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::cache::{KeyedProviderUsageCache, ProviderUsageCache};
+use super::cache::KeyedProviderUsageCache;
 use super::windows::normalized_quota_percent;
 use crate::fields::{first_f64, first_string, nested_val_number};
 use crate::host::{home_dir_path, lowercase_hex, provider_client};
@@ -15,72 +15,51 @@ use crate::usage::{LlmQuotaUsage, LlmUsage};
 
 const GROK_BUILD_BILLING_URL: &str = "https://cli-chat-proxy.grok.com/v1/billing?format=credits";
 
-static GROK_BILLING: ProviderUsageCache =
-    ProviderUsageCache::new(Duration::from_secs(120), Duration::from_secs(60));
-
-/// Pre-launch probe readings: one slot per Grok home and credential snapshot,
-/// so one account's reading never answers for another target.
-static GROK_BILLING_BY_HOME: KeyedProviderUsageCache =
+/// Billing readings keyed by login source and credential fingerprint, so one
+/// account's reading never answers for another target or a rotated token.
+static GROK_BILLING: KeyedProviderUsageCache =
     KeyedProviderUsageCache::new(Duration::from_secs(120), Duration::from_secs(60));
 
 /// Drop cached Grok billing readings so a newly signed-in (or signed-out)
 /// account never inherits the previous one.
 pub(crate) fn invalidate_grok_quota_cache() {
-    GROK_BILLING.clear();
-    GROK_BILLING_BY_HOME.clear();
+    GROK_BILLING.invalidate();
 }
 
 /// Credentials the in-instance reader uses: the CLI's explicit token, else the
 /// default `~/.grok/auth.json`.
-fn grok_build_oauth_credentials() -> Option<(String, Option<String>)> {
-    if let Ok(token) = std::env::var("GROK_CLI_OAUTH_TOKEN") {
-        let trimmed = token.trim();
-        if !trimmed.is_empty() {
-            return Some((trimmed.to_string(), None));
-        }
+fn grok_build_oauth_credentials() -> Option<GrokAuthSnapshot> {
+    if let Some(token) = crate::host::env_non_empty("GROK_CLI_OAUTH_TOKEN") {
+        let content_fingerprint = lowercase_hex(&Sha256::digest(token.as_bytes()));
+        return Some(GrokAuthSnapshot {
+            token,
+            user_id: None,
+            content_fingerprint,
+        });
     }
-    let path = home_dir_path()?.join(".grok").join("auth.json");
-    let raw = std::fs::read_to_string(path).ok()?;
-    grok_credentials_from_auth_json(&raw)
+    grok_auth_snapshot_in(&home_dir_path()?.join(".grok"))
 }
 
 /// The first unexpired access token (and its user id) in one `auth.json` body.
 fn grok_credentials_from_auth_json(raw: &str) -> Option<(String, Option<String>)> {
     let value: Value = serde_json::from_str(raw).ok()?;
-    let root = value.as_object()?;
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_millis() as i64;
     // ~/.grok/auth.json is keyed by issuer::client_id entries with a `key` access token.
-    for (_issuer, entry) in root {
-        let Some(entry) = entry.as_object() else {
-            continue;
-        };
-        if let Some(token) = entry
-            .get("key")
-            .or_else(|| entry.get("accessToken"))
-            .or_else(|| entry.get("access_token"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
+    value.as_object()?.values().find_map(|entry| {
+        let entry = entry.as_object()?;
+        let token = first_string(entry, &["key", "accessToken", "access_token"])?;
+        if let Some(expires_at) = first_string(entry, &["expires_at", "expiresAt"])
+            && let Ok(parsed) = chrono_like_parse_rfc3339_millis(&expires_at)
+            && parsed <= now_ms + 60_000
         {
-            if let Some(expires_at) = entry
-                .get("expires_at")
-                .or_else(|| entry.get("expiresAt"))
-                .and_then(Value::as_str)
-                && let Ok(parsed) = chrono_like_parse_rfc3339_millis(expires_at)
-            {
-                let now_ms = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .ok()?
-                    .as_millis() as i64;
-                if parsed <= now_ms + 60_000 {
-                    continue;
-                }
-            }
-            let user_id =
-                first_string(entry, &["user_id", "userId", "principal_id", "principalId"]);
-            return Some((token.to_string(), user_id));
+            return None;
         }
-    }
-    None
+        let user_id = first_string(entry, &["user_id", "userId", "principal_id", "principalId"]);
+        Some((token, user_id))
+    })
 }
 
 fn chrono_like_parse_rfc3339_millis(value: &str) -> Result<i64, ()> {
@@ -92,8 +71,9 @@ fn chrono_like_parse_rfc3339_millis(value: &str) -> Result<i64, ()> {
             numeric * 1000
         });
     }
-    let parsed = time::OffsetDateTime::parse(trimmed, &time::format_description::well_known::Rfc3339)
-        .map_err(|_| ())?;
+    let parsed =
+        time::OffsetDateTime::parse(trimmed, &time::format_description::well_known::Rfc3339)
+            .map_err(|_| ())?;
     let millis = parsed.unix_timestamp_nanos() / 1_000_000;
     i64::try_from(millis).map_err(|_| ())
 }
@@ -106,23 +86,12 @@ fn grok_cli_user_agent() -> String {
 }
 
 fn grok_cli_user_agent_in(grok_home: &Path) -> String {
-    if let Ok(version) = std::env::var("GROK_CLI_VERSION") {
-        let trimmed = version.trim();
-        if !trimmed.is_empty() {
-            return format!("grok/{trimmed}");
-        }
-    }
-    if let Ok(raw) = std::fs::read_to_string(grok_home.join("version.json"))
-        && let Ok(value) = serde_json::from_str::<Value>(&raw)
-        && let Some(version) = value
-            .get("version")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-    {
-        return format!("grok/{version}");
-    }
-    "grok/xmatrix".to_string()
+    let version = crate::host::env_non_empty("GROK_CLI_VERSION").or_else(|| {
+        let raw = std::fs::read_to_string(grok_home.join("version.json")).ok()?;
+        let value: Value = serde_json::from_str(&raw).ok()?;
+        first_string(value.as_object()?, &["version"])
+    });
+    format!("grok/{}", version.as_deref().unwrap_or("xmatrix"))
 }
 
 /// Grok Build subscription/credit allowance from cli-chat-proxy billing.
@@ -135,24 +104,44 @@ pub async fn read_grok_build_billing_usage(force: bool) -> Option<LlmUsage> {
     if super::quota_probes_disabled() {
         return None;
     }
-    if let Some(cached) = GROK_BILLING.hit_unless_forced(force) {
+    let Some(snapshot) = grok_build_oauth_credentials() else {
+        return GROK_BILLING.unavailable("process");
+    };
+    let key = format!("process\u{0}{}", snapshot.content_fingerprint);
+    read_grok_usage_with_snapshot(
+        &key,
+        &snapshot,
+        GROK_BUILD_BILLING_URL,
+        grok_cli_user_agent(),
+        force,
+        || Some(snapshot.content_fingerprint.clone()),
+    )
+    .await
+}
+
+async fn read_grok_usage_with_snapshot(
+    key: &str,
+    snapshot: &GrokAuthSnapshot,
+    endpoint: &str,
+    user_agent: String,
+    force: bool,
+    current_fingerprint: impl FnOnce() -> Option<String>,
+) -> Option<LlmUsage> {
+    if let Some(cached) = GROK_BILLING.hit_unless_forced(key, force) {
         return cached;
     }
-
-    let Some((token, user_id)) = grok_build_oauth_credentials() else {
-        return GROK_BILLING.unavailable();
-    };
-
     let request = grok_billing_request(
-        GROK_BUILD_BILLING_URL,
-        &token,
-        user_id.as_deref(),
-        grok_cli_user_agent(),
+        endpoint,
+        &snapshot.token,
+        snapshot.user_id.as_deref(),
+        user_agent,
     );
-    let value = GROK_BILLING.fetch_json("grok", request).await?;
-
+    let value = GROK_BILLING.fetch_json(key, "grok", request).await?;
+    if current_fingerprint().as_deref() != Some(snapshot.content_fingerprint.as_str()) {
+        return None;
+    }
     let usage = grok_billing_usage_from_value(&value);
-    GROK_BILLING.store(usage.clone());
+    GROK_BILLING.store(key, usage.clone());
     usage
 }
 
@@ -236,25 +225,15 @@ async fn read_grok_usage_from_endpoint(
     // a miss that never touches another account's slot.
     let snapshot = grok_auth_snapshot_in(grok_home)?;
     let key = grok_quota_cache_key(grok_home, &snapshot.content_fingerprint);
-    if let Some(cached) = GROK_BILLING_BY_HOME.hit_unless_forced(&key, force) {
-        return cached;
-    }
-    let request = grok_billing_request(
+    read_grok_usage_with_snapshot(
+        &key,
+        &snapshot,
         endpoint,
-        &snapshot.token,
-        snapshot.user_id.as_deref(),
         grok_cli_user_agent_in(grok_home),
-    );
-    let value = GROK_BILLING_BY_HOME
-        .fetch_json(&key, "grok", request)
-        .await?;
-    // The request may outlive an account switch at the same home.
-    if grok_auth_snapshot_in(grok_home)?.content_fingerprint != snapshot.content_fingerprint {
-        return None;
-    }
-    let usage = grok_billing_usage_from_value(&value);
-    GROK_BILLING_BY_HOME.store(&key, usage.clone());
-    usage
+        force,
+        || Some(grok_auth_snapshot_in(grok_home)?.content_fingerprint),
+    )
+    .await
 }
 
 pub fn grok_billing_usage_from_value(value: &Value) -> Option<LlmUsage> {
@@ -379,20 +358,16 @@ fn grok_product_usage_percent(config: &serde_json::Map<String, Value>) -> Option
 
 fn grok_period_window_label(period_type: Option<&str>) -> Option<String> {
     let raw = period_type.unwrap_or("").to_ascii_uppercase();
-    if raw.contains("WEEK") {
-        return Some("1w".to_string());
-    }
-    if raw.contains("MONTH") {
-        return Some("1mo".to_string());
+    for (needle, label) in [("WEEK", "1w"), ("MONTH", "1mo"), ("DAY", "1d")] {
+        if raw.contains(needle) {
+            return Some(label.to_string());
+        }
     }
     if raw.contains("5H") || (raw.contains("HOUR") && raw.contains('5')) {
         return Some("5h".to_string());
     }
     if raw.contains("2H") || (raw.contains("HOUR") && raw.contains('2')) {
         return Some("2h".to_string());
-    }
-    if raw.contains("DAY") {
-        return Some("1d".to_string());
     }
     None
 }

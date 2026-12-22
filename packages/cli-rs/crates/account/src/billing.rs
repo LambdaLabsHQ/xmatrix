@@ -22,13 +22,7 @@ impl Query {
 }
 
 pub async fn query(hub: &str, token: &str, query: Query, json: bool) -> Result<()> {
-    let url = protocol::with_route(hub, &query.path()?);
-    let value: serde_json::Value = tokio::time::timeout(
-        Duration::from_secs(30),
-        http::request_json(&url, "GET", Some(token), None),
-    )
-    .await
-    .map_err(|_| CliError::Http("Billing request timed out".into()))??;
+    let value = request_bounded(hub, token, "GET", &query.path()?, None, "Billing").await?;
     if !json {
         match query {
             Query::SpaceStatus(space) => println!("Space Pro billing — {space} — {hub}"),
@@ -67,19 +61,26 @@ fn candidate_path(candidate: &GrantCandidate) -> Result<String> {
     ))
 }
 
-async fn bounded<T>(future: impl std::future::Future<Output = Result<T>>) -> Result<T> {
-    tokio::time::timeout(Duration::from_secs(30), future)
-        .await
-        .map_err(|_| CliError::Http("Billing grant request timed out".into()))?
+async fn request_bounded(
+    hub: &str,
+    token: &str,
+    method: &str,
+    path: &str,
+    body: Option<serde_json::Value>,
+    label: &str,
+) -> Result<serde_json::Value> {
+    let url = protocol::with_route(hub, path);
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        http::request_json(&url, method, Some(token), body),
+    )
+    .await
+    .map_err(|_| CliError::Http(format!("{label} request timed out")))?
 }
 
 /// The person behind a piece of feedback, as JSON.
 pub async fn grant_candidate(hub: &str, token: &str, candidate: GrantCandidate) -> Result<()> {
-    let url = protocol::with_route(hub, &candidate_path(&candidate)?);
-    let value: serde_json::Value =
-        bounded(http::request_json(&url, "GET", Some(token), None)).await?;
-    println!("{}", serde_json::to_string_pretty(&value)?);
-    Ok(())
+    send_and_print(hub, token, "GET", &candidate_path(&candidate)?, None).await
 }
 
 /// The Hub emails the recipient directly. No code passes through the CLI.
@@ -149,9 +150,7 @@ async fn send_and_print(
     path: &str,
     body: Option<serde_json::Value>,
 ) -> Result<()> {
-    let url = protocol::with_route(hub, path);
-    let value: serde_json::Value =
-        bounded(http::request_json(&url, method, Some(token), body)).await?;
+    let value = request_bounded(hub, token, method, path, body, "Billing grant").await?;
     println!("{}", serde_json::to_string_pretty(&value)?);
     Ok(())
 }

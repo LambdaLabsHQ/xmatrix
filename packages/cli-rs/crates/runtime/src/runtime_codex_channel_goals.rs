@@ -106,12 +106,12 @@ async fn submit_codex_turn_interruptible(
                     agent_instance_connection::AgentInstanceConnectionEvent::Disconnected { reason } => {
                         pending_events.push_back(agent_instance_connection::AgentInstanceConnectionEvent::Disconnected { reason });
                     }
-                    agent_instance_connection::AgentInstanceConnectionEvent::Reconnected { agent: next_agent, .. } => {
-                        if let (Some(relay), Some(channel_id)) = (trace_relay, trace_channel_id) {
-                            send_agent_reconnected_lifecycle(relay, channel_id, &next_agent);
-                            send_presence(
-                                relay,
-                                Some("busy"),
+                    agent_instance_connection::AgentInstanceConnectionEvent::Reconnected { .. } => {
+                        reassert_busy_on_reconnect(
+                            &event,
+                            trace_relay.map(Arc::as_ref),
+                            trace_channel_id,
+                            || {
                                 PresencePatch::presentation(model_catalog_presentation(
                                     model.map(str::to_string),
                                     models.to_vec(),
@@ -121,12 +121,9 @@ async fn submit_codex_turn_interruptible(
                                 .goal(None)
                                 .runtime_state(
                                     runtime_state.map(AgentRuntimeStateTracker::snapshot),
-                                ),
-                            );
-                        }
-                        // This reconnect has been fully handled at the active-turn
-                        // boundary. Replaying it after the turn would emit a second,
-                        // stale idle snapshot for the same transport event.
+                                )
+                            },
+                        );
                     }
                     other => {
                         if handle_busy_control_switch_event(
@@ -338,8 +335,10 @@ fn event_reaches_active_turn_with_replay(
         // which it would otherwise cut short every few seconds while people type. It waits for
         // that turn to end.
         agent_instance_connection::AgentInstanceConnectionEvent::PageCoWrite(request) => {
-            return !matches!(request, xmatrix_cli_core::page_co_write::PageCoWriteEvent::Outcome { .. })
-                && bound_channel_id.is_none_or(|bound| bound == request.channel_id())
+            return !matches!(
+                request,
+                xmatrix_cli_core::page_co_write::PageCoWriteEvent::Outcome { .. }
+            ) && bound_channel_id.is_none_or(|bound| bound == request.channel_id())
                 && crate::runtime_page_co_write::answering(request.channel_id());
         }
         agent_instance_connection::AgentInstanceConnectionEvent::Server(
@@ -358,7 +357,13 @@ fn event_reaches_active_turn_with_replay(
         ) if interrupt_history_replay => (message, true, *interrupt_requested),
         _ => return false,
     };
-    event_reaches_active_turn(message, replayed, hub_verdict, bound_channel_id, own_identity_id)
+    event_reaches_active_turn(
+        message,
+        replayed,
+        hub_verdict,
+        bound_channel_id,
+        own_identity_id,
+    )
 }
 
 /// Whether Hub lets this delivery join the running turn instead of cancelling it.
@@ -398,8 +403,7 @@ fn event_reaches_active_turn(
     }
     let actor = message.edited_by.as_ref().unwrap_or(&message.from);
     let authored_here = actor.kind == "agent"
-        && own_identity_id
-            .is_some_and(|identity| actor.identity_id.as_deref() == Some(identity));
+        && own_identity_id.is_some_and(|identity| actor.identity_id.as_deref() == Some(identity));
     if authored_here {
         return false;
     }
@@ -433,10 +437,7 @@ fn active_turn_steer_message(
 }
 
 /// What the harness reads for a message joined to its running turn.
-fn steered_turn_input(
-    message_text: &str,
-    final_reply_instruction: Option<&str>,
-) -> String {
+fn steered_turn_input(message_text: &str, final_reply_instruction: Option<&str>) -> String {
     let mut input = format!(
         "[xMatrix] This message joins the running turn without interrupting it.\n\n{message_text}"
     );
@@ -458,15 +459,16 @@ async fn prepare_steered_turn_input(
     relay: Option<&agent_instance_connection::AgentInstanceConnectionClient>,
     runtime_state: &AgentRuntimeStateTracker,
 ) -> (String, Option<LocalImageFiles>, Option<String>) {
-    let (instruction, newly_joined_source_id) = inbound_execution_sources(std::slice::from_ref(message))
-        .into_iter()
-        .next()
-        .map(|source| {
-            let msg_id = source.message_id.clone();
-            let (instruction, added) = runtime_state.join_message_turn_source(source);
-            (instruction, added.then_some(msg_id))
-        })
-        .unwrap_or((None, None));
+    let (instruction, newly_joined_source_id) =
+        inbound_execution_sources(std::slice::from_ref(message))
+            .into_iter()
+            .next()
+            .map(|source| {
+                let msg_id = source.message_id.clone();
+                let (instruction, added) = runtime_state.join_message_turn_source(source);
+                (instruction, added.then_some(msg_id))
+            })
+            .unwrap_or((None, None));
     let inbound_images = if message
         .attachments
         .as_deref()

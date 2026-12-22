@@ -104,45 +104,28 @@ async fn send_broker_control_request(
     else {
         return Ok(Some((404, String::new())));
     };
-    if capability.len() > 256
-        || !capability
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-    {
+    if !crate::daemon_control::valid_capability_token(capability, 1) {
         return Err(CliError::Auth(
             "Invalid local daemon session reload capability".into(),
         ));
     }
-    let Some(url) = normalize_loopback_broker_url(&state.url) else {
-        return Err(CliError::Auth(
-            "Invalid local daemon auth broker URL".into(),
-        ));
-    };
-    let address = url
-        .strip_prefix("http://")
-        .ok_or_else(|| CliError::Auth("Invalid local daemon auth broker URL".into()))?;
-    let request = format!(
-        "POST {path} HTTP/1.1\r\nhost: {address}\r\n{SESSION_RELOAD_CAPABILITY_HEADER}: {capability}\r\ncontent-type: application/json\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{{}}"
-    );
-    let Some(response) = crate::daemon_control::send_loopback_http(
-        address,
-        request.as_bytes(),
-        b"",
+    let Some((status, body)) = crate::daemon_control::send_loopback_json_request(
+        &state.url,
+        SESSION_RELOAD_CAPABILITY_HEADER,
+        capability,
+        "POST",
+        path,
+        b"{}",
         Duration::from_secs(5),
         None,
+        "Invalid local daemon auth broker URL",
+        "Malformed local daemon control response",
     )
-    .await
+    .await?
     else {
         return Ok(None);
     };
-    let response = String::from_utf8_lossy(&response);
-    let status = crate::daemon_control::http_response_status(&response)
-        .ok_or_else(|| CliError::Auth("Malformed local daemon control response".into()))?;
-    let body = response
-        .split_once("\r\n\r\n")
-        .map(|(_, body)| body.to_string())
-        .ok_or_else(|| CliError::Auth("Malformed local daemon control response".into()))?;
-    Ok(Some((status, body)))
+    Ok(Some((status, String::from_utf8_lossy(&body).into_owned())))
 }
 
 async fn reload_saved_session_from_broker_state(
@@ -184,32 +167,10 @@ async fn reload_saved_session_from_broker_state(
     })
 }
 
-pub(crate) fn normalize_loopback_broker_url(value: &str) -> Option<String> {
-    crate::daemon_control::normalize_loopback_control_url(value)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::test_support::{http_json, spawn_http_replies};
-
-    #[test]
-    fn broker_session_reload_accepts_only_explicit_loopback_http_urls() {
-        for (url, expected) in [
-            ("http://127.0.0.1:4512", Some("http://127.0.0.1:4512")),
-            ("http://[::1]:4512/", Some("http://[::1]:4512")),
-            ("http://localhost:4512", None),
-            ("https://127.0.0.1:4512", None),
-            ("http://127.0.0.1:4512/path", None),
-            ("http://127.0.0.1", None),
-        ] {
-            assert_eq!(
-                normalize_loopback_broker_url(url).as_deref(),
-                expected,
-                "{url}"
-            );
-        }
-    }
 
     #[tokio::test]
     async fn broker_session_reload_busy_owner_and_owner_status() {

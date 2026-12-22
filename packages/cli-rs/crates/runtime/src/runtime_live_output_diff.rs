@@ -494,24 +494,28 @@ pub(crate) fn extract_codex_tool_diff(payload: &Value) -> Option<String> {
         .get("toolName")
         .or_else(|| payload.get("itemType"))
         .and_then(Value::as_str);
-    extract_tool_diff_from_input(tool_name, details)
-        .or_else(|| extract_tool_diff_from_input(tool_name, details.and_then(|d| d.get("input"))))
-        .or_else(|| extract_tool_diff_from_input(tool_name, details.and_then(|d| d.get("args"))))
-        .or_else(|| {
-            details
-                .and_then(|d| d.get("arguments"))
-                .and_then(Value::as_str)
-                .and_then(|raw| {
-                    serde_json::from_str::<Value>(raw)
-                        .ok()
-                        .and_then(|parsed| extract_tool_diff_from_input(tool_name, Some(&parsed)))
-                        .or_else(|| {
-                            raw.contains("*** Begin Patch")
-                                .then(|| sanitize_tool_diff(raw, WORK_STEP_DIFF_MAX_CHARS))
-                                .flatten()
-                        })
-                })
-        })
+    [
+        details,
+        details.and_then(|d| d.get("input")),
+        details.and_then(|d| d.get("args")),
+    ]
+    .into_iter()
+    .find_map(|input| extract_tool_diff_from_input(tool_name, input))
+    .or_else(|| {
+        details
+            .and_then(|d| d.get("arguments"))
+            .and_then(Value::as_str)
+            .and_then(|raw| {
+                serde_json::from_str::<Value>(raw)
+                    .ok()
+                    .and_then(|parsed| extract_tool_diff_from_input(tool_name, Some(&parsed)))
+                    .or_else(|| {
+                        raw.contains("*** Begin Patch")
+                            .then(|| sanitize_tool_diff(raw, WORK_STEP_DIFF_MAX_CHARS))
+                            .flatten()
+                    })
+            })
+    })
 }
 
 fn join_file_diffs(parts: &[(Option<String>, String)]) -> String {

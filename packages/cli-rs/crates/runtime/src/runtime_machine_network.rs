@@ -145,9 +145,7 @@ pub(crate) fn snapshot() -> Option<Value> {
                 )
                 .await
                 {
-                    *CACHE
-                        .get()
-                        .unwrap().lock_unpoisoned() = Some(measured);
+                    *CACHE.get().unwrap().lock_unpoisoned() = Some(measured);
                 }
                 cycle = cycle.wrapping_add(1);
                 let jitter =

@@ -45,9 +45,12 @@ pub fn install(env: BTreeMap<String, String>) -> bool {
 
 /// The Run this process was bound to after it started, if any, as it stands.
 pub fn bound() -> Option<BTreeMap<String, String>> {
-    BOUND
-        .get()
-        .map(|bound| bound.read().unwrap_or_else(|poison| poison.into_inner()).clone())
+    BOUND.get().map(|bound| {
+        bound
+            .read()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+    })
 }
 
 /// Change one key of the Run this process was bound to, as it changes the
@@ -218,7 +221,10 @@ fn answer_run_env_request(
     .and_then(|env| serde_json::to_string(&env).ok());
     let (status, body) = match body {
         Some(body) => ("200 OK", body),
-        None => ("401 Unauthorized", r#"{"error":"unauthorized"}"#.to_string()),
+        None => (
+            "401 Unauthorized",
+            r#"{"error":"unauthorized"}"#.to_string(),
+        ),
     };
     let _ = stream.write_all(
         format!(

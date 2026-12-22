@@ -39,17 +39,10 @@ pub(crate) fn rate_limit_window_label(minutes: f64) -> Option<String> {
         return None;
     }
     let minutes = minutes.round() as u64;
-    if minutes.is_multiple_of(43_200) {
-        return Some(format!("{}mo", minutes / 43_200));
-    }
-    if minutes.is_multiple_of(10_080) {
-        return Some(format!("{}w", minutes / 10_080));
-    }
-    if minutes.is_multiple_of(1_440) {
-        return Some(format!("{}d", minutes / 1_440));
-    }
-    if minutes.is_multiple_of(60) {
-        return Some(format!("{}h", minutes / 60));
+    for (unit, suffix) in [(43_200, "mo"), (10_080, "w"), (1_440, "d"), (60, "h")] {
+        if minutes.is_multiple_of(unit) {
+            return Some(format!("{}{suffix}", minutes / unit));
+        }
     }
     Some(format!("{minutes}m"))
 }
@@ -136,24 +129,15 @@ pub(crate) fn prefer_codex_quota_windows(quotas: &mut Option<Vec<LlmQuotaUsage>>
     let Some(items) = quotas.as_mut() else {
         return;
     };
-    let has_exact_codex = items.iter().any(is_exact_codex_quota_usage);
-    if has_exact_codex {
+    if items.iter().any(is_exact_codex_quota_usage) {
         items.retain(is_exact_codex_quota_usage);
     } else if items.iter().any(is_codex_quota_usage) {
         items.retain(is_codex_quota_usage);
     }
-    items.sort_by_key(|quota| {
-        match quota
-            .label
-            .as_deref()
-            .unwrap_or("")
-            .to_ascii_lowercase()
-            .as_str()
-        {
-            "5h" => 0,
-            "1w" => 1,
-            _ => 2,
-        }
+    items.sort_by_key(|quota| match quota.label.as_deref().unwrap_or("") {
+        label if label.eq_ignore_ascii_case("5h") => 0,
+        label if label.eq_ignore_ascii_case("1w") => 1,
+        _ => 2,
     });
 }
 

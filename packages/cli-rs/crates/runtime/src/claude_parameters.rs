@@ -150,12 +150,15 @@ pub(crate) fn initialize_facts(value: &Value, model: Option<&str>) -> Facts {
             .collect();
         // "Default (recommended)" names no family: the default row spends the
         // quota of the model it resolves to.
-        let default_scopes = models.iter().find(|row| row.id == "default").and_then(|default| {
-            models
-                .iter()
-                .find(|row| row.id != "default" && row.model == default.model)
-                .and_then(|row| row.quota_scopes.clone())
-        });
+        let default_scopes = models
+            .iter()
+            .find(|row| row.id == "default")
+            .and_then(|default| {
+                models
+                    .iter()
+                    .find(|row| row.id != "default" && row.model == default.model)
+                    .and_then(|row| row.quota_scopes.clone())
+            });
         if let Some(default) = models.iter_mut().find(|row| row.id == "default") {
             default.quota_scopes = default_scopes;
         }

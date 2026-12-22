@@ -23,11 +23,11 @@ use xmatrix_cli_channel::MarkedControl;
 use xmatrix_cli_core::agent_instance_connection::AgentInstanceConnectionClient;
 use xmatrix_cli_core::protocol::{
     AgentInstanceClientMessage, BLOCK_STREAM_BODY_MAX_BYTES, BLOCK_STREAM_DELTA_MAX_CHARS,
-    BLOCK_STREAM_V1_CAPABILITY,
-    BlockStreamMode, BlockStreamPlacement, ChannelActivity, LIVE_OUTPUT_APPEND_MAX_CHARS,
-    LIVE_OUTPUT_TOOL_DETAIL_MAX_CHARS, LIVE_OUTPUT_TOOL_DIFF_MAX_CHARS, LiveOutputFrame,
-    LiveOutputState, SerializedAgent, WORK_ACTIVITY_MAX_STEPS,
-    WORK_ACTIVITY_MAX_TOTAL_DIFF_CHARS, WorkActivityStep, WorkingPresenceInput,
+    BLOCK_STREAM_V1_CAPABILITY, BlockStreamMode, BlockStreamPlacement, ChannelActivity,
+    LIVE_OUTPUT_APPEND_MAX_CHARS, LIVE_OUTPUT_TOOL_DETAIL_MAX_CHARS,
+    LIVE_OUTPUT_TOOL_DIFF_MAX_CHARS, LiveOutputFrame, LiveOutputState, SerializedAgent,
+    WORK_ACTIVITY_MAX_STEPS, WORK_ACTIVITY_MAX_TOTAL_DIFF_CHARS, WorkActivityStep,
+    WorkingPresenceInput,
 };
 
 use crate::runtime_channel_activity::publish_work_activity;
@@ -79,10 +79,30 @@ pub(crate) struct ReplyRef {
 /// shared identically by live streaming frames and the committed HTTP write.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum DraftPlacement {
-    Edit { block_id: String, mode: &'static str },
+    Edit {
+        block_id: String,
+        mode: &'static str,
+    },
     After(String),
     Under(String),
     Append,
+}
+
+impl DraftPlacement {
+    fn anchors(&self) -> (Option<String>, Option<String>) {
+        match self {
+            Self::After(id) => (Some(id.clone()), None),
+            Self::Under(id) => (None, Some(id.clone())),
+            Self::Edit { .. } | Self::Append => (None, None),
+        }
+    }
+
+    fn edit_block_id(&self) -> Option<String> {
+        match self {
+            Self::Edit { block_id, .. } => Some(block_id.clone()),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,24 +131,24 @@ pub(crate) struct ClosedBlockStream {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ClosedReply {
     pub(crate) reply: ReplyRef,
+    pub(crate) body: String,
+    pub(crate) channel: Option<String>,
     pub(crate) after: Option<String>,
     pub(crate) under: Option<String>,
     /// True only when `after:` or `under:` was written explicitly on the `⟦say⟧`
     /// marker (distinct from turn-level default mid-channel anchoring so plain
     /// progress milestones can still coalesce cleanly).
     pub(crate) explicit_placement: bool,
+    pub(crate) edit: Option<String>,
+    pub(crate) patch: Option<String>,
+    pub(crate) attachments: Vec<String>,
     pub(crate) final_reply: bool,
     pub(crate) launch: bool,
     pub(crate) wait: bool,
-    pub(crate) channel: Option<String>,
-    pub(crate) attachments: Vec<String>,
-    pub(crate) edit: Option<String>,
-    pub(crate) patch: Option<String>,
     /// Bound at marker open. Queueing never resolves against the next turn.
     pub(crate) target_block_id: Option<String>,
     pub(crate) turn: TurnWrites,
     pub(crate) control: Option<Box<MarkedControl>>,
-    pub(crate) body: String,
     /// Whether live streaming frames were eligible for this draft.
     pub(crate) streamed: bool,
     /// Target block id when live streaming frames streamed an in-place edit.
@@ -156,7 +176,10 @@ pub(crate) enum ReplyEnd {
     /// The turn ended before its closing marker.
     Unclosed,
     /// A `⟦doc …⟧` marker rejected for missing a required target/position parameter.
-    Invalid { header: String, reason: String },
+    Invalid {
+        header: String,
+        reason: String,
+    },
 }
 
 struct ActiveBlockStream {
@@ -188,6 +211,48 @@ fn utf8_prefix_max_bytes(text: &str, max_bytes: usize) -> &str {
 }
 
 impl ActiveBlockStream {
+    fn new(
+        block_id: String,
+        mode: BlockStreamMode,
+        placement: Option<BlockStreamPlacement>,
+        base_body: Option<String>,
+        expected_entity_version: Option<u64>,
+    ) -> Self {
+        Self {
+            block_id,
+            mode,
+            placement,
+            base_body,
+            expected_entity_version,
+            opened: false,
+            sent_bytes: 0,
+            seq: 0,
+            ws_generation: 0,
+            reopening: false,
+        }
+    }
+
+    fn create(block_id: String, placement: Option<BlockStreamPlacement>) -> Self {
+        Self::new(block_id, BlockStreamMode::Create, placement, None, None)
+    }
+
+    fn reset_for_reopen(&mut self) {
+        self.opened = false;
+        self.sent_bytes = 0;
+        self.seq = 0;
+        self.ws_generation = 0;
+        self.reopening = true;
+    }
+
+    fn abort_frame(channel_id: &str, block_id: String, reason: &str) -> AgentInstanceClientMessage {
+        AgentInstanceClientMessage::BlockStreamAbort {
+            request_id: None,
+            channel_id: channel_id.to_string(),
+            block_id,
+            reason: Some(reason.to_string()),
+        }
+    }
+
     /// First text, registration during a draft, retry and close must all agree
     /// on the exact UTF-8 prefix consumed by the opening frame.
     fn open_frame(&mut self, channel_id: &str, text: &str) -> Option<AgentInstanceClientMessage> {
@@ -308,6 +373,29 @@ impl WorkSpan {
 
     fn fit_last_diff(&self, diff: Option<String>) -> Option<String> {
         self.fit_diff_within(self.diff_chars_excluding_last(), diff)
+    }
+
+    fn to_committed(&self, in_progress: Option<bool>) -> CommittedWork {
+        let ended_at = xmatrix_cli_core::instant::clamp_utc_rfc3339_not_before(
+            &self.started_at,
+            now_rfc3339(),
+        );
+        let eval_id = self
+            .evaluation_id
+            .clone()
+            .unwrap_or_else(|| self.message_id.clone());
+        CommittedWork {
+            message_id: self.message_id.clone(),
+            activity: ChannelActivity::Work {
+                started_at: self.started_at.clone(),
+                ended_at,
+                steps: self.steps.clone(),
+                in_progress,
+                evaluation_id: Some(eval_id),
+                turn_id: Some(self.message_id.clone()),
+                subject_block_id: self.subject_block_id.clone(),
+            },
+        }
     }
 }
 
@@ -831,7 +919,13 @@ impl Reporter {
             self.default_reply_placement = Some(placement);
         }
         self.ensure_work_span();
-        self.set_state_at(LiveOutputState::Thinking, None, None, None, Some(now_unix_ms()));
+        self.set_state_at(
+            LiveOutputState::Thinking,
+            None,
+            None,
+            None,
+            Some(now_unix_ms()),
+        );
         ends
     }
 
@@ -920,26 +1014,7 @@ impl Reporter {
         work.dirty = false;
         work.dirty_since = None;
         work.last_checkpoint = Some(now);
-        let ended_at = xmatrix_cli_core::instant::clamp_utc_rfc3339_not_before(
-            &work.started_at,
-            now_rfc3339(),
-        );
-        let eval_id = work
-            .evaluation_id
-            .clone()
-            .unwrap_or_else(|| work.message_id.clone());
-        Some(CommittedWork {
-            message_id: work.message_id.clone(),
-            activity: ChannelActivity::Work {
-                started_at: work.started_at.clone(),
-                ended_at,
-                steps: work.steps.clone(),
-                in_progress: Some(true),
-                evaluation_id: Some(eval_id),
-                turn_id: Some(work.message_id.clone()),
-                subject_block_id: work.subject_block_id.clone(),
-            },
-        })
+        Some(work.to_committed(Some(true)))
     }
 
     /// Commits the current work span when it recorded at least one tool step,
@@ -949,28 +1024,9 @@ impl Reporter {
         let Some(work) = self.work.take() else {
             return;
         };
-        if work.steps.is_empty() {
-            return;
+        if !work.steps.is_empty() {
+            self.committed_work.push(work.to_committed(None));
         }
-        let ended_at = xmatrix_cli_core::instant::clamp_utc_rfc3339_not_before(
-            &work.started_at,
-            now_rfc3339(),
-        );
-        let eval_id = work
-            .evaluation_id
-            .unwrap_or_else(|| work.message_id.clone());
-        self.committed_work.push(CommittedWork {
-            message_id: work.message_id.clone(),
-            activity: ChannelActivity::Work {
-                started_at: work.started_at,
-                ended_at,
-                steps: work.steps,
-                in_progress: None,
-                evaluation_id: Some(eval_id),
-                turn_id: Some(work.message_id),
-                subject_block_id: work.subject_block_id,
-            },
-        });
     }
 
     /// A reply already closed will not become a message after all.
@@ -1010,7 +1066,8 @@ impl Reporter {
         {
             draft.streamed = false;
             draft.streamed_edit = false;
-            self.block_stream_outbox.extend(bs.open_frame(&self.channel_id, &draft.text));
+            self.block_stream_outbox
+                .extend(bs.open_frame(&self.channel_id, &draft.text));
             draft.block_stream = Some(bs);
         }
     }
@@ -1074,15 +1131,13 @@ impl Reporter {
     /// not be transmitted over a transiently disconnected WS, or when the WS reconnected
     /// under a new generation, allowing the next tick to reopen cleanly with full draft text.
     pub(crate) fn block_stream_open_dropped(&mut self, block_id: &str) {
-        if let Some(draft) = self.draft.as_mut()
-            && let Some(bs) = draft.block_stream.as_mut()
-            && bs.block_id == block_id
+        if let Some(bs) = self
+            .draft
+            .as_mut()
+            .and_then(|draft| draft.block_stream.as_mut())
+            .filter(|bs| bs.block_id == block_id)
         {
-            bs.opened = false;
-            bs.sent_bytes = 0;
-            bs.seq = 0;
-            bs.ws_generation = 0;
-            bs.reopening = true;
+            bs.reset_for_reopen();
         } else {
             if self.closed_block_stream_drops.len() >= 64 {
                 self.closed_block_stream_drops.clear();
@@ -1093,12 +1148,12 @@ impl Reporter {
 
     /// Records the WS connection generation that accepted `BlockStreamOpen` for `block_id`.
     pub(crate) fn note_block_stream_opened_generation(&mut self, block_id: &str, generation: u64) {
-        if generation == 0 {
-            return;
-        }
-        if let Some(draft) = self.draft.as_mut()
-            && let Some(bs) = draft.block_stream.as_mut()
-            && bs.block_id == block_id
+        if generation != 0
+            && let Some(bs) = self
+                .draft
+                .as_mut()
+                .and_then(|draft| draft.block_stream.as_mut())
+                .filter(|bs| bs.block_id == block_id)
         {
             bs.ws_generation = generation;
         }
@@ -1107,20 +1162,16 @@ impl Reporter {
     /// If the Agent WS reconnected to a newer generation while a block stream was open,
     /// reset stream progress so the next tick re-sends `BlockStreamOpen` with full text.
     pub(crate) fn reset_block_stream_if_reconnected(&mut self, current_generation: u64) {
-        if current_generation == 0 {
-            return;
-        }
-        if let Some(draft) = self.draft.as_mut()
-            && let Some(bs) = draft.block_stream.as_mut()
-            && bs.opened
-            && bs.ws_generation != 0
-            && bs.ws_generation != current_generation
+        if current_generation != 0
+            && let Some(bs) = self
+                .draft
+                .as_mut()
+                .and_then(|draft| draft.block_stream.as_mut())
+                .filter(|bs| {
+                    bs.opened && bs.ws_generation != 0 && bs.ws_generation != current_generation
+                })
         {
-            bs.opened = false;
-            bs.sent_bytes = 0;
-            bs.seq = 0;
-            bs.ws_generation = 0;
-            bs.reopening = true;
+            bs.reset_for_reopen();
         }
     }
 
@@ -1158,8 +1209,7 @@ impl Reporter {
             self.dirty = true;
         }
         let local_draft = self.draft.as_ref().filter(|draft| {
-            draft.block_stream.is_none()
-                && (self.is_streamed_draft(draft) || draft.streamed_edit)
+            draft.block_stream.is_none() && (self.is_streamed_draft(draft) || draft.streamed_edit)
         });
         let append = local_draft
             .map(|draft| piece(&draft.text[self.sent..]).to_string())
@@ -1200,6 +1250,15 @@ impl Reporter {
     fn end_reply_segment(&mut self) {
         self.open_segment();
         self.dirty = false;
+    }
+
+    fn abandon_streamed_draft(&mut self, draft: &Draft, reply: &ReplyRef) {
+        if draft.streamed {
+            self.abandon(reply);
+        } else if let Some(block_id) = draft.placement.edit_block_id() {
+            let segment_id = self.segment_id.clone();
+            self.abandon_edit(&block_id, &segment_id);
+        }
     }
 
     fn set_state(
@@ -1260,6 +1319,152 @@ impl Reporter {
         self.apply(events)
     }
 
+    fn push_block_stream_abort(&mut self, bs: ActiveBlockStream, reason: &str) {
+        if bs.opened {
+            self.block_stream_outbox
+                .push_back(ActiveBlockStream::abort_frame(
+                    &self.channel_id,
+                    bs.block_id,
+                    reason,
+                ));
+        }
+    }
+
+    fn resolve_draft_placement(
+        &self,
+        attrs: &SayAttrs,
+        targets_local: bool,
+        target_block_id: Option<&str>,
+        progress: Option<&(String, usize)>,
+        resolve_local: impl Fn(&str) -> String,
+    ) -> DraftPlacement {
+        if attrs.edit.is_some() {
+            if let Some(block_id) = target_block_id {
+                return DraftPlacement::Edit {
+                    block_id: block_id.to_string(),
+                    mode: "replace",
+                };
+            }
+            return if targets_local {
+                self.default_reply_placement
+                    .clone()
+                    .or_else(|| self.trigger_message_id.clone().map(DraftPlacement::Under))
+                    .unwrap_or(DraftPlacement::Append)
+            } else {
+                DraftPlacement::Append
+            };
+        }
+        if attrs.patch.is_some() {
+            return DraftPlacement::Append;
+        }
+        if let Some((target, _)) = progress {
+            return DraftPlacement::Edit {
+                block_id: target.clone(),
+                mode: "append",
+            };
+        }
+        if let Some(under) = attrs.under.as_deref() {
+            return DraftPlacement::Under(resolve_local(under));
+        }
+        if let Some(after) = attrs.after.as_deref() {
+            return DraftPlacement::After(resolve_local(after));
+        }
+        if !attrs.explicit_append && targets_local {
+            return self
+                .default_reply_placement
+                .clone()
+                .unwrap_or(DraftPlacement::Append);
+        }
+        DraftPlacement::Append
+    }
+
+    fn open_reply_draft(&mut self, attrs: SayAttrs) {
+        let targets_local = attrs.targets_channel(&self.channel_id);
+        let active = active_turn(&self.channel_id);
+        if active.as_ref().and_then(|t| t.execution_id.as_ref()) != self.turn.execution_id.as_ref()
+        {
+            self.turn = active.unwrap_or_default();
+        }
+        let progress = self.turn.progress(&attrs);
+        let previous = targets_local.then(|| self.turn.target()).flatten();
+        let explicit_placement =
+            attrs.after.is_some() || attrs.under.is_some() || attrs.explicit_append;
+        let resolve_local = |raw: &str| {
+            crate::runtime_marked_reply::resolve_known_block_id(&self.channel_id, raw)
+                .unwrap_or_else(|| raw.to_string())
+        };
+        let target_block_id = match attrs.edit.as_deref().or(attrs.patch.as_deref()) {
+            Some(SELF_BLOCK_REF) => previous,
+            Some(raw) if targets_local => Some(resolve_local(raw)),
+            Some(raw) => Some(raw.to_string()),
+            None if attrs.control.is_some() => previous,
+            None => progress.as_ref().map(|(id, _)| id.clone()),
+        };
+        let placement = self.resolve_draft_placement(
+            &attrs,
+            targets_local,
+            target_block_id.as_deref(),
+            progress.as_ref(),
+            resolve_local,
+        );
+        let is_patch = attrs.patch.is_some();
+        let draft_message_id = new_id();
+        let causal_subject = targets_local.then(|| {
+            placement
+                .edit_block_id()
+                .or_else(|| is_patch.then(|| target_block_id.clone()).flatten())
+                .unwrap_or_else(|| draft_message_id.clone())
+        });
+        let block_stream = (self.use_block_stream
+            && targets_local
+            && !is_patch
+            && attrs.control.is_none()
+            && attrs.attachments.is_empty())
+        .then(|| {
+            build_active_block_stream(
+                &self.channel_id,
+                &draft_message_id,
+                &placement,
+                attrs.reply_to.as_deref(),
+                &self.turn,
+            )
+        })
+        .flatten();
+        let uses_block_stream = block_stream.is_some();
+        let is_edit = matches!(placement, DraftPlacement::Edit { .. });
+        let is_new_block = targets_local && !is_patch && !is_edit;
+        let is_edit_block = targets_local && !is_patch && is_edit;
+        let streamed = !uses_block_stream && is_new_block;
+        let streamed_edit = !uses_block_stream && is_edit_block;
+        if is_new_block {
+            // Bind this work span to the reply block it produced before committing.
+            self.bind_work_subject(causal_subject.as_deref());
+            self.finish_work_span();
+        } else {
+            self.ensure_work_span();
+            self.bind_work_subject(causal_subject.as_deref());
+        }
+        if streamed || streamed_edit {
+            self.open_segment();
+        }
+        self.draft = Some(Draft {
+            message_id: draft_message_id,
+            attrs,
+            target_block_id,
+            progress_bytes: progress.map(|(_, bytes)| bytes),
+            text: String::new(),
+            placement,
+            streamed,
+            streamed_edit,
+            explicit_placement,
+            block_stream,
+        });
+        self.set_state(LiveOutputState::Writing, None, None, None);
+        if streamed || streamed_edit || uses_block_stream {
+            self.dirty = true;
+        }
+    }
+
     fn apply(&mut self, events: Vec<SayEvent>) -> Vec<ReplyEnd> {
         let mut ends = Vec::new();
         for event in events {
@@ -1271,131 +1476,7 @@ impl Reporter {
                         self.set_state(LiveOutputState::Writing, None, None, None);
                     }
                 }
-                SayEvent::ReplyOpened(attrs) => {
-                    let targets_local = attrs.targets_channel(&self.channel_id);
-                    let active = active_turn(&self.channel_id);
-                    if active.as_ref().and_then(|turn| turn.execution_id.as_ref()) != self.turn.execution_id.as_ref() {
-                        self.turn = active.unwrap_or_default();
-                    }
-                    let progress = self.turn.progress(&attrs);
-                    let previous = targets_local.then(|| self.turn.target()).flatten();
-                    let explicit_placement =
-                        attrs.after.is_some() || attrs.under.is_some() || attrs.explicit_append;
-                    let resolve_local = |raw: &str| {
-                        crate::runtime_marked_reply::resolve_known_block_id(&self.channel_id, raw)
-                            .unwrap_or_else(|| raw.to_string())
-                    };
-                    let target_block_id = match attrs.edit.as_deref().or(attrs.patch.as_deref()) {
-                        Some(SELF_BLOCK_REF) => previous.clone(),
-                        Some(raw) if targets_local => Some(resolve_local(raw)),
-                        Some(raw) => Some(raw.to_string()),
-                        None if attrs.control.is_some() => previous,
-                        None => progress.as_ref().map(|(id, _)| id.clone()),
-                    };
-                    let placement = if attrs.edit.is_some() {
-                        if let Some(block_id) = target_block_id.clone() {
-                            DraftPlacement::Edit {
-                                block_id,
-                                mode: "replace",
-                            }
-                        } else if targets_local {
-                            self.default_reply_placement
-                                .clone()
-                                .or_else(|| {
-                                    self.trigger_message_id.clone().map(DraftPlacement::Under)
-                                })
-                                .unwrap_or(DraftPlacement::Append)
-                        } else {
-                            DraftPlacement::Append
-                        }
-                    } else if attrs.patch.is_some() {
-                        DraftPlacement::Append
-                    } else if let Some((ref target, _)) = progress {
-                        DraftPlacement::Edit {
-                            block_id: target.clone(),
-                            mode: "append",
-                        }
-                    } else if let Some(under) = attrs.under.as_deref() {
-                        DraftPlacement::Under(resolve_local(under))
-                    } else if let Some(after) = attrs.after.as_deref() {
-                        DraftPlacement::After(resolve_local(after))
-                    } else if attrs.explicit_append {
-                        DraftPlacement::Append
-                    } else if targets_local {
-                        self.default_reply_placement
-                            .clone()
-                            .unwrap_or(DraftPlacement::Append)
-                    } else {
-                        DraftPlacement::Append
-                    };
-                    let is_patch = attrs.patch.is_some();
-                    let draft_message_id = new_id();
-                    let causal_subject_block_id: Option<String> = if !targets_local {
-                        None
-                    } else if let DraftPlacement::Edit { ref block_id, .. } = placement {
-                        Some(block_id.clone())
-                    } else if is_patch {
-                        target_block_id.clone()
-                    } else {
-                        Some(draft_message_id.clone())
-                    };
-                    let block_stream = if self.use_block_stream
-                        && targets_local
-                        && !is_patch
-                        && attrs.control.is_none()
-                        && attrs.attachments.is_empty()
-                    {
-                        build_active_block_stream(
-                            &self.channel_id,
-                            &draft_message_id,
-                            &placement,
-                            attrs.reply_to.as_deref(),
-                            &self.turn,
-                        )
-                    } else {
-                        None
-                    };
-                    let uses_block_stream = block_stream.is_some();
-                    let is_new_block =
-                        targets_local && !is_patch && !matches!(placement, DraftPlacement::Edit { .. });
-                    let is_edit_block =
-                        targets_local && !is_patch && matches!(placement, DraftPlacement::Edit { .. });
-                    let streamed = !uses_block_stream && is_new_block;
-                    let streamed_edit = !uses_block_stream && is_edit_block;
-                    if is_new_block {
-                        // Bind this work span to the reply block it produced before committing.
-                        self.bind_work_subject(causal_subject_block_id.as_deref());
-                        self.finish_work_span();
-                        if !uses_block_stream {
-                            self.open_segment();
-                        }
-                    } else if is_edit_block {
-                        self.ensure_work_span();
-                        self.bind_work_subject(causal_subject_block_id.as_deref());
-                        if !uses_block_stream {
-                            self.open_segment();
-                        }
-                    } else {
-                        self.ensure_work_span();
-                        self.bind_work_subject(causal_subject_block_id.as_deref());
-                    }
-                    self.draft = Some(Draft {
-                        message_id: draft_message_id,
-                        attrs,
-                        target_block_id,
-                        progress_bytes: progress.map(|(_, bytes)| bytes),
-                        text: String::new(),
-                        placement,
-                        streamed,
-                        streamed_edit,
-                        explicit_placement,
-                        block_stream,
-                    });
-                    self.set_state(LiveOutputState::Writing, None, None, None);
-                    if streamed || streamed_edit || uses_block_stream {
-                        self.dirty = true;
-                    }
-                }
+                SayEvent::ReplyOpened(attrs) => self.open_reply_draft(attrs),
                 SayEvent::Status(summary) => {
                     let trimmed: String = summary
                         .trim()
@@ -1425,7 +1506,8 @@ impl Reporter {
                         });
                         if let Some(bs) = draft.block_stream.as_mut() {
                             // The first words bypass the paced delta timer.
-                            self.block_stream_outbox.extend(bs.open_frame(&self.channel_id, &draft.text));
+                            self.block_stream_outbox
+                                .extend(bs.open_frame(&self.channel_id, &draft.text));
                         } else if draft.streamed || draft.streamed_edit {
                             self.dirty = true;
                         }
@@ -1437,11 +1519,10 @@ impl Reporter {
                         if let ReplyEnd::Closed(ref reply) = end
                             && reply.targets_channel(&self.channel_id)
                         {
-                            let is_prose_doc = reply.control.is_none()
-                                || reply
-                                    .control
-                                    .as_deref()
-                                    .is_some_and(MarkedControl::counts_as_doc_contribution);
+                            let is_prose_doc = reply
+                                .control
+                                .as_deref()
+                                .is_none_or(MarkedControl::counts_as_doc_contribution);
                             let yields_turn = reply.wait
                                 || reply.launch
                                 || reply
@@ -1473,29 +1554,11 @@ impl Reporter {
                 SayEvent::ReplyUnclosed => {
                     if let Some(draft) = self.draft.take() {
                         if let Some(bs) = draft.block_stream {
-                            if bs.opened {
-                                self.block_stream_outbox.push_back(
-                                    AgentInstanceClientMessage::BlockStreamAbort {
-                                        request_id: None,
-                                        channel_id: self.channel_id.clone(),
-                                        block_id: bs.block_id,
-                                        reason: Some("unclosed".to_string()),
-                                    },
-                                );
-                            }
-                        } else if self.is_streamed_draft(&draft) {
-                            let reply = self.reply_ref(&draft);
+                            self.push_block_stream_abort(bs, "unclosed");
+                        } else if draft.streamed || draft.streamed_edit {
                             if self.synced && self.shown {
-                                self.abandon(&reply);
-                            }
-                            self.end_reply_segment();
-                        } else if draft.streamed_edit {
-                            if self.synced
-                                && self.shown
-                                && let DraftPlacement::Edit { ref block_id, .. } = draft.placement
-                            {
-                                let segment_id = self.segment_id.clone();
-                                self.abandon_edit(block_id, &segment_id);
+                                let reply = self.reply_ref(&draft);
+                                self.abandon_streamed_draft(&draft, &reply);
                             }
                             self.end_reply_segment();
                         }
@@ -1513,59 +1576,46 @@ impl Reporter {
 
     fn close(&mut self, mut draft: Draft) -> ReplyEnd {
         let body = draft.text.trim_end();
-        let progress = self.turn.execution_id.as_ref()
+        let progress = self
+            .turn
+            .execution_id
+            .as_ref()
             .and_then(|_| progress_size(&draft.attrs, draft.progress_bytes, body));
         // A mention or a full progress block needs a separate create. Retract
         // its speculative append before committing the independent passage.
-        if draft.progress_bytes.is_some() && !body.is_empty()
+        if draft.progress_bytes.is_some()
+            && !body.is_empty()
             && progress.is_none_or(|size| size == body.len())
         {
             if let Some(bs) = draft.block_stream.take() {
-                if bs.opened {
-                    self.block_stream_outbox.push_back(AgentInstanceClientMessage::BlockStreamAbort {
-                        request_id: None, channel_id: self.channel_id.clone(), block_id: bs.block_id,
-                        reason: Some("separate".into()),
-                    });
-                }
-            } else if draft.streamed_edit && let Some(id) = draft.target_block_id.as_deref() {
+                self.push_block_stream_abort(bs, "separate");
+            } else if draft.streamed_edit
+                && let Some(id) = draft.target_block_id.as_deref()
+            {
                 self.abandon_edit(id, &self.segment_id.clone());
                 self.end_reply_segment();
             }
             draft.target_block_id = None;
             draft.streamed_edit = false;
-            draft.placement = self.default_reply_placement.clone().unwrap_or(DraftPlacement::Append);
+            draft.placement = self
+                .default_reply_placement
+                .clone()
+                .unwrap_or(DraftPlacement::Append);
         }
         let is_streamed = self.is_streamed_draft(&draft);
         let is_streamed_edit = draft.streamed_edit;
         let reply = self.reply_ref(&draft);
-        let (closed_after, closed_under) = match &draft.placement {
-            DraftPlacement::After(id) => (Some(id.clone()), None),
-            DraftPlacement::Under(id) => (None, Some(id.clone())),
-            DraftPlacement::Edit { .. } | DraftPlacement::Append => (None, None),
-        };
-        let streamed_edit_block_id = if is_streamed_edit {
-            match &draft.placement {
-                DraftPlacement::Edit { block_id, .. } => Some(block_id.clone()),
-                _ => None,
-            }
-        } else {
-            None
-        };
+        let (closed_after, closed_under) = draft.placement.anchors();
+        let streamed_edit_block_id = is_streamed_edit
+            .then(|| draft.placement.edit_block_id())
+            .flatten();
         let mut closed_block_stream = None;
         if let Some(mut bs) = draft.block_stream {
             if body.is_empty() {
-                if bs.opened {
-                    self.block_stream_outbox.push_back(
-                        AgentInstanceClientMessage::BlockStreamAbort {
-                            request_id: None,
-                            channel_id: self.channel_id.clone(),
-                            block_id: bs.block_id,
-                            reason: Some("empty".to_string()),
-                        },
-                    );
-                }
+                self.push_block_stream_abort(bs, "empty");
             } else {
-                self.block_stream_outbox.extend(bs.open_frame(&self.channel_id, body));
+                self.block_stream_outbox
+                    .extend(bs.open_frame(&self.channel_id, body));
                 while let Some(frame) = bs.next_delta_frame(&self.channel_id, body) {
                     self.block_stream_outbox.push_back(frame);
                 }
@@ -1591,12 +1641,7 @@ impl Reporter {
                     rest = &rest[next.len()..];
                 }
                 if body.is_empty() && self.shown {
-                    if is_streamed {
-                        self.abandon(&reply);
-                    } else if let Some(block_id) = streamed_edit_block_id.as_deref() {
-                        let segment_id = self.segment_id.clone();
-                        self.abandon_edit(block_id, &segment_id);
-                    }
+                    self.abandon_streamed_draft(&draft, &reply);
                 }
             }
             self.end_reply_segment();
@@ -1606,12 +1651,21 @@ impl Reporter {
             && draft.attrs.control.is_none()
         {
             let creating = draft.target_block_id.is_none() && draft.attrs.patch.is_none();
-            let anchor = draft.target_block_id.as_ref().or(creating.then_some(&draft.message_id));
+            let anchor = draft
+                .target_block_id
+                .as_ref()
+                .or(creating.then_some(&draft.message_id));
             if let Some(id) = anchor {
                 self.anchor_message_id = Some(id.clone());
                 // The first explicit edit may establish self. Editing a different
                 // passage later must not move an existing write cursor.
-                if creating || self.turn.target().as_ref().is_none_or(|current| current == id) {
+                if creating
+                    || self
+                        .turn
+                        .target()
+                        .as_ref()
+                        .is_none_or(|current| current == id)
+                {
                     self.turn.stage(&draft.message_id, id, progress);
                 }
             }
@@ -1685,125 +1739,104 @@ impl Reporter {
             .and_then(|draft| draft.block_stream.as_ref());
         let is_tool = self.state == LiveOutputState::Tool;
         let is_idle = self.state == LiveOutputState::Idle;
-        let work_message_id = if is_idle || reply.is_some() || active_bs.is_some() {
-            None
-        } else {
-            self.work.as_ref().map(|work| work.message_id.clone())
-        };
+        let work_message_id = (!is_idle && reply.is_none() && active_bs.is_none())
+            .then(|| self.work.as_ref().map(|w| w.message_id.clone()))
+            .flatten();
         let (reply_after_message_id, reply_under_message_id, edit_message_id, edit_mode) =
-            if is_idle || active_bs.is_some() {
-                (None, None, None, None)
-            } else {
-                match placement {
-                    Some(DraftPlacement::After(id)) if reply.is_some() => {
-                        (Some(id.clone()), None, None, None)
-                    }
-                    Some(DraftPlacement::Under(id)) if reply.is_some() => {
-                        (None, Some(id.clone()), None, None)
-                    }
-                    Some(DraftPlacement::Edit { block_id, mode }) if reply.is_none() => {
-                        (None, None, Some(block_id.clone()), Some((*mode).to_string()))
-                    }
-                    _ => (None, None, None, None),
+            match (is_idle || active_bs.is_some(), placement, reply.is_some()) {
+                (false, Some(DraftPlacement::After(id)), true) => {
+                    (Some(id.clone()), None, None, None)
                 }
+                (false, Some(DraftPlacement::Under(id)), true) => {
+                    (None, Some(id.clone()), None, None)
+                }
+                (false, Some(DraftPlacement::Edit { block_id, mode }), false) => (
+                    None,
+                    None,
+                    Some(block_id.clone()),
+                    Some((*mode).to_string()),
+                ),
+                _ => (None, None, None, None),
             };
-        let anchor_message_id = if is_idle {
-            None
-        } else {
-            edit_message_id
-                .clone()
-                .or_else(|| {
-                    active_bs
-                        .filter(|bs| bs.mode != BlockStreamMode::Create)
-                        .map(|bs| bs.block_id.clone())
-                })
-                .or_else(|| {
-                    if reply.is_some() || active_bs.is_some() {
-                        None
-                    } else {
-                        self.anchor_message_id.clone()
-                    }
-                })
-        };
-        let reply_message_id = if active_bs.is_some() {
-            None
-        } else {
-            reply.map(|reply| reply.message_id.clone())
-        };
-        let reply_to_message_id = if active_bs.is_some() {
-            None
-        } else {
-            reply.and_then(|reply| reply.reply_to.clone())
-        };
+        let anchor_message_id = (!is_idle)
+            .then(|| {
+                edit_message_id
+                    .clone()
+                    .or_else(|| {
+                        active_bs
+                            .filter(|bs| bs.mode != BlockStreamMode::Create)
+                            .map(|bs| bs.block_id.clone())
+                    })
+                    .or_else(|| {
+                        (reply.is_none() && active_bs.is_none())
+                            .then(|| self.anchor_message_id.clone())
+                            .flatten()
+                    })
+            })
+            .flatten();
+        let reply_message_id = active_bs
+            .is_none()
+            .then(|| reply.map(|r| r.message_id.clone()))
+            .flatten();
+        let reply_to_message_id = active_bs
+            .is_none()
+            .then(|| reply.and_then(|r| r.reply_to.clone()))
+            .flatten();
+        let editing = active_bs.map_or(
+            anchor_message_id.is_some() && reply_message_id.is_none(),
+            |bs| bs.mode != BlockStreamMode::Create,
+        );
         let verb = match self.state {
             LiveOutputState::Idle => "idle",
             LiveOutputState::Tool => "tool",
             LiveOutputState::Thinking => "thinking",
             LiveOutputState::Writing => {
-                if let Some(bs) = active_bs {
-                    if bs.mode == BlockStreamMode::Create {
-                        "writing"
-                    } else {
-                        "editing"
-                    }
-                } else if anchor_message_id.is_some() && reply_message_id.is_none() {
+                if editing {
                     "editing"
                 } else {
                     "writing"
                 }
             }
         };
-        let block_id = if is_idle {
-            None
-        } else {
-            active_bs
-                .map(|bs| bs.block_id.clone())
-                .or_else(|| anchor_message_id.clone())
-                .or_else(|| reply_message_id.clone())
-                .or_else(|| work_message_id.clone())
-                .or_else(|| reply_to_message_id.clone())
-                .or_else(|| self.trigger_message_id.clone())
-        };
-        let object = if is_tool {
-            match (self.tool_name.as_deref(), self.tool_detail.as_deref()) {
-                (Some(name), Some(detail)) => {
-                    Some(truncate_working_object(&format!("{name} · {detail}")))
-                }
-                (Some(name), None) => Some(truncate_working_object(name)),
-                (None, Some(detail)) => Some(truncate_working_object(detail)),
-                (None, None) => None,
-            }
-        } else {
-            None
-        };
-        let phase_since = if is_idle { None } else { self.phase_since_ms };
-        let working_presence = Some(WorkingPresenceInput {
-            block_id,
-            verb: verb.to_string(),
-            object,
-            waiting_on: None,
-            since: phase_since,
-        });
+        let block_id = (!is_idle)
+            .then(|| {
+                active_bs
+                    .map(|bs| bs.block_id.clone())
+                    .or_else(|| anchor_message_id.clone())
+                    .or_else(|| reply_message_id.clone())
+                    .or_else(|| work_message_id.clone())
+                    .or_else(|| reply_to_message_id.clone())
+                    .or_else(|| self.trigger_message_id.clone())
+            })
+            .flatten();
+        let object = is_tool
+            .then(
+                || match (self.tool_name.as_deref(), self.tool_detail.as_deref()) {
+                    (Some(n), Some(d)) => Some(truncate_working_object(&format!("{n} · {d}"))),
+                    (Some(s), None) | (None, Some(s)) => Some(truncate_working_object(s)),
+                    (None, None) => None,
+                },
+            )
+            .flatten();
+        let phase_since = (!is_idle).then_some(self.phase_since_ms).flatten();
         LiveOutputFrame {
             channel_id: self.channel_id.clone(),
             segment_id: reply.map_or_else(|| self.segment_id.clone(), |r| r.segment_id.clone()),
             state: self.state,
             append,
             tool_name: self.tool_name.clone(),
-            tool_detail: if is_tool {
-                self.tool_detail.clone()
-            } else {
-                None
-            },
-            tool_diff: if is_tool {
-                self.tool_diff.clone()
-            } else {
-                None
-            },
+            tool_detail: is_tool.then(|| self.tool_detail.clone()).flatten(),
+            tool_diff: is_tool.then(|| self.tool_diff.clone()).flatten(),
             work_message_id,
             anchor_message_id,
             phase_since,
-            working_presence,
+            working_presence: Some(WorkingPresenceInput {
+                block_id,
+                verb: verb.to_string(),
+                object,
+                waiting_on: None,
+                since: phase_since,
+            }),
             reply_message_id,
             reply_to_message_id,
             reply_after_message_id,
@@ -1884,6 +1917,7 @@ fn build_active_block_stream(
     if reply_to.is_some_and(|id| id.starts_with('#')) {
         return None;
     }
+    let reply_to = reply_to.map(str::to_string);
     match placement {
         DraftPlacement::Edit { block_id, mode } => {
             // A second open on an uncommitted create could overtake its close.
@@ -1899,84 +1933,49 @@ fn build_active_block_stream(
                         crate::runtime_marked_reply::known_block_version(channel_id, block_id),
                     ),
                 };
-            Some(ActiveBlockStream {
-                block_id: block_id.clone(),
-                mode: if *mode == "append" {
+            Some(ActiveBlockStream::new(
+                block_id.clone(),
+                if *mode == "append" {
                     BlockStreamMode::Append
                 } else {
                     BlockStreamMode::Replace
                 },
-                placement: None,
+                None,
                 base_body,
                 expected_entity_version,
-                opened: false,
-                sent_bytes: 0,
-                seq: 0,
-                ws_generation: 0,
-                reopening: false,
-            })
+            ))
         }
-        DraftPlacement::After(target) => {
-            if target.starts_with('#') {
-                return None;
-            }
-            Some(ActiveBlockStream {
-                block_id: draft_message_id.to_string(),
-                mode: BlockStreamMode::Create,
-                placement: Some(BlockStreamPlacement {
-                    after_message_id: Some(target.clone()),
-                    under_message_id: None,
-                    reply_to_message_id: reply_to.map(str::to_string),
-                }),
-                base_body: None,
-                expected_entity_version: None,
-                opened: false,
-                sent_bytes: 0,
-                seq: 0,
-                ws_generation: 0,
-                reopening: false,
-            })
+        DraftPlacement::After(target) | DraftPlacement::Under(target)
+            if target.starts_with('#') =>
+        {
+            None
         }
-        DraftPlacement::Under(target) => {
-            if target.starts_with('#') {
-                return None;
-            }
-            Some(ActiveBlockStream {
-                block_id: draft_message_id.to_string(),
-                mode: BlockStreamMode::Create,
-                placement: Some(BlockStreamPlacement {
-                    after_message_id: None,
-                    under_message_id: Some(target.clone()),
-                    reply_to_message_id: reply_to.map(str::to_string),
-                }),
-                base_body: None,
-                expected_entity_version: None,
-                opened: false,
-                sent_bytes: 0,
-                seq: 0,
-                ws_generation: 0,
-                reopening: false,
-            })
-        }
-        DraftPlacement::Append => Some(ActiveBlockStream {
-            block_id: draft_message_id.to_string(),
-            mode: BlockStreamMode::Create,
-            placement: reply_to.map(|id| BlockStreamPlacement {
+        DraftPlacement::After(target) => Some(ActiveBlockStream::create(
+            draft_message_id.to_string(),
+            Some(BlockStreamPlacement {
+                after_message_id: Some(target.clone()),
+                under_message_id: None,
+                reply_to_message_id: reply_to,
+            }),
+        )),
+        DraftPlacement::Under(target) => Some(ActiveBlockStream::create(
+            draft_message_id.to_string(),
+            Some(BlockStreamPlacement {
+                after_message_id: None,
+                under_message_id: Some(target.clone()),
+                reply_to_message_id: reply_to,
+            }),
+        )),
+        DraftPlacement::Append => Some(ActiveBlockStream::create(
+            draft_message_id.to_string(),
+            reply_to.map(|id| BlockStreamPlacement {
                 after_message_id: None,
                 under_message_id: None,
-                reply_to_message_id: Some(id.to_string()),
+                reply_to_message_id: Some(id),
             }),
-            base_body: None,
-            expected_entity_version: None,
-            opened: false,
-            sent_bytes: 0,
-            seq: 0,
-            ws_generation: 0,
-            reopening: false,
-        }),
+        )),
     }
 }
-
 
 #[path = "runtime_live_output_tool_detail.rs"]
 mod tool_detail;
@@ -1988,6 +1987,13 @@ use tool_detail::{
 
 #[path = "runtime_live_output_dispatch.rs"]
 mod dispatch;
+#[cfg(test)]
+#[allow(unused_imports)]
+use dispatch::{
+    LIVE, Live, ToolEvent, enqueue_block_stream_frames, enrich_tool, report, report_non_final,
+    set_pending_non_final_continuation, take_continuation_prior_doc_at, take_human_turn,
+    tool_finished, tool_with_id,
+};
 #[allow(unused_imports)]
 pub(crate) use dispatch::{
     PendingNonFinalContinuation, carry_live_sync_across_continuation, edit_abandoned,
@@ -1996,13 +2002,6 @@ pub(crate) use dispatch::{
     text_with_message_id, thinking, tool, writes_a_page,
 };
 use dispatch::{default_reply_placement_for_channel, trigger_message_for_channel};
-#[cfg(test)]
-#[allow(unused_imports)]
-use dispatch::{
-    LIVE, Live, ToolEvent, enqueue_block_stream_frames, enrich_tool, report, report_non_final,
-    set_pending_non_final_continuation, take_continuation_prior_doc_at, take_human_turn,
-    tool_finished, tool_with_id,
-};
 
 #[cfg(test)]
 #[path = "runtime_live_output_tests.rs"]

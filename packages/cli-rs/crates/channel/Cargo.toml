@@ -16,7 +16,6 @@ urlencoding = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }
 xmatrix-cli-args = { path = "../args" }
 xmatrix-cli-core = { path = "../core" }
-xmatrix-cli-workspace = { path = "../workspace" }
 
 [target.'cfg(windows)'.dependencies]
 xmatrix-process-tree = { path = "../process-tree" }

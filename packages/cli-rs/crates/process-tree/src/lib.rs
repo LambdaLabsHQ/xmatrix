@@ -204,18 +204,12 @@ mod platform {
                 return Err(io::Error::last_os_error());
             }
             let pid = unsafe { GetProcessId(process) };
-            let root_process = if pid != 0 {
-                let opened = unsafe {
-                    OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid)
-                };
-                if opened.is_null() {
-                    None
-                } else {
-                    Some(unsafe { OwnedHandle::from_raw_handle(opened as RawHandle) })
-                }
-            } else {
-                None
-            };
+            let root_process = (pid != 0)
+                .then(|| {
+                    process_handle(pid, PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION)
+                        .ok()
+                })
+                .flatten();
             Ok(Self {
                 job: Some(job),
                 root_process,
@@ -441,12 +435,7 @@ mod platform {
     fn process_times(handle: &OwnedHandle) -> io::Result<(u64, Option<u64>)> {
         // The handle identifies an object even after its PID has been recycled.
         // Sample its exit state before GetProcessTimes; live exit times are undefined.
-        let exited = match unsafe { WaitForSingleObject(handle.as_raw_handle() as HANDLE, 0) } {
-            WAIT_OBJECT_0 => true,
-            WAIT_TIMEOUT => false,
-            WAIT_FAILED => return Err(io::Error::last_os_error()),
-            _ => return Err(io::Error::other("unexpected process wait result")),
-        };
+        let exited = super::missing_fresh_child_exited(wait_for_process_exit(handle, 0))?;
         let (created, exit) = process_file_times(handle)?;
         if created == 0 {
             return Err(io::Error::other("process creation time is unavailable"));
@@ -762,7 +751,9 @@ mod platform {
             assert_eq!(handles.len(), 1);
             terminate_one(&handles[0]).unwrap();
             wait_for_process_exit(&handles[0], 3_000).unwrap();
-            assert!(root.0.try_wait().unwrap().is_some() && unrelated.0.try_wait().unwrap().is_none());
+            assert!(
+                root.0.try_wait().unwrap().is_some() && unrelated.0.try_wait().unwrap().is_none()
+            );
 
             let root = Fixture::spawn();
             let parents = pair(root.0.id(), older_protected_pid());
@@ -958,31 +949,22 @@ mod platform {
     /// Live non-zombie descendant PIDs of `root_pid`, following `ppid` across
     /// session boundaries (including PTY/background shells started via `setsid()`).
     pub fn live_descendant_pids(root_pid: u32) -> HashSet<u32> {
-        let Ok(output) = std::process::Command::new("ps")
-            .args(["-e", "-o", "pid=", "-o", "ppid=", "-o", "stat="])
-            .output()
-        else {
+        let Ok(records) = process_records() else {
             return HashSet::new();
         };
-        if !output.status.success() {
-            return HashSet::new();
-        }
-        let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
-        for line in String::from_utf8_lossy(&output.stdout).lines() {
-            let mut fields = line.split_whitespace();
-            let (Some(pid), Some(ppid)) = (
-                fields.next().and_then(|s| s.parse::<u32>().ok()),
-                fields.next().and_then(|s| s.parse::<u32>().ok()),
-            ) else {
-                continue;
-            };
-            let state = fields.next().unwrap_or_default();
-            if state.starts_with('Z') {
-                continue;
-            }
-            children.entry(ppid).or_default().push(pid);
-        }
+        let children = children_by_parent(&records);
         super::collect_descendants(root_pid, &children)
+    }
+
+    fn children_by_parent(records: &[ProcessRecord]) -> HashMap<u32, Vec<u32>> {
+        let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
+        for record in records {
+            children
+                .entry(record.parent_pid)
+                .or_default()
+                .push(record.pid);
+        }
+        children
     }
 
     #[derive(Clone, Copy)]
@@ -1060,22 +1042,18 @@ mod platform {
         records: &[ProcessRecord],
         excluded_root: Option<u32>,
     ) -> Vec<ProcessRecord> {
-        let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
-        let by_pid = records
-            .iter()
-            .map(|record| {
-                children
-                    .entry(record.parent_pid)
-                    .or_default()
-                    .push(record.pid);
-                (record.pid, *record)
-            })
-            .collect::<HashMap<_, _>>();
+        process_tree_and_exclusions(root, records, excluded_root).0
+    }
+
+    fn process_tree_and_exclusions(
+        root: u32,
+        records: &[ProcessRecord],
+        excluded_root: Option<u32>,
+    ) -> (Vec<ProcessRecord>, HashSet<u32>) {
+        let children = children_by_parent(records);
+        let by_pid: HashMap<_, _> = records.iter().map(|r| (r.pid, *r)).collect();
         let excluded_pids = excluded_process_pids(excluded_root, records, &children);
-        let root_session = by_pid
-            .get(&root)
-            .map(|record| record.session)
-            .unwrap_or(root as libc::pid_t);
+        let root_session = by_pid.get(&root).map_or(root as libc::pid_t, |r| r.session);
         let mut queue = VecDeque::new();
         let mut target_pids = HashSet::new();
         if !excluded_pids.contains(&root) {
@@ -1104,18 +1082,18 @@ mod platform {
         // survives the leader's exit, so it is the recovery key when a fatal
         // wrapper exit has already reparented its descendants.
         for record in records {
-            if excluded_pids.contains(&record.pid) {
-                continue;
-            }
-            if record.session == root as libc::pid_t || record.process_group == root as libc::pid_t
+            if !excluded_pids.contains(&record.pid)
+                && (record.session == root as libc::pid_t
+                    || record.process_group == root as libc::pid_t)
             {
                 target_pids.insert(record.pid);
             }
         }
-        target_pids
+        let targets = target_pids
             .into_iter()
             .filter_map(|pid| by_pid.get(&pid).copied())
-            .collect()
+            .collect();
+        (targets, excluded_pids)
     }
 
     fn kill_target(target: libc::pid_t) -> io::Result<()> {
@@ -1143,29 +1121,18 @@ mod platform {
         let mut first_error = None;
         loop {
             let records = process_records()?;
-            let mut targets = process_tree_records(pid, &records, excluded_root);
+            let (mut targets, excluded_pids) =
+                process_tree_and_exclusions(pid, &records, excluded_root);
             if targets.is_empty() {
                 return Ok(());
             }
 
             let own_group = unsafe { libc::getpgrp() };
-            let excluded_groups: HashSet<libc::pid_t> = if excluded_root.is_some() {
-                let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
-                for record in &records {
-                    children
-                        .entry(record.parent_pid)
-                        .or_default()
-                        .push(record.pid);
-                }
-                let excluded_pids = excluded_process_pids(excluded_root, &records, &children);
-                records
-                    .iter()
-                    .filter(|record| excluded_pids.contains(&record.pid))
-                    .map(|record| record.process_group)
-                    .collect()
-            } else {
-                HashSet::new()
-            };
+            let excluded_groups: HashSet<libc::pid_t> = records
+                .iter()
+                .filter(|record| excluded_pids.contains(&record.pid))
+                .map(|record| record.process_group)
+                .collect();
             let mut groups = targets
                 .iter()
                 .map(|target| target.process_group)
@@ -1286,13 +1253,13 @@ pub fn run_job_name(wrapper_pid: u32) -> String {
     format!("Local\\xmatrix-run-pid-{wrapper_pid}")
 }
 
+#[cfg(unix)]
+pub use platform::terminate_process_tree_excluding;
 pub use platform::{
     ProcessTreeGuard, bind_current_process_lifetime, configure_std_process_tree,
     configure_tokio_process_tree, current_process_in_run_job, live_descendant_pids, process_alive,
     terminate_process_tree, termination_target_is_gone,
 };
-#[cfg(unix)]
-pub use platform::terminate_process_tree_excluding;
 #[cfg(windows)]
 pub use platform::{parent_process_ids, process_file_times, terminate_single_process};
 

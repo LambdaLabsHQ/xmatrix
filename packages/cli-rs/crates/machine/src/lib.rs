@@ -43,6 +43,15 @@ async fn telemetry_allowed(hub_url: &str) -> bool {
     }
 }
 
+fn parse_bool_input(raw: &str, message: impl Into<String>) -> error::Result<bool> {
+    config::parse_bool_setting(raw).ok_or_else(|| {
+        CliError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            message.into(),
+        ))
+    })
+}
+
 pub async fn cmd_config(
     hub_url: &str,
     key: Option<String>,
@@ -61,31 +70,26 @@ pub async fn cmd_config(
     }
     match (normalized_key, value.as_deref()) {
         (Some(k @ ("quotaProbes" | "quota-probes")), Some(raw)) => {
-            let enabled = config::parse_bool_setting(raw).ok_or_else(|| {
-                CliError::Io(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    format!("Invalid value '{raw}' for {k}. Use on/off or true/false."),
-                ))
-            })?;
+            let enabled = parse_bool_input(
+                raw,
+                format!("Invalid value '{raw}' for {k}. Use on/off or true/false."),
+            )?;
             config::set_quota_probes_enabled(enabled).await?;
-            if enabled {
-                println!(
+            println!(
+                "{}",
+                if enabled {
                     "Local provider quota probes enabled (unless XMATRIX_DISABLE_QUOTA_PROBES=1 is set)."
-                );
-            } else {
-                println!(
+                } else {
                     "Local provider quota probes disabled. Restart the daemon for running sessions to pick up the change, or set XMATRIX_DISABLE_QUOTA_PROBES=1."
-                );
-            }
+                }
+            );
             return Ok(());
         }
         (Some("telemetry"), Some(raw)) => {
-            let enabled = config::parse_bool_setting(raw).ok_or_else(|| {
-                CliError::Io(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    format!("Invalid value '{raw}' for telemetry. Use on/off or true/false."),
-                ))
-            })?;
+            let enabled = parse_bool_input(
+                raw,
+                format!("Invalid value '{raw}' for telemetry. Use on/off or true/false."),
+            )?;
             config::set_telemetry_enabled(enabled).await?;
             // An explicit choice here is also the account's, so the apps follow it.
             let choice = if enabled {
@@ -196,12 +200,10 @@ async fn cmd_config_quota_access(
         println!("{}", quota_access::quota_access(harness).as_str());
         return Ok(());
     };
-    let on = config::parse_bool_setting(raw).ok_or_else(|| {
-        CliError::Io(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            format!("Invalid value '{raw}' for {key} {harness}. Use on/off."),
-        ))
-    })?;
+    let on = parse_bool_input(
+        raw,
+        format!("Invalid value '{raw}' for {key} {harness}. Use on/off."),
+    )?;
     let state = quota_access::set_quota_access(harness, on).await?;
     let name = xmatrix_cli_agent::agent_preset_by_id(harness)
         .map(|preset| preset.display_name.clone())
@@ -376,6 +378,32 @@ fn print_worktrees(trees: &[MachineWorktree]) {
     }
 }
 
+async fn put_machine_setting(
+    hub_url: &str,
+    auth_error: &str,
+    suffix: &str,
+    body: serde_json::Value,
+) -> error::Result<serde_json::Value> {
+    let session = config::load_session_for_hub(hub_url)
+        .await
+        .ok_or_else(|| CliError::Auth(auth_error.into()))?;
+    let identity = config::machine_identity_for_owner(&session.user.id).await?;
+    xmatrix_cli_core::http::request_json(
+        &format!(
+            "{}/{}/{suffix}",
+            xmatrix_cli_core::protocol::with_route(
+                hub_url,
+                xmatrix_cli_core::protocol::HubRoutes::MACHINES
+            ),
+            urlencoding::encode(&identity.machine_id)
+        ),
+        "PUT",
+        Some(&session.token),
+        Some(body),
+    )
+    .await
+}
+
 pub async fn cmd_machine(hub_url: &str, command: MachineCommand) -> error::Result<()> {
     match command {
         MachineCommand::Identity => {
@@ -397,22 +425,11 @@ pub async fn cmd_machine(hub_url: &str, command: MachineCommand) -> error::Resul
         MachineCommand::Supervisor { command } => cmd_machine_supervisor(hub_url, command).await?,
         MachineCommand::Worktrees { command } => cmd_machine_worktrees(command).await?,
         MachineCommand::Rename { name } => {
-            let session = config::load_session_for_hub(hub_url).await.ok_or_else(|| {
-                CliError::Auth("Renaming a Machine requires a login. Run: xmatrix login".into())
-            })?;
-            let identity = config::machine_identity_for_owner(&session.user.id).await?;
-            let response: serde_json::Value = xmatrix_cli_core::http::request_json(
-                &format!(
-                    "{}/{}/name",
-                    xmatrix_cli_core::protocol::with_route(
-                        hub_url,
-                        xmatrix_cli_core::protocol::HubRoutes::MACHINES
-                    ),
-                    urlencoding::encode(&identity.machine_id)
-                ),
-                "PUT",
-                Some(&session.token),
-                Some(serde_json::json!({ "name": name })),
+            let response = put_machine_setting(
+                hub_url,
+                "Renaming a Machine requires a login. Run: xmatrix login",
+                "name",
+                serde_json::json!({ "name": name }),
             )
             .await?;
             let renamed = response
@@ -422,25 +439,12 @@ pub async fn cmd_machine(hub_url: &str, command: MachineCommand) -> error::Resul
             println!("This Machine is now named {renamed}.");
         }
         MachineCommand::AutoAssign { state } => {
-            let session = config::load_session_for_hub(hub_url).await.ok_or_else(|| {
-                CliError::Auth(
-                    "Changing automatic assignment requires a login. Run: xmatrix login".into(),
-                )
-            })?;
-            let identity = config::machine_identity_for_owner(&session.user.id).await?;
             let on = state == OnOff::On;
-            xmatrix_cli_core::http::request_json::<serde_json::Value>(
-                &format!(
-                    "{}/{}/auto-assign",
-                    xmatrix_cli_core::protocol::with_route(
-                        hub_url,
-                        xmatrix_cli_core::protocol::HubRoutes::MACHINES
-                    ),
-                    urlencoding::encode(&identity.machine_id)
-                ),
-                "PUT",
-                Some(&session.token),
-                Some(serde_json::json!({ "autoAssign": on })),
+            put_machine_setting(
+                hub_url,
+                "Changing automatic assignment requires a login. Run: xmatrix login",
+                "auto-assign",
+                serde_json::json!({ "autoAssign": on }),
             )
             .await?;
             if on {

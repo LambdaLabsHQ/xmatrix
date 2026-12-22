@@ -237,9 +237,7 @@ pub(crate) async fn run_claude_stream_turn(
             ClaudeTurnStatus::Completed if !outcome.answer.trim().is_empty() => {
                 (outcome.answer, outcome.usage)
             }
-            ClaudeTurnStatus::Completed if allow_empty_completion => {
-                (String::new(), outcome.usage)
-            }
+            ClaudeTurnStatus::Completed if allow_empty_completion => (String::new(), outcome.usage),
             ClaudeTurnStatus::Completed => (
                 "Claude returned an empty response.".to_string(),
                 outcome.usage,
@@ -613,40 +611,41 @@ pub(crate) fn save_claude_resume_session_id(
 ///
 /// `CLAUDE_CODE_EFFORT_LEVEL` is read first because the CLI says it outranks
 /// the flag ("CLAUDE_CODE_EFFORT_LEVEL overrides effort for this session").
-pub(crate) fn claude_initial_effort_from_args(cmd_args: &[String]) -> Option<String> {
-    if let Some(effort) = xmatrix_cli_core::run_env::var("CLAUDE_CODE_EFFORT_LEVEL")
-        .ok()
-        .as_deref()
-        .and_then(clean_run_effort)
-    {
-        return Some(effort);
-    }
-    let mut iter = cmd_args.iter();
+fn cli_flag_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+    let prefix = format!("{flag}=");
+    let mut iter = args.iter();
     while let Some(arg) = iter.next() {
-        if arg == "--effort" {
-            return iter.next().map(String::as_str).and_then(clean_run_effort);
+        if arg == flag {
+            return iter.next().map(String::as_str);
         }
-        if let Some(value) = arg.strip_prefix("--effort=") {
-            return clean_run_effort(value);
+        if let Some(value) = arg.strip_prefix(&prefix) {
+            return Some(value);
         }
     }
     None
+}
+
+pub(crate) fn claude_initial_effort_from_args(cmd_args: &[String]) -> Option<String> {
+    xmatrix_cli_core::run_env::var("CLAUDE_CODE_EFFORT_LEVEL")
+        .ok()
+        .as_deref()
+        .and_then(clean_run_effort)
+        .or_else(|| cli_flag_value(cmd_args, "--effort").and_then(clean_run_effort))
 }
 
 /// The launcher's own args may already pin a model (`--model sonnet` /
 /// `--model=sonnet`); use it to seed the reported model before the first
 /// stream event reveals the resolved id.
 pub(crate) fn claude_initial_model_from_args(cmd_args: &[String]) -> Option<String> {
-    let mut iter = cmd_args.iter();
-    while let Some(arg) = iter.next() {
-        if arg == "--model" {
-            return iter.next().map(String::as_str).and_then(clean_run_model);
-        }
-        if let Some(value) = arg.strip_prefix("--model=") {
-            return clean_run_model(value);
-        }
-    }
-    None
+    cli_flag_value(cmd_args, "--model").and_then(clean_run_model)
+}
+
+fn claude_control_request(request_id: &str, request: Value) -> Value {
+    serde_json::json!({
+        "type": "control_request",
+        "request_id": request_id,
+        "request": request,
+    })
 }
 
 /// One line of stream-json stdin asking the live process to change its
@@ -658,47 +657,33 @@ pub(crate) fn claude_initial_model_from_args(cmd_args: &[String]) -> Option<Stri
 /// `ClaudeStreamSession::select_effort` is the only thing standing between a
 /// typo and a silently ignored switch.
 pub(crate) fn claude_apply_effort_control_request(request_id: &str, effort: &str) -> Value {
-    serde_json::json!({
-        "type": "control_request",
-        "request_id": request_id,
-        "request": {
+    claude_control_request(
+        request_id,
+        serde_json::json!({
             "subtype": "apply_flag_settings",
             "settings": { "effortLevel": effort },
-        },
-    })
+        }),
+    )
 }
 
 /// One line of stream-json stdin asking the live process to switch models.
 /// Claude validates the value itself and answers with a `control_response`
 /// keyed by `request_id`.
 pub(crate) fn claude_set_model_control_request(request_id: &str, model: &str) -> Value {
-    serde_json::json!({
-        "type": "control_request",
-        "request_id": request_id,
-        "request": { "subtype": "set_model", "model": model },
-    })
+    claude_control_request(
+        request_id,
+        serde_json::json!({ "subtype": "set_model", "model": model }),
+    )
 }
 
 pub(crate) fn claude_interrupt_control_request(request_id: &str) -> Value {
-    serde_json::json!({
-        "type": "control_request",
-        "request_id": request_id,
-        "request": {
-            "subtype": "interrupt",
-        },
-    })
+    claude_control_request(request_id, serde_json::json!({ "subtype": "interrupt" }))
 }
 
 /// Side-effect-free watchdog liveness probe. Unsupported subtypes still get an
 /// immediate error response from a healthy Claude event loop.
 pub(crate) fn claude_liveness_probe_control_request(request_id: &str) -> Value {
-    serde_json::json!({
-        "type": "control_request",
-        "request_id": request_id,
-        "request": {
-            "subtype": "status",
-        },
-    })
+    claude_control_request(request_id, serde_json::json!({ "subtype": "status" }))
 }
 
 /// A `can_use_tool` request: with `--dangerously-skip-permissions` Claude asks

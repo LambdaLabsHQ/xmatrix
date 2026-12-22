@@ -98,10 +98,12 @@ mod tests {
         let (new, new_url) = listener();
         drop(old);
         let state = write_state(&root, "daemon-auth-broker.json", &new_url);
-        let (mut up, sel) = connect_broker_upstream(&old_url, &state, Duration::from_secs(1)).unwrap();
+        let (mut up, sel) =
+            connect_broker_upstream(&old_url, &state, Duration::from_secs(1)).unwrap();
         assert_eq!(sel, new_url);
         let (mut rx, _) = new.accept().unwrap();
-        let req = b"GET /auth/token HTTP/1.1\r\nx-xmatrix-auth-capability: original-run-proof\r\n\r\n";
+        let req =
+            b"GET /auth/token HTTP/1.1\r\nx-xmatrix-auth-capability: original-run-proof\r\n\r\n";
         up.write_all(req).unwrap();
         let mut got = vec![0; req.len()];
         rx.read_exact(&mut got).unwrap();
@@ -112,7 +114,8 @@ mod tests {
         let (other, other_url) = listener();
         cur.set_nonblocking(true).unwrap();
         let state = write_state(&root, "daemon-request-broker.json", &other_url);
-        let (mut up, sel) = connect_broker_upstream(&cur_url, &state, Duration::from_secs(1)).unwrap();
+        let (mut up, sel) =
+            connect_broker_upstream(&cur_url, &state, Duration::from_secs(1)).unwrap();
         assert_eq!(sel, other_url);
         let (mut rx, _) = other.accept().unwrap();
         up.write_all(b"POST").unwrap();
@@ -130,19 +133,46 @@ mod tests {
             "http://127.0.0.1:1234/auth/token",
         ] {
             let s = write_state(&root, "daemon-auth-broker.json", bad_url);
-            assert_eq!(connect_broker_upstream(&old_url, &s, Duration::from_secs(1)).unwrap_err().kind(), io::ErrorKind::InvalidData);
+            assert_eq!(
+                connect_broker_upstream(&old_url, &s, Duration::from_secs(1))
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidData
+            );
         }
         let s = root.join("daemon-auth-broker.json");
-        for bytes in [vec![b' '; MAX_BROKER_STATE_BYTES as usize + 1], b"not-json".to_vec()] {
+        for bytes in [
+            vec![b' '; MAX_BROKER_STATE_BYTES as usize + 1],
+            b"not-json".to_vec(),
+        ] {
             std::fs::write(&s, bytes).unwrap();
-            assert_eq!(connect_broker_upstream(&old_url, &s, Duration::from_secs(1)).unwrap_err().kind(), io::ErrorKind::InvalidData);
+            assert_eq!(
+                connect_broker_upstream(&old_url, &s, Duration::from_secs(1))
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidData
+            );
         }
 
         // 4. Stays on captured broker when state is missing or unchanged.
         let (live, live_url) = listener();
-        assert_eq!(connect_broker_upstream(&live_url, &root.join("missing.json"), Duration::from_secs(1)).unwrap().1, live_url);
+        assert_eq!(
+            connect_broker_upstream(
+                &live_url,
+                &root.join("missing.json"),
+                Duration::from_secs(1)
+            )
+            .unwrap()
+            .1,
+            live_url
+        );
         let same = write_state(&root, "same.json", &live_url);
-        assert_eq!(connect_broker_upstream(&live_url, &same, Duration::from_secs(1)).unwrap().1, live_url);
+        assert_eq!(
+            connect_broker_upstream(&live_url, &same, Duration::from_secs(1))
+                .unwrap()
+                .1,
+            live_url
+        );
         drop(live);
 
         // 5. Symlinked state rejected on Unix.
@@ -152,7 +182,12 @@ mod tests {
             let target = write_state(&root, "target.json", &t_url);
             let link = root.join("symlink.json");
             std::os::unix::fs::symlink(target, &link).unwrap();
-            assert_eq!(connect_broker_upstream(&old_url, &link, Duration::from_secs(1)).unwrap_err().kind(), io::ErrorKind::InvalidData);
+            assert_eq!(
+                connect_broker_upstream(&old_url, &link, Duration::from_secs(1))
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidData
+            );
         }
     }
 }

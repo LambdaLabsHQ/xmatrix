@@ -16,7 +16,7 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 
 use crate::error::{CliError, Result};
 use crate::http;
-use crate::websocket::{self, ClientWebSocket, connection_host};
+use crate::websocket::{self, ClientWebSocket, domain_connection_url, http_base_url};
 
 /// A frame carrying co-writing JSON, after the session's sync (0), awareness
 /// (1) and notices (2).
@@ -530,10 +530,9 @@ impl PageCoWriteConnector {
         channel_id: &str,
         output: &crate::page_assistant_output::AssistantOutput,
     ) -> Result<crate::page_assistant_output::AssistantOutputAck> {
-        let (secure, host) = connection_host(&self.relay_url);
         let url = format!(
-            "{}://{host}/api/channels/{}/page-output",
-            if secure { "https" } else { "http" },
+            "{}/api/channels/{}/page-output",
+            http_base_url(&self.relay_url),
             urlencoding::encode(channel_id)
         );
         http::request_json(
@@ -547,10 +546,9 @@ impl PageCoWriteConnector {
 
     /// The Space whose pages a conversation writes in.
     pub async fn page_space(&self, channel_id: &str) -> Result<String> {
-        let (secure, host) = connection_host(&self.relay_url);
         let url = format!(
-            "{}://{host}/api/channels/{}/page-space",
-            if secure { "https" } else { "http" },
+            "{}/api/channels/{}/page-space",
+            http_base_url(&self.relay_url),
             urlencoding::encode(channel_id)
         );
         let space: PageSpace = http::request_json(&url, "GET", Some(&self.token()?), None).await?;
@@ -589,11 +587,10 @@ impl PageCoWriteConnector {
         acknowledged: bool,
         initial_input: Option<&str>,
     ) -> Result<ClientWebSocket> {
-        let (secure, host) = connection_host(&self.relay_url);
         let token = self.token()?;
         let url = format!(
-            "{}://{host}/api/spaces/{}/pages/{}/live",
-            if secure { "https" } else { "http" },
+            "{}/api/spaces/{}/pages/{}/live",
+            http_base_url(&self.relay_url),
             urlencoding::encode(space_id),
             urlencoding::encode(page_id)
         );
@@ -615,11 +612,7 @@ impl PageCoWriteConnector {
                 "The page session named an unexpected socket".into(),
             ));
         }
-        let socket = format!(
-            "{}://{host}{}",
-            if secure { "wss" } else { "ws" },
-            ticket.socket_path
-        );
+        let socket = domain_connection_url(&self.relay_url, &ticket.socket_path);
         let mut request =
             http::websocket_request(&socket, http::process_client_component()).await?;
         request.headers_mut().insert(

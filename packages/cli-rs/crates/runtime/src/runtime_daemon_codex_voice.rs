@@ -140,6 +140,19 @@ struct ActiveVoiceSession {
     notify: Arc<Notify>,
 }
 
+impl ActiveVoiceSession {
+    fn mark_closed(&self, reason: &str) {
+        {
+            let mut guard = self.events.lock_unpoisoned();
+            if !guard.closed {
+                guard.closed = true;
+                guard.push("closed", reason.to_string(), None, None);
+            }
+        }
+        self.notify.notify_waiters();
+    }
+}
+
 #[derive(Default)]
 struct VoiceSessionRegistry {
     latest_start_epoch: u64,
@@ -162,21 +175,10 @@ impl VoiceSessionRegistry {
             .drain()
             .map(|(_, (_, notify))| notify)
             .collect();
-        let to_stop: Vec<ActiveVoiceSession> = self.active.drain().map(|(_, entry)| entry).collect();
+        let to_stop: Vec<ActiveVoiceSession> =
+            self.active.drain().map(|(_, entry)| entry).collect();
         for entry in &to_stop {
-            {
-                let mut guard = entry.events.lock_unpoisoned();
-                if !guard.closed {
-                    guard.closed = true;
-                    guard.push(
-                        "closed",
-                        "Superseded by a newer Codex voice session".to_string(),
-                        None,
-                        None,
-                    );
-                }
-            }
-            entry.notify.notify_waiters();
+            entry.mark_closed("Superseded by a newer Codex voice session");
         }
         let my_cancel = Arc::new(Notify::new());
         self.in_flight
@@ -202,12 +204,7 @@ impl VoiceSessionRegistry {
         }
     }
 
-    fn commit_start(
-        &mut self,
-        session_id: String,
-        epoch: u64,
-        entry: ActiveVoiceSession,
-    ) -> bool {
+    fn commit_start(&mut self, session_id: String, epoch: u64, entry: ActiveVoiceSession) -> bool {
         if !self.is_start_current(&session_id, epoch) {
             return false;
         }
@@ -223,14 +220,7 @@ impl VoiceSessionRegistry {
         let cancel = self.in_flight.remove(session_id).map(|(_, notify)| notify);
         let active = self.active.remove(session_id);
         if let Some(entry) = &active {
-            {
-                let mut guard = entry.events.lock_unpoisoned();
-                if !guard.closed {
-                    guard.closed = true;
-                    guard.push("closed", "closed".to_string(), None, None);
-                }
-            }
-            entry.notify.notify_waiters();
+            entry.mark_closed("closed");
         }
         (cancel, active)
     }
@@ -256,11 +246,15 @@ fn bounded_error(message: impl AsRef<str>) -> String {
     trimmed.chars().take(MAX_ERROR_CHARS).collect()
 }
 
-fn failed(session_id: &str, action: &str, message: impl AsRef<str>) -> MachineCodexVoiceOutcome {
+fn voice_outcome(
+    session_id: impl Into<String>,
+    action: &str,
+    status: &str,
+) -> MachineCodexVoiceOutcome {
     MachineCodexVoiceOutcome {
-        session_id: session_id.to_string(),
+        session_id: session_id.into(),
         action: action.to_string(),
-        status: "failed".to_string(),
+        status: status.to_string(),
         sdp_answer: None,
         thread_id: None,
         realtime_session_id: None,
@@ -268,7 +262,14 @@ fn failed(session_id: &str, action: &str, message: impl AsRef<str>) -> MachineCo
         next_seq: None,
         voices: None,
         default_voice: None,
+        error: None,
+    }
+}
+
+fn failed(session_id: &str, action: &str, message: impl AsRef<str>) -> MachineCodexVoiceOutcome {
+    MachineCodexVoiceOutcome {
         error: Some(bounded_error(message)),
+        ..voice_outcome(session_id, action, "failed")
     }
 }
 
@@ -397,8 +398,13 @@ fn parse_app_server_inbound(raw: &str, dual_brain: bool) -> Option<AppServerInbo
         });
     }
 
-    let (kind, text, item_id) = parse_app_server_notification_value(method, value.get("params")?, dual_brain)?;
-    Some(AppServerInbound::Notification { kind, text, item_id })
+    let (kind, text, item_id) =
+        parse_app_server_notification_value(method, value.get("params")?, dual_brain)?;
+    Some(AppServerInbound::Notification {
+        kind,
+        text,
+        item_id,
+    })
 }
 
 /// Parses sideband realtime notifications emitted on `codex app-server` stdout
@@ -451,7 +457,11 @@ fn parse_app_server_notification_value(
             // In dual-brain mode Codex itself handles the handoff natively; emit
             // a quiet status event so the UI can show background thinking progress
             // without double-running legacy browser delegation handlers.
-            let kind = if dual_brain { "reasoning" } else { "delegation" };
+            let kind = if dual_brain {
+                "reasoning"
+            } else {
+                "delegation"
+            };
             Some((kind, text, item_id))
         }
         "thread/realtime/transcript/done" => {
@@ -507,11 +517,15 @@ struct AppServerProcess {
 }
 
 fn resolve_codex_program() -> Result<PathBuf, &'static str> {
-    let preset = registry_preset("codex").ok_or("Codex preset is not registered on this machine")?;
+    let preset =
+        registry_preset("codex").ok_or("Codex preset is not registered on this machine")?;
     resolve_launcher(preset).ok_or("Codex CLI is not installed on this machine")
 }
 
-async fn spawn_app_server(program: &std::path::Path, dir_key: &str) -> Result<AppServerProcess, String> {
+async fn spawn_app_server(
+    program: &std::path::Path,
+    dir_key: &str,
+) -> Result<AppServerProcess, String> {
     let directory = private_directory(dir_key);
     if tokio::fs::create_dir_all(&directory).await.is_err() {
         return Err("Could not create a private directory for Codex voice".to_string());
@@ -561,37 +575,51 @@ async fn spawn_app_server(program: &std::path::Path, dir_key: &str) -> Result<Ap
     })
 }
 
+async fn write_rpc(
+    stdin: &mut tokio::process::ChildStdin,
+    id: u64,
+    method: &str,
+    params: Value,
+) -> Result<(), String> {
+    write_json_line(
+        stdin,
+        &json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }),
+    )
+    .await
+}
+
+async fn call_rpc(
+    stdin: &mut tokio::process::ChildStdin,
+    lines: &mut tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+    id: u64,
+    method: &str,
+    params: Value,
+) -> Result<Value, String> {
+    write_rpc(stdin, id, method, params).await?;
+    read_rpc_response(lines, id).await
+}
+
 async fn initialize_app_server(
     stdin: &mut tokio::process::ChildStdin,
     lines: &mut tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
 ) -> Result<(), String> {
-    write_json_line(
+    call_rpc(
         stdin,
-        &json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": {
-                "clientInfo": {
-                    "name": "xmatrix-codex-voice",
-                    "version": env!("CARGO_PKG_VERSION"),
-                },
-                "capabilities": {
-                    "experimentalApi": true
-                }
-            }
+        lines,
+        1,
+        "initialize",
+        json!({
+            "clientInfo": {
+                "name": "xmatrix-codex-voice",
+                "version": env!("CARGO_PKG_VERSION"),
+            },
+            "capabilities": { "experimentalApi": true }
         }),
     )
     .await?;
-    read_rpc_response(lines, 1).await?;
-
     write_json_line(
         stdin,
-        &json!({
-            "jsonrpc": "2.0",
-            "method": "initialized",
-            "params": {}
-        }),
+        &json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }),
     )
     .await
 }
@@ -602,21 +630,16 @@ fn voices_outcome(
     default_voice: Option<String>,
 ) -> MachineCodexVoiceOutcome {
     MachineCodexVoiceOutcome {
-        session_id,
-        action: "list_voices".to_string(),
-        status: "voices".to_string(),
-        sdp_answer: None,
-        thread_id: None,
-        realtime_session_id: None,
-        events: None,
-        next_seq: None,
         voices: Some(voices),
         default_voice,
-        error: None,
+        ..voice_outcome(session_id, "list_voices", "voices")
     }
 }
 
-async fn write_json_line(stdin: &mut tokio::process::ChildStdin, value: &Value) -> Result<(), String> {
+async fn write_json_line(
+    stdin: &mut tokio::process::ChildStdin,
+    value: &Value,
+) -> Result<(), String> {
     let mut line = serde_json::to_string(value).map_err(|e| format!("encode rpc: {e}"))?;
     line.push('\n');
     stdin
@@ -743,7 +766,12 @@ async fn cleanup_app_server_process(
 async fn stop_evicted_sessions(sessions: Vec<ActiveVoiceSession>, timeout: Duration) {
     for entry in sessions {
         let (tx, rx) = oneshot::channel();
-        if entry.control.send(SessionControl::Stop { reply: tx }).await.is_ok() {
+        if entry
+            .control
+            .send(SessionControl::Stop { reply: tx })
+            .await
+            .is_ok()
+        {
             let _ = tokio::time::timeout(timeout, rx).await;
         }
     }
@@ -768,10 +796,21 @@ pub(crate) async fn execute(input: CodexVoiceExecuteInput) -> MachineCodexVoiceO
         "tool_result" => {
             submit_tool_result(input.session_id, input.call_id, input.success, input.text).await
         }
-        "poll_events" => poll_events(input.session_id, input.after_seq.unwrap_or(0), input.wait_ms).await,
+        "poll_events" => {
+            poll_events(
+                input.session_id,
+                input.after_seq.unwrap_or(0),
+                input.wait_ms,
+            )
+            .await
+        }
         "list_voices" => list_voices(input.session_id).await,
         "stop" => stop_session(input.session_id).await,
-        _ => failed(&input.session_id, &input.action, "Unsupported Codex voice action"),
+        _ => failed(
+            &input.session_id,
+            &input.action,
+            "Unsupported Codex voice action",
+        ),
     }
 }
 
@@ -792,9 +831,8 @@ async fn start_session(
         Err(message) => return failed(&session_id, "start", message),
     };
 
-    let (my_epoch, my_cancel, to_cancel, to_stop) = {
-        VOICE_SESSIONS.lock_unpoisoned().begin_start(&session_id)
-    };
+    let (my_epoch, my_cancel, to_cancel, to_stop) =
+        { VOICE_SESSIONS.lock_unpoisoned().begin_start(&session_id) };
     for cancel in to_cancel {
         cancel.notify_waiters();
     }
@@ -807,7 +845,11 @@ async fn start_session(
         .lock_unpoisoned()
         .is_start_current(&session_id, my_epoch)
     {
-        return failed(&session_id, "start", "Codex voice session was superseded or stopped");
+        return failed(
+            &session_id,
+            "start",
+            "Codex voice session was superseded or stopped",
+        );
     }
 
     let AppServerProcess {
@@ -831,28 +873,35 @@ async fn start_session(
         initialize_app_server(&mut stdin, &mut lines).await?;
 
         // 2. Verify signed-in account before attempting WebRTC negotiation
-        write_json_line(
+        let account_res = call_rpc(
             &mut stdin,
-            &json!({
-                "jsonrpc": "2.0",
-                "id": 2,
-                "method": "account/read",
-                "params": { "refreshToken": false }
-            }),
+            &mut lines,
+            2,
+            "account/read",
+            json!({ "refreshToken": false }),
         )
         .await?;
-        let account_res = read_rpc_response(&mut lines, 2).await?;
         if account_res.get("account").is_none_or(Value::is_null) {
-            return Err("Codex is not signed in on this machine. Run `codex login` first.".to_string());
+            return Err(
+                "Codex is not signed in on this machine. Run `codex login` first.".to_string(),
+            );
         }
 
         // 3. Start ephemeral thread (with Space dynamicTools & read-only sandbox for dual-brain mode)
-        let has_dynamic_tools = dynamic_tools.as_ref().is_some_and(|tools| !tools.is_empty());
+        let has_dynamic_tools = dynamic_tools
+            .as_ref()
+            .is_some_and(|tools| !tools.is_empty());
         let mut thread_params = serde_json::Map::new();
         thread_params.insert("ephemeral".to_string(), Value::Bool(true));
         if has_dynamic_tools {
-            thread_params.insert("sandbox".to_string(), Value::String("read-only".to_string()));
-            thread_params.insert("approvalPolicy".to_string(), Value::String("never".to_string()));
+            thread_params.insert(
+                "sandbox".to_string(),
+                Value::String("read-only".to_string()),
+            );
+            thread_params.insert(
+                "approvalPolicy".to_string(),
+                Value::String("never".to_string()),
+            );
             if let Some(dev_prompt) = brain_instructions.as_ref() {
                 thread_params.insert(
                     "developerInstructions".to_string(),
@@ -878,17 +927,14 @@ async fn start_session(
                 );
             }
         }
-        write_json_line(
+        let thread_res = call_rpc(
             &mut stdin,
-            &json!({
-                "jsonrpc": "2.0",
-                "id": 3,
-                "method": "thread/start",
-                "params": Value::Object(thread_params)
-            }),
+            &mut lines,
+            3,
+            "thread/start",
+            Value::Object(thread_params),
         )
         .await?;
-        let thread_res = read_rpc_response(&mut lines, 3).await?;
         let thread_id = thread_res
             .get("thread")
             .and_then(|t| t.get("id"))
@@ -900,13 +946,19 @@ async fn start_session(
         // 4. Start WebRTC realtime session (v3 Frameless Bidi / GPT-Live)
         let mut start_params = serde_json::Map::new();
         start_params.insert("threadId".to_string(), Value::String(thread_id.clone()));
-        start_params.insert("outputModality".to_string(), Value::String("audio".to_string()));
+        start_params.insert(
+            "outputModality".to_string(),
+            Value::String("audio".to_string()),
+        );
         start_params.insert("version".to_string(), Value::String("v3".to_string()));
         start_params.insert(
             "transport".to_string(),
             json!({ "type": "webrtc", "sdp": sdp_offer }),
         );
-        start_params.insert("clientManagedHandoffs".to_string(), Value::Bool(!has_dynamic_tools));
+        start_params.insert(
+            "clientManagedHandoffs".to_string(),
+            Value::Bool(!has_dynamic_tools),
+        );
         if has_dynamic_tools {
             start_params.insert("backendReasoningStatus".to_string(), Value::Bool(true));
             if let Some(start_note) = brain_instructions {
@@ -936,18 +988,16 @@ async fn start_session(
             );
         }
 
-        write_json_line(
+        write_rpc(
             &mut stdin,
-            &json!({
-                "jsonrpc": "2.0",
-                "id": 4,
-                "method": "thread/realtime/start",
-                "params": Value::Object(start_params)
-            }),
+            4,
+            "thread/realtime/start",
+            Value::Object(start_params),
         )
         .await?;
 
-        let (sdp_answer, realtime_session_id) = wait_for_realtime_sdp(&mut lines, 4, &thread_id).await?;
+        let (sdp_answer, realtime_session_id) =
+            wait_for_realtime_sdp(&mut lines, 4, &thread_id).await?;
         Ok::<(String, String, Option<String>, bool), String>((
             thread_id,
             sdp_answer,
@@ -994,18 +1044,19 @@ async fn start_session(
         },
     );
     if !committed {
-        let _ = write_json_line(
+        let _ = write_rpc(
             &mut stdin,
-            &json!({
-                "jsonrpc": "2.0",
-                "id": 5,
-                "method": "thread/realtime/stop",
-                "params": { "threadId": thread_id }
-            }),
+            5,
+            "thread/realtime/stop",
+            json!({ "threadId": thread_id }),
         )
         .await;
         cleanup_app_server_process(&mut child, tree, &directory).await;
-        return failed(&session_id, "start", "Codex voice session was superseded or stopped");
+        return failed(
+            &session_id,
+            "start",
+            "Codex voice session was superseded or stopped",
+        );
     }
 
     let bg_session_id = session_id.clone();
@@ -1013,7 +1064,6 @@ async fn start_session(
     let bg_events = Arc::clone(&event_buf);
     let bg_notify = Arc::clone(&event_notify);
     tokio::spawn(async move {
-        let _tree = tree;
         let mut next_rpc_id: u64 = 10;
         let mut pending_tool_calls: HashMap<String, Value> = HashMap::new();
         let mut pending_speech_rpcs: HashMap<u64, String> = HashMap::new();
@@ -1035,17 +1085,14 @@ async fn start_session(
                                     // gracefully degrade to `thread/realtime/appendText` with role `user`.
                                     let fallback_id = next_rpc_id;
                                     next_rpc_id += 1;
-                                    let _ = write_json_line(
+                                    let _ = write_rpc(
                                         &mut stdin,
-                                        &json!({
-                                            "jsonrpc": "2.0",
-                                            "id": fallback_id,
-                                            "method": "thread/realtime/appendText",
-                                            "params": {
-                                                "threadId": bg_thread_id,
-                                                "role": "user",
-                                                "text": fallback_text,
-                                            }
+                                        fallback_id,
+                                        "thread/realtime/appendText",
+                                        json!({
+                                            "threadId": bg_thread_id,
+                                            "role": "user",
+                                            "text": fallback_text,
                                         }),
                                     )
                                     .await;
@@ -1123,18 +1170,11 @@ async fn start_session(
                         SessionControl::AppendText { role, text, reply } => {
                             let id = next_rpc_id;
                             next_rpc_id += 1;
-                            let res = write_json_line(
+                            let res = write_rpc(
                                 &mut stdin,
-                                &json!({
-                                    "jsonrpc": "2.0",
-                                    "id": id,
-                                    "method": "thread/realtime/appendText",
-                                    "params": {
-                                        "threadId": bg_thread_id,
-                                        "role": role,
-                                        "text": text,
-                                    }
-                                }),
+                                id,
+                                "thread/realtime/appendText",
+                                json!({ "threadId": bg_thread_id, "role": role, "text": text }),
                             )
                             .await;
                             let _ = reply.send(res);
@@ -1148,17 +1188,11 @@ async fn start_session(
                                 pending_speech_rpcs.remove(&oldest_id);
                             }
                             pending_speech_rpcs.insert(id, text.clone());
-                            let res = write_json_line(
+                            let res = write_rpc(
                                 &mut stdin,
-                                &json!({
-                                    "jsonrpc": "2.0",
-                                    "id": id,
-                                    "method": "thread/realtime/appendSpeech",
-                                    "params": {
-                                        "threadId": bg_thread_id,
-                                        "text": text,
-                                    }
-                                }),
+                                id,
+                                "thread/realtime/appendSpeech",
+                                json!({ "threadId": bg_thread_id, "text": text }),
                             )
                             .await;
                             if res.is_err() {
@@ -1182,32 +1216,21 @@ async fn start_session(
                                     "contentItems": [{ "type": "inputText", "text": text }],
                                 })
                             } else {
-                                json!({
-                                    "success": false,
-                                    "errorMessage": text,
-                                })
+                                json!({ "success": false, "errorMessage": text })
                             };
                             let res = write_json_line(
                                 &mut stdin,
-                                &json!({
-                                    "jsonrpc": "2.0",
-                                    "id": rpc_id,
-                                    "result": result_payload,
-                                }),
+                                &json!({ "jsonrpc": "2.0", "id": rpc_id, "result": result_payload }),
                             )
                             .await;
                             let _ = reply.send(res);
                         }
                         SessionControl::Stop { reply } => {
-                            let id = next_rpc_id;
-                            let _ = write_json_line(
+                            let _ = write_rpc(
                                 &mut stdin,
-                                &json!({
-                                    "jsonrpc": "2.0",
-                                    "id": id,
-                                    "method": "thread/realtime/stop",
-                                    "params": { "threadId": bg_thread_id }
-                                }),
+                                next_rpc_id,
+                                "thread/realtime/stop",
+                                json!({ "threadId": bg_thread_id }),
                             )
                             .await;
                             let _ = reply.send(());
@@ -1228,23 +1251,14 @@ async fn start_session(
         VOICE_SESSIONS
             .lock_unpoisoned()
             .remove_active_if_epoch(&bg_session_id, my_epoch);
-        let _ = child.kill().await;
-        let _ = child.wait().await;
-        let _ = tokio::fs::remove_dir_all(&directory).await;
+        cleanup_app_server_process(&mut child, tree, &directory).await;
     });
 
     MachineCodexVoiceOutcome {
-        session_id,
-        action: "start".to_string(),
-        status: "ready".to_string(),
         sdp_answer: Some(sdp_answer),
         thread_id: Some(thread_id),
         realtime_session_id,
-        events: None,
-        next_seq: None,
-        voices: None,
-        default_voice: None,
-        error: None,
+        ..voice_outcome(session_id, "start", "ready")
     }
 }
 
@@ -1278,26 +1292,19 @@ async fn list_voices(session_id: String) -> MachineCodexVoiceOutcome {
 
     let query = async {
         initialize_app_server(&mut stdin, &mut lines).await?;
-
-        write_json_line(
+        let res = call_rpc(
             &mut stdin,
-            &json!({
-                "jsonrpc": "2.0",
-                "id": 2,
-                "method": "thread/realtime/listVoices",
-                "params": {}
-            }),
+            &mut lines,
+            2,
+            "thread/realtime/listVoices",
+            json!({}),
         )
         .await?;
-        let res = read_rpc_response(&mut lines, 2).await?;
         parse_list_voices_result(&res)
     };
 
     let outcome = tokio::time::timeout(HANDSHAKE_TIMEOUT, query).await;
-    let _ = child.kill().await;
-    let _ = child.wait().await;
-    drop(tree);
-    let _ = tokio::fs::remove_dir_all(&directory).await;
+    cleanup_app_server_process(&mut child, tree, &directory).await;
 
     let (voices, default_voice) = match outcome {
         Ok(Ok(catalog)) => catalog,
@@ -1327,17 +1334,9 @@ fn events_outcome(
     next_seq: u64,
 ) -> MachineCodexVoiceOutcome {
     MachineCodexVoiceOutcome {
-        session_id,
-        action: "poll_events".to_string(),
-        status: "events".to_string(),
-        sdp_answer: None,
-        thread_id: None,
-        realtime_session_id: None,
         events: Some(batch),
         next_seq: Some(next_seq),
-        voices: None,
-        default_voice: None,
-        error: None,
+        ..voice_outcome(session_id, "poll_events", "events")
     }
 }
 
@@ -1352,9 +1351,17 @@ async fn poll_events(
         .get(&session_id)
         .map(|entry| (Arc::clone(&entry.events), Arc::clone(&entry.notify)));
     let Some((events, notify)) = target else {
-        return failed(&session_id, "poll_events", "Codex voice session is no longer active");
+        return failed(
+            &session_id,
+            "poll_events",
+            "Codex voice session is no longer active",
+        );
     };
-    let wait_duration = Duration::from_millis(wait_ms.unwrap_or(DEFAULT_POLL_WAIT_MS).min(MAX_POLL_WAIT_MS));
+    let wait_duration = Duration::from_millis(
+        wait_ms
+            .unwrap_or(DEFAULT_POLL_WAIT_MS)
+            .min(MAX_POLL_WAIT_MS),
+    );
     let deadline = tokio::time::Instant::now() + wait_duration;
     loop {
         let notified = notify.notified();
@@ -1373,22 +1380,6 @@ async fn poll_events(
     }
 }
 
-fn sent_outcome(session_id: String, action: &str) -> MachineCodexVoiceOutcome {
-    MachineCodexVoiceOutcome {
-        session_id,
-        action: action.to_string(),
-        status: "sent".to_string(),
-        sdp_answer: None,
-        thread_id: None,
-        realtime_session_id: None,
-        events: None,
-        next_seq: None,
-        voices: None,
-        default_voice: None,
-        error: None,
-    }
-}
-
 async fn send_session_control(
     session_id: String,
     action: &str,
@@ -1401,14 +1392,18 @@ async fn send_session_control(
         .get(&session_id)
         .map(|entry| entry.control.clone());
     let Some(sender) = sender else {
-        return failed(&session_id, action, "Codex voice session is no longer active");
+        return failed(
+            &session_id,
+            action,
+            "Codex voice session is no longer active",
+        );
     };
     let (tx, rx) = oneshot::channel();
     if sender.send(build(tx)).await.is_err() {
         return failed(&session_id, action, "Codex voice session closed");
     }
     match tokio::time::timeout(CONTROL_TIMEOUT, rx).await {
-        Ok(Ok(Ok(()))) => sent_outcome(session_id, action),
+        Ok(Ok(Ok(()))) => voice_outcome(session_id, action, "sent"),
         Ok(Ok(Err(err))) => failed(&session_id, action, err),
         _ => failed(&session_id, action, timeout_msg),
     }
@@ -1420,10 +1415,18 @@ async fn append_context(
     text: Option<String>,
 ) -> MachineCodexVoiceOutcome {
     let Some(role) = role.filter(|r| !r.trim().is_empty()) else {
-        return failed(&session_id, "append_context", "Missing role for context append");
+        return failed(
+            &session_id,
+            "append_context",
+            "Missing role for context append",
+        );
     };
     let Some(text) = text.filter(|t| !t.trim().is_empty()) else {
-        return failed(&session_id, "append_context", "Missing text for context append");
+        return failed(
+            &session_id,
+            "append_context",
+            "Missing text for context append",
+        );
     };
     send_session_control(
         session_id,
@@ -1436,7 +1439,11 @@ async fn append_context(
 
 async fn append_speech(session_id: String, text: Option<String>) -> MachineCodexVoiceOutcome {
     let Some(text) = text.filter(|t| !t.trim().is_empty()) else {
-        return failed(&session_id, "append_speech", "Missing text for proactive speech");
+        return failed(
+            &session_id,
+            "append_speech",
+            "Missing text for proactive speech",
+        );
     };
     send_session_control(
         session_id,
@@ -1457,7 +1464,11 @@ async fn submit_tool_result(
         return failed(&session_id, "tool_result", "Missing callId for tool_result");
     };
     let Some(success) = success else {
-        return failed(&session_id, "tool_result", "Missing success flag for tool_result");
+        return failed(
+            &session_id,
+            "tool_result",
+            "Missing success flag for tool_result",
+        );
     };
     let Some(text) = text.filter(|t| !t.trim().is_empty()) else {
         return failed(&session_id, "tool_result", "Missing text for tool_result");
@@ -1486,19 +1497,7 @@ async fn stop_session(session_id: String) -> MachineCodexVoiceOutcome {
     if let Some(entry) = removed {
         stop_evicted_sessions(vec![entry], CONTROL_TIMEOUT).await;
     }
-    MachineCodexVoiceOutcome {
-        session_id,
-        action: "stop".to_string(),
-        status: "stopped".to_string(),
-        sdp_answer: None,
-        thread_id: None,
-        realtime_session_id: None,
-        events: None,
-        next_seq: None,
-        voices: None,
-        default_voice: None,
-        error: None,
-    }
+    voice_outcome(session_id, "stop", "stopped")
 }
 
 #[cfg(test)]

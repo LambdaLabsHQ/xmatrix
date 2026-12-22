@@ -163,40 +163,65 @@ mod tests {
         });
         assert_eq!(results.unconfirmed("probe/1:a"), None);
         results.keep("probe/1:a", &probe).unwrap();
-        results.keep("other", &json!({ "type": "machine_stop_result" })).unwrap();
+        results
+            .keep("other", &json!({ "type": "machine_stop_result" }))
+            .unwrap();
         assert_eq!(results.unconfirmed("probe/1:a"), Some(probe));
         assert_eq!(results.all_unconfirmed().len(), 2);
         results.drop_if_quota_probe("probe/1:a");
         results.drop_if_quota_probe("other");
-        assert!(results.unconfirmed("probe/1:a").is_none() && results.unconfirmed("other").is_some());
+        assert!(
+            results.unconfirmed("probe/1:a").is_none() && results.unconfirmed("other").is_some()
+        );
         results.confirmed("other");
         assert!(results.all_unconfirmed().is_empty());
 
         // 2. Corrupt file costs only its own command and can be replaced.
-        results.keep("good", &json!({ "type": "machine_stop_result" })).unwrap();
-        results.keep("bad", &json!({ "type": "machine_stop_result" })).unwrap();
+        results
+            .keep("good", &json!({ "type": "machine_stop_result" }))
+            .unwrap();
+        results
+            .keep("bad", &json!({ "type": "machine_stop_result" }))
+            .unwrap();
         fs::write(results.path("bad"), b"{\"type\":").unwrap();
         assert!(results.unconfirmed("bad").is_none() && !results.path("bad").exists());
         assert!(results.unconfirmed("good").is_some());
-        results.keep("bad", &json!({ "type": "machine_stop_result" })).unwrap();
+        results
+            .keep("bad", &json!({ "type": "machine_stop_result" }))
+            .unwrap();
         assert_eq!(results.all_unconfirmed().len(), 2);
 
         // 3. Stale quota probe expires while spawn result stays.
         let exp = DaemonCommandResults::new(root.join("expire"));
-        exp.keep("probe", &json!({ "type": "machine_quota_probe_result" })).unwrap();
-        exp.keep("spawn", &json!({ "type": "machine_spawn_result" })).unwrap();
+        exp.keep("probe", &json!({ "type": "machine_quota_probe_result" }))
+            .unwrap();
+        exp.keep("spawn", &json!({ "type": "machine_spawn_result" }))
+            .unwrap();
         let old = SystemTime::now() - 10 * MINUTE;
         for id in ["probe", "spawn"] {
-            fs::File::options().write(true).open(exp.path(id)).unwrap().set_modified(old).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(exp.path(id))
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
         }
         let left = exp.all_unconfirmed();
-        assert!(left.len() == 1 && left[0]["type"] == "machine_spawn_result" && !exp.path("probe").exists());
+        assert!(
+            left.len() == 1
+                && left[0]["type"] == "machine_spawn_result"
+                && !exp.path("probe").exists()
+        );
 
         // 4. Unwritable store reports path and reads empty.
         let blocker = root.join("file");
         fs::write(&blocker, b"x").unwrap();
         let bad = DaemonCommandResults::new(blocker.join("results"));
-        assert!(bad.keep("id", &json!({ "type": "machine_stop_result" })).unwrap_err().contains("results"));
+        assert!(
+            bad.keep("id", &json!({ "type": "machine_stop_result" }))
+                .unwrap_err()
+                .contains("results")
+        );
         assert!(bad.unconfirmed("id").is_none() && bad.all_unconfirmed().is_empty());
     }
 }

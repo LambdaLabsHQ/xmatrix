@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 use xmatrix_cli_core::http;
 use xmatrix_cli_core::protocol::{HubRoutes, with_route};
 
+use crate::hub::non_empty;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum QuestionVerb {
@@ -64,13 +66,13 @@ pub async fn send_marked_question(
     attrs: &MarkedQuestion,
     question: &str,
 ) -> Result<MarkedQuestionReceipt, String> {
-    let body = serde_json::to_vec(&QuestionRequest { attrs, question })
-        .map_err(|error| error.to_string())?;
+    let body =
+        serde_json::to_vec(&QuestionRequest { attrs, question }).map_err(|e| e.to_string())?;
     if body.len() > 64 * 1024 {
         return Err("the question exceeds the Hub's 64 KiB request limit".into());
     }
     let response = http::client()
-        .map_err(|error| error.to_string())?
+        .map_err(|e| e.to_string())?
         .post(with_route(hub_url, HubRoutes::NORN_REQUEST_ASK))
         .bearer_auth(token)
         .header(reqwest::header::CONTENT_TYPE, "application/json")
@@ -78,10 +80,9 @@ pub async fn send_marked_question(
         .body(body)
         .send()
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(|e| e.to_string())?;
     let status = response.status();
-    let reply = response.json::<QuestionResponse>().await;
-    match reply {
+    match response.json::<QuestionResponse>().await {
         Ok(QuestionResponse {
             refusal: Some(reason),
             ..
@@ -95,9 +96,7 @@ pub async fn send_marked_question(
             sequence,
             ..
         }) if status.is_success() => Ok(MarkedQuestionReceipt {
-            message_id: message_id
-                .map(|id| id.trim().to_string())
-                .filter(|id| !id.is_empty()),
+            message_id: non_empty(message_id.as_deref()).map(str::to_string),
             sequence: sequence.filter(|seq| *seq > 0),
         }),
         _ => Err(format!(
@@ -124,11 +123,8 @@ mod tests {
                 assert_eq!(
                     serde_json::from_slice::<serde_json::Value>(body).unwrap(),
                     serde_json::json!({
-                        "verb": "confirm",
-                        "who": "@Daniel",
-                        "question": "Continue?\nThere is a deadline.",
-                        "by": "2h",
-                        "otherwise": "No"
+                        "verb": "confirm", "who": "@Daniel",
+                        "question": "Continue?\nThere is a deadline.", "by": "2h", "otherwise": "No"
                     }),
                 );
                 b"{\"messageId\":\"norn-ask:q-1\",\"sequence\":21}".to_vec()
@@ -151,8 +147,10 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(receipt.message_id.as_deref(), Some("norn-ask:q-1"));
-        assert_eq!(receipt.sequence, Some(21));
+        assert_eq!(
+            (receipt.message_id.as_deref(), receipt.sequence),
+            (Some("norn-ask:q-1"), Some(21))
+        );
         server.join().unwrap();
     }
 }

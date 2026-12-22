@@ -6,11 +6,20 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Mutex, OnceLock};
 
+use crate::config::non_empty_env;
 use crate::protocol::{
     AgentInstanceJoinEditWatermark, AgentInstanceServerMessage, CHANNEL_ACTIVITY_PROVENANCE,
     ChannelMessage, SerializedAgent, channel_page_co_write, cross_channel_reply_source,
     is_work_activity,
 };
+
+fn delivery_message(server_msg: &AgentInstanceServerMessage) -> Option<(&ChannelMessage, bool)> {
+    match server_msg {
+        AgentInstanceServerMessage::ChannelMessageReceived { message, .. } => Some((message, true)),
+        AgentInstanceServerMessage::ChannelHistoryReplay { message, .. } => Some((message, false)),
+        _ => None,
+    }
+}
 
 /// Who this connection is as a channel author.
 ///
@@ -55,68 +64,30 @@ fn effective_delivery_actor(message: &ChannelMessage) -> &crate::protocol::Messa
     message.edited_by.as_ref().unwrap_or(&message.from)
 }
 
-/// The hub fans every committed channel message back to all live sockets on
-/// the channel, including the sender's own, and flags any delivery to a busy
-/// instance with `interrupt_requested`. Without this shared filter an agent
-/// that runs `xmatrix send` mid-turn receives its own echo and cancels its own
-/// active turn. Every runtime consumes deliveries through this connection, so
-/// the echo is acknowledged and dropped here instead of per-runtime guards.
-/// History replay is not filtered: an instance's own messages remain valid
-/// replayed context and never carry an interrupt.
-///
-/// Scoped to the Instance, not the Agent. Two live Instances of one Agent are
-/// separate participants that must hear each other; matching the profile id
-/// alone silently dropped every message they sent one another, which is how two
-/// of them spent an afternoon writing the same change twice.
-///
-/// Collaborative in-place edits preserve the original `from` author and record
-/// the editor in `edited_by`. A human or peer editing this Instance's own block
-/// must wake this Instance rather than be dropped as an echo, while this
-/// Instance editing someone else's block still counts as its own echo.
 fn live_channel_delivery_is_own_echo(
     server_msg: &AgentInstanceServerMessage,
     registered_author: Option<&RegisteredAuthor>,
 ) -> bool {
-    let Some(author) = registered_author else {
+    let (Some(author), Some((message, true))) = (registered_author, delivery_message(server_msg))
+    else {
         return false;
     };
-    matches!(
-        server_msg,
-        AgentInstanceServerMessage::ChannelMessageReceived { message, .. }
-            if {
-                let actor = effective_delivery_actor(message);
-                actor.kind == "agent"
-                    && actor
-                        .identity_id
-                        .as_deref()
-                        .is_some_and(|identity| sender_identity_is(identity, &author.identity_id))
-                    && actor.instance_id.as_deref() == Some(author.instance_id.as_str())
-            }
-    )
+    let actor = effective_delivery_actor(message);
+    actor.kind == "agent"
+        && actor
+            .identity_id
+            .as_deref()
+            .is_some_and(|identity| sender_identity_is(identity, &author.identity_id))
+        && actor.instance_id.as_deref() == Some(author.instance_id.as_str())
 }
 
-/// A reply to a cross-Channel link comes back into the link's Channel under the
-/// link owner's name, so its sender never names the Instance that wrote it; the
-/// relay names that Instance in its metadata instead. An Instance answering its
-/// own link already knows its answer: live, it would interrupt the running
-/// turn, and replayed as connect-time catch-up (after a restart) it would start
-/// a turn about itself. Unlike an ordinary own message, the relay is not
-/// context either, so both frames drop it.
-///
-/// Matched on the Instance id alone: the relay's Agent id is the sender
-/// snapshot's, which for a registration-backed Run need not equal the id
-/// registration confirmed here.
 fn delivery_is_own_cross_channel_reply(
     server_msg: &AgentInstanceServerMessage,
     registered_author: Option<&RegisteredAuthor>,
 ) -> bool {
-    let Some(author) = registered_author else {
+    let (Some(author), Some((message, _))) = (registered_author, delivery_message(server_msg))
+    else {
         return false;
-    };
-    let message = match server_msg {
-        AgentInstanceServerMessage::ChannelMessageReceived { message, .. }
-        | AgentInstanceServerMessage::ChannelHistoryReplay { message, .. } => message,
-        _ => return false,
     };
     cross_channel_reply_source(message.metadata.as_ref())
         .and_then(|relay| relay.replier_instance_id)
@@ -124,10 +95,6 @@ fn delivery_is_own_cross_channel_reply(
         == Some(author.instance_id.as_str())
 }
 
-/// The hub's product sender presentation stamps an Agent's `identity_id` as
-/// `agent:<agent id>` whenever the id is not already `agent:`-prefixed — which
-/// a Channel-summoned Instance's id never is — while registration confirms the
-/// bare id. Both spellings name the same Agent.
 fn sender_identity_is(sender_identity: &str, agent_id: &str) -> bool {
     sender_identity == agent_id
         || sender_identity
@@ -135,99 +102,41 @@ fn sender_identity_is(sender_identity: &str, agent_id: &str) -> bool {
             .is_some_and(|bare| bare == agent_id)
 }
 
-/// Channel message that summoned this run, when the daemon spawned it.
-///
-/// The summoning message reaches the instance as its initial prompt instead of
-/// through live delivery, so nothing acknowledges it. The hub keeps the agent's
-/// channel cursor parked below that message, and every reconnect catch-up — plus
-/// every later instance of the same agent — replays it and its whole backlog as
-/// new work. Acknowledging it once on arrival lets the cursor move past it.
 pub(crate) fn spawn_initial_message_id() -> Option<String> {
-    crate::run_env::var("XMATRIX_INITIAL_MESSAGE_ID")
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
+    non_empty_env("XMATRIX_INITIAL_MESSAGE_ID")
 }
 
-/// The summoning message, when it is still served to the run it spawned.
-///
-/// A summon commits before the instance it spawns exists, so it can never
-/// arrive as a live `ChannelMessageReceived`: the only frame that ever carries
-/// it is the connect-time `ChannelHistoryReplay` catch-up. Matching live
-/// delivery alone therefore never fired for the case this guard exists for, and
-/// the instance re-received its own summon as a fresh task.
-///
-/// A hub that parks the summoned agent's cursor never replays it at all; this
-/// stays as the client-side half of that invariant, for hubs that do not.
 fn delivery_is_spawn_summon_echo(
     server_msg: &AgentInstanceServerMessage,
     initial_message_id: Option<&str>,
 ) -> bool {
-    let Some(initial_message_id) = initial_message_id else {
+    let (Some(initial_id), Some((message, live))) =
+        (initial_message_id, delivery_message(server_msg))
+    else {
         return false;
     };
-    match server_msg {
-        // A live in-place edit of the summoning message after spawn is new work,
-        // not an echo of the original summon prompt.
-        AgentInstanceServerMessage::ChannelMessageReceived { message, .. } => {
-            message.message_id == initial_message_id && message.edited_at.is_none()
-        }
-        AgentInstanceServerMessage::ChannelHistoryReplay { message, .. } => {
-            message.message_id == initial_message_id
-        }
-        _ => false,
-    }
+    message.message_id == initial_id && (!live || message.edited_at.is_none())
 }
 
-/// Orientation the hub is serving rather than work it is assigning.
-///
-/// A fresh join's history window and the hub's own system facts about the
-/// channel are both context: the instance should know them, and it should not
-/// act on them. They are still acknowledged so the cursor advances and they are
-/// never served again — only the turn is skipped, and
-/// [`keep_context_for_next_turn`] holds them for the turn that does run.
-///
-/// An absent intent means work. A hub that predates the field must keep having
-/// its deliveries executed rather than silently dropped, so this can only ever
-/// remove spurious turns, never real ones.
 fn delivery_is_context_only(server_msg: &AgentInstanceServerMessage) -> bool {
-    let intent = match server_msg {
+    matches!(
+        server_msg,
         AgentInstanceServerMessage::ChannelMessageReceived {
             delivery_intent, ..
-        }
-        | AgentInstanceServerMessage::ChannelHistoryReplay {
+        } | AgentInstanceServerMessage::ChannelHistoryReplay {
             delivery_intent, ..
-        } => delivery_intent.as_deref(),
-        _ => None,
-    };
-    intent == Some("context")
+        } if delivery_intent.as_deref() == Some("context")
+    )
 }
 
-/// Whether this connection acknowledges a delivery and drops it, so that no
-/// runtime ever sees it.
-///
-/// This is a cross-layer contract, not a classification: everything that
-/// survives here is work, and a runtime may cancel whatever turn is currently
-/// running to take it (see `event_requests_active_turn_interrupt`). Orientation
-/// therefore has to be separated from work *here* — a runtime cannot recover
-/// the distinction later, because catch-up frames carry no interrupt flag to
-/// weigh.
-///
-/// Named and tested as one decision on purpose. Assembling the same three
-/// predicates inline at the call site left the combination unnamed and
-/// unverified, so reordering the reader could quietly let orientation through
-/// as an interrupting task. Bypassing this now takes deleting the call.
 pub(crate) fn delivery_is_acknowledged_and_dropped(
     server_msg: &AgentInstanceServerMessage,
     registered_author: Option<&RegisteredAuthor>,
     spawn_initial_message_id: Option<&str>,
 ) -> bool {
-    // These Hub-authored controls start no harness turn, but the run loop must
+    // Hub-authored co-write controls start no harness turn, but the run loop must
     // consume them to join/leave the page. This includes context replay at startup.
-    if let AgentInstanceServerMessage::ChannelMessageReceived { message, .. }
-    | AgentInstanceServerMessage::ChannelHistoryReplay { message, .. } = server_msg
-        && channel_page_co_write(message).is_some()
-    {
+    if delivery_message(server_msg).is_some_and(|(m, _)| channel_page_co_write(m).is_some()) {
         return false;
     }
     live_channel_delivery_is_own_echo(server_msg, registered_author)
@@ -251,7 +160,12 @@ struct ContextHighWater {
 }
 
 impl ContextHighWater {
-    fn accepts_and_record(&mut self, message_id: &str, version: Option<u64>, tombstoned: bool) -> bool {
+    fn accepts_and_record(
+        &mut self,
+        message_id: &str,
+        version: Option<u64>,
+        tombstoned: bool,
+    ) -> bool {
         if let Some((old_ver, old_tomb)) = self.entries.get_mut(message_id) {
             if *old_tomb && !tombstoned {
                 return false;
@@ -273,7 +187,8 @@ impl ContextHighWater {
             }
             return true;
         }
-        self.entries.insert(message_id.to_string(), (version, tombstoned));
+        self.entries
+            .insert(message_id.to_string(), (version, tombstoned));
         self.order.push_back(message_id.to_string());
         while self.order.len() > CONTEXT_HIGH_WATER_MAX_PER_CHANNEL {
             if let Some(evicted) = self.order.pop_front() {
@@ -321,9 +236,7 @@ const DELIVERED_EDIT_WAKE_MAX: usize = 256;
 /// execution (for example across a live/join-catchup overlap, a silent save
 /// following an already-handled wake, or a WebSocket reconnect).
 /// Records newer versions so subsequent duplicates are suppressed.
-pub(crate) fn accept_or_deduplicate_edit_wake(
-    server_msg: &AgentInstanceServerMessage,
-) -> bool {
+pub(crate) fn accept_or_deduplicate_edit_wake(server_msg: &AgentInstanceServerMessage) -> bool {
     let AgentInstanceServerMessage::ChannelMessageReceived {
         message,
         wake_entity_version,
@@ -351,14 +264,6 @@ pub(crate) fn accept_or_deduplicate_edit_wake(
     seen.accept(key, version)
 }
 
-/// Whether a dropped delivery is orientation this run has not been shown.
-///
-/// `waterline` is the newest sequence this process accepted in the channel. A
-/// replay at or below it was already served; a replay before any waterline is
-/// the join window of a run that resumed its own session, which lived through
-/// those messages. A peer's activity entries narrate its tool calls and a
-/// thread's root copy repeats its parent, so neither says how the channel
-/// stands.
 fn context_is_new_to_this_run<'a>(
     server_msg: &'a AgentInstanceServerMessage,
     registered_author: Option<&RegisteredAuthor>,
@@ -366,11 +271,7 @@ fn context_is_new_to_this_run<'a>(
     carried: Option<&PromptCarriedHistory>,
     waterline: Option<u64>,
 ) -> Option<&'a ChannelMessage> {
-    let (message, live) = match server_msg {
-        AgentInstanceServerMessage::ChannelMessageReceived { message, .. } => (message, true),
-        AgentInstanceServerMessage::ChannelHistoryReplay { message, .. } => (message, false),
-        _ => return None,
-    };
+    let (message, live) = delivery_message(server_msg)?;
     let actor = effective_delivery_actor(message);
     let own = registered_author
         .is_some_and(|author| actor.instance_id.as_deref() == Some(author.instance_id.as_str()));
@@ -442,8 +343,7 @@ pub(crate) fn keep_updated_block_for_next_turn(
             } else {
                 message.edited_by.as_ref().or(Some(&message.from))
             };
-            actor
-                .and_then(|sender| sender.instance_id.as_deref())
+            actor.and_then(|sender| sender.instance_id.as_deref())
                 == Some(author.instance_id.as_str())
         })
     {
@@ -456,7 +356,11 @@ fn push_context_entry(channel_id: &str, message: &ChannelMessage, replace_existi
     let incoming_tombstone = message.recalled_at.is_some() || message.deleted_at.is_some();
     if let Ok(mut high_water) = CONTEXT_HIGH_WATER.get_or_init(Default::default).lock() {
         let tracker = high_water.entry(channel_id.to_string()).or_default();
-        if !tracker.accepts_and_record(&message.message_id, message.entity_version, incoming_tombstone) {
+        if !tracker.accepts_and_record(
+            &message.message_id,
+            message.entity_version,
+            incoming_tombstone,
+        ) {
             return;
         }
     }

@@ -1,11 +1,5 @@
-//! The owner's worktree actions from the Machine page: list every tree with
-//! what the decision to reclaim it needs (size, un-landed work, whether a
-//! process works in it), reclaim the trees the owner chose, and flip the
-//! switch for reclaiming trees xMatrix did not create.
-//!
-//! A path in a request is only a choice from an earlier listing. Reclaim
-//! lists again and acts only on trees git still registers that xMatrix did
-//! not create, behind the same gates as the automatic sweep.
+//! Owner worktree actions from the Machine page: list trees with size/unlanded/
+//! in-use probes, reclaim chosen foreign trees, and toggle foreign auto-reclaim.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -14,41 +8,28 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use crate::git::str_enum;
 use crate::machine_worktrees::{
     self, MachineWorktree, busy_dirs, machine_worktrees, path_in_use, reclaim_foreign_worktrees,
     set_foreign_auto_reclaim,
 };
 use crate::run_worktree;
 
-/// One listing carries at most this many trees (the protocol's bound).
 const INVENTORY_TREES_MAX: usize = 1_000;
-/// Sizing every tree of a busy machine can take minutes; trees not reached in
-/// time are listed without a size rather than holding the answer back.
 const SIZE_BUDGET: Duration = Duration::from_secs(90);
 const PROBE_CONCURRENCY: usize = 8;
-/// Serialized trees per listing, under the protocol's 768 KiB result bound.
 const LISTING_BYTES_MAX: usize = 640 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WorktreeActionKind {
-    List,
-    Reclaim,
-    AutoReclaimOn,
-    AutoReclaimOff,
-}
-
-impl WorktreeActionKind {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::List => "list",
-            Self::Reclaim => "reclaim",
-            Self::AutoReclaimOn => "auto_reclaim_on",
-            Self::AutoReclaimOff => "auto_reclaim_off",
-        }
+str_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum WorktreeActionKind {
+        List => "list",
+        Reclaim => "reclaim",
+        AutoReclaimOn => "auto_reclaim_on",
+        AutoReclaimOff => "auto_reclaim_off",
     }
 }
 
-/// The protocol's `WorktreeActionResult` for one owner request.
 pub async fn execute_worktree_action(
     action: WorktreeActionKind,
     paths: &[String],
@@ -74,8 +55,6 @@ pub async fn execute_worktree_action(
     result
 }
 
-/// Git diagnostics reach the owner's browser: redact credentials the way every
-/// other repo-pool failure is redacted, not only control characters.
 fn bounded(text: &str) -> String {
     let clean = crate::failure_detail::sanitize(text, 1_000);
     if clean.trim().is_empty() {
@@ -92,8 +71,7 @@ async fn list(live_cwds: &HashSet<PathBuf>) -> Result<Value, String> {
     let mut truncated = trees.len() > INVENTORY_TREES_MAX;
     trees.truncate(INVENTORY_TREES_MAX);
     let busy = busy_dirs(live_cwds);
-    let deadline = Instant::now() + SIZE_BUDGET;
-    let probes = probe_trees(&trees, deadline).await;
+    let probes = probe_trees(&trees, Instant::now() + SIZE_BUDGET).await;
     let mut entries: Vec<Value> = trees
         .iter()
         .zip(probes)
@@ -105,7 +83,7 @@ async fn list(live_cwds: &HashSet<PathBuf>) -> Result<Value, String> {
                 "missing": tree.missing,
                 "inUse": !tree.missing && path_in_use(&tree.path, &busy),
             });
-            if let Some(branch) = tree.branch.as_deref().filter(|branch| !branch.is_empty()) {
+            if let Some(branch) = tree.branch.as_deref().filter(|b| !b.is_empty()) {
                 entry["branch"] = json!(branch);
             }
             if let Some(idle) = tree.idle_secs {
@@ -120,11 +98,7 @@ async fn list(live_cwds: &HashSet<PathBuf>) -> Result<Value, String> {
             entry
         })
         .collect();
-    // One answer travels as one WebSocket message; keep it well under the Hub's limit.
-    let mut bytes: usize = entries
-        .iter()
-        .map(|entry| entry.to_string().len() + 1)
-        .sum();
+    let mut bytes: usize = entries.iter().map(|e| e.to_string().len() + 1).sum();
     while bytes > LISTING_BYTES_MAX {
         let Some(entry) = entries.pop() else { break };
         bytes -= entry.to_string().len() + 1;
@@ -145,7 +119,6 @@ async fn list(live_cwds: &HashSet<PathBuf>) -> Result<Value, String> {
     Ok(json!({ "inventory": inventory }))
 }
 
-/// Size on disk and un-landed work of each tree, a few at a time, within the deadline.
 async fn probe_trees(
     trees: &[MachineWorktree],
     deadline: Instant,
@@ -156,8 +129,7 @@ async fn probe_trees(
         if tree.missing {
             continue;
         }
-        let path = tree.path.clone();
-        let permits = permits.clone();
+        let (path, permits) = (tree.path.clone(), permits.clone());
         tasks.spawn(async move {
             let Ok(_permit) = permits.acquire_owned().await else {
                 return (index, None, None);
@@ -165,7 +137,6 @@ async fn probe_trees(
             if Instant::now() >= deadline {
                 return (index, None, None);
             }
-            // A dry run answers whether reclaim would snapshot it, changing nothing.
             let unlanded = run_worktree::reclaim_linked_worktree(&path, false, "probe")
                 .await
                 .ok();
@@ -186,11 +157,8 @@ async fn probe_trees(
     probes
 }
 
-/// Bytes the tree occupies, without following symlinks; `None` past the deadline.
 fn disk_usage(root: &Path, deadline: Instant) -> Option<u64> {
-    let mut total = 0u64;
-    let mut stack = vec![root.to_path_buf()];
-    let mut seen = 0u32;
+    let (mut total, mut stack, mut seen) = (0u64, vec![root.to_path_buf()], 0u32);
     while let Some(dir) = stack.pop() {
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
@@ -226,22 +194,24 @@ fn allocated(metadata: &std::fs::Metadata) -> u64 {
 
 async fn reclaim(paths: &[String], live_cwds: &HashSet<PathBuf>) -> Result<Value, String> {
     let known: Vec<PathBuf> = live_cwds.iter().cloned().collect();
-    let listed = machine_worktrees(&known).await;
     let asked: HashSet<&str> = paths.iter().map(String::as_str).collect();
-    let mut kept: Vec<Value> = Vec::new();
-    let mut chosen: Vec<MachineWorktree> = Vec::new();
-    let mut found: HashSet<String> = HashSet::new();
-    for tree in listed {
+    let (mut kept, mut chosen, mut found) = (Vec::new(), Vec::new(), HashSet::new());
+    for tree in machine_worktrees(&known).await {
         let path = tree.path.to_string_lossy().to_string();
         if !asked.contains(path.as_str()) || !found.insert(path.clone()) {
             continue;
         }
-        if tree.origin.managed_by_xmatrix() {
-            kept.push(json!({ "path": path, "reason": "xMatrix cleans up its own worktrees" }));
+        let reason = if tree.origin.managed_by_xmatrix() {
+            Some("xMatrix cleans up its own worktrees")
         } else if tree.missing {
-            kept.push(json!({ "path": path, "reason": "its folder is already gone" }));
+            Some("its folder is already gone")
         } else if tree.idle_secs.is_none() {
-            kept.push(json!({ "path": path, "reason": "could not tell when it was last used" }));
+            Some("could not tell when it was last used")
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            kept.push(json!({ "path": path, "reason": reason }));
         } else {
             chosen.push(tree);
         }
@@ -252,21 +222,22 @@ async fn reclaim(paths: &[String], live_cwds: &HashSet<PathBuf>) -> Result<Value
         }
     }
     let outcome = reclaim_foreign_worktrees(&chosen, live_cwds, None, Duration::ZERO, true).await;
-    for path in &outcome.in_use {
-        kept.push(json!({ "path": path.to_string_lossy(), "reason": "in use" }));
-    }
-    for (path, reason) in &outcome.skipped {
-        kept.push(json!({ "path": path.to_string_lossy(), "reason": bounded(reason) }));
-    }
+    kept.extend(
+        outcome
+            .in_use
+            .iter()
+            .map(|p| json!({ "path": p.to_string_lossy(), "reason": "in use" })),
+    );
+    kept.extend(
+        outcome
+            .skipped
+            .iter()
+            .map(|(p, r)| json!({ "path": p.to_string_lossy(), "reason": bounded(r) })),
+    );
     let reclaimed: Vec<Value> = outcome
         .reclaimed
         .iter()
-        .map(|path| {
-            json!({
-                "path": path.to_string_lossy(),
-                "snapshotted": outcome.snapshotted.contains(path),
-            })
-        })
+        .map(|p| json!({ "path": p.to_string_lossy(), "snapshotted": outcome.snapshotted.contains(p) }))
         .collect();
     Ok(json!({ "reclaimed": reclaimed, "kept": kept }))
 }
@@ -313,7 +284,7 @@ mod tests {
         for t in [&chosen, &other] {
             git::run(&repo, &["worktree", "add", "--detach", t.to_str().unwrap()]);
         }
-        let out = std::process::Command::new("git")
+        let out = git::command()
             .args(["worktree", "list", "--porcelain"])
             .current_dir(&repo)
             .output()

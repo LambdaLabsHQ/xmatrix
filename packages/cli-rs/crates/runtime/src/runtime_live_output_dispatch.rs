@@ -360,7 +360,13 @@ pub(super) fn tool_with_id(
     event: ToolEvent<'_>,
 ) {
     report_non_final(relay, agent, channel_id, |r| {
-        r.tool_with_id(event.call_id, event.name, event.detail, event.diff, event.finished)
+        r.tool_with_id(
+            event.call_id,
+            event.name,
+            event.detail,
+            event.diff,
+            event.finished,
+        )
     });
 }
 
@@ -380,7 +386,13 @@ pub(super) fn enrich_tool(
     event: ToolEvent<'_>,
 ) {
     report_non_final(relay, agent, channel_id, |r| {
-        r.enrich_tool_with_id(event.call_id, event.name, event.detail, event.diff, event.finished)
+        r.enrich_tool_with_id(
+            event.call_id,
+            event.name,
+            event.detail,
+            event.diff,
+            event.finished,
+        )
     });
 }
 
@@ -390,9 +402,10 @@ pub(crate) fn take_live_sync_nudge(channel_id: &str) -> Option<String> {
     if writes_a_page(channel_id) {
         return None;
     }
-    locked(&LIVE)
-        .get_mut(channel_id)
-        .and_then(|live| live.reporter.take_live_sync_nudge(std::time::Instant::now()))
+    locked(&LIVE).get_mut(channel_id).and_then(|live| {
+        live.reporter
+            .take_live_sync_nudge(std::time::Instant::now())
+    })
 }
 
 /// Records that an external human steer entered `channel_id`'s active turn so
@@ -491,52 +504,41 @@ pub(crate) fn observe_trace(
                 .or_else(|| payload.pointer("/item/arguments"));
             let detail = extract_tool_detail_from_input(input);
             let diff = extract_tool_diff_from_input(tool_name, input);
-            tool_with_id(relay, agent, channel_id, ToolEvent {
-                call_id,
-                name: tool_name,
-                detail: detail.as_deref(),
-                diff: diff.as_deref(),
-                finished: false,
-            });
+            tool_with_id(
+                relay,
+                agent,
+                channel_id,
+                ToolEvent {
+                    call_id,
+                    name: tool_name,
+                    detail: detail.as_deref(),
+                    diff: diff.as_deref(),
+                    finished: false,
+                },
+            );
         }
         // An ACP tool call names its kind (read, edit, execute); its title can
         // quote raw input, so detail and diff are taken only from allowlisted
         // locations, diff content blocks, and rawInput fields.
-        "tool_call" => {
+        "tool_call" | "tool_call_update" => {
             let update = payload.get("update");
-            let call_id = field("/update/toolCallId");
             let detail = extract_acp_tool_detail(update);
             let diff = extract_acp_tool_diff(update);
             let finished = matches!(
                 field("/update/status"),
                 Some("completed" | "failed" | "cancelled" | "canceled" | "error")
             );
-            tool_with_id(relay, agent, channel_id, ToolEvent {
-                call_id,
+            let event = ToolEvent {
+                call_id: field("/update/toolCallId"),
                 name: field("/update/kind"),
                 detail: detail.as_deref(),
                 diff: diff.as_deref(),
                 finished,
-            });
-        }
-        "tool_call_update" => {
-            let update = payload.get("update");
-            let call_id = field("/update/toolCallId");
-            let detail = extract_acp_tool_detail(update);
-            let diff = extract_acp_tool_diff(update);
-            let status = field("/update/status");
-            let finished = matches!(
-                status,
-                Some("completed" | "failed" | "cancelled" | "canceled" | "error")
-            );
-            if detail.is_some() || diff.is_some() || finished {
-                enrich_tool(relay, agent, channel_id, ToolEvent {
-                    call_id,
-                    name: field("/update/kind"),
-                    detail: detail.as_deref(),
-                    diff: diff.as_deref(),
-                    finished,
-                });
+            };
+            if phase == "tool_call" {
+                tool_with_id(relay, agent, channel_id, event);
+            } else if detail.is_some() || diff.is_some() || finished {
+                enrich_tool(relay, agent, channel_id, event);
             }
         }
         "tool_result" => {
@@ -545,38 +547,24 @@ pub(crate) fn observe_trace(
         }
         "runtime_event" => match (field("/category"), field("/status")) {
             (Some("reasoning"), _) => thinking(relay, agent, channel_id),
-            (Some("tool"), Some("started")) => {
+            (Some("tool"), Some(status @ ("started" | "delta" | "completed"))) => {
                 let call_id = field("/itemId")
                     .or_else(|| field("/details/itemId"))
                     .or_else(|| field("/details/callId"));
-                let name = field("/toolName").or_else(|| field("/itemType"));
                 let detail = extract_codex_tool_detail(payload);
                 let diff = extract_codex_tool_diff(payload);
-                tool_with_id(relay, agent, channel_id, ToolEvent {
+                let event = ToolEvent {
                     call_id,
-                    name,
+                    name: field("/toolName").or_else(|| field("/itemType")),
                     detail: detail.as_deref(),
                     diff: diff.as_deref(),
-                    finished: false,
-                });
-            }
-            (Some("tool"), Some(status @ ("delta" | "completed"))) => {
-                let call_id = field("/itemId")
-                    .or_else(|| field("/details/itemId"))
-                    .or_else(|| field("/details/callId"));
-                let finished = status == "completed";
-                let detail = extract_codex_tool_detail(payload);
-                let diff = extract_codex_tool_diff(payload);
-                if detail.is_some() || diff.is_some() {
-                    let name = field("/toolName").or_else(|| field("/itemType"));
-                    enrich_tool(relay, agent, channel_id, ToolEvent {
-                        call_id,
-                        name,
-                        detail: detail.as_deref(),
-                        diff: diff.as_deref(),
-                        finished,
-                    });
-                } else if finished {
+                    finished: status == "completed",
+                };
+                if status == "started" {
+                    tool_with_id(relay, agent, channel_id, event);
+                } else if detail.is_some() || diff.is_some() {
+                    enrich_tool(relay, agent, channel_id, event);
+                } else if event.finished {
                     tool_finished(relay, agent, channel_id, call_id);
                 }
             }
@@ -630,4 +618,3 @@ pub(crate) fn observe_trace(
     }
     false
 }
-

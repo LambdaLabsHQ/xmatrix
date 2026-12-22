@@ -196,7 +196,7 @@ async fn handle_control_request(
     capability: String,
     command_tx: tokio::sync::mpsc::Sender<DaemonRestartCommand>,
 ) {
-    let request = match xmatrix_cli_core::local_http_response::read_local_http_request(
+    let (status, body) = match xmatrix_cli_core::local_http_response::read_local_http_request(
         &mut stream,
         CONTROL_REQUEST_MAX_BYTES,
         CONTROL_REQUEST_MAX_BYTES,
@@ -205,21 +205,22 @@ async fn handle_control_request(
     )
     .await
     {
-        Ok(request) => request,
-        Err(error) => {
-            write_response(&mut stream, "400 Bad Request", &error_body(&error)).await;
-            return;
+        Err(error) => ("400 Bad Request", error_body(&error)),
+        Ok(request)
+            if request.header(DAEMON_CONTROL_CAPABILITY_HEADER) != Some(capability.as_str()) =>
+        {
+            ("401 Unauthorized", r#"{"error":"unauthorized"}"#.into())
         }
+        Ok(request) => route_control_request(&request, tracker, command_tx).await,
     };
-    if request.header(DAEMON_CONTROL_CAPABILITY_HEADER) != Some(capability.as_str()) {
-        write_response(
-            &mut stream,
-            "401 Unauthorized",
-            r#"{"error":"unauthorized"}"#,
-        )
-        .await;
-        return;
-    }
+    write_response(&mut stream, status, &body).await;
+}
+
+async fn route_control_request(
+    request: &xmatrix_cli_core::local_http_response::LocalHttpRequest,
+    tracker: DaemonStateTracker,
+    command_tx: tokio::sync::mpsc::Sender<DaemonRestartCommand>,
+) -> (&'static str, String) {
     let result = match (request.method.as_str(), request.path.as_str()) {
         ("GET", DAEMON_STATUS_PATH) => tracker.snapshot().map(|snapshot| {
             (
@@ -235,13 +236,7 @@ async fn handle_control_request(
                 only_if_disabled: bool,
             }
             let Ok(restart) = serde_json::from_slice::<Restart>(&request.body) else {
-                write_response(
-                    &mut stream,
-                    "400 Bad Request",
-                    &error_body(&"Invalid restart request"),
-                )
-                .await;
-                return;
+                return ("400 Bad Request", error_body(&"Invalid restart request"));
             };
             let (response_tx, response_rx) = tokio::sync::oneshot::channel();
             if command_tx
@@ -277,16 +272,11 @@ async fn handle_control_request(
                 }
             }
         }
-        _ => {
-            write_response(&mut stream, "404 Not Found", r#"{"error":"not found"}"#).await;
-            return;
-        }
+        _ => return ("404 Not Found", r#"{"error":"not found"}"#.into()),
     };
     match result {
-        Ok((status, body)) => write_response(&mut stream, status, &body).await,
-        Err(error) => {
-            write_response(&mut stream, "409 Conflict", &error_body(&error)).await;
-        }
+        Ok(response) => response,
+        Err(error) => ("409 Conflict", error_body(&error)),
     }
 }
 

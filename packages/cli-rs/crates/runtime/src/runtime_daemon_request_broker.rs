@@ -106,13 +106,10 @@ async fn read_daemon_local_http_request<S: tokio::io::AsyncRead + tokio::io::Asy
     .ok()
 }
 
-fn daemon_request_header<'a>(request: &'a DaemonLocalHttpRequest, name: &str) -> Option<&'a str> {
-    request.header(name)
-}
-
 fn daemon_request_capability(request: &DaemonLocalHttpRequest) -> Option<&str> {
-    daemon_request_header(request, "x-xmatrix-request-capability")
-        .or_else(|| daemon_request_header(request, DAEMON_REQUEST_CAPABILITY_ENV))
+    request
+        .header("x-xmatrix-request-capability")
+        .or_else(|| request.header(DAEMON_REQUEST_CAPABILITY_ENV))
 }
 
 fn daemon_request_agent_context(
@@ -141,8 +138,6 @@ fn daemon_request_unauthorized_detail(
         .filter(|value| !value.is_empty())
     {
         None => ("unauthorized", None),
-        // `sha256:` that is not a 64-hex digest is the caller's fault — not the
-        // post-update grant rotation that looks the same as a bare 401.
         Some(capability)
             if capability.starts_with("sha256:")
                 && persisted_daemon_capability_key(capability).is_none() =>
@@ -152,9 +147,6 @@ fn daemon_request_unauthorized_detail(
                 Some("capability_malformed"),
             )
         }
-        // A well-formed proof this daemon never issued. After `xmatrix update`
-        // that is usually a live Run still holding spawn-time raw proof while
-        // the replacement only restored the verifier key.
         Some(_) => (
             "unauthorized: capability not granted by this daemon (stale after update?)",
             Some("capability_not_granted"),
@@ -162,35 +154,22 @@ fn daemon_request_unauthorized_detail(
     }
 }
 
-async fn write_daemon_request_unauthorized<
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
->(
-    stream: &mut S,
-    request: &DaemonLocalHttpRequest,
-) {
-    let (message, reason) = daemon_request_unauthorized_detail(request);
-    write_daemon_request_error_with_reason(stream, "401 Unauthorized", message, reason).await;
-}
-
-async fn authorized_daemon_request_hub<
-    'a,
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
->(
-    stream: &mut S,
-    broker: &'a DaemonRequestBroker,
-    request: &DaemonLocalHttpRequest,
-) -> Option<&'a str> {
-    if daemon_request_agent_context(broker, request).is_none() {
-        write_daemon_request_unauthorized(stream, request).await;
-        return None;
-    }
-    match broker.hub_url.as_deref() {
-        Some(hub_url) => Some(hub_url),
-        None => {
-            write_daemon_request_error(stream, "503 Service Unavailable", "hub url unavailable")
-                .await;
-            None
-        }
+async fn serve_parsed_route<P, F, Fut>(
+    body: &str,
+    invalid_label: &str,
+    handler: F,
+) -> DaemonRequestOutcome
+where
+    P: for<'de> Deserialize<'de>,
+    F: FnOnce(P) -> Fut,
+    Fut: std::future::Future<Output = error::Result<String>>,
+{
+    match serde_json::from_str::<P>(body) {
+        Ok(payload) => match handler(payload).await {
+            Ok(body) => DaemonRequestOutcome::Served(body),
+            Err(err) => DaemonRequestOutcome::Failed(err.to_string()),
+        },
+        Err(err) => DaemonRequestOutcome::Invalid(format!("invalid {invalid_label}: {err}")),
     }
 }
 
@@ -211,11 +190,11 @@ async fn handle_daemon_request_broker_request<
     };
     let request_body = request.body_text().unwrap_or_default();
 
-    // These arms all used to be written out as `200 OK`, which made a failed
-    // operation indistinguishable from a successful one on the status line and
-    // left the send-recovery upgrade hint in `core/src/http.rs`, keyed on 404,
-    // permanently unreachable.
-    use DaemonRequestOutcome::{Failed, Invalid, Served, Unknown};
+    use DaemonRequestOutcome::{Failed, Invalid, Served, Unauthorized, Unavailable, Unknown};
+    let unauthorized = || {
+        let (msg, reason) = daemon_request_unauthorized_detail(&request);
+        Unauthorized(msg, reason)
+    };
     let outcome = match (request.method.as_str(), request.path.as_str()) {
         ("POST", "/request/send-recovery") => {
             match serde_json::from_str::<runtime_send_recovery::RecoveryRequest>(request_body) {
@@ -228,87 +207,94 @@ async fn handle_daemon_request_broker_request<
                 Err(_) => Invalid("Invalid send recovery request".into()),
             }
         }
-        ("POST", "/request/hub-json") => {
-            let Some(hub_url) = authorized_daemon_request_hub(&mut stream, &broker, &request).await
-            else {
-                return;
-            };
-            match serde_json::from_str::<DaemonHubJsonRequest>(request_body) {
-                Ok(payload) => match validate_daemon_hub_json_request(hub_url, &payload) {
-                    Ok(()) => {
-                        match runtime_daemon_message_send::execute(&broker, &request, payload).await
-                        {
-                            Ok(value) => Served(serde_json::json!({ "value": value }).to_string()),
-                            Err(err) => Failed(err.to_string()),
-                        }
-                    }
-                    Err(err) => Failed(err),
-                },
-                Err(err) => Invalid(format!("invalid Hub request: {err}")),
-            }
-        }
-        ("POST", "/request/channel-history") => {
-            let Some(hub_url) = authorized_daemon_request_hub(&mut stream, &broker, &request).await
-            else {
-                return;
-            };
-            match serde_json::from_str::<runtime_channel_history_cache::DaemonChannelHistoryPayload>(
-                request_body,
-            ) {
-                Ok(payload) => {
-                    match runtime_channel_history_cache::serve_daemon_channel_history(
-                        hub_url, payload,
+        ("POST", path @ ("/request/hub-json" | "/request/channel-history")) => {
+            if daemon_request_agent_context(&broker, &request).is_none() {
+                unauthorized()
+            } else if let Some(hub_url) = broker.hub_url.as_deref() {
+                if path == "/request/hub-json" {
+                    serve_parsed_route::<DaemonHubJsonRequest, _, _>(
+                        request_body,
+                        "Hub request",
+                        |payload| async {
+                            validate_daemon_hub_json_request(hub_url, &payload)
+                                .map_err(CliError::Launch)?;
+                            let value =
+                                runtime_daemon_message_send::execute(&broker, &request, payload)
+                                    .await?;
+                            Ok(serde_json::json!({ "value": value }).to_string())
+                        },
                     )
                     .await
+                } else {
+                    serve_parsed_route::<
+                        runtime_channel_history_cache::DaemonChannelHistoryPayload,
+                        _,
+                        _,
+                    >(request_body, "history payload", |payload| {
+                        runtime_channel_history_cache::serve_daemon_channel_history(
+                            hub_url, payload,
+                        )
+                    })
+                    .await
+                }
+            } else {
+                Unavailable("hub url unavailable")
+            }
+        }
+        (
+            "POST",
+            path @ ("/request/rebind-run" | "/request/repo-checkout" | "/request/handoff-run"),
+        ) => {
+            let Some(context) = daemon_request_agent_context(&broker, &request) else {
+                let (status, response) = unauthorized().into_response();
+                write_daemon_auth_broker_response(&mut stream, status, &response).await;
+                return;
+            };
+            match path {
+                "/request/rebind-run" => {
+                    serve_parsed_route::<DaemonRunRebindPayload, _, _>(
+                        request_body,
+                        "rebind payload",
+                        |payload| async move {
+                            rebind_daemon_run_pid(&broker, &context, &payload).await
+                        },
+                    )
+                    .await
+                }
+                "/request/repo-checkout" => serve_parsed_route::<DaemonRepoCheckoutPayload, _, _>(
+                    request_body,
+                    "checkout payload",
+                    |payload| async move { serve_repo_checkout(&broker, &context, payload).await },
+                )
+                .await,
+                _ => {
+                    #[cfg(windows)]
                     {
-                        Ok(body) => Served(body),
-                        Err(err) => Failed(err.to_string()),
+                        serve_parsed_route::<DaemonRunHandoffPayload, _, _>(
+                            request_body,
+                            "handoff payload",
+                            |payload| async move {
+                                handoff_daemon_run(&broker, &context, payload).await
+                            },
+                        )
+                        .await
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        let _ = context;
+                        serve_parsed_route::<DaemonRunHandoffPayload, _, _>(
+                            request_body,
+                            "handoff payload",
+                            |_| async {
+                                Err(CliError::Launch(
+                                    "run handoff is started by the wrapper itself on this platform"
+                                        .into(),
+                                ))
+                            },
+                        )
+                        .await
                     }
                 }
-                Err(err) => Invalid(format!("invalid history payload: {err}")),
-            }
-        }
-        ("POST", "/request/rebind-run") => {
-            let Some(context) = daemon_request_agent_context(&broker, &request) else {
-                return write_daemon_request_unauthorized(&mut stream, &request).await;
-            };
-            match serde_json::from_str::<DaemonRunRebindPayload>(request_body) {
-                Ok(payload) => match rebind_daemon_run_pid(&broker, &context, &payload).await {
-                    Ok(body) => Served(body),
-                    Err(err) => Failed(err.to_string()),
-                },
-                Err(err) => Invalid(format!("invalid rebind payload: {err}")),
-            }
-        }
-        ("POST", "/request/repo-checkout") => {
-            let Some(context) = daemon_request_agent_context(&broker, &request) else {
-                return write_daemon_request_unauthorized(&mut stream, &request).await;
-            };
-            match serde_json::from_str::<DaemonRepoCheckoutPayload>(request_body) {
-                Ok(payload) => match serve_repo_checkout(&broker, &context, payload).await {
-                    Ok(body) => Served(body),
-                    Err(err) => Failed(err.to_string()),
-                },
-                Err(err) => Invalid(format!("invalid checkout payload: {err}")),
-            }
-        }
-        ("POST", "/request/handoff-run") => {
-            let Some(context) = daemon_request_agent_context(&broker, &request) else {
-                return write_daemon_request_unauthorized(&mut stream, &request).await;
-            };
-            match serde_json::from_str::<DaemonRunHandoffPayload>(request_body) {
-                #[cfg(windows)]
-                Ok(payload) => match handoff_daemon_run(&broker, &context, payload).await {
-                    Ok(body) => Served(body),
-                    Err(err) => Failed(err.to_string()),
-                },
-                // A Unix wrapper starts its own replacement and only rebinds.
-                #[cfg(not(windows))]
-                Ok(_) => {
-                    let _ = context;
-                    Failed("run handoff is started by the wrapper itself on this platform".into())
-                }
-                Err(err) => Invalid(format!("invalid handoff payload: {err}")),
             }
         }
         _ => Unknown,
@@ -317,22 +303,12 @@ async fn handle_daemon_request_broker_request<
     write_daemon_auth_broker_response(&mut stream, status, &response).await;
 }
 
-/// What the request broker decided, so the status line can say it.
-///
-/// The brokers are read by clients that branch on the HTTP status: `http.rs`
-/// turns a 404 on `/request/send-recovery` into an upgrade hint, and
-/// `request_local_daemon_request_json` only looks for an `error` field once the
-/// status is already 4xx or 5xx. Answering every outcome with `200 OK` made
-/// both of those blind.
 enum DaemonRequestOutcome {
-    /// The route ran and produced its own body.
     Served(String),
-    /// The caller's payload could not be understood.
     Invalid(String),
-    /// The route ran and the operation failed.
     Failed(String),
-    /// This daemon does not serve that route — which is also how a client
-    /// distinguishes an older daemon from a broken request.
+    Unauthorized(&'static str, Option<&'static str>),
+    Unavailable(&'static str),
     Unknown,
 }
 
@@ -340,12 +316,17 @@ impl DaemonRequestOutcome {
     fn into_response(self) -> (&'static str, String) {
         match self {
             Self::Served(body) => ("200 OK", body),
-            Self::Invalid(message) => {
-                ("400 Bad Request", daemon_request_error_body(&message, None))
-            }
-            Self::Failed(message) => (
+            Self::Invalid(msg) => ("400 Bad Request", daemon_request_error_body(&msg, None)),
+            Self::Failed(msg) => (
                 "500 Internal Server Error",
-                daemon_request_error_body(&message, None),
+                daemon_request_error_body(&msg, None),
+            ),
+            Self::Unauthorized(msg, reason) => {
+                ("401 Unauthorized", daemon_request_error_body(msg, reason))
+            }
+            Self::Unavailable(msg) => (
+                "503 Service Unavailable",
+                daemon_request_error_body(msg, None),
             ),
             Self::Unknown => (
                 "404 Not Found",
@@ -355,115 +336,67 @@ impl DaemonRequestOutcome {
     }
 }
 
+fn daemon_request_error_body(message: &str, reason: Option<&str>) -> String {
+    match reason {
+        Some(reason) => serde_json::json!({ "error": message, "reason": reason }).to_string(),
+        None => serde_json::json!({ "error": message }).to_string(),
+    }
+}
+
 #[cfg(test)]
 mod daemon_request_outcome_tests {
     use super::DaemonRequestOutcome::{Failed, Invalid, Served, Unknown};
+    use super::{DaemonLocalHttpRequest, daemon_request_unauthorized_detail};
+    use std::collections::HashMap;
 
     #[test]
-    fn a_failure_never_leaves_the_broker_wearing_a_success_status() {
+    fn outcome_statuses_and_unauthorized_details() {
         assert_eq!(Served("{}".into()).into_response(), ("200 OK", "{}".into()));
         assert_eq!(
             Invalid("invalid run payload: x".into()).into_response(),
             (
                 "400 Bad Request",
-                r#"{"error":"invalid run payload: x"}"#.into(),
-            ),
+                r#"{"error":"invalid run payload: x"}"#.into()
+            )
         );
         assert_eq!(
             Failed("run refused".into()).into_response(),
             (
                 "500 Internal Server Error",
-                r#"{"error":"run refused"}"#.into(),
-            ),
+                r#"{"error":"run refused"}"#.into()
+            )
         );
-    }
-
-    #[test]
-    fn an_unserved_route_answers_404_so_a_client_can_tell_it_is_too_old() {
-        let (status, body) = Unknown.into_response();
-        assert_eq!(status, "404 Not Found");
-        // The body is unchanged from what every released daemon sends, so an
-        // older client reading only the body still sees what it expects.
-        assert_eq!(body, r#"{"error":"not found"}"#);
-    }
-
-    #[test]
-    fn unauthorized_detail_separates_malformed_from_never_granted() {
-        use super::{DaemonLocalHttpRequest, daemon_request_unauthorized_detail};
-        use std::collections::HashMap;
-
-        let missing = DaemonLocalHttpRequest {
-            method: "POST".into(),
-            path: "/request/hub-json".into(),
-            headers: HashMap::new(),
-            body: Vec::new(),
-        };
         assert_eq!(
-            daemon_request_unauthorized_detail(&missing),
-            ("unauthorized", None),
+            Unknown.into_response(),
+            ("404 Not Found", r#"{"error":"not found"}"#.into())
         );
 
-        let malformed = DaemonLocalHttpRequest {
+        let req = |cap: Option<&str>| DaemonLocalHttpRequest {
             method: "POST".into(),
             path: "/request/hub-json".into(),
-            headers: HashMap::from([(
-                "x-xmatrix-request-capability".into(),
-                "sha256:not-hex".into(),
-            )]),
+            headers: cap
+                .map(|v| HashMap::from([("x-xmatrix-request-capability".into(), v.into())]))
+                .unwrap_or_default(),
             body: Vec::new(),
         };
-        assert_eq!(
-            daemon_request_unauthorized_detail(&malformed),
+        for (cap, expected) in [
+            (None, ("unauthorized", None)),
             (
-                "unauthorized: malformed request capability",
-                Some("capability_malformed"),
+                Some("sha256:not-hex"),
+                (
+                    "unauthorized: malformed request capability",
+                    Some("capability_malformed"),
+                ),
             ),
-            "caller's bad format must not look like a post-update grant miss",
-        );
-
-        let never_granted = DaemonLocalHttpRequest {
-            method: "POST".into(),
-            path: "/request/hub-json".into(),
-            headers: HashMap::from([(
-                "x-xmatrix-request-capability".into(),
-                "spawn-time-raw-capability-that-diverged".into(),
-            )]),
-            body: Vec::new(),
-        };
-        assert_eq!(
-            daemon_request_unauthorized_detail(&never_granted),
             (
-                "unauthorized: capability not granted by this daemon (stale after update?)",
-                Some("capability_not_granted"),
+                Some("spawn-time-raw-capability-that-diverged"),
+                (
+                    "unauthorized: capability not granted by this daemon (stale after update?)",
+                    Some("capability_not_granted"),
+                ),
             ),
-            "a well-formed proof this daemon never issued must name that cause",
-        );
-    }
-}
-
-async fn write_daemon_request_error<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
-    stream: &mut S,
-    status: &str,
-    message: &str,
-) {
-    write_daemon_request_error_with_reason(stream, status, message, None).await;
-}
-
-async fn write_daemon_request_error_with_reason<
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
->(
-    stream: &mut S,
-    status: &str,
-    message: &str,
-    reason: Option<&str>,
-) {
-    write_daemon_auth_broker_response(stream, status, &daemon_request_error_body(message, reason))
-        .await;
-}
-
-fn daemon_request_error_body(message: &str, reason: Option<&str>) -> String {
-    match reason {
-        Some(reason) => serde_json::json!({ "error": message, "reason": reason }).to_string(),
-        None => serde_json::json!({ "error": message }).to_string(),
+        ] {
+            assert_eq!(daemon_request_unauthorized_detail(&req(cap)), expected);
+        }
     }
 }

@@ -191,56 +191,52 @@ pub(crate) fn compact_path(path: &str) -> String {
 /// Never reads tool outputs or file contents.
 pub(super) fn extract_tool_detail_from_input(input: Option<&Value>) -> Option<String> {
     let map = input?.as_object()?;
-    for key in ["toolSummary", "description"] {
-        if let Some(value) = map.get(key).and_then(Value::as_str)
-            && let Some(detail) = sanitize_tool_detail(value)
-        {
-            return Some(detail);
-        }
-    }
-    for key in [
-        "file_path",
-        "path",
-        "Path",
-        "TargetFile",
-        "notebook_path",
-        "SearchPath",
-        "DirectoryPath",
-    ] {
-        if let Some(value) = map.get(key).and_then(Value::as_str)
-            && !value.trim().is_empty()
-        {
-            return sanitize_tool_detail(&compact_path(value));
-        }
-    }
-    for key in ["pattern", "Pattern", "query", "Query", "url", "Url", "uri"] {
-        if let Some(value) = map.get(key).and_then(Value::as_str)
-            && let Some(detail) = sanitize_tool_detail(value)
-        {
-            return Some(detail);
-        }
-    }
-    for key in ["command", "CommandLine"] {
-        match map.get(key) {
-            Some(Value::String(command)) => {
-                if let Some(detail) = sanitize_tool_detail(command) {
-                    return Some(detail);
-                }
+    let pick = |keys: &[&str], compact: bool| {
+        keys.iter().find_map(|key| {
+            let value = map.get(*key)?.as_str()?;
+            if compact {
+                (!value.trim().is_empty()).then(|| sanitize_tool_detail(&compact_path(value)))?
+            } else {
+                sanitize_tool_detail(value)
             }
-            Some(Value::Array(words)) => {
-                let joined = words
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                if let Some(detail) = sanitize_tool_detail(&joined) {
-                    return Some(detail);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
+        })
+    };
+    pick(&["toolSummary", "description"], false)
+        .or_else(|| {
+            pick(
+                &[
+                    "file_path",
+                    "path",
+                    "Path",
+                    "TargetFile",
+                    "notebook_path",
+                    "SearchPath",
+                    "DirectoryPath",
+                ],
+                true,
+            )
+        })
+        .or_else(|| {
+            pick(
+                &["pattern", "Pattern", "query", "Query", "url", "Url", "uri"],
+                false,
+            )
+        })
+        .or_else(|| {
+            ["command", "CommandLine"]
+                .iter()
+                .find_map(|key| match map.get(*key) {
+                    Some(Value::String(cmd)) => sanitize_tool_detail(cmd),
+                    Some(Value::Array(words)) => sanitize_tool_detail(
+                        &words
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                    ),
+                    _ => None,
+                })
+        })
 }
 
 pub(super) fn extract_acp_tool_detail(update: Option<&Value>) -> Option<String> {
@@ -255,19 +251,26 @@ pub(super) fn extract_acp_tool_detail(update: Option<&Value>) -> Option<String> 
     {
         return sanitize_tool_detail(&compact_path(path));
     }
-    if let Some(path) = extract_acp_diff_path(Some(update)) {
-        return sanitize_tool_detail(&path);
-    }
-    extract_tool_detail_from_input(update.get("rawInput").or_else(|| update.get("args")))
+    extract_acp_diff_path(Some(update))
+        .and_then(|path| sanitize_tool_detail(&path))
+        .or_else(|| {
+            extract_tool_detail_from_input(update.get("rawInput").or_else(|| update.get("args")))
+        })
 }
 
 pub(super) fn extract_codex_tool_detail(payload: &Value) -> Option<String> {
     let details = payload.get("details");
     extract_codex_changes_detail(payload)
         .and_then(|path| sanitize_tool_detail(&path))
-        .or_else(|| extract_tool_detail_from_input(details))
-        .or_else(|| extract_tool_detail_from_input(details.and_then(|d| d.get("input"))))
-        .or_else(|| extract_tool_detail_from_input(details.and_then(|d| d.get("args"))))
+        .or_else(|| {
+            [
+                details,
+                details.and_then(|d| d.get("input")),
+                details.and_then(|d| d.get("args")),
+            ]
+            .into_iter()
+            .find_map(extract_tool_detail_from_input)
+        })
         .or_else(|| {
             details
                 .and_then(|d| d.get("arguments"))
@@ -276,4 +279,3 @@ pub(super) fn extract_codex_tool_detail(payload: &Value) -> Option<String> {
                 .and_then(|parsed| extract_tool_detail_from_input(Some(&parsed)))
         })
 }
-

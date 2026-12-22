@@ -1,10 +1,6 @@
 //! Finds the replies an Agent marks in its ordinary text: `⟦say⟧ … ⟦/say⟧`,
-//! with optional attributes `reply:<messageId>`, `final`, `launch`, `wait`,
-//! `channel:<channelId>`, `attach:<path>` (repeatable; quote paths with
-//! spaces), or `edit:<messageId>` (in-place edit, optionally with
-//! `channel:<channelId>`). A header starting with `ask`, `confirm`, or
-//! `choose` opens a question card instead. Everything outside a block stays
-//! local to the Run.
+//! `⟦doc <target> …⟧ … ⟦/doc⟧`, `⟦status⟧ … ⟦/status⟧`, and `⟦move …⟧`.
+//! Everything outside a block stays local to the Run.
 //!
 //! A pure state machine, `(state, chunk) -> (state, events)`, with no I/O:
 //! the text arrives in pieces cut anywhere, so the end of a piece that may
@@ -27,46 +23,27 @@ const DOC_CLOSE: &str = "⟦/doc⟧";
 const STATUS_CLOSE: &str = "⟦/status⟧";
 const MARK_START: char = '⟦';
 const MARK_END: char = '⟧';
-/// Bounded header between `⟦say` and `⟧` (ids, flags, and attachment paths).
 const MAX_OPEN_REST: usize = 2_048;
-/// A message id is this long at most (`validated_message_id` in the channel crate).
 const MAX_MESSAGE_ID: usize = 160;
-/// A channel id is this long at most (`message_channel` in the daemon journal).
 const MAX_CHANNEL_ID: usize = 200;
-/// Maximum number of `attach:<path>` attributes on one opening marker.
 const MAX_ATTACHMENTS: usize = 16;
-/// Maximum byte length of a single `attach:<path>` value.
 const MAX_ATTACHMENT_PATH: usize = 1_024;
-/// A code fence is indented by at most this many spaces.
 const MAX_FENCE_INDENT: usize = 3;
 
 /// What an opening marker says about its reply.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct SayAttrs {
-    /// `reply:<messageId>`: the message this reply answers.
     pub(crate) reply_to: Option<String>,
-    /// `after:<messageId>`: insert this new block immediately after that block.
     pub(crate) after: Option<String>,
-    /// `under:<messageId>`: attach this new block under that block (one nesting level).
     pub(crate) under: Option<String>,
-    /// `final`: this reply ends the execution.
     pub(crate) final_reply: bool,
-    /// `launch`: start mentioned Agents instead of only mentioning them.
     pub(crate) launch: bool,
-    /// `wait`: mark that the sender is waiting on whoever the message mentions.
     pub(crate) wait: bool,
-    /// `channel:<channelId>`: send or edit in another Channel.
     pub(crate) channel: Option<String>,
-    /// `attach:<path>`: local files to upload and attach to this reply.
     pub(crate) attachments: Vec<String>,
-    /// `edit:<messageId|#seq>`: edit an existing message in place instead of appending.
     pub(crate) edit: Option<String>,
-    /// `patch:<messageId|#seq>`: apply a targeted `<<< / === / >>>` patch in place.
     pub(crate) patch: Option<String>,
-    /// `append`: explicit tail append on `⟦doc append …⟧`.
     pub(crate) explicit_append: bool,
-    /// A control action (question card, delete, react, request, card, channel, page, goal)
-    /// executed once the block closes instead of appending a reply.
     pub(crate) control: Option<Box<MarkedControl>>,
 }
 
@@ -85,15 +62,10 @@ pub(crate) enum SayEvent {
     ReplyOpened(SayAttrs),
     ReplyText(String),
     ReplyClosed,
-    /// Cursor status (`⟦status⟧ … ⟦/status⟧`). It updates the cursor only.
     Status(String),
-    /// A `⟦doc …⟧` marker rejected for missing a required target/position parameter.
     InvalidMarker { header: String, reason: String },
-    /// Self-closing control directive outside a reply (e.g. `⟦move <id> after:<id>⟧`).
     Control(Box<MarkedControl>),
-    /// The text ended inside a reply: it was never closed.
     ReplyUnclosed,
-    /// Text outside any reply, markers that are not replies included.
     LocalText(String),
 }
 
@@ -119,28 +91,24 @@ impl ActiveMarker {
 enum Code {
     #[default]
     None,
-    /// Inside inline code opened by this many backticks.
     Inline(usize),
-    /// Inside a fenced block opened by this many of `mark`.
-    Fence { mark: char, len: usize },
+    Fence {
+        mark: char,
+        len: usize,
+    },
 }
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct SayParser {
     active: Option<ActiveMarker>,
     code: Code,
-    /// Something other than indentation came on this line.
     past_line_start: bool,
-    /// Spaces since the line began, while nothing else has.
     indent: usize,
-    /// The end of the text so far that the next chunk decides.
     held: String,
 }
 
 enum Scan {
-    /// The rest may still become a marker, sentinel, or a longer fence.
     Hold,
-    /// Unquoted runtime sentinel inside a reply (stripped from Channel output).
     Skip(usize),
     Text(usize),
     Open(ActiveMarker, Option<SayAttrs>, usize),
@@ -156,20 +124,12 @@ enum OpenMarker {
 }
 
 impl SayParser {
-    /// Take the next piece of text.
     pub(crate) fn push(self, chunk: &str) -> (Self, Vec<SayEvent>) {
         self.advance(chunk, false)
     }
 
-    /// Reset parser state at a message, tool, thinking, or turn boundary so
-    /// neither an unclosed marker (`⟦status⟧`, `⟦doc …⟧`, `⟦say …⟧`, malformed
-    /// `⟦doc …⟧`) nor an unclosed inline/fenced code span can leak across and
-    /// swallow subsequent `⟦doc …⟧` blocks. Fails closed: never commits a
-    /// Channel body (matches Z3-proved `marked_parser_boundary_outcome` and
-    /// `marked_parser_boundary_next_code`).
     pub(crate) fn finish(mut self) -> (Self, Vec<SayEvent>) {
-        if matches!(self.active, Some(ActiveMarker::Status(_)))
-            && self.held.starts_with(MARK_START)
+        if matches!(self.active, Some(ActiveMarker::Status(_))) && self.held.starts_with(MARK_START)
         {
             self.held.clear();
         }
@@ -194,9 +154,7 @@ impl SayParser {
                     self.held = rest.to_string();
                     break;
                 }
-                Scan::Skip(len) => {
-                    at += len;
-                }
+                Scan::Skip(len) => at += len,
                 Scan::Text(len) => {
                     let slice = &rest[..len];
                     match self.active.as_mut() {
@@ -240,15 +198,12 @@ impl SayParser {
         (self, events)
     }
 
-    /// What `rest` begins with. `rest` is never empty.
     fn scan(&mut self, rest: &str, ended: bool) -> Scan {
         let first = rest.chars().next().unwrap_or('\n');
         match first {
             '\n' => {
                 self.past_line_start = false;
                 self.indent = 0;
-                // Inline code does not run past its line here: a stray
-                // backtick then hides markers only until the line ends.
                 if matches!(self.code, Code::Inline(_)) {
                     self.code = Code::None;
                 }
@@ -278,10 +233,6 @@ impl SayParser {
                     if !ended && close.starts_with(rest) {
                         return Scan::Hold;
                     }
-                    // An unclosed `⟦status⟧` cursor hint or malformed `⟦doc …⟧`
-                    // must never swallow a subsequent `⟦doc …⟧`, `⟦say …⟧`,
-                    // `⟦status⟧`, or `⟦move …⟧` block: close at 0-width and
-                    // re-scan the opener.
                     if matches!(
                         active,
                         ActiveMarker::Status(_) | ActiveMarker::InvalidDoc { .. }
@@ -310,17 +261,10 @@ impl SayParser {
             '<' if matches!(self.active, Some(ActiveMarker::Say | ActiveMarker::Doc))
                 && self.code == Code::None =>
             {
-                if let Some(sentinel) = GOAL_SENTINELS
-                    .iter()
-                    .find(|sentinel| rest.starts_with(**sentinel))
-                {
+                if let Some(sentinel) = GOAL_SENTINELS.iter().find(|s| rest.starts_with(**s)) {
                     return Scan::Skip(sentinel.len());
                 }
-                if !ended
-                    && GOAL_SENTINELS
-                        .iter()
-                        .any(|sentinel| sentinel.starts_with(rest))
-                {
+                if !ended && GOAL_SENTINELS.iter().any(|s| s.starts_with(rest)) {
                     return Scan::Hold;
                 }
                 self.past_line_start = true;
@@ -349,7 +293,6 @@ impl SayParser {
 }
 
 impl Code {
-    /// The code the text is in after a run of `run` backticks or tildes.
     fn after_run(self, mark: char, run: usize, at_line_start: bool) -> Self {
         match self {
             Code::None if at_line_start && run >= 3 => Code::Fence { mark, len: run },
@@ -363,13 +306,6 @@ impl Code {
     }
 }
 
-fn push_status_event(events: &mut Vec<SayEvent>, buf: &str) {
-    let collapsed = buf.split_whitespace().collect::<Vec<_>>().join(" ");
-    if !collapsed.is_empty() {
-        events.push(SayEvent::Status(collapsed));
-    }
-}
-
 fn finish_active_marker(active: Option<ActiveMarker>, closed: bool, events: &mut Vec<SayEvent>) {
     match active {
         Some(ActiveMarker::Say | ActiveMarker::Doc) => {
@@ -379,7 +315,12 @@ fn finish_active_marker(active: Option<ActiveMarker>, closed: bool, events: &mut
                 SayEvent::ReplyUnclosed
             });
         }
-        Some(ActiveMarker::Status(buf)) => push_status_event(events, &buf),
+        Some(ActiveMarker::Status(buf)) => {
+            let collapsed = buf.split_whitespace().collect::<Vec<_>>().join(" ");
+            if !collapsed.is_empty() {
+                events.push(SayEvent::Status(collapsed));
+            }
+        }
         Some(ActiveMarker::InvalidDoc { header, reason }) => {
             events.push(SayEvent::InvalidMarker { header, reason });
         }
@@ -390,7 +331,7 @@ fn finish_active_marker(active: Option<ActiveMarker>, closed: bool, events: &mut
 fn push_text(events: &mut Vec<SayEvent>, replying: bool, text: &str) {
     match (events.last_mut(), replying) {
         (Some(SayEvent::ReplyText(last)), true) | (Some(SayEvent::LocalText(last)), false) => {
-            last.push_str(text)
+            last.push_str(text);
         }
         (_, true) => events.push(SayEvent::ReplyText(text.to_string())),
         (_, false) => events.push(SayEvent::LocalText(text.to_string())),
@@ -419,8 +360,6 @@ fn parse_marker_header<T>(
     }
 }
 
-/// Whether `rest`, which begins with `⟦`, begins with `⟦doc …⟧`, `⟦status⟧`,
-/// legacy `⟦say …⟧`, or a self-closing `⟦move …⟧` directive.
 fn open_marker(rest: &str) -> OpenMarker {
     if let Some(after) = rest.strip_prefix(DOC_OPEN) {
         return parse_marker_header(after, DOC_OPEN.len(), doc_header, |(marker, attrs), len| {
@@ -428,12 +367,9 @@ fn open_marker(rest: &str) -> OpenMarker {
         });
     }
     if let Some(after) = rest.strip_prefix(STATUS_OPEN) {
-        return parse_marker_header(
-            after,
-            STATUS_OPEN.len(),
-            status_header,
-            |(), len| OpenMarker::Whole(ActiveMarker::Status(String::new()), None, len),
-        );
+        return parse_marker_header(after, STATUS_OPEN.len(), status_header, |(), len| {
+            OpenMarker::Whole(ActiveMarker::Status(String::new()), None, len)
+        });
     }
     if let Some(after) = rest.strip_prefix(OPEN) {
         return parse_marker_header(after, OPEN.len(), say_attrs, |attrs, len| {
@@ -441,17 +377,13 @@ fn open_marker(rest: &str) -> OpenMarker {
         });
     }
     if let Some(after) = rest.strip_prefix(MOVE_OPEN) {
-        return parse_marker_header(
-            after,
-            MOVE_OPEN.len(),
-            move_directive,
-            |control, len| OpenMarker::Action(Box::new(control), len),
-        );
+        return parse_marker_header(after, MOVE_OPEN.len(), move_directive, |control, len| {
+            OpenMarker::Action(Box::new(control), len)
+        });
     }
-    if DOC_OPEN.starts_with(rest)
-        || STATUS_OPEN.starts_with(rest)
-        || OPEN.starts_with(rest)
-        || MOVE_OPEN.starts_with(rest)
+    if [DOC_OPEN, STATUS_OPEN, OPEN, MOVE_OPEN]
+        .iter()
+        .any(|prefix| prefix.starts_with(rest))
     {
         OpenMarker::Partial
     } else {
@@ -460,11 +392,7 @@ fn open_marker(rest: &str) -> OpenMarker {
 }
 
 fn status_header(inner: &str) -> Option<()> {
-    if inner.is_empty() || (inner.starts_with([' ', '\t']) && inner.trim().is_empty()) {
-        Some(())
-    } else {
-        None
-    }
+    (inner.is_empty() || (inner.starts_with([' ', '\t']) && inner.trim().is_empty())).then_some(())
 }
 
 fn doc_header(inner: &str) -> Option<(ActiveMarker, Option<SayAttrs>)> {
@@ -499,12 +427,100 @@ fn doc_header(inner: &str) -> Option<(ActiveMarker, Option<SayAttrs>)> {
     Some((ActiveMarker::Doc, Some(attrs)))
 }
 
-/// Parses the body between `⟦move` and `⟧`:
-/// - `<messageId> after:<targetId>`
-/// - `<messageId> under:<targetId>`
-/// - `<messageId> revert`
-///
-/// Same-channel only (rejects `channel:` or extra tokens).
+/// Unified header attribute scanner for quoted and whitespace-delimited tokens.
+struct AttrCursor<'a> {
+    rest: &'a str,
+}
+
+impl<'a> AttrCursor<'a> {
+    fn new(rest: &'a str) -> Self {
+        Self { rest }
+    }
+
+    fn skip_ws(&mut self) -> &'a str {
+        self.rest = self.rest.trim_start_matches([' ', '\t']);
+        self.rest
+    }
+
+    fn is_empty(&mut self) -> bool {
+        self.skip_ws().is_empty()
+    }
+
+    fn next_word(&mut self) -> Option<&'a str> {
+        let s = self.skip_ws();
+        if s.is_empty() {
+            return None;
+        }
+        let end = s.find([' ', '\t']).unwrap_or(s.len());
+        self.rest = &s[end..];
+        Some(&s[..end])
+    }
+
+    /// Attempts to consume `prefix<quoted-or-word-value>` into `slot`.
+    /// Returns `Ok(true)` if matched and valid, `Ok(false)` if prefix didn't match,
+    /// `Err(())` if prefix matched but was duplicate/malformed/failed `valid`.
+    fn opt_quoted(
+        &mut self,
+        prefix: &str,
+        slot: &mut Option<String>,
+        valid: impl FnOnce(&str) -> bool,
+    ) -> Result<bool, ()> {
+        let Some(after) = self.skip_ws().strip_prefix(prefix) else {
+            return Ok(false);
+        };
+        if slot.is_some() {
+            return Err(());
+        }
+        let (val, next) = parse_attach_value(after).ok_or(())?;
+        if !valid(&val) {
+            return Err(());
+        }
+        *slot = Some(val);
+        self.rest = next;
+        Ok(true)
+    }
+
+    /// Consumes a repeatable `prefix<quoted-or-word-value>` into `list`.
+    fn push_quoted(
+        &mut self,
+        prefix: &str,
+        valid: impl FnOnce(&str) -> bool,
+    ) -> Result<Option<String>, ()> {
+        let Some(after) = self.skip_ws().strip_prefix(prefix) else {
+            return Ok(None);
+        };
+        let (val, next) = parse_attach_value(after).ok_or(())?;
+        if !valid(&val) {
+            return Err(());
+        }
+        self.rest = next;
+        Ok(Some(val))
+    }
+
+    fn parse_all(&mut self, mut step: impl FnMut(&mut Self) -> Option<()>) -> Option<()> {
+        while !self.is_empty() {
+            step(self)?;
+        }
+        Some(())
+    }
+}
+
+fn set_once(slot: &mut Option<String>, val: &str, valid: impl FnOnce(&str) -> bool) -> Option<()> {
+    if slot.is_some() || !valid(val) {
+        return None;
+    }
+    *slot = Some(val.to_string());
+    Some(())
+}
+
+fn set_flag(slot: &mut bool) -> Option<()> {
+    if *slot {
+        return None;
+    }
+    *slot = true;
+    Some(())
+}
+
 fn move_directive(inner: &str) -> Option<MarkedControl> {
     if !inner.starts_with([' ', '\t']) || inner.contains('\n') {
         return None;
@@ -516,15 +532,11 @@ fn move_directive(inner: &str) -> Option<MarkedControl> {
         return None;
     }
     let target = if let Some(anchor) = target_word.strip_prefix("after:") {
-        if !is_message_ref(anchor) || anchor == message_id {
-            return None;
-        }
-        MoveTarget::After(anchor.to_string())
+        (is_message_ref(anchor) && anchor != message_id)
+            .then(|| MoveTarget::After(anchor.to_string()))?
     } else if let Some(anchor) = target_word.strip_prefix("under:") {
-        if !is_message_ref(anchor) || anchor == message_id {
-            return None;
-        }
-        MoveTarget::Under(anchor.to_string())
+        (is_message_ref(anchor) && anchor != message_id)
+            .then(|| MoveTarget::Under(anchor.to_string()))?
     } else if target_word == "revert" {
         MoveTarget::Revert
     } else {
@@ -536,8 +548,6 @@ fn move_directive(inner: &str) -> Option<MarkedControl> {
     })
 }
 
-/// The attributes between `⟦say` and `⟧`, or `None` when that is not what
-/// an opening marker holds: the text is then no marker at all.
 fn say_attrs(inner: &str) -> Option<SayAttrs> {
     parse_block_attrs(inner, false)
 }
@@ -563,66 +573,43 @@ fn parse_block_attrs(inner: &str, allow_doc_extensions: bool) -> Option<SayAttrs
         });
     }
     let mut attrs = SayAttrs::default();
-    let mut rest = inner;
-    while !rest.is_empty() {
-        rest = rest.trim_start_matches([' ', '\t']);
-        if rest.is_empty() {
-            break;
-        }
-        if let Some(after_attach) = rest.strip_prefix("attach:") {
-            let (path, remaining) = parse_attach_value(after_attach)?;
-            if attrs.attachments.len() >= MAX_ATTACHMENTS || !is_attachment_path(&path) {
-                return None;
-            }
+    let mut cur = AttrCursor::new(inner);
+    cur.parse_all(|c| {
+        if let Some(path) = c
+            .push_quoted("attach:", |p| {
+                attrs.attachments.len() < MAX_ATTACHMENTS && is_attachment_path(p)
+            })
+            .ok()?
+        {
             attrs.attachments.push(path);
-            rest = remaining;
-            continue;
+            return Some(());
         }
-        let end = rest.find([' ', '\t']).unwrap_or(rest.len());
-        let word = &rest[..end];
-        rest = &rest[end..];
+        let word = c.next_word()?;
         if let Some(id) = word.strip_prefix("reply:") {
-            if attrs.reply_to.is_some() || !is_message_ref(id) {
-                return None;
-            }
-            attrs.reply_to = Some(id.to_string());
+            set_once(&mut attrs.reply_to, id, is_message_ref)
         } else if let Some(id) = word.strip_prefix("after:") {
-            if attrs.after.is_some() || !is_message_ref(id) {
-                return None;
-            }
-            attrs.after = Some(id.to_string());
+            set_once(&mut attrs.after, id, is_message_ref)
         } else if let Some(id) = word.strip_prefix("under:") {
-            if attrs.under.is_some() || !is_message_ref(id) {
-                return None;
-            }
-            attrs.under = Some(id.to_string());
+            set_once(&mut attrs.under, id, is_message_ref)
         } else if let Some(id) = word.strip_prefix("edit:") {
-            if attrs.edit.is_some() || !is_message_ref(id) {
-                return None;
-            }
-            attrs.edit = Some(id.to_string());
+            set_once(&mut attrs.edit, id, is_message_ref)
         } else if allow_doc_extensions && let Some(id) = word.strip_prefix("patch:") {
-            if attrs.patch.is_some() || !is_message_ref(id) {
-                return None;
-            }
-            attrs.patch = Some(id.to_string());
-        } else if allow_doc_extensions && word == "append" && !attrs.explicit_append {
-            attrs.explicit_append = true;
+            set_once(&mut attrs.patch, id, is_message_ref)
+        } else if allow_doc_extensions && word == "append" {
+            set_flag(&mut attrs.explicit_append)
         } else if let Some(id) = word.strip_prefix("channel:") {
-            if attrs.channel.is_some() || !is_identifier(id, MAX_CHANNEL_ID) {
-                return None;
-            }
-            attrs.channel = Some(id.to_string());
-        } else if word == "final" && !attrs.final_reply {
-            attrs.final_reply = true;
-        } else if word == "launch" && !attrs.launch {
-            attrs.launch = true;
-        } else if word == "wait" && !attrs.wait {
-            attrs.wait = true;
+            set_once(&mut attrs.channel, id, |v| is_identifier(v, MAX_CHANNEL_ID))
+        } else if word == "final" {
+            set_flag(&mut attrs.final_reply)
+        } else if word == "launch" {
+            set_flag(&mut attrs.launch)
+        } else if word == "wait" {
+            set_flag(&mut attrs.wait)
         } else {
-            return None;
+            None
         }
-    }
+    })?;
+
     let placement_count = usize::from(attrs.after.is_some())
         + usize::from(attrs.under.is_some())
         + usize::from(attrs.explicit_append);
@@ -632,9 +619,7 @@ fn parse_block_attrs(inner: &str, allow_doc_extensions: bool) -> Option<SayAttrs
     if (attrs.edit.is_some() || attrs.patch.is_some())
         && (attrs.edit.is_some() && attrs.patch.is_some()
             || attrs.reply_to.is_some()
-            || attrs.after.is_some()
-            || attrs.under.is_some()
-            || attrs.explicit_append
+            || placement_count > 0
             || attrs.launch
             || attrs.wait
             || !attrs.attachments.is_empty())
@@ -644,18 +629,6 @@ fn parse_block_attrs(inner: &str, allow_doc_extensions: bool) -> Option<SayAttrs
     Some(attrs)
 }
 
-fn next_word(rest: &str) -> Option<(&str, &str)> {
-    let rest = rest.trim_start_matches([' ', '\t']);
-    if rest.is_empty() {
-        return None;
-    }
-    let end = rest.find([' ', '\t']).unwrap_or(rest.len());
-    Some((&rest[..end], &rest[end..]))
-}
-
-/// Placement and lifecycle flags that may sit on a control header (`after:#1`,
-/// `under:#2`, `append`, `channel:<id>`, `final`, `launch`, `wait`) without
-/// making the control fail to parse.
 #[derive(Debug, Default)]
 struct ControlPlacement {
     after: Option<String>,
@@ -673,97 +646,55 @@ impl ControlPlacement {
     }
 }
 
-/// Parses a control header if `trimmed` begins with a control verb.
-/// Returns `Some(None)` when `trimmed` is a normal reply header,
-/// `Some(Some((control, placement)))` on valid control syntax, and `None` on
-/// malformed control syntax.
 fn try_control_attrs(trimmed: &str) -> Option<Option<(MarkedControl, ControlPlacement)>> {
-    let Some((first, rest)) = next_word(trimmed) else {
+    let mut cur = AttrCursor::new(trimmed);
+    let Some(first) = cur.next_word() else {
         return Some(None);
     };
-    let control = match first {
-        "ask" => {
-            let (question, placement) = question_attrs(QuestionVerb::Ask, false, rest)?;
-            return Some(Some((MarkedControl::Question(question), placement)));
-        }
-        "confirm" => {
-            let (question, placement) = question_attrs(QuestionVerb::Confirm, false, rest)?;
-            return Some(Some((MarkedControl::Question(question), placement)));
-        }
-        "choose" => {
-            let (question, placement) = question_attrs(QuestionVerb::Choose, false, rest)?;
-            return Some(Some((MarkedControl::Question(question), placement)));
-        }
-        "choose-many" => {
-            let (question, placement) = question_attrs(QuestionVerb::Choose, true, rest)?;
-            return Some(Some((MarkedControl::Question(question), placement)));
-        }
-        "comment" => {
-            let (ctrl, placement) = parse_comment_control(None, rest)?;
-            return Some(Some((ctrl, placement)));
-        }
+    let rest = cur.rest;
+    let paired = match first {
+        "ask" => question_attrs(QuestionVerb::Ask, false, rest)?,
+        "confirm" => question_attrs(QuestionVerb::Confirm, false, rest)?,
+        "choose" => question_attrs(QuestionVerb::Choose, false, rest)?,
+        "choose-many" => question_attrs(QuestionVerb::Choose, true, rest)?,
+        "comment" => parse_comment_control(None, rest)?,
         _ if first.starts_with("comment:") => {
-            let target = first.strip_prefix("comment:")?;
-            let (ctrl, placement) = parse_comment_control(Some(target), rest)?;
-            return Some(Some((ctrl, placement)));
+            parse_comment_control(Some(first.strip_prefix("comment:")?), rest)?
         }
-        "request" => parse_request_control(rest)?,
-        "card" => parse_card_control(rest)?,
-        "channel" => parse_channel_control(rest)?,
-        "page" => {
-            let (ctrl, placement) = parse_page_control(rest)?;
-            return Some(Some((ctrl, placement)));
-        }
-        "goal" => parse_goal_control(rest)?,
-        "collaborators" => parse_collaborators_control(rest)?,
-        _ if first.starts_with("delete:") => {
-            parse_delete_control(first.strip_prefix("delete:")?, rest)?
-        }
-        _ if first.starts_with("move:") => {
-            let id = first.strip_prefix("move:")?;
-            move_directive(&format!(" {id} {rest}"))?
-        }
-        _ if first.starts_with("react:") => {
-            parse_react_control(first.strip_prefix("react:")?, rest)?
-        }
+        "page" => parse_page_control(rest)?,
+        "request" => (parse_request_control(rest)?, ControlPlacement::default()),
+        "card" => (parse_card_control(rest)?, ControlPlacement::default()),
+        "channel" => (parse_channel_control(rest)?, ControlPlacement::default()),
+        "goal" => (parse_goal_control(rest)?, ControlPlacement::default()),
+        "collaborators" => (
+            MarkedControl::CollaboratorsReconcile {
+                channel: parse_optional_channel(rest.split_ascii_whitespace())?,
+            },
+            ControlPlacement::default(),
+        ),
+        _ if first.starts_with("delete:") => (
+            parse_delete_control(first.strip_prefix("delete:")?, rest)?,
+            ControlPlacement::default(),
+        ),
+        _ if first.starts_with("move:") => (
+            move_directive(&format!(" {} {rest}", first.strip_prefix("move:")?))?,
+            ControlPlacement::default(),
+        ),
+        _ if first.starts_with("react:") => (
+            parse_react_control(first.strip_prefix("react:")?, rest)?,
+            ControlPlacement::default(),
+        ),
         _ => return Some(None),
     };
-    Some(Some((control, ControlPlacement::default())))
-}
-
-fn parse_delete_control(message_id: &str, rest: &str) -> Option<MarkedControl> {
-    if !is_message_ref(message_id) {
-        return None;
-    }
-    let mut channel = None;
-    let mut permanent = false;
-    for word in rest.split_ascii_whitespace() {
-        if let Some(id) = word.strip_prefix("channel:") {
-            if channel.is_some() || !is_identifier(id, MAX_CHANNEL_ID) {
-                return None;
-            }
-            channel = Some(id.to_string());
-        } else if word == "permanent" && !permanent {
-            permanent = true;
-        } else {
-            return None;
-        }
-    }
-    Some(MarkedControl::DeleteMessage {
-        message_id: message_id.to_string(),
-        channel,
-        permanent,
-    })
+    Some(Some(paired))
 }
 
 fn parse_optional_channel<'a>(words: impl Iterator<Item = &'a str>) -> Option<Option<String>> {
     let mut channel = None;
     for word in words {
-        let id = word.strip_prefix("channel:")?;
-        if channel.is_some() || !is_identifier(id, MAX_CHANNEL_ID) {
-            return None;
-        }
-        channel = Some(id.to_string());
+        set_once(&mut channel, word.strip_prefix("channel:")?, |v| {
+            is_identifier(v, MAX_CHANNEL_ID)
+        })?;
     }
     Some(channel)
 }
@@ -777,30 +708,45 @@ fn parse_key_and_channel<'a>(
     let mut channel = None;
     for word in words {
         if let Some(val) = word.strip_prefix(key_prefix) {
-            if value.is_some() || !valid(val) {
-                return None;
-            }
-            value = Some(val.to_string());
+            set_once(&mut value, val, &valid)?;
         } else {
-            let id = word.strip_prefix("channel:")?;
-            if channel.is_some() || !is_identifier(id, MAX_CHANNEL_ID) {
-                return None;
-            }
-            channel = Some(id.to_string());
+            set_once(&mut channel, word.strip_prefix("channel:")?, |v| {
+                is_identifier(v, MAX_CHANNEL_ID)
+            })?;
         }
     }
     Some((value, channel))
+}
+
+fn parse_delete_control(message_id: &str, rest: &str) -> Option<MarkedControl> {
+    if !is_message_ref(message_id) {
+        return None;
+    }
+    let mut channel = None;
+    let mut permanent = false;
+    for word in rest.split_ascii_whitespace() {
+        if let Some(id) = word.strip_prefix("channel:") {
+            set_once(&mut channel, id, |v| is_identifier(v, MAX_CHANNEL_ID))?;
+        } else if word == "permanent" {
+            set_flag(&mut permanent)?;
+        } else {
+            return None;
+        }
+    }
+    Some(MarkedControl::DeleteMessage {
+        message_id: message_id.to_string(),
+        channel,
+        permanent,
+    })
 }
 
 fn parse_react_control(message_id: &str, rest: &str) -> Option<MarkedControl> {
     if !is_message_ref(message_id) {
         return None;
     }
-    let (emoji, channel) = parse_key_and_channel(
-        rest.split_ascii_whitespace(),
-        "emoji:",
-        |val| !val.is_empty() && val.len() <= 64,
-    )?;
+    let (emoji, channel) = parse_key_and_channel(rest.split_ascii_whitespace(), "emoji:", |v| {
+        !v.is_empty() && v.len() <= 64
+    })?;
     Some(MarkedControl::ReactMessage {
         message_id: message_id.to_string(),
         emoji: emoji?,
@@ -811,52 +757,35 @@ fn parse_react_control(message_id: &str, rest: &str) -> Option<MarkedControl> {
 fn parse_request_control(rest: &str) -> Option<MarkedControl> {
     let mut words = rest.split_ascii_whitespace();
     let action = words.next()?;
-    if let Some(request_ref) = action.strip_prefix("reply:") {
-        if !is_identifier(request_ref, 64) || words.next().is_some() {
-            return None;
+    for (prefix, outcome) in [
+        ("reply:", RequestOutcome::Answered),
+        ("refuse:", RequestOutcome::Refused),
+        ("broke:", RequestOutcome::Broke),
+    ] {
+        if let Some(r) = action.strip_prefix(prefix) {
+            return (is_identifier(r, 64) && words.next().is_none()).then(|| {
+                MarkedControl::RequestAnswer {
+                    request_ref: r.to_string(),
+                    outcome,
+                }
+            });
         }
-        return Some(MarkedControl::RequestAnswer {
-            request_ref: request_ref.to_string(),
-            outcome: RequestOutcome::Answered,
+    }
+    if let Some(r) = action.strip_prefix("cancel:") {
+        return (is_identifier(r, 64) && words.next().is_none()).then(|| {
+            MarkedControl::RequestCancel {
+                request_ref: r.to_string(),
+            }
         });
     }
-    if let Some(request_ref) = action.strip_prefix("refuse:") {
-        if !is_identifier(request_ref, 64) || words.next().is_some() {
-            return None;
-        }
-        return Some(MarkedControl::RequestAnswer {
-            request_ref: request_ref.to_string(),
-            outcome: RequestOutcome::Refused,
-        });
-    }
-    if let Some(request_ref) = action.strip_prefix("broke:") {
-        if !is_identifier(request_ref, 64) || words.next().is_some() {
-            return None;
-        }
-        return Some(MarkedControl::RequestAnswer {
-            request_ref: request_ref.to_string(),
-            outcome: RequestOutcome::Broke,
-        });
-    }
-    if let Some(request_ref) = action.strip_prefix("cancel:") {
-        if !is_identifier(request_ref, 64) || words.next().is_some() {
-            return None;
-        }
-        return Some(MarkedControl::RequestCancel {
-            request_ref: request_ref.to_string(),
-        });
-    }
-    if let Some(request_ref) = action.strip_prefix("delegate:") {
+    if let Some(r) = action.strip_prefix("delegate:") {
         let who = words.next()?;
-        if !is_identifier(request_ref, 64)
-            || !who.starts_with('@')
-            || who.len() == 1
-            || words.next().is_some()
-        {
-            return None;
-        }
-        return Some(MarkedControl::RequestDelegate {
-            request_ref: request_ref.to_string(),
+        return (is_identifier(r, 64)
+            && who.starts_with('@')
+            && who.len() > 1
+            && words.next().is_none())
+        .then(|| MarkedControl::RequestDelegate {
+            request_ref: r.to_string(),
             to: who.to_string(),
         });
     }
@@ -864,32 +793,24 @@ fn parse_request_control(rest: &str) -> Option<MarkedControl> {
 }
 
 fn parse_card_control(rest: &str) -> Option<MarkedControl> {
-    let (action, mut tail) = next_word(rest)?;
+    let mut cur = AttrCursor::new(rest);
+    let action = cur.next_word()?;
     if let Some(secret_ref) = action.strip_prefix("secret-add:") {
         if secret_ref.is_empty() || secret_ref.len() > 120 {
             return None;
         }
-        let mut env_name = None;
-        let mut description = None;
-        while !tail.trim_start_matches([' ', '\t']).is_empty() {
-            tail = tail.trim_start_matches([' ', '\t']);
-            if let Some(after) = tail.strip_prefix("description:") {
-                let (val, next) = parse_attach_value(after)?;
-                if description.is_some() || val.is_empty() {
-                    return None;
-                }
-                description = Some(val);
-                tail = next;
+        let (mut env_name, mut description) = (None, None);
+        cur.parse_all(|c| {
+            if c.opt_quoted("description:", &mut description, |v| !v.is_empty())
+                .ok()?
+                || c.opt_quoted("env:", &mut env_name, |v| !v.is_empty())
+                    .ok()?
+            {
+                Some(())
             } else {
-                let after = tail.strip_prefix("env:")?;
-                let (val, next) = parse_attach_value(after)?;
-                if env_name.is_some() || val.is_empty() {
-                    return None;
-                }
-                env_name = Some(val);
-                tail = next;
+                None
             }
-        }
+        })?;
         return Some(MarkedControl::CardSecretAdd {
             secret_ref: secret_ref.to_string(),
             env_name,
@@ -897,66 +818,48 @@ fn parse_card_control(rest: &str) -> Option<MarkedControl> {
         });
     }
     if action == "secret-access" {
-        let mut secret_refs = Vec::new();
-        for word in tail.split_ascii_whitespace() {
-            let val = word.strip_prefix("ref:")?;
-            if val.is_empty() || val.len() > 120 {
-                return None;
-            }
-            secret_refs.push(val.to_string());
-        }
-        if secret_refs.is_empty() {
-            return None;
-        }
-        return Some(MarkedControl::CardSecretAccess { secret_refs });
+        let secret_refs: Option<Vec<String>> = cur
+            .rest
+            .split_ascii_whitespace()
+            .map(|w| {
+                let val = w.strip_prefix("ref:")?;
+                (!val.is_empty() && val.len() <= 120).then(|| val.to_string())
+            })
+            .collect();
+        let secret_refs = secret_refs?;
+        return (!secret_refs.is_empty())
+            .then_some(MarkedControl::CardSecretAccess { secret_refs });
     }
     if let Some(harness) = action.strip_prefix("sign-in:") {
         if harness.is_empty() || harness.len() > 64 {
             return None;
         }
         let mut machine = None;
-        while !tail.trim_start_matches([' ', '\t']).is_empty() {
-            tail = tail.trim_start_matches([' ', '\t']);
-            let after = tail.strip_prefix("machine:")?;
-            let (val, next) = parse_attach_value(after)?;
-            if machine.is_some() || val.is_empty() {
-                return None;
-            }
-            machine = Some(val);
-            tail = next;
-        }
+        cur.parse_all(|c| {
+            c.opt_quoted("machine:", &mut machine, |v| !v.is_empty())
+                .ok()?
+                .then_some(())
+        })?;
         return Some(MarkedControl::CardSignIn {
             harness: harness.to_string(),
             machine,
         });
     }
     if action == "settings" {
-        let mut settings = Vec::new();
-        let mut proposals = Vec::new();
-        while !tail.trim_start_matches([' ', '\t']).is_empty() {
-            tail = tail.trim_start_matches([' ', '\t']);
-            if let Some(after) = tail.strip_prefix("setting:") {
-                let (val, next) = parse_attach_value(after)?;
-                if val.is_empty() {
-                    return None;
-                }
+        let (mut settings, mut proposals) = (Vec::new(), Vec::new());
+        cur.parse_all(|c| {
+            if let Some(val) = c.push_quoted("setting:", |v| !v.is_empty()).ok()? {
                 settings.push(val);
-                tail = next;
-            } else {
-                let after = tail.strip_prefix("propose:")?;
-                let (val, next) = parse_attach_value(after)?;
-                let (addr, proposed) = val.split_once('=')?;
-                if addr.trim().is_empty() || proposed.trim().is_empty() {
-                    return None;
-                }
-                proposals.push((addr.trim().to_string(), proposed.trim().to_string()));
-                tail = next;
+                return Some(());
             }
-        }
-        if settings.is_empty() {
-            return None;
-        }
-        return Some(MarkedControl::CardSettings {
+            let val = c.push_quoted("propose:", |_| true).ok()??;
+            let (addr, proposed) = val.split_once('=')?;
+            let (addr, proposed) = (addr.trim(), proposed.trim());
+            (!addr.is_empty() && !proposed.is_empty()).then(|| {
+                proposals.push((addr.to_string(), proposed.to_string()));
+            })
+        })?;
+        return (!settings.is_empty()).then_some(MarkedControl::CardSettings {
             settings,
             proposals,
         });
@@ -965,37 +868,30 @@ fn parse_card_control(rest: &str) -> Option<MarkedControl> {
 }
 
 fn parse_channel_control(rest: &str) -> Option<MarkedControl> {
-    let (action, mut tail) = next_word(rest)?;
+    let mut cur = AttrCursor::new(rest);
+    let action = cur.next_word()?;
     match action {
         "subscribe" => {
-            let mut url = None;
-            let mut channel = None;
-            let mut under = None;
-            let mut after = None;
-            for token in tail.split_ascii_whitespace() {
+            let (mut url, mut channel, mut under, mut after) = (None, None, None, None);
+            for token in cur.rest.split_ascii_whitespace() {
                 if let Some(val) = token.strip_prefix("url:") {
-                    let is_space_source = val.eq_ignore_ascii_case("space:flows")
-                        || val.eq_ignore_ascii_case("space:pages");
-                    if url.is_some() || (!val.starts_with("https://") && !is_space_source) {
-                        return None;
-                    }
-                    url = Some(val.to_string());
+                    set_once(&mut url, val, |v| {
+                        v.starts_with("https://")
+                            || v.eq_ignore_ascii_case("space:flows")
+                            || v.eq_ignore_ascii_case("space:pages")
+                    })?;
                 } else if let Some(val) = token.strip_prefix("channel:") {
-                    if channel.is_some() || !is_identifier(val, MAX_CHANNEL_ID) {
-                        return None;
-                    }
-                    channel = Some(val.to_string());
+                    set_once(&mut channel, val, |v| is_identifier(v, MAX_CHANNEL_ID))?;
                 } else if let Some(val) = token.strip_prefix("under:") {
-                    if under.is_some() || after.is_some() || !is_message_ref(val) {
+                    if after.is_some() {
                         return None;
                     }
-                    under = Some(val.to_string());
+                    set_once(&mut under, val, is_message_ref)?;
                 } else {
-                    let val = token.strip_prefix("after:")?;
-                    if after.is_some() || under.is_some() || !is_message_ref(val) {
+                    if under.is_some() {
                         return None;
                     }
-                    after = Some(val.to_string());
+                    set_once(&mut after, token.strip_prefix("after:")?, is_message_ref)?;
                 }
             }
             Some(MarkedControl::ChannelSubscribe {
@@ -1006,30 +902,20 @@ fn parse_channel_control(rest: &str) -> Option<MarkedControl> {
             })
         }
         "unsubscribe" => {
-            let mut target = None;
-            let mut is_relation_id = false;
-            let mut channel = None;
-            for token in tail.split_ascii_whitespace() {
+            let (mut target, mut is_relation_id, mut channel) = (None, false, None);
+            for token in cur.rest.split_ascii_whitespace() {
                 if let Some(val) = token
                     .strip_prefix("url:")
                     .or_else(|| token.strip_prefix("source:"))
                 {
-                    if target.is_some() || val.is_empty() || val.len() > 500 {
-                        return None;
-                    }
-                    target = Some(val.to_string());
+                    set_once(&mut target, val, |v| !v.is_empty() && v.len() <= 500)?;
                 } else if let Some(val) = token.strip_prefix("id:") {
-                    if target.is_some() || val.is_empty() || val.len() > 300 {
-                        return None;
-                    }
-                    target = Some(val.to_string());
+                    set_once(&mut target, val, |v| !v.is_empty() && v.len() <= 300)?;
                     is_relation_id = true;
                 } else {
-                    let val = token.strip_prefix("channel:")?;
-                    if channel.is_some() || !is_identifier(val, MAX_CHANNEL_ID) {
-                        return None;
-                    }
-                    channel = Some(val.to_string());
+                    set_once(&mut channel, token.strip_prefix("channel:")?, |v| {
+                        is_identifier(v, MAX_CHANNEL_ID)
+                    })?;
                 }
             }
             Some(MarkedControl::ChannelUnsubscribe {
@@ -1039,38 +925,31 @@ fn parse_channel_control(rest: &str) -> Option<MarkedControl> {
             })
         }
         "rename" => Some(MarkedControl::ChannelRename {
-            channel: parse_optional_channel(tail.split_ascii_whitespace())?,
+            channel: parse_optional_channel(cur.rest.split_ascii_whitespace())?,
+        }),
+        "leave" => Some(MarkedControl::ChannelLeave {
+            channel: parse_optional_channel(cur.rest.split_ascii_whitespace())?,
         }),
         "join" => {
-            let mut channel = None;
-            let mut member_name = None;
-            while !tail.trim_start_matches([' ', '\t']).is_empty() {
-                tail = tail.trim_start_matches([' ', '\t']);
-                if let Some(after) = tail.strip_prefix("channel:") {
-                    let (id, next) = parse_attach_value(after)?;
-                    if channel.is_some() || !is_identifier(&id, MAX_CHANNEL_ID) {
-                        return None;
-                    }
-                    channel = Some(id);
-                    tail = next;
+            let (mut channel, mut member_name) = (None, None);
+            cur.parse_all(|c| {
+                if c.opt_quoted("channel:", &mut channel, |v| {
+                    is_identifier(v, MAX_CHANNEL_ID)
+                })
+                .ok()?
+                    || c.opt_quoted("name:", &mut member_name, |v| !v.is_empty())
+                        .ok()?
+                {
+                    Some(())
                 } else {
-                    let after = tail.strip_prefix("name:")?;
-                    let (val, next) = parse_attach_value(after)?;
-                    if member_name.is_some() || val.is_empty() {
-                        return None;
-                    }
-                    member_name = Some(val);
-                    tail = next;
+                    None
                 }
-            }
+            })?;
             Some(MarkedControl::ChannelJoin {
                 channel: channel?,
                 member_name,
             })
         }
-        "leave" => Some(MarkedControl::ChannelLeave {
-            channel: parse_optional_channel(tail.split_ascii_whitespace())?,
-        }),
         _ => None,
     }
 }
@@ -1082,215 +961,6 @@ fn is_crystallize_target(val: &str) -> bool {
         && bare
             .chars()
             .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '-' | '.' | ':'))
-}
-
-fn parse_page_control(rest: &str) -> Option<(MarkedControl, ControlPlacement)> {
-    let mut words = rest.split_ascii_whitespace();
-    let action = words.next()?;
-    if let Some(page_id) = action.strip_prefix("link:") {
-        if !is_identifier(page_id, MAX_CHANNEL_ID) {
-            return None;
-        }
-        let (block_id, channel) =
-            parse_key_and_channel(words, "block:", |val| !val.is_empty())?;
-        return Some((
-            MarkedControl::PageLink {
-                page_id: page_id.to_string(),
-                block_id,
-                channel,
-            },
-            ControlPlacement::default(),
-        ));
-    }
-    if let Some(page_id) = action.strip_prefix("unlink:") {
-        if !is_identifier(page_id, MAX_CHANNEL_ID) {
-            return None;
-        }
-        return Some((
-            MarkedControl::PageUnlink {
-                page_id: page_id.to_string(),
-                channel: parse_optional_channel(words)?,
-            },
-            ControlPlacement::default(),
-        ));
-    }
-    if let Some(link_id) = action.strip_prefix("resolve:") {
-        if !is_identifier(link_id, MAX_CHANNEL_ID) {
-            return None;
-        }
-        let mut reopen = false;
-        for word in words {
-            if word == "reopen" && !reopen {
-                reopen = true;
-            } else {
-                return None;
-            }
-        }
-        return Some((
-            MarkedControl::PageResolve {
-                link_id: link_id.to_string(),
-                reopen,
-            },
-            ControlPlacement::default(),
-        ));
-    }
-    if let Some(link_id) = action.strip_prefix("crystallize:") {
-        if !is_identifier(link_id, MAX_CHANNEL_ID) {
-            return None;
-        }
-        let mut to = None;
-        let mut launch = false;
-        let mut wait = false;
-        let mut final_reply = false;
-        for word in words {
-            if let Some(target) = word.strip_prefix("to:") {
-                if to.is_some()
-                    || !is_crystallize_target(target)
-                    || target
-                        .strip_prefix('@')
-                        .unwrap_or(target)
-                        .eq_ignore_ascii_case("self")
-                {
-                    return None;
-                }
-                to = Some(target.to_string());
-            } else if word == "launch" && !launch {
-                launch = true;
-            } else if word == "wait" && !wait {
-                wait = true;
-            } else if word == "final" && !final_reply {
-                final_reply = true;
-            } else {
-                return None;
-            }
-        }
-        let placement = ControlPlacement {
-            final_reply,
-            launch,
-            wait,
-            ..ControlPlacement::default()
-        };
-        return Some((
-            MarkedControl::PageCrystallize {
-                link_id: link_id.to_string(),
-                to,
-                launch,
-                wait,
-            },
-            placement,
-        ));
-    }
-    if let Some(page_id) = action.strip_prefix("rename:") {
-        if !is_identifier(page_id, MAX_CHANNEL_ID) || words.next().is_some() {
-            return None;
-        }
-        return Some((
-            MarkedControl::PageRename {
-                page_id: page_id.to_string(),
-            },
-            ControlPlacement::default(),
-        ));
-    }
-    if let Some(page_id) = action.strip_prefix("delete:") {
-        if !is_identifier(page_id, MAX_CHANNEL_ID) || words.next().is_some() {
-            return None;
-        }
-        return Some((
-            MarkedControl::PageDelete {
-                page_id: page_id.to_string(),
-            },
-            ControlPlacement::default(),
-        ));
-    }
-    if let Some(page_id) = action.strip_prefix("comment:") {
-        if !is_identifier(page_id, MAX_CHANNEL_ID) {
-            return None;
-        }
-        let tail = rest
-            .trim_start_matches([' ', '\t'])
-            .strip_prefix(action)?
-            .trim_start_matches([' ', '\t']);
-        return Some((
-            parse_page_comment_create_control(page_id, tail)?,
-            ControlPlacement::default(),
-        ));
-    }
-    if let Some(page_id) = action.strip_prefix("comment-reply:") {
-        if !is_identifier(page_id, MAX_CHANNEL_ID) {
-            return None;
-        }
-        let mut comment_id = None;
-        for word in words {
-            let id = word.strip_prefix("id:")?;
-            if comment_id.is_some() || !is_identifier(id, MAX_CHANNEL_ID) {
-                return None;
-            }
-            comment_id = Some(id.to_string());
-        }
-        return Some((
-            MarkedControl::PageCommentReply {
-                page_id: page_id.to_string(),
-                comment_id: comment_id?,
-            },
-            ControlPlacement::default(),
-        ));
-    }
-    if let Some(page_id) = action.strip_prefix("comment-resolve:") {
-        return parse_page_comment_id_control(page_id, words, false);
-    }
-    if let Some(page_id) = action.strip_prefix("comment-crystallize:") {
-        return parse_page_comment_id_control(page_id, words, true);
-    }
-    None
-}
-
-fn parse_page_comment_id_control<'a>(
-    page_id: &str,
-    words: impl Iterator<Item = &'a str>,
-    crystallize: bool,
-) -> Option<(MarkedControl, ControlPlacement)> {
-    if !is_identifier(page_id, MAX_CHANNEL_ID) {
-        return None;
-    }
-    let mut comment_id = None;
-    let mut flags = CommentHeaderFlags::default();
-    for word in words {
-        if let Some(id) = word.strip_prefix("id:") {
-            if comment_id.is_some() || !is_identifier(id, MAX_CHANNEL_ID) {
-                return None;
-            }
-            comment_id = Some(id.to_string());
-        } else if crystallize {
-            parse_comment_flag_word(word, &mut flags, true, false, true)?;
-        } else if word == "reopen" && !flags.reopen {
-            flags.reopen = true;
-        } else {
-            return None;
-        }
-    }
-    let comment_id = comment_id?;
-    if !crystallize {
-        return Some((
-            MarkedControl::PageCommentResolve {
-                page_id: page_id.to_string(),
-                comment_id,
-                reopen: flags.reopen,
-            },
-            ControlPlacement::default(),
-        ));
-    }
-    let placement = flags.to_placement();
-    Some((
-        MarkedControl::PageCommentCrystallize {
-            page_id: page_id.to_string(),
-            comment_id,
-            to: flags.to,
-            channel: flags.channel,
-            launch: flags.launch,
-            wait: flags.wait,
-        },
-        placement,
-    ))
 }
 
 #[derive(Default)]
@@ -1313,37 +983,30 @@ impl CommentHeaderFlags {
             ..ControlPlacement::default()
         }
     }
-}
 
-fn parse_comment_flag_word(
-    word: &str,
-    flags: &mut CommentHeaderFlags,
-    allow_launch_wait: bool,
-    allow_reopen: bool,
-    allow_to: bool,
-) -> Option<()> {
-    if let Some(id) = word.strip_prefix("channel:") {
-        if flags.channel.is_some() || !is_identifier(id, MAX_CHANNEL_ID) {
-            return None;
+    fn parse_word(
+        &mut self,
+        word: &str,
+        allow_launch_wait: bool,
+        allow_reopen: bool,
+        allow_to: bool,
+    ) -> Option<()> {
+        if let Some(id) = word.strip_prefix("channel:") {
+            set_once(&mut self.channel, id, |v| is_identifier(v, MAX_CHANNEL_ID))
+        } else if allow_to && let Some(target) = word.strip_prefix("to:") {
+            set_once(&mut self.to, target, is_crystallize_target)
+        } else if allow_launch_wait && word == "launch" {
+            set_flag(&mut self.launch)
+        } else if allow_launch_wait && word == "wait" {
+            set_flag(&mut self.wait)
+        } else if allow_reopen && word == "reopen" {
+            set_flag(&mut self.reopen)
+        } else if word == "final" {
+            set_flag(&mut self.final_reply)
+        } else {
+            None
         }
-        flags.channel = Some(id.to_string());
-    } else if allow_to && let Some(target) = word.strip_prefix("to:") {
-        if flags.to.is_some() || !is_crystallize_target(target) {
-            return None;
-        }
-        flags.to = Some(target.to_string());
-    } else if allow_launch_wait && word == "launch" && !flags.launch {
-        flags.launch = true;
-    } else if allow_launch_wait && word == "wait" && !flags.wait {
-        flags.wait = true;
-    } else if allow_reopen && word == "reopen" && !flags.reopen {
-        flags.reopen = true;
-    } else if word == "final" && !flags.final_reply {
-        flags.final_reply = true;
-    } else {
-        return None;
     }
-    Some(())
 }
 
 #[derive(Default)]
@@ -1354,136 +1017,237 @@ struct QuoteContextAttrs {
     block_id: Option<String>,
 }
 
-fn try_parse_quote_context_attr<'a>(
-    remaining: &'a str,
-    attrs: &mut QuoteContextAttrs,
-    allow_block: bool,
-) -> Option<Option<&'a str>> {
-    let (slot, tail, trim_check) = if let Some(t) = remaining.strip_prefix("quote:") {
-        (&mut attrs.quote, t, true)
-    } else if let Some(t) = remaining.strip_prefix("before:") {
-        (&mut attrs.before, t, false)
-    } else if let Some(t) = remaining.strip_prefix("after:") {
-        (&mut attrs.after, t, false)
-    } else if allow_block && let Some(t) = remaining.strip_prefix("block:") {
-        (&mut attrs.block_id, t, false)
-    } else {
-        return Some(None);
-    };
-    if slot.is_some() {
+impl QuoteContextAttrs {
+    fn try_consume(&mut self, cur: &mut AttrCursor<'_>, allow_block: bool) -> Result<bool, ()> {
+        if cur.opt_quoted("quote:", &mut self.quote, |v| !v.trim().is_empty())?
+            || cur.opt_quoted("before:", &mut self.before, |v| !v.is_empty())?
+            || cur.opt_quoted("after:", &mut self.after, |v| !v.is_empty())?
+        {
+            return Ok(true);
+        }
+        if allow_block {
+            return cur.opt_quoted("block:", &mut self.block_id, |v| !v.is_empty());
+        }
+        Ok(false)
+    }
+}
+
+fn parse_page_control(rest: &str) -> Option<(MarkedControl, ControlPlacement)> {
+    let mut cur = AttrCursor::new(rest);
+    let action = cur.next_word()?;
+    let (verb, target_id) = action.split_once(':')?;
+    if !is_identifier(target_id, MAX_CHANNEL_ID) {
         return None;
     }
-    let (val, next) = parse_attach_value(tail)?;
-    if (trim_check && val.trim().is_empty()) || (!trim_check && val.is_empty()) {
-        return None;
+    let words = || cur.rest.split_ascii_whitespace();
+    let none = ControlPlacement::default();
+    match verb {
+        "link" => {
+            let (block_id, channel) = parse_key_and_channel(words(), "block:", |v| !v.is_empty())?;
+            Some((
+                MarkedControl::PageLink {
+                    page_id: target_id.into(),
+                    block_id,
+                    channel,
+                },
+                none,
+            ))
+        }
+        "unlink" => Some((
+            MarkedControl::PageUnlink {
+                page_id: target_id.into(),
+                channel: parse_optional_channel(words())?,
+            },
+            none,
+        )),
+        "resolve" => {
+            let mut reopen = false;
+            for w in words() {
+                if w == "reopen" {
+                    set_flag(&mut reopen)?;
+                } else {
+                    return None;
+                }
+            }
+            Some((
+                MarkedControl::PageResolve {
+                    link_id: target_id.into(),
+                    reopen,
+                },
+                none,
+            ))
+        }
+        "crystallize" => {
+            let mut flags = CommentHeaderFlags::default();
+            for w in words() {
+                if w.starts_with("channel:") {
+                    return None;
+                }
+                flags.parse_word(w, true, false, true)?;
+                if flags.to.as_deref().is_some_and(|t| {
+                    t.strip_prefix('@')
+                        .unwrap_or(t)
+                        .eq_ignore_ascii_case("self")
+                }) {
+                    return None;
+                }
+            }
+            let placement = flags.to_placement();
+            Some((
+                MarkedControl::PageCrystallize {
+                    link_id: target_id.into(),
+                    to: flags.to,
+                    launch: flags.launch,
+                    wait: flags.wait,
+                },
+                placement,
+            ))
+        }
+        "rename" if words().next().is_none() => Some((
+            MarkedControl::PageRename {
+                page_id: target_id.into(),
+            },
+            none,
+        )),
+        "delete" if words().next().is_none() => Some((
+            MarkedControl::PageDelete {
+                page_id: target_id.into(),
+            },
+            none,
+        )),
+        "comment" => {
+            let mut qc = QuoteContextAttrs::default();
+            cur.parse_all(|c| qc.try_consume(c, true).ok()?.then_some(()))?;
+            Some((
+                MarkedControl::PageCommentCreate {
+                    page_id: target_id.into(),
+                    quote: qc.quote?,
+                    block_id: qc.block_id,
+                    before: qc.before,
+                    after: qc.after,
+                },
+                none,
+            ))
+        }
+        "comment-reply" | "comment-resolve" | "comment-crystallize" => {
+            let mut comment_id = None;
+            let mut flags = CommentHeaderFlags::default();
+            for w in words() {
+                if let Some(id) = w.strip_prefix("id:") {
+                    set_once(&mut comment_id, id, |v| is_identifier(v, MAX_CHANNEL_ID))?;
+                } else if verb == "comment-crystallize" {
+                    flags.parse_word(w, true, false, true)?;
+                } else if verb == "comment-resolve" && w == "reopen" {
+                    set_flag(&mut flags.reopen)?;
+                } else {
+                    return None;
+                }
+            }
+            let comment_id = comment_id?;
+            match verb {
+                "comment-reply" => Some((
+                    MarkedControl::PageCommentReply {
+                        page_id: target_id.into(),
+                        comment_id,
+                    },
+                    none,
+                )),
+                "comment-resolve" => Some((
+                    MarkedControl::PageCommentResolve {
+                        page_id: target_id.into(),
+                        comment_id,
+                        reopen: flags.reopen,
+                    },
+                    none,
+                )),
+                _ => {
+                    let placement = flags.to_placement();
+                    Some((
+                        MarkedControl::PageCommentCrystallize {
+                            page_id: target_id.into(),
+                            comment_id,
+                            to: flags.to,
+                            channel: flags.channel,
+                            launch: flags.launch,
+                            wait: flags.wait,
+                        },
+                        placement,
+                    ))
+                }
+            }
+        }
+        _ => None,
     }
-    *slot = Some(val);
-    Some(Some(next))
 }
 
 fn parse_comment_control(
     target_ref: Option<&str>,
     rest: &str,
 ) -> Option<(MarkedControl, ControlPlacement)> {
-    let mut remaining = rest.trim_start_matches([' ', '\t']);
-    if target_ref.is_none()
-        && let Some((word, after_word)) = next_word(remaining)
-    {
-        if let Some(comment_id) = word.strip_prefix("reply:") {
+    let mut cur = AttrCursor::new(rest);
+    if target_ref.is_none() {
+        let mut peek = AttrCursor::new(rest);
+        if let Some(word) = peek.next_word()
+            && let Some((sub, comment_id)) = word.split_once(':')
+            && matches!(sub, "reply" | "resolve" | "crystallize")
+        {
             if !is_message_ref(comment_id) {
                 return None;
             }
             let mut flags = CommentHeaderFlags::default();
-            for tok in after_word.split_ascii_whitespace() {
-                parse_comment_flag_word(tok, &mut flags, true, false, false)?;
+            for tok in peek.rest.split_ascii_whitespace() {
+                flags.parse_word(
+                    tok,
+                    sub != "resolve",
+                    sub == "resolve",
+                    sub == "crystallize",
+                )?;
             }
             let placement = flags.to_placement();
-            return Some((
-                MarkedControl::CommentReply {
-                    comment_id: comment_id.to_string(),
+            let ctrl = match sub {
+                "reply" => MarkedControl::CommentReply {
+                    comment_id: comment_id.into(),
                     channel: flags.channel,
                     launch: flags.launch,
                     wait: flags.wait,
                 },
-                placement,
-            ));
-        }
-        if let Some(comment_id) = word.strip_prefix("resolve:") {
-            if !is_message_ref(comment_id) {
-                return None;
-            }
-            let mut flags = CommentHeaderFlags::default();
-            for tok in after_word.split_ascii_whitespace() {
-                parse_comment_flag_word(tok, &mut flags, false, true, false)?;
-            }
-            let placement = flags.to_placement();
-            return Some((
-                MarkedControl::CommentResolve {
-                    comment_id: comment_id.to_string(),
+                "resolve" => MarkedControl::CommentResolve {
+                    comment_id: comment_id.into(),
                     reopen: flags.reopen,
                     channel: flags.channel,
                 },
-                placement,
-            ));
-        }
-        if let Some(comment_id) = word.strip_prefix("crystallize:") {
-            if !is_message_ref(comment_id) {
-                return None;
-            }
-            let mut flags = CommentHeaderFlags::default();
-            for tok in after_word.split_ascii_whitespace() {
-                parse_comment_flag_word(tok, &mut flags, true, false, true)?;
-            }
-            let placement = flags.to_placement();
-            return Some((
-                MarkedControl::CommentCrystallize {
-                    comment_id: comment_id.to_string(),
+                _ => MarkedControl::CommentCrystallize {
+                    comment_id: comment_id.into(),
                     to: flags.to,
                     channel: flags.channel,
                     launch: flags.launch,
                     wait: flags.wait,
                 },
-                placement,
-            ));
+            };
+            return Some((ctrl, placement));
         }
     }
 
     let target_message_id = match target_ref {
-        Some(target) => {
-            if !is_message_ref(target) {
-                return None;
-            }
-            Some(target.to_string())
-        }
+        Some(target) => is_message_ref(target)
+            .then(|| target.to_string())
+            .map(Some)?,
         None => None,
     };
     let mut qc = QuoteContextAttrs::default();
     let mut flags = CommentHeaderFlags::default();
-    loop {
-        remaining = remaining.trim_start_matches([' ', '\t']);
-        if remaining.is_empty() {
-            break;
+    cur.parse_all(|c| {
+        if qc.try_consume(c, false).ok()? {
+            return Some(());
         }
-        if let Some(next) = try_parse_quote_context_attr(remaining, &mut qc, false)? {
-            remaining = next;
-        } else {
-            let (word, next) = next_word(remaining)?;
-            parse_comment_flag_word(word, &mut flags, true, false, false)?;
-            remaining = next;
-        }
-    }
-    let quote = qc.quote?;
-    let placement = ControlPlacement {
-        channel: flags.channel.clone(),
-        final_reply: flags.final_reply,
-        launch: flags.launch,
-        wait: flags.wait,
-        ..ControlPlacement::default()
-    };
+        let word = c.next_word()?;
+        flags.parse_word(word, true, false, false)
+    })?;
+    let placement = flags.to_placement();
     Some((
         MarkedControl::CommentCreate {
             target_message_id,
-            quote,
+            quote: qc.quote?,
             before: qc.before,
             after: qc.after,
             channel: flags.channel,
@@ -1492,24 +1256,6 @@ fn parse_comment_control(
         },
         placement,
     ))
-}
-
-fn parse_page_comment_create_control(page_id: &str, mut remaining: &str) -> Option<MarkedControl> {
-    let mut qc = QuoteContextAttrs::default();
-    loop {
-        remaining = remaining.trim_start_matches([' ', '\t']);
-        if remaining.is_empty() {
-            break;
-        }
-        remaining = try_parse_quote_context_attr(remaining, &mut qc, true)??;
-    }
-    Some(MarkedControl::PageCommentCreate {
-        page_id: page_id.to_string(),
-        quote: qc.quote?,
-        block_id: qc.block_id,
-        before: qc.before,
-        after: qc.after,
-    })
 }
 
 fn parse_goal_control(rest: &str) -> Option<MarkedControl> {
@@ -1525,18 +1271,13 @@ fn parse_goal_control(rest: &str) -> Option<MarkedControl> {
     }
 }
 
-fn parse_collaborators_control(rest: &str) -> Option<MarkedControl> {
-    Some(MarkedControl::CollaboratorsReconcile {
-        channel: parse_optional_channel(rest.split_ascii_whitespace())?,
-    })
-}
-
 fn question_attrs(
     verb: QuestionVerb,
     default_multiple: bool,
     rest: &str,
-) -> Option<(MarkedQuestion, ControlPlacement)> {
-    let (who, mut remaining) = next_word(rest)?;
+) -> Option<(MarkedControl, ControlPlacement)> {
+    let mut cur = AttrCursor::new(rest);
+    let who = cur.next_word()?;
     if !who.starts_with('@') || who.len() == 1 {
         return None;
     }
@@ -1552,108 +1293,52 @@ fn question_attrs(
         by: None,
         otherwise: None,
     };
-    loop {
-        remaining = remaining.trim_start_matches([' ', '\t']);
-        if remaining.is_empty() {
-            break;
+    cur.parse_all(|c| {
+        if let Some(v) = c
+            .push_quoted("option:", |v| verb == QuestionVerb::Choose && !v.is_empty())
+            .ok()?
+        {
+            attrs.options.push(v);
+            return Some(());
         }
-        if let Some(after) = remaining.strip_prefix("option:") {
-            if verb != QuestionVerb::Choose {
-                return None;
-            }
-            let (value, next) = parse_attach_value(after)?;
-            if value.is_empty() {
-                return None;
-            }
-            attrs.options.push(value);
-            remaining = next;
-        } else if let Some(after) = remaining.strip_prefix("header:") {
-            if attrs.header.is_some() {
-                return None;
-            }
-            let (value, next) = parse_attach_value(after)?;
-            if value.is_empty() {
-                return None;
-            }
-            attrs.header = Some(value);
-            remaining = next;
-        } else if let Some(after) = remaining.strip_prefix("suggest:") {
-            if verb != QuestionVerb::Ask {
-                return None;
-            }
-            let (value, next) = parse_attach_value(after)?;
-            if value.is_empty() {
-                return None;
-            }
-            attrs.suggestions.push(value);
-            remaining = next;
-        } else if let Some(after) = remaining.strip_prefix("by:") {
-            if attrs.by.is_some() {
-                return None;
-            }
-            let (value, next) = parse_attach_value(after)?;
-            if value.is_empty() {
-                return None;
-            }
-            attrs.by = Some(value);
-            remaining = next;
-        } else if let Some(after) = remaining.strip_prefix("otherwise:") {
-            if verb == QuestionVerb::Ask || attrs.otherwise.is_some() {
-                return None;
-            }
-            let (value, next) = parse_attach_value(after)?;
-            if value.is_empty() {
-                return None;
-            }
-            attrs.otherwise = Some(value);
-            remaining = next;
-        } else if let Some(after) = remaining.strip_prefix("after:") {
-            if placement.occupied() {
-                return None;
-            }
-            let (value, next) = parse_attach_value(after)?;
-            if !is_message_ref(&value) {
-                return None;
-            }
-            placement.after = Some(value);
-            remaining = next;
-        } else if let Some(after) = remaining.strip_prefix("under:") {
-            if placement.occupied() {
-                return None;
-            }
-            let (value, next) = parse_attach_value(after)?;
-            if !is_message_ref(&value) {
-                return None;
-            }
-            placement.under = Some(value);
-            remaining = next;
-        } else if remaining.starts_with("append") {
-            let (word, next) = next_word(remaining)?;
-            if word != "append" || placement.occupied() {
-                return None;
-            }
-            placement.explicit_append = true;
-            remaining = next;
-        } else {
-            let (word, next) = next_word(remaining)?;
-            match word {
-                "multiple" if verb == QuestionVerb::Choose && !attrs.multiple => {
-                    attrs.multiple = true;
-                }
-                "other" | "allow-other" if verb == QuestionVerb::Choose && !attrs.allow_other => {
-                    attrs.allow_other = true;
-                }
-                _ => return None,
-            }
-            remaining = next;
+        if let Some(v) = c
+            .push_quoted("suggest:", |v| verb == QuestionVerb::Ask && !v.is_empty())
+            .ok()?
+        {
+            attrs.suggestions.push(v);
+            return Some(());
         }
-    }
-    Some((attrs, placement))
+        let occupied = placement.occupied();
+        if c.opt_quoted("header:", &mut attrs.header, |v| !v.is_empty())
+            .ok()?
+            || c.opt_quoted("by:", &mut attrs.by, |v| !v.is_empty()).ok()?
+            || c.opt_quoted("otherwise:", &mut attrs.otherwise, |v| {
+                verb != QuestionVerb::Ask && !v.is_empty()
+            })
+            .ok()?
+            || c.opt_quoted("after:", &mut placement.after, |v| {
+                !occupied && is_message_ref(v)
+            })
+            .ok()?
+            || c.opt_quoted("under:", &mut placement.under, |v| {
+                !occupied && is_message_ref(v)
+            })
+            .ok()?
+        {
+            return Some(());
+        }
+        match c.next_word()? {
+            "append" if !placement.occupied() => set_flag(&mut placement.explicit_append),
+            "multiple" if verb == QuestionVerb::Choose => set_flag(&mut attrs.multiple),
+            "other" | "allow-other" if verb == QuestionVerb::Choose => {
+                set_flag(&mut attrs.allow_other)
+            }
+            _ => None,
+        }
+    })?;
+    Some((MarkedControl::Question(attrs), placement))
 }
 
-/// Parses either a double-quoted path (`"path with spaces"`, supporting `\"`
-/// and `\\` while keeping Windows backslashes like `\Users` literal) or an
-/// unquoted whitespace-delimited path.
 fn parse_attach_value(rest: &str) -> Option<(String, &str)> {
     if let Some(quoted) = rest.strip_prefix('"') {
         let mut path = String::new();
@@ -1662,10 +1347,8 @@ fn parse_attach_value(rest: &str) -> Option<(String, &str)> {
             match ch {
                 '"' => {
                     let after = &quoted[idx + 1..];
-                    if !after.is_empty() && !after.starts_with([' ', '\t']) {
-                        return None;
-                    }
-                    return Some((path, after));
+                    return (after.is_empty() || after.starts_with([' ', '\t']))
+                        .then_some((path, after));
                 }
                 '\\' => match chars.peek().copied() {
                     Some((_, escaped @ ('"' | '\\'))) => {
@@ -1681,10 +1364,7 @@ fn parse_attach_value(rest: &str) -> Option<(String, &str)> {
     } else {
         let end = rest.find([' ', '\t']).unwrap_or(rest.len());
         let value = &rest[..end];
-        if value.contains('"') {
-            return None;
-        }
-        Some((value.to_string(), &rest[end..]))
+        (!value.contains('"')).then(|| (value.to_string(), &rest[end..]))
     }
 }
 
@@ -1718,6 +1398,7 @@ fn is_attachment_path(path: &str) -> bool {
 mod tests {
     use super::SayEvent::{LocalText, ReplyClosed, ReplyOpened, ReplyText, ReplyUnclosed};
     use super::*;
+    use xmatrix_test_support::splitmix64;
 
     fn parse(chunks: &[&str]) -> Vec<SayEvent> {
         let mut parser = SayParser::default();
@@ -1749,19 +1430,15 @@ mod tests {
     fn plain() -> SayEvent {
         ReplyOpened(SayAttrs::default())
     }
-
     fn local(text: &str) -> SayEvent {
         LocalText(text.into())
     }
-
     fn reply(text: &str) -> SayEvent {
         ReplyText(text.into())
     }
-
     fn opened(attrs: SayAttrs) -> SayEvent {
         ReplyOpened(attrs)
     }
-
     fn ctrl(control: MarkedControl) -> SayEvent {
         opened(SayAttrs {
             control: Some(Box::new(control)),
@@ -1779,16 +1456,13 @@ mod tests {
         }
     }
 
-    use xmatrix_test_support::splitmix64;
-
     fn random_utf8_chunks<'a>(text: &'a str, rng: &mut u64) -> Vec<&'a str> {
         let bounds: Vec<usize> = text
             .char_indices()
             .map(|(i, _)| i)
             .chain([text.len()])
             .collect();
-        let mut out = Vec::new();
-        let mut idx = 0;
+        let (mut out, mut idx) = (Vec::new(), 0);
         while idx + 1 < bounds.len() {
             let max_step = (bounds.len() - 1 - idx).min(9);
             let step = (splitmix64(rng) as usize % max_step) + 1;
@@ -1819,19 +1493,14 @@ mod tests {
             let mut stream = String::new();
             let count = (splitmix64(&mut rng) as usize % 5) + 1;
             for _ in 0..count {
-                let frag = fragments[splitmix64(&mut rng) as usize % fragments.len()];
-                stream.push_str(frag);
+                stream.push_str(fragments[splitmix64(&mut rng) as usize % fragments.len()]);
             }
             let whole = parse(&[&stream]);
             let chunks = random_utf8_chunks(&stream, &mut rng);
-            assert_eq!(parse(&chunks), whole, "case {case} chunk invariance failed");
+            assert_eq!(parse(&chunks), whole, "case {case}");
 
-            // Random prefix + non-text boundary must never emit ReplyClosed and always
-            // leaves the parser clean for a subsequent patch:self final.
-            let prefix_cut = {
-                let bs: Vec<usize> = stream.char_indices().map(|(i, _)| i).collect();
-                bs[splitmix64(&mut rng) as usize % bs.len()]
-            };
+            let bs: Vec<usize> = stream.char_indices().map(|(i, _)| i).collect();
+            let prefix_cut = bs[splitmix64(&mut rng) as usize % bs.len()];
             let (p, _) = SayParser::default().push(&stream[..prefix_cut]);
             let (p, b_events) = p.on_non_text_boundary();
             assert!(
@@ -1845,12 +1514,12 @@ mod tests {
                     opened(SayAttrs {
                         patch: Some("self".into()),
                         final_reply: true,
-                        ..SayAttrs::default()
+                        ..Default::default()
                     }),
                     reply("ok"),
                     ReplyClosed,
                 ],
-                "case {case}: parser state leaked across non-text boundary"
+                "case {case}"
             );
         }
     }
@@ -1876,7 +1545,7 @@ mod tests {
         );
         assert!(parse(&[]).is_empty());
 
-        let cases = [
+        for (text, attrs, body) in [
             (
                 format!("⟦say reply:{id}⟧yes⟦/say⟧"),
                 SayAttrs {
@@ -1983,12 +1652,10 @@ mod tests {
                 },
                 "new topic",
             ),
-        ];
-        for (text, attrs, body) in cases {
+        ] {
             assert_however_cut(&text, &[opened(attrs), reply(body), ReplyClosed]);
         }
 
-        // Multiple replies + unclosed / partial / EOF reset.
         assert_however_cut(
             "⟦say⟧one⟦/say⟧ then ⟦say final⟧two⟦/say⟧",
             &[
@@ -2021,7 +1688,6 @@ mod tests {
             [plain(), reply("next"), ReplyClosed]
         );
 
-        // Incremental non-holding flush & backtick waiting.
         let (p, ev) = SayParser::default().push("thinking ⟦sa");
         assert_eq!(ev, [local("thinking ")]);
         let (p, ev) = p.push("y⟧ hel");
@@ -2036,21 +1702,21 @@ mod tests {
     #[test]
     fn question_and_control_markers_cover_every_supported_variant() {
         let q = |verb,
-                 options: Vec<&str>,
+                 options: &[&str],
                  header: Option<&str>,
                  multiple,
                  allow_other,
-                 suggestions: Vec<&str>,
+                 suggestions: &[&str],
                  by: Option<&str>,
                  otherwise: Option<&str>| {
             MarkedControl::Question(MarkedQuestion {
                 verb,
                 who: "@Daniel".into(),
-                options: options.into_iter().map(str::to_string).collect(),
+                options: options.iter().map(|s| (*s).into()).collect(),
                 header: header.map(str::to_string),
                 multiple,
                 allow_other,
-                suggestions: suggestions.into_iter().map(str::to_string).collect(),
+                suggestions: suggestions.iter().map(|s| (*s).into()).collect(),
                 by: by.map(str::to_string),
                 otherwise: otherwise.map(str::to_string),
             })
@@ -2061,11 +1727,11 @@ mod tests {
                 "⟦say ask @Daniel by:4h⟧Which?⟦/say⟧",
                 q(
                     QuestionVerb::Ask,
-                    vec![],
+                    &[],
                     None,
                     false,
                     false,
-                    vec![],
+                    &[],
                     Some("4h"),
                     None,
                 ),
@@ -2075,11 +1741,11 @@ mod tests {
                 "⟦say confirm @Daniel by:2026-11-20T09:00Z otherwise:No⟧Deploy?⟦/say⟧",
                 q(
                     QuestionVerb::Confirm,
-                    vec![],
+                    &[],
                     None,
                     false,
                     false,
-                    vec![],
+                    &[],
                     Some("2026-11-20T09:00Z"),
                     Some("No"),
                 ),
@@ -2089,11 +1755,11 @@ mod tests {
                 "⟦say choose @Daniel option:Approve option:Decline by:2h otherwise:Decline⟧Ship?⟦/say⟧",
                 q(
                     QuestionVerb::Choose,
-                    vec!["Approve", "Decline"],
+                    &["Approve", "Decline"],
                     None,
                     false,
                     false,
-                    vec![],
+                    &[],
                     Some("2h"),
                     Some("Decline"),
                 ),
@@ -2103,11 +1769,11 @@ mod tests {
                 "⟦say choose-many @Daniel header:\"范围\" option:\"方案 A :: 保留对比\" option:\"方案 B :: 折叠\" other⟧选？⟦/say⟧",
                 q(
                     QuestionVerb::Choose,
-                    vec!["方案 A :: 保留对比", "方案 B :: 折叠"],
+                    &["方案 A :: 保留对比", "方案 B :: 折叠"],
                     Some("范围"),
                     true,
                     true,
-                    vec![],
+                    &[],
                     None,
                     None,
                 ),
@@ -2250,7 +1916,6 @@ mod tests {
             assert_however_cut(src, &expected);
         }
 
-        // Question with `after:` placement + `suggest:`.
         let (_, evs) =
             parse_finish("⟦doc ask @Daniel after:#1 suggest:\"写明对象\"⟧要提高哪一项？⟦/doc⟧");
         assert_eq!(
@@ -2260,11 +1925,11 @@ mod tests {
                     after: Some("#1".into()),
                     control: Some(Box::new(q(
                         QuestionVerb::Ask,
-                        vec![],
+                        &[],
                         None,
                         false,
                         false,
-                        vec!["写明对象"],
+                        &["写明对象"],
                         None,
                         None
                     ))),
@@ -2275,7 +1940,6 @@ mod tests {
             ]
         );
 
-        // Standalone ⟦move ...⟧ directives preserve order with ⟦say⟧.
         assert_however_cut(
             "⟦say⟧s1⟦/say⟧\n⟦move m1 after:m2⟧\n⟦move m3 under:m2⟧\n⟦move m1 revert⟧\n⟦say final⟧done⟦/say⟧",
             &[
@@ -2307,7 +1971,6 @@ mod tests {
             ],
         );
 
-        // Inline comment, page comment, and crystallize controls.
         let check_ctrl = |src: &str, pred: fn(&SayAttrs) -> bool| {
             let evs = parse(&[src]);
             assert!(
@@ -2440,7 +2103,6 @@ mod tests {
             [local("⟦say "), plain(), ReplyUnclosed]
         );
 
-        // Over-limit headers & endless open header.
         let too_many_att = format!(
             "⟦say {}⟧ hello",
             (0..=MAX_ATTACHMENTS)
@@ -2463,7 +2125,6 @@ mod tests {
             [local(&format!("{endless}more"))]
         );
 
-        // Inline/fenced code boundaries.
         assert_however_cut(
             "a stray ` here ⟦say⟧no⟦/say⟧\n⟦say⟧yes⟦/say⟧",
             &[
@@ -2502,7 +2163,6 @@ mod tests {
             ],
         );
 
-        // Invalid ⟦doc …⟧ markers fail closed with InvalidMarker.
         for (src, header) in [
             ("⟦doc⟧oops⟦/doc⟧", "⟦doc⟧"),
             ("⟦doc final⟧oops⟦/doc⟧", "⟦doc final⟧"),
@@ -2524,7 +2184,6 @@ mod tests {
             );
         }
 
-        // Unclosed invalid doc with backticks auto-closes before valid doc.
         let (_, evs) =
             parse_finish("⟦doc⟧stray `tick\n```rs\nlet x = 1;⟦doc edit:self⟧Recovered.⟦/doc⟧");
         assert!(matches!(&evs[0], SayEvent::InvalidMarker { header, .. } if header == "⟦doc⟧"));
@@ -2590,7 +2249,6 @@ mod tests {
             ]
         );
 
-        // Goal sentinel stripping preserves code & ordinary HTML comments and flushes partial prefix at EOF.
         assert_however_cut(
             "local <!-- GOAL_COMPLETE --> ⟦say⟧Use `<!-- GOAL_COMPLETE -->`:\n```md\n<!-- GOAL_CANCELLED -->\n```\na < b <!-- keep --> done.<!-- GOAL_COMPLETE -->⟦/say⟧ tail <!-- GOAL_CANCELLED -->",
             &[
@@ -2609,7 +2267,6 @@ mod tests {
         assert_eq!(ev, [reply(" ")]);
         assert_eq!(p.finish().1, [reply("<!-- GOAL_"), ReplyUnclosed]);
 
-        // Exhaustive (active_kind x code_state) non-text boundary laws.
         for &(label, prefix) in &[
             ("local-plain", "Checking status"),
             ("local-inline", "`xmatrix"),
@@ -2657,7 +2314,7 @@ mod tests {
                         ..Default::default()
                     }),
                     reply("ok"),
-                    ReplyClosed
+                    ReplyClosed,
                 ],
                 "{label}"
             );

@@ -3294,7 +3294,6 @@ dependencies = [
  "windows-sys 0.61.2",
  "xmatrix-cli-args",
  "xmatrix-cli-core",
- "xmatrix-cli-workspace",
  "xmatrix-process-tree",
  "xmatrix-test-support",
 ]

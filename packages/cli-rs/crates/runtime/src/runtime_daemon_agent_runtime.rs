@@ -81,11 +81,12 @@ fn shell_wrap(cmd: &str, args: &[String]) -> (String, Vec<String>) {
         }
 
         if (ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"))
-            && let Some((node, script)) = parse_node_cmd_wrapper(&resolved) {
-                let mut new_args = vec![script];
-                new_args.extend(args.iter().cloned());
-                return (node, new_args);
-            }
+            && let Some((node, script)) = parse_node_cmd_wrapper(&resolved)
+        {
+            let mut new_args = vec![script];
+            new_args.extend(args.iter().cloned());
+            return (node, new_args);
+        }
     }
 
     let mut wrapped = vec!["/C".to_string(), cmd.to_string()];
@@ -216,20 +217,22 @@ fn daemon_spawn_uses_claude_print(runtime: &str, runtime_args: &[String]) -> boo
         || runtime_args.iter().any(|arg| is_claude_launcher_token(arg))
 }
 
-fn use_codex_app_backend(tool: &str) -> bool {
+fn use_default_on_app_backend(
+    tool: &str,
+    backend_id: &str,
+    is_tool: fn(&str) -> bool,
+    opt_env: &str,
+) -> bool {
     if xmatrix_cli_core::run_env::var("XMATRIX_AGENT_BACKEND")
         .ok()
-        .is_some_and(|backend| backend == "codex-app")
+        .is_some_and(|backend| backend == backend_id)
     {
         return true;
     }
-    if !is_codex_tool(tool) {
+    if !is_tool(tool) {
         return false;
     }
-    // Default every platform to Codex app-server (WebSocket transport by default).
-    // Force classic PTY with XMATRIX_CODEX_APP=0, or force stdio app-server with
-    // XMATRIX_CODEX_TRANSPORT=stdio.
-    match xmatrix_cli_core::run_env::var("XMATRIX_CODEX_APP") {
+    match xmatrix_cli_core::run_env::var(opt_env) {
         Ok(value) => !matches!(
             value.trim().to_ascii_lowercase().as_str(),
             "0" | "false" | "no" | "off"
@@ -238,25 +241,17 @@ fn use_codex_app_backend(tool: &str) -> bool {
     }
 }
 
+fn use_codex_app_backend(tool: &str) -> bool {
+    // Default every platform to Codex app-server (WebSocket transport by default).
+    // Force classic PTY with XMATRIX_CODEX_APP=0, or force stdio app-server with
+    // XMATRIX_CODEX_TRANSPORT=stdio.
+    use_default_on_app_backend(tool, "codex-app", is_codex_tool, "XMATRIX_CODEX_APP")
+}
+
 fn use_grok_app_backend(tool: &str) -> bool {
-    if xmatrix_cli_core::run_env::var("XMATRIX_AGENT_BACKEND")
-        .ok()
-        .is_some_and(|backend| backend == "grok-acp")
-    {
-        return true;
-    }
     // Default Grok launches to the ACP stdio backend (non-PTY). Users can force
     // PTY by setting XMATRIX_GROK_APP=0/false and clearing the backend env.
-    if !is_grok_tool(tool) {
-        return false;
-    }
-    match xmatrix_cli_core::run_env::var("XMATRIX_GROK_APP") {
-        Ok(value) => !matches!(
-            value.trim().to_ascii_lowercase().as_str(),
-            "0" | "false" | "no" | "off"
-        ),
-        Err(_) => true,
-    }
+    use_default_on_app_backend(tool, "grok-acp", is_grok_tool, "XMATRIX_GROK_APP")
 }
 
 /// Generic ACP backend (`acp_backend_matches`): explicit `acp` or any `*-acp`

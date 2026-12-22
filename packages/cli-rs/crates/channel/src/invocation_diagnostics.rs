@@ -2,8 +2,10 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use urlencoding::encode as enc;
 use xmatrix_cli_core::error::{CliError, Result};
-use xmatrix_cli_core::{http, protocol::with_route};
+
+use crate::hub::{Hub, emit_json_or, print_json, with_query};
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -110,9 +112,7 @@ struct Continuation {
     run_created_at: Option<String>,
     predecessor_exited_at: Option<String>,
     handoff_fenced_at: Option<String>,
-    /// A reborn's durable intent; present from acceptance, before any successor Run.
     reborn: Option<RebornProgress>,
-    /// The successor Run's evidence; absent until it exists.
     activity: Option<Activity>,
 }
 #[derive(Debug, Deserialize, Serialize)]
@@ -207,12 +207,7 @@ pub async fn cmd_diagnose(
     .await
     .map_err(|_| CliError::Relay("Invocation diagnosis timed out; nothing was changed".into()))??;
     report.reader_version = Some(xmatrix_cli_core::version::current().to_string());
-    if json {
-        println!("{}", serde_json::to_string_pretty(&report)?);
-    } else {
-        print_report(&report);
-    }
-    Ok(())
+    emit_json_or(json, &report, || print_report(&report))
 }
 
 async fn load(
@@ -223,132 +218,125 @@ async fn load(
     limit: u16,
     message: Option<&str>,
 ) -> Result<Report> {
+    let hub = Hub::new(hub_url, token);
     let run_mode = force_run || target.starts_with("run:");
     if run_mode && message.is_some() {
         return Err(CliError::Relay(
             "--message applies to Channel diagnosis only".into(),
         ));
     }
-    let channel_id = if run_mode {
+    let ch_id = if run_mode {
         None
     } else {
-        Some(super::resolve_channel_reference(hub_url, token, target).await?)
+        Some(hub.resolve_channel(target).await?)
     };
     let mut body = if run_mode {
         serde_json::json!({"runId": target, "limit": limit})
     } else {
-        serde_json::json!({"channelId": channel_id, "limit": limit})
+        serde_json::json!({"channelId": ch_id, "limit": limit})
     };
-    if let Some(message) = message {
-        body["sourceMessageIds"] = serde_json::json!([message]);
+    if let Some(m) = message {
+        body["sourceMessageIds"] = serde_json::json!([m]);
     }
-    let mut combined: Option<Report> = None;
-    let mut cursors = HashSet::new();
-    let mut launches = HashSet::new();
-    let mut rejections = HashSet::new();
-    let mut continuations = HashSet::new();
-    let mut executions = HashSet::new();
-    let mut targets = HashSet::new();
+    let (mut combined, mut cursors, mut seen): (
+        Option<Report>,
+        HashSet<String>,
+        [HashSet<String>; 5],
+    ) = Default::default();
     for _ in 0..50 {
-        let mut page: Report = http::request_json(
-            &with_route(hub_url, "/api/invocations/diagnostics"),
-            "POST",
-            Some(token),
-            Some(body.clone()),
-        )
-        .await?;
-        if page.schema_version != 1
-            || page.source_message_ids.len() > 100
-            || page.launches.len() > 100
-            || page.rejections.len() > 100
-            || page.continuations.len() > 100
-            || page.executions.len() > 100
-            || page.targets.len() > 100
-            || channel_id.as_ref().is_some_and(|id| id != &page.channel_id)
-            || run_mode && page.run.as_ref().is_none_or(|run| run.run_id != target)
-            || combined.as_ref().is_some_and(|first| {
-                first.channel_id != page.channel_id
-                    || first.source_message_ids != page.source_message_ids
+        let mut p: Report = hub
+            .post("/api/invocations/diagnostics", Some(body.clone()))
+            .await?;
+        let oversized = [
+            p.source_message_ids.len(),
+            p.launches.len(),
+            p.rejections.len(),
+            p.continuations.len(),
+            p.executions.len(),
+            p.targets.len(),
+        ]
+        .into_iter()
+        .any(|n| n > 100);
+        if p.schema_version != 1
+            || oversized
+            || ch_id.as_ref().is_some_and(|id| id != &p.channel_id)
+            || (run_mode && p.run.as_ref().is_none_or(|r| r.run_id != target))
+            || combined.as_ref().is_some_and(|f| {
+                f.channel_id != p.channel_id || f.source_message_ids != p.source_message_ids
             })
         {
             return Err(CliError::Relay(
                 "Diagnostic response scope is invalid".into(),
             ));
         }
-        let selected: HashSet<_> = page.source_message_ids.iter().collect();
-        for launch in &page.launches {
-            if launch.channel_id != page.channel_id
-                || !selected.contains(&launch.source_message_id)
-                || run_mode && launch.run_id != target
-                || !launches.insert(launch.launch_id.clone())
-            {
-                return Err(CliError::Relay(
-                    "Diagnostic launch page is inconsistent".into(),
-                ));
-            }
+        let sel: HashSet<&str> = p.source_message_ids.iter().map(String::as_str).collect();
+        let ch = p.channel_id.as_str();
+        macro_rules! check {
+            ($i:expr, $lbl:expr, $items:expr, |$x:ident| $id:expr, $ok:expr) => {
+                for $x in $items {
+                    if !($ok)
+                        || $x.channel_id != ch
+                        || !sel.contains($x.source_message_id.as_str())
+                        || !seen[$i].insert($id.clone())
+                    {
+                        return Err(CliError::Relay(format!(
+                            "Diagnostic {} page is inconsistent",
+                            $lbl
+                        )));
+                    }
+                }
+            };
         }
-        for rejection in &page.rejections {
-            if run_mode
-                || rejection.channel_id != page.channel_id
-                || !selected.contains(&rejection.source_message_id)
-                || !rejections.insert(rejection.invocation_id.clone())
-            {
-                return Err(CliError::Relay(
-                    "Diagnostic rejection page is inconsistent".into(),
-                ));
-            }
-        }
-        let next = page.next_cursor.take();
-        for continuation in &page.continuations {
-            if continuation.schema_version != 1
-                || continuation.channel_id != page.channel_id
-                || !selected.contains(&continuation.source_message_id)
-                || run_mode && continuation.run_id != target
-                || !continuations.insert(continuation.run_id.clone())
-            {
-                return Err(CliError::Relay(
-                    "Diagnostic continuation page is inconsistent".into(),
-                ));
-            }
-        }
-        for execution in &page.executions {
-            if execution.channel_id != page.channel_id
-                || !selected.contains(&execution.source_message_id)
-                || run_mode && execution.run_id != target
-                || !executions.insert(execution.id.clone())
-            {
-                return Err(CliError::Relay(
-                    "Diagnostic execution page is inconsistent".into(),
-                ));
-            }
-        }
-        for addressed in &page.targets {
-            if addressed.channel_id != page.channel_id
-                || !selected.contains(&addressed.source_message_id)
-                || run_mode && addressed.run_id.as_deref() != Some(target)
-                || !targets.insert(addressed.id.clone())
-            {
-                return Err(CliError::Relay(
-                    "Diagnostic target page is inconsistent".into(),
-                ));
-            }
-        }
-        body["sourceMessageIds"] = serde_json::json!(page.source_message_ids);
-        if let Some(first) = combined.as_mut() {
-            first.launches.append(&mut page.launches);
-            first.rejections.append(&mut page.rejections);
-            first.continuations.append(&mut page.continuations);
-            first.executions.append(&mut page.executions);
-            first.targets.append(&mut page.targets);
+        check!(
+            0,
+            "launch",
+            &p.launches,
+            |x| x.launch_id,
+            !run_mode || x.run_id == target
+        );
+        check!(
+            1,
+            "rejection",
+            &p.rejections,
+            |x| x.invocation_id,
+            !run_mode
+        );
+        let next = p.next_cursor.take();
+        check!(
+            2,
+            "continuation",
+            &p.continuations,
+            |x| x.run_id,
+            x.schema_version == 1 && (!run_mode || x.run_id == target)
+        );
+        check!(
+            3,
+            "execution",
+            &p.executions,
+            |x| x.id,
+            !run_mode || x.run_id == target
+        );
+        check!(
+            4,
+            "target",
+            &p.targets,
+            |x| x.id,
+            !run_mode || x.run_id.as_deref() == Some(target)
+        );
+        body["sourceMessageIds"] = serde_json::json!(p.source_message_ids);
+        if let Some(f) = combined.as_mut() {
+            f.launches.append(&mut p.launches);
+            f.rejections.append(&mut p.rejections);
+            f.continuations.append(&mut p.continuations);
+            f.executions.append(&mut p.executions);
+            f.targets.append(&mut p.targets);
         } else {
-            combined = Some(page);
+            combined = Some(p);
         }
         match next {
-            None => return Ok(combined.expect("the first page was stored")),
-            Some(cursor)
-                if !cursor.is_empty() && cursor.len() <= 2000 && cursors.insert(cursor.clone()) =>
-            {
-                body["cursor"] = serde_json::json!(cursor)
+            None => return Ok(combined.expect("first page stored")),
+            Some(c) if !c.is_empty() && c.len() <= 2000 && cursors.insert(c.clone()) => {
+                body["cursor"] = serde_json::json!(c)
             }
             _ => {
                 return Err(CliError::Relay(
@@ -368,59 +356,74 @@ fn safe(text: &str) -> String {
         .take(300)
         .collect()
 }
-fn print_activity(activity: &Activity) {
-    println!(
-        "  Agent wrapper version: {}",
-        safe(activity.wrapper_version.as_deref().unwrap_or("unreported"))
-    );
-    println!(
-        "  Run record: {} | wrapper phase: {}",
-        safe(&activity.run_status),
-        safe(activity.phase.as_deref().unwrap_or("unconfirmed"))
-    );
-    if activity.evidence_stale == Some(true) {
-        println!("  Machine evidence is stale; current execution is not confirmed.");
-    }
-    for step in &activity.startup_steps {
-        println!("  {}  {}", safe(&step.at), safe(&step.phase));
-    }
-    if let Some(retry) = &activity.connection_retry {
-        println!(
-            "  {} retries: {}",
-            safe(retry.kind.as_deref().unwrap_or("Connection")),
-            retry.attempt
-        );
-        if let Some(next) = &retry.next_attempt_at {
-            println!("  Retry scheduled: {}", safe(next));
+
+fn kvs(rows: &[(&str, Option<&str>)]) {
+    for &(label, val) in rows {
+        if let Some(v) = val {
+            println!("  {label}: {}", safe(v));
         }
-    }
-    if let Some(failure) = &activity.operation_failure {
-        println!("  Failed step: {}", safe(&failure.stage));
-        if let Some(origin) = &failure.origin_stage {
-            println!("  Failure origin: {}", safe(origin));
-        }
-    }
-    if let Some(code) = &activity.error_code {
-        println!("  Error: {}", safe(code));
-    }
-    if let Some(id) = &activity.diagnostic_id {
-        println!("  Diagnostic: {}", safe(id));
     }
 }
-fn print_report(report: &Report) {
-    if let Some(version) = &report.reader_version {
-        println!("Diagnostic CLI: {}", safe(version));
+
+fn timeline(rows: &[(&str, Option<&str>)]) {
+    for &(name, at) in rows {
+        if let Some(at) = at {
+            println!("  {}  {name}", safe(at));
+        }
     }
-    if let Some(version) = &report.server_version {
+}
+
+fn print_activity(a: &Activity) {
+    kvs(&[(
+        "Agent wrapper version",
+        Some(a.wrapper_version.as_deref().unwrap_or("unreported")),
+    )]);
+    println!(
+        "  Run record: {} | wrapper phase: {}",
+        safe(&a.run_status),
+        safe(a.phase.as_deref().unwrap_or("unconfirmed"))
+    );
+    if a.evidence_stale == Some(true) {
+        println!("  Machine evidence is stale; current execution is not confirmed.");
+    }
+    for s in &a.startup_steps {
+        println!("  {}  {}", safe(&s.at), safe(&s.phase));
+    }
+    if let Some(r) = &a.connection_retry {
         println!(
-            "Hub version: {}{}",
-            safe(&version.id),
-            version
-                .tag
-                .as_ref()
-                .map(|tag| format!(" ({})", safe(tag)))
-                .unwrap_or_default()
+            "  {} retries: {}",
+            safe(r.kind.as_deref().unwrap_or("Connection")),
+            r.attempt
         );
+        kvs(&[("Retry scheduled", r.next_attempt_at.as_deref())]);
+    }
+    kvs(&[
+        (
+            "Failed step",
+            a.operation_failure.as_ref().map(|f| f.stage.as_str()),
+        ),
+        (
+            "Failure origin",
+            a.operation_failure
+                .as_ref()
+                .and_then(|f| f.origin_stage.as_deref()),
+        ),
+        ("Error", a.error_code.as_deref()),
+        ("Diagnostic", a.diagnostic_id.as_deref()),
+    ]);
+}
+
+fn print_report(report: &Report) {
+    if let Some(v) = &report.reader_version {
+        println!("Diagnostic CLI: {}", safe(v));
+    }
+    if let Some(v) = &report.server_version {
+        let tag = v
+            .tag
+            .as_ref()
+            .map(|t| format!(" ({})", safe(t)))
+            .unwrap_or_default();
+        println!("Hub version: {}{tag}", safe(&v.id));
     }
     println!(
         "Channel: {}\nObserved: {}",
@@ -428,162 +431,137 @@ fn print_report(report: &Report) {
         safe(&report.generated_at)
     );
     if report.selection.kind == "recent-messages" {
+        let hint = if report.selection.has_older_messages {
+            " (use --message or a Run ID for older invocations)"
+        } else {
+            ""
+        };
         println!(
-            "Selection: latest {} messages{}",
-            report.selection.limit,
-            if report.selection.has_older_messages {
-                " (use --message or a Run ID for older invocations)"
-            } else {
-                ""
-            }
+            "Selection: latest {} messages{hint}",
+            report.selection.limit
         );
     }
     if let Some(run) = &report.run {
         println!("Run: {}", safe(&run.run_id));
         print_activity(&run.activity);
     }
-    for launch in &report.launches {
-        println!(
-            "\n@{} · launch record: {}",
-            safe(
-                launch
-                    .target_name
-                    .as_deref()
-                    .or(launch.instance_id.as_deref())
-                    .unwrap_or("Agent")
-            ),
-            safe(&launch.state)
-        );
-        println!(
-            "  Launch: {}\n  Source message: {}",
-            safe(&launch.launch_id),
-            safe(&launch.source_message_id)
-        );
-        for (name, at) in [
-            ("prepared", &launch.prepared_at),
-            ("command stored", &launch.command_durable_at),
-            ("machine admitted", &launch.admitted_at),
-            ("process created", &launch.spawned_at),
-            ("server connection claim", &launch.connected_at),
-            ("first reply committed", &launch.first_reply_at),
-        ] {
-            if let Some(at) = at {
-                println!("  {}  {name}", safe(at));
-            }
+    for l in &report.launches {
+        let who = l
+            .target_name
+            .as_deref()
+            .or(l.instance_id.as_deref())
+            .unwrap_or("Agent");
+        println!("\n@{} · launch record: {}", safe(who), safe(&l.state));
+        kvs(&[
+            ("Launch", Some(&l.launch_id)),
+            ("Source message", Some(&l.source_message_id)),
+        ]);
+        timeline(&[
+            ("prepared", l.prepared_at.as_deref()),
+            ("command stored", l.command_durable_at.as_deref()),
+            ("machine admitted", l.admitted_at.as_deref()),
+            ("process created", l.spawned_at.as_deref()),
+            ("server connection claim", l.connected_at.as_deref()),
+            ("first reply committed", l.first_reply_at.as_deref()),
+        ]);
+        if let Some(a) = &l.activity {
+            print_activity(a);
         }
-        if let Some(activity) = &launch.activity {
-            print_activity(activity);
+        kvs(&[
+            ("Launch error", l.error_code.as_deref()),
+            ("Failed stage", l.error_stage.as_deref()),
+        ]);
+        if l.attempt > 0 {
+            println!("  Command delivery retries: {}", l.attempt);
         }
-        if let Some(code) = &launch.error_code {
-            println!("  Launch error: {}", safe(code));
-        }
-        if let Some(stage) = &launch.error_stage {
-            println!("  Failed stage: {}", safe(stage));
-        }
-        if launch.attempt > 0 {
-            println!("  Command delivery retries: {}", launch.attempt);
-        }
-        if launch.retryable && launch.state == "failed" {
+        if l.retryable && l.state == "failed" {
             println!("  Startup retry is available in the invocation details.");
         }
     }
-    for rejection in &report.rejections {
+    for r in &report.rejections {
         println!(
             "\n@{} · not started\n  {}: {}",
-            safe(&rejection.target_ref),
-            safe(&rejection.code),
-            safe(&rejection.message)
+            safe(&r.target_ref),
+            safe(&r.code),
+            safe(&r.message)
         );
     }
-    for continuation in &report.continuations {
+    for c in &report.continuations {
         println!(
             "\n@{} → @{} · {}",
-            safe(&continuation.source_name),
-            safe(&continuation.target_name),
-            safe(&continuation.kind)
+            safe(&c.source_name),
+            safe(&c.target_name),
+            safe(&c.kind)
         );
-        println!(
-            "  Run: {}\n  Source message: {}",
-            safe(&continuation.run_id),
-            safe(&continuation.source_message_id)
-        );
-        for (name, at) in [
+        kvs(&[
+            ("Run", Some(&c.run_id)),
+            ("Source message", Some(&c.source_message_id)),
+        ]);
+        let created = c
+            .run_created_at
+            .as_deref()
+            .or_else(|| c.reborn.is_none().then_some(c.created_at.as_str()));
+        timeline(&[
             (
                 "previous process stopped",
-                continuation.predecessor_exited_at.as_ref(),
+                c.predecessor_exited_at.as_deref(),
             ),
-            ("handoff recorded", continuation.handoff_fenced_at.as_ref()),
-            (
-                "successor Run created",
-                continuation.run_created_at.as_ref().or(
-                    // A continuation without an intent is its successor Run.
-                    continuation
-                        .reborn
-                        .is_none()
-                        .then_some(&continuation.created_at),
-                ),
-            ),
-        ] {
-            if let Some(at) = at {
-                println!("  {}  {name}", safe(at));
-            }
-        }
-        if let Some(reborn) = &continuation.reborn {
+            ("handoff recorded", c.handoff_fenced_at.as_deref()),
+            ("successor Run created", created),
+        ]);
+        if let Some(r) = &c.reborn {
+            let stop = if r.stop_required {
+                "required"
+            } else {
+                "not required"
+            };
+            let err = r
+                .error_code
+                .as_deref()
+                .map(|e| format!(" · {}", safe(e)))
+                .unwrap_or_default();
             println!(
-                "  Reborn: {} (stop {}; updated {}){}",
-                safe(&reborn.state),
-                if reborn.stop_required {
-                    "required"
-                } else {
-                    "not required"
-                },
-                safe(&reborn.updated_at),
-                reborn
-                    .error_code
-                    .as_deref()
-                    .map(|code| format!(" · {}", safe(code)))
-                    .unwrap_or_default()
+                "  Reborn: {} (stop {stop}; updated {}){err}",
+                safe(&r.state),
+                safe(&r.updated_at)
             );
         }
-        match &continuation.activity {
-            Some(activity) => print_activity(activity),
+        match &c.activity {
+            Some(a) => print_activity(a),
             None => println!("  Successor Run: not created yet"),
         }
     }
-    for target in &report.targets {
+    for t in &report.targets {
         println!(
-            "\n@{}:{} · target {}\n  Source message: {}",
-            safe(&target.target_name),
-            safe(&target.channel_instance_id),
-            safe(&target.resolution),
-            safe(&target.source_message_id)
+            "\n@{}:{} · target {}",
+            safe(&t.target_name),
+            safe(&t.channel_instance_id),
+            safe(&t.resolution)
         );
-        if let Some(run_id) = &target.run_id {
-            println!("  Original Run: {}", safe(run_id));
-        }
+        kvs(&[
+            ("Source message", Some(&t.source_message_id)),
+            ("Original Run", t.run_id.as_deref()),
+        ]);
     }
-    for execution in &report.executions {
+    for e in &report.executions {
         println!(
-            "\nExecution: {} · {}\n  Run: {}\n  Instance: {}\n  Source message: {} (version {})",
-            safe(&execution.execution_id),
-            safe(&execution.state),
-            safe(&execution.run_id),
-            safe(&execution.instance_id),
-            safe(&execution.source_message_id),
-            execution.source_entity_version
+            "\nExecution: {} · {}",
+            safe(&e.execution_id),
+            safe(&e.state)
         );
+        kvs(&[("Run", Some(&e.run_id)), ("Instance", Some(&e.instance_id))]);
         println!(
-            "  Started: {}\n  Updated: {}\n  Observed: {}",
-            safe(&execution.started_at),
-            safe(&execution.updated_at),
-            safe(&execution.observed_at)
+            "  Source message: {} (version {})",
+            safe(&e.source_message_id),
+            e.source_entity_version
         );
-        if let Some(disposition) = &execution.input_disposition {
-            println!("  Input: {}", safe(disposition));
-        }
-        if let Some(at) = &execution.finished_at {
-            println!("  Finished: {}", safe(at));
-        }
+        kvs(&[
+            ("Started", Some(&e.started_at)),
+            ("Updated", Some(&e.updated_at)),
+            ("Observed", Some(&e.observed_at)),
+            ("Input", e.input_disposition.as_deref()),
+            ("Finished", e.finished_at.as_deref()),
+        ]);
     }
     if report.run.is_none()
         && report.launches.is_empty()
@@ -596,8 +574,6 @@ fn print_report(report: &Report) {
     }
 }
 
-/// Uses the Run token through the dedicated, server-authorized evidence reader.
-/// It cannot read generic private blobs or impersonate the source author.
 pub async fn cmd_decision_evidence(
     hub_url: &str,
     token: &str,
@@ -605,28 +581,24 @@ pub async fn cmd_decision_evidence(
     message: &str,
     ref_id: &str,
 ) -> Result<()> {
-    let channel = super::resolve_channel_reference(hub_url, token, target).await?;
-    let mut path = format!(
-        "/api/channels/{}/messages/{}/decision-evidence",
-        urlencoding::encode(&channel),
-        urlencoding::encode(message)
-    );
-    if !ref_id.is_empty() {
-        path.push_str(&format!("?refId={}", urlencoding::encode(ref_id)));
-    }
-    let value: serde_json::Value = tokio::time::timeout(
-        Duration::from_secs(30),
-        http::request_json(&with_route(hub_url, &path), "GET", Some(token), None),
-    )
-    .await
-    .map_err(|_| CliError::Relay("Decision evidence read timed out".into()))??;
-    println!("{}", serde_json::to_string_pretty(&value)?);
-    Ok(())
+    let hub = Hub::new(hub_url, token);
+    let (_, base) = hub
+        .channel_route(
+            target,
+            &format!("/messages/{}/decision-evidence", enc(message)),
+        )
+        .await?;
+    let route = with_query(&base, &[("refId", (!ref_id.is_empty()).then_some(ref_id))]);
+    let value: serde_json::Value = tokio::time::timeout(Duration::from_secs(30), hub.get(&route))
+        .await
+        .map_err(|_| CliError::Relay("Decision evidence read timed out".into()))??;
+    print_json(&value)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hub::test_util::parse;
 
     #[tokio::test]
     async fn diagnosis_uses_read_endpoint_and_drops_unknown_private_fields() {
@@ -640,26 +612,7 @@ mod tests {
                     serde_json::from_slice::<serde_json::Value>(body).unwrap()["runId"],
                     "run:one"
                 );
-                serde_json::to_vec(&serde_json::json!({
-                    "schemaVersion": 1, "generatedAt": "2026-09-13T00:00:00Z", "channelId": "channel",
-                    "sourceMessageIds": ["message"], "selection": {"kind": "run", "limit": 1, "hasOlderMessages": false},
-                    "run": {"runId": "run:one", "activity": {"runStatus": "exited", "updatedAt": "2026-09-13T00:00:00Z",
-                        "phase": "wrapper_startup_failed", "token": "PRIVATE_SENTINEL", "cwd": "/private/path"}},
-                    "launches": [{"launchId": "launch", "channelId": "channel", "sourceMessageId": "message", "runId": "run:one",
-                        "state": "connected", "createdAt": "2026-09-13T00:00:00Z", "retryable": false,
-                        "sourceMention": "@agent:new:/private/path", "errorMessage": "PRIVATE_SENTINEL"}],
-                    "targets": [{"id": "target", "channelId": "channel", "sourceMessageId": "message", "sourceEntityVersion": 1,
-                        "targetName": "agent", "channelInstanceId": "1", "resolution": "resolved", "runId": "run:one",
-                        "createdAt": "2026-09-13T00:00:00Z", "sourceMention": "PRIVATE_SENTINEL", "sourceBodyHash": "PRIVATE_SENTINEL"}],
-                    "executions": [{"id": "binding", "channelId": "channel", "sourceMessageId": "message",
-                        "sourceEntityVersion": 1, "sourceBodyHash": "PRIVATE_SENTINEL", "runId": "run:one",
-                        "instanceId": "instance", "executionId": "execution", "revision": 2,
-                        "state": "completed", "inputDisposition": "submitted", "runStatus": "exited",
-                        "startedAt": "2026-09-13T00:00:00Z", "updatedAt": "2026-09-13T00:00:01Z",
-                        "observedAt": "2026-09-13T00:00:02Z"}],
-                    "rejections": [], "nextCursor": null, "rawStderr": "PRIVATE_SENTINEL"
-                }))
-                .unwrap()
+                br#"{"schemaVersion":1,"generatedAt":"2026-09-13T00:00:00Z","channelId":"channel","sourceMessageIds":["message"],"selection":{"kind":"run","limit":1,"hasOlderMessages":false},"run":{"runId":"run:one","activity":{"runStatus":"exited","updatedAt":"2026-09-13T00:00:00Z","phase":"wrapper_startup_failed","token":"PRIVATE_SENTINEL","cwd":"/private/path"}},"launches":[{"launchId":"launch","channelId":"channel","sourceMessageId":"message","runId":"run:one","state":"connected","createdAt":"2026-09-13T00:00:00Z","retryable":false,"sourceMention":"@agent:new:/private/path","errorMessage":"PRIVATE_SENTINEL"}],"targets":[{"id":"target","channelId":"channel","sourceMessageId":"message","sourceEntityVersion":1,"targetName":"agent","channelInstanceId":"1","resolution":"resolved","runId":"run:one","createdAt":"2026-09-13T00:00:00Z","sourceMention":"PRIVATE_SENTINEL","sourceBodyHash":"PRIVATE_SENTINEL"}],"executions":[{"id":"binding","channelId":"channel","sourceMessageId":"message","sourceEntityVersion":1,"sourceBodyHash":"PRIVATE_SENTINEL","runId":"run:one","instanceId":"instance","executionId":"execution","revision":2,"state":"completed","inputDisposition":"submitted","runStatus":"exited","startedAt":"2026-09-13T00:00:00Z","updatedAt":"2026-09-13T00:00:01Z","observedAt":"2026-09-13T00:00:02Z"}],"rejections":[],"nextCursor":null,"rawStderr":"PRIVATE_SENTINEL"}"#.to_vec()
             },
         );
         let report = load(&hub_url, "fixture-token", "run:one", false, 20, None)
@@ -667,9 +620,10 @@ mod tests {
             .unwrap();
         server.join().unwrap();
         let json = serde_json::to_string(&report).unwrap();
-        assert!(json.contains("wrapper_startup_failed"));
+        assert!(
+            json.contains("wrapper_startup_failed") && report.executions[0].state == "completed"
+        );
         assert_eq!((report.executions.len(), report.targets.len()), (1, 1));
-        assert_eq!(report.executions[0].state, "completed");
         for forbidden in ["PRIVATE_SENTINEL", "/private/path", "sourceMention"] {
             assert!(!json.contains(forbidden), "{forbidden}");
         }
@@ -680,40 +634,28 @@ mod tests {
         assert_eq!(safe("agent\x1b[2J\nname"), "agent[2Jname");
         assert_eq!(safe(&"a".repeat(1000)).len(), 300);
 
-        let reborn: Continuation = serde_json::from_value(serde_json::json!({
-            "schemaVersion": 1, "kind": "reborn", "runId": "successor", "channelId": "channel",
-            "sourceMessageId": "message", "sourceMessageVersion": 1,
-            "sourceInstanceId": "instance-a", "sourceRunId": "prior", "sourceName": "Alpha", "sourceOrdinal": 1,
-            "targetInstanceId": "instance-a", "targetName": "Alpha", "createdAt": "2026-09-13T00:00:00Z",
-            "reborn": { "state": "failed", "stopRequired": true, "errorCode": "reborn_spawn_failed", "updatedAt": "2026-09-13T00:00:05Z" },
-        }))
-        .unwrap();
-        assert!(reborn.activity.is_none());
+        let reborn: Continuation = parse(
+            r#"{"schemaVersion":1,"kind":"reborn","runId":"successor","channelId":"channel","sourceMessageId":"message","sourceMessageVersion":1,"sourceInstanceId":"instance-a","sourceRunId":"prior","sourceName":"Alpha","sourceOrdinal":1,"targetInstanceId":"instance-a","targetName":"Alpha","createdAt":"2026-09-13T00:00:00Z","reborn":{"state":"failed","stopRequired":true,"errorCode":"reborn_spawn_failed","updatedAt":"2026-09-13T00:00:05Z"}}"#,
+        );
         let r = reborn.reborn.expect("reborn progress");
-        assert_eq!(
-            (r.state.as_str(), r.error_code.as_deref()),
-            ("failed", Some("reborn_spawn_failed"))
+        assert!(
+            reborn.activity.is_none()
+                && r.state == "failed"
+                && r.error_code.as_deref() == Some("reborn_spawn_failed")
         );
 
-        let handoff: Continuation = serde_json::from_value(serde_json::json!({
-            "schemaVersion": 1, "kind": "handoff", "runId": "successor", "channelId": "channel",
-            "sourceMessageId": "message", "sourceMessageVersion": 1,
-            "sourceInstanceId": "instance-a", "sourceRunId": "prior", "sourceName": "Alpha", "sourceOrdinal": 1,
-            "targetInstanceId": "instance-b", "targetName": "Beta", "createdAt": "2026-09-13T00:00:00Z",
-            "sourceMention": "PRIVATE_SENTINEL", "sourceContentHash": "PRIVATE_SENTINEL",
-            "metadata": { "token": "PRIVATE_SENTINEL" },
-            "activity": { "runStatus": "running", "updatedAt": "2026-09-13T00:00:00Z", "phase": "runtime_ready" },
-        }))
-        .unwrap();
+        let handoff: Continuation = parse(
+            r#"{"schemaVersion":1,"kind":"handoff","runId":"successor","channelId":"channel","sourceMessageId":"message","sourceMessageVersion":1,"sourceInstanceId":"instance-a","sourceRunId":"prior","sourceName":"Alpha","sourceOrdinal":1,"targetInstanceId":"instance-b","targetName":"Beta","createdAt":"2026-09-13T00:00:00Z","sourceMention":"PRIVATE_SENTINEL","sourceContentHash":"PRIVATE_SENTINEL","metadata":{"token":"PRIVATE_SENTINEL"},"activity":{"runStatus":"running","updatedAt":"2026-09-13T00:00:00Z","phase":"runtime_ready"}}"#,
+        );
         assert_eq!(
             (handoff.source_run_id.as_str(), handoff.run_id.as_str()),
             ("prior", "successor")
         );
-        assert!(handoff.activity.is_some());
         assert!(
-            !serde_json::to_string(&handoff)
-                .unwrap()
-                .contains("PRIVATE_SENTINEL")
+            handoff.activity.is_some()
+                && !serde_json::to_string(&handoff)
+                    .unwrap()
+                    .contains("PRIVATE_SENTINEL")
         );
     }
 }

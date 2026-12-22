@@ -108,6 +108,9 @@ impl ClaudeBackgroundTasks {
             return None;
         }
         let task_id = value.get("task_id").and_then(Value::as_str)?;
+        let terminal = |status: Option<&str>| {
+            matches!(status, Some("completed" | "failed" | "stopped" | "killed"))
+        };
         let changed = match value.get("subtype").and_then(Value::as_str)? {
             "task_started" => {
                 let description = value
@@ -118,32 +121,14 @@ impl ClaudeBackgroundTasks {
                     .insert(task_id.to_string(), description.to_string())
                     .is_none()
             }
-            // A notification may be suppressed, so an update that ends the
-            // task closes it too. Only an ending status does: `running` or
-            // `paused` leaves it open. Statuses as the Agent SDK types them
-            // (`TERMINAL_TASK_STATUSES`).
-            "task_notification"
-                if matches!(
-                    value.get("status").and_then(Value::as_str),
-                    Some("completed" | "failed" | "stopped" | "killed")
-                ) =>
-            {
+            "task_notification" if terminal(value.get("status").and_then(Value::as_str)) => {
                 self.running.remove(task_id).is_some()
             }
-            "task_updated"
-                if matches!(
-                    value.pointer("/patch/status").and_then(Value::as_str),
-                    Some("completed" | "failed" | "stopped" | "killed")
-                ) =>
-            {
-                self.running.remove(task_id).is_some()
-            }
-            // A watch or queued task may first appear as an update, including
-            // after resume. Nonterminal updates are evidence of outstanding
-            // work even when this stream never saw task_started.
             "task_updated" => {
-                value.pointer("/patch/status").and_then(Value::as_str)?;
-                if self.running.contains_key(task_id) {
+                let status = value.pointer("/patch/status").and_then(Value::as_str)?;
+                if terminal(Some(status)) {
+                    self.running.remove(task_id).is_some()
+                } else if self.running.contains_key(task_id) {
                     false
                 } else {
                     self.running.insert(task_id.to_string(), String::new());
@@ -810,8 +795,7 @@ pub(crate) async fn claude_stream_reader(
         // its own cursor and remains responsible for goal updates.
         if model_bearing {
             let first_assistant = value_type == Some("assistant") && !initial_effort_probe_done;
-            let session_id = last_session_id.lock_unpoisoned()
-                .clone();
+            let session_id = last_session_id.lock_unpoisoned().clone();
             let mut observed = effort_transcript.poll(session_id.as_deref());
             if first_assistant {
                 initial_effort_probe_done = true;
@@ -903,9 +887,7 @@ pub(crate) async fn claude_stream_reader(
             }
             // The watchdog closes a hung self-started turn by clearing the
             // shared channel; whatever the process says afterwards is stale.
-            if cli_turn_channel.lock_unpoisoned()
-                .is_none()
-            {
+            if cli_turn_channel.lock_unpoisoned().is_none() {
                 cli_turn = None;
             }
             let Some((channel_id, cli_trace)) = cli_turn.as_mut() else {
@@ -1176,8 +1158,7 @@ pub(crate) async fn claude_stream_watchdog(
             probe_sent_at = None;
             continue;
         }
-        let cli_turn_open = cli_turn_channel.lock_unpoisoned()
-            .is_some();
+        let cli_turn_open = cli_turn_channel.lock_unpoisoned().is_some();
         if !cli_turn_open && active.lock().await.is_none() {
             probe_sent_at = None;
             continue;
@@ -1211,8 +1192,7 @@ pub(crate) async fn claude_stream_watchdog(
         // A hung turn Claude started by itself has no submitter to recover it.
         // Close it on the channel and mark the process dead: the next channel
         // message respawns it (killing this one) and resumes the session.
-        let channel_id = cli_turn_channel.lock_unpoisoned()
-            .take();
+        let channel_id = cli_turn_channel.lock_unpoisoned().take();
         if let Some(channel_id) = channel_id {
             let error = "Claude stopped responding while working on its own (after a background task finished). The session resumes on the next message.";
             send_llm_trace_with_source(
@@ -1350,9 +1330,7 @@ pub(crate) async fn write_claude_control_line(
     stdin: &Arc<Mutex<Option<Arc<AsyncMutex<ChildStdin>>>>>,
     line: &Value,
 ) -> bool {
-    let Some(stdin) = stdin.lock_unpoisoned()
-        .clone()
-    else {
+    let Some(stdin) = stdin.lock_unpoisoned().clone() else {
         return false;
     };
     let Ok(mut bytes) = serde_json::to_vec(line) else {
@@ -1568,6 +1546,28 @@ fn observe_claude_block_start(
     }
 }
 
+async fn send_claude_trace(
+    relay: &Arc<agent_instance_connection::AgentInstanceConnectionClient>,
+    channel_id: &str,
+    event: &str,
+    agent: &protocol::SerializedAgent,
+    usage: Option<protocol::LlmUsage>,
+    model: Option<String>,
+    payload: Value,
+) {
+    send_llm_trace_with_source(
+        relay,
+        channel_id,
+        event,
+        "claude_code",
+        agent,
+        usage,
+        model,
+        payload,
+    )
+    .await;
+}
+
 pub(crate) async fn publish_claude_stream_trace(
     relay: &Arc<agent_instance_connection::AgentInstanceConnectionClient>,
     channel_id: &str,
@@ -1577,11 +1577,10 @@ pub(crate) async fn publish_claude_stream_trace(
 ) {
     observe_claude_activity(relay, channel_id, value, state);
     if let Some(payload) = claude_runtime_notice_payload(value) {
-        send_llm_trace_with_source(
+        send_claude_trace(
             relay,
             channel_id,
             "runtime_event",
-            "claude_code",
             agent,
             None,
             None,
@@ -1622,11 +1621,10 @@ pub(crate) async fn publish_claude_stream_trace(
     if !state.partial_buffer.is_empty() && (!partial || due) {
         let delta = std::mem::take(&mut state.partial_buffer);
         state.partial_reported = Some(Instant::now());
-        send_llm_trace_with_source(
+        send_claude_trace(
             relay,
             channel_id,
             "assistant_delta",
-            "claude_code",
             agent,
             None,
             None,
@@ -1647,81 +1645,63 @@ pub(crate) async fn publish_claude_stream_trace(
                 &delta,
             );
             if !delta.is_empty() {
-                send_llm_trace_with_source(
+                send_claude_trace(
                     relay,
                     channel_id,
                     "assistant_delta",
-                    "claude_code",
                     agent,
                     None,
                     extract_llm_model(value),
-                    serde_json::json!({
-                        "delta": delta,
-                        "messageId": message_id,
-                    }),
+                    serde_json::json!({ "delta": delta, "messageId": message_id }),
                 )
                 .await;
             }
             for tool in claude_tool_use_blocks(value) {
-                let key = claude_tool_item_key(&tool);
-                if !state.seen_tool_uses.insert(key.clone()) {
+                if !state.seen_tool_uses.insert(claude_tool_item_key(&tool)) {
                     continue;
                 }
-                send_llm_trace_with_source(
+                send_claude_trace(
                     relay,
                     channel_id,
                     "tool_call_started",
-                    "claude_code",
                     agent,
                     None,
                     extract_llm_model(value),
-                    serde_json::json!({
-                        "item": tool,
-                        "sourceMethod": "stream-json/assistant",
-                    }),
+                    serde_json::json!({ "item": tool, "sourceMethod": "stream-json/assistant" }),
                 )
                 .await;
             }
         }
         Some("user") => {
             for tool_result in claude_tool_result_blocks(value) {
-                let key = claude_tool_item_key(&tool_result);
-                if !state.seen_tool_results.insert(key) {
+                if !state
+                    .seen_tool_results
+                    .insert(claude_tool_item_key(&tool_result))
+                {
                     continue;
                 }
-                send_llm_trace_with_source(
+                send_claude_trace(
                     relay,
                     channel_id,
                     "tool_result",
-                    "claude_code",
                     agent,
                     None,
                     extract_llm_model(value),
-                    serde_json::json!({
-                        "item": tool_result,
-                        "sourceMethod": "stream-json/user",
-                    }),
+                    serde_json::json!({ "item": tool_result, "sourceMethod": "stream-json/user" }),
                 )
                 .await;
             }
         }
-        Some("system") => {
-            // Claude Code emits assorted `system` events (init, compact_boundary,
-            // ...). Only the once-per-turn `init` event is a meaningful turn marker;
-            // other subtypes would otherwise be mislabeled and add noise.
-            if value.get("subtype").and_then(Value::as_str) != Some("init") {
-                return;
-            }
+        Some("system") if value.get("subtype").and_then(Value::as_str) == Some("init") => {
             let model = extract_llm_model(value);
             let summary = match model.as_deref() {
                 Some(model) => format!("Claude session started · {model}"),
                 None => "Claude session started".to_string(),
             };
-            send_llm_trace_with_source(
+            send_claude_trace(
                 relay,
                 channel_id,
                 "runtime_event",
-                "claude_code",
                 agent,
                 None,
                 model,

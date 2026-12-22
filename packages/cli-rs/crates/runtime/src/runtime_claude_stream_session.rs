@@ -162,8 +162,7 @@ impl ClaudeSessionControls {
         if frame.pointer("/response/subtype").and_then(Value::as_str) != Some("success") {
             return false;
         }
-        let expected = self
-            .parameter_request.lock_unpoisoned();
+        let expected = self.parameter_request.lock_unpoisoned();
         if expected.is_none()
             || frame
                 .pointer("/response/request_id")
@@ -173,8 +172,7 @@ impl ClaudeSessionControls {
             return false;
         }
         let value = frame.pointer("/response/response").unwrap_or(&Value::Null);
-        *self
-            .native_parameters.lock_unpoisoned() =
+        *self.native_parameters.lock_unpoisoned() =
             crate::claude_parameters::initialize_facts(value, self.current().as_deref());
         true
     }
@@ -182,32 +180,27 @@ impl ClaudeSessionControls {
     /// Keep the Claude Code release a `system/init` frame states.
     pub(crate) fn observe_cli_version(&self, init: &Value) {
         if let Some(version) = init.get("claude_code_version").and_then(Value::as_str) {
-            *self
-                .cli_version.lock_unpoisoned() = Some(version.to_string());
+            *self.cli_version.lock_unpoisoned() = Some(version.to_string());
         }
     }
 
     fn parameter_request_id(&self) -> String {
         let id = format!("xmatrix-parameters-init-{}", uuid::Uuid::new_v4());
-        *self
-            .parameter_request.lock_unpoisoned() = Some(id.clone());
+        *self.parameter_request.lock_unpoisoned() = Some(id.clone());
         id
     }
 
     pub(crate) fn parameter_facts(&self) -> crate::claude_parameters::Facts {
-        self.native_parameters.lock_unpoisoned()
-            .clone()
+        self.native_parameters.lock_unpoisoned().clone()
     }
 
     pub fn current(&self) -> Option<String> {
-        self.current.lock_unpoisoned()
-            .clone()
+        self.current.lock_unpoisoned().clone()
     }
 
     /// Records the latest observed model; returns whether it changed.
     pub(crate) fn set_current(&self, model: &str) -> bool {
-        let mut guard = self
-            .current.lock_unpoisoned();
+        let mut guard = self.current.lock_unpoisoned();
         if guard.as_deref() == Some(model) {
             return false;
         }
@@ -216,13 +209,11 @@ impl ClaudeSessionControls {
     }
 
     fn selected(&self) -> Option<String> {
-        self.selected.lock_unpoisoned()
-            .clone()
+        self.selected.lock_unpoisoned().clone()
     }
 
     fn set_selected(&self, model: &str) {
-        *self
-            .selected.lock_unpoisoned() = Some(model.to_string());
+        *self.selected.lock_unpoisoned() = Some(model.to_string());
     }
 
     /// The effort in force: the level the newest transcript record says the
@@ -230,13 +221,11 @@ impl ClaudeSessionControls {
     /// pinned it. `None` only while both are unknown, which is the window
     /// between an instance appearing and finishing its first turn.
     pub(crate) fn current_effort(&self) -> Option<String> {
-        self.current_effort.lock_unpoisoned()
-            .clone()
+        self.current_effort.lock_unpoisoned().clone()
     }
 
     fn selected_effort(&self) -> Option<String> {
-        self.selected_effort.lock_unpoisoned()
-            .clone()
+        self.selected_effort.lock_unpoisoned().clone()
     }
 
     /// Records an operator switch: sticky for future spawns, and reported
@@ -244,8 +233,7 @@ impl ClaudeSessionControls {
     /// replaces it with what Claude actually ran at, which is what makes a
     /// switch Claude quietly ignored visible instead of permanent.
     fn set_selected_effort(&self, effort: &str) {
-        *self
-            .selected_effort.lock_unpoisoned() = Some(effort.to_string());
+        *self.selected_effort.lock_unpoisoned() = Some(effort.to_string());
         self.set_current_effort(effort);
     }
 
@@ -254,8 +242,7 @@ impl ClaudeSessionControls {
     /// only rewritten when it did. Never sticky: only a switch pins a level
     /// for the next spawn.
     pub(crate) fn set_current_effort(&self, effort: &str) -> bool {
-        let mut guard = self
-            .current_effort.lock_unpoisoned();
+        let mut guard = self.current_effort.lock_unpoisoned();
         if guard.as_deref() == Some(effort) {
             return false;
         }
@@ -268,7 +255,8 @@ impl ClaudeSessionControls {
         request_id: String,
         waiter: tokio::sync::oneshot::Sender<Result<Value, String>>,
     ) {
-        self.pending_controls.lock_unpoisoned()
+        self.pending_controls
+            .lock_unpoisoned()
             .insert(request_id, waiter);
     }
 
@@ -276,8 +264,7 @@ impl ClaudeSessionControls {
         &self,
         request_id: &str,
     ) -> Option<tokio::sync::oneshot::Sender<Result<Value, String>>> {
-        self.pending_controls.lock_unpoisoned()
-            .remove(request_id)
+        self.pending_controls.lock_unpoisoned().remove(request_id)
     }
 }
 
@@ -348,9 +335,7 @@ impl ClaudeStreamInterrupter {
         if xmatrix_cli_core::config::quota_probes_disabled() {
             return None;
         }
-        let live = self
-            .stdin.lock_unpoisoned()
-            .clone();
+        let live = self.stdin.lock_unpoisoned().clone();
         match live {
             Some(stdin) => {
                 read_claude_usage_with(force, verdict, || self.ask_live_usage(stdin)).await
@@ -363,10 +348,7 @@ impl ClaudeStreamInterrupter {
     /// One `get_usage` exchange with the running process. Detached, so a
     /// prompt written meanwhile does not wait for it.
     async fn ask_live_usage(&self, stdin: Arc<AsyncMutex<ChildStdin>>) -> Option<Value> {
-        let version = self
-            .controls
-            .cli_version.lock_unpoisoned()
-            .clone();
+        let version = self.controls.cli_version.lock_unpoisoned().clone();
         if !claude_version_answers_get_usage(version.as_deref()) {
             return None;
         }
@@ -447,10 +429,7 @@ impl ClaudeStreamInterrupter {
             let Some(turn) = active.as_mut().filter(|turn| !turn.interrupt_requested) else {
                 return Ok(false);
             };
-            let Some(stdin) = self
-                .stdin.lock_unpoisoned()
-                .clone()
-            else {
+            let Some(stdin) = self.stdin.lock_unpoisoned().clone() else {
                 return Ok(false);
             };
             // Recorded before the write so the turn cannot close on a result
@@ -482,7 +461,8 @@ impl ClaudeStreamInterrupter {
             turn.interrupt_requested = true;
         }
         let stdin = self
-            .stdin.lock_unpoisoned()
+            .stdin
+            .lock_unpoisoned()
             .clone()
             .ok_or_else(|| CliError::Launch("Claude stream stdin unavailable".to_string()))?;
         let request_id = format!("xmatrix-interrupt-{}", uuid::Uuid::new_v4());
@@ -713,9 +693,7 @@ impl ClaudeStreamSession {
             self.controls.current_effort().as_deref(),
         );
         parameters.extend(facts.parameters);
-        let live_commands = self
-            .slash_command_overlay.lock_unpoisoned()
-            .clone();
+        let live_commands = self.slash_command_overlay.lock_unpoisoned().clone();
         SessionPresentation {
             current_model: self.controls.current(),
             current_effort: self.controls.current_effort(),
@@ -943,32 +921,23 @@ impl ClaudeStreamSession {
                 runtime_state: self.runtime_state.clone(),
             },
         )?;
-        *self
-            .last_activity.lock_unpoisoned() = Instant::now();
+        *self.last_activity.lock_unpoisoned() = Instant::now();
         self.process_tree = Some(proc.process_tree);
         self.child = Some(proc.child);
         self.stdin = Some(proc.stdin.clone());
-        *self
-            .interrupt_stdin.lock_unpoisoned() = Some(proc.stdin);
+        *self.interrupt_stdin.lock_unpoisoned() = Some(proc.stdin);
         self.reader_handle = Some(proc.reader);
         self.watchdog_handle = Some(proc.watchdog);
         self.alive.store(true, Ordering::SeqCst);
-        *self
-            .controls
-            .native_parameters.lock_unpoisoned() = Default::default();
-        let selected = self
-            .controls
-            .selected_parameters.lock_unpoisoned()
-            .clone();
+        *self.controls.native_parameters.lock_unpoisoned() = Default::default();
+        let selected = self.controls.selected_parameters.lock_unpoisoned().clone();
         // A standby slot already asked this process for its catalog.
         let initialized = proc.initialized.is_some_and(|frame| {
             let id = frame
                 .pointer("/response/request_id")
                 .and_then(Value::as_str)
                 .map(str::to_string);
-            *self
-                .controls
-                .parameter_request.lock_unpoisoned() = id;
+            *self.controls.parameter_request.lock_unpoisoned() = id;
             self.controls.observe_initialize(&frame)
         });
         self.parameters_known = initialized;
@@ -992,9 +961,7 @@ impl ClaudeStreamSession {
                         value,
                     )?;
                 }
-                self.apply_parameter_settings(&selected).await?;
-                self.refresh_parameters().await?;
-                self.confirm_parameters(&selected)
+                self.apply_and_confirm_parameters(&selected).await
             }
             .await;
             if let Err(error) = restore {
@@ -1011,8 +978,7 @@ impl ClaudeStreamSession {
         let retired = self.current_session_id();
         self.kill_process().await;
         self.resume_requested = false;
-        *self
-            .last_session_id.lock_unpoisoned() = None;
+        *self.last_session_id.lock_unpoisoned() = None;
         clear_claude_resume_session_id(self.resume_session_key.as_deref(), retired.as_deref());
         eprintln!(
             "{} Claude's context window is exhausted; retired session {} and the next message starts a fresh one",
@@ -1034,8 +1000,7 @@ impl ClaudeStreamSession {
             handle.abort();
         }
         self.stdin = None;
-        *self
-            .interrupt_stdin.lock_unpoisoned() = None;
+        *self.interrupt_stdin.lock_unpoisoned() = None;
         if let Some(mut process_tree) = self.process_tree.take() {
             let _ = process_tree.terminate();
         }
@@ -1123,20 +1088,18 @@ impl ClaudeStreamSession {
         let reset_fast = changed
             && self
                 .controls
-                .selected_parameters.lock_unpoisoned()
+                .selected_parameters
+                .lock_unpoisoned()
                 .remove("fast")
                 .is_some();
         if self.controls.parameter_facts().models.is_some() {
             let refresh: Result<(), String> = async {
-                let reset = std::collections::BTreeMap::from([("fast".into(), "off".into())]);
                 if reset_fast {
-                    self.apply_parameter_settings(&reset).await?;
+                    let reset = std::collections::BTreeMap::from([("fast".into(), "off".into())]);
+                    self.apply_and_confirm_parameters(&reset).await
+                } else {
+                    self.refresh_parameters().await
                 }
-                self.refresh_parameters().await?;
-                if reset_fast {
-                    self.confirm_parameters(&reset)?;
-                }
-                Ok(())
             }
             .await;
             if let Err(error) = refresh {
@@ -1165,9 +1128,7 @@ impl ClaudeStreamSession {
     }
 
     async fn refresh_parameters(&self) -> Result<(), String> {
-        *self
-            .controls
-            .native_parameters.lock_unpoisoned() = Default::default();
+        *self.controls.native_parameters.lock_unpoisoned() = Default::default();
         self.apply_live_control(
             self.controls.parameter_request_id(),
             crate::claude_parameters::initialize_request,
@@ -1228,6 +1189,15 @@ impl ClaudeStreamSession {
         Ok(())
     }
 
+    async fn apply_and_confirm_parameters(
+        &self,
+        values: &std::collections::BTreeMap<String, String>,
+    ) -> Result<(), String> {
+        self.apply_parameter_settings(values).await?;
+        self.refresh_parameters().await?;
+        self.confirm_parameters(values)
+    }
+
     pub(crate) async fn select_parameter(
         &mut self,
         id: &str,
@@ -1237,25 +1207,14 @@ impl ClaudeStreamSession {
         let parameters = self.presentation().parameters;
         let parameter = crate::harness_parameters::validate(&parameters, id, value)?;
         let value = crate::harness_parameters::canonical_value(parameter, value).unwrap();
-        let mut selected = self
-            .controls
-            .selected_parameters.lock_unpoisoned()
-            .clone();
+        let mut selected = self.controls.selected_parameters.lock_unpoisoned().clone();
         selected.insert(id.into(), value.into());
-        let apply: Result<(), String> = async {
-            self.apply_parameter_settings(&selected).await?;
-            self.refresh_parameters().await?;
-            self.confirm_parameters(&selected)
-        }
-        .await;
-        if let Err(error) = apply {
+        if let Err(error) = self.apply_and_confirm_parameters(&selected).await {
             // Unconfirmed session overlays must never reach a later task.
             self.kill_process().await;
             return Err(error);
         }
-        *self
-            .controls
-            .selected_parameters.lock_unpoisoned() = selected;
+        *self.controls.selected_parameters.lock_unpoisoned() = selected;
         let cooldown = id == "fast"
             && self.controls.parameter_facts().fast_state.as_deref() == Some("cooldown");
         Ok(format!(
@@ -1277,15 +1236,20 @@ impl ClaudeStreamSession {
         content_blocks: Vec<Value>,
         channel_id: &str,
     ) -> ClaudeStreamOutcome {
+        let transport_failed =
+            |answer: String, usage: Option<protocol::LlmUsage>| ClaudeStreamOutcome {
+                answer,
+                usage,
+                status: ClaudeTurnStatus::TransportFailed,
+                usage_limit: None,
+            };
         let mut last_usage = None;
         for attempt in 0u8..2 {
             if let Err(err) = self.ensure_alive().await {
-                return ClaudeStreamOutcome {
-                    answer: format!("Failed to start Claude stream process: {err}"),
-                    usage: last_usage,
-                    status: ClaudeTurnStatus::TransportFailed,
-                    usage_limit: None,
-                };
+                return transport_failed(
+                    format!("Failed to start Claude stream process: {err}"),
+                    last_usage,
+                );
             }
 
             let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
@@ -1302,8 +1266,7 @@ impl ClaudeStreamSession {
             }
             // Reset the idle clock so the watchdog measures silence from the
             // moment we hand work to the process, not from the previous turn.
-            *self
-                .last_activity.lock_unpoisoned() = Instant::now();
+            *self.last_activity.lock_unpoisoned() = Instant::now();
 
             if let Err(err) = self.write_user(content_blocks.clone()).await {
                 self.kill_process().await;
@@ -1311,12 +1274,7 @@ impl ClaudeStreamSession {
                 if attempt == 0 {
                     continue;
                 }
-                return ClaudeStreamOutcome {
-                    answer: format!("Claude stream write failed: {err}"),
-                    usage: last_usage,
-                    status: ClaudeTurnStatus::TransportFailed,
-                    usage_limit: None,
-                };
+                return transport_failed(format!("Claude stream write failed: {err}"), last_usage);
             }
 
             match done_rx.await {
@@ -1337,10 +1295,6 @@ impl ClaudeStreamSession {
                     };
                 }
                 Err(_) => {
-                    // Reader dropped the sender: stdout EOF, child exit, or the
-                    // watchdog tripping on a hang. Inspect how far the turn got
-                    // to decide whether re-injecting it could double a side
-                    // effect.
                     let (output_started, tool_seen, partial_usage) = {
                         let guard = self.active.lock().await;
                         guard
@@ -1349,10 +1303,6 @@ impl ClaudeStreamSession {
                             .unwrap_or((false, false, None))
                     };
                     last_usage = merge_llm_usage(last_usage, partial_usage);
-                    // A signal exit means someone outside this wrapper killed
-                    // the process on purpose. Auto-`--resume` here resurrects
-                    // exactly what the operator tried to stop, so an external
-                    // kill ends the turn instead of triggering crash recovery.
                     let externally_terminated = self
                         .child
                         .as_mut()
@@ -1361,20 +1311,17 @@ impl ClaudeStreamSession {
                         .unwrap_or(false);
                     self.kill_process().await;
                     if externally_terminated {
-                        return ClaudeStreamOutcome {
-                            answer: "The Claude process was terminated by an external signal, so \
-                                     this turn did not finish. The session was not restarted \
-                                     automatically; send another message to restart it, or \
-                                     restart it from the Collaborators panel to resume the conversation."
+                        return transport_failed(
+                            "The Claude process was terminated by an external signal, so \
+                             this turn did not finish. The session was not restarted \
+                             automatically; send another message to restart it, or \
+                             restart it from the Collaborators panel to resume the conversation."
                                 .to_string(),
-                            usage: last_usage,
-                            status: ClaudeTurnStatus::TransportFailed,
-                            usage_limit: None,
-                        };
+                            last_usage,
+                        );
                     }
 
-                    let safe_to_reinject = !output_started && !tool_seen;
-                    if attempt == 0 && safe_to_reinject {
+                    if attempt == 0 && !output_started && !tool_seen {
                         if matches!(self.resume_id_for_spawn(), Ok(Some(_))) {
                             self.resume_requested = false;
                             if let Ok(mut guard) = self.last_session_id.lock() {
@@ -1394,22 +1341,15 @@ impl ClaudeStreamSession {
                     } else {
                         "The Claude process exited before responding.".to_string()
                     };
-                    return ClaudeStreamOutcome {
-                        answer,
-                        usage: last_usage,
-                        status: ClaudeTurnStatus::TransportFailed,
-                        usage_limit: None,
-                    };
+                    return transport_failed(answer, last_usage);
                 }
             }
         }
 
-        ClaudeStreamOutcome {
-            answer: "Claude stream turn failed after a restart attempt.".to_string(),
-            usage: last_usage,
-            status: ClaudeTurnStatus::TransportFailed,
-            usage_limit: None,
-        }
+        transport_failed(
+            "Claude stream turn failed after a restart attempt.".to_string(),
+            last_usage,
+        )
     }
 
     #[cfg(all(test, unix))]

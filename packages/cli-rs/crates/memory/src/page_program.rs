@@ -3,9 +3,8 @@
 //! and where its work is discussed.
 
 use serde::Deserialize;
-use xmatrix_cli_core::http;
-use xmatrix_cli_core::protocol::with_route;
 
+use crate::HubApi;
 use crate::page::page_route;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -40,11 +39,6 @@ pub(crate) struct PageProgramRequest {
     pub reply: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
-struct ProgramsResponse {
-    programs: Vec<PageProgram>,
-}
-
 /// A page's programs, for `page read`'s header; none when they cannot be read.
 pub(crate) async fn page_programs(
     hub_url: &str,
@@ -52,10 +46,9 @@ pub(crate) async fn page_programs(
     space: &str,
     page: &str,
 ) -> Vec<PageProgram> {
-    let url = with_route(hub_url, &format!("{}/programs", page_route(space, page)));
-    http::request_json::<ProgramsResponse>(&url, "GET", Some(token), None)
+    HubApi::new(hub_url, token)
+        .get_field::<Vec<PageProgram>>(&format!("{}/programs", page_route(space, page)), "programs")
         .await
-        .map(|response| response.programs)
         .unwrap_or_default()
 }
 

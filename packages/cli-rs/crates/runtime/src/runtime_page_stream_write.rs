@@ -376,8 +376,8 @@ async fn write_into(
             break;
         };
         let due = due.map(tokio::time::Instant::from_std);
-        let frame: Option<Vec<u8>> = tokio::select! {
-            () = tokio::time::sleep_until(due.unwrap_or_else(tokio::time::Instant::now)), if due.is_some() => None,
+        tokio::select! {
+            () = tokio::time::sleep_until(due.unwrap_or_else(tokio::time::Instant::now)), if due.is_some() => {}
             piece = pieces.recv() => {
                 wrote = tokio::time::Instant::now();
                 idle.as_mut().reset(wrote + IDLE);
@@ -394,13 +394,11 @@ async fn write_into(
                         open = Some((turn, false));
                         unanswered.insert(turn);
                         outbox.frame(write_frame(turn, false));
-                        None
                     }
                     Some(Piece::Text(text)) => {
                         if let Some((id, false)) = open {
                             outbox.text(id, &images.push(&text));
                         }
-                        None
                     }
                     Some(Piece::End { failed }) => {
                         if let Some((id, false)) = open.take() {
@@ -408,55 +406,50 @@ async fn write_into(
                             refused_images(&events, &channel_id, &page, &mut images);
                             outbox.done(id, failed);
                         }
-                        None
                     }
                     None => break,
                 }
             }
-            frame = stream.next() => {
-                match frame {
-                    Some(Ok(Message::Binary(data))) => match decode_request(&data) {
-                        Some(PageCoWriteRequest::Interrupt { turn: stopped }) => {
-                            if let Some((id, halted)) = open.as_mut()
-                                && *id == stopped
-                            {
-                                *halted = true;
-                            }
-                            outbox.stop(stopped);
+            frame = stream.next() => match frame {
+                Some(Ok(Message::Binary(data))) => match decode_request(&data) {
+                    Some(PageCoWriteRequest::Interrupt { turn: stopped }) => {
+                        if let Some((id, halted)) = open.as_mut()
+                            && *id == stopped
+                        {
+                            *halted = true;
                         }
-                        Some(PageCoWriteRequest::Limited { turn: refused, at, retry_after_ms }) => {
-                            outbox.limited(refused, at, Duration::from_millis(retry_after_ms), std::time::Instant::now());
-                        }
-                        Some(PageCoWriteRequest::Outcome { turn: answered, problems }) => {
-                            unanswered.remove(&answered);
-                            idle.as_mut().reset(tokio::time::Instant::now() + IDLE);
-                            if !problems.is_empty() {
-                                tell(&events, &channel_id, problems_prompt(&page, &problems));
-                            }
-                        }
-                        _ => {}
-                    },
-                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => {
-                        if open.is_some_and(|(_, stopped)| !stopped) || !outbox.is_empty() {
-                            tell(
-                                &events,
-                                &channel_id,
-                                format!(
-                                    "[Page write] The connection to page:{page} closed while you were writing into it; the rest of what you wrote there did not reach it. Read the page (`xmatrix page read {page}`) before writing again."
-                                ),
-                            );
-                        }
-                        break;
+                        outbox.stop(stopped);
                     }
-                    Some(Ok(_)) => {}
+                    Some(PageCoWriteRequest::Limited { turn: refused, at, retry_after_ms }) => {
+                        outbox.limited(refused, at, Duration::from_millis(retry_after_ms), std::time::Instant::now());
+                    }
+                    Some(PageCoWriteRequest::Outcome { turn: answered, problems }) => {
+                        unanswered.remove(&answered);
+                        idle.as_mut().reset(tokio::time::Instant::now() + IDLE);
+                        if !problems.is_empty() {
+                            tell(&events, &channel_id, problems_prompt(&page, &problems));
+                        }
+                    }
+                    _ => {}
+                },
+                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => {
+                    if open.is_some_and(|(_, stopped)| !stopped) || !outbox.is_empty() {
+                        tell(
+                            &events,
+                            &channel_id,
+                            format!(
+                                "[Page write] The connection to page:{page} closed while you were writing into it; the rest of what you wrote there did not reach it. Read the page (`xmatrix page read {page}`) before writing again."
+                            ),
+                        );
+                    }
+                    break;
                 }
-                None
-            }
+                Some(Ok(_)) => {}
+            },
             _ = heartbeat.tick() => {
                 if sink.send(Message::Text(PAGE_SESSION_HEARTBEAT_PING.into())).await.is_err() {
                     break;
                 }
-                None
             }
             () = &mut idle, if open.is_none() && outbox.is_empty() => {
                 let taking = !unanswered.is_empty() && wrote.elapsed() < WRITTEN_WITHIN;
@@ -466,13 +459,7 @@ async fn write_into(
                 // The page is still taking its words, or something was written
                 // meanwhile: the session stays open for it.
                 idle.as_mut().reset(tokio::time::Instant::now() + IDLE);
-                None
             }
-        };
-        if let Some(frame) = frame
-            && sink.send(Message::Binary(frame.into())).await.is_err()
-        {
-            break;
         }
     }
     close(&mut pieces);
@@ -612,7 +599,7 @@ mod tests {
 
     impl FakePageHub {
         async fn start() -> Self {
-            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            use xmatrix_test_support::http;
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let url = format!("http://{}", listener.local_addr().unwrap());
             let (received_tx, received) = mpsc::unbounded_channel();
@@ -629,8 +616,10 @@ mod tests {
                             break r;
                         }
                     };
-                    let text = String::from_utf8_lossy(&head[..read]).to_string();
-                    if text.to_ascii_lowercase().contains("upgrade: websocket") {
+                    if String::from_utf8_lossy(&head[..read])
+                        .to_ascii_lowercase()
+                        .contains("upgrade: websocket")
+                    {
                         let cb = |req: &tokio_tungstenite::tungstenite::handshake::server::Request,
                                   mut resp: tokio_tungstenite::tungstenite::handshake::server::Response| {
                             if let Some(p) = req.headers().get("sec-websocket-protocol") {
@@ -652,32 +641,18 @@ mod tests {
                             }
                         }
                     }
-                    let end = text.find("\r\n\r\n").unwrap() + 4;
-                    let len = text[..end]
-                        .lines()
-                        .find_map(|l| {
-                            l.to_ascii_lowercase()
-                                .strip_prefix("content-length:")
-                                .map(|v| v.trim().parse::<usize>().unwrap())
-                        })
-                        .unwrap_or(0);
-                    let mut req = vec![0u8; end + len];
-                    stream.read_exact(&mut req).await.unwrap();
-                    let path = text
-                        .split_whitespace()
-                        .nth(1)
-                        .unwrap_or_default()
-                        .to_string();
+                    let req = http::read_async_request(&mut stream).await;
+                    let (head, body) = req.split_once("\r\n\r\n").unwrap_or((&req, ""));
+                    let path = head.split_whitespace().nth(1).unwrap_or_default();
                     let reply = if path.ends_with("/page-space") {
                         json!({ "spaceId": "space-1" })
                     } else {
                         if let Some(tx) = ticket_tx.take() {
-                            let _ = tx.send(serde_json::from_slice(&req[end..]).unwrap());
+                            let _ = tx.send(serde_json::from_str(body).unwrap());
                         }
                         json!({ "protocol": "xmatrix-page-ticket.test", "socketPath": format!("/ws/pages/space-1/{PAGE}") })
-                    }
-                    .to_string();
-                    stream.write_all(format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}", reply.len()).as_bytes()).await.unwrap();
+                    };
+                    http::write_async_json(&mut stream, "200 OK", &reply.to_string()).await;
                 }
             });
             Self {

@@ -198,24 +198,26 @@ fn format_incoming_channel_message_delivered_at(
         if !rendered_body.is_empty() {
             rendered_body.push_str("\n\n");
         }
-        let title = if title.is_empty() { href.clone() } else { title };
+        let title = if title.is_empty() {
+            href.clone()
+        } else {
+            title
+        };
         rendered_body.push_str(&format!(
             "Viewing in Chrome: {title} <{href}> (`xmatrix browse` reads this page from their browser)"
         ));
     }
 
     let mut message_context = String::new();
-    if let Some(message_id) = message_id {
-        message_context.push_str(&format!(" messageId={message_id}"));
-    }
-    if let Some(reply_to_message_id) = reply_to_message_id {
-        message_context.push_str(&format!(" replyToMessageId={reply_to_message_id}"));
-    }
-    if let Some(after_message_id) = after_message_id {
-        message_context.push_str(&format!(" afterMessageId={after_message_id}"));
-    }
-    if let Some(parent_message_id) = parent_message_id {
-        message_context.push_str(&format!(" parentMessageId={parent_message_id}"));
+    for (label, value) in [
+        ("messageId", message_id),
+        ("replyToMessageId", reply_to_message_id),
+        ("afterMessageId", after_message_id),
+        ("parentMessageId", parent_message_id),
+    ] {
+        if let Some(value) = value {
+            message_context.push_str(&format!(" {label}={value}"));
+        }
     }
     let delivery_context = delivered_at
         .map(|value| format!(" deliveredAt={value}"))
@@ -403,7 +405,9 @@ const REPO_CHECKOUT_PROGRESS_INTERVAL: Duration = Duration::from_secs(15);
 /// `xmatrix repo checkout`: the daemon that started this Run checks out its
 /// worktree; the path goes to stdout alone so `cd "$(…)"` works.
 async fn cmd_repo_checkout(repository: &str) -> error::Result<()> {
-    let DaemonRunRequestScope { url, capability, .. } = own_daemon_run_request_scope().map_err(|_| {
+    let DaemonRunRequestScope {
+        url, capability, ..
+    } = own_daemon_run_request_scope().map_err(|_| {
         CliError::Launch(
             "xmatrix repo checkout runs inside an Agent Run started by an xMatrix daemon".into(),
         )
@@ -587,36 +591,6 @@ fn recovered_run_env_from_persisted_run(
             env.insert(key.to_string(), value.to_string());
         }
     };
-    insert_non_empty(
-        "XMATRIX_RUN_STATUS_FILE",
-        run.status_file_path
-            .as_deref()
-            .and_then(|path| path.to_str()),
-    );
-    insert_non_empty(
-        "XMATRIX_RUN_STDOUT_LOG",
-        run.stdout_log_path.as_deref().and_then(|path| path.to_str()),
-    );
-    insert_non_empty(
-        "XMATRIX_RUN_STDERR_LOG",
-        run.stderr_log_path.as_deref().and_then(|path| path.to_str()),
-    );
-    insert_non_empty("XMATRIX_RUN_ID", run.run_id.as_deref());
-    insert_non_empty("XMATRIX_EXECUTION_KEY", run.execution_key.as_deref());
-    insert_non_empty("XMATRIX_AGENT_INSTANCE_ID", run.instance_id.as_deref());
-    insert_non_empty("XMATRIX_AGENT_ID", run.agent_id.as_deref());
-    insert_non_empty("XMATRIX_AGENT_IDENTITY_ID_OVERRIDE", run.agent_id.as_deref());
-    insert_non_empty("XMATRIX_AGENT_NAME", run.agent_name.as_deref());
-    insert_non_empty("XMATRIX_AGENT_NAME_OVERRIDE", run.agent_name.as_deref());
-    insert_non_empty("XMATRIX_AGENT_PRESET_ID", run.agent_preset_id.as_deref());
-    insert_non_empty("XMATRIX_RESUME_SESSION_KEY", run.resume_session_key.as_deref());
-    insert_non_empty(DAEMON_AUTH_CAPABILITY_ENV, run.auth_capability.as_deref());
-    insert_non_empty(
-        DAEMON_REQUEST_CAPABILITY_ENV,
-        run.request_capability.as_deref(),
-    );
-    insert_non_empty(DAEMON_AUTH_URL_ENV, auth_url);
-    insert_non_empty(DAEMON_REQUEST_URL_ENV, request_url);
     let cwd = run.cwd.as_deref().and_then(|path| path.to_str());
     let workspace_cwd = run
         .request_context
@@ -625,27 +599,58 @@ fn recovered_run_env_from_persisted_run(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .or(cwd);
-    if let Some(context) = run.request_context.as_ref() {
-        insert_non_empty("XMATRIX_AUTO_JOIN_CHANNEL_ID", Some(&context.channel_id));
+    for (key, value) in [
+        (
+            "XMATRIX_RUN_STATUS_FILE",
+            run.status_file_path.as_deref().and_then(|p| p.to_str()),
+        ),
+        (
+            "XMATRIX_RUN_STDOUT_LOG",
+            run.stdout_log_path.as_deref().and_then(|p| p.to_str()),
+        ),
+        (
+            "XMATRIX_RUN_STDERR_LOG",
+            run.stderr_log_path.as_deref().and_then(|p| p.to_str()),
+        ),
+        ("XMATRIX_RUN_ID", run.run_id.as_deref()),
+        ("XMATRIX_EXECUTION_KEY", run.execution_key.as_deref()),
+        ("XMATRIX_AGENT_INSTANCE_ID", run.instance_id.as_deref()),
+        ("XMATRIX_AGENT_ID", run.agent_id.as_deref()),
+        (
+            "XMATRIX_AGENT_IDENTITY_ID_OVERRIDE",
+            run.agent_id.as_deref(),
+        ),
+        ("XMATRIX_AGENT_NAME", run.agent_name.as_deref()),
+        ("XMATRIX_AGENT_NAME_OVERRIDE", run.agent_name.as_deref()),
+        ("XMATRIX_AGENT_PRESET_ID", run.agent_preset_id.as_deref()),
+        (
+            "XMATRIX_RESUME_SESSION_KEY",
+            run.resume_session_key.as_deref(),
+        ),
+        (DAEMON_AUTH_CAPABILITY_ENV, run.auth_capability.as_deref()),
+        (
+            DAEMON_REQUEST_CAPABILITY_ENV,
+            run.request_capability.as_deref(),
+        ),
+        (DAEMON_AUTH_URL_ENV, auth_url),
+        (DAEMON_REQUEST_URL_ENV, request_url),
+        (
+            "XMATRIX_AUTO_JOIN_CHANNEL_ID",
+            run.request_context.as_ref().map(|c| c.channel_id.as_str()),
+        ),
+        ("XMATRIX_WORKSPACE_CWD", workspace_cwd),
+        ("XMATRIX_SPAWN_CWD", cwd),
+    ] {
+        insert_non_empty(key, value);
     }
-    insert_non_empty("XMATRIX_WORKSPACE_CWD", workspace_cwd);
-    insert_non_empty("XMATRIX_SPAWN_CWD", cwd);
     if let Some(registration) =
         registration_json.and_then(|raw| serde_json::from_str::<Value>(raw).ok())
     {
-        if let Some(owner_user_id) = registration
-            .get("ownerUserId")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-        {
-            insert_non_empty("XMATRIX_OWNER_USER_ID", Some(&owner_user_id));
-        }
-        if let Some(machine_id) = registration
-            .get("machineId")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-        {
-            insert_non_empty("XMATRIX_WORKSPACE_MACHINE_ID", Some(&machine_id));
+        for (env_key, json_key) in [
+            ("XMATRIX_OWNER_USER_ID", "ownerUserId"),
+            ("XMATRIX_WORKSPACE_MACHINE_ID", "machineId"),
+        ] {
+            insert_non_empty(env_key, registration.get(json_key).and_then(Value::as_str));
         }
     }
     env
@@ -682,8 +687,7 @@ fn recover_standby_handoff_run_env_if_needed() {
         request_url.as_deref(),
         registration_json.as_deref(),
     );
-    if recovered.contains_key("XMATRIX_RUN_ID")
-        && recovered.contains_key("XMATRIX_RUN_STATUS_FILE")
+    if recovered.contains_key("XMATRIX_RUN_ID") && recovered.contains_key("XMATRIX_RUN_STATUS_FILE")
     {
         let _ = xmatrix_cli_core::run_env::install(recovered);
     }

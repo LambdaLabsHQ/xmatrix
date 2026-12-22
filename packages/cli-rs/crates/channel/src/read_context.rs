@@ -1,24 +1,17 @@
 use super::*;
+use crate::hub::{ChannelsEnvelope, Hub, channel_path, with_query};
 use xmatrix_cli_core::channel_read_context::{OpenedChannelThread, render_channel_read_context};
 
 /// What one read of a Channel knows before its first transcript line.
 pub struct ChannelReadContext {
-    /// The rendered `## Channel context (read-only)` block.
     pub text: String,
-    /// The same threads the block lists, kept structured so each transcript
-    /// line can carry its own thread state instead of relying on the reader
-    /// to cross-reference the block.
     pub threads: Vec<OpenedChannelThread>,
 }
 
-/// The catalog read narrowed to one Channel and its direct children. An older
-/// Hub ignores the parameter and answers with the complete catalog, which
-/// `render_context` filters to the same result.
 pub(crate) fn channel_family_route(channel_id: &str) -> String {
-    format!(
-        "{}?familyOfChannelId={}",
+    with_query(
         HubRoutes::CHANNELS,
-        urlencoding::encode(channel_id)
+        &[("familyOfChannelId", Some(channel_id))],
     )
 }
 
@@ -28,17 +21,9 @@ pub async fn load_channel_read_context(
     token: &str,
     channel_id: &str,
 ) -> error::Result<ChannelReadContext> {
-    #[derive(Deserialize)]
-    struct Response {
-        channels: Vec<protocol::SerializedChannel>,
-    }
-    let response: Response = http::request_json(
-        &with_route(hub_url, &channel_family_route(channel_id)),
-        "GET",
-        Some(token),
-        None,
-    )
-    .await?;
+    let response: ChannelsEnvelope = Hub::new(hub_url, token)
+        .get(&channel_family_route(channel_id))
+        .await?;
     render_context(&response.channels, channel_id)
 }
 
@@ -52,26 +37,24 @@ fn render_context(
         .ok_or_else(|| {
             CliError::Launch("Channel context is not in the authorized directory".into())
         })?;
-    let mut threads = channels
+    let mut threads: Vec<_> = channels
         .iter()
         .filter_map(|child| {
-            let metadata = child.metadata.as_ref()?;
-            if metadata.get("kind")?.as_str()? != "thread"
-                || metadata.get("threadRootChannelId")?.as_str()? != channel_id
-            {
-                return None;
-            }
-            let root_message_id = metadata.get("threadRootMessageId")?.as_str()?;
-            if root_message_id.is_empty() {
-                return None;
-            }
+            let meta = child.metadata.as_ref()?;
+            (meta.get("kind")?.as_str()? == "thread"
+                && meta.get("threadRootChannelId")?.as_str()? == channel_id)
+                .then_some(())?;
+            let root = meta
+                .get("threadRootMessageId")?
+                .as_str()
+                .filter(|s| !s.is_empty())?;
             Some(OpenedChannelThread {
                 channel_id: child.id.clone(),
-                root_message_id: root_message_id.into(),
+                root_message_id: root.into(),
                 name: child.name.clone(),
             })
         })
-        .collect::<Vec<_>>();
+        .collect();
     threads.sort_by(|a, b| {
         a.root_message_id
             .cmp(&b.root_message_id)
@@ -85,31 +68,18 @@ fn render_context(
     Ok(ChannelReadContext { text, threads })
 }
 
-/// What a newly launched Run reads before its first turn, rendered by the Hub
-/// (`GET /api/channels/:id/launch-context`) so its wording, budget and order
-/// change with a Hub deploy.
+/// What a newly launched Run reads before its first turn (`GET /api/channels/:id/launch-context`).
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LaunchContext {
-    /// Context and transcript for the first prompt; absent when there is
-    /// nothing in front of the message the Run was started for.
     pub text: Option<String>,
-    /// The newest sequence the text covers.
     pub through_sequence: Option<u64>,
-    /// Monotonic Channel content revision at the launch snapshot read.
     pub content_revision: Option<u64>,
-    /// Exact RFC-3339 millisecond timestamp when the launch snapshot was read.
     pub snapshot_at: Option<String>,
-    /// Oldest sequence covered by `edited_versions` in this snapshot window.
     pub snapshot_from_sequence: Option<u64>,
-    /// `messageId -> entityVersion` for messages in `[snapshot_from_sequence, through_sequence]`
-    /// whose version exceeded 1 at launch snapshot time.
     pub edited_versions: Option<std::collections::BTreeMap<String, u64>>,
-    /// The message the Run was started for, as that read returned it.
     pub started_for: Option<protocol::ChannelMessage>,
-    /// The first message's ordinary input, prepared by the Hub.
     pub started_for_prompt: Option<String>,
-    /// The latest co-writing instruction the read stepped past.
     pub co_write: Option<protocol::ChannelPageCoWrite>,
 }
 
@@ -119,15 +89,11 @@ pub async fn load_launch_context(
     channel_id: &str,
     started_for: Option<&str>,
 ) -> error::Result<LaunchContext> {
-    let mut route = format!(
-        "/api/channels/{}/launch-context",
-        urlencoding::encode(channel_id)
+    let route = with_query(
+        &channel_path(channel_id, "/launch-context"),
+        &[("startedFor", started_for)],
     );
-    if let Some(message_id) = started_for {
-        route.push_str("?startedFor=");
-        route.push_str(&urlencoding::encode(message_id));
-    }
-    http::request_json(&with_route(hub_url, &route), "GET", Some(token), None).await
+    Hub::new(hub_url, token).get(&route).await
 }
 
 #[cfg(test)]
@@ -162,20 +128,39 @@ mod tests {
             (None, None, ""),
             (None, Some("   "), ""),
             (Some("space 1"), None, "?spaceId=space%201"),
-            (Some("s"), Some(" CI  颜色 "), "?spaceId=s&find=CI%20%E9%A2%9C%E8%89%B2"),
+            (
+                Some("s"),
+                Some(" CI  颜色 "),
+                "?spaceId=s&find=CI%20%E9%A2%9C%E8%89%B2",
+            ),
         ] {
-            assert_eq!(crate::channels_route(space, find), format!("{base}{suffix}"));
+            assert_eq!(
+                crate::channels_route(space, find),
+                format!("{base}{suffix}")
+            );
         }
-        assert_eq!(channel_family_route("c/1 2"), format!("{base}?familyOfChannelId=c%2F1%202"));
+        assert_eq!(
+            channel_family_route("c/1 2"),
+            format!("{base}?familyOfChannelId=c%2F1%202")
+        );
 
         let channels = vec![
             channel("parent", Value::Null),
-            channel("opened", json!({"kind": "thread", "threadRootChannelId": "parent", "threadRootMessageId": "root-message"})),
+            channel(
+                "opened",
+                json!({"kind": "thread", "threadRootChannelId": "parent", "threadRootMessageId": "root-message"}),
+            ),
             channel("ordinary", json!({})),
-            channel("wrong-root", json!({"kind": "thread", "threadRootChannelId": "other", "threadRootMessageId": "secret"})),
+            channel(
+                "wrong-root",
+                json!({"kind": "thread", "threadRootChannelId": "other", "threadRootMessageId": "secret"}),
+            ),
         ];
         let ctx = render_context(&channels, "parent").unwrap();
-        assert_eq!((ctx.threads.len(), ctx.threads[0].channel_id.as_str()), (1, "opened"));
+        assert_eq!(
+            (ctx.threads.len(), ctx.threads[0].channel_id.as_str()),
+            (1, "opened")
+        );
         for n in [
             "Implementation is already in the thread.",
             "\"channelId\":\"opened\"",

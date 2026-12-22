@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
-use crate::daemon_auth::{load_broker_state, normalize_loopback_broker_url};
+use crate::daemon_auth::load_broker_state;
 use crate::error::{CliError, Result};
 
 tokio::task_local! {
@@ -236,10 +236,7 @@ pub fn scoped_or_env_capability() -> Option<String> {
     {
         return Some(capability);
     }
-    crate::run_env::var(GIT_CREDENTIAL_CAPABILITY_ENV)
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
+    crate::config::non_empty_env(GIT_CREDENTIAL_CAPABILITY_ENV)
 }
 
 /// The operations Git invokes a helper with.
@@ -279,11 +276,7 @@ struct RepositoryTokenResponse {
 /// this repository. Git then falls back to its own credential machinery, which
 /// is the same behaviour as having no helper installed.
 pub async fn request_repository_token(repository: &str) -> Result<Option<String>> {
-    let Some(capability) = crate::run_env::var(GIT_CREDENTIAL_CAPABILITY_ENV)
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-    else {
+    let Some(capability) = crate::config::non_empty_env(GIT_CREDENTIAL_CAPABILITY_ENV) else {
         return Ok(None);
     };
     let Some(url) = broker_url_for_git_credentials().await? else {
@@ -292,14 +285,9 @@ pub async fn request_repository_token(repository: &str) -> Result<Option<String>
     request_repository_token_from(&url, &capability, repository).await
 }
 
-/// The broker address may come from this run's environment, the same way the
-/// existing auth broker is handed to agents. The machine-wide state file is the
-/// fallback for callers inside the daemon itself.
 async fn broker_url_for_git_credentials() -> Result<Option<String>> {
-    if let Ok(url) = crate::run_env::var(DAEMON_AUTH_URL_ENV)
-        && !url.trim().is_empty()
-    {
-        return Ok(Some(url.trim().to_string()));
+    if let Some(url) = crate::config::non_empty_env(DAEMON_AUTH_URL_ENV) {
+        return Ok(Some(url));
     }
     Ok(load_broker_state().await?.map(|state| state.url))
 }
@@ -309,52 +297,32 @@ async fn request_repository_token_from(
     capability: &str,
     repository: &str,
 ) -> Result<Option<String>> {
-    if capability.len() > 256
-        || !capability
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-    {
+    if !crate::daemon_control::valid_capability_token(capability, 1) {
         return Err(CliError::Auth(
             "Invalid local daemon git credential capability".into(),
         ));
     }
-    let Some(url) = normalize_loopback_broker_url(broker_url) else {
-        return Err(CliError::Auth(
-            "Invalid local daemon auth broker URL".into(),
-        ));
-    };
-    let address = url
-        .strip_prefix("http://")
-        .ok_or_else(|| CliError::Auth("Invalid local daemon auth broker URL".into()))?;
-
     let body = serde_json::json!({ "repository": repository }).to_string();
-    let request = format!(
-        "POST {GIT_CREDENTIAL_PATH} HTTP/1.1\r\nhost: {address}\r\n{GIT_CREDENTIAL_CAPABILITY_HEADER}: {capability}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-        body.len()
-    );
-    let Some(response) = crate::daemon_control::send_loopback_http(
-        address,
-        request.as_bytes(),
-        b"",
+    let Some((status, payload)) = crate::daemon_control::send_loopback_json_request(
+        broker_url,
+        GIT_CREDENTIAL_CAPABILITY_HEADER,
+        capability,
+        "POST",
+        GIT_CREDENTIAL_PATH,
+        body.as_bytes(),
         Duration::from_secs(10),
         None,
+        "Invalid local daemon auth broker URL",
+        "Malformed local daemon credential response",
     )
-    .await
+    .await?
     else {
         return Ok(None);
     };
-
-    let response = String::from_utf8_lossy(&response);
-    let status = crate::daemon_control::http_response_status(&response)
-        .ok_or_else(|| CliError::Auth("Malformed local daemon credential response".into()))?;
     if !(200..300).contains(&status) {
         return Ok(None);
     }
-    let payload = response
-        .split_once("\r\n\r\n")
-        .map(|(_, body)| body)
-        .ok_or_else(|| CliError::Auth("Malformed local daemon credential response".into()))?;
-    let payload: RepositoryTokenResponse = serde_json::from_str(payload)?;
+    let payload: RepositoryTokenResponse = serde_json::from_slice(&payload)?;
     Ok(payload
         .token
         .map(|token| token.trim().to_string())

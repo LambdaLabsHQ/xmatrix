@@ -1,4 +1,3 @@
-use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 use crate::error::{CliError, Result};
@@ -38,34 +37,30 @@ pub fn normalized_management_workspace_key(value: &str) -> Option<&str> {
 const MACHINE_ID_PREFIX: &str = "machine:";
 pub const SESSION_MAX_AGE_SECS: u64 = 7 * 24 * 60 * 60;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CliSession {
-    pub token: String,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub refresh_token: Option<String>,
-    pub user: AuthUser,
-    pub hub_url: String,
-    pub relay_url: String,
-    pub updated_at: String,
-    pub expires_at: String,
-}
+wire_struct! {
+    pub struct CliSession {
+        pub token: String,
+        pub refresh_token?: String,
+        pub user: AuthUser,
+        pub hub_url: String,
+        pub relay_url: String,
+        pub updated_at: String,
+        pub expires_at: String,
+    }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct MachineFingerprint {
-    pub source: String,
-    pub value: String,
-}
+    #[derive(PartialEq, Eq)]
+    pub struct MachineFingerprint {
+        pub source: String,
+        pub value: String,
+    }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct PreviousMachineId {
-    pub machine_id: String,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub machine_fingerprint: Option<MachineFingerprint>,
-    pub rotated_at: String,
-    pub reason: String,
+    #[derive(PartialEq, Eq)]
+    pub struct PreviousMachineId {
+        pub machine_id: String,
+        pub machine_fingerprint?: MachineFingerprint,
+        pub rotated_at: String,
+        pub reason: String,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,51 +73,24 @@ pub struct MachineIdentity {
     pub parent_machine_id: Option<String>,
 }
 
-#[derive(Debug, Default, Clone, Serialize, Deserialize)]
-pub struct CliConfig {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub session: Option<CliSession>,
-    #[serde(rename = "machineId", skip_serializing_if = "Option::is_none")]
-    pub machine_id: Option<String>,
-    #[serde(
-        rename = "machineFingerprint",
-        skip_serializing_if = "Option::is_none",
-        default
-    )]
-    pub machine_fingerprint: Option<MachineFingerprint>,
-    #[serde(
-        rename = "previousMachineIds",
-        skip_serializing_if = "Vec::is_empty",
-        default
-    )]
-    pub previous_machine_ids: Vec<PreviousMachineId>,
-    /// Last-resort host identity for a host that exposes none.
-    #[serde(
-        rename = "machineSeed",
-        skip_serializing_if = "Option::is_none",
-        default
-    )]
-    pub machine_seed: Option<String>,
-    /// Whether the local CLI/daemon may read provider credential stores to probe remaining quota.
-    #[serde(
-        rename = "quotaProbes",
-        skip_serializing_if = "Option::is_none",
-        default
-    )]
-    pub quota_probes: Option<bool>,
-    /// Per-harness grants to read a harness's local sign-in to show its quota,
-    /// for harnesses with no official quota interface (off by default; see
-    /// `quota_access`). Never sent anywhere: the Hub sees only granted or not.
-    #[serde(
-        rename = "quotaAccess",
-        skip_serializing_if = "std::collections::BTreeMap::is_empty",
-        default
-    )]
-    pub quota_access: std::collections::BTreeMap<String, xmatrix_harness::quota::SignInReadGrant>,
-    /// This machine's explicit choice about CLI network diagnostics; unset defers to the
-    /// account's choice and defaults (`telemetry_consent`).
-    #[serde(rename = "telemetry", skip_serializing_if = "Option::is_none", default)]
-    pub telemetry: Option<bool>,
+wire_struct! {
+    #[derive(Default)]
+    pub struct CliConfig {
+        pub session?: CliSession,
+        pub machine_id?: String,
+        pub machine_fingerprint?: MachineFingerprint,
+        pub previous_machine_ids?[]: PreviousMachineId,
+        /// Last-resort host identity for a host that exposes none.
+        pub machine_seed?: String,
+        /// Whether the local CLI/daemon may read provider credential stores to probe remaining quota.
+        pub quota_probes?: bool,
+        /// Per-harness grants to read a harness's local sign-in to show its quota.
+        #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty", default)]
+        pub quota_access: std::collections::BTreeMap<String, xmatrix_harness::quota::SignInReadGrant>,
+        /// This machine's explicit choice about CLI network diagnostics; unset defers to the
+        /// account's choice and defaults (`telemetry_consent`).
+        pub telemetry?: bool,
+    }
 }
 
 pub const QUOTA_PROBES_DISABLE_ENV: &str = "XMATRIX_DISABLE_QUOTA_PROBES";
@@ -178,11 +146,8 @@ pub fn config_dir() -> PathBuf {
     if let Ok(dir) = TASK_CONFIG_DIR_OVERRIDE.try_with(Clone::clone) {
         return dir;
     }
-    if let Ok(dir) = crate::run_env::var("XMATRIX_CONFIG_DIR") {
-        let trimmed = dir.trim();
-        if !trimmed.is_empty() {
-            return PathBuf::from(trimmed);
-        }
+    if let Some(dir) = non_empty_env("XMATRIX_CONFIG_DIR") {
+        return PathBuf::from(dir);
     }
     dirs::home_dir()
         .unwrap_or_else(|| PathBuf::from("."))
@@ -312,10 +277,7 @@ where
 
 /// The configured location for local Run logs and registry sidecars.
 pub fn daemon_run_log_dir() -> PathBuf {
-    crate::run_env::var("XMATRIX_RUN_LOG_DIR")
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
+    non_empty_env("XMATRIX_RUN_LOG_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| config_dir().join("runs"))
 }
@@ -447,12 +409,24 @@ fn open_private_file_with(
 
 /// Opens `path` for appending with owner-only (`0600` on Unix) permissions.
 pub fn open_private_append_file(path: &Path) -> std::io::Result<std::fs::File> {
-    open_private_file_with(path, |o| { o.create(true).append(true); }, false)
+    open_private_file_with(
+        path,
+        |o| {
+            o.create(true).append(true);
+        },
+        false,
+    )
 }
 
 /// Opens or truncates `path` for writing with owner-only (`0600` on Unix) permissions.
 pub fn create_private_file(path: &Path) -> std::io::Result<std::fs::File> {
-    open_private_file_with(path, |o| { o.create(true).truncate(true).write(true); }, true)
+    open_private_file_with(
+        path,
+        |o| {
+            o.create(true).truncate(true).write(true);
+        },
+        true,
+    )
 }
 
 /// Writes `bytes` to `path` with owner-only (`0600` on Unix) permissions.
@@ -501,11 +475,8 @@ pub fn write_private_file_atomically(path: &Path, bytes: &[u8]) -> std::io::Resu
 /// `--resume <id>` against the transcript directory for the *current* working
 /// directory, so this is how we verify a resume session belongs to a given cwd.
 pub fn claude_projects_dir() -> Option<PathBuf> {
-    if let Ok(dir) = crate::run_env::var("CLAUDE_CONFIG_DIR") {
-        let trimmed = dir.trim();
-        if !trimmed.is_empty() {
-            return Some(PathBuf::from(trimmed).join("projects"));
-        }
+    if let Some(dir) = non_empty_env("CLAUDE_CONFIG_DIR") {
+        return Some(PathBuf::from(dir).join("projects"));
     }
     dirs::home_dir().map(|home| home.join(".claude").join("projects"))
 }
@@ -600,8 +571,8 @@ pub async fn save_session(
         user,
         hub_url: hub,
         relay_url: relay,
-        updated_at: chrono_now(),
-        expires_at: expires_at.unwrap_or_else(default_session_expires_at),
+        updated_at: unix_now_secs().to_string(),
+        expires_at: expires_at.unwrap_or_else(renewed_session_expires_at),
     };
 
     let dir = config_dir();
@@ -678,24 +649,11 @@ pub async fn clear_all_sessions_in_state_root(state_root: &Path) -> Result<()> {
     Ok(())
 }
 
-fn non_empty_run_env(key: &str) -> Option<String> {
-    crate::run_env::var(key)
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-}
-
-/// The owner user id of the active daemon-started Agent Run, if any.
-///
-/// Daemon-started Runs (and commands they spawn, including claimed standby
-/// slots) must identify this Machine for the Run's own owner rather than the
-/// human account currently saved in `session.json`, which may have switched
-/// accounts or signed out while this Run's daemon remained active.
 pub fn active_run_owner_user_id() -> Option<String> {
-    if let Some(owner_user_id) = non_empty_run_env("XMATRIX_OWNER_USER_ID") {
+    if let Some(owner_user_id) = non_empty_env("XMATRIX_OWNER_USER_ID") {
         return Some(owner_user_id);
     }
-    let raw = non_empty_run_env("XMATRIX_AGENT_REGISTRATION")?;
+    let raw = non_empty_env("XMATRIX_AGENT_REGISTRATION")?;
     serde_json::from_str::<serde_json::Value>(&raw)
         .ok()?
         .get("ownerUserId")
@@ -717,7 +675,7 @@ pub async fn get_or_create_machine_identity(hub_url: &str) -> Result<MachineIden
     if let Some(owner_user_id) = active_run_owner_user_id() {
         return machine_identity_for_owner(&owner_user_id).await;
     }
-    if non_empty_run_env("XMATRIX_RUN_ID").is_some() {
+    if non_empty_env("XMATRIX_RUN_ID").is_some() {
         return Err(CliError::Auth(
             "Agent execution context: XMATRIX_OWNER_USER_ID is required to identify this Machine; refusing Owner session fallback"
                 .into(),
@@ -992,20 +950,16 @@ fn wsl_distro_name() -> Option<String> {
     }
     // A service started without WSL's environment still resolves its
     // distribution through `wslpath`, so both paths name the same Machine.
-    crate::run_env::var("WSL_DISTRO_NAME")
-        .ok()
-        .map(|name| name.trim().to_string())
-        .filter(|name| !name.is_empty())
-        .or_else(|| {
-            let output = std::process::Command::new("wslpath")
-                .args(["-w", "/"])
-                .output()
-                .ok()?;
-            output
-                .status
-                .success()
-                .then(|| wsl_distro_from_unc(&String::from_utf8_lossy(&output.stdout)))?
-        })
+    non_empty_env("WSL_DISTRO_NAME").or_else(|| {
+        let output = std::process::Command::new("wslpath")
+            .args(["-w", "/"])
+            .output()
+            .ok()?;
+        output
+            .status
+            .success()
+            .then(|| wsl_distro_from_unc(&String::from_utf8_lossy(&output.stdout)))?
+    })
 }
 
 /// `\\wsl.localhost\Ubuntu\` or `\\wsl$\Ubuntu\` → `Ubuntu`.
@@ -1044,20 +998,9 @@ fn stable_fingerprint_value(source: &str, raw_value: &str) -> String {
     format!("{source}:{}", sha256_hex(input.as_bytes()))
 }
 
-fn chrono_now() -> String {
-    use std::time::SystemTime;
-    let now = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    // Simple ISO-ish timestamp without chrono dependency
-    format!("{now}")
-}
-
 pub fn unix_now_secs() -> u64 {
-    use std::time::SystemTime;
-    SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
 }
@@ -1068,16 +1011,16 @@ pub(crate) fn renewed_session_expires_at() -> String {
         .to_string()
 }
 
-fn default_session_expires_at() -> String {
-    renewed_session_expires_at()
+fn parse_json_bom<T: serde::de::DeserializeOwned>(raw: &str) -> serde_json::Result<T> {
+    serde_json::from_str(raw.trim_start_matches('\u{feff}'))
 }
 
 fn parse_config(raw: &str) -> serde_json::Result<CliConfig> {
-    serde_json::from_str(raw.trim_start_matches('\u{feff}'))
+    parse_json_bom(raw)
 }
 
 fn parse_session(raw: &str) -> serde_json::Result<CliSession> {
-    serde_json::from_str(raw.trim_start_matches('\u{feff}'))
+    parse_json_bom(raw)
 }
 
 #[cfg(test)]

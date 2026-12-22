@@ -1,6 +1,7 @@
 //! Machine Daemon reconnect loop against a scripted Hub on paused time.
 use std::collections::VecDeque;
 use std::pin::Pin;
+use std::sync::Mutex;
 use std::sync::atomic::AtomicUsize;
 use std::task::{Context, Poll};
 

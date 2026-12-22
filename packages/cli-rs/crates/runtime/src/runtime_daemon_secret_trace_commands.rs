@@ -81,27 +81,17 @@ impl TerminationSignals {
     async fn recv(&mut self) {
         #[cfg(unix)]
         {
-            let terminate_stream = self.terminate.as_mut();
-            let hangup_stream = self.hangup.as_mut();
-            let terminate = async {
-                match terminate_stream {
+            async fn recv_opt(stream: Option<&mut tokio::signal::unix::Signal>) {
+                match stream {
                     Some(stream) => {
                         stream.recv().await;
                     }
                     None => std::future::pending::<()>().await,
                 }
-            };
-            let hangup = async {
-                match hangup_stream {
-                    Some(stream) => {
-                        stream.recv().await;
-                    }
-                    None => std::future::pending::<()>().await,
-                }
-            };
+            }
             tokio::select! {
-                _ = terminate => {}
-                _ = hangup => {}
+                _ = recv_opt(self.terminate.as_mut()) => {}
+                _ = recv_opt(self.hangup.as_mut()) => {}
             }
         }
         #[cfg(not(unix))]
@@ -237,20 +227,12 @@ struct RunSecretValue {
     readable: Option<bool>,
 }
 
-/// `<alias>` or `<alias>=<ENV_NAME>`.
 fn parse_secret_exec_mapping(value: &str) -> error::Result<(String, Option<String>)> {
     let (secret_ref, env_name) = match value.split_once('=') {
         Some((secret_ref, env_name)) => (secret_ref, Some(env_name.to_string())),
         None => (value, None),
     };
-    if !valid_secret_ref(secret_ref) {
-        return Err(CliError::Launch(format!(
-            "invalid secret alias '{secret_ref}'"
-        )));
-    }
-    if let Some(env_name) = env_name.as_deref() {
-        validate_secret_catalog_args(secret_ref, Some(env_name))?;
-    }
+    validate_secret_catalog_args(secret_ref, env_name.as_deref())?;
     Ok((secret_ref.to_string(), env_name))
 }
 
@@ -337,7 +319,7 @@ async fn cmd_secret_exec(
     }
     let status = child
         .status()
-        .map_err(|error| CliError::Launch(format!("failed to run {program}: {error}")))?;
+        .map_err(|error| launch_err!("failed to run {program}: {error}"))?;
     std::process::exit(status.code().unwrap_or(1));
 }
 
@@ -420,11 +402,7 @@ async fn cmd_secret_delete(
     space: &str,
     secret_ref: String,
 ) -> error::Result<()> {
-    if !valid_secret_ref(&secret_ref) {
-        return Err(CliError::Launch(format!(
-            "invalid secret alias '{secret_ref}'"
-        )));
-    }
+    validate_secret_catalog_args(&secret_ref, None)?;
     let route = protocol::space_secret_route(space, &secret_ref);
     let response: SpaceSecretDeleteResponse =
         http::request_json(&with_route(hub_url, &route), "DELETE", Some(token), None).await?;
@@ -445,28 +423,25 @@ fn read_secret_set_value(
     }
     let mut raw = String::new();
     std::io::stdin().read_to_string(&mut raw)?;
-    Ok(Some(strip_single_trailing_newline(&raw).to_string()))
-}
-
-fn strip_single_trailing_newline(value: &str) -> &str {
-    value
-        .strip_suffix("\r\n")
-        .or_else(|| value.strip_suffix('\n'))
-        .unwrap_or(value)
+    Ok(Some(
+        raw.strip_suffix("\r\n")
+            .or_else(|| raw.strip_suffix('\n'))
+            .unwrap_or(&raw)
+            .to_string(),
+    ))
 }
 
 fn validate_secret_catalog_args(secret_ref: &str, env_name: Option<&str>) -> error::Result<()> {
     if !valid_secret_ref(secret_ref) {
-        return Err(CliError::Launch(format!(
-            "invalid secret alias '{secret_ref}'"
-        )));
+        return Err(launch_err!("invalid secret alias '{secret_ref}'"));
     }
     if let Some(env_name) = env_name
-        && !valid_env_name(env_name) {
-            return Err(CliError::Launch(format!(
-                "invalid secret environment variable '{env_name}'"
-            )));
-        }
+        && !valid_env_name(env_name)
+    {
+        return Err(launch_err!(
+            "invalid secret environment variable '{env_name}'"
+        ));
+    }
     Ok(())
 }
 
@@ -628,8 +603,12 @@ fn valid_env_name(value: &str) -> bool {
 
 fn local_daemon_request_agent_env() -> Option<(String, String)> {
     daemon_broker_binding_from_values(
-        xmatrix_cli_core::run_env::var(DAEMON_REQUEST_URL_ENV).ok().as_deref(),
-        xmatrix_cli_core::run_env::var(DAEMON_REQUEST_CAPABILITY_ENV).ok().as_deref(),
+        xmatrix_cli_core::run_env::var(DAEMON_REQUEST_URL_ENV)
+            .ok()
+            .as_deref(),
+        xmatrix_cli_core::run_env::var(DAEMON_REQUEST_CAPABILITY_ENV)
+            .ok()
+            .as_deref(),
     )
     .or_else(local_daemon_request_lineage_binding)
 }
@@ -654,15 +633,8 @@ async fn request_local_daemon_request_json_with_timeout<T: for<'de> Deserialize<
 ) -> error::Result<T> {
     let base_url = normalize_daemon_auth_broker_url(base_url)
         .ok_or_else(|| CliError::Launch("invalid daemon request broker URL".into()))?;
-    let address = base_url
-        .strip_prefix("http://")
-        .ok_or_else(|| CliError::Launch("invalid daemon request broker URL".into()))?;
-    if address.contains('/') || address.is_empty() {
-        return Err(CliError::Launch("invalid daemon request broker URL".into()));
-    }
-    let socket_addr = address
-        .parse::<std::net::SocketAddr>()
-        .map_err(|err| CliError::Launch(format!("invalid daemon request broker address: {err}")))?;
+    let socket_addr =
+        parse_http_socket_addr(&base_url, "daemon request broker").map_err(CliError::Launch)?;
     if !socket_addr.ip().is_loopback() {
         return Err(CliError::Launch(
             "daemon request broker URL must be loopback".into(),
@@ -753,12 +725,14 @@ async fn request_local_daemon_request_json_with_rediscovery_and_timeout<
         Ok(response) => Ok(response),
         Err(first_error) => {
             let state = read_daemon_request_broker_state();
-            let Some((rediscovered_url, rediscovered_capability)) = rediscover_daemon_broker_binding(
-                base_url,
-                capability,
-                local_daemon_request_lineage_binding(),
-                state.as_ref().map(|s| s.url.as_str()),
-            ) else {
+            let Some((rediscovered_url, rediscovered_capability)) =
+                rediscover_daemon_broker_binding(
+                    base_url,
+                    capability,
+                    local_daemon_request_lineage_binding(),
+                    state.as_ref().map(|s| s.url.as_str()),
+                )
+            else {
                 return Err(first_error);
             };
             request_local_daemon_request_json_with_timeout(
@@ -838,30 +812,38 @@ fn cmd_daemon_doctor(cleanup: bool) -> error::Result<()> {
 #[cfg(windows)]
 fn print_windows_continuity_doctor() {
     use xmatrix_windows_continuity::{
-        ActivationJournal, ArtifactIdentity, BootJournal, ContinuityEventLog,
-        current_unix_time, verify_signed_artifact,
+        ActivationJournal, ArtifactIdentity, BootJournal, ContinuityEventLog, current_unix_time,
+        verify_signed_artifact,
     };
 
     let executable = std::env::current_exe().ok();
-    let root = executable
+    let Some(root) = executable
         .as_deref()
-        .and_then(managed_daemon_executable_root);
-    let Some(root) = root else {
+        .and_then(managed_daemon_executable_root)
+    else {
         println!("windows continuity: unmanaged CLI location");
         return;
     };
     println!("windows continuity root: {}", root.display());
     let now = current_unix_time().unwrap_or_default();
-    let artifact_status = |artifact: &ArtifactIdentity, floor: u64, allow_expired_lkg: bool| {
-        verify_signed_artifact(
+    fn opt_sha(artifact: &Option<ArtifactIdentity>) -> &str {
+        artifact.as_ref().map_or("none", |a| a.sha256.as_str())
+    }
+    let print_committed = |label: &str, artifact: &ArtifactIdentity| {
+        let status = verify_signed_artifact(
             artifact,
             now,
-            floor,
+            artifact.release_sequence,
             Some(&artifact.publisher_sha256),
-            allow_expired_lkg,
+            true,
         )
         .map(|()| "verified".to_string())
-        .unwrap_or_else(|error| format!("rejected ({error})"))
+        .unwrap_or_else(|error| format!("rejected ({error})"));
+        println!("  {label} committed: {}", artifact.sha256);
+        println!(
+            "  {label} envelope/publisher/status: {}/{}/{status}",
+            artifact.release_envelope_sha256, artifact.publisher_sha256
+        );
     };
     println!(
         "  task/bootstrap: {}",
@@ -874,65 +856,32 @@ fn print_windows_continuity_doctor() {
     match BootJournal::new(root.join("boot-journal.json")).load() {
         Ok(boot) => {
             println!("  boot phase: {:?} revision={}", boot.phase, boot.revision);
-            println!("  Supervisor committed: {}", boot.committed.sha256);
-            println!(
-                "  Supervisor envelope/publisher/status: {}/{}/{}",
-                boot.committed.release_envelope_sha256,
-                boot.committed.publisher_sha256,
-                artifact_status(&boot.committed, boot.committed.release_sequence, true)
-            );
-            println!(
-                "  Supervisor pending: {}",
-                boot.pending
-                    .as_ref()
-                    .map(|artifact| artifact.sha256.as_str())
-                    .unwrap_or("none")
-            );
+            print_committed("Supervisor", &boot.committed);
+            println!("  Supervisor pending: {}", opt_sha(&boot.pending));
         }
         Err(error) => println!("  boot journal: unavailable ({error})"),
     }
     match ActivationJournal::new(root.join("activation-journal.json")).load() {
         Ok(activation) => {
-            println!("  daemon committed: {}", activation.committed.sha256);
-            println!(
-                "  daemon envelope/publisher/status: {}/{}/{}",
-                activation.committed.release_envelope_sha256,
-                activation.committed.publisher_sha256,
-                artifact_status(
-                    &activation.committed,
-                    activation.committed.release_sequence,
-                    true,
-                )
-            );
+            print_committed("daemon", &activation.committed);
             println!(
                 "  daemon previous/candidate: {}/{}",
-                activation
-                    .previous
-                    .as_ref()
-                    .map(|artifact| artifact.sha256.as_str())
-                    .unwrap_or("none"),
-                activation
-                    .candidate
-                    .as_ref()
-                    .map(|artifact| artifact.sha256.as_str())
-                    .unwrap_or("none")
+                opt_sha(&activation.previous),
+                opt_sha(&activation.candidate)
             );
             println!(
                 "  transaction: {} phase={} localHubEpoch={}",
                 activation
                     .transaction
                     .as_ref()
-                    .map(|transaction| transaction.id.as_str())
-                    .unwrap_or("none"),
+                    .map_or("none", |t| t.id.as_str()),
                 activation
                     .transaction
                     .as_ref()
-                    .map(|transaction| format!("{:?}", transaction.phase))
-                    .unwrap_or_else(|| "Stable".into()),
+                    .map_or_else(|| "Stable".into(), |t| format!("{:?}", t.phase)),
                 activation
                     .last_hub_epoch
-                    .map(|epoch| epoch.to_string())
-                    .unwrap_or_else(|| "unknown".into())
+                    .map_or_else(|| "unknown".into(), |e| e.to_string())
             );
             println!(
                 "  generation pins/quarantine: {}/{}",
@@ -952,18 +901,41 @@ fn print_windows_continuity_doctor() {
         Ok(events) => println!(
             "  continuity events: {} last={}",
             events.len(),
-            events
-                .last()
-                .map(|event| format!("{}:{}:{}", event.sequence, event.component, event.kind))
-                .unwrap_or_else(|| "none".into())
+            events.last().map_or_else(
+                || "none".into(),
+                |e| format!("{}:{}:{}", e.sequence, e.component, e.kind)
+            )
         ),
         Err(error) => println!("  continuity events: unavailable ({error})"),
     }
     let lock = std::fs::read_to_string(root.join("supervisor.lock"))
         .ok()
-        .map(|value| value.trim().to_string())
-        .unwrap_or_else(|| "missing".into());
+        .map_or_else(|| "missing".into(), |value| value.trim().to_string());
     println!("  Supervisor: {lock}");
+}
+
+fn load_session_for_doctor(
+    session_path: &Path,
+    config_path: &Path,
+) -> Result<config::CliSession, String> {
+    match std::fs::read_to_string(session_path) {
+        Ok(raw) => serde_json::from_str(&raw).map_err(|err| format!("unparseable session: {err}")),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            let raw = std::fs::read_to_string(config_path).map_err(|err| {
+                if err.kind() == std::io::ErrorKind::NotFound {
+                    "login state lost: no session file or config file (run xmatrix login or sign in from the xMatrix app)".to_string()
+                } else {
+                    format!("unreadable config: {err}")
+                }
+            })?;
+            let cfg: config::CliConfig =
+                serde_json::from_str(&raw).map_err(|err| format!("unparseable config: {err}"))?;
+            cfg.session.ok_or_else(|| {
+                "login state lost: no session file and no legacy session in config (run xmatrix login or sign in from the xMatrix app)".to_string()
+            })
+        }
+        Err(err) => Err(format!("unreadable session: {err}")),
+    }
 }
 
 fn print_daemon_session_doctor() {
@@ -971,51 +943,14 @@ fn print_daemon_session_doctor() {
     let session_path = config::session_path_for_hub(protocol::DEFAULT_HUB_URL);
     println!("cli session: {}", session_path.display());
     println!("cli config: {}", config_path.display());
-    let session = match std::fs::read_to_string(&session_path) {
-        Ok(raw) => match serde_json::from_str::<config::CliSession>(&raw) {
-            Ok(session) => session,
-            Err(err) => {
-                println!("  unparseable session: {err}");
-                return;
-            }
-        },
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            let raw = match std::fs::read_to_string(&config_path) {
-                Ok(raw) => raw,
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                    println!(
-                        "  login state lost: no session file or config file (run xmatrix login or sign in from the xMatrix app)"
-                    );
-                    return;
-                }
-                Err(err) => {
-                    println!("  unreadable config: {err}");
-                    return;
-                }
-            };
-            let config: config::CliConfig = match serde_json::from_str(&raw) {
-                Ok(config) => config,
-                Err(err) => {
-                    println!("  unparseable config: {err}");
-                    return;
-                }
-            };
-            match config.session {
-                Some(session) => session,
-                None => {
-                    println!(
-                        "  login state lost: no session file and no legacy session in config (run xmatrix login or sign in from the xMatrix app)"
-                    );
-                    return;
-                }
-            }
-        }
-        Err(err) => {
-            println!("  unreadable session: {err}");
+    let session = match load_session_for_doctor(&session_path, &config_path) {
+        Ok(session) => session,
+        Err(msg) => {
+            println!("  {msg}");
             return;
         }
     };
-
+    let presence = |present: bool| if present { "present" } else { "missing" };
     let now = config::unix_now_secs();
     let expires_at = session.expires_at.parse::<u64>().unwrap_or(0);
     let updated_at = session.updated_at.parse::<u64>().unwrap_or(0);
@@ -1024,21 +959,10 @@ fn print_daemon_session_doctor() {
         session.user.name.as_deref().unwrap_or("?"),
         session.user.email
     );
-    println!(
-        "  token: {}",
-        if session.token.is_empty() {
-            "missing"
-        } else {
-            "present"
-        }
-    );
+    println!("  token: {}", presence(!session.token.is_empty()));
     println!(
         "  refresh token: {}",
-        if session.refresh_token.as_deref().unwrap_or("").is_empty() {
-            "missing"
-        } else {
-            "present"
-        }
+        presence(!session.refresh_token.as_deref().unwrap_or("").is_empty())
     );
     if updated_at > 0 {
         println!(
@@ -1079,113 +1003,101 @@ fn human_secs_span(secs: u64) -> String {
     }
 }
 
-fn print_daemon_auth_broker_doctor() {
-    let path = daemon_auth_broker_state_path();
-    println!("auth broker state: {}", path.display());
-    let Some(state) = read_daemon_auth_broker_state() else {
+fn print_broker_doctor(label: &str, path: &Path, info: Option<(&str, &str, &str, &str)>) {
+    println!("{label}: {}", path.display());
+    let Some((url, cap_label, cap_value, updated_at)) = info else {
         println!("  missing");
         return;
     };
-    println!("  url: {}", state.url);
-    println!(
-        "  live session reload: {}",
-        if state.session_reload_capability.is_some() {
+    println!("  url: {url}");
+    println!("  {cap_label}: {cap_value}");
+    println!("  updatedAt: {updated_at}");
+    match daemon_auth_broker_reachable(url) {
+        Ok(()) => println!("  reachable: yes"),
+        Err(err) => println!("  reachable: no ({err})"),
+    }
+}
+
+fn print_daemon_auth_broker_doctor() {
+    let state = read_daemon_auth_broker_state();
+    let cap_value = state.as_ref().map(|s| {
+        if s.session_reload_capability.is_some() {
             "supported"
         } else {
             "unsupported (restart after updating daemon)"
         }
+    });
+    print_broker_doctor(
+        "auth broker state",
+        &daemon_auth_broker_state_path(),
+        state.as_ref().zip(cap_value).map(|(s, cap)| {
+            (
+                s.url.as_str(),
+                "live session reload",
+                cap,
+                s.updated_at.as_str(),
+            )
+        }),
     );
-    println!("  updatedAt: {}", state.updated_at);
-    match daemon_auth_broker_reachable(&state.url) {
-        Ok(()) => println!("  reachable: yes"),
-        Err(err) => println!("  reachable: no ({err})"),
-    }
 }
 
 fn print_daemon_request_broker_doctor() {
-    let path = daemon_request_broker_state_path();
-    println!("request broker state: {}", path.display());
-    let Some(state) = read_daemon_request_broker_state() else {
-        println!("  missing");
+    let state = read_daemon_request_broker_state();
+    print_broker_doctor(
+        "request broker state",
+        &daemon_request_broker_state_path(),
+        state.as_ref().map(|s| {
+            (
+                s.url.as_str(),
+                "owner capability",
+                "present",
+                s.updated_at.as_str(),
+            )
+        }),
+    );
+}
+
+fn print_json_doctor_section(label: &str, path: &Path, missing_msg: &str, fields: &[(&str, &str)]) {
+    println!("{label}: {}", path.display());
+    let Some(doc): Option<Value> = read_daemon_json_file(path) else {
+        println!("  {missing_msg}");
         return;
     };
-    println!("  url: {}", state.url);
-    println!("  owner capability: present");
-    println!("  updatedAt: {}", state.updated_at);
-    match daemon_auth_broker_reachable(&state.url) {
-        Ok(()) => println!("  reachable: yes"),
-        Err(err) => println!("  reachable: no ({err})"),
+    for &(display, key) in fields {
+        match doc.get(key) {
+            Some(Value::String(s)) => println!("  {display}: {s}"),
+            Some(Value::Number(n)) => println!("  {display}: {n}"),
+            Some(Value::Bool(b)) => println!("  {display}: {b}"),
+            _ if matches!(key, "watchdog" | "error") => {}
+            _ => println!("  {display}: ?"),
+        }
     }
 }
 
 fn print_daemon_update_doctor() {
-    let ready_path = daemon_ready_state_path();
-    println!("daemon ready state: {}", ready_path.display());
-    match std::fs::read(&ready_path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-    {
-        Some(ready) => {
-            println!(
-                "  version: {}",
-                ready.get("version").and_then(Value::as_str).unwrap_or("?")
-            );
-            println!(
-                "  pid: {}",
-                ready.get("pid").and_then(Value::as_u64).unwrap_or(0)
-            );
-            println!(
-                "  executable: {}",
-                ready
-                    .get("executablePath")
-                    .and_then(Value::as_str)
-                    .unwrap_or("?")
-            );
-            println!(
-                "  updatedAt: {}",
-                ready
-                    .get("updatedAt")
-                    .and_then(Value::as_str)
-                    .unwrap_or("?")
-            );
-        }
-        None => println!("  missing or invalid"),
-    }
-
-    let receipt_path = config::config_dir().join("daemon-update-receipt.json");
-    println!("daemon update receipt: {}", receipt_path.display());
-    match std::fs::read(&receipt_path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-    {
-        Some(receipt) => {
-            println!(
-                "  status: {}",
-                receipt.get("status").and_then(Value::as_str).unwrap_or("?")
-            );
-            println!(
-                "  version: {}",
-                receipt
-                    .get("version")
-                    .and_then(Value::as_str)
-                    .unwrap_or("?")
-            );
-            println!(
-                "  updatedAt: {}",
-                receipt
-                    .get("updatedAt")
-                    .and_then(Value::as_str)
-                    .unwrap_or("?")
-            );
-            if let Some(watchdog) = receipt.get("watchdog").and_then(Value::as_bool) {
-                println!("  watchdog: {watchdog}");
-            }
-            if let Some(error) = receipt.get("error").and_then(Value::as_str) {
-                println!("  error: {error}");
-            }
-        }
-        None => println!("  unavailable on this installation or no update has completed"),
-    }
+    print_json_doctor_section(
+        "daemon ready state",
+        &daemon_ready_state_path(),
+        "missing or invalid",
+        &[
+            ("version", "version"),
+            ("pid", "pid"),
+            ("executable", "executablePath"),
+            ("updatedAt", "updatedAt"),
+        ],
+    );
+    print_json_doctor_section(
+        "daemon update receipt",
+        &config::config_dir().join("daemon-update-receipt.json"),
+        "unavailable on this installation or no update has completed",
+        &[
+            ("status", "status"),
+            ("version", "version"),
+            ("updatedAt", "updatedAt"),
+            ("watchdog", "watchdog"),
+            ("error", "error"),
+        ],
+    );
 }
 
 fn print_daemon_run_doctor_line(run: &PersistedDaemonRun, alive: bool) {
@@ -1274,14 +1186,10 @@ fn read_persisted_daemon_run_registry_for_doctor(
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(err) => {
-            return Err(CliError::Launch(format!(
-                "failed to read daemon run registry: {err}"
-            )));
-        }
+        Err(err) => return Err(launch_err!("failed to read daemon run registry: {err}")),
     };
-    serde_json::from_str::<Vec<PersistedDaemonRun>>(&text)
-        .map_err(|err| CliError::Launch(format!("failed to parse daemon run registry: {err}")))
+    serde_json::from_str(&text)
+        .map_err(|err| launch_err!("failed to parse daemon run registry: {err}"))
 }
 
 fn persist_persisted_daemon_run_registry_for_doctor(
@@ -1289,16 +1197,12 @@ fn persist_persisted_daemon_run_registry_for_doctor(
     runs: &[PersistedDaemonRun],
 ) -> error::Result<()> {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|err| {
-            CliError::Launch(format!(
-                "failed to create daemon run registry directory: {err}"
-            ))
-        })?;
+        std::fs::create_dir_all(parent)
+            .map_err(|err| launch_err!("failed to create daemon run registry directory: {err}"))?;
     }
     let bytes = serde_json::to_vec_pretty(runs)?;
-    config::write_private_file_atomically(path, &bytes).map_err(|err| {
-        CliError::Launch(format!("failed to persist daemon run registry: {err}"))
-    })
+    config::write_private_file_atomically(path, &bytes)
+        .map_err(|err| launch_err!("failed to persist daemon run registry: {err}"))
 }
 
 #[cfg(windows)]

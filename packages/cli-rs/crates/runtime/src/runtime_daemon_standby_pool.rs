@@ -109,7 +109,10 @@ impl StandbyShape {
         for (key, value) in command.get_envs() {
             env.insert(key.to_os_string(), value.map(std::ffi::OsStr::to_os_string));
         }
-        let set = |key: &str| env.get(std::ffi::OsStr::new(key)).is_some_and(Option::is_some);
+        let set = |key: &str| {
+            env.get(std::ffi::OsStr::new(key))
+                .is_some_and(Option::is_some)
+        };
         if !(set("XMATRIX_ACP")
             || set("XMATRIX_GROK_APP")
             || set("XMATRIX_CLAUDE_PRINT")
@@ -125,14 +128,20 @@ impl StandbyShape {
         }
         Some(Self {
             program: command.get_program().to_os_string(),
-            args: command.get_args().map(std::ffi::OsStr::to_os_string).collect(),
+            args: command
+                .get_args()
+                .map(std::ffi::OsStr::to_os_string)
+                .collect(),
             env,
         })
     }
 
     /// Whether a waiting slot of this shape runs `preset`'s harness.
     fn matches_preset(&self, preset: &xmatrix_cli_agent::AgentPreset) -> bool {
-        if let Some(Some(id)) = self.env.get(std::ffi::OsStr::new("XMATRIX_AGENT_PRESET_ID")) {
+        if let Some(Some(id)) = self
+            .env
+            .get(std::ffi::OsStr::new("XMATRIX_AGENT_PRESET_ID"))
+        {
             return id == preset.id.as_str();
         }
         let has_env = |key: &str| {
@@ -168,7 +177,8 @@ fn standby_run_env(command: &std::process::Command) -> BTreeMap<String, String> 
         .filter_map(|(key, value)| {
             let key = key.to_str()?;
             let value = value?.to_str()?;
-            key.starts_with("XMATRIX_").then(|| (key.to_string(), value.to_string()))
+            key.starts_with("XMATRIX_")
+                .then(|| (key.to_string(), value.to_string()))
         })
         .collect()
 }
@@ -248,6 +258,15 @@ struct StandbySlot {
     started: Instant,
     #[cfg(windows)]
     bootstrap: (xmatrix_windows_continuity::InheritedControlPipe, String),
+}
+
+impl StandbySlot {
+    fn stop_and_cleanup(mut self) {
+        drop(self.stdin);
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.cwd);
+    }
 }
 
 /// A slot claimed for a Run: its wrapper, now that Run's.
@@ -350,8 +369,7 @@ static STANDBY_STATUS_RELAY: std::sync::Mutex<Option<SharedMachineDaemonConnecti
     std::sync::Mutex::new(None);
 /// Bumped whenever slots are discarded for an account change, so a slot whose
 /// spawn raced with sign-in/sign-out never enters the pool with stale auth.
-static STANDBY_POOL_GENERATION: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(0);
+static STANDBY_POOL_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn set_standby_status_relay(relay: Option<SharedMachineDaemonConnection>) {
     *STANDBY_STATUS_RELAY.lock_unpoisoned() = relay;
@@ -359,13 +377,9 @@ fn set_standby_status_relay(relay: Option<SharedMachineDaemonConnection>) {
 }
 
 fn standby_slot_is_ready(status_file_path: &Path) -> bool {
-    let Ok(raw) = std::fs::read_to_string(status_file_path) else {
-        return false;
-    };
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
-        return false;
-    };
-    value.get("phase").and_then(serde_json::Value::as_str) == Some(STANDBY_READY_PHASE)
+    read_daemon_json_file::<serde_json::Value>(status_file_path).is_some_and(|v| {
+        v.get("phase").and_then(serde_json::Value::as_str) == Some(STANDBY_READY_PHASE)
+    })
 }
 
 fn current_standby_slot_summaries()
@@ -407,6 +421,18 @@ fn publish_standby_status_now() {
     );
 }
 
+fn prune_and_track_standby_slot(status_file_path: &Path) -> (bool, bool) {
+    let mut pool = STANDBY_POOL.lock_unpoisoned();
+    let before = pool.slots.len();
+    prune_standby_slots(&mut pool.slots);
+    let pruned = pool.slots.len() != before;
+    let present = pool
+        .slots
+        .iter()
+        .any(|slot| slot.files.status_file_path == status_file_path);
+    (present, pruned)
+}
+
 fn watch_standby_slot_readiness(status_file_path: PathBuf) {
     let Ok(handle) = tokio::runtime::Handle::try_current() else {
         return;
@@ -415,18 +441,8 @@ fn watch_standby_slot_readiness(status_file_path: PathBuf) {
         let mut ready_published = false;
         for _ in 0..240 {
             tokio::time::sleep(Duration::from_millis(150)).await;
-            let tracked = {
-                let mut pool = STANDBY_POOL.lock_unpoisoned();
-                let before = pool.slots.len();
-                prune_standby_slots(&mut pool.slots);
-                let pruned = pool.slots.len() != before;
-                let still_present = pool
-                    .slots
-                    .iter()
-                    .any(|slot| slot.files.status_file_path == status_file_path);
-                (still_present, pruned)
-            };
-            if !tracked.0 {
+            let (present, pruned) = prune_and_track_standby_slot(&status_file_path);
+            if !present {
                 publish_standby_status_now();
                 return;
             }
@@ -435,7 +451,7 @@ fn watch_standby_slot_readiness(status_file_path: PathBuf) {
                 ready_published = true;
                 break;
             }
-            if tracked.1 {
+            if pruned {
                 publish_standby_status_now();
             }
         }
@@ -446,27 +462,12 @@ fn watch_standby_slot_readiness(status_file_path: PathBuf) {
         // so the Hub revokes readiness promptly instead of holding stale slots.
         loop {
             tokio::time::sleep(Duration::from_secs(30)).await;
-            let still_present = {
-                let mut pool = STANDBY_POOL.lock_unpoisoned();
-                let before = pool.slots.len();
-                prune_standby_slots(&mut pool.slots);
-                let present = pool
-                    .slots
-                    .iter()
-                    .any(|slot| slot.files.status_file_path == status_file_path);
-                if pool.slots.len() != before {
-                    drop(pool);
-                    publish_standby_status_now();
-                    if !present {
-                        return;
-                    }
-                    continue;
-                }
-                present
-            };
-            if !still_present {
+            let (present, pruned) = prune_and_track_standby_slot(&status_file_path);
+            if pruned || !present {
                 publish_standby_status_now();
-                return;
+                if !present {
+                    return;
+                }
             }
         }
     });
@@ -489,10 +490,8 @@ pub(crate) fn discard_standby_slots_for_preset(preset: &xmatrix_cli_agent::Agent
         }
     }
     let count = removed.len();
-    for mut slot in removed {
-        let _ = slot.child.kill();
-        let _ = slot.child.wait();
-        let _ = std::fs::remove_dir_all(&slot.cwd);
+    for slot in removed {
+        slot.stop_and_cleanup();
     }
     if count > 0 {
         publish_standby_status_now();
@@ -557,7 +556,12 @@ fn claim_standby_slot(
     run_env.insert(run_worktree::SPAWN_WORKSPACE_CWD_ENV.into(), cwd);
     let mut line = serde_json::to_string(&run_env).ok()?;
     line.push('\n');
-    if slot.stdin.write_all(line.as_bytes()).and_then(|()| slot.stdin.flush()).is_err() {
+    if slot
+        .stdin
+        .write_all(line.as_bytes())
+        .and_then(|()| slot.stdin.flush())
+        .is_err()
+    {
         let _ = slot.child.kill();
         let _ = slot.child.wait();
         return None;
@@ -595,7 +599,7 @@ fn claim_standby_slot(
         ) {
             Ok(evidence) => Some(evidence),
             Err(err) => {
-                eprintln!("{} standby slot not authorized: {err}", "⚠".yellow().bold());
+                daemon_warn!("standby slot not authorized: {err}");
                 let _ = slot.child.kill();
                 let _ = slot.child.wait();
                 return None;
@@ -640,7 +644,7 @@ fn refill_standby_slot_later(shape: StandbyShape, claimed: bool) {
                 return;
             }
             if let Err(err) = start_standby_slot(shape, generation, None, false, false) {
-                eprintln!("{} standby slot not started: {err}", "⚠".yellow().bold());
+                daemon_warn!("standby slot not started: {err}");
             }
         });
     });
@@ -648,11 +652,7 @@ fn refill_standby_slot_later(shape: StandbyShape, claimed: bool) {
 
 /// Proactively warm one standby slot requested by the Hub when a person opens
 /// a new Flow or switches the Flow's standby collaborator.
-fn warm_standby_slot_now(
-    shape: StandbyShape,
-    meta: StandbySlotMeta,
-    prewarm_inference: bool,
-) {
+fn warm_standby_slot_now(shape: StandbyShape, meta: StandbySlotMeta, prewarm_inference: bool) {
     if !standby_pool_enabled() {
         return;
     }
@@ -661,8 +661,9 @@ fn warm_standby_slot_now(
         if generation != STANDBY_POOL_GENERATION.load(std::sync::atomic::Ordering::SeqCst) {
             return;
         }
-        if let Err(err) = start_standby_slot(shape, generation, Some(meta), prewarm_inference, true) {
-            eprintln!("{} proactive standby slot not started: {err}", "⚠".yellow().bold());
+        if let Err(err) = start_standby_slot(shape, generation, Some(meta), prewarm_inference, true)
+        {
+            daemon_warn!("proactive standby slot not started: {err}");
         }
     });
 }
@@ -682,10 +683,8 @@ fn start_standby_slot(
         StandbyReservation::PoolFull => return Ok(()),
         StandbyReservation::Reserved { guard, evicted } => (guard, evicted),
     };
-    if let Some(mut old) = evicted {
-        let _ = old.child.kill();
-        let _ = old.child.wait();
-        let _ = std::fs::remove_dir_all(&old.cwd);
+    if let Some(old) = evicted {
+        old.stop_and_cleanup();
     }
     let slot_id = format!("standby-{}", uuid::Uuid::new_v4().simple());
     // Apart from Runs' files, so a slot that exits is never taken for a Run
@@ -721,32 +720,19 @@ fn start_standby_slot(
         .stdin(std::process::Stdio::piped())
         .stdout(daemon_run_log_stdio(Some(&files.stdout_log_path)))
         .stderr(daemon_run_log_stdio(Some(&files.stderr_log_path)));
-    if prewarm_inference {
-        command.env("XMATRIX_STANDBY_PREWARM_INFERENCE", "1");
-    } else {
-        command.env_remove("XMATRIX_STANDBY_PREWARM_INFERENCE");
-    }
+    set_or_remove_env(
+        &mut command,
+        "XMATRIX_STANDBY_PREWARM_INFERENCE",
+        prewarm_inference.then_some("1"),
+    );
     let meta = meta_override.unwrap_or_else(|| StandbySlotMeta::from_shape(&shape));
     // A Windows wrapper is authorized over this pipe once claimed.
     #[cfg(windows)]
-    let mut bootstrap = {
-        let control = xmatrix_windows_continuity::InheritedControlPipe::create().map_err(
-            |error| CliError::Launch(format!("standby bootstrap pipe creation failed: {error}")),
-        )?;
-        let nonce = uuid::Uuid::new_v4().simple().to_string();
-        control
-            .child_handles()
-            .map_err(|error| {
-                CliError::Launch(format!("standby bootstrap handles are unavailable: {error}"))
-            })?
-            .apply(&mut command);
-        command.env("XMATRIX_RUN_BOOTSTRAP_NONCE", &nonce);
-        (control, nonce)
-    };
+    let mut bootstrap = create_windows_run_bootstrap(&mut command, "standby bootstrap")?;
     detach_daemon_child_process(&mut command);
     let mut child = command
         .spawn()
-        .map_err(|err| CliError::Launch(format!("standby slot spawn failed: {err}")))?;
+        .map_err(|err| launch_err!("standby slot spawn failed: {err}"))?;
     #[cfg(windows)]
     bootstrap.0.release_child_handles();
     let Some(stdin) = child.stdin.take() else {
@@ -791,8 +777,6 @@ fn build_warm_standby_command(
     request_broker_url: Option<&str>,
     exe: &Path,
 ) -> error::Result<(std::process::Command, String)> {
-    let runtime = cmd.runtime.as_str();
-    let agent_name = cmd.agent_name.as_str();
     let mut raw_runtime_args = cmd.runtime_args.clone().unwrap_or_default();
     let mut agent_backend = cmd.agent_backend.clone();
     let mut agent_preset_id = cmd.agent_preset_id.clone();
@@ -809,82 +793,56 @@ fn build_warm_standby_command(
         );
     }
     let connected_apps = cmd.connected_apps.clone().unwrap_or_default();
-
-    let auto_update = runtime_daemon_harness_policy::spawn_auto_update_overrides(
-        agent_preset_id.as_deref(),
-        agent_backend.as_deref(),
-        &daemon_isolated_runtime_args(runtime, &raw_runtime_args)?,
-        &raw_acp_args,
-    );
-    let runtime_args = auto_update.runtime_args;
-    let mut local_env = apply_authoritative_agent_execution_env(
-        apply_spawn_connected_apps(
-            apply_spawn_space_rules(
-                apply_spawn_working_mode(
-                    apply_spawn_initial_prompt(BTreeMap::new(), cmd.role_initial_prompt.as_deref()),
-                    cmd.working_mode.as_deref(),
-                )?,
-                cmd.space_rules_page_id.as_deref(),
-            )?,
-            &connected_apps,
-        )?,
-        agent_backend.as_deref(),
-        agent_preset_id.as_deref(),
-        &auto_update.acp_args,
-    )?;
-    local_env = apply_spawn_bootstrap_prompts(local_env, cmd.bootstrap_prompts.as_ref())?;
-    local_env.extend(auto_update.env);
-    if let Some(access) = access.as_ref() {
-        local_env = apply_spawn_access(local_env, access)?;
-    }
-    let harness_key = agent_preset_id.as_deref().unwrap_or(runtime).to_string();
+    let harness_key = agent_preset_id
+        .as_deref()
+        .unwrap_or(&cmd.runtime)
+        .to_string();
     let registration_key = xmatrix_cli_core::agent_registration::SpaceAgentRegistrationKey {
         space_id: cmd.space_id.clone(),
         owner_user_id: cmd.owner_user_id.clone(),
         machine_id: cmd.machine_id.clone(),
         harness: harness_key.clone(),
     };
-    local_env.insert(
-        "XMATRIX_AGENT_REGISTRATION".into(),
-        serde_json::to_string(&registration_key)?,
-    );
-    let mut command = std::process::Command::new(exe);
-    clear_spawn_inherited_env(&mut command);
-    command
-        .arg(runtime)
-        .args(&runtime_args)
-        .env("XMATRIX_HUB_URL", hub_url)
-        .env("XMATRIX_HEADLESS", "1")
-        .env("XMATRIX_AGENT_NAME_OVERRIDE", agent_name)
-        .env("XMATRIX_AGENT_NAME", agent_name)
-        .env("XMATRIX_SPAWN_RUNTIME", runtime);
-    apply_spawn_local_and_backend_env(
-        &mut command,
-        runtime,
-        &runtime_args,
-        &auto_update.remove_env,
-        &local_env,
-        &cmd.owner_user_id,
+    let spec = BaseAgentCommandSpec {
+        runtime: &cmd.runtime,
+        runtime_args: &raw_runtime_args,
+        agent_backend: agent_backend.as_deref(),
+        agent_preset_id: agent_preset_id.as_deref(),
+        agent_acp_args: &raw_acp_args,
+        access: access.as_ref(),
+        role_initial_prompt: cmd.role_initial_prompt.as_deref(),
+        bootstrap_prompts: cmd.bootstrap_prompts.as_ref(),
+        working_mode: cmd.working_mode.as_deref(),
+        space_rules_page_id: cmd.space_rules_page_id.as_deref(),
+        connected_apps: &connected_apps,
+        registration_key: &registration_key,
+    };
+    let prepared = prepare_base_agent_env(&spec)?;
+    let mut command = build_base_agent_command(
         exe,
-    )?;
-    apply_standby_claude_model_effort_env(
-        &mut command,
+        hub_url,
+        &cmd.runtime,
+        &cmd.agent_name,
+        &cmd.owner_user_id,
+        &prepared,
         cmd.requested_model.as_deref(),
         cmd.requested_effort.as_deref(),
+    )?;
+    apply_broker_binding_env(
+        &mut command,
+        DAEMON_AUTH_URL_ENV,
+        DAEMON_AUTH_CAPABILITY_ENV,
+        auth_broker_url,
+        None,
     );
-    if let Some(url) = auth_broker_url {
-        command.env(DAEMON_AUTH_URL_ENV, url);
-    } else {
-        command.env_remove(DAEMON_AUTH_URL_ENV);
-    }
-    command.env_remove(DAEMON_AUTH_CAPABILITY_ENV);
     command.env_remove(git_credential::GIT_CREDENTIAL_CAPABILITY_ENV);
-    if let Some(url) = request_broker_url {
-        command.env(DAEMON_REQUEST_URL_ENV, url);
-    } else {
-        command.env_remove(DAEMON_REQUEST_URL_ENV);
-    }
-    command.env_remove(DAEMON_REQUEST_CAPABILITY_ENV);
+    apply_broker_binding_env(
+        &mut command,
+        DAEMON_REQUEST_URL_ENV,
+        DAEMON_REQUEST_CAPABILITY_ENV,
+        request_broker_url,
+        None,
+    );
     Ok((command, harness_key))
 }
 

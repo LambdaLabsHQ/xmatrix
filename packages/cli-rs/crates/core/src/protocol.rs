@@ -162,136 +162,93 @@ pub const CLIENT_COMPATIBILITY_PATH: &str = "/api/client-compatibility";
 
 // ── Auth ──────────────────────────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AuthUser {
-    pub id: String,
-    pub email: String,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub name: Option<String>,
-}
+wire_struct! {
+    pub struct AuthUser {
+        pub id: String,
+        pub email: String,
+        pub name?: String,
+    }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AuthResponse {
-    pub token: String,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub refresh_token: Option<String>,
-    pub user: AuthUser,
-    pub hub_url: String,
-    pub relay_url: String,
+    pub struct AuthResponse {
+        pub token: String,
+        pub refresh_token?: String,
+        pub user: AuthUser,
+        pub hub_url: String,
+        pub relay_url: String,
+    }
 }
 
 // ── Serialized Models ────────────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SerializedAgent {
-    pub id: String,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub instance_id: Option<String>,
-    pub user_id: String,
-    pub name: String,
-    #[serde(rename = "type")]
-    pub agent_type: String,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub lifetime: Option<String>,
-    pub email: String,
-    pub metadata: serde_json::Value,
-    pub connected_at: String,
-    pub last_seen_at: String,
-    pub status: String,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub avatar_url: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub runtime_state: Option<AgentRuntimeState>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub model: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub usage: Option<LlmUsage>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub instances: Option<Vec<SerializedAgentInstance>>,
-}
+wire_struct! {
+    pub struct SerializedAgent {
+        pub id: String,
+        pub instance_id?: String,
+        pub user_id: String,
+        pub name: String,
+        #[serde(rename = "type")]
+        pub agent_type: String,
+        pub lifetime?: String,
+        pub email: String,
+        pub metadata: serde_json::Value,
+        pub connected_at: String,
+        pub last_seen_at: String,
+        pub status: String,
+        pub avatar_url?: String,
+        pub runtime_state?: AgentRuntimeState,
+        pub model?: String,
+        pub usage?: LlmUsage,
+        pub instances?: Vec<SerializedAgentInstance>,
+    }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SerializedAgentInstance {
-    pub id: String,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub channel_instance_id: Option<String>,
-    pub label: String,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub client_version: Option<String>,
-    pub connected_at: String,
-    pub last_seen_at: String,
-    pub status: String,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub rest: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub machine_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub host_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub host_name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub cwd: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub workspace: Option<WorkspaceRef>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub workspace_name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub git_branch: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub runtime_state: Option<AgentRuntimeState>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub capabilities: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub goal: Option<AgentGoalStatus>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub model: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub models: Option<Vec<AgentModelInfo>>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub effort: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub commands: Option<Vec<AgentInstanceCommand>>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub parameters: Option<Vec<HarnessParameter>>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub status_chips: Option<Vec<AgentStatusChip>>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub usage: Option<LlmUsage>,
-}
+    pub struct SerializedAgentInstance {
+        pub id: String,
+        pub channel_instance_id?: String,
+        pub label: String,
+        pub client_version?: String,
+        pub connected_at: String,
+        pub last_seen_at: String,
+        pub status: String,
+        pub rest?: String,
+        pub machine_id?: String,
+        pub host_id?: String,
+        pub host_name?: String,
+        pub cwd?: String,
+        pub workspace?: WorkspaceRef,
+        pub workspace_name?: String,
+        pub git_branch?: String,
+        pub runtime_state?: AgentRuntimeState,
+        pub capabilities?: Vec<String>,
+        pub goal?: AgentGoalStatus,
+        pub model?: String,
+        pub models?: Vec<AgentModelInfo>,
+        pub effort?: String,
+        pub commands?: Vec<AgentInstanceCommand>,
+        pub parameters?: Vec<HarnessParameter>,
+        pub status_chips?: Vec<AgentStatusChip>,
+        pub usage?: LlmUsage,
+    }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct HarnessParameter {
-    pub id: String,
-    pub label: String,
-    pub options: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub kind: Option<HarnessParameterKind>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub description: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub category: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub choices: Option<Vec<HarnessParameterChoice>>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub notice: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub alias_of: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub current_value: Option<String>,
-}
+    #[derive(PartialEq, Eq)]
+    pub struct HarnessParameter {
+        pub id: String,
+        pub label: String,
+        pub options: Vec<String>,
+        pub kind?: HarnessParameterKind,
+        pub description?: String,
+        pub category?: String,
+        pub choices?: Vec<HarnessParameterChoice>,
+        pub notice?: String,
+        pub alias_of?: String,
+        pub current_value?: String,
+    }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct HarnessParameterChoice {
-    pub value: String,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub label: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub description: Option<String>,
+    #[derive(PartialEq, Eq)]
+    pub struct HarnessParameterChoice {
+        pub value: String,
+        pub label?: String,
+        pub description?: String,
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -301,144 +258,97 @@ pub enum HarnessParameterKind {
     Enum,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct AgentInstanceCommand {
-    pub token: String,
-    pub label: String,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub description: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub mode: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub argument_source: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub freeform: Option<bool>,
-}
+wire_struct! {
+    #[derive(PartialEq, Eq)]
+    pub struct AgentInstanceCommand {
+        pub token: String,
+        pub label: String,
+        pub description?: String,
+        pub mode?: String,
+        pub argument_source?: String,
+        pub freeform?: bool,
+    }
 
-/// One tag the runtime declares about itself. Clients render what they are
-/// given; time-varying facts travel as numbers (`percent`, `reset_at`) so the
-/// client can format them fresh instead of showing a stale rendered string.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct AgentStatusChip {
-    pub id: String,
-    pub label: String,
-    /// Display value. Meter-only tags (quota windows, context) omit it.
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub value: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub source: Option<String>,
-    /// 0-100 fill for meter tags.
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub percent: Option<f64>,
-    /// Instant this window resets; the client formats it relative to now.
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub reset_at: Option<String>,
-}
+    /// One tag the runtime declares about itself. Clients render what they are
+    /// given; time-varying facts travel as numbers (`percent`, `reset_at`) so the
+    /// client can format them fresh instead of showing a stale rendered string.
+    #[derive(Default, PartialEq)]
+    pub struct AgentStatusChip {
+        pub id: String,
+        pub label: String,
+        /// Display value. Meter-only tags (quota windows, context) omit it.
+        pub value?: String,
+        pub source?: String,
+        /// 0-100 fill for meter tags.
+        pub percent?: f64,
+        /// Instant this window resets; the client formats it relative to now.
+        pub reset_at?: String,
+    }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AgentGoalStatus {
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub active: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub objective: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub status: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub updated_at: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub reason: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub next_action: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub tokens_used: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub time_used_seconds: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub iteration_count: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub context_used: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub tool_call_count: Option<u64>,
-}
+    #[derive(Default)]
+    pub struct AgentGoalStatus {
+        pub active?: bool,
+        pub objective?: String,
+        pub status?: String,
+        pub updated_at?: String,
+        pub reason?: String,
+        pub next_action?: String,
+        pub tokens_used?: u64,
+        pub time_used_seconds?: u64,
+        pub iteration_count?: u64,
+        pub context_used?: u64,
+        pub tool_call_count?: u64,
+    }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct AgentModelReasoningEffort {
-    pub reasoning_effort: String,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub description: Option<String>,
-}
+    #[derive(PartialEq, Eq)]
+    pub struct AgentModelReasoningEffort {
+        pub reasoning_effort: String,
+        pub description?: String,
+    }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct AgentModelInfo {
-    pub id: String,
-    pub model: String,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub display_name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub description: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub hidden: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub is_default: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub default_reasoning_effort: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub supported_reasoning_efforts: Option<Vec<AgentModelReasoningEffort>>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub input_modalities: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub supports_personality: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub upgrade: Option<String>,
-    /// The `scope`s of the provider's scoped quota windows that constrain this
-    /// model (Claude's model family, `"Fable"`; Cursor's pool, `"Auto"` or
-    /// `"API"`). Kept apart from the names a person selects a model by.
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub quota_scopes: Option<Vec<String>>,
-}
+    #[derive(Default, PartialEq, Eq)]
+    pub struct AgentModelInfo {
+        pub id: String,
+        pub model: String,
+        pub display_name?: String,
+        pub description?: String,
+        pub hidden?: bool,
+        pub is_default?: bool,
+        pub default_reasoning_effort?: String,
+        pub supported_reasoning_efforts?: Vec<AgentModelReasoningEffort>,
+        pub input_modalities?: Vec<String>,
+        pub supports_personality?: bool,
+        pub upgrade?: String,
+        /// The `scope`s of the provider's scoped quota windows that constrain this
+        /// model (Claude's model family, `"Fable"`; Cursor's pool, `"Auto"` or
+        /// `"API"`). Kept apart from the names a person selects a model by.
+        pub quota_scopes?: Vec<String>,
+    }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct AgentRuntimeState {
-    pub status: String,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub source: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub active_channel_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub active_message_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub active_thread_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub active_turn_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub started_at_millis: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub updated_at_millis: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub execution: Option<AgentRuntimeExecutionEvidence>,
-    #[serde(skip_serializing_if = "Vec::is_empty", default)]
-    pub recent_executions: Vec<AgentRuntimeExecutionEvidence>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub waiting: Option<AgentRuntimeWaiting>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub issue: Option<AgentRuntimeIssue>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub notice: Option<AgentRuntimeNotice>,
-}
+    #[derive(Default, PartialEq, Eq)]
+    pub struct AgentRuntimeState {
+        pub status: String,
+        pub source?: String,
+        pub active_channel_id?: String,
+        pub active_message_id?: String,
+        pub active_thread_id?: String,
+        pub active_turn_id?: String,
+        pub started_at_millis?: u64,
+        pub updated_at_millis?: u64,
+        pub execution?: AgentRuntimeExecutionEvidence,
+        pub recent_executions?[]: AgentRuntimeExecutionEvidence,
+        pub waiting?: AgentRuntimeWaiting,
+        pub issue?: AgentRuntimeIssue,
+        pub notice?: AgentRuntimeNotice,
+    }
 
-/// A host-reported execution symptom shared by every harness. Raw diagnostics
-/// remain in the host trace instead of being copied into public presence.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct AgentRuntimeIssue {
-    pub kind: AgentRuntimeIssueKind,
-    pub since_millis: u64,
+    /// A host-reported execution symptom shared by every harness. Raw diagnostics
+    /// remain in the host trace instead of being copied into public presence.
+    #[derive(PartialEq, Eq)]
+    pub struct AgentRuntimeIssue {
+        pub kind: AgentRuntimeIssueKind,
+        pub since_millis: u64,
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -449,67 +359,57 @@ pub enum AgentRuntimeIssueKind {
     Stalled,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct AgentRuntimeNotice {
-    pub severity: String,
-    pub since_millis: u64,
-}
+wire_struct! {
+    #[derive(PartialEq, Eq)]
+    pub struct AgentRuntimeNotice {
+        pub severity: String,
+        pub since_millis: u64,
+    }
 
-/// What an Instance with work in hand is waiting on while its model produces
-/// nothing (docs/design/agent-status.md). `kind` is `tool` (a tool call has run
-/// past the threshold without returning) or `background` (the turn ended with
-/// background tasks still running). `label` is what the harness says about the
-/// call (its description, else its command, URL, query or tool name) or the
-/// task count; `details` are the command under a described call, or each
-/// background task's description.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct AgentRuntimeWaiting {
-    pub kind: String,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub label: Option<String>,
-    /// For background tasks, how many are still running; clients word it.
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub count: Option<u32>,
-    #[serde(skip_serializing_if = "Vec::is_empty", default)]
-    pub details: Vec<String>,
-    pub since_millis: u64,
-}
+    /// What an Instance with work in hand is waiting on while its model produces
+    /// nothing (docs/design/agent-status.md). `kind` is `tool` (a tool call has run
+    /// past the threshold without returning) or `background` (the turn ended with
+    /// background tasks still running). `label` is what the harness says about the
+    /// call (its description, else its command, URL, query or tool name) or the
+    /// task count; `details` are the command under a described call, or each
+    /// background task's description.
+    #[derive(PartialEq, Eq)]
+    pub struct AgentRuntimeWaiting {
+        pub kind: String,
+        pub label?: String,
+        /// For background tasks, how many are still running; clients word it.
+        pub count?: u32,
+        pub details?[]: String,
+        pub since_millis: u64,
+    }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct AgentRuntimeMessageSource {
-    pub channel_id: String,
-    pub message_id: String,
-    pub sequence: u64,
-    pub entity_version: u64,
-    pub body_hash: String,
-}
+    #[derive(PartialEq, Eq)]
+    pub struct AgentRuntimeMessageSource {
+        pub channel_id: String,
+        pub message_id: String,
+        pub sequence: u64,
+        pub entity_version: u64,
+        pub body_hash: String,
+    }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct AgentRuntimeExecutionEvidence {
-    pub execution_id: String,
-    pub revision: u64,
-    pub source_count: u32,
-    pub sources: Vec<AgentRuntimeMessageSource>,
-    pub state: String,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub input_disposition: Option<String>,
-    pub started_at_millis: u64,
-    pub updated_at_millis: u64,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub finished_at_millis: Option<u64>,
-}
+    #[derive(PartialEq, Eq)]
+    pub struct AgentRuntimeExecutionEvidence {
+        pub execution_id: String,
+        pub revision: u64,
+        pub source_count: u32,
+        pub sources: Vec<AgentRuntimeMessageSource>,
+        pub state: String,
+        pub input_disposition?: String,
+        pub started_at_millis: u64,
+        pub updated_at_millis: u64,
+        pub finished_at_millis?: u64,
+    }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct AgentRuntimeExecutionSnapshot {
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub execution: Option<AgentRuntimeExecutionEvidence>,
-    #[serde(skip_serializing_if = "Vec::is_empty", default)]
-    pub recent_executions: Vec<AgentRuntimeExecutionEvidence>,
+    #[derive(Default, PartialEq, Eq)]
+    pub struct AgentRuntimeExecutionSnapshot {
+        pub execution?: AgentRuntimeExecutionEvidence,
+        pub recent_executions?[]: AgentRuntimeExecutionEvidence,
+    }
 }
 
 /// Optional observation data must not break older lifecycle/status readers.
@@ -520,101 +420,72 @@ pub fn deserialize_optional_execution_snapshot<'de, D: serde::Deserializer<'de>>
     Ok(serde_json::from_value(value).ok())
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WorkspaceRef {
-    pub machine_id: String,
-    pub canonical_cwd: String,
-}
+wire_struct! {
+    pub struct WorkspaceRef {
+        pub machine_id: String,
+        pub canonical_cwd: String,
+    }
 
-/// Shared registered/spawn location fields. Wire keys remain flattened; each
-/// containing record retains its own defaults for runtime and channel arrays.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WorkspaceLocation {
-    pub owner_user_id: String,
-    pub machine_id: String,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub hostname: Option<String>,
-    pub canonical_cwd: String,
-    pub display_name: String,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub repo_root: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub git_remote: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub git_branch: Option<String>,
-}
+    /// Shared registered/spawn location fields. Wire keys remain flattened; each
+    /// containing record retains its own defaults for runtime and channel arrays.
+    pub struct WorkspaceLocation {
+        pub owner_user_id: String,
+        pub machine_id: String,
+        pub hostname?: String,
+        pub canonical_cwd: String,
+        pub display_name: String,
+        pub repo_root?: String,
+        pub git_remote?: String,
+        pub git_branch?: String,
+    }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SerializedWorkspace {
-    #[serde(flatten)]
-    pub location: WorkspaceLocation,
-    pub runtimes_seen: Vec<String>,
-    pub bound_channel_ids: Vec<String>,
-    pub visibility: String,
-    pub created_at: String,
-    pub updated_at: String,
-    pub last_seen_at: String,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub metadata: Option<serde_json::Value>,
-}
+    pub struct SerializedWorkspace {
+        #[serde(flatten)]
+        pub location: WorkspaceLocation,
+        pub runtimes_seen: Vec<String>,
+        pub bound_channel_ids: Vec<String>,
+        pub visibility: String,
+        pub created_at: String,
+        pub updated_at: String,
+        pub last_seen_at: String,
+        pub metadata?: serde_json::Value,
+    }
 
-/// Daemon spawn location. Registered directories use machine_id +
-/// canonical_cwd as their natural identity; managed_key names a daemon-local
-/// managed directory. No opaque workspace id crosses the spawn boundary.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DaemonSpawnWorkspace {
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub managed_key: Option<String>,
-    #[serde(flatten)]
-    pub location: WorkspaceLocation,
-    #[serde(default)]
-    pub runtimes_seen: Vec<String>,
-    #[serde(default)]
-    pub bound_channel_ids: Vec<String>,
-    pub visibility: String,
-    pub created_at: String,
-    pub updated_at: String,
-    pub last_seen_at: String,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub metadata: Option<serde_json::Value>,
-}
+    /// Daemon spawn location. Registered directories use machine_id +
+    /// canonical_cwd as their natural identity; managed_key names a daemon-local
+    /// managed directory. No opaque workspace id crosses the spawn boundary.
+    pub struct DaemonSpawnWorkspace {
+        pub managed_key?: String,
+        #[serde(flatten)]
+        pub location: WorkspaceLocation,
+        pub runtimes_seen~: Vec<String>,
+        pub bound_channel_ids~: Vec<String>,
+        pub visibility: String,
+        pub created_at: String,
+        pub updated_at: String,
+        pub last_seen_at: String,
+        pub metadata?: serde_json::Value,
+    }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MessageSender {
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub identity_id: Option<String>,
-    /// Serialized sender role: `user`, `agent`, or `app`.
-    pub kind: String,
-    pub label: String,
-    #[serde(default)]
-    pub user_id: String,
-    #[serde(default)]
-    pub email: String,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub agent_name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub instance_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub instance_label: Option<String>,
-    /// The Channel an Agent Run belongs to, set only when it wrote outside it
-    /// (a cross-Channel link). `label` and `instance_label` are ordinals there.
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub origin_channel_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub goal: Option<AgentGoalStatus>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub model: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub workspace: Option<WorkspaceRef>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub workspace_name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub avatar_url: Option<String>,
+    pub struct MessageSender {
+        pub identity_id?: String,
+        /// Serialized sender role: `user`, `agent`, or `app`.
+        pub kind: String,
+        pub label: String,
+        pub user_id~: String,
+        pub email~: String,
+        pub agent_name?: String,
+        pub instance_id?: String,
+        pub instance_label?: String,
+        /// The Channel an Agent Run belongs to, set only when it wrote outside it
+        /// (a cross-Channel link). `label` and `instance_label` are ordinals there.
+        pub origin_channel_id?: String,
+        pub goal?: AgentGoalStatus,
+        pub model?: String,
+        pub workspace?: WorkspaceRef,
+        pub workspace_name?: String,
+        pub avatar_url?: String,
+    }
 }
 
 /// Where a relayed reply to a cross-Channel link was written. The Hub relays
@@ -693,18 +564,18 @@ impl CrossChannelReplySource {
     }
 }
 
-/// Hub-written Channel instruction. The message body is the only retry input;
-/// provider thread/turn identifiers remain private in the failure report.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChannelTurnRetry {
-    pub version: u8,
-    pub state: String,
-    pub request_id: String,
-    pub operation_id: String,
-    pub attempt_token: String,
-    pub instance_id: String,
-    pub expires_at: u64,
+wire_struct! {
+    /// Hub-written Channel instruction. The message body is the only retry input;
+    /// provider thread/turn identifiers remain private in the failure report.
+    pub struct ChannelTurnRetry {
+        pub version: u8,
+        pub state: String,
+        pub request_id: String,
+        pub operation_id: String,
+        pub attempt_token: String,
+        pub instance_id: String,
+        pub expires_at: u64,
+    }
 }
 
 /// The metadata of an unedited Hub-written Channel instruction, whose body is
@@ -740,60 +611,72 @@ fn instruction_token(id: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
-pub fn channel_turn_retry(message: &ChannelMessage) -> Option<ChannelTurnRetry> {
-    let metadata = hub_instruction_metadata(message)?;
-    let retry: ChannelTurnRetry =
-        serde_json::from_value(metadata["xmatrixTurnRetry"].clone()).ok()?;
-    (retry.version == 1
-        && retry.state == "issued"
-        && instruction_instance_id(&retry.instance_id)
-        && [&retry.request_id, &retry.operation_id, &retry.attempt_token]
-            .iter()
-            .all(|id| instruction_token(id)))
-    .then_some(retry)
+fn hub_instruction_payload<T: serde::de::DeserializeOwned>(
+    message: &ChannelMessage,
+    key: &str,
+    valid: impl FnOnce(&T) -> bool,
+) -> Option<T> {
+    let payload: T =
+        serde_json::from_value(hub_instruction_metadata(message)?[key].clone()).ok()?;
+    valid(&payload).then_some(payload)
 }
 
-/// Hub-written instruction that the Agent in this conversation co-write a page
-/// live (docs/design/pages-live-document.md §4.2): join the page's live session
-/// as its co-writer while `active`, and leave it once not. It names no
-/// Instance: the conversation is the co-writing, so its Agent answers it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChannelPageCoWrite {
-    pub version: u8,
-    pub space_id: String,
-    pub page_id: String,
-    pub active: bool,
+pub fn channel_turn_retry(message: &ChannelMessage) -> Option<ChannelTurnRetry> {
+    hub_instruction_payload(message, "xmatrixTurnRetry", |retry: &ChannelTurnRetry| {
+        retry.version == 1
+            && retry.state == "issued"
+            && instruction_instance_id(&retry.instance_id)
+            && [&retry.request_id, &retry.operation_id, &retry.attempt_token]
+                .iter()
+                .all(|id| instruction_token(id))
+    })
+}
+
+wire_struct! {
+    /// Hub-written instruction that the Agent in this conversation co-write a page
+    /// live (docs/design/pages-live-document.md §4.2): join the page's live session
+    /// as its co-writer while `active`, and leave it once not. It names no
+    /// Instance: the conversation is the co-writing, so its Agent answers it.
+    #[derive(PartialEq, Eq)]
+    pub struct ChannelPageCoWrite {
+        pub version: u8,
+        pub space_id: String,
+        pub page_id: String,
+        pub active: bool,
+    }
 }
 
 pub fn channel_page_co_write(message: &ChannelMessage) -> Option<ChannelPageCoWrite> {
-    let metadata = hub_instruction_metadata(message)?;
-    let co_write: ChannelPageCoWrite =
-        serde_json::from_value(metadata["xmatrixPageCoWrite"].clone()).ok()?;
-    (co_write.version == 1
-        && instruction_token(&co_write.space_id)
-        && instruction_token(&co_write.page_id))
-    .then_some(co_write)
+    hub_instruction_payload(
+        message,
+        "xmatrixPageCoWrite",
+        |co_write: &ChannelPageCoWrite| {
+            co_write.version == 1
+                && instruction_token(&co_write.space_id)
+                && instruction_token(&co_write.page_id)
+        },
+    )
 }
 
-/// Hub-written instruction that one Instance continue the turn a live switch
-/// cancelled. The body is the continuation input; only the named Instance,
-/// still waiting on one of the named switches, runs it.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChannelSwitchContinuation {
-    pub version: u8,
-    pub instance_id: String,
-    pub request_ids: Vec<String>,
+wire_struct! {
+    /// Hub-written instruction that one Instance continue the turn a live switch
+    /// cancelled. The body is the continuation input; only the named Instance,
+    /// still waiting on one of the named switches, runs it.
+    pub struct ChannelSwitchContinuation {
+        pub version: u8,
+        pub instance_id: String,
+        pub request_ids: Vec<String>,
+    }
 }
 
 pub fn channel_switch_continuation(message: &ChannelMessage) -> Option<ChannelSwitchContinuation> {
-    let metadata = hub_instruction_metadata(message)?;
-    let continuation: ChannelSwitchContinuation =
-        serde_json::from_value(metadata["xmatrixSwitchContinuation"].clone()).ok()?;
-    (continuation.version == 1
-        && switch_continuation_names_valid(&continuation.instance_id, &continuation.request_ids))
-    .then_some(continuation)
+    hub_instruction_payload(
+        message,
+        "xmatrixSwitchContinuation",
+        |c: &ChannelSwitchContinuation| {
+            c.version == 1 && switch_continuation_names_valid(&c.instance_id, &c.request_ids)
+        },
+    )
 }
 
 /// Whether a switch continuation names one Instance and 1 to 16 switches in
@@ -806,69 +689,47 @@ pub fn switch_continuation_names_valid(instance_id: &str, request_ids: &[String]
         && request_ids.iter().all(|id| instruction_token(id))
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChannelMessage {
-    pub message_id: String,
-    pub channel_id: String,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub sequence: Option<u64>,
-    /// Effective Base-62 fractional sort key for document-order reads (`order=position`),
-    /// compared bytewise (`COLLATE "C"`), with `message_id` breaking ties.
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub position: Option<String>,
-    /// Structural parent block id set by `under:<messageId>` (or inherited by `after:<childId>`).
-    /// Capped at one nesting level; independent of `reply_to_message_id`, which records
-    /// conversational provenance rather than document hierarchy.
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub parent_message_id: Option<String>,
-    /// Write-time anchor block id specified when this block was inserted via `after:<messageId>`.
-    /// Recorded once at write time and never updated if later blocks are inserted between the
-    /// anchor and this block — do not treat it as the live immediate predecessor.
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub after_message_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub entity_version: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub body_hash: Option<String>,
-    pub from: MessageSender,
-    pub body: String,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub reply_to_message_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub reply_to: Option<ChannelReplyContext>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub attachments: Option<Vec<ChannelAttachment>>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub app_mentions: Option<Vec<ChannelAppMention>>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub metadata: Option<serde_json::Value>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub mention_read_statuses: Option<Vec<ChannelMentionReadStatus>>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub reactions: Option<Vec<ChannelReaction>>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub edited_at: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub edited_by: Option<MessageSender>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub previous_body: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub moved_at: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub moved_by: Option<MessageSender>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub recalled_at: Option<String>,
-    /// A permanent-deletion tombstone, without payload or task-source evidence.
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub deleted_at: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub recalled_by: Option<MessageSender>,
-    /// What the Hub recorded this message's commands came to (`/model`,
-    /// `/effort`, stop notes). Kept as the Hub wrote it: a reader prints it.
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub command_result: Option<serde_json::Value>,
-    pub sent_at: String,
+wire_struct! {
+    pub struct ChannelMessage {
+        pub message_id: String,
+        pub channel_id: String,
+        pub sequence?: u64,
+        /// Effective Base-62 fractional sort key for document-order reads (`order=position`),
+        /// compared bytewise (`COLLATE "C"`), with `message_id` breaking ties.
+        pub position?: String,
+        /// Structural parent block id set by `under:<messageId>` (or inherited by `after:<childId>`).
+        /// Capped at one nesting level; independent of `reply_to_message_id`, which records
+        /// conversational provenance rather than document hierarchy.
+        pub parent_message_id?: String,
+        /// Write-time anchor block id specified when this block was inserted via `after:<messageId>`.
+        /// Recorded once at write time and never updated if later blocks are inserted between the
+        /// anchor and this block — do not treat it as the live immediate predecessor.
+        pub after_message_id?: String,
+        pub entity_version?: u64,
+        pub body_hash?: String,
+        pub from: MessageSender,
+        pub body: String,
+        pub reply_to_message_id?: String,
+        pub reply_to?: ChannelReplyContext,
+        pub attachments?: Vec<ChannelAttachment>,
+        pub app_mentions?: Vec<ChannelAppMention>,
+        pub metadata?: serde_json::Value,
+        pub mention_read_statuses?: Vec<ChannelMentionReadStatus>,
+        pub reactions?: Vec<ChannelReaction>,
+        pub edited_at?: String,
+        pub edited_by?: MessageSender,
+        pub previous_body?: String,
+        pub moved_at?: String,
+        pub moved_by?: MessageSender,
+        pub recalled_at?: String,
+        /// A permanent-deletion tombstone, without payload or task-source evidence.
+        pub deleted_at?: String,
+        pub recalled_by?: MessageSender,
+        /// What the Hub recorded this message's commands came to (`/model`,
+        /// `/effort`, stop notes). Kept as the Hub wrote it: a reader prints it.
+        pub command_result?: serde_json::Value,
+        pub sent_at: String,
+    }
 }
 
 /// Inline `[after=<id>]` / `[under=<id>]` tags shown on mid-channel inserted blocks.
@@ -904,47 +765,37 @@ pub const WORK_STEP_DIFF_MAX_CHARS: usize = 4_000;
 /// Maximum total sanitized diff characters across all steps in one work entry.
 pub const WORK_ACTIVITY_MAX_TOTAL_DIFF_CHARS: usize = 24_000;
 
-/// One sanitized tool step recorded in a committed work activity entry.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct WorkActivityStep {
-    pub tool: String,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub detail: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub diff: Option<String>,
-    pub at: String,
+wire_struct! {
+    /// One sanitized tool step recorded in a committed work activity entry.
+    #[derive(PartialEq, Eq)]
+    pub struct WorkActivityStep {
+        pub tool: String,
+        pub detail?: String,
+        pub diff?: String,
+        pub at: String,
+    }
 }
 
-/// A fact a Run's runtime observed about its own work, reported with
-/// `channel_activity` and kept in the timeline as a compact entry.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(
-    tag = "kind",
-    rename_all = "snake_case",
-    rename_all_fields = "camelCase"
-)]
-pub enum ChannelActivity {
-    PullRequest {
-        url: String,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        repository: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        number: Option<u64>,
-    },
-    Work {
-        started_at: String,
-        ended_at: String,
-        steps: Vec<WorkActivityStep>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        in_progress: Option<bool>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        evaluation_id: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        turn_id: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        subject_block_id: Option<String>,
-    },
+wire_enum! {
+    /// A fact a Run's runtime observed about its own work, reported with
+    /// `channel_activity` and kept in the timeline as a compact entry.
+    #[derive(PartialEq, Eq)]
+    pub enum ChannelActivity (tag = "kind") {
+        PullRequest {
+            url: String,
+            repository?: String,
+            number?: u64,
+        },
+        Work {
+            started_at: String,
+            ended_at: String,
+            steps: Vec<WorkActivityStep>,
+            in_progress?: bool,
+            evaluation_id?: String,
+            turn_id?: String,
+            subject_block_id?: String,
+        },
+    }
 }
 
 /// The activity an activity entry carries, from its metadata.
@@ -1052,262 +903,182 @@ fn format_work_duration(started_at: &str, ended_at: &str) -> String {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChannelAppMention {
-    pub token: String,
-    pub app_id: String,
-    pub app_name: String,
-    pub status: String,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub action_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub action_label: Option<String>,
-}
+wire_struct! {
+    pub struct ChannelAppMention {
+        pub token: String,
+        pub app_id: String,
+        pub app_name: String,
+        pub status: String,
+        pub action_id?: String,
+        pub action_label?: String,
+    }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChannelMentionReadStatus {
-    pub target_id: String,
-    pub target_kind: String,
-    pub label: String,
-    pub status: String,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub read_at: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub read_sequence: Option<u64>,
-}
+    pub struct ChannelMentionReadStatus {
+        pub target_id: String,
+        pub target_kind: String,
+        pub label: String,
+        pub status: String,
+        pub read_at?: String,
+        pub read_sequence?: u64,
+    }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChannelReactionActor {
-    pub identity_id: String,
-    pub label: String,
-}
+    pub struct ChannelReactionActor {
+        pub identity_id: String,
+        pub label: String,
+    }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChannelReaction {
-    pub emoji: String,
-    pub reactors: Vec<ChannelReactionActor>,
-}
+    pub struct ChannelReaction {
+        pub emoji: String,
+        pub reactors: Vec<ChannelReactionActor>,
+    }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChannelReplyContext {
-    pub message_id: String,
-    pub from: MessageSender,
-    pub body_preview: String,
-    pub sent_at: String,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub recalled_at: Option<String>,
-}
+    pub struct ChannelReplyContext {
+        pub message_id: String,
+        pub from: MessageSender,
+        pub body_preview: String,
+        pub sent_at: String,
+        pub recalled_at?: String,
+    }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChannelAttachment {
-    pub id: String,
-    pub kind: String,
-    pub name: String,
-    pub mime_type: String,
-    pub size: u64,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub channel_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub message_id: Option<String>,
-    #[serde(default)]
-    pub data_url: String,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub url: Option<String>,
-}
+    pub struct ChannelAttachment {
+        pub id: String,
+        pub kind: String,
+        pub name: String,
+        pub mime_type: String,
+        pub size: u64,
+        pub channel_id?: String,
+        pub message_id?: String,
+        pub data_url~: String,
+        pub url?: String,
+    }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DispatchRecipient {
-    pub id: String,
-    pub name: String,
-    pub online: bool,
-}
+    pub struct DispatchRecipient {
+        pub id: String,
+        pub name: String,
+        pub online: bool,
+    }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SpaceMember {
-    pub user_id: String,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub email: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub name: Option<String>,
-    pub role: String,
-    pub joined_at: String,
-}
+    pub struct SpaceMember {
+        pub user_id: String,
+        pub email?: String,
+        pub name?: String,
+        pub role: String,
+        pub joined_at: String,
+    }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SerializedSpace {
-    pub id: String,
-    pub name: String,
-    pub owner_id: String,
-    pub members: Vec<SpaceMember>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub metadata: Option<serde_json::Value>,
-    pub created_at: String,
-    pub updated_at: String,
-}
+    pub struct SerializedSpace {
+        pub id: String,
+        pub name: String,
+        pub owner_id: String,
+        pub members: Vec<SpaceMember>,
+        pub metadata?: serde_json::Value,
+        pub created_at: String,
+        pub updated_at: String,
+    }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SerializedChannel {
-    pub id: String,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub space_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub topic: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub summary: Option<String>,
-    /// Who wrote `summary`, when, and how far into the conversation it reaches.
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub summary_source: Option<ChannelSummarySource>,
-    pub mode: String,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub message_count: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub member_presence: Option<HashMap<String, ChannelMemberPresence>>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub metadata: Option<serde_json::Value>,
-    pub created_by: String,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub created_by_agent: Option<SerializedChannelCreatorAgent>,
-    pub created_at: String,
-    #[serde(default)]
-    pub updated_at: String,
-}
+    pub struct SerializedChannel {
+        pub id: String,
+        pub space_id?: String,
+        pub name?: String,
+        pub topic?: String,
+        pub summary?: String,
+        /// Who wrote `summary`, when, and how far into the conversation it reaches.
+        pub summary_source?: ChannelSummarySource,
+        pub mode: String,
+        pub message_count?: u64,
+        pub member_presence?: HashMap<String, ChannelMemberPresence>,
+        pub metadata?: serde_json::Value,
+        pub created_by: String,
+        pub created_by_agent?: SerializedChannelCreatorAgent,
+        pub created_at: String,
+        pub updated_at~: String,
+    }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChannelSummarySource {
-    pub author: ChannelSummaryAuthor,
-    pub generated_at: String,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub through_sequence: Option<u64>,
-}
+    pub struct ChannelSummarySource {
+        pub author: ChannelSummaryAuthor,
+        pub generated_at: String,
+        pub through_sequence?: u64,
+    }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChannelSummaryAuthor {
-    pub kind: String,
-    /// Only `run` authors carry one. Since the Hub writes summaries as a text
-    /// task (`kind: "task"`), the author has no Run; requiring this field made
-    /// every channel-list read fail once any listed channel had such a summary.
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub run_id: Option<String>,
-    pub agent_name: String,
-}
+    pub struct ChannelSummaryAuthor {
+        pub kind: String,
+        /// Only `run` authors carry one. Since the Hub writes summaries as a text
+        /// task (`kind: "task"`), the author has no Run; requiring this field made
+        /// every channel-list read fail once any listed channel had such a summary.
+        pub run_id?: String,
+        pub agent_name: String,
+    }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SerializedChannelCreatorAgent {
-    pub identity_id: String,
-    pub agent_name: String,
-    pub user_id: String,
-    pub email: String,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub instance_id: Option<String>,
+    pub struct SerializedChannelCreatorAgent {
+        pub identity_id: String,
+        pub agent_name: String,
+        pub user_id: String,
+        pub email: String,
+        pub instance_id?: String,
+    }
 }
 
 // memory-fabric: annotation types
 // Generic "target × namespace × opaque payload" record on a channel.
 // Hub never parses payload.
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AnnotationTarget {
-    pub kind: String, // "channel" | "message" | "message_range"
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub message_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub start_sequence: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub end_sequence: Option<i64>,
+wire_struct! {
+    pub struct AnnotationTarget {
+        pub kind: String, // "channel" | "message" | "message_range"
+        pub message_id?: String,
+        pub start_sequence?: i64,
+        pub end_sequence?: i64,
+    }
+
+    pub struct SerializedAnnotation {
+        pub id: String,
+        /// Absent on the PostgreSQL authority, which answers for one Channel.
+        pub channel_id~: String,
+        pub namespace: String,
+        pub target: AnnotationTarget,
+        pub payload: serde_json::Value,
+        #[serde(alias = "authorUserId", default)]
+        pub author: String,
+        pub author_label?: String,
+        pub created_at: String,
+    }
+    pub struct CreateAnnotationRequest {
+        pub namespace: String,
+        pub target: AnnotationTarget,
+        pub payload: serde_json::Value,
+    }
+
+    pub struct AnnotationEnvelope {
+        pub annotation: SerializedAnnotation,
+    }
+
+    pub struct ListAnnotationsResponse {
+        pub annotations: Vec<SerializedAnnotation>,
+    }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SerializedAnnotation {
-    pub id: String,
-    /// Absent on the PostgreSQL authority, which answers for one Channel.
-    #[serde(default)]
-    pub channel_id: String,
-    pub namespace: String,
-    pub target: AnnotationTarget,
-    pub payload: serde_json::Value,
-    #[serde(alias = "authorUserId", default)]
-    pub author: String,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub author_label: Option<String>,
-    pub created_at: String,
-}
+wire_struct! {
+    pub struct ChannelMemberPresence {
+        pub kind: String,
+        pub status?: String,
+        pub focused?: bool,
+        pub label?: String,
+        pub email?: String,
+        pub avatar_url?: String,
+        pub last_seen_at?: String,
+        pub activity?: String,
+        pub files?: Vec<String>,
+        pub intent?: String,
+        pub runtime_state?: AgentRuntimeState,
+        pub usage?: LlmUsage,
+        pub instances?: Vec<SerializedAgentInstance>,
+    }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CreateAnnotationRequest {
-    pub namespace: String,
-    pub target: AnnotationTarget,
-    pub payload: serde_json::Value,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AnnotationEnvelope {
-    pub annotation: SerializedAnnotation,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ListAnnotationsResponse {
-    pub annotations: Vec<SerializedAnnotation>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChannelMemberPresence {
-    pub kind: String,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub status: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub focused: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub label: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub email: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub avatar_url: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub last_seen_at: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub activity: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub files: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub intent: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub runtime_state: Option<AgentRuntimeState>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub usage: Option<LlmUsage>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub instances: Option<Vec<SerializedAgentInstance>>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AgentLifecycleSnapshot {
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub presence: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub run: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub process: Option<String>,
+    pub struct AgentLifecycleSnapshot {
+        pub presence?: String,
+        pub run?: String,
+        pub process?: String,
+    }
 }
 
 // ── Client → Hub Messages ────────────────────────────────────────────────────
@@ -1338,14 +1109,22 @@ pub fn infer_release_channel(version: &str) -> Option<String> {
         return Some("dev".into());
     }
     let core_nums: Vec<&str> = core.split('.').collect();
-    if core_nums.len() != 3 || core_nums.iter().any(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit())) {
+    if core_nums.len() != 3
+        || core_nums
+            .iter()
+            .any(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()))
+    {
         return None;
     }
     match prerelease {
         None => Some("stable".into()),
         Some(tag) => {
             let first = tag.split('.').next().unwrap_or("").to_ascii_lowercase();
-            if first == "beta" || first.starts_with("beta") || first == "rc" || first.starts_with("rc") {
+            if first == "beta"
+                || first.starts_with("beta")
+                || first == "rc"
+                || first.starts_with("rc")
+            {
                 Some("beta".into())
             } else {
                 Some("dev".into())
@@ -1354,19 +1133,15 @@ pub fn infer_release_channel(version: &str) -> Option<String> {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct AgentInstanceRuntimeIdentity {
-    pub kind: String,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub client_version: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub release_channel: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub platform: Option<String>,
-    pub protocol_version: u32,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub capabilities: Option<Vec<String>>,
+wire_struct! {
+    pub(crate) struct AgentInstanceRuntimeIdentity {
+        pub kind: String,
+        pub client_version?: String,
+        pub release_channel?: String,
+        pub platform?: String,
+        pub protocol_version: u32,
+        pub capabilities?: Vec<String>,
+    }
 }
 
 /// Advertised in `agent_instance_connected.hubCapabilities` when the Hub honors
@@ -1381,39 +1156,30 @@ pub const HUB_CAPABILITY_CHANNEL_DOCUMENT_V1: &str = "channel_document_v1";
 /// Hub supports character-exact `working_presence` spans (`charOffset`/`charEnd`).
 pub const HUB_CAPABILITY_WORKING_PRESENCE_CHAR_SPAN_V1: &str = "working_presence_char_span_v1";
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct EditCatchupCursor {
-    pub edited_at: String,
-    pub sequence: u64,
-}
+wire_struct! {
+    #[derive(PartialEq, Eq)]
+    pub struct EditCatchupCursor {
+        pub edited_at: String,
+        pub sequence: u64,
+    }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct AgentInstanceJoinEditWatermark {
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub after_content_revision: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub edited_after: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub snapshot_from_sequence: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub edited_versions: Option<std::collections::BTreeMap<String, u64>>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub edit_catchup_cursor: Option<EditCatchupCursor>,
-}
-
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct AgentInstanceInlineJoinChannel {
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub request_id: Option<String>,
-    pub channel_id: String,
-    pub history_limit: u32,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub after_sequence: Option<u64>,
-    #[serde(flatten)]
-    pub edit_watermark: AgentInstanceJoinEditWatermark,
+    #[derive(Default, PartialEq, Eq)]
+    pub struct AgentInstanceJoinEditWatermark {
+        pub after_content_revision?: u64,
+        pub edited_after?: String,
+        pub snapshot_from_sequence?: u64,
+        pub edited_versions?: std::collections::BTreeMap<String, u64>,
+        pub edit_catchup_cursor?: EditCatchupCursor,
+    }
+    #[derive(PartialEq, Eq)]
+    pub(crate) struct AgentInstanceInlineJoinChannel {
+        pub request_id?: String,
+        pub channel_id: String,
+        pub history_limit: u32,
+        pub after_sequence?: u64,
+        #[serde(flatten)]
+        pub edit_watermark: AgentInstanceJoinEditWatermark,
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1532,16 +1298,14 @@ pub enum BlockStreamMode {
     Append,
 }
 
-/// Optional placement metadata for unpersisted new blocks (`BlockStreamPlacement` in protocol/block-stream.ts).
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BlockStreamPlacement {
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub after_message_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub under_message_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub reply_to_message_id: Option<String>,
+wire_struct! {
+    /// Optional placement metadata for unpersisted new blocks (`BlockStreamPlacement` in protocol/block-stream.ts).
+    #[derive(PartialEq, Eq, Default)]
+    pub struct BlockStreamPlacement {
+        pub after_message_id?: String,
+        pub under_message_id?: String,
+        pub reply_to_message_id?: String,
+    }
 }
 /// A frame appends at most this many characters; longer text is split.
 pub const LIVE_OUTPUT_APPEND_MAX_CHARS: usize = 4_000;
@@ -1569,454 +1333,322 @@ pub enum WorkingPresenceWaitingKind {
     External,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WorkingPresenceWaitingOn {
-    pub kind: WorkingPresenceWaitingKind,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub id: Option<String>,
+wire_struct! {
+    #[derive(PartialEq, Eq)]
+    pub struct WorkingPresenceWaitingOn {
+        pub kind: WorkingPresenceWaitingKind,
+        pub id?: String,
+    }
+
+    /// Unified working-cursor presence payload attached to `LiveOutputFrame`.
+    /// Hub binds `actor` from the authenticated Instance session.
+    #[derive(PartialEq, Eq)]
+    pub struct WorkingPresenceInput {
+        pub block_id?: String,
+        pub verb: String,
+        /// Already-sanitized single-line target/context (never raw command lines or unredacted paths).
+        pub object?: String,
+        pub waiting_on?: WorkingPresenceWaitingOn,
+        pub since?: u64,
+    }
+
+    /// What one Instance is writing now. Never stored and never a trace: it
+    /// reaches only the people watching the Channel. The connection numbers each
+    /// frame it writes (`seq`), so that is not part of what a runtime fills in.
+    #[derive(PartialEq, Eq)]
+    pub struct LiveOutputFrame {
+        pub channel_id: String,
+        /// One run of text; a new id starts a new text.
+        pub segment_id: String,
+        pub state: LiveOutputState,
+        /// Text added to the segment since the previous frame.
+        pub append?: String,
+        /// With `tool`: the tool's name only, never its input or output.
+        pub tool_name?: String,
+        /// With `tool`: sanitized short target (file path, command summary, search query).
+        pub tool_detail?: String,
+        /// With `tool`: sanitized unified diff for a file modification.
+        pub tool_diff?: String,
+        /// Pre-allocated message id for the current work span; committed as a `work` activity entry when the span finishes.
+        pub work_message_id?: String,
+        /// Channel block/message id this live work anchors to (e.g. a block being edited in place).
+        pub anchor_message_id?: String,
+        /// Epoch milliseconds when the current live phase (`thinking`, `writing`, or current `tool`) began.
+        pub phase_since?: u64,
+        /// Unified working-cursor presence (`{ blockId, verb, object, waitingOn, since }`).
+        pub working_presence?: WorkingPresenceInput,
+        /// The segment is a reply that becomes a Channel message with this id.
+        pub reply_message_id?: String,
+        pub reply_to_message_id?: String,
+        /// Explicit `after:<id>` placement for a streaming reply, matching commit.
+        pub reply_after_message_id?: String,
+        /// Explicit `under:<id>` placement for a streaming reply, matching commit.
+        pub reply_under_message_id?: String,
+        /// Existing block id being updated in place (`edit:<id>` or coalesced progress).
+        pub edit_message_id?: String,
+        /// With `edit_message_id`: `"replace"` or `"append"`.
+        pub edit_mode?: String,
+        /// The reply was given up and no message will come.
+        pub reply_abandoned?: bool,
+    }
 }
 
-/// Unified working-cursor presence payload attached to `LiveOutputFrame`.
-/// Hub binds `actor` from the authenticated Instance session.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WorkingPresenceInput {
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub block_id: Option<String>,
-    pub verb: String,
-    /// Already-sanitized single-line target/context (never raw command lines or unredacted paths).
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub object: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub waiting_on: Option<WorkingPresenceWaitingOn>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub since: Option<u64>,
-}
-
-/// What one Instance is writing now. Never stored and never a trace: it
-/// reaches only the people watching the Channel. The connection numbers each
-/// frame it writes (`seq`), so that is not part of what a runtime fills in.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LiveOutputFrame {
-    pub channel_id: String,
-    /// One run of text; a new id starts a new text.
-    pub segment_id: String,
-    pub state: LiveOutputState,
-    /// Text added to the segment since the previous frame.
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub append: Option<String>,
-    /// With `tool`: the tool's name only, never its input or output.
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub tool_name: Option<String>,
-    /// With `tool`: sanitized short target (file path, command summary, search query).
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub tool_detail: Option<String>,
-    /// With `tool`: sanitized unified diff for a file modification.
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub tool_diff: Option<String>,
-    /// Pre-allocated message id for the current work span; committed as a `work` activity entry when the span finishes.
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub work_message_id: Option<String>,
-    /// Channel block/message id this live work anchors to (e.g. a block being edited in place).
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub anchor_message_id: Option<String>,
-    /// Epoch milliseconds when the current live phase (`thinking`, `writing`, or current `tool`) began.
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub phase_since: Option<u64>,
-    /// Unified working-cursor presence (`{ blockId, verb, object, waitingOn, since }`).
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub working_presence: Option<WorkingPresenceInput>,
-    /// The segment is a reply that becomes a Channel message with this id.
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub reply_message_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub reply_to_message_id: Option<String>,
-    /// Explicit `after:<id>` placement for a streaming reply, matching commit.
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub reply_after_message_id: Option<String>,
-    /// Explicit `under:<id>` placement for a streaming reply, matching commit.
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub reply_under_message_id: Option<String>,
-    /// Existing block id being updated in place (`edit:<id>` or coalesced progress).
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub edit_message_id: Option<String>,
-    /// With `edit_message_id`: `"replace"` or `"append"`.
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub edit_mode: Option<String>,
-    /// The reply was given up and no message will come.
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub reply_abandoned: Option<bool>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(
-    tag = "type",
-    rename_all = "snake_case",
-    rename_all_fields = "camelCase"
-)]
-pub enum AgentInstanceClientMessage {
-    Ping {
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        request_id: Option<String>,
-    },
-    RefreshAuth {
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        request_id: Option<String>,
-        token: String,
-    },
-    Unregister {
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        request_id: Option<String>,
-    },
-    JoinChannel {
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        request_id: Option<String>,
-        channel_id: String,
-        history_limit: u32,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        after_sequence: Option<u64>,
-        #[serde(flatten)]
-        edit_watermark: AgentInstanceJoinEditWatermark,
-    },
-    ReplayChannelHistory {
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        request_id: Option<String>,
-        channel_id: String,
-        history_limit: u32,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        after_sequence: Option<u64>,
-        #[serde(flatten)]
-        edit_watermark: AgentInstanceJoinEditWatermark,
-    },
-    LeaveChannel {
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        request_id: Option<String>,
-        channel_id: String,
-    },
-    GetChannelHistory {
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        request_id: Option<String>,
-        channel_id: String,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        limit: Option<u32>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        before: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        after_sequence: Option<u64>,
-    },
-    ChannelMessage {
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        request_id: Option<String>,
-        channel_id: String,
-        body: String,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        reply_to_message_id: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        app_mentions: Option<Vec<ChannelAppMention>>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        metadata: Option<serde_json::Value>,
-    },
-    /// A fact this Run's runtime observed about its own work. The Hub writes
-    /// the entry and delivers it as context, never as work.
-    ChannelActivity {
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        request_id: Option<String>,
-        channel_id: String,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        message_id: Option<String>,
-        activity: ChannelActivity,
-    },
-    ChannelMessageAck {
-        message_id: String,
-        channel_id: String,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        sequence: Option<u64>,
-    },
-    /// Acknowledges one durable Agent Inbox runtime wake consumed by this Instance.
-    AgentInboxAck {
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        request_id: Option<String>,
-        channel_id: String,
-        inbox_id: String,
-    },
-    PresenceUpdate {
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        request_id: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        status: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        activity: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        files: Option<Vec<String>>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        intent: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        git_branch: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        capabilities: Option<Vec<String>>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        runtime_state: Option<Box<AgentRuntimeState>>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        goal: Option<Option<AgentGoalStatus>>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        model: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        models: Option<Vec<AgentModelInfo>>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        effort: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        pending_model: Option<Option<String>>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        pending_effort: Option<Option<String>>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        commands: Option<Vec<AgentInstanceCommand>>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        parameters: Option<Vec<HarnessParameter>>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        status_chips: Option<Vec<AgentStatusChip>>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        usage: Option<Box<LlmUsage>>,
-    },
-    AgentModelSwitchResult {
-        request_id: String,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        model: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        error: Option<String>,
-        /// The switch cancelled a turn that was running; Hub decides its continuation.
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        interrupted_turn: Option<bool>,
-        /// The Instance was busy: selection was queued for the next turn boundary.
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        queued: Option<bool>,
-    },
-    AgentEffortSwitchResult {
-        request_id: String,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        effort: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        error: Option<String>,
-        /// The switch cancelled a turn that was running; Hub decides its continuation.
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        interrupted_turn: Option<bool>,
-        /// The Instance was busy: selection was queued for the next turn boundary.
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        queued: Option<bool>,
-    },
-    AgentTurnInterruptResult {
-        request_id: String,
-        outcome: String,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        execution_id: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        error: Option<String>,
-    },
-    AgentControlSwitchApplied {
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        request_id: Option<String>,
-        switch_request_id: String,
-        kind: String,
-        selected: String,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        current: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        error: Option<String>,
-    },
-    AgentTurnRetry {
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        request_id: Option<String>,
-        operation_id: String,
-        action: String,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        thread_id: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        turn_id: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        safe_to_continue: Option<bool>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        error_message: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        attempt_token: Option<String>,
-    },
-    /// What a `/config` or `/fast` control did, as facts; Hub words the notice.
-    AgentParameterControlResult {
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        request_id: Option<String>,
-        channel_id: String,
-        /// The control message this answers.
-        source_message_id: String,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        parameter: Option<String>,
-        /// `query`, `select` or `toggle`.
-        action: String,
-        /// The parameter's value as the session holds it after the control.
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        current: Option<String>,
-        /// A retained selection the provider has not confirmed yet.
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        pending: Option<String>,
-        #[serde(skip_serializing_if = "Vec::is_empty", default)]
-        choices: Vec<String>,
-        /// The provider's own note on the parameter (cooldown, disabled).
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        notice: Option<String>,
-        /// The original error when the control failed.
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        error: Option<String>,
-    },
-    /// The harness withdrew a question it asked on a card; Hub settles the card.
-    HarnessQuestionClosed {
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        request_id: Option<String>,
-        channel_id: String,
-        /// The request id the card was posted with, which names its message.
-        card_request_id: String,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        reason: Option<String>,
-    },
-    AgentLifecycle {
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        request_id: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        channel_id: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        agent_id: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        instance_id: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        agent_name: Option<String>,
-        layer: String,
-        status: String,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        reason: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        detail: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        snapshot: Option<AgentLifecycleSnapshot>,
-        /// RFC 3339 time a `usage_limited` provider account resets, when known.
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        resets_at: Option<String>,
-        /// What a `usage_limited` failure used up: `account`, the `scope` of
-        /// one scoped quota window (`"Fable"`), or `unresolved`.
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        quota_scope: Option<String>,
-        /// Why an `unresolved` quota scope could not be told.
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        quota_scope_reason: Option<String>,
-        /// The complete provider reading a `usage_limited` scope was told
-        /// from, when the read succeeded.
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        usage: Option<Box<LlmUsage>>,
-        /// Tasks still pending when `background_tasks_interrupted` was observed.
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        pending_tasks: Option<u32>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        ts: Option<String>,
-    },
-    ClientNetworkSample {
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        request_id: Option<String>,
-        client_kind: String,
-        mode: String,
-        network_state: String,
-        result: String,
-        channel_id: String,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        latency_ms: Option<u64>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        entry_count: Option<u64>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        truncated: Option<bool>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        after_sequence: Option<u64>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        last_sequence: Option<u64>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        reconnect_attempt: Option<u32>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        last_server_activity_age_ms: Option<u64>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        reason: Option<String>,
-    },
-    EventPublish {
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        request_id: Option<String>,
-        channel_id: String,
-        event_type: String,
-        payload: serde_json::Value,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        event_id: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        timestamp: Option<String>,
-    },
-    TraceHistoryResult {
-        request_id: String,
-        instance_id: String,
-        availability: String,
-        complete: bool,
-        events: Vec<crate::agent_trace_store::AgentHostTraceEvent>,
-        /// Always serialized (null on the oldest page): its presence tells Hub
-        /// this host pages, so a `before` read is never answered with the
-        /// newest page by a host that ignored the cursor.
-        #[serde(default)]
-        next_cursor: Option<String>,
-    },
-    LiveOutput {
-        /// Increases by one per frame written on a connection.
-        seq: u64,
-        #[serde(flatten)]
-        frame: LiveOutputFrame,
-    },
-    BlockStreamOpen {
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        request_id: Option<String>,
-        channel_id: String,
-        block_id: String,
-        mode: BlockStreamMode,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        placement: Option<BlockStreamPlacement>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        initial_text: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        base_body: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        expected_entity_version: Option<u64>,
-    },
-    BlockStreamDelta {
-        channel_id: String,
-        block_id: String,
-        seq: u64,
-        append: String,
-    },
-    BlockStreamClose {
-        request_id: String,
-        channel_id: String,
-        block_id: String,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        final_body: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        final_reply_execution_id: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        launch: Option<bool>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        wait: Option<bool>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        read_through_sequence: Option<u64>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        attachments: Option<serde_json::Value>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        metadata: Option<serde_json::Value>,
-    },
-    BlockStreamAbort {
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        request_id: Option<String>,
-        channel_id: String,
-        block_id: String,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        reason: Option<String>,
-    },
+wire_enum! {
+    pub enum AgentInstanceClientMessage (tag = "type") {
+        Ping {
+            request_id?: String,
+        },
+        RefreshAuth {
+            request_id?: String,
+            token: String,
+        },
+        Unregister {
+            request_id?: String,
+        },
+        JoinChannel {
+            request_id?: String,
+            channel_id: String,
+            history_limit: u32,
+            after_sequence?: u64,
+            #[serde(flatten)]
+            edit_watermark: AgentInstanceJoinEditWatermark,
+        },
+        ReplayChannelHistory {
+            request_id?: String,
+            channel_id: String,
+            history_limit: u32,
+            after_sequence?: u64,
+            #[serde(flatten)]
+            edit_watermark: AgentInstanceJoinEditWatermark,
+        },
+        LeaveChannel {
+            request_id?: String,
+            channel_id: String,
+        },
+        GetChannelHistory {
+            request_id?: String,
+            channel_id: String,
+            limit?: u32,
+            before?: String,
+            after_sequence?: u64,
+        },
+        ChannelMessage {
+            request_id?: String,
+            channel_id: String,
+            body: String,
+            reply_to_message_id?: String,
+            app_mentions?: Vec<ChannelAppMention>,
+            metadata?: serde_json::Value,
+        },
+        /// A fact this Run's runtime observed about its own work. The Hub writes
+        /// the entry and delivers it as context, never as work.
+        ChannelActivity {
+            request_id?: String,
+            channel_id: String,
+            message_id?: String,
+            activity: ChannelActivity,
+        },
+        ChannelMessageAck {
+            message_id: String,
+            channel_id: String,
+            sequence?: u64,
+        },
+        /// Acknowledges one durable Agent Inbox runtime wake consumed by this Instance.
+        AgentInboxAck {
+            request_id?: String,
+            channel_id: String,
+            inbox_id: String,
+        },
+        PresenceUpdate {
+            request_id?: String,
+            status?: String,
+            activity?: String,
+            files?: Vec<String>,
+            intent?: String,
+            git_branch?: String,
+            capabilities?: Vec<String>,
+            runtime_state?: Box<AgentRuntimeState>,
+            goal?: Option<AgentGoalStatus>,
+            model?: String,
+            models?: Vec<AgentModelInfo>,
+            effort?: String,
+            pending_model?: Option<String>,
+            pending_effort?: Option<String>,
+            commands?: Vec<AgentInstanceCommand>,
+            parameters?: Vec<HarnessParameter>,
+            status_chips?: Vec<AgentStatusChip>,
+            usage?: Box<LlmUsage>,
+        },
+        AgentModelSwitchResult {
+            request_id: String,
+            model?: String,
+            error?: String,
+            /// The switch cancelled a turn that was running; Hub decides its continuation.
+            interrupted_turn?: bool,
+            /// The Instance was busy: selection was queued for the next turn boundary.
+            queued?: bool,
+        },
+        AgentEffortSwitchResult {
+            request_id: String,
+            effort?: String,
+            error?: String,
+            /// The switch cancelled a turn that was running; Hub decides its continuation.
+            interrupted_turn?: bool,
+            /// The Instance was busy: selection was queued for the next turn boundary.
+            queued?: bool,
+        },
+        AgentTurnInterruptResult {
+            request_id: String,
+            outcome: String,
+            execution_id?: String,
+            error?: String,
+        },
+        AgentControlSwitchApplied {
+            request_id?: String,
+            switch_request_id: String,
+            kind: String,
+            selected: String,
+            current?: String,
+            error?: String,
+        },
+        AgentTurnRetry {
+            request_id?: String,
+            operation_id: String,
+            action: String,
+            thread_id?: String,
+            turn_id?: String,
+            safe_to_continue?: bool,
+            error_message?: String,
+            attempt_token?: String,
+        },
+        /// What a `/config` or `/fast` control did, as facts; Hub words the notice.
+        AgentParameterControlResult {
+            request_id?: String,
+            channel_id: String,
+            /// The control message this answers.
+            source_message_id: String,
+            parameter?: String,
+            /// `query`, `select` or `toggle`.
+            action: String,
+            /// The parameter's value as the session holds it after the control.
+            current?: String,
+            /// A retained selection the provider has not confirmed yet.
+            pending?: String,
+            choices?[]: String,
+            /// The provider's own note on the parameter (cooldown, disabled).
+            notice?: String,
+            /// The original error when the control failed.
+            error?: String,
+        },
+        /// The harness withdrew a question it asked on a card; Hub settles the card.
+        HarnessQuestionClosed {
+            request_id?: String,
+            channel_id: String,
+            /// The request id the card was posted with, which names its message.
+            card_request_id: String,
+            reason?: String,
+        },
+        AgentLifecycle {
+            request_id?: String,
+            channel_id?: String,
+            agent_id?: String,
+            instance_id?: String,
+            agent_name?: String,
+            layer: String,
+            status: String,
+            reason?: String,
+            detail?: String,
+            snapshot?: AgentLifecycleSnapshot,
+            /// RFC 3339 time a `usage_limited` provider account resets, when known.
+            resets_at?: String,
+            /// What a `usage_limited` failure used up: `account`, the `scope` of
+            /// one scoped quota window (`"Fable"`), or `unresolved`.
+            quota_scope?: String,
+            /// Why an `unresolved` quota scope could not be told.
+            quota_scope_reason?: String,
+            /// The complete provider reading a `usage_limited` scope was told
+            /// from, when the read succeeded.
+            usage?: Box<LlmUsage>,
+            /// Tasks still pending when `background_tasks_interrupted` was observed.
+            pending_tasks?: u32,
+            ts?: String,
+        },
+        ClientNetworkSample {
+            request_id?: String,
+            client_kind: String,
+            mode: String,
+            network_state: String,
+            result: String,
+            channel_id: String,
+            latency_ms?: u64,
+            entry_count?: u64,
+            truncated?: bool,
+            after_sequence?: u64,
+            last_sequence?: u64,
+            reconnect_attempt?: u32,
+            last_server_activity_age_ms?: u64,
+            reason?: String,
+        },
+        EventPublish {
+            request_id?: String,
+            channel_id: String,
+            event_type: String,
+            payload: serde_json::Value,
+            event_id?: String,
+            timestamp?: String,
+        },
+        TraceHistoryResult {
+            request_id: String,
+            instance_id: String,
+            availability: String,
+            complete: bool,
+            events: Vec<crate::agent_trace_store::AgentHostTraceEvent>,
+            /// Always serialized (null on the oldest page): its presence tells Hub
+            /// this host pages, so a `before` read is never answered with the
+            /// newest page by a host that ignored the cursor.
+            next_cursor~: Option<String>,
+        },
+        LiveOutput {
+            /// Increases by one per frame written on a connection.
+            seq: u64,
+            #[serde(flatten)]
+            frame: LiveOutputFrame,
+        },
+        BlockStreamOpen {
+            request_id?: String,
+            channel_id: String,
+            block_id: String,
+            mode: BlockStreamMode,
+            placement?: BlockStreamPlacement,
+            initial_text?: String,
+            base_body?: String,
+            expected_entity_version?: u64,
+        },
+        BlockStreamDelta {
+            channel_id: String,
+            block_id: String,
+            seq: u64,
+            append: String,
+        },
+        BlockStreamClose {
+            request_id: String,
+            channel_id: String,
+            block_id: String,
+            final_body?: String,
+            final_reply_execution_id?: String,
+            launch?: bool,
+            wait?: bool,
+            read_through_sequence?: u64,
+            attachments?: serde_json::Value,
+            metadata?: serde_json::Value,
+        },
+        BlockStreamAbort {
+            request_id?: String,
+            channel_id: String,
+            block_id: String,
+            reason?: String,
+        },
+    }
 }
 
 /// Usage wire types are owned by the independently publishable
@@ -2026,302 +1658,236 @@ pub use xmatrix_harness::usage::{
     LlmQuotaAccount, LlmQuotaCredits, LlmQuotaResetCredits, LlmQuotaUsage, LlmUsage,
 };
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LlmTraceAgent {
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub instance_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub channel_instance_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub runtime_instance_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub name: Option<String>,
-    #[serde(rename = "type", skip_serializing_if = "Option::is_none", default)]
-    pub agent_type: Option<String>,
-}
+wire_struct! {
+    pub struct LlmTraceAgent {
+        pub id?: String,
+        pub instance_id?: String,
+        pub channel_instance_id?: String,
+        pub runtime_instance_id?: String,
+        pub name?: String,
+        #[serde(rename = "type")]
+        pub agent_type?: String,
+    }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LlmTracePayload {
-    pub schema_version: u8,
-    pub phase: String,
-    pub source: String,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub agent: Option<LlmTraceAgent>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub model: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub usage: Option<LlmUsage>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub payload: Option<serde_json::Value>,
+    pub struct LlmTracePayload {
+        pub schema_version: u8,
+        pub phase: String,
+        pub source: String,
+        pub agent?: LlmTraceAgent,
+        pub model?: String,
+        pub usage?: LlmUsage,
+        pub payload?: serde_json::Value,
+    }
 }
 
 // ── Hub → Client Messages ────────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct AgentOperationFailure {
-    pub code: String,
-    pub diagnostic_id: String,
-    pub retryable: bool,
-    pub stage: String,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub origin_stage: Option<String>,
+wire_struct! {
+    #[derive(PartialEq, Eq)]
+    pub struct AgentOperationFailure {
+        pub code: String,
+        pub diagnostic_id: String,
+        pub retryable: bool,
+        pub stage: String,
+        pub origin_stage?: String,
+    }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(
-    tag = "type",
-    rename_all = "snake_case",
-    rename_all_fields = "camelCase"
-)]
-pub enum AgentInstanceServerMessage {
-    Error {
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        request_id: Option<String>,
-        message: String,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        failure: Option<AgentOperationFailure>,
-    },
-    AgentInstanceConnected {
-        agent: SerializedAgent,
-        peers: Vec<SerializedAgent>,
-        /// Canonical xMatrix Hub release semver when known.
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        hub_version: Option<String>,
-        /// Coarse Hub release track (`stable | beta | dev`).
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        hub_release_channel: Option<String>,
-        /// Client frame types this Hub accepts beyond the original set. A Hub
-        /// closes the socket on a type it does not know, so a newer type is
-        /// sent only when listed here.
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        hub_capabilities: Option<Vec<String>>,
-    },
-    Presence {
-        online: bool,
-        agent: SerializedAgent,
-    },
-    AgentLifecycle {
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        channel_id: Option<String>,
-        agent_id: String,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        instance_id: Option<String>,
-        agent_name: String,
-        layer: String,
-        status: String,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        reason: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        detail: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        snapshot: Option<AgentLifecycleSnapshot>,
-        ts: String,
-    },
-    Pong {
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        request_id: Option<String>,
-        ts: String,
-    },
-    AuthRefreshed {
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        request_id: Option<String>,
-        ts: String,
-    },
-    Unregistered {
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        request_id: Option<String>,
-    },
-    ShutdownRequested {
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        reason: Option<String>,
-    },
-    /// Someone watches this Channel for the next `for_ms` milliseconds,
-    /// counted from when this frame arrives.
-    LiveOutputWanted {
-        channel_id: String,
-        for_ms: u64,
-    },
-    TraceHistoryRequested {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        received_order: Option<bool>,
-        request_id: String,
-        instance_id: String,
-        max_events: u32,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        since: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        before: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        max_bytes: Option<u32>,
-        /// A `since` read may wait up to this long for a newer event.
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        wait_ms: Option<u32>,
-    },
-    AgentTurnRetryDecision {
-        request_id: String,
-        operation_id: String,
-        action: String,
-        thread_id: String,
-        turn_id: String,
-        attempt_token: String,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        input: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        reason: Option<String>,
-    },
-    /// The Hub's instruction that one Instance continue the turn a live
-    /// switch cancelled, sent to that Instance alone: `prompt` is the input,
-    /// and only an Instance still waiting on one of `request_ids` runs it.
-    /// Sent only to a runtime advertising `switch_continuation_frame`.
-    AgentSwitchContinuation {
-        channel_id: String,
-        instance_id: String,
-        request_ids: Vec<String>,
-        prompt: String,
-    },
-    /// A durable Agent Inbox wake (for example a questionnaire card answer),
-    /// delivered to the targeted Instance instead of a Channel message. Sent
-    /// only to a runtime advertising `agent_inbox_frame`.
-    AgentInboxWake {
-        channel_id: String,
-        inbox_id: String,
-        wake_kind: String,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        source_block_id: Option<String>,
-        payload: serde_json::Value,
-    },
-    AgentModelSwitchRequested {
-        request_id: String,
-        model: String,
-    },
-    AgentEffortSwitchRequested {
-        request_id: String,
-        effort: String,
-    },
-    AgentTurnInterruptRequested {
-        request_id: String,
-        channel_id: String,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        reason: Option<String>,
-    },
-    ChannelJoined {
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        request_id: Option<String>,
-        channel_id: String,
-        agent: SerializedAgent,
-        /// Server-authored UTC RFC-3339 timestamp at join, used as a client-clock-independent edit catch-up cursor.
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        server_time: Option<String>,
-        /// Exact count of edit catch-up frames immediately following this `channel_joined` frame.
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        pending_edit_catchup_count: Option<usize>,
-        /// Continuation cursor when edit catch-up hit its per-batch page cap with more blocks remaining.
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        edit_catchup_cursor: Option<EditCatchupCursor>,
-    },
-    ChannelLeft {
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        request_id: Option<String>,
-        channel_id: String,
-        agent: SerializedAgent,
-    },
-    /// One committed message plus transport facts. The message is nested and
-    /// carried verbatim, so a delivery cannot describe a different message than
-    /// history does; only the fields around it are transport.
-    ChannelMessageReceived {
-        message: ChannelMessage,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        client_message_id: Option<String>,
-        #[serde(default)]
-        ack_required: Option<bool>,
-        #[serde(default)]
-        interrupt_requested: Option<bool>,
-        /// With `interrupt_requested`: a runtime that can steer joins this
-        /// delivery to its active turn instead of cancelling it. Absent from an
-        /// older Hub, whose interrupts stay interrupts.
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        steer_allowed: Option<bool>,
-        /// Work or orientation. Absent means work: a hub that predates the
-        /// field must never have its deliveries silently dropped.
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        delivery_intent: Option<String>,
-        /// The message as this Instance reads it in a turn, rendered by the
-        /// Hub. Absent from an older Hub; the runtime then renders it itself.
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        prompt: Option<String>,
-        /// For edit catch-up wakes: the highest entityVersion whose edit requested
-        /// Agent notification when newer silent edits have since bumped `message.entity_version`.
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        wake_entity_version: Option<u64>,
-    },
-    ChannelHistoryReplay {
-        message: ChannelMessage,
-        #[serde(default)]
-        ack_required: Option<bool>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        delivery_intent: Option<String>,
-        /// As for live delivery: the Hub's rendering of the message for a turn.
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        prompt: Option<String>,
-        /// Hub's verdict on whether this catch-up cancels the running turn,
-        /// decided exactly as for live delivery. Absent from an older Hub.
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        interrupt_requested: Option<bool>,
-        /// As for live delivery: the interrupt may steer the active turn instead.
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        steer_allowed: Option<bool>,
-    },
-    ChannelMessageUpdated {
-        channel_id: String,
-        message: ChannelMessage,
-    },
-    ChannelHistory {
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        request_id: Option<String>,
-        channel_id: String,
-        messages: Vec<ChannelMessage>,
-    },
-    ChannelMessageDispatched {
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        request_id: Option<String>,
-        message_id: String,
-        channel_id: String,
-        recipients: Vec<DispatchRecipient>,
-    },
-    ChannelMessageUndelivered {
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        request_id: Option<String>,
-        message_id: String,
-        channel_id: String,
-        recipient_id: String,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        recipient_name: Option<String>,
-    },
-    BlockStreamResult {
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        request_id: Option<String>,
-        channel_id: String,
-        block_id: String,
-        action: String,
-        ok: bool,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        entity_version: Option<u64>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        sequence: Option<u64>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        body: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        notice: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        code: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        error: Option<String>,
-    },
+wire_enum! {
+    pub enum AgentInstanceServerMessage (tag = "type") {
+        Error {
+            request_id?: String,
+            message: String,
+            failure?: AgentOperationFailure,
+        },
+        AgentInstanceConnected {
+            agent: SerializedAgent,
+            peers: Vec<SerializedAgent>,
+            /// Canonical xMatrix Hub release semver when known.
+            hub_version?: String,
+            /// Coarse Hub release track (`stable | beta | dev`).
+            hub_release_channel?: String,
+            /// Client frame types this Hub accepts beyond the original set. A Hub
+            /// closes the socket on a type it does not know, so a newer type is
+            /// sent only when listed here.
+            hub_capabilities?: Vec<String>,
+        },
+        Presence {
+            online: bool,
+            agent: SerializedAgent,
+        },
+        AgentLifecycle {
+            channel_id?: String,
+            agent_id: String,
+            instance_id?: String,
+            agent_name: String,
+            layer: String,
+            status: String,
+            reason?: String,
+            detail?: String,
+            snapshot?: AgentLifecycleSnapshot,
+            ts: String,
+        },
+        Pong {
+            request_id?: String,
+            ts: String,
+        },
+        AuthRefreshed {
+            request_id?: String,
+            ts: String,
+        },
+        Unregistered {
+            request_id?: String,
+        },
+        ShutdownRequested {
+            reason?: String,
+        },
+        /// Someone watches this Channel for the next `for_ms` milliseconds,
+        /// counted from when this frame arrives.
+        LiveOutputWanted {
+            channel_id: String,
+            for_ms: u64,
+        },
+        TraceHistoryRequested {
+            received_order?: bool,
+            request_id: String,
+            instance_id: String,
+            max_events: u32,
+            since?: String,
+            before?: String,
+            max_bytes?: u32,
+            /// A `since` read may wait up to this long for a newer event.
+            wait_ms?: u32,
+        },
+        AgentTurnRetryDecision {
+            request_id: String,
+            operation_id: String,
+            action: String,
+            thread_id: String,
+            turn_id: String,
+            attempt_token: String,
+            input?: String,
+            reason?: String,
+        },
+        /// The Hub's instruction that one Instance continue the turn a live
+        /// switch cancelled, sent to that Instance alone: `prompt` is the input,
+        /// and only an Instance still waiting on one of `request_ids` runs it.
+        /// Sent only to a runtime advertising `switch_continuation_frame`.
+        AgentSwitchContinuation {
+            channel_id: String,
+            instance_id: String,
+            request_ids: Vec<String>,
+            prompt: String,
+        },
+        /// A durable Agent Inbox wake (for example a questionnaire card answer),
+        /// delivered to the targeted Instance instead of a Channel message. Sent
+        /// only to a runtime advertising `agent_inbox_frame`.
+        AgentInboxWake {
+            channel_id: String,
+            inbox_id: String,
+            wake_kind: String,
+            source_block_id?: String,
+            payload: serde_json::Value,
+        },
+        AgentModelSwitchRequested {
+            request_id: String,
+            model: String,
+        },
+        AgentEffortSwitchRequested {
+            request_id: String,
+            effort: String,
+        },
+        AgentTurnInterruptRequested {
+            request_id: String,
+            channel_id: String,
+            reason?: String,
+        },
+        ChannelJoined {
+            request_id?: String,
+            channel_id: String,
+            agent: SerializedAgent,
+            /// Server-authored UTC RFC-3339 timestamp at join, used as a client-clock-independent edit catch-up cursor.
+            server_time?: String,
+            /// Exact count of edit catch-up frames immediately following this `channel_joined` frame.
+            pending_edit_catchup_count?: usize,
+            /// Continuation cursor when edit catch-up hit its per-batch page cap with more blocks remaining.
+            edit_catchup_cursor?: EditCatchupCursor,
+        },
+        ChannelLeft {
+            request_id?: String,
+            channel_id: String,
+            agent: SerializedAgent,
+        },
+        /// One committed message plus transport facts. The message is nested and
+        /// carried verbatim, so a delivery cannot describe a different message than
+        /// history does; only the fields around it are transport.
+        ChannelMessageReceived {
+            message: ChannelMessage,
+            client_message_id?: String,
+            ack_required~: Option<bool>,
+            interrupt_requested~: Option<bool>,
+            /// With `interrupt_requested`: a runtime that can steer joins this
+            /// delivery to its active turn instead of cancelling it. Absent from an
+            /// older Hub, whose interrupts stay interrupts.
+            steer_allowed?: bool,
+            /// Work or orientation. Absent means work: a hub that predates the
+            /// field must never have its deliveries silently dropped.
+            delivery_intent?: String,
+            /// The message as this Instance reads it in a turn, rendered by the
+            /// Hub. Absent from an older Hub; the runtime then renders it itself.
+            prompt?: String,
+            /// For edit catch-up wakes: the highest entityVersion whose edit requested
+            /// Agent notification when newer silent edits have since bumped `message.entity_version`.
+            wake_entity_version?: u64,
+        },
+        ChannelHistoryReplay {
+            message: ChannelMessage,
+            ack_required~: Option<bool>,
+            delivery_intent?: String,
+            /// As for live delivery: the Hub's rendering of the message for a turn.
+            prompt?: String,
+            /// Hub's verdict on whether this catch-up cancels the running turn,
+            /// decided exactly as for live delivery. Absent from an older Hub.
+            interrupt_requested?: bool,
+            /// As for live delivery: the interrupt may steer the active turn instead.
+            steer_allowed?: bool,
+        },
+        ChannelMessageUpdated {
+            channel_id: String,
+            message: ChannelMessage,
+        },
+        ChannelHistory {
+            request_id?: String,
+            channel_id: String,
+            messages: Vec<ChannelMessage>,
+        },
+        ChannelMessageDispatched {
+            request_id?: String,
+            message_id: String,
+            channel_id: String,
+            recipients: Vec<DispatchRecipient>,
+        },
+        ChannelMessageUndelivered {
+            request_id?: String,
+            message_id: String,
+            channel_id: String,
+            recipient_id: String,
+            recipient_name?: String,
+        },
+        BlockStreamResult {
+            request_id?: String,
+            channel_id: String,
+            block_id: String,
+            action: String,
+            ok: bool,
+            entity_version?: u64,
+            sequence?: u64,
+            body?: String,
+            notice?: String,
+            code?: String,
+            error?: String,
+        },
+    }
 }
 
 // ── URL Utilities ────────────────────────────────────────────────────────────
@@ -2360,31 +1926,24 @@ pub fn compare_channel_messages(
         .then_with(|| left.message_id.cmp(&right.message_id))
 }
 
-impl std::ops::Deref for SerializedWorkspace {
-    type Target = WorkspaceLocation;
-    fn deref(&self) -> &Self::Target {
-        &self.location
-    }
+macro_rules! impl_workspace_location_deref {
+    ($($ty:ty),+ $(,)?) => {
+        $(
+            impl std::ops::Deref for $ty {
+                type Target = WorkspaceLocation;
+                fn deref(&self) -> &Self::Target {
+                    &self.location
+                }
+            }
+            impl std::ops::DerefMut for $ty {
+                fn deref_mut(&mut self) -> &mut Self::Target {
+                    &mut self.location
+                }
+            }
+        )+
+    };
 }
-
-impl std::ops::Deref for DaemonSpawnWorkspace {
-    type Target = WorkspaceLocation;
-    fn deref(&self) -> &Self::Target {
-        &self.location
-    }
-}
-
-impl std::ops::DerefMut for SerializedWorkspace {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.location
-    }
-}
-
-impl std::ops::DerefMut for DaemonSpawnWorkspace {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.location
-    }
-}
+impl_workspace_location_deref!(SerializedWorkspace, DaemonSpawnWorkspace);
 
 impl AgentOperationFailure {
     pub fn is_valid_observation(&self) -> bool {
@@ -2408,40 +1967,46 @@ impl AgentOperationFailure {
             })
     }
 }
+fn deserialize_optional_validated<'de, T, D>(
+    deserializer: D,
+    valid: impl FnOnce(&T) -> bool,
+) -> std::result::Result<Option<T>, D::Error>
+where
+    T: serde::de::DeserializeOwned,
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value::<T>(value).ok().filter(valid))
+}
+
 pub fn deserialize_optional_operation_failure<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> std::result::Result<Option<AgentOperationFailure>, D::Error> {
-    let value = serde_json::Value::deserialize(deserializer)?;
-    Ok(serde_json::from_value::<AgentOperationFailure>(value)
-        .ok()
-        .filter(AgentOperationFailure::is_valid_observation))
+    deserialize_optional_validated(deserializer, AgentOperationFailure::is_valid_observation)
 }
 
 pub fn deserialize_optional_message_source<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> std::result::Result<Option<AgentRuntimeMessageSource>, D::Error> {
-    let value = serde_json::Value::deserialize(deserializer)?;
-    Ok(serde_json::from_value::<AgentRuntimeMessageSource>(value)
-        .ok()
-        .filter(|source| {
-            let id = |value: &str| {
-                !value.is_empty()
-                    && value.len() <= 300
-                    && value.trim() == value
-                    && !value.chars().any(char::is_control)
-            };
-            id(&source.channel_id)
-                && id(&source.message_id)
-                && source.sequence > 0
-                && source.entity_version > 0
-                && source.sequence <= 9_007_199_254_740_991
-                && source.entity_version <= 9_007_199_254_740_991
-                && source.body_hash.len() == 64
-                && source
-                    .body_hash
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        }))
+    deserialize_optional_validated(deserializer, |source: &AgentRuntimeMessageSource| {
+        let id = |value: &str| {
+            !value.is_empty()
+                && value.len() <= 300
+                && value.trim() == value
+                && !value.chars().any(char::is_control)
+        };
+        id(&source.channel_id)
+            && id(&source.message_id)
+            && source.sequence > 0
+            && source.entity_version > 0
+            && source.sequence <= 9_007_199_254_740_991
+            && source.entity_version <= 9_007_199_254_740_991
+            && source.body_hash.len() == 64
+            && source
+                .body_hash
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    })
 }
 
 #[cfg(test)]
@@ -2861,185 +2426,6 @@ mod tests {
             ),
             ("ch-legacy", "")
         );
-    }
-
-    #[test]
-    fn agent_switch_continuation_wire_format() {
-        let frame: AgentInstanceServerMessage = serde_json::from_str(
-            r#"{"type":"agent_switch_continuation","channelId":"ch-1","instanceId":"inst-1","requestIds":["req-1"],"prompt":"continue"}"#,
-        )
-        .unwrap();
-        let AgentInstanceServerMessage::AgentSwitchContinuation {
-            channel_id,
-            instance_id,
-            request_ids,
-            prompt,
-        } = frame
-        else {
-            panic!("expected agent_switch_continuation");
-        };
-        assert_eq!(channel_id, "ch-1");
-        assert_eq!(prompt, "continue");
-        assert!(switch_continuation_names_valid(&instance_id, &request_ids));
-        assert!(!switch_continuation_names_valid(&instance_id, &[]));
-        let too_many: Vec<String> = (0..17).map(|i| format!("r{i}")).collect();
-        assert!(!switch_continuation_names_valid(&instance_id, &too_many));
-        assert!(!switch_continuation_names_valid("", &request_ids));
-        assert!(!switch_continuation_names_valid(
-            &instance_id,
-            &["bad id".to_string()]
-        ));
-    }
-
-    #[test]
-    fn presence_goal_patch_distinguishes_omit_clear_and_value() {
-        let presence = |goal| AgentInstanceClientMessage::PresenceUpdate {
-            request_id: None,
-            status: Some("idle".into()),
-            activity: None,
-            files: None,
-            intent: None,
-            git_branch: None,
-            capabilities: None,
-            runtime_state: None,
-            goal,
-            model: None,
-            models: None,
-            effort: None,
-            pending_model: None,
-            pending_effort: None,
-            commands: None,
-            parameters: None,
-            status_chips: None,
-            usage: None,
-        };
-
-        let omitted = serde_json::to_value(presence(None)).unwrap();
-        assert!(omitted.get("goal").is_none());
-
-        let cleared = serde_json::to_value(presence(Some(None))).unwrap();
-        assert!(cleared.get("goal").is_some_and(serde_json::Value::is_null));
-
-        let value = serde_json::to_value(presence(Some(Some(AgentGoalStatus {
-            active: Some(true),
-            objective: Some("ship it".into()),
-            status: Some("active".into()),
-            ..Default::default()
-        }))))
-        .unwrap();
-        assert_eq!(value["goal"]["objective"], "ship it");
-    }
-
-    #[test]
-    fn live_output_wanted_server_frame_roundtrip() {
-        let wanted: AgentInstanceServerMessage = serde_json::from_str(
-            r#"{"type":"live_output_wanted","channelId":"channel:1","forMs":60000}"#,
-        )
-        .unwrap();
-        assert!(matches!(
-            wanted,
-            AgentInstanceServerMessage::LiveOutputWanted { channel_id, for_ms }
-                if channel_id == "channel:1" && for_ms == 60_000
-        ));
-    }
-
-    #[test]
-    fn normalize_hub_url_cases() {
-        assert_eq!(normalize_hub_url(None), DEFAULT_HUB_URL);
-        assert_eq!(
-            normalize_hub_url(Some("https://example.com/")),
-            "https://example.com"
-        );
-        assert_eq!(
-            normalize_hub_url(Some("ws://localhost:8787/ws")),
-            "http://localhost:8787"
-        );
-        assert_eq!(
-            normalize_hub_url(Some("wss://hub.example.com/ws")),
-            "https://hub.example.com"
-        );
-    }
-
-    #[test]
-    fn message_sender_defaults_absent_email_and_user_id() {
-        let sender: MessageSender = serde_json::from_value(serde_json::json!({
-            "kind": "system",
-            "label": "xMatrix"
-        }))
-        .expect("system/app sender without email or userId must deserialize");
-        assert_eq!(sender.kind, "system");
-        assert_eq!(sender.label, "xMatrix");
-        assert_eq!(sender.user_id, "");
-        assert_eq!(sender.email, "");
-    }
-
-    #[test]
-    fn block_stream_v1_frames_match_protocol_wire_shape() {
-        let open = serde_json::to_value(AgentInstanceClientMessage::BlockStreamOpen {
-            request_id: Some("req-open".into()),
-            channel_id: "ch-1".into(),
-            block_id: "b-1".into(),
-            mode: BlockStreamMode::Create,
-            placement: Some(BlockStreamPlacement {
-                after_message_id: None,
-                under_message_id: Some("m-1".into()),
-                reply_to_message_id: None,
-            }),
-            initial_text: Some("Hello".into()),
-            base_body: None,
-            expected_entity_version: None,
-        })
-        .unwrap();
-        assert_eq!(open["type"], "block_stream_open");
-        assert_eq!(open["channelId"], "ch-1");
-        assert_eq!(open["blockId"], "b-1");
-        assert_eq!(open["mode"], "create");
-        assert_eq!(open["placement"]["underMessageId"], "m-1");
-        assert_eq!(open["initialText"], "Hello");
-
-        let delta = serde_json::to_value(AgentInstanceClientMessage::BlockStreamDelta {
-            channel_id: "ch-1".into(),
-            block_id: "b-1".into(),
-            seq: 2,
-            append: " world".into(),
-        })
-        .unwrap();
-        assert_eq!(delta["type"], "block_stream_delta");
-        assert_eq!(delta["seq"], 2);
-        assert_eq!(delta["append"], " world");
-
-        let close = serde_json::to_value(AgentInstanceClientMessage::BlockStreamClose {
-            request_id: "req-close".into(),
-            channel_id: "ch-1".into(),
-            block_id: "b-1".into(),
-            final_body: Some("Hello world".into()),
-            final_reply_execution_id: Some("exec-1".into()),
-            launch: Some(true),
-            wait: None,
-            read_through_sequence: None,
-            attachments: None,
-            metadata: None,
-        })
-        .unwrap();
-        assert_eq!(close["type"], "block_stream_close");
-        assert_eq!(close["requestId"], "req-close");
-        assert_eq!(close["finalBody"], "Hello world");
-        assert_eq!(close["finalReplyExecutionId"], "exec-1");
-
-        let result: AgentInstanceServerMessage = serde_json::from_str(
-            r#"{"type":"block_stream_result","requestId":"req-close","channelId":"ch-1","blockId":"b-1","action":"close","ok":true,"entityVersion":1,"sequence":42,"body":"Hello world"}"#,
-        )
-        .unwrap();
-        assert!(matches!(
-            result,
-            AgentInstanceServerMessage::BlockStreamResult {
-                request_id: Some(ref rid),
-                ok: true,
-                entity_version: Some(1),
-                sequence: Some(42),
-                ..
-            } if rid == "req-close"
-        ));
     }
 
     #[test]

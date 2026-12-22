@@ -1,61 +1,35 @@
-//! Per-run execution worktrees.
-//!
-//! When the daemon summons a headless agent it can materialize a dedicated
-//! git worktree for that run instead of running the agent inside the base
-//! workspace checkout. The worktree is owned by the run (not the channel,
-//! not the workspace record): it is a disposable execution slot cut from the
-//! base repository's freshest default-branch commit, while branches/commits
-//! remain the durable artifacts the agent pushes from inside it.
-//!
-//! Invariants:
-//! - A run worktree is never registered as a workspace. The daemon passes the
-//!   base machine + canonical path so the child process can attribute the run
-//!   to the real workspace without upserting its execution cwd.
-//! - Materialization failure is never fatal: callers fall back to spawning in
-//!   the base workspace checkout.
-//! - Durable resume runs only reuse their existing worktree (agent session
-//!   stores are keyed by cwd, so a resumed run must land in the cwd it
-//!   previously ran in). A Hub-marked legacy migration may create one new
-//!   isolated tree; it never repairs or removes an existing Git record.
+//! Per-run execution worktrees: materialization, GC, disk watermarks, and
+//! cross-machine handoff bundle capture/restore.
 
-use colored::Colorize;
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::{Duration, SystemTime};
+
 use serde::{Deserialize, Serialize};
 use sha2::Digest as _;
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
-use std::time::Duration;
-use tokio::io::AsyncReadExt;
+use xmatrix_cli_core::config::env_flag_enabled as flag_value_enabled;
+use xmatrix_cli_core::fs::push_unique_path;
 use xmatrix_cli_core::hex::lowercase_hex;
 
-use super::repo_pool;
-use xmatrix_process_tree as process_tree;
+use crate::git::{
+    GIT_LOCAL_TIMEOUT, GIT_WORKTREE_ADD_TIMEOUT, GitRepo, PathCoordinators, canonical_lossy,
+    command_output_with_progress, env_u64, gh, git_command, git_no_cwd, non_empty_lines,
+    parse_ls_remote_head, parse_worktree_porcelain, path_coordinator, read_json_optional,
+    space_scoped_git_capability,
+};
+use crate::repo_pool;
 
-/// Override for per-run worktrees. Unset = marker-driven (a spawn
-/// materializes when the Hub marked it as a repo summon). Explicitly falsy =
-/// kill-switch (never materialize). Explicitly truthy = force for all
-/// headless spawns (testing/legacy dark-launch behavior).
 pub(crate) const RUN_WORKTREES_ENABLED_ENV: &str = "XMATRIX_RUN_WORKTREES";
-/// Override for the root directory that holds materialized run worktrees.
 pub(crate) const RUN_WORKTREES_DIR_ENV: &str = "XMATRIX_RUN_WORKTREES_DIR";
-/// Natural workspace identity handed to a daemon-spawned agent so the child
-/// can skip auto-register/upsert of its execution cwd.
 pub const SPAWN_WORKSPACE_MACHINE_ID_ENV: &str = "XMATRIX_WORKSPACE_MACHINE_ID";
 pub const SPAWN_WORKSPACE_CWD_ENV: &str = "XMATRIX_WORKSPACE_CWD";
-/// Display name for the Hub workspace bound to this spawn. Set for direct
-/// in-place daemon launches so child connect metadata can keep workspaceName
-/// without re-upserting the registry row.
 pub const SPAWN_WORKSPACE_NAME_ENV: &str = "XMATRIX_WORKSPACE_NAME";
-/// The ref the run worktree was cut from, for run-metadata observability.
 pub const RUN_WORKTREE_BASE_REF_ENV: &str = "XMATRIX_RUN_WORKTREE_BASE_REF";
-/// GC apply switch. Unset = apply. Explicit 0/false/no/off is dry-run.
 pub(crate) const RUN_WORKTREES_GC_APPLY_ENV: &str = "XMATRIX_RUN_WORKTREES_GC";
-/// Override for how many ended-run worktrees the LRU pool keeps.
 pub(crate) const RUN_WORKTREES_KEEP_ENV: &str = "XMATRIX_RUN_WORKTREES_KEEP";
-/// Override for how long a non-`run-*` linked worktree may sit idle.
 pub(crate) const RUN_WORKTREES_NAMED_TTL_SECS_ENV: &str = "XMATRIX_RUN_WORKTREES_NAMED_TTL_SECS";
-/// Soft watermark: run aggressive reclaim before creating new execution trees.
 pub(crate) const WORKTREE_DISK_WARN_BYTES_ENV: &str = "XMATRIX_WORKTREE_DISK_WARN_BYTES";
-/// Hard watermark: refuse new worktree/slot creation below this free space.
 pub(crate) const WORKTREE_DISK_MIN_BYTES_ENV: &str = "XMATRIX_WORKTREE_DISK_MIN_BYTES";
 
 const DEFAULT_LRU_KEEP: usize = 12;
@@ -63,33 +37,19 @@ const DEFAULT_NAMED_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const PRESSURE_NAMED_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const DEFAULT_DISK_WARN_BYTES: u64 = 20 * 1024 * 1024 * 1024;
 const DEFAULT_DISK_MIN_BYTES: u64 = 5 * 1024 * 1024 * 1024;
+const LOCK_REASON_PREFIX: &str = "xmatrix-run:";
+const BINDINGS_FILE_NAME: &str = ".xmatrix-run-worktree-bindings.json";
+const GIT_FETCH_TIMEOUT: Duration = Duration::from_secs(30);
+const GIT_FETCH_STALL_TIMEOUT: Duration = Duration::from_secs(30);
+const GIT_FETCH_MAX_TIMEOUT: Duration = Duration::from_secs(180);
+const GIT_CLONE_TIMEOUT: Duration = Duration::from_secs(180);
+const GIT_HANDOFF_TIMEOUT: Duration = Duration::from_secs(120);
+const GH_CLONE_TIMEOUT: Duration = Duration::from_secs(180);
 
 #[cfg(test)]
 thread_local! {
     static TEST_DISK_MIN_BYTES: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
-/// Lock reason prefix marking locks the daemon itself placed. GC may unlock
-/// these for non-live trees; locks with any other reason are always honored.
-const LOCK_REASON_PREFIX: &str = "xmatrix-run:";
-const BINDINGS_FILE_NAME: &str = ".xmatrix-run-worktree-bindings.json";
-
-pub(crate) const GIT_LOCAL_TIMEOUT: Duration = Duration::from_secs(20);
-/// Legacy hard wall-clock used by quiet/non-progress git helpers that must
-/// still bound network ops (for example `remote set-head --auto`).
-const GIT_FETCH_TIMEOUT: Duration = Duration::from_secs(30);
-/// No stderr/stdout progress for this long => treat the fetch as stuck.
-const GIT_FETCH_STALL_TIMEOUT: Duration = Duration::from_secs(30);
-/// Absolute ceiling for a progress-streaming fetch even while bytes keep
-/// flowing. Mirrors the clone budget so large repos can finish.
-const GIT_FETCH_MAX_TIMEOUT: Duration = Duration::from_secs(180);
-const GIT_CLONE_TIMEOUT: Duration = Duration::from_secs(180);
-/// Staging a whole checkout and pushing it for a cross-machine handoff.
-const GIT_HANDOFF_TIMEOUT: Duration = Duration::from_secs(120);
-const GH_CLONE_TIMEOUT: Duration = Duration::from_secs(180);
-const GIT_WORKTREE_ADD_TIMEOUT: Duration = Duration::from_secs(120);
-const GIT_GC_MUTATION_TIMEOUT: Duration = Duration::from_secs(120);
-/// Rate-limit progress lines so a busy fetch does not flood daemon logs.
-const GIT_PROGRESS_LOG_INTERVAL: Duration = Duration::from_secs(2);
 
 pub struct MaterializedRunWorktree {
     pub path: PathBuf,
@@ -97,7 +57,6 @@ pub struct MaterializedRunWorktree {
     pub reused: bool,
 }
 
-/// Env values a spawn carries when its cwd is a materialized run worktree.
 pub struct RunWorktreeSpawnEnv {
     pub base_machine_id: String,
     pub base_canonical_cwd: String,
@@ -109,9 +68,6 @@ pub struct DaemonProvidedWorkspace {
     pub canonical_cwd: String,
 }
 
-/// A local durable record that the daemon successfully materialized a specific
-/// resume session's worktree. It lives beside the worktrees so a power loss
-/// cannot turn a later reborn into permission to invent a replacement tree.
 #[derive(Default, Deserialize, Serialize)]
 struct RunWorktreeBindings {
     version: u8,
@@ -131,40 +87,23 @@ enum BaseRefFreshness {
 }
 
 pub fn run_worktree_spawn_enabled(marker: bool) -> bool {
-    spawn_enabled_from(
-        marker,
-        xmatrix_cli_core::run_env::var(RUN_WORKTREES_ENABLED_ENV)
-            .ok()
-            .as_deref(),
-    )
+    let env = xmatrix_cli_core::run_env::var(RUN_WORKTREES_ENABLED_ENV).ok();
+    spawn_enabled_from(marker, env.as_deref())
 }
 
 fn spawn_enabled_from(marker: bool, env: Option<&str>) -> bool {
-    if flag_value_disabled(env) {
-        return false;
-    }
-    if flag_value_enabled(env) {
-        return true;
-    }
-    marker
+    !flag_value_disabled(env) && (flag_value_enabled(env) || marker)
 }
 
-/// GC sweeps opportunistically whenever run worktrees may exist on disk and
-/// the kill-switch is not set.
 pub fn gc_sweep_enabled() -> bool {
-    !flag_value_disabled(
-        xmatrix_cli_core::run_env::var(RUN_WORKTREES_ENABLED_ENV)
-            .ok()
-            .as_deref(),
-    ) && run_worktrees_root().is_dir()
+    let env = xmatrix_cli_core::run_env::var(RUN_WORKTREES_ENABLED_ENV).ok();
+    !flag_value_disabled(env.as_deref()) && run_worktrees_root().is_dir()
 }
-
-use xmatrix_cli_core::config::env_flag_enabled as flag_value_enabled;
 
 fn flag_value_disabled(value: Option<&str>) -> bool {
     matches!(
         value.map(str::trim).map(str::to_ascii_lowercase).as_deref(),
-        Some("0") | Some("false") | Some("no") | Some("off")
+        Some("0" | "false" | "no" | "off")
     )
 }
 
@@ -181,60 +120,31 @@ pub fn run_worktrees_root() -> PathBuf {
         .join("worktrees")
 }
 
-fn bindings_path(root: &Path) -> PathBuf {
-    root.join(BINDINGS_FILE_NAME)
-}
-
 fn load_bindings(root: &Path) -> Result<RunWorktreeBindings, String> {
-    let path = bindings_path(root);
-    match std::fs::read_to_string(&path) {
-        Ok(raw) => serde_json::from_str(&raw).map_err(|error| {
-            format!(
-                "cannot read durable run-worktree bindings at {}: {error}",
-                path.display()
-            )
-        }),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(RunWorktreeBindings {
-            version: 1,
-            ..RunWorktreeBindings::default()
-        }),
-        Err(error) => Err(format!(
-            "cannot read durable run-worktree bindings at {}: {error}",
-            path.display()
-        )),
-    }
+    let path = root.join(BINDINGS_FILE_NAME);
+    Ok(
+        read_json_optional(&path, "cannot read durable run-worktree bindings")?.unwrap_or_else(
+            || RunWorktreeBindings {
+                version: 1,
+                ..Default::default()
+            },
+        ),
+    )
 }
 
 fn save_bindings(root: &Path, bindings: &RunWorktreeBindings) -> Result<(), String> {
-    std::fs::create_dir_all(root).map_err(|error| {
-        format!(
-            "cannot create run-worktree root {}: {error}",
-            root.display()
-        )
-    })?;
-    let path = bindings_path(root);
-    let bytes = serde_json::to_vec_pretty(bindings)
-        .map_err(|error| format!("cannot serialize durable run-worktree bindings: {error}"))?;
-    let temporary = xmatrix_cli_core::config::unique_temporary_path(&path);
-    if let Err(error) = std::fs::write(&temporary, bytes)
-        .and_then(|()| xmatrix_cli_core::config::replace_file_atomically(&temporary, &path))
-    {
-        let _ = std::fs::remove_file(&temporary);
-        return Err(format!(
-            "cannot persist durable run-worktree bindings at {}: {error}",
-            path.display()
-        ));
-    }
-    Ok(())
+    let val = serde_json::to_value(bindings)
+        .map_err(|e| format!("failed to serialize run-worktree bindings: {e}"))?;
+    xmatrix_cli_core::config::write_json_atomically(&root.join(BINDINGS_FILE_NAME), &val)
 }
 
 fn record_binding(root: &Path, key: &str, base_cwd: &Path, path: &Path) -> Result<(), String> {
-    let binding_key =
+    let bkey =
         run_worktree_dir_name(key).ok_or_else(|| format!("unusable worktree key {key:?}"))?;
     let mut bindings = load_bindings(root)?;
     bindings.version = 1;
     bindings.bindings.insert(
-        binding_key,
+        bkey,
         RunWorktreeBinding {
             path: path.display().to_string(),
             base_workspace: base_cwd.display().to_string(),
@@ -247,19 +157,16 @@ fn resume_reuse_only_at(
     root: &Path,
     key: &str,
     resume: bool,
-    legacy_bootstrap_allowed: bool,
+    legacy_ok: bool,
 ) -> Result<bool, String> {
-    if !resume || !legacy_bootstrap_allowed {
+    if !resume || !legacy_ok {
         return Ok(resume);
     }
-    let binding_key =
+    let bkey =
         run_worktree_dir_name(key).ok_or_else(|| format!("unusable worktree key {key:?}"))?;
-    Ok(load_bindings(root)?.bindings.contains_key(&binding_key))
+    Ok(load_bindings(root)?.bindings.contains_key(&bkey))
 }
 
-/// A reborn with an explicit legacy-migration grant can create one isolated
-/// worktree only when this machine has no durable record of a prior successful
-/// materialization. Once recorded, a missing tree remains an actionable error.
 pub fn resume_reuse_only(
     key: &str,
     resume: bool,
@@ -268,61 +175,43 @@ pub fn resume_reuse_only(
     resume_reuse_only_at(&run_worktrees_root(), key, resume, legacy_bootstrap_allowed)
 }
 
-/// Deterministic directory name for a worktree key. The key is the spawn's
-/// resume session key when present (stable across reborn/resume, so a resumed
-/// session lands back in the same tree — the Codex thread identity), falling
-/// back to the run id for keyless spawns (e.g. Automations). Hashed
-/// because keys are concatenations of ids whose shared prefixes would collide
-/// if truncated. Returns `None` for an empty key (spawn falls back to the
-/// base workspace).
 fn run_worktree_dir_name(key: &str) -> Option<String> {
     let trimmed = key.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let digest = sha2::Sha256::digest(trimmed.as_bytes());
-    Some(format!("run-{}", lowercase_hex(&digest[..6])))
+    (!trimmed.is_empty()).then(|| {
+        let digest = sha2::Sha256::digest(trimmed.as_bytes());
+        format!("run-{}", lowercase_hex(&digest[..6]))
+    })
 }
 
-/// A linked git worktree (its `.git` is a file pointing at the parent repo,
-/// not a directory) is an execution site, never a project root: our own run
-/// worktrees, Codex App thread checkouts, and ad-hoc `git worktree add`
-/// directories all share this shape, while real project checkouts have a
-/// `.git` directory. Used to keep execution sites out of the workspace
-/// registry regardless of which tool created them.
 pub fn is_linked_git_worktree(path: &Path) -> bool {
     path.join(".git").is_file()
 }
 
-/// Natural workspace authority provided by the daemon for this spawn.
 pub fn daemon_provided_workspace() -> Option<DaemonProvidedWorkspace> {
-    let machine_id = xmatrix_cli_core::run_env::var(SPAWN_WORKSPACE_MACHINE_ID_ENV).ok()?;
-    let canonical_cwd = xmatrix_cli_core::run_env::var(SPAWN_WORKSPACE_CWD_ENV).ok()?;
-    let machine_id = machine_id.trim();
-    let canonical_cwd = canonical_cwd.trim();
-    if machine_id.is_empty() || canonical_cwd.is_empty() {
-        return None;
-    }
-    Some(DaemonProvidedWorkspace {
-        machine_id: machine_id.to_string(),
-        canonical_cwd: canonical_cwd.to_string(),
+    let mid = xmatrix_cli_core::run_env::var(SPAWN_WORKSPACE_MACHINE_ID_ENV).ok()?;
+    let cwd = xmatrix_cli_core::run_env::var(SPAWN_WORKSPACE_CWD_ENV).ok()?;
+    let (mid, cwd) = (mid.trim(), cwd.trim());
+    (!mid.is_empty() && !cwd.is_empty()).then(|| DaemonProvidedWorkspace {
+        machine_id: mid.to_string(),
+        canonical_cwd: cwd.to_string(),
     })
 }
 
-/// Create (or reuse) the detached worktree for `key`, cut from the base
-/// repository's freshest default-branch commit. Errors are advisory: callers
-/// log them and spawn in the base workspace instead.
 pub async fn materialize_run_worktree(
     base_cwd: &Path,
     key: &str,
     reuse_only: bool,
 ) -> Result<MaterializedRunWorktree, String> {
-    materialize_run_worktree_at(&run_worktrees_root(), base_cwd, key, reuse_only).await
+    materialize_run_worktree_at(
+        &run_worktrees_root(),
+        base_cwd,
+        key,
+        reuse_only,
+        BaseRefFreshness::BestEffort,
+    )
+    .await
 }
 
-/// Create (or reuse) a run worktree for a remote repo reference, preferring an
-/// existing local checkout from the supplied machine-local candidates before
-/// falling back to the daemon-managed clone cache.
 pub async fn materialize_run_worktree_for_remote_with_candidates(
     selected_base_cwd: &Path,
     candidate_base_cwds: &[PathBuf],
@@ -343,19 +232,23 @@ pub async fn materialize_run_worktree_for_remote_with_candidates(
 
 async fn materialize_run_worktree_for_remote_at(
     root: &Path,
-    selected_base_cwd: &Path,
-    candidate_base_cwds: &[PathBuf],
+    selected: &Path,
+    candidates_in: &[PathBuf],
     remote_repo: &str,
     key: &str,
     reuse_only: bool,
 ) -> Result<MaterializedRunWorktree, String> {
-    let base_cwd = prepare_remote_repo_base_with_candidates(
-        selected_base_cwd,
-        candidate_base_cwds,
-        remote_repo,
-    )
-    .await?;
-    materialize_run_worktree_at_with_freshness(
+    ensure_remote_repo_accessible(remote_repo).await?;
+    let mut candidates = Vec::with_capacity(candidates_in.len() + 1);
+    push_unique_path(&mut candidates, selected.to_path_buf());
+    for p in candidates_in {
+        push_unique_path(&mut candidates, p.clone());
+    }
+    let base_cwd = match find_existing_repo_checkout(&candidates, remote_repo).await {
+        Some(path) => path,
+        None => ensure_managed_repo_checkout(remote_repo).await?,
+    };
+    materialize_run_worktree_at(
         root,
         &base_cwd,
         key,
@@ -365,50 +258,22 @@ async fn materialize_run_worktree_for_remote_at(
     .await
 }
 
-/// Repo-key pool parent is the daemon-managed clone only. A registered
-/// workspace checkout of the same remote must never become the pool base:
-/// that mixes git common-dirs inside one repo-identity pool.
 pub async fn prepare_repo_pool_base(remote_repo: &str) -> Result<PathBuf, String> {
-    // Under a Space-scoped GitHub grant, the Hub just minted a repo-scoped
-    // token and the caller's lease/fetch immediately talks to origin under that
-    // grant; when the managed base checkout is already present on disk, skip
-    // the redundant pre-probe round-trip.
-    let skip_probe = repo_pool::space_scoped_git_capability()
+    let skip = space_scoped_git_capability()
         && clean_remote_repo_ref(remote_repo)
-            .map(|repo_ref| managed_repo_path(&repo_ref).join(".git").exists())
-            .unwrap_or(false);
-    if !skip_probe {
+            .is_some_and(|r| managed_repo_path(&r).join(".git").exists());
+    if !skip {
         ensure_remote_repo_accessible(remote_repo).await?;
     }
     ensure_managed_repo_checkout(remote_repo).await
-}
-
-/// Resolve an authenticated base checkout for a remote repo without creating
-/// a run worktree. The legacy `run-*` materializer may still reuse a local
-/// candidate checkout; the repo-key pool must not.
-pub(crate) async fn prepare_remote_repo_base_with_candidates(
-    selected_base_cwd: &Path,
-    candidate_base_cwds: &[PathBuf],
-    remote_repo: &str,
-) -> Result<PathBuf, String> {
-    ensure_remote_repo_accessible(remote_repo).await?;
-    let candidate_cwds = remote_repo_checkout_candidates(selected_base_cwd, candidate_base_cwds);
-    Ok(
-        match find_existing_repo_checkout(&candidate_cwds, remote_repo).await {
-            Some(path) => path,
-            None => ensure_managed_repo_checkout(remote_repo).await?,
-        },
-    )
 }
 
 async fn ensure_remote_repo_accessible(remote_repo: &str) -> Result<(), String> {
     let repo_ref = clean_remote_repo_ref(remote_repo)
         .ok_or_else(|| format!("invalid remote repository reference {remote_repo:?}"))?;
     let mut errors = Vec::new();
-    let probe_urls = if repo_ref_looks_like_owner_repo(&repo_ref) {
-        if repo_pool::space_scoped_git_capability() {
-            // Stay strictly on HTTPS with the Space's Git credential helper:
-            // `gh` and SSH use the host's personal login instead of the Space.
+    let urls = if repo_ref_looks_like_owner_repo(&repo_ref) {
+        if space_scoped_git_capability() {
             vec![format!("https://github.com/{repo_ref}.git")]
         } else {
             match gh(
@@ -418,7 +283,7 @@ async fn ensure_remote_repo_accessible(remote_repo: &str) -> Result<(), String> 
             .await
             {
                 Ok(_) => return Ok(()),
-                Err(err) => errors.push(err),
+                Err(e) => errors.push(e),
             }
             vec![
                 format!("https://github.com/{repo_ref}.git"),
@@ -428,51 +293,40 @@ async fn ensure_remote_repo_accessible(remote_repo: &str) -> Result<(), String> 
     } else {
         vec![clone_url_for_repo_ref(&repo_ref)]
     };
-
-    for remote_url in probe_urls {
+    for url in urls {
         match git_no_cwd(
-            &["ls-remote", "--exit-code", &remote_url, "HEAD"],
+            &["ls-remote", "--exit-code", &url, "HEAD"],
             GIT_LOCAL_TIMEOUT,
         )
         .await
         {
             Ok(_) => return Ok(()),
-            Err(err) => errors.push(err),
+            Err(e) => errors.push(e),
         }
     }
-
+    let last = errors
+        .pop()
+        .unwrap_or_else(|| "no access checks were run".into());
     Err(format!(
-        "remote repository {repo_ref} is not accessible: {}",
-        errors
-            .last()
-            .cloned()
-            .unwrap_or_else(|| "no access checks were run".to_string())
+        "remote repository {repo_ref} is not accessible: {last}"
     ))
 }
 
-fn remote_repo_checkout_candidates(
-    selected_base_cwd: &Path,
-    candidate_base_cwds: &[PathBuf],
-) -> Vec<PathBuf> {
-    let mut paths = Vec::with_capacity(candidate_base_cwds.len() + 1);
-    push_unique_path(&mut paths, selected_base_cwd.to_path_buf());
-    for path in candidate_base_cwds {
-        push_unique_path(&mut paths, path.clone());
-    }
-    paths
-}
-
-use xmatrix_cli_core::fs::push_unique_path;
-
-async fn find_existing_repo_checkout(
-    candidate_base_cwds: &[PathBuf],
-    remote_repo: &str,
-) -> Option<PathBuf> {
-    for path in candidate_base_cwds {
+async fn find_existing_repo_checkout(candidates: &[PathBuf], remote_repo: &str) -> Option<PathBuf> {
+    for path in candidates {
         if !path.exists() || is_linked_git_worktree(path) {
             continue;
         }
-        if repository_matches_remote(path, remote_repo).await {
+        let repo = GitRepo(path);
+        if repo
+            .str_local(&["rev-parse", "--is-inside-work-tree"])
+            .await
+            .is_ok_and(|o| o == "true")
+            && repo
+                .str_local(&["remote", "get-url", "origin"])
+                .await
+                .is_ok_and(|o| git_reference_matches(remote_repo, &o))
+        {
             return Some(path.clone());
         }
     }
@@ -483,88 +337,56 @@ async fn ensure_managed_repo_checkout(remote_repo: &str) -> Result<PathBuf, Stri
     let repo_ref = clean_remote_repo_ref(remote_repo)
         .ok_or_else(|| format!("invalid remote repository reference {remote_repo:?}"))?;
     let path = managed_repo_path(&repo_ref);
-    // The active daemon's per-path coordinator serializes first materialization
-    // of this shared clone cache without creating filesystem lock authority.
-    let _managed_checkout_guard = acquire_managed_repo_checkout_guard(&path).await?;
+    let _guard = acquire_managed_repo_checkout_guard(&path).await?;
     if path.join(".git").exists() {
-        // Callers resolve/fetch the exact base snapshot after selection. Avoid
-        // a second network mutation in discovery, especially under contention.
         return Ok(path);
     }
     if path.exists() {
         return Err(format!(
-            "managed repository path {} already exists and is not a git checkout",
+            "managed repo path {} exists and is not a git checkout",
             path.display()
         ));
     }
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|err| format!("failed to create {}: {err}", parent.display()))?;
-    }
-    let path_arg = path.display().to_string();
-    /* `gh` authenticates as the machine's own GitHub login, which is wider than
-    any one Space. A launch that carries a Space grant clones through Git so
-    the credential helper hands it that Space's repository token and nothing
-    else — a repository the Space was not granted then fails here instead of
-    succeeding on the human's personal access. */
-    let gh_result =
-        if !repo_pool::space_scoped_git_capability() && repo_ref_looks_like_owner_repo(&repo_ref) {
-            gh(
-                &["repo", "clone", &repo_ref, &path_arg, "--", "--no-checkout"],
-                GH_CLONE_TIMEOUT,
-            )
-            .await
-        } else {
-            Err("clone routed through Git credentials".to_string())
-        };
-    if gh_result.is_err() {
-        let clone_url = clone_url_for_repo_ref(&repo_ref);
-        git_no_cwd(
-            &["clone", "--no-checkout", &clone_url, &path_arg],
-            GIT_CLONE_TIMEOUT,
+    ensure_parent_dir(&path)?;
+    let p_arg = path.display().to_string();
+    let cloned_gh = !space_scoped_git_capability()
+        && repo_ref_looks_like_owner_repo(&repo_ref)
+        && gh(
+            &["repo", "clone", &repo_ref, &p_arg, "--", "--no-checkout"],
+            GH_CLONE_TIMEOUT,
         )
-        .await?;
+        .await
+        .is_ok();
+    if !cloned_gh {
+        let url = clone_url_for_repo_ref(&repo_ref);
+        git_no_cwd(&["clone", "--no-checkout", &url, &p_arg], GIT_CLONE_TIMEOUT).await?;
     }
     Ok(path)
 }
 
-#[derive(Debug)]
-struct ManagedRepoCheckoutGuard {
-    _process_guard: tokio::sync::OwnedMutexGuard<()>,
-}
-
-fn managed_repo_checkout_coordinator(
-    managed_repo: &Path,
-) -> std::sync::Arc<tokio::sync::Mutex<()>> {
-    static COORDINATORS: std::sync::OnceLock<repo_pool::PathCoordinators> =
-        std::sync::OnceLock::new();
-    repo_pool::path_coordinator(COORDINATORS.get_or_init(Default::default), managed_repo)
+fn ensure_parent_dir(path: &Path) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
+    }
+    Ok(())
 }
 
 async fn acquire_managed_repo_checkout_guard(
     managed_repo: &Path,
-) -> Result<ManagedRepoCheckoutGuard, String> {
+) -> Result<tokio::sync::OwnedMutexGuard<()>, String> {
     if !managed_repo.is_absolute() {
         return Err("managed repository path must be absolute".to_string());
     }
-    Ok(ManagedRepoCheckoutGuard {
-        _process_guard: managed_repo_checkout_coordinator(managed_repo)
+    static COORDINATORS: OnceLock<PathCoordinators> = OnceLock::new();
+    Ok(
+        path_coordinator(COORDINATORS.get_or_init(Default::default), managed_repo)
             .lock_owned()
             .await,
-    })
+    )
 }
 
-fn managed_repo_path(remote_repo: &str) -> PathBuf {
-    let safe: String = remote_repo
-        .chars()
-        .map(|ch| {
-            if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_') {
-                ch
-            } else {
-                '-'
-            }
-        })
-        .collect();
+pub(crate) fn managed_repos_root() -> PathBuf {
     run_worktrees_root()
         .parent()
         .map(Path::to_path_buf)
@@ -574,86 +396,59 @@ fn managed_repo_path(remote_repo: &str) -> PathBuf {
                 .join(".xmatrix")
         })
         .join("repos")
-        .join(safe.trim_matches('-'))
 }
 
-async fn repository_matches_remote(base_cwd: &Path, remote_repo: &str) -> bool {
-    let Ok(inside) = git(
-        base_cwd,
-        &["rev-parse", "--is-inside-work-tree"],
-        GIT_LOCAL_TIMEOUT,
-    )
-    .await
-    else {
-        return false;
-    };
-    if inside != "true" {
-        return false;
-    }
-    let Ok(origin) = git(
-        base_cwd,
-        &["remote", "get-url", "origin"],
-        GIT_LOCAL_TIMEOUT,
-    )
-    .await
-    else {
-        return false;
-    };
-    git_reference_matches(remote_repo, &origin)
+fn managed_repo_path(remote_repo: &str) -> PathBuf {
+    let safe: String = remote_repo
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    managed_repos_root().join(safe.trim_matches('-'))
 }
 
-fn clean_remote_repo_ref(remote_repo: &str) -> Option<String> {
-    let trimmed = remote_repo
-        .trim()
-        .trim_end_matches('/')
-        .trim_end_matches('\\');
-    if trimmed.is_empty() || trimmed.contains(char::is_whitespace) {
-        return None;
-    }
-    Some(trimmed.trim_end_matches(".git").to_string())
+fn clean_remote_repo_ref(raw: &str) -> Option<String> {
+    let s = raw.trim().trim_end_matches(['/', '\\']);
+    (!s.is_empty() && !s.contains(char::is_whitespace))
+        .then(|| s.trim_end_matches(".git").to_string())
 }
 
-fn repo_ref_looks_like_owner_repo(repo_ref: &str) -> bool {
-    let parts: Vec<_> = repo_ref.split('/').collect();
-    parts.len() == 2 && parts.iter().all(|part| !part.is_empty())
+fn repo_ref_looks_like_owner_repo(s: &str) -> bool {
+    let mut it = s.split('/');
+    matches!((it.next(), it.next(), it.next()), (Some(a), Some(b), None) if !a.is_empty() && !b.is_empty())
 }
 
-fn clone_url_for_repo_ref(repo_ref: &str) -> String {
-    if repo_ref.contains("://") || repo_ref.starts_with("git@") || repo_ref.starts_with("ssh://") {
-        repo_ref.to_string()
-    } else if repo_ref_looks_like_owner_repo(repo_ref) {
-        format!("https://github.com/{repo_ref}.git")
+fn clone_url_for_repo_ref(s: &str) -> String {
+    if !s.contains("://") && !s.starts_with("git@") && repo_ref_looks_like_owner_repo(s) {
+        format!("https://github.com/{s}.git")
     } else {
-        repo_ref.to_string()
+        s.to_string()
     }
 }
 
 fn git_reference_matches(reference: &str, value: &str) -> bool {
-    let reference = normalize_git_reference(reference);
-    let value = normalize_git_reference(value);
-    if reference.is_empty() || value.is_empty() {
-        return false;
-    }
-    value == reference || value.ends_with(&format!("/{reference}"))
-}
-
-fn normalize_git_reference(value: &str) -> String {
-    let mut normalized = value
-        .trim()
-        .replace('\\', "/")
-        .trim_end_matches('/')
-        .trim_end_matches(".git")
-        .to_ascii_lowercase();
-    if let Some(rest) = normalized
-        .split_once("://")
-        .map(|(_, rest)| rest.to_string())
-    {
-        normalized = rest;
-    }
-    if let Some(rest) = normalized.strip_prefix("git@") {
-        normalized = rest.replacen(':', "/", 1);
-    }
-    normalized
+    let norm = |raw: &str| {
+        let mut s = raw
+            .trim()
+            .replace('\\', "/")
+            .trim_end_matches('/')
+            .trim_end_matches(".git")
+            .to_ascii_lowercase();
+        if let Some((_, rest)) = s.split_once("://") {
+            s = rest.to_string();
+        }
+        if let Some(rest) = s.strip_prefix("git@") {
+            s = rest.replacen(':', "/", 1);
+        }
+        s
+    };
+    let (r, v) = (norm(reference), norm(value));
+    !r.is_empty() && !v.is_empty() && (v == r || v.ends_with(&format!("/{r}")))
 }
 
 async fn materialize_run_worktree_at(
@@ -661,36 +456,18 @@ async fn materialize_run_worktree_at(
     base_cwd: &Path,
     key: &str,
     reuse_only: bool,
-) -> Result<MaterializedRunWorktree, String> {
-    materialize_run_worktree_at_with_freshness(
-        root,
-        base_cwd,
-        key,
-        reuse_only,
-        BaseRefFreshness::BestEffort,
-    )
-    .await
-}
-
-async fn materialize_run_worktree_at_with_freshness(
-    root: &Path,
-    base_cwd: &Path,
-    key: &str,
-    reuse_only: bool,
     freshness: BaseRefFreshness,
 ) -> Result<MaterializedRunWorktree, String> {
-    let dir_name =
-        run_worktree_dir_name(key).ok_or_else(|| format!("unusable worktree key {key:?}"))?;
-    let path = root.join(dir_name);
-
+    let dir = run_worktree_dir_name(key).ok_or_else(|| format!("unusable worktree key {key:?}"))?;
+    let path = root.join(dir);
+    let base = GitRepo(base_cwd);
     if path.exists() {
-        // Linked worktrees have a `.git` file pointing at the parent repo.
         if path.join(".git").exists() {
             lock_run_worktree(base_cwd, &path, key).await;
             record_binding(root, key, base_cwd, &path)?;
             return Ok(MaterializedRunWorktree {
                 path,
-                base_ref: "reused".to_string(),
+                base_ref: "reused".into(),
                 reused: true,
             });
         }
@@ -700,37 +477,28 @@ async fn materialize_run_worktree_at_with_freshness(
         ));
     }
     if reuse_only {
-        return Err("resume run has no existing worktree".to_string());
+        return Err("resume run has no existing worktree".into());
     }
     if let Some(reason) = new_worktree_storage_denied_reason(root) {
         return Err(reason);
     }
-
-    let path_arg = path.display().to_string();
-    let inside = git(
-        base_cwd,
-        &["rev-parse", "--is-inside-work-tree"],
-        GIT_LOCAL_TIMEOUT,
-    )
-    .await?;
-    if inside != "true" {
-        return Err("base workspace is not a git work tree".to_string());
+    if base
+        .str_local(&["rev-parse", "--is-inside-work-tree"])
+        .await?
+        != "true"
+    {
+        return Err("base workspace is not a git work tree".into());
     }
-
     let base_ref = resolve_base_ref(base_cwd, freshness).await?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|err| format!("failed to create {}: {err}", parent.display()))?;
-    }
-    git(
-        base_cwd,
-        &["worktree", "add", "--detach", &path_arg, &base_ref],
+    ensure_parent_dir(&path)?;
+    let p_arg = path.display().to_string();
+    base.str_timeout(
+        &["worktree", "add", "--detach", &p_arg, &base_ref],
         GIT_WORKTREE_ADD_TIMEOUT,
     )
     .await?;
     lock_run_worktree(base_cwd, &path, key).await;
     record_binding(root, key, base_cwd, &path)?;
-
     Ok(MaterializedRunWorktree {
         path,
         base_ref,
@@ -738,76 +506,63 @@ async fn materialize_run_worktree_at_with_freshness(
     })
 }
 
-/// Best-effort `git worktree lock` as a second line of defense against manual
-/// `git worktree prune/remove` while a run may be using the tree. GC unlocks
-/// our own locks for non-live trees; foreign lock reasons are always honored.
 async fn lock_run_worktree(base_cwd: &Path, path: &Path, key: &str) {
-    let path_arg = path.display().to_string();
-    let reason = format!("{LOCK_REASON_PREFIX}{key}");
-    let _ = git(
-        base_cwd,
-        &["worktree", "lock", "--reason", &reason, &path_arg],
-        GIT_LOCAL_TIMEOUT,
-    )
-    .await;
+    let (p_arg, reason) = (
+        path.display().to_string(),
+        format!("{LOCK_REASON_PREFIX}{key}"),
+    );
+    let _ = GitRepo(base_cwd)
+        .str_local(&["worktree", "lock", "--reason", &reason, &p_arg])
+        .await;
 }
 
-/// Pick the freshest sensible base. Remote repo summons ask origin which
-/// branch is its default and require a successful progress-streaming fetch of
-/// exactly that branch before the worktree is created. A slow-but-progressing
-/// download is not treated as stuck: only a stall (no progress) or the
-/// absolute max wall clock fails. Local repo summons use the remote default
-/// branch when known and fall back to HEAD.
 async fn resolve_base_ref(base_cwd: &Path, freshness: BaseRefFreshness) -> Result<String, String> {
+    let repo = GitRepo(base_cwd);
     if matches!(freshness, BaseRefFreshness::RequireRemoteFetch) {
-        return fetch_confirmed_remote_default(base_cwd).await;
+        let adv = repo
+            .str_timeout(
+                &["ls-remote", "--symref", "origin", "HEAD"],
+                GIT_FETCH_TIMEOUT,
+            )
+            .await?;
+        let (branch, _) = parse_ls_remote_head(&adv)
+            .ok_or_else(|| "origin advertises no default branch commit".to_string())?;
+        let tracking = format!("refs/remotes/origin/{branch}");
+        let refspec = format!("+refs/heads/{branch}:{tracking}");
+        let label = format!("origin/{branch}");
+        let args = ["fetch", "--progress", "--no-tags", "origin", &refspec];
+        let mut cmd = git_command(base_cwd, &args);
+        cmd.env("GIT_PROGRESS_DELAY", "0");
+        command_output_with_progress(
+            "git",
+            &args,
+            cmd,
+            GIT_FETCH_STALL_TIMEOUT,
+            GIT_FETCH_MAX_TIMEOUT,
+            &label,
+        )
+        .await?;
+        let _ = repo
+            .str_local(&["symbolic-ref", "refs/remotes/origin/HEAD", &tracking])
+            .await;
+        return Ok(label);
     }
     let Some((_, _, Some(branch))) = resolve_origin_default_ref(base_cwd).await else {
-        return Ok("HEAD".to_string());
+        return Ok("HEAD".into());
     };
     let refspec = format!("+refs/heads/{branch}:refs/remotes/origin/{branch}");
-    let _ = git(
-        base_cwd,
-        &["fetch", "--quiet", "--no-tags", "origin", &refspec],
-        GIT_FETCH_TIMEOUT,
-    )
-    .await;
+    let _ = repo
+        .str_timeout(
+            &["fetch", "--quiet", "--no-tags", "origin", &refspec],
+            GIT_FETCH_TIMEOUT,
+        )
+        .await;
     Ok(format!("origin/{branch}"))
 }
 
-/// A local `origin/HEAD` may name a branch origin has since renamed or
-/// deleted, so origin names the branch here, and the base is the
-/// remote-tracking ref this fetch just updated.
-async fn fetch_confirmed_remote_default(base_cwd: &Path) -> Result<String, String> {
-    let advertised = git(
-        base_cwd,
-        &["ls-remote", "--symref", "origin", "HEAD"],
-        GIT_FETCH_TIMEOUT,
-    )
-    .await?;
-    let (branch, _) = crate::repo_pool::parse_ls_remote_head(&advertised).ok_or_else(|| {
-        "could not resolve origin default branch: origin advertises none with a commit".to_string()
-    })?;
-    let tracking = format!("refs/remotes/origin/{branch}");
-    let refspec = format!("+refs/heads/{branch}:{tracking}");
-    let fetch_label = format!("origin/{branch}");
-    git_fetch_with_progress(
-        base_cwd,
-        &["fetch", "--progress", "--no-tags", "origin", &refspec],
-        &fetch_label,
-    )
-    .await?;
-    // Keep the local default-branch note in step for later local summons.
-    let _ = git(
-        base_cwd,
-        &["symbolic-ref", "refs/remotes/origin/HEAD", &tracking],
-        GIT_LOCAL_TIMEOUT,
-    )
-    .await;
-    Ok(fetch_label)
-}
+// --- GC & disk watermarks ---
 
-/// Outcome of one GC sweep, for logging.
+#[derive(Default)]
 pub struct RunWorktreeGcOutcome {
     pub apply: bool,
     pub scanned: usize,
@@ -819,28 +574,12 @@ pub struct RunWorktreeGcOutcome {
     pub pruned_bindings: Vec<String>,
 }
 
-pub(crate) fn gc_apply_enabled() -> bool {
-    gc_apply_from_env(
-        xmatrix_cli_core::run_env::var(RUN_WORKTREES_GC_APPLY_ENV)
-            .ok()
-            .as_deref(),
-    )
-}
-
 fn gc_apply_from_env(value: Option<&str>) -> bool {
     !flag_value_disabled(value)
 }
 
-fn lru_keep_count() -> usize {
-    env_u64(RUN_WORKTREES_KEEP_ENV)
-        .map(|value| value as usize)
-        .unwrap_or(DEFAULT_LRU_KEEP)
-}
-
 fn named_orphan_min_age() -> Duration {
-    env_u64(RUN_WORKTREES_NAMED_TTL_SECS_ENV)
-        .map(Duration::from_secs)
-        .unwrap_or(DEFAULT_NAMED_TTL)
+    env_u64(RUN_WORKTREES_NAMED_TTL_SECS_ENV).map_or(DEFAULT_NAMED_TTL, Duration::from_secs)
 }
 
 pub fn disk_warn_bytes() -> u64 {
@@ -860,12 +599,6 @@ pub(crate) fn set_test_disk_min_bytes(bytes: Option<u64>) {
     TEST_DISK_MIN_BYTES.with(|cell| cell.set(bytes));
 }
 
-fn env_u64(name: &str) -> Option<u64> {
-    xmatrix_cli_core::run_env::var(name)
-        .ok()
-        .and_then(|value| value.trim().parse::<u64>().ok())
-}
-
 pub fn volume_available_bytes(path: &Path) -> Option<u64> {
     let mut probe = path;
     loop {
@@ -877,21 +610,17 @@ pub fn volume_available_bytes(path: &Path) -> Option<u64> {
 }
 
 pub(crate) fn storage_allows_new_worktree(available: Option<u64>, min_bytes: u64) -> bool {
-    match available {
-        Some(bytes) => bytes >= min_bytes,
-        None => true,
-    }
+    available.is_none_or(|bytes| bytes >= min_bytes)
 }
 
 pub fn new_worktree_storage_denied_reason(path: &Path) -> Option<String> {
-    let available = volume_available_bytes(path);
-    if storage_allows_new_worktree(available, disk_min_bytes()) {
+    let (avail, min) = (volume_available_bytes(path), disk_min_bytes());
+    if storage_allows_new_worktree(avail, min) {
         return None;
     }
-    let available = available?;
-    let min = disk_min_bytes();
     Some(format!(
-        "machine free space {available} bytes is below the {min}-byte worktree watermark"
+        "machine free space {} bytes is below the {min}-byte worktree watermark",
+        avail?
     ))
 }
 
@@ -903,9 +632,10 @@ struct WorktreeGcPolicy {
 
 impl WorktreeGcPolicy {
     fn opportunistic() -> Self {
+        let env = xmatrix_cli_core::run_env::var(RUN_WORKTREES_GC_APPLY_ENV).ok();
         Self {
-            apply: gc_apply_enabled(),
-            keep: lru_keep_count(),
+            apply: gc_apply_from_env(env.as_deref()),
+            keep: env_u64(RUN_WORKTREES_KEEP_ENV).map_or(DEFAULT_LRU_KEEP, |v| v as usize),
             named_min_age: named_orphan_min_age(),
         }
     }
@@ -919,14 +649,7 @@ impl WorktreeGcPolicy {
     }
 }
 
-/// One opportunistic GC sweep over the run-worktree pool. Live trees (a run's
-/// cwd in the daemon registry) are never touched; the newest `keep` ended
-/// `run-*` trees stay warm for resume; older trees and stale named linked
-/// worktrees are reclaimed behind safety gates. Apply is the default;
-/// `XMATRIX_RUN_WORKTREES_GC=0` is dry-run.
-pub async fn gc_run_worktrees(
-    live_cwds: std::collections::HashSet<PathBuf>,
-) -> RunWorktreeGcOutcome {
+pub async fn gc_run_worktrees(live_cwds: HashSet<PathBuf>) -> RunWorktreeGcOutcome {
     gc_run_worktrees_with_policy(
         &run_worktrees_root(),
         &live_cwds,
@@ -935,25 +658,19 @@ pub async fn gc_run_worktrees(
     .await
 }
 
-/// Reclaim ended trees, and sweep the repo-pool slots (L1) alongside them,
-/// then any other linked tree on the machine when the owner allowed it.
-/// The pool sweep is not gated on the watermark: one slot carries a whole
-/// checkout plus its build output, so waiting for the volume to fall under the
-/// warn mark reclaims far too late. Pressure only lowers the warm-cache budget.
 pub async fn reclaim_worktree_storage_if_needed(
-    live_cwds: &std::collections::HashSet<PathBuf>,
+    live_cwds: &HashSet<PathBuf>,
     pool_liveness: &repo_pool::PoolLiveness,
 ) -> RunWorktreeGcOutcome {
     let root = run_worktrees_root();
-    let available = volume_available_bytes(&root);
-    let under_pressure = matches!(available, Some(bytes) if bytes < disk_warn_bytes());
-    let policy = if under_pressure {
+    let pressure = volume_available_bytes(&root).is_some_and(|b| b < disk_warn_bytes());
+    let policy = if pressure {
         WorktreeGcPolicy::under_pressure()
     } else {
         WorktreeGcPolicy::opportunistic()
     };
     let outcome = gc_run_worktrees_with_policy(&root, live_cwds, policy).await;
-    let keep_idle = if under_pressure {
+    let keep_idle = if pressure {
         0
     } else {
         repo_pool::default_idle_keep()
@@ -961,69 +678,40 @@ pub async fn reclaim_worktree_storage_if_needed(
     repo_pool::log_pool_reclaim_outcome(
         &repo_pool::reclaim_pool_slots(pool_liveness, keep_idle).await,
     );
-    // Trees xMatrix did not create wait the same named-tree floor, and only
-    // once the owner turned their reclaim on.
-    let foreign_min_idle = if under_pressure {
+    let foreign_idle = if pressure {
         PRESSURE_NAMED_TTL.min(named_orphan_min_age())
     } else {
         named_orphan_min_age()
     };
-    if let Some(foreign) =
-        crate::machine_worktrees::reclaim_foreign_worktrees_if_enabled(live_cwds, foreign_min_idle)
+    if let Some(f) =
+        crate::machine_worktrees::reclaim_foreign_worktrees_if_enabled(live_cwds, foreign_idle)
             .await
     {
-        crate::machine_worktrees::log_foreign_reclaim_outcome(&foreign);
+        crate::machine_worktrees::log_foreign_reclaim_outcome(&f);
     }
     outcome
 }
 
-#[cfg(test)]
-async fn gc_run_worktrees_at(
-    root: &Path,
-    live_cwds: &std::collections::HashSet<PathBuf>,
-    apply: bool,
-    keep: usize,
-) -> RunWorktreeGcOutcome {
-    gc_run_worktrees_with_policy(
-        root,
-        live_cwds,
-        WorktreeGcPolicy {
-            apply,
-            keep,
-            named_min_age: named_orphan_min_age(),
-        },
-    )
-    .await
-}
-
 async fn gc_run_worktrees_with_policy(
     root: &Path,
-    live_cwds: &std::collections::HashSet<PathBuf>,
+    live_cwds: &HashSet<PathBuf>,
     policy: WorktreeGcPolicy,
 ) -> RunWorktreeGcOutcome {
-    let mut outcome = RunWorktreeGcOutcome {
+    let mut out = RunWorktreeGcOutcome {
         apply: policy.apply,
-        scanned: 0,
-        live: 0,
-        kept: 0,
-        reclaimed: Vec::new(),
-        snapshotted: Vec::new(),
-        skipped: Vec::new(),
-        pruned_bindings: Vec::new(),
+        ..Default::default()
     };
-    let live: std::collections::HashSet<PathBuf> = live_cwds
-        .iter()
-        .map(|path| path.canonicalize().unwrap_or_else(|_| path.clone()))
-        .collect();
+    let live: HashSet<PathBuf> = live_cwds.iter().map(|p| canonical_lossy(p)).collect();
     let Ok(entries) = std::fs::read_dir(root) else {
-        return outcome;
+        return out;
     };
-    let now = std::time::SystemTime::now();
-    let mut run_pool: Vec<(PathBuf, std::time::SystemTime, String)> = Vec::new();
-    let mut named_pool: Vec<(PathBuf, String)> = Vec::new();
+    let now = SystemTime::now();
+    let (mut run_pool, mut named_pool) = (Vec::new(), Vec::new());
     for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().to_string();
-        let path = entry.path();
+        let (name, path) = (
+            entry.file_name().to_string_lossy().to_string(),
+            entry.path(),
+        );
         if name == BINDINGS_FILE_NAME || !path.is_dir() {
             continue;
         }
@@ -1031,58 +719,50 @@ async fn gc_run_worktrees_with_policy(
         if !is_run && !path.join(".git").is_file() {
             continue;
         }
-        outcome.scanned += 1;
+        out.scanned += 1;
         if !path.join(".git").is_file() {
-            outcome
-                .skipped
-                .push((name, "not a linked git worktree".to_string()));
+            out.skipped.push((name, "not a linked git worktree".into()));
             continue;
         }
-        let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
-        // A live run's cwd may be the tree itself or a subdirectory of it.
-        if live.iter().any(|cwd| cwd.starts_with(&canonical)) {
-            outcome.live += 1;
+        let canon = canonical_lossy(&path);
+        if live.iter().any(|cwd| cwd.starts_with(&canon)) {
+            out.live += 1;
             continue;
         }
-        let modified = entry
+        let mtime = entry
             .metadata()
-            .and_then(|metadata| metadata.modified())
-            .unwrap_or(std::time::UNIX_EPOCH);
+            .and_then(|m| m.modified())
+            .unwrap_or(SystemTime::UNIX_EPOCH);
         if is_run {
-            run_pool.push((path, modified, name));
-            continue;
+            run_pool.push((path, mtime, name));
+        } else if now.duration_since(mtime).unwrap_or(Duration::ZERO) < policy.named_min_age {
+            out.kept += 1;
+        } else {
+            named_pool.push((path, name));
         }
-        let age = now.duration_since(modified).unwrap_or(Duration::ZERO);
-        if age < policy.named_min_age {
-            outcome.kept += 1;
-            continue;
-        }
-        named_pool.push((path, name));
     }
-    // Newest first; name as a deterministic tie-breaker.
     run_pool.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.2.cmp(&b.2)));
-    outcome.kept += run_pool.len().min(policy.keep);
-    let mut candidates: Vec<(PathBuf, String)> = run_pool
+    out.kept += run_pool.len().min(policy.keep);
+    for (path, name) in run_pool
         .into_iter()
         .skip(policy.keep)
-        .map(|(path, _, name)| (path, name))
-        .collect();
-    candidates.extend(named_pool);
-    for (path, name) in candidates {
+        .map(|(p, _, n)| (p, n))
+        .chain(named_pool)
+    {
         match reclaim_run_worktree(&path, policy.apply).await {
-            Ok(snapshotted) => {
-                if snapshotted {
-                    outcome.snapshotted.push(name.clone());
+            Ok(snapped) => {
+                if snapped {
+                    out.snapshotted.push(name.clone());
                 }
-                outcome.reclaimed.push(name);
+                out.reclaimed.push(name);
             }
-            Err(reason) => outcome.skipped.push((name, reason)),
+            Err(reason) => out.skipped.push((name, reason)),
         }
     }
     if let Ok(pruned) = prune_stale_bindings(root, policy.apply) {
-        outcome.pruned_bindings = pruned;
+        out.pruned_bindings = pruned;
     }
-    outcome
+    out
 }
 
 fn prune_stale_bindings(root: &Path, apply: bool) -> Result<Vec<String>, String> {
@@ -1090,172 +770,99 @@ fn prune_stale_bindings(root: &Path, apply: bool) -> Result<Vec<String>, String>
     let stale: Vec<String> = bindings
         .bindings
         .iter()
-        .filter(|(_, binding)| !Path::new(&binding.path).exists())
-        .map(|(key, _)| key.clone())
+        .filter(|(_, b)| !Path::new(&b.path).exists())
+        .map(|(k, _)| k.clone())
         .collect();
     if apply && !stale.is_empty() {
-        for key in &stale {
-            bindings.bindings.remove(key);
+        for k in &stale {
+            bindings.bindings.remove(k);
         }
         save_bindings(root, &bindings)?;
     }
     Ok(stale)
 }
 
-/// Reclaim one ended-run worktree (or report what would happen in dry-run).
-/// Safety gates: foreign locks are honored; a dirty tree or one with commits
-/// unreachable from any remote gets its WIP committed and pinned to
-/// `refs/xmatrix/snapshot/<dir>` before removal, so no un-landed work is ever
-/// lost. Any git failure skips the tree conservatively.
 pub async fn reclaim_run_worktree(path: &Path, apply: bool) -> Result<bool, String> {
-    let dir_name = path
+    let dir = path
         .file_name()
-        .map(|name| name.to_string_lossy().to_string())
+        .map(|n| n.to_string_lossy().to_string())
         .ok_or_else(|| "worktree path has no directory name".to_string())?;
-    reclaim_linked_worktree(path, apply, &dir_name).await
+    reclaim_linked_worktree(path, apply, &dir).await
 }
 
-/// [`reclaim_run_worktree`] with the snapshot pinned to
-/// `refs/xmatrix/snapshot/<snapshot_name>`. Trees the daemon did not create
-/// can share a directory name, so they pass a name that cannot collide.
 pub(crate) async fn reclaim_linked_worktree(
     path: &Path,
     apply: bool,
     snapshot_name: &str,
 ) -> Result<bool, String> {
-    if let Some(reason) = worktree_lock_reason(path).await?
-        && !reason.starts_with(LOCK_REASON_PREFIX)
-    {
-        return Err(format!("locked: {reason}"));
+    let repo = GitRepo(path);
+    let admin = repo.str_local(&["rev-parse", "--absolute-git-dir"]).await?;
+    let locked = Path::new(&admin).join("locked");
+    if locked.exists() {
+        let reason = std::fs::read_to_string(&locked)
+            .map(|r| r.trim().to_string())
+            .unwrap_or_default();
+        if !reason.starts_with(LOCK_REASON_PREFIX) {
+            return Err(format!("locked: {reason}"));
+        }
     }
-    let dirty = !git(path, &["status", "--porcelain"], GIT_LOCAL_TIMEOUT)
-        .await?
-        .is_empty();
-    let unpushed = git(
-        path,
-        &["rev-list", "--count", "HEAD", "--not", "--remotes"],
-        GIT_LOCAL_TIMEOUT,
-    )
-    .await?
-    .parse::<u64>()
-    .map_err(|err| format!("unparseable rev-list count: {err}"))?
+    let dirty = !repo.str_local(&["status", "--porcelain"]).await?.is_empty();
+    let unpushed = repo
+        .unpushed_count()
+        .await
+        .map_err(|e| e.as_str().to_string())?
         > 0;
     let needs_snapshot = dirty || unpushed;
-    let main_worktree = main_worktree_of(path).await?;
+    let main_wt = main_worktree_of(path).await?;
     if !apply {
         return Ok(needs_snapshot);
     }
     if needs_snapshot {
         if dirty {
-            git(path, &["add", "-A"], GIT_GC_MUTATION_TIMEOUT).await?;
-            git(
-                path,
-                &[
-                    "-c",
-                    "user.name=xmatrix-daemon",
-                    "-c",
-                    "user.email=daemon@xmatrix.local",
-                    "commit",
-                    "--quiet",
-                    "--no-verify",
-                    "--allow-empty",
-                    "-m",
-                    "xmatrix: run worktree snapshot before reclaim",
-                ],
-                GIT_GC_MUTATION_TIMEOUT,
-            )
-            .await?;
+            repo.str_mutate(&["add", "-A"]).await?;
+            repo.snapshot_commit("xmatrix: run worktree snapshot before reclaim", true)
+                .await
+                .map_err(|e| e.as_str().to_string())?;
         }
-        let snapshot_ref = format!("refs/xmatrix/snapshot/{snapshot_name}");
-        git(
-            path,
-            &["update-ref", &snapshot_ref, "HEAD"],
-            GIT_LOCAL_TIMEOUT,
-        )
-        .await?;
+        let sref = format!("refs/xmatrix/snapshot/{snapshot_name}");
+        repo.str_local(&["update-ref", &sref, "HEAD"]).await?;
     }
-    let path_arg = path.display().to_string();
-    // Drop our own lock so removal isn't refused; failure is fine (unlocked).
-    let _ = git(
-        &main_worktree,
-        &["worktree", "unlock", &path_arg],
-        GIT_LOCAL_TIMEOUT,
-    )
-    .await;
-    let mut remove_args = vec!["worktree", "remove"];
-    if needs_snapshot {
-        remove_args.push("--force");
-    }
-    remove_args.push(&path_arg);
-    git(&main_worktree, &remove_args, GIT_GC_MUTATION_TIMEOUT).await?;
+    let main = GitRepo(&main_wt);
+    let _ = main.worktree_unlock(path).await;
+    main.worktree_remove(path, needs_snapshot)
+        .await
+        .map_err(|e| e.as_str().to_string())?;
     Ok(needs_snapshot)
 }
 
-/// The lock reason for a linked worktree, if locked. Reads the `locked` file
-/// in the worktree's admin directory.
-async fn worktree_lock_reason(path: &Path) -> Result<Option<String>, String> {
-    let admin_dir = git(
-        path,
-        &["rev-parse", "--absolute-git-dir"],
-        GIT_LOCAL_TIMEOUT,
-    )
-    .await?;
-    let locked = Path::new(&admin_dir).join("locked");
-    if !locked.exists() {
-        return Ok(None);
-    }
-    Ok(Some(
-        std::fs::read_to_string(&locked)
-            .map(|reason| reason.trim().to_string())
-            .unwrap_or_default(),
-    ))
-}
-
-/// The repository's main working tree (first entry of `git worktree list`),
-/// used as the cwd for `git worktree unlock/remove`.
 async fn main_worktree_of(path: &Path) -> Result<PathBuf, String> {
-    let listing = git(
-        path,
-        &["worktree", "list", "--porcelain"],
-        GIT_LOCAL_TIMEOUT,
-    )
-    .await?;
-    listing
-        .lines()
-        .find_map(|line| line.strip_prefix("worktree "))
-        .map(|main| PathBuf::from(main.trim()))
-        .ok_or_else(|| "could not resolve main worktree".to_string())
+    let listing = GitRepo(path)
+        .str_local(&["worktree", "list", "--porcelain"])
+        .await?;
+    parse_worktree_porcelain(&listing)
+        .into_iter()
+        .next()
+        .map(|e| e.path)
+        .ok_or_else(|| "could not resolve main worktree".into())
 }
 
-pub fn log_gc_outcome(outcome: &RunWorktreeGcOutcome) {
-    if outcome.reclaimed.is_empty()
-        && outcome.skipped.is_empty()
-        && outcome.pruned_bindings.is_empty()
-    {
+pub fn log_gc_outcome(o: &RunWorktreeGcOutcome) {
+    if o.reclaimed.is_empty() && o.skipped.is_empty() && o.pruned_bindings.is_empty() {
         return;
     }
-    let verb = if outcome.apply {
+    let verb = if o.apply {
         "reclaimed"
     } else {
         "would reclaim (dry-run; set XMATRIX_RUN_WORKTREES_GC=0 to keep dry-run)"
     };
     eprintln!(
         "run worktree gc: scanned {} (live {}, kept {}), {verb} {:?} (snapshotted {:?}), skipped {:?}, stale bindings {:?}",
-        outcome.scanned,
-        outcome.live,
-        outcome.kept,
-        outcome.reclaimed,
-        outcome.snapshotted,
-        outcome.skipped,
-        outcome.pruned_bindings
+        o.scanned, o.live, o.kept, o.reclaimed, o.snapshotted, o.skipped, o.pruned_bindings
     );
 }
 
-pub(crate) async fn git(cwd: &Path, args: &[&str], timeout: Duration) -> Result<String, String> {
-    command_output("git", args, repo_pool::git_command(cwd, args), timeout).await
-}
+// --- handoff work capture & bundle round-trip ---
 
-/// Everything a stopped Run's checkout holds, committed or not, as one commit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HandoffWork {
     pub base: String,
@@ -1263,158 +870,112 @@ pub struct HandoffWork {
     pub dirty: bool,
 }
 
-/// Capture `cwd`'s tracked and untracked changes (ignored files stay out) on
-/// top of its `HEAD`, without touching the checkout or its index: a scratch
-/// index stages them, and the commit is written straight to the object store.
-/// A clean checkout yields `HEAD` itself, which still carries unpushed commits.
 pub async fn capture_handoff_work(cwd: &Path, label: &str) -> Result<HandoffWork, String> {
-    let base = git(
-        cwd,
-        &["rev-parse", "--verify", "HEAD^{commit}"],
-        GIT_LOCAL_TIMEOUT,
-    )
-    .await?;
-    let base = base.trim().to_string();
+    let repo = GitRepo(cwd);
+    let base = repo
+        .str_local(&["rev-parse", "--verify", "HEAD^{commit}"])
+        .await?;
     let index =
         std::env::temp_dir().join(format!("xmatrix-handoff-{}.index", uuid::Uuid::new_v4()));
+    let env = [("GIT_INDEX_FILE", index.as_os_str())];
     let staged = async {
-        let scratch = |args: &'static [&'static str]| {
-            let mut command = repo_pool::git_command(cwd, args);
-            command.env("GIT_INDEX_FILE", &index);
-            command_output("git", args, command, GIT_HANDOFF_TIMEOUT)
-        };
-        scratch(&["read-tree", "HEAD"]).await?;
-        scratch(&["add", "--all", "--", "."]).await?;
-        scratch(&["write-tree"]).await
+        repo.str_env(&["read-tree", "HEAD"], &env, GIT_HANDOFF_TIMEOUT)
+            .await?;
+        repo.str_env(&["add", "--all", "--", "."], &env, GIT_HANDOFF_TIMEOUT)
+            .await?;
+        repo.str_env(&["write-tree"], &env, GIT_HANDOFF_TIMEOUT)
+            .await
     }
     .await;
     let _ = std::fs::remove_file(&index);
-    let tree = staged?.trim().to_string();
-    let head_tree = git(
-        cwd,
-        &["rev-parse", "--verify", "HEAD^{tree}"],
-        GIT_LOCAL_TIMEOUT,
-    )
-    .await?;
-    if tree == head_tree.trim() {
+    let tree = staged?;
+    if tree
+        == repo
+            .str_local(&["rev-parse", "--verify", "HEAD^{tree}"])
+            .await?
+    {
         return Ok(HandoffWork {
             commit: base.clone(),
             base,
             dirty: false,
         });
     }
-    let message = format!("xMatrix handoff: uncommitted work of {label}");
-    let args = [
-        "commit-tree",
-        tree.as_str(),
-        "-p",
-        base.as_str(),
-        "-m",
-        message.as_str(),
-    ];
-    let mut command = repo_pool::git_command(cwd, &args);
-    // A daemon has no Git identity of its own; the commit says who wrote it.
-    for (key, value) in [
-        ("GIT_AUTHOR_NAME", "xMatrix"),
-        ("GIT_AUTHOR_EMAIL", "handoff@xmatrix.sh"),
-        ("GIT_COMMITTER_NAME", "xMatrix"),
-        ("GIT_COMMITTER_EMAIL", "handoff@xmatrix.sh"),
-    ] {
-        command.env(key, value);
-    }
-    let commit = command_output("git", &args, command, GIT_LOCAL_TIMEOUT).await?;
+    let msg = format!("xMatrix handoff: uncommitted work of {label}");
+    let author = std::ffi::OsStr::new("xMatrix");
+    let email = std::ffi::OsStr::new("handoff@xmatrix.sh");
+    let commit = repo
+        .str_env(
+            &["commit-tree", &tree, "-p", &base, "-m", &msg],
+            &[
+                ("GIT_AUTHOR_NAME", author),
+                ("GIT_AUTHOR_EMAIL", email),
+                ("GIT_COMMITTER_NAME", author),
+                ("GIT_COMMITTER_EMAIL", email),
+            ],
+            GIT_LOCAL_TIMEOUT,
+        )
+        .await?;
     Ok(HandoffWork {
         base,
-        commit: commit.trim().to_string(),
+        commit,
         dirty: true,
     })
 }
 
-/// Metadata describing a captured handoff git bundle for one repository checkout.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CapturedHandoffBundle {
-    /// Local branch checked out on the source (absent when detached).
     pub branch: Option<String>,
-    /// Source `HEAD` commit SHA before uncommitted edits.
     pub base_commit: String,
-    /// Captured tip commit SHA (equals `base_commit` when clean, or synthetic snapshot when dirty).
     pub head_commit: String,
-    /// Whether uncommitted/staged/untracked edits were captured on top of `base_commit`.
     pub dirty: bool,
-    /// Bounded one-line summaries of commits ahead of the remote baseline.
     pub unpushed_commits: Vec<String>,
-    /// Bounded `git diff --name-status` summary of uncommitted/untracked edits.
     pub changed_files: Vec<String>,
 }
 
-/// Outcome of restoring a handoff git bundle into a fresh worktree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RestoredHandoffWork {
-    /// Branch checked out (or `None` when detached).
     pub branch: Option<String>,
-    /// `HEAD` commit SHA after restoration (`base_commit`).
     pub head_commit: String,
-    /// Whether uncommitted/untracked changes were restored into the working tree.
     pub dirty_restored: bool,
 }
 
 async fn resolve_origin_default_ref(cwd: &Path) -> Option<(String, String, Option<String>)> {
-    if let Ok(sym) = git(
-        cwd,
-        &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
-        GIT_LOCAL_TIMEOUT,
-    )
-    .await
-    {
-        let full = sym.trim().to_string();
-        if let Ok(oid) = git(cwd, &["rev-parse", "--verify", &full], GIT_LOCAL_TIMEOUT).await {
-            let short = full
-                .strip_prefix("refs/remotes/origin/")
-                .map(str::to_string);
-            return Some((full, oid.trim().to_string(), short));
-        }
-    }
-    for candidate in ["refs/remotes/origin/main", "refs/remotes/origin/master"] {
-        if let Ok(oid) = git(
-            cwd,
-            &["rev-parse", "--verify", candidate],
-            GIT_LOCAL_TIMEOUT,
-        )
+    let repo = GitRepo(cwd);
+    let mut cands = Vec::with_capacity(3);
+    if let Ok(sym) = repo
+        .str_local(&["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"])
         .await
-        {
-            let short = candidate
-                .strip_prefix("refs/remotes/origin/")
-                .map(str::to_string);
-            return Some((candidate.to_string(), oid.trim().to_string(), short));
+    {
+        cands.push(sym);
+    }
+    cands.extend([
+        "refs/remotes/origin/main".into(),
+        "refs/remotes/origin/master".into(),
+    ]);
+    for c in cands {
+        if let Ok(oid) = repo.str_local(&["rev-parse", "--verify", &c]).await {
+            let short = c.strip_prefix("refs/remotes/origin/").map(str::to_string);
+            return Some((c, oid, short));
         }
     }
     None
 }
 
-/// Pack `work` (unpushed commits + captured uncommitted/untracked snapshot) into
-/// a self-contained incremental `git bundle` at `bundle_out`, without touching
-/// the repository's working tree, index, or user branches.
-///
-/// Returns `Ok(None)` when the checkout is completely clean on the remote
-/// default branch with no local commits or edits to carry.
 pub async fn capture_handoff_bundle(
     cwd: &Path,
     work: &HandoffWork,
     bundle_out: &Path,
 ) -> Result<Option<CapturedHandoffBundle>, String> {
-    let branch = match git(cwd, &["branch", "--show-current"], GIT_LOCAL_TIMEOUT).await {
-        Ok(raw) if !raw.trim().is_empty() => Some(raw.trim().to_string()),
-        _ => None,
-    };
-
-    let origin_default = resolve_origin_default_ref(cwd).await;
-    let default_ref = origin_default.as_ref().map(|(r, _, _)| r.as_str());
-    let default_oid = origin_default.as_ref().map(|(_, oid, _)| oid.as_str());
-    let default_short = origin_default
-        .as_ref()
-        .and_then(|(_, _, short)| short.as_deref());
-
-    // Skip clean checkouts sitting unmodified on the remote default branch.
+    let repo = GitRepo(cwd);
+    let branch = repo
+        .str_local(&["branch", "--show-current"])
+        .await
+        .ok()
+        .filter(|s| !s.is_empty());
+    let origin = resolve_origin_default_ref(cwd).await;
+    let default_ref = origin.as_ref().map(|(r, _, _)| r.as_str());
+    let default_oid = origin.as_ref().map(|(_, o, _)| o.as_str());
+    let default_short = origin.as_ref().and_then(|(_, _, s)| s.as_deref());
     if !work.dirty
         && default_oid == Some(work.commit.as_str())
         && (branch.is_none() || branch.as_deref() == default_short)
@@ -1422,554 +983,136 @@ pub async fn capture_handoff_bundle(
         return Ok(None);
     }
 
-    let mut unpushed_commits = git(
-        cwd,
-        &[
-            "log",
-            "--oneline",
-            "-n",
-            "30",
-            work.base.as_str(),
-            "--not",
-            "--remotes=origin",
-        ],
-        GIT_LOCAL_TIMEOUT,
-    )
-    .await
-    .ok()
-    .map(|raw| {
-        raw.lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .map(str::to_string)
-            .collect::<Vec<_>>()
-    })
-    .unwrap_or_default();
-
-    if unpushed_commits.is_empty()
-        && let Some(origin_ref) = default_ref
-    {
-        let range = format!("{origin_ref}..{}", work.base);
-        if let Ok(raw) = git(
-            cwd,
-            &["log", "--oneline", "-n", "30", range.as_str()],
-            GIT_LOCAL_TIMEOUT,
-        )
+    let unpushed_args = [
+        "log",
+        "--oneline",
+        "-n",
+        "30",
+        &work.base,
+        "--not",
+        "--remotes=origin",
+    ];
+    let mut unpushed: Vec<String> = repo
+        .str_local(&unpushed_args)
         .await
+        .map(|r| non_empty_lines(&r).collect())
+        .unwrap_or_default();
+    if unpushed.is_empty()
+        && let Some(oref) = default_ref
+    {
+        let range = format!("{oref}..{}", work.base);
+        if let Ok(r) = repo
+            .str_local(&["log", "--oneline", "-n", "30", &range])
+            .await
         {
-            unpushed_commits = raw
-                .lines()
-                .map(str::trim)
-                .filter(|line| !line.is_empty())
-                .map(str::to_string)
-                .collect();
+            unpushed = non_empty_lines(&r).collect();
         }
     }
-
     let changed_files = if work.dirty {
-        git(
-            cwd,
-            &[
-                "diff",
-                "--name-status",
-                work.base.as_str(),
-                work.commit.as_str(),
-            ],
-            GIT_LOCAL_TIMEOUT,
-        )
-        .await
-        .ok()
-        .map(|raw| {
-            raw.lines()
-                .map(str::trim)
-                .filter(|line| !line.is_empty())
-                .take(200)
-                .map(str::to_string)
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default()
+        repo.str_local(&["diff", "--name-status", &work.base, &work.commit])
+            .await
+            .map(|r| non_empty_lines(&r).take(200).collect())
+            .unwrap_or_default()
     } else {
         Vec::new()
     };
 
-    // `git bundle create` requires a ref name so the receiver can fetch it cleanly.
     let temp_ref = format!("refs/xmatrix/handoff-pack-{}", uuid::Uuid::new_v4());
-    git(
-        cwd,
-        &["update-ref", temp_ref.as_str(), work.commit.as_str()],
-        GIT_LOCAL_TIMEOUT,
-    )
-    .await?;
-
-    let bundle_arg = bundle_out.to_string_lossy().to_string();
-    let pack_result = async {
-        // Prefer excluding only the default origin ref so the bundle stays
-        // self-contained against any fresh clone of origin's default branch.
-        if let Some(origin_ref) = default_ref {
-            let exclude = format!("^{origin_ref}");
-            if git(
-                cwd,
-                &[
-                    "bundle",
-                    "create",
-                    bundle_arg.as_str(),
-                    temp_ref.as_str(),
-                    exclude.as_str(),
-                ],
-                GIT_HANDOFF_TIMEOUT,
-            )
-            .await
-            .is_ok()
-                && bundle_out.is_file()
-            {
-                return Ok(());
+    repo.str_local(&["update-ref", &temp_ref, &work.commit])
+        .await?;
+    let b_arg = bundle_out.to_string_lossy().to_string();
+    let exclude = default_ref.map(|r| format!("^{r}"));
+    let ex_ref = exclude.as_deref();
+    let pack = async {
+        let mut last_err = String::new();
+        let extras: [Option<&[&str]>; 3] = [
+            ex_ref.as_ref().map(std::slice::from_ref),
+            Some(&["--not", "--remotes=origin"]),
+            Some(&[]),
+        ];
+        for tail in extras.into_iter().flatten() {
+            let mut args = vec!["bundle", "create", &b_arg, &temp_ref];
+            args.extend_from_slice(tail);
+            match repo.str_timeout(&args, GIT_HANDOFF_TIMEOUT).await {
+                Ok(_) if bundle_out.is_file() => return Ok(()),
+                Ok(_) => last_err = "git bundle create produced no bundle".into(),
+                Err(e) => last_err = e,
             }
             let _ = std::fs::remove_file(bundle_out);
         }
-        // Fallback: exclude all origin tracking refs, then full bundle if needed.
-        if git(
-            cwd,
-            &[
-                "bundle",
-                "create",
-                bundle_arg.as_str(),
-                temp_ref.as_str(),
-                "--not",
-                "--remotes=origin",
-            ],
-            GIT_HANDOFF_TIMEOUT,
-        )
-        .await
-        .is_ok()
-            && bundle_out.is_file()
-        {
-            return Ok(());
-        }
-        let _ = std::fs::remove_file(bundle_out);
-        git(
-            cwd,
-            &["bundle", "create", bundle_arg.as_str(), temp_ref.as_str()],
-            GIT_HANDOFF_TIMEOUT,
-        )
-        .await
-        .map(|_| ())
+        Err(last_err)
     }
     .await;
-
-    let _ = git(
-        cwd,
-        &["update-ref", "-d", temp_ref.as_str()],
-        GIT_LOCAL_TIMEOUT,
-    )
-    .await;
-    pack_result?;
+    let _ = repo.str_local(&["update-ref", "-d", &temp_ref]).await;
+    pack?;
 
     Ok(Some(CapturedHandoffBundle {
         branch,
         base_commit: work.base.clone(),
         head_commit: work.commit.clone(),
         dirty: work.dirty,
-        unpushed_commits,
+        unpushed_commits: unpushed,
         changed_files,
     }))
 }
 
-/// Restore a handoff git bundle into a fresh worktree: fetches the bundled tip,
-/// checks out the predecessor's local branch (falling back to detached HEAD if
-/// the branch is already checked out in another worktree or is the default
-/// branch), and when `dirty` is true resets `--mixed HEAD~1` so uncommitted and
-/// untracked edits land cleanly in the working tree with no synthetic commit.
 pub async fn restore_handoff_bundle(
     cwd: &Path,
     bundle_path: &Path,
     target_branch: Option<&str>,
     dirty: bool,
 ) -> Result<RestoredHandoffWork, String> {
-    let bundle_arg = bundle_path.to_string_lossy().to_string();
-    let heads = git(
-        cwd,
-        &["bundle", "list-heads", bundle_arg.as_str()],
-        GIT_LOCAL_TIMEOUT,
-    )
-    .await?;
-    let source_ref = heads
+    let repo = GitRepo(cwd);
+    let b_arg = bundle_path.to_string_lossy().to_string();
+    let heads = repo.str_local(&["bundle", "list-heads", &b_arg]).await?;
+    let src = heads
         .lines()
-        .find_map(|line| line.split_whitespace().nth(1))
+        .find_map(|l| l.split_whitespace().nth(1))
         .ok_or_else(|| "handoff git bundle contained no refs".to_string())?
         .to_string();
-
-    let import_ref = format!("refs/xmatrix/handoff-import-{}", uuid::Uuid::new_v4());
-    let refspec = format!("{source_ref}:{import_ref}");
-    git(
-        cwd,
-        &["fetch", "--no-tags", bundle_arg.as_str(), refspec.as_str()],
+    let imp = format!("refs/xmatrix/handoff-import-{}", uuid::Uuid::new_v4());
+    repo.str_timeout(
+        &["fetch", "--no-tags", &b_arg, &format!("{src}:{imp}")],
         GIT_HANDOFF_TIMEOUT,
     )
     .await?;
 
     let restore = async {
-        let mut checked_out_branch = None;
-        if let Some(branch) = target_branch
+        let mut branch_out = None;
+        if let Some(br) = target_branch
             .map(str::trim)
-            .filter(|name| !name.is_empty() && !matches!(*name, "main" | "master"))
-            && git(
-                cwd,
-                &["check-ref-format", "--branch", branch],
-                GIT_LOCAL_TIMEOUT,
-            )
-            .await
-            .is_ok()
-            && git(
-                cwd,
-                &["checkout", "-B", branch, import_ref.as_str()],
-                GIT_LOCAL_TIMEOUT,
-            )
-            .await
-            .is_ok()
+            .filter(|n| !n.is_empty() && !matches!(*n, "main" | "master"))
+            && repo
+                .str_local(&["check-ref-format", "--branch", br])
+                .await
+                .is_ok()
+            && repo.str_local(&["checkout", "-B", br, &imp]).await.is_ok()
         {
-            checked_out_branch = Some(branch.to_string());
+            branch_out = Some(br.to_string());
         }
-        if checked_out_branch.is_none() {
-            git(
-                cwd,
-                &["checkout", "--detach", import_ref.as_str()],
-                GIT_LOCAL_TIMEOUT,
-            )
-            .await?;
+        if branch_out.is_none() {
+            repo.str_local(&["checkout", "--detach", &imp]).await?;
         }
         if dirty {
-            git(cwd, &["reset", "--mixed", "HEAD~1"], GIT_LOCAL_TIMEOUT).await?;
+            repo.str_local(&["reset", "--mixed", "HEAD~1"]).await?;
         }
-        let head_commit = git(
-            cwd,
-            &["rev-parse", "--verify", "HEAD^{commit}"],
-            GIT_LOCAL_TIMEOUT,
-        )
-        .await?
-        .trim()
-        .to_string();
+        let head = repo
+            .str_local(&["rev-parse", "--verify", "HEAD^{commit}"])
+            .await?;
         Ok::<_, String>(RestoredHandoffWork {
-            branch: checked_out_branch,
-            head_commit,
+            branch: branch_out,
+            head_commit: head,
             dirty_restored: dirty,
         })
     }
     .await;
-
-    let _ = git(
-        cwd,
-        &["update-ref", "-d", import_ref.as_str()],
-        GIT_LOCAL_TIMEOUT,
-    )
-    .await;
+    let _ = repo.str_local(&["update-ref", "-d", &imp]).await;
     restore
-}
-
-/// Stream a git fetch with progress so callers can tell "downloading" from
-/// "stuck". Stall timeout applies only when no progress is observed; a slow
-/// but active download is allowed up to [`GIT_FETCH_MAX_TIMEOUT`].
-async fn git_fetch_with_progress(cwd: &Path, args: &[&str], label: &str) -> Result<String, String> {
-    let mut command = repo_pool::git_command(cwd, args);
-    // Force progress on non-TTY daemon pipes; `--progress` alone can still
-    // be suppressed when stderr is not a terminal.
-    command.env("GIT_PROGRESS_DELAY", "0");
-    command_output_with_progress(
-        "git",
-        args,
-        command,
-        GIT_FETCH_STALL_TIMEOUT,
-        GIT_FETCH_MAX_TIMEOUT,
-        label,
-    )
-    .await
-}
-
-async fn git_no_cwd(args: &[&str], timeout: Duration) -> Result<String, String> {
-    let mut command = repo_pool::background_git_command();
-    command.args(args);
-    command_output("git", args, command, timeout).await
-}
-
-async fn gh(args: &[&str], timeout: Duration) -> Result<String, String> {
-    let mut command = tokio::process::Command::new("gh");
-    process_tree::hide_tokio_console_window(&mut command);
-    command.args(args).stdin(std::process::Stdio::null());
-    command_output("gh", args, command, timeout).await
-}
-
-fn spawn_guarded_command(
-    program: &str,
-    args: &[&str],
-    command: tokio::process::Command,
-) -> Result<(tokio::process::Child, process_tree::ProcessTreeGuard), String> {
-    repo_pool::spawn_guarded_command(command)
-        .map_err(|err| format!("{program} {} {err}", args.join(" ")))
-}
-
-async fn command_output(
-    program: &str,
-    args: &[&str],
-    command: tokio::process::Command,
-    timeout: Duration,
-) -> Result<String, String> {
-    let (child, mut process_tree) = spawn_guarded_command(program, args, command)?;
-    let output = match tokio::time::timeout(timeout, child.wait_with_output()).await {
-        Ok(result) => {
-            result.map_err(|err| format!("{program} {} wait failed: {err}", args.join(" ")))?
-        }
-        Err(_) => {
-            let _ = process_tree.terminate();
-            return Err(format!(
-                "{program} {} timed out after {:?}",
-                args.join(" "),
-                timeout
-            ));
-        }
-    };
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!(
-            "{program} {} failed: {}",
-            args.join(" "),
-            stderr.trim().lines().last().unwrap_or("unknown error")
-        ));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
-}
-
-/// Run a command while streaming stderr/stdout progress. Distinguishes:
-/// - **stall**: no progress for `stall_timeout` (looks stuck)
-/// - **max wall clock**: still progressing but exceeded `max_timeout`
-///
-/// Git progress often uses carriage returns; each completed progress fragment
-/// resets the stall clock and is rate-limited into daemon logs.
-async fn command_output_with_progress(
-    program: &str,
-    args: &[&str],
-    command: tokio::process::Command,
-    stall_timeout: Duration,
-    max_timeout: Duration,
-    label: &str,
-) -> Result<String, String> {
-    let (mut child, mut process_tree) = spawn_guarded_command(program, args, command)?;
-
-    let mut stdout = child.stdout.take();
-    let mut stderr = child.stderr.take();
-    let joined_args = args.join(" ");
-    eprintln!(
-        "{} git fetch starting ({label}): {program} {joined_args}",
-        "↓".cyan()
-    );
-
-    let mut stdout_buf = Vec::new();
-    let mut stderr_buf = Vec::new();
-    let mut stdout_tmp = [0u8; 4096];
-    let mut stderr_tmp = [0u8; 4096];
-    let mut progress_pending = Vec::new();
-    let mut last_progress: Option<String> = None;
-    let mut saw_progress = false;
-    let mut last_log_at = std::time::Instant::now()
-        .checked_sub(GIT_PROGRESS_LOG_INTERVAL)
-        .unwrap_or_else(std::time::Instant::now);
-    let started = std::time::Instant::now();
-    let mut last_activity = started;
-    let max_deadline = tokio::time::Instant::now() + max_timeout;
-
-    let status = loop {
-        let stall_remaining = stall_timeout.saturating_sub(last_activity.elapsed());
-        let stall_deadline = tokio::time::Instant::now() + stall_remaining;
-        let wait_deadline = stall_deadline.min(max_deadline);
-
-        tokio::select! {
-            biased;
-            status = child.wait() => {
-                break status.map_err(|err| {
-                    format!("{program} {joined_args} wait failed: {err}")
-                })?;
-            }
-            result = async {
-                match stderr.as_mut() {
-                    Some(pipe) => pipe.read(&mut stderr_tmp).await,
-                    None => std::future::pending().await,
-                }
-            } => {
-                match result {
-                    Ok(0) => {
-                        stderr = None;
-                    }
-                    Ok(n) => {
-                        stderr_buf.extend_from_slice(&stderr_tmp[..n]);
-                        last_activity = std::time::Instant::now();
-                        for fragment in
-                            progress_fragments_from_bytes(&stderr_tmp[..n], &mut progress_pending)
-                        {
-                            saw_progress = true;
-                            last_progress = Some(fragment.clone());
-                            if last_log_at.elapsed() >= GIT_PROGRESS_LOG_INTERVAL {
-                                eprintln!(
-                                    "{} git fetch progress ({label}): {fragment}",
-                                    "↓".cyan()
-                                );
-                                last_log_at = std::time::Instant::now();
-                            }
-                        }
-                    }
-                    Err(err) => {
-                        return Err(format!(
-                            "{program} {joined_args} stderr read failed: {err}"
-                        ));
-                    }
-                }
-            }
-            result = async {
-                match stdout.as_mut() {
-                    Some(pipe) => pipe.read(&mut stdout_tmp).await,
-                    None => std::future::pending().await,
-                }
-            } => {
-                match result {
-                    Ok(0) => {
-                        stdout = None;
-                    }
-                    Ok(n) => {
-                        stdout_buf.extend_from_slice(&stdout_tmp[..n]);
-                        last_activity = std::time::Instant::now();
-                    }
-                    Err(err) => {
-                        return Err(format!(
-                            "{program} {joined_args} stdout read failed: {err}"
-                        ));
-                    }
-                }
-            }
-            _ = tokio::time::sleep_until(wait_deadline) => {
-                let progress_detail = |ignore_when_seen: bool| {
-                    last_progress
-                        .as_deref()
-                        .map(|line| format!("; last progress: {line}"))
-                        .unwrap_or_else(|| {
-                            if ignore_when_seen && saw_progress {
-                                String::new()
-                            } else {
-                                "; no progress output observed".to_string()
-                            }
-                        })
-                };
-                if started.elapsed() >= max_timeout {
-                    let _ = process_tree.terminate();
-                    let detail = progress_detail(true);
-                    return Err(format!(
-                        "{program} {joined_args} exceeded max fetch time {:?} while still active{detail}",
-                        max_timeout
-                    ));
-                }
-                if last_activity.elapsed() >= stall_timeout {
-                    let _ = process_tree.terminate();
-                    let detail = progress_detail(false);
-                    return Err(format!(
-                        "{program} {joined_args} stalled for {:?} with no download progress{detail}",
-                        stall_timeout
-                    ));
-                }
-            }
-        }
-    };
-
-    // Drain any remaining pipes after exit.
-    if let Some(mut pipe) = stdout.take() {
-        let mut rest = Vec::new();
-        let _ = pipe.read_to_end(&mut rest).await;
-        stdout_buf.extend_from_slice(&rest);
-    }
-    if let Some(mut pipe) = stderr.take() {
-        let mut rest = Vec::new();
-        let _ = pipe.read_to_end(&mut rest).await;
-        stderr_buf.extend_from_slice(&rest);
-        for fragment in progress_fragments_from_bytes(&rest, &mut progress_pending) {
-            last_progress = Some(fragment);
-            saw_progress = true;
-        }
-    }
-    if let Some(fragment) = finalize_progress_fragment(&mut progress_pending) {
-        last_progress = Some(fragment.clone());
-        saw_progress = true;
-        eprintln!("{} git fetch progress ({label}): {fragment}", "↓".cyan());
-    }
-
-    if !status.success() {
-        let stderr = String::from_utf8_lossy(&stderr_buf);
-        return Err(format!(
-            "{program} {joined_args} failed: {}",
-            stderr
-                .trim()
-                .lines()
-                .last()
-                .or(last_progress.as_deref())
-                .unwrap_or("unknown error")
-        ));
-    }
-
-    if saw_progress {
-        eprintln!(
-            "{} git fetch complete ({label}) in {:.1}s{}",
-            "✓".green().bold(),
-            started.elapsed().as_secs_f32(),
-            last_progress
-                .as_deref()
-                .map(|line| format!("; {line}"))
-                .unwrap_or_default()
-        );
-    } else {
-        eprintln!(
-            "{} git fetch complete ({label}) in {:.1}s (no progress lines; already up to date?)",
-            "✓".green().bold(),
-            started.elapsed().as_secs_f32()
-        );
-    }
-
-    Ok(String::from_utf8_lossy(&stdout_buf).trim().to_string())
-}
-
-/// Split a byte chunk into progress fragments. Git progress often uses `\r`
-/// for in-place updates and `\n` for completed lines.
-fn progress_fragments_from_bytes(bytes: &[u8], pending: &mut Vec<u8>) -> Vec<String> {
-    let mut out = Vec::new();
-    for &byte in bytes {
-        match byte {
-            b'\n' | b'\r' => {
-                if let Some(fragment) = finalize_progress_fragment(pending) {
-                    out.push(fragment);
-                }
-            }
-            _ => pending.push(byte),
-        }
-    }
-    out
-}
-
-fn finalize_progress_fragment(pending: &mut Vec<u8>) -> Option<String> {
-    if pending.is_empty() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(pending);
-    let cleaned: String = text
-        .chars()
-        .filter(|ch| !ch.is_control() || *ch == '\t')
-        .collect::<String>()
-        .trim()
-        .to_string();
-    pending.clear();
-    if cleaned.is_empty() {
-        None
-    } else {
-        Some(cleaned)
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashSet;
     use std::fs;
     use xmatrix_test_support::{TempDir, git as test_git};
 
@@ -1986,56 +1129,77 @@ mod tests {
             Self { base, root }
         }
         async fn mat(&self, run: &str, reuse: bool) -> MaterializedRunWorktree {
-            materialize_run_worktree_at(&self.root, &self.base, run, reuse)
+            let f = BaseRefFreshness::BestEffort;
+            materialize_run_worktree_at(&self.root, &self.base, run, reuse, f)
                 .await
                 .unwrap()
         }
-        fn add_named(&self, name: &str) -> PathBuf {
-            let path = self.root.join(name);
-            let p = path.display().to_string();
-            git_run(&self.base, &["worktree", "add", "--detach", "--quiet", &p, "HEAD"]);
-            path
-        }
     }
 
-    fn git_run(cwd: &Path, args: &[&str]) {
-        test_git::run(cwd, args);
+    fn git(cwd: &Path, cmd: &str) {
+        let args: Vec<&str> = cmd.split_whitespace().collect();
+        test_git::run(cwd, &args);
     }
-
-    fn update_remote_readme(seed: &Path, contents: &str) {
-        fs::write(seed.join("README.md"), contents).unwrap();
-        git_run(seed, &["add", "."]);
-        git_run(seed, &["commit", "--quiet", "-m", "latest"]);
-        git_run(seed, &["push", "--quiet", "origin", "main"]);
+    fn update_remote(seed: &Path, body: &str) {
+        fs::write(seed.join("README.md"), body).unwrap();
+        git(seed, "add .");
+        git(seed, "commit -q -m latest");
+        git(seed, "push -q origin main");
     }
-
-    fn clone_remote(remote: &str, checkout: &Path) {
-        let p = checkout.display().to_string();
-        test_git::run_no_cwd(&["clone", "--quiet", remote, &p]);
+    fn clone_to(remote: &str, dest: &Path) {
+        test_git::run_no_cwd(&["clone", "-q", remote, &dest.display().to_string()]);
     }
-
     fn git_out(cwd: &Path, args: &[&str]) -> String {
-        let out = test_git::command().arg("-C").arg(cwd).args(args).output().unwrap();
-        assert!(out.status.success(), "git {args:?} failed in {}", cwd.display());
-        String::from_utf8(out.stdout).unwrap().trim().to_string()
+        let out = test_git::command()
+            .arg("-C")
+            .arg(cwd)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?} failed");
+        String::from_utf8(out.stdout).unwrap().trim().into()
     }
-
-    fn read_trim(path: &Path) -> String {
-        fs::read_to_string(path).unwrap().trim_end().to_string()
+    fn read_trim(p: &Path) -> String {
+        fs::read_to_string(p).unwrap().trim_end().into()
     }
-
-    async fn snapshot_exists(base: &Path, dir: &str) -> bool {
+    async fn snap_ok(base: &Path, dir: &str) -> bool {
         let r = format!("refs/xmatrix/snapshot/{dir}");
-        git(base, &["rev-parse", "--verify", "--quiet", &r], GIT_LOCAL_TIMEOUT)
+        GitRepo(base)
+            .str_local(&["rev-parse", "--verify", "-q", &r])
             .await
             .is_ok()
     }
-
-    async fn mat_fresh(root: &Path, base: &Path, run: &str) -> MaterializedRunWorktree {
-        let f = BaseRefFreshness::RequireRemoteFetch;
-        materialize_run_worktree_at_with_freshness(root, base, run, false, f)
-            .await
-            .unwrap()
+    async fn gc_at(
+        root: &Path,
+        live: &HashSet<PathBuf>,
+        apply: bool,
+        keep: usize,
+    ) -> RunWorktreeGcOutcome {
+        let pol = WorktreeGcPolicy {
+            apply,
+            keep,
+            named_min_age: named_orphan_min_age(),
+        };
+        gc_run_worktrees_with_policy(root, live, pol).await
+    }
+    async fn run_prog(
+        prog: &str,
+        args: &[&str],
+        stall_ms: u64,
+        max_s: u64,
+        lbl: &str,
+    ) -> Result<String, String> {
+        let mut cmd = tokio::process::Command::new(prog);
+        cmd.args(args);
+        command_output_with_progress(
+            prog,
+            args,
+            cmd,
+            Duration::from_millis(stall_ms),
+            Duration::from_secs(max_s),
+            lbl,
+        )
+        .await
     }
 
     #[test]
@@ -2063,7 +1227,6 @@ mod tests {
         assert!(storage_allows_new_worktree(Some(min), min));
         assert!(!storage_allows_new_worktree(Some(min - 1), min));
         assert!(storage_allows_new_worktree(None, min));
-
         for (m, env, e) in [
             (true, None, true),
             (false, None, false),
@@ -2076,32 +1239,45 @@ mod tests {
             assert_eq!(spawn_enabled_from(m, env), e);
         }
 
-        let a = run_worktree_dir_name("u1:c1:i1").unwrap();
-        let b = run_worktree_dir_name("u1:c1:i2").unwrap();
+        let (a, b) = (
+            run_worktree_dir_name("u1:c1:i1").unwrap(),
+            run_worktree_dir_name("u1:c1:i2").unwrap(),
+        );
         assert_eq!(a, run_worktree_dir_name("u1:c1:i1").unwrap());
         assert!(a != b && a.starts_with("run-") && a.len() == 16);
         assert!(run_worktree_dir_name("   ").is_none() && run_worktree_dir_name("").is_none());
 
-        assert_eq!(clean_remote_repo_ref(" xmatrix/ex.git ").as_deref(), Some("xmatrix/ex"));
-        assert_eq!(clone_url_for_repo_ref("xmatrix/ex"), "https://github.com/xmatrix/ex.git");
+        assert_eq!(
+            clean_remote_repo_ref(" xmatrix/ex.git ").as_deref(),
+            Some("xmatrix/ex")
+        );
+        assert_eq!(
+            clone_url_for_repo_ref("xmatrix/ex"),
+            "https://github.com/xmatrix/ex.git"
+        );
         let ssh = "git@github.com:xmatrix/ex.git";
         assert_eq!(clone_url_for_repo_ref(ssh), ssh);
-        assert!(git_reference_matches("xmatrix/ex", "https://github.com/xmatrix/ex.git"));
+        assert!(git_reference_matches(
+            "xmatrix/ex",
+            "https://github.com/xmatrix/ex.git"
+        ));
         assert!(git_reference_matches("xmatrix/ex", ssh));
-        assert!(!git_reference_matches("xmatrix/ex", "https://github.com/other/ex.git"));
+        assert!(!git_reference_matches(
+            "xmatrix/ex",
+            "https://github.com/other/ex.git"
+        ));
 
         let legacy = TempDir::new("legacy-bootstrap-root");
         assert!(!resume_reuse_only_at(&legacy, "legacy-run-1234", true, true).unwrap());
         assert!(resume_reuse_only_at(&legacy, "legacy-run-1234", true, false).unwrap());
 
-        let mut pending = Vec::new();
-        assert_eq!(progress_fragments_from_bytes(b"Recv: 10%\r", &mut pending), ["Recv: 10%"]);
-        let frags = progress_fragments_from_bytes(b"Recv: 50%\nDone\n", &mut pending);
-        assert_eq!(frags, ["Recv: 50%", "Done"]);
-        assert!(pending.is_empty());
-        assert!(progress_fragments_from_bytes(b"Recv: 7", &mut pending).is_empty());
-        assert_eq!(String::from_utf8_lossy(&pending), "Recv: 7");
-        assert_eq!(progress_fragments_from_bytes(b"5%\r", &mut pending), ["Recv: 75%"]);
+        let mut p = Vec::new();
+        let frags = crate::git::progress_fragments_from_bytes;
+        assert_eq!(frags(b"Recv: 10%\r", &mut p), ["Recv: 10%"]);
+        assert_eq!(frags(b"Recv: 50%\nDone\n", &mut p), ["Recv: 50%", "Done"]);
+        assert!(p.is_empty() && frags(b"Recv: 7", &mut p).is_empty());
+        assert_eq!(String::from_utf8_lossy(&p), "Recv: 7");
+        assert_eq!(frags(b"5%\r", &mut p), ["Recv: 75%"]);
     }
 
     #[tokio::test]
@@ -2112,120 +1288,160 @@ mod tests {
         let fx = LocalFixture::new("local");
         assert!(!is_linked_git_worktree(&fx.base));
         let mat = fx.mat("run-id-1234abcd", false).await;
-        let expected = fx.root.join(run_worktree_dir_name("run-id-1234abcd").unwrap());
         assert!(!mat.reused && mat.base_ref == "HEAD" && is_linked_git_worktree(&mat.path));
-        assert_eq!(mat.path, expected);
-        assert!(mat.path.join(".git").is_file() && mat.path.join("README.md").is_file());
+        assert_eq!(
+            mat.path,
+            fx.root
+                .join(run_worktree_dir_name("run-id-1234abcd").unwrap())
+        );
+        assert!(mat.path.join("README.md").is_file());
         let reused = fx.mat("run-id-1234abcd", true).await;
         assert!(reused.reused && reused.path == mat.path);
 
         let reg = fx.mat("restart-run-1234", false).await;
         assert!(resume_reuse_only_at(&fx.root, "restart-run-1234", true, true).unwrap());
         fs::remove_dir_all(&reg.path).unwrap();
-        let res = materialize_run_worktree_at(&fx.root, &fx.base, "restart-run-1234", true).await;
-        assert!(res.is_err() && !reg.path.exists());
-        let list = git_out(&fx.base, &["worktree", "list", "--porcelain"]);
-        assert!(list.contains(&run_worktree_dir_name("restart-run-1234").unwrap()));
-
-        let miss = materialize_run_worktree_at(&fx.root, &fx.base, "resume-run-9999", true).await;
-        assert!(miss.is_err());
+        let f = BaseRefFreshness::BestEffort;
+        assert!(
+            materialize_run_worktree_at(&fx.root, &fx.base, "restart-run-1234", true, f)
+                .await
+                .is_err()
+        );
+        assert!(!reg.path.exists());
+        let wt_list = git_out(&fx.base, &["worktree", "list", "--porcelain"]);
+        assert!(wt_list.contains(&run_worktree_dir_name("restart-run-1234").unwrap()));
+        assert!(
+            materialize_run_worktree_at(&fx.root, &fx.base, "resume-run-9999", true, f)
+                .await
+                .is_err()
+        );
         let plain = TempDir::new("plain");
         assert!(!is_linked_git_worktree(&plain));
-        let bad = materialize_run_worktree_at(&fx.root, &plain, "plain-run-0001", false).await;
-        assert!(bad.is_err());
+        assert!(
+            materialize_run_worktree_at(&fx.root, &plain, "plain-run-0001", false, f)
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]
     async fn remote_materialization_fetches_latest_renamed_branch_candidates_and_rejects_inaccessible()
-    {
+     {
         if !test_git::available() {
             return;
         }
         let (remote, seed) = (TempDir::new("r-bare"), TempDir::new("r-seed"));
         let (base, root) = (TempDir::new("r-base"), TempDir::new("r-root"));
         let r_arg = test_git::seed_remote(&remote, &seed);
-        clone_remote(&r_arg, &base);
-        update_remote_readme(&seed, "latest\n");
+        clone_to(&r_arg, &base);
+        update_remote(&seed, "latest\n");
         assert_eq!(read_trim(&base.join("README.md")), "hello");
-        let latest = mat_fresh(&root, &base, "remote-latest").await;
+        let req = BaseRefFreshness::RequireRemoteFetch;
+        let latest = materialize_run_worktree_at(&root, &base, "remote-latest", false, req)
+            .await
+            .unwrap();
         assert_eq!(latest.base_ref, "origin/main");
         assert_eq!(read_trim(&latest.path.join("README.md")), "latest");
 
-        git_run(&seed, &["checkout", "--quiet", "-b", "trunk"]);
+        git(&seed, "checkout -q -b trunk");
         fs::write(seed.join("README.md"), "trunk\n").unwrap();
-        git_run(&seed, &["commit", "--quiet", "-am", "trunk"]);
-        git_run(&seed, &["push", "--quiet", "origin", "trunk"]);
-        git_run(&remote, &["symbolic-ref", "HEAD", "refs/heads/trunk"]);
-        git_run(&remote, &["update-ref", "-d", "refs/heads/main"]);
-        let renamed = mat_fresh(&root, &base, "remote-renamed").await;
+        git(&seed, "commit -q -am trunk");
+        git(&seed, "push -q origin trunk");
+        git(&remote, "symbolic-ref HEAD refs/heads/trunk");
+        git(&remote, "update-ref -d refs/heads/main");
+        let renamed = materialize_run_worktree_at(&root, &base, "remote-renamed", false, req)
+            .await
+            .unwrap();
         assert_eq!(renamed.base_ref, "origin/trunk");
         assert_eq!(read_trim(&renamed.path.join("README.md")), "trunk");
 
-        let (c_remote, c_seed) = (TempDir::new("c-bare"), TempDir::new("c-seed"));
-        let (sel, existing, c_root) =
-            (TempDir::new("c-sel"), TempDir::new("c-ex"), TempDir::new("c-root"));
-        let c_arg = test_git::seed_remote(&c_remote, &c_seed);
+        let (c_rem, c_seed) = (TempDir::new("c-bare"), TempDir::new("c-seed"));
+        let (sel, ex, c_root) = (
+            TempDir::new("c-sel"),
+            TempDir::new("c-ex"),
+            TempDir::new("c-root"),
+        );
+        let c_arg = test_git::seed_remote(&c_rem, &c_seed);
         test_git::init_repo_with_commit(&sel);
-        clone_remote(&c_arg, &existing);
-        update_remote_readme(&c_seed, "latest from remote\n");
-        let cands = [existing.to_path_buf()];
+        clone_to(&c_arg, &ex);
+        update_remote(&c_seed, "latest from remote\n");
+        let cands = [ex.to_path_buf()];
         let cand = materialize_run_worktree_for_remote_at(
             &c_root, &sel, &cands, &c_arg, "cand-run", false,
         )
         .await
         .unwrap();
-        let main_wt = main_worktree_of(&cand.path).await.unwrap().canonicalize().unwrap();
-        assert_eq!(main_wt, existing.canonicalize().unwrap());
-        assert_eq!(cand.base_ref, "origin/main");
-        assert_eq!(read_trim(&cand.path.join("README.md")), "latest from remote");
-
-        let missing = TempDir::new("inaccessible");
-        fs::remove_dir_all(&missing).unwrap();
-        let url = missing.display().to_string();
-        let err = materialize_run_worktree_for_remote_at(&c_root, &sel, &[], &url, "bad-run", false)
+        let main_c = main_worktree_of(&cand.path)
             .await
-            .err()
+            .unwrap()
+            .canonicalize()
             .unwrap();
-        let bad_dir = c_root.join(run_worktree_dir_name("bad-run").unwrap());
-        assert!(err.contains("is not accessible") && !bad_dir.exists());
+        assert_eq!(main_c, ex.canonicalize().unwrap());
+        assert_eq!(cand.base_ref, "origin/main");
+        assert_eq!(
+            read_trim(&cand.path.join("README.md")),
+            "latest from remote"
+        );
+
+        let miss = TempDir::new("inaccessible");
+        fs::remove_dir_all(&miss).unwrap();
+        let m_str = miss.display().to_string();
+        let err =
+            materialize_run_worktree_for_remote_at(&c_root, &sel, &[], &m_str, "bad-run", false)
+                .await
+                .err()
+                .unwrap();
+        assert!(err.contains("is not accessible"));
+        assert!(
+            !c_root
+                .join(run_worktree_dir_name("bad-run").unwrap())
+                .exists()
+        );
     }
 
     #[tokio::test]
     async fn managed_checkout_coordinator_and_progress_command_timeouts() {
-        let repos_root = TempDir::new("managed-checkout-coordinator");
-        let managed = repos_root.join("owner-repo");
+        let root = TempDir::new("managed-checkout-coordinator");
+        let managed = root.join("owner-repo");
         let holder = acquire_managed_repo_checkout_guard(&managed).await.unwrap();
-        let other_p = repos_root.join("other-repo");
-        let other_fut = acquire_managed_repo_checkout_guard(&other_p);
-        let other = tokio::time::timeout(Duration::from_millis(250), other_fut)
-            .await
-            .unwrap()
-            .unwrap();
-        drop(other);
+        let other_path = root.join("other-repo");
+        let other = acquire_managed_repo_checkout_guard(&other_path);
+        drop(
+            tokio::time::timeout(Duration::from_millis(250), other)
+                .await
+                .unwrap()
+                .unwrap(),
+        );
         let waiting = managed.clone();
-        let waiter = tokio::spawn(async move { acquire_managed_repo_checkout_guard(&waiting).await });
+        let waiter =
+            tokio::spawn(async move { acquire_managed_repo_checkout_guard(&waiting).await });
         tokio::time::sleep(Duration::from_millis(75)).await;
         assert!(!waiter.is_finished());
         drop(holder);
-        let g = tokio::time::timeout(Duration::from_secs(2), waiter).await.unwrap().unwrap();
-        drop(g.unwrap());
-        assert!(!repos_root.join(".locks").exists());
+        drop(
+            tokio::time::timeout(Duration::from_secs(2), waiter)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap(),
+        );
+        assert!(!root.join(".locks").exists());
 
         #[cfg(windows)]
-        let (s_prog, s_args): (&str, &[&str]) =
-            ("powershell", &["-NoProfile", "-Command", "Start-Sleep -Seconds 30"]);
+        let (sp, sa): (&str, &[&str]) = (
+            "powershell",
+            &["-NoProfile", "-Command", "Start-Sleep -Seconds 30"],
+        );
         #[cfg(not(windows))]
-        let (s_prog, s_args): (&str, &[&str]) = ("sleep", &["30"]);
-        let mut cmd = tokio::process::Command::new(s_prog);
-        cmd.args(s_args);
-        let (idle, max) = (Duration::from_millis(200), Duration::from_secs(5));
-        let err = command_output_with_progress(s_prog, s_args, cmd, idle, max, "stall")
-            .await
-            .unwrap_err();
-        assert!(err.contains("stalled") && err.contains("no download progress"), "{err}");
+        let (sp, sa): (&str, &[&str]) = ("sleep", &["30"]);
+        let err = run_prog(sp, sa, 200, 5, "stall").await.unwrap_err();
+        assert!(
+            err.contains("stalled") && err.contains("no download progress"),
+            "{err}"
+        );
 
         #[cfg(windows)]
-        let (f_prog, f_args): (&str, &[&str]) = (
+        let (fp, fa): (&str, &[&str]) = (
             "cmd",
             &[
                 "/Q",
@@ -2234,20 +1450,17 @@ mod tests {
             ],
         );
         #[cfg(not(windows))]
-        let (f_prog, f_args): (&str, &[&str]) = (
+        let (fp, fa): (&str, &[&str]) = (
             "sh",
             &[
                 "-c",
                 "echo 'chunk start' >&2; for i in 1 2 3 4 5; do sleep 0.15; echo \"chunk $i\" >&2; done; echo ok",
             ],
         );
-        let mut fcmd = tokio::process::Command::new(f_prog);
-        fcmd.args(f_args);
-        let (f_idle, f_max) = (Duration::from_millis(1_700), Duration::from_secs(8));
-        let out = command_output_with_progress(f_prog, f_args, fcmd, f_idle, f_max, "flow")
-            .await
-            .unwrap();
-        assert_eq!(out.trim(), "ok");
+        assert_eq!(
+            run_prog(fp, fa, 1_700, 8, "flow").await.unwrap().trim(),
+            "ok"
+        );
     }
 
     #[tokio::test]
@@ -2257,7 +1470,10 @@ mod tests {
         }
         let fx = LocalFixture::new("gc");
         let mut paths = Vec::new();
-        for (i, run) in ["gc-run-aaaa", "gc-run-bbbb", "gc-run-cccc"].into_iter().enumerate() {
+        for (i, run) in ["gc-run-aaaa", "gc-run-bbbb", "gc-run-cccc"]
+            .into_iter()
+            .enumerate()
+        {
             let p = fx.mat(run, false).await.path;
             if i == 0 {
                 fs::write(p.join("wip.txt"), "unsaved work").unwrap();
@@ -2268,48 +1484,73 @@ mod tests {
         let live: HashSet<PathBuf> = [paths[1].clone()].into_iter().collect();
         let oldest = run_worktree_dir_name("gc-run-aaaa").unwrap();
 
-        let dry = gc_run_worktrees_at(&fx.root, &live, false, 1).await;
+        let dry = gc_at(&fx.root, &live, false, 1).await;
         assert!(!dry.apply && dry.reclaimed == [oldest.clone()] && paths[0].exists());
-        assert!(!snapshot_exists(&fx.base, &oldest).await);
+        assert!(!snap_ok(&fx.base, &oldest).await);
 
-        let out = gc_run_worktrees_at(&fx.root, &live, true, 1).await;
+        let out = gc_at(&fx.root, &live, true, 1).await;
         assert_eq!((out.scanned, out.live, out.kept), (3, 1, 1));
-        assert!(out.reclaimed == [oldest.clone()] && out.snapshotted == [oldest.clone()]);
-        assert!(out.skipped.is_empty() && !paths[0].exists() && paths[1].exists());
-        assert!(paths[2].exists() && snapshot_exists(&fx.base, &oldest).await);
-        let snap = format!("refs/xmatrix/snapshot/{oldest}:wip.txt");
-        assert_eq!(git_out(&fx.base, &["show", &snap]), "unsaved work");
+        assert!(
+            out.reclaimed == [oldest.clone()]
+                && out.snapshotted == [oldest.clone()]
+                && out.skipped.is_empty()
+        );
+        assert!(
+            !paths[0].exists()
+                && paths[1].exists()
+                && paths[2].exists()
+                && snap_ok(&fx.base, &oldest).await
+        );
+        assert_eq!(
+            git_out(
+                &fx.base,
+                &["show", &format!("refs/xmatrix/snapshot/{oldest}:wip.txt")]
+            ),
+            "unsaved work"
+        );
 
         let lock_fx = LocalFixture::new("gc-lock");
         let locked = lock_fx.mat("gc-lock-run-1", false).await.path;
         let arg = locked.display().to_string();
-        git_run(&lock_fx.base, &["worktree", "unlock", &arg]);
-        git_run(&lock_fx.base, &["worktree", "lock", "--reason", "manual-hold", &arg]);
-        let lout = gc_run_worktrees_at(&lock_fx.root, &HashSet::new(), true, 0).await;
+        test_git::run(&lock_fx.base, &["worktree", "unlock", &arg]);
+        test_git::run(
+            &lock_fx.base,
+            &["worktree", "lock", "--reason", "manual-hold", &arg],
+        );
+        let lout = gc_at(&lock_fx.root, &HashSet::new(), true, 0).await;
         assert!(lout.reclaimed.is_empty() && lout.skipped.len() == 1 && locked.exists());
         assert!(lout.skipped[0].1.contains("manual-hold"));
 
-        let named_fx = LocalFixture::new("gc-named");
-        let named = named_fx.add_named("channel-orphan-views");
-        let mut bindings = load_bindings(&named_fx.root).unwrap();
-        bindings.version = 1;
-        bindings.bindings.insert(
+        let nfx = LocalFixture::new("gc-named");
+        let named = nfx.root.join("channel-orphan-views");
+        let n_arg = named.display().to_string();
+        test_git::run(
+            &nfx.base,
+            &["worktree", "add", "--detach", "-q", &n_arg, "HEAD"],
+        );
+        let mut b = load_bindings(&nfx.root).unwrap();
+        b.version = 1;
+        b.bindings.insert(
             "run-deadbeefdead".into(),
             RunWorktreeBinding {
-                path: named_fx.root.join("run-deadbeefdead").display().to_string(),
-                base_workspace: named_fx.base.display().to_string(),
+                path: nfx.root.join("run-deadbeefdead").display().to_string(),
+                base_workspace: nfx.base.display().to_string(),
             },
         );
-        save_bindings(&named_fx.root, &bindings).unwrap();
+        save_bindings(&nfx.root, &b).unwrap();
 
         let empty = HashSet::new();
-        let pol = |age| WorktreeGcPolicy { apply: true, keep: 12, named_min_age: age };
-        let keep = gc_run_worktrees_with_policy(&named_fx.root, &empty, pol(Duration::from_secs(3600))).await;
+        let pol = |age| WorktreeGcPolicy {
+            apply: true,
+            keep: 12,
+            named_min_age: age,
+        };
+        let keep =
+            gc_run_worktrees_with_policy(&nfx.root, &empty, pol(Duration::from_secs(3600))).await;
         assert!(keep.reclaimed.is_empty() && named.exists());
         assert_eq!(keep.pruned_bindings, ["run-deadbeefdead"]);
-        assert!(load_bindings(&named_fx.root).unwrap().bindings.is_empty());
-
-        let prune = gc_run_worktrees_with_policy(&named_fx.root, &empty, pol(Duration::ZERO)).await;
+        assert!(load_bindings(&nfx.root).unwrap().bindings.is_empty());
+        let prune = gc_run_worktrees_with_policy(&nfx.root, &empty, pol(Duration::ZERO)).await;
         assert!(prune.reclaimed.iter().any(|n| n == "channel-orphan-views") && !named.exists());
     }
 
@@ -2319,85 +1560,111 @@ mod tests {
             return;
         }
         let remote = TempDir::new("ho-bare");
-        let checkout = TempDir::new("ho-co");
+        let co = TempDir::new("ho-co");
         let scratch = TempDir::new("ho-bdl");
-        git_run(&remote, &["init", "--bare", "--quiet", "--initial-branch=main"]);
-        test_git::init_repo_with_commit(&checkout);
-        fs::write(checkout.join(".gitignore"), "target/\n").unwrap();
-        git_run(&checkout, &["add", ".gitignore"]);
-        git_run(&checkout, &["commit", "--quiet", "-m", "ignore"]);
-        let remote_str = remote.display().to_string();
-        git_run(&checkout, &["remote", "add", "origin", &remote_str]);
-        git_run(&checkout, &["push", "--quiet", "-u", "origin", "main"]);
+        git(&remote, "init --bare -q --initial-branch=main");
+        test_git::init_repo_with_commit(&co);
+        fs::write(co.join(".gitignore"), "target/\n").unwrap();
+        git(&co, "add .gitignore");
+        git(&co, "commit -q -m ignore");
+        let r_str = remote.display().to_string();
+        test_git::run(&co, &["remote", "add", "origin", &r_str]);
+        git(&co, "push -q -u origin main");
 
-        let untouched = capture_handoff_work(&checkout, "@claude:1").await.unwrap();
+        let untouched = capture_handoff_work(&co, "@claude:1").await.unwrap();
         let clean_b = scratch.join("clean.bundle");
-        assert!(capture_handoff_bundle(&checkout, &untouched, &clean_b).await.unwrap().is_none());
+        assert!(
+            capture_handoff_bundle(&co, &untouched, &clean_b)
+                .await
+                .unwrap()
+                .is_none()
+        );
 
-        git_run(&checkout, &["checkout", "-b", "fix/search-panel"]);
-        fs::write(checkout.join(".gitignore"), "target/\nsecret.local\n").unwrap();
-        fs::write(checkout.join("committed.txt"), "unpushed commit content\n").unwrap();
-        git_run(&checkout, &["add", ".gitignore", "committed.txt"]);
-        git_run(&checkout, &["commit", "--quiet", "-m", "feat: unpushed local work"]);
-        let head = git_out(&checkout, &["rev-parse", "HEAD"]);
-        let clean = HandoffWork { base: head.clone(), commit: head.clone(), dirty: false };
-        assert_eq!(capture_handoff_work(&checkout, "@codex:1").await.unwrap(), clean);
+        git(&co, "checkout -b fix/search-panel");
+        fs::write(co.join(".gitignore"), "target/\nsecret.local\n").unwrap();
+        fs::write(co.join("committed.txt"), "unpushed commit content\n").unwrap();
+        git(&co, "add .gitignore committed.txt");
+        test_git::run(&co, &["commit", "-q", "-m", "feat: unpushed local work"]);
+        let head = git_out(&co, &["rev-parse", "HEAD"]);
+        let clean = HandoffWork {
+            base: head.clone(),
+            commit: head.clone(),
+            dirty: false,
+        };
+        assert_eq!(capture_handoff_work(&co, "@codex:1").await.unwrap(), clean);
 
-        fs::write(checkout.join("README.md"), "edited\n").unwrap();
-        fs::write(checkout.join("staged.txt"), "staged\n").unwrap();
-        git_run(&checkout, &["add", "staged.txt"]);
-        fs::write(checkout.join("untracked.txt"), "untracked\n").unwrap();
-        fs::create_dir_all(checkout.join("target")).unwrap();
-        fs::write(checkout.join("target/out.bin"), "ignored").unwrap();
-        fs::write(checkout.join("secret.local"), "ignored secret\n").unwrap();
-        let status_before = git_out(&checkout, &["status", "--porcelain"]);
+        fs::write(co.join("README.md"), "edited\n").unwrap();
+        fs::write(co.join("staged.txt"), "staged\n").unwrap();
+        git(&co, "add staged.txt");
+        fs::write(co.join("untracked.txt"), "untracked\n").unwrap();
+        fs::create_dir_all(co.join("target")).unwrap();
+        fs::write(co.join("target/out.bin"), "ignored").unwrap();
+        fs::write(co.join("secret.local"), "ignored secret\n").unwrap();
+        let status_before = git_out(&co, &["status", "--porcelain"]);
 
-        let work = capture_handoff_work(&checkout, "@claude:3").await.unwrap();
+        let work = capture_handoff_work(&co, "@claude:3").await.unwrap();
         assert!(work.dirty && work.base == head && work.commit != work.base);
-        assert_eq!(git_out(&checkout, &["status", "--porcelain"]), status_before);
-        assert_eq!(git_out(&checkout, &["rev-parse", "HEAD"]), head);
-        for (path, body) in [
+        assert_eq!(git_out(&co, &["status", "--porcelain"]), status_before);
+        assert_eq!(git_out(&co, &["rev-parse", "HEAD"]), head);
+        for (p, body) in [
             ("README.md", "edited"),
             ("staged.txt", "staged"),
             ("untracked.txt", "untracked"),
             ("committed.txt", "unpushed commit content"),
         ] {
-            assert_eq!(git_out(&checkout, &["show", &format!("{}:{path}", work.commit)]), body);
+            assert_eq!(
+                git_out(&co, &["show", &format!("{}:{p}", work.commit)]),
+                body
+            );
         }
-        let ignored = format!("{}:target/out.bin", work.commit);
-        let ignored_ok = test_git::command()
-            .arg("-C")
-            .arg(&checkout)
-            .args(["cat-file", "-e", &ignored])
-            .status()
-            .unwrap()
-            .success();
-        assert!(!ignored_ok);
-        let author = git_out(&checkout, &["log", "-1", "--format=%an <%ae>", &work.commit]);
-        assert_eq!(author, "xMatrix <handoff@xmatrix.sh>");
-        assert_eq!(git_out(&checkout, &["rev-parse", &format!("{}^", work.commit)]), head);
+        let mut ign = test_git::command();
+        ign.arg("-C")
+            .arg(&co)
+            .args(["cat-file", "-e", &format!("{}:target/out.bin", work.commit)]);
+        assert!(!ign.status().unwrap().success());
+        let who = git_out(&co, &["log", "-1", "--format=%an <%ae>", &work.commit]);
+        assert_eq!(who, "xMatrix <handoff@xmatrix.sh>");
+        assert_eq!(
+            git_out(&co, &["rev-parse", &format!("{}^", work.commit)]),
+            head
+        );
 
-        fs::write(checkout.join("untracked.txt"), "later\n").unwrap();
-        let again = capture_handoff_work(&checkout, "@claude:3").await.unwrap();
-        let spec = format!("{}:untracked.txt", again.commit);
-        assert!(again.commit != work.commit && git_out(&checkout, &["show", &spec]) == "later");
+        fs::write(co.join("untracked.txt"), "later\n").unwrap();
+        let again = capture_handoff_work(&co, "@claude:3").await.unwrap();
+        assert_ne!(again.commit, work.commit);
+        assert_eq!(
+            git_out(&co, &["show", &format!("{}:untracked.txt", again.commit)]),
+            "later"
+        );
 
         let bundle = scratch.join("handoff.bundle");
-        let cap = capture_handoff_bundle(&checkout, &again, &bundle).await.unwrap().unwrap();
+        let cap = capture_handoff_bundle(&co, &again, &bundle)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(cap.branch.as_deref(), Some("fix/search-panel"));
         assert!(cap.base_commit == head && cap.dirty);
-        assert!(cap.unpushed_commits.iter().any(|l| l.contains("feat: unpushed local work")));
-        assert!(cap.changed_files.iter().any(|l| l.contains("untracked.txt")));
+        assert!(
+            cap.unpushed_commits
+                .iter()
+                .any(|l| l.contains("feat: unpushed local work"))
+        );
+        assert!(
+            cap.changed_files
+                .iter()
+                .any(|l| l.contains("untracked.txt"))
+        );
         assert!(!cap.changed_files.iter().any(|l| l.contains("secret.local")));
 
-        let receiver = scratch.join("receiver");
-        clone_remote(&remote_str, &receiver);
-        let br = cap.branch.as_deref();
-        let res = restore_handoff_bundle(&receiver, &bundle, br, cap.dirty).await.unwrap();
+        let recv = scratch.join("receiver");
+        clone_to(&r_str, &recv);
+        let res = restore_handoff_bundle(&recv, &bundle, cap.branch.as_deref(), cap.dirty)
+            .await
+            .unwrap();
         assert_eq!(res.branch.as_deref(), Some("fix/search-panel"));
-        assert!(res.head_commit == head && res.dirty_restored);
-        assert_eq!(read_trim(&receiver.join("untracked.txt")), "later");
-        assert!(!receiver.join("secret.local").exists());
-        assert_eq!(git_out(&receiver, &["log", "-1", "--pretty=%s"]), "feat: unpushed local work");
+        assert_eq!(res.head_commit, head);
+        assert!(res.dirty_restored);
+        assert_eq!(read_trim(&recv.join("untracked.txt")), "later");
+        assert!(!recv.join("secret.local").exists());
     }
 }

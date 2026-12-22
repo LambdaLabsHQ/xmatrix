@@ -15,7 +15,6 @@
 //! in another pool.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use colored::Colorize;
@@ -54,33 +53,10 @@ const SCOPE_GEMINI: &str = "Gemini";
 const SCOPE_CLAUDE_GPT: &str = "Claude & GPT";
 const MAX_SCOPE_BYTES: usize = 64;
 
-struct AntigravityQuotaStore {
-    cache: KeyedProviderUsageCache,
-    /// Monotonic generation bumped whenever cached Antigravity readings are
-    /// invalidated (for example after completing remote sign-in), so an
-    /// in-flight `agy -p "/usage"` reading from the previous account is
-    /// discarded.
-    generation: AtomicU64,
-}
-
-impl AntigravityQuotaStore {
-    const fn new(fresh_ttl: Duration, error_ttl: Duration) -> Self {
-        Self {
-            cache: KeyedProviderUsageCache::new(fresh_ttl, error_ttl),
-            generation: AtomicU64::new(0),
-        }
-    }
-
-    fn invalidate(&self) {
-        self.generation.fetch_add(1, Ordering::AcqRel);
-        self.cache.clear();
-    }
-}
-
 /// Conservative cache TTL (3m success, 1m failure) so background probes avoid
 /// frequent `agy` subprocess invocations.
-static ANTIGRAVITY_QUOTA: AntigravityQuotaStore =
-    AntigravityQuotaStore::new(Duration::from_secs(180), Duration::from_secs(60));
+static ANTIGRAVITY_QUOTA: KeyedProviderUsageCache =
+    KeyedProviderUsageCache::new(Duration::from_secs(180), Duration::from_secs(60));
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum AgyEnvMode {
@@ -147,27 +123,23 @@ fn cache_key_for_mode(
     env: &(dyn Fn(&str) -> Option<String> + Sync),
     home: Option<&Path>,
 ) -> String {
-    let base = match mode {
-        AgyEnvMode::DefaultLogin => cli::login_cache_key("default", home, &[], &[], env),
-        AgyEnvMode::Process => cli::login_cache_key(
+    let creds = antigravity_credential_paths(mode, env, home);
+    match mode {
+        AgyEnvMode::DefaultLogin => {
+            cli::login_cache_key_with_creds("default", home, &[], &[], env, &creds)
+        }
+        AgyEnvMode::Process => cli::login_cache_key_with_creds(
             "process",
             home,
             ANTIGRAVITY_LOGIN_OVERRIDE_KEYS,
             &["ANTIGRAVITY_APP_DATA_DIR"],
             env,
+            &creds,
         ),
-    };
-    let cred_fp = cli::credential_state_fingerprint(&antigravity_credential_paths(mode, env, home));
-    format!("{base}\u{0}{cred_fp}")
+    }
 }
 
-fn process_env_lookup(key: &str) -> Option<String> {
-    std::env::var(key).ok()
-}
-
-/// Read Antigravity quota for the login resolved by the current process
-/// environment by invoking `agy -p "/usage" --output-format json`.
-pub async fn read_antigravity_quota_usage(force: bool) -> Option<LlmUsage> {
+async fn read_antigravity_quota_mode(mode: AgyEnvMode, force: bool) -> Option<LlmUsage> {
     if antigravity_quota_probe_disabled() {
         return None;
     }
@@ -175,13 +147,19 @@ pub async fn read_antigravity_quota_usage(force: bool) -> Option<LlmUsage> {
     read_antigravity_quota_with_program(
         &ANTIGRAVITY_QUOTA,
         &program,
-        AgyEnvMode::Process,
+        mode,
         force,
         AGY_USAGE_TIMEOUT,
-        &process_env_lookup,
+        &|key| std::env::var(key).ok(),
         home_dir_path().as_deref(),
     )
     .await
+}
+
+/// Read Antigravity quota for the login resolved by the current process
+/// environment by invoking `agy -p "/usage" --output-format json`.
+pub async fn read_antigravity_quota_usage(force: bool) -> Option<LlmUsage> {
+    read_antigravity_quota_mode(AgyEnvMode::Process, force).await
 }
 
 /// Read Antigravity quota for the default CLI sign-in, ignoring process
@@ -190,24 +168,11 @@ pub async fn read_antigravity_quota_usage(force: bool) -> Option<LlmUsage> {
 pub(crate) async fn read_antigravity_quota_usage_for_default_account(
     force: bool,
 ) -> Option<LlmUsage> {
-    if antigravity_quota_probe_disabled() {
-        return None;
-    }
-    let program = resolve_agy_program()?;
-    read_antigravity_quota_with_program(
-        &ANTIGRAVITY_QUOTA,
-        &program,
-        AgyEnvMode::DefaultLogin,
-        force,
-        AGY_USAGE_TIMEOUT,
-        &process_env_lookup,
-        home_dir_path().as_deref(),
-    )
-    .await
+    read_antigravity_quota_mode(AgyEnvMode::DefaultLogin, force).await
 }
 
 async fn read_antigravity_quota_with_program(
-    store: &AntigravityQuotaStore,
+    store: &KeyedProviderUsageCache,
     program: &Path,
     mode: AgyEnvMode,
     force: bool,
@@ -215,59 +180,24 @@ async fn read_antigravity_quota_with_program(
     env: &(dyn Fn(&str) -> Option<String> + Sync),
     home: Option<&Path>,
 ) -> Option<LlmUsage> {
-    for attempt in 0..2 {
-        let key = cache_key_for_mode(mode, env, home);
-        if let Some(cached) = store.cache.hit_unless_forced(&key, force || attempt > 0) {
-            return cached;
-        }
-        let switched = std::sync::atomic::AtomicBool::new(false);
-        let result = store
-            .cache
-            .single_flight(&key, || async {
-                let gen_before = store.generation.load(Ordering::Acquire);
+    store
+        .read_fenced(
+            force,
+            true,
+            || cache_key_for_mode(mode, env, home),
+            || async {
                 if !agy_supports_print_usage(program, home).await {
-                    if store.generation.load(Ordering::Acquire) == gen_before
-                        && cache_key_for_mode(mode, env, home) == key
-                    {
-                        store.cache.store(&key, None);
-                    }
                     return None;
                 }
-                let Some(payload) = run_agy_usage_command(program, mode, home, timeout).await
-                else {
-                    let gen_same = store.generation.load(Ordering::Acquire) == gen_before;
-                    let key_same = cache_key_for_mode(mode, env, home) == key;
-                    if gen_same && key_same {
-                        store.cache.store(&key, None);
-                    } else if gen_same && !key_same {
-                        switched.store(true, Ordering::Release);
-                    }
-                    return None;
-                };
-                // Discard the reading if the cache was invalidated or the local
-                // credential / override environment changed while `agy` was running.
-                let gen_same = store.generation.load(Ordering::Acquire) == gen_before;
-                let key_same = cache_key_for_mode(mode, env, home) == key;
-                if !gen_same || !key_same {
-                    if gen_same && !key_same {
-                        switched.store(true, Ordering::Release);
-                    }
-                    return None;
-                }
+                let payload = run_agy_usage_command(program, mode, home, timeout).await?;
                 let mut usage = antigravity_cli_usage_from_value(&payload);
                 if let Some(usage) = usage.as_mut() {
                     usage.quota_observed_at = super::observed_now();
                 }
-                store.cache.store(&key, usage.clone());
                 usage
-            })
-            .await;
-        if switched.load(Ordering::Acquire) && force && attempt == 0 {
-            continue;
-        }
-        return result;
-    }
-    None
+            },
+        )
+        .await
 }
 
 fn configure_agy_command(program: &Path, home: Option<&Path>) -> tokio::process::Command {
@@ -391,64 +321,46 @@ async fn run_agy_usage_command(
         }
     };
 
-    enum RunOutcome {
-        Completed {
-            stdout: Option<Vec<u8>>,
-            status: std::io::Result<std::process::ExitStatus>,
-        },
-        AuthPrompted,
-    }
-
     let run = async {
         tokio::select! {
             biased;
-            () = auth_prompted => RunOutcome::AuthPrompted,
+            () = auth_prompted => None,
             (stdout, (), status) = async {
                 tokio::join!(stdout_fut, stderr_fut, child.wait())
-            } => RunOutcome::Completed { stdout, status },
+            } => Some((stdout, status)),
         }
     };
 
     let outcome = match tokio::time::timeout(timeout, run).await {
-        Ok(outcome) => outcome,
+        Ok(Some(completed)) => completed,
+        Ok(None) => {
+            cli::kill_and_wait(&mut child).await;
+            debug_report("agy is signed out (aborted interactive auth prompt)");
+            return None;
+        }
         Err(_) => {
-            let _ = child.start_kill();
-            let _ = child.wait().await;
+            cli::kill_and_wait(&mut child).await;
             debug_report("agy -p \"/usage\" timed out");
             return None;
         }
     };
-
-    match outcome {
-        RunOutcome::AuthPrompted => {
-            let _ = child.start_kill();
-            let _ = child.wait().await;
-            debug_report("agy is signed out (aborted interactive auth prompt)");
-            None
-        }
-        RunOutcome::Completed { stdout, status } => {
-            let Ok(status) = status else {
-                debug_report("agy wait failed");
-                return None;
-            };
-            if !status.success() {
-                debug_report(&format!("agy -p \"/usage\" exited with {status}"));
-                return None;
-            }
-            let Some(stdout) = stdout else {
-                debug_report("agy -p \"/usage\" stdout exceeded bound");
-                return None;
-            };
-            let trimmed = String::from_utf8(stdout).ok()?;
-            match serde_json::from_str::<Value>(trimmed.trim()) {
-                Ok(value) => Some(value),
-                Err(err) => {
-                    debug_report(&format!("agy -p \"/usage\" JSON parse failed: {err}"));
-                    None
-                }
-            }
-        }
+    let (stdout, status) = outcome;
+    let Ok(status) = status else {
+        debug_report("agy wait failed");
+        return None;
+    };
+    if !status.success() {
+        debug_report(&format!("agy -p \"/usage\" exited with {status}"));
+        return None;
     }
+    let Some(stdout) = stdout else {
+        debug_report("agy -p \"/usage\" stdout exceeded bound");
+        return None;
+    };
+    let trimmed = String::from_utf8(stdout).ok()?;
+    serde_json::from_str::<Value>(trimmed.trim())
+        .inspect_err(|err| debug_report(&format!("agy -p \"/usage\" JSON parse failed: {err}")))
+        .ok()
 }
 
 /// The quota pool an Antigravity model spends (`Gemini` or `Claude & GPT`), or
@@ -492,49 +404,52 @@ pub fn antigravity_cli_usage_from_value(value: &Value) -> Option<LlmUsage> {
     if scoped.is_empty() {
         return None;
     }
-    Some(LlmUsage {
-        quota_source: Some("provider_api".to_string()),
-        quota_observed_at: super::observed_now(),
-        quota_usages: None,
-        scoped_quota_usages: Some(scoped),
-        ..LlmUsage::default()
-    })
+    Some(super::provider_usage(None, Some(scoped), None))
+}
+
+fn bucket_scope_from_id(bucket: &Value) -> Option<&'static str> {
+    let id = first_string(bucket.as_object()?, &["id", "bucketId", "bucket_id"])?;
+    let lower = id.trim().to_ascii_lowercase();
+    if lower.starts_with("3p-") || lower.starts_with("3p_") {
+        Some(SCOPE_CLAUDE_GPT)
+    } else if lower.starts_with("gemini") {
+        Some(SCOPE_GEMINI)
+    } else {
+        None
+    }
 }
 
 fn collect_summary_windows(summary: &Value, out: &mut Vec<LlmQuotaUsage>) {
     let Some(root) = summary.as_object() else {
         return;
     };
-    if let Some(groups) = root.get("groups").and_then(Value::as_array) {
-        for group in groups {
-            let Some(group) = group.as_object() else {
-                continue;
-            };
-            let Some(buckets) = group.get("buckets").and_then(Value::as_array) else {
-                continue;
-            };
-            let Some(scope) = summary_group_scope(group, buckets) else {
-                continue;
-            };
-            for bucket in buckets {
-                if let Some(window) = summary_bucket_window(bucket, &scope) {
-                    out.push(window);
-                }
-            }
+    for group in root
+        .get("groups")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object)
+    {
+        if let Some(buckets) = group.get("buckets").and_then(Value::as_array)
+            && let Some(scope) = summary_group_scope(group, buckets)
+        {
+            out.extend(
+                buckets
+                    .iter()
+                    .filter_map(|b| summary_bucket_window(b, &scope)),
+            );
         }
     }
-    if let Some(buckets) = root.get("buckets").and_then(Value::as_array) {
-        for bucket in buckets {
-            let Some(scope) = bucket
-                .as_object()
-                .and_then(|map| first_string(map, &["id", "bucketId", "bucket_id"]))
-                .and_then(|id| scope_from_bucket_id(&id))
-            else {
-                continue;
-            };
-            if let Some(window) = summary_bucket_window(bucket, scope) {
-                out.push(window);
-            }
+    for bucket in root
+        .get("buckets")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if let Some(scope) = bucket_scope_from_id(bucket)
+            && let Some(window) = summary_bucket_window(bucket, scope)
+        {
+            out.push(window);
         }
     }
 }
@@ -550,13 +465,10 @@ fn summary_group_scope(group: &Map<String, Value>, buckets: &[Value]) -> Option<
             return Some(cleaned.to_string());
         }
     }
-    buckets.iter().find_map(|bucket| {
-        bucket
-            .as_object()
-            .and_then(|map| first_string(map, &["id", "bucketId", "bucket_id"]))
-            .and_then(|id| scope_from_bucket_id(&id))
-            .map(str::to_string)
-    })
+    buckets
+        .iter()
+        .find_map(bucket_scope_from_id)
+        .map(str::to_string)
 }
 
 fn strip_trailing_models_word(name: &str) -> &str {
@@ -567,17 +479,6 @@ fn strip_trailing_models_word(name: &str) -> &str {
         trimmed[..trimmed.len() - " models".len()].trim()
     } else {
         trimmed
-    }
-}
-
-fn scope_from_bucket_id(bucket_id: &str) -> Option<&'static str> {
-    let lower = bucket_id.trim().to_ascii_lowercase();
-    if lower.starts_with("3p-") || lower.starts_with("3p_") {
-        Some(SCOPE_CLAUDE_GPT)
-    } else if lower.starts_with("gemini") {
-        Some(SCOPE_GEMINI)
-    } else {
-        None
     }
 }
 
@@ -873,7 +774,7 @@ mod tests {
         }
 
         async fn read_agy(
-            s: &AntigravityQuotaStore,
+            s: &KeyedProviderUsageCache,
             p: &Path,
             d: &Path,
             force: bool,
@@ -899,7 +800,7 @@ mod tests {
         #[tokio::test]
         async fn invokes_native_usage_caches_invalidates_and_tracks_oauth_token_switches() {
             let store =
-                AntigravityQuotaStore::new(Duration::from_secs(180), Duration::from_secs(60));
+                KeyedProviderUsageCache::new(Duration::from_secs(180), Duration::from_secs(60));
             let dir = TestTempDir::new("agy", "native");
             let count = dir.join("calls");
             let body = format!(
@@ -960,7 +861,7 @@ mod tests {
         #[tokio::test]
         async fn old_version_auth_prompt_timeout_and_midflight_invalidation_fail_closed() {
             let store =
-                AntigravityQuotaStore::new(Duration::from_secs(180), Duration::from_secs(60));
+                KeyedProviderUsageCache::new(Duration::from_secs(180), Duration::from_secs(60));
             let d1 = TestTempDir::new("agy", "old");
             let mark = d1.join("invoked");
             let p1 = fake_agy(
@@ -1013,7 +914,7 @@ mod tests {
             let home = d.to_path_buf();
             let u = crate::quota::read_beside_fifos(std::slice::from_ref(&fifo), async move {
                 let s =
-                    AntigravityQuotaStore::new(Duration::from_secs(180), Duration::from_secs(60));
+                    KeyedProviderUsageCache::new(Duration::from_secs(180), Duration::from_secs(60));
                 read_agy(&s, &p, &home, false, 4000).await
             });
             assert!(u.is_some());

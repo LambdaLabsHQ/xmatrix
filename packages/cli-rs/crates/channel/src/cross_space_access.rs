@@ -9,10 +9,11 @@ use serde::Deserialize;
 use serde_json::json;
 use xmatrix_cli_args::AccessCommand;
 use xmatrix_cli_core::error::{self, CliError};
-use xmatrix_cli_core::http;
 use xmatrix_cli_core::protocol::{
-    HubRoutes, cross_space_read_grant_decision_route, cross_space_read_grant_route, with_route,
+    HubRoutes, cross_space_read_grant_decision_route, cross_space_read_grant_route,
 };
+
+use crate::hub::Hub;
 
 const POLL_INTERVAL: Duration = Duration::from_secs(3);
 
@@ -41,7 +42,6 @@ struct GrantEnvelope {
     notice_error: Option<String>,
 }
 
-/// `<space-id>/<grant-id>`, as `xmatrix access request` and the card print it.
 fn grant_reference(reference: &str) -> error::Result<(&str, &str)> {
     match reference.trim().split_once('/') {
         Some((space_id, grant_id)) if !space_id.is_empty() && !grant_id.is_empty() => {
@@ -53,17 +53,13 @@ fn grant_reference(reference: &str) -> error::Result<(&str, &str)> {
     }
 }
 
-fn coverage(grant: &Grant) -> String {
-    if grant.scope == "space" {
+fn print_grant(grant: &Grant) {
+    let covers = if grant.scope == "space" {
         format!("the whole Space of Channel {}", grant.channel_id)
     } else {
         format!("Channel {} and its threads", grant.channel_id)
-    }
-}
-
-fn print_grant(grant: &Grant) {
-    println!("Grant:    {}", grant.reference);
-    println!("Covers:   {}", coverage(grant));
+    };
+    println!("Grant:    {}\nCovers:   {covers}", grant.reference);
     if let Some(agent) = &grant.agent_name {
         println!("Agent:    {agent}");
     }
@@ -72,34 +68,41 @@ fn print_grant(grant: &Grant) {
     }
     println!("Status:   {}", grant.status);
     if grant.status == "approved" {
-        println!("Expires:  {} (UTC)", grant.expires_at);
-        println!("Reads:    {}", grant.read_count);
+        println!(
+            "Expires:  {} (UTC)\nReads:    {}",
+            grant.expires_at, grant.read_count
+        );
     }
 }
 
-async fn read_grant(hub_url: &str, token: &str, reference: &str) -> error::Result<Grant> {
+async fn read_grant(hub: Hub<'_>, reference: &str) -> error::Result<Grant> {
     let (space_id, grant_id) = grant_reference(reference)?;
-    let url = with_route(hub_url, &cross_space_read_grant_route(space_id, grant_id));
-    let envelope: GrantEnvelope = http::request_json(&url, "GET", Some(token), None).await?;
+    let envelope: GrantEnvelope = hub
+        .get(&cross_space_read_grant_route(space_id, grant_id))
+        .await?;
     Ok(envelope.grant)
 }
 
-async fn decide(
-    hub_url: &str,
-    token: &str,
+async fn decide_grant(
+    hub: Hub<'_>,
     reference: &str,
     body: serde_json::Value,
-) -> error::Result<Grant> {
+    label: &str,
+) -> error::Result<()> {
     let (space_id, grant_id) = grant_reference(reference)?;
-    let url = with_route(
-        hub_url,
-        &cross_space_read_grant_decision_route(space_id, grant_id),
-    );
-    let envelope: GrantEnvelope = http::request_json(&url, "POST", Some(token), Some(body)).await?;
-    Ok(envelope.grant)
+    let envelope: GrantEnvelope = hub
+        .post(
+            &cross_space_read_grant_decision_route(space_id, grant_id),
+            Some(body),
+        )
+        .await?;
+    println!("{} {label}", "✓".green().bold());
+    print_grant(&envelope.grant);
+    Ok(())
 }
 
 pub async fn cmd_access(hub_url: &str, token: &str, command: AccessCommand) -> error::Result<()> {
+    let hub = Hub::new(hub_url, token);
     match command {
         AccessCommand::Request {
             channel_id,
@@ -108,18 +111,17 @@ pub async fn cmd_access(hub_url: &str, token: &str, command: AccessCommand) -> e
             no_wait,
             timeout,
         } => {
-            let channel_id = super::resolve_channel_reference(hub_url, token, &channel_id).await?;
-            let envelope: GrantEnvelope = http::request_json(
-                &with_route(hub_url, HubRoutes::CROSS_SPACE_READ_REQUESTS),
-                "POST",
-                Some(token),
-                Some(json!({
-                    "channelId": channel_id,
-                    "scope": if whole_space { "space" } else { "channel" },
-                    "reason": reason,
-                })),
-            )
-            .await?;
+            let channel_id = hub.resolve_channel(&channel_id).await?;
+            let envelope: GrantEnvelope = hub
+                .post(
+                    HubRoutes::CROSS_SPACE_READ_REQUESTS,
+                    Some(json!({
+                        "channelId": channel_id,
+                        "scope": if whole_space { "space" } else { "channel" },
+                        "reason": reason,
+                    })),
+                )
+                .await?;
             let mut grant = envelope.grant;
             if let Some(error) = envelope.notice_error {
                 eprintln!(
@@ -136,7 +138,7 @@ pub async fn cmd_access(hub_url: &str, token: &str, command: AccessCommand) -> e
                 let deadline = Instant::now() + Duration::from_secs(timeout);
                 while grant.status == "pending" && Instant::now() < deadline {
                     tokio::time::sleep(POLL_INTERVAL).await;
-                    grant = read_grant(hub_url, token, &grant.reference).await?;
+                    grant = read_grant(hub, &grant.reference).await?;
                 }
             }
             print_grant(&grant);
@@ -155,7 +157,7 @@ pub async fn cmd_access(hub_url: &str, token: &str, command: AccessCommand) -> e
             Ok(())
         }
         AccessCommand::Status { grant } => {
-            print_grant(&read_grant(hub_url, token, &grant).await?);
+            print_grant(&read_grant(hub, &grant).await?);
             Ok(())
         }
         AccessCommand::Approve {
@@ -167,22 +169,13 @@ pub async fn cmd_access(hub_url: &str, token: &str, command: AccessCommand) -> e
             } else {
                 json!({ "action": "approve" })
             };
-            let grant = decide(hub_url, token, &grant, body).await?;
-            println!("{} Approved", "✓".green().bold());
-            print_grant(&grant);
-            Ok(())
+            decide_grant(hub, &grant, body, "Approved").await
         }
         AccessCommand::Deny { grant } => {
-            let grant = decide(hub_url, token, &grant, json!({ "action": "deny" })).await?;
-            println!("{} Denied", "✓".green().bold());
-            print_grant(&grant);
-            Ok(())
+            decide_grant(hub, &grant, json!({ "action": "deny" }), "Denied").await
         }
         AccessCommand::Revoke { grant } => {
-            let grant = decide(hub_url, token, &grant, json!({ "action": "revoke" })).await?;
-            println!("{} Revoked", "✓".green().bold());
-            print_grant(&grant);
-            Ok(())
+            decide_grant(hub, &grant, json!({ "action": "revoke" }), "Revoked").await
         }
     }
 }

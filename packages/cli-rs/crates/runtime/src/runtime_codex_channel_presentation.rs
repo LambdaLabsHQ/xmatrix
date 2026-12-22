@@ -161,12 +161,7 @@ pub(crate) fn model_catalog_presentation(
     usage: Option<protocol::LlmUsage>,
 ) -> AgentPresentationSnapshot {
     let has_models = !models.is_empty();
-    let has_efforts = models.iter().any(|item| {
-        item.supported_reasoning_efforts
-            .as_ref()
-            .is_some_and(|entries| !entries.is_empty())
-            || item.default_reasoning_effort.is_some()
-    });
+    let has_efforts = models_support_efforts(&models);
     let runtime_hint = runtime_presentation_hint();
     let commands = agent_commands_for_runtime(&runtime_hint, has_models, has_efforts, true);
     model_catalog_presentation_with_commands(model, Some(models), effort, commands, usage)
@@ -185,21 +180,12 @@ pub(crate) fn model_catalog_presentation_with_commands(
     agent_presentation_adapter_for_runtime(&runtime_hint).present(
         &AgentPresentationFacts {
             model,
-            starting_models: Vec::new(),
-            starting_model_locked: false,
-            session_resumed: false,
             models: models.unwrap_or_default(),
             models_reported,
             effort,
-            effort_config_id: None,
-            parameters: None,
-            parameter_revision: 0,
-            supported_efforts: Vec::new(),
             commands: commands.unwrap_or_default(),
-            commands_reported: false,
-            acp_goal_profile: None,
-            status_chips: Vec::new(),
             usage,
+            ..AgentPresentationFacts::default()
         },
         &[],
     )
@@ -717,57 +703,49 @@ fn merge_llm_usage(
         (None, next) => next,
         (current, None) => current,
         (Some(mut current), Some(next)) => {
-            if next.input_tokens.is_some() {
-                current.input_tokens = next.input_tokens;
-            }
-            if next.output_tokens.is_some() {
-                current.output_tokens = next.output_tokens;
-            }
-            if next.total_tokens.is_some() {
-                current.total_tokens = next.total_tokens;
-            }
-            if next.context_used_tokens.is_some() {
-                current.context_used_tokens = next.context_used_tokens;
-            }
-            if next.context_window_tokens.is_some() {
-                current.context_window_tokens = next.context_window_tokens;
-            }
-            if next.context_usage_percent.is_some() {
-                current.context_usage_percent = next.context_usage_percent;
-            }
+            overwrite_opt(&mut current.input_tokens, next.input_tokens);
+            overwrite_opt(&mut current.output_tokens, next.output_tokens);
+            overwrite_opt(&mut current.total_tokens, next.total_tokens);
+            overwrite_opt(&mut current.context_used_tokens, next.context_used_tokens);
+            overwrite_opt(
+                &mut current.context_window_tokens,
+                next.context_window_tokens,
+            );
+            overwrite_opt(
+                &mut current.context_usage_percent,
+                next.context_usage_percent,
+            );
             if next.quota_usages.is_some() || next.has_account_quota() {
                 // Provider-account quota is a snapshot, not additive turn
                 // telemetry. Windows, source and observation time belong to
                 // the same read and must be replaced together.
                 current.replace_quota(&next);
             }
-            if next.cached_input_tokens.is_some() {
-                current.cached_input_tokens = next.cached_input_tokens;
-            }
-            if next.cache_creation_input_tokens.is_some() {
-                current.cache_creation_input_tokens = next.cache_creation_input_tokens;
-            }
-            if next.cache_read_input_tokens.is_some() {
-                current.cache_read_input_tokens = next.cache_read_input_tokens;
-            }
-            if next.reasoning_tokens.is_some() {
-                current.reasoning_tokens = next.reasoning_tokens;
-            }
-            if next.tool_call_count.is_some() {
-                current.tool_call_count = next.tool_call_count;
-            }
-            if next.cost_usd.is_some() {
-                current.cost_usd = next.cost_usd;
-            }
+            overwrite_opt(&mut current.cached_input_tokens, next.cached_input_tokens);
+            overwrite_opt(
+                &mut current.cache_creation_input_tokens,
+                next.cache_creation_input_tokens,
+            );
+            overwrite_opt(
+                &mut current.cache_read_input_tokens,
+                next.cache_read_input_tokens,
+            );
+            overwrite_opt(&mut current.reasoning_tokens, next.reasoning_tokens);
+            overwrite_opt(&mut current.tool_call_count, next.tool_call_count);
+            overwrite_opt(&mut current.cost_usd, next.cost_usd);
             Some(current)
         }
     }
 }
 
-fn set_usage_u64(target: &mut Option<u64>, value: Option<u64>) {
+fn overwrite_opt<T>(target: &mut Option<T>, value: Option<T>) {
     if value.is_some() {
         *target = value;
     }
+}
+
+fn set_usage_u64(target: &mut Option<u64>, value: Option<u64>) {
+    overwrite_opt(target, value);
 }
 
 fn first_u64(map: &serde_json::Map<String, Value>, keys: &[&str]) -> Option<u64> {

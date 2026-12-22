@@ -93,14 +93,26 @@ mod tests {
 
     #[test]
     fn lease_retry_schedules_status_filters_and_admission_fallbacks() {
-        assert_eq!(initial_renew_retry_delay(0), Some(Duration::from_millis(250)));
-        assert_eq!(initial_renew_retry_delay(1), Some(Duration::from_millis(750)));
+        assert_eq!(
+            initial_renew_retry_delay(0),
+            Some(Duration::from_millis(250))
+        );
+        assert_eq!(
+            initial_renew_retry_delay(1),
+            Some(Duration::from_millis(750))
+        );
         assert_eq!(initial_renew_retry_delay(2), None);
         assert_eq!(initial_renew_retry_delay(u32::MAX), None);
         assert!(INITIAL_RENEW_RETRY_BACKOFF_MS.iter().sum::<u64>() < 5_000);
 
-        assert_eq!(control_result_retry_delay(0), Some(Duration::from_millis(250)));
-        assert_eq!(control_result_retry_delay(3), Some(Duration::from_millis(2_500)));
+        assert_eq!(
+            control_result_retry_delay(0),
+            Some(Duration::from_millis(250))
+        );
+        assert_eq!(
+            control_result_retry_delay(3),
+            Some(Duration::from_millis(2_500))
+        );
         assert_eq!(control_result_retry_delay(4), None);
         assert!(CONTROL_RESULT_RETRY_BACKOFF_MS.iter().sum::<u64>() < 10_000);
 
@@ -118,11 +130,16 @@ mod tests {
             "Machine Daemon control connection is offline",
             "command lease renewal timed out after 10s",
         ] {
-            assert!(command_lease_renewal_falls_back_to_http(&CliError::RelayTransient(msg.into())));
+            assert!(command_lease_renewal_falls_back_to_http(
+                &CliError::RelayTransient(msg.into())
+            ));
         }
-        assert!(!command_lease_renewal_falls_back_to_http(&CliError::Launch(
-            "Machine Daemon renewal does not own the current live spawn lease generation".into(),
-        )));
+        assert!(!command_lease_renewal_falls_back_to_http(
+            &CliError::Launch(
+                "Machine Daemon renewal does not own the current live spawn lease generation"
+                    .into(),
+            )
+        ));
 
         for msg in [
             "command admission timed out after 10s",

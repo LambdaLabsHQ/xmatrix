@@ -111,10 +111,7 @@ impl ProviderInbox {
     }
 
     pub(crate) fn has_failure(&self) -> bool {
-        self.failed
-            || self
-                .failure.lock_unpoisoned()
-                .is_some()
+        self.failed || self.failure.lock_unpoisoned().is_some()
     }
 
     pub(crate) fn error(&self) -> CliError {
@@ -122,14 +119,16 @@ impl ProviderInbox {
             vendor: self.vendor.clone(),
             transport: self.transport,
             source: self
-                .failure.lock_unpoisoned()
+                .failure
+                .lock_unpoisoned()
                 .clone()
                 .unwrap_or(Failure::Closed { code: None }),
         }
     }
 
     pub fn retryable(&self) -> bool {
-        self.failure.lock_unpoisoned()
+        self.failure
+            .lock_unpoisoned()
             .as_ref()
             .is_none_or(Failure::retryable)
     }
