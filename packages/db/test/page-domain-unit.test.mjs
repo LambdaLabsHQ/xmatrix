@@ -217,7 +217,7 @@ test("conversationPageEdits reads content_revision before edits, handles concurr
         return [{ role: "owner", channel_authorized: true, content_revision: String(contentRevision), edited_ids: withEdits ? ["page-1"] : [], tree_rows_json: withEdits ? [PAGE_ROW] : [] }];
       }
       if (q.name === "page_tree_access_v7" || q.name === "page_chain_access_v6") return [PAGE_ROW];
-      if (q.name === "page_message_edits_v6") return [{ content_revision: String(contentRevision), edited_ids: withEdits ? ["page-1"] : [], rows_json: [editRow()] }];
+      if (q.name === "page_message_edits_v7") return [{ content_revision: String(contentRevision), edited_ids: withEdits ? ["page-1"] : [], rows_json: [editRow()] }];
       return [];
     }));
     const result = await repo.conversationPageEdits({
@@ -225,12 +225,12 @@ test("conversationPageEdits reads content_revision before edits, handles concurr
     });
     assert.deepEqual(result.contentAuthority, { protocolVersion: 1, contentRevision }, label);
     const gateIdx = queryOrder.indexOf("page_open_bundle_human_gate_v2");
-    const editsIdx = queryOrder.indexOf("page_message_edits_v6");
+    const editsIdx = queryOrder.indexOf("page_message_edits_v7");
     assert.ok(gateIdx >= 0);
     if (withEdits) {
       assert.equal(result.edits.length, 1);
       assert.ok(editsIdx > gateIdx);
-      assert.equal(queryOrder.filter((n) => n === "page_open_bundle_human_gate_v2" || n === "page_message_edits_v6").length, 2);
+      assert.equal(queryOrder.filter((n) => n === "page_open_bundle_human_gate_v2" || n === "page_message_edits_v7").length, 2);
     } else {
       assert.deepEqual(result.edits, []);
       assert.equal(editsIdx, -1);
@@ -247,7 +247,7 @@ test("conversationPageEdits reads content_revision before edits, handles concurr
         const [revision, ids = ["page-1"]] = snapshots.shift();
         return [{ role: "owner", channel_authorized: true, content_revision: revision, edited_ids: ids, tree_rows_json: ids.length ? [PAGE_ROW] : [] }];
       },
-      page_message_edits_v6: () => {
+      page_message_edits_v7: () => {
         const [revision, ids = ["page-1"]] = snapshots.shift();
         return [{ content_revision: revision, edited_ids: ids, rows_json: [editRow(String(++reads + 1))] }];
       },
@@ -537,12 +537,22 @@ test("open bundle target planning, edits+pages execution, cursor trail candidate
       }];
     },
   }, { spaceId: "sp-1", conversationId: "ch-1", userId: "u1", maxLinks: 200, staticCandidateIds: ["pg-2"], agentMessageIds: ["m-1"], maxEditRevisions: 500 });
-  assert.deepEqual(combinedSeen, ["page_open_bundle_human_gate_edits_v1"]);
+  assert.deepEqual(combinedSeen, ["page_open_bundle_human_gate_edits_v2"]);
   assert.deepEqual(capturedValues, ["sp-1", "ch-1", "u1", 200, ["pg-2"], 5001, ["m-1"], 501]);
   assert.equal(combined.contentRevision, 15);
   assert.deepEqual(combined.editedIds, ["pg-1"]);
   assert.equal(combined.editRows.length, 1);
   assert.equal(combined.editRows[0].message_id, "m-1");
+  let capturedNornSql = "";
+  await readHumanOpenBundleGateAndEditsInTx({
+    query: async (q) => {
+      capturedNornSql = q.text;
+      return [{ role: "owner", channel_authorized: true, content_revision: "16", edited_ids: ["pg-1"], tree_rows_json: [], edit_rows_json: [] }];
+    },
+  }, { spaceId: "sp-1", conversationId: "ch-1", userId: "u1", maxLinks: 200, staticCandidateIds: [], agentMessageIds: ["norn:r1:0"], maxEditRevisions: 500 });
+  assert.match(capturedNornSql, /norn_spans AS MATERIALIZED/u);
+  assert.match(capturedNornSql, /data\.norn_requests nr/u);
+  assert.match(capturedNornSql, /nornResolution/u);
 });
 
 test("bindPageComment allows submission when selected text changed or detached without teleporting", async () => {

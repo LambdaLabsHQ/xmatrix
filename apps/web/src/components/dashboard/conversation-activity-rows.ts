@@ -118,6 +118,23 @@ function actorKey(item: TimelineItem): string | undefined {
   return k || undefined;
 }
 
+function nornCardAgentInstanceId(item: TimelineItem): string | undefined {
+  if (!item.messageId?.startsWith("norn:")) return undefined;
+  const norn = parseNornRequestCardMetadata(item.metadata);
+  if (!norn || norn.holderKind !== "agent") return undefined;
+  const resolution = item.commandNotices?.[0]?.nornResolution;
+  return (resolution?.actorKind === "agent" && resolution.actorId ? resolution.actorId : undefined)
+    ?? norn.holderInstanceId
+    ?? undefined;
+}
+
+function matchesNornCardAgent(card: TimelineItem, traceItem: TimelineItem): boolean {
+  if (traceItem.senderKind !== "agent") return false;
+  const cardInstanceId = nornCardAgentInstanceId(card);
+  if (!cardInstanceId) return false;
+  return traceItem.senderInstanceId === cardInstanceId || traceItem.senderId === cardInstanceId;
+}
+
 function turnCompatOf(item: TimelineItem) {
   const ext = messageExternalAppSource(item.metadata);
   return {
@@ -490,7 +507,7 @@ export function buildConversationRows(timeline: readonly TimelineItem[]): Timeli
       const candidate = rows[idx];
       if (!candidate) return undefined;
       if (candidate.githubSlip) return idx;
-      if (traceActor && actorKey(candidate) === traceActor) return idx;
+      if ((traceActor && actorKey(candidate) === traceActor) || matchesNornCardAgent(candidate, item)) return idx;
       return undefined;
     };
 
@@ -499,12 +516,15 @@ export function buildConversationRows(timeline: readonly TimelineItem[]): Timeli
       const nextRow = rows[trace.hostIndex];
       const prevRow = trace.hostIndex > 0 ? rows[trace.hostIndex - 1] : undefined;
       const traceActor = actorKey(traceItem);
-      const explicitHostIdx = explicitTargetIndexFor(traceItem, traceActor);
+      const nextSameActor = Boolean(nextRow && !nextRow.githubSlip && traceActor && actorKey(nextRow) === traceActor);
+      const prevNornSameActor = Boolean(prevRow && !prevRow.githubSlip && matchesNornCardAgent(prevRow, traceItem));
+      const explicitHostIdx = explicitTargetIndexFor(traceItem, traceActor)
+        ?? (prevNornSameActor && !nextSameActor ? trace.hostIndex - 1 : undefined);
       const slot = evalTraceAttachSlot({
         hasExplicitSubject: explicitHostIdx !== undefined,
-        hasNextSameActor: Boolean(nextRow && !nextRow.githubSlip && traceActor && actorKey(nextRow) === traceActor),
+        hasNextSameActor: nextSameActor,
         hasNextFact: Boolean(nextRow?.githubSlip),
-        hasPrevSameActor: Boolean(prevRow && !prevRow.githubSlip && traceActor && actorKey(prevRow) === traceActor),
+        hasPrevSameActor: Boolean(prevRow && !prevRow.githubSlip && traceActor && actorKey(prevRow) === traceActor) || prevNornSameActor,
         hasPrevFact: Boolean(prevRow?.githubSlip),
       });
       return {

@@ -692,12 +692,41 @@ function ProofTermActorBody({ group }: { group: ProofTermActorGroup }) {
       ))}
       {group.connectorReads.length > 0 && (
         <ul className="ml-[7px] mt-1.5 flex flex-col gap-1 border-l-2 border-foreground/10 pl-3 text-[11.5px] text-muted-foreground">
-          {group.connectorReads.map((call) => (
-            <li key={call.id} className="flex min-w-0 items-baseline gap-2">
-              <Time value={call.sentAt} className="text-[11px]" />
-              <span className="min-w-0 truncate font-mono text-foreground/80" title={call.body}>{call.body}</span>
-            </li>
-          ))}
+          {group.connectorReads.map((call) => {
+            const receipts = call.connectorResults ?? [];
+            if (receipts.length === 0) {
+              return (
+                <li key={call.id} className="flex min-w-0 items-baseline gap-2">
+                  <Time value={call.sentAt} className="text-[11px]" />
+                  <span className="min-w-0 truncate font-mono text-foreground/80" title={call.body}>{call.body}</span>
+                </li>
+              );
+            }
+            return (
+              <li key={call.id} className="min-w-0">
+                <details className="group/read min-w-0">
+                  <summary className="flex cursor-pointer list-none items-baseline gap-1.5 text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
+                    <ChevronRight
+                      aria-hidden="true"
+                      className="size-3 shrink-0 self-center opacity-70 transition-transform group-open/read:rotate-90"
+                    />
+                    <Time value={call.sentAt} className="text-[11px]" />
+                    <span className="min-w-0 truncate font-mono text-foreground/80" title={call.body}>{call.body}</span>
+                  </summary>
+                  <div className="mt-1 ml-4 space-y-1.5">
+                    {receipts.map((receipt) => (
+                      <div
+                        key={receipt.id}
+                        className="max-h-60 overflow-auto rounded-[6px] bg-foreground/[0.03] px-2.5 py-1.5 text-[12px] leading-[1.5] text-foreground/90 [&>.rich-message]:mt-0 [&>.rich-message]:text-[inherit] [&>.rich-message]:leading-[inherit]"
+                      >
+                        <RichMessageContent body={receipt.body} />
+                      </div>
+                    ))}
+                  </div>
+                </details>
+              </li>
+            );
+          })}
         </ul>
       )}
     </div>

@@ -78,6 +78,7 @@ pub(all) struct WvmFastGitHubSlipInput {
   hasLinkedMemory : Bool
   hasBlockingMessageFlags : Bool
   hasAttachmentsOrThread : Bool
+  hasAttachedTraces : Bool
 }
 
 ///|
@@ -99,7 +100,7 @@ pub fn wvm_can_render_fast_github_slip_row(
   if input.hasPageEdits || input.hasMemoryEmbeds || input.hasLinkedMemory {
     return false
   }
-  if input.hasBlockingMessageFlags || input.hasAttachmentsOrThread {
+  if input.hasBlockingMessageFlags || input.hasAttachmentsOrThread || input.hasAttachedTraces {
     return false
   }
   true

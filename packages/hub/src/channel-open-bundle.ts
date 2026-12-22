@@ -313,7 +313,7 @@ export function extractBundleWindowTargets(
       }
       if (
         !isPureConnectorInvocation
-        && message.from?.kind === "agent"
+        && (message.from?.kind === "agent" || id.startsWith("norn:"))
         && agentIds.length < MAX_BUNDLE_MESSAGE_IDS
         && !seenAgent.has(id)
       ) {

@@ -75,6 +75,7 @@ import {
 import {
   Check,
   ChevronDown,
+  ChevronRight,
   Copy,
   Download,
   FileText,
@@ -1160,6 +1161,7 @@ function canRenderFastGitHubSlipRow(
     hasMessageId: Boolean(m.messageId),
     hasBlockingMessageFlags: Boolean(m.recalledAt || m.writing || m.sendStatus || m.localSave || m.isEvent || m.problem || m.linkOrigin),
     hasAttachmentsOrThread: Boolean(m.threadReplyCount || m.threadReplies?.length || m.attachments?.length || m.uploads?.length || m.reactions?.length),
+    hasAttachedTraces: Boolean(m.attachedWorkTraces?.length || m.attachedConnectorTraces?.length || m.ledgerEvaluationTraces?.length),
   });
 }
 
@@ -2121,10 +2123,36 @@ function FullMessageRow({
         onClick: onCursorFlagClick ? (event) => onCursorFlagClick(toCursorFlagActor(cursor), event) : undefined,
       }));
       const nornNotice = message.commandNotices?.[0];
+      const nornActivityFooter = !recalled && proofSummary ? (
+        <div
+          className="mt-2.5 border-t border-foreground/[0.06] pt-2"
+          data-testid="norn-card-activity-footer"
+        >
+          <button
+            type="button"
+            data-testid="norn-card-activity-toggle"
+            aria-expanded={proofOpen}
+            title={proofSummary.fullLabel}
+            onClick={(event) => {
+              event.stopPropagation();
+              toggleProof();
+            }}
+            className="inline-flex max-w-full cursor-pointer items-center gap-1.5 text-[12px] leading-[1.4] tabular-nums text-[var(--app-panel-ink-muted,var(--muted-foreground))] transition-colors hover:text-foreground"
+          >
+            <ChevronRight
+              aria-hidden="true"
+              className={cn("size-3.5 shrink-0 opacity-75 transition-transform", proofOpen && "rotate-90")}
+            />
+            <span className="min-w-0 truncate">{proofSummary.fullLabel}</span>
+          </button>
+          {proofOpen && proofGroups.length > 0 ? <BlockProofTermPanel groups={proofGroups} /> : null}
+        </div>
+      ) : undefined;
       baseCardBody = (
         <NornRequestCard request={nornRequest!} channelId={channel!.id} token={token} userId={viewerUserId}
           render={(text) => <RichMessageContent body={text} onOpenInternalAppLink={onOpenInternalAppLink} />}
           onHandleInSidePanel={handleThisCardInSidePanel}
+          activityFooter={nornActivityFooter}
           {...(activeCardCursors.length ? {
             liveCursors: activeCardCursors,
             renderAttachedCursors: (remaining) => (
@@ -3310,10 +3338,17 @@ function FullMessageRow({
           />
         ) : null}
         {linkedMemory && !recalled && channel ? <FlowLinkedMemoryStrip bundle={linkedMemory} channelId={channel.id} messageId={message.messageId} canWriteFlow={isJoined} /> : null}
-        {!recalled && proofSummary && !foldsDiscussionHead && (
-          <BlockProofTermMobileTrigger summary={proofSummary} open={proofOpen} onToggle={toggleProof} hideOnDesktop={!compactLayout && !hideAuthorGutter} />
+        {!recalled && proofSummary && !foldsDiscussionHead && cardRoute.kind !== "norn_request" && (
+          <BlockProofTermMobileTrigger
+            summary={proofSummary}
+            open={proofOpen}
+            onToggle={toggleProof}
+            hideOnDesktop={!compactLayout && !hideAuthorGutter && cardRoute.kind !== "github_slip"}
+          />
         )}
-        {!recalled && proofOpen && proofGroups.length > 0 ? <BlockProofTermPanel groups={proofGroups} /> : null}
+        {!recalled && proofOpen && proofGroups.length > 0 && cardRoute.kind !== "norn_request" ? (
+          <BlockProofTermPanel groups={proofGroups} />
+        ) : null}
         {!recalled && receiptCollapsible && expanded && (
           <button type="button" onClick={() => setExpanded((c) => !c)} aria-expanded={true}
             className="message-collapse-button mt-1.5 inline-flex h-11 select-none items-center gap-1 px-4 text-xs font-bold text-muted-foreground transition hover:text-foreground md:h-8">

@@ -191,7 +191,7 @@ export function expandPageEditsScope(
   if (limit === 0 || timeline.length === 0) return [];
   const allAgentIds: string[] = [];
   for (const item of timeline) {
-    if (item.senderKind === "agent" && item.messageId && !item.writing) {
+    if (item.messageId && !item.writing && (item.senderKind === "agent" || item.messageId.startsWith("norn:"))) {
       allAgentIds.push(item.messageId);
     }
   }
