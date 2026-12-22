@@ -142,6 +142,7 @@ test("proactively hardened protocol parsers and Z3 trim helpers stay O(n) on 25k
   const tabs = "\t".repeat(25_000);
   const newlines = "\n".repeat(25_000);
   const start = performance.now();
+  const startCpu = process.cpuUsage();
 
   const updated = replacePageSection(`# Intro\n\n${spaces}x`, "intro", "# Intro\n\nok");
   assert.equal(updated, "# Intro\n\nok");
@@ -221,6 +222,15 @@ test("proactively hardened protocol parsers and Z3 trim helpers stay O(n) on 25k
   assert.deepEqual(extractChannelDocumentOutline(`#${tabs}\n# ${"##".repeat(12_500)}`), []);
 
   const elapsedMs = performance.now() - start;
-  const budgetMs = process.env.NODE_V8_COVERAGE ? 3_000 : 1_500;
-  assert.ok(elapsedMs < budgetMs, `expected linear-time protocol parsing, took ${elapsedMs.toFixed(1)}ms`);
+  const cpuUsage = process.cpuUsage(startCpu);
+  const cpuMs = (cpuUsage.user + cpuUsage.system) / 1_000;
+  // Measure thread/process CPU time so sibling CI workers (e.g. Z3/test pools on
+  // 4-vCPU hosted runners) preempting wall-clock time do not cause false flakes,
+  // while keeping a wall-clock safety bound against hangs.
+  const cpuBudgetMs = process.env.NODE_V8_COVERAGE ? 3_000 : 1_500;
+  const wallBudgetMs = process.env.NODE_V8_COVERAGE ? 15_000 : 10_000;
+  assert.ok(
+    cpuMs < cpuBudgetMs && elapsedMs < wallBudgetMs,
+    `expected linear-time protocol parsing, took cpu=${cpuMs.toFixed(1)}ms wall=${elapsedMs.toFixed(1)}ms`,
+  );
 });
