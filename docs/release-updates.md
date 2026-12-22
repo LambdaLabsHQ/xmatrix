@@ -6,6 +6,12 @@ Slow-network disconnects, concurrent block edits, and revision advances in Flow 
 
 Ship Hub and beta Web. Verify concurrent Flow edits under stale revisions, reconnect re-flush after block appends, and background auto-merge recovery in Hub and Web suites. No migration is needed. Recover with a CI-validated revert.
 
+## Unreleased — Keep evaluation-trace payloads off the Memory-context critical path and memoize rich Memory diff AST/HAST conversions
+
+Channel `/open` Wave-1 Memory-context reads now probe `block_evaluation_traces` with a zero-payload `EXISTS` check instead of aggregating up to 200 full `turns_json` trace rows inline, preventing heavy trace payloads from stalling Wave-2 `editsAndPages` while still skipping the trace session on channels without traces. On Hub, `/api/channels/open` and `/api/channels/tails` also overlap signed-token verification with request-body JSON reading. On Web, Memory edit cards memoize clipped/compacted rich diff ASTs and read-only HAST trees by document identity so revisiting a Flow skips repeated JSON-to-MoonBit round-trips on Frame 0.
+
+Ship Hub and beta Web. Verify single-session sidecar probes in Hub/DB tests and Memory diff memoization in Web unit tests. No migration is needed. Recover with a CI-validated revert.
+
 ## Unreleased — Allow submitting inline comments after selected text changes
 
 Inline comments in Flow, Memory Pages, and cross-source selections always submit instead of blocking when the selected text or document revision changes while composing. Live endpoints follow edits in place, and deleted or concurrently rewritten selections save as detached comments with their original quote without jumping to another occurrence.

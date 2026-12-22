@@ -754,6 +754,46 @@ test("documentViewFactory shares one socket, isolates outcomes, promotes tails, 
     assert.equal(lastDocFlush(socket).expectedContentRevision, 44);
   });
 
+  // 2b) XMATRIX-WEB-1X: external_sync before initial Yjs sync keeps synced=false until ready,
+  // and external_sync that revokes/removes a section emits only the terminal event (never a trailing external_sync).
+  {
+    const ticket = makeDocTicket("c-pre", [{ blockId: "a", entityVersion: 1, editable: true }, { blockId: "b", entityVersion: 1, editable: true }], 10);
+    const socket = createFakeWebSocket();
+    const server = makeWindowDoc(["a", "b"]);
+    const acquire = documentViewFactory(async () => ticket);
+    const viewA = acquire({ channelId: "c-pre", blockId: "a", token: "t", user: ALICE, createSocket: () => socket });
+    const viewB = acquire({ channelId: "c-pre", blockId: "b", token: "t", user: ALICE, createSocket: () => socket });
+    const eventsA = [];
+    const eventsB = [];
+    viewA.on((e) => eventsA.push([e.type, e.reason ?? null, viewA.synced]));
+    viewB.on((e) => eventsB.push([e.type, e.reason ?? null, viewB.synced]));
+    try {
+      viewA.start();
+      viewB.start();
+      await flushMicrotasks();
+      socket.open();
+      sendNotice(socket, { ...ticket, type: "session", crdtEpoch: "pre-sync" });
+      // Arrive before exchangeSync: viewA stays unsynchronized (synced === false), while viewB turns read-only and must not get a trailing external_sync.
+      sendNotice(socket, {
+        ...ticket,
+        type: "external_sync",
+        blocks: [{ blockId: "a", entityVersion: 2, editable: true }, { blockId: "b", entityVersion: 2, editable: false }],
+        contentRevision: 11,
+      });
+      assert.deepEqual(eventsA.filter(([type]) => type !== "status"), [["external_sync", null, false]]);
+      assert.deepEqual(eventsB.filter(([type]) => type !== "status"), [["closed", "section_readonly", false]]);
+      assert.equal(viewA.entityVersion, 2);
+      assert.throws(() => viewA.fragment, /Document section not synchronized/);
+      exchangeSync(socket, server);
+      assert.equal(viewA.synced, true);
+      assert.ok(viewA.fragment);
+    } finally {
+      viewA.destroy({ drainFlush: false });
+      viewB.destroy({ drainFlush: false });
+      server.destroy();
+    }
+  }
+
   // 3) Drain unconfirmed once across offline/timeout/disconnect
   for (const mode of ["offline", "timeout", "disconnect"]) {
     await t.test(`drain (${mode})`, async (st) => {

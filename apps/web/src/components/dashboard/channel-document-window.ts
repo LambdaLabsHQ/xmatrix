@@ -300,9 +300,11 @@ class DocumentWindow {
       for (const view of this.views) {
         if (view.id) view.checkAccess();
       }
-      for (const view of this.views) view.emit({
-        ...notice, blockId: view.id, entityVersion: view.entityVersion,
-      });
+      for (const view of this.views) {
+        if (!view.fallback) view.emit({
+          ...notice, blockId: view.id, entityVersion: view.entityVersion,
+        });
+      }
     }
   }
 

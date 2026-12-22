@@ -173,7 +173,7 @@ export function startChannelOpenParallelReads(
   ));
   const evaluationTraces = trackSidecar(
     memoryContextWithSidecars.then((res) => {
-      if (res?.evaluationTraces !== undefined) return res.evaluationTraces;
+      if (res?.hasEvaluationTraces === false) return [];
       return Promise.resolve()
         .then(() => postgresListChannelEvaluationTraces(env, { channelId, principal }))
         .catch(() => undefined);
