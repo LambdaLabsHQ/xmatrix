@@ -181,6 +181,17 @@ test("ci-cache-warm.yml shares cache actions and exact keys with ci.yml, stays r
   assert.match(ciNodeRun.env.XMATRIX_TEST_CONTENT_CACHE_DIR, /inputs\.ref == ''/u);
   assert.match(ciNodeSave.with["save-test-pass-cache"], /inputs\.ref == ''/u);
 
+  // A release build never consumes PR-side token caches. Only a successful
+  // default-branch warm run can publish a seed for subsequent PRs.
+  const seed = stepById(warm.jobs["warm-node"].steps, "duplicate-tokens");
+  const restore = stepById(ci.jobs["node-checks"].steps, "duplicate-tokens");
+  assert.match(seed.if, /github\.ref == .*github\.event\.repository\.default_branch/u);
+  assert.match(restore.uses, /^actions\/cache\/restore@/u);
+  assert.deepEqual(restore.with, seed.with);
+  assert.match(restore.if, /inputs\.ref == ''/u);
+  assert.match(restore.if, /tier == 'fast'/u);
+  assert.equal(ciNodeRun.env.XMATRIX_JSCPD_CACHE_READ_ONLY, "1");
+
   const turbo = JSON.parse(readRepoFile("turbo.json"));
   for (const taskName of ["@xmatrix/protocol#test", "@xmatrix/db#test:unit", "@xmatrix/web#test:ci", "@xmatrix/web#test"]) {
     assert.ok(

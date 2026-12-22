@@ -27,6 +27,32 @@ async function repository(t, files) {
 const clone = Array.from({ length: 8 }, (_, index) =>
   `const value${index} = calculateValue(input${index}, options${index}, timestamp${index});`).join("\n") + "\n";
 
+test("cached files still participate in cross-file detection after edits, corruption and rule changes", async t => {
+  const root = await repository(t, { "src/first.js": clone });
+  const cacheDir = await mkdtemp(path.join(tmpdir(), "xmatrix-duplicate-tokens-"));
+  t.after(() => rm(cacheDir, { recursive: true, force: true }));
+  const scan = () => checkDuplicates(root, { silent: true, cacheDir });
+  await scan();
+  const file = path.join(cacheDir, "tokens.bin");
+  const seed = await readFile(file);
+  // A flipped byte in a still-parseable window must force retokenization.
+  const damaged = Buffer.from(seed);
+  damaged[damaged.length - 1] ^= 1;
+  await writeFile(file, damaged);
+  await scan();
+  assert.deepEqual(await readFile(file), seed);
+
+  await writeFile(path.join(root, "src/second.js"), clone + "const uniqueTail = 1;\n");
+  await assert.rejects(scan(), /required: 0/);
+
+  const config = path.join(root, ".jscpd.json");
+  const rules = JSON.parse(await readFile(config, "utf8"));
+  await writeFile(config, JSON.stringify({ ...rules, minTokens: 1000 }));
+  await scan();
+  await writeFile(config, JSON.stringify(rules));
+  await assert.rejects(scan(), /required: 0/);
+});
+
 test("rejects clones in tests and source files above the upstream line and size limits", async t => {
   const padding = "// padding\n".repeat(120_000);
   const root = await repository(t, {
