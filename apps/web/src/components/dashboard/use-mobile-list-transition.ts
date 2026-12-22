@@ -49,14 +49,13 @@ type Pose = { transform?: string; opacity?: string; clipPath?: string };
 function findParts(root: HTMLElement): Parts {
   const target = root.querySelector<HTMLElement>(".app-list-transition-target");
   const fromBar = root.querySelector<HTMLElement>(".app-topbar:not(.app-list-transition-target)");
-  const sign = readWoodSignPair(fromBar, target);
   return {
     width: root.clientWidth || window.innerWidth,
     list: root.querySelector<HTMLElement>(".app-mobile-dock-pager"),
     conversation: all(root, ".app-message-surface > :not(.app-composer), .app-mobile-pushed-page"),
     conversationPaper: all(root, ".app-message-surface > :not(.app-composer, .app-channel-bottom-dock), .app-mobile-pushed-page"),
     band: root.querySelector<HTMLElement>(".app-list-transition-band"),
-    sign,
+    sign: readWoodSignPair(fromBar, target),
     leavingGlyphs: all(root, ".app-topbar:not(.app-list-transition-target) :is(.app-mobile-dream-button, .app-mobile-voice-button, .app-mobile-share-button, .app-mobile-collaborators-button, .app-mobile-draft-visibility-button, .app-mobile-channel-more-button)"),
     arrivingGlyphs: target ? all(target, ".app-mobile-search-icon") : [],
     composer: root.querySelector<HTMLElement>(".app-composer"),
@@ -74,9 +73,7 @@ function poses(parts: Parts, x: number): Array<[HTMLElement, Pose]> {
   if (parts.list) out.push([parts.list, { transform: shift(x - parts.width) }]);
   for (const el of parts.conversation) out.push([el, { transform: shift(x) }]);
   if (parts.band) out.push([parts.band, { opacity: String(1 - p) }]);
-  if (parts.sign) {
-    out.push(...woodSignPoses(parts.sign, p, -1));
-  }
+  if (parts.sign) out.push(...woodSignPoses(parts.sign, p, -1));
   for (const g of parts.leavingGlyphs) out.push([g, { opacity: fadeOut(BAR_FADE), transform: shift(14 * p) }]);
   for (const g of parts.arrivingGlyphs) out.push([g, { opacity: fadeIn(BAR_FADE), transform: shift(-14 * (1 - p)) }]);
   if (parts.composer) out.push([parts.composer, { transform: shift(0, 8 * p) }]);
@@ -152,7 +149,7 @@ export function useMobileListTransition({ conversationOverList, listShowing, roo
       flushSync(() => store.set(stage));
     };
 
-    const prepareParts = (stage: MobileListTransitionStage): { parts: Parts; x: number; track: Animation[] } | null => {
+    const prepareParts = (stage: MobileListTransitionStage) => {
       const root = rootRef.current;
       if (!root) return null;
       stageAs(stage);
@@ -175,36 +172,43 @@ export function useMobileListTransition({ conversationOverList, listShowing, roo
       const parts = prev.kind === "idle" ? null : prev.parts;
       if (sync) {
         committing = Boolean(update);
-        try {
-          flushSync(() => { update?.(); store.set(null); });
-        } finally {
-          committing = false;
-        }
-      } else {
-        store.set(null);
-      }
+        try { flushSync(() => {
+          update?.();
+          store.set(null);
+        }); } finally { committing = false; }
+      } else store.set(null);
       cancelAll(holding);
       if (parts) tearDown(parts);
       if (rootRef.current) delete rootRef.current.dataset.listTransition;
     };
 
-    const land = (stage: MobileListTransitionStage, parts: Parts, x: number, track: Animation[], target: number, speed: number, then: () => void, afterPaint = false) => {
+    const land = (
+      stage: MobileListTransitionStage,
+      parts: Parts,
+      x: number,
+      track: Animation[],
+      target: number,
+      speed: number,
+      then: () => void,
+      afterPaint = false,
+    ) => {
       const start = () => {
         if (session.kind === "waiting-paint" && session.parts !== parts) return;
         cancelAll(track);
         const landing = settleOnCompositor(parts, x, target, speed);
         const next: TransitionSession = { kind: "landing", stage, parts, toList: target > 0, ...landing };
         session = next;
-        void Promise.allSettled(landing.animations.map((a) => a.finished)).then(() => {
-          if (session !== next) return;
-          then();
-        });
+        void Promise.allSettled(landing.animations.map((a) => a.finished)).then(() => { if (session === next) then(); });
       };
-      if (afterPaint) {
-        session = { kind: "waiting-paint", stage, parts, x, track, cancelWait: whenQuiet(start) };
-      } else {
-        start();
-      }
+      if (afterPaint) session = {
+        kind: "waiting-paint",
+        stage,
+        parts,
+        x,
+        track,
+        cancelWait: whenQuiet(start),
+      };
+      else start();
     };
 
     const canDrawBack = () => state.current.conversationOverList && !systemBackLayerOpen() && !reducedMotion();
@@ -219,9 +223,7 @@ export function useMobileListTransition({ conversationOverList, listShowing, roo
             session.cancelPutAway();
             stageAs("back");
             active = { parts: session.parts, x: session.x, track: session.track };
-          } else if (session.kind === "idle" && state.current.conversationOverList) {
-            active = prepareParts("back");
-          }
+          } else if (session.kind === "idle" && state.current.conversationOverList) active = prepareParts("back");
           if (!active) return false;
           land("back", active.parts, active.x, active.track, active.parts.width, 0, () => close(update));
           return true;
@@ -242,8 +244,11 @@ export function useMobileListTransition({ conversationOverList, listShowing, roo
         if (session.kind !== "idle" || !canDrawBack()) return;
         const active = prepareParts("prepared");
         if (!active) return;
-        const cancelPutAway = scope.timeout(() => { if (session.kind === "prepared") close(); }, PREPARED_FOR_MS);
-        session = { kind: "prepared", ...active, cancelPutAway };
+        session = {
+          kind: "prepared",
+          ...active,
+          cancelPutAway: scope.timeout(() => { if (session.kind === "prepared") close(); }, PREPARED_FOR_MS),
+        };
       },
       begin() {
         if (session.kind === "landing") {
