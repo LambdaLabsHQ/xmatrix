@@ -160,7 +160,7 @@ type WebProxyRoutes = SharedApiRoutes
 
 function routeTemplateArity(template: string): number {
   let arity = 0;
-  for (const match of template.matchAll(/\{(?:[?!])?(\d+)\}/gu)) {
+  for (const match of template.matchAll(/\{[?!]*(\d+)\}/gu)) {
     arity = Math.max(arity, Number(match[1]) + 1);
   }
   return arity;
