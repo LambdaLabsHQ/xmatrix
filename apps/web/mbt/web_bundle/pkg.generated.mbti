@@ -7,6 +7,7 @@ import {
   "xmatrix/web_mbt/editor_bridge_models",
   "xmatrix/web_mbt/lib_core",
   "xmatrix/web_mbt/memory_selection",
+  "xmatrix/web_mbt/page_editor_models",
   "xmatrix/web_mbt/relay_and_lib_models",
   "xmatrix/web_mbt/shell_state",
   "xmatrix/web_mbt/ui_models",
@@ -1068,6 +1069,48 @@ pub fn memory_selection__sc_find_active_slash_command(String, Int32) -> @memory_
 pub fn memory_selection__sc_normalize_slash_token(String) -> String
 
 pub fn memory_selection__stabilize_streaming_markdown_links(String) -> @memory_selection.MbtStabilizedStreamingLinks
+
+pub fn page_editor_models__adjacent_invocation_span_index(FixedArray[Int32], FixedArray[Int32], Int32, Bool) -> Int32?
+
+pub fn page_editor_models__compute_cursor_glide(Double, Double, Double, Bool) -> @page_editor_models.CursorGlidePlan?
+
+pub fn page_editor_models__compute_media_drag_selection_span(Int32?, Int32?, FixedArray[@page_editor_models.MediaDragNode], @page_editor_models.DragSweep) -> @page_editor_models.SpanRange?
+
+pub fn page_editor_models__decide_crdt_attach(Bool, Bool, Double, Double, Double, Bool, String, String, Bool) -> @page_editor_models.CrdtAttachDecision
+
+pub fn page_editor_models__is_live_block_ime_input_event(String?, Bool) -> Bool
+
+pub fn page_editor_models__is_live_block_ime_key_event(Bool, String?, Int32) -> Bool
+
+pub fn page_editor_models__message_provenance(String?) -> String?
+
+pub fn page_editor_models__minimal_text_patch(String, String) -> @page_editor_models.TextPatch
+
+pub fn page_editor_models__older_history_query_scope_key(Bool, Double) -> Int32
+
+pub fn page_editor_models__older_page_advanced_cursor(Bool, String, String, Bool, String, String) -> Bool
+
+pub fn page_editor_models__plan_next_older_prefetch_cursor(Bool, String, String?, FixedArray[@page_editor_models.OlderPageEntry], Int32, Double, Int32, Double) -> @page_editor_models.OlderCursor?
+
+pub fn page_editor_models__rect_intersects_drag_sweep(Double, Double, Double, Double, Double, Double, Double, Double) -> Bool
+
+pub fn page_editor_models__remap_markdown_offset_across_diff(String, String, Int32) -> Int32
+
+pub fn page_editor_models__remove_declaration_from_markdown(String, String) -> String
+
+pub fn page_editor_models__selection_enters_invocation_span(Int32, Int32, Int32, Int32) -> Bool
+
+pub fn page_editor_models__short_id(String) -> String
+
+pub fn page_editor_models__should_defer_live_block_commit(Bool, Bool, Bool) -> Bool
+
+pub fn page_editor_models__should_keep_live_block_open_on_blur(Bool, Bool, Bool, Bool) -> Bool
+
+pub fn page_editor_models__step_into_invocation_span(FixedArray[Int32], FixedArray[Int32], Int32, Bool) -> Int32?
+
+pub fn page_editor_models__system_notice_tone(String) -> String
+
+pub fn page_editor_models__timeline_item_id(String?, String?) -> String
 
 pub fn relay_and_lib_models__ar_assemble_authored_release_notes(FixedArray[String], FixedArray[String]) -> String
 
