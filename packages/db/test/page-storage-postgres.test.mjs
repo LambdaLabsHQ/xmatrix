@@ -15,7 +15,7 @@ import { accessibleTree, PostgresPageRepository } from "../dist/page-control.js"
 import { describePageConversations } from "../dist/page-conversations.js";
 import { keepSectionChanges, walkSectionChanges } from "../dist/page-section-changes.js";
 import { expectErrorCode as code, seedSpaceGraph, withIsolatedDb, withPageFixture as withSharedPageFixture } from "./pg-seed.fixture.mjs";
-import { boundedPostgresTransaction, integration } from "./postgres-database.fixture.mjs";
+import { boundedPostgresTransaction, connectionString, integration } from "./postgres-database.fixture.mjs";
 import { checkReadBudget } from "./postgres-read-cost.fixture.mjs";
 import { recoveringPageRepository } from "./response-fault-postgres.fixture.mjs";
 

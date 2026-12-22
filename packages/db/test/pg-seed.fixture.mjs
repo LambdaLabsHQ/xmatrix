@@ -223,8 +223,8 @@ export async function seedSpaceGraph(client, {
     const name = typeof ch === "string" ? ch : (ch.name ?? channelId);
     const metadata = typeof ch === "string" ? "{}" : JSON.stringify(ch.metadata ?? {});
     await client.query(
-      `INSERT INTO data.channels (channel_id,space_id,name,name_key,mode,search_rank_sequence,version,metadata_json,created_at,updated_at)
-       VALUES ($1,$2,$3,$1,$4,$1,1,$5::jsonb,$6,$6)`,
+      `INSERT INTO data.channels (channel_id,space_id,name,name_key,mode,search_rank_sequence,version,metadata_json,created_at,updated_at,activity_at)
+       VALUES ($1,$2,$3,$1,$4,$1,1,$5::jsonb,$6,$6,$6)`,
       [channelId, spaceId, name, mode, metadata, at],
     );
     if (channelRoutes) {
