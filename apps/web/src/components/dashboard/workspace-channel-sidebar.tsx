@@ -1942,7 +1942,7 @@ export const MobileChannelChatRow = memo(function MobileChannelChatRow({
         <span className={CHANNEL_ROW_TITLE_CLASS_NAME}>
           {pinned ? (
             <Pin
-              className="mr-1 size-3 shrink-0 self-center -rotate-45 fill-current text-[var(--m-ink-attention,oklch(0.46_0.11_64))]"
+              className="mr-1 size-3 shrink-0 self-center -rotate-90 fill-current text-[var(--m-ink-attention,oklch(0.46_0.11_64))]"
               aria-hidden="true"
             />
           ) : (
@@ -2389,7 +2389,7 @@ export const ChannelNavItem = memo(function ChannelNavItem({
             <Pin
               key={justPinnedSeq ?? 0}
               className={cn(
-                "size-[11px] fill-current [transform:rotate(-45deg)]",
+                "size-[11px] fill-current [transform:rotate(-90deg)]",
                 justPinnedSeq !== undefined && "motion-safe:animate-[app-channel-pin-in_380ms_cubic-bezier(0.22,1.28,0.36,1)_both]",
               )}
               aria-hidden="true"
@@ -2482,7 +2482,7 @@ export const ChannelNavItem = memo(function ChannelNavItem({
               </span>
             ) : (
               <span className="relative inline-flex size-5 items-center justify-center rounded-full bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_18%,transparent)] transition-colors group-focus-visible/pin-toggle:bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_28%,transparent)] group-hover/pin-toggle:bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_28%,transparent)]">
-                <Pin className="size-3 -rotate-45 fill-current transition-opacity group-focus-visible/pin-toggle:opacity-0 group-hover/pin-toggle:opacity-0" aria-hidden="true" />
+                <Pin className="size-3 -rotate-90 fill-current transition-opacity group-focus-visible/pin-toggle:opacity-0 group-hover/pin-toggle:opacity-0" aria-hidden="true" />
                 <PinOff className="absolute size-3 opacity-0 transition-opacity group-focus-visible/pin-toggle:opacity-100 group-hover/pin-toggle:opacity-100" aria-hidden="true" />
               </span>
             )}
@@ -2506,7 +2506,7 @@ export const ChannelNavItem = memo(function ChannelNavItem({
             )}
           >
             <span className="inline-flex size-5 items-center justify-center rounded transition-colors group-focus-visible/pin-toggle:bg-sidebar-accent group-focus-visible/pin-toggle:text-sidebar-accent-foreground group-hover/pin-toggle:bg-sidebar-accent group-hover/pin-toggle:text-sidebar-accent-foreground">
-              <Pin className="size-3.5 -rotate-45" aria-hidden="true" />
+              <Pin className="size-3.5 -rotate-90" aria-hidden="true" />
             </span>
           </button>
         )}</>}
