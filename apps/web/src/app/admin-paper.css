@@ -1,5 +1,4 @@
-/* Platform data reads as ink on the existing paper, like a Page. The board's
-   raised action and recessed-field rules must not turn its tools into objects. */
+/* Platform admin views render flat ink-on-paper without board glass chrome. */
 .xmatrix-app .app-admin-view {
   --app-field-radius: 0px;
   --app-field-shell-radius: 0px;
@@ -17,8 +16,7 @@
   border-color: color-mix(in oklab, var(--foreground) 10%, transparent);
 }
 
-.xmatrix-app .app-admin-view .app-admin-stat-grid,
-.xmatrix-app .app-admin-view .app-admin-table thead {
+.xmatrix-app .app-admin-view :is(.app-admin-stat-grid, .app-admin-table thead) {
   background: var(--app-admin-wash);
 }
 
@@ -68,10 +66,8 @@ html[data-app-theme] .xmatrix-app .app-admin-view input:focus {
 html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app .app-admin-view .app-glass-select-list.app-glass-select-list.bg-popover {
   border-radius: 0 !important;
   background: transparent !important;
-  background-color: transparent !important;
   box-shadow: none !important;
-  -webkit-backdrop-filter: none !important;
-  backdrop-filter: none !important;
+  @apply app-no-backdrop;
   border-block: 1px solid var(--border) !important;
 }
 
@@ -94,14 +90,7 @@ html[data-app-theme] .xmatrix-app .app-admin-view .app-glass-select-option {
   box-shadow: inset 0 -1px currentColor;
 }
 
-.xmatrix-app .app-admin-view .app-tool-detail-header {
-  display: none;
-}
-
-/* The open record comes from the address, not from `:has()`: a `:has()` ahead
-   of a bare `button` put every button in the app into the set the browser
-   restyles whenever a node is inserted under an ancestor it watches, which is
-   every row a scrolling timeline mounts. */
+.xmatrix-app .app-admin-view .app-tool-detail-header,
 .xmatrix-app .app-admin-view[data-record-open] .app-tool-detail-scroll article > button {
   display: none;
 }
