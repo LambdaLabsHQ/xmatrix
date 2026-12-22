@@ -1941,10 +1941,7 @@ export const MobileChannelChatRow = memo(function MobileChannelChatRow({
       <span className={CHANNEL_ROW_TITLE_LINE_CLASS_NAME}>
         <span className={CHANNEL_ROW_TITLE_CLASS_NAME}>
           {pinned ? (
-            <Pin
-              className="mr-1 size-3 shrink-0 self-center -rotate-90 fill-current text-[var(--m-ink-attention,oklch(0.46_0.11_64))]"
-              aria-hidden="true"
-            />
+            <SidebarPinGlyph className="mr-1.5 size-[13px] shrink-0 self-center text-[color-mix(in_oklch,var(--app-panel-ink,var(--foreground))_74%,transparent)]" />
           ) : (
             <span className={CHANNEL_ROW_HASH_CLASS_NAME} aria-hidden="true">#</span>
           )}
@@ -2302,6 +2299,18 @@ function ChannelCatalogPageSentinel({
   );
 }
 
+/** Minimalist paper-ink geometric horizontal pushpin (sharp cap, tapered neck, long right-pointing needle). */
+function SidebarPinGlyph({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 16 16" fill="none" className={className} aria-hidden="true">
+      <path
+        d="M1.4 4.8h1.45v.95l4.15-.5 1.3-1.7h1.3v3.8h4.95l1.05.65-1.05.65H9.6v3.8H8.3l-1.3-1.7-4.15-.5v.95H1.4V4.8Z"
+        fill="currentColor"
+      />
+    </svg>
+  );
+}
+
 /* ChannelNavItemProps owned by message-model */
 
 export const ChannelNavItem = memo(function ChannelNavItem({
@@ -2357,8 +2366,8 @@ export const ChannelNavItem = memo(function ChannelNavItem({
         CHANNEL_CHAT_ROW_CLASS_NAME,
         unifiedDesktop && UNIFIED_FLOW_ROW_CLASS_NAME,
         unifiedDesktop && active && "[--app-row-title-weight:670]",
-        navVm.showPinnedBg && "bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_7%,transparent)]",
-        justPinnedSeq !== undefined && navVm.showPinnedBg && "motion-safe:animate-[app-channel-pin-row-settle_560ms_ease-out]",
+        !unifiedDesktop && navVm.showPinnedBg && "bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_7%,transparent)]",
+        justPinnedSeq !== undefined && !active && "motion-safe:animate-[app-channel-pin-row-settle_560ms_ease-out]",
         active && "app-channel-row-active text-sidebar-accent-foreground",
       )}
       style={unifiedDesktop ? undefined : { paddingLeft: `${channelRowIndentPx(0)}px` }}
@@ -2383,15 +2392,15 @@ export const ChannelNavItem = memo(function ChannelNavItem({
           <span
             data-channel-pin-mark="true"
             data-just-pinned={justPinnedSeq !== undefined ? "true" : undefined}
-            className="pointer-events-none absolute top-1/2 -left-[18px] inline-flex size-[11px] -translate-y-1/2 items-center justify-center text-[var(--m-ink-attention,oklch(0.46_0.11_64))]"
+            className="pointer-events-none absolute top-1/2 -left-[23px] inline-flex size-[15px] -translate-y-1/2 items-center justify-center text-[color-mix(in_oklch,var(--app-panel-ink,var(--foreground))_76%,transparent)]"
             aria-hidden="true"
           >
-            <Pin
+            <SidebarPinGlyph
+              key={justPinnedSeq ?? 0}
               className={cn(
-                "size-[11px] fill-current [transform:rotate(-90deg)]",
+                "size-[15px]",
                 justPinnedSeq !== undefined && "motion-safe:animate-[app-channel-pin-in_380ms_cubic-bezier(0.22,1.28,0.36,1)_both]",
               )}
-              aria-hidden="true"
             />
           </span>
         )}
@@ -2442,71 +2451,69 @@ export const ChannelNavItem = memo(function ChannelNavItem({
         hasMention={hasUnreadMention}
         badgeCount={unreadCount}
         badgeTitle={navVm.badgeTitle}
-        trailing={<>{onMarkDone && <button
-          type="button"
-          data-channel-row-action="true"
-          aria-label={navVm.doneAriaLabel}
-          title="Done"
-          onClick={(event) => {
-            event.stopPropagation();
-            onMarkDone(channel);
-          }}
-          className={cn(
-            "relative z-0 flex size-5 shrink-0 items-center justify-center rounded text-sidebar-foreground/55 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
-            unifiedDesktop
-              ? "pointer-events-none opacity-0 group-focus-within/channel-row:pointer-events-auto group-focus-within/channel-row:opacity-100 group-hover/channel-row:pointer-events-auto group-hover/channel-row:opacity-100"
-              : "[@media(hover:hover)_and_(pointer:fine)]:pointer-events-none [@media(hover:hover)_and_(pointer:fine)]:opacity-0 [@media(hover:hover)_and_(pointer:fine)]:group-focus-within/channel-row:pointer-events-auto [@media(hover:hover)_and_(pointer:fine)]:group-focus-within/channel-row:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:group-hover/channel-row:pointer-events-auto [@media(hover:hover)_and_(pointer:fine)]:group-hover/channel-row:opacity-100",
-          )}
-        >
-          <CheckCheck className="size-3.5" />
-        </button>}{isPinnedRoot ? (
-          <button
-            type="button"
-            data-channel-row-action="true"
-            data-pin-state="pinned"
-            aria-label={navVm.pinActionLabel}
-            title={navVm.pinActionLabel}
-            onClick={(event) => {
-              event.stopPropagation();
-              onTogglePinned(channel);
-            }}
+        trailing={
+          <span
+            data-channel-row-trailing-actions="true"
             className={cn(
-              "group/pin-toggle relative z-0 inline-flex shrink-0 items-center justify-center rounded-full border-0! bg-transparent! p-0 text-[var(--m-ink-attention,oklch(0.42_0.11_64))] shadow-none! focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--m-ink-attention,oklch(0.42_0.11_64))]",
-              unifiedDesktop && "size-5 transition-opacity duration-150 [@media(hover:hover)_and_(pointer:fine)]:pointer-events-none [@media(hover:hover)_and_(pointer:fine)]:opacity-0 [@media(hover:hover)_and_(pointer:fine)]:group-focus-within/channel-row:pointer-events-auto [@media(hover:hover)_and_(pointer:fine)]:group-focus-within/channel-row:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:group-hover/channel-row:pointer-events-auto [@media(hover:hover)_and_(pointer:fine)]:group-hover/channel-row:opacity-100",
+              "flex shrink-0 items-center gap-1 transition-opacity duration-150",
+              unifiedDesktop && "[@media(hover:hover)_and_(pointer:fine)]:pointer-events-none [@media(hover:hover)_and_(pointer:fine)]:-ml-1.5 [@media(hover:hover)_and_(pointer:fine)]:w-0 [@media(hover:hover)_and_(pointer:fine)]:overflow-hidden [@media(hover:hover)_and_(pointer:fine)]:opacity-0 [@media(hover:hover)_and_(pointer:fine)]:group-focus-within/channel-row:pointer-events-auto [@media(hover:hover)_and_(pointer:fine)]:group-focus-within/channel-row:ml-0 [@media(hover:hover)_and_(pointer:fine)]:group-focus-within/channel-row:w-auto [@media(hover:hover)_and_(pointer:fine)]:group-focus-within/channel-row:overflow-visible [@media(hover:hover)_and_(pointer:fine)]:group-focus-within/channel-row:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:group-hover/channel-row:pointer-events-auto [@media(hover:hover)_and_(pointer:fine)]:group-hover/channel-row:ml-0 [@media(hover:hover)_and_(pointer:fine)]:group-hover/channel-row:w-auto [@media(hover:hover)_and_(pointer:fine)]:group-hover/channel-row:overflow-visible [@media(hover:hover)_and_(pointer:fine)]:group-hover/channel-row:opacity-100",
             )}
           >
-            {unifiedDesktop ? (
-              <span className="inline-flex size-5 items-center justify-center rounded-full bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_20%,transparent)] transition-colors group-focus-visible/pin-toggle:bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_34%,transparent)] group-hover/pin-toggle:bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_34%,transparent)]">
-                <PinOff className="size-3" aria-hidden="true" />
-              </span>
-            ) : (
-              <span className="relative inline-flex size-5 items-center justify-center rounded-full bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_18%,transparent)] transition-colors group-focus-visible/pin-toggle:bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_28%,transparent)] group-hover/pin-toggle:bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_28%,transparent)]">
-                <Pin className="size-3 -rotate-90 fill-current transition-opacity group-focus-visible/pin-toggle:opacity-0 group-hover/pin-toggle:opacity-0" aria-hidden="true" />
-                <PinOff className="absolute size-3 opacity-0 transition-opacity group-focus-visible/pin-toggle:opacity-100 group-hover/pin-toggle:opacity-100" aria-hidden="true" />
-              </span>
+            {onMarkDone && (
+              <button
+                type="button"
+                data-channel-row-action="true"
+                aria-label={navVm.doneAriaLabel}
+                title="Done"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onMarkDone(channel);
+                }}
+                className={cn(
+                  "relative z-0 flex size-5 shrink-0 items-center justify-center rounded text-sidebar-foreground/55 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
+                  !unifiedDesktop && "[@media(hover:hover)_and_(pointer:fine)]:pointer-events-none [@media(hover:hover)_and_(pointer:fine)]:opacity-0 [@media(hover:hover)_and_(pointer:fine)]:group-focus-within/channel-row:pointer-events-auto [@media(hover:hover)_and_(pointer:fine)]:group-focus-within/channel-row:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:group-hover/channel-row:pointer-events-auto [@media(hover:hover)_and_(pointer:fine)]:group-hover/channel-row:opacity-100",
+                )}
+              >
+                <CheckCheck className="size-3.5" />
+              </button>
             )}
-          </button>
-        ) : (
-          <button
-            type="button"
-            data-channel-row-action="true"
-            data-pin-state="unpinned"
-            aria-label={navVm.pinActionLabel}
-            title={navVm.pinActionLabel}
-            onClick={(event) => {
-              event.stopPropagation();
-              onTogglePinned(channel);
-            }}
-            className={cn(
-              "group/pin-toggle relative z-0 flex size-5 shrink-0 items-center justify-center rounded border-0! bg-transparent! p-0 text-sidebar-foreground/55 shadow-none! transition-opacity duration-150",
-              "[@media(hover:hover)_and_(pointer:fine)]:pointer-events-none [@media(hover:hover)_and_(pointer:fine)]:opacity-0 [@media(hover:hover)_and_(pointer:fine)]:group-focus-within/channel-row:pointer-events-auto [@media(hover:hover)_and_(pointer:fine)]:group-focus-within/channel-row:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:group-hover/channel-row:pointer-events-auto [@media(hover:hover)_and_(pointer:fine)]:group-hover/channel-row:opacity-100",
-            )}
-          >
-            <span className="inline-flex size-5 items-center justify-center rounded transition-colors group-focus-visible/pin-toggle:bg-sidebar-accent group-focus-visible/pin-toggle:text-sidebar-accent-foreground group-hover/pin-toggle:bg-sidebar-accent group-hover/pin-toggle:text-sidebar-accent-foreground">
-              <Pin className="size-3.5 -rotate-90" aria-hidden="true" />
-            </span>
-          </button>
-        )}</>}
+            <button
+              type="button"
+              data-channel-row-action="true"
+              data-pin-state={isPinnedRoot ? "pinned" : "unpinned"}
+              aria-label={navVm.pinActionLabel}
+              title={navVm.pinActionLabel}
+              onClick={(event) => {
+                event.stopPropagation();
+                onTogglePinned(channel);
+              }}
+              className={cn(
+                "group/pin-toggle relative z-0 inline-flex size-5 shrink-0 items-center justify-center border-0! bg-transparent! p-0 shadow-none! transition-opacity duration-150",
+                isPinnedRoot
+                  ? "rounded-full text-[color-mix(in_oklch,var(--app-panel-ink,var(--foreground))_80%,transparent)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[color-mix(in_oklch,var(--app-panel-ink,var(--foreground))_35%,transparent)]"
+                  : "rounded text-sidebar-foreground/55",
+                !unifiedDesktop && !isPinnedRoot && "[@media(hover:hover)_and_(pointer:fine)]:pointer-events-none [@media(hover:hover)_and_(pointer:fine)]:opacity-0 [@media(hover:hover)_and_(pointer:fine)]:group-focus-within/channel-row:pointer-events-auto [@media(hover:hover)_and_(pointer:fine)]:group-focus-within/channel-row:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:group-hover/channel-row:pointer-events-auto [@media(hover:hover)_and_(pointer:fine)]:group-hover/channel-row:opacity-100",
+              )}
+            >
+              {isPinnedRoot ? (
+                <span className="relative inline-flex size-5 items-center justify-center rounded-full bg-[color-mix(in_oklch,var(--app-panel-ink,var(--foreground))_9%,transparent)] transition-colors group-focus-visible/pin-toggle:bg-[color-mix(in_oklch,var(--app-panel-ink,var(--foreground))_16%,transparent)] group-hover/pin-toggle:bg-[color-mix(in_oklch,var(--app-panel-ink,var(--foreground))_16%,transparent)]">
+                  {unifiedDesktop ? (
+                    <PinOff className="size-3" aria-hidden="true" />
+                  ) : (
+                    <>
+                      <SidebarPinGlyph className="size-3 transition-opacity group-focus-visible/pin-toggle:opacity-0 group-hover/pin-toggle:opacity-0" />
+                      <PinOff className="absolute size-3 opacity-0 transition-opacity group-focus-visible/pin-toggle:opacity-100 group-hover/pin-toggle:opacity-100" aria-hidden="true" />
+                    </>
+                  )}
+                </span>
+              ) : (
+                <span className="inline-flex size-5 items-center justify-center rounded transition-colors group-focus-visible/pin-toggle:bg-sidebar-accent group-focus-visible/pin-toggle:text-sidebar-accent-foreground group-hover/pin-toggle:bg-sidebar-accent group-hover/pin-toggle:text-sidebar-accent-foreground">
+                  <Pin className="size-3.5" aria-hidden="true" />
+                </span>
+              )}
+            </button>
+          </span>
+        }
       />
       {unifiedDesktop && pinnedSectionEnd && (
         <span

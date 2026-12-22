@@ -55,8 +55,9 @@ test("unified desktop sidebar pins show a right-pointing left gutter tack, hover
   await expect(pinnedRow).toBeVisible();
   await expect(unpinnedRow).toBeVisible();
 
-  // 1. At rest: pinned row has left-gutter tack pointing horizontally right (-90deg), no "Pinned" pill,
-  //    no spurious initial animation, and hover action hidden on the right.
+  // 1. At rest: pinned row has the 15px horizontal geometric tack in the left gutter,
+  //    clean paper background (no tint block), no "Pinned" pill, no spurious initial animation,
+  //    and trailing hover actions occupy 0px width so avatars align flush right.
   await expect(pinnedRow).toHaveAttribute("data-pinned", "true");
   await expect(pinnedRow).not.toHaveAttribute("data-just-pinned", "true");
   await expect(pinnedRow.getByText("Pinned", { exact: true })).toHaveCount(0);
@@ -68,26 +69,27 @@ test("unified desktop sidebar pins show a right-pointing left gutter tack, hover
     const rowRect = mark.closest("[data-channel-row-id]")!.getBoundingClientRect();
     const titleRect = mark.closest(".app-channel-row-title-line")!.querySelector(".app-channel-row-title")!.getBoundingClientRect();
     const markRect = mark.getBoundingClientRect();
-    const transform = getComputedStyle(svg).transform;
-    const match = transform.match(/matrix\(([^)]+)\)/);
-    const values = match ? match[1]!.split(",").map((part) => Number(part.trim())) : [];
-    const angleDeg = values.length >= 2 ? Math.round((Math.atan2(values[1]!, values[0]!) * 180) / Math.PI) : 0;
+    const svgRect = svg.getBoundingClientRect();
     return {
       leftOfTitle: markRect.right <= titleRect.left + 1,
       insideRowLeft: markRect.left >= rowRect.left,
-      angleDeg,
+      crispWidth: Math.round(svgRect.width),
     };
   });
   expect(pinnedMarkGeometry).toEqual({
     leftOfTitle: true,
     insideRowLeft: true,
-    angleDeg: -90,
+    crispWidth: 15,
   });
 
+  const pinnedTrailing = pinnedRow.locator('[data-channel-row-trailing-actions="true"]');
+  const unpinnedTrailing = unpinnedRow.locator('[data-channel-row-trailing-actions="true"]');
   const pinnedRightAction = pinnedRow.locator('[data-channel-row-action="true"][data-pin-state="pinned"]');
   const unpinnedRightAction = unpinnedRow.locator('[data-channel-row-action="true"][data-pin-state="unpinned"]');
-  await expect(pinnedRightAction).toHaveCSS("opacity", "0");
-  await expect(unpinnedRightAction).toHaveCSS("opacity", "0");
+  await expect(pinnedTrailing).toHaveCSS("opacity", "0");
+  await expect(unpinnedTrailing).toHaveCSS("opacity", "0");
+  expect(await pinnedTrailing.evaluate((el) => Math.round(el.getBoundingClientRect().width))).toBe(0);
+  expect(await unpinnedTrailing.evaluate((el) => Math.round(el.getBoundingClientRect().width))).toBe(0);
 
   // Capture rest state of the sidebar for visual review.
   const sidebar = page.getByTestId("unified-flow-memory-sidebar");
@@ -95,12 +97,12 @@ test("unified desktop sidebar pins show a right-pointing left gutter tack, hover
 
   // 2. Hover state: both pinned and unpinned reveal their right-side button, with distinct styling.
   await pinnedRow.hover();
-  await expect(pinnedRightAction).toHaveCSS("opacity", "1");
+  await expect(pinnedTrailing).toHaveCSS("opacity", "1");
   const pinnedHoverBg = await pinnedRightAction.locator("span").first().evaluate((el) => getComputedStyle(el).backgroundColor);
   await sidebar.screenshot({ path: testInfo.outputPath("sidebar-pin-hover-pinned.png") });
 
   await unpinnedRow.hover();
-  await expect(unpinnedRightAction).toHaveCSS("opacity", "1");
+  await expect(unpinnedTrailing).toHaveCSS("opacity", "1");
   const unpinnedHoverBg = await unpinnedRightAction.locator("span").first().evaluate((el) => getComputedStyle(el).backgroundColor);
   expect(pinnedHoverBg).not.toBe(unpinnedHoverBg);
   expect(pinnedHoverBg).not.toBe("rgba(0, 0, 0, 0)");
@@ -118,7 +120,7 @@ test("unified desktop sidebar pins show a right-pointing left gutter tack, hover
   // 4. Unpinning clears the pinned state cleanly without replaying the pin-in animation.
   await unpinnedRow.hover();
   const newlyPinnedAction = unpinnedRow.locator('[data-channel-row-action="true"][data-pin-state="pinned"]');
-  await expect(newlyPinnedAction).toHaveCSS("opacity", "1");
+  await expect(unpinnedRow.locator('[data-channel-row-trailing-actions="true"]')).toHaveCSS("opacity", "1");
   await newlyPinnedAction.click();
   await expect(unpinnedRow).not.toHaveAttribute("data-pinned", "true");
   await expect(unpinnedRow.locator('[data-channel-pin-mark="true"]')).toHaveCount(0);
