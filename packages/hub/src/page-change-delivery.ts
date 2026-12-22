@@ -32,7 +32,7 @@ import {
 import { dispatchProductMessageAppend } from "./product-message-append";
 import { dispatchRegistrationLaunchesAfterMessage } from "./registration-launch-dispatch";
 import { hasBroadcastMention } from "./runtime-transport/channel-message-frame";
-import { createChannel } from "./spaces";
+import { createChannel, getChannel } from "./spaces";
 import type { Env } from "./types";
 
 const MAX_LINKED_CONVERSATIONS = 12;
@@ -364,10 +364,28 @@ export async function deliverPageEditToLinkedAgents(
   }
 
   const linkedSet = new Set(linkedConversationIds);
-  const activeConversationIds = resolvePageEditTargetConversations(
+  let activeConversationIds = resolvePageEditTargetConversations(
     normalizedSourceIds,
     linkedConversationIds,
   );
+  // Audience containment: edits to an effectively restricted Page must never deliver
+  // excerpts or summon text into an `open` Flow.
+  if (input.restricted && activeConversationIds.length > 0) {
+    const channelActorPrincipal = actorPrincipal.kind === "user"
+      ? { kind: "user" as const, id: actorPrincipal.id }
+      : { kind: "user" as const, id: (input.principal.kind === "agent" ? input.principal.ownerUserId : undefined) ?? input.principal.id };
+    const checked = await Promise.all(activeConversationIds.map(async (conversationId) => {
+      const resp = await getChannel(env, {
+        channelId: conversationId,
+        spaceId: input.spaceId,
+        principal: channelActorPrincipal,
+        includeQuota: false,
+      }).catch(() => null);
+      const mode = (resp?.channel as { mode?: unknown } | undefined)?.mode;
+      return mode === "closed" ? conversationId : null;
+    }));
+    activeConversationIds = checked.filter((id): id is string => id !== null);
+  }
   if (activeConversationIds.length === 0 && !(input.principal.kind === "user" && analysis.addedSummons.length > 0)) {
     return { notifiedConversations: 0, wokenInstanceIds: [], dispatchedSummons: [] };
   }

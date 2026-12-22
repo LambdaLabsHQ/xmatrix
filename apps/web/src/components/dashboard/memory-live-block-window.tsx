@@ -213,6 +213,8 @@ interface FrozenEditSnapshot {
   readonly draftId: string;
   readonly initialBody: string;
   readonly slice: MemorySectionSlice;
+  readonly pageBody: string | null;
+  readonly pageRevision: number | null;
   readonly headingStrippedForDisplay: boolean;
 }
 
@@ -279,6 +281,9 @@ export function MemoryLiveBlockWindow({
   }), [documentSessionPool, pageId, warmFullPage]);
 
   const [editing, setEditing] = useState(false);
+  const [sliceConflict, setSliceConflict] = useState(false);
+  const sessionConflictRef = useRef(false);
+  const editSessionSeqRef = useRef(0);
   const [activeEditSnapshot, setActiveEditSnapshot] = useState<FrozenEditSnapshot | null>(null);
   const activeEditSnapshotRef = useRef<FrozenEditSnapshot | null>(null);
   const pendingOpenEditKeyRef = useRef<string | null>(null);
@@ -540,11 +545,36 @@ export function MemoryLiveBlockWindow({
         return { kind: "placed" as const, gen: input.gen, nextVisibleDraft, fullDraft, result };
       }
 
-      const activeSession = sessionDocRef.current ?? (
-        pageQuery.data && frozenSlice
-          ? { body: pageQuery.data.body, headRevision: pageQuery.data.headRevision, slice: frozenSlice }
-          : null
-      );
+      if (sessionConflictRef.current) {
+        throw new Error("This Memory section changed elsewhere. Reload before editing again.");
+      }
+      const frozenSnap = activeEditSnapshotRef.current;
+      let activeSession = sessionDocRef.current;
+      if (!activeSession && pageQuery.data && frozenSlice) {
+        if (frozenSnap?.pageBody != null && frozenSnap.pageBody !== pageQuery.data.body) {
+          const rebased = reconcileMemorySliceAgainstServerBody(
+            pageQuery.data.body,
+            frozenSnap.pageBody,
+            frozenSlice,
+          );
+          if (!rebased) {
+            sessionConflictRef.current = true;
+            setSliceConflict(true);
+            throw new Error("This Memory section changed elsewhere. Reload before editing again.");
+          }
+          activeSession = {
+            body: pageQuery.data.body,
+            headRevision: pageQuery.data.headRevision,
+            slice: rebased,
+          };
+        } else {
+          activeSession = {
+            body: pageQuery.data.body,
+            headRevision: pageQuery.data.headRevision,
+            slice: frozenSlice,
+          };
+        }
+      }
       if (!activeSession) throw new Error("Memory slice is not loaded yet");
 
       const fullDraft = restoreHeadingIfStripped(nextVisibleDraft, activeSession.slice);
@@ -564,13 +594,18 @@ export function MemoryLiveBlockWindow({
       const updatedBody = result.page?.body ?? nextPageBody;
       if (sessionDocRef.current) {
         const reconciledSlice = reconcileMemorySliceAgainstServerBody(updatedBody, nextPageBody, nextSlice);
-        sessionDocRef.current = reconciledSlice
-          ? {
-              body: updatedBody,
-              headRevision: nextRevision,
-              slice: reconciledSlice,
-            }
-          : null;
+        if (reconciledSlice) {
+          sessionDocRef.current = {
+            body: updatedBody,
+            headRevision: nextRevision,
+            slice: reconciledSlice,
+          };
+        } else {
+          // Never fall back to stale numeric offsets on a subsequent save after concurrent divergence.
+          sessionDocRef.current = null;
+          sessionConflictRef.current = true;
+          setSliceConflict(true);
+        }
       }
       return { kind: "page" as const, gen: input.gen, nextVisibleDraft, fullDraft, result, updatedBody, nextRevision };
     },
@@ -578,13 +613,15 @@ export function MemoryLiveBlockWindow({
       lastCommittedVisibleRef.current = outcome.nextVisibleDraft;
       if (outcome.kind === "page") {
         const pageKey = xmatrixQueryKeys.domain(identity, "page-document", [spaceId, pageId]);
-        queryClient.setQueryData<PageDocument | undefined>(pageKey, (prev) => (
-          outcome.result.page
+        queryClient.setQueryData<PageDocument | undefined>(pageKey, (prev) => {
+          const incomingRev = outcome.result.page?.headRevision ?? outcome.nextRevision;
+          if (prev && incomingRev < prev.headRevision) return prev;
+          return outcome.result.page
             ? outcome.result.page
             : prev
               ? { ...prev, body: outcome.updatedBody, headRevision: outcome.nextRevision }
-              : prev
-        ));
+              : prev;
+        });
       }
       if (clickedFocusTextsRef.current) {
         const nextFocusLines = outcome.nextVisibleDraft
@@ -719,6 +756,9 @@ export function MemoryLiveBlockWindow({
       : displayMarkdown;
     const targetHeadingStripped = sliceOverride ? targetDisplay !== targetRaw : headingStrippedForDisplay;
     setSavedNotice(false);
+    sessionConflictRef.current = false;
+    setSliceConflict(false);
+    editSessionSeqRef.current += 1;
     saveMutation.reset();
     lastCommittedVisibleRef.current = targetDisplay;
     sessionDocRef.current = !placedBlock && pageQuery.data
@@ -729,9 +769,12 @@ export function MemoryLiveBlockWindow({
       draftId: `memory-slice:${hostContainerId}:${pageId}:${openTargetBlock ?? "__preamble__"}`,
       initialBody: targetDisplay,
       slice: targetSlice,
+      pageBody: !placedBlock && pageQuery.data ? pageQuery.data.body : null,
+      pageRevision: !placedBlock && pageQuery.data ? pageQuery.data.headRevision : null,
       headingStrippedForDisplay: targetHeadingStripped,
     };
     activeEditSnapshotRef.current = frozen;
+    setActiveEditSnapshot(frozen);
     return frozen;
   }, [displayMarkdown, headingStrippedForDisplay, hostContainerId, openTargetBlock, pageId, pageQuery.data, placedBlock, rawMarkdown, resolvedTitle, saveMutation, sectionTitle, slice]);
 
@@ -866,16 +909,10 @@ export function MemoryLiveBlockWindow({
 
   const commitTaskEdit = useCallback((edit: TaskCheckboxEdit) => {
     if (editAuthority !== "direct_edit" || !slice || edit.baseBody !== displayMarkdown) return;
-    if (!placedBlock && pageQuery.data) {
-      sessionDocRef.current = {
-        body: pageQuery.data.body,
-        headRevision: pageQuery.data.headRevision,
-        slice,
-      };
-    }
+    // Serialize through saveQueueRef without clobbering an in-flight sessionDocRef revision.
     setOptimisticOverlay({ key: targetKey, body: restoreHeadingIfStripped(edit.body, slice) });
     void saveQueueRef.current?.enqueue(edit.body).catch(() => undefined);
-  }, [displayMarkdown, editAuthority, pageQuery.data, placedBlock, restoreHeadingIfStripped, slice, targetKey]);
+  }, [displayMarkdown, editAuthority, restoreHeadingIfStripped, slice, targetKey]);
 
   const handleBodyClick = useCallback((event: ReactMouseEvent<HTMLDivElement>) => {
     event.stopPropagation();
@@ -908,7 +945,16 @@ export function MemoryLiveBlockWindow({
 
   const handleLiveFocusChange = useCallback((focused: boolean) => {
     setEditing(focused);
-    if (!focused) return;
+    if (!focused) {
+      if (!saveQueueRef.current?.hasPending && !saveMutation.isPending) {
+        pendingOpenEditKeyRef.current = null;
+        sessionDocRef.current = null;
+        activeEditSnapshotRef.current = null;
+        setActiveEditSnapshot(null);
+      }
+      return;
+    }
+    editSessionSeqRef.current += 1;
     setDiffOverride(false);
     if (
       pendingOpenEditKeyRef.current
@@ -918,13 +964,14 @@ export function MemoryLiveBlockWindow({
       return;
     }
     prepareEditSession(`memory-slice:${pageId}:${openTargetBlock ?? "__preamble__"}`);
-  }, [openTargetBlock, pageId, prepareEditSession]);
+  }, [openTargetBlock, pageId, prepareEditSession, saveMutation.isPending]);
 
   const handleLiveCommit = useCallback(async (body: string, meta: LiveBlockCommitMeta) => {
     // Skip mid-sentence keepup ticks so Memory history only records coherent pause/blur/shortcut edits
     // and every saved edit wakes the host Flow's Agent cleanly.
     if (meta.reason === "keepup") return;
 
+    const commitSessionSeq = editSessionSeqRef.current;
     const normalized = body.replace(/\r\n?/gu, "\n").trimEnd();
     const prevNormalized = lastCommittedVisibleRef.current.replace(/\r\n?/gu, "\n").trimEnd();
     const shouldExit =
@@ -943,7 +990,7 @@ export function MemoryLiveBlockWindow({
       lastCommittedVisibleRef.current = normalized;
     }
 
-    if (shouldExit) {
+    if (shouldExit && editSessionSeqRef.current === commitSessionSeq) {
       pendingOpenEditKeyRef.current = null;
       sessionDocRef.current = null;
       activeEditSnapshotRef.current = null;
@@ -953,6 +1000,9 @@ export function MemoryLiveBlockWindow({
   }, [restoreHeadingIfStripped, slice, targetKey]);
 
   const handleLiveCancel = useCallback(() => {
+    editSessionSeqRef.current += 1;
+    sessionConflictRef.current = false;
+    setSliceConflict(false);
     pendingOpenEditKeyRef.current = null;
     sessionDocRef.current = null;
     activeEditSnapshotRef.current = null;
@@ -1368,9 +1418,11 @@ export function MemoryLiveBlockWindow({
                   </DocumentBlockFoldProvider>
                 </div>
               )}
-              {saveMutation.isError && (
+              {(saveMutation.isError || sliceConflict) && (
                 <p role="alert" className="mt-1 text-xs text-destructive">
-                  {userErrorMessage(saveMutation.error, "That didn't work") ?? "Could not save changes to Memory."}
+                  {sliceConflict
+                    ? "This Memory section changed elsewhere. Reload or reopen before editing again."
+                    : (userErrorMessage(saveMutation.error, "That didn't work") ?? "Could not save changes to Memory.")}
                 </p>
               )}
               {showFooter && (

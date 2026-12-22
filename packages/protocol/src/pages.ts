@@ -1,8 +1,8 @@
 import {
-  computePageAuthorColor, computePageBriefingWindow, formatPageAuthorLabel, isSupportedNornEdition,
-  nornMessageProgramId, parseNornFactsBlock, parseNornLibBlock, parseNornMessageProgramIdCore, parseNornRunBlock,
-  type PageBriefingPage, type PageEditCursorAnchor, type PageMigrationReport, type PageMigrationSource,
-  type PageRevisionMoment, type PageScheduleProblem, type SpaceDreamMetrics,
+  computePageAuthorColor, computePageBriefingWindow, formatPageAuthorLabel,
+  isSupportedNornEdition as mbtIsSupportedNornEdition,
+  nornMessageProgramId as mbtNornMessageProgramId,
+  parseNornFactsBlock, parseNornLibBlock, parseNornMessageProgramIdCore, parseNornRunBlock,
 } from "#mbt/preview";
 import type { LiveAgentStatus } from "./authority-foundation.js";
 import type { MessageSender } from "./authority-runtime.js";
@@ -11,8 +11,18 @@ import type { NornRequestCardMetadata } from "./norn-request-card.js";
 import type { PageEditGlimpse } from "./page-markdown.js";
 import type { PublicShareKind } from "./public-share-url.js";
 
-export type { PageBriefingPage, PageEditCursorAnchor, PageMigrationReport, PageMigrationSource, PageRevisionMoment, PageScheduleProblem, SpaceDreamMetrics };
-export { isSupportedNornEdition, nornMessageProgramId };
+export interface PageBriefingPage { pageId: string; title: string; at: string }
+export interface PageEditCursorAnchor { readonly blockId: string; readonly charOffset?: number; readonly paragraphExcerpt?: string }
+export interface PageMigrationReport { pages: number; links: number; restrictedPages: number }
+export interface PageMigrationSource { conversationId: string; name: string; closed: boolean }
+export interface PageRevisionMoment { conversationId: string; messageId: string; sequence: number }
+export interface PageScheduleProblem { source: string; problem: string }
+export interface SpaceDreamMetrics {
+  pageCount: number; totalChars: number; bloatedPages: number; emptyOrphanPages: number; untitledPages: number;
+  missingSummaryPages: number; duplicateTitleClusters: number; stalePages: number; spentOneShotPrograms: number;
+}
+export const isSupportedNornEdition = (edition: string): boolean => mbtIsSupportedNornEdition(edition);
+export const nornMessageProgramId = (messageId: string, blockIndex: number): string => mbtNornMessageProgramId(messageId, blockIndex);
 
 export const PAGE_BODY_SAFETY_MAX_MIB = 16;
 export const PAGE_BODY_SAFETY_MAX_BYTES = PAGE_BODY_SAFETY_MAX_MIB * 1024 * 1024;
@@ -77,7 +87,7 @@ export const parseNornMessageProgramId = (programId: string): { messageId: strin
 export interface PageAuthor { kind: "user" | "agent"; id: string; label: string; ownerUserId?: string; harness?: string; system?: true; application?: ExternalAppSource }
 export interface PageLatestResult { revision: number; kind: PageResultKind; text: string; block: { id: string; title: string } | null; createdAt: string }
 export interface PageSummary {
-  pageId: string; parentPageId: string | null; title: string; position: string; accessMode: "open" | "restricted"; headRevision: number;
+  pageId: string; parentPageId: string | null; title: string; position: string; accessMode: "open" | "restricted"; effectivelyRestricted?: boolean; headRevision: number;
   agentSuggestOnly: boolean; canEdit: boolean; updatedAt: string; publishedAt: string | null; publicId?: string | null; publicSlug?: string | null;
   publicHistoryEnabled?: boolean; governance: boolean; summary?: { text: string; revision: number; at: string } | null; readRevision?: number | null;
   lastEditedAt?: string | null; lastEditedBy?: PageAuthor[]; latestResult?: PageLatestResult | null;
@@ -109,6 +119,21 @@ export interface PageChanges { pageId: string; since: number; headRevision: numb
 export interface PageBlame { pageId: string; revision: number; body: string; runs: number[]; revisions: PageRevision[]; conversations: Array<{ conversationId: string; name: string }> }
 export interface PageAwareness { pageId: string; headRevision: number; blocks: PageBlockAwareness[] }
 export interface PageMessageEdit { messageId: string; pageId: string; title: string; revisions: Array<{ revision: number; basedOnRevision: number | null }>; result?: PageRevisionResult | null; cursorAnchor?: PageEditCursorAnchor | null }
+/** One diff per continuous run. Skip intermediate snapshots shared by adjacent edits. */
+export function pageEditRuns(edit: PageMessageEdit): Array<{ from: number; to: number }> {
+  const runs: Array<{ from: number; to: number }> = [];
+  for (const { revision, basedOnRevision } of edit.revisions) {
+    const base = basedOnRevision ?? revision - 1;
+    const last = runs.at(-1);
+    if (last && last.to === base) last.to = revision;
+    else runs.push({ from: base, to: revision });
+  }
+  return runs;
+}
+/** The bundle, cache and diff card use the same endpoints. Revision zero is an empty page. */
+export function pageEditRevisionNumbers(edit: PageMessageEdit): number[] {
+  return [...new Set(pageEditRuns(edit).flatMap(({ from, to }) => [from, to]).filter(rev => rev > 0))];
+}
 export interface PageDocument extends PageSummary { body: string; revisionInfo: PageRevision }
 export interface PageGitHubFile { repository: string; path: string; ref: string | null; sha: string; size: number; htmlUrl: string | null; text: string | null; truncated: boolean }
 export interface PageSearchHit { pageId: string; title: string; blockId: string; blockTitle: string; field: "title" | "body"; snippet: string; publicId?: string | null; publicSlug?: string | null; published?: boolean }

@@ -500,9 +500,12 @@ LEFT JOIN LATERAL (
 // preview follows a later text edit. Use the channel mutation index after
 // the latest visible append, never a sort of the entire message history.
 const HEAD_MESSAGE_FIELDS = `
-  COALESCE((SELECT counter.content_revision FROM data.channel_content_counters counter
-    WHERE counter.space_id=channel.space_id AND counter.channel_id=channel.channel_id),0)
-    AS content_revision,
+  GREATEST(
+    COALESCE((SELECT counter.content_revision FROM data.channel_content_counters counter
+      WHERE counter.space_id=channel.space_id AND counter.channel_id=channel.channel_id),0),
+    COALESCE((SELECT doc.content_revision FROM data.channel_documents doc
+      WHERE doc.space_id=channel.space_id AND doc.channel_id=channel.channel_id),0)
+  ) AS content_revision,
   latest_edit.edited_at AS head_edited_at,
   ${["message_id", "timeline_sequence", "sent_at", "author_kind", "author_id", "recalled_at",
     "preview_json", "payload_bundle_base64", "legacy_body"].map((field) =>

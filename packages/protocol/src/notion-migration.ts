@@ -12,7 +12,6 @@ import {
   rewriteNotionMarkdownLinksCore,
   safeNotionPageTitle as mbtSafeNotionPageTitle,
   stripNotionIdSuffix as mbtStripNotionIdSuffix,
-  type MbtKeyValue,
 } from "#mbt/notion";
 import { deterministicUuid } from "./hex.js";
 
@@ -159,9 +158,9 @@ export interface ParsedNotionExport {
   readonly assetPaths: readonly string[];
 }
 
-export function mapToKvArray(map?: ReadonlyMap<string, string>): MbtKeyValue[] {
+export function mapToKvArray(map?: ReadonlyMap<string, string>): { readonly key: string; readonly value: string }[] {
   if (!map || map.size === 0) return [];
-  const out: MbtKeyValue[] = [];
+  const out: { readonly key: string; readonly value: string }[] = [];
   for (const [key, value] of map) out.push({ key, value });
   return out;
 }

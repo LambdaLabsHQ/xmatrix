@@ -1,3 +1,4 @@
+import { channelAboutWriteSupersedes } from "@xmatrix/protocol";
 import type { DatabaseTransaction } from "./contracts.js";
 import { DetailedControlError } from "./control-error.js";
 
@@ -44,18 +45,46 @@ export async function appendMetadataRevision(tx: DatabaseTransaction, root: Meta
     commandId: input.commandId, ...(input.actorRunId ? { runId: input.actorRunId } : {}) };
   if (input.summaryAuthor) {
     const task = input.summaryAuthor;
-    const taskContentRevision = task.throughContentRevision ?? 0;
     // What changed the About after the task read the conversation stands: a person's edit, or an
-    // About that read at least as far in both message sequence and content revision. An older
-    // reading never replaces a newer one, while a fresher edit at the same sequence supersedes an
-    // earlier reading of that sequence.
-    const later = await tx.query({ name: "channel_about_task_superseded_v2", text: `SELECT 1
-      FROM data.channel_metadata_revisions WHERE channel_id=$1 AND revision>$2
-        AND (source_json->>'kind' IS DISTINCT FROM 'about_task'
-          OR ((source_json->>'throughSequence')::bigint>=$3
-            AND COALESCE((source_json->>'throughContentRevision')::bigint,0)>=$4))
-      LIMIT 1`, values: [root.channel_id, task.readRevision, task.throughSequence, taskContentRevision], maxRows: 1 });
-    if (later[0]) return fail("metadata_revision_conflict", 409, "The About changed after this task read the conversation");
+    // About that already covers this or a further `(throughSequence, throughContentRevision)`
+    // watermark (decided by the Z3-verified `channelAboutWriteSupersedes`). A fresh reading at
+    // `readRevision === current` has no later revisions, so explicit manual refreshes still write.
+    const later = await tx.query<{
+      kind: string | null;
+      through_sequence: string | number | null;
+      through_content_revision: string | number | null;
+    }>({
+      name: "channel_about_task_superseded_v3",
+      text: `SELECT
+          source_json->>'kind' AS kind,
+          (source_json->>'throughSequence')::bigint AS through_sequence,
+          (source_json->>'throughContentRevision')::bigint AS through_content_revision
+        FROM data.channel_metadata_revisions
+        WHERE channel_id = $1 AND revision > $2
+        ORDER BY
+          (source_json->>'kind' IS DISTINCT FROM 'about_task') DESC,
+          (source_json->>'throughSequence')::bigint DESC NULLS LAST,
+          COALESCE((source_json->>'throughContentRevision')::bigint, 0) DESC
+        LIMIT 1`,
+      values: [root.channel_id, task.readRevision],
+      maxRows: 1,
+    });
+    const top = later[0];
+    if (top) {
+      if (top.kind !== "about_task") {
+        return fail("metadata_revision_conflict", 409, "The About changed after this task read the conversation");
+      }
+      const existingSeq = top.through_sequence === null ? Number.NaN : Number(top.through_sequence);
+      const existingRev = top.through_content_revision === null ? undefined : Number(top.through_content_revision);
+      if (!Number.isSafeInteger(existingSeq) || !channelAboutWriteSupersedes({
+        incomingSequence: task.throughSequence,
+        ...(task.throughContentRevision !== undefined ? { incomingContentRevision: task.throughContentRevision } : {}),
+        existingSequence: existingSeq,
+        ...(existingRev !== undefined && Number.isSafeInteger(existingRev) ? { existingContentRevision: existingRev } : {}),
+      })) {
+        return fail("metadata_revision_conflict", 409, "The About changed after this task read the conversation");
+      }
+    }
     source = { kind: "about_task", actorUserId: input.actorUserId, commandId: input.commandId, taskId: task.taskId,
       agentName: task.agentName, readRevision: task.readRevision, throughSequence: task.throughSequence,
       ...(task.throughContentRevision !== undefined ? { throughContentRevision: task.throughContentRevision } : {}) };

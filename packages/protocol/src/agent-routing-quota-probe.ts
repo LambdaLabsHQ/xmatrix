@@ -8,7 +8,7 @@ import { utf8ByteLength } from "./hex.js";
 import { clampRoutingQuotaObservedTime, ROUTING_QUOTA_MAX_AGE_MS, routingQuotaObservation, routingQuotaResetTime,
   routingScopedQuotaExpiry, type RoutingObservation } from "./agent-routing.js";
 import type { LlmQuotaAccount } from "./authority-runtime.js";
-import { parseLlmQuotaAccount, quotaAccountBalance } from "./llm-quota-helpers.js";
+import { isExhaustedUnitlessCreditAccount, parseLlmQuotaAccount, quotaAccountBalance } from "./llm-quota-helpers.js";
 
 /** A bounded read of already registered environments, never a launch or an access grant.
  * `targetId` names the harness to read (`registration:<harness>`). */
@@ -543,8 +543,12 @@ export function parseRoutingQuotaProbeResponse(value: unknown, expected: Routing
       : probeWindows(result.quotaUsages, request.windowLabels === true, false);
     const scopedQuotaUsages = result.scopedQuotaUsages === undefined ? undefined
       : probeWindows(result.scopedQuotaUsages, true, true);
-    // Credit units and reset credits alone cannot clear a refusal.
-    const verdictOnly = request.accountVerdictOnly && quotaAccount?.allowed === true;
+    // Credit units and reset credits alone cannot clear a refusal, except an
+    // explicit unit-less exhausted credit balance (`allowed: false, balance: 0`)
+    // that reports observed exhaustion rather than dropping to unavailable.
+    const verdictOnly = request.accountVerdictOnly && (
+      quotaAccount?.allowed === true || isExhaustedUnitlessCreditAccount(quotaAccount)
+    );
     if (result.quotaUsages !== undefined ? !quotaUsages.length
       : !scopedQuotaUsages?.length && !quotaAccountBalance(quotaAccount) && !verdictOnly) {
       throw new QuotaProbeValidationError("window_count", "Invalid quota probe window count");

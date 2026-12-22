@@ -13,6 +13,29 @@ export function productionPostgresOrigin(source = process.env) {
   return { host: match[1], port: match[2] };
 }
 
+/**
+ * Target origin for Cloudflare Hyperdrive. Direct credentials/migrations keep
+ * `XMATRIX_POSTGRES_ORIGIN` (`:5432` on PlanetScale), while Hyperdrive defaults
+ * PlanetScale origins to built-in PgBouncer (`:6432`) unless overridden via
+ * `XMATRIX_POSTGRES_HYPERDRIVE_PORT` (e.g. emergency rollback to `5432`).
+ */
+export function productionHyperdriveOrigin(
+  source = process.env,
+  directOrigin = productionPostgresOrigin(source),
+) {
+  const override = source.XMATRIX_POSTGRES_HYPERDRIVE_PORT?.trim();
+  if (override !== undefined && override !== "") {
+    if (!/^\d{1,5}$/u.test(override) || Number(override) < 1 || Number(override) > 65535) {
+      throw new Error("XMATRIX_POSTGRES_HYPERDRIVE_PORT must be a valid TCP port");
+    }
+    return { host: directOrigin.host, port: String(Number(override)), directPort: directOrigin.port };
+  }
+  const port = directOrigin.host.endsWith(".pg.psdb.cloud") && directOrigin.port === "5432"
+    ? "6432"
+    : directOrigin.port;
+  return { host: directOrigin.host, port, directPort: directOrigin.port };
+}
+
 export const PRODUCTION_HYPERDRIVE_BINDINGS = Object.freeze(["RELAY_POSTGRES", "RELAY_POSTGRES_SHARD_1"]);
 
 /**
@@ -29,7 +52,7 @@ export function originUserMatches(actual, role) {
 // a primary target of 20 yielded 38 connections, exhausting the instance
 // with shard 1 and provider sessions. Keep the observed production targets
 // in sync with docs/operations/postgres-hyperdrive-origin.md.
-export function productionHyperdrivePolicy(expectedOrigin = productionPostgresOrigin()) {
+export function productionHyperdrivePolicy(expectedOrigin = productionHyperdriveOrigin()) {
   const origin = {
     scheme: "postgresql", host: expectedOrigin.host, port: Number(expectedOrigin.port),
     database: "xmatrix_prod", user: "xmatrix_prod_runtime",
@@ -56,12 +79,13 @@ function required(source, name) {
   return value;
 }
 
-function databaseOrigin(source, name, expected) {
+function databaseOrigin(source, name, expected, directPort = String(expected.port)) {
   const value = new URL(required(source, name));
   if (value.protocol !== "postgresql:" && value.protocol !== "postgres:") {
     throw new Error(`${name} must use PostgreSQL`);
   }
-  if (value.hostname !== expected.host || value.port !== String(expected.port)) {
+  const urlPort = value.port || "5432";
+  if (value.hostname !== expected.host || (urlPort !== String(expected.port) && urlPort !== String(directPort))) {
     throw new Error(`${name} must target the reviewed production origin`);
   }
   if (decodeURIComponent(value.pathname.slice(1)) !== expected.database) {
@@ -76,18 +100,19 @@ function databaseOrigin(source, name, expected) {
   return { ...expected, user, password };
 }
 
-export function desiredProductionHyperdrives(source = process.env, expectedOrigin = productionPostgresOrigin(source)) {
+export function desiredProductionHyperdrives(source = process.env, expectedOrigin = productionHyperdriveOrigin(source)) {
   const policy = productionHyperdrivePolicy(expectedOrigin);
   const accountId = required(source, "CLOUDFLARE_ACCOUNT_ID");
   const apiToken = required(source, "CLOUDFLARE_API_TOKEN");
   if (!/^[0-9a-f]{32}$/u.test(accountId)) {
     throw new Error("CLOUDFLARE_ACCOUNT_ID is invalid");
   }
+  const directPort = expectedOrigin.directPort ?? expectedOrigin.port;
   const primary = databaseOrigin(
-    source, "POSTGRES_RUNTIME_DATABASE_URL", policy.RELAY_POSTGRES.origin,
+    source, "POSTGRES_RUNTIME_DATABASE_URL", policy.RELAY_POSTGRES.origin, directPort,
   );
   const shard = databaseOrigin(
-    source, "POSTGRES_SHARD_1_RUNTIME_DATABASE_URL", policy.RELAY_POSTGRES_SHARD_1.origin,
+    source, "POSTGRES_SHARD_1_RUNTIME_DATABASE_URL", policy.RELAY_POSTGRES_SHARD_1.origin, directPort,
   );
   return {
     accountId,
@@ -161,7 +186,7 @@ export function verifyProductionHyperdrive(actual, expected) {
 export async function reconcileProductionHyperdrives({
   source = process.env,
   fetchImpl = globalThis.fetch,
-  expectedOrigin = productionPostgresOrigin(source),
+  expectedOrigin = productionHyperdriveOrigin(source),
   requiredIds,
 } = {}) {
   const desired = desiredProductionHyperdrives(source, expectedOrigin);

@@ -21,8 +21,11 @@ function worktreeActionStatus(row: QueryResultRow): WorktreeActionStatus {
 export async function readWorktreeActionStatus(database: AuthorityDatabase, input: {
   requestId: string; ownerUserId: string; controlId: string;
 }): Promise<WorktreeActionStatus | { controlId: string; status: "missing" }> {
-  return database.transaction({ requestId: input.requestId, operation: "machine-control.worktree-action-status" },
-    async (tx) => {
+  return database.transaction({
+    requestId: input.requestId,
+    operation: "machine-control.worktree-action-status",
+    statement: "single_read",
+  }, async (tx) => {
       const rows = await tx.query<QueryResultRow>({ name: "machine_worktree_action_status_v1", text: `SELECT
         command_id,${statusColumns(3)}
         FROM data.machine_daemon_commands WHERE command_id=$1 AND owner_user_id=$2
@@ -41,8 +44,11 @@ export async function readWorktreeActionStatus(database: AuthorityDatabase, inpu
 export async function readLatestWorktreeListing(database: AuthorityDatabase, input: {
   requestId: string; ownerUserId: string; machineId: string;
 }): Promise<WorktreeActionStatus | undefined> {
-  return database.transaction({ requestId: input.requestId, operation: "machine-control.worktree-action-latest" },
-    async (tx) => {
+  return database.transaction({
+    requestId: input.requestId,
+    operation: "machine-control.worktree-action-latest",
+    statement: "single_read",
+  }, async (tx) => {
       const rows = await tx.query<QueryResultRow>({ name: "machine_worktree_action_latest_v1", text: `SELECT
         command_id,${statusColumns(3)}
         FROM data.machine_daemon_commands WHERE owner_user_id=$1 AND machine_id=$2

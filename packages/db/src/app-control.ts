@@ -154,12 +154,15 @@ async function relationsByConnection(tx: DatabaseTransaction, connectionIds: str
   return byConnection;
 }
 
-async function credentialFieldsByConnection(tx: DatabaseTransaction, connectionIds: string[]) {
-  const rows = await tx.query<QueryResultRow>({ name: "app_connection_credential_fields_v2", text: `SELECT
-    connection_id,field_names_json FROM data.app_connector_credentials WHERE connection_id=ANY($1::text[])`,
+async function credentialMetaByConnection(tx: DatabaseTransaction, connectionIds: string[]) {
+  const rows = await tx.query<QueryResultRow>({ name: "app_connection_credential_fields_v3", text: `SELECT
+    connection_id,field_names_json,updated_at,version FROM data.app_connector_credentials WHERE connection_id=ANY($1::text[])`,
   values: [connectionIds], maxRows: connectionIds.length });
-  return new Map(rows.map((row) => [String(row.connection_id),
-    Array.isArray(row.field_names_json) ? (row.field_names_json as unknown[]).map(String) : []]));
+  return new Map(rows.map((row) => [String(row.connection_id), {
+    fields: Array.isArray(row.field_names_json) ? (row.field_names_json as unknown[]).map(String) : [],
+    updatedAt: row.updated_at ? iso(row.updated_at as string | Date) : undefined,
+    version: row.version === undefined || row.version === null ? undefined : Number(row.version),
+  }]));
 }
 
 /** Who handed each linked GitHub installation to its Space, as GitHub Connect recorded it. */
@@ -187,7 +190,8 @@ async function connectionViews(tx: DatabaseTransaction, rows: QueryResultRow[], 
   if (rows.length === 0) return [];
   const ids = rows.map((row) => String(row.connection_id));
   const subscriptions = channelId ? await relationsByConnection(tx, ids, channelId) : new Map<string, Subscription[]>();
-  const credentials = await credentialFieldsByConnection(tx, ids);
+  const credentialMeta = await credentialMetaByConnection(tx, ids);
+  const credentials = new Map([...credentialMeta.entries()].map(([id, meta]) => [id, meta.fields]));
   const nativeStripe = await tx.query<QueryResultRow>({ name: "stripe_connection_fields_v1", text: `SELECT DISTINCT connection_id
     FROM data.app_stripe_account_grants WHERE connection_id=ANY($1::text[])`, values: [ids], maxRows: ids.length });
   for (const row of nativeStripe) credentials.set(String(row.connection_id), ["stripeAccounts"]);
@@ -196,10 +200,13 @@ async function connectionViews(tx: DatabaseTransaction, rows: QueryResultRow[], 
   return rows.map((row) => {
     const id = String(row.connection_id);
     const subscribed = subscriptions.get(id) ?? [];
+    const credMeta = credentialMeta.get(id);
     return { id, spaceId: String(row.space_id), providerId: String(row.provider_id),
       providerName: String(row.provider_name), status: String(row.status), authMode: String(row.auth_mode),
       scopes: row.scopes_json, secretRefs: row.secret_refs_json, capabilities: row.capabilities_json,
       channelIds: [], credentialFields: credentials.get(id) ?? [],
+      ...(credMeta?.updatedAt ? { credentialUpdatedAt: credMeta.updatedAt } : {}),
+      ...(credMeta?.version !== undefined ? { credentialVersion: credMeta.version } : {}),
       createdBy: String(row.created_by), createdAt: iso(row.created_at as string | Date),
       updatedAt: iso(row.updated_at as string | Date),
       ...(row.last_checked_at ? { lastCheckedAt: iso(row.last_checked_at as string | Date) } : {}),
@@ -486,20 +493,34 @@ export class PostgresAppRepository {
   }
 
   async listExecutions(input: { requestId: string; spaceId: string; actorUserId: string;
-    cursor?: string | null; limit: number }) {
+    cursor?: string | null; limit: number; providerIds?: readonly string[] }) {
     const after = pageCursor(input.cursor, 2);
     const limit = Number(input.limit);
+    const providerIds = input.providerIds?.length
+      ? [...new Set(input.providerIds.map((id) => text(id, "providerId", 120)))]
+      : null;
     return this.read({ requestId: text(input.requestId, "requestId", 200),
       operation: "app.executions.list" }, async (tx) => {
-      await requireSpace(tx, text(input.spaceId, "spaceId", 300),
-        text(input.actorUserId, "actorUserId", 300), false);
+      const spaceId = text(input.spaceId, "spaceId", 300);
+      const actorUserId = text(input.actorUserId, "actorUserId", 300);
+      await requireSpace(tx, spaceId, actorUserId, false);
       if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) throw new AppControlError(
         "invalid_app_request", 400, "limit is invalid");
-      const rows = await tx.query<QueryResultRow>({ name: "app_executions_list_v1", text: `SELECT *
-        FROM data.app_connector_executions WHERE space_id=$1
-          AND ($2::timestamptz IS NULL OR (created_at,execution_id)<($2,$3))
-        ORDER BY created_at DESC,execution_id DESC LIMIT $4`, values: [input.spaceId,
-        after?.[0] ?? null, after?.[1] ?? null, limit + 1], maxRows: limit + 1 });
+      const channelPredicate = channelCapabilityPredicate({
+        capability: "app_history_read",
+        channelAlias: "c",
+        principalKindSql: "'user'",
+        principalIdSql: "$5::text",
+      });
+      const rows = await tx.query<QueryResultRow>({ name: "app_executions_list_v3", text: `SELECT e.*
+        FROM data.app_connector_executions e
+        JOIN data.channels c ON c.space_id=e.space_id AND c.channel_id=e.channel_id
+        WHERE e.space_id=$1
+          AND (${channelPredicate})
+          AND ($6::text[] IS NULL OR e.provider_id = ANY($6::text[]))
+          AND ($2::timestamptz IS NULL OR (e.created_at,e.execution_id)<($2,$3))
+        ORDER BY e.created_at DESC,e.execution_id DESC LIMIT $4`, values: [spaceId,
+        after?.[0] ?? null, after?.[1] ?? null, limit + 1, actorUserId, providerIds], maxRows: limit + 1 });
       const page = rows.slice(0, limit);
       return { executions: page.map(execution), cursor: rows.length > limit && page.at(-1)
         ? JSON.stringify([iso(page.at(-1)!.created_at as string | Date),
@@ -511,14 +532,17 @@ export class PostgresAppRepository {
   async executionRetry(input: { requestId: string; spaceId: string; executionId: string; actorUserId: string }) {
     return this.read({ requestId: text(input.requestId, "requestId", 200),
       operation: "app.executions.retry" }, async (tx) => {
+      const spaceId = text(input.spaceId, "spaceId", 300);
+      const actorUserId = text(input.actorUserId, "actorUserId", 300);
       // Running a read is using the Space's apps, which a participant or viewer may not.
-      await requireSpace(tx, text(input.spaceId, "spaceId", 300), text(input.actorUserId, "actorUserId", 300), false, true);
+      await requireSpace(tx, spaceId, actorUserId, false, true);
       const rows = await tx.query<QueryResultRow>({ name: "app_execution_retry_v1", text: `SELECT
         channel_id,requested_by,retry_command,result_visibility FROM data.app_connector_executions
         WHERE space_id=$1 AND execution_id=$2 LIMIT 1`,
-      values: [input.spaceId, text(input.executionId, "executionId", 300)], maxRows: 1 });
+      values: [spaceId, text(input.executionId, "executionId", 300)], maxRows: 1 });
       const row = rows[0];
       if (!row) throw new AppControlError("execution_not_found", 404, "App execution not found");
+      await appChannelCapability(tx, String(row.channel_id), { kind: "user", id: actorUserId }, "app_history_read");
       return { channelId: String(row.channel_id), requestedBy: String(row.requested_by),
         ...(row.retry_command && row.result_visibility ? { command: String(row.retry_command),
           visibility: row.result_visibility === "private" ? "private" as const : "public" as const } : {}) };

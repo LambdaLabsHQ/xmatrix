@@ -21,7 +21,7 @@ the user as a channel message:
 | Close or reopen | `@github:close_issue:OWNER/REPO:#42` / `@github:reopen_issue:OWNER/REPO:#42` |
 
 Repo subscriptions support `issues`, `pulls`, `comments`, `reviews`, `commits`,
-`checks`, `status`, and `releases`; `all` selects all eight. Omitting features uses
+`checks`, `status`, `releases`, and `code-scanning`; `all` selects all nine. Omitting features uses
 the `issues comments` default. Repo subscriptions deliver future events without
 backfilling old items; individual imports bring source context and comments.
 Subscribe only to needed features.

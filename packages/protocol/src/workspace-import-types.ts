@@ -1,4 +1,3 @@
-import type { MbtWorkspaceImportResult } from "#mbt/workspace_import";
 import type { ParsedNotionExport, ParsedNotionExportPage } from "./notion-migration.js";
 
 /**
@@ -132,9 +131,25 @@ export interface ParsedWorkspaceImport extends ParsedNotionExport {
   readonly warnings?: readonly string[];
 }
 
+export interface RawWorkspaceImportResult {
+  readonly workspaceName: string;
+  readonly pages: readonly {
+    readonly sourceKey: string;
+    readonly parentSourceKey?: string;
+    readonly exportPath: string;
+    readonly title: string;
+    readonly rawBody: string;
+    readonly sourceKind: string;
+    readonly aliasPaths: readonly string[];
+  }[];
+  readonly assetPaths: readonly string[];
+  readonly extractedBinaries: readonly { readonly path: string; readonly bytes: Uint8Array }[];
+  readonly warnings: readonly string[];
+}
+
 export function toParsedWorkspaceImport(
   sourceId: WorkspaceImportSourceId,
-  raw: MbtWorkspaceImportResult,
+  raw: RawWorkspaceImportResult,
   includeBinaries = false,
 ): ParsedWorkspaceImport {
   const pages: ParsedNotionExportPage[] = raw.pages.map((page) => ({
@@ -145,7 +160,7 @@ export function toParsedWorkspaceImport(
     title: page.title,
     rawBody: page.rawBody,
     sourceKind: page.sourceKind as ParsedNotionExportPage["sourceKind"],
-    aliasPaths: page.aliasPaths,
+    aliasPaths: [...page.aliasPaths],
   }));
   const extractedBinaries =
     includeBinaries && raw.extractedBinaries.length > 0
@@ -155,8 +170,8 @@ export function toParsedWorkspaceImport(
     sourceId,
     workspaceName: raw.workspaceName,
     pages,
-    assetPaths: raw.assetPaths,
+    assetPaths: [...raw.assetPaths],
     ...(extractedBinaries ? { extractedBinaries } : {}),
-    ...(raw.warnings.length > 0 ? { warnings: raw.warnings } : {}),
+    ...(raw.warnings.length > 0 ? { warnings: [...raw.warnings] } : {}),
   };
 }

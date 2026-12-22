@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import test from "node:test";
 
 import { loadProfile, renderComponent, resolveProfile } from "./deploy-config.mjs";
+import { desiredProductionHyperdrives, productionHyperdriveOrigin } from "./production-hyperdrive-prepare.mjs";
 import {
   PRODUCTION_POSTGRES_AUTHORITY_SELECTORS,
   readProductionHyperdriveProvider,
@@ -206,4 +207,49 @@ test("provider readback fails closed on Cloudflare API errors", async () => {
       errors: [{ code: 9109 }],
     }), { status: 403, headers: { "content-type": "application/json" } }),
   }), /403; 9109/u);
+});
+
+test("PlanetScale direct :5432 origin defaults Hyperdrive to PgBouncer :6432 without breaking direct runtime URLs", () => {
+  const source = {
+    CLOUDFLARE_ACCOUNT_ID: "a".repeat(32),
+    CLOUDFLARE_API_TOKEN: "token",
+    XMATRIX_POSTGRES_ORIGIN: "aws-ap-southeast-1-2.pg.psdb.cloud:5432",
+    POSTGRES_RUNTIME_DATABASE_URL: "postgresql://xmatrix_prod_runtime.branch:pw@aws-ap-southeast-1-2.pg.psdb.cloud:5432/xmatrix_prod",
+    POSTGRES_SHARD_1_RUNTIME_DATABASE_URL: "postgresql://xmatrix_prod_shard_1_runtime.branch:pw@aws-ap-southeast-1-2.pg.psdb.cloud:5432/xmatrix_prod_shard_1",
+  };
+  assert.deepEqual(productionHyperdriveOrigin(source), {
+    host: "aws-ap-southeast-1-2.pg.psdb.cloud",
+    port: "6432",
+    directPort: "5432",
+  });
+  const desired = desiredProductionHyperdrives(source);
+  assert.deepEqual(desired.configs.map((c) => c.origin.port), [6432, 6432]);
+
+  const pgBouncerReadbacks = Object.fromEntries(Object.keys(ids).map((binding) => {
+    const rb = readback(binding);
+    return [binding, { ...rb, origin: { ...rb.origin, host: "aws-ap-southeast-1-2.pg.psdb.cloud", port: 6432 } }];
+  }));
+  const evidence = verifyProductionPostgresProvider(config(), pgBouncerReadbacks, source);
+  assert.equal(evidence.provider.RELAY_POSTGRES.origin.port, 6432);
+
+  // Drift back to direct :5432 must fail closed unless explicitly overridden.
+  assert.throws(() => verifyProductionPostgresProvider(config(), {
+    ...pgBouncerReadbacks,
+    RELAY_POSTGRES: {
+      ...pgBouncerReadbacks.RELAY_POSTGRES,
+      origin: { ...pgBouncerReadbacks.RELAY_POSTGRES.origin, port: 5432 },
+    },
+  }, source), /origin\.port is 5432, expected 6432/u);
+
+  // Emergency override via XMATRIX_POSTGRES_HYPERDRIVE_PORT allows explicit rollback to 5432.
+  const rollbackSource = { ...source, XMATRIX_POSTGRES_HYPERDRIVE_PORT: "5432" };
+  assert.deepEqual(desiredProductionHyperdrives(rollbackSource).configs.map((c) => c.origin.port), [5432, 5432]);
+
+  // Invalid override or unreviewed runtime URL port still fails closed.
+  assert.throws(() => productionHyperdriveOrigin({ ...source, XMATRIX_POSTGRES_HYPERDRIVE_PORT: "70000" }),
+    /valid TCP port/u);
+  assert.throws(() => desiredProductionHyperdrives({
+    ...source,
+    POSTGRES_RUNTIME_DATABASE_URL: "postgresql://xmatrix_prod_runtime.branch:pw@aws-ap-southeast-1-2.pg.psdb.cloud:5433/xmatrix_prod",
+  }), /must target the reviewed production origin/u);
 });

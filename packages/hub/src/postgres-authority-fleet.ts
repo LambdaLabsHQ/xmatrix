@@ -110,6 +110,15 @@ function directoryPlacementHints(directoryKey: string): SpacePlacementHints {
   return hints;
 }
 
+/** Evicts a single Channel's cached route hint from this isolate's directory hint bucket. */
+export function forgetChannelRouteHint(env: PostgresAuthorityFleetEnv, channelId: string): void {
+  const defaultShardId = env.RELAY_POSTGRES_SHARD_ID?.trim();
+  const connectionString = env.RELAY_POSTGRES?.connectionString?.trim();
+  if (!defaultShardId || !connectionString) return;
+  const directoryKey = stablePostgresCacheKey(env.RELAY_POSTGRES, defaultShardId) ?? connectionString;
+  placementHintsByDirectory.get(directoryKey)?.forgetChannelRoute(channelId);
+}
+
 export function createPostgresAuthorityFleet(
   env: PostgresAuthorityFleetEnv,
   options: FleetDatabaseOptions,

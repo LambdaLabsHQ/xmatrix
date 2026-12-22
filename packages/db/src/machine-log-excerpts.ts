@@ -10,8 +10,11 @@ import { actionTimes, statusColumns, unsettledActionStatus } from "./machine-har
 export async function readLogExcerptStatus(database: AuthorityDatabase, input: {
   requestId: string; ownerUserId: string; controlId: string;
 }): Promise<LogExcerptStatus | { controlId: string; status: "missing" }> {
-  return database.transaction({ requestId: input.requestId, operation: "machine-control.log-excerpt-status" },
-    async (tx) => {
+  return database.transaction({
+    requestId: input.requestId,
+    operation: "machine-control.log-excerpt-status",
+    statement: "single_read",
+  }, async (tx) => {
       const rows = await tx.query<QueryResultRow>({ name: "machine_log_excerpt_status_v1", text: `SELECT
         command_id,${statusColumns(3)}
         FROM data.machine_daemon_commands WHERE command_id=$1 AND owner_user_id=$2

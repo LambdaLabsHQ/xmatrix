@@ -18,6 +18,16 @@ async function dispatcher({ providerId, spaceId, mode, repository, publish = asy
     "../app-connectors": { getAppConnectorProvider: () => protocol.APP_CONNECTOR_PROVIDER_MANIFESTS.find(p => p.id === providerId) },
     "./command-support": { commandResult, commandScope: async () => ({ spaceId, connectionId: `${spaceId}:${providerId}` }),
       withExecution: async (manifest, _input, _scope, action, run) => commandResult(manifest.name, action.id, await run()),
+      withExecutionOutcome: async (manifest, _input, _scope, action, run) => {
+        const outcome = await run();
+        const receipt = commandResult(manifest.name, action.id, outcome);
+        return {
+          status: outcome.status,
+          summary: outcome.summary,
+          receipt,
+          entry: { subject: action.label || `${manifest.name} ${action.id}`, status: outcome.status, detail: outcome.summary, private: false },
+        };
+      },
       publishCommandStatus: publish },
     "./credentials": { connectorPermissionRepository: () => ({ mode }), connectorActionRequestRepository: () => repository },
     "./http": { ConnectorRemedy, ProviderRequestError, providerTimeout },
@@ -55,8 +65,8 @@ test("approved actions report stale authority before provider I/O and mask unkno
       env: {}, channelId: "c", messageId: "m:approved", actorUserId: "owner", senderKind: "user",
     }, "mutate", action, { target: "1234567890", text: "" }, { requestId: "approved", prepared: {} });
     assert.equal(writes, 0);
-    assert.doesNotMatch(result, /private diagnostic/);
-    assert.match(result, during === "unknown" ? /failed; the provider call failed/
+    assert.doesNotMatch(result.receipt, /private diagnostic/);
+    assert.match(result.receipt, during === "unknown" ? /failed; the provider call failed/
       : /blocked; .*changed.*new approval/i);
   }
 });
@@ -78,19 +88,19 @@ test("Gmail ask stages a request, allow executes, and disallow blocks before pro
     prepared++; return { from: "from@example.test", to: "to@example.test", subject: "Subject", body: "Body", raw: "private" };
   }, execute: async context => { await context.authorizeWrite(); writes++; return { summary: "sent" }; } };
   const input = { env: {}, channelId: "c", messageId: "m", actorUserId: "human", senderKind: "user" };
-  assert.match(await commands.runConnectorAction("gmail", input, "send", action, { target: "to@example.test", text: "Subject\nBody" }), /awaiting approval/);
+  assert.match((await commands.runConnectorAction("gmail", input, "send", action, { target: "to@example.test", text: "Subject\nBody" })).receipt, /awaiting approval/);
   assert.deepEqual([writes, prepared, requests], [0, 1, 1]);
   // The staged request is announced, so an admin's open Channel shows it without polling for it.
   const announcement = { spaceId: "s", resource: "connector_action_requests", channelId: "c" };
   assert.deepEqual(announced, [announcement]);
   mode = "write";
-  assert.match(await commands.runConnectorAction("gmail", input, "send", action, { target: "to@example.test", text: "Subject\nBody" }), /awaiting approval/);
+  assert.match((await commands.runConnectorAction("gmail", input, "send", action, { target: "to@example.test", text: "Subject\nBody" })).receipt, /awaiting approval/);
   assert.equal(writes, 0, "re-delivery after allow cannot bypass the pending approval");
   mode = "read";
-  assert.match(await commands.runConnectorAction("gmail", { ...input, messageId: "m2" }, "send", action, { target: "to@example.test", text: "" }), /blocked/);
+  assert.match((await commands.runConnectorAction("gmail", { ...input, messageId: "m2" }, "send", action, { target: "to@example.test", text: "" })).receipt, /blocked/);
   assert.equal(writes, 0);
   mode = "write";
-  assert.match(await commands.runConnectorAction("gmail", { ...input, messageId: "m3" }, "send", action, { target: "to@example.test", text: "" }), /completed/);
+  assert.match((await commands.runConnectorAction("gmail", { ...input, messageId: "m3" }, "send", action, { target: "to@example.test", text: "" })).receipt, /completed/);
   assert.equal(writes, 1);
   assert.deepEqual(announced, [announcement], "only a newly staged request changes what waits");
 });
@@ -124,7 +134,7 @@ test("X allow uploads freeze input and queue once; only the durable executor per
   } });
   const input = { env: {}, channelId: "channel", messageId: "original", actorUserId: "owner", senderKind: "agent", senderId: "instance" };
   const statement = { target: "@company", text: "message/attachment" };
-  assert.match(await commands.runConnectorAction("x", input, "upload_video", action, statement), /queued/);
+  assert.match((await commands.runConnectorAction("x", input, "upload_video", action, statement)).receipt, /queued/);
   assert.equal(writes, 0, "admission cannot await the slow provider");
   assert.deepEqual(queued[0], { requestId: stage.request.requestId, spaceId: "space", channelId: "channel" });
   await commands.runConnectorAction("x", input, "upload_video", action, statement);
@@ -157,7 +167,7 @@ test("Calendar approval stores the prepared event preview without executing the 
     prepare: async () => ({ calendar: "owner@example.com", preview: JSON.stringify(preview), body: '{"summary":"Changed meeting"}' }),
     execute: async () => { writes++; return { summary: "updated" }; } };
   const result = await commands.runConnectorAction("googlecalendar", { env: {}, channelId: "c", messageId: "m", actorUserId: "owner", senderKind: "agent", senderId: "instance" }, "update_event", action, { target: "primary", text: "event JSON" });
-  assert.match(result, /awaiting approval/u);
+  assert.match(result.receipt, /awaiting approval/u);
   assert.deepEqual(staged.payload.preview, preview);
   assert.equal(staged.payload.prepared.calendar, "owner@example.com");
   assert.equal(writes, 0);
@@ -188,7 +198,7 @@ test("Calendar Allow schedules directly and a policy change during preparation p
           start: { date: "2026-10-29" }, end: { date: "2026-10-30" }, sendUpdates: "none" }) });
       assert.equal(approvals, 0);
       assert.equal(fetch.calls.filter(call => call.method === "POST").length, revokeDuringPreparation ? 0 : 1);
-      assert.match(result, revokeDuringPreparation ? /failed|blocked/u : /completed/u);
+      assert.match(result.receipt, revokeDuringPreparation ? /failed|blocked/u : /completed/u);
       if (!revokeDuringPreparation) assert.equal(fetch.calls[1].body.summary, "AI arranged meeting");
     } finally { fetch.restore(); }
   }
@@ -203,7 +213,7 @@ test("an action's saveCredentials renews the credentials at the version it read"
     execute: async context => { await context.saveCredentials({ vendorNumber: "87654321" }); return { summary: "read" }; } };
   const result = await commands.runConnectorAction("appstoreconnect", { env: {}, channelId: "c", messageId: "m", actorUserId: "owner",
     senderKind: "user" }, "sales", action, { target: "*", text: "" });
-  assert.match(result, /read/u);
+  assert.match(result.receipt, /read/u);
   assert.deepEqual(renewals, [{ version: 1, fields: { vendorNumber: "87654321" } }]);
 });
 
@@ -228,7 +238,7 @@ test("Cloudflare send_email stages a structured email preview under ask without 
   const result = await commands.runConnectorAction("cloudflare", {
     env: {}, channelId: "c", messageId: "m-cf", actorUserId: "human", senderKind: "agent", senderId: "a1",
   }, "send_email", action, { target: "alice@example.com", text: "from:hello@madebyrobot.net reply_to:support@madebyrobot.net Hi\nBody" });
-  assert.match(result, /awaiting approval/u);
+  assert.match(result.receipt, /awaiting approval/u);
   assert.equal(writes, 0);
   assert.deepEqual(staged.payload.preview, {
     account: "Personal (251f691c353251a8faef79f8fd6ae96a)",

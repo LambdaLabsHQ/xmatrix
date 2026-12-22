@@ -65,6 +65,69 @@ integration("snapshot inventories persist per connection, never regress and need
   } finally { await fixture.close(); }
 });
 
+integration("reachability transitions preserve stored harness inventory and resources when carrying stale session metadata", async () => {
+  const fixture = await isolatedPostgres("harness_reach", { shard: true });
+  const { client, session } = fixture;
+  try {
+    const controls = new PostgresMachineControlRepository(session);
+    const { route, principal } = await enrolledDaemon(controls, "f");
+    const { daemonId } = route;
+    const base = Date.now() - 60_000;
+    const at = offset => new Date(base + offset * 1_000).toISOString();
+    const initialMetadata = { kind: "daemon", platform: "windows", xmatrixDaemonVersion: "5.1.29" };
+    const capabilities = ["machine_harness_inventory_v1", "machine_harness_action_v1"];
+
+    // Initial connect carries no harness inventory yet (first scan runs after connect).
+    const connected = await controls.command({ ...route, commandId: "connect-1", action: "connect",
+      capabilities, metadata: initialMetadata, payload: {}, principal });
+    // Snapshot report records the scanned harness inventory and machine resources.
+    const scannedInventory = { schemaVersion: 1, capturedAt: at(10),
+      items: [{ id: "antigravity", installed: true, version: "1.6.1", probeStatus: "ok", login: "signed_in" }] };
+    const resources = { observedAt: at(10), cpuUsagePercent: 12, cpuLogicalCount: 8, memoryAvailableBytes: 1024, memoryTotalBytes: 4096 };
+    await controls.command({ ...route, commandId: "report-1", action: "report",
+      eventType: "machine_run_snapshot", connectionEpoch: connected.connectionEpoch,
+      metadata: initialMetadata, capabilities, principal,
+      payload: { type: "machine_run_snapshot", snapshotComplete: false,
+        registryConnectionEpoch: connected.connectionEpoch, registrySequence: 1,
+        harnessInventory: scannedInventory, machineResources: resources, runs: [] } });
+
+    const readRow = async () => (await client.query(
+      "SELECT status, capabilities_json, metadata_json FROM data.machine_daemons WHERE daemon_id=$1", [daemonId])).rows[0];
+    assert.equal((await readRow()).metadata_json.harnesses?.items?.[0]?.id, "antigravity");
+    assert.equal((await readRow()).metadata_json.machineResources?.cpuLogicalCount, 8);
+
+    // Disconnect (`unregister`) replays the session's initial handshake metadata under a lean lock:
+    // it must transition status to offline without wiping harnesses, resources, or capabilities.
+    await controls.command({ ...route, commandId: "unregister-1", action: "unregister",
+      connectionEpoch: connected.connectionEpoch, capabilities, metadata: initialMetadata,
+      payload: {}, principal });
+    const afterUnregister = await readRow();
+    assert.equal(afterUnregister.status, "offline");
+    assert.deepEqual(afterUnregister.capabilities_json, capabilities);
+    assert.equal(afterUnregister.metadata_json.harnesses?.items?.[0]?.id, "antigravity");
+    assert.equal(afterUnregister.metadata_json.harnesses?.items?.[0]?.login, "signed_in");
+    assert.equal(afterUnregister.metadata_json.machineResources?.cpuLogicalCount, 8);
+
+    // Healing (`confirm-online`) with stale session metadata must also preserve stored metadata.
+    await controls.command({ ...route, commandId: "confirm-online-1", action: "confirm-online",
+      connectionEpoch: connected.connectionEpoch, capabilities, metadata: initialMetadata,
+      payload: {}, principal });
+    const afterConfirm = await readRow();
+    assert.equal(afterConfirm.status, "online");
+    assert.equal(afterConfirm.metadata_json.harnesses?.items?.[0]?.id, "antigravity");
+    assert.equal(afterConfirm.metadata_json.machineResources?.cpuLogicalCount, 8);
+
+    // Failed wake delivery (`failed-deliver`) with stale metadata must also preserve stored metadata.
+    await controls.command({ ...route, commandId: "failed-deliver-1", action: "failed-deliver",
+      connectionEpoch: connected.connectionEpoch, capabilities, metadata: initialMetadata,
+      payload: {}, principal: { kind: "user", id: route.ownerUserId } });
+    const afterFailedDeliver = await readRow();
+    assert.equal(afterFailedDeliver.status, "offline");
+    assert.equal(afterFailedDeliver.metadata_json.harnesses?.items?.[0]?.id, "antigravity");
+    assert.equal(afterFailedDeliver.metadata_json.machineResources?.cpuLogicalCount, 8);
+  } finally { await fixture.close(); }
+});
+
 integration("release targets are daemons whose switch is on and whose installed version is not the latest", async () => {
   const fixture = await isolatedPostgres("harness_release", { shard: true });
   const { client, session } = fixture;

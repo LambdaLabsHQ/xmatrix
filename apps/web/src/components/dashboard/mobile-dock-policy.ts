@@ -91,6 +91,14 @@ export function isUnderThermalPressure(): boolean {
   return state.lowPowerMode || state.thermalState !== "nominal";
 }
 
+/** Subscribes to live native `xmatrix:thermal-state` updates emitted by iOS & Android shells. */
+export function subscribeNativeThermalState(listener: (state: NativeThermalState) => void): () => void {
+  if (typeof window === "undefined") return () => undefined;
+  const handler = () => listener(readNativeThermalState());
+  window.addEventListener("xmatrix:thermal-state", handler);
+  return () => window.removeEventListener("xmatrix:thermal-state", handler);
+}
+
 export interface ChannelWarmupBudget {
   readonly maxChannels: number;
   readonly batchSize: number;

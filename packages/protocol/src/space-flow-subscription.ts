@@ -2,9 +2,13 @@
 import {
   allowsSpaceFlowFanoutEdge as mbtAllowsSpaceFlowFanoutEdge,
   flushSpaceFlowFeedPendingWakeJson, flushSpacePageFeedPendingWakeJson,
-  isSpaceLiveSourceMetadataJson, legacySpaceFlowFeedMessageId, mergeSpaceFlowFeedFactJson, mergeSpacePageFeedFactJson,
-  spaceFlowFeedFactOfJson, spaceFlowFeedMessageId,
-  spacePageFeedFactOfJson, spacePageFeedMessageId,
+  isSpaceLiveSourceMetadataJson,
+  legacySpaceFlowFeedMessageId as mbtLegacySpaceFlowFeedMessageId,
+  mergeSpaceFlowFeedFactJson, mergeSpacePageFeedFactJson,
+  spaceFlowFeedFactOfJson,
+  spaceFlowFeedMessageId as mbtSpaceFlowFeedMessageId,
+  spacePageFeedFactOfJson,
+  spacePageFeedMessageId as mbtSpacePageFeedMessageId,
 } from "#mbt/feed_cards";
 import { BLOCK_FOLD_METADATA_KEY, BLOCK_QUIET_METADATA_KEY } from "./block-fold.js";
 import type { PageResultKind } from "./pages.js";
@@ -31,7 +35,9 @@ export interface SpacePageFeedItem {
 export interface SpacePageFeedFact extends SpaceFeedWakeMeta {
   version: 1; spaceId: string; scope: "open"; updatedAt: string; latest?: SpacePageFeedItem; items: SpacePageFeedItem[];
 }
-export { legacySpaceFlowFeedMessageId, spaceFlowFeedMessageId, spacePageFeedMessageId };
+export const legacySpaceFlowFeedMessageId = (spaceId: string): string => mbtLegacySpaceFlowFeedMessageId(spaceId);
+export const spaceFlowFeedMessageId = (spaceId: string): string => mbtSpaceFlowFeedMessageId(spaceId);
+export const spacePageFeedMessageId = (spaceId: string): string => mbtSpacePageFeedMessageId(spaceId);
 
 function encodeFeedMeta(metadata: unknown): string {
   if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return "";

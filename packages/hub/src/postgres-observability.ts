@@ -32,7 +32,7 @@ const QUERY_NAME = /^[a-z][a-z0-9_]{0,95}$/u;
 const OPERATION_NAME = /^[a-z][a-z0-9_.:-]{0,119}$/u;
 /** Leading segments of code-defined operation names; anything else is "other". */
 const OPERATION_FAMILIES = new Set([
-  "account-deletion", "admin", "agent", "agent-profile", "app", "assistant-memory", "auth", "automation", "billing",
+  "account-deletion", "admin", "agent", "agent_inbox", "agent-profile", "app", "assistant-memory", "auth", "automation", "billing",
   "billing-checkout", "block_evaluation_trace", "channel", "channel-catalog", "channel-purge", "content", "cross-space-read", "decision", "document",
   "governance", "human-profile", "launch", "machine",
   "machine-control", "machine-lifecycle", "machine-request",

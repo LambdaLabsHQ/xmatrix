@@ -14,7 +14,7 @@ import { toggleMark } from "prosemirror-commands";
 import type { Node as DocNode } from "prosemirror-model";
 import { EditorState, Selection, TextSelection, type Command } from "prosemirror-state";
 import { EditorView } from "prosemirror-view";
-import { yCursorPluginKey } from "y-prosemirror";
+import { redo as yRedo, undo as yUndo, yCursorPluginKey } from "y-prosemirror";
 import {
   channelReferenceToken, faceKey, gitHubFileReferenceFrom, gitHubFileReferenceHref, pageBlocks, pageReferenceToken,
   staticFace, type FaceOf, type PageProgramStatus, type PageSummary, type SerializedSpace, type SerializedWorkspace,
@@ -30,6 +30,13 @@ import {
   readCaretViewportRect,
   subscribeViewportReposition,
 } from "@/components/dashboard/live-block-completion-position";
+import {
+  attachTcbDomInputEnvelope,
+  flatTextOffsetOfProseMirrorPos,
+  proseMirrorPosOfFlatTextOffset,
+  sealKernelTransaction,
+  type DomEnvelopeController,
+} from "@/components/dashboard/tcb-editor-input-bridge";
 import { planStaleSafeCompletionPatch } from "@/components/dashboard/tcb-editor-pure-reducers";
 import { DocumentCompletionPortal } from "@/components/document/document-completion-portal";
 import {
@@ -38,7 +45,7 @@ import {
   type ActiveTextblockSnapshot,
 } from "@/components/document/document-textblock-completion";
 import { useDocumentSessionPool } from "@/components/document/document-session-context";
-import { applyDocumentTransaction } from "@/components/document/document-transaction";
+import { applyDocumentTransaction, sealDocumentCommand } from "@/components/document/document-transaction";
 import { remoteChangesKey } from "@/components/document/document-editor-plugins";
 import {
   createDocumentImeGuard,
@@ -241,7 +248,7 @@ function embedGitHubFile(text: string): Command | null {
       const link = pageSchema.marks.link.create({ href: gitHubFileReferenceHref(reference) });
       // Labelled with the file's name; the embed's header names its repository and path.
       const name = reference.path.slice(reference.path.lastIndexOf("/") + 1);
-      dispatch(state.tr.replaceSelectionWith(pageSchema.text(name, [link]), false));
+      dispatch(sealDocumentCommand(state.tr.replaceSelectionWith(pageSchema.text(name, [link]), false)));
     }
     return true;
   };
@@ -295,14 +302,24 @@ function referenceItem(trigger: PageTrigger, candidate: ReferenceCandidate): Men
   };
 }
 
+function liveTriggerRange(view: EditorView, trigger: PageTrigger): { readonly from: number; readonly to: number } {
+  const live = triggersKey.getState(view.state);
+  const active = live && live.kind === trigger.kind ? live : trigger;
+  const size = view.state.doc.content.size;
+  const from = Math.max(0, Math.min(active.from, size));
+  const to = Math.max(from, Math.min(active.to, size));
+  return { from, to };
+}
+
 function triggerItems(trigger: PageTrigger, completion: PageCompletion | undefined,
   sections: ReadonlyMap<string, PageSections>, fragment: PageLiveSession["fragment"],
   space: SerializedSpace | null = null, canUploadMedia = false): MenuItem[] {
   if (trigger.kind === "insert") {
     return matchingItems(trigger.query, canUploadMedia).map((item) => ({ key: item.label, label: item.label, hint: item.hint, icon: item.icon,
       run: (view) => {
-        view.dispatch(view.state.tr.delete(trigger.from, trigger.to).setMeta(triggersKey, "close"));
-        item.run(view.state, view.dispatch, view);
+        const { from, to } = liveTriggerRange(view, trigger);
+        view.dispatch(sealDocumentCommand(view.state.tr.delete(from, to).setMeta(triggersKey, "close")));
+        item.run(view.state, (tr) => view.dispatch(sealDocumentCommand(tr)), view);
       } }));
   }
   if (!completion) return [];
@@ -334,9 +351,10 @@ function triggerItems(trigger: PageTrigger, completion: PageCompletion | undefin
     icon: <Face of={{ kind: "agent", name: instance.name, harness: instance.harness }} status={instance.status} size="xs"
       shape="circle" glass={false} className="pointer-events-none rounded-full" />,
     run: (view) => {
-      const blockId = pageDocBlockAt(view.state.doc, trigger.from);
+      const { from } = liveTriggerRange(view, trigger);
+      const blockId = pageDocBlockAt(view.state.doc, from);
       insertReference(trigger, instanceMention(instance))(view.state, view.dispatch, view);
-      completion.summonInstance(instance, blockId, sharedPosition(view.state, fragment, trigger.from));
+      completion.summonInstance(instance, blockId, sharedPosition(view.state, fragment, from));
     },
   }));
   const agentRows: MenuItem[] = [...instances, ...matching(completion.agents, (agent) => agent.harness)
@@ -346,9 +364,10 @@ function triggerItems(trigger: PageTrigger, completion: PageCompletion | undefin
         className="pointer-events-none rounded-full" />,
       // The mention stays in the page, and calls the Agent to co-write from there.
       run: (view) => {
-        const blockId = pageDocBlockAt(view.state.doc, trigger.from);
+        const { from } = liveTriggerRange(view, trigger);
+        const blockId = pageDocBlockAt(view.state.doc, from);
         insertReference(trigger, `@${agent.harness}`)(view.state, view.dispatch, view);
-        completion.summonAgent(agent.harness, blockId, sharedPosition(view.state, fragment, trigger.from));
+        completion.summonAgent(agent.harness, blockId, sharedPosition(view.state, fragment, from));
       },
     }))];
   const seenKeys = new Set(agentRows.map((item) => item.label.toLowerCase()));
@@ -358,9 +377,10 @@ function triggerItems(trigger: PageTrigger, completion: PageCompletion | undefin
       icon: <Face of={{ kind: "agent", name: "auto" }} size="xs" shape="circle" glass={false}
         className="pointer-events-none rounded-full" />,
       run: (view) => {
-        const blockId = pageDocBlockAt(view.state.doc, trigger.from);
+        const { from } = liveTriggerRange(view, trigger);
+        const blockId = pageDocBlockAt(view.state.doc, from);
         insertReference(trigger, "@auto")(view.state, view.dispatch, view);
-        completion.summonAgent("auto", blockId, sharedPosition(view.state, fragment, trigger.from));
+        completion.summonAgent("auto", blockId, sharedPosition(view.state, fragment, from));
       },
     });
   }
@@ -421,7 +441,7 @@ const NO_PAGE_WORKSPACES: SerializedWorkspace[] = [];
 export type PageEditorSession = Pick<
   PageLiveSession,
   "doc" | "awareness" | "fragment" | "synced" | "on" | "bindComposingGate" | "flushComposingUpdates"
-> & Partial<Pick<PageLiveSession, "bindInboundDeferGate" | "flushDeferredInbound">>;
+> & Partial<Pick<PageLiveSession, "bindInboundDeferGate" | "flushDeferredInbound" | "currentDocEpoch">>;
 
 export interface PageEditorProps {
   session: PageEditorSession;
@@ -752,14 +772,14 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
   const activeBlockRef = useRef<ActiveTextblockSnapshot | null>(null);
   const [blockDraftText, setBlockDraftText] = useState("");
   const pageFieldRef = useRef<ComposerField | null>(null);
-  const applyPageBlockDraft = useCallback((nextText: string, nextCursor?: number) => {
+  const applyPageBlockDraft = useCallback((nextText: string, nextCursor?: number): boolean => {
     const current = view.current;
     const snap = activeBlockRef.current;
-    if (!current || current.isDestroyed || !snap) return;
+    if (!current || current.isDestroyed || !snap || imeGuardRef.current?.isBusy(current)) return false;
     const latest = activeTextblockSnapshot(current.state);
-    if (!latest) return;
+    if (!latest) return false;
     const patch = planStaleSafeCompletionPatch(latest.text, snap.text, nextText);
-    if (!patch.allowed) return;
+    if (!patch.allowed) return false;
     const from = latest.blockStart + patch.start;
     const to = latest.blockStart + patch.oldEnd;
     const tr = current.state.tr.insertText(patch.insert, from, to);
@@ -767,19 +787,20 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
       const targetPos = Math.max(latest.blockStart, Math.min(latest.blockStart + nextCursor, tr.doc.content.size));
       tr.setSelection(TextSelection.near(tr.doc.resolve(targetPos)));
     }
-    current.dispatch(tr);
+    current.dispatch(sealDocumentCommand(tr));
     current.focus();
+    return true;
   }, []);
   const pageComposerContext = actions?.commentComposer;
   const pageComposerCompletion = useComposerCompletion({
     draft: blockDraftText,
     onDraftChange: (next, nextCursor) => {
+      if (!applyPageBlockDraft(next, nextCursor)) return;
       setBlockDraftText(next);
-      applyPageBlockDraft(next, nextCursor);
     },
     onSummonSelect: (next, summon) => {
+      if (!applyPageBlockDraft(next)) return;
       setBlockDraftText(next);
-      applyPageBlockDraft(next);
       const current = view.current;
       if (!current || current.isDestroyed || !completion) return;
       const latest = activeTextblockSnapshot(current.state);
@@ -811,7 +832,7 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
   const run = useCallback((command: Command) => {
     const current = view.current;
     if (!current) return;
-    command(current.state, current.dispatch, current);
+    command(current.state, (tr) => current.dispatch(sealDocumentCommand(tr)), current);
     current.focus();
   }, []);
 
@@ -971,11 +992,22 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
     return { label, color, face };
   }, [session]);
 
+  const [sessionDocEpoch, setSessionDocEpoch] = useState<string | null>(() => session.currentDocEpoch ?? null);
+  useEffect(() => {
+    setSessionDocEpoch(session.currentDocEpoch ?? null);
+    return session.on((notice) => {
+      if (notice.type === "session" || notice.type === "synced" || notice.type === "session-reset") {
+        setSessionDocEpoch(session.currentDocEpoch ?? null);
+      }
+    });
+  }, [session]);
+
   const inlineCommentState = usePageInlineComments({
     view: drawn?.view ?? null,
     doc: drawn?.doc ?? null,
     fragment: session.fragment,
     awareness: session.awareness,
+    docEpoch: sessionDocEpoch,
     localCursor: localCursorIdentity,
     cursorPresence: () => presenceOf.current,
     cursorAppearance: () => cursorAppearanceRef.current,
@@ -1016,6 +1048,7 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
       "placeholder",
     ];
     let editorRef: EditorView | null = null;
+    let tcbDomEnvelope: DomEnvelopeController | null = null;
     const clearComposingPlaceholderAttr = (activeView: EditorView | null) => {
       if (activeView && !activeView.isDestroyed) {
         delete activeView.dom.dataset.composing;
@@ -1043,6 +1076,7 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
     };
     const imeGuard = createDocumentImeGuard({
       getView: () => editorRef,
+      getCandidatePhase: () => tcbDomEnvelope?.getImeState().core.phase,
       onEnterComposition: () => {
         if (!editorRef || editorRef.isDestroyed) return;
         const at = editorRef.domAtPos(editorRef.state.selection.from).node;
@@ -1261,6 +1295,33 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
     }
     editorRef = editor;
     view.current = editor;
+    tcbDomEnvelope = attachTcbDomInputEnvelope(editor.dom, {
+      readAuthoritativeText: () => (editor.isDestroyed ? "" : editor.state.doc.textContent),
+      applyTrustedInsert: (from, to, text, txToken) => {
+        if (editor.isDestroyed || text.length === 0) return;
+        const curSel = editor.state.selection.from;
+        const startPos = from === to && flatTextOffsetOfProseMirrorPos(editor.state.doc, curSel) === from
+          ? curSel
+          : proseMirrorPosOfFlatTextOffset(editor.state.doc, from, from < to);
+        const endPos = to === from
+          ? startPos
+          : Math.max(startPos, proseMirrorPosOfFlatTextOffset(editor.state.doc, to, false));
+        editor.dispatch(sealKernelTransaction(editor.state.tr.insertText(text, startPos, endPos), { txToken }));
+      },
+      applyHistoryIntent: (dir) => {
+        if (editor.isDestroyed) return;
+        const histCmd = dir === "undo" ? yUndo : yRedo;
+        histCmd(editor.state);
+      },
+      reconcileDomFromAuthoritative: () => {
+        if (!editor.isDestroyed) editor.updateState(editor.state);
+      },
+      onNativeImeCommit: () => {
+        if (!editor.isDestroyed && !editor.composing && !imeGuard.isComposing()) {
+          session.flushComposingUpdates();
+        }
+      },
+    });
     lastAppliedEditableRef.current = editable.current;
     pendingEditableSyncRef.current = null;
     const adapter = createTextblockCompletionField({
@@ -1297,6 +1358,8 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
       if (!activeFocusedIme) {
         flushViewDomObserver(editor);
       }
+      tcbDomEnvelope?.destroy();
+      tcbDomEnvelope = null;
       imeGuard.destroy();
       session.bindComposingGate(null);
       session.bindInboundDeferGate?.(null);
@@ -1331,7 +1394,7 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
           const tr = first && first.type === pageSchema.nodes.heading && first.attrs.level === 1
             ? current.state.tr.replaceWith(1, 1 + first.content.size, titleNode)
             : current.state.tr.insert(0, pageSchema.nodes.heading.create({ level: 1 }, titleNode));
-          current.dispatch(tr);
+          current.dispatch(sealDocumentCommand(tr));
         }
       : null;
     return () => { renameTitleRef.current = null; };
@@ -1549,7 +1612,7 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
     : null;
   const linkAtPos = linkDraft !== null && current ? place(current.state.selection.from) : null;
   const fileAtPos = fileDraft !== null && current ? place(current.state.selection.from) : null;
-  const trigger = canEdit && toolbar?.trigger && toolbar.focused ? toolbar.trigger : null;
+  const trigger = canEdit && !toolbar?.composing && toolbar?.trigger && toolbar.focused ? toolbar.trigger : null;
   const menuItems = trigger && current
     ? triggerItems(trigger, completion, sectionsRead, session.fragment, pageComposerContext?.space ?? null, Boolean(uploadMedia)) : [];
   menu.current.items = menuItems;

@@ -42,7 +42,7 @@ test("XMATRIX-HUB-G2: listRetirableCompletedPageNorns derives governance from da
     graceMs: 24 * 60 * 60 * 1000,
   });
   assert.equal(captured.length, 1);
-  assert.equal(captured[0].name, "norn_retirable_completed_page_v3");
+  assert.equal(captured[0].name, "norn_retirable_completed_page_v4");
   assert.doesNotMatch(captured[0].text, /\bpg\.governance\b/, "data.pages has no governance column");
   assert.match(captured[0].text, /LEFT JOIN data\.spaces s ON s\.space_id=p\.space_id/);
   assert.match(captured[0].text, /s\.metadata_json->>'governancePageId'/);
