@@ -1,9 +1,66 @@
+#![recursion_limit = "512"]
+
 /// Diagnostics this crate prints carry their time once a daemon asks for it
 /// (see `daemon_log`); the name shadows the standard macro for every module
 /// declared below.
 macro_rules! eprintln {
     ($($arg:tt)*) => {
         $crate::daemon_log::eprintln(format_args!($($arg)*))
+    };
+}
+
+/// Internal declarative macros for camelCase wire structs and tagged wire enums:
+/// `field?: T` (skip_if None), `field?[]: T` (skip_if empty Vec),
+/// `field?false: bool` (skip_if false), `field~: T` (default), `field: T`.
+macro_rules! __wire_fields {
+    (@finish [struct $(#[$m:meta])* $v:vis $n:ident] [$($acc:tt)*]) => {
+        #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        $(#[$m])*
+        $v struct $n { $($acc)* }
+    };
+    (@finish [variant $eh:tt [$($done:tt)*] $(#[$vm:meta])* $vn:ident $rest:tt] [$($acc:tt)*]) => {
+        __wire_enum_variants! { @enum $eh @done [$($done)* $(#[$vm])* $vn { $($acc)* },] @rest $rest }
+    };
+    ($cb:tt [$($acc:tt)*]) => { __wire_fields!(@finish $cb [$($acc)*]); };
+    ($cb:tt [$($acc:tt)*] $(#[$m:meta])* $v:vis $f:ident ?: $t:ty, $($r:tt)*) => {
+        __wire_fields!($cb [$($acc)* $(#[$m])* #[serde(skip_serializing_if = "Option::is_none", default)] $v $f: Option<$t>,] $($r)*);
+    };
+    ($cb:tt [$($acc:tt)*] $(#[$m:meta])* $v:vis $f:ident ?[]: $t:ty, $($r:tt)*) => {
+        __wire_fields!($cb [$($acc)* $(#[$m])* #[serde(skip_serializing_if = "Vec::is_empty", default)] $v $f: Vec<$t>,] $($r)*);
+    };
+    ($cb:tt [$($acc:tt)*] $(#[$m:meta])* $v:vis $f:ident ?false: bool, $($r:tt)*) => {
+        __wire_fields!($cb [$($acc)* $(#[$m])* #[serde(default, skip_serializing_if = "std::ops::Not::not")] $v $f: bool,] $($r)*);
+    };
+    ($cb:tt [$($acc:tt)*] $(#[$m:meta])* $v:vis $f:ident ~: $t:ty, $($r:tt)*) => {
+        __wire_fields!($cb [$($acc)* $(#[$m])* #[serde(default)] $v $f: $t,] $($r)*);
+    };
+    ($cb:tt [$($acc:tt)*] $(#[$m:meta])* $v:vis $f:ident : $t:ty, $($r:tt)*) => {
+        __wire_fields!($cb [$($acc)* $(#[$m])* $v $f: $t,] $($r)*);
+    };
+}
+
+macro_rules! wire_struct {
+    ($($(#[$m:meta])* $v:vis struct $n:ident { $($fields:tt)* })*) => {
+        $(__wire_fields!([struct $(#[$m])* $v $n] [] $($fields)*);)*
+    };
+}
+
+macro_rules! __wire_enum_variants {
+    (@enum [$(#[$m:meta])* $v:vis enum $n:ident ($tag:literal)] @done [$($done:tt)*] @rest []) => {
+        #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+        #[serde(tag = $tag, rename_all = "snake_case", rename_all_fields = "camelCase")]
+        $(#[$m])*
+        $v enum $n { $($done)* }
+    };
+    (@enum $eh:tt @done $done:tt @rest [$(#[$vm:meta])* $vn:ident { $($fields:tt)* }, $($rest:tt)*]) => {
+        __wire_fields!([variant $eh $done $(#[$vm])* $vn [$($rest)*]] [] $($fields)*);
+    };
+}
+
+macro_rules! wire_enum {
+    ($(#[$m:meta])* $v:vis enum $n:ident (tag = $tag:literal) { $($variants:tt)* }) => {
+        __wire_enum_variants! { @enum [$(#[$m])* $v enum $n ($tag)] @done [] @rest [$($variants)*] }
     };
 }
 
@@ -22,7 +79,6 @@ pub mod bootstrap;
 pub mod bootstrap_prompts;
 pub mod channel_read_context;
 pub mod config;
-mod connection_error;
 pub mod daemon_auth;
 pub mod daemon_control;
 pub mod daemon_log;

@@ -7,16 +7,14 @@
 
 use std::fmt::Write as _;
 
+use crate::page::{read_body_for, resolve_space};
+use crate::{HubApi, append_query, enc, insert_opt_str};
 use colored::Colorize;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 use xmatrix_cli_args::{BlockCommand, BlockListOrder, BlockRole};
 use xmatrix_cli_core::error::{self, CliError};
-use xmatrix_cli_core::http;
-use xmatrix_cli_core::protocol::with_route;
-
-use crate::page::{enc, read_body_for, resolve_space};
 
 const BODY_PREVIEW_MAX_CHARS: usize = 120;
 
@@ -160,23 +158,19 @@ fn list_blocks_route(
     limit: Option<u32>,
 ) -> String {
     let base = container_blocks_route(space, container);
-    let mut query = Vec::new();
-    let path = match search {
-        Some(q) => {
-            query.push(format!("q={}", enc(q)));
-            format!("{base}/search")
-        }
-        None => {
-            if let Some(order) = order {
-                query.push(format!("order={}", order.as_str()));
-            }
-            base
-        }
+    let limit_str = limit.map(|n| n.to_string());
+    let (path, order_val) = match search {
+        Some(_) => (format!("{base}/search"), None),
+        None => (base, order.map(BlockListOrder::as_str)),
     };
-    if let Some(limit) = limit {
-        query.push(format!("limit={limit}"));
-    }
-    append_query(path, query)
+    append_query(
+        path,
+        &[
+            ("q", search),
+            ("order", order_val),
+            ("limit", limit_str.as_deref()),
+        ],
+    )
 }
 
 fn single_block_route(space: &str, container: &str, block: &str) -> String {
@@ -187,66 +181,36 @@ fn single_block_route(space: &str, container: &str, block: &str) -> String {
     )
 }
 
-fn place_block_route(space: &str, container: &str) -> String {
-    format!("{}/place", container_blocks_route(space, container))
-}
-
-fn move_block_route(space: &str, container: &str, block: &str) -> String {
-    format!("{}/move", single_block_route(space, container, block))
-}
-
-fn transfer_home_route(space: &str, block: &str) -> String {
-    format!(
-        "/api/spaces/{}/blocks/{}/transfer-home",
-        enc(space),
-        enc(block)
-    )
-}
-
 fn block_events_route(
     space: &str,
     container: &str,
     block: Option<&str>,
     limit: Option<u32>,
 ) -> String {
-    let path = format!(
-        "/api/spaces/{}/containers/{}/block-events",
-        enc(space),
-        enc(container)
-    );
-    let mut query = Vec::new();
-    if let Some(block) = block.filter(|value| !value.trim().is_empty()) {
-        query.push(format!("blockId={}", enc(block.trim())));
-    }
-    if let Some(limit) = limit {
-        query.push(format!("limit={limit}"));
-    }
-    append_query(path, query)
+    let limit_str = limit.map(|n| n.to_string());
+    append_query(
+        format!(
+            "/api/spaces/{}/containers/{}/block-events",
+            enc(space),
+            enc(container)
+        ),
+        &[
+            ("blockId", block.map(str::trim).filter(|v| !v.is_empty())),
+            ("limit", limit_str.as_deref()),
+        ],
+    )
 }
 
-fn append_query(path: String, query: Vec<String>) -> String {
-    if query.is_empty() {
-        path
-    } else {
-        format!("{path}?{}", query.join("&"))
-    }
-}
-
-fn insert_anchor_fields(
-    body: &mut Map<String, Value>,
+fn anchor_map(
     role: Option<BlockRole>,
     after: Option<&str>,
     under: Option<&str>,
-) {
-    if let Some(role) = role {
-        body.insert("role".into(), json!(role.as_str()));
-    }
-    if let Some(after) = after {
-        body.insert("afterBlockId".into(), json!(after));
-    }
-    if let Some(under) = under {
-        body.insert("underBlockId".into(), json!(under));
-    }
+) -> Map<String, Value> {
+    let mut body = Map::new();
+    insert_opt_str(&mut body, "role", role.map(|r| r.as_str().to_string()));
+    insert_opt_str(&mut body, "afterBlockId", after.map(str::to_string));
+    insert_opt_str(&mut body, "underBlockId", under.map(str::to_string));
+    body
 }
 
 fn place_payload(
@@ -256,27 +220,9 @@ fn place_payload(
     under: Option<&str>,
     heading_slug: Option<&str>,
 ) -> Value {
-    let mut body = Map::new();
+    let mut body = anchor_map(role, after, under);
     body.insert("blockId".into(), json!(block));
-    insert_anchor_fields(&mut body, role, after, under);
-    if let Some(slug) = heading_slug {
-        body.insert("headingSlug".into(), json!(slug));
-    }
-    Value::Object(body)
-}
-
-fn move_payload(after: Option<&str>, under: Option<&str>, role: Option<BlockRole>) -> Value {
-    let mut body = Map::new();
-    insert_anchor_fields(&mut body, role, after, under);
-    Value::Object(body)
-}
-
-fn edit_payload(body_text: &str, expected_version: Option<u64>) -> Value {
-    let mut body = Map::new();
-    body.insert("body".into(), json!(body_text));
-    if let Some(version) = expected_version {
-        body.insert("expectedVersion".into(), json!(version));
-    }
+    insert_opt_str(&mut body, "headingSlug", heading_slug.map(str::to_string));
     Value::Object(body)
 }
 
@@ -288,7 +234,7 @@ fn transfer_home_payload(
     after: Option<&str>,
     under: Option<&str>,
 ) -> Value {
-    let mut body = Map::new();
+    let mut body = anchor_map(role, after, under);
     body.insert("targetContainerId".into(), json!(target_container));
     if confirm_exposure_widening {
         body.insert("confirmExposureWidening".into(), json!(true));
@@ -296,7 +242,6 @@ fn transfer_home_payload(
     if remove_from_old_home {
         body.insert("keepInOldHome".into(), json!(false));
     }
-    insert_anchor_fields(&mut body, role, after, under);
     Value::Object(body)
 }
 
@@ -375,40 +320,42 @@ fn render_block_list(container_fallback: &str, response: &ListBlocksResponse) ->
 }
 
 fn render_block_read(block: &PlacedBlockView) -> String {
-    let mut out = String::from("---\n");
-    let _ = writeln!(out, "blockId: {}", block.block_id);
-    let _ = writeln!(
-        out,
-        "container: {}:{}",
-        block.container_kind, block.container_id
-    );
-    let _ = writeln!(
-        out,
-        "home: {}:{}",
-        block.home_container_kind, block.home_container_id
-    );
-    let _ = writeln!(out, "isExternalPlacement: {}", block.is_external_placement);
-    let _ = writeln!(out, "blockKind: {}", block.block_kind);
-    let _ = writeln!(out, "role: {}", block.role);
-    let _ = writeln!(out, "entityVersion: {}", block.entity_version);
-    let _ = writeln!(out, "position: {}", block.position);
-    let _ = writeln!(out, "localSequence: {}", block.local_sequence);
-    if let Some(parent) = block.parent_block_id.as_deref().filter(|s| !s.is_empty()) {
-        let _ = writeln!(out, "parentBlockId: {parent}");
-    }
-    if let Some(slug) = block.heading_slug.as_deref().filter(|s| !s.is_empty()) {
-        let _ = writeln!(out, "headingSlug: {slug}");
-    }
-    let _ = writeln!(out, "author: {}:{}", block.author_kind, block.author_id);
-    let _ = writeln!(out, "canEditContent: {}", block.can_edit_content);
-    let _ = writeln!(out, "canMoveOrUnplace: {}", block.can_move_or_unplace);
-    let _ = writeln!(out, "updatedAt: {}", block.updated_at);
-    out.push_str("---\n");
-    out.push_str(&block.body);
-    if !block.body.ends_with('\n') {
-        out.push('\n');
-    }
-    out
+    let parent_line = block
+        .parent_block_id
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .map(|p| format!("parentBlockId: {p}\n"))
+        .unwrap_or_default();
+    let slug_line = block
+        .heading_slug
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("headingSlug: {s}\n"))
+        .unwrap_or_default();
+    let trail = if block.body.ends_with('\n') { "" } else { "\n" };
+    format!(
+        "---\nblockId: {}\ncontainer: {}:{}\nhome: {}:{}\nisExternalPlacement: {}\n\
+         blockKind: {}\nrole: {}\nentityVersion: {}\nposition: {}\nlocalSequence: {}\n\
+         {parent_line}{slug_line}author: {}:{}\ncanEditContent: {}\ncanMoveOrUnplace: {}\n\
+         updatedAt: {}\n---\n{}{trail}",
+        block.block_id,
+        block.container_kind,
+        block.container_id,
+        block.home_container_kind,
+        block.home_container_id,
+        block.is_external_placement,
+        block.block_kind,
+        block.role,
+        block.entity_version,
+        block.position,
+        block.local_sequence,
+        block.author_kind,
+        block.author_id,
+        block.can_edit_content,
+        block.can_move_or_unplace,
+        block.updated_at,
+        block.body,
+    )
 }
 
 fn render_placement_mutation(verb: &str, response: &PlacementMutationResponse) -> String {
@@ -434,27 +381,21 @@ fn render_placement_mutation(verb: &str, response: &PlacementMutationResponse) -
 }
 
 fn render_edit_result(response: &EditBlockResponse) -> String {
-    if response.kind == "suggestion" {
-        return format!(
-            "{} Proposed suggestion for block {} (home={}:{}, v{}, r{})\n",
-            "✓".green().bold(),
-            response.block_id,
-            response.home_container_kind,
-            response.home_container_id,
-            response.entity_version,
-            response.revision
-        );
-    }
-    let fanout = if response.non_home_targets.is_empty() {
-        String::new()
+    let (prefix, fanout) = if response.kind == "suggestion" {
+        ("Proposed suggestion for block", String::new())
+    } else if response.non_home_targets.is_empty() {
+        ("Edited block", String::new())
     } else {
-        format!(
-            ", fanned out to {} non-home container(s)",
-            response.non_home_targets.len()
+        (
+            "Edited block",
+            format!(
+                ", fanned out to {} non-home container(s)",
+                response.non_home_targets.len()
+            ),
         )
     };
     format!(
-        "{} Edited block {} (home={}:{}, v{}, r{}{fanout})\n",
+        "{} {prefix} {} (home={}:{}, v{}, r{}{fanout})\n",
         "✓".green().bold(),
         response.block_id,
         response.home_container_kind,
@@ -539,40 +480,25 @@ fn render_block_events(events: &[ContainerBlockEvent]) -> String {
     out
 }
 
-fn emit_response<T: DeserializeOwned>(
+fn render_as<T: DeserializeOwned>(
     raw: Value,
-    json_output: bool,
     render: impl FnOnce(&T) -> String,
-) -> error::Result<()> {
-    if json_output {
-        println!("{}", serde_json::to_string_pretty(&raw)?);
-    } else {
-        let parsed: T = serde_json::from_value(raw)?;
-        print!("{}", render(&parsed));
-    }
-    Ok(())
+) -> error::Result<String> {
+    Ok(render(&serde_json::from_value::<T>(raw)?))
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn request_and_emit<T: DeserializeOwned>(
-    hub_url: &str,
-    token: &str,
-    space: Option<String>,
-    method: &str,
-    route_for_space: impl FnOnce(&str) -> String,
-    body: Option<Value>,
-    json_output: bool,
-    render: impl FnOnce(&T) -> String,
-) -> error::Result<()> {
-    let space = resolve_space(hub_url, token, space).await?;
-    let route = route_for_space(&space);
-    let raw: Value =
-        http::request_json(&with_route(hub_url, &route), method, Some(token), body).await?;
-    emit_response::<T>(raw, json_output, render)
-}
+type RouteFn = Box<dyn FnOnce(&str) -> String + Send>;
+type RenderFn = Box<dyn FnOnce(Value) -> error::Result<String> + Send>;
 
 pub async fn cmd_block(hub_url: &str, token: &str, command: BlockCommand) -> error::Result<()> {
-    match command {
+    let (space, json_output, method, route, body, render): (
+        Option<String>,
+        bool,
+        &'static str,
+        RouteFn,
+        Option<Value>,
+        RenderFn,
+    ) = match command {
         BlockCommand::List {
             container,
             space,
@@ -581,9 +507,9 @@ pub async fn cmd_block(hub_url: &str, token: &str, command: BlockCommand) -> err
             limit,
             json,
         } => {
-            let trimmed_search = match search.as_deref() {
+            let trimmed_search = match search {
                 Some(raw) => {
-                    let trimmed = raw.trim();
+                    let trimmed = raw.trim().to_string();
                     if trimmed.is_empty() {
                         return Err(CliError::Launch(
                             "block list --search needs words to find".into(),
@@ -593,36 +519,33 @@ pub async fn cmd_block(hub_url: &str, token: &str, command: BlockCommand) -> err
                 }
                 None => None,
             };
-            request_and_emit::<ListBlocksResponse>(
-                hub_url,
-                token,
+            let c_render = container.clone();
+            (
                 space,
-                "GET",
-                |sp| list_blocks_route(sp, &container, order, trimmed_search, limit),
-                None,
                 json,
-                |resp| render_block_list(&container, resp),
+                "GET",
+                Box::new(move |sp| {
+                    list_blocks_route(sp, &container, order, trimmed_search.as_deref(), limit)
+                }),
+                None,
+                Box::new(move |v| {
+                    render_as::<ListBlocksResponse>(v, |r| render_block_list(&c_render, r))
+                }),
             )
-            .await
         }
         BlockCommand::Read {
             container,
             block,
             space,
             json,
-        } => {
-            request_and_emit::<ReadBlockResponse>(
-                hub_url,
-                token,
-                space,
-                "GET",
-                |sp| single_block_route(sp, &container, &block),
-                None,
-                json,
-                |resp| render_block_read(&resp.block),
-            )
-            .await
-        }
+        } => (
+            space,
+            json,
+            "GET",
+            Box::new(move |sp| single_block_route(sp, &container, &block)),
+            None,
+            Box::new(|v| render_as::<ReadBlockResponse>(v, |r| render_block_read(&r.block))),
+        ),
         BlockCommand::Place {
             container,
             block,
@@ -632,26 +555,24 @@ pub async fn cmd_block(hub_url: &str, token: &str, command: BlockCommand) -> err
             under,
             heading_slug,
             json,
-        } => {
-            let payload = place_payload(
+        } => (
+            space,
+            json,
+            "POST",
+            Box::new(move |sp| format!("{}/place", container_blocks_route(sp, &container))),
+            Some(place_payload(
                 &block,
                 role,
                 after.as_deref(),
                 under.as_deref(),
                 heading_slug.as_deref(),
-            );
-            request_and_emit::<PlacementMutationResponse>(
-                hub_url,
-                token,
-                space,
-                "POST",
-                |sp| place_block_route(sp, &container),
-                Some(payload),
-                json,
-                |resp| render_placement_mutation("Placed", resp),
-            )
-            .await
-        }
+            )),
+            Box::new(|v| {
+                render_as::<PlacementMutationResponse>(v, |r| {
+                    render_placement_mutation("Placed", r)
+                })
+            }),
+        ),
         BlockCommand::Move {
             container,
             block,
@@ -660,38 +581,37 @@ pub async fn cmd_block(hub_url: &str, token: &str, command: BlockCommand) -> err
             under,
             role,
             json,
-        } => {
-            let payload = move_payload(after.as_deref(), under.as_deref(), role);
-            request_and_emit::<PlacementMutationResponse>(
-                hub_url,
-                token,
-                space,
-                "POST",
-                |sp| move_block_route(sp, &container, &block),
-                Some(payload),
-                json,
-                |resp| render_placement_mutation("Moved", resp),
-            )
-            .await
-        }
+        } => (
+            space,
+            json,
+            "POST",
+            Box::new(move |sp| format!("{}/move", single_block_route(sp, &container, &block))),
+            Some(Value::Object(anchor_map(
+                role,
+                after.as_deref(),
+                under.as_deref(),
+            ))),
+            Box::new(|v| {
+                render_as::<PlacementMutationResponse>(v, |r| render_placement_mutation("Moved", r))
+            }),
+        ),
         BlockCommand::Unplace {
             container,
             block,
             space,
             json,
-        } => {
-            request_and_emit::<PlacementMutationResponse>(
-                hub_url,
-                token,
-                space,
-                "DELETE",
-                |sp| single_block_route(sp, &container, &block),
-                None,
-                json,
-                |resp| render_placement_mutation("Unplaced", resp),
-            )
-            .await
-        }
+        } => (
+            space,
+            json,
+            "DELETE",
+            Box::new(move |sp| single_block_route(sp, &container, &block)),
+            None,
+            Box::new(|v| {
+                render_as::<PlacementMutationResponse>(v, |r| {
+                    render_placement_mutation("Unplaced", r)
+                })
+            }),
+        ),
         BlockCommand::Edit {
             container,
             block,
@@ -703,18 +623,18 @@ pub async fn cmd_block(hub_url: &str, token: &str, command: BlockCommand) -> err
             json,
         } => {
             let body_text = read_body_for("block body", body, file, stdin)?;
-            let payload = edit_payload(&body_text, expected_version);
-            request_and_emit::<EditBlockResponse>(
-                hub_url,
-                token,
+            let mut payload = Map::from_iter([("body".into(), json!(body_text))]);
+            if let Some(v) = expected_version {
+                payload.insert("expectedVersion".into(), json!(v));
+            }
+            (
                 space,
-                "PATCH",
-                |sp| single_block_route(sp, &container, &block),
-                Some(payload),
                 json,
-                render_edit_result,
+                "PATCH",
+                Box::new(move |sp| single_block_route(sp, &container, &block)),
+                Some(Value::Object(payload)),
+                Box::new(|v| render_as::<EditBlockResponse>(v, render_edit_result)),
             )
-            .await
         }
         BlockCommand::TransferHome {
             block,
@@ -735,17 +655,20 @@ pub async fn cmd_block(hub_url: &str, token: &str, command: BlockCommand) -> err
                 after.as_deref(),
                 under.as_deref(),
             );
-            request_and_emit::<TransferHomeResponse>(
-                hub_url,
-                token,
+            (
                 space,
-                "POST",
-                |sp| transfer_home_route(sp, &block),
-                Some(payload),
                 json,
-                render_transfer_home_result,
+                "POST",
+                Box::new(move |sp| {
+                    format!(
+                        "/api/spaces/{}/blocks/{}/transfer-home",
+                        enc(sp),
+                        enc(&block)
+                    )
+                }),
+                Some(payload),
+                Box::new(|v| render_as::<TransferHomeResponse>(v, render_transfer_home_result)),
             )
-            .await
         }
         BlockCommand::Events {
             container,
@@ -753,20 +676,25 @@ pub async fn cmd_block(hub_url: &str, token: &str, command: BlockCommand) -> err
             space,
             limit,
             json,
-        } => {
-            request_and_emit::<ListEventsResponse>(
-                hub_url,
-                token,
-                space,
-                "GET",
-                |sp| block_events_route(sp, &container, block.as_deref(), limit),
-                None,
-                json,
-                |resp| render_block_events(&resp.events),
-            )
-            .await
-        }
+        } => (
+            space,
+            json,
+            "GET",
+            Box::new(move |sp| block_events_route(sp, &container, block.as_deref(), limit)),
+            None,
+            Box::new(|v| render_as::<ListEventsResponse>(v, |r| render_block_events(&r.events))),
+        ),
+    };
+    let space = resolve_space(hub_url, token, space).await?;
+    let raw: Value = HubApi::new(hub_url, token)
+        .request(method, &route(&space), body)
+        .await?;
+    if json_output {
+        println!("{}", serde_json::to_string_pretty(&raw)?);
+    } else {
+        print!("{}", render(raw)?);
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -898,7 +826,7 @@ mod block_tests {
 
         let _ = rustls::crypto::ring::default_provider().install_default();
         let sid = "11111111-1111-1111-1111-111111111111";
-        let sp = Some(sid.to_string());
+        let sp = || Some(sid.to_string());
         let (a, b, blk) = ("page-a", "page-b", "blk-1");
         let list_reply = json!({"containerId": a, "containerKind": "page", "blocks": [sample_block_json(false)]});
         let ok = json!({"ok": true});
@@ -909,7 +837,7 @@ mod block_tests {
             (
                 B::List {
                     container: a.into(),
-                    space: sp.clone(),
+                    space: sp(),
                     order: Some(BlockListOrder::Position),
                     search: None,
                     limit: Some(10),
@@ -922,7 +850,7 @@ mod block_tests {
                 B::Read {
                     container: a.into(),
                     block: blk.into(),
-                    space: sp.clone(),
+                    space: sp(),
                     json: true,
                 },
                 "GET containers/page-a/blocks/blk-1",
@@ -932,7 +860,7 @@ mod block_tests {
                 B::Place {
                     container: b.into(),
                     block: blk.into(),
-                    space: sp.clone(),
+                    space: sp(),
                     role: Some(BlockRole::Body),
                     after: Some("blk-0".into()),
                     under: None,
@@ -946,7 +874,7 @@ mod block_tests {
                 B::Move {
                     container: b.into(),
                     block: blk.into(),
-                    space: sp.clone(),
+                    space: sp(),
                     after: None,
                     under: Some("blk-root".into()),
                     role: Some(BlockRole::Pinned),
@@ -959,7 +887,7 @@ mod block_tests {
                 B::Edit {
                     container: b.into(),
                     block: blk.into(),
-                    space: sp.clone(),
+                    space: sp(),
                     body: Some("updated body".into()),
                     file: None,
                     stdin: false,
@@ -973,7 +901,7 @@ mod block_tests {
                 B::Unplace {
                     container: b.into(),
                     block: blk.into(),
-                    space: sp.clone(),
+                    space: sp(),
                     json: true,
                 },
                 "DELETE containers/page-b/blocks/blk-1",
@@ -983,7 +911,7 @@ mod block_tests {
                 B::TransferHome {
                     block: blk.into(),
                     target_container: b.into(),
-                    space: sp.clone(),
+                    space: sp(),
                     confirm_exposure_widening: false,
                     remove_from_old_home: true,
                     role: None,
@@ -998,7 +926,7 @@ mod block_tests {
                 B::Events {
                     container: b.into(),
                     block: Some(blk.into()),
-                    space: sp,
+                    space: sp(),
                     limit: Some(5),
                     json: true,
                 },

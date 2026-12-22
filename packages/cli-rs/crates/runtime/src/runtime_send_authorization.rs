@@ -91,7 +91,10 @@ pub(super) async fn authorize_send(
         execution_key,
         append_url: with_route(
             hub_url,
-            &format!("/api/channels/{}/document/append", urlencoding::encode(channel_id)),
+            &format!(
+                "/api/channels/{}/document/append",
+                urlencoding::encode(channel_id)
+            ),
         ),
         auth_url: broker
             .auth_broker_url

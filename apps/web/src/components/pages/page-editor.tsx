@@ -1,5 +1,6 @@
 "use client";
 
+import { EDITABLE_LINK_CLASS, activatesDocumentLink, reserveLinkPress } from "../document/document-link";
 import { startTransition, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
 import { ErrorSlip } from "@/components/ui/error-notice";
 import { selectionToolbarCapabilities } from "@xmatrix/core-mbt";
@@ -1234,6 +1235,7 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
           return false;
         },
         ...imeGuard.domEvents,
+        mousedown: reserveLinkPress,
         focus: (focused) => { recommitFocusedSelection(focused.dom); showToolbar(readToolbar(focused, imeGuard.isBusy(focused), linkDraftRef.current !== null)); return false; },
         blur: (blurred, event) => {
           const nextFocus = event.relatedTarget as Node | null;
@@ -1269,7 +1271,6 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
           const anchor = (event.target as HTMLElement | null)?.closest<HTMLAnchorElement>("a[href]");
           if (!anchor) return false;
           event.preventDefault();
-          // A drag across a link selects its words; only a click or tap opens it.
           if (event.button !== 0 || !current.dom.ownerDocument.getSelection()?.isCollapsed) return true;
           const pageFile = resolvePageFileDownloadHref(anchor.getAttribute("href") ?? "", media.current.url, anchor.textContent);
           if (pageFile) {
@@ -1283,6 +1284,7 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
             downloadLink.remove();
             return true;
           }
+          if (current.editable && !activatesDocumentLink(event)) return true;
           if (!["http:", "https:", "mailto:", "tel:"].includes(anchor.protocol)) return true;
           if (onOpenInternalLinkRef.current?.(anchor.href)) return true;
           window.open(anchor.href, "_blank", "noopener,noreferrer");
@@ -1735,7 +1737,7 @@ export function PageEditor({ session, canEdit, visible = true, pendingCaret = nu
           onDismiss={() => setMediaFailure(null)}
         />
       )}
-      <div ref={host} className={canEdit ? "min-h-[50vh] [@media(hover:hover)]:cursor-text" : "min-h-[50vh]"} />
+      <div ref={host} className={canEdit ? `min-h-[50vh] [@media(hover:hover)]:cursor-text ${EDITABLE_LINK_CLASS}` : "min-h-[50vh]"} />
       <LocalHumanEditorCursor
         view={drawn?.view ?? null}
         containerRef={frame}

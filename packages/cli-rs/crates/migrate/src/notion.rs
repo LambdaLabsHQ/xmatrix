@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::fs::{self, File};
+use std::fs;
 use std::io::{Cursor, Read};
 use std::path::Path;
 
@@ -44,7 +44,7 @@ pub struct LoadedNotionExport {
     pub warnings: Vec<String>,
 }
 
-fn normalize_posix(raw: &str) -> String {
+pub(crate) fn normalize_posix(raw: &str) -> String {
     let replaced = raw.replace('\\', "/");
     let mut stack: Vec<&str> = Vec::new();
     for part in replaced.split('/') {
@@ -119,166 +119,130 @@ pub fn strip_notion_id_suffix(segment: &str) -> (String, Option<String>) {
     (title.to_string(), None)
 }
 
-fn extract_zip_bytes(
-    bytes: &[u8],
-    depth: usize,
-    total_files: &mut usize,
-    total_bytes: &mut usize,
-    raw_entries: &mut HashMap<String, (String, Vec<u8>)>,
-    warnings: &mut Vec<String>,
-) -> Result<()> {
-    let cursor = Cursor::new(bytes);
-    let mut archive = zip::ZipArchive::new(cursor)
-        .map_err(|err| CliError::Launch(format!("Failed to read Notion export zip: {err}")))?;
+fn is_ignored_export_path(path: &str) -> bool {
+    path.is_empty()
+        || path
+            .split('/')
+            .any(|seg| seg == "__MACOSX" || seg == ".DS_Store")
+}
 
-    let mut extracted: Vec<(String, Vec<u8>)> = Vec::new();
-    for idx in 0..archive.len() {
-        let mut file = archive
-            .by_index(idx)
-            .map_err(|err| CliError::Launch(format!("Failed to read zip entry: {err}")))?;
-        if file.is_dir() {
-            continue;
-        }
-        let path = normalize_posix(file.name());
-        if path.is_empty()
-            || path
-                .split('/')
-                .any(|seg| seg == "__MACOSX" || seg == ".DS_Store")
-        {
-            continue;
-        }
-        let mut buf = Vec::new();
-        file.read_to_end(&mut buf)
-            .map_err(|err| CliError::Launch(format!("Failed to extract {path}: {err}")))?;
-        extracted.push((path, buf));
-    }
-
-    // Strip a single Export-.../ or ExportBlock-.../ wrapper dir so multi-part zips merge cleanly.
-    if !extracted.is_empty() {
-        let tops: HashSet<&str> = extracted
+/// If every entry lives inside a single common top-level directory matching
+/// `should_strip`, strips that prefix and returns the stripped directory name.
+fn strip_sole_wrapper_dir(
+    items: &mut [(String, Vec<u8>)],
+    should_strip: impl FnOnce(&str) -> bool,
+) -> Option<String> {
+    let sole = items.first()?.0.split('/').next()?.to_string();
+    if !should_strip(&sole)
+        || !items
             .iter()
-            .filter_map(|(p, _)| p.split('/').next())
-            .collect();
-        if tops.len() == 1 {
-            let sole = *tops.iter().next().unwrap();
-            if is_export_wrapper_dir(sole) && extracted.iter().all(|(p, _)| p.contains('/')) {
-                let prefix_len = sole.len() + 1;
-                extracted = extracted
-                    .into_iter()
-                    .map(|(p, b)| (p[prefix_len..].to_string(), b))
-                    .collect();
-            }
-        }
+            .all(|(p, _)| p.starts_with(&sole) && p.as_bytes().get(sole.len()) == Some(&b'/'))
+    {
+        return None;
     }
+    let prefix_len = sole.len() + 1;
+    for (p, _) in items.iter_mut() {
+        *p = p[prefix_len..].to_string();
+    }
+    Some(sole)
+}
 
-    for (path, buf) in extracted {
+#[derive(Default)]
+struct ExportAccumulator {
+    raw_entries: HashMap<String, (String, Vec<u8>)>,
+    warnings: Vec<String>,
+    total_files: usize,
+    total_bytes: usize,
+}
+
+impl ExportAccumulator {
+    fn push_entry(&mut self, path: String, buf: Vec<u8>, depth: usize) -> Result<()> {
         if path.to_ascii_lowercase().ends_with(".zip") && depth < MAX_NESTED_ZIP_DEPTH {
-            if extract_zip_bytes(
-                &buf,
-                depth + 1,
-                total_files,
-                total_bytes,
-                raw_entries,
-                warnings,
-            )
-            .is_ok()
-            {
-                continue;
+            if self.extract_zip_bytes(&buf, depth + 1).is_ok() {
+                return Ok(());
             }
-            warnings.push(format!(
+            self.warnings.push(format!(
                 "Kept \"{path}\" as binary attachment (not a nested Notion export zip)"
             ));
         }
-        *total_files += 1;
-        *total_bytes += buf.len();
-        if *total_files > MAX_EXPORT_ENTRIES {
+        self.total_files += 1;
+        self.total_bytes += buf.len();
+        if self.total_files > MAX_EXPORT_ENTRIES {
             return Err(CliError::Launch(format!(
                 "Notion export exceeds {MAX_EXPORT_ENTRIES} file safety limit"
             )));
         }
-        if *total_bytes > MAX_TOTAL_BYTES {
+        if self.total_bytes > MAX_TOTAL_BYTES {
             return Err(CliError::Launch(
                 "Notion export exceeds 512 MiB unpacked safety limit".into(),
             ));
         }
-        raw_entries.insert(path.to_ascii_lowercase(), (path, buf));
+        self.raw_entries
+            .insert(path.to_ascii_lowercase(), (path, buf));
+        Ok(())
     }
-    Ok(())
-}
 
-fn read_dir_entries(
-    root: &Path,
-    dir: &Path,
-    total_files: &mut usize,
-    total_bytes: &mut usize,
-    raw_entries: &mut HashMap<String, (String, Vec<u8>)>,
-    warnings: &mut Vec<String>,
-) -> Result<()> {
-    for entry in fs::read_dir(dir)
-        .map_err(|err| CliError::Launch(format!("Failed to read {}: {err}", dir.display())))?
-    {
-        let entry = entry.map_err(|err| CliError::Launch(err.to_string()))?;
-        let path = entry.path();
-        if path.is_dir() {
-            read_dir_entries(root, &path, total_files, total_bytes, raw_entries, warnings)?;
-            continue;
+    fn extract_zip_bytes(&mut self, bytes: &[u8], depth: usize) -> Result<()> {
+        let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
+            .map_err(|err| CliError::Launch(format!("Failed to read Notion export zip: {err}")))?;
+        let mut extracted = Vec::new();
+        for idx in 0..archive.len() {
+            let mut file = archive
+                .by_index(idx)
+                .map_err(|err| CliError::Launch(format!("Failed to read zip entry: {err}")))?;
+            if file.is_dir() {
+                continue;
+            }
+            let path = normalize_posix(file.name());
+            if is_ignored_export_path(&path) {
+                continue;
+            }
+            let mut buf = Vec::new();
+            file.read_to_end(&mut buf)
+                .map_err(|err| CliError::Launch(format!("Failed to extract {path}: {err}")))?;
+            extracted.push((path, buf));
         }
-        let rel = path
-            .strip_prefix(root)
-            .unwrap_or(&path)
-            .to_string_lossy()
-            .to_string();
-        let norm = normalize_posix(&rel);
-        if norm.is_empty()
-            || norm
-                .split('/')
-                .any(|seg| seg == "__MACOSX" || seg == ".DS_Store")
-        {
-            continue;
+        // Strip a single Export-.../ or ExportBlock-.../ wrapper dir so multi-part zips merge cleanly.
+        strip_sole_wrapper_dir(&mut extracted, is_export_wrapper_dir);
+        for (path, buf) in extracted {
+            self.push_entry(path, buf, depth)?;
         }
-        let buf = fs::read(&path)
-            .map_err(|err| CliError::Launch(format!("Failed to read {}: {err}", path.display())))?;
-        if norm.to_ascii_lowercase().ends_with(".zip")
-            && extract_zip_bytes(&buf, 1, total_files, total_bytes, raw_entries, warnings).is_ok()
-        {
-            continue;
-        }
-        *total_files += 1;
-        *total_bytes += buf.len();
-        raw_entries.insert(norm.to_ascii_lowercase(), (norm, buf));
+        Ok(())
     }
-    Ok(())
+
+    fn read_dir_entries(&mut self, root: &Path, dir: &Path) -> Result<()> {
+        for entry in fs::read_dir(dir)
+            .map_err(|err| CliError::Launch(format!("Failed to read {}: {err}", dir.display())))?
+        {
+            let path = entry
+                .map_err(|err| CliError::Launch(err.to_string()))?
+                .path();
+            if path.is_dir() {
+                self.read_dir_entries(root, &path)?;
+                continue;
+            }
+            let norm = normalize_posix(&path.strip_prefix(root).unwrap_or(&path).to_string_lossy());
+            if is_ignored_export_path(&norm) {
+                continue;
+            }
+            let buf = fs::read(&path).map_err(|err| {
+                CliError::Launch(format!("Failed to read {}: {err}", path.display()))
+            })?;
+            self.push_entry(norm, buf, 0)?;
+        }
+        Ok(())
+    }
 }
 
 pub fn load_notion_export(export_path: &Path) -> Result<LoadedNotionExport> {
-    let mut raw_entries: HashMap<String, (String, Vec<u8>)> = HashMap::new();
-    let mut warnings = Vec::new();
-    let mut total_files = 0usize;
-    let mut total_bytes = 0usize;
-
+    let mut acc = ExportAccumulator::default();
     if export_path.is_dir() {
-        read_dir_entries(
-            export_path,
-            export_path,
-            &mut total_files,
-            &mut total_bytes,
-            &mut raw_entries,
-            &mut warnings,
-        )?;
+        acc.read_dir_entries(export_path, export_path)?;
     } else if export_path.is_file() {
-        let mut bytes = Vec::new();
-        File::open(export_path)
-            .map_err(|err| CliError::Launch(format!("Failed to open {}: {err}", export_path.display())))?
-            .read_to_end(&mut bytes)
-            .map_err(|err| CliError::Launch(format!("Failed to read {}: {err}", export_path.display())))?;
-        extract_zip_bytes(
-            &bytes,
-            0,
-            &mut total_files,
-            &mut total_bytes,
-            &mut raw_entries,
-            &mut warnings,
-        )?;
+        let bytes = fs::read(export_path).map_err(|err| {
+            CliError::Launch(format!("Failed to read {}: {err}", export_path.display()))
+        })?;
+        acc.extract_zip_bytes(&bytes, 0)?;
     } else {
         return Err(CliError::Launch(format!(
             "Notion export path must be a .zip file or directory: {}",
@@ -293,28 +257,14 @@ pub fn load_notion_export(export_path: &Path) -> Result<LoadedNotionExport> {
         .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("untitled"))
         .unwrap_or_else(|| "Notion Workspace".to_string());
 
-    let mut items: Vec<(String, Vec<u8>)> = raw_entries.into_values().collect();
-    // Strip a single common top-level wrapper folder if every file sits inside it.
-    if !items.is_empty() {
-        let tops: HashSet<&str> = items
-            .iter()
-            .filter_map(|(p, _)| p.split('/').next())
-            .collect();
-        if tops.len() == 1 {
-            let sole = tops.into_iter().next().unwrap().to_string();
-            if items.iter().all(|(p, _)| p.contains('/')) {
-                let candidate = strip_notion_id_suffix(&sole).0;
-                if !candidate.is_empty() && !is_export_wrapper_dir(&sole) {
-                    default_ws = candidate;
-                }
-                let prefix_len = sole.len() + 1;
-                items = items
-                    .into_iter()
-                    .map(|(p, b)| (p[prefix_len..].to_string(), b))
-                    .collect();
-            }
+    let mut items: Vec<(String, Vec<u8>)> = acc.raw_entries.into_values().collect();
+    if let Some(sole) = strip_sole_wrapper_dir(&mut items, |_| true) {
+        let candidate = strip_notion_id_suffix(&sole).0;
+        if !candidate.is_empty() && !is_export_wrapper_dir(&sole) {
+            default_ws = candidate;
         }
     }
+    let warnings = acc.warnings;
 
     let mut md_entries: Vec<(String, String)> = Vec::new();
     let mut csv_entries: Vec<(String, String)> = Vec::new();
@@ -347,50 +297,54 @@ pub fn load_notion_export(export_path: &Path) -> Result<LoadedNotionExport> {
         } else {
             lower.clone()
         };
-        match csv_map.get_mut(&canonical) {
-            None => {
-                csv_map.insert(
-                    canonical,
-                    CsvRec {
-                        path,
-                        text,
-                        aliases: vec![lower],
-                        is_all,
-                    },
-                );
-            }
-            Some(existing) => {
+        csv_map
+            .entry(canonical)
+            .and_modify(|existing| {
+                existing.aliases.push(lower.clone());
                 if is_all && !existing.is_all {
-                    existing.aliases.push(lower);
-                    existing.path = path;
-                    existing.text = text;
+                    existing.path = path.clone();
+                    existing.text = text.clone();
                     existing.is_all = true;
-                } else {
-                    existing.aliases.push(lower);
                 }
-            }
-        }
+            })
+            .or_insert_with(|| CsvRec {
+                path,
+                text,
+                aliases: vec![lower],
+                is_all,
+            });
     }
 
     md_entries.sort_by(|a, b| a.0.cmp(&b.0));
     let mut csv_list: Vec<CsvRec> = csv_map.into_values().collect();
     csv_list.sort_by(|a, b| a.path.cmp(&b.path));
 
-    let mut page_by_folder: HashMap<String, (String, String)> = HashMap::new();
-    let mut used_keys: HashSet<String> = HashSet::new();
-    let mut next_key = |notion_id: &Option<String>, fallback_path: &str| -> String {
-        let base = match notion_id {
-            Some(id) => format!("notion:{id}"),
-            None => format!("notion-path:{}", fallback_path.to_ascii_lowercase()),
-        };
+    fn unique_key(
+        used_keys: &mut HashSet<String>,
+        notion_id: &Option<String>,
+        fallback_key: String,
+    ) -> String {
+        let base = notion_id
+            .as_ref()
+            .map(|id| format!("notion:{id}"))
+            .unwrap_or_else(|| fallback_key.clone());
         if used_keys.insert(base.clone()) {
             base
         } else {
-            let disambig = format!("notion-path:{}", fallback_path.to_ascii_lowercase());
-            used_keys.insert(disambig.clone());
-            disambig
+            used_keys.insert(fallback_key.clone());
+            fallback_key
+        }
+    }
+    let join_folder = |dir: &str, base: &str| {
+        if dir.is_empty() {
+            base.to_string()
+        } else {
+            format!("{dir}/{base}")
         }
     };
+
+    let mut page_by_folder: HashMap<String, (String, String)> = HashMap::new();
+    let mut used_keys: HashSet<String> = HashSet::new();
 
     struct RawPage {
         source_key: String,
@@ -408,20 +362,17 @@ pub fn load_notion_export(export_path: &Path) -> Result<LoadedNotionExport> {
     for (path, text) in md_entries {
         let dir_path = dirname_posix(&path).to_string();
         let file_name = path.rsplit('/').next().unwrap_or(&path);
-        let base_name = file_name
-            .strip_suffix(".markdown")
-            .or_else(|| file_name.strip_suffix(".md"))
-            .unwrap_or(file_name);
+        let base_name = strip_doc_ext(file_name);
         let (file_title, notion_id) = strip_notion_id_suffix(base_name);
         let cleaned = clean_notion_markdown(&text);
         let (h1, rest) = strip_leading_h1(&cleaned);
         let title = clamp_title(h1.as_deref().unwrap_or(&file_title));
-        let source_key = next_key(&notion_id, &path);
-        let folder_owned = if dir_path.is_empty() {
-            base_name.to_string()
-        } else {
-            format!("{dir_path}/{base_name}")
-        };
+        let source_key = unique_key(
+            &mut used_keys,
+            &notion_id,
+            format!("notion-path:{}", path.to_ascii_lowercase()),
+        );
+        let folder_owned = join_folder(&dir_path, base_name);
         page_by_folder.insert(
             folder_owned.to_ascii_lowercase(),
             (source_key.clone(), "page".to_string()),
@@ -442,16 +393,9 @@ pub fn load_notion_export(export_path: &Path) -> Result<LoadedNotionExport> {
     for entry in csv_list {
         let dir_path = dirname_posix(&entry.path).to_string();
         let file_name = entry.path.rsplit('/').next().unwrap_or(&entry.path);
-        let base_name = file_name
-            .strip_suffix("_all.csv")
-            .or_else(|| file_name.strip_suffix(".csv"))
-            .unwrap_or(file_name);
+        let base_name = strip_doc_ext(file_name);
         let (db_title, notion_id) = strip_notion_id_suffix(base_name);
-        let folder_owned = if dir_path.is_empty() {
-            base_name.to_string()
-        } else {
-            format!("{dir_path}/{base_name}")
-        };
+        let folder_owned = join_folder(&dir_path, base_name);
         if let Some(existing) = raw_pages
             .iter_mut()
             .find(|p| p.folder_owned.eq_ignore_ascii_case(&folder_owned))
@@ -464,7 +408,11 @@ pub fn load_notion_export(export_path: &Path) -> Result<LoadedNotionExport> {
             existing.raw_body.push_str(&table);
             continue;
         }
-        let source_key = next_key(&notion_id, &entry.path);
+        let source_key = unique_key(
+            &mut used_keys,
+            &notion_id,
+            format!("notion-path:{}", entry.path.to_ascii_lowercase()),
+        );
         page_by_folder.insert(
             folder_owned.to_ascii_lowercase(),
             (source_key.clone(), "database".to_string()),
@@ -483,88 +431,69 @@ pub fn load_notion_export(export_path: &Path) -> Result<LoadedNotionExport> {
     }
 
     // Synthesize intermediate folder pages when needed.
-    let mut folder_pages: Vec<LoadedNotionExportPage> = Vec::new();
-    let mut folder_keys: HashMap<String, String> = HashMap::new();
-
-    fn ensure_folder(
-        folder: &str,
-        page_by_folder: &mut HashMap<String, (String, String)>,
-        folder_keys: &mut HashMap<String, String>,
-        folder_pages: &mut Vec<LoadedNotionExportPage>,
-        used_keys: &mut HashSet<String>,
-    ) -> Option<String> {
-        if folder.is_empty() {
-            return None;
-        }
-        let lower = folder.to_ascii_lowercase();
-        if let Some((k, _)) = page_by_folder.get(&lower) {
-            return Some(k.clone());
-        }
-        if let Some(k) = folder_keys.get(&lower) {
-            return Some(k.clone());
-        }
-        let parent_dir = dirname_posix(folder);
-        let parent_key = ensure_folder(
-            parent_dir,
-            page_by_folder,
-            folder_keys,
-            folder_pages,
-            used_keys,
-        );
-        let seg = folder.rsplit('/').next().unwrap_or(folder);
-        let (title, notion_id) = strip_notion_id_suffix(seg);
-        let base = match &notion_id {
-            Some(id) => format!("notion:{id}"),
-            None => format!("notion-path:folder:{lower}"),
-        };
-        let key = if used_keys.insert(base.clone()) {
-            base
-        } else {
-            let alt = format!("notion-path:folder:{lower}");
-            used_keys.insert(alt.clone());
-            alt
-        };
-        page_by_folder.insert(lower.clone(), (key.clone(), "folder".to_string()));
-        folder_keys.insert(lower, key.clone());
-        folder_pages.push(LoadedNotionExportPage {
-            source_key: key.clone(),
-            notion_id,
-            parent_source_key: parent_key,
-            export_path: folder.to_string(),
-            title: clamp_title(&title),
-            raw_body: String::new(),
-            source_kind: "folder".to_string(),
-            alias_paths: Vec::new(),
-        });
-        Some(key)
+    struct FolderState {
+        page_by_folder: HashMap<String, (String, String)>,
+        folder_pages: Vec<LoadedNotionExportPage>,
+        used_keys: HashSet<String>,
     }
+    impl FolderState {
+        fn ensure(&mut self, folder: &str) -> Option<String> {
+            if folder.is_empty() {
+                return None;
+            }
+            let lower = folder.to_ascii_lowercase();
+            if let Some((k, _)) = self.page_by_folder.get(&lower) {
+                return Some(k.clone());
+            }
+            let parent_key = self.ensure(dirname_posix(folder));
+            let seg = folder.rsplit('/').next().unwrap_or(folder);
+            let (title, notion_id) = strip_notion_id_suffix(seg);
+            let key = unique_key(
+                &mut self.used_keys,
+                &notion_id,
+                format!("notion-path:folder:{lower}"),
+            );
+            self.page_by_folder
+                .insert(lower, (key.clone(), "folder".to_string()));
+            self.folder_pages.push(LoadedNotionExportPage {
+                source_key: key.clone(),
+                notion_id,
+                parent_source_key: parent_key,
+                export_path: folder.to_string(),
+                title: clamp_title(&title),
+                raw_body: String::new(),
+                source_kind: "folder".to_string(),
+                alias_paths: Vec::new(),
+            });
+            Some(key)
+        }
+    }
+    let mut folders = FolderState {
+        page_by_folder,
+        folder_pages: Vec::new(),
+        used_keys,
+    };
 
     let mut pages: Vec<LoadedNotionExportPage> = Vec::new();
     for page in raw_pages {
-        let parent_entry = if page.dir_path.is_empty() {
-            None
-        } else {
-            page_by_folder.get(&page.dir_path.to_ascii_lowercase()).cloned()
-        };
+        let parent_entry = (!page.dir_path.is_empty())
+            .then(|| {
+                folders
+                    .page_by_folder
+                    .get(&page.dir_path.to_ascii_lowercase())
+                    .cloned()
+            })
+            .flatten();
         let (parent_source_key, parent_kind) = match parent_entry {
             Some((k, kind)) => (Some(k), Some(kind)),
-            None => (
-                ensure_folder(
-                    &page.dir_path,
-                    &mut page_by_folder,
-                    &mut folder_keys,
-                    &mut folder_pages,
-                    &mut used_keys,
-                ),
-                None,
-            ),
+            None => (folders.ensure(&page.dir_path), None),
         };
-        let source_kind = if page.source_kind == "page" && parent_kind.as_deref() == Some("database")
-        {
-            "database_row".to_string()
-        } else {
-            page.source_kind
-        };
+        let source_kind =
+            if page.source_kind == "page" && parent_kind.as_deref() == Some("database") {
+                "database_row".to_string()
+            } else {
+                page.source_kind
+            };
         pages.push(LoadedNotionExportPage {
             source_key: page.source_key,
             notion_id: page.notion_id,
@@ -577,7 +506,7 @@ pub fn load_notion_export(export_path: &Path) -> Result<LoadedNotionExport> {
         });
     }
 
-    let mut combined = folder_pages;
+    let mut combined = folders.folder_pages;
     combined.extend(pages);
 
     if combined.is_empty() {
@@ -595,58 +524,89 @@ pub fn load_notion_export(export_path: &Path) -> Result<LoadedNotionExport> {
     })
 }
 
-fn topological_sort_pages(pages: Vec<LoadedNotionExportPage>) -> Vec<LoadedNotionExportPage> {
-    let by_key: HashMap<String, LoadedNotionExportPage> = pages
-        .iter()
-        .cloned()
-        .map(|p| (p.source_key.clone(), p))
-        .collect();
-    let order: Vec<String> = pages.iter().map(|p| p.source_key.clone()).collect();
-    let mut children: HashMap<Option<String>, Vec<String>> = HashMap::new();
-    for key in &order {
-        let parent = by_key
-            .get(key)
-            .and_then(|p| p.parent_source_key.clone())
-            .filter(|pk| pk != key && by_key.contains_key(pk));
-        children.entry(parent).or_default().push(key.clone());
+fn strip_doc_ext(file_name: &str) -> &str {
+    for ext in ["_all.csv", ".csv", ".markdown", ".md"] {
+        if let Some(stem) = file_name.strip_suffix(ext) {
+            return stem;
+        }
     }
-    let mut out = Vec::with_capacity(order.len());
-    let mut visited = HashSet::new();
-    fn visit(
-        key: &str,
-        by_key: &HashMap<String, LoadedNotionExportPage>,
-        children: &HashMap<Option<String>, Vec<String>>,
-        visited: &mut HashSet<String>,
-        out: &mut Vec<LoadedNotionExportPage>,
+    file_name
+}
+
+fn topo_sort_parents_first<T, O>(
+    items: Vec<T>,
+    id_of: impl Fn(&T) -> &str,
+    parent_of: impl Fn(&T) -> Option<&str>,
+    build: impl Fn(T, Option<&str>) -> O,
+) -> Vec<O> {
+    let mut index_by_id: HashMap<String, usize> = HashMap::with_capacity(items.len());
+    for (idx, item) in items.iter().enumerate() {
+        index_by_id.entry(id_of(item).to_string()).or_insert(idx);
+    }
+    let mut slots: Vec<Option<T>> = items.into_iter().map(Some).collect();
+    let mut state: Vec<u8> = vec![0; slots.len()]; // 0 = unvisited, 1 = visiting, 2 = done
+    let mut out = Vec::with_capacity(slots.len());
+
+    #[allow(clippy::too_many_arguments)]
+    fn visit<T, O>(
+        idx: usize,
+        slots: &mut [Option<T>],
+        index_by_id: &HashMap<String, usize>,
+        state: &mut [u8],
+        out: &mut Vec<O>,
+        parent_of: &impl Fn(&T) -> Option<&str>,
+        build: &impl Fn(T, Option<&str>) -> O,
     ) {
-        if !visited.insert(key.to_string()) {
+        if state[idx] == 2 {
             return;
         }
-        if let Some(page) = by_key.get(key) {
-            out.push(page.clone());
-        }
-        if let Some(kids) = children.get(&Some(key.to_string())) {
-            for kid in kids {
-                visit(kid, by_key, children, visited, out);
+        state[idx] = 1;
+        let parent_id = parent_of(slots[idx].as_ref().unwrap()).map(str::to_string);
+        let mut resolved_parent = None;
+        if let Some(pid) = parent_id
+            && let Some(&pidx) = index_by_id.get(&pid)
+            && pidx != idx
+        {
+            if state[pidx] == 0 {
+                visit(pidx, slots, index_by_id, state, out, parent_of, build);
+                resolved_parent = Some(pid);
+            } else if state[pidx] == 2 {
+                resolved_parent = Some(pid);
             }
         }
+        state[idx] = 2;
+        out.push(build(
+            slots[idx].take().unwrap(),
+            resolved_parent.as_deref(),
+        ));
     }
-    if let Some(roots) = children.get(&None) {
-        for root in roots {
-            visit(root, &by_key, &children, &mut visited, &mut out);
-        }
-    }
-    // Break any cycle leftovers deterministically.
-    for key in &order {
-        if !visited.contains(key)
-            && let Some(mut page) = by_key.get(key).cloned()
-        {
-            page.parent_source_key = None;
-            visited.insert(key.clone());
-            out.push(page);
+
+    for idx in 0..slots.len() {
+        if state[idx] == 0 {
+            visit(
+                idx,
+                &mut slots,
+                &index_by_id,
+                &mut state,
+                &mut out,
+                &parent_of,
+                &build,
+            );
         }
     }
     out
+}
+
+fn topological_sort_pages(pages: Vec<LoadedNotionExportPage>) -> Vec<LoadedNotionExportPage> {
+    topo_sort_parents_first(
+        pages,
+        |p| p.source_key.as_str(),
+        |p| p.parent_source_key.as_deref(),
+        |mut p, parent| {
+            p.parent_source_key = parent.map(str::to_string);
+            p
+        },
+    )
 }
 
 fn clamp_title(raw: &str) -> String {
@@ -671,12 +631,10 @@ fn strip_leading_h1(markdown: &str) -> (Option<String>, String) {
     (None, trimmed.to_string())
 }
 
-fn clean_notion_markdown(markdown: &str) -> String {
-    let text = markdown.strip_prefix('\u{FEFF}').unwrap_or(markdown);
+fn map_markdown_lines(markdown: &str, mut f: impl FnMut(&str, bool, &mut Vec<String>)) -> String {
     let mut out = Vec::new();
     let mut in_fence = false;
-    let mut in_aside = false;
-    for raw_line in text.lines() {
+    for raw_line in markdown.lines() {
         let line = raw_line.trim_end_matches('\r');
         let trimmed = line.trim();
         if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
@@ -684,30 +642,37 @@ fn clean_notion_markdown(markdown: &str) -> String {
             out.push(line.to_string());
             continue;
         }
+        f(line, in_fence, &mut out);
+    }
+    out.join("\n")
+}
+
+fn clean_notion_markdown(markdown: &str) -> String {
+    let text = markdown.strip_prefix('\u{FEFF}').unwrap_or(markdown);
+    let mut in_aside = false;
+    map_markdown_lines(text, |line, in_fence, out| {
         if in_fence {
             out.push(line.to_string());
-            continue;
+            return;
         }
+        let trimmed = line.trim();
         if trimmed == "<aside>" {
             in_aside = true;
-            continue;
-        }
-        if trimmed == "</aside>" {
+        } else if trimmed == "</aside>" {
             in_aside = false;
             out.push(String::new());
-            continue;
-        }
-        if in_aside {
+        } else if in_aside {
             out.push(if trimmed.is_empty() {
                 ">".to_string()
             } else {
                 format!("> {line}")
             });
-            continue;
+        } else {
+            out.push(line.to_string());
         }
-        out.push(line.to_string());
-    }
-    out.join("\n").trim().to_string()
+    })
+    .trim()
+    .to_string()
 }
 
 pub fn parse_csv_rows(input: &str) -> Vec<Vec<String>> {
@@ -790,7 +755,11 @@ pub fn csv_to_markdown_table(csv: &str, row_page_by_title: &HashMap<String, Stri
         format!("| {} |", headers.join(" | ")),
         format!(
             "| {} |",
-            headers.iter().map(|_| "---").collect::<Vec<_>>().join(" | ")
+            headers
+                .iter()
+                .map(|_| "---")
+                .collect::<Vec<_>>()
+                .join(" | ")
         ),
     ];
     for raw_row in rows.iter().skip(1).take(500) {
@@ -836,23 +805,18 @@ pub fn rewrite_export_markdown(
         page_id_by_notion_id,
         uploaded_assets,
     };
-    let mut out_lines = Vec::new();
-    let mut in_fence = false;
-
-    for line in markdown.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            in_fence = !in_fence;
-            out_lines.push(line.to_string());
-            continue;
-        }
+    map_markdown_lines(markdown, |line, in_fence, out| {
         if in_fence {
-            out_lines.push(line.to_string());
-            continue;
+            out.push(line.to_string());
+        } else {
+            out.push(rewrite_line_links(
+                line,
+                base_dir,
+                &ctx,
+                referenced_assets_out,
+            ));
         }
-        out_lines.push(rewrite_line_links(line, base_dir, &ctx, referenced_assets_out));
-    }
-    out_lines.join("\n")
+    })
 }
 
 fn rewrite_line_links(
@@ -874,7 +838,8 @@ fn rewrite_line_links(
             continue;
         }
         if !in_code
-            && (bytes[i] == b'[' || (bytes[i] == b'!' && i + 1 < bytes.len() && bytes[i + 1] == b'['))
+            && (bytes[i] == b'['
+                || (bytes[i] == b'!' && i + 1 < bytes.len() && bytes[i + 1] == b'['))
         {
             let is_img = bytes[i] == b'!';
             let bracket_start = if is_img { i + 1 } else { i };
@@ -930,7 +895,10 @@ fn rewrite_single_target(
     }
     if target.starts_with("http://") || target.starts_with("https://") {
         let lower = target.to_ascii_lowercase();
-        if lower.contains("notion.so/") || lower.contains("notion.site/") || lower.contains("app.notion.com/") {
+        if lower.contains("notion.so/")
+            || lower.contains("notion.site/")
+            || lower.contains("app.notion.com/")
+        {
             let without_query = target.split(['?', '#']).next().unwrap_or(target);
             if without_query.len() >= 32 {
                 let tail = &without_query[without_query.len() - 32..];
@@ -961,12 +929,7 @@ fn rewrite_single_target(
     }
     let file_name = resolved.rsplit('/').next().unwrap_or(&resolved);
     if lower.ends_with(".md") || lower.ends_with(".markdown") || lower.ends_with(".csv") {
-        let stem = file_name
-            .strip_suffix("_all.csv")
-            .or_else(|| file_name.strip_suffix(".csv"))
-            .or_else(|| file_name.strip_suffix(".markdown"))
-            .or_else(|| file_name.strip_suffix(".md"))
-            .unwrap_or(file_name);
+        let stem = strip_doc_ext(file_name);
         if let (_, Some(nid)) = strip_notion_id_suffix(stem)
             && let Some(pid) = ctx.page_id_by_notion_id.get(&nid)
         {
@@ -1047,54 +1010,17 @@ pub struct OrderedNotionItem {
 pub fn order_discovered_notion_items(
     items: Vec<DiscoveredNotionItemInput>,
 ) -> Vec<OrderedNotionItem> {
-    let mut index_by_id: HashMap<String, usize> = HashMap::with_capacity(items.len());
-    for (idx, item) in items.iter().enumerate() {
-        index_by_id.entry(item.id.clone()).or_insert(idx);
-    }
-
-    let mut visited: Vec<u8> = vec![0; items.len()]; // 0 = unvisited, 1 = visiting, 2 = done
-    let mut ordered: Vec<OrderedNotionItem> = Vec::with_capacity(items.len());
-
-    fn visit(
-        idx: usize,
-        items: &[DiscoveredNotionItemInput],
-        index_by_id: &HashMap<String, usize>,
-        visited: &mut [u8],
-        ordered: &mut Vec<OrderedNotionItem>,
-    ) {
-        if visited[idx] == 2 {
-            return;
-        }
-        visited[idx] = 1;
-        let item = &items[idx];
-        let mut effective_parent_key: Option<String> = None;
-        if let Some(ref pid) = item.parent_id
-            && let Some(&parent_idx) = index_by_id.get(pid)
-            && parent_idx != idx
-        {
-            if visited[parent_idx] == 0 {
-                visit(parent_idx, items, index_by_id, visited, ordered);
-                effective_parent_key = Some(format!("notion:{pid}"));
-            } else if visited[parent_idx] == 2 {
-                effective_parent_key = Some(format!("notion:{pid}"));
-            }
-            // If visited[parent_idx] == 1, this edge closes a cycle; break it by promoting to None.
-        }
-        visited[idx] = 2;
-        ordered.push(OrderedNotionItem {
-            id: item.id.clone(),
-            kind: item.kind.clone(),
-            parent_source_key: effective_parent_key,
-            title: item.title.clone(),
-        });
-    }
-
-    for idx in 0..items.len() {
-        if visited[idx] == 0 {
-            visit(idx, &items, &index_by_id, &mut visited, &mut ordered);
-        }
-    }
-    ordered
+    topo_sort_parents_first(
+        items,
+        |item| item.id.as_str(),
+        |item| item.parent_id.as_deref(),
+        |item, parent| OrderedNotionItem {
+            id: item.id,
+            kind: item.kind,
+            parent_source_key: parent.map(|pid| format!("notion:{pid}")),
+            title: item.title,
+        },
+    )
 }
 
 #[cfg(test)]
@@ -1202,7 +1128,7 @@ mod tests {
             w.finish().unwrap();
         }
         {
-            let file = File::create(&zip_path).unwrap();
+            let file = fs::File::create(&zip_path).unwrap();
             let mut w = zip::ZipWriter::new(file);
             let opts = zip::write::SimpleFileOptions::default();
             w.start_file("Part-1.zip", opts).unwrap();

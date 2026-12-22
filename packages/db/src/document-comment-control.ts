@@ -13,7 +13,16 @@ import { hydrateHistoryAttachmentVersions } from "./message-history-attachments.
 import { qualifiedMessageHistoryColumns } from "./message-history-query.js";
 import { lockChannelMoves } from "./message-move.js";
 import { serializeMessageRow, type MessageRow } from "./message-row.js";
+import { compact, nullIso } from "./row-codec.js";
+import { execQuery, queryOne, queryRows } from "./space-members.js";
 import { storedIso } from "./stored-values.js";
+
+const DOCUMENT_COMMENT_COLUMNS = `(space_id, comment_id, channel_id, anchor_block_id, end_block_id, cross_source,
+  source_spans_json, restricted_page_ids, payload_json, status,
+  author_user_id, author_label, version, created_at, updated_at)`;
+
+const capabilityError = (f: { code: string; status: number; message: string }) =>
+  new MessageAuthorityError(f.code, f.status, f.message);
 
 export interface StoredDocumentCommentRow {
   readonly commentId: string;
@@ -93,28 +102,24 @@ export interface StoredChannelDocumentBlockRow {
 }
 
 function mapDocumentBlockRow(row: QueryResultRow): StoredChannelDocumentBlockRow {
-  return {
+  return compact({
     blockId: String(row.block_id),
     position: String(row.position),
     legacySequence: row.legacy_sequence !== null && row.legacy_sequence !== undefined
-      ? Number(row.legacy_sequence)
-      : null,
+      ? Number(row.legacy_sequence) : null,
     blockKind: String(row.block_kind),
-    ...(Array.isArray(row.annotations) ? { annotations: row.annotations } : {}),
+    annotations: Array.isArray(row.annotations) ? row.annotations : undefined,
     body: String(row.body),
     entityVersion: Number(row.entity_version),
     authorKind: String(row.author_kind) as "user" | "agent" | "app" | "system",
     authorId: String(row.author_id),
-    attachments: Array.isArray(row.attachments_json)
-      ? (row.attachments_json as Record<string, unknown>[])
-      : [],
+    attachments: Array.isArray(row.attachments_json) ? (row.attachments_json as Record<string, unknown>[]) : [],
     metadata: row.metadata_json && typeof row.metadata_json === "object" && !Array.isArray(row.metadata_json)
-      ? (row.metadata_json as Record<string, unknown>)
-      : {},
-    archivedAt: row.archived_at ? storedIso(row.archived_at) : null,
+      ? (row.metadata_json as Record<string, unknown>) : {},
+    archivedAt: nullIso(row.archived_at),
     createdAt: storedIso(row.created_at),
     updatedAt: storedIso(row.updated_at),
-  };
+  });
 }
 
 /**
@@ -125,9 +130,7 @@ export async function syncChannelDocumentBlockInTx(
   tx: DatabaseTransaction,
   input: ChannelDocumentBlockSyncInput,
 ): Promise<void> {
-  await tx.query({
-    name: "channel_document_block_upsert_v4",
-    text: `INSERT INTO data.channel_document_blocks
+  await execQuery(tx, "channel_document_block_upsert_v4", `INSERT INTO data.channel_document_blocks
       (space_id, channel_id, block_id, position, legacy_sequence, block_kind, body, entity_version,
        author_kind, author_id, attachments_json, metadata_json, media_refs_json, archived_at, created_at, updated_at, crdt_state)
       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12::jsonb, $13::jsonb, $14, $15, $15, $19)
@@ -135,54 +138,24 @@ export async function syncChannelDocumentBlockInTx(
         crdt_state = CASE WHEN EXCLUDED.archived_at IS NOT NULL THEN NULL ELSE data.channel_document_blocks.crdt_state END,
         position = EXCLUDED.position,
         legacy_sequence = COALESCE(EXCLUDED.legacy_sequence, data.channel_document_blocks.legacy_sequence),
-        block_kind = CASE
-          WHEN $20 THEN EXCLUDED.block_kind
-          ELSE data.channel_document_blocks.block_kind
-        END,
-        body = CASE
-          WHEN $18 THEN EXCLUDED.body
-          ELSE data.channel_document_blocks.body
-        END,
+        block_kind = CASE WHEN $20 THEN EXCLUDED.block_kind ELSE data.channel_document_blocks.block_kind END,
+        body = CASE WHEN $18 THEN EXCLUDED.body ELSE data.channel_document_blocks.body END,
         entity_version = EXCLUDED.entity_version,
-        attachments_json = CASE
-          WHEN $16 THEN EXCLUDED.attachments_json
-          ELSE data.channel_document_blocks.attachments_json
-        END,
-        metadata_json = CASE
-          WHEN $17 THEN EXCLUDED.metadata_json
-          ELSE data.channel_document_blocks.metadata_json
-        END,
-        media_refs_json = CASE
-          WHEN $21 THEN EXCLUDED.media_refs_json
-          ELSE data.channel_document_blocks.media_refs_json
-        END,
+        attachments_json = CASE WHEN $16 THEN EXCLUDED.attachments_json ELSE data.channel_document_blocks.attachments_json END,
+        metadata_json = CASE WHEN $17 THEN EXCLUDED.metadata_json ELSE data.channel_document_blocks.metadata_json END,
+        media_refs_json = CASE WHEN $21 THEN EXCLUDED.media_refs_json ELSE data.channel_document_blocks.media_refs_json END,
         archived_at = EXCLUDED.archived_at,
         updated_at = GREATEST(data.channel_document_blocks.updated_at, EXCLUDED.updated_at)`,
-    values: [
-      input.spaceId,
-      input.channelId,
-      input.blockId,
-      input.position,
-      input.legacySequence ?? null,
-      input.blockKind ?? "prose",
-      input.body ?? "",
-      input.entityVersion,
-      input.authorKind,
-      input.authorId,
-      JSON.stringify(input.attachments ?? []),
-      JSON.stringify(input.metadata ?? {}),
-      JSON.stringify(input.mediaRefs ?? []),
-      input.archivedAt,
-      input.now,
-      input.attachments !== undefined,
-      input.metadata !== undefined,
-      input.body !== undefined,
+    [
+      input.spaceId, input.channelId, input.blockId, input.position,
+      input.legacySequence ?? null, input.blockKind ?? "prose", input.body ?? "",
+      input.entityVersion, input.authorKind, input.authorId,
+      JSON.stringify(input.attachments ?? []), JSON.stringify(input.metadata ?? {}),
+      JSON.stringify(input.mediaRefs ?? []), input.archivedAt, input.now,
+      input.attachments !== undefined, input.metadata !== undefined, input.body !== undefined,
       input.entityVersion === 1 && input.body && (input.blockKind ?? "prose") === "prose" ? openDocumentCrdt(input.body).encode() : null,
-      input.blockKind !== undefined,
-      input.mediaRefs !== undefined,
-    ],
-    maxRows: 0,
-  });
+      input.blockKind !== undefined, input.mediaRefs !== undefined,
+    ]);
 }
 
 const CUTOVER_SCAN_BATCH = 200;
@@ -212,6 +185,13 @@ const CUTOVER_UNSYNCED_PREDICATE_SQL = `(
     )
   )
 )`;
+const CUTOVER_UNSYNCED_SELECT_SQL = `SELECT ${CUTOVER_MSG_COLUMNS}, m.moved_at
+  FROM data.messages m
+  LEFT JOIN data.channel_document_blocks b
+    ON b.space_id = m.space_id AND b.channel_id = m.channel_id AND b.block_id = m.message_id
+  WHERE m.space_id = $1 AND m.channel_id = $2 AND m.deleted_at IS NULL
+    AND ${CUTOVER_UNSYNCED_PREDICATE_SQL}`;
+const CUTOVER_UNSYNCED_ORDER_SQL = `ORDER BY ${CUTOVER_MSG_EFF_POS_SQL} ASC, (m.message_id COLLATE "C") ASC LIMIT $3`;
 const UTF8_ENCODER = new TextEncoder();
 
 export interface CutoverBlockBackfillInput extends Omit<ChannelDocumentBlockSyncInput, "spaceId" | "channelId" | "now"> {
@@ -240,16 +220,11 @@ export function chunkCutoverBackfillBlocks<T>(blocks: readonly T[]): T[][] {
 }
 
 async function serializeCutoverMessageRows(
-  tx: DatabaseTransaction,
-  spaceId: string,
-  channelId: string,
-  rawRows: readonly MessageRow[],
+  tx: DatabaseTransaction, spaceId: string, channelId: string, rawRows: readonly MessageRow[],
 ): Promise<readonly Record<string, unknown>[]> {
   const mutableRows = [...rawRows];
   await hydrateHistoryAttachmentVersions(tx, spaceId, channelId, mutableRows);
-  const iso = (value: Date | string | null | undefined): string | null =>
-    value === null || value === undefined ? null : storedIso(value);
-  return mutableRows.map((row) => serializeMessageRow(row, iso));
+  return mutableRows.map((row) => serializeMessageRow(row, nullIso));
 }
 
 function cutoverCursorOf(row: MessageRow): { readonly pos: string; readonly id: string } {
@@ -265,34 +240,20 @@ function cutoverCursorOf(row: MessageRow): { readonly pos: string; readonly id: 
  */
 export async function readChannelCutoverPreflightInTx(
   tx: DatabaseTransaction,
-  input: {
-    readonly spaceId: string;
-    readonly channelId: string;
-    readonly principal: ChannelPrincipal;
-  },
-): Promise<{
-  readonly storageMode: "hybrid" | "document";
-  readonly contentRevision: number;
-}> {
-  const rows = await tx.query<QueryResultRow>({
-    name: "channel_document_cutover_preflight_v1",
-    text: `WITH preflight_input AS (
-        SELECT $1::text AS space_id, $2::text AS channel_id, $3::text AS principal_kind, $4::text AS principal_id
-      ), ${channelCapabilityCte({ capability: "message_active_command_preflight", inputCte: "preflight_input" })}
-      SELECT auth.authorized AS __doc_authorized, doc.storage_mode, doc.content_revision
-      FROM (SELECT EXISTS (SELECT 1 FROM authorized_channel) AS authorized) auth
-      LEFT JOIN data.channel_documents doc
-        ON auth.authorized AND doc.space_id = $1 AND doc.channel_id = $2`,
-    values: [input.spaceId, input.channelId, input.principal.kind, input.principal.id],
-    maxRows: 1,
-  });
-  requireAuthorizedChannel(
-    rows[0]?.__doc_authorized === true,
-    (f) => new MessageAuthorityError(f.code, f.status, f.message),
-  );
+  input: { readonly spaceId: string; readonly channelId: string; readonly principal: ChannelPrincipal },
+): Promise<{ readonly storageMode: "hybrid" | "document"; readonly contentRevision: number }> {
+  const row = await queryOne(tx, "channel_document_cutover_preflight_v1", `WITH preflight_input AS (
+      SELECT $1::text AS space_id, $2::text AS channel_id, $3::text AS principal_kind, $4::text AS principal_id
+    ), ${channelCapabilityCte({ capability: "message_active_command_preflight", inputCte: "preflight_input" })}
+    SELECT auth.authorized AS __doc_authorized, doc.storage_mode, doc.content_revision
+    FROM (SELECT EXISTS (SELECT 1 FROM authorized_channel) AS authorized) auth
+    LEFT JOIN data.channel_documents doc
+      ON auth.authorized AND doc.space_id = $1 AND doc.channel_id = $2`,
+    [input.spaceId, input.channelId, input.principal.kind, input.principal.id]);
+  requireAuthorizedChannel(row?.__doc_authorized === true, capabilityError);
   return {
-    storageMode: rows[0]?.storage_mode === "document" ? "document" : "hybrid",
-    contentRevision: Number(rows[0]?.content_revision ?? 0),
+    storageMode: row?.storage_mode === "document" ? "document" : "hybrid",
+    contentRevision: Number(row?.content_revision ?? 0),
   };
 }
 
@@ -315,33 +276,22 @@ export async function readUnsyncedLegacyMessagesBatchInTx(
   readonly hasMore: boolean;
 }> {
   const limit = Math.max(1, Math.min(CUTOVER_SCAN_BATCH, input.limit ?? CUTOVER_SCAN_BATCH));
-  const rawRows = await tx.query<MessageRow>({
-    name: input.after
-      ? "channel_document_cutover_prefill_scan_next_v1"
-      : "channel_document_cutover_prefill_scan_first_v1",
-    text: `SELECT ${CUTOVER_MSG_COLUMNS}, m.moved_at
-      FROM data.messages m
-      LEFT JOIN data.channel_document_blocks b
-        ON b.space_id = m.space_id AND b.channel_id = m.channel_id AND b.block_id = m.message_id
-      WHERE m.space_id = $1 AND m.channel_id = $2 AND m.deleted_at IS NULL
-        AND ${CUTOVER_UNSYNCED_PREDICATE_SQL}
-        ${input.after ? `AND (${CUTOVER_MSG_EFF_POS_SQL}, m.message_id COLLATE "C") > ($4::text COLLATE "C", $5::text COLLATE "C")` : ""}
-      ORDER BY ${CUTOVER_MSG_EFF_POS_SQL} ASC, (m.message_id COLLATE "C") ASC
-      LIMIT $3`,
-    values: input.after
+  const rawRows = await queryRows<MessageRow>(
+    tx,
+    input.after ? "channel_document_cutover_prefill_scan_next_v1" : "channel_document_cutover_prefill_scan_first_v1",
+    `${CUTOVER_UNSYNCED_SELECT_SQL}
+      ${input.after ? `AND (${CUTOVER_MSG_EFF_POS_SQL}, m.message_id COLLATE "C") > ($4::text COLLATE "C", $5::text COLLATE "C")` : ""}
+      ${CUTOVER_UNSYNCED_ORDER_SQL}`,
+    input.after
       ? [input.spaceId, input.channelId, limit + 1, input.after.pos, input.after.id]
       : [input.spaceId, input.channelId, limit + 1],
-    maxRows: limit + 1,
-  });
+    limit + 1,
+  );
   const hasMore = rawRows.length > limit;
   const page = hasMore ? rawRows.slice(0, limit) : rawRows;
   const rows = await serializeCutoverMessageRows(tx, input.spaceId, input.channelId, page);
   const last = page.at(-1);
-  return {
-    rows,
-    nextCursor: last ? cutoverCursorOf(last) : null,
-    hasMore,
-  };
+  return { rows, nextCursor: last ? cutoverCursorOf(last) : null, hasMore };
 }
 
 /**
@@ -469,34 +419,15 @@ export async function lockChannelForDocumentCutoverInTx(
     }
 > {
   const contentRevision = await acquireCutoverLocksInTx(tx, input);
-  const docRows = await tx.query<QueryResultRow>({
-    name: "channel_document_cutover_head_lock_v1",
-    text: `SELECT storage_mode, content_revision
-      FROM data.channel_documents
-      WHERE space_id = $1 AND channel_id = $2
-      FOR UPDATE`,
-    values: [input.spaceId, input.channelId],
-    maxRows: 1,
-  });
-  if (docRows[0]?.storage_mode === "document") {
-    return {
-      alreadyCutover: true,
-      contentRevision: Math.max(contentRevision, Number(docRows[0].content_revision ?? 0)),
-    };
+  const docRow = await queryOne(tx, "channel_document_cutover_head_lock_v1",
+    "SELECT storage_mode, content_revision FROM data.channel_documents WHERE space_id = $1 AND channel_id = $2 FOR UPDATE",
+    [input.spaceId, input.channelId]);
+  if (docRow?.storage_mode === "document") {
+    return { alreadyCutover: true, contentRevision: Math.max(contentRevision, Number(docRow.content_revision ?? 0)) };
   }
-  const rawDelta = await tx.query<MessageRow>({
-    name: "channel_document_cutover_delta_scan_v1",
-    text: `SELECT ${CUTOVER_MSG_COLUMNS}, m.moved_at
-      FROM data.messages m
-      LEFT JOIN data.channel_document_blocks b
-        ON b.space_id = m.space_id AND b.channel_id = m.channel_id AND b.block_id = m.message_id
-      WHERE m.space_id = $1 AND m.channel_id = $2 AND m.deleted_at IS NULL
-        AND ${CUTOVER_UNSYNCED_PREDICATE_SQL}
-      ORDER BY ${CUTOVER_MSG_EFF_POS_SQL} ASC, (m.message_id COLLATE "C") ASC
-      LIMIT $3`,
-    values: [input.spaceId, input.channelId, CUTOVER_LOCKED_DELTA_LIMIT + 1],
-    maxRows: CUTOVER_LOCKED_DELTA_LIMIT + 1,
-  });
+  const rawDelta = await queryRows<MessageRow>(tx, "channel_document_cutover_delta_scan_v1",
+    `${CUTOVER_UNSYNCED_SELECT_SQL} ${CUTOVER_UNSYNCED_ORDER_SQL}`,
+    [input.spaceId, input.channelId, CUTOVER_LOCKED_DELTA_LIMIT + 1], CUTOVER_LOCKED_DELTA_LIMIT + 1);
   if (rawDelta.length > CUTOVER_LOCKED_DELTA_LIMIT) {
     return { alreadyCutover: false, contentRevision, deltaExceeded: true, deltaRows: [] };
   }
@@ -709,17 +640,14 @@ async function queryAuthorizedDocumentRead(
     readonly maxRows: number;
   },
 ): Promise<readonly QueryResultRow[]> {
-  const rows = await tx.query<QueryResultRow>({
-    name: input.name,
-    text: `WITH read_input AS (
+  const rows = await queryRows<QueryResultRow>(tx, input.name,
+    `WITH read_input AS (
         SELECT $1::text AS space_id, $2::text AS channel_id, $3::text AS principal_kind, $4::text AS principal_id
       ), ${channelCapabilityCte({ capability: "message_content_read", inputCte: "read_input" })}${input.extraCtes ?? ""}
       SELECT auth.authorized AS __doc_authorized, ${input.select}
       FROM (SELECT EXISTS (SELECT 1 FROM authorized_channel) AS authorized) auth
       ${input.from}${input.orderBy ? `\n      ORDER BY ${input.orderBy}` : ""}`,
-    values: input.values,
-    maxRows: input.maxRows,
-  });
+    input.values, input.maxRows);
   requireAuthorizedChannel(
     rows[0]?.__doc_authorized === true,
     (f) => new MessageAuthorityError(f.code, f.status, f.message),
@@ -775,90 +703,52 @@ export async function readChannelDocumentFromBlocksInTx(
     }
 > {
   const fetchLimit = Math.max(1, Math.min(200, Math.trunc(input.limit))) + 1;
+  const baseValues: unknown[] = [input.spaceId, input.channelId, input.principal.kind, input.principal.id, fetchLimit];
+  const activeBlockSelect = (extraWhere: string, orderBy: string) =>
+    `SELECT * FROM data.channel_document_blocks
+      WHERE EXISTS (SELECT 1 FROM doc_head WHERE storage_mode = 'document')
+        AND space_id = $1 AND channel_id = $2 AND archived_at IS NULL${extraWhere}
+      ORDER BY ${orderBy} LIMIT $5`;
+  const posDesc = '(position COLLATE "C") DESC, (block_id COLLATE "C") DESC';
+  const posAsc = '(position COLLATE "C") ASC, (block_id COLLATE "C") ASC';
   let queryName: string;
   let blockSql: string;
-  let values: unknown[];
+  let values = baseValues;
   let forward = false;
-  const baseValues: unknown[] = [
-    input.spaceId,
-    input.channelId,
-    input.principal.kind,
-    input.principal.id,
-    fetchLimit,
-  ];
-  const documentModeGate = `EXISTS (SELECT 1 FROM doc_head WHERE storage_mode = 'document')`;
 
   if (input.documentEndpoints) {
     queryName = "channel_document_blocks_read_endpoints_v2";
-    blockSql = `SELECT * FROM data.channel_document_blocks
-      WHERE ${documentModeGate}
-        AND space_id = $1 AND channel_id = $2 AND archived_at IS NULL
-        AND (position COLLATE "C", block_id COLLATE "C") <= (
-          SELECT position COLLATE "C", block_id COLLATE "C"
-          FROM data.channel_document_blocks
-          WHERE space_id = $1 AND channel_id = $2 AND archived_at IS NULL
-            AND block_id IN ($6::text, $7::text)
-          ORDER BY (position COLLATE "C") DESC, (block_id COLLATE "C") DESC
-          LIMIT 1
-        )
-      ORDER BY (position COLLATE "C") DESC, (block_id COLLATE "C") DESC
-      LIMIT $5`;
+    blockSql = activeBlockSelect(` AND (position COLLATE "C", block_id COLLATE "C") <= (
+      SELECT position COLLATE "C", block_id COLLATE "C" FROM data.channel_document_blocks
+      WHERE space_id = $1 AND channel_id = $2 AND archived_at IS NULL AND block_id IN ($6::text, $7::text)
+      ORDER BY ${posDesc} LIMIT 1)`, posDesc);
     values = [...baseValues, input.documentEndpoints[0], input.documentEndpoints[1]];
   } else if (input.beforeSequence !== undefined) {
     queryName = "channel_document_blocks_read_before_seq_v2";
-    blockSql = `SELECT * FROM data.channel_document_blocks
-      WHERE ${documentModeGate}
-        AND space_id = $1 AND channel_id = $2 AND archived_at IS NULL
-        AND legacy_sequence IS NOT NULL AND legacy_sequence < $6
-      ORDER BY legacy_sequence DESC, (block_id COLLATE "C") DESC
-      LIMIT $5`;
+    blockSql = activeBlockSelect(" AND legacy_sequence IS NOT NULL AND legacy_sequence < $6",
+      'legacy_sequence DESC, (block_id COLLATE "C") DESC');
     values = [...baseValues, input.beforeSequence];
   } else if (input.beforePosition !== undefined && input.beforeBlockId !== undefined) {
     queryName = "channel_document_blocks_read_before_pair_v3";
-    blockSql = `SELECT * FROM data.channel_document_blocks
-      WHERE ${documentModeGate}
-        AND space_id = $1 AND channel_id = $2 AND archived_at IS NULL
-        AND (position COLLATE "C", block_id COLLATE "C") < ($6::text COLLATE "C", $7::text COLLATE "C")
-      ORDER BY (position COLLATE "C") DESC, (block_id COLLATE "C") DESC
-      LIMIT $5`;
+    blockSql = activeBlockSelect(' AND (position COLLATE "C", block_id COLLATE "C") < ($6::text COLLATE "C", $7::text COLLATE "C")', posDesc);
     values = [...baseValues, input.beforePosition, input.beforeBlockId];
   } else if (input.beforePosition !== undefined) {
     queryName = "channel_document_blocks_read_before_pos_v3";
-    blockSql = `SELECT * FROM data.channel_document_blocks
-      WHERE ${documentModeGate}
-        AND space_id = $1 AND channel_id = $2 AND archived_at IS NULL
-        AND (position COLLATE "C") < ($6::text COLLATE "C")
-      ORDER BY (position COLLATE "C") DESC, (block_id COLLATE "C") DESC
-      LIMIT $5`;
+    blockSql = activeBlockSelect(' AND (position COLLATE "C") < ($6::text COLLATE "C")', posDesc);
     values = [...baseValues, input.beforePosition];
   } else if (input.afterPosition !== undefined && input.afterBlockId !== undefined) {
     forward = true;
     queryName = "channel_document_blocks_read_after_pair_v2";
-    blockSql = `SELECT * FROM data.channel_document_blocks
-      WHERE ${documentModeGate}
-        AND space_id = $1 AND channel_id = $2 AND archived_at IS NULL
-        AND (position COLLATE "C", block_id COLLATE "C") > ($6::text COLLATE "C", $7::text COLLATE "C")
-      ORDER BY (position COLLATE "C") ASC, (block_id COLLATE "C") ASC
-      LIMIT $5`;
+    blockSql = activeBlockSelect(' AND (position COLLATE "C", block_id COLLATE "C") > ($6::text COLLATE "C", $7::text COLLATE "C")', posAsc);
     values = [...baseValues, input.afterPosition, input.afterBlockId];
   } else if (input.afterPosition !== undefined) {
     forward = true;
     queryName = "channel_document_blocks_read_after_pos_v2";
-    blockSql = `SELECT * FROM data.channel_document_blocks
-      WHERE ${documentModeGate}
-        AND space_id = $1 AND channel_id = $2 AND archived_at IS NULL
-        AND (position COLLATE "C") > ($6::text COLLATE "C")
-      ORDER BY (position COLLATE "C") ASC, (block_id COLLATE "C") ASC
-      LIMIT $5`;
+    blockSql = activeBlockSelect(' AND (position COLLATE "C") > ($6::text COLLATE "C")', posAsc);
     values = [...baseValues, input.afterPosition];
   } else {
     queryName = "channel_document_blocks_read_tail_v3";
-    blockSql = `SELECT * FROM data.channel_document_blocks
-      WHERE ${documentModeGate}
-        AND space_id = $1 AND channel_id = $2 AND archived_at IS NULL
-      ORDER BY (position COLLATE "C") DESC, (block_id COLLATE "C") DESC
-      LIMIT $5`;
-    values = baseValues;
+    blockSql = activeBlockSelect("", posDesc);
   }
 
   // Single lock-free statement: capability gate, document head, history head
@@ -960,33 +850,21 @@ export async function resolveChannelDocumentLegacyLinkInTx(
 
 export async function syncChannelDocumentHeadInTx(
   tx: DatabaseTransaction,
-  input: {
-    readonly spaceId: string;
-    readonly channelId: string;
-    readonly contentRevision: number;
-    readonly now: string;
-  },
+  input: { readonly spaceId: string; readonly channelId: string; readonly contentRevision: number; readonly now: string },
 ): Promise<void> {
-  await tx.query({
-    name: "channel_document_head_upsert_v1",
-    text: `INSERT INTO data.channel_documents (space_id, channel_id, content_revision, updated_at)
-      VALUES ($1, $2, $3, $4)
-      ON CONFLICT (space_id, channel_id) DO UPDATE SET
-        content_revision = GREATEST(data.channel_documents.content_revision, EXCLUDED.content_revision),
-        updated_at = GREATEST(data.channel_documents.updated_at, EXCLUDED.updated_at)`,
-    values: [input.spaceId, input.channelId, input.contentRevision, input.now],
-    maxRows: 0,
-  });
+  await execQuery(tx, "channel_document_head_upsert_v1", `INSERT INTO data.channel_documents (space_id, channel_id, content_revision, updated_at)
+    VALUES ($1, $2, $3, $4)
+    ON CONFLICT (space_id, channel_id) DO UPDATE SET
+      content_revision = GREATEST(data.channel_documents.content_revision, EXCLUDED.content_revision),
+      updated_at = GREATEST(data.channel_documents.updated_at, EXCLUDED.updated_at)`,
+    [input.spaceId, input.channelId, input.contentRevision, input.now]);
 }
 
 export async function requireDocumentMutationInTx(
   tx: DatabaseTransaction, spaceId: string, channelId: string, principal: ChannelPrincipal,
   capability: "message_active_command" | "message_active_command_preflight" = "message_active_command",
 ): Promise<void> {
-  await requireChannelCapability(tx, {
-    spaceId, channelId, principal, capability,
-    error: (f) => new MessageAuthorityError(f.code, f.status, f.message),
-  });
+  await requireChannelCapability(tx, { spaceId, channelId, principal, capability, error: capabilityError });
 }
 
 export async function deleteSourceCommentInTx(
@@ -996,112 +874,51 @@ export async function deleteSourceCommentInTx(
   const { spaceId, channelId, principal, commentId, version } = input;
   await requireDocumentMutationInTx(tx, spaceId, channelId, principal);
   if (principal.kind !== "user") return false;
-  const removed = await tx.query({
-    name: "document_comment_delete_source_v2",
-    text: `DELETE FROM data.document_comments
-      WHERE space_id=$1 AND channel_id=$2 AND comment_id=$3 AND author_user_id=$4
-        AND version=$5 AND (cross_source OR payload_json->>'anchorKind'='document') RETURNING comment_id`,
-    values: [spaceId, channelId, commentId, principal.id, version], maxRows: 1,
-  });
-  return removed.length === 1;
+  return Boolean(await queryOne(tx, "document_comment_delete_source_v2", `DELETE FROM data.document_comments
+    WHERE space_id=$1 AND channel_id=$2 AND comment_id=$3 AND author_user_id=$4
+      AND version=$5 AND (cross_source OR payload_json->>'anchorKind'='document') RETURNING comment_id`,
+    [spaceId, channelId, commentId, principal.id, version]));
 }
 
 export async function upsertDocumentCommentInTx(
   tx: DatabaseTransaction,
   input: {
-    readonly spaceId: string;
-    readonly channelId: string;
-    readonly commentId: string;
-    readonly anchorBlockId: string | null;
-    readonly endBlockId: string | null;
-    readonly crossSource: boolean;
-    readonly sourceSpans: readonly CrossSourceCommentSpan[];
-    readonly restrictedPageIds: readonly string[];
-    readonly payload: ChannelDocumentCommentPayload;
-    readonly authorUserId: string;
-    readonly authorLabel: string;
-    readonly expectedVersion: number;
-    readonly native?: boolean;
-    readonly ignoreExisting?: boolean;
-    readonly now: string;
+    readonly spaceId: string; readonly channelId: string; readonly commentId: string;
+    readonly anchorBlockId: string | null; readonly endBlockId: string | null;
+    readonly crossSource: boolean; readonly sourceSpans: readonly CrossSourceCommentSpan[];
+    readonly restrictedPageIds: readonly string[]; readonly payload: ChannelDocumentCommentPayload;
+    readonly authorUserId: string; readonly authorLabel: string; readonly expectedVersion: number;
+    readonly native?: boolean; readonly ignoreExisting?: boolean; readonly now: string;
   },
 ): Promise<StoredDocumentCommentRow> {
   const uniquePages = [...new Set(input.restrictedPageIds)];
+  const payloadJson = JSON.stringify(input.native ? { ...input.payload, anchorKind: "document" } : input.payload);
   if (input.expectedVersion === 0) {
     const ignoreExisting = input.ignoreExisting === true;
-    const inserted = await tx.query<QueryResultRow>({
-      name: ignoreExisting ? "document_comment_insert_idempotent_v1" : "document_comment_insert_v1",
-      text: `INSERT INTO data.document_comments
-        (space_id, comment_id, channel_id, anchor_block_id, end_block_id, cross_source,
-         source_spans_json, restricted_page_ids, payload_json, status,
-         author_user_id, author_label, version, created_at, updated_at)
+    const inserted = await queryOne(tx, ignoreExisting ? "document_comment_insert_idempotent_v1" : "document_comment_insert_v1",
+      `INSERT INTO data.document_comments ${DOCUMENT_COMMENT_COLUMNS}
         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::text[], $9::jsonb, $10, $11, $12, 1, $13, $13)
-        ${ignoreExisting ? "ON CONFLICT (space_id, comment_id) DO NOTHING" : ""}
-        RETURNING *`,
-      values: [
-        input.spaceId,
-        input.commentId,
-        input.channelId,
-        input.anchorBlockId,
-        input.endBlockId,
-        input.crossSource,
-        JSON.stringify(input.sourceSpans),
-        uniquePages,
-        JSON.stringify(input.native ? { ...input.payload, anchorKind: "document" } : input.payload),
-        input.payload.status,
-        input.authorUserId,
-        input.authorLabel,
-        input.now,
-      ],
-      maxRows: 1,
-    });
-    if (inserted[0]) return mapDocumentCommentRow(inserted[0]);
+        ${ignoreExisting ? "ON CONFLICT (space_id, comment_id) DO NOTHING" : ""} RETURNING *`,
+      [input.spaceId, input.commentId, input.channelId, input.anchorBlockId, input.endBlockId, input.crossSource,
+        JSON.stringify(input.sourceSpans), uniquePages, payloadJson, input.payload.status,
+        input.authorUserId, input.authorLabel, input.now]);
+    if (inserted) return mapDocumentCommentRow(inserted);
     const existing = await readChannelDocumentCommentInTx(tx, {
-      spaceId: input.spaceId,
-      channelId: input.channelId,
-      commentId: input.commentId,
+      spaceId: input.spaceId, channelId: input.channelId, commentId: input.commentId,
     });
     if (existing) return existing;
     throw new MessageAuthorityError("comment_not_found", 404, "Document comment could not be persisted.");
   }
-
-  const updated = await tx.query<QueryResultRow>({
-    name: "document_comment_update_v1",
-    text: `UPDATE data.document_comments
-      SET anchor_block_id = $4,
-          end_block_id = $5,
-          source_spans_json = $6::jsonb,
-          restricted_page_ids = $7::text[],
-          payload_json = $8::jsonb,
-          status = $9,
-          version = version + 1,
-          updated_at = $10
-      WHERE space_id = $1 AND channel_id = $2 AND comment_id = $3
-        AND version = $11
-      RETURNING *`,
-    values: [
-      input.spaceId,
-      input.channelId,
-      input.commentId,
-      input.anchorBlockId,
-      input.endBlockId,
-      JSON.stringify(input.sourceSpans),
-      uniquePages,
-      JSON.stringify(input.native ? { ...input.payload, anchorKind: "document" } : input.payload),
-      input.payload.status,
-      input.now,
-      input.expectedVersion,
-    ],
-    maxRows: 1,
-  });
-  if (updated.length === 0) {
-    throw new MessageAuthorityError(
-      "annotation_version_conflict",
-      409,
-      "Document comment changed concurrently; reload and retry.",
-    );
+  const updated = await queryOne(tx, "document_comment_update_v1", `UPDATE data.document_comments
+    SET anchor_block_id = $4, end_block_id = $5, source_spans_json = $6::jsonb, restricted_page_ids = $7::text[],
+        payload_json = $8::jsonb, status = $9, version = version + 1, updated_at = $10
+    WHERE space_id = $1 AND channel_id = $2 AND comment_id = $3 AND version = $11 RETURNING *`,
+    [input.spaceId, input.channelId, input.commentId, input.anchorBlockId, input.endBlockId,
+      JSON.stringify(input.sourceSpans), uniquePages, payloadJson, input.payload.status, input.now, input.expectedVersion]);
+  if (!updated) {
+    throw new MessageAuthorityError("annotation_version_conflict", 409, "Document comment changed concurrently; reload and retry.");
   }
-  return mapDocumentCommentRow(updated[0]!);
+  return mapDocumentCommentRow(updated);
 }
 
 /**
@@ -1111,75 +928,39 @@ export async function upsertDocumentCommentInTx(
 export async function mirrorLegacyDocumentCommentInTx(
   tx: DatabaseTransaction,
   input: {
-    readonly spaceId: string;
-    readonly channelId: string;
-    readonly commentId: string;
-    readonly anchorBlockId: string;
-    readonly endBlockId: string;
-    readonly payload: Record<string, unknown>;
-    readonly status: "open" | "resolving" | "resolved";
-    readonly authorUserId: string;
-    readonly authorLabel: string;
-    readonly version: number;
-    readonly now: string;
+    readonly spaceId: string; readonly channelId: string; readonly commentId: string;
+    readonly anchorBlockId: string; readonly endBlockId: string; readonly payload: Record<string, unknown>;
+    readonly status: "open" | "resolving" | "resolved"; readonly authorUserId: string;
+    readonly authorLabel: string; readonly version: number; readonly now: string;
   },
 ): Promise<void> {
-  await tx.query({
-    name: "document_comment_mirror_legacy_v1",
-    text: `INSERT INTO data.document_comments
-      (space_id, comment_id, channel_id, anchor_block_id, end_block_id, cross_source,
-       source_spans_json, restricted_page_ids, payload_json, status,
-       author_user_id, author_label, version, created_at, updated_at)
-      VALUES ($1, $3, $2, $4, $5, FALSE, '[]'::jsonb, ARRAY[]::text[], $6::jsonb, $7, $8, $9, $10, $11, $11)
-      ON CONFLICT (space_id, comment_id) DO UPDATE SET
-        anchor_block_id = EXCLUDED.anchor_block_id,
-        end_block_id = EXCLUDED.end_block_id,
-        payload_json = EXCLUDED.payload_json,
-        status = EXCLUDED.status,
-        version = GREATEST(data.document_comments.version, EXCLUDED.version),
-        updated_at = GREATEST(data.document_comments.updated_at, EXCLUDED.updated_at)
-      WHERE NOT data.document_comments.cross_source AND data.document_comments.channel_id = EXCLUDED.channel_id`,
-    values: [
-      input.spaceId,
-      input.channelId,
-      input.commentId,
-      input.anchorBlockId,
-      input.endBlockId,
-      JSON.stringify(input.payload),
-      input.status,
-      input.authorUserId,
-      input.authorLabel,
-      Math.max(1, input.version),
-      input.now,
-    ],
-    maxRows: 0,
-  });
+  await execQuery(tx, "document_comment_mirror_legacy_v1", `INSERT INTO data.document_comments ${DOCUMENT_COMMENT_COLUMNS}
+    VALUES ($1, $3, $2, $4, $5, FALSE, '[]'::jsonb, ARRAY[]::text[], $6::jsonb, $7, $8, $9, $10, $11, $11)
+    ON CONFLICT (space_id, comment_id) DO UPDATE SET
+      anchor_block_id = EXCLUDED.anchor_block_id, end_block_id = EXCLUDED.end_block_id,
+      payload_json = EXCLUDED.payload_json, status = EXCLUDED.status,
+      version = GREATEST(data.document_comments.version, EXCLUDED.version),
+      updated_at = GREATEST(data.document_comments.updated_at, EXCLUDED.updated_at)
+    WHERE NOT data.document_comments.cross_source AND data.document_comments.channel_id = EXCLUDED.channel_id`,
+    [input.spaceId, input.channelId, input.commentId, input.anchorBlockId, input.endBlockId,
+      JSON.stringify(input.payload), input.status, input.authorUserId, input.authorLabel, Math.max(1, input.version), input.now]);
 }
 
 export async function listChannelDocumentCommentsInTx(
   tx: DatabaseTransaction,
-  input: {
-    readonly spaceId: string;
-    readonly channelId: string;
-    readonly includeResolved?: boolean;
-    readonly nativeOnly?: boolean;
-  },
+  input: { readonly spaceId: string; readonly channelId: string; readonly includeResolved?: boolean; readonly nativeOnly?: boolean },
 ): Promise<StoredDocumentCommentRow[]> {
   const comments: StoredDocumentCommentRow[] = [];
   // Keep the database timestamp's full precision at the page boundary.
   let cursor: readonly [string, string] | undefined;
   for (;;) {
-    const rows: readonly QueryResultRow[] = await tx.query<QueryResultRow>({
-      name: "document_comments_list_v3",
-      text: `SELECT *, created_at::text AS cursor_at FROM data.document_comments
-        WHERE space_id = $1 AND channel_id = $2 AND ($3 OR status <> 'resolved')
-          AND (NOT $4 OR cross_source OR payload_json->>'anchorKind'='document')
-          AND (created_at, comment_id) > ($5::timestamptz, $6::text)
-        ORDER BY created_at ASC, comment_id ASC LIMIT 500`,
-      values: [input.spaceId, input.channelId, Boolean(input.includeResolved), Boolean(input.nativeOnly),
-        cursor?.[0] ?? "-infinity", cursor?.[1] ?? ""],
-      maxRows: 500,
-    });
+    const rows = await queryRows(tx, "document_comments_list_v3", `SELECT *, created_at::text AS cursor_at
+      FROM data.document_comments WHERE space_id = $1 AND channel_id = $2 AND ($3 OR status <> 'resolved')
+        AND (NOT $4 OR cross_source OR payload_json->>'anchorKind'='document')
+        AND (created_at, comment_id) > ($5::timestamptz, $6::text)
+      ORDER BY created_at ASC, comment_id ASC LIMIT 500`,
+      [input.spaceId, input.channelId, Boolean(input.includeResolved), Boolean(input.nativeOnly),
+        cursor?.[0] ?? "-infinity", cursor?.[1] ?? ""], 500);
     comments.push(...rows.map(mapDocumentCommentRow));
     if (rows.length < 500) return comments;
     const last = rows[rows.length - 1]!;
@@ -1189,22 +970,13 @@ export async function listChannelDocumentCommentsInTx(
 
 export async function readChannelDocumentCommentInTx(
   tx: DatabaseTransaction,
-  input: {
-    readonly spaceId: string;
-    readonly channelId: string;
-    readonly commentId: string;
-    readonly forUpdate?: boolean;
-  },
+  input: { readonly spaceId: string; readonly channelId: string; readonly commentId: string; readonly forUpdate?: boolean },
 ): Promise<StoredDocumentCommentRow | null> {
-  const rows = await tx.query<QueryResultRow>({
-    name: input.forUpdate ? "document_comment_lock_one_v1" : "document_comment_read_one_v1",
-    text: `SELECT * FROM data.document_comments
-      WHERE space_id = $1 AND channel_id = $2 AND comment_id = $3
+  const row = await queryOne(tx, input.forUpdate ? "document_comment_lock_one_v1" : "document_comment_read_one_v1",
+    `SELECT * FROM data.document_comments WHERE space_id = $1 AND channel_id = $2 AND comment_id = $3
       LIMIT 1${input.forUpdate ? " FOR UPDATE" : ""}`,
-    values: [input.spaceId, input.channelId, input.commentId],
-    maxRows: 1,
-  });
-  return rows[0] ? mapDocumentCommentRow(rows[0]) : null;
+    [input.spaceId, input.channelId, input.commentId]);
+  return row ? mapDocumentCommentRow(row) : null;
 }
 
 export async function readAuthorizedChannelDocumentCommentInTx(
@@ -1256,59 +1028,37 @@ export async function syncBlockAttachmentsInTx(
     readonly now: string;
   },
 ): Promise<void> {
-  await tx.query({
-    name: "document_block_attachments_clear_refs_v1",
-    text: `DELETE FROM data.message_attachment_refs
-      WHERE space_id = $1 AND message_id = $2`,
-    values: [input.spaceId, input.messageId],
-    maxRows: 0,
-  });
+  await execQuery(tx, "document_block_attachments_clear_refs_v1",
+    "DELETE FROM data.message_attachment_refs WHERE space_id = $1 AND message_id = $2",
+    [input.spaceId, input.messageId]);
   for (const att of input.attachments) {
-    const presentationResidual = Object.fromEntries(
+    const residual = Object.fromEntries(
       ["durationMs", "width", "height", "transcodingStatus"]
         .filter((key) => att[key] !== undefined)
         .map((key) => [key, att[key]]),
     );
-    await tx.query({
-      name: "document_block_attachments_insert_ref_v1",
-      text: `INSERT INTO data.message_attachment_refs
+    await execQuery(tx, "document_block_attachments_insert_ref_v1",
+      `INSERT INTO data.message_attachment_refs
         (space_id, attachment_id, message_id, channel_id, owner_user_id, object_key,
          content_hash, encoded_bytes, mime_type, name, presentation_residual_json,
          version, created_at, updated_at)
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, 1, $12, $12)`,
-      values: [
-        input.spaceId,
-        att.id,
-        input.messageId,
-        input.channelId,
-        input.ownerUserId,
-        att.objectKey,
-        att.contentHash,
-        att.size,
-        att.mimeType,
-        att.name,
-        Object.keys(presentationResidual).length > 0 ? JSON.stringify(presentationResidual) : null,
-        input.now,
-      ],
-      maxRows: 0,
-    });
+      [input.spaceId, att.id, input.messageId, input.channelId, input.ownerUserId, att.objectKey,
+        att.contentHash, att.size, att.mimeType, att.name,
+        Object.keys(residual).length > 0 ? JSON.stringify(residual) : null, input.now]);
   }
-  await tx.query({
-    name: "document_block_attachments_update_json_v2",
-    text: `WITH updated_msg AS (
-      UPDATE data.messages
-      SET attachments_json = $4::jsonb
+  await execQuery(tx, "document_block_attachments_update_json_v2",
+    `WITH updated_msg AS (
+      UPDATE data.messages SET attachments_json = $4::jsonb
       WHERE space_id = $1 AND channel_id = $2 AND message_id = $3 AND container_kind = 'channel'
       RETURNING message_id
     )
-    UPDATE data.channel_document_blocks
-    SET attachments_json = $4::jsonb
-    WHERE space_id = $1 AND channel_id = $2 AND block_id = $3
-      AND EXISTS (SELECT 1 FROM updated_msg)`,
-    values: [input.spaceId, input.channelId, input.messageId, JSON.stringify(input.attachments)],
-    maxRows: 0,
-  });
+    UPDATE data.channel_document_blocks SET attachments_json = $4::jsonb
+    WHERE space_id = $1 AND channel_id = $2 AND block_id = $3 AND EXISTS (SELECT 1 FROM updated_msg)`,
+    [input.spaceId, input.channelId, input.messageId, JSON.stringify(input.attachments)]);
 }
+
+const FLOW_DOC_COMMENT_PREDICATE = "NOT cross_source AND payload_json->>'anchorKind' = 'document'";
 
 /** Only lock comments anchored in the edited window. Never serialize their discussion into a block. */
 export async function lockFlowCommentAnchorsInTx(tx: DatabaseTransaction, input: {
@@ -1316,16 +1066,12 @@ export async function lockFlowCommentAnchorsInTx(tx: DatabaseTransaction, input:
 }) {
   const rows: QueryResultRow[] = [];
   for (;;) {
-    const batch: readonly QueryResultRow[] = await tx.query<QueryResultRow>({
-      name: "document_flow_comment_lock_v3",
-      text: `SELECT comment_id, anchor_block_id, version, payload_json
-        FROM data.document_comments WHERE space_id=$1 AND channel_id=$2
-          AND NOT cross_source AND payload_json->>'anchorKind'='document'
-          AND (anchor_block_id=ANY($3::text[]) OR end_block_id=ANY($3::text[]))
-          AND comment_id > $4
+    const batch = await queryRows(tx, "document_flow_comment_lock_v3",
+      `SELECT comment_id, anchor_block_id, version, payload_json
+        FROM data.document_comments WHERE space_id=$1 AND channel_id=$2 AND ${FLOW_DOC_COMMENT_PREDICATE}
+          AND (anchor_block_id=ANY($3::text[]) OR end_block_id=ANY($3::text[])) AND comment_id > $4
         ORDER BY comment_id LIMIT 500 FOR UPDATE`,
-      values: [input.spaceId, input.channelId, input.blockIds, rows.at(-1)?.comment_id ?? ""], maxRows: 500,
-    });
+      [input.spaceId, input.channelId, input.blockIds, rows.at(-1)?.comment_id ?? ""], 500);
     rows.push(...batch);
     if (batch.length < 500) break;
   }
@@ -1340,17 +1086,15 @@ export async function moveFlowCommentAnchorInTx(tx: DatabaseTransaction, input: 
   change: import("./message-comment-reanchor.js").DocumentCommentMove;
 }) {
   const { change } = input;
-  const updated = await tx.query({
-    name: "document_flow_comment_move_v1",
-    text: `UPDATE data.document_comments SET anchor_block_id=$4, end_block_id=$5,
+  const updated = await queryOne(tx, "document_flow_comment_move_v1",
+    `UPDATE data.document_comments SET anchor_block_id=$4, end_block_id=$5,
       payload_json=(payload_json - 'endChunkId' - 'endCharOffset' - 'passage') || $6::jsonb,
       version=version+1, updated_at=GREATEST(updated_at,$7::timestamptz)
       WHERE space_id=$1 AND channel_id=$2 AND comment_id=$3 AND version=$8
-        AND NOT cross_source AND payload_json->>'anchorKind'='document' RETURNING comment_id`,
-    values: [input.spaceId, input.channelId, change.id, change.blockId, change.anchor.endChunkId ?? change.blockId,
-      JSON.stringify(change.anchor), input.now, change.expectedVersion], maxRows: 1,
-  });
-  if (!updated.length) throw new MessageAuthorityError("revision_conflict", 409, "Document comment changed during edit.");
+        AND ${FLOW_DOC_COMMENT_PREDICATE} RETURNING comment_id`,
+    [input.spaceId, input.channelId, change.id, change.blockId, change.anchor.endChunkId ?? change.blockId,
+      JSON.stringify(change.anchor), input.now, change.expectedVersion]);
+  if (!updated) throw new MessageAuthorityError("revision_conflict", 409, "Document comment changed during edit.");
 }
 
 /** Moves multiple locked document comment anchors in one round trip. */
@@ -1365,34 +1109,26 @@ export async function moveFlowCommentAnchorsInTx(tx: DatabaseTransaction, input:
     });
     return;
   }
-  const commentIds = input.changes.map(c => c.id);
-  const blockIds = input.changes.map(c => c.blockId);
-  const endBlockIds = input.changes.map(c => c.anchor.endChunkId ?? c.blockId);
-  const anchorJsons = input.changes.map(c => JSON.stringify(c.anchor));
-  const expectedVersions = input.changes.map(c => c.expectedVersion);
-  const updated = await tx.query({
-    name: "document_flow_comment_move_batch_v1",
-    text: `WITH input_rows AS (
+  const updated = await queryRows(tx, "document_flow_comment_move_batch_v1",
+    `WITH input_rows AS (
       SELECT comment_id, block_id, end_block_id, anchor_json, expected_version
       FROM unnest($3::text[], $4::text[], $5::text[], $6::jsonb[], $7::int[])
         AS t(comment_id, block_id, end_block_id, anchor_json, expected_version)
     )
     UPDATE data.document_comments c
-    SET anchor_block_id = i.block_id,
-        end_block_id = i.end_block_id,
+    SET anchor_block_id = i.block_id, end_block_id = i.end_block_id,
         payload_json = (c.payload_json - 'endChunkId' - 'endCharOffset' - 'passage') || i.anchor_json,
-        version = c.version + 1,
-        updated_at = GREATEST(c.updated_at, $8::timestamptz)
+        version = c.version + 1, updated_at = GREATEST(c.updated_at, $8::timestamptz)
     FROM input_rows i
-    WHERE c.space_id = $1 AND c.channel_id = $2
-      AND c.comment_id = i.comment_id
-      AND c.version = i.expected_version
-      AND NOT c.cross_source
-      AND c.payload_json->>'anchorKind' = 'document'
+    WHERE c.space_id = $1 AND c.channel_id = $2 AND c.comment_id = i.comment_id
+      AND c.version = i.expected_version AND NOT c.cross_source AND c.payload_json->>'anchorKind' = 'document'
     RETURNING c.comment_id`,
-    values: [input.spaceId, input.channelId, commentIds, blockIds, endBlockIds, anchorJsons, expectedVersions, input.now],
-    maxRows: input.changes.length,
-  });
+    [input.spaceId, input.channelId,
+      input.changes.map(c => c.id), input.changes.map(c => c.blockId),
+      input.changes.map(c => c.anchor.endChunkId ?? c.blockId),
+      input.changes.map(c => JSON.stringify(c.anchor)),
+      input.changes.map(c => c.expectedVersion), input.now],
+    input.changes.length);
   if (updated.length !== input.changes.length) {
     throw new MessageAuthorityError("revision_conflict", 409, "Document comment changed during edit.");
   }

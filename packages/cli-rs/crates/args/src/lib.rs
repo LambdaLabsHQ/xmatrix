@@ -410,263 +410,6 @@ pub enum SpaceBillingCommand {
     },
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use clap::CommandFactory;
-
-    fn try_parse_cmd(cmd: &str) -> Result<Cli, clap::Error> {
-        let iter: Box<dyn Iterator<Item = &str>> = if cmd.contains('|') {
-            Box::new(cmd.split('|'))
-        } else {
-            Box::new(cmd.split_whitespace())
-        };
-        Cli::try_parse_from(std::iter::once("xmatrix").chain(iter))
-    }
-
-    fn parse_cmd(cmd: &str) -> Commands {
-        try_parse_cmd(cmd)
-            .unwrap_or_else(|e| panic!("expected `{cmd}` to parse: {e}"))
-            .command
-            .unwrap_or_else(|| panic!("expected `{cmd}` to yield a command"))
-    }
-
-    #[test]
-    fn cli_grammar_accept_reject_and_retired_passthrough() {
-        Cli::command().debug_assert();
-        assert!(try_parse_cmd("machine|rename|Build box").is_ok());
-
-        let (sha, nonce) = ("a".repeat(64), "n".repeat(32));
-        let preflight = format!(
-            "machine supervisor bridge-preflight --artifact-sha256 {sha} \
-             --transaction-id tx-1 --transaction-nonce {nonce} --source-epoch 7 --fence"
-        );
-        let signed = "https://xmatrix.sh/api/xmatrix/channels/ch-1/attachments/att-1?token=abc";
-        let fetch = format!("attachment fetch {signed}");
-
-        for cmd in [
-            "list",
-            "login --machine-name Laptop",
-            "login --connect 0123456789abcdef",
-            "setup daemon --machine-name Laptop",
-            "machine auto-assign off",
-            "machine supervisor start-daemon",
-            &preflight,
-            "daemon",
-            "daemon doctor --cleanup",
-            "daemon sync-session",
-            "request secrets --json",
-            "secret delete api-dev-key --space space-1",
-            &fetch,
-            "billing space status --space space-1 --json",
-            "billing open",
-            "billing grant issue --reference issue-1 --reason report --user u",
-            "billing grant issue --reference issue-1 --reason report --email u@example.org --resend",
-            "channel worktree channel-1 off",
-            "channel worktree channel-1 inherit",
-            "channel unsubscribe channel-1 https://github.com/org/repo/pull/9",
-            "channel unsubscribe channel-1 --id rel-42",
-            "channel subscriptions channel-1 --json",
-            "channel visibility channel-1 private",
-            "channel visibility channel-1 public",
-            "channel move channel-1 --space space-2",
-            "channel move tree --proposal proposal --source-space source --ack outbound",
-            "channel move tree --proposal proposal --source-space source --ack inbound",
-            "channel metadata-history c --revision 0",
-            "channel metadata-restore c --revision 0 --expected-revision 2",
-            "page linked",
-            "page linked --conversation channel-id",
-            "page move page-1 --root --before page-2",
-            "diagnose channel --message message --decision-evidence",
-            "diagnose channel --message message --decision-evidence ref-1",
-            "diagnose channel --receipt message:1 --json",
-            "agent add codex --space space-1 --name reviewer --arg --full-auto --workspace /repo",
-            "agent remove claude --space space-1",
-            "block list c-1 --search roadmap",
-            "block place c-2 b-1 --role pinned --after b-0 --heading-slug intro",
-            "block move c-2 b-1 --under b-parent --role body",
-            "block unplace c-2 b-1 --json",
-            "block edit c-2 b-1 -m updated --expected-version 3",
-            "block transfer-home b-1 c-target --confirm-exposure-widening --remove-from-old-home --role stream",
-            "block events c-2 --block b-1 --limit 25",
-        ] {
-            assert!(try_parse_cmd(cmd).is_ok(), "expected `{cmd}` to parse");
-        }
-
-        let assert_err = |cmd: &str| {
-            assert!(try_parse_cmd(cmd).is_err(), "expected `{cmd}` to fail");
-        };
-        for cmd in [
-            "billing space status",
-            "billing grant issue --reference issue-1 --reason report",
-            "billing grant issue --reference issue-1 --reason report --user u --email u@example.org",
-            "billing grant issue --reference issue-1 --reason report --user u --space s",
-            "billing grant give --user u --space s",
-            "workspace register --host Laptop",
-            "workspace bind repo channel-1",
-            "machine rename",
-            "machine rotate --yes",
-            "machine auto-assign",
-            "machine auto-assign maybe",
-            "secret delete api-dev-key",
-            "channel worktree channel-1 maybe",
-            "channel unsubscribe channel-1",
-            "channel unsubscribe channel-1 space:flows --id rel-42",
-            "channel move tree --ack both --proposal proposal --source-space source",
-            "channel move tree --ack outbound",
-            "channel move tree --proposal proposal",
-            "channel move tree --space target --ack inbound --proposal proposal --source-space source",
-            "channel move channel-1 --parent parent-1",
-            "channel move channel-1 --root",
-            "channel move channel-1",
-            "channel metadata-history c --limit 101",
-            "channel metadata-restore c --revision 0",
-            "page move page-1 --before page-2 --after page-3",
-            "diagnose channel --decision-evidence",
-            "diagnose channel --message message --decision-evidence --run",
-            "diagnose channel --limit 101",
-            "diagnose id --run --message message",
-            "diagnose channel --receipt message:1 --run",
-            "diagnose channel --receipt message:1 --message source:1",
-            "agent add codex",
-            "block list c-1 --order position --search roadmap",
-            "block place c-2 b-1 --after b-0 --under b-root",
-            "block move c-2 b-1 --after b-0 --under b-parent",
-            "block edit c-2 b-1 -m x --expected-version 0",
-            "block events c-2 --limit 101",
-        ] {
-            assert_err(cmd);
-        }
-
-        let reject_prefix = |prefix: &str, suffixes: &[&str]| {
-            for suffix in suffixes {
-                assert_err(&format!("{prefix} {suffix}"));
-            }
-        };
-        reject_prefix("billing ai usage --limit", &["0", "101", "-1"]);
-        reject_prefix("billing ai", &["checkout", "trial", "cancel", "upgrade"]);
-        reject_prefix(
-            "login",
-            &[
-                "--email user@example.com",
-                "--otp",
-                "--code 123456",
-                "--browser",
-            ],
-        );
-        reject_prefix(
-            "channel",
-            &[
-                "management-read channel-1 off",
-                "send ch-1 hi",
-                "edit-message ch-1 m-1 hi",
-                "delete-message ch-1 m-1",
-                "react ch-1 m-1 👍",
-                "rename ch-1 new",
-                "join ch-1 --name bot",
-                "leave ch-1",
-            ],
-        );
-        reject_prefix(
-            "request",
-            &[
-                "secret-add k",
-                "secret-access k",
-                "sign-in claude",
-                "settings secret:k",
-            ],
-        );
-        reject_prefix("goal", &["set done", "clear"]);
-        reject_prefix(
-            "page",
-            &[
-                "link p-1",
-                "unlink p-1",
-                "resolve p-1 l-1",
-                "rename p-1 title",
-                "delete p-1",
-            ],
-        );
-        for sub in [
-            "create",
-            "edit",
-            "env",
-            "requests",
-            "approve",
-            "reject",
-            "registration",
-        ] {
-            assert_err(&format!("agent {sub} --space s"));
-        }
-
-        // Retired top-level commands fall through to the external passthrough.
-        for cmd in ["management channels --space space-1", "send channel-1 hi"] {
-            assert!(matches!(parse_cmd(cmd), Commands::External(_)));
-        }
-    }
-
-    #[test]
-    fn non_trivial_aliases_defaults_repeatables_and_enums_bind_cleanly() {
-        assert!(matches!(
-            parse_cmd("ls --json"),
-            Commands::List { json: true }
-        ));
-        assert!(matches!(
-            parse_cmd("secrets list --json"),
-            Commands::Secret {
-                command: SecretCommand::List {
-                    space: None,
-                    json: true
-                }
-            }
-        ));
-        assert!(matches!(
-            parse_cmd("diagnose run:summon:example --json"),
-            Commands::Diagnose {
-                run: false,
-                json: true,
-                limit: 20,
-                ..
-            }
-        ));
-        assert!(matches!(
-            parse_cmd("page edit page-1 --base 7 --stdin --remove-program daily --remove-program watch"),
-            Commands::Page { command: PageCommand::Edit { remove_programs, .. } }
-                if remove_programs == ["daily", "watch"]
-        ));
-        assert!(matches!(
-            parse_cmd("block ls c-1 --space sp-1 --order sequence --limit 50 --json"),
-            Commands::Block {
-                command: BlockCommand::List {
-                    container, space, order: Some(BlockListOrder::Sequence),
-                    search: None, limit: Some(50), json: true,
-                }
-            } if container == "c-1" && space.as_deref() == Some("sp-1")
-        ));
-        let Commands::Secret {
-            command:
-                SecretCommand::Set {
-                    secret_ref,
-                    value: None,
-                    value_stdin: true,
-                    env_name,
-                    description,
-                    access: Some(SecretAccessArg::Auto),
-                    space,
-                },
-        } = parse_cmd(
-            "secret|set|api-dev-key|--env|PROVIDER_API_KEY|--description|Local model API experiments|--access|auto|--space|space-1|--value-stdin",
-        )
-        else {
-            panic!("expected SecretCommand::Set");
-        };
-        assert_eq!(secret_ref, "api-dev-key");
-        assert_eq!(env_name.as_deref(), Some("PROVIDER_API_KEY"));
-        assert_eq!(description.as_deref(), Some("Local model API experiments"));
-        assert_eq!(space.as_deref(), Some("space-1"));
-    }
-}
-
 #[derive(Subcommand)]
 pub enum MigrateCommand {
     /// Import a Slack export zip or expanded export directory
@@ -2324,4 +2067,261 @@ pub enum BlockCommand {
         #[arg(long)]
         json: bool,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    fn try_parse_cmd(cmd: &str) -> Result<Cli, clap::Error> {
+        let iter: Box<dyn Iterator<Item = &str>> = if cmd.contains('|') {
+            Box::new(cmd.split('|'))
+        } else {
+            Box::new(cmd.split_whitespace())
+        };
+        Cli::try_parse_from(std::iter::once("xmatrix").chain(iter))
+    }
+
+    fn parse_cmd(cmd: &str) -> Commands {
+        try_parse_cmd(cmd)
+            .unwrap_or_else(|e| panic!("expected `{cmd}` to parse: {e}"))
+            .command
+            .unwrap_or_else(|| panic!("expected `{cmd}` to yield a command"))
+    }
+
+    #[test]
+    fn cli_grammar_accept_reject_and_retired_passthrough() {
+        Cli::command().debug_assert();
+        assert!(try_parse_cmd("machine|rename|Build box").is_ok());
+
+        let (sha, nonce) = ("a".repeat(64), "n".repeat(32));
+        let preflight = format!(
+            "machine supervisor bridge-preflight --artifact-sha256 {sha} \
+             --transaction-id tx-1 --transaction-nonce {nonce} --source-epoch 7 --fence"
+        );
+        let signed = "https://xmatrix.sh/api/xmatrix/channels/ch-1/attachments/att-1?token=abc";
+        let fetch = format!("attachment fetch {signed}");
+
+        for cmd in [
+            "list",
+            "login --machine-name Laptop",
+            "login --connect 0123456789abcdef",
+            "setup daemon --machine-name Laptop",
+            "machine auto-assign off",
+            "machine supervisor start-daemon",
+            &preflight,
+            "daemon",
+            "daemon doctor --cleanup",
+            "daemon sync-session",
+            "request secrets --json",
+            "secret delete api-dev-key --space space-1",
+            &fetch,
+            "billing space status --space space-1 --json",
+            "billing open",
+            "billing grant issue --reference issue-1 --reason report --user u",
+            "billing grant issue --reference issue-1 --reason report --email u@example.org --resend",
+            "channel worktree channel-1 off",
+            "channel worktree channel-1 inherit",
+            "channel unsubscribe channel-1 https://github.com/org/repo/pull/9",
+            "channel unsubscribe channel-1 --id rel-42",
+            "channel subscriptions channel-1 --json",
+            "channel visibility channel-1 private",
+            "channel visibility channel-1 public",
+            "channel move channel-1 --space space-2",
+            "channel move tree --proposal proposal --source-space source --ack outbound",
+            "channel move tree --proposal proposal --source-space source --ack inbound",
+            "channel metadata-history c --revision 0",
+            "channel metadata-restore c --revision 0 --expected-revision 2",
+            "page linked",
+            "page linked --conversation channel-id",
+            "page move page-1 --root --before page-2",
+            "diagnose channel --message message --decision-evidence",
+            "diagnose channel --message message --decision-evidence ref-1",
+            "diagnose channel --receipt message:1 --json",
+            "agent add codex --space space-1 --name reviewer --arg --full-auto --workspace /repo",
+            "agent remove claude --space space-1",
+            "block list c-1 --search roadmap",
+            "block place c-2 b-1 --role pinned --after b-0 --heading-slug intro",
+            "block move c-2 b-1 --under b-parent --role body",
+            "block unplace c-2 b-1 --json",
+            "block edit c-2 b-1 -m updated --expected-version 3",
+            "block transfer-home b-1 c-target --confirm-exposure-widening --remove-from-old-home --role stream",
+            "block events c-2 --block b-1 --limit 25",
+        ] {
+            assert!(try_parse_cmd(cmd).is_ok(), "expected `{cmd}` to parse");
+        }
+
+        let assert_err = |cmd: &str| {
+            assert!(try_parse_cmd(cmd).is_err(), "expected `{cmd}` to fail");
+        };
+        for cmd in [
+            "billing space status",
+            "billing grant issue --reference issue-1 --reason report",
+            "billing grant issue --reference issue-1 --reason report --user u --email u@example.org",
+            "billing grant issue --reference issue-1 --reason report --user u --space s",
+            "billing grant give --user u --space s",
+            "workspace register --host Laptop",
+            "workspace bind repo channel-1",
+            "machine rename",
+            "machine rotate --yes",
+            "machine auto-assign",
+            "machine auto-assign maybe",
+            "secret delete api-dev-key",
+            "channel worktree channel-1 maybe",
+            "channel unsubscribe channel-1",
+            "channel unsubscribe channel-1 space:flows --id rel-42",
+            "channel move tree --ack both --proposal proposal --source-space source",
+            "channel move tree --ack outbound",
+            "channel move tree --proposal proposal",
+            "channel move tree --space target --ack inbound --proposal proposal --source-space source",
+            "channel move channel-1 --parent parent-1",
+            "channel move channel-1 --root",
+            "channel move channel-1",
+            "channel metadata-history c --limit 101",
+            "channel metadata-restore c --revision 0",
+            "page move page-1 --before page-2 --after page-3",
+            "diagnose channel --decision-evidence",
+            "diagnose channel --message message --decision-evidence --run",
+            "diagnose channel --limit 101",
+            "diagnose id --run --message message",
+            "diagnose channel --receipt message:1 --run",
+            "diagnose channel --receipt message:1 --message source:1",
+            "agent add codex",
+            "block list c-1 --order position --search roadmap",
+            "block place c-2 b-1 --after b-0 --under b-root",
+            "block move c-2 b-1 --after b-0 --under b-parent",
+            "block edit c-2 b-1 -m x --expected-version 0",
+            "block events c-2 --limit 101",
+        ] {
+            assert_err(cmd);
+        }
+
+        let reject_prefix = |prefix: &str, suffixes: &[&str]| {
+            for suffix in suffixes {
+                assert_err(&format!("{prefix} {suffix}"));
+            }
+        };
+        reject_prefix("billing ai usage --limit", &["0", "101", "-1"]);
+        reject_prefix("billing ai", &["checkout", "trial", "cancel", "upgrade"]);
+        reject_prefix(
+            "login",
+            &[
+                "--email user@example.com",
+                "--otp",
+                "--code 123456",
+                "--browser",
+            ],
+        );
+        reject_prefix(
+            "channel",
+            &[
+                "management-read channel-1 off",
+                "send ch-1 hi",
+                "edit-message ch-1 m-1 hi",
+                "delete-message ch-1 m-1",
+                "react ch-1 m-1 👍",
+                "rename ch-1 new",
+                "join ch-1 --name bot",
+                "leave ch-1",
+            ],
+        );
+        reject_prefix(
+            "request",
+            &[
+                "secret-add k",
+                "secret-access k",
+                "sign-in claude",
+                "settings secret:k",
+            ],
+        );
+        reject_prefix("goal", &["set done", "clear"]);
+        reject_prefix(
+            "page",
+            &[
+                "link p-1",
+                "unlink p-1",
+                "resolve p-1 l-1",
+                "rename p-1 title",
+                "delete p-1",
+            ],
+        );
+        for sub in [
+            "create",
+            "edit",
+            "env",
+            "requests",
+            "approve",
+            "reject",
+            "registration",
+        ] {
+            assert_err(&format!("agent {sub} --space s"));
+        }
+
+        // Retired top-level commands fall through to the external passthrough.
+        for cmd in ["management channels --space space-1", "send channel-1 hi"] {
+            assert!(matches!(parse_cmd(cmd), Commands::External(_)));
+        }
+    }
+
+    #[test]
+    fn non_trivial_aliases_defaults_repeatables_and_enums_bind_cleanly() {
+        assert!(matches!(
+            parse_cmd("ls --json"),
+            Commands::List { json: true }
+        ));
+        assert!(matches!(
+            parse_cmd("secrets list --json"),
+            Commands::Secret {
+                command: SecretCommand::List {
+                    space: None,
+                    json: true
+                }
+            }
+        ));
+        assert!(matches!(
+            parse_cmd("diagnose run:summon:example --json"),
+            Commands::Diagnose {
+                run: false,
+                json: true,
+                limit: 20,
+                ..
+            }
+        ));
+        assert!(matches!(
+            parse_cmd("page edit page-1 --base 7 --stdin --remove-program daily --remove-program watch"),
+            Commands::Page { command: PageCommand::Edit { remove_programs, .. } }
+                if remove_programs == ["daily", "watch"]
+        ));
+        assert!(matches!(
+            parse_cmd("block ls c-1 --space sp-1 --order sequence --limit 50 --json"),
+            Commands::Block {
+                command: BlockCommand::List {
+                    container, space, order: Some(BlockListOrder::Sequence),
+                    search: None, limit: Some(50), json: true,
+                }
+            } if container == "c-1" && space.as_deref() == Some("sp-1")
+        ));
+        let Commands::Secret {
+            command:
+                SecretCommand::Set {
+                    secret_ref,
+                    value: None,
+                    value_stdin: true,
+                    env_name,
+                    description,
+                    access: Some(SecretAccessArg::Auto),
+                    space,
+                },
+        } = parse_cmd(
+            "secret|set|api-dev-key|--env|PROVIDER_API_KEY|--description|Local model API experiments|--access|auto|--space|space-1|--value-stdin",
+        )
+        else {
+            panic!("expected SecretCommand::Set");
+        };
+        assert_eq!(secret_ref, "api-dev-key");
+        assert_eq!(env_name.as_deref(), Some("PROVIDER_API_KEY"));
+        assert_eq!(description.as_deref(), Some("Local model API experiments"));
+        assert_eq!(space.as_deref(), Some("space-1"));
+    }
 }

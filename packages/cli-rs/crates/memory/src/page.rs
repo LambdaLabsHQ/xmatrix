@@ -23,6 +23,8 @@ use xmatrix_cli_core::page_media;
 use xmatrix_cli_core::protocol::{channel_pages_route, with_route};
 use xmatrix_cli_core::text_input::{self, TextRoutes, TextSource};
 
+use crate::{HubApi, append_query, enc, insert_opt_str};
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PageSummary {
@@ -60,11 +62,6 @@ pub(crate) struct PageSearchHit {
     pub block_title: String,
     #[serde(default)]
     pub snippet: String,
-}
-
-#[derive(Deserialize)]
-struct SearchResponse {
-    results: Vec<PageSearchHit>,
 }
 
 /// Each hit as the reference that names it, then the text around the match.
@@ -175,16 +172,6 @@ pub(crate) struct PagePresent {
     pub conversation_id: Option<String>,
 }
 
-#[derive(Deserialize)]
-struct TreeResponse {
-    pages: Vec<PageSummary>,
-}
-
-#[derive(Deserialize)]
-struct PageResponse {
-    page: PageDocument,
-}
-
 /// One heading of a page and the characters its section holds.
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct PageOutlineEntry {
@@ -272,22 +259,12 @@ fn read_header_section(text: &str) -> Option<String> {
         .map(|section| section.trim().to_string())
 }
 
-async fn read_page_part(
-    hub_url: &str,
-    token: &str,
-    route: &str,
-) -> error::Result<PagePartResponse> {
-    let part: PagePartResponse =
-        http::request_json(&with_route(hub_url, route), "GET", Some(token), None).await?;
+async fn read_page_part(api: HubApi<'_>, route: &str) -> error::Result<PagePartResponse> {
+    let part: PagePartResponse = api.get(route).await?;
     if part.outline.is_none() && part.section.is_none() {
         return Err(CliError::Launch(NO_PARTS.into()));
     }
     Ok(part)
-}
-
-#[derive(Deserialize)]
-struct PageSummaryResponse {
-    page: PageSummary,
 }
 
 /// An edit is merged and committed by the page's live session, which says
@@ -346,27 +323,6 @@ fn render_edit_effects(page: &str, base: u64, edited: &EditResponse) -> String {
     out
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PreReviewResponse {
-    head_sha: String,
-}
-
-#[derive(Deserialize)]
-struct HistoryResponse {
-    revisions: Vec<PageRevision>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SpaceResponse {
-    space_id: String,
-}
-
-pub(crate) fn enc(value: &str) -> String {
-    urlencoding::encode(value).into_owned()
-}
-
 /// The conversation this Run works in, if it is a Run.
 fn run_conversation() -> Option<String> {
     xmatrix_cli_core::run_env::var("XMATRIX_AUTO_JOIN_CHANNEL_ID")
@@ -388,12 +344,12 @@ pub(crate) async fn resolve_space(
                 .into(),
         ));
     };
-    let url = with_route(
-        hub_url,
-        &format!("/api/channels/{}/page-space", enc(&conversation)),
-    );
-    let response: SpaceResponse = http::request_json(&url, "GET", Some(token), None).await?;
-    Ok(response.space_id)
+    HubApi::new(hub_url, token)
+        .get_field(
+            &format!("/api/channels/{}/page-space", enc(&conversation)),
+            "spaceId",
+        )
+        .await
 }
 
 pub(crate) fn page_route(space: &str, page: &str) -> String {
@@ -474,26 +430,11 @@ pub(crate) fn render_page_tree(pages: &[PageSummary], summaries: bool) -> String
     }
     walk(&mut out, &children, None, 0, summaries);
     // A page whose parent this reader cannot open is shown at the top level.
-    for (parent, list) in &children {
+    for parent in children.keys() {
         if let Some(parent) = parent
             && !known.contains(parent.as_str())
         {
-            for page in list {
-                out.push_str(&format!(
-                    "- {} ({} · r{})\n",
-                    page.title, page.page_id, page.head_revision
-                ));
-                if summaries {
-                    push_summary(&mut out, page, 1);
-                }
-                walk(
-                    &mut out,
-                    &children,
-                    Some(page.page_id.clone()),
-                    1,
-                    summaries,
-                );
-            }
+            walk(&mut out, &children, Some(parent.clone()), 0, summaries);
         }
     }
     out
@@ -518,6 +459,25 @@ pub(crate) struct PageDiffPart {
     pub lines: Vec<String>,
 }
 
+fn format_revision_line(revision: &PageRevision) -> String {
+    let authors = revision
+        .authors
+        .iter()
+        .map(|a| a.label.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    match revision.conversation_ids.first() {
+        Some(conv) => format!(
+            "r{} {} by {authors} in conversation {conv}",
+            revision.revision, revision.created_at
+        ),
+        None => format!(
+            "r{} {} by {authors}",
+            revision.revision, revision.created_at
+        ),
+    }
+}
+
 /// The revisions after `since` and a diff of the page since then, with a line of context around each change.
 pub(crate) fn render_page_changes(changes: &PageChanges) -> String {
     let mut out = format!(
@@ -530,21 +490,7 @@ pub(crate) fn render_page_changes(changes: &PageChanges) -> String {
     }
     out.push_str("revisions:\n");
     for revision in &changes.revisions {
-        let authors = revision
-            .authors
-            .iter()
-            .map(|a| a.label.as_str())
-            .collect::<Vec<_>>()
-            .join(", ");
-        let mut line = format!(
-            "  r{} {} by {}",
-            revision.revision, revision.created_at, authors
-        );
-        if let Some(conversation) = revision.conversation_ids.first() {
-            line.push_str(&format!(" in conversation {conversation}"));
-        }
-        out.push_str(&line);
-        out.push('\n');
+        out.push_str(&format!("  {}\n", format_revision_line(revision)));
     }
     out.push_str("---\n");
     let last = changes.diff.len().saturating_sub(1);
@@ -589,20 +535,7 @@ pub(crate) fn render_page_awareness(awareness: &PageAwareness) -> String {
     for block in &awareness.blocks {
         let mut lines = Vec::new();
         if let Some(updated) = &block.updated {
-            let authors = updated
-                .authors
-                .iter()
-                .map(|a| a.label.as_str())
-                .collect::<Vec<_>>()
-                .join(", ");
-            let mut line = format!(
-                "updated: r{} {} by {}",
-                updated.revision, updated.created_at, authors
-            );
-            if let Some(conversation) = updated.conversation_ids.first() {
-                line.push_str(&format!(" in conversation {conversation}"));
-            }
-            lines.push(line);
+            lines.push(format!("updated: {}", format_revision_line(updated)));
         }
         for person in &block.present {
             let mut line = format!(
@@ -671,18 +604,11 @@ pub(crate) fn render_page_document_with(
         .revision_info
         .authors
         .iter()
-        .map(|author| author.label.clone())
+        .map(|author| author.label.as_str())
         .collect::<Vec<_>>()
         .join(", ");
-    let mut header = format!(
-        "---\npageId: {}\ntitle: {}\nrevision: {}\nheadRevision: {}\ncanEdit: {}\nlastEditedBy: {}\n",
-        page.summary.page_id,
-        page.summary.title,
-        page.revision_info.revision,
-        page.summary.head_revision,
-        page.summary.can_edit,
-        authors
-    );
+    let mut header = read_header_open(page);
+    header.push_str(&format!("lastEditedBy: {authors}\n"));
     if page.summary.agent_suggest_only {
         header.push_str("agentEdits: suggestions for a human to accept\n");
     }
@@ -772,12 +698,13 @@ async fn page_text_from_agent(
     let Some((page, revision)) = base.filter(|_| !refused.is_empty()) else {
         return refused_or(written, &refused);
     };
-    let url = with_route(
-        hub_url,
-        &format!("{}?revision={revision}", page_route(space, page)),
-    );
-    let response: PageResponse = http::request_json(&url, "GET", Some(token), None).await?;
-    let existing = page_media::image_destinations(&response.page.body)
+    let existing_page: PageDocument = HubApi::new(hub_url, token)
+        .get_field(
+            &format!("{}?revision={revision}", page_route(space, page)),
+            "page",
+        )
+        .await?;
+    let existing = page_media::image_destinations(&existing_page.body)
         .into_iter()
         .collect();
     let (written, refused) = page_media::to_page(text, existing);
@@ -978,9 +905,9 @@ async fn resolve_page_target(
         struct ShareResolveResponse {
             target: ShareResolveTarget,
         }
-        let route = format!("/api/share/resolve/page/{public_id}");
-        let response: ShareResolveResponse =
-            http::request_json(&with_route(hub_url, &route), "GET", Some(token), None).await?;
+        let response: ShareResolveResponse = HubApi::new(hub_url, token)
+            .get(&format!("/api/share/resolve/page/{public_id}"))
+            .await?;
         let resolved_space = match space {
             Some(explicit) => resolve_space(hub_url, token, Some(explicit)).await?,
             None => response.target.space_id,
@@ -997,6 +924,7 @@ fn write_page_output(mut out: impl Write, text: &str) -> io::Result<()> {
 }
 
 pub async fn cmd_page(hub_url: &str, token: &str, command: PageCommand) -> error::Result<()> {
+    let api = HubApi::new(hub_url, token);
     let output = |text: &str| write_page_output(io::stdout().lock(), text);
     match command {
         PageCommand::Upload { page, file, space } => {
@@ -1017,12 +945,13 @@ pub async fn cmd_page(hub_url: &str, token: &str, command: PageCommand) -> error
         }
         PageCommand::Tree { space, summaries } => {
             let space = resolve_space(hub_url, token, space).await?;
-            let url = with_route(hub_url, &format!("/api/spaces/{}/pages", enc(&space)));
-            let response: TreeResponse = http::request_json(&url, "GET", Some(token), None).await?;
-            if response.pages.is_empty() {
+            let pages: Vec<PageSummary> = api
+                .get_field(&format!("/api/spaces/{}/pages", enc(&space)), "pages")
+                .await?;
+            if pages.is_empty() {
                 output("(no pages yet)\n")?;
             } else {
-                output(&render_page_tree(&response.pages, summaries))?;
+                output(&render_page_tree(&pages, summaries))?;
             }
             Ok(())
         }
@@ -1032,17 +961,20 @@ pub async fn cmd_page(hub_url: &str, token: &str, command: PageCommand) -> error
                 return Err(CliError::Launch("page search needs words to find".into()));
             }
             let space = resolve_space(hub_url, token, space).await?;
-            let route = format!(
-                "/api/spaces/{}/pages/search?query={}",
-                enc(&space),
-                enc(query.trim())
-            );
-            let response: SearchResponse =
-                http::request_json(&with_route(hub_url, &route), "GET", Some(token), None).await?;
-            if response.results.is_empty() {
+            let results: Vec<PageSearchHit> = api
+                .get_field(
+                    &format!(
+                        "/api/spaces/{}/pages/search?query={}",
+                        enc(&space),
+                        enc(query.trim())
+                    ),
+                    "results",
+                )
+                .await?;
+            if results.is_empty() {
                 output("(no page holds every word of that; try fewer words)\n")?;
             } else {
-                output(&render_page_search(&response.results))?;
+                output(&render_page_search(&results))?;
             }
             Ok(())
         }
@@ -1057,23 +989,35 @@ pub async fn cmd_page(hub_url: &str, token: &str, command: PageCommand) -> error
             no_link,
         } => {
             let (space, page) = resolve_page_target(hub_url, token, space, page).await?;
+            if let Some(since) = since {
+                let changes: PageChanges = api
+                    .get(&format!(
+                        "{}/changes?since={since}",
+                        page_route(&space, &page)
+                    ))
+                    .await?;
+                output(&render_page_changes(&changes))?;
+                return Ok(());
+            }
+            let rev_str = revision.map(|r| r.to_string());
+            let conv = (!no_link).then(run_conversation).flatten();
+            let link_block = if outline || section.is_some() {
+                section.as_deref().filter(|s| !s.is_empty())
+            } else {
+                block.as_deref()
+            };
+            let route = append_query(
+                page_route(&space, &page),
+                &[
+                    ("revision", rev_str.as_deref()),
+                    ("section", section.as_deref()),
+                    ("outline", (outline && section.is_none()).then_some("1")),
+                    ("conversationId", conv.as_deref()),
+                    ("blockId", conv.as_ref().and(link_block)),
+                ],
+            );
             if outline || section.is_some() {
-                let mut query = Vec::new();
-                if let Some(revision) = revision {
-                    query.push(format!("revision={revision}"));
-                }
-                match &section {
-                    Some(section) => query.push(format!("section={}", enc(section))),
-                    None => query.push("outline=1".into()),
-                }
-                if !no_link && let Some(conversation) = run_conversation() {
-                    query.push(format!("conversationId={}", enc(&conversation)));
-                    if let Some(section) = section.as_ref().filter(|section| !section.is_empty()) {
-                        query.push(format!("blockId={}", enc(section)));
-                    }
-                }
-                let route = format!("{}?{}", page_route(&space, &page), query.join("&"));
-                let mut part = read_page_part(hub_url, token, &route).await?;
+                let mut part = read_page_part(api, &route).await?;
                 match (&part.outline, &part.section) {
                     (Some(outline), _) => output(&render_page_outline(&part.page, outline))?,
                     (None, Some(mark)) => {
@@ -1091,42 +1035,12 @@ pub async fn cmd_page(hub_url: &str, token: &str, command: PageCommand) -> error
                 }
                 return Ok(());
             }
-            if let Some(since) = since {
-                let route = format!("{}/changes?since={since}", page_route(&space, &page));
-                let changes: PageChanges =
-                    http::request_json(&with_route(hub_url, &route), "GET", Some(token), None)
-                        .await?;
-                output(&render_page_changes(&changes))?;
-                return Ok(());
-            }
-            let mut query = Vec::new();
-            if let Some(revision) = revision {
-                query.push(format!("revision={revision}"));
-            }
-            if !no_link && let Some(conversation) = run_conversation() {
-                query.push(format!("conversationId={}", enc(&conversation)));
-                if let Some(block) = &block {
-                    query.push(format!("blockId={}", enc(block)));
-                }
-            }
-            let mut route = page_route(&space, &page);
-            if !query.is_empty() {
-                route.push('?');
-                route.push_str(&query.join("&"));
-            }
-            let url = with_route(hub_url, &route);
-            let response: PageResponse = http::request_json(&url, "GET", Some(token), None).await?;
-            let mut page_read = response.page;
-            // The head is read with who is on what; an older revision stands alone.
-            // Awareness, program status, and embedded page images are independent
-            // reads and run concurrently once the page read itself has linked this Run.
+            let mut page_read: PageDocument = api.get_field(&route, "page").await?;
             let awareness_route = format!("{}/awareness", page_route(&space, &page));
             let (awareness, programs, rendered_body): (Option<PageAwareness>, _, String) = join3(
                 async {
                     if revision.is_none() {
-                        http::request_json(&with_route(hub_url, &awareness_route), "GET", Some(token), None)
-                            .await
-                            .ok()
+                        api.get(&awareness_route).await.ok()
                     } else {
                         None
                     }
@@ -1148,22 +1062,15 @@ pub async fn cmd_page(hub_url: &str, token: &str, command: PageCommand) -> error
             )
             .await;
             page_read.body = rendered_body;
-            let response = PageResponse { page: page_read };
-            // A page's Norn programs run from its text: the header says how each one stands.
             let mut header = crate::page_program::render_page_programs_header(&programs);
-            // A Run's reply goes into a page as it is written (runtime_page_stream_write).
             if run_conversation().is_some()
-                && response.page.summary.can_edit
-                && !response.page.summary.agent_suggest_only
+                && page_read.summary.can_edit
+                && !page_read.summary.agent_suggest_only
                 && revision.is_none()
             {
-                header.push_str(&live_write_hint(&response.page.summary.page_id));
+                header.push_str(&live_write_hint(&page_read.summary.page_id));
             }
-            output(&render_page_read(
-                &response.page,
-                awareness.as_ref(),
-                &header,
-            ))?;
+            output(&render_page_read(&page_read, awareness.as_ref(), &header))?;
             Ok(())
         }
         PageCommand::Edit {
@@ -1180,16 +1087,14 @@ pub async fn cmd_page(hub_url: &str, token: &str, command: PageCommand) -> error
         } => {
             let (space, page) = resolve_page_target(hub_url, token, space, page).await?;
             let text = read_body(body, file, stdin)?;
-            // What a section read printed is written back as that section, never as the page.
             let section = section.or_else(|| read_header_section(&text));
             if let Some(section) = &section {
-                // A Hub that ignored the section would take its text for the whole page: ask first.
                 let route = format!(
                     "{}?revision={base}&section={}",
                     page_route(&space, &page),
                     enc(section)
                 );
-                read_page_part(hub_url, token, &route).await?;
+                read_page_part(api, &route).await?;
                 if blocks.is_empty() && !section.is_empty() {
                     blocks.push(section.clone());
                 }
@@ -1198,7 +1103,6 @@ pub async fn cmd_page(hub_url: &str, token: &str, command: PageCommand) -> error
                 page_text_from_agent(hub_url, token, &space, Some((&page, base)), &text).await?;
             let conversations: Vec<String> =
                 conversation.or_else(run_conversation).into_iter().collect();
-            let url = with_route(hub_url, &page_route(&space, &page));
             let mut payload = json!({
                 "baseRevision": base,
                 "body": text,
@@ -1211,9 +1115,10 @@ pub async fn cmd_page(hub_url: &str, token: &str, command: PageCommand) -> error
             if !remove_programs.is_empty() {
                 payload["removePrograms"] = json!(remove_programs);
             }
-            let result: error::Result<EditResponse> =
-                http::request_json(&url, "PUT", Some(token), Some(payload)).await;
-            match result {
+            match api
+                .put::<EditResponse>(&page_route(&space, &page), payload)
+                .await
+            {
                 Ok(edited) => {
                     let verb = if edited.kind == "suggestion" {
                         "Suggested"
@@ -1236,22 +1141,16 @@ pub async fn cmd_page(hub_url: &str, token: &str, command: PageCommand) -> error
                         .http_message()
                         .is_some_and(|message| message.contains("changed since you read it")) =>
                 {
-                    let message = error.to_string();
-                    // Hand the Agent the current head so it can merge and retry.
-                    let current: PageResponse = http::request_json(
-                        &with_route(hub_url, &format!("{}?", page_route(&space, &page))),
-                        "GET",
-                        Some(token),
-                        None,
-                    )
-                    .await?;
+                    let current: PageDocument = api
+                        .get_field(&format!("{}?", page_route(&space, &page)), "page")
+                        .await?;
                     eprintln!(
-                        "{} {message}\nCurrent head (r{}) follows; merge your change into it and edit again with --base {}:",
+                        "{} {error}\nCurrent head (r{}) follows; merge your change into it and edit again with --base {}:",
                         "!".yellow().bold(),
-                        current.page.summary.head_revision,
-                        current.page.summary.head_revision
+                        current.summary.head_revision,
+                        current.summary.head_revision
                     );
-                    print!("{}", render_page_document(&current.page));
+                    print!("{}", render_page_document(&current));
                     Err(error)
                 }
                 Err(error) => Err(error),
@@ -1268,30 +1167,34 @@ pub async fn cmd_page(hub_url: &str, token: &str, command: PageCommand) -> error
             stdin,
         } => {
             let space = resolve_space(hub_url, token, space).await?;
-            let mut request = json!({ "title": title });
+            let mut request = serde_json::Map::new();
+            request.insert("title".into(), json!(title));
             if body.is_some() || file.is_some() || stdin {
                 let text = read_body(body, file, stdin)?;
-                request["body"] =
-                    json!(page_text_from_agent(hub_url, token, &space, None, &text).await?);
+                request.insert(
+                    "body".into(),
+                    json!(page_text_from_agent(hub_url, token, &space, None, &text).await?),
+                );
             }
-            if let Some(parent) = parent {
-                request["parentPageId"] = json!(parent);
-            }
-            if let Some(after) = after {
-                request["afterPageId"] = json!(after);
-            }
+            insert_opt_str(&mut request, "parentPageId", parent);
+            insert_opt_str(&mut request, "afterPageId", after);
             if restricted {
-                request["accessMode"] = json!("restricted");
+                request.insert("accessMode".into(), json!("restricted"));
             }
-            let url = with_route(hub_url, &format!("/api/spaces/{}/pages", enc(&space)));
-            let created: PageSummaryResponse =
-                http::request_json(&url, "POST", Some(token), Some(request)).await?;
+            let created: PageSummary = api
+                .field(
+                    "POST",
+                    &format!("/api/spaces/{}/pages", enc(&space)),
+                    Some(serde_json::Value::Object(request)),
+                    "page",
+                )
+                .await?;
             println!(
                 "{} Created {} ({} · r{})",
                 "✓".green().bold(),
-                created.page.title,
-                created.page.page_id,
-                created.page.head_revision
+                created.title,
+                created.page_id,
+                created.head_revision
             );
             Ok(())
         }
@@ -1310,52 +1213,53 @@ pub async fn cmd_page(hub_url: &str, token: &str, command: PageCommand) -> error
                 ));
             }
             let (space, page) = resolve_page_target(hub_url, token, space, page).await?;
-            let mut request = json!({});
+            let mut request = serde_json::Map::new();
             if root {
-                request["parentPageId"] = serde_json::Value::Null;
-            } else if let Some(parent) = parent {
-                request["parentPageId"] = json!(parent);
+                request.insert("parentPageId".into(), serde_json::Value::Null);
+            } else {
+                insert_opt_str(&mut request, "parentPageId", parent);
             }
-            if let Some(after) = after {
-                request["afterPageId"] = json!(after);
-            }
-            if let Some(before) = before {
-                request["beforePageId"] = json!(before);
-            }
-            let url = with_route(hub_url, &page_route(&space, &page));
-            let moved: PageSummaryResponse =
-                http::request_json(&url, "PATCH", Some(token), Some(request)).await?;
+            insert_opt_str(&mut request, "afterPageId", after);
+            insert_opt_str(&mut request, "beforePageId", before);
+            let moved: PageSummary = api
+                .field(
+                    "PATCH",
+                    &page_route(&space, &page),
+                    Some(serde_json::Value::Object(request)),
+                    "page",
+                )
+                .await?;
             println!(
                 "{} Moved {} under {}",
                 "✓".green().bold(),
-                moved.page.title,
-                moved.page.parent_page_id.as_deref().unwrap_or("the root")
+                moved.title,
+                moved.parent_page_id.as_deref().unwrap_or("the root")
             );
             Ok(())
         }
         PageCommand::History { page, space } => {
             let (space, page) = resolve_page_target(hub_url, token, space, page).await?;
-            let url = with_route(hub_url, &format!("{}/history", page_route(&space, &page)));
-            let response: HistoryResponse =
-                http::request_json(&url, "GET", Some(token), None).await?;
-            for revision in response.revisions {
+            let revisions: Vec<PageRevision> = api
+                .get_field(
+                    &format!("{}/history", page_route(&space, &page)),
+                    "revisions",
+                )
+                .await?;
+            for revision in revisions {
                 let authors = revision
                     .authors
                     .iter()
                     .map(|author| format!("{} ({})", author.label, author.kind))
                     .collect::<Vec<_>>()
                     .join(", ");
+                let conv = if revision.conversation_ids.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · from {}", revision.conversation_ids.join(", "))
+                };
                 println!(
-                    "r{} {} {} by {}{}",
-                    revision.revision,
-                    revision.kind,
-                    revision.created_at,
-                    authors,
-                    if revision.conversation_ids.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" · from {}", revision.conversation_ids.join(", "))
-                    }
+                    "r{} {} {} by {authors}{conv}",
+                    revision.revision, revision.kind, revision.created_at
                 );
             }
             Ok(())
@@ -1369,14 +1273,12 @@ pub async fn cmd_page(hub_url: &str, token: &str, command: PageCommand) -> error
         } => {
             let (space, page) = resolve_page_target(hub_url, token, space, page).await?;
             let text = read_body(body, None, stdin)?;
-            let url = with_route(hub_url, &format!("{}/summary", page_route(&space, &page)));
-            let response: serde_json::Value = http::request_json(
-                &url,
-                "PUT",
-                Some(token),
-                Some(json!({ "baseRevision": base, "summary": text })),
-            )
-            .await?;
+            let response: serde_json::Value = api
+                .put(
+                    &format!("{}/summary", page_route(&space, &page)),
+                    json!({ "baseRevision": base, "summary": text }),
+                )
+                .await?;
             println!(
                 "{} Summary of {} at r{}: {}",
                 "✓".green().bold(),
@@ -1390,26 +1292,22 @@ pub async fn cmd_page(hub_url: &str, token: &str, command: PageCommand) -> error
             let conversation = run_conversation().ok_or_else(|| {
                 CliError::Launch("run this from the pull request's review conversation".into())
             })?;
-            let url = with_route(
-                hub_url,
-                &format!("/api/channels/{}/pre-review", enc(&conversation)),
-            );
-            let response: PreReviewResponse = http::request_json(
-                &url,
-                "POST",
-                Some(token),
-                Some(json!({ "verdict": verdict, "summary": summary })),
-            )
-            .await?;
+            let head_sha: String = api
+                .field(
+                    "POST",
+                    &format!("/api/channels/{}/pre-review", enc(&conversation)),
+                    Some(json!({ "verdict": verdict, "summary": summary })),
+                    "headSha",
+                )
+                .await?;
             println!(
-                "{} Recorded pre-review {verdict} on {}",
-                "✓".green().bold(),
-                response.head_sha
+                "{} Recorded pre-review {verdict} on {head_sha}",
+                "✓".green().bold()
             );
             Ok(())
         }
-        PageCommand::Migration { command } => cmd_page_migration(hub_url, token, command).await,
-        PageCommand::Comment { command } => cmd_page_comment(hub_url, token, command).await,
+        PageCommand::Migration { command } => cmd_page_migration(api, command).await,
+        PageCommand::Comment { command } => cmd_page_comment(api, command).await,
         PageCommand::Crystallize {
             link_id,
             space,
@@ -1422,8 +1320,7 @@ pub async fn cmd_page(hub_url: &str, token: &str, command: PageCommand) -> error
                 enc(&link_id)
             );
             post_page_crystallize(
-                hub_url,
-                token,
+                api,
                 &route,
                 None,
                 delivery,
@@ -1434,66 +1331,61 @@ pub async fn cmd_page(hub_url: &str, token: &str, command: PageCommand) -> error
     }
 }
 
+fn emit_json_or_else(
+    res: &serde_json::Value,
+    as_json: bool,
+    render: impl FnOnce(&serde_json::Value),
+) -> error::Result<()> {
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(res)?);
+    } else {
+        render(res);
+    }
+    Ok(())
+}
+
 async fn post_page_crystallize(
-    hub_url: &str,
-    token: &str,
+    api: HubApi<'_>,
     route: &str,
     channel: Option<String>,
     delivery: CrystallizeDeliveryArgs,
     subject: &str,
 ) -> error::Result<()> {
     let mut payload = serde_json::Map::new();
-    if let Some(target) = delivery.to {
-        payload.insert("to".into(), serde_json::Value::String(target));
-    }
-    if let Some(channel_id) = channel {
-        payload.insert("channelId".into(), serde_json::Value::String(channel_id));
-    }
-    if let Some(note_text) = delivery.note {
-        payload.insert("note".into(), serde_json::Value::String(note_text));
-    }
+    insert_opt_str(&mut payload, "to", delivery.to);
+    insert_opt_str(&mut payload, "channelId", channel);
+    insert_opt_str(&mut payload, "note", delivery.note);
+    insert_opt_str(&mut payload, "finalForExecutionId", delivery.final_for);
     if delivery.launch {
-        payload.insert("launch".into(), serde_json::Value::Bool(true));
+        payload.insert("launch".into(), json!(true));
     }
     if delivery.wait {
-        payload.insert("wait".into(), serde_json::Value::Bool(true));
+        payload.insert("wait".into(), json!(true));
     }
-    if let Some(exec_id) = delivery.final_for {
-        payload.insert("finalForExecutionId".into(), serde_json::Value::String(exec_id));
-    }
-    let url = with_route(hub_url, route);
-    let res: serde_json::Value = http::request_json(
-        &url,
-        "POST",
-        Some(token),
-        Some(serde_json::Value::Object(payload)),
-    )
-    .await?;
-    if delivery.json {
-        println!("{}", serde_json::to_string_pretty(&res)?);
-    } else if res["mode"].as_str() == Some("self") {
-        println!(
-            "{} Marked {subject} as resolving (self)",
-            "✓".green().bold()
-        );
-    } else {
-        let resolver = res["resolver"].as_str().unwrap_or("auto");
-        let trig = &res["triggerMessage"];
-        println!(
-            "{} Initiated crystallization on {subject} via @{resolver} [#{} ({})]",
-            "✓".green().bold(),
-            trig["sequence"].as_u64().unwrap_or(0),
-            trig["messageId"].as_str().unwrap_or("")
-        );
-    }
-    Ok(())
+    let res: serde_json::Value = api.post(route, serde_json::Value::Object(payload)).await?;
+    emit_json_or_else(&res, delivery.json, |res| {
+        if res["mode"].as_str() == Some("self") {
+            println!(
+                "{} Marked {subject} as resolving (self)",
+                "✓".green().bold()
+            );
+        } else {
+            let resolver = res["resolver"].as_str().unwrap_or("auto");
+            let trig = &res["triggerMessage"];
+            println!(
+                "{} Initiated crystallization on {subject} via @{resolver} [#{} ({})]",
+                "✓".green().bold(),
+                trig["sequence"].as_u64().unwrap_or(0),
+                trig["messageId"].as_str().unwrap_or("")
+            );
+        }
+    })
 }
 
-async fn cmd_page_comment(
-    hub_url: &str,
-    token: &str,
-    command: PageCommentCommand,
-) -> error::Result<()> {
+async fn cmd_page_comment(api: HubApi<'_>, command: PageCommentCommand) -> error::Result<()> {
+    let comment_route = |space_id: &str, page: &str, tail: &str| {
+        format!("{}/comments{tail}", page_route(space_id, page))
+    };
     match command {
         PageCommentCommand::List {
             page,
@@ -1501,51 +1393,36 @@ async fn cmd_page_comment(
             space,
             json: as_json,
         } => {
-            let space_id = resolve_space(hub_url, token, space).await?;
-            let suffix = if all {
-                "comments?includeResolved=true"
-            } else {
-                "comments"
-            };
-            let url = with_route(
-                hub_url,
-                &format!(
-                    "/api/spaces/{}/pages/{}/{suffix}",
-                    enc(&space_id),
-                    enc(&page)
-                ),
-            );
-            let res: serde_json::Value = http::request_json(&url, "GET", Some(token), None).await?;
-            if as_json {
-                println!("{}", serde_json::to_string_pretty(&res)?);
-                return Ok(());
-            }
-            let comments = res["comments"].as_array().cloned().unwrap_or_default();
-            if comments.is_empty() {
-                println!("No page comments.");
-                return Ok(());
-            }
-            for item in &comments {
-                let id = item["commentId"].as_str().unwrap_or("");
-                let status = item["status"].as_str().unwrap_or("open");
-                let block = item["blockId"].as_str().unwrap_or("");
-                let author = item["authorLabel"].as_str().unwrap_or("unknown");
-                let quote = item["anchor"]["quote"].as_str().unwrap_or("");
-                let body = item["body"].as_str().unwrap_or("");
-                if quote.is_empty() {
-                    println!("[{status}] {id} (#{block}) {author}: {body}");
-                } else {
-                    println!("[{status}] {id} (#{block}) {author} on \"{quote}\": {body}");
+            let space_id = resolve_space(api.hub_url, api.token, space).await?;
+            let tail = if all { "?includeResolved=true" } else { "" };
+            let res: serde_json::Value = api.get(&comment_route(&space_id, &page, tail)).await?;
+            emit_json_or_else(&res, as_json, |res| {
+                let comments = res["comments"].as_array().cloned().unwrap_or_default();
+                if comments.is_empty() {
+                    println!("No page comments.");
+                    return;
                 }
-                if let Some(replies) = item["replies"].as_array() {
-                    for reply in replies {
-                        let r_author = reply["authorLabel"].as_str().unwrap_or("unknown");
-                        let r_body = reply["body"].as_str().unwrap_or("");
-                        println!("    - {r_author}: {r_body}");
+                for item in &comments {
+                    let id = item["commentId"].as_str().unwrap_or("");
+                    let status = item["status"].as_str().unwrap_or("open");
+                    let block = item["blockId"].as_str().unwrap_or("");
+                    let author = item["authorLabel"].as_str().unwrap_or("unknown");
+                    let quote = item["anchor"]["quote"].as_str().unwrap_or("");
+                    let body = item["body"].as_str().unwrap_or("");
+                    if quote.is_empty() {
+                        println!("[{status}] {id} (#{block}) {author}: {body}");
+                    } else {
+                        println!("[{status}] {id} (#{block}) {author} on \"{quote}\": {body}");
+                    }
+                    for reply in item["replies"].as_array().into_iter().flatten() {
+                        println!(
+                            "    - {}: {}",
+                            reply["authorLabel"].as_str().unwrap_or("unknown"),
+                            reply["body"].as_str().unwrap_or("")
+                        );
                     }
                 }
-            }
-            Ok(())
+            })
         }
         PageCommentCommand::Add {
             page,
@@ -1557,41 +1434,27 @@ async fn cmd_page_comment(
             space,
             json: as_json,
         } => {
-            let space_id = resolve_space(hub_url, token, space).await?;
+            let space_id = resolve_space(api.hub_url, api.token, space).await?;
             let mut payload = serde_json::Map::new();
-            payload.insert("quote".into(), serde_json::Value::String(quote));
-            payload.insert("body".into(), serde_json::Value::String(text));
-            if let Some(block_id) = block {
-                payload.insert("blockId".into(), serde_json::Value::String(block_id));
-            }
-            if let Some(ctx_before) = before {
-                payload.insert("contextBefore".into(), serde_json::Value::String(ctx_before));
-            }
-            if let Some(ctx_after) = after {
-                payload.insert("contextAfter".into(), serde_json::Value::String(ctx_after));
-            }
-            let url = with_route(
-                hub_url,
-                &format!("/api/spaces/{}/pages/{}/comments", enc(&space_id), enc(&page)),
-            );
-            let res: serde_json::Value = http::request_json(
-                &url,
-                "POST",
-                Some(token),
-                Some(serde_json::Value::Object(payload)),
-            )
-            .await?;
-            if as_json {
-                println!("{}", serde_json::to_string_pretty(&res)?);
-            } else {
-                let id = res["comment"]["commentId"].as_str().unwrap_or("");
-                let block_id = res["comment"]["blockId"].as_str().unwrap_or("");
+            payload.insert("quote".into(), json!(quote));
+            payload.insert("body".into(), json!(text));
+            insert_opt_str(&mut payload, "blockId", block);
+            insert_opt_str(&mut payload, "contextBefore", before);
+            insert_opt_str(&mut payload, "contextAfter", after);
+            let res: serde_json::Value = api
+                .post(
+                    &comment_route(&space_id, &page, ""),
+                    serde_json::Value::Object(payload),
+                )
+                .await?;
+            emit_json_or_else(&res, as_json, |res| {
                 println!(
-                    "{} Commented on page {page} (#{block_id}, commentId={id})",
-                    "✓".green().bold()
+                    "{} Commented on page {page} (#{}, commentId={})",
+                    "✓".green().bold(),
+                    res["comment"]["blockId"].as_str().unwrap_or(""),
+                    res["comment"]["commentId"].as_str().unwrap_or("")
                 );
-            }
-            Ok(())
+            })
         }
         PageCommentCommand::Reply {
             page,
@@ -1600,28 +1463,19 @@ async fn cmd_page_comment(
             space,
             json: as_json,
         } => {
-            let space_id = resolve_space(hub_url, token, space).await?;
-            let url = with_route(
-                hub_url,
-                &format!(
-                    "/api/spaces/{}/pages/{}/comments/{}/replies",
-                    enc(&space_id),
-                    enc(&page),
-                    enc(&comment_id)
-                ),
-            );
-            let res: serde_json::Value =
-                http::request_json(&url, "POST", Some(token), Some(json!({ "body": text })))
-                    .await?;
-            if as_json {
-                println!("{}", serde_json::to_string_pretty(&res)?);
-            } else {
+            let space_id = resolve_space(api.hub_url, api.token, space).await?;
+            let res: serde_json::Value = api
+                .post(
+                    &comment_route(&space_id, &page, &format!("/{}/replies", enc(&comment_id))),
+                    json!({ "body": text }),
+                )
+                .await?;
+            emit_json_or_else(&res, as_json, |_| {
                 println!(
                     "{} Replied to page {page} comment {comment_id}",
                     "✓".green().bold()
                 );
-            }
-            Ok(())
+            })
         }
         PageCommentCommand::Resolve {
             page,
@@ -1630,34 +1484,24 @@ async fn cmd_page_comment(
             space,
             json: as_json,
         } => {
-            let space_id = resolve_space(hub_url, token, space).await?;
-            let status = if reopen { "open" } else { "resolved" };
-            let url = with_route(
-                hub_url,
-                &format!(
-                    "/api/spaces/{}/pages/{}/comments/{}",
-                    enc(&space_id),
-                    enc(&page),
-                    enc(&comment_id)
-                ),
-            );
-            let res: serde_json::Value = http::request_json(
-                &url,
-                "PATCH",
-                Some(token),
-                Some(json!({ "status": status })),
-            )
-            .await?;
-            if as_json {
-                println!("{}", serde_json::to_string_pretty(&res)?);
+            let space_id = resolve_space(api.hub_url, api.token, space).await?;
+            let (status, verb) = if reopen {
+                ("open", "Reopened")
             } else {
-                let verb = if reopen { "Reopened" } else { "Resolved" };
+                ("resolved", "Resolved")
+            };
+            let res: serde_json::Value = api
+                .patch(
+                    &comment_route(&space_id, &page, &format!("/{}", enc(&comment_id))),
+                    json!({ "status": status }),
+                )
+                .await?;
+            emit_json_or_else(&res, as_json, |_| {
                 println!(
                     "{} {verb} page {page} comment {comment_id}",
                     "✓".green().bold()
                 );
-            }
-            Ok(())
+            })
         }
         PageCommentCommand::Crystallize {
             page,
@@ -1666,17 +1510,14 @@ async fn cmd_page_comment(
             space,
             delivery,
         } => {
-            let space_id = resolve_space(hub_url, token, space).await?;
-            let route = format!(
-                "/api/spaces/{}/pages/{}/comments/{}/crystallize",
-                enc(&space_id),
-                enc(&page),
-                enc(&comment_id)
-            );
+            let space_id = resolve_space(api.hub_url, api.token, space).await?;
             post_page_crystallize(
-                hub_url,
-                token,
-                &route,
+                api,
+                &comment_route(
+                    &space_id,
+                    &page,
+                    &format!("/{}/crystallize", enc(&comment_id)),
+                ),
                 channel,
                 delivery,
                 &format!("page {page} comment {comment_id}"),
@@ -1735,20 +1576,13 @@ pub(crate) fn render_page_migration(view: &PageMigrationView) -> String {
     out
 }
 
-async fn cmd_page_migration(
-    hub_url: &str,
-    token: &str,
-    command: PageMigrationCommand,
-) -> error::Result<()> {
+async fn cmd_page_migration(api: HubApi<'_>, command: PageMigrationCommand) -> error::Result<()> {
     match command {
         PageMigrationCommand::Show { space, json } => {
-            let space = resolve_space(hub_url, token, space).await?;
-            let url = with_route(
-                hub_url,
-                &format!("/api/spaces/{}/page-migration", enc(&space)),
-            );
-            let response: serde_json::Value =
-                http::request_json(&url, "GET", Some(token), None).await?;
+            let space = resolve_space(api.hub_url, api.token, space).await?;
+            let response: serde_json::Value = api
+                .get(&format!("/api/spaces/{}/page-migration", enc(&space)))
+                .await?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&response)?);
             } else {
@@ -1762,22 +1596,17 @@ async fn cmd_page_migration(
             replaces,
             space,
         } => {
-            let space = resolve_space(hub_url, token, space).await?;
+            let space = resolve_space(api.hub_url, api.token, space).await?;
             let text = std::fs::read_to_string(&input)
                 .map_err(|e| CliError::Launch(format!("read {}: {e}", input.display())))?;
             let draft: serde_json::Value = serde_json::from_str(&text)
                 .map_err(|e| CliError::Launch(format!("{} is not JSON: {e}", input.display())))?;
-            let url = with_route(
-                hub_url,
-                &format!("/api/spaces/{}/page-migration/draft", enc(&space)),
-            );
-            let view: PageMigrationView = http::request_json(
-                &url,
-                "PUT",
-                Some(token),
-                Some(json!({ "version": replaces, "draft": draft })),
-            )
-            .await?;
+            let view: PageMigrationView = api
+                .put(
+                    &format!("/api/spaces/{}/page-migration/draft", enc(&space)),
+                    json!({ "version": replaces, "draft": draft }),
+                )
+                .await?;
             println!(
                 "{} Submitted draft version {} with {} page(s); a Space owner or admin reviews it in Pages",
                 "✓".green().bold(),
@@ -1787,18 +1616,13 @@ async fn cmd_page_migration(
             Ok(())
         }
         PageMigrationCommand::Apply { version, space } => {
-            let space = resolve_space(hub_url, token, space).await?;
-            let url = with_route(
-                hub_url,
-                &format!("/api/spaces/{}/page-migration/apply", enc(&space)),
-            );
-            let view: PageMigrationView = http::request_json(
-                &url,
-                "POST",
-                Some(token),
-                Some(json!({ "version": version })),
-            )
-            .await?;
+            let space = resolve_space(api.hub_url, api.token, space).await?;
+            let view: PageMigrationView = api
+                .post(
+                    &format!("/api/spaces/{}/page-migration/apply", enc(&space)),
+                    json!({ "version": version }),
+                )
+                .await?;
             println!(
                 "{} The Space now runs on pages (state {}, version {})",
                 "✓".green().bold(),
@@ -1810,20 +1634,13 @@ async fn cmd_page_migration(
     }
 }
 
-#[derive(Deserialize)]
-struct LinkedPagesResponse {
-    pages: Vec<PageDocument>,
-}
-
 /// The pages a conversation is linked to, whole, as the mirror reader.
 pub(crate) async fn linked_pages(
     hub_url: &str,
     token: &str,
     route: &str,
 ) -> error::Result<Vec<PageDocument>> {
-    let url = with_route(hub_url, route);
-    let response: LinkedPagesResponse = http::request_json(&url, "GET", Some(token), None).await?;
-    Ok(response.pages)
+    HubApi::new(hub_url, token).get_field(route, "pages").await
 }
 
 /// A read-only, on-demand snapshot; no local files or persistent cache.

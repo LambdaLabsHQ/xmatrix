@@ -175,7 +175,11 @@ pub(crate) fn questionnaire_reply(
             let message_id = source_block_id
                 .as_deref()
                 .filter(|id| !id.is_empty())
-                .or_else(|| metadata.get("questionnaireMessageId").and_then(Value::as_str))
+                .or_else(|| {
+                    metadata
+                        .get("questionnaireMessageId")
+                        .and_then(Value::as_str)
+                })
                 .unwrap_or(inbox_id);
             questionnaire_reply_in(message_id, channel_id, None, Some(metadata)).map(|mut reply| {
                 reply.inbox_id = Some(inbox_id.clone());
@@ -270,15 +274,15 @@ impl<T> Default for PendingQuestions<T> {
 
 impl<T> PendingQuestions<T> {
     pub(crate) fn park(&self, key: String, native: T, card: QuestionCard) {
-        self.parked.lock_unpoisoned()
-            .insert(key, (native, card));
+        self.parked.lock_unpoisoned().insert(key, (native, card));
         self.changed.notify_waiters();
     }
 
     /// The request a card answer settles. Hub recorded the answer on the card.
     pub(crate) fn take(&self, key: &str) -> Option<T> {
         let taken = self
-            .parked.lock_unpoisoned()
+            .parked
+            .lock_unpoisoned()
             .remove(key)
             .map(|(native, _)| native);
         if taken.is_some() {
@@ -288,14 +292,11 @@ impl<T> PendingQuestions<T> {
     }
 
     pub(crate) fn any(&self) -> bool {
-        !self
-            .parked.lock_unpoisoned()
-            .is_empty()
+        !self.parked.lock_unpoisoned().is_empty()
     }
 
     pub(crate) fn contains(&self, key: &str) -> bool {
-        self.parked.lock_unpoisoned()
-            .contains_key(key)
+        self.parked.lock_unpoisoned().contains_key(key)
     }
 
     /// Resolves when a parked request is added, answered, or withdrawn.
@@ -306,7 +307,8 @@ impl<T> PendingQuestions<T> {
     /// Withdraw all parked question cards with an optional reason (e.g. `"interrupted"`).
     pub(crate) fn drain_with_reason(&self, reason: Option<&str>) -> Vec<T> {
         let drained: Vec<_> = self
-            .parked.lock_unpoisoned()
+            .parked
+            .lock_unpoisoned()
             .drain()
             .map(|(_, parked)| parked)
             .collect();

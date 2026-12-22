@@ -185,7 +185,8 @@ fn message_channel(url: &str, method: &str) -> Result<String> {
         || url.query().is_some()
         || !matches!(
             segments.as_slice(),
-            ["", "api", "channels", _, "messages"] | ["", "api", "channels", _, "document", "append"]
+            ["", "api", "channels", _, "messages"]
+                | ["", "api", "channels", _, "document", "append"]
         )
     {
         return Err(failure(
@@ -207,9 +208,10 @@ fn private_payload(body: &Value) -> Result<Value> {
         .as_object()
         .cloned()
         .ok_or_else(|| failure("Invalid send payload"))?;
-    if body.keys().any(|key| {
-        !xmatrix_cli_channel::JOURNALED_MESSAGE_PAYLOAD_FIELDS.contains(&key.as_str())
-    }) {
+    if body
+        .keys()
+        .any(|key| !xmatrix_cli_channel::JOURNALED_MESSAGE_PAYLOAD_FIELDS.contains(&key.as_str()))
+    {
         return Err(failure("Journaled send contains unsupported fields"));
     }
     body.remove("senderExecutionKey");
@@ -223,7 +225,11 @@ mod tests {
     #[test]
     fn routes_do_not_expand_journaling_to_other_writes() {
         assert_eq!(
-            message_channel("https://hub.test/api/channels/channel%3A1/document/append", "POST").unwrap(),
+            message_channel(
+                "https://hub.test/api/channels/channel%3A1/document/append",
+                "POST"
+            )
+            .unwrap(),
             "channel:1"
         );
         assert_eq!(
@@ -257,7 +263,8 @@ mod tests {
         );
         assert_eq!(stored["replyToMessageId"], body["replyToMessageId"]);
         assert_eq!(stored["afterMessageId"], body["afterMessageId"]);
-        let under_body = json!({"body": "child", "underMessageId": "44444444-4444-4444-8444-444444444444"});
+        let under_body =
+            json!({"body": "child", "underMessageId": "44444444-4444-4444-8444-444444444444"});
         assert_eq!(
             private_payload(&under_body).unwrap()["underMessageId"],
             under_body["underMessageId"]

@@ -452,15 +452,12 @@ pub(crate) async fn run_claude_print_external(run: ExternalRun<'_>) -> error::Re
             .map_err(CliError::Launch)?;
     }
     if !requested_parameters.is_empty() {
-        for (id, value) in &requested_parameters {
-            if matches!(id.as_str(), "model" | "effort") {
-                return Err(CliError::Launch(
-                    "Use dedicated model/effort launch tags".into(),
-                ));
-            }
-            crate::harness_parameters::validate(&session.presentation().parameters, id, value)
-                .map_err(CliError::Launch)?;
-        }
+        crate::runtime_run_loop_input::validate_startup_parameters(
+            &session.presentation().parameters,
+            &requested_parameters,
+            |id| matches!(id, "model" | "effort"),
+            "Use dedicated model/effort launch tags",
+        )?;
         for (id, value) in requested_parameters {
             session
                 .select_parameter(&id, &value)
@@ -640,15 +637,20 @@ pub(crate) async fn run_claude_print_external(run: ExternalRun<'_>) -> error::Re
             }
             RunLoopInput::Event(event) => {
                 let event = *event;
-                if let Some(reply) = crate::runtime_harness_questions::questionnaire_reply(&event) {
-                    let answered = session.interrupter().answer_question(&reply).await;
-                    if answered || reply.inbox_id.is_some() {
-                        crate::runtime_harness_questions::ack_questionnaire_reply(&relay, &reply);
-                        continue;
-                    }
+                let interrupter = session.interrupter();
+                if crate::runtime_run_loop_input::handle_idle_questionnaire_event(
+                    &event,
+                    &relay,
+                    |reply| async move { interrupter.answer_question(&reply).await },
+                )
+                .await
+                {
+                    continue;
                 }
                 match event {
-                    agent_instance_connection::AgentInstanceConnectionEvent::LocalCommand { body } => {
+                    agent_instance_connection::AgentInstanceConnectionEvent::LocalCommand {
+                        body,
+                    } => {
                         let (Some(command), Some(channel_id)) =
                             (parse_goal_command(&body), auto_join_channel_id.clone())
                         else {
@@ -660,20 +662,14 @@ pub(crate) async fn run_claude_print_external(run: ExternalRun<'_>) -> error::Re
                             );
                             continue;
                         };
-                        match crate::runtime_goal_inbox::decide_local_goal_command(
+                        if !crate::runtime_run_loop_input::should_dispatch_local_goal_command(
+                            &body,
                             &command,
                             session.goals().current(),
                             last_turn_goal_command.as_ref(),
+                            "queued",
                         ) {
-                            crate::runtime_goal_inbox::LocalGoalDispatchDecision::Dispatch => {}
-                            decision => {
-                                eprintln!(
-                                    "{} Ignoring redundant queued self-command `{body}` ({})",
-                                    "○".cyan().bold(),
-                                    decision.label()
-                                );
-                                continue;
-                            }
+                            continue;
                         }
                         let prompt = claude_goal_turn_input(&command, session.goals().current());
                         last_turn_goal_command = Some(command.clone());

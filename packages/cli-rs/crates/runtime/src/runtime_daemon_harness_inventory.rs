@@ -23,7 +23,7 @@ const LATEST_TIMEOUT: Duration = Duration::from_secs(5);
 /// npm `latest` documents carry the readme and PyPI JSON lists every release.
 const LATEST_MAX_BODY: usize = 1024 * 1024;
 
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct InventoryItem {
     pub(crate) id: String,
@@ -32,7 +32,6 @@ pub(crate) struct InventoryItem {
     pub(crate) path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) version: Option<String>,
-    /// Only native selectors from a successful enumeration. No diagnostics or account data.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) model_ids: Option<Vec<String>>,
     pub(crate) probe_status: &'static str,
@@ -42,18 +41,10 @@ pub(crate) struct InventoryItem {
     pub(crate) auto_update: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) login: Option<&'static str>,
-    /// The signed-in account label (e.g. email), visible only to this machine's owner.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) login_account: Option<String>,
-    /// For a harness with no official quota interface at its installed
-    /// release (Cursor, OpenCode before 2.2.0): whether its owner allowed
-    /// reading its sign-in on this machine to show its quota (`granted`,
-    /// `not_granted`, or `probes_off`). Only that answer leaves the machine,
-    /// never the grant's binding.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) quota_access: Option<&'static str>,
-    /// `expired` when the last read under that grant found the harness's
-    /// sign-in expired: its quota is unknown until it signs in again.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) quota_sign_in: Option<&'static str>,
 }
@@ -184,7 +175,10 @@ impl std::fmt::Display for ResolveProgramError {
                 "Found `{command}` on PATH, but could not verify it belongs to Cursor because `cursor-agent` is missing beside it."
             ),
             Self::LauncherNotFound { command } => {
-                write!(f, "Command `{command}` was not found on this machine's PATH.")
+                write!(
+                    f,
+                    "Command `{command}` was not found on this machine's PATH."
+                )
             }
         }
     }
@@ -222,11 +216,11 @@ pub(crate) fn resolve_recipe_program_checked(
                 }
             }
         }),
-        None => resolve_non_launcher_program(command).ok_or_else(|| {
-            ResolveProgramError::ToolNotFound {
+        None => {
+            resolve_non_launcher_program(command).ok_or_else(|| ResolveProgramError::ToolNotFound {
                 command: command.to_string(),
-            }
-        }),
+            })
+        }
     }
 }
 
@@ -341,67 +335,53 @@ pub(crate) async fn probe(preset: &AgentPreset, policy: &HarnessPolicy) -> Inven
 
 pub(crate) async fn probe_launcher(preset: &AgentPreset) -> InventoryItem {
     use xmatrix_cli_core::quota_access;
-    let mut item = probe_launcher_release(preset).await;
-    // OpenCode needs the grant only on a release before its usage-limits
-    // route, so the release just read decides whether there is one to show.
-    if quota_access::quota_access_applies(&preset.id, item.version.as_deref()) {
-        let state = quota_access::quota_access(&preset.id);
-        item.quota_access = Some(state.as_str());
-        item.quota_sign_in = (state == quota_access::QuotaAccess::Granted
-            && quota_access::sign_in_expired(&preset.id))
-        .then_some("expired");
-    }
-    item
-}
-
-async fn probe_launcher_release(preset: &AgentPreset) -> InventoryItem {
     let path = resolve_launcher(preset);
     let mut item = InventoryItem {
         id: preset.id.clone(),
         installed: path.is_some(),
         path: path.as_ref().and_then(|p| {
             let text = p.to_string_lossy();
-            // Keep the complete inventory below the connect metadata budget even
-            // when every launcher is inside an unusually long directory.
             (text.len() <= 1024 && !text.chars().any(char::is_control)).then(|| text.into_owned())
         }),
-        version: None,
-        model_ids: None,
-        latest_version: None,
-        auto_update: None,
-        login: None,
-        login_account: None,
-        quota_access: None,
-        quota_sign_in: None,
         probe_status: if path.is_some() {
             "unsupported"
         } else {
             "missing"
         },
+        ..Default::default()
     };
-    let Some(recipe) = preset.management.as_ref().and_then(|m| m.version.as_ref()) else {
-        item.probe_status = "unsupported";
-        return item;
-    };
-    if path.is_none() {
-        return item;
-    }
-    // Adapters (pi-acp/vibe-acp) do not own the upstream CLI version.
-    let Some(version_path) = resolve_version_launcher(preset, &path.unwrap(), &recipe.command)
-    else {
-        item.probe_status = "failed";
-        return item;
-    };
-    match version_output(&version_path, &recipe.args).await {
-        Ok(output) => {
-            item.version = parse_version(&output, &recipe.regex);
-            item.probe_status = if item.version.is_some() {
-                "ok"
-            } else {
-                "unrecognized"
-            };
+    if let Some(recipe) = preset.management.as_ref().and_then(|m| m.version.as_ref())
+        && let Some(launcher) = path.as_deref()
+    {
+        if let Some(version_path) = resolve_version_launcher(preset, launcher, &recipe.command) {
+            match version_output(&version_path, &recipe.args).await {
+                Ok(output) => {
+                    item.version = parse_version(&output, &recipe.regex);
+                    item.probe_status = if item.version.is_some() {
+                        "ok"
+                    } else {
+                        "unrecognized"
+                    };
+                }
+                Err(status) => item.probe_status = status,
+            }
+        } else {
+            item.probe_status = "failed";
         }
-        Err(status) => item.probe_status = status,
+    } else if preset
+        .management
+        .as_ref()
+        .and_then(|m| m.version.as_ref())
+        .is_none()
+    {
+        item.probe_status = "unsupported";
+    }
+    if quota_access::quota_access_applies(&preset.id, item.version.as_deref()) {
+        let state = quota_access::quota_access(&preset.id);
+        item.quota_access = Some(state.as_str());
+        item.quota_sign_in = (state == quota_access::QuotaAccess::Granted
+            && quota_access::sign_in_expired(&preset.id))
+        .then_some("expired");
     }
     item
 }
@@ -506,7 +486,10 @@ pub(crate) enum LatestRead {
 
 const MAX_OPTIONAL_DEP_CHECKS: usize = 16;
 
-fn parse_npm_optional_dep<'a>(name: &'a str, spec: &'a str) -> Option<(&'a str, &'a str)> {
+pub(crate) fn parse_npm_optional_dep<'a>(
+    name: &'a str,
+    spec: &'a str,
+) -> Option<(&'a str, &'a str)> {
     let (pkg, ver) = if let Some(rest) = spec.strip_prefix("npm:") {
         let (pkg, ver) = rest.rsplit_once('@')?;
         if pkg.is_empty() {

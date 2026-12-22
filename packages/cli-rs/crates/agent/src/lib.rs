@@ -495,16 +495,20 @@ fn discover_agent_presets(filter: Option<&str>) -> error::Result<Vec<AgentPreset
         .collect())
 }
 
+#[cfg(windows)]
+fn windows_env_path(key: &str) -> Option<PathBuf> {
+    let raw = xmatrix_cli_core::run_env::var(key).ok()?;
+    let trimmed = raw.trim();
+    (!trimmed.is_empty()).then(|| PathBuf::from(trimmed))
+}
+
 /// Resolves the user's home directory, preferring `USERPROFILE` on Windows so
 /// service/sandboxed sessions where Win32 Known Folder lookup disagrees or
 /// fails still match where PowerShell installers place binaries and configs.
 pub fn user_home_dir() -> Option<PathBuf> {
     #[cfg(windows)]
-    if let Ok(profile) = xmatrix_cli_core::run_env::var("USERPROFILE") {
-        let trimmed = profile.trim();
-        if !trimmed.is_empty() {
-            return Some(PathBuf::from(trimmed));
-        }
+    if let Some(path) = windows_env_path("USERPROFILE") {
+        return Some(path);
     }
     dirs::home_dir()
 }
@@ -514,11 +518,8 @@ pub fn user_home_dir() -> Option<PathBuf> {
 /// even when Win32 `SHGetKnownFolderPath` is unavailable in headless sessions.
 pub fn user_local_data_dir() -> Option<PathBuf> {
     #[cfg(windows)]
-    if let Ok(local) = xmatrix_cli_core::run_env::var("LOCALAPPDATA") {
-        let trimmed = local.trim();
-        if !trimmed.is_empty() {
-            return Some(PathBuf::from(trimmed));
-        }
+    if let Some(path) = windows_env_path("LOCALAPPDATA") {
+        return Some(path);
     }
     dirs::data_local_dir()
 }
@@ -554,30 +555,20 @@ pub fn managed_node_bin_dir() -> Option<PathBuf> {
 pub fn native_launcher_dirs(preset_id: &str) -> Vec<PathBuf> {
     let home = user_home_dir();
     let local = user_local_data_dir();
+    let join_rel = |base: &Option<PathBuf>, parts: &[&str]| -> Vec<PathBuf> {
+        base.as_ref()
+            .map(|dir| vec![parts.iter().fold(dir.clone(), |p, part| p.join(part))])
+            .unwrap_or_default()
+    };
     match preset_id {
-        "codex" => codex_native_install_root()
-            .map(|root| vec![root.join("current").join("bin")])
-            .unwrap_or_default(),
-        "cursor" => local
-            .map(|local| vec![local.join("cursor-agent")])
-            .unwrap_or_default(),
-        // install.ps1: %LOCALAPPDATA%\agy\bin\agy.exe. Unix installs into ~/.local/bin.
-        "antigravity" if cfg!(windows) => local
-            .map(|local| vec![local.join("agy").join("bin")])
-            .unwrap_or_default(),
-        // install.ps1: %LOCALAPPDATA%\devin\cli\bin\devin.exe.
-        "devin" if cfg!(windows) => local
-            .map(|local| vec![local.join("devin").join("cli").join("bin")])
-            .unwrap_or_default(),
-        // install.ps1: %USERPROFILE%\.grok\bin\grok.exe.
-        "grok" if cfg!(windows) => home
-            .map(|home| vec![home.join(".grok").join("bin")])
-            .unwrap_or_default(),
-        // install.ps1: %LOCALAPPDATA%\jcode\bin\jcode.exe.
-        "jcode" if cfg!(windows) => local
-            .map(|local| vec![local.join("jcode").join("bin")])
-            .unwrap_or_default(),
-        // install.ps1 MSI installs to %ProgramFiles%\Kiro-Cli (and \bin).
+        "codex" => join_rel(&codex_native_install_root(), &["current", "bin"]),
+        "cursor" => join_rel(&local, &["cursor-agent"]),
+        "antigravity" if cfg!(windows) => join_rel(&local, &["agy", "bin"]),
+        "devin" if cfg!(windows) => join_rel(&local, &["devin", "cli", "bin"]),
+        "grok" if cfg!(windows) => join_rel(&home, &[".grok", "bin"]),
+        "jcode" if cfg!(windows) => join_rel(&local, &["jcode", "bin"]),
+        "hermes" if cfg!(windows) => join_rel(&local, &["hermes", "bin"]),
+        "trae" if cfg!(windows) => join_rel(&local, &["Programs", "TraeCLI", "bin"]),
         "kiro" if cfg!(windows) => {
             let root = xmatrix_cli_core::run_env::var("ProgramFiles")
                 .ok()
@@ -586,30 +577,12 @@ pub fn native_launcher_dirs(preset_id: &str) -> Vec<PathBuf> {
                 .unwrap_or_else(|| PathBuf::from(r"C:\Program Files\Kiro-Cli"));
             vec![root.join("bin"), root]
         }
-        // install.ps1: %LOCALAPPDATA%\hermes\bin.
-        "hermes" if cfg!(windows) => local
-            .map(|local| vec![local.join("hermes").join("bin")])
-            .unwrap_or_default(),
-        // install.ps1: %LOCALAPPDATA%\Programs\TraeCLI\bin\traecli.exe.
-        "trae" if cfg!(windows) => local
-            .map(|local| vec![local.join("Programs").join("TraeCLI").join("bin")])
-            .unwrap_or_default(),
-        // opencode.ai/v2/install puts the binary in ~/.opencode/bin.
-        "opencode" => home
-            .map(|home| vec![home.join(".opencode").join("bin")])
-            .unwrap_or_default(),
-        // Kimi Code's installer puts the binary in ~/.kimi-code/bin.
-        "kimi" => home
-            .map(|home| vec![home.join(".kimi-code").join("bin")])
-            .unwrap_or_default(),
-        // Qoder's native installer places qodercli in ~/.qoder/bin (Unix) or
-        // ~/.qoder/bin/qodercli/qodercli.exe (Windows).
+        "opencode" => join_rel(&home, &[".opencode", "bin"]),
+        "kimi" => join_rel(&home, &[".kimi-code", "bin"]),
         "qoder" => home
             .map(|home| {
-                vec![
-                    home.join(".qoder").join("bin"),
-                    home.join(".qoder").join("bin").join("qodercli"),
-                ]
+                let bin = home.join(".qoder").join("bin");
+                vec![bin.clone(), bin.join("qodercli")]
             })
             .unwrap_or_default(),
         _ => Vec::new(),
@@ -619,9 +592,11 @@ pub fn native_launcher_dirs(preset_id: &str) -> Vec<PathBuf> {
 fn common_user_bin_paths() -> Vec<PathBuf> {
     let mut paths = Vec::new();
     if let Some(home) = user_home_dir() {
-        paths.push(home.join(".cargo").join("bin"));
-        paths.push(home.join(".local").join("bin"));
-        paths.push(home.join("bin"));
+        paths.extend([
+            home.join(".cargo").join("bin"),
+            home.join(".local").join("bin"),
+            home.join("bin"),
+        ]);
         paths.extend(user_bin_paths::discovered_toolchain_bin_paths(
             &home,
             &|key| xmatrix_cli_core::run_env::var(key).ok(),
@@ -633,14 +608,17 @@ fn common_user_bin_paths() -> Vec<PathBuf> {
     }
 
     #[cfg(unix)]
-    {
-        paths.push(PathBuf::from("/opt/homebrew/bin"));
-        paths.push(PathBuf::from("/usr/local/bin"));
-        paths.push(PathBuf::from("/usr/bin"));
-        paths.push(PathBuf::from("/bin"));
-        paths.push(PathBuf::from("/usr/sbin"));
-        paths.push(PathBuf::from("/sbin"));
-    }
+    paths.extend(
+        [
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+            "/usr/bin",
+            "/bin",
+            "/usr/sbin",
+            "/sbin",
+        ]
+        .map(PathBuf::from),
+    );
 
     // Fallback managed Node.js runtime sits after user/system toolchains so it
     // never shadows an existing Node installation.
@@ -657,33 +635,23 @@ fn common_user_bin_paths() -> Vec<PathBuf> {
 /// directory. Inventory and launch both search this, so "installed" means a
 /// launch finds the same file.
 pub fn agent_spawn_path(profile_path: Option<&str>) -> Option<std::ffi::OsString> {
-    let mut seen = HashSet::new();
-    let mut paths = Vec::new();
-    let base_path = profile_path
+    let base_paths: Vec<PathBuf> = profile_path
         .map(std::ffi::OsString::from)
-        .or_else(|| xmatrix_cli_core::run_env::var_os("PATH"));
-
-    if let Some(base_path) = base_path {
-        for path in std::env::split_paths(&base_path) {
-            let key = path.to_string_lossy().to_string();
-            if !key.is_empty() && seen.insert(key) {
-                paths.push(path);
-            }
-        }
-    }
-
-    for path in common_user_bin_paths() {
-        let key = path.to_string_lossy().to_string();
-        if !key.is_empty() && seen.insert(key) {
-            paths.push(path);
-        }
-    }
-
-    if paths.is_empty() {
-        return None;
-    }
-
-    std::env::join_paths(paths).ok()
+        .or_else(|| xmatrix_cli_core::run_env::var_os("PATH"))
+        .map(|base| std::env::split_paths(&base).collect())
+        .unwrap_or_default();
+    let mut seen = HashSet::new();
+    let paths: Vec<PathBuf> = base_paths
+        .into_iter()
+        .chain(common_user_bin_paths())
+        .filter(|path| {
+            let key = path.to_string_lossy().into_owned();
+            !key.is_empty() && seen.insert(key)
+        })
+        .collect();
+    (!paths.is_empty())
+        .then(|| std::env::join_paths(paths).ok())
+        .flatten()
 }
 
 pub fn apply_agent_spawn_path(
