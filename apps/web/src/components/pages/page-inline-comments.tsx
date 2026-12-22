@@ -7,7 +7,7 @@ import { Plugin, PluginKey, type EditorState } from "prosemirror-state";
 import { DecorationSet, type EditorView } from "prosemirror-view";
 import type { Awareness } from "y-protocols/awareness";
 import type * as Y from "yjs";
-import type { PageLinkAnchor } from "@xmatrix/protocol";
+import { PAGE_SESSION_META_MAP, type PageLinkAnchor } from "@xmatrix/protocol";
 import { pageDocBlocks } from "@xmatrix/protocol/page-document";
 import type { PageComment } from "@/lib/pages/page-client";
 import { INLINE_COMMENT_SLOT_CLASS_NAME } from "@/components/dashboard/inline-comment-anchor-layout";
@@ -74,6 +74,7 @@ function resolveInlineEntryRange(
   entry: InlineSlotEntry,
   markdownCache?: { readonly doc: DocNode; body?: string },
   anchorTracker?: Map<string, TrackedCommentAnchorState>,
+  docEpoch?: string | null,
 ): { from: number; to: number } | null {
   const { doc } = state;
   const readBody = () => (markdownCache ? (markdownCache.body ??= editableMarkdownOf(markdownCache.doc)) : editableMarkdownOf(doc));
@@ -85,7 +86,8 @@ function resolveInlineEntryRange(
     return from !== null && to !== null ? { from, to } : undefined;
   };
   const relative = passage?.relative;
-  const saved = relative && fragment.doc?.getMap("document").get("epoch") === relative.epoch ? resolvePair(relative) : undefined;
+  const activeEpoch = docEpoch ?? (fragment.doc?.getMap(PAGE_SESSION_META_MAP).get("docEpoch") as string | undefined) ?? null;
+  const saved = relative && activeEpoch && activeEpoch === relative.epoch ? resolvePair(relative) : undefined;
   const { from: rawFrom, to: rawTo } = saved ?? resolvePair(entry.anchor) ?? { from: null, to: null };
   if (rawFrom !== null && rawTo !== null && rawFrom === rawTo && (passage || entry.isDraft)) return null;
   if (rawFrom !== null && rawTo !== null && rawFrom < rawTo && rawTo <= doc.content.size) {
@@ -123,6 +125,7 @@ export function buildPageInlineCommentDecorations(
   focusedCommentId: string | null,
   visualLinePosById: ReadonlyMap<string, number>,
   anchorTracker?: Map<string, TrackedCommentAnchorState>,
+  docEpoch?: string | null,
 ): DecorationSet {
   if (mounts.length === 0) return DecorationSet.empty;
   const { doc } = state;
@@ -131,7 +134,7 @@ export function buildPageInlineCommentDecorations(
     doc,
     mounts.map(({ entry, element }) => ({
       id: entry.id, key: entry.key, element, isDraft: entry.isDraft,
-      range: resolveInlineEntryRange(state, fragment, entry, markdownCache, anchorTracker),
+      range: resolveInlineEntryRange(state, fragment, entry, markdownCache, anchorTracker, docEpoch),
       inlineClass: entry.isDraft || focusedCommentId === entry.id
         ? "app-collaborative-selection app-reduction-anchor page-discussion page-discussion-focus"
         : "app-collaborative-selection app-reduction-anchor page-discussion",
@@ -162,6 +165,7 @@ export function usePageInlineComments(input: {
   readonly doc: DocNode | null;
   readonly fragment: Y.XmlFragment;
   readonly awareness: Awareness;
+  readonly docEpoch?: string | null;
   readonly localCursor?: CommentThreadLocalCursor;
   readonly cursorPresence?: () => CursorPresence;
   readonly cursorAppearance?: () => CursorAppearanceResolver | undefined;
@@ -173,7 +177,7 @@ export function usePageInlineComments(input: {
   readonly onDraftSend: (comment: PageCommentText) => void;
   readonly onDraftClose: (away?: boolean) => void;
 }): { readonly getDecorations: (state: EditorState) => DecorationSet | null; readonly portals: readonly ReactPortal[]; readonly openCommentIds: ReadonlySet<string> } {
-  const { view, doc, fragment, awareness, localCursor, cursorPresence, cursorAppearance, handlers, draft, focusedConversationId, onFocusConversation, onDraftText, onDraftSend, onDraftClose } = input;
+  const { view, doc, fragment, awareness, docEpoch = null, localCursor, cursorPresence, cursorAppearance, handlers, draft, focusedConversationId, onFocusConversation, onDraftText, onDraftSend, onDraftClose } = input;
   const focusedCommentId = focusedConversationId?.startsWith("comment:") ? focusedConversationId.slice("comment:".length) : null;
 
   const entries = useMemo<readonly InlineSlotEntry[]>(() => {
@@ -220,6 +224,8 @@ export function usePageInlineComments(input: {
   const anchorTrackerRef = useRef<Map<string, TrackedCommentAnchorState>>(new Map());
   const focusedRef = useRef<string | null>(focusedCommentId);
   focusedRef.current = focusedCommentId;
+  const docEpochRef = useRef<string | null>(docEpoch);
+  docEpochRef.current = docEpoch;
   const triggerRefresh = useCallback((activeView: EditorView) => {
     if (!activeView.isDestroyed) activeView.dispatch(activeView.state.tr.setMeta(pageInlineCommentsKey, true));
   }, []);
@@ -232,25 +238,25 @@ export function usePageInlineComments(input: {
       const markdownCache: { readonly doc: DocNode; body?: string } = { doc: activeView.state.doc };
       return slotMounts.map(({ item: entry, element }) => ({
         id: entry.id, element,
-        resolveRange: (targetView) => resolveInlineEntryRange(targetView.state, fragment, entry, markdownCache, anchorTrackerRef.current),
+        resolveRange: (targetView) => resolveInlineEntryRange(targetView.state, fragment, entry, markdownCache, anchorTrackerRef.current, docEpochRef.current),
       }));
     },
   });
 
-  useLayoutEffect(() => { if (view && !view.isDestroyed && mountsRef.current.length > 0) measure(view); }, [doc, measure, mountsRef, view]);
-  useLayoutEffect(() => { if (view && !view.isDestroyed && mountsRef.current.length > 0) triggerRefresh(view); }, [focusedCommentId, mountsRef, triggerRefresh, view]);
+  useLayoutEffect(() => { if (view && !view.isDestroyed && mountsRef.current.length > 0) measure(view); }, [doc, docEpoch, measure, mountsRef, view]);
+  useLayoutEffect(() => { if (view && !view.isDestroyed && mountsRef.current.length > 0) triggerRefresh(view); }, [focusedCommentId, docEpoch, mountsRef, triggerRefresh, view]);
 
-  const decorationCacheRef = useRef<{ readonly doc: DocNode; readonly mounts: readonly InlineSlotMount[]; readonly focused: string | null; readonly visualLinePos: ReadonlyMap<string, number>; readonly set: DecorationSet } | null>(null);
+  const decorationCacheRef = useRef<{ readonly doc: DocNode; readonly docEpoch: string | null; readonly mounts: readonly InlineSlotMount[]; readonly focused: string | null; readonly visualLinePos: ReadonlyMap<string, number>; readonly set: DecorationSet } | null>(null);
   const getDecorations = useCallback((state: EditorState): DecorationSet | null => {
     if (mountsRef.current.length === 0) return null;
     const mapped: InlineSlotMount[] = mountsRef.current.map(({ item, element }) => ({ entry: item, element }));
     const cached = decorationCacheRef.current;
-    if (cached && cached.doc === state.doc && cached.focused === focusedRef.current && cached.visualLinePos === visualLinePosRef.current
+    if (cached && cached.doc === state.doc && cached.docEpoch === docEpochRef.current && cached.focused === focusedRef.current && cached.visualLinePos === visualLinePosRef.current
       && cached.mounts.length === mapped.length && cached.mounts.every((m, i) => m.entry === mapped[i]!.entry && m.element === mapped[i]!.element)) {
       return cached.set;
     }
-    const set = buildPageInlineCommentDecorations(state, fragment, mapped, focusedRef.current, visualLinePosRef.current, anchorTrackerRef.current);
-    decorationCacheRef.current = { doc: state.doc, mounts: mapped, focused: focusedRef.current, visualLinePos: visualLinePosRef.current, set };
+    const set = buildPageInlineCommentDecorations(state, fragment, mapped, focusedRef.current, visualLinePosRef.current, anchorTrackerRef.current, docEpochRef.current);
+    decorationCacheRef.current = { doc: state.doc, docEpoch: docEpochRef.current, mounts: mapped, focused: focusedRef.current, visualLinePos: visualLinePosRef.current, set };
     return set;
   }, [fragment, mountsRef, visualLinePosRef]);
 

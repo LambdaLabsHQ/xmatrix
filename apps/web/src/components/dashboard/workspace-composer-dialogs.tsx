@@ -25,6 +25,7 @@ import {
   type SerializedWorkspace,
 } from "@xmatrix/protocol";
 import { channelCatalogContentRevision } from "@/lib/relay-v2/channel-content-revision";
+import { channelOutlineQueryKey } from "./channel-open-bundle-cache";
 import { DetailBlock } from "./workspace-admin-views";
 import { COUNT_CHIP_MATERIAL_CLASS } from "./workspace-shell-constants";
 import {
@@ -386,7 +387,7 @@ export const ChannelDetails = memo(function ChannelDetails({
   );
   const hideNonAgentBlocks = runsOnlyOverlay;
   const channelOutlineQuery = useQuery({
-    queryKey: ["channel-outline", channelId],
+    queryKey: channelOutlineQueryKey(currentUserMemberId || "anonymous", channelId ?? ""),
     enabled: Boolean(channelId && !runsOnlyOverlay && !channelCreating && hasOlderMessages),
     staleTime: 60_000,
     retry: false,

@@ -26,7 +26,11 @@ import {
   type PageComment, type PageDocument, type PageLinkAnchor, type PagePresenceState, type PageRevisionMoment, type PageSummary, type PageTreeAgent,
 } from "@/lib/pages/page-client";
 import { PageLiveSession } from "@/lib/pages/page-live-session";
+import { deleteCachedPageDocument } from "@/lib/pages/page-presentation-cache";
 import { pageMarkdown } from "@/lib/pages/page-markdown-edit";
+import { browserTailCacheNamespace } from "@/components/dashboard/workspace-shell-modules";
+import { isChannelRevokedOrMissingError } from "@/components/dashboard/use-channel-catalog-paging";
+import { postSharedWorkspaceControlEvent } from "@/lib/relay-v2/shared-workspace-broadcast";
 import type { PageBlameSource } from "./page-blame";
 import { cn } from "@/lib/utils";
 import { DESKTOP_DETAILS_DRAWER_CLASS_NAME, PAGE_COLUMN_CLASS_NAME } from "@/components/dashboard/row-frames";
@@ -165,6 +169,30 @@ function effectivelyRestricted(pageId: string, pages: readonly PageSummary[]): b
   return false;
 }
 
+function purgeRevokedPageCacheEntries(
+  queryClient: ReturnType<typeof useQueryClient>,
+  userId: string,
+  spaceId: string,
+  targetPageId: string,
+  documentSessionPool: ReturnType<typeof useDocumentSessionPool>,
+): void {
+  documentSessionPool?.pool.evict(spaceId, targetPageId);
+  queryClient.removeQueries({
+    queryKey: xmatrixQueryKeys.domain({ userId }, "page-document", [spaceId, targetPageId]),
+    exact: true,
+  });
+  queryClient.setQueryData<PageSummary[]>(
+    xmatrixQueryKeys.domain({ userId }, "page-tree", [spaceId]),
+    (existing) => (existing ? existing.filter((entry) => entry.pageId !== targetPageId) : existing),
+  );
+  void deleteCachedPageDocument(userId, spaceId, targetPageId);
+  postSharedWorkspaceControlEvent(browserTailCacheNamespace(userId), {
+    type: "page-evict",
+    spaceId,
+    pageId: targetPageId,
+  });
+}
+
 function liveRunOf(state: PagePresenceState, agents: readonly PageTreeAgent[]): PageTreeAgent | undefined {
   const user = state.user;
   if (user?.kind !== "agent") return undefined;
@@ -297,8 +325,12 @@ function PagesView({
 
   const [session, setSession] = useState<PageLiveSession | null>(null);
   const [sessionState, setSessionState] = useState<PageSessionView>(() => initialPageSession(false));
+  const [pageAccessDeniedKey, setPageAccessDeniedKey] = useState<string | null>(null);
+  const [resetRecoveryDraft, setResetRecoveryDraft] = useState<{ readonly pageId: string; readonly markdown: string } | null>(null);
+  const currentPageKey = spaceId && pageId ? `${spaceId}:${pageId}` : null;
+  const pageAccessDenied = currentPageKey !== null && pageAccessDeniedKey === currentPageKey;
   const { connected, offline, canEdit, headRevision, notice } = sessionState;
-  const drawn = isPageSessionDrawn(sessionState);
+  const drawn = !pageAccessDenied && isPageSessionDrawn(sessionState);
   const documentSessionPool = useDocumentSessionPool();
   const [pendingClickCaret, setPendingClickCaret] = useState<{
     readonly left: number;
@@ -568,24 +600,27 @@ function PagesView({
     let lineageResets = 0;
     let currentLive: PageLiveSession | null = null;
     let currentOff: (() => void) | null = null;
-    const syncLiveMarkdownToDocumentCache = (live: PageLiveSession) => {
+    const syncLiveMarkdownToDocumentCache = (live: PageLiveSession, committedRevision: number) => {
       if (!live.synced || !live.pageId) return;
       try {
         const body = pageMarkdown(live.doc);
         const queryKey = xmatrixQueryKeys.domain({ userId }, "page-document", [spaceId, live.pageId]);
         queryClient.setQueryData<PageDocument>(queryKey, (existing) => {
           if (!existing) return undefined;
-          const headRevision = live.headRevision ?? existing.headRevision;
-          if (headRevision < existing.headRevision) return undefined;
+          if (committedRevision < existing.headRevision) return undefined;
           const title = pageTitleLine(body)?.title || existing.title;
-          if (existing.body === body && existing.headRevision === headRevision && existing.title === title) {
+          if (existing.body === body && existing.headRevision === committedRevision && existing.title === title) {
             return undefined;
           }
-          return { ...existing, body, title, headRevision };
+          return { ...existing, body, title, headRevision: committedRevision };
         });
       } catch {
         // Ignore transient Y.Doc serialization errors during teardown.
       }
+    };
+    const purgeRevokedPageCaches = (targetPageId: string) => {
+      setPageAccessDeniedKey(`${spaceId}:${targetPageId}`);
+      purgeRevokedPageCacheEntries(queryClient, userId, spaceId, targetPageId, documentSessionPool);
     };
     const disposeCurrent = () => {
       currentOff?.();
@@ -593,7 +628,8 @@ function PagesView({
       const live = currentLive;
       currentLive = null;
       if (!live) return;
-      syncLiveMarkdownToDocumentCache(live);
+      // Never write uncommitted Y.Doc markdown into RQ page-document on unmount (`D3-F07`);
+      // warm sessions stay inside `DocumentSessionPool` until Hub confirms a revision.
       if (documentSessionPool && live.pageId !== null) {
         documentSessionPool.pool.release(spaceId, live.pageId, live);
       } else {
@@ -621,15 +657,40 @@ function PagesView({
       currentOff = live.on((event) => {
         setSessionState((s) => stepPageSession(s, event, live.underway));
         if (event.type === "committed") {
-          syncLiveMarkdownToDocumentCache(live);
+          syncLiveMarkdownToDocumentCache(live, event.headRevision);
           void queryClient.invalidateQueries({ predicate: (q) => q.queryKey.includes("page-tree-agents") });
+        } else if (event.type === "access" && event.canRead === false) {
+          purgeRevokedPageCaches(pageId);
+          disposeCurrent();
+          setSession(null);
         } else if (event.type === "suggestion") {
           waitingRefetch.current();
         } else if (event.type === "session-reset" && !disposed && currentLive === live && lineageResets < 3) {
           lineageResets += 1;
+          if (live.hasPendingLocalEdits) {
+            try {
+              const recovered = pageMarkdown(live.doc).trim();
+              if (recovered) setResetRecoveryDraft({ pageId, markdown: recovered });
+            } catch {
+              // Ignore serialization errors while capturing pre-reset draft.
+            }
+          }
           if (documentSessionPool && live.pageId !== null) {
             documentSessionPool.pool.evict(spaceId, live.pageId);
           }
+          void deleteCachedPageDocument(userId, spaceId, pageId);
+          void queryClient.invalidateQueries({
+            queryKey: xmatrixQueryKeys.domain({ userId }, "page-document", [spaceId, pageId]),
+            exact: true,
+          });
+          void queryClient.invalidateQueries({
+            queryKey: xmatrixQueryKeys.domain({ userId }, "page-tree", [spaceId]),
+            exact: true,
+          });
+          void queryClient.invalidateQueries({
+            queryKey: xmatrixQueryKeys.domain({ userId }, "page-links", [spaceId, pageId]),
+            exact: true,
+          });
           disposeCurrent();
           mountSession();
         }
@@ -902,8 +963,14 @@ function PagesView({
   }, [page?.headRevision, pageId, queryClient, spaceId, userId]);
   const document = useQuery({
     ...pageDocumentQuery(userId, spaceId ?? "", pageId ?? "", token, page?.headRevision),
-    enabled: Boolean(spaceId && pageId && token),
+    enabled: Boolean(spaceId && pageId && token && !pageAccessDenied),
   });
+  useEffect(() => {
+    if (!spaceId || !pageId || !userId || !document.isError) return;
+    if (!isChannelRevokedOrMissingError(document.error)) return;
+    setPageAccessDeniedKey(`${spaceId}:${pageId}`);
+    purgeRevokedPageCacheEntries(queryClient, userId, spaceId, pageId, documentSessionPool);
+  }, [document.error, document.isError, documentSessionPool, pageId, queryClient, spaceId, userId]);
   const pageOutlineEntries = useMemo(
     () => (mode === "history" ? [] : projectPageOutlineEntries(blocks, document.data?.body)),
     [mode, blocks, document.data?.body],
@@ -1331,6 +1398,13 @@ function PagesView({
         : "min-h-0 flex-1 overflow-y-auto"}>
         <PageMigrationReview key={spaceId} spaceId={spaceId} token={token}
           onApplying={() => setReviewing(spaceId)} onDone={() => setReviewing(null)} />
+      </div>
+    );
+  }
+  if (pageAccessDenied) {
+    return (
+      <div className="relative flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-sm text-muted-foreground" data-testid="pages-empty-state">
+        <p>This page is no longer accessible or could not be found.</p>
       </div>
     );
   }
@@ -2000,6 +2074,22 @@ function PagesView({
             : "app-page-article min-h-0 min-w-0 flex-1 overflow-y-auto px-[var(--app-doc-inset,3rem)] pt-5 pb-6"}>
             <div className={PAGE_COLUMN_CLASS_NAME}>
               {notice && <p className={noticeClass("attention", "mb-3 rounded-md px-3 py-2 text-sm")}>{notice}</p>}
+              {resetRecoveryDraft && resetRecoveryDraft.pageId === pageId && (
+                <div className={noticeClass("attention", "mb-3 space-y-2 rounded-md px-3 py-2 text-sm")} data-testid="page-reset-recovery-draft">
+                  <div className="flex items-center justify-between gap-2">
+                    <span>This page was reset on the server. Your unsaved local edits were preserved below.</span>
+                    <div className="flex items-center gap-1.5">
+                      <Button size="xs" variant="outline" onClick={() => void navigator.clipboard?.writeText(resetRecoveryDraft.markdown).catch(() => undefined)}>
+                        Copy draft
+                      </Button>
+                      <Button size="xs" variant="ghost" onClick={() => setResetRecoveryDraft(null)}>
+                        Dismiss
+                      </Button>
+                    </div>
+                  </div>
+                  <pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded bg-background/70 p-2 font-mono text-xs">{resetRecoveryDraft.markdown}</pre>
+                </div>
+              )}
               {migration.data?.state === "proposed" && (
                 <p className={noticeClass("secondary", "mb-3 flex items-center gap-2 rounded-md px-3 py-2 text-sm")} data-testid="page-migration-notice">
                   <span className="min-w-0 flex-1">A draft moves this Space&apos;s conversations to pages.</span>

@@ -33,7 +33,7 @@ import { appAddressHref, appAddressOrigin } from "@/lib/app-address";
 import { createConversation, plannedConversation, type ConversationRequest } from "./start-conversation";
 
 import { isMessageSendDeadlineError } from "@/lib/relay-v2/message-send-deadline";
-import { applyChannelOpenBundleToCaches } from "./channel-open-bundle-cache";
+import { applyChannelOpenBundleToCaches, channelOutlineQueryKey } from "./channel-open-bundle-cache";
 import { channelCatalogHeadSequence } from "./channel-history-warmup";
 import { isSupersededPreviewTarget } from "./live-redex-index";
 import { fetchChannelCatalogResolve } from "./channel-catalog-query";
@@ -933,7 +933,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     let cancelled = false;
     void queryClient
       .fetchQuery({
-        queryKey: ["channel-outline", channelId],
+        queryKey: channelOutlineQueryKey(s.authenticatedUserId ?? "anonymous", channelId),
         staleTime: 60_000,
         queryFn: ({ signal }) =>
           xmatrixHubRead<ChannelOutlineResponse>({
@@ -954,7 +954,7 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
     return () => {
       cancelled = true;
     };
-  }, [queryClient, s.browserHash, s.hasOlderMessages, s.loadingHistory, s.pendingMessageJumpRef, queueMessageJump, s.selectedChannelId, s.selectedChannelIdRef, s.token, setBrowserHash]);
+  }, [queryClient, s.authenticatedUserId, s.browserHash, s.hasOlderMessages, s.loadingHistory, s.pendingMessageJumpRef, queueMessageJump, s.selectedChannelId, s.selectedChannelIdRef, s.token, setBrowserHash]);
 
   useLayoutEffect(() => {
     const previousTimelineLength = s.previousTimelineLengthRef.current;

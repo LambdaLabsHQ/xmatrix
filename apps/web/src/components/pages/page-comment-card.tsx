@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, Loader2, Reply, Send } from "lucide-react";
 import type { PageComment } from "@/lib/pages/page-client";
+import { isImeKeyDown } from "@/lib/ime-keydown";
 import { cn } from "@/lib/utils";
 import { actionClass } from "@/components/ui/action-tone";
 import { PaperPopover } from "@/components/ui/material-surfaces";
@@ -340,7 +341,7 @@ export function PageCommentCard({
               onPresenceChange?.("editing");
             }}
             onKeyDown={(event) => {
-              if (event.nativeEvent.isComposing) return;
+              if (isImeKeyDown(event.nativeEvent)) return;
               if (event.key === "Escape") {
                 event.preventDefault();
                 setReplyOpen(false);

@@ -115,10 +115,15 @@ function writeSyncStartupCatalogMirror(
   spaceId: string | null,
   channels: readonly ChannelSnapshot[],
 ): void {
-  if (!userId || channels.length === 0) return;
+  if (!userId) return;
+  const key = syncStartupCatalogKey(userId, spaceId);
+  if (channels.length === 0) {
+    removeScopedStorage(key);
+    return;
+  }
   const bounded = channels.slice(0, SYNC_STARTUP_CATALOG_MAX_CHANNELS).map(catalogChannelForDisk);
   writeScopedStorage(
-    syncStartupCatalogKey(userId, spaceId),
+    key,
     JSON.stringify({ userId, spaceId: spaceId || null, cachedAt: Date.now(), channels: bounded }),
   );
 }
@@ -819,6 +824,121 @@ export class ProductTailCacheStore {
     }
   }
 
+  /** Synchronously removes startup catalog/tail mirrors and last-catalog marker from localStorage. */
+  static clearStartupMirrors(userId?: string | null): void {
+    const target = userId?.trim() || null;
+    if (target) {
+      if (readScopedStorage(LAST_CATALOG_USER_STORAGE_KEY)?.trim() === target) {
+        removeScopedStorage(LAST_CATALOG_USER_STORAGE_KEY);
+      }
+      clearSyncStartupCatalogMirrors(target);
+      return;
+    }
+    removeScopedStorage(LAST_CATALOG_USER_STORAGE_KEY);
+    for (const key of listScopedStorageKeys(SYNC_STARTUP_CATALOG_STORAGE_PREFIX)) {
+      removeScopedStorage(key);
+    }
+    for (const key of listScopedStorageKeys(SYNC_STARTUP_TAIL_STORAGE_PREFIX)) {
+      removeScopedStorage(key);
+    }
+  }
+
+  /** Durably purges one page's cached document and historical revisions. */
+  async deletePageDoc(spaceId: string, pageId: string): Promise<void> {
+    if (!spaceId || !pageId) return;
+    try {
+      const tx = this.db.transaction([PAGE_DOCS_STORE, PAGE_REVISIONS_STORE], "readwrite");
+      tx.objectStore(PAGE_DOCS_STORE).delete(pageDocKey(spaceId, pageId));
+      const revStore = tx.objectStore(PAGE_REVISIONS_STORE);
+      const revPrefix = `${spaceId}:${pageId}:`;
+      const revKeys = await request(revStore.getAllKeys()) as string[];
+      for (const key of revKeys) {
+        if (typeof key === "string" && key.startsWith(revPrefix)) {
+          revStore.delete(key);
+        }
+      }
+      await awaitTransaction(tx);
+    } catch {
+      // Presentation-only cache.
+    }
+  }
+
+  /** Durably purges one Space's cached page tree. */
+  async deletePageTree(spaceId: string): Promise<void> {
+    if (!spaceId) return;
+    try {
+      const tx = this.db.transaction(PAGE_TREES_STORE, "readwrite");
+      tx.objectStore(PAGE_TREES_STORE).delete(spaceId);
+      await awaitTransaction(tx);
+    } catch {
+      // Presentation-only cache.
+    }
+  }
+
+  /** Durably purges all cached channels, catalogs, startup mirrors, and Memory pages for a revoked/deleted Space. */
+  async deleteSpaceData(spaceId: string): Promise<void> {
+    if (!spaceId) return;
+    removeScopedStorage(syncStartupCatalogKey(this.userId, spaceId));
+    try {
+      const tx = this.db.transaction(
+        [CHANNELS_STORE, CATALOG_STORE, SPACE_CATALOGS_STORE, PAGE_TREES_STORE, PAGE_DOCS_STORE, PAGE_REVISIONS_STORE],
+        "readwrite",
+      );
+      const removedChannelIds = new Set<string>();
+      const spaceStore = tx.objectStore(SPACE_CATALOGS_STORE);
+      const spaceRow = await request(spaceStore.get(spaceId)) as ProductSpaceCatalogSnapshot | undefined;
+      if (spaceRow && Array.isArray(spaceRow.channels)) {
+        for (const ch of spaceRow.channels) removedChannelIds.add(ch.id);
+      }
+      spaceStore.delete(spaceId);
+
+      const catalogStore = tx.objectStore(CATALOG_STORE);
+      const catalogRow = await request(catalogStore.get(CATALOG_KEY)) as ProductChannelCatalogSnapshot | undefined;
+      let nextCatalog: ChannelSnapshot[] | null = null;
+      if (catalogRow && catalogRow.userId === this.userId && Array.isArray(catalogRow.channels)) {
+        const filtered: ChannelSnapshot[] = [];
+        for (const row of catalogRow.channels) {
+          if (row.spaceId === spaceId) removedChannelIds.add(row.id);
+          else filtered.push(row);
+        }
+        if (filtered.length !== catalogRow.channels.length) {
+          nextCatalog = filtered;
+          catalogStore.put({ ...catalogRow, channels: filtered });
+        }
+      }
+
+      const channelsStore = tx.objectStore(CHANNELS_STORE);
+      const channelRows = await request(channelsStore.getAll()) as ProductTailCacheEntry[];
+      for (const row of channelRows) {
+        if (row.openBundle?.spaceId === spaceId || removedChannelIds.has(row.channelId)) {
+          removedChannelIds.add(row.channelId);
+          channelsStore.delete(row.channelId);
+          this.metadataByChannel?.delete(row.channelId);
+        }
+      }
+
+      tx.objectStore(PAGE_TREES_STORE).delete(spaceId);
+      const pagePrefix = `${spaceId}:`;
+      for (const storeName of [PAGE_DOCS_STORE, PAGE_REVISIONS_STORE] as const) {
+        const store = tx.objectStore(storeName);
+        const keys = await request(store.getAllKeys()) as string[];
+        for (const key of keys) {
+          if (typeof key === "string" && key.startsWith(pagePrefix)) store.delete(key);
+        }
+      }
+
+      await awaitTransaction(tx);
+      for (const channelId of removedChannelIds) {
+        deleteSyncStartupTailMirror(this.userId, channelId);
+      }
+      if (nextCatalog !== null) {
+        writeSyncStartupCatalogMirror(this.userId, null, nextCatalog);
+      }
+    } catch {
+      this.metadataByChannel = null;
+    }
+  }
+
   async clearAll(): Promise<void> {
     try {
       const tx = this.db.transaction(
@@ -833,13 +953,11 @@ export class ProductTailCacheStore {
       tx.objectStore(PAGE_REVISIONS_STORE).clear();
       this.metadataByChannel?.clear();
       await awaitTransaction(tx);
-      if (window.localStorage.getItem(LAST_CATALOG_USER_STORAGE_KEY) === this.userId) {
-        window.localStorage.removeItem(LAST_CATALOG_USER_STORAGE_KEY);
-      }
-      clearSyncStartupCatalogMirrors(this.userId);
     } catch {
       this.metadataByChannel = null;
       // Logout/user-switch presentation is already closed in memory.
+    } finally {
+      ProductTailCacheStore.clearStartupMirrors(this.userId);
     }
   }
 
