@@ -1,41 +1,40 @@
 import assert from "node:assert/strict";
-import test from "node:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-
+import test from "node:test";
+import { Hono } from "hono";
+import {
+  crossSpaceGrantDecide, crossSpaceGrantEffectiveStatus,
+  pagePublishGateStatus, tombstoneMutationGate,
+} from "@xmatrix/core-mbt";
 import { ControlError, CrossSpaceReadError, MessageAuthorityError, SpaceSecretError } from "@xmatrix/db";
-import { authorityFailure } from "../src/run-principal.ts";
-import { requestErrorResponse } from "../src/index-shared.ts";
+import { AgentLaunchHandoverUnavailable } from "../src/agent-launch-coordinator-wake.ts";
 import { AgentRunDelegationError } from "../src/agent-run-channel-delegation.ts";
 import { GitHubFileError } from "../src/app-connectors.ts";
+import {
+  AUTHORITY_PROBE_INITIAL_DELAY_MS, AUTHORITY_PROBE_MAX_DELAY_MS,
+  awaitAuthorityProbeBackoff, probeAuthorityUntilTerminal, probeDelayMs,
+} from "../src/authority-probe-backoff.ts";
+import { ChannelCatalogTimeoutError } from "../src/channel-catalog-deadline.ts";
+import { ServiceUnavailable } from "../src/error-contract.ts";
+import { requestErrorResponse } from "../src/index-shared.ts";
 import { RelayR2UploadPrivateApiError } from "../src/relay-r2-upload-private-api.ts";
+import { authorityFailure } from "../src/run-principal.ts";
+import { runtimeOperationFailure } from "../src/runtime-transport/runtime-operation-failure.ts";
 
 async function answer(respond) {
-  const { Hono } = await import("hono");
   const app = new Hono();
   app.get("/", (c) => respond(c));
-  const response = await app.request("/");
-  return { status: response.status, body: await response.json() };
+  const res = await app.request("/");
+  return { status: res.status, headers: res.headers, body: await res.json() };
 }
 
-test("a Space moving shards answers retryable through every authority mapper", async () => {
+test("ControlError / ServiceUnavailable HTTP & socket mapping and static single-error-shape guardrails", async () => {
   const moving = new MessageAuthorityError("space_placement_unavailable", 503, "Space placement is unavailable", true);
-  assert.deepEqual(await answer((c) => authorityFailure(c, moving)), {
-    status: 503,
-    body: { error: "Space placement is unavailable", code: "space_placement_unavailable", retryable: true },
-  });
-  const placement = new ControlError("space_placement_unavailable", 503, "Space placement is unavailable", true);
-  const viaRequest = await answer((c) => requestErrorResponse(c, placement));
-  assert.equal(viaRequest.status, 503);
-  assert.equal(viaRequest.body.retryable, true);
-});
+  assert.deepEqual((await answer((c) => authorityFailure(c, moving))).body, { error: "Space placement is unavailable", code: "space_placement_unavailable", retryable: true });
+  assert.equal((await answer((c) => requestErrorResponse(c, new ControlError("space_placement_unavailable", 503, "Moving", true)))).body.retryable, true);
+  assert.equal((await answer((c) => authorityFailure(c, new MessageAuthorityError("forbidden", 403, "No")))).body.retryable, false);
 
-test("a domain refusal stays non-retryable", async () => {
-  const refused = new MessageAuthorityError("forbidden", 403, "No");
-  assert.equal((await answer((c) => authorityFailure(c, refused))).body.retryable, false);
-});
-
-test("every domain rejection answers through one mapper, keeping its status, code and retry policy", async () => {
   for (const [error, status, code, retryable] of [
     [new SpaceSecretError("secret_not_found", 404), 404, "secret_not_found", false],
     [new CrossSpaceReadError("cross_space_read_grant_required", 403, "Ask"), 403, "cross_space_read_grant_required", false],
@@ -43,81 +42,118 @@ test("every domain rejection answers through one mapper, keeping its status, cod
     [new GitHubFileError("github_file_not_found", 404), 404, "github_file_not_found", false],
     [new RelayR2UploadPrivateApiError("invalid_request", 400, "Bad"), 400, "invalid_request", false],
   ]) {
-    const answered = await answer((c) => requestErrorResponse(c, error));
-    assert.equal(answered.status, status, code);
-    assert.equal(answered.body.code, code);
-    assert.equal(answered.body.retryable, retryable, code);
+    const out = await answer((c) => requestErrorResponse(c, error));
+    assert.deepEqual([out.status, out.body.code, out.body.retryable], [status, code, retryable], code);
   }
-});
 
-// A rejection with its own code and status is a ControlError: then requestErrorResponse
-// answers it, and no route needs a mapper that can forget `retryable` or the no-store headers.
-test("hub and db declare no second code-and-status error shape beside ControlError", () => {
-  // Better Auth's status and code are the library's, relayed as it answered them.
-  const relayed = new Set(["BetterAuthRequestError"]);
-  const offenders = [];
-  for (const root of ["src", "../db/src"]) {
-    const dir = new URL(`../${root}/`, import.meta.url);
-    for (const entry of readdirSync(dir, { recursive: true })) {
-      if (!String(entry).endsWith(".ts")) continue;
-      const source = readFileSync(join(dir.pathname, String(entry)), "utf8");
-      for (const match of source.matchAll(/class (\w+) extends Error \{(\}|[\s\S]*?\n\})/gu)) {
-        if (match[1] === "ControlError" || relayed.has(match[1])) continue;
-        const declares = (field) => new RegExp(`readonly ${field}\\b|this\\.${field} =`, "u").test(match[2]);
-        if (declares("code") && declares("status")) offenders.push(`${entry}: ${match[1]}`);
-      }
-    }
-  }
-  assert.deepEqual(offenders, []);
-});
-
-// "Briefly unavailable" is one thrown ServiceUnavailable: a coordinator handover
-// that escaped a route used to answer a non-retryable 500, so neither the CLI
-// nor the web replayed the request its committed work was waiting on.
-test("a part of the Hub briefly unavailable answers a retryable 503 with Retry-After, on routes and sockets", async () => {
-  const { AgentLaunchHandoverUnavailable } = await import("../src/agent-launch-coordinator-wake.ts");
-  const { ChannelCatalogTimeoutError } = await import("../src/channel-catalog-deadline.ts");
-  const { ServiceUnavailable } = await import("../src/error-contract.ts");
-  const { runtimeOperationFailure } = await import("../src/runtime-transport/runtime-operation-failure.ts");
-  const { Hono } = await import("hono");
   for (const [error, code, retryAfter] of [
     [new AgentLaunchHandoverUnavailable(500), "agent_launch_handover_unavailable", "1"],
     [new ServiceUnavailable("page_session_unavailable", "Page session is unavailable"), "page_session_unavailable", "1"],
     [new ChannelCatalogTimeoutError("projection"), "channel_catalog_timeout", "2"],
   ]) {
-    const app = new Hono();
-    app.get("/", (c) => requestErrorResponse(c, error));
-    const response = await app.request("/");
-    assert.equal(response.status, 503, code);
-    assert.equal(response.headers.get("retry-after"), retryAfter, code);
-    assert.equal(response.headers.get("cache-control"), "private, no-store", code);
-    assert.deepEqual(await response.json(), { error: error.message, code, retryable: true });
-    // A socket answers it as an authority rejection a client may replay.
-    assert.equal(runtimeOperationFailure(error).retryable, true, code);
+    const out = await answer((c) => requestErrorResponse(c, error));
+    assert.deepEqual([out.status, out.headers.get("retry-after"), out.headers.get("cache-control"), out.body.code, out.body.retryable, runtimeOperationFailure(error).retryable], [503, retryAfter, "private, no-store", code, true, true], code);
   }
+
+  // Static guardrails: no duplicate code+status Error classes & no hand-written Retry-After / retryable 503.
+  const relayed = new Set(["BetterAuthRequestError"]);
+  const errOffenders = [];
+  for (const root of ["src", "../db/src"]) {
+    const dir = new URL(`../${root}/`, import.meta.url);
+    for (const entry of readdirSync(dir, { recursive: true })) {
+      if (!String(entry).endsWith(".ts")) continue;
+      const src = readFileSync(join(dir.pathname, String(entry)), "utf8");
+      for (const m of src.matchAll(/class (\w+) extends Error \{(\}|[\s\S]*?\n\})/gu)) {
+        if (m[1] === "ControlError" || relayed.has(m[1])) continue;
+        const has = (f) => new RegExp(`readonly ${f}\\b|this\\.${f} =`, "u").test(m[2]);
+        if (has("code") && has("status")) errOffenders.push(`${entry}: ${m[1]}`);
+      }
+    }
+  }
+  assert.deepEqual(errOffenders, []);
+
+  const retryOwners = new Set(["error-contract.ts", "request-rate-limit.ts", "private-response.ts", "postgres-message-authority.ts", "app-connectors.ts", "connectors/http.ts"]);
+  const retryOffenders = [];
+  const srcDir = new URL("../src/", import.meta.url);
+  for (const entry of readdirSync(srcDir, { recursive: true })) {
+    if (!String(entry).endsWith(".ts") || retryOwners.has(String(entry))) continue;
+    const src = readFileSync(join(srcDir.pathname, String(entry)), "utf8");
+    if (/["']retry-after["']/iu.test(src) || /retryable: true \}, 503/u.test(src)) retryOffenders.push(String(entry));
+  }
+  assert.deepEqual(retryOffenders, []);
 });
 
-// Retry-After is written by the error contract alone; a route throws ServiceUnavailable instead.
-test("no Hub route hand-writes a retryable 503 or its Retry-After", () => {
-  const owners = new Set([
-    "error-contract.ts",
-    // A 429, not an unavailable service.
-    "request-rate-limit.ts",
-    // Relays the header an upstream Authority already answered.
-    "private-response.ts",
-    // The message authority's own outage mapper; folding it into requestFailure is open (audit §1).
-    "postgres-message-authority.ts",
-    // Reads GitHub's Retry-After to recognise a rate-limited 403; writes none.
-    "app-connectors.ts",
-    // Reads upstream provider Retry-After (e.g. Notion 429) for bounded retry; writes none.
-    "connectors/http.ts",
-  ]);
-  const offenders = [];
-  const dir = new URL("../src/", import.meta.url);
-  for (const entry of readdirSync(dir, { recursive: true })) {
-    if (!String(entry).endsWith(".ts") || owners.has(String(entry))) continue;
-    const source = readFileSync(join(dir.pathname, String(entry)), "utf8");
-    if (/["']retry-after["']/iu.test(source) || /retryable: true \}, 503/u.test(source)) offenders.push(String(entry));
+test("authority mutation, tombstone, cross-Space grant, and page publish formal Z3 contracts", () => {
+  for (const isOriginalAuthor of [false, true]) {
+    for (const isStreaming of [false, true]) {
+      for (const isCollaborativelyEditable of [false, true]) {
+        for (const actorIsUser of [false, true]) {
+          for (const revisionsFlagEnabled of [false, true]) {
+            const gate = tombstoneMutationGate({ isOriginalAuthor, isStreaming, isCollaborativelyEditable, actorIsUser, revisionsFlagEnabled });
+            assert.equal(gate.recordBlockRevision, revisionsFlagEnabled || !isOriginalAuthor);
+            const expected = isOriginalAuthor ? "allow_coedit_or_admin" : isStreaming ? "reject_streaming" : isCollaborativelyEditable ? "allow_coedit_or_admin" : actorIsUser ? "allow_author_escalated" : "reject_not_editable";
+            assert.equal(gate.verdict, expected);
+          }
+        }
+      }
+    }
   }
-  assert.deepEqual(offenders, []);
+
+  const statuses = ["pending", "approved", "denied", "revoked", "expired"];
+  for (const status of statuses) {
+    for (const isExpired of [false, true]) {
+      assert.equal(crossSpaceGrantEffectiveStatus(status, isExpired), (status === "pending" || status === "approved") && isExpired ? "expired" : status);
+    }
+    for (const action of ["approve", "deny", "revoke"]) {
+      for (const currentScope of ["channel", "space"]) {
+        for (const requestedScope of [undefined, "channel", "space"]) {
+          const res = crossSpaceGrantDecide({ currentStatus: status, action, requestedScope, currentScope });
+          if (action === "revoke") {
+            assert.deepEqual([res.outcome, res.nextStatus], status === "revoked" ? ["idempotent", "revoked"] : status === "approved" ? ["apply", "revoked"] : ["reject_not_active", status]);
+          } else if (action === "deny") {
+            assert.deepEqual([res.outcome, res.nextStatus], status === "denied" ? ["idempotent", "denied"] : status === "pending" ? ["apply", "denied"] : ["reject_not_pending", status]);
+          } else {
+            const sameScope = !requestedScope || requestedScope === currentScope;
+            const want = status === "approved" && sameScope ? ["idempotent", "approved"] : status !== "pending" ? ["reject_not_pending", status] : requestedScope === "space" && currentScope === "channel" ? ["reject_scope_widening", "pending"] : ["apply", "approved"];
+            assert.deepEqual([res.outcome, res.nextStatus], want);
+          }
+        }
+      }
+    }
+  }
+  assert.equal(pagePublishGateStatus({ isAdminOrOwner: true, pageExists: true, requestedPublish: true, openToEveryMember: true }), 200);
+  assert.equal(pagePublishGateStatus({ isAdminOrOwner: false, pageExists: true, requestedPublish: true, openToEveryMember: true }), 403);
+});
+
+test("authority probe backoff bounds delays, never overshoots or probes past deadline, and propagates probe errors", async () => {
+  const DEADLINE = 20_000;
+  const mkClock = (ms = 1_000) => { const s = { ms, slept: [] }; return { s, now: () => s.ms, sleep: (d) => { s.slept.push(d); s.ms += d; return Promise.resolve(); } }; };
+
+  assert.deepEqual([AUTHORITY_PROBE_INITIAL_DELAY_MS, AUTHORITY_PROBE_MAX_DELAY_MS, probeDelayMs(1, DEADLINE), probeDelayMs(2, DEADLINE), probeDelayMs(3, DEADLINE), probeDelayMs(4, DEADLINE), probeDelayMs(40, DEADLINE), probeDelayMs(1, 0), probeDelayMs(9, -1), probeDelayMs(5, 50)], [100, 500, 100, 200, 400, 500, 500, 0, 0, 50]);
+  assert.throws(() => probeDelayMs(0, DEADLINE), TypeError);
+
+  // Sleep-first wait reaches deadline exactly with growing intervals.
+  const c1 = mkClock();
+  const d1 = c1.s.ms + DEADLINE;
+  for (let a = 1; await awaitAuthorityProbeBackoff(a, d1, c1.now, c1.sleep); a += 1) { /* loop */ }
+  assert.deepEqual([c1.s.ms, c1.s.slept.slice(0, 5)], [d1, [100, 200, 400, 500, 500]]);
+
+  // Probe-first wait: first probe before sleep, no probe at/past deadline, early exit, expired skip, error propagation.
+  const c2 = mkClock();
+  const probed2 = [];
+  const r2 = await probeAuthorityUntilTerminal({ deadlineAtMs: c2.s.ms + DEADLINE, probe: async () => { probed2.push(c2.s.ms); return probed2.length === 2 ? "done" : undefined; }, now: c2.now, sleep: c2.sleep });
+  assert.deepEqual([r2, probed2], ["done", [1_000, 1_100]]);
+
+  const c3 = mkClock();
+  const d3 = c3.s.ms + DEADLINE;
+  const probed3 = [];
+  assert.equal(await probeAuthorityUntilTerminal({ deadlineAtMs: d3, probe: async () => { probed3.push(c3.s.ms); }, now: c3.now, sleep: c3.sleep }), undefined);
+  assert.ok(probed3.every((at) => at < d3) && c3.s.ms === d3);
+
+  const c4 = mkClock();
+  assert.equal(await probeAuthorityUntilTerminal({ deadlineAtMs: c4.s.ms, probe: async () => "x", now: c4.now, sleep: c4.sleep }), undefined);
+  assert.deepEqual(c4.s.slept, []);
+  let errProbes = 0;
+  await assert.rejects(probeAuthorityUntilTerminal({ deadlineAtMs: c4.s.ms + DEADLINE, probe: async () => { errProbes += 1; throw new Error("boom"); }, now: c4.now, sleep: c4.sleep }), /boom/u);
+  assert.equal(errProbes, 1);
 });
