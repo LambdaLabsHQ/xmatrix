@@ -190,8 +190,10 @@ test "space_control: channel configure, metadata patch, move tree, transfers, ro
 
   let ch_err = serialize_channel_json("{}", None, None, "open", "space:s1", 0.0, -1.0, FixedArray::from_array([]), "{}", "t1", "t2")
   assert_eq(ch_err.error_code, Some("channel_content_revision_invalid"))
-  let ch_ok = serialize_channel_json("{\"id\":\"c1\"}", Some("{\"topic\":\"hi\"}"), Some("{\"id\":\"u1\"}"), "closed", "channel:c1", 5.0, 2.0, FixedArray::from_array(["u2", "u1"]), "{\"u1\":true}", "t1", "t2")
-  assert_true(ch_ok.ok && str_contains(ch_ok.json, "\"visibleHumanMemberIds\":[\"user:u1\",\"user:u2\"]"))
+  let ch_ok = serialize_channel_json("{\"id\":\"c1\"}", Some("{\"topic\":\"hi\"}"), Some("user-1"), "closed", "channel:c1", 5.0, 2.0, FixedArray::from_array(["u2", "u1"]), "{\"u1\":true}", "t1", "t2")
+  assert_true(ch_ok.ok && str_contains(ch_ok.json, "\"visibleHumanMemberIds\":[\"user:u1\",\"user:u2\"]") && str_contains(ch_ok.json, "\"createdBy\":\"user-1\""))
+  let ch_no_creator = serialize_channel_json("{\"id\":\"c2\"}", None, Some(""), "open", "space:s1", 0.0, 0.0, FixedArray::from_array([]), "{}", "t1", "t2")
+  assert_true(ch_no_creator.ok && !str_contains(ch_no_creator.json, "\"createdBy\""))
 
   assert_eq(decide_create_channel_checks(false, false, false, None, None, "u1").error_code, Some("forbidden"))
   assert_eq(decide_create_channel_checks(true, false, false, Some("member"), None, "u1").error_code, Some("space_not_found"))
