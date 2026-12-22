@@ -1,0 +1,399 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "xmatrix/hub_mbt/connectors_and_product_core"
+
+// Values
+pub fn app_conn_build_action_http_json(String) -> String
+
+pub fn app_conn_build_delegated_perms_json(String) -> String
+
+pub fn app_conn_build_fetch_url(String, String) -> String
+
+pub fn app_conn_build_jwt_parts_json(String, Double) -> String
+
+pub fn app_conn_build_token_request_json(String, String) -> String
+
+pub fn app_conn_check_admin_repos_page_json(String) -> String
+
+pub fn app_conn_check_linker_admin(String, Double) -> Bool
+
+pub fn app_conn_check_repo_probe_match(String, String, String) -> Bool
+
+pub fn app_conn_contents_path(String, String, String, Bool, String) -> String
+
+pub fn app_conn_extract_installation_id(String) -> String
+
+pub fn app_conn_extract_pr_facts_json(String) -> String
+
+pub fn app_conn_extract_target_id(String) -> String
+
+pub fn app_conn_parse_access_token_json(String) -> String
+
+pub fn app_conn_repo_path(String, String) -> String
+
+pub fn app_conn_sender_snapshot_json(String, String) -> String
+
+pub fn app_conn_validate_completion_source(String, String, String) -> String
+
+pub fn asc_allowed_segment_host(String) -> Bool
+
+pub fn asc_analytics_preset_json(String) -> String
+
+pub fn asc_build_ready_preview_json(String, String, String, String, String) -> String
+
+pub fn asc_build_version_preview_json(String, String, String, String, String, String, String, String) -> String
+
+pub fn asc_check_frozen_version(String, String, String, String, String) -> String
+
+pub fn asc_check_set_build_json(String, String, String, Bool, String, Bool) -> String
+
+pub fn asc_compare_versions(String, String) -> Int32
+
+pub fn asc_extract_inflight_version_id(String) -> String
+
+pub fn asc_format_analytics_list_json(String, String, String, Bool) -> String
+
+pub fn asc_format_builds_lines_json(String, String) -> String
+
+pub fn asc_format_list_apps_json(String, Bool, String) -> String
+
+pub fn asc_format_metadata_summary(String, String, String, String, Bool) -> String
+
+pub fn asc_format_perf_metrics_json(String, String, String) -> String
+
+pub fn asc_format_read_app_json(String, String, String, String, String, String) -> String
+
+pub fn asc_format_read_version_json(String, String, String, String, String, String, String) -> String
+
+pub fn asc_format_reviews_json(String, String, String) -> String
+
+pub fn asc_format_status_json(String, String, String, String, String) -> String
+
+pub fn asc_format_subscriptions_summary(String, String, Bool, String) -> String
+
+pub fn asc_is_valid_bundle_id(String) -> Bool
+
+pub fn asc_is_valid_vendor(String) -> Bool
+
+pub fn asc_map_subscription_rows_json(String, String, String) -> String
+
+pub fn asc_ops_filter_rows_json(String, String) -> String
+
+pub fn asc_ops_parse_schema_json(String, String) -> String
+
+pub fn asc_ops_stable_snapshot_json(String) -> String
+
+pub fn asc_ops_validate_catalog_snapshot_json(String) -> Bool
+
+pub fn asc_ops_validate_envelope_json(Bool, String, Int32) -> String
+
+pub fn asc_parse_analytics_options_json(String) -> String
+
+pub fn asc_parse_app_version_build_json(String, String) -> String
+
+pub fn asc_parse_app_version_fields_json(String, String, String, Int32) -> String
+
+pub fn asc_parse_cursor_arg_json(String) -> String
+
+pub fn asc_parse_enable_analytics_json(String, String) -> String
+
+pub fn asc_parse_finance_json(String, String, Double) -> String
+
+pub fn asc_parse_listing_action_json(String, String, String) -> String
+
+pub fn asc_parse_metrics_json(String, String) -> String
+
+pub fn asc_parse_platform_ref(String) -> String
+
+pub fn asc_parse_products_statement_json(String, String) -> String
+
+pub fn asc_parse_read_action_json(String, String, String) -> String
+
+pub fn asc_parse_release_action_json(String, String, String) -> String
+
+pub fn asc_parse_sales_options_json(String, Double) -> String
+
+pub fn asc_parse_sub_reports_json(String, String, Double) -> String
+
+pub fn asc_parse_version_ref_json(String) -> String
+
+pub fn asc_pick_report_request_index(String) -> Int32
+
+pub fn asc_plan_availability_changes_json(String, String, String) -> String
+
+pub fn asc_plan_create_version_json(String, String, String) -> String
+
+pub fn asc_plan_next_sub_cursor_json(String, String) -> String
+
+pub fn asc_plan_phased_move_json(String, String, Bool, String, String, String) -> String
+
+pub fn asc_plan_submit_check_json(String, String, String, Bool, Int32, String, String, String) -> String
+
+pub fn asc_select_editable_info_index(String) -> Int32
+
+pub fn asc_select_ready_products_json(String, String, String, String, String, String) -> String
+
+pub fn asc_summarize_analytics_tsv(String, String) -> String
+
+pub fn asc_summarize_finance_tsv(String) -> String
+
+pub fn asc_summarize_sales_reports_json(String, String, String, Bool, String, String) -> String
+
+pub fn asc_summarize_subscription_tsv(String, String, String, Bool, String) -> String
+
+pub fn asc_text_field_problem_json(String, String, Int32) -> String
+
+pub fn asc_validate_sub_cursor_json(String) -> String
+
+pub fn better_auth_apple_hook_decision_json(String, String, Bool, String, String) -> String
+
+pub fn better_auth_build_login_code_email_json(String, String, String) -> String
+
+pub fn better_auth_build_social_providers_json(String, String, String, String, String) -> String
+
+pub fn better_auth_classify_error_json(String, Int32, String, String) -> String
+
+pub fn better_auth_dedup_origins_json(String, String, String) -> String
+
+pub fn better_auth_is_social_callback_path(String) -> Bool
+
+pub fn better_auth_normalize_http_error_json(Int32, String) -> String
+
+pub fn better_auth_resolve_exchanged_user_json(String, Bool, String) -> String
+
+pub fn better_auth_session_exchange_meta_json(Double, String, String) -> String
+
+pub fn better_auth_validate_cookie_session_json(String) -> String
+
+pub fn better_auth_validate_jwt_token(String) -> String
+
+pub fn better_auth_validate_otp_response_json(String, String) -> String
+
+pub fn better_auth_validate_redirect_url(String) -> String
+
+pub fn better_auth_validate_refresh_response_json(String, String) -> String
+
+pub fn cowriter_caret_conflict_name(String, String, Int32, Int32) -> String
+
+pub fn cowriter_format_failed_answer(String) -> String
+
+pub fn cowriter_format_local_image_refusal(String) -> String
+
+pub fn cowriter_pause_wait_ms(Double, Double, Double, Double) -> Double
+
+pub fn cowriter_plan_own_action(Bool, Bool, Bool, Bool, Bool, Double, Bool, Double) -> String
+
+pub fn cowriter_plan_receive_json(Bool, Bool, Bool, Bool, Bool, Bool, Bool, Bool, String, Bool, Double, Double) -> String
+
+pub fn cowriter_plan_show_state_json(String, String, Double, Double, Bool, Bool, Bool) -> String
+
+pub fn cowriter_plan_undo_activity(Bool, Bool) -> String
+
+pub fn cowriter_refresh_wait_ms(Double, Double, Double) -> Double
+
+pub fn cowriter_stall_message(Bool) -> String
+
+pub fn cowriter_turn_timeout_ms(Bool, Bool, Bool, Int32, Int32) -> Int32
+
+pub fn cowriter_write_wait_ms(Double, Double, Double) -> Double
+
+pub fn cutover_block_row_to_history_json(String, String) -> String
+
+pub fn cutover_check_selection_earlier_page(String, Int32, Double, Double, Double, Double, String, String, Int32, Int32) -> String
+
+pub fn cutover_is_retryable_pg_code(String, String) -> Bool
+
+pub fn cutover_normalize_legacy_row_json(String, String, String) -> String
+
+pub fn cutover_verify_full_blocks_parity_json(String, String) -> String
+
+pub fn cutover_verify_persisted_batch_json(String, String, Bool) -> String
+
+pub fn cutover_verify_window_parity(String, String, Int32, Int32, Int32, Int32, String, String) -> String
+
+pub fn ga_build_report_body_json(String) -> String
+
+pub fn ga_format_properties_json(String) -> String
+
+pub fn ga_format_report_json(String, String, String) -> String
+
+pub fn ga_is_data_path(String) -> Bool
+
+pub fn ga_parse_property(String) -> String
+
+pub fn ga_parse_report_options_json(String, Double) -> String
+
+pub fn google_document_excerpt_json(String, Bool, String) -> String
+
+pub fn google_format_list_files_json(String, Bool) -> String
+
+pub fn google_is_valid_file_id(String) -> Bool
+
+pub fn google_parse_action_json(String, String, String) -> String
+
+pub fn google_parse_document_target_json(String) -> String
+
+pub fn google_verify_append_confirmed(String, String, Bool) -> Bool
+
+pub fn gplay_is_valid_edit_id(String) -> Bool
+
+pub fn gplay_ops_allows_missing_snapshot(String, String) -> Bool
+
+pub fn gplay_ops_filter_rows_json(String, String) -> String
+
+pub fn gplay_ops_parse_schema_json(String, String) -> String
+
+pub fn gplay_ops_parse_upload_error(Int32, String) -> String
+
+pub fn gplay_ops_plan_binding_message(Bool, String, Bool) -> String
+
+pub fn gplay_ops_validate_envelope_json(String, Bool, String, Int32, String) -> String
+
+pub fn gplay_ops_validate_upload_json(Bool, Double, Double, String, String) -> String
+
+pub fn gplay_parse_action_json(String, String, String) -> String
+
+pub fn gplay_process_region_prices_json(String, String, String) -> String
+
+pub fn gplay_project_base_plans_json(String, String) -> String
+
+pub fn gplay_project_tracks_json(Bool, String) -> String
+
+pub fn linear_build_search_query_json(String, String) -> String
+
+pub fn linear_format_read_issue_json(String, String) -> String
+
+pub fn linear_parse_action_json(String, String, String) -> String
+
+pub fn memory_org_build_initial_access_json(String, String, String) -> String
+
+pub fn memory_org_build_triage_header_json(String, String, String, String) -> String
+
+pub fn memory_org_filter_visible_pages_json(String, String, String, Bool) -> String
+
+pub fn memory_org_fit_recent_lines(String, String, Int32) -> String
+
+pub fn memory_org_format_flow_messages_json(String, Int32) -> String
+
+pub fn memory_org_order_machine_indices_json(String, String, String) -> String
+
+pub fn memory_org_plan_eligibility_outcome_json(String, Double, Double, Double, Double, Bool, Double, Double) -> String
+
+pub fn memory_org_reconcile_instruction(String) -> String
+
+pub fn memory_org_triage_instruction(String, Bool) -> String
+
+pub fn notion_block_needs_children(String, Bool, String) -> Bool
+
+pub fn notion_check_planned_budget_json(Int32, Int32, Int32, Bool, Double) -> String
+
+pub fn notion_classify_sync_error(Bool, Int32, String) -> String
+
+pub fn notion_extract_reload_page_ids_json(String) -> String
+
+pub fn notion_format_media_replacement(String, String, String, String, Bool, String, Bool) -> String
+
+pub fn notion_normalize_id(String) -> String
+
+pub fn notion_parse_discovered_workspace_json(Bool, String, String, String, String) -> String
+
+pub fn notion_resolve_token_plan_json(String, String, String) -> String
+
+pub fn notion_validate_prepare_input_json(String, String, String, String) -> String
+
+pub fn notion_validate_sync_input_json(String, Int32, Int32) -> String
+
+pub fn post_commit_build_first_summon_cmd_json(String, String, String, String, String, String) -> String
+
+pub fn post_commit_build_norn_refusal_wake_json(String, String, String, String, String) -> String
+
+pub fn post_commit_channel_about_event(Bool, Double, Bool) -> String
+
+pub fn post_commit_control_finishes_before_response(String, Bool, Bool, Bool, Int32, Int32, Int32, Int32, Int32, Bool) -> Bool
+
+pub fn post_commit_diff_string_arrays_json(String, String) -> String
+
+pub fn post_commit_plan_edit_dispatch_json(String) -> String
+
+pub fn post_commit_plan_launch_gate_json(String) -> String
+
+pub fn post_commit_plan_message_dispatch_json(String) -> String
+
+pub fn post_commit_plan_post_launch_fallback_json(String) -> String
+
+pub fn post_commit_plan_rejection_notices_json(String, Bool, String, String, String, String, String) -> String
+
+pub fn post_commit_plan_resting_wake_json(Bool, Bool, String, String, String) -> String
+
+pub fn post_commit_public_error_code(String) -> String
+
+pub fn post_commit_unconfirmed_launch_notice(String, Bool, Int32, Bool, Bool, String, String) -> String
+
+pub fn post_commit_wakes_resting_instances(Bool, Bool, Bool, Bool, Int32, Bool, Int32, Int32, Int32) -> Bool
+
+pub fn r2_attachment_content_disposition(String) -> String
+
+pub fn r2_bare_mime_type(String) -> String
+
+pub fn r2_build_product_media_headers_json(String, String, String, Bool, Bool, Double, Double, String, Bool) -> String
+
+pub fn r2_build_stream_ticket_media_json(String, String, String, String) -> String
+
+pub fn r2_is_valid_signing_secret(String) -> Bool
+
+pub fn r2_matches_if_none_match(String, String) -> Bool
+
+pub fn r2_plan_stream_cache_and_conditional_json(String, Bool, Double, Double, Bool, String, String) -> String
+
+pub fn r2_validate_authority_response_json(Bool, Int32, String, String, String, String, Bool, String) -> String
+
+pub fn r2_validate_content_length(Bool, String, Int32) -> Bool
+
+pub fn r2_validate_content_type(String) -> Bool
+
+pub fn r2_validate_product_media_request_json(String, Bool, String) -> String
+
+pub fn r2_validate_stored_object_metadata(Bool, Double, Bool, String, Bool, String, String, Double, String) -> Bool
+
+pub fn r2_validate_stream_ticket_claims_json(String) -> String
+
+pub fn x_article_is_valid_id19(String) -> Bool
+
+pub fn x_article_parse_response_field_json(String, String) -> String
+
+pub fn x_article_parse_statement_json(String, String, String) -> String
+
+pub fn x_article_read_frozen_media_json(Bool, String, Bool, String) -> String
+
+pub fn x_article_validate_category_for_allow(String, String, String) -> String
+
+pub fn x_filter_retired_accounts_json(String) -> String
+
+pub fn x_format_accounts_summary_json(String, String) -> String
+
+pub fn x_format_read_post_json(String, String, String, String) -> String
+
+pub fn x_format_timeline_json(String, String, String) -> String
+
+pub fn x_is_valid_id(String) -> Bool
+
+pub fn x_is_valid_post_text(String) -> Bool
+
+pub fn x_parse_action_json(String, String, String) -> String
+
+pub fn x_parse_response_post_json(String) -> String
+
+pub fn x_resolve_account_json(String, String, String) -> String
+
+pub fn x_validate_accounts_json(String) -> Bool
+
+pub fn x_verify_delete_response(String) -> Bool
+
+pub fn x_verify_frozen_account_json(String, String, String, String) -> String
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

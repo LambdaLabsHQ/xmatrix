@@ -8,35 +8,11 @@ import type { XAccountView, XActionCapability } from "./x-accounts";
 const CHUNK_BYTES = 1024 * 1024;
 const MAX_RECEIPT_MS = 60 * 60 * 1000;
 const MAX_UPLOAD_MS = 120_000;
-export const X_ID_RE = /^[0-9]{1,20}$/u;
-export const X_ACCOUNT_RE = /^(?:[0-9]{1,20}|@[A-Za-z0-9_]{1,15})$/u;
 const ID = /^[0-9]{1,19}$/u;
 const REF = /^[A-Za-z0-9_.:-]{1,200}$/u;
-const SOURCE_RE = /^([A-Za-z0-9_.:-]{1,200})\/([A-Za-z0-9_.:-]{1,200})$/u;
 const HASH = /^[a-f0-9]{64}$/u;
 const RECEIPT = /^xm1\.([A-Za-z0-9_-]+)\.([a-f0-9]{64})$/u;
 const DOMAIN = "xmatrix:x-media:v1\n";
-
-export const parseXMediaSource = (value: unknown): XMediaSourceReference | null => {
-  const match = typeof value === "string" ? value.match(SOURCE_RE) : null;
-  return match ? { messageId: match[1]!, attachmentId: match[2]! } : null;
-};
-
-export function parseXAccountJson(
-  statement: { target: string; text: string },
-  maxBytes: number,
-  allowedKeys: readonly string[],
-  usage: string,
-  keysError: string,
-  tooLargeError?: string,
-): Record<string, unknown> | string {
-  if (!X_ACCOUNT_RE.test(statement.target)) return "name an explicit X account ID or @handle; there is no default account";
-  if (utf8ByteLength(statement.text) > maxBytes) return tooLargeError ?? `input is too large; keep JSON within ${maxBytes} UTF-8 bytes`;
-  let body: unknown;
-  try { body = JSON.parse(statement.text); } catch { return usage; }
-  if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).some(k => !allowedKeys.includes(k))) return keysError;
-  return body as Record<string, unknown>;
-}
 
 export type XMediaKind = "image" | "gif" | "video";
 export type XMediaCategory = "tweet_image" | "tweet_gif" | "tweet_video";

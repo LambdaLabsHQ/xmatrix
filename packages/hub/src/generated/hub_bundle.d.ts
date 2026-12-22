@@ -1879,6 +1879,394 @@ export function blockStreamRecordLiveRev(reg: BlockStreamRegistry, block_id: str
 
 export function blockStreamRegistryCreate(): BlockStreamRegistry;
 
+export function xArticleIsValidId19(value: string): boolean;
+
+export function xArticleReadFrozenMediaJson(has_frozen_media: boolean, frozen_media_json: string, has_frozen_images: boolean, frozen_images_json: string): string;
+
+export function xArticleParseResponseFieldJson(payload_json: string, field: string): string;
+
+export function xArticleValidateCategoryForAllow(category: string, allow: string, label: string): string;
+
+export function xArticleParseStatementJson(action: string, target: string, text: string): string;
+
+export function xVerifyDeleteResponse(payload_json: string): boolean;
+
+export function xFormatTimelineJson(account_id: string, account_username: string, payload_json: string): string;
+
+export function xFormatReadPostJson(expected_post_id: string, account_id: string, account_username: string, payload_json: string): string;
+
+export function xFormatAccountsSummaryJson(active_json: string, retired_json: string): string;
+
+export function xParseResponsePostJson(payload_json: string): string;
+
+export function xParseActionJson(action: string, target: string, text: string): string;
+
+export function xVerifyFrozenAccountJson(active_json: string, account_id: string, account_generation: string, account_username: string): string;
+
+export function xResolveAccountJson(active_json: string, retired_json: string, account_selector: string): string;
+
+export function xFilterRetiredAccountsJson(values_json: string): string;
+
+export function xValidateAccountsJson(values_json: string): boolean;
+
+export function xIsValidId(value: string): boolean;
+
+export function xIsValidPostText(value: string): boolean;
+
+export function r2BuildStreamTicketMediaJson(channel_id: string, message_id: string, att_json: string, obj_json: string): string;
+
+export function notionValidateSyncInputJson(target_space_id: string, items_len: number, max_items: number): string;
+
+export function notionResolveTokenPlanJson(import_session: string, source_space_id: string, notion_token: string): string;
+
+export function notionBlockNeedsChildren(block_type: string, has_children: boolean, block_id: string): boolean;
+
+export function notionClassifySyncError(is_provider_err: boolean, status: number, message: string): string;
+
+export function notionExtractReloadPageIdsJson(pages_json: string): string;
+
+export function notionFormatMediaReplacement(kind: string, source_type: string, label: string, url: string, inline_image: boolean, filename: string, failed: boolean): string;
+
+export function notionParseDiscoveredWorkspaceJson(has_cursor: boolean, me_json: string, session_ws_name: string, search_json: string, titles_json: string): string;
+
+export function notionCheckPlannedBudgetJson(existing_count: number, already_imported: number, max_pages: number, has_planned: boolean, planned_total: number): string;
+
+export function notionValidatePrepareInputJson(mode: string, space_name: string, import_key: string, space_id: string): string;
+
+export function notionNormalizeId(raw: string): string;
+
+export function r2IsValidSigningSecret(secret: string): boolean;
+
+export function r2ValidateStoredObjectMetadata(has_object: boolean, size: number, has_native_sha: boolean, native_sha: string, has_custom_sha: boolean, custom_sha: string, etag: string, expected_bytes: number, expected_hash: string): boolean;
+
+export function r2PlanStreamCacheAndConditionalJson(method_str: string, force_download: boolean, expires_at_sec: number, now_sec: number, has_range: boolean, inm_header: string, etag: string): string;
+
+export function r2MatchesIfNoneMatch(header: string, etag: string): boolean;
+
+export function r2ValidateStreamTicketClaimsJson(payload_json: string): string;
+
+export function r2BuildProductMediaHeadersJson(att_id: string, att_name: string, bare_mime: string, is_safe_inline: boolean, is_safe_attachment_only: boolean, att_version: number, att_size: number, content_hash: string, download: boolean): string;
+
+export function r2BareMimeType(raw: string): string;
+
+export function r2AttachmentContentDisposition(name: string): string;
+
+export function r2ValidateAuthorityResponseJson(ok: boolean, status: number, payload_json: string, channel_id: string, message_id: string, attachment_id: string, has_expected_scope: boolean, expected_scope: string): string;
+
+export function r2ValidateProductMediaRequestJson(body_json: string, has_required_channel: boolean, required_channel_id: string): string;
+
+export function r2ValidateContentLength(has_header: boolean, raw_header: string, max_bytes: number): boolean;
+
+export function r2ValidateContentType(raw_header: string): boolean;
+
+export function postCommitPlanEditDispatchJson(input_json: string): string;
+
+export function postCommitPlanMessageDispatchJson(input_json: string): string;
+
+export function postCommitDiffStringArraysJson(prev_json: string, next_json: string): string;
+
+export function postCommitBuildFirstSummonCmdJson(channel_id: string, message_id: string, summon_message_id: string, actor_user_id: string, harness: string, declaration: string): string;
+
+export function postCommitBuildNornRefusalWakeJson(message_id: string, committed_at: string, sender_kind: string, sender_instance_id: string, requester_key: string): string;
+
+export function postCommitPlanPostLaunchFallbackJson(input_json: string): string;
+
+export function postCommitPlanRestingWakeJson(wakes_resting: boolean, has_work_target: boolean, work_target_mode: string, target_instance_id: string, message_id: string): string;
+
+export function postCommitPlanLaunchGateJson(input_json: string): string;
+
+export function postCommitPlanRejectionNoticesJson(items_json: string, agentless: boolean, sender_kind: string, message_id: string, quota_retry_kind: string, machine_offline_kind: string, launch_rejection_kind: string): string;
+
+export function postCommitWakesRestingInstances(has_refused: boolean, has_stop: boolean, has_interrupt: boolean, has_block_revision: boolean, controls_len: number, collab_whole_message: boolean, launches_len: number, reborn_len: number, handoff_len: number): boolean;
+
+export function postCommitControlFinishesBeforeResponse(refused: string, has_stop: boolean, has_interrupt: boolean, has_block_revision: boolean, controls_len: number, collab_blocks_len: number, launches_len: number, reborn_len: number, handoff_len: number, is_x_durable: boolean): boolean;
+
+export function postCommitUnconfirmedLaunchNotice(diagnostic_id: string, has_db: boolean, db_attempts: number, db_definite: boolean, has_refusal: boolean, refusal_msg: string, error_code: string): string;
+
+export function postCommitPublicErrorCode(raw_code: string): string;
+
+export function postCommitChannelAboutEvent(has_seq: boolean, seq: number, is_final_reply: boolean): string;
+
+export function ascOpsValidateCatalogSnapshotJson(snapshot_json: string): boolean;
+
+export function gplayOpsParseUploadError(status: number, body: string): string;
+
+export function gplayOpsPlanBindingMessage(has_snapshot: boolean, snapshot_id: string, before_is_null: boolean): string;
+
+export function gplayOpsFilterRowsJson(search: string, entries_json: string): string;
+
+export function gplayOpsValidateUploadJson(has_size: boolean, size: number, max_size: number, content_type: string, accept_json: string): string;
+
+export function gplayOpsAllowsMissingSnapshot(method_str: string, query_json: string): boolean;
+
+export function gplayOpsParseSchemaJson(target: string, text: string): string;
+
+export function gplayOpsValidateEnvelopeJson(target: string, known_op: boolean, text: string, max_input: number, extra_keys_json: string): string;
+
+export function gplayProjectBasePlansJson(region: string, subscription_json: string): string;
+
+export function gplayProjectTracksJson(is_edit: boolean, data_json: string): string;
+
+export function gplayProcessRegionPricesJson(region: string, price_json: string, converted_json: string): string;
+
+export function gplayParseActionJson(action: string, target: string, text: string): string;
+
+export function gplayIsValidEditId(s: string): boolean;
+
+export function ascOpsFilterRowsJson(search: string, entries_json: string): string;
+
+export function ascOpsParseSchemaJson(target: string, text: string): string;
+
+export function ascOpsStableSnapshotJson(before_json: string): string;
+
+export function ascOpsValidateEnvelopeJson(known_op: boolean, text: string, max_input: number): string;
+
+export function memoryOrgBuildInitialAccessJson(access_mode: string, owner_user_id: string, visible_member_ids_json: string): string;
+
+export function memoryOrgOrderMachineIndicesJson(candidates_json: string, preferred_owner: string, preferred_machine: string): string;
+
+export function memoryOrgFilterVisiblePagesJson(flow_mode: string, pages_json: string, read_only_ids_json: string, is_linked: boolean): string;
+
+export function memoryOrgPlanEligibilityOutcomeJson(eligibility: string, quiet_threshold_ms: number, quiet_elapsed_ms: number, cooldown_ms: number, cooldown_elapsed_ms: number, has_active_agent: boolean, in_flight_defer_ms: number, active_agent_defer_ms: number): string;
+
+export function memoryOrgBuildTriageHeaderJson(channel_name: string, channel_mode: string, linked_pages_json: string, tree_text: string): string;
+
+export function memoryOrgFormatFlowMessagesJson(messages_json: string, max_chars: number): string;
+
+export function memoryOrgFitRecentLines(header: string, lines_json: string, max_bytes: number): string;
+
+export function memoryOrgReconcileInstruction(language: string): string;
+
+export function memoryOrgTriageInstruction(language: string, space_has_hierarchy: boolean): string;
+
+export function gaFormatReportJson(property: string, options_json: string, result_json: string): string;
+
+export function gaFormatPropertiesJson(result_json: string): string;
+
+export function gaBuildReportBodyJson(options_json: string): string;
+
+export function gaParseReportOptionsJson(input: string, now_ms: number): string;
+
+export function gaIsDataPath(path: string): boolean;
+
+export function gaParseProperty(target: string): string;
+
+export function googleIsValidFileId(value: string): boolean;
+
+export function googleVerifyAppendConfirmed(result_json: string, doc_id: string, is_mcp: boolean): boolean;
+
+export function googleFormatListFilesJson(result_json: string, is_mcp: boolean): string;
+
+export function googleDocumentExcerptJson(doc_json: string, has_tab: boolean, tab_id: string): string;
+
+export function googleParseActionJson(action: string, target: string, text: string): string;
+
+export function googleParseDocumentTargetJson(target: string): string;
+
+export function linearFormatReadIssueJson(input_issue: string, data_json: string): string;
+
+export function linearBuildSearchQueryJson(target: string, options_json: string): string;
+
+export function linearParseActionJson(action: string, target: string, text: string): string;
+
+export function cowriterFormatFailedAnswer(reason: string): string;
+
+export function cowriterFormatLocalImageRefusal(src: string): string;
+
+export function cowriterPlanOwnAction(ended: boolean, streams: boolean, writable: boolean, has_active: boolean, active_sent: boolean, active_id: number, waiting_contains: boolean, id: number): string;
+
+export function cowriterPlanShowStateJson(activity: string, shown_activity: string, activity_since: number, now_ms: number, stalled: boolean, has_last: boolean, active_writing_undoable: boolean): string;
+
+export function cowriterCaretConflictName(caret_indices_json: string, caret_names_json: string, region_from: number, written_len: number): string;
+
+export function cowriterPlanUndoActivity(has_active: boolean, target_is_writing: boolean): string;
+
+export function cowriterPlanReceiveJson(ended: boolean, writable: boolean, streams: boolean, has_turn: boolean, turn_stopped: boolean, turn_sent: boolean, turn_started: boolean, turn_is_active: boolean, reply_type: string, has_paced: boolean, paced_at: number, turn_received: number): string;
+
+export function cowriterWriteWaitMs(last_write: number, now_ms: number, write_every_ms: number): number;
+
+export function cowriterRefreshWaitMs(asked_at: number, now_ms: number, keep_up_ms: number): number;
+
+export function cowriterPauseWaitMs(unheard_since: number, now_ms: number, pause_ms: number, keep_up_ms: number): number;
+
+export function cowriterStallMessage(streams: boolean): string;
+
+export function cowriterTurnTimeoutMs(reports_start: boolean, streams: boolean, started: boolean, turn_ms: number, queue_ms: number): number;
+
+export function cutoverCheckSelectionEarlierPage(storage_mode: string, earlier_count: number, earlier_rev: number, head_rev: number, earlier_seq: number, head_seq: number, last_block_id: string, edge_block_id: string, total_bytes: number, max_bytes: number): string;
+
+export function cutoverNormalizeLegacyRowJson(raw_row_json: string, msg_json: string, computed_position: string): string;
+
+export function cutoverVerifyWindowParity(cutover_text: string, legacy_text: string, cutover_chars: number, legacy_chars: number, cutover_chunks_len: number, legacy_chunks_len: number, cutover_token_json: string, legacy_token_json: string): string;
+
+export function cutoverVerifyPersistedBatchJson(expected_json: string, persisted_json: string, allow_superseded: boolean): string;
+
+export function cutoverVerifyFullBlocksParityJson(expected_blocks_json: string, verified_blocks_json: string): string;
+
+export function cutoverBlockRowToHistoryJson(channel_id: string, row_json: string): string;
+
+export function cutoverIsRetryablePgCode(code: string, cause_code: string): boolean;
+
+export function betterAuthSessionExchangeMetaJson(now_ms: number, user_name: string, user_email: string): string;
+
+export function betterAuthValidateJwtToken(payload_json: string): string;
+
+export function betterAuthValidateRedirectUrl(payload_json: string): string;
+
+export function betterAuthBuildSocialProvidersJson(google_id: string, google_secret: string, github_id: string, github_secret: string, apple_bundle_id: string): string;
+
+export function betterAuthBuildLoginCodeEmailJson(email: string, code: string, login_url: string): string;
+
+export function betterAuthResolveExchangedUserJson(user_json: string, has_existing: boolean, existing_json: string): string;
+
+export function betterAuthValidateCookieSessionJson(payload_json: string): string;
+
+export function betterAuthValidateRefreshResponseJson(payload_json: string, fallback_token: string): string;
+
+export function betterAuthValidateOtpResponseJson(payload_json: string, two_factor_code: string): string;
+
+export function betterAuthDedupOriginsJson(app_origins_json: string, browser_auth_base: string, hub_auth_origins_json: string): string;
+
+export function betterAuthAppleHookDecisionJson(path: string, provider: string, has_id_token: boolean, param_id: string, app_origin: string): string;
+
+export function betterAuthNormalizeHttpErrorJson(status: number, payload_json: string): string;
+
+export function betterAuthClassifyErrorJson(kind: string, status: number, message: string, code: string): string;
+
+export function betterAuthIsSocialCallbackPath(pathname: string): boolean;
+
+export function ascFormatMetadataSummary(app_bundle: string, version_str: string, locale: string, changed_json: string, has_copyright: boolean): string;
+
+export function ascPlanSubmitCheckJson(app_bundle: string, version_str: string, v_state: string, has_build: boolean, open_count: number, open_state: string, item_version_ids_json: string, version_id: string): string;
+
+export function ascCheckFrozenVersion(version_str: string, frozen_id: string, actual_id: string, frozen_state: string, actual_state: string): string;
+
+export function ascBuildVersionPreviewJson(app_name: string, app_bundle: string, app_id: string, platform: string, version_str: string, version_id: string, state: string, attached_build: string): string;
+
+export function ascPlanAvailabilityChangesJson(territories_csv: string, known_json: string, current_json: string): string;
+
+export function ascFormatReadAppJson(app_name: string, app_json: string, infos_rows_json: string, infos_included_json: string, price_lines_json: string, availability_json: string): string;
+
+export function ascSelectEditableInfoIndex(rows_json: string): number;
+
+export function ascParseListingActionJson(action: string, target: string, text: string): string;
+
+export function ascCheckSetBuildJson(version_str: string, version_state: string, build_num: string, build_expired: boolean, processing_state: string, has_encryption_decl: boolean): string;
+
+export function ascPlanCreateVersionJson(app_name: string, version_str: string, rows_json: string): string;
+
+export function ascPlanPhasedMoveJson(app_name: string, version_str: string, has_current: boolean, current_state: string, current_day: string, target: string): string;
+
+export function ascParseReleaseActionJson(action: string, target: string, text: string): string;
+
+export function ascFormatReviewsJson(app_name: string, only: string, rows_json: string): string;
+
+export function ascFormatReadVersionJson(app_name: string, version_str: string, platform: string, version_json: string, build_num: string, localizations_json: string, review_detail_json: string): string;
+
+export function ascFormatStatusJson(app_name: string, versions_rows_json: string, versions_included_json: string, submissions_json: string, builds_lines_json: string): string;
+
+export function ascFormatBuildsLinesJson(rows_json: string, included_json: string): string;
+
+export function ascFormatListAppsJson(rows_json: string, incomplete: boolean, cursor: string): string;
+
+export function ascParseReadActionJson(action: string, target: string, text: string): string;
+
+export function ascParseAppVersionBuildJson(target: string, text: string): string;
+
+export function ascParseAppVersionFieldsJson(target: string, text: string, usage: string, maximum: number): string;
+
+export function ascTextFieldProblemJson(name: string, value_json: string, limit: number): string;
+
+export function ascCompareVersions(left: string, right: string): number;
+
+export function ascParsePlatformRef(word: string): string;
+
+export function ascParseVersionRefJson(word: string): string;
+
+export function ascIsValidBundleId(target: string): boolean;
+
+export function ascParseCursorArgJson(raw_text: string): string;
+
+export function ascBuildReadyPreviewJson(app_bundle: string, app_id: string, products_json: string, items_json: string, digest: string): string;
+
+export function ascMapSubscriptionRowsJson(group_id: string, group_name: string, rows_json: string): string;
+
+export function ascPlanNextSubCursorJson(pending_json: string, group_cursor: string): string;
+
+export function ascFormatAnalyticsListJson(app_bundle: string, requests_json: string, reports_json: string, incomplete: boolean): string;
+
+export function ascParseMetricsJson(target: string, text: string): string;
+
+export function ascParseEnableAnalyticsJson(target: string, text: string): string;
+
+export function ascAnalyticsPresetJson(report: string): string;
+
+export function ascSummarizeFinanceTsv(tsv: string): string;
+
+export function ascSummarizeSubscriptionTsv(kind: string, periods_json: string, reports_json: string, has_app_name: boolean, app_name: string): string;
+
+export function ascSummarizeSalesReportsJson(frequency: string, periods_json: string, reports_json: string, has_app: boolean, app_id: string, app_sku: string): string;
+
+export function ascParseFinanceJson(target: string, text: string, now_ms: number): string;
+
+export function ascParseSubReportsJson(target: string, text: string, now_ms: number): string;
+
+export function ascParseSalesOptionsJson(input: string, now_ms: number): string;
+
+export function ascIsValidVendor(s: string): boolean;
+
+export function ascFormatSubscriptionsSummary(app_name: string, rows_json: string, incomplete: boolean, cursor: string): string;
+
+export function ascValidateSubCursorJson(decoded_json: string): string;
+
+export function ascSelectReadyProductsJson(rows_json: string, app_name: string, products_str: string, singular: string, plural: string, list_action: string): string;
+
+export function ascExtractInflightVersionId(message: string): string;
+
+export function ascParseProductsStatementJson(target: string, text: string): string;
+
+export function ascFormatPerfMetricsJson(app_name: string, metric_type: string, payload_json: string): string;
+
+export function ascSummarizeAnalyticsTsv(preset: string, tsv_chunks_json: string): string;
+
+export function ascPickReportRequestIndex(requests_json: string): number;
+
+export function ascAllowedSegmentHost(hostname: string): boolean;
+
+export function ascParseAnalyticsOptionsJson(input: string): string;
+
+export function appConnBuildDelegatedPermsJson(read_scope: string): string;
+
+export function appConnBuildTokenRequestJson(repos_json: string, perms_json: string): string;
+
+export function appConnValidateCompletionSource(provider_id: string, source: string, parent: string): string;
+
+export function appConnBuildJwtPartsJson(app_id: string, now_sec: number): string;
+
+export function appConnBuildActionHttpJson(plan_json: string): string;
+
+export function appConnExtractPrFactsJson(pull_json: string): string;
+
+export function appConnCheckRepoProbeMatch(covered_json: string, owner: string, repo: string): boolean;
+
+export function appConnCheckAdminReposPageJson(payload_json: string): string;
+
+export function appConnCheckLinkerAdmin(perm_json: string, github_user_id: number): boolean;
+
+export function appConnParseAccessTokenJson(payload_json: string): string;
+
+export function appConnExtractTargetId(payload_json: string): string;
+
+export function appConnExtractInstallationId(payload_json: string): string;
+
+export function appConnBuildFetchUrl(api_base: string, path: string): string;
+
+export function appConnContentsPath(owner: string, repo: string, file_path: string, has_ref: boolean, ref_str: string): string;
+
+export function appConnRepoPath(owner: string, repo: string): string;
+
+export function appConnSenderSnapshotJson(provider_id: string, provider_name: string): string;
+
 export function x_media_format_status_summary(username: string, account_id: string, media_id: string, state: string, check_after_seconds: number): string;
 
 export function x_media_format_thread_partial_error(input_json: string): string;
