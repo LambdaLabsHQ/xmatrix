@@ -1,5 +1,19 @@
 "use client";
 
+import {
+  wnhCreateInitial,
+  wnhInferNavEntryMeta,
+  wnhNavShortcutDirection,
+  wnhPlanJumpDelta,
+  wnhPlanScrollRestoreTick,
+  wnhPush,
+  wnhReplace,
+  wnhSyncOnPopState,
+  wnhUpdateCurrentMeta,
+  wnhUpdateCurrentScrollTop,
+  type MbtNavHistoryEntry,
+  type MbtNavHistoryState,
+} from "#mbt/cache_history_models";
 import { createContext, useContext, useSyncExternalStore } from "react";
 
 export const MAX_NAV_HISTORY_ENTRIES = 100;
@@ -44,29 +58,38 @@ export interface NavHistorySnapshot {
   readonly forwardEntries: readonly NavHistoryMenuItem[];
 }
 
-const VIEW_SEGMENT_TITLES: Readonly<Record<string, string>> = {
-  pages: "Memory",
-  memory: "Memory",
-  messages: "Flow",
-  flow: "Flow",
-  direct: "Flow",
-  channels: "Flow",
-  c: "Flow",
-  status: "Agents",
-  agents: "Agents",
-  roles: "Agents",
-  machines: "Machines",
-  local: "This Machine",
-  apps: "App",
-  import: "Import",
-  activity: "Activity",
-  team: "Team",
-  profile: "Profile",
-  settings: "Settings",
-  admin: "Platform admin",
-  more: "More",
-  automation: "Memory",
-};
+function toMbtState(state: NavHistoryState): MbtNavHistoryState {
+  return {
+    entries: state.entries.map((e) => ({
+      id: e.id,
+      path: e.path,
+      title: e.title,
+      kind: e.kind,
+      hasScrollTop: e.scrollTop !== undefined,
+      scrollTop: e.scrollTop ?? 0,
+    })),
+    index: state.index,
+    nextId: state.nextId,
+  };
+}
+
+function fromMbtEntry(e: MbtNavHistoryEntry): NavHistoryEntry {
+  return {
+    id: e.id,
+    path: e.path,
+    title: e.title,
+    kind: e.kind as NavEntryKind,
+    ...(e.hasScrollTop ? { scrollTop: e.scrollTop } : {}),
+  };
+}
+
+function fromMbtState(state: MbtNavHistoryState): NavHistoryState {
+  return {
+    entries: state.entries.map(fromMbtEntry),
+    index: state.index,
+    nextId: state.nextId,
+  };
+}
 
 export function normalizeNavPath(rawPath: string): string {
   try {
@@ -77,12 +100,6 @@ export function normalizeNavPath(rawPath: string): string {
   }
 }
 
-export function navPathBase(rawPath: string): string {
-  const normalized = normalizeNavPath(rawPath);
-  const hashIndex = normalized.indexOf("#");
-  return hashIndex >= 0 ? normalized.slice(0, hashIndex) : normalized;
-}
-
 export function inferNavEntryMeta(rawPath: string): NavEntryMeta {
   let url: URL;
   try {
@@ -90,30 +107,8 @@ export function inferNavEntryMeta(rawPath: string): NavEntryMeta {
   } catch {
     return { title: "Workspace", kind: "view" };
   }
-  const segments = url.pathname.split("/").filter(Boolean);
-  if (segments[0] !== "app") {
-    return { title: "Workspace", kind: "view" };
-  }
-  const child = segments[2] ?? (segments.length === 2 ? segments[1] : null);
-  if (child === "channels" || child === "c") {
-    if (segments[3]) return { title: "Flow", kind: "flow" };
-    return { title: "Flow", kind: "view" };
-  }
-  if (child === "pages" || child === "memory" || child === "automation") {
-    const pageParam = url.searchParams.get("page")?.trim();
-    if (!pageParam || pageParam === "overview") {
-      return { title: "Overview", kind: "overview" };
-    }
-    return { title: "Memory", kind: "page" };
-  }
-  if (child && VIEW_SEGMENT_TITLES[child]) {
-    return { title: VIEW_SEGMENT_TITLES[child]!, kind: "view" };
-  }
-  const queryView = url.searchParams.get("view")?.trim();
-  if (queryView && VIEW_SEGMENT_TITLES[queryView]) {
-    return { title: VIEW_SEGMENT_TITLES[queryView]!, kind: "view" };
-  }
-  return { title: "Flow", kind: "view" };
+  const meta = wnhInferNavEntryMeta(url.pathname, url.search);
+  return { title: meta.title, kind: meta.kind as NavEntryKind };
 }
 
 export function createInitialNavHistory(
@@ -122,16 +117,17 @@ export function createInitialNavHistory(
 ): NavHistoryState {
   const path = normalizeNavPath(rawPath);
   const inferred = inferNavEntryMeta(path);
-  return {
-    entries: [{
-      id: 1,
+  return fromMbtState(
+    wnhCreateInitial(
       path,
-      title: meta?.title?.trim() || inferred.title,
-      kind: meta?.kind ?? inferred.kind,
-    }],
-    index: 0,
-    nextId: 2,
-  };
+      inferred.title,
+      inferred.kind,
+      meta?.title !== undefined,
+      meta?.title ?? "",
+      meta?.kind !== undefined,
+      meta?.kind ?? "",
+    ),
+  );
 }
 
 export function pushNavHistory(
@@ -141,33 +137,23 @@ export function pushNavHistory(
   maxEntries = MAX_NAV_HISTORY_ENTRIES,
 ): { readonly state: NavHistoryState; readonly entry: NavHistoryEntry; readonly pushed: boolean } {
   const path = normalizeNavPath(rawPath);
-  if (state.entries.length === 0 || state.index < 0 || state.index >= state.entries.length) {
-    const initial = createInitialNavHistory(path, meta);
-    return { state: initial, entry: initial.entries[0]!, pushed: true };
-  }
-  const current = state.entries[state.index]!;
-  if (current.path === path) {
-    return { state, entry: current, pushed: false };
-  }
   const inferred = inferNavEntryMeta(path);
-  const entry: NavHistoryEntry = {
-    id: state.nextId,
+  const res = wnhPush(
+    toMbtState(state),
     path,
-    title: meta?.title?.trim() || inferred.title,
-    kind: meta?.kind ?? inferred.kind,
-  };
-  const limit = Math.max(1, maxEntries);
-  const retained = state.entries.slice(0, state.index + 1);
-  retained.push(entry);
-  const entries = retained.length > limit ? retained.slice(retained.length - limit) : retained;
+    inferred.title,
+    inferred.kind,
+    meta?.title !== undefined,
+    meta?.title ?? "",
+    meta?.kind !== undefined,
+    meta?.kind ?? "",
+    maxEntries,
+  );
+  if (!res.changed) return { state, entry: state.entries[state.index]!, pushed: false };
   return {
-    state: {
-      entries,
-      index: entries.length - 1,
-      nextId: state.nextId + 1,
-    },
-    entry,
-    pushed: true,
+    state: fromMbtState(res.state),
+    entry: fromMbtEntry(res.entry),
+    pushed: res.pushed,
   };
 }
 
@@ -177,31 +163,22 @@ export function replaceNavHistory(
   meta?: Partial<NavEntryMeta> & { readonly preserveMeta?: boolean },
 ): { readonly state: NavHistoryState; readonly entry: NavHistoryEntry } {
   const path = normalizeNavPath(rawPath);
-  if (state.entries.length === 0 || state.index < 0 || state.index >= state.entries.length) {
-    const initial = createInitialNavHistory(path, meta);
-    return { state: initial, entry: initial.entries[0]! };
-  }
-  const current = state.entries[state.index]!;
-  const keepMeta = Boolean(meta?.preserveMeta) || navPathBase(current.path) === navPathBase(path);
   const inferred = inferNavEntryMeta(path);
-  const nextEntry: NavHistoryEntry = {
-    id: current.id,
+  const res = wnhReplace(
+    toMbtState(state),
     path,
-    title: meta?.title?.trim() || (keepMeta ? current.title : inferred.title),
-    kind: meta?.kind ?? (keepMeta ? current.kind : inferred.kind),
-  };
-  if (
-    current.path === nextEntry.path
-    && current.title === nextEntry.title
-    && current.kind === nextEntry.kind
-  ) {
-    return { state, entry: current };
-  }
-  const entries = state.entries.slice();
-  entries[state.index] = nextEntry;
+    inferred.title,
+    inferred.kind,
+    meta?.title !== undefined,
+    meta?.title ?? "",
+    meta?.kind !== undefined,
+    meta?.kind ?? "",
+    Boolean(meta?.preserveMeta),
+  );
+  if (!res.changed) return { state, entry: state.entries[state.index]! };
   return {
-    state: { ...state, entries },
-    entry: nextEntry,
+    state: fromMbtState(res.state),
+    entry: fromMbtEntry(res.entry),
   };
 }
 
@@ -209,42 +186,22 @@ export function updateCurrentNavHistoryMeta(
   state: NavHistoryState,
   meta: { readonly title: string; readonly kind: NavEntryKind; readonly path?: string },
 ): NavHistoryState {
-  if (state.entries.length === 0 || state.index < 0 || state.index >= state.entries.length) {
-    return state;
-  }
-  const current = state.entries[state.index]!;
-  if (meta.path && navPathBase(meta.path) !== navPathBase(current.path)) {
-    return state;
-  }
-  const trimmedTitle = meta.title.trim();
-  if (!trimmedTitle) return state;
-  if (current.title === trimmedTitle && current.kind === meta.kind) {
-    return state;
-  }
-  const entries = state.entries.slice();
-  entries[state.index] = {
-    ...current,
-    title: trimmedTitle,
-    kind: meta.kind,
-  };
-  return { ...state, entries };
+  const res = wnhUpdateCurrentMeta(
+    toMbtState(state),
+    meta.title,
+    meta.kind,
+    Boolean(meta.path),
+    meta.path ? normalizeNavPath(meta.path) : "",
+  );
+  return res.changed ? fromMbtState(res.state) : state;
 }
 
 export function updateCurrentNavHistoryScrollTop(
   state: NavHistoryState,
   rawScrollTop: number,
 ): NavHistoryState {
-  if (state.entries.length === 0 || state.index < 0 || state.index >= state.entries.length) {
-    return state;
-  }
-  const scrollTop = Number.isFinite(rawScrollTop) && rawScrollTop > 0 ? Math.round(rawScrollTop) : 0;
-  const current = state.entries[state.index]!;
-  if ((current.scrollTop ?? 0) === scrollTop) {
-    return state;
-  }
-  const entries = state.entries.slice();
-  entries[state.index] = { ...current, scrollTop };
-  return { ...state, entries };
+  const res = wnhUpdateCurrentScrollTop(toMbtState(state), rawScrollTop);
+  return res.changed ? fromMbtState(res.state) : state;
 }
 
 export function navShortcutDirection(
@@ -260,22 +217,18 @@ export function navShortcutDirection(
   },
   apple: boolean,
 ): "back" | "forward" | null {
-  if (event.defaultPrevented || event.isComposing) return null;
-  if (apple) {
-    if (event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
-      if (event.code === "BracketLeft" || event.key === "[") return "back";
-      if (event.code === "BracketRight" || event.key === "]") return "forward";
-    }
-    if (event.ctrlKey && !event.metaKey && !event.altKey) {
-      if (!event.shiftKey && (event.code === "Minus" || event.key === "-")) return "back";
-      if (event.shiftKey && (event.code === "Minus" || event.key === "_" || event.key === "-")) return "forward";
-    }
-    return null;
-  }
-  if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return null;
-  if (event.key === "ArrowLeft") return "back";
-  if (event.key === "ArrowRight") return "forward";
-  return null;
+  const dir = wnhNavShortcutDirection(
+    event.key,
+    event.code ?? "",
+    event.metaKey,
+    event.ctrlKey,
+    event.altKey,
+    event.shiftKey,
+    Boolean(event.defaultPrevented),
+    Boolean(event.isComposing),
+    apple,
+  );
+  return (dir as "back" | "forward" | undefined) ?? null;
 }
 
 export function syncNavHistoryOnPopState(
@@ -284,36 +237,16 @@ export function syncNavHistoryOnPopState(
   rawPath: string,
 ): NavHistoryState {
   const path = normalizeNavPath(rawPath);
-  if (entryId !== null) {
-    const targetIndex = state.entries.findIndex((entry) => entry.id === entryId);
-    if (targetIndex >= 0) {
-      const target = state.entries[targetIndex]!;
-      if (state.index === targetIndex && target.path === path) {
-        return state;
-      }
-      if (target.path === path) {
-        return { ...state, index: targetIndex };
-      }
-      const entries = state.entries.slice();
-      entries[targetIndex] = { ...target, path };
-      return { ...state, entries, index: targetIndex };
-    }
-  }
-
-  if (state.index > 0 && state.entries[state.index - 1]?.path === path) {
-    return { ...state, index: state.index - 1 };
-  }
-  if (state.index >= 0 && state.index + 1 < state.entries.length && state.entries[state.index + 1]?.path === path) {
-    return { ...state, index: state.index + 1 };
-  }
-
   const inferred = inferNavEntryMeta(path);
-  const id = entryId ?? state.nextId;
-  return {
-    entries: [{ id, path, title: inferred.title, kind: inferred.kind }],
-    index: 0,
-    nextId: Math.max(state.nextId + 1, id + 1),
-  };
+  const res = wnhSyncOnPopState(
+    toMbtState(state),
+    entryId !== null,
+    entryId ?? 0,
+    path,
+    inferred.title,
+    inferred.kind,
+  );
+  return res.changed ? fromMbtState(res.state) : state;
 }
 
 export function buildNavHistorySnapshot(state: NavHistoryState): NavHistorySnapshot {
@@ -373,11 +306,6 @@ function findActiveDocumentScroller(win: Window): HTMLElement | null {
   return null;
 }
 
-/**
- * Per-session viewing-stack owner bound to the signed-in workspace shell.
- * Unmounting or switching accounts disposes the stack and detaches `popstate`,
- * ensuring page titles and history never leak across sessions.
- */
 export class WorkspaceNavHistoryStore {
   readonly ownerKey: string;
   private state: NavHistoryState = EMPTY_STATE;
@@ -421,9 +349,7 @@ export class WorkspaceNavHistoryStore {
   private setState(next: NavHistoryState): void {
     if (next === this.state) return;
     this.state = next;
-    for (const listener of this.listeners) {
-      listener();
-    }
+    for (const listener of this.listeners) listener();
   }
 
   mount(win: Window): () => void {
@@ -454,9 +380,7 @@ export class WorkspaceNavHistoryStore {
       this.stopScrollRestore();
       this.pendingScrollRestore = null;
       win.removeEventListener("popstate", this.handlePopState);
-      if (WINDOW_STORES.get(win) === this) {
-        WINDOW_STORES.delete(win);
-      }
+      if (WINDOW_STORES.get(win) === this) WINDOW_STORES.delete(win);
       this.win = null;
     };
   }
@@ -512,18 +436,18 @@ export class WorkspaceNavHistoryStore {
       if (cancelled) return;
       attempts += 1;
       const scroller = findActiveDocumentScroller(win);
-      if (scroller) {
-        const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
-        if (maxScroll >= targetScrollTop) {
-          scroller.scrollTop = targetScrollTop;
-          abort();
-          return;
-        }
-        if (maxScroll > 0) {
-          scroller.scrollTop = maxScroll;
-        }
+      const plan = wnhPlanScrollRestoreTick(
+        Boolean(scroller),
+        scroller?.scrollHeight ?? 0,
+        scroller?.clientHeight ?? 0,
+        targetScrollTop,
+        attempts,
+        SCROLL_RESTORE_MAX_FRAMES,
+      );
+      if (scroller && (plan.action === "set_and_abort" || plan.action === "set_and_continue")) {
+        scroller.scrollTop = plan.scrollTop;
       }
-      if (attempts >= SCROLL_RESTORE_MAX_FRAMES) {
+      if (plan.action === "set_and_abort" || plan.action === "abort") {
         abort();
         return;
       }
@@ -540,19 +464,15 @@ export class WorkspaceNavHistoryStore {
   }
 
   goForward(): boolean {
-    if (!this.win || this.state.index < 0 || this.state.index >= this.state.entries.length - 1) {
-      return false;
-    }
+    if (!this.win || this.state.index < 0 || this.state.index >= this.state.entries.length - 1) return false;
     this.captureCurrentScrollTop();
     this.win.history.forward();
     return true;
   }
 
   jumpTo(targetIndex: number): boolean {
-    if (!this.win || !Number.isInteger(targetIndex) || targetIndex < 0 || targetIndex >= this.state.entries.length) {
-      return false;
-    }
-    const delta = targetIndex - this.state.index;
+    if (!this.win || !Number.isInteger(targetIndex)) return false;
+    const delta = wnhPlanJumpDelta(targetIndex, this.state.index, this.state.entries.length);
     if (delta === 0) return false;
     this.captureCurrentScrollTop();
     this.win.history.go(delta);

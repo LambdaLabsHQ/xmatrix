@@ -1,3 +1,20 @@
+import {
+  cobcAdvanceOpeningFrameVisit,
+  cobcCanApplySidecars,
+  cobcCanReadBundledLaunches,
+  cobcMergeKeyedOrder,
+  cobcNormalizeContentRevision,
+  cobcParsePageRevisionKey,
+  cobcPlanBundledLaunchesUpdate,
+  cobcPlanBundledPageEditsSeed,
+  cobcPlanDiskOpenBundleAdmission,
+  cobcPlanMissingEmbedPageIds,
+  cobcPlanPageEditsQueryAction,
+  cobcPlanPersistedBundleRefs,
+  cobcPlanPrefetchEditSnapshots,
+  cobcPlanReadBundledPageEdits,
+  cobcShouldRecordSidecarRevision,
+} from "#mbt/cache_history_models";
 import { coldStartOpenBundleAdmission } from "@xmatrix/core-mbt";
 import {
   initialPageEditsFromWiderScope,
@@ -58,36 +75,36 @@ export function advanceOpeningFrameVisit(
   isProvisional: boolean,
   liveRequired: OpeningFrameVersionBound,
 ): PinnedOpeningFrameVisit {
-  if (prev.channelId !== channelId) {
-    return {
-      channelId,
-      visitId: prev.visitId + 1,
-      wasProvisional: isProvisional,
-      pinned: liveRequired,
-    };
-  }
-  const provisionalPromoted = prev.wasProvisional && !isProvisional;
-  const initiallyUnresolved =
-    prev.pinned.headSequence === null
-    && prev.pinned.contentRevision === null
-    && (liveRequired.headSequence !== null || liveRequired.contentRevision !== null);
-  if (provisionalPromoted || initiallyUnresolved) {
-    return {
-      ...prev,
-      wasProvisional: isProvisional,
-      pinned: liveRequired,
-    };
-  }
-  return prev;
+  const next = cobcAdvanceOpeningFrameVisit(
+    prev.channelId ?? undefined,
+    prev.visitId,
+    prev.wasProvisional,
+    prev.pinned.headSequence !== null,
+    prev.pinned.headSequence ?? 0,
+    prev.pinned.contentRevision !== null,
+    prev.pinned.contentRevision ?? 0,
+    channelId ?? undefined,
+    isProvisional,
+    liveRequired.headSequence !== null,
+    liveRequired.headSequence ?? 0,
+    liveRequired.contentRevision !== null,
+    liveRequired.contentRevision ?? 0,
+  );
+  if (!next.changed) return prev;
+  return {
+    channelId: next.channelId ?? null,
+    visitId: next.visitId,
+    wasProvisional: next.wasProvisional,
+    pinned: {
+      headSequence: next.hasHead ? next.headSequence : null,
+      contentRevision: next.hasRev ? next.contentRevision : null,
+    },
+  };
 }
 
 const BUNDLE_SIDECAR_TTL_MS = 60_000;
 /** Revision-matched opening edits stay valid for Frame-0 hits as long as visited page-edit queries. */
 const VERSIONED_BUNDLE_SIDECAR_TTL_MS = flowLayoutRetention.gcTime;
-
-function bundledPageEditsTtlMs(contentRevision: number | undefined): number {
-  return contentRevision !== undefined ? VERSIONED_BUNDLE_SIDECAR_TTL_MS : BUNDLE_SIDECAR_TTL_MS;
-}
 
 // A bundle can populate hundreds of revisions without mounting an observer.
 // Mark them before setQueryData so boundIdleFlowLayout sees the first update.
@@ -183,9 +200,12 @@ export function canApplyChannelOpenBundleSidecars(
   const held = queryClient.getQueryData<ChannelSidecarRevisionWatermark>(
     channelSidecarRevisionKey(userId, channelId),
   );
-  if (held === undefined) return true;
-  if (contentRevision === undefined) return false;
-  return contentRevision >= held.contentRevision;
+  return cobcCanApplySidecars(
+    held !== undefined,
+    held?.contentRevision ?? 0,
+    contentRevision !== undefined,
+    contentRevision ?? 0,
+  );
 }
 
 function recordChannelOpenBundleSidecarRevision(
@@ -197,12 +217,8 @@ function recordChannelOpenBundleSidecarRevision(
 ): void {
   const key = channelSidecarRevisionKey(userId, channelId);
   const held = queryClient.getQueryData<ChannelSidecarRevisionWatermark>(key);
-  if (held && held.contentRevision >= contentRevision) return;
-  queryClient.setQueryData<ChannelSidecarRevisionWatermark>(
-    key,
-    { contentRevision },
-    { updatedAt },
-  );
+  if (!cobcShouldRecordSidecarRevision(held !== undefined, held?.contentRevision ?? 0, contentRevision)) return;
+  queryClient.setQueryData<ChannelSidecarRevisionWatermark>(key, { contentRevision }, { updatedAt });
 }
 
 interface CachedBundledPageEdits {
@@ -227,10 +243,10 @@ function mergeByKey<T>(
   keyOf: (item: T) => string,
 ): T[] | undefined {
   if (!prev?.length && !next?.length) return next ? [...next] : prev ? [...prev] : undefined;
-  const merged = new Map<string, T>();
-  for (const item of prev ?? []) merged.set(keyOf(item), item);
-  for (const item of next ?? []) merged.set(keyOf(item), item);
-  return [...merged.values()];
+  const prevArr = prev ?? [];
+  const nextArr = next ?? [];
+  const plan = cobcMergeKeyedOrder(prevArr.map(keyOf), nextArr.map(keyOf));
+  return plan.map((item) => (item.fromNext ? nextArr[item.index]! : prevArr[item.index]!));
 }
 
 function mergeInvocationPages(
@@ -328,10 +344,8 @@ export function applyChannelOpenBundleToCaches(
   const { channelId, spaceId } = bundle;
   const identity = { userId };
   const now = Date.now();
-  const normalizedRevision =
-    typeof contentRevision === "number" && Number.isSafeInteger(contentRevision) && contentRevision >= 0
-      ? contentRevision
-      : undefined;
+  const revCheck = cobcNormalizeContentRevision(typeof contentRevision === "number", contentRevision ?? 0);
+  const normalizedRevision = revCheck.valid ? revCheck.value : undefined;
 
   if (bundle.pageSummaries && spaceId) {
     seedBundledPageSummaries(queryClient, userId, spaceId, bundle.pageSummaries, now);
@@ -365,13 +379,10 @@ export function applyChannelOpenBundleToCaches(
   if (bundle.pageRevisions && spaceId) {
     for (const [key, rawDoc] of Object.entries(bundle.pageRevisions)) {
       if (!isPageDocumentRecord(rawDoc)) continue;
-      const sep = key.lastIndexOf(":");
-      const parsedRev = sep > 0 ? Number(key.slice(sep + 1)) : NaN;
-      const pageId = sep > 0 ? key.slice(0, sep) : rawDoc.pageId;
-      const revision = Number.isSafeInteger(parsedRev) && parsedRev > 0 ? parsedRev : rawDoc.headRevision;
-      if (!pageId || rawDoc.pageId !== pageId || !Number.isSafeInteger(revision) || revision <= 0) continue;
-      const revKey = xmatrixQueryKeys.domain(identity, "page-document-revision", [spaceId, pageId, revision]);
-      const bodyKey = xmatrixQueryKeys.domain(identity, "page-document-revision-body", [spaceId, pageId, revision]);
+      const parsed = cobcParsePageRevisionKey(key, rawDoc.pageId, rawDoc.headRevision);
+      if (!parsed.valid) continue;
+      const revKey = xmatrixQueryKeys.domain(identity, "page-document-revision", [spaceId, parsed.pageId, parsed.revision]);
+      const bodyKey = xmatrixQueryKeys.domain(identity, "page-document-revision-body", [spaceId, parsed.pageId, parsed.revision]);
       ensureFlowSeededQueryRetention(queryClient, revKey);
       queryClient.setQueryData<PageDocument>(revKey, rawDoc, { updatedAt: now });
       ensureFlowSeededQueryRetention(queryClient, bodyKey);
@@ -387,23 +398,13 @@ export function applyChannelOpenBundleToCaches(
   }
 
   if (Array.isArray(bundle.evaluationTraces)) {
-    setSidecarIfNotStale(
-      queryClient,
-      channelEvaluationTracesQueryKey(userId, channelId),
-      bundle.evaluationTraces,
-      now,
-    );
+    setSidecarIfNotStale(queryClient, channelEvaluationTracesQueryKey(userId, channelId), bundle.evaluationTraces, now);
   }
 
   if (Array.isArray(bundle.pendingCrossSpaceReads)) {
     const mapped = bundle.pendingCrossSpaceReads.flatMap((raw) => {
       if (!raw || typeof raw !== "object" || Array.isArray(raw)) return [];
-      const grant = raw as {
-        id?: unknown;
-        spaceId?: unknown;
-        ownerUserId?: unknown;
-        agentName?: unknown;
-      };
+      const grant = raw as { id?: unknown; spaceId?: unknown; ownerUserId?: unknown; agentName?: unknown };
       if (typeof grant.id !== "string" || typeof grant.spaceId !== "string" || typeof grant.ownerUserId !== "string") {
         return [];
       }
@@ -413,38 +414,18 @@ export function applyChannelOpenBundleToCaches(
         ownerUserId: grant.ownerUserId,
         ...(typeof grant.agentName === "string" && grant.agentName ? { agentName: grant.agentName } : {}),
       };
-      setSidecarIfNotStale(
-        queryClient,
-        ["cross-space-read-grant", userId, request.spaceId, request.grantId],
-        raw,
-        now,
-      );
+      setSidecarIfNotStale(queryClient, ["cross-space-read-grant", userId, request.spaceId, request.grantId], raw, now);
       return [request];
     });
-    setSidecarIfNotStale(
-      queryClient,
-      ["channel-pending-cross-space-reads", userId, channelId],
-      mapped,
-      now,
-    );
+    setSidecarIfNotStale(queryClient, ["channel-pending-cross-space-reads", userId, channelId], mapped, now);
   }
 
   if (Array.isArray(bundle.connectorActionRequests)) {
-    setSidecarIfNotStale(
-      queryClient,
-      ["connector-action-approvals", userId, channelId],
-      bundle.connectorActionRequests,
-      now,
-    );
+    setSidecarIfNotStale(queryClient, ["connector-action-approvals", userId, channelId], bundle.connectorActionRequests, now);
   }
 
   if (bundle.outline && Array.isArray(bundle.outline.entries)) {
-    setSidecarIfNotStale(
-      queryClient,
-      channelOutlineQueryKey(userId, channelId),
-      bundle.outline.entries,
-      now,
-    );
+    setSidecarIfNotStale(queryClient, channelOutlineQueryKey(userId, channelId), bundle.outline.entries, now);
   }
 
   if (spaceId) seedConversationMemory(queryClient, userId, spaceId, channelId, bundle, now);
@@ -452,35 +433,30 @@ export function applyChannelOpenBundleToCaches(
   if (bundle.privateConnectorResults) {
     for (const [messageId, state] of Object.entries(bundle.privateConnectorResults)) {
       if (!state || (state.status !== "ok" && state.status !== "unavailable")) continue;
-      setSidecarIfNotStale(
-        queryClient,
-        privateConnectorResultQueryKey(userId, channelId, messageId),
-        state,
-        now,
-      );
+      setSidecarIfNotStale(queryClient, privateConnectorResultQueryKey(userId, channelId, messageId), state, now);
     }
   }
 
   if (bundle.agentLaunches && Array.isArray(bundle.agentLaunches.sourceMessageIds)) {
     const existing = queryClient.getQueryData<CachedBundledLaunches>(bundledLaunchesKey(userId, channelId));
-    const freshExisting = existing && now - existing.receivedAt <= BUNDLE_SIDECAR_TTL_MS ? existing : undefined;
-    const canMergeExisting = Boolean(
-      freshExisting
-      && (normalizedRevision === undefined
-        || freshExisting.contentRevision === undefined
-        || normalizedRevision === freshExisting.contentRevision),
+    const plan = cobcPlanBundledLaunchesUpdate(
+      now,
+      BUNDLE_SIDECAR_TTL_MS,
+      existing !== undefined,
+      existing?.receivedAt ?? 0,
+      existing?.contentRevision !== undefined,
+      existing?.contentRevision ?? 0,
+      existing?.sourceMessageIds ?? [],
+      normalizedRevision !== undefined,
+      normalizedRevision ?? 0,
+      bundle.agentLaunches.sourceMessageIds,
     );
-    const base = canMergeExisting ? freshExisting : undefined;
-    const mergedSourceIds = [...new Set([
-      ...(base?.sourceMessageIds ?? []),
-      ...bundle.agentLaunches.sourceMessageIds,
-    ])];
     queryClient.setQueryData<CachedBundledLaunches>(
       bundledLaunchesKey(userId, channelId),
       {
         receivedAt: now,
-        sourceMessageIds: mergedSourceIds,
-        page: mergeInvocationPages(base?.page, bundle.agentLaunches.page),
+        sourceMessageIds: plan.mergedSourceIds,
+        page: mergeInvocationPages(plan.canMergeExisting ? existing?.page : undefined, bundle.agentLaunches.page),
         ...(normalizedRevision !== undefined ? { contentRevision: normalizedRevision } : {}),
       },
       { updatedAt: now },
@@ -495,22 +471,18 @@ export function applyChannelOpenBundleToCaches(
       edits,
     }, now, normalizedRevision);
     if (merged) {
-      const covered = new Set(merged.messageIds);
-      const targetRevTag = normalizedRevision !== undefined ? `rev:${normalizedRevision}` : "rev:unversioned";
       const prefix = xmatrixQueryKeys.domain(identity, "page-message-edits", [channelId]);
       for (const query of queryClient.getQueryCache().findAll({ queryKey: prefix })) {
         const afterChannel = query.queryKey.slice(prefix.length).filter((v): v is string => typeof v === "string");
-        const firstSegment = afterChannel[0];
-        const hasRevTag = typeof firstSegment === "string" && firstSegment.startsWith("rev:");
-        // Strict version isolation: only update queries belonging to the exact same revision
-        // (an unknown-version bundle must NEVER clear or overwrite a confirmed `rev:N` query).
-        const matchesRevision = hasRevTag
-          ? firstSegment === targetRevTag
-          : normalizedRevision === undefined;
-        if (!matchesRevision) continue;
-        const requestedIds = hasRevTag ? afterChannel.slice(1) : afterChannel;
-        if (requestedIds.length > 0 && requestedIds.every((id) => covered.has(id))) {
-          const requested = new Set(requestedIds);
+        const plan = cobcPlanPageEditsQueryAction(
+          afterChannel,
+          normalizedRevision !== undefined,
+          normalizedRevision ?? 0,
+          merged.messageIds,
+        );
+        if (plan.action === "skip") continue;
+        if (plan.action === "update") {
+          const requested = new Set(plan.requestedIds);
           queryClient.setQueryData<{ edits: PageMessageEdit[]; contentRevision: number | null }>(
             query.queryKey,
             {
@@ -545,9 +517,6 @@ export function seedBundledPageSummaries(
       (held) => olderPageHead(held, summary) ? undefined : summary,
       { updatedAt: now },
     );
-    // A previously viewed body can outlive this short-lived summary. Mark
-    // it stale now so it cannot resurface after the summary is collected.
-    // A mounted reader keeps its document until the newer body is ready.
     if (!accepted) continue;
     const queryKey = xmatrixQueryKeys.domain({ userId }, "page-document", [spaceId, pageId]);
     const doc = queryClient.getQueryCache().get(queryClient.defaultQueryOptions({ queryKey }).queryHash);
@@ -566,47 +535,34 @@ export function seedBundledPageEdits(
 ): CachedBundledPageEdits | undefined {
   const key = bundledPageEditsKey(userId, channelId);
   const existing = queryClient.getQueryData<CachedBundledPageEdits>(key);
-  const existingTtlMs = bundledPageEditsTtlMs(existing?.contentRevision);
-  const freshExisting = existing && now >= existing.receivedAt && now - existing.receivedAt <= existingTtlMs
-    ? existing
-    : undefined;
-  // An unknown-version bundle must never overwrite a confirmed versioned entry.
-  if (contentRevision === undefined && freshExisting?.contentRevision !== undefined) {
-    return undefined;
-  }
-  // Never let an older revision overwrite a newer revision's bundled page edits.
-  if (
-    contentRevision !== undefined
-    && freshExisting?.contentRevision !== undefined
-    && contentRevision < freshExisting.contentRevision
-  ) {
-    return undefined;
-  }
-  // Only merge with existing when both carry the exact same revision scope.
-  const canMergeExisting = Boolean(freshExisting && contentRevision === freshExisting.contentRevision);
-  const base = canMergeExisting ? freshExisting : undefined;
-  const mergedMessageIds = [...new Set([
-    ...(base?.messageIds ?? []),
-    ...pageEdits.messageIds,
-  ])];
+  const plan = cobcPlanBundledPageEditsSeed(
+    now,
+    BUNDLE_SIDECAR_TTL_MS,
+    VERSIONED_BUNDLE_SIDECAR_TTL_MS,
+    existing !== undefined,
+    existing?.receivedAt ?? 0,
+    existing?.contentRevision !== undefined,
+    existing?.contentRevision ?? 0,
+    existing?.messageIds ?? [],
+    contentRevision !== undefined,
+    contentRevision ?? 0,
+    pageEdits.messageIds,
+  );
+  if (!plan.accept) return undefined;
   const mergedEdits = mergeByKey(
-    base?.edits,
+    plan.canMergeExisting ? existing?.edits : undefined,
     pageEdits.edits,
     (edit) => `${edit.messageId}:${edit.pageId}`,
   ) ?? [];
   const nextEntry: CachedBundledPageEdits = {
     receivedAt: now,
-    messageIds: mergedMessageIds,
+    messageIds: plan.mergedMessageIds,
     spaceId: pageEdits.spaceId,
     edits: mergedEdits,
     ...(contentRevision !== undefined ? { contentRevision } : {}),
   };
   if (contentRevision !== undefined) ensureFlowSeededQueryRetention(queryClient, key);
-  queryClient.setQueryData<CachedBundledPageEdits>(
-    key,
-    nextEntry,
-    { updatedAt: now },
-  );
+  queryClient.setQueryData<CachedBundledPageEdits>(key, nextEntry, { updatedAt: now });
   return nextEntry;
 }
 
@@ -629,18 +585,19 @@ export function readBundledAgentLaunches(
 ): AgentInvocationQueryPage | undefined {
   if (!userId || !channelId || sourceMessageIds.length === 0) return undefined;
   const cached = queryClient.getQueryData<CachedBundledLaunches>(bundledLaunchesKey(userId, channelId));
-  if (!cached || Date.now() - cached.receivedAt > BUNDLE_SIDECAR_TTL_MS) return undefined;
-  const covered = new Set(cached.sourceMessageIds);
-  if (!sourceMessageIds.every((id) => covered.has(id))) return undefined;
-  return cached.page;
+  if (!cached) return undefined;
+  return cobcCanReadBundledLaunches(
+    Date.now(),
+    BUNDLE_SIDECAR_TTL_MS,
+    cached.receivedAt,
+    cached.sourceMessageIds,
+    sourceMessageIds,
+  ) ? cached.page : undefined;
 }
 
 /**
  * Returns bundled page edits alongside `receivedAt` when 100% of `messageIds` match
- * the exact requested `contentRevision`. Versioned entries remain valid for Frame-0
- * hits across `flowLayoutRetention.gcTime` (matching visited `page-message-edits`
- * queries), while callers pass `receivedAt` as `initialDataUpdatedAt` so entries
- * older than `PAGE_EDITS_STALE_MS` still trigger non-blocking background revalidation.
+ * the exact requested `contentRevision`.
  */
 export function readBundledPageEditsEntry(
   queryClient: QueryClient,
@@ -653,20 +610,22 @@ export function readBundledPageEditsEntry(
   if (!userId || !channelId || messageIds.length === 0) return undefined;
   const cached = queryClient.getQueryData<CachedBundledPageEdits>(bundledPageEditsKey(userId, channelId));
   if (!cached) return undefined;
-  // Strict revision equality: neither an older (r1) nor a newer (r3) nor an
-  // unknown-version bundle may satisfy a window requesting `expectedContentRevision` (r2).
-  if (expectedContentRevision !== undefined) {
-    if (cached.contentRevision !== expectedContentRevision) return undefined;
-  } else if (cached.contentRevision !== undefined) {
-    return undefined;
-  }
-  const ttlMs = bundledPageEditsTtlMs(expectedContentRevision);
-  if (now < cached.receivedAt || now - cached.receivedAt > ttlMs) return undefined;
-  const covered = new Set(cached.messageIds);
-  if (!messageIds.every((id) => covered.has(id))) return undefined;
-  const requested = new Set(messageIds);
+  const plan = cobcPlanReadBundledPageEdits(
+    now,
+    BUNDLE_SIDECAR_TTL_MS,
+    VERSIONED_BUNDLE_SIDECAR_TTL_MS,
+    cached.receivedAt,
+    cached.contentRevision !== undefined,
+    cached.contentRevision ?? 0,
+    cached.messageIds,
+    cached.edits.map((e) => e.messageId),
+    messageIds,
+    expectedContentRevision !== undefined,
+    expectedContentRevision ?? 0,
+  );
+  if (!plan.hit) return undefined;
   return {
-    edits: cached.edits.filter((edit) => requested.has(edit.messageId)),
+    edits: plan.matchingEditIndices.map((idx) => cached.edits[idx]!),
     contentRevision: cached.contentRevision ?? null,
     receivedAt: cached.receivedAt,
   };
@@ -726,19 +685,22 @@ export function prefetchMissingPageEditSnapshots(
 ): void {
   if (!userId || !spaceId || !token || !edits?.length || signal?.aborted) return;
   const identity = { userId };
-  const refs = new Map<string, { pageId: string; revision: number }>();
-  for (let i = edits.length - 1; i >= 0 && refs.size < MAX_PREFETCHED_EDIT_REVISIONS; i -= 1) {
+  const candidatePageIds: string[] = [];
+  const candidateRevs: number[] = [];
+  const cachedKeys: string[] = [];
+  for (let i = edits.length - 1; i >= 0; i -= 1) {
     const edit = edits[i]!;
     for (const rev of pageEditRevisionNumbers(edit)) {
-      if (refs.size >= MAX_PREFETCHED_EDIT_REVISIONS) break;
-      const refKey = `${edit.pageId}:${rev}`;
-      if (refs.has(refKey)) continue;
+      candidatePageIds.push(edit.pageId);
+      candidateRevs.push(rev);
       const queryKey = xmatrixQueryKeys.domain(identity, "page-document-revision", [spaceId, edit.pageId, rev]);
-      if (queryClient.getQueryData<PageDocument>(queryKey) !== undefined) continue;
-      refs.set(refKey, { pageId: edit.pageId, revision: rev });
+      if (queryClient.getQueryData<PageDocument>(queryKey) !== undefined) {
+        cachedKeys.push(`${edit.pageId}:${rev}`);
+      }
     }
   }
-  for (const { pageId, revision } of refs.values()) {
+  const refs = cobcPlanPrefetchEditSnapshots(candidatePageIds, candidateRevs, cachedKeys, MAX_PREFETCHED_EDIT_REVISIONS);
+  for (const { pageId, revision } of refs) {
     const revKey = xmatrixQueryKeys.domain(identity, "page-document-revision", [spaceId, pageId, revision]);
     const bodyKey = xmatrixQueryKeys.domain(identity, "page-document-revision-body", [spaceId, pageId, revision]);
     void queryClient.prefetchQuery<PageDocument>({
@@ -762,8 +724,6 @@ export function invalidateChannelOpenBundleSidecars(
   channelId: string,
 ): void {
   if (!userId || !channelId) return;
-  // removeQueries scans the whole cache even for an exact key. Live edits
-  // invalidate these three known entries on every push.
   const cache = queryClient.getQueryCache();
   for (const queryKey of [
     bundledLaunchesKey(userId, channelId),
@@ -777,8 +737,7 @@ export function invalidateChannelOpenBundleSidecars(
 
 /**
  * Purges BOTH bundled sidecar page-edits AND cached `page-message-edits` React Query entries
- * for `channelId` when a background/stale channel advances version, so returning to an already-visited
- * channel with the same Agent message IDs never masks new edit cards behind a 60s empty cache.
+ * for `channelId` when a background/stale channel advances version.
  */
 export function purgeStaleChannelPageEdits(
   queryClient: QueryClient,
@@ -835,27 +794,24 @@ function collectMissingEmbedPageIds(
 ): string[] {
   if (!spaceId) return [];
   const identity = { userId };
-  const seen = new Set<string>();
-  const missing: string[] = [];
-  // Prioritize the tail. Mounted queries also cover centered jumps and
-  // references beyond the bounded speculative budget.
-  for (let index = messages.length - 1; index >= 0 && missing.length < MAX_FALLBACK_WINDOW_PAGE_PREFETCH; index--) {
+  const candidates: string[] = [];
+  const cached: string[] = [];
+  for (let index = messages.length - 1; index >= 0; index--) {
     const msg = messages[index]!;
     if (msg.recalledAt || !msg.body || !msg.body.includes("page:")) continue;
     for (const span of messageReferenceSpans(msg.body)) {
       if (span.kind !== "page" || !span.blockId?.trim()) continue;
-      if (seen.has(span.pageId) || missing.length >= MAX_FALLBACK_WINDOW_PAGE_PREFETCH) continue;
-      seen.add(span.pageId);
+      candidates.push(span.pageId);
       const key = xmatrixQueryKeys.domain(identity, "page-document", [spaceId, span.pageId]);
       const summary = queryClient.getQueryData<ChannelOpenBundlePageSummary>(
         pageReferenceSummaryQueryKey(userId, spaceId, span.pageId),
       );
-      if (!pageReferenceSnapshot(queryClient.getQueryData<PageDocument>(key), summary).document) {
-        missing.push(span.pageId);
+      if (pageReferenceSnapshot(queryClient.getQueryData<PageDocument>(key), summary).document) {
+        cached.push(span.pageId);
       }
     }
   }
-  return missing;
+  return cobcPlanMissingEmbedPageIds(candidates, cached, MAX_FALLBACK_WINDOW_PAGE_PREFETCH);
 }
 
 interface WindowLayoutDepsBaseInput {
@@ -874,11 +830,7 @@ export function hasMissingWindowLayoutDeps(input: WindowLayoutDepsBaseInput): bo
   return collectMissingEmbedPageIds(queryClient, userId, spaceId, messages).length > 0;
 }
 
-/**
- * Start fallback reads alongside the history window. Only mounted rows know
- * which Memory references affect the opening viewport. An offscreen section
- * must not serialize history delivery behind its document and diff requests.
- */
+/** Start fallback reads alongside the history window. */
 export async function hydrateMissingWindowLayoutDeps(
   input: WindowLayoutDepsBaseInput & {
     readonly token: string | null | undefined;
@@ -892,18 +844,14 @@ export async function hydrateMissingWindowLayoutDeps(
 
   const identity = { userId };
   const missingEmbedPageIds = collectMissingEmbedPageIds(queryClient, userId, spaceId, messages);
-
   const needsPrivateResults = hasMissingPrivateConnectorResults(queryClient, userId, channelId, messages);
   if (missingEmbedPageIds.length === 0 && !needsPrivateResults) return;
 
   const tasks: Promise<unknown>[] = [];
   if (spaceId && missingEmbedPageIds.length > 0) {
     for (const pageId of missingEmbedPageIds) {
-      // A first open measures the mounted rows itself. Prepending to an
-      // already visible document still needs the baselines before commit.
       const docRequest = queryClient.fetchQuery<PageDocument>({
         ...currentPageDocumentQuery(identity, spaceId, pageId, token),
-        // Even a fresh cache entry can be behind the summary in this bundle.
         staleTime: 0,
         retry: false,
       });
@@ -945,18 +893,10 @@ export async function hydrateMissingWindowLayoutDeps(
       signal,
       timeoutMs: PRIVATE_CONNECTOR_RESULT_PREFETCH_TIMEOUT_MS,
     }).catch(() => undefined);
-    // Match inline Memory embeds above: only block on prepends where late
-    // expansion would shift existing scroll anchors; opening reads reveal the
-    // timeline immediately and each card joins the in-flight batch read.
-    if (input.prepending) {
-      tasks.push(privatePrefetch);
-    } else {
-      void privatePrefetch;
-    }
+    if (input.prepending) tasks.push(privatePrefetch);
+    else void privatePrefetch;
   }
-  if (tasks.length > 0) {
-    await Promise.all(tasks);
-  }
+  if (tasks.length > 0) await Promise.all(tasks);
 }
 
 export interface OpenBundleDiskSnapshot {
@@ -968,8 +908,7 @@ export interface OpenBundleDiskSnapshot {
 /**
  * Extracts a compact, revision-stamped `PersistedChannelOpenBundle` plus any
  * referenced `PageDocument`s / immutable `PageDocument` revisions from React
- * Query for durable cold-start persistence. Strictly omits sensitive private
- * connector results and mutable approval cards.
+ * Query for durable cold-start persistence.
  */
 export function snapshotPersistedOpenBundleFromCaches(input: {
   readonly queryClient: QueryClient;
@@ -982,8 +921,8 @@ export function snapshotPersistedOpenBundleFromCaches(input: {
 }): OpenBundleDiskSnapshot | null {
   const { queryClient, userId, spaceId, channelId, contentRevision, tailSequence, messages } = input;
   if (!userId || !spaceId || !channelId) return null;
-  if (!Number.isSafeInteger(contentRevision) || contentRevision < 0) return null;
-  if (!Number.isSafeInteger(tailSequence) || tailSequence < 0) return null;
+  if (!cobcNormalizeContentRevision(true, contentRevision).valid) return null;
+  if (!cobcNormalizeContentRevision(true, tailSequence).valid) return null;
   const identity = { userId };
 
   const linkedPages = queryClient.getQueryData<PageLink[]>(
@@ -1008,39 +947,41 @@ export function snapshotPersistedOpenBundleFromCaches(input: {
     ? { sourceMessageIds: [...bundledLaunches.sourceMessageIds], page: bundledLaunches.page }
     : undefined;
 
-  const docPageIds = new Set<string>();
-  const summaryPageIds = new Set<string>();
-  const revRefMap = new Map<string, { pageId: string; revision: number }>();
-  const addRevRef = (pageId: string, revision: number) => {
-    if (!pageId || !Number.isSafeInteger(revision) || revision < 1 || revRefMap.size >= 32) return;
-    revRefMap.set(`${pageId}:${revision}`, { pageId, revision });
-  };
-
-  for (const link of linkedPages ?? []) {
-    summaryPageIds.add(link.pageId);
-    if (link.source !== "read" || link.anchor?.quote) docPageIds.add(link.pageId);
-  }
-  for (const entry of memoryCursorTrail ?? []) {
-    summaryPageIds.add(entry.pageId);
-    if (entry.blockId?.trim()) docPageIds.add(entry.pageId);
-  }
+  const editRevPageIds: string[] = [];
+  const editRevs: number[] = [];
   for (const edit of pageEdits?.edits ?? []) {
-    summaryPageIds.add(edit.pageId);
-    docPageIds.add(edit.pageId);
-    for (const rev of pageEditRevisionNumbers(edit)) addRevRef(edit.pageId, rev);
+    for (const rev of pageEditRevisionNumbers(edit)) {
+      editRevPageIds.push(edit.pageId);
+      editRevs.push(rev);
+    }
   }
+  const msgPageIds: string[] = [];
+  const msgNeedsDoc: boolean[] = [];
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const msg = messages[i]!;
     if (msg.recalledAt || !msg.body || !msg.body.includes("page:")) continue;
     for (const span of messageReferenceSpans(msg.body)) {
       if (span.kind !== "page") continue;
-      summaryPageIds.add(span.pageId);
-      if (span.blockId?.trim()) docPageIds.add(span.pageId);
+      msgPageIds.push(span.pageId);
+      msgNeedsDoc.push(Boolean(span.blockId?.trim()));
     }
   }
 
+  const refPlan = cobcPlanPersistedBundleRefs(
+    (linkedPages ?? []).map((l) => l.pageId),
+    (linkedPages ?? []).map((l) => l.source !== "read" || Boolean(l.anchor?.quote)),
+    (memoryCursorTrail ?? []).map((e) => e.pageId),
+    (memoryCursorTrail ?? []).map((e) => Boolean(e.blockId?.trim())),
+    (pageEdits?.edits ?? []).map((e) => e.pageId),
+    editRevPageIds,
+    editRevs,
+    msgPageIds,
+    msgNeedsDoc,
+    32,
+  );
+
   const pageSummaries: Record<string, ChannelOpenBundlePageSummary> = {};
-  for (const pageId of summaryPageIds) {
+  for (const pageId of refPlan.summaryPageIds) {
     const summary = queryClient.getQueryData<ChannelOpenBundlePageSummary>(
       pageReferenceSummaryQueryKey(userId, spaceId, pageId),
     );
@@ -1049,9 +990,11 @@ export function snapshotPersistedOpenBundleFromCaches(input: {
     }
   }
 
+  const revRefMap = new Map<string, { pageId: string; revision: number }>();
+  for (const r of refPlan.revRefs) revRefMap.set(`${r.pageId}:${r.revision}`, r);
   const docs: PageDocument[] = [];
   const persistedDocIds: string[] = [];
-  for (const pageId of docPageIds) {
+  for (const pageId of refPlan.docPageIds) {
     if (docs.length >= 24) break;
     const doc = queryClient.getQueryData<PageDocument>(
       xmatrixQueryKeys.domain(identity, "page-document", [spaceId, pageId]),
@@ -1059,13 +1002,13 @@ export function snapshotPersistedOpenBundleFromCaches(input: {
     if (!doc || !isPageDocumentRecord(doc) || doc.pageId !== pageId) continue;
     docs.push(doc);
     persistedDocIds.push(pageId);
-    if (doc.headRevision > 1) {
+    if (doc.headRevision > 1 && revRefMap.size < 32) {
       const prevRev = doc.headRevision - 1;
       const prevDoc = queryClient.getQueryData<PageDocument>(
         xmatrixQueryKeys.domain(identity, "page-document-revision", [spaceId, pageId, prevRev]),
       );
       if (prevDoc && isPageDocumentRecord(prevDoc) && prevDoc.pageId === pageId) {
-        addRevRef(pageId, prevRev);
+        revRefMap.set(`${pageId}:${prevRev}`, { pageId, revision: prevRev });
       }
     }
   }
@@ -1114,8 +1057,7 @@ export function snapshotPersistedOpenBundleFromCaches(input: {
 
 /**
  * Applies the Z3-proved `coldStartOpenBundleAdmission` gate to a persisted
- * `PersistedChannelOpenBundle` + pre-read page snapshots, returning a safe
- * `ChannelOpenBundle` (or `null` when fail-closed denies admission).
+ * `PersistedChannelOpenBundle` + pre-read page snapshots.
  */
 export function buildAdmittedOpenBundleFromDisk(input: {
   readonly userId: string;
@@ -1144,32 +1086,31 @@ export function buildAdmittedOpenBundleFromDisk(input: {
     bundleTailSeq: persisted.tailSequence,
     catalogHeadSeq: input.catalogHeadSeq,
   });
-  if (
-    !gate.admitChannelMetadata
-    && !gate.admitWindowSidecars
-    && !gate.admitImmutableRevisions
-    && !gate.admitPageDocuments
-  ) {
-    return null;
-  }
+  const plan = cobcPlanDiskOpenBundleAdmission(
+    gate.admitChannelMetadata,
+    gate.admitWindowSidecars,
+    gate.admitImmutableRevisions,
+    gate.admitPageDocuments,
+    persisted.linkedPages !== undefined,
+    persisted.memoryCursorTrail !== undefined,
+    Boolean(persisted.pageSummaries),
+    persisted.evaluationTraces !== undefined,
+    Boolean(persisted.pageEdits),
+    Boolean(persisted.agentLaunches),
+    Boolean(input.pageDocuments && Object.keys(input.pageDocuments).length > 0),
+    Boolean(input.pageRevisions && Object.keys(input.pageRevisions).length > 0),
+  );
+  if (!plan.admitAny) return null;
   return {
     channelId: input.channelId,
     spaceId: input.spaceId,
-    ...(gate.admitChannelMetadata && persisted.linkedPages !== undefined ? { linkedPages: persisted.linkedPages } : {}),
-    ...(gate.admitChannelMetadata && persisted.memoryCursorTrail !== undefined
-      ? { memoryCursorTrail: persisted.memoryCursorTrail }
-      : {}),
-    ...(gate.admitChannelMetadata && persisted.pageSummaries ? { pageSummaries: persisted.pageSummaries } : {}),
-    ...(gate.admitChannelMetadata && persisted.evaluationTraces !== undefined
-      ? { evaluationTraces: persisted.evaluationTraces }
-      : {}),
-    ...(gate.admitWindowSidecars && persisted.pageEdits ? { pageEdits: persisted.pageEdits } : {}),
-    ...(gate.admitWindowSidecars && persisted.agentLaunches ? { agentLaunches: persisted.agentLaunches } : {}),
-    ...(gate.admitPageDocuments && input.pageDocuments && Object.keys(input.pageDocuments).length > 0
-      ? { pageDocuments: input.pageDocuments }
-      : {}),
-    ...(gate.admitImmutableRevisions && input.pageRevisions && Object.keys(input.pageRevisions).length > 0
-      ? { pageRevisions: input.pageRevisions }
-      : {}),
+    ...(plan.includeLinkedPages ? { linkedPages: persisted.linkedPages } : {}),
+    ...(plan.includeMemoryCursorTrail ? { memoryCursorTrail: persisted.memoryCursorTrail } : {}),
+    ...(plan.includePageSummaries ? { pageSummaries: persisted.pageSummaries } : {}),
+    ...(plan.includeEvaluationTraces ? { evaluationTraces: persisted.evaluationTraces } : {}),
+    ...(plan.includePageEdits ? { pageEdits: persisted.pageEdits } : {}),
+    ...(plan.includeAgentLaunches ? { agentLaunches: persisted.agentLaunches } : {}),
+    ...(plan.includePageDocuments ? { pageDocuments: input.pageDocuments } : {}),
+    ...(plan.includePageRevisions ? { pageRevisions: input.pageRevisions } : {}),
   };
 }
