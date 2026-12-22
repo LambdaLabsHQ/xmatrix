@@ -15,6 +15,27 @@ const SKIP_DIRS = new Set(["node_modules", ".astro", ".cache", "e2e", "dist", "c
 const TEST_FILE_RE = /\.test\.(?:cjs|mjs|js)$/u;
 // Files that register top-level hooks or mutate process/global state keep full process isolation.
 const ISOLATION_RE = /\b(?:globalThis\.|global\.|process\.env\b|process\.chdir\b|Module\._resolveFilename|Module\._extensions|test\.(?:before|after|beforeEach|afterEach)\s*\()|^\s*(?:before|after|beforeEach|afterEach)\s*\(/mu;
+// Heaviest test files start first on distinct workers so none sit on the tail.
+const HEAVY_TEST_ORDER = Object.freeze([
+  "src/components/dashboard/channel-block-sync-contract.test.cjs",
+  "scripts/browser-transport.test.cjs",
+  "scripts/run-check-ci.test.mjs",
+  "src/components/dashboard/agent-presence-and-instances.test.cjs",
+  "src/components/dashboard/dashboard-ui-guardrails.test.cjs",
+  "src/components/dashboard/channel-catalog-and-sync.test.cjs",
+  "src/components/dashboard/composer-and-attachments.test.cjs",
+  "src/components/dashboard/channel-history-book-contract.test.cjs",
+]);
+const HEAVY_TEST_RANK = new Map(HEAVY_TEST_ORDER.map((file, index) => [file, index]));
+const compileCacheDir = process.env.NODE_COMPILE_CACHE
+  || path.join(webDir, "node_modules/.cache/xmatrix-node-compile-cache-v1");
+const childEnv = { ...process.env, NODE_COMPILE_CACHE: compileCacheDir };
+
+function compareHeavyFirst(a, b) {
+  const rankA = HEAVY_TEST_RANK.get(a) ?? Number.MAX_SAFE_INTEGER;
+  const rankB = HEAVY_TEST_RANK.get(b) ?? Number.MAX_SAFE_INTEGER;
+  return rankA - rankB || a.localeCompare(b);
+}
 
 function discoverTests(dir, out = []) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -31,7 +52,7 @@ function execSubprocess(args) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, args, {
       cwd: webDir,
-      env: process.env,
+      env: childEnv,
       stdio: ["ignore", "pipe", "pipe"],
     });
     const out = [];
@@ -114,15 +135,22 @@ if (cliArgs[0] === "--pooled-worker") {
     else pooled.push(file);
   }
 
+  pooled.sort(compareHeavyFirst);
+  isolated.sort(compareHeavyFirst);
+
   const cpuCount = typeof os.availableParallelism === "function" ? os.availableParallelism() : os.cpus().length;
-  const poolWorkers = pooled.length > 0 ? Math.max(1, Math.min(4, cpuCount, pooled.length)) : 0;
+  const poolCap = isolated.length > 0 ? Math.max(1, Math.min(4, Math.ceil(cpuCount / 2))) : Math.max(1, Math.min(4, cpuCount));
+  const poolWorkers = pooled.length > 0 ? Math.max(1, Math.min(poolCap, pooled.length)) : 0;
+  const isoConcurrency = isolated.length > 0
+    ? Math.max(1, Math.min(isolated.length, pooled.length > 0 ? Math.max(1, cpuCount - poolWorkers + 1) : cpuCount))
+    : 0;
   const buckets = Array.from({ length: poolWorkers }, () => []);
   pooled.forEach((file, index) => buckets[index % poolWorkers].push(file));
 
   const startedAt = Date.now();
   const results = await Promise.all([
     ...buckets.filter((b) => b.length > 0).map((files) => execSubprocess([runnerFile, "--pooled-worker", ...files])),
-    ...(isolated.length > 0 ? [execSubprocess(["--test", ...isolated])] : []),
+    ...(isolated.length > 0 ? [execSubprocess(["--test", `--test-concurrency=${isoConcurrency}`, ...isolated])] : []),
   ]);
 
   let totalPass = 0;

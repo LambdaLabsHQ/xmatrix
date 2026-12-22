@@ -191,14 +191,31 @@ async function withScopedTimeout<T>(
 ): Promise<T> {
   const child = new AbortController();
   let timedOut = false;
-  const onParentAbort = () => child.abort();
-  if (parent.aborted) child.abort();
-  else parent.addEventListener("abort", onParentAbort, { once: true });
-  const timer = setTimeout(() => { timedOut = true; child.abort(); }, timeoutMs);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const onParentAbort = () => {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+    child.abort();
+  };
+  if (parent.aborted) {
+    child.abort();
+  } else {
+    parent.addEventListener("abort", onParentAbort, { once: true });
+    timer = setTimeout(() => {
+      timer = undefined;
+      timedOut = true;
+      child.abort();
+    }, timeoutMs);
+  }
   try {
     return await run(child.signal, () => timedOut);
   } finally {
-    clearTimeout(timer);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
     parent.removeEventListener("abort", onParentAbort);
   }
 }

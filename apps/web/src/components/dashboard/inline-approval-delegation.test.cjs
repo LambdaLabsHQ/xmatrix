@@ -6,7 +6,7 @@ const path = require("node:path");
 const { readFileSync } = require("node:fs");
 const { renderToStaticMarkup } = require("react-dom/server");
 const React = require("react");
-const { createIsolatedTsLoader } = require("./test-fixtures.cjs");
+const { createIsolatedTsLoader } = require("./isolated-ts-loader.cjs");
 
 const CTX = { channelId: "ch-1", token: "tok", userId: "u1" };
 const NOOP = () => undefined;
