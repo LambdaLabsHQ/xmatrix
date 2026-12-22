@@ -309,165 +309,141 @@ fn granted_quota(read: GrantedRead, had_grant: bool) -> GrantedQuota {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
-    fn granted() -> CliConfig {
-        let mut config = CliConfig::default();
-        assert!(set_grant(&mut config.quota_access, "cursor", true));
-        config
+    use super::{GrantedRead as Gr, QuotaAccess as Qa, *};
+
+    fn granted(provider: &str) -> CliConfig {
+        let mut cfg = CliConfig::default();
+        assert!(set_grant(&mut cfg.quota_access, provider, true));
+        cfg
     }
 
     #[test]
-    fn quota_probes_on_by_default_is_not_a_grant() {
-        let config = CliConfig::default();
-        assert_eq!(
-            quota_access_with(&config, |_| None, "cursor"),
-            QuotaAccess::NotGranted
-        );
-        assert!(usable_grant(&config, |_| None, "cursor").is_err());
-        assert_eq!(
-            quota_access_with(&granted(), |_| None, "cursor"),
-            QuotaAccess::Granted
-        );
-    }
+    fn grant_lifecycle_overrides_binding_providers_and_config_roundtrip() {
+        let empty = CliConfig::default();
+        let no_env = |_: &str| None;
+        let env_off = |k: &str| (k == config::QUOTA_PROBES_DISABLE_ENV).then(|| "1".to_string());
+        assert_eq!(quota_access_with(&empty, no_env, "cursor"), Qa::NotGranted);
+        assert!(usable_grant(&empty, no_env, "cursor").is_err());
 
-    #[test]
-    fn the_global_switch_overrides_a_grant() {
-        let mut config = granted();
-        config.quota_probes = Some(false);
-        assert_eq!(
-            usable_grant(&config, |_| None, "cursor").err(),
-            Some(QuotaAccess::ProbesOff)
-        );
-        let config = granted();
-        let disabled =
-            |key: &str| (key == config::QUOTA_PROBES_DISABLE_ENV).then(|| "1".to_string());
-        assert_eq!(
-            usable_grant(&config, disabled, "cursor").err(),
-            Some(QuotaAccess::ProbesOff)
-        );
-    }
+        let mut cfg = granted("cursor");
+        assert_eq!(quota_access_with(&cfg, no_env, "cursor"), Qa::Granted);
+        assert_eq!(quota_access_with(&cfg, no_env, "codex"), Qa::NotGranted);
 
-    #[test]
-    fn revoking_closes_the_gate_at_once() {
-        let mut config = granted();
-        assert!(set_grant(&mut config.quota_access, "cursor", false));
+        let raw = serde_json::to_string(&cfg).unwrap();
         assert_eq!(
-            usable_grant(&config, |_| None, "cursor").err(),
-            Some(QuotaAccess::NotGranted)
+            serde_json::from_str::<CliConfig>(&raw)
+                .unwrap()
+                .quota_access,
+            cfg.quota_access
         );
-    }
+        assert!(
+            !serde_json::to_string(&empty)
+                .unwrap()
+                .contains("quotaAccess")
+        );
 
-    #[test]
-    fn granting_again_keeps_the_bound_grant() {
-        let mut config = granted();
-        config.quota_access.get_mut("cursor").unwrap().sign_in = Some("bound".into());
-        let before = config.quota_access.clone();
-        assert!(!set_grant(&mut config.quota_access, "cursor", true));
-        assert_eq!(config.quota_access, before);
-    }
+        let mut off = cfg.clone();
+        off.quota_probes = Some(false);
+        assert_eq!(
+            usable_grant(&off, no_env, "cursor").err(),
+            Some(Qa::ProbesOff)
+        );
+        assert_eq!(
+            usable_grant(&cfg, env_off, "cursor").err(),
+            Some(Qa::ProbesOff)
+        );
 
-    #[test]
-    fn the_first_read_binds_and_a_changed_sign_in_voids_the_grant() {
-        let mut config = granted();
-        let used = config.quota_access["cursor"].clone();
-        let bound = GrantedRead::Read {
+        cfg.quota_access.get_mut("cursor").unwrap().sign_in = Some("bound".into());
+        let before = cfg.quota_access.clone();
+        assert!(!set_grant(&mut cfg.quota_access, "cursor", true));
+        assert_eq!(cfg.quota_access, before);
+        let stale = SignInReadGrant::new("earlier");
+        assert!(!apply_read(
+            &mut cfg.quota_access,
+            "cursor",
+            &stale,
+            &Gr::SignInChanged
+        ));
+        assert!(cfg.quota_access.contains_key("cursor"));
+
+        let mut cfg = granted("cursor");
+        let used = cfg.quota_access["cursor"].clone();
+        let bound = Gr::Read {
             usage: None,
             bound: Some("fingerprint".into()),
         };
-        assert!(apply_read(
-            &mut config.quota_access,
-            "cursor",
-            &used,
-            &bound
-        ));
+        assert!(apply_read(&mut cfg.quota_access, "cursor", &used, &bound));
         assert_eq!(
-            config.quota_access["cursor"].sign_in.as_deref(),
+            cfg.quota_access["cursor"].sign_in.as_deref(),
             Some("fingerprint")
         );
         assert!(apply_read(
-            &mut config.quota_access,
+            &mut cfg.quota_access,
             "cursor",
             &used,
-            &GrantedRead::SignInChanged
+            &Gr::SignInChanged
         ));
-        assert!(!config.quota_access.contains_key("cursor"));
+        assert_eq!(quota_access_with(&cfg, no_env, "cursor"), Qa::NotGranted);
+
+        let mut rev = granted("cursor");
+        assert!(set_grant(&mut rev.quota_access, "cursor", false));
         assert_eq!(
-            quota_access_with(&config, |_| None, "cursor"),
-            QuotaAccess::NotGranted
+            usable_grant(&rev, no_env, "cursor").err(),
+            Some(Qa::NotGranted)
         );
-    }
 
-    #[test]
-    fn a_read_under_a_replaced_grant_changes_nothing() {
-        let mut config = granted();
-        let stale = SignInReadGrant::new("an-earlier-grant");
-        assert!(!apply_read(
-            &mut config.quota_access,
-            "cursor",
-            &stale,
-            &GrantedRead::SignInChanged
-        ));
-        assert!(config.quota_access.contains_key("cursor"));
-    }
-
-    #[test]
-    fn opencode_takes_a_grant_only_before_its_usage_limits_route() {
+        assert_eq!(quota_access_provider("cursor"), Some(Provider::Cursor));
         assert_eq!(quota_access_provider("opencode"), Some(Provider::OpenCode));
-        assert!(quota_access_applies("opencode", Some("1.19.6")));
-        assert!(quota_access_applies("opencode", Some("2.1.9")));
-        assert!(!quota_access_applies("opencode", Some("2.2.0")));
-        assert!(!quota_access_applies("opencode", Some("2.4.1")));
-        assert!(!quota_access_applies("opencode", None));
-        assert!(quota_access_applies("cursor", None));
-        assert!(!quota_access_applies("codex", Some("1.0.0")));
-    }
-
-    fn granted_opencode() -> CliConfig {
-        let mut config = CliConfig::default();
-        assert!(set_grant(&mut config.quota_access, "opencode", true));
-        config
+        assert_eq!(quota_access_provider("codex"), None);
+        for (provider, ver, want) in [
+            ("opencode", Some("1.19.6"), true),
+            ("opencode", Some("2.1.9"), true),
+            ("opencode", Some("2.2.0"), false),
+            ("opencode", Some("2.4.1"), false),
+            ("opencode", None, false),
+            ("cursor", None, true),
+            ("codex", Some("1.0.0"), false),
+        ] {
+            assert_eq!(quota_access_applies(provider, ver), want);
+        }
     }
 
     #[tokio::test]
-    async fn the_global_switch_overrides_an_opencode_grant_and_its_official_read() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
+    async fn opencode_read_with_respects_global_switch_and_grant_state() {
         let calls = AtomicUsize::new(0);
-        let reader = |_grant: Option<SignInReadGrant>| {
+        let reader = |_: Option<SignInReadGrant>| {
             calls.fetch_add(1, Ordering::SeqCst);
             async {
-                GrantedRead::Read {
+                Gr::Read {
                     usage: None,
                     bound: None,
                 }
             }
         };
-        let mut off = granted_opencode();
+        let mut off = granted("opencode");
         off.quota_probes = Some(false);
+        let env_off = |k: &str| (k == config::QUOTA_PROBES_DISABLE_ENV).then(|| "1".to_string());
         assert!(
             read_with(&off, |_| None, "opencode", reader)
                 .await
                 .is_none()
         );
-        let disabled =
-            |key: &str| (key == config::QUOTA_PROBES_DISABLE_ENV).then(|| "1".to_string());
         assert!(
-            read_with(&CliConfig::default(), disabled, "opencode", reader)
+            read_with(&CliConfig::default(), env_off, "opencode", reader)
                 .await
                 .is_none()
         );
         assert_eq!(calls.load(Ordering::SeqCst), 0);
-    }
 
-    #[tokio::test]
-    async fn without_a_grant_the_reader_gets_none_and_a_closed_read_is_not_granted() {
         let (grant, read) = read_with(
             &CliConfig::default(),
             |_| None,
             "opencode",
-            |grant| async move {
-                assert!(grant.is_none());
-                GrantedRead::Closed
+            |g| async move {
+                assert!(g.is_none());
+                Gr::Closed
             },
         )
         .await
@@ -476,46 +452,22 @@ mod tests {
             granted_quota(read, grant.is_some()),
             GrantedQuota::NotGranted
         ));
+
         let (grant, _) = read_with(
-            &granted_opencode(),
+            &granted("opencode"),
             |_| None,
             "opencode",
-            |grant| async move {
-                assert!(grant.is_some());
-                GrantedRead::Closed
+            |g| async move {
+                assert!(g.is_some());
+                Gr::Closed
             },
         )
         .await
         .unwrap();
         assert!(grant.is_some());
         assert!(matches!(
-            granted_quota(GrantedRead::SignInExpired, true),
+            granted_quota(Gr::SignInExpired, true),
             GrantedQuota::SignInExpired
         ));
-    }
-
-    #[test]
-    fn only_harnesses_without_a_quota_interface_take_a_grant() {
-        assert_eq!(quota_access_provider("cursor"), Some(Provider::Cursor));
-        assert_eq!(quota_access_provider("codex"), None);
-        let config = granted();
-        assert_eq!(
-            quota_access_with(&config, |_| None, "codex"),
-            QuotaAccess::NotGranted
-        );
-    }
-
-    #[test]
-    fn the_grant_round_trips_through_the_config_file() {
-        let config = granted();
-        let raw = serde_json::to_string(&config).unwrap();
-        let parsed: CliConfig = serde_json::from_str(&raw).unwrap();
-        assert_eq!(parsed.quota_access, config.quota_access);
-        assert!(
-            serde_json::to_string(&CliConfig::default())
-                .unwrap()
-                .find("quotaAccess")
-                .is_none()
-        );
     }
 }

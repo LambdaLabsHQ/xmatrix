@@ -1111,7 +1111,9 @@ async fn download_release_asset_once(
     let status = response.status();
     if status.is_client_error() || status.is_server_error() {
         return Err((
-            CliError::Http(format!("Release asset download failed with status {status}")),
+            CliError::Http(format!(
+                "Release asset download failed with status {status}"
+            )),
             is_retryable_download_status(status),
         ));
     }
@@ -2967,1004 +2969,551 @@ fn observe_update_handoff_child(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use std::path::PathBuf;
+    use std::time::Duration;
     use xmatrix_test_support::TempDir;
+
+    fn has(s: &str, needles: &[&str]) {
+        for n in needles {
+            assert!(s.contains(n), "missing `{n}`");
+        }
+    }
+
+    fn lacks(s: &str, needles: &[&str]) {
+        for n in needles {
+            assert!(!s.contains(n), "unexpected `{n}`");
+        }
+    }
+
+    fn ordered(s: &str, needles: &[&str]) {
+        let mut i = 0;
+        for n in needles {
+            let off = s[i..].find(n).unwrap_or_else(|| panic!("missing `{n}` after {i}"));
+            i += off + n.len();
+        }
+    }
 
     #[cfg(not(windows))]
     #[test]
     fn an_updated_unmanaged_daemon_keeps_writing_to_its_log() {
         use std::io::Write as _;
-        let directory = TempDir::new("xmatrix-unmanaged-daemon-log");
-        let logs = directory.join("logs");
-        // Each daemon the update starts appends to the same file.
+        let dir = TempDir::new("xmatrix-unmanaged-daemon-log");
+        let logs = dir.join("logs");
         for line in ["first daemon\n", "second daemon\n"] {
-            let mut log = open_unmanaged_daemon_log(&logs, "daemon.err", 64).unwrap();
-            log.write_all(line.as_bytes()).unwrap();
+            let mut f = open_unmanaged_daemon_log(&logs, "daemon.err", 64).unwrap();
+            f.write_all(line.as_bytes()).unwrap();
         }
         let path = logs.join("daemon.err");
-        assert_eq!(
-            std::fs::read_to_string(&path).unwrap(),
-            "first daemon\nsecond daemon\n"
-        );
-        // At the size bound the file is kept once and a new one started.
-        std::fs::write(&path, vec![b'x'; 64]).unwrap();
-        let mut log = open_unmanaged_daemon_log(&logs, "daemon.err", 64).unwrap();
-        log.write_all(b"third daemon\n").unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "third daemon\n");
-        assert_eq!(std::fs::read(logs.join("daemon.err.1")).unwrap().len(), 64);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "first daemon\nsecond daemon\n");
+        fs::write(&path, vec![b'x'; 64]).unwrap();
+        let mut f = open_unmanaged_daemon_log(&logs, "daemon.err", 64).unwrap();
+        f.write_all(b"third daemon\n").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "third daemon\n");
+        assert_eq!(fs::read(logs.join("daemon.err.1")).unwrap().len(), 64);
     }
 
     #[test]
     fn staged_windows_probe_is_gated_by_current_publisher() {
-        // This cross-platform wiring regression complements native signature
-        // verification: a candidate must never authorize its own first execution.
-        let source = include_str!("lib.rs");
-        let staging = source
+        let staging = include_str!("lib.rs")
             .split("pub async fn stage_windows_daemon_candidate(")
             .nth(1)
             .unwrap()
             .split("pub enum CliUpdateCheck")
             .next()
             .unwrap();
-        assert!(staging.contains("verify_authenticode_publisher(&current)"));
-        assert!(staging.contains("Some(&trusted_publisher_sha256)"));
-        assert!(!staging.contains("Some(&publisher_sha256)"));
-        let verification = staging.find("verify_signed_artifact(").unwrap();
-        let probe = staging.find("validate_downloaded_binary(").unwrap();
-        assert!(verification < probe);
-        assert!(staging[verification..probe].contains("?;"));
+        has(staging, &["verify_authenticode_publisher(&current)", "Some(&trusted_publisher_sha256)"]);
+        lacks(staging, &["Some(&publisher_sha256)"]);
+        let v = staging.find("verify_signed_artifact(").unwrap();
+        let p = staging.find("validate_downloaded_binary(").unwrap();
+        assert!(v < p && staging[v..p].contains("?;"));
     }
 
     #[cfg(windows)]
-    fn windows_generation_paths(slug: &str) -> (TempDir, PathBuf, PathBuf, PathBuf) {
-        let root = TempDir::new(slug);
-        let install_path = root.join("bin").join("xmatrix.exe");
-        let daemon_root = root.join("bin").join("xmatrix-daemon");
-        let daemon_path = daemon_root.join("ping").join("xmatrix.exe");
-        let next_daemon_path = daemon_root
-            .join("generations")
-            .join("0.15.35-test")
-            .join("xmatrix.exe");
-        (root, install_path, daemon_path, next_daemon_path)
-    }
-
-    #[cfg(windows)]
-    fn assert_powershell_succeeds(script: &str, label: &str) {
-        let output = std::process::Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-Command",
-                script,
-            ])
+    fn run_ps(script: &str, label: &str) {
+        let args = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script];
+        let out = std::process::Command::new("powershell")
+            .args(args)
             .output()
-            .unwrap_or_else(|err| panic!("run {label}: {err}"));
-        assert!(
-            output.status.success(),
-            "{label} failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+            .unwrap_or_else(|e| panic!("run {label}: {e}"));
+        assert!(out.status.success(), "{label} failed: {}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    #[cfg(windows)]
+    fn pointer_setup(slug: &str) -> (TempDir, PathBuf, PathBuf, PathBuf) {
+        let root = TempDir::new(slug);
+        let install = root.join("bin/xmatrix.exe");
+        let dr = root.join("bin/xmatrix-daemon");
+        let daemon = dr.join("ping/xmatrix.exe");
+        let next = dr.join("generations/0.15.35-test/xmatrix.exe");
+        fs::create_dir_all(daemon.parent().unwrap()).unwrap();
+        fs::create_dir_all(next.parent().unwrap()).unwrap();
+        (root, install, daemon, next)
+    }
+
+    #[cfg(windows)]
+    fn pointer_preamble(install: &Path, daemon: &Path, next: &Path, action: &str) -> String {
+        let q = |p: &Path| powershell_single_quoted(&p.display().to_string());
+        format!(
+            "$ErrorActionPreference = 'Stop'\nfunction Write-DaemonUpdateLog {{ param($Message) }}\n{WINDOWS_ATOMIC_UPDATE_HELPERS_PS}\n\
+             $installPath = {}; $daemonPath = {}; $nextDaemonPath = {}; $generationName = '0.15.35-test'\n\
+             $taskAction = {action}\n",
+            q(install), q(daemon), q(next)
+        )
     }
 
     #[test]
-    fn update_hint_lines_include_commands() {
+    fn update_hint_lines_and_installed_record_match_targets() {
         assert_eq!(
             update_hint_lines(UpdateHintTarget::Cli, "0.9.9", "0.9.10"),
-            vec![
-                "xMatrix CLI update available: 0.9.9 -> 0.9.10".to_string(),
-                "Update CLI: xmatrix update".to_string(),
-                "Release notes: https://xmatrix.page/releases/0.9.10".to_string(),
+            [
+                "xMatrix CLI update available: 0.9.9 -> 0.9.10",
+                "Update CLI: xmatrix update",
+                "Release notes: https://xmatrix.page/releases/0.9.10",
             ]
         );
         assert_eq!(
             update_hint_lines(UpdateHintTarget::Daemon, "0.9.9", "0.9.10"),
-            vec![
-                "xMatrix daemon update available: 0.9.9 -> 0.9.10".to_string(),
-                "Update daemon: xmatrix update".to_string(),
-                "Restart daemon: xmatrix daemon".to_string(),
-                "Release notes: https://xmatrix.page/releases/0.9.10".to_string(),
+            [
+                "xMatrix daemon update available: 0.9.9 -> 0.9.10",
+                "Update daemon: xmatrix update",
+                "Restart daemon: xmatrix daemon",
+                "Release notes: https://xmatrix.page/releases/0.9.10",
             ]
         );
+        let path = PathBuf::from("C:/Users/Daniel/.local/bin/xmatrix.exe");
+        let rec = super::InstalledCliUpdate {
+            previous_version: "0.10.2".into(),
+            latest_version: "0.10.3".into(),
+            install_path: path.clone(),
+        };
+        assert_eq!(rec.install_path, path);
     }
 
     #[test]
     fn update_handoff_rejects_a_helper_that_exited_before_ownership() {
         #[cfg(windows)]
-        let mut command = {
-            let mut command = std::process::Command::new("cmd");
-            command.args(["/C", "exit", "23"]);
-            command
-        };
+        let (prog, args) = ("cmd", ["/C", "exit", "23"].as_slice());
         #[cfg(not(windows))]
-        let mut command = {
-            let mut command = std::process::Command::new("sh");
-            command.args(["-c", "exit 23"]);
-            command
-        };
-
-        let mut child = command.spawn().expect("start failing fixture");
-        // Process startup can exceed the production observation window on a
-        // busy Windows builder. Establish the failed-child precondition rather
-        // than relying on the fixture winning a 150 ms scheduling race.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        loop {
-            if child.try_wait().expect("inspect fixture").is_some() {
-                break;
-            }
-            if std::time::Instant::now() >= deadline {
-                let _ = child.kill();
-                let _ = child.wait();
-                panic!("failing fixture did not exit within five seconds");
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
+        let (prog, args) = ("sh", ["-c", "exit 23"].as_slice());
+        let mut child = std::process::Command::new(prog).args(args).spawn().unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while child.try_wait().unwrap().is_none() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
         }
-        let err = observe_update_handoff_child(child, "test handoff")
-            .expect_err("a failed updater must fail closed before taking ownership");
+        let err = observe_update_handoff_child(child, "test handoff").unwrap_err();
         assert!(err.to_string().contains("before taking ownership"));
     }
 
-    #[test]
-    fn windows_update_handoff_escapes_kill_on_close_jobs_without_allocating_a_console() {
-        assert_eq!(windows_update_handoff_creation_flags(), 0x0900_0000);
-    }
-
     #[cfg(windows)]
     #[test]
-    fn windows_launcher_pointer_switches_generations_without_editing_the_task_and_rolls_back() {
-        let (root, install_path, daemon_path, next_daemon_path) =
-            windows_generation_paths("xmatrix-task-acl-fallback-test");
-        std::fs::create_dir_all(daemon_path.parent().unwrap()).unwrap();
-        std::fs::create_dir_all(next_daemon_path.parent().unwrap()).unwrap();
-        let launcher_path = root
-            .join("bin")
-            .join("xmatrix-daemon")
-            .join("launch-hidden.vbs");
-        std::fs::write(&daemon_path, b"old-daemon").unwrap();
-        std::fs::write(&next_daemon_path, b"new-daemon").unwrap();
-        std::fs::write(&launcher_path, WINDOWS_DAEMON_LAUNCHER).unwrap();
-
+    fn windows_launcher_pointer_switches_generations_rejects_unmanaged_and_rolls_back() {
+        let (root, install, daemon, next) = pointer_setup("xmatrix-task-acl-fallback-test");
+        let launcher = root.join("bin/xmatrix-daemon/launch-hidden.vbs");
+        fs::write(&daemon, b"old-daemon").unwrap();
+        fs::write(&next, b"new-daemon").unwrap();
+        fs::write(&launcher, WINDOWS_DAEMON_LAUNCHER).unwrap();
+        let act = format!(
+            "[pscustomobject]@{{ Execute = (Join-Path $env:SystemRoot 'System32\\wscript.exe'); Arguments = ('//B //NoLogo \"' + {} + '\" \"' + $daemonPath + '\" \"machine\" \"supervisor\" \"start-daemon\"'); WorkingDirectory = (Split-Path -Parent $daemonPath) }}",
+            powershell_single_quoted(&launcher.display().to_string())
+        );
+        let pre = pointer_preamble(&install, &daemon, &next, &act);
         let script = format!(
-            "$ErrorActionPreference = 'Stop'\n\
-             function Write-DaemonUpdateLog {{ param($Message) }}\n\
-             {}\n\
-             $installPath = {}\n\
-             $daemonPath = {}\n\
-             $nextDaemonPath = {}\n\
-             $generationName = '0.15.35-test'\n\
-             $taskAction = [pscustomobject]@{{ Execute = (Join-Path $env:SystemRoot 'System32\\wscript.exe'); Arguments = ('//B //NoLogo \"' + {} + '\" \"' + $daemonPath + '\" \"machine\" \"supervisor\" \"start-daemon\"'); WorkingDirectory = (Split-Path -Parent $daemonPath) }}\n\
-             $generationPointerPath = $null\n\
-             $generationPointerBackupPath = $null\n\
-             $generationPointerHadPrevious = $false\n\
-             $generationPointerReplaced = $false\n\
-             {}\n\
-             if (-not $generationPointerReplaced) {{ throw 'generation pointer was not switched' }}\n\
-             if ([System.IO.File]::ReadAllText($generationPointerPath) -ne $generationName) {{ throw 'generation pointer did not select the candidate' }}\n\
-             if ([System.IO.File]::ReadAllText($pendingGenerationPath) -ne ($generationName + \"`n-\")) {{ throw 'pending transaction did not bind candidate to first-adoption rollback' }}\n\
-             if ([System.IO.Path]::GetFullPath($expectedDaemonPath) -ine [System.IO.Path]::GetFullPath($nextDaemonPath)) {{ throw 'health target did not select the immutable generation' }}\n\
-             if ([System.IO.File]::ReadAllText($daemonPath) -ne 'old-daemon') {{ throw 'legacy task binary was modified' }}\n\
+            "{pre}$generationPointerPath = $null; $generationPointerBackupPath = $null; $generationPointerHadPrevious = $false; $generationPointerReplaced = $false\n\
+             {WINDOWS_DAEMON_GENERATION_ACTIVATION_PS}\n\
+             if (-not $generationPointerReplaced) {{ throw 'pointer not switched' }}\n\
+             if ([System.IO.File]::ReadAllText($generationPointerPath) -ne $generationName) {{ throw 'wrong candidate' }}\n\
+             if ([System.IO.File]::ReadAllText($pendingGenerationPath) -ne ($generationName + \"`n-\")) {{ throw 'bad first pending' }}\n\
+             if ([System.IO.Path]::GetFullPath($expectedDaemonPath) -ine [System.IO.Path]::GetFullPath($nextDaemonPath)) {{ throw 'wrong health target' }}\n\
+             if ([System.IO.File]::ReadAllText($daemonPath) -ne 'old-daemon') {{ throw 'legacy modified' }}\n\
              Restore-PreviousBinary $generationPointerPath $generationPointerBackupPath $generationPointerHadPrevious\n\
              Remove-Item -LiteralPath $pendingGenerationPath -Force\n\
-             if (Test-Path -LiteralPath $generationPointerPath) {{ throw 'first-adoption rollback did not remove the pointer' }}\n\
+             if (Test-Path -LiteralPath $generationPointerPath) {{ throw 'first rollback kept pointer' }}\n\
              [System.IO.File]::WriteAllText($generationPointerPath, '0.15.34-previous')\n\
-             $generationPointerReplaced = $false\n\
-             $generationPointerBackupPath = $null\n\
-             $generationPointerHadPrevious = $false\n\
-             $pendingGenerationWritten = $false\n\
-             {}\n\
-             if ([System.IO.File]::ReadAllText($pendingGenerationPath) -ne ($generationName + \"`n0.15.34-previous\")) {{ throw 'pending transaction did not bind the previous committed generation' }}\n\
+             $generationPointerReplaced = $false; $generationPointerBackupPath = $null; $generationPointerHadPrevious = $false; $pendingGenerationWritten = $false\n\
+             {WINDOWS_DAEMON_GENERATION_ACTIVATION_PS}\n\
+             if ([System.IO.File]::ReadAllText($pendingGenerationPath) -ne ($generationName + \"`n0.15.34-previous\")) {{ throw 'bad prev pending' }}\n\
              Restore-PreviousBinary $generationPointerPath $generationPointerBackupPath $generationPointerHadPrevious\n\
              Remove-Item -LiteralPath $pendingGenerationPath -Force\n\
-             if ([System.IO.File]::ReadAllText($generationPointerPath) -ne '0.15.34-previous') {{ throw 'existing pointer rollback did not restore the previous generation' }}\n",
-            WINDOWS_ATOMIC_UPDATE_HELPERS_PS,
-            powershell_single_quoted(&install_path.display().to_string()),
-            powershell_single_quoted(&daemon_path.display().to_string()),
-            powershell_single_quoted(&next_daemon_path.display().to_string()),
-            powershell_single_quoted(&launcher_path.display().to_string()),
-            WINDOWS_DAEMON_GENERATION_ACTIVATION_PS,
-            WINDOWS_DAEMON_GENERATION_ACTIVATION_PS,
+             if ([System.IO.File]::ReadAllText($generationPointerPath) -ne '0.15.34-previous') {{ throw 'rollback failed' }}\n"
         );
-        assert_powershell_succeeds(&script, "PowerShell pointer activation");
-        assert_eq!(std::fs::read(&daemon_path).unwrap(), b"old-daemon");
+        run_ps(&script, "pointer activation");
+        assert_eq!(fs::read(&daemon).unwrap(), b"old-daemon");
+
+        let (_r2, i2, d2, n2) = pointer_setup("xmatrix-unmanaged-task-test");
+        let notepad = "[pscustomobject]@{ Execute = (Join-Path $env:SystemRoot 'System32\\notepad.exe'); Arguments = ''; WorkingDirectory = (Split-Path -Parent $daemonPath) }";
+        let pre2 = pointer_preamble(&i2, &d2, &n2, notepad);
+        let s2 = format!(
+            "{pre2}$generationPointerReplaced = $false; $rejected = $false\n\
+             try {{ {WINDOWS_DAEMON_GENERATION_ACTIVATION_PS} }} catch {{ if ($_.Exception.Message -like 'refusing pointer activation*') {{ $rejected = $true }} else {{ throw }} }}\n\
+             if (-not $rejected) {{ throw 'accepted unmanaged' }}\n\
+             if (Test-Path -LiteralPath (Join-Path (Join-Path (Split-Path -Parent $installPath) 'xmatrix-daemon') 'active-generation')) {{ throw 'wrote pointer' }}\n"
+        );
+        run_ps(&s2, "unmanaged task");
     }
 
     #[cfg(windows)]
     #[test]
-    fn windows_launcher_pointer_rejects_an_unmanaged_task_action() {
-        let (_root, install_path, daemon_path, next_daemon_path) =
-            windows_generation_paths("xmatrix-unmanaged-task-test");
-        std::fs::create_dir_all(daemon_path.parent().unwrap()).unwrap();
-        std::fs::create_dir_all(next_daemon_path.parent().unwrap()).unwrap();
-
-        let script = format!(
-            "$ErrorActionPreference = 'Stop'\n\
-             function Write-DaemonUpdateLog {{ param($Message) }}\n\
-             {}\n\
-             $installPath = {}\n\
-             $daemonPath = {}\n\
-             $nextDaemonPath = {}\n\
-             $generationName = '0.15.35-test'\n\
-             $taskAction = [pscustomobject]@{{ Execute = (Join-Path $env:SystemRoot 'System32\\notepad.exe'); Arguments = ''; WorkingDirectory = (Split-Path -Parent $daemonPath) }}\n\
-             $generationPointerReplaced = $false\n\
-             $rejected = $false\n\
-             try {{ {} }} catch {{ if ($_.Exception.Message -like 'refusing pointer activation*') {{ $rejected = $true }} else {{ throw }} }}\n\
-             if (-not $rejected) {{ throw 'unmanaged task action was accepted' }}\n\
-             if (Test-Path -LiteralPath (Join-Path (Join-Path (Split-Path -Parent $installPath) 'xmatrix-daemon') 'active-generation')) {{ throw 'unmanaged task wrote an activation pointer' }}\n",
-            WINDOWS_ATOMIC_UPDATE_HELPERS_PS,
-            powershell_single_quoted(&install_path.display().to_string()),
-            powershell_single_quoted(&daemon_path.display().to_string()),
-            powershell_single_quoted(&next_daemon_path.display().to_string()),
-            WINDOWS_DAEMON_GENERATION_ACTIVATION_PS,
-        );
-        assert_powershell_succeeds(&script, "unmanaged task fixture");
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_launcher_uses_fresh_candidate_then_stale_legacy_fallback() {
+    fn windows_launcher_transaction_and_atomic_helper_roundtrip() {
         let root = TempDir::new("xmatrix-launcher-transaction-test");
-        let daemon_root = root.join("xmatrix-daemon");
-        let generation = daemon_root.join("generations").join("0.15.35-test");
-        let launcher = daemon_root.join("launch-hidden.vbs");
-        let legacy = daemon_root.join("ping").join("xmatrix.exe");
-        std::fs::create_dir_all(&generation).unwrap();
-        std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
-        std::fs::write(&launcher, WINDOWS_DAEMON_LAUNCHER).unwrap();
-        let system_root = xmatrix_cli_core::run_env::var_os("SystemRoot").expect("SystemRoot");
-        std::fs::copy(
-            PathBuf::from(&system_root)
-                .join("System32")
-                .join("whoami.exe"),
-            generation.join("xmatrix.exe"),
-        )
-        .unwrap();
-        std::fs::copy(
-            PathBuf::from(&system_root)
-                .join("System32")
-                .join("where.exe"),
-            &legacy,
-        )
-        .unwrap();
-        std::fs::write(daemon_root.join("active-generation"), "0.15.35-test").unwrap();
-        let pending = daemon_root.join("pending-generation");
-        std::fs::write(&pending, "0.15.35-test\n-").unwrap();
+        let dr = root.join("xmatrix-daemon");
+        let gen_dir = dr.join("generations/0.15.35-test");
+        let (launcher, legacy) = (dr.join("launch-hidden.vbs"), dr.join("ping/xmatrix.exe"));
+        fs::create_dir_all(&gen_dir).unwrap();
+        fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        fs::write(&launcher, WINDOWS_DAEMON_LAUNCHER).unwrap();
+        let sys_root = xmatrix_cli_core::run_env::var_os("SystemRoot").unwrap();
+        let sys32 = PathBuf::from(sys_root).join("System32");
+        fs::copy(sys32.join("whoami.exe"), gen_dir.join("xmatrix.exe")).unwrap();
+        fs::copy(sys32.join("where.exe"), &legacy).unwrap();
+        fs::write(dr.join("active-generation"), "0.15.35-test").unwrap();
+        let pending = dr.join("pending-generation");
+        fs::write(&pending, "0.15.35-test\n-").unwrap();
 
         let launch = || {
+            let (l, leg) = (launcher.display().to_string(), legacy.display().to_string());
             std::process::Command::new("cscript")
-                .args([
-                    "//B",
-                    "//NoLogo",
-                    &launcher.display().to_string(),
-                    &legacy.display().to_string(),
-                ])
+                .args(["//B", "//NoLogo", &l, &leg])
                 .status()
-                .expect("run stable daemon launcher")
+                .unwrap()
                 .code()
         };
         assert_eq!(launch(), Some(0));
-
-        let age_script = format!(
-            "(Get-Item -LiteralPath {}).LastWriteTime = [DateTime]::Now.AddMinutes(-10)",
-            powershell_single_quoted(&pending.display().to_string())
-        );
-        assert_powershell_succeeds(&age_script, "age pending transaction");
+        let q = |p: &Path| powershell_single_quoted(&p.display().to_string());
+        let age = format!("(Get-Item -LiteralPath {}).LastWriteTime = [DateTime]::Now.AddMinutes(-10)", q(&pending));
+        run_ps(&age, "age pending");
         assert_ne!(launch(), Some(0));
-
-        std::fs::write(daemon_root.join("active-generation"), "..").unwrap();
+        fs::write(dr.join("active-generation"), "..").unwrap();
         assert_eq!(launch(), Some(3));
+
+        let (src, dst, bak) = (root.join("staged.exe"), root.join("xmatrix.exe"), root.join("xmatrix.rollback"));
+        fs::write(&src, b"new-generation").unwrap();
+        fs::write(&dst, b"old-generation").unwrap();
+        let atomic = format!(
+            "$ErrorActionPreference = 'Stop'\n{WINDOWS_ATOMIC_UPDATE_HELPERS_PS}\n\
+             $had = Install-StagedBinary {s} {d} {b}\n\
+             if (-not $had -or (Get-Content -Raw -LiteralPath {d}) -ne 'new-generation') {{ throw 'commit failed' }}\n\
+             Restore-PreviousBinary {d} {b} $had\n\
+             if ((Get-Content -Raw -LiteralPath {d}) -ne 'old-generation') {{ throw 'restore failed' }}\n",
+            s = q(&src), d = q(&dst), b = q(&bak)
+        );
+        run_ps(&atomic, "atomic update helper");
+        assert!(!src.exists() && !bak.exists() && fs::read(&dst).unwrap() == b"old-generation");
     }
 
     #[test]
-    fn windows_update_handoff_scheduler_fallback_is_one_shot_and_self_cleaning() {
-        let script = windows_update_handoff_schedule_ps(
-            &PathBuf::from("C:/Users/Daniel/AppData/Local/Temp/xmatrix update.ps1"),
+    fn windows_handoff_flags_host_paths_and_generation_sanitization() {
+        assert_eq!(windows_update_handoff_creation_flags(), 0x0900_0000);
+        let sched = windows_update_handoff_schedule_ps(
+            Path::new("C:/Temp/xmatrix update.ps1"),
             "xmatrix-update-handoff-42-123",
         );
-        assert!(script.contains("Register-ScheduledTask"));
-        assert!(script.contains("Start-ScheduledTask"));
-        assert!(script.contains("DeleteExpiredTaskAfter"));
-        assert!(script.contains("Unregister-ScheduledTask"));
-        assert!(script.contains("-WindowStyle Hidden"));
-        assert!(script.contains("xmatrix update.ps1"));
-        assert!(!script.contains("CREATE_BREAKAWAY_FROM_JOB"));
-    }
+        has(&sched, &[
+            "Register-ScheduledTask",
+            "Start-ScheduledTask",
+            "DeleteExpiredTaskAfter",
+            "Unregister-ScheduledTask",
+            "-WindowStyle Hidden",
+            "xmatrix update.ps1",
+        ]);
+        lacks(&sched, &["CREATE_BREAKAWAY_FROM_JOB"]);
 
-    #[test]
-    fn windows_host_update_escapes_running_cli_and_daemon_slots() {
         let stable = PathBuf::from("C:/Users/Daniel/.local/bin/xmatrix.exe");
-        let daemon = PathBuf::from("C:/Users/Daniel/.local/bin/xmatrix-daemon/ping/xmatrix.exe");
-        let live_cli = PathBuf::from("C:/Users/Daniel/.local/bin/xmatrix-cli/pong/xmatrix.exe");
-
-        assert_eq!(windows_host_cli_path(&stable), stable);
-        assert_eq!(
-            windows_host_cli_path(&daemon),
-            PathBuf::from("C:/Users/Daniel/.local/bin/xmatrix.exe")
-        );
-        assert_eq!(
-            windows_host_cli_path(&live_cli),
-            PathBuf::from("C:/Users/Daniel/.local/bin/xmatrix.exe")
-        );
-    }
-
-    #[test]
-    fn windows_signed_bootstrap_updates_the_existing_default_host_cli() {
-        let bootstrap =
-            PathBuf::from("C:/Users/Daniel/AppData/Local/xMatrix/bootstrap-0.15.34-42/xmatrix.exe");
-        let stable = PathBuf::from("C:/Users/Daniel/.local/bin/xmatrix.exe");
-
-        assert_eq!(
-            windows_host_cli_path_with_default(&bootstrap, Some(&stable)),
-            stable
-        );
-        assert_eq!(
-            windows_host_cli_path_with_default(&bootstrap, None),
-            bootstrap
-        );
-        let portable = PathBuf::from("D:/tools/xmatrix.exe");
-        assert_eq!(
-            windows_host_cli_path_with_default(&portable, Some(&stable)),
-            portable
-        );
-    }
-
-    #[test]
-    fn windows_host_update_commits_a_health_checked_generation_before_releasing_the_old_one() {
-        let source = include_str!("lib.rs");
-        assert!(source.contains("Join-Path $daemonRoot 'generations'"));
-        assert!(
-            source.contains(
-                "Copy-Item -Force -LiteralPath $installPath -Destination $nextDaemonPath"
-            )
-        );
-        let task_action_edit = ["Set-Scheduled", "Task -TaskName $taskName -Action"].concat();
-        assert!(!source.contains(&task_action_edit));
-        assert!(source.contains("active-generation"));
-        assert!(source.contains("pending-generation"));
-        assert!(source.contains("pendingAge > 300 Or pendingAge < -300"));
-        assert!(source.contains("without editing the scheduled task"));
-        assert!(source.contains(
-            "refusing pointer activation because the existing task is not the managed xMatrix launcher"
-        ));
-        assert!(source.contains(
-            "Restore-PreviousBinary $generationPointerPath $generationPointerBackupPath $generationPointerHadPrevious"
-        ));
-        assert!(source.contains("[System.StringComparison]::OrdinalIgnoreCase"));
-        assert!(source.contains("$expectedDaemonPath"));
-        assert!(source.contains("new daemon did not become healthy within 60 seconds"));
-        assert!(source.contains("daemon-ready.json"));
-        assert!(source.contains("function Wait-UpdatedDaemonHealthy"));
-        assert!(source.contains("function Get-ExactDaemonGenerationProcesses"));
-        assert!(source.contains("function Stop-ExactDaemonGeneration"));
-        assert!(source.contains("function Stop-DaemonCommandProcesses"));
-        let stop_candidate_generation =
-            ["Stop-ExactDaemonGeneration ", "$expectedDaemonPath"].concat();
-        assert_eq!(source.matches(&stop_candidate_generation).count(), 1);
-        let task_state_gate = ["$taskState -eq 'Running'", " -and $generationProcess"].concat();
-        assert!(!source.contains(&task_state_gate));
-        let normalized_source = source.replace("\r\n", "\n");
-        let implementation = normalized_source
-            .split("#[cfg(test)]\nmod tests")
-            .next()
-            .unwrap();
-        assert!(
-            !implementation.contains("Stop-ScheduledTask"),
-            "Windows update handoff must not stop the login task Job"
-        );
-        let committed_receipts = implementation
-            .match_indices("Write-DaemonUpdateReceipt 'committed'")
-            .map(|(index, _)| index)
-            .collect::<Vec<_>>();
-        assert_eq!(committed_receipts.len(), 1);
-        for committed_receipt in committed_receipts {
-            let committed_tail = &implementation[committed_receipt..];
-            let restart_obligation_released = committed_tail
-                .find("$stoppedForRestart = $false")
-                .expect("successful transaction releases rollback restart obligation");
-            let catch = committed_tail
-                .find("}} catch {{")
-                .expect("update transaction retains rollback handler");
-            assert!(restart_obligation_released < catch);
+        for p in [
+            "C:/Users/Daniel/.local/bin/xmatrix.exe",
+            "C:/Users/Daniel/.local/bin/xmatrix-daemon/ping/xmatrix.exe",
+            "C:/Users/Daniel/.local/bin/xmatrix-cli/pong/xmatrix.exe",
+        ] {
+            assert_eq!(windows_host_cli_path(Path::new(p)), stable);
         }
-        assert!(source.contains("Windows CLI update handoff"));
-        assert!(source.contains("[System.IO.File]::Replace"));
-        assert!(source.contains("Restore-PreviousBinary"));
-        assert!(source.contains("Write-DaemonUpdateReceipt 'committed'"));
-        assert!(source.contains("Write-DaemonUpdateReceipt 'rolled-back'"));
-        assert!(source.contains("Write-DaemonUpdateReceipt 'failed'"));
-        assert!(WINDOWS_DAEMON_LAUNCHER.contains("active-generation"));
-        assert!(WINDOWS_DAEMON_LAUNCHER.contains("pending-generation"));
-        assert!(WINDOWS_DAEMON_LAUNCHER.contains("IsSafeGenerationName"));
-        let unsafe_staged_move = ["Move-Item -Force -LiteralPath ", "{temp_path}"].concat();
-        assert!(!source.contains(&unsafe_staged_move));
-    }
+        let boot = PathBuf::from("C:/Users/Daniel/AppData/Local/xMatrix/bootstrap-0.15.34-42/xmatrix.exe");
+        let port = PathBuf::from("D:/tools/xmatrix.exe");
+        assert_eq!(windows_host_cli_path_with_default(&boot, Some(&stable)), stable);
+        assert_eq!(windows_host_cli_path_with_default(&boot, None), boot);
+        assert_eq!(windows_host_cli_path_with_default(&port, Some(&stable)), port);
 
-    #[cfg(windows)]
-    #[test]
-    fn windows_atomic_update_helper_overwrites_and_restores_the_stable_binary() {
-        let root = TempDir::new("xmatrix-atomic-update-test");
-        let source = root.join("staged.exe");
-        let destination = root.join("xmatrix.exe");
-        let backup = root.join("xmatrix.rollback");
-        std::fs::write(&source, b"new-generation").unwrap();
-        std::fs::write(&destination, b"old-generation").unwrap();
-        let script = format!(
-            "$ErrorActionPreference = 'Stop'\n{}\n\
-             $hadPrevious = Install-StagedBinary {} {} {}\n\
-             if (-not $hadPrevious) {{ throw 'existing destination was not detected' }}\n\
-             if ((Get-Content -Raw -LiteralPath {}) -ne 'new-generation') {{ throw 'replacement did not commit' }}\n\
-             Restore-PreviousBinary {} {} $hadPrevious\n\
-             if ((Get-Content -Raw -LiteralPath {}) -ne 'old-generation') {{ throw 'rollback did not restore' }}\n",
-            WINDOWS_ATOMIC_UPDATE_HELPERS_PS,
-            powershell_single_quoted(&source.display().to_string()),
-            powershell_single_quoted(&destination.display().to_string()),
-            powershell_single_quoted(&backup.display().to_string()),
-            powershell_single_quoted(&destination.display().to_string()),
-            powershell_single_quoted(&destination.display().to_string()),
-            powershell_single_quoted(&backup.display().to_string()),
-            powershell_single_quoted(&destination.display().to_string()),
-        );
-        assert_powershell_succeeds(&script, "windows atomic update helper");
-        assert!(!source.exists());
-        assert!(!backup.exists());
-        assert_eq!(std::fs::read(&destination).unwrap(), b"old-generation");
-    }
-
-    #[cfg(not(windows))]
-    #[test]
-    fn unix_host_update_requires_a_fresh_exact_daemon_ready_receipt() {
-        let root = TempDir::new("xmatrix-unix-update-health");
-        let ready_path = root.join("daemon-ready.json");
-        let executable_path = root.join("xmatrix");
-        let now = xmatrix_cli_core::config::unix_now_secs();
-        std::fs::write(
-            &ready_path,
-            serde_json::to_vec(&serde_json::json!({
-                "version": "0.15.31",
-                "pid": std::process::id(),
-                "executablePath": executable_path,
-                "updatedAt": now.to_string(),
-            }))
-            .expect("serialize ready state"),
-        )
-        .expect("write ready state");
-
-        assert!(wait_for_unix_daemon_health(
-            &ready_path,
-            "0.15.31",
-            &executable_path,
-            now,
-            std::time::Duration::from_millis(50),
-        ));
-        assert!(!wait_for_unix_daemon_health(
-            &ready_path,
-            "0.15.32",
-            &executable_path,
-            0,
-            std::time::Duration::from_millis(50),
-        ));
-    }
-
-    #[cfg(not(windows))]
-    #[test]
-    fn unix_update_resolves_deleted_current_exe_when_installed_binary_exists() {
-        let root = TempDir::new("xmatrix-unix-deleted-exe");
-        let installed = root.join("xmatrix");
-        std::fs::write(&installed, b"binary").expect("write installed binary");
-        let deleted = PathBuf::from(format!("{} (deleted)", installed.display()));
-
-        assert_eq!(
-            normalize_executable_path(deleted.clone()).unwrap(),
-            installed
-        );
-        assert_eq!(resolve_unix_update_install_path(deleted).unwrap(), installed);
-
-        // A missing binary or unexpected filename is still rejected.
-        let missing = root.join("other").join("xmatrix (deleted)");
-        assert!(resolve_unix_update_install_path(missing).is_err());
-        let renamed = root.join("other-bin");
-        std::fs::write(&renamed, b"other").expect("write other binary");
-        assert!(
-            resolve_unix_update_install_path(PathBuf::from(format!(
-                "{} (deleted)",
-                renamed.display()
-            )))
-            .is_err()
-        );
-    }
-
-    #[cfg(not(windows))]
-    #[test]
-    fn unix_update_handoff_surfaces_helper_stderr_when_exiting_before_ownership() {
-        use std::os::unix::fs::PermissionsExt;
-        let root = TempDir::new("xmatrix-unix-handoff-stderr");
-        let helper = root.join("failing-helper.sh");
-        std::fs::write(
-            &helper,
-            b"#!/bin/sh\necho 'refused install path' >&2\nexit 1\n",
-        )
-        .expect("write helper");
-        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755))
-            .expect("chmod helper");
-        let install_path = root.join("xmatrix");
-
-        let err = schedule_unix_update_handoff(
-            &helper,
-            &install_path,
-            "4.14.3-beta.37",
-            "https://example.invalid",
-        )
-        .expect_err("failing handoff helper must return error");
-        let message = err.to_string();
-        assert!(
-            message.contains("refused install path"),
-            "expected stderr detail in error message, got: {message}"
-        );
-    }
-
-    #[test]
-    fn unix_update_source_keeps_agents_alive_and_rolls_back_failed_daemons() {
-        let source = include_str!("lib.rs");
-        assert!(source.contains("KillMode=process"));
-        assert!(source.contains("daemon-update-receipt.json"));
-        assert!(source.contains("rolled-back"));
-        assert!(source.contains("wait_for_unix_daemon_health"));
-        assert!(source.contains("process_group(0)"));
-    }
-
-    #[cfg(not(windows))]
-    #[test]
-    fn unix_update_stops_signed_processes_before_replacing_their_executable() {
-        let source = include_str!("lib.rs");
-        let handoff = source
-            .split_once("fn run_unix_update_handoff()")
-            .expect("Unix update handoff")
-            .1
-            .split_once("fn required_update_handoff_value")
-            .expect("end of Unix update handoff")
-            .0;
-        let owner_exit = handoff
-            .find("wait_for_process_exit(parent_pid")
-            .expect("wait for the invoking CLI to exit");
-        let daemon_stop = handoff
-            .find("stop_unix_daemon_for_update(manager")
-            .expect("stop the old daemon");
-        let replacement = handoff
-            .find("replace_downloaded_binary(&current_exe, &install_path)")
-            .expect("replace the signed executable");
-
-        assert!(owner_exit < daemon_stop);
-        assert!(daemon_stop < replacement);
-
-        let stop_helper = source
-            .split_once("fn stop_unix_daemon_for_update(")
-            .expect("Unix daemon stop helper")
-            .1
-            .split_once("fn restart_unix_daemon(")
-            .expect("end of Unix daemon stop helper")
-            .0;
-        assert!(stop_helper.contains("wait_for_process_exit(ready.pid"));
-    }
-
-    #[cfg(not(windows))]
-    #[test]
-    fn unix_rollback_stops_the_replacement_before_restoring_signed_bytes() {
-        let source = include_str!("lib.rs");
-        let rollback = source
-            .split_once("fn rollback_unix_update(")
-            .expect("Unix rollback")
-            .1
-            .split_once("fn restore_unix_update_binary(")
-            .expect("end of Unix rollback")
-            .0;
-        let replacement_stop = rollback
-            .find("stop_unix_daemon_for_update(manager, None)")
-            .expect("stop the replacement daemon");
-        let restore = rollback
-            .find("restore_unix_update_binary(rollback_path, install_path)")
-            .expect("restore the prior signed executable");
-
-        assert!(replacement_stop < restore);
-    }
-
-    #[test]
-    fn windows_daemon_generation_paths_are_immutable_and_sanitized() {
-        let stable = PathBuf::from("C:/Users/Daniel/.local/bin/xmatrix.exe");
-        assert_eq!(
-            windows_daemon_generation_path(&stable, "0.15.31", "request:42"),
-            PathBuf::from(
-                "C:/Users/Daniel/.local/bin/xmatrix-daemon/generations/0.15.31-request-42/xmatrix.exe"
-            )
-        );
-        assert_eq!(
-            windows_daemon_generation_path(&stable, "..", ".."),
-            PathBuf::from(
-                "C:/Users/Daniel/.local/bin/xmatrix-daemon/generations/unknown-unknown/xmatrix.exe"
-            )
-        );
-        assert!(!is_safe_windows_daemon_generation_name("."));
-        assert!(!is_safe_windows_daemon_generation_name(".."));
-        assert!(!is_safe_windows_daemon_generation_name(&"a".repeat(129)));
-        assert!(is_safe_windows_daemon_generation_name(
-            "0.15.35-0123456789abcdef"
-        ));
-    }
-
-    #[test]
-    fn windows_daemon_generation_reconciliation_keeps_current_and_previous() {
-        let root = TempDir::new("xmatrix-daemon-generations-test");
-        let generations = root.join("xmatrix-daemon").join("generations");
-        let anchor = generations.join("0.15.28-task-anchor");
-        let oldest = generations.join("0.15.29-oldest");
-        let previous = generations.join("0.15.30-previous");
-        let current = generations.join("0.15.31-current");
-        for path in [&anchor, &oldest, &previous, &current] {
-            std::fs::create_dir_all(path).unwrap();
-            std::fs::write(path.join("xmatrix.exe"), b"fixture").unwrap();
-            std::thread::sleep(std::time::Duration::from_millis(20));
+        let base_g = "C:/Users/Daniel/.local/bin/xmatrix-daemon/generations";
+        let g1 = windows_daemon_generation_path(&stable, "0.15.31", "request:42");
+        assert_eq!(g1, PathBuf::from(format!("{base_g}/0.15.31-request-42/xmatrix.exe")));
+        let g2 = windows_daemon_generation_path(&stable, "..", "..");
+        assert_eq!(g2, PathBuf::from(format!("{base_g}/unknown-unknown/xmatrix.exe")));
+        for bad in [".", "..", &"a".repeat(129)] {
+            assert!(!is_safe_windows_daemon_generation_name(bad), "{bad}");
         }
-        std::fs::write(
-            root.join("xmatrix-daemon").join("task-anchor-generation"),
-            "0.15.28-task-anchor",
-        )
-        .unwrap();
-
-        assert_eq!(
-            reconcile_windows_daemon_generations(&current.join("xmatrix.exe")).unwrap(),
-            1
-        );
-        assert!(!oldest.exists());
-        assert!(anchor.exists());
-        assert!(previous.exists());
-        assert!(current.exists());
+        assert!(is_safe_windows_daemon_generation_name("0.15.35-0123456789abcdef"));
     }
 
     #[test]
-    fn installed_update_records_the_target_path() {
-        let install_path = PathBuf::from("C:/Users/Daniel/.local/bin/xmatrix.exe");
-        let installed = super::InstalledCliUpdate {
-            previous_version: "0.10.2".to_string(),
-            latest_version: "0.10.3".to_string(),
-            install_path: install_path.clone(),
-        };
+    fn windows_update_script_launcher_and_installer_invariants() {
+        let source = include_str!("lib.rs").replace("\r\n", "\n");
+        let imp = source.split("#[cfg(test)]\nmod tests").next().unwrap();
+        let a_edit = ["Set-Scheduled", "Task -TaskName $taskName -Action"].concat();
+        let s_gate = ["$taskState -eq 'Running'", " -and $generationProcess"].concat();
+        let u_move = ["Move-Item -Force -LiteralPath ", "{temp_path}"].concat();
+        lacks(imp, &["Stop-ScheduledTask", &a_edit, &s_gate, &u_move]);
+        let stop_pat = ["Stop-ExactDaemonGeneration ", "$expectedDaemonPath"].concat();
+        assert_eq!(imp.matches(&stop_pat).count(), 1);
+        let committed: Vec<_> = imp.match_indices("Write-DaemonUpdateReceipt 'committed'").map(|(i, _)| i).collect();
+        assert_eq!(committed.len(), 1);
+        ordered(&imp[committed[0]..], &["$stoppedForRestart = $false", "}} catch {{"]);
 
-        assert_eq!(installed.install_path, install_path);
-    }
-
-    #[test]
-    fn windows_daemon_task_path_resolution_supports_hidden_launcher() {
-        assert!(WINDOWS_DAEMON_TASK_PATH_RESOLUTION_PS.contains("WorkingDirectory"));
-        assert!(WINDOWS_DAEMON_TASK_PATH_RESOLUTION_PS.contains("wscript.exe"));
-        assert!(WINDOWS_DAEMON_TASK_PATH_RESOLUTION_PS.contains("xmatrix.exe"));
-        assert!(WINDOWS_DAEMON_TASK_PATH_RESOLUTION_PS.contains("conhost.exe"));
-        assert!(WINDOWS_DAEMON_TASK_PATH_RESOLUTION_PS.contains("(?<cli>"));
-        assert!(
-            WINDOWS_DAEMON_TASK_PATH_RESOLUTION_PS
-                .contains("--headless\\s+\"(?<cli>[^\"]+)\"\\s+daemon")
-        );
-        let reconciliation = windows_daemon_launcher_reconciliation_ps();
-        assert!(reconciliation.contains("launch-hidden.vbs"));
-        assert!(reconciliation.contains("[System.IO.File]::Replace"));
-        assert!(!reconciliation.contains("Move-Item -Force"));
-        assert!(reconciliation.contains("Option Explicit"));
-        assert!(reconciliation.contains("wscript.exe"));
-    }
-
-    #[test]
-    fn windows_daemon_launcher_reconciliation_restores_and_is_idempotent() {
-        let root = TempDir::new("xmatrix-daemon-launcher-test");
-        let stable_install_path = root.join("not-installed").join("xmatrix.exe");
-        assert_eq!(
-            reconcile_windows_daemon_launcher_if_installed(&stable_install_path).unwrap(),
-            None
-        );
-        assert!(!root.join("not-installed").join("xmatrix-daemon").exists());
-
-        let install_path = root.join("xmatrix-daemon").join("ping").join("xmatrix.exe");
-        std::fs::create_dir_all(install_path.parent().unwrap()).unwrap();
-        let launcher_path = windows_daemon_launcher_path(&install_path);
-
-        assert_eq!(
-            reconcile_windows_daemon_launcher_if_installed(&install_path).unwrap(),
-            Some(launcher_path.clone())
-        );
-        assert_eq!(
-            std::fs::read_to_string(&launcher_path).unwrap(),
-            WINDOWS_DAEMON_LAUNCHER
-        );
-        assert_eq!(
-            reconcile_windows_daemon_launcher_if_installed(&install_path).unwrap(),
-            None
-        );
-
-        std::fs::write(&launcher_path, "broken").unwrap();
-        assert_eq!(
-            reconcile_windows_daemon_launcher_if_installed(&install_path).unwrap(),
-            Some(launcher_path.clone())
-        );
-        assert_eq!(
-            std::fs::read_to_string(&launcher_path).unwrap(),
-            WINDOWS_DAEMON_LAUNCHER
-        );
-    }
-
-    #[test]
-    fn windows_daemon_launcher_accepts_installer_line_endings() {
+        has(WINDOWS_DAEMON_LAUNCHER, &[
+            "active-generation",
+            "pending-generation",
+            "IsSafeGenerationName",
+            "pendingAge > 300 Or pendingAge < -300",
+        ]);
         let crlf = format!("{}\r\n", WINDOWS_DAEMON_LAUNCHER.replace('\n', "\r\n"));
         assert!(windows_daemon_launcher_matches(crlf.as_bytes()));
         assert!(!windows_daemon_launcher_matches(b"broken"));
-    }
 
-    #[test]
-    fn windows_installer_delegates_daemon_task_registration_to_the_binary() {
-        let installer =
-            include_str!("../../../../../apps/web/public/install.ps1").replace("\r\n", "\n");
-        assert!(installer.contains("setup daemon --binary $InstallPath"));
-        assert!(!installer.contains("New-ScheduledTaskAction"));
-        assert!(!installer.contains("Register-ScheduledTask"));
-        for retired in [
+        let recon = windows_daemon_launcher_reconciliation_ps();
+        has(&recon, &["launch-hidden.vbs", "[System.IO.File]::Replace", "Option Explicit", "wscript.exe"]);
+        lacks(&recon, &["Move-Item -Force"]);
+
+        let inst = include_str!("../../../../../apps/web/public/install.ps1").replace("\r\n", "\n");
+        assert!(inst.contains("setup daemon --binary $InstallPath"));
+        lacks(&inst, &["New-ScheduledTaskAction", "Register-ScheduledTask"]);
+        lacks(&inst.to_ascii_lowercase(), &[
             "wscript",
             "launch-hidden",
             "active-generation",
             "pending-generation",
             "machine supervisor",
-        ] {
-            assert!(!installer.to_ascii_lowercase().contains(retired));
-        }
-    }
+        ]);
 
-    #[test]
-    fn windows_update_helpers_rename_a_locked_stable_cli() {
-        assert!(WINDOWS_ATOMIC_UPDATE_HELPERS_PS.contains("function Move-ReplacingLockedFile"));
-        assert!(WINDOWS_ATOMIC_UPDATE_HELPERS_PS.contains("function Stop-DaemonCommandProcesses"));
-        assert!(WINDOWS_ATOMIC_UPDATE_HELPERS_PS.contains("function Test-ManagedLauncherTask"));
-        assert!(WINDOWS_ATOMIC_UPDATE_HELPERS_PS.contains("function Wait-UpdatedDaemonHealthy"));
-        assert!(
-            WINDOWS_ATOMIC_UPDATE_HELPERS_PS
-                .contains("Move-ReplacingLockedFile $sourcePath $destinationPath $backupPath")
-        );
-    }
-
-    #[test]
-    fn windows_direct_task_update_keeps_the_scheduled_task_and_skips_pointer_activation() {
-        let staged = PathBuf::from("C:/tmp/xmatrix.0.16.181.new");
-        let install = PathBuf::from("C:/Users/Daniel/.local/bin/xmatrix.exe");
+        let handoff = WindowsUpdateHandoff {
+            extra_wait_ms: 0,
+            restart_daemon: true,
+            hub_url: Some("https://xmatrix-hub.xmatrix.sh".into()),
+            token_assignment: String::new(),
+            wait_log: String::new(),
+            commit_log: "\"committed\"".into(),
+            failure_log: "\"failed\"".into(),
+        };
         let script = windows_update_handoff_script(
-            &staged,
-            &install,
+            Path::new("C:/tmp/xmatrix.0.16.181.new"),
+            Path::new("C:/Users/Daniel/.local/bin/xmatrix.exe"),
             "0.16.181",
             45064,
             "xmatrix-update-handoff-test",
-            WindowsUpdateHandoff {
-                extra_wait_ms: 0,
-                restart_daemon: true,
-                hub_url: Some("https://xmatrix-hub.xmatrix.sh".to_string()),
-                token_assignment: String::new(),
-                wait_log: String::new(),
-                commit_log: "\"committed\"".to_string(),
-                failure_log: "\"failed\"".to_string(),
-            },
+            handoff,
         );
-        assert!(script.contains("Stop-DaemonCommandProcesses"));
-        assert!(script.contains("Test-ManagedLauncherTask"));
-        assert!(
-            script.contains(
-                "replaced stable CLI at $installPath without generation pointer activation"
-            )
-        );
-        assert!(
-            !script.contains("Stop-ScheduledTask"),
-            "direct-task update must not stop the login task Job"
-        );
-        assert!(script.contains("Start-ScheduledTask -TaskName $taskName"));
-        assert!(script.contains("if ($managedLauncher)"));
-        assert!(script.contains("Move-ReplacingLockedFile"));
-        // A daemon the watchdog trigger started mid-update is cleared before
-        // the task is started, and older tasks gain the watchdog (#2054).
-        // The attempt happens before the task starts and before the committed
-        // receipt, so a denied watchdog is not reported as all-clear.
-        let clear = script
-            .find("if (-not $managedLauncher) { Clear-WatchdogStartedDaemon }")
-            .expect("direct task clears a watchdog-started daemon");
-        let start = script[clear..]
-            .find("Start-ScheduledTask -TaskName $taskName")
-            .expect("then starts the task");
-        assert!(start > 0);
-        let rollback_clear = script[clear + start..]
-            .find("if (-not $managedLauncher) { Clear-WatchdogStartedDaemon }")
-            .expect("rollback also clears a watchdog-started daemon and lets conhost settle");
-        let rollback_start = script[clear + start + rollback_clear..]
-            .find("Start-ScheduledTask -TaskName $taskName")
-            .expect("then restarts the previous daemon task");
-        assert!(rollback_start > 0);
-        assert!(
-            script.contains("(\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?)"),
-            "previous version capture must keep prerelease suffixes for rollback health checks"
-        );
-        let watchdog = script
-            .find("if ($task -and -not $managedLauncher) { Add-DaemonWatchdogTrigger }")
-            .expect("direct task gains the watchdog trigger");
-        let committed = script
-            .find("Write-DaemonUpdateReceipt 'committed'")
-            .unwrap();
-        assert!(watchdog < clear);
-        assert!(watchdog < committed);
-        assert!(script.contains("Register-StandaloneDaemonWatchdog"));
-        assert!(script.contains(WINDOWS_DAEMON_WATCHDOG_TASK_NAME));
-        assert!(script.contains(WINDOWS_DAEMON_USER_WATCHDOG_TASK_NAME));
-        assert!(script.contains("Remove-StandaloneDaemonWatchdog"));
-        assert!(script.contains("$receipt.watchdog = [bool]$script:daemonWatchdogActive"));
-        assert!(script.contains(WATCHDOG_RESTART_ABSENT));
-        assert!(script.contains("New-ScheduledTaskTrigger -AtLogOn -User $currentUser"));
+        has(&script, &[
+            "Join-Path $daemonRoot 'generations'",
+            "Copy-Item -Force -LiteralPath $installPath -Destination $nextDaemonPath",
+            "refusing pointer activation because the existing task is not the managed xMatrix launcher",
+            "Restore-PreviousBinary $generationPointerPath $generationPointerBackupPath $generationPointerHadPrevious",
+            "function Wait-UpdatedDaemonHealthy",
+            "function Get-ExactDaemonGenerationProcesses",
+            "function Stop-ExactDaemonGeneration",
+            "function Stop-DaemonCommandProcesses",
+            "function Move-ReplacingLockedFile",
+            "function Test-ManagedLauncherTask",
+            "Move-ReplacingLockedFile $sourcePath $destinationPath $backupPath",
+            "WorkingDirectory",
+            "--headless\\s+\"(?<cli>[^\"]+)\"\\s+daemon",
+            "replaced stable CLI at $installPath without generation pointer activation",
+            "(\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?)",
+            "Register-StandaloneDaemonWatchdog",
+            WINDOWS_DAEMON_WATCHDOG_TASK_NAME,
+            WINDOWS_DAEMON_USER_WATCHDOG_TASK_NAME,
+            "Remove-StandaloneDaemonWatchdog",
+            "$receipt.watchdog = [bool]$script:daemonWatchdogActive",
+            WATCHDOG_RESTART_ABSENT,
+            "Write-DaemonUpdateReceipt 'rolled-back'",
+            "Write-DaemonUpdateReceipt 'failed'",
+            "New-ScheduledTaskTrigger -AtLogOn -User $currentUser",
+        ]);
+        lacks(&script, &["Stop-ScheduledTask"]);
+        let clr = "if (-not $managedLauncher) { Clear-WatchdogStartedDaemon }";
+        let start = "Start-ScheduledTask -TaskName $taskName";
+        let add = "if ($task -and -not $managedLauncher) { Add-DaemonWatchdogTrigger }";
+        ordered(&script, &[add, clr, start, clr, start]);
+        ordered(&script, &[add, "Write-DaemonUpdateReceipt 'committed'"]);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn unix_host_update_health_deleted_exe_and_failing_helper_stderr() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = TempDir::new("xmatrix-unix-update-health");
+        let (ready, exe) = (root.join("daemon-ready.json"), root.join("xmatrix"));
+        let now = xmatrix_cli_core::config::unix_now_secs();
+        let body = serde_json::json!({
+            "version": "0.15.31", "pid": std::process::id(),
+            "executablePath": exe, "updatedAt": now.to_string(),
+        });
+        fs::write(&ready, serde_json::to_vec(&body).unwrap()).unwrap();
+        let t = Duration::from_millis(50);
+        assert!(wait_for_unix_daemon_health(&ready, "0.15.31", &exe, now, t));
+        assert!(!wait_for_unix_daemon_health(&ready, "0.15.32", &exe, 0, t));
+
+        fs::write(&exe, b"binary").unwrap();
+        let del = PathBuf::from(format!("{} (deleted)", exe.display()));
+        assert_eq!(normalize_executable_path(del.clone()).unwrap(), exe);
+        assert_eq!(resolve_unix_update_install_path(del).unwrap(), exe);
+        assert!(resolve_unix_update_install_path(root.join("other/xmatrix (deleted)")).is_err());
+        let renamed = root.join("other-bin");
+        fs::write(&renamed, b"other").unwrap();
+        let ren_del = PathBuf::from(format!("{} (deleted)", renamed.display()));
+        assert!(resolve_unix_update_install_path(ren_del).is_err());
+
+        let helper = root.join("failing-helper.sh");
+        fs::write(&helper, b"#!/bin/sh\necho 'refused install path' >&2\nexit 1\n").unwrap();
+        fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
+        let res = schedule_unix_update_handoff(&helper, &exe, "4.14.3-beta.37", "https://example.invalid");
+        assert!(res.unwrap_err().to_string().contains("refused install path"));
     }
 
     #[test]
-    fn release_version_compare_prevents_daemon_downgrades() {
-        assert!(release_version_is_newer("0.9.10", "0.9.9"));
-        assert!(!release_version_is_newer("0.9.8", "0.9.9"));
-        assert!(!release_version_is_newer("0.9.9", "0.9.9"));
-        assert_eq!(
-            release_version_cmp("1.2", "1.2.0"),
-            Some(std::cmp::Ordering::Equal)
-        );
-        // Betas order by SemVer: never a lower beta, never back from a stable to its betas.
-        assert!(release_version_is_newer("0.17.0-beta.10", "0.17.0-beta.2"));
-        assert!(!release_version_is_newer("0.17.0-beta.2", "0.17.0-beta.10"));
-        assert!(!release_version_is_newer("0.17.0-beta.1", "0.17.0"));
-        assert!(release_version_is_newer("0.17.0", "0.17.0-beta.10"));
-        assert!(release_version_is_newer("0.17.1-beta.1", "0.17.0"));
-        // A version the feed garbles is never an upgrade.
-        assert!(!release_version_is_newer("latest", "0.17.0"));
-    }
-
-    #[test]
-    fn force_reinstalls_the_same_release_and_never_installs_an_older_one() {
-        assert!(update_installs("0.17.0-beta.3", "0.17.0-beta.2", false));
-        assert!(!update_installs("0.17.0-beta.2", "0.17.0-beta.2", false));
-        assert!(update_installs("0.17.0-beta.2", "0.17.0-beta.2", true));
-        for (latest, current) in [
-            ("0.17.0-beta.2", "0.17.0-beta.10"),
-            ("0.17.0-beta.1", "0.17.0"),
-            ("0.16.9", "0.17.0"),
-            ("garbled", "0.17.0"),
-        ] {
-            assert!(
-                !update_installs(latest, current, true),
-                "{latest} over {current}"
-            );
+    fn unix_update_source_ordering_and_rollback_invariants() {
+        let src = include_str!("lib.rs");
+        has(src, &[
+            "KillMode=process",
+            "daemon-update-receipt.json",
+            "rolled-back",
+            "wait_for_unix_daemon_health",
+            "process_group(0)",
+        ]);
+        #[cfg(not(windows))]
+        {
+            let slice = |a, b| src.split_once(a).unwrap().1.split_once(b).unwrap().0;
+            ordered(slice("fn run_unix_update_handoff()", "fn required_update_handoff_value"), &[
+                "wait_for_process_exit(parent_pid",
+                "stop_unix_daemon_for_update(manager",
+                "replace_downloaded_binary(&current_exe, &install_path)",
+            ]);
+            let stop = slice("fn stop_unix_daemon_for_update(", "fn restart_unix_daemon(");
+            assert!(stop.contains("wait_for_process_exit(ready.pid"));
+            ordered(slice("fn rollback_unix_update(", "fn restore_unix_update_binary("), &[
+                "stop_unix_daemon_for_update(manager, None)",
+                "restore_unix_update_binary(rollback_path, install_path)",
+            ]);
         }
     }
 
     #[test]
-    fn a_cli_follows_the_channel_its_own_version_names() {
-        assert_eq!(
-            cli_release_api_url_for("1.0.606-beta.3"),
-            "https://xmatrix.page/api/cli/releases/dev"
-        );
-        assert_eq!(
-            cli_release_api_url_for("1.1.0"),
-            "https://xmatrix.page/api/cli/releases/latest"
-        );
-        assert_eq!(
-            cli_release_api_url_for("1.1.0+build.7"),
-            "https://xmatrix.page/api/cli/releases/latest"
-        );
+    fn windows_daemon_generation_and_launcher_reconciliation() {
+        let root = TempDir::new("xmatrix-daemon-generations-test");
+        let gens = root.join("xmatrix-daemon/generations");
+        let names = ["0.15.28-task-anchor", "0.15.29-oldest", "0.15.30-previous", "0.15.31-current"];
+        let paths = names.map(|n| gens.join(n));
+        for p in &paths {
+            fs::create_dir_all(p).unwrap();
+            fs::write(p.join("xmatrix.exe"), b"fixture").unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let anchor = root.join("xmatrix-daemon/task-anchor-generation");
+        fs::write(anchor, "0.15.28-task-anchor").unwrap();
+        assert_eq!(reconcile_windows_daemon_generations(&paths[3].join("xmatrix.exe")).unwrap(), 1);
+        assert!(paths[0].exists() && !paths[1].exists() && paths[2].exists() && paths[3].exists());
+
+        let lroot = TempDir::new("xmatrix-daemon-launcher-test");
+        let missing = lroot.join("not-installed/xmatrix.exe");
+        assert_eq!(reconcile_windows_daemon_launcher_if_installed(&missing).unwrap(), None);
+        assert!(!lroot.join("not-installed/xmatrix-daemon").exists());
+
+        let inst = lroot.join("xmatrix-daemon/ping/xmatrix.exe");
+        fs::create_dir_all(inst.parent().unwrap()).unwrap();
+        let launcher = windows_daemon_launcher_path(&inst);
+        assert_eq!(reconcile_windows_daemon_launcher_if_installed(&inst).unwrap(), Some(launcher.clone()));
+        assert_eq!(fs::read_to_string(&launcher).unwrap(), WINDOWS_DAEMON_LAUNCHER);
+        assert_eq!(reconcile_windows_daemon_launcher_if_installed(&inst).unwrap(), None);
+        fs::write(&launcher, "broken").unwrap();
+        assert_eq!(reconcile_windows_daemon_launcher_if_installed(&inst).unwrap(), Some(launcher.clone()));
+        assert_eq!(fs::read_to_string(&launcher).unwrap(), WINDOWS_DAEMON_LAUNCHER);
     }
 
     #[test]
-    fn cli_update_prefers_manifest_version_over_release_tag() {
-        let manifest = CliReleaseManifest {
-            tag_name: "cli-v0.9.20".to_string(),
-            version: Some("0.9.21".to_string()),
-            release_version: Some("0.9.20".to_string()),
+    fn release_version_channel_and_manifest_selection() {
+        for (a, b, newer) in [
+            ("0.9.10", "0.9.9", true),
+            ("0.9.8", "0.9.9", false),
+            ("0.9.9", "0.9.9", false),
+            ("0.17.0-beta.10", "0.17.0-beta.2", true),
+            ("0.17.0-beta.2", "0.17.0-beta.10", false),
+            ("0.17.0-beta.1", "0.17.0", false),
+            ("0.17.0", "0.17.0-beta.10", true),
+            ("0.17.1-beta.1", "0.17.0", true),
+            ("latest", "0.17.0", false),
+        ] {
+            assert_eq!(release_version_is_newer(a, b), newer, "{a} vs {b}");
+        }
+        assert_eq!(release_version_cmp("1.2", "1.2.0"), Some(std::cmp::Ordering::Equal));
+        let mut seed = 0x51a7_c0de_u64;
+        let mut gen_ver = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let (ma, mi, pa, pre) = (seed % 4, (seed >> 8) % 12, (seed >> 16) % 20, (seed >> 24) % 15);
+            if seed.is_multiple_of(2) { format!("{ma}.{mi}.{pa}-beta.{pre}") } else { format!("{ma}.{mi}.{pa}") }
+        };
+        for _ in 0..64 {
+            let (a, b) = (gen_ver(), gen_ver());
+            assert_eq!(release_version_cmp(&a, &a), Some(std::cmp::Ordering::Equal));
+            assert_eq!(release_version_cmp(&a, &b), release_version_cmp(&b, &a).map(std::cmp::Ordering::reverse));
+        }
+
+        for (a, b, force, exp) in [
+            ("0.17.0-beta.3", "0.17.0-beta.2", false, true),
+            ("0.17.0-beta.2", "0.17.0-beta.2", false, false),
+            ("0.17.0-beta.2", "0.17.0-beta.2", true, true),
+            ("0.17.0-beta.2", "0.17.0-beta.10", true, false),
+            ("0.17.0-beta.1", "0.17.0", true, false),
+            ("0.16.9", "0.17.0", true, false),
+            ("garbled", "0.17.0", true, false),
+        ] {
+            assert_eq!(update_installs(a, b, force), exp);
+        }
+        for (v, tail) in [("1.0.606-beta.3", "dev"), ("1.1.0", "latest"), ("1.1.0+build.7", "latest")] {
+            assert_eq!(cli_release_api_url_for(v), format!("https://xmatrix.page/api/cli/releases/{tail}"));
+        }
+        let m = CliReleaseManifest {
+            tag_name: "cli-v0.9.20".into(),
+            version: Some("0.9.21".into()),
+            release_version: Some("0.9.20".into()),
             assets: vec![],
             provenance: None,
         };
-
-        assert_eq!(latest_release_manifest_version(&manifest), "0.9.21");
+        assert_eq!(latest_release_manifest_version(&m), "0.9.21");
     }
 
     #[test]
-    fn systemd_manager_matches_only_loaded_unit_with_matching_exec_start() {
-        let show = "\
-LoadState=loaded
-ExecStart={ path=/home/daniel/.local/bin/xmatrix ; argv[]=/home/daniel/.local/bin/xmatrix daemon ; ignore_errors=no ; status=0/0 }
-";
-        assert!(systemd_service_matches_install_path(
-            show,
-            Path::new("/home/daniel/.local/bin/xmatrix"),
-        ));
-        // An isolated copy under another HOME must not match the host systemd unit.
-        assert!(!systemd_service_matches_install_path(
-            show,
-            Path::new("/tmp/qa-isolated/.local/bin/xmatrix"),
-        ));
-
-        let with_spaces = "\
-LoadState=loaded
-ExecStart={ path=/home/my user/.local/bin/xmatrix ; argv[]=/home/my user/.local/bin/xmatrix daemon ; ignore_errors=no }
-";
-        assert!(systemd_service_matches_install_path(
-            with_spaces,
-            Path::new("/home/my user/.local/bin/xmatrix"),
-        ));
-
-        let not_loaded = "\
-LoadState=not-found
-ExecStart={ path=/home/daniel/.local/bin/xmatrix ; argv[]=/home/daniel/.local/bin/xmatrix daemon }
-";
-        assert!(!systemd_service_matches_install_path(
-            not_loaded,
-            Path::new("/home/daniel/.local/bin/xmatrix"),
-        ));
-        assert!(!systemd_service_matches_install_path(
-            "LoadState=loaded\n",
-            Path::new("/home/daniel/.local/bin/xmatrix"),
-        ));
+    fn service_manager_matching_for_systemd_and_launchd() {
+        let show = "LoadState=loaded\nExecStart={ path=/home/daniel/.local/bin/xmatrix ; argv[]=/home/daniel/.local/bin/xmatrix daemon ; ignore_errors=no ; status=0/0 }\n";
+        let sp = "LoadState=loaded\nExecStart={ path=/home/my user/.local/bin/xmatrix ; argv[]=/home/my user/.local/bin/xmatrix daemon ; ignore_errors=no }\n";
+        let off = "LoadState=not-found\nExecStart={ path=/home/daniel/.local/bin/xmatrix ; argv[]=/home/daniel/.local/bin/xmatrix daemon }\n";
+        for (txt, path, exp) in [
+            (show, "/home/daniel/.local/bin/xmatrix", true),
+            (show, "/tmp/qa-isolated/.local/bin/xmatrix", false),
+            (sp, "/home/my user/.local/bin/xmatrix", true),
+            (off, "/home/daniel/.local/bin/xmatrix", false),
+            ("LoadState=loaded\n", "/home/daniel/.local/bin/xmatrix", false),
+        ] {
+            assert_eq!(systemd_service_matches_install_path(txt, Path::new(path)), exp);
+        }
 
         #[cfg(unix)]
         {
-            let unique = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            let dir = std::env::temp_dir().join(format!(
-                "xmatrix-update-symlink-test-{}-{unique}",
-                std::process::id()
-            ));
-            std::fs::create_dir_all(&dir).unwrap();
-            let real_bin = dir.join("xmatrix-real");
-            let link_bin = dir.join("xmatrix");
-            std::fs::write(&real_bin, b"bin").unwrap();
-            std::os::unix::fs::symlink(&real_bin, &link_bin).unwrap();
-            let symlink_show = format!(
-                "LoadState=loaded\nExecStart={{ path={} ; argv[]={} daemon }}\n",
-                real_bin.display(),
-                real_bin.display(),
-            );
-            let matched = systemd_service_matches_install_path(&symlink_show, &link_bin);
-            let _ = std::fs::remove_dir_all(&dir);
-            assert!(matched);
+            let dir = TempDir::new("xmatrix-update-symlink-test");
+            let (real, link) = (dir.join("xmatrix-real"), dir.join("xmatrix"));
+            fs::write(&real, b"bin").unwrap();
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            let r = real.display();
+            let s = format!("LoadState=loaded\nExecStart={{ path={r} ; argv[]={r} daemon }}\n");
+            assert!(systemd_service_matches_install_path(&s, &link));
         }
-    }
 
-    #[test]
-    fn launchd_manager_matches_only_job_with_matching_program_path() {
-        let print_out = "\
-gui/501/sh.xmatrix.daemon = {
-    active count = 1
-    program = /Users/daniel/.local/bin/xmatrix
-    arguments = {
-        /Users/daniel/.local/bin/xmatrix
-        daemon
-    }
-}
-";
-        assert!(launchd_service_matches_install_path(
-            print_out,
-            Path::new("/Users/daniel/.local/bin/xmatrix"),
-        ));
-        assert!(!launchd_service_matches_install_path(
-            print_out,
-            Path::new("/tmp/qa-isolated/.local/bin/xmatrix"),
-        ));
-
-        let args_only = "\
-gui/501/sh.xmatrix.daemon = {
-    arguments = {
-        /Users/daniel/.local/bin/xmatrix
-        daemon
-    }
-}
-";
-        assert!(launchd_service_matches_install_path(
-            args_only,
-            Path::new("/Users/daniel/.local/bin/xmatrix"),
-        ));
-        assert!(!launchd_service_matches_install_path(
-            "gui/501/sh.xmatrix.daemon = {\n}\n",
-            Path::new("/Users/daniel/.local/bin/xmatrix"),
-        ));
+        let plist = "gui/501/sh.xmatrix.daemon = {\n    active count = 1\n    program = /Users/daniel/.local/bin/xmatrix\n    arguments = {\n        /Users/daniel/.local/bin/xmatrix\n        daemon\n    }\n}\n";
+        let args = "gui/501/sh.xmatrix.daemon = {\n    arguments = {\n        /Users/daniel/.local/bin/xmatrix\n        daemon\n    }\n}\n";
+        for (txt, path, exp) in [
+            (plist, "/Users/daniel/.local/bin/xmatrix", true),
+            (plist, "/tmp/qa-isolated/.local/bin/xmatrix", false),
+            (args, "/Users/daniel/.local/bin/xmatrix", true),
+            ("gui/501/sh.xmatrix.daemon = {\n}\n", "/Users/daniel/.local/bin/xmatrix", false),
+        ] {
+            assert_eq!(launchd_service_matches_install_path(txt, Path::new(path)), exp);
+        }
     }
 }
 

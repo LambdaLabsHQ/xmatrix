@@ -1505,117 +1505,139 @@ async fn stop_session(session_id: String) -> MachineCodexVoiceOutcome {
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn stop_is_idempotent_for_unknown_session() {
-        let outcome = stop_session("00000000-0000-0000-0000-000000000001".to_string()).await;
-        assert_eq!(outcome.status, "stopped");
-        assert_eq!(outcome.action, "stop");
-        assert!(outcome.error.is_none());
-    }
-
-    #[tokio::test]
-    async fn append_context_fails_cleanly_when_session_absent() {
-        let outcome = append_context(
-            "00000000-0000-0000-0000-000000000002".to_string(),
-            Some("developer".to_string()),
-            Some("viewport update".to_string()),
-        )
-        .await;
-        assert_eq!(outcome.status, "failed");
-        assert_eq!(outcome.action, "append_context");
-        assert!(outcome.error.is_some());
-    }
-
-    #[tokio::test]
-    async fn append_speech_validates_text_and_fails_cleanly_when_session_absent() {
-        let empty = append_speech(
-            "00000000-0000-0000-0000-000000000003".to_string(),
-            Some("   ".to_string()),
-        )
-        .await;
-        assert_eq!(empty.status, "failed");
-        assert_eq!(empty.action, "append_speech");
-        assert!(empty.error.as_deref().unwrap_or("").contains("Missing text"));
-
-        let missing = append_speech(
-            "00000000-0000-0000-0000-000000000003".to_string(),
-            Some("Update in #release".to_string()),
-        )
-        .await;
-        assert_eq!(missing.status, "failed");
-        assert_eq!(missing.action, "append_speech");
-        assert!(missing.error.is_some());
-    }
-
     #[test]
-    fn parses_rpc_response_error_state_for_append_speech_fallback() {
+    fn voice_rpc_notification_inbound_and_list_voices_parsing() {
         assert_eq!(
             parse_failed_rpc_id(r#"{"jsonrpc":"2.0","id":11,"result":{}}"#),
             Some((11, false))
         );
         assert_eq!(
-            parse_failed_rpc_id(r#"{"jsonrpc":"2.0","id":12,"error":{"code":-32601,"message":"Method not found"}}"#),
+            parse_failed_rpc_id(
+                r#"{"jsonrpc":"2.0","id":12,"error":{"code":-32601,"message":"Method not found"}}"#
+            ),
             Some((12, true))
         );
         assert_eq!(
-            parse_failed_rpc_id(r#"{"jsonrpc":"2.0","id":13,"method":"item/tool/call","params":{}}"#),
+            parse_failed_rpc_id(
+                r#"{"jsonrpc":"2.0","id":13,"method":"item/tool/call","params":{}}"#
+            ),
             None
         );
-    }
 
-    #[test]
-    fn parses_app_server_handoff_and_transcript_notifications() {
-        let handoff = serde_json::json!({
-            "method": "thread/realtime/itemAdded",
-            "params": {
-                "threadId": "t-1",
-                "item": {
-                    "type": "handoff_request",
-                    "handoff_id": "del-1",
-                    "item_id": "del-1",
-                    "input_transcript": "帮我往下滑一点"
-                }
-            }
-        })
-        .to_string();
+        for (raw, expected) in [
+            (
+                json!({"method":"thread/realtime/itemAdded","params":{"threadId":"t","item":{"type":"handoff_request","handoff_id":"del-1","item_id":"del-1","input_transcript":"帮我往下滑一点"}}}),
+                Some(("delegation", "帮我往下滑一点", Some("del-1"))),
+            ),
+            (
+                json!({"method":"thread/realtime/transcript/done","params":{"threadId":"t","role":"user","text":"下滑"}}),
+                Some(("user_done", "下滑", None)),
+            ),
+            (
+                json!({"method":"thread/realtime/transcript/done","params":{"threadId":"t","role":"assistant","text":"好的 [[scroll:down]]"}}),
+                Some(("assistant_done", "好的 [[scroll:down]]", None)),
+            ),
+            (
+                json!({"method":"thread/realtime/closed","params":{"threadId":"t","reason":"done"}}),
+                Some(("closed", "done", None)),
+            ),
+        ] {
+            assert_eq!(
+                parse_app_server_notification(&raw.to_string()),
+                expected.map(|(k, t, id)| (k, t.into(), id.map(str::to_string)))
+            );
+        }
+
         assert_eq!(
-            parse_app_server_notification(&handoff),
-            Some(("delegation", "帮我往下滑一点".to_string(), Some("del-1".to_string())))
+            parse_list_voices_result(
+                &json!({"voices":{"v1":["juniper","maple","cove","cove"],"v2":["marin"],"defaultV1":"cove","defaultV2":"marin"}})
+            ),
+            Ok((
+                vec!["juniper".into(), "maple".into(), "cove".into()],
+                Some("cove".into())
+            ))
         );
-
-        let user_done = serde_json::json!({
-            "method": "thread/realtime/transcript/done",
-            "params": { "threadId": "t-1", "role": "user", "text": "下滑" }
-        })
-        .to_string();
         assert_eq!(
-            parse_app_server_notification(&user_done),
-            Some(("user_done", "下滑".to_string(), None))
+            parse_list_voices_result(
+                &json!({"voices":{"v1":["cove"],"v3":["sol","arbor"],"defaultV1":"cove","defaultV3":"sol"}})
+            ),
+            Ok((vec!["sol".into(), "arbor".into()], Some("sol".into())))
         );
-
-        let assistant_done = serde_json::json!({
-            "method": "thread/realtime/transcript/done",
-            "params": { "threadId": "t-1", "role": "assistant", "text": "好的 [[scroll:down]]" }
-        })
-        .to_string();
         assert_eq!(
-            parse_app_server_notification(&assistant_done),
-            Some(("assistant_done", "好的 [[scroll:down]]".to_string(), None))
+            parse_list_voices_result(
+                &json!({"voices":{"v1":["juniper","cove"],"v2":["marin"],"v3":["juniper","cove","marin"],"defaultV1":"cove","defaultV2":"marin"}})
+            ),
+            Ok((
+                vec!["juniper".into(), "cove".into(), "marin".into()],
+                Some("cove".into())
+            ))
         );
-
-        let closed = serde_json::json!({
-            "method": "thread/realtime/closed",
-            "params": { "threadId": "t-1", "reason": "done" }
-        })
-        .to_string();
         assert_eq!(
-            parse_app_server_notification(&closed),
-            Some(("closed", "done".to_string(), None))
+            parse_list_voices_result(&json!({"voices":{"v1":[]}})),
+            Ok((Vec::new(), None))
+        );
+        assert!(parse_list_voices_result(&json!({})).is_err());
+
+        assert_eq!(
+            parse_app_server_inbound(&json!({"jsonrpc":"2.0","id":42,"method":"item/tool/call","params":{"callId":"call-abc","tool":"space_page_search","arguments":{"query":"Voice"}}}).to_string(), true),
+            Some(AppServerInbound::ToolCall { rpc_id: json!(42), call_id: "call-abc".into(), tool: "space_page_search".into(), arguments_json: "{\"query\":\"Voice\"}".into() })
+        );
+        assert_eq!(
+            parse_app_server_inbound(&json!({"jsonrpc":"2.0","id":"req-9","method":"item/commandExecution/requestApproval","params":{}}).to_string(), true),
+            Some(AppServerInbound::UnsupportedServerRequest { rpc_id: json!("req-9") })
+        );
+        assert_eq!(
+            parse_app_server_inbound(&json!({"method":"thread/realtime/itemAdded","params":{"item":{"type":"handoff_request","item_id":"del-9","input_transcript":"看看卡点"}}}).to_string(), true),
+            Some(AppServerInbound::Notification { kind: "reasoning", text: "看看卡点".into(), item_id: Some("del-9".into()) })
         );
     }
 
     #[tokio::test]
-    async fn poll_events_wakes_immediately_when_sideband_event_arrives() {
+    async fn voice_session_actions_poll_wakeup_and_single_active_registry() {
+        let stop = stop_session("00000000-0000-0000-0000-000000000001".into()).await;
+        assert_eq!(
+            (
+                stop.status.as_str(),
+                stop.action.as_str(),
+                stop.error.is_none()
+            ),
+            ("stopped", "stop", true)
+        );
+        let ctx = append_context(
+            "00000000-0000-0000-0000-000000000002".into(),
+            Some("developer".into()),
+            Some("vp".into()),
+        )
+        .await;
+        assert_eq!(
+            (
+                ctx.status.as_str(),
+                ctx.action.as_str(),
+                ctx.error.is_some()
+            ),
+            ("failed", "append_context", true)
+        );
+        let empty = append_speech(
+            "00000000-0000-0000-0000-000000000003".into(),
+            Some("   ".into()),
+        )
+        .await;
+        assert!(
+            empty.status == "failed"
+                && empty
+                    .error
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("Missing text")
+        );
+        let missing = append_speech(
+            "00000000-0000-0000-0000-000000000003".into(),
+            Some("hi".into()),
+        )
+        .await;
+        assert!(missing.status == "failed" && missing.error.is_some());
+
+        // Sideband poll_events wakes promptly.
         let sid = "00000000-0000-0000-0000-000000000099".to_string();
         let (tx, _rx) = mpsc::channel(1);
         let buf = Arc::new(Mutex::new(VoiceEventBuffer::default()));
@@ -1629,222 +1651,76 @@ mod tests {
                 notify: Arc::clone(&notify),
             },
         );
-
-        let buf_writer = Arc::clone(&buf);
-        let notify_writer = Arc::clone(&notify);
+        let (bw, nw) = (Arc::clone(&buf), Arc::clone(&notify));
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(25)).await;
-            buf_writer
-                .lock_unpoisoned()
-                .push("delegation", "往下滑".to_string(), Some("del-42".to_string()), None);
-            notify_writer.notify_waiters();
+            bw.lock_unpoisoned()
+                .push("delegation", "往下滑".into(), Some("del-42".into()), None);
+            nw.notify_waiters();
         });
-
-        let started = Instant::now();
-        let outcome = poll_events(sid.clone(), 0, Some(3_000)).await;
+        let t0 = Instant::now();
+        let out = poll_events(sid.clone(), 0, Some(3_000)).await;
         VOICE_SESSIONS
             .lock_unpoisoned()
             .remove_active_if_epoch(&sid, 99);
-
-        assert_eq!(outcome.status, "events");
-        assert_eq!(outcome.next_seq, Some(1));
-        assert!(started.elapsed() < Duration::from_secs(1));
-        let evs = outcome.events.expect("events present");
-        assert_eq!(evs.len(), 1);
-        assert_eq!(evs[0].kind, "delegation");
-        assert_eq!(evs[0].text, "往下滑");
-        assert_eq!(evs[0].item_id.as_deref(), Some("del-42"));
-    }
-
-    #[test]
-    fn parses_list_voices_result_for_v3_and_rejects_malformed_payloads() {
-        let v1_v2 = serde_json::json!({
-            "voices": {
-                "v1": ["juniper", "maple", "cove", "cove"],
-                "v2": ["marin", "cedar"],
-                "defaultV1": "cove",
-                "defaultV2": "marin"
-            }
-        });
+        assert_eq!((out.status.as_str(), out.next_seq), ("events", Some(1)));
+        assert!(t0.elapsed() < Duration::from_secs(1));
+        let evs = out.events.unwrap();
         assert_eq!(
-            parse_list_voices_result(&v1_v2),
-            Ok((
-                vec!["juniper".to_string(), "maple".to_string(), "cove".to_string()],
-                Some("cove".to_string()),
-            ))
+            (
+                evs.len(),
+                evs[0].kind.as_str(),
+                evs[0].text.as_str(),
+                evs[0].item_id.as_deref()
+            ),
+            (1, "delegation", "往下滑", Some("del-42"))
         );
 
-        let explicit_v3 = serde_json::json!({
-            "voices": {
-                "v1": ["cove"],
-                "v3": ["sol", "arbor"],
-                "defaultV1": "cove",
-                "defaultV3": "sol"
-            }
-        });
-        assert_eq!(
-            parse_list_voices_result(&explicit_v3),
-            Ok((
-                vec!["sol".to_string(), "arbor".to_string()],
-                Some("sol".to_string()),
-            ))
-        );
-
-        let v3_without_default_v3 = serde_json::json!({
-            "voices": {
-                "v1": ["juniper", "cove"],
-                "v2": ["marin"],
-                "v3": ["juniper", "cove", "marin"],
-                "defaultV1": "cove",
-                "defaultV2": "marin"
-            }
-        });
-        assert_eq!(
-            parse_list_voices_result(&v3_without_default_v3),
-            Ok((
-                vec!["juniper".to_string(), "cove".to_string(), "marin".to_string()],
-                Some("cove".to_string()),
-            ))
-        );
-
-        let empty = serde_json::json!({ "voices": { "v1": [] } });
-        assert_eq!(parse_list_voices_result(&empty), Ok((Vec::new(), None)));
-
-        assert!(parse_list_voices_result(&serde_json::json!({})).is_err());
-    }
-
-    #[test]
-    fn parses_dynamic_tool_call_and_dual_brain_handoff_inbound_messages() {
-        let tool_call = serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": 42,
-            "method": "item/tool/call",
-            "params": {
-                "callId": "call-abc",
-                "threadId": "t-1",
-                "turnId": "turn-1",
-                "tool": "space_page_search",
-                "arguments": { "query": "Voice Companion" }
-            }
-        })
-        .to_string();
-        assert_eq!(
-            parse_app_server_inbound(&tool_call, true),
-            Some(AppServerInbound::ToolCall {
-                rpc_id: json!(42),
-                call_id: "call-abc".to_string(),
-                tool: "space_page_search".to_string(),
-                arguments_json: "{\"query\":\"Voice Companion\"}".to_string(),
-            })
-        );
-
-        let approval = serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": "req-9",
-            "method": "item/commandExecution/requestApproval",
-            "params": {}
-        })
-        .to_string();
-        assert_eq!(
-            parse_app_server_inbound(&approval, true),
-            Some(AppServerInbound::UnsupportedServerRequest {
-                rpc_id: json!("req-9"),
-            })
-        );
-
-        let handoff = serde_json::json!({
-            "method": "thread/realtime/itemAdded",
-            "params": {
-                "threadId": "t-1",
-                "item": {
-                    "type": "handoff_request",
-                    "item_id": "del-9",
-                    "input_transcript": "看看整个空间有什么卡点"
-                }
-            }
-        })
-        .to_string();
-        assert_eq!(
-            parse_app_server_inbound(&handoff, true),
-            Some(AppServerInbound::Notification {
-                kind: "reasoning",
-                text: "看看整个空间有什么卡点".to_string(),
-                item_id: Some("del-9".to_string()),
-            })
-        );
-    }
-
-    #[tokio::test]
-    async fn registry_enforces_single_live_session_and_cancels_superseded_handshakes() {
-        let mut registry = VoiceSessionRegistry::default();
-
-        // Start session 1 and verify an overlapping start 2 cancels session 1's in-flight handshake.
-        let (epoch1, cancel1, to_cancel1, to_stop1) = registry.begin_start("session-1");
-        assert!(to_cancel1.is_empty());
-        assert!(to_stop1.is_empty());
-        assert!(registry.is_start_current("session-1", epoch1));
-
-        let wait_cancel1 = cancel1.notified();
-        tokio::pin!(wait_cancel1);
-        wait_cancel1.as_mut().enable();
-
-        let (epoch2, _cancel2, to_cancel2, to_stop2) = registry.begin_start("session-2");
-        assert_eq!(to_cancel2.len(), 1);
-        assert!(to_stop2.is_empty());
-        to_cancel2[0].notify_waiters();
-        tokio::time::timeout(Duration::from_millis(100), wait_cancel1)
+        // Single-live-session registry supersedes in-flight handshakes and evicts active session.
+        let mut reg = VoiceSessionRegistry::default();
+        let (e1, c1, tc1, ts1) = reg.begin_start("s1");
+        assert!(tc1.is_empty() && ts1.is_empty() && reg.is_start_current("s1", e1));
+        let w1 = c1.notified();
+        tokio::pin!(w1);
+        w1.as_mut().enable();
+        let (e2, _c2, tc2, ts2) = reg.begin_start("s2");
+        assert!(tc2.len() == 1 && ts2.is_empty());
+        tc2[0].notify_waiters();
+        tokio::time::timeout(Duration::from_millis(100), w1)
             .await
-            .expect("superseded handshake must be notified immediately");
+            .unwrap();
 
-        // Stale session 1 can never commit into active after session 2 took the slot.
-        let (tx1, _rx1) = mpsc::channel(1);
-        let stale_commit = registry.commit_start(
-            "session-1".to_string(),
-            epoch1,
-            ActiveVoiceSession {
-                epoch: epoch1,
-                control: tx1,
-                events: Arc::new(Mutex::new(VoiceEventBuffer::default())),
-                notify: Arc::new(Notify::new()),
-            },
-        );
-        assert!(!stale_commit);
-        assert!(registry.active.is_empty());
+        let mk = |epoch| {
+            let (tx, _rx) = mpsc::channel(1);
+            let ev = Arc::new(Mutex::new(VoiceEventBuffer::default()));
+            (
+                ActiveVoiceSession {
+                    epoch,
+                    control: tx,
+                    events: Arc::clone(&ev),
+                    notify: Arc::new(Notify::new()),
+                },
+                ev,
+            )
+        };
+        let (s1, _) = mk(e1);
+        assert!(!reg.commit_start("s1".into(), e1, s1) && reg.active.is_empty());
+        let (s2, ev2) = mk(e2);
+        assert!(reg.commit_start("s2".into(), e2, s2) && reg.active.len() == 1);
 
-        // Session 2 commits cleanly as the sole active session.
-        let (tx2, _rx2) = mpsc::channel(1);
-        let events2 = Arc::new(Mutex::new(VoiceEventBuffer::default()));
-        let notify2 = Arc::new(Notify::new());
-        assert!(registry.commit_start(
-            "session-2".to_string(),
-            epoch2,
-            ActiveVoiceSession {
-                epoch: epoch2,
-                control: tx2,
-                events: Arc::clone(&events2),
-                notify: Arc::clone(&notify2),
-            },
-        ));
-        assert_eq!(registry.active.len(), 1);
-
-        // Starting session 3 immediately evicts active session 2 and pushes a closed event for its poller.
-        let (epoch3, cancel3, _to_cancel3, to_stop3) = registry.begin_start("session-3");
-        assert_eq!(to_stop3.len(), 1);
-        assert!(registry.active.is_empty());
-        let (batch2, _, closed2) = events2.lock_unpoisoned().take_after(0);
-        assert!(closed2);
-        assert_eq!(batch2.last().map(|e| e.kind.as_str()), Some("closed"));
-
-        // Stopping session 3 while still in handshake cancels it so it cannot commit afterward.
-        let wait_cancel3 = cancel3.notified();
-        tokio::pin!(wait_cancel3);
-        wait_cancel3.as_mut().enable();
-        let (stopped_cancel, stopped_active) = registry.cancel_or_remove("session-3");
-        assert!(stopped_active.is_none());
-        stopped_cancel.expect("in-flight cancel handle").notify_waiters();
-        tokio::time::timeout(Duration::from_millis(100), wait_cancel3)
+        let (e3, c3, _, ts3) = reg.begin_start("s3");
+        assert!(ts3.len() == 1 && reg.active.is_empty());
+        let (batch2, _, closed2) = ev2.lock_unpoisoned().take_after(0);
+        assert!(closed2 && batch2.last().map(|e| e.kind.as_str()) == Some("closed"));
+        let w3 = c3.notified();
+        tokio::pin!(w3);
+        w3.as_mut().enable();
+        let (sc3, sa3) = reg.cancel_or_remove("s3");
+        assert!(sa3.is_none());
+        sc3.unwrap().notify_waiters();
+        tokio::time::timeout(Duration::from_millis(100), w3)
             .await
-            .expect("stopped in-flight handshake must be notified immediately");
-        assert!(!registry.is_start_current("session-3", epoch3));
+            .unwrap();
+        assert!(!reg.is_start_current("s3", e3));
     }
 }

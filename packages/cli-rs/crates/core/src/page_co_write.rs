@@ -684,54 +684,98 @@ impl PageCoWriteConnector {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::{Value, json};
+
     use super::*;
+    use crate::test_support::SplitMix64;
 
     fn session_frame(json: &str) -> Vec<u8> {
-        let mut out = vec![];
+        let mut out = Vec::new();
         write_var_uint(&mut out, PAGE_MESSAGE_CO_WRITE);
         write_var_uint(&mut out, json.len() as u64);
         out.extend_from_slice(json.as_bytes());
         out
     }
 
+    fn body(frame: &[u8]) -> Value {
+        let (kind, rest) = read_var_uint(frame).unwrap();
+        assert_eq!(kind, PAGE_MESSAGE_CO_WRITE);
+        let (len, rest) = read_var_uint(rest).unwrap();
+        assert_eq!(len as usize, rest.len());
+        serde_json::from_slice(rest).unwrap()
+    }
+
+    fn drain_all(outbox: &mut PageWriteOutbox, mut now: Instant) -> (Vec<Value>, Instant) {
+        let mut sent = Vec::new();
+        loop {
+            match outbox.next(now) {
+                PageWriteNext::Send(frame) => sent.push(body(&frame)),
+                PageWriteNext::Wait(at) => now = at,
+                PageWriteNext::Idle => return (sent, now),
+            }
+        }
+    }
+
     #[test]
-    fn reads_the_sessions_requests_and_nothing_else() {
+    fn request_decoding_frame_encoding_and_write_part_splitting() {
         let long = format!(
             r#"{{"type":"turn","turn":2,"text":"{}"}}"#,
             "页".repeat(100)
         );
-        assert_eq!(
-            decode_request(&session_frame(&long)),
-            Some(PageCoWriteRequest::Turn {
-                turn: 2,
-                text: "页".repeat(100),
-                output_session: None,
-                initial: false,
-            }),
-            "a body longer than one varint byte"
-        );
-        assert_eq!(
-            decode_request(&session_frame(r#"{"type":"interrupt","turn":2}"#)),
-            Some(PageCoWriteRequest::Interrupt { turn: 2 })
-        );
-        assert_eq!(
-            decode_request(&session_frame(
-                r#"{"type":"outcome","turn":3,"problems":["Your ⟦after⟧ quoted \"x\", which is not on the page."]}"#
-            )),
-            Some(PageCoWriteRequest::Outcome {
-                turn: 3,
-                problems: vec!["Your ⟦after⟧ quoted \"x\", which is not on the page.".into()]
-            })
-        );
-        assert_eq!(decode_request(&[0, 1, 2]), None, "a sync frame");
-        assert_eq!(decode_request(&session_frame(r#"{"type":"other"}"#)), None);
         let mut cut = session_frame(r#"{"type":"interrupt","turn":2}"#);
         cut.truncate(cut.len() - 3);
-        assert_eq!(decode_request(&cut), None, "a cut frame");
-    }
+        for (raw, expected) in [
+            (
+                session_frame(&long),
+                Some(PageCoWriteRequest::Turn {
+                    turn: 2,
+                    text: "页".repeat(100),
+                    output_session: None,
+                    initial: false,
+                }),
+            ),
+            (
+                session_frame(r#"{"type":"interrupt","turn":2}"#),
+                Some(PageCoWriteRequest::Interrupt { turn: 2 }),
+            ),
+            (
+                session_frame(r#"{"type":"outcome","turn":3,"problems":["bad \"x\""]}"#),
+                Some(PageCoWriteRequest::Outcome {
+                    turn: 3,
+                    problems: vec!["bad \"x\"".into()],
+                }),
+            ),
+            (
+                session_frame(r#"{"type":"limited","turn":4,"at":25,"retryAfterMs":250}"#),
+                Some(PageCoWriteRequest::Limited {
+                    turn: 4,
+                    at: 25,
+                    retry_after_ms: 250,
+                }),
+            ),
+            (vec![0, 1, 2], None),
+            (session_frame(r#"{"type":"other"}"#), None),
+            (cut, None),
+        ] {
+            assert_eq!(decode_request(&raw), expected);
+        }
 
-    #[test]
-    fn splits_a_text_into_what_it_says_and_what_it_writes_into_pages() {
+        for (frame, expected) in [
+            (
+                delta_frame(7, "⟦after \"x\"⟧\nhi"),
+                json!({"type":"delta","turn":7,"text":"⟦after \"x\"⟧\nhi"}),
+            ),
+            (started_frame(7), json!({"type":"started","turn":7})),
+            (done_frame(7, true), json!({"type":"failed","turn":7})),
+            (write_frame(8, false), json!({"type":"write","turn":8})),
+            (
+                write_frame(9, true),
+                json!({"type":"write","turn":9,"atOnce":true}),
+            ),
+        ] {
+            assert_eq!(body(&frame), expected);
+        }
+
         let page = "3f2a9c1e-5b7d-4e8f-9a0b-1c2d3e4f5a6b";
         assert_eq!(
             page_write_parts(&format!(
@@ -751,15 +795,13 @@ mod tests {
             vec![PageWritePart::Write {
                 page: page.into(),
                 body: " to the end".into()
-            }],
-            "an unclosed write runs to the text's end"
+            }]
         );
         assert_eq!(
             page_write_parts("Use ⟦write page:<id>⟧ … ⟦/write⟧ in a reply."),
             vec![PageWritePart::Text(
                 "Use ⟦write page:<id>⟧ … ⟦/write⟧ in a reply.".into()
-            )],
-            "a marker naming no page is text"
+            )]
         );
         assert_eq!(
             page_write_target(" 3F2A9C1E-5B7D-4E8F-9A0B-1C2D3E4F5A6B "),
@@ -769,169 +811,62 @@ mod tests {
     }
 
     #[test]
-    fn answers_in_the_sessions_framing() {
-        let frame = delta_frame(7, "⟦after \"x\"⟧\nhi");
-        let (kind, rest) = read_var_uint(&frame).unwrap();
-        assert_eq!(kind, PAGE_MESSAGE_CO_WRITE);
-        let (length, rest) = read_var_uint(rest).unwrap();
-        assert_eq!(length as usize, rest.len());
-        let body: serde_json::Value = serde_json::from_slice(rest).unwrap();
-        assert_eq!(
-            body,
-            serde_json::json!({ "type": "delta", "turn": 7, "text": "⟦after \"x\"⟧\nhi" })
-        );
-        let started: serde_json::Value =
-            serde_json::from_slice(&started_frame(7)[2..]).unwrap();
-        assert_eq!(started, serde_json::json!({ "type": "started", "turn": 7 }));
-        let done: serde_json::Value = serde_json::from_slice(&done_frame(7, true)[2..]).unwrap();
-        assert_eq!(done, serde_json::json!({ "type": "failed", "turn": 7 }));
-        let write: serde_json::Value = serde_json::from_slice(&write_frame(8, false)[2..]).unwrap();
-        assert_eq!(write, serde_json::json!({ "type": "write", "turn": 8 }));
-        let at_once: serde_json::Value =
-            serde_json::from_slice(&write_frame(9, true)[2..]).unwrap();
-        assert_eq!(
-            at_once,
-            serde_json::json!({ "type": "write", "turn": 9, "atOnce": true })
-        );
-    }
-
-    fn body(frame: &[u8]) -> serde_json::Value {
-        let (_, rest) = read_var_uint(frame).unwrap();
-        let (_, rest) = read_var_uint(rest).unwrap();
-        serde_json::from_slice(rest).unwrap()
-    }
-
-    /// Sends everything the outbox lets go at `now`, and when it may go on.
-    fn drain(
-        outbox: &mut PageWriteOutbox,
-        now: Instant,
-    ) -> (Vec<serde_json::Value>, PageWriteNext) {
-        let mut sent = vec![];
-        loop {
-            match outbox.next(now) {
-                PageWriteNext::Send(frame) => sent.push(body(&frame)),
-                other => return (sent, other),
-            }
-        }
-    }
-
-    #[test]
-    fn reads_a_refused_write() {
-        assert_eq!(
-            decode_request(&session_frame(
-                r#"{"type":"limited","turn":4,"at":25,"retryAfterMs":250}"#
-            )),
-            Some(PageCoWriteRequest::Limited {
-                turn: 4,
-                at: 25,
-                retry_after_ms: 250
-            })
-        );
-    }
-
-    #[test]
-    fn sends_a_turns_words_ten_at_a_time_at_the_sessions_rate() {
+    fn outbox_pacing_rate_limit_retry_stop_and_images() {
         let start = Instant::now();
         let mut outbox = PageWriteOutbox::default();
         outbox.frame(write_frame(1, false));
         outbox.text(1, "⟦after \"x\"⟧\n");
         outbox.text(1, "会议马上开始，请大家准备好材料。");
         outbox.done(1, false);
-        let (sent, next) = drain(&mut outbox, start);
-        assert_eq!(sent[0], serde_json::json!({ "type": "write", "turn": 1 }));
+        let PageWriteNext::Send(f1) = outbox.next(start) else {
+            panic!()
+        };
+        let PageWriteNext::Send(f2) = outbox.next(start) else {
+            panic!()
+        };
+        assert_eq!(body(&f1), json!({"type":"write","turn":1}));
         assert_eq!(
-            sent[1],
-            serde_json::json!({ "type": "delta", "turn": 1, "text": "⟦after \"x\"", "paced": { "at": 0 } })
+            body(&f2),
+            json!({"type":"delta","turn":1,"text":"⟦after \"x\"","paced":{"at":0}})
         );
-        assert_eq!(sent.len(), 2, "one chunk at a time");
         assert_eq!(
-            next,
+            outbox.next(start),
             PageWriteNext::Wait(start + Duration::from_millis(500))
         );
-        let mut now = start;
-        let mut words = String::new();
-        let mut ends = vec![];
-        loop {
-            match outbox.next(now) {
-                PageWriteNext::Send(frame) => {
-                    let frame = body(&frame);
-                    if frame["type"] == "delta" {
-                        assert!(
-                            frame["text"].as_str().unwrap().chars().count()
-                                <= PAGE_WRITE_CHUNK_CHARS
-                        );
-                        words.push_str(frame["text"].as_str().unwrap());
-                    } else {
-                        ends.push(frame);
-                    }
-                }
-                PageWriteNext::Wait(at) => now = at,
-                PageWriteNext::Idle => break,
-            }
-        }
+        let (rest, end) = drain_all(&mut outbox, start);
+        let words: String = rest
+            .iter()
+            .filter(|f| f["type"] == "delta")
+            .map(|f| f["text"].as_str().unwrap())
+            .collect();
         assert_eq!(words, "⟧\n会议马上开始，请大家准备好材料。");
         assert_eq!(
-            ends,
-            [serde_json::json!({ "type": "done", "turn": 1, "paced": { "at": 28 } })]
+            rest.last().unwrap(),
+            &json!({"type":"done","turn":1,"paced":{"at":28}})
         );
-        assert_eq!(
-            now,
-            start + Duration::from_millis(1_000),
-            "28 characters in three chunks, half a second apart"
-        );
-    }
+        assert_eq!(end, start + Duration::from_millis(1_000));
 
-    #[test]
-    fn a_refused_write_goes_again_from_where_the_session_says_and_its_end_after_it() {
-        let start = Instant::now();
         let mut outbox = PageWriteOutbox::default();
         outbox.text(3, "One two three four five six");
         outbox.done(3, false);
-        let mut now = start;
-        let mut sent = vec![];
-        while sent.len() < 4 {
-            match outbox.next(now) {
-                PageWriteNext::Send(frame) => sent.push(body(&frame)),
-                PageWriteNext::Wait(at) => now = at,
-                PageWriteNext::Idle => break,
-            }
-        }
+        let (sent, now) = drain_all(&mut outbox, start);
         assert_eq!(sent.last().unwrap()["type"], "done");
         assert!(outbox.is_empty());
-        // The session took only the first chunk.
         outbox.limited(3, 10, Duration::from_millis(800), now);
         assert_eq!(
             outbox.next(now),
             PageWriteNext::Wait(now + Duration::from_millis(800))
         );
-        let (again, _) = drain(&mut outbox, now + Duration::from_millis(800));
+        let (again, _) = drain_all(&mut outbox, now + Duration::from_millis(800));
         assert_eq!(
             again,
             [
-                serde_json::json!({ "type": "delta", "turn": 3, "text": "ree four f", "paced": { "at": 10 } })
+                json!({"type":"delta","turn":3,"text":"ree four f","paced":{"at":10}}),
+                json!({"type":"delta","turn":3,"text":"ive six","paced":{"at":20}}),
+                json!({"type":"done","turn":3,"paced":{"at":27}}),
             ]
         );
-        let mut rest = vec![];
-        let mut at = now + Duration::from_millis(800);
-        loop {
-            match outbox.next(at) {
-                PageWriteNext::Send(frame) => rest.push(body(&frame)),
-                PageWriteNext::Wait(next) => at = next,
-                PageWriteNext::Idle => break,
-            }
-        }
-        assert_eq!(
-            rest,
-            [
-                serde_json::json!({ "type": "delta", "turn": 3, "text": "ive six", "paced": { "at": 20 } }),
-                serde_json::json!({ "type": "done", "turn": 3, "paced": { "at": 27 } }),
-            ]
-        );
-    }
 
-    #[test]
-    fn a_stopped_turn_sends_no_more_of_its_words_and_an_image_goes_whole() {
-        let start = Instant::now();
         let mut outbox = PageWriteOutbox::default();
         outbox.text(1, "Words the session stopped.");
         let _ = outbox.next(start);
@@ -939,17 +874,8 @@ mod tests {
         outbox.text(1, " More.");
         assert!(outbox.is_empty());
         outbox.text(2, "See ![a chart](https://example.com/chart(1).png) here");
-        let mut chunks = vec![];
-        let mut now = start;
-        loop {
-            match outbox.next(now) {
-                PageWriteNext::Send(frame) => {
-                    chunks.push(body(&frame)["text"].as_str().unwrap().to_string())
-                }
-                PageWriteNext::Wait(at) => now = at,
-                PageWriteNext::Idle => break,
-            }
-        }
+        let (sent, _) = drain_all(&mut outbox, start);
+        let chunks: Vec<_> = sent.iter().map(|f| f["text"].as_str().unwrap()).collect();
         assert_eq!(
             chunks,
             [
@@ -958,5 +884,27 @@ mod tests {
                 " here"
             ]
         );
+
+        let mut rng = SplitMix64::new(0xC0_417E_0001);
+        let alphabet = ['a', ' ', '页', '中', '\n', 'x', '!'];
+        for turn in 1..=10 {
+            let text: String = (0..1 + rng.range(45))
+                .map(|_| alphabet[rng.range(alphabet.len())])
+                .collect();
+            let mut ob = PageWriteOutbox::default();
+            ob.text(turn, &text);
+            ob.done(turn, false);
+            let (frames, _) = drain_all(&mut ob, start);
+            let mut rebuilt = String::new();
+            for f in &frames {
+                if f["type"] == "delta" {
+                    let s = f["text"].as_str().unwrap();
+                    assert!(s.chars().count() <= PAGE_WRITE_CHUNK_CHARS);
+                    rebuilt.push_str(s);
+                }
+            }
+            assert_eq!(rebuilt, text);
+            assert_eq!(frames.last().unwrap()["paced"]["at"], text.chars().count());
+        }
     }
 }

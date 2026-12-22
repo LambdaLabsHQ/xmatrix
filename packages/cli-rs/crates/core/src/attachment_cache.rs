@@ -172,48 +172,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn signed_attachment_urls_share_a_cache_stem() {
+    fn cache_stems_identity_sizes_and_refusal_ttl() {
         assert_eq!(
             cache_stem_for_url(
-                "https://xmatrix.sh/api/xmatrix/channels/ch-1/attachments/att-1?token=one",
+                "https://xmatrix.sh/api/xmatrix/channels/ch-1/attachments/att-1?token=one"
             ),
             cache_stem_for_url(
-                "https://xmatrix.sh/api/xmatrix/channels/ch-1/attachments/att-1?token=two",
+                "https://xmatrix.sh/api/xmatrix/channels/ch-1/attachments/att-1?token=two"
             ),
         );
-    }
+        let first = cache_stem_for_identity("ch", "msg", "att", 12);
+        let second = cache_stem_for_identity("ch", "msg", "att", 13);
+        assert!(first != second && first.len() == 64);
 
-    #[test]
-    fn a_refused_attachment_is_not_asked_again_until_its_ttl_passes() {
-        let dir = std::env::temp_dir().join(format!(
-            "xmatrix-refused-attachment-{}-{}",
-            std::process::id(),
-            unix_now_secs()
-        ));
-        let stem = cache_stem_for_identity("ch", "msg", "att", 12);
-        assert!(!attachment_refused_within(&dir, &stem, 1_000));
-        remember_refused_attachment_at(&dir, &stem, 1_000).expect("marker is written");
-        assert!(attachment_refused_within(&dir, &stem, 1_000));
+        let dir = xmatrix_test_support::TempDir::new("refused-att");
+        assert!(!attachment_refused_within(&dir, &first, 1_000));
+        remember_refused_attachment_at(&dir, &first, 1_000).unwrap();
+        assert!(attachment_refused_within(&dir, &first, 1_000));
         assert!(attachment_refused_within(
             &dir,
-            &stem,
+            &first,
             1_000 + REFUSED_ATTACHMENT_TTL_SECS - 1
         ));
         assert!(!attachment_refused_within(
             &dir,
-            &stem,
+            &first,
             1_000 + REFUSED_ATTACHMENT_TTL_SECS
         ));
-        let other = cache_stem_for_identity("ch", "msg", "other", 12);
-        assert!(!attachment_refused_within(&dir, &other, 1_000));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn identity_keys_include_size_so_a_reversion_misses() {
-        let first = cache_stem_for_identity("ch", "msg", "att", 12);
-        let second = cache_stem_for_identity("ch", "msg", "att", 13);
-        assert_ne!(first, second);
-        assert_eq!(first.len(), 64);
+        assert!(!attachment_refused_within(
+            &dir,
+            &cache_stem_for_identity("ch", "msg", "other", 12),
+            1_000
+        ));
     }
 }

@@ -363,315 +363,245 @@ async fn request_repository_token_from(
 
 #[cfg(test)]
 mod tests {
-    use xmatrix_test_support::http as http_fixture;
-
     use super::*;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use crate::test_support::{http_json, spawn_http_replies};
+    use xmatrix_test_support::{TempDir, git};
+
+    fn git_out(cwd: &std::path::Path, args: &[&str]) -> String {
+        let out = git::command()
+            .current_dir(cwd)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@example.com")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@example.com")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
 
     #[test]
-    fn a_checkout_is_judged_by_whether_it_holds_the_retired_root() {
-        let dir = std::env::temp_dir().join(format!("xm-retired-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let git = |args: &[&str]| {
-            let out = std::process::Command::new("git")
-                .args(args)
-                .current_dir(&dir)
-                .env("GIT_AUTHOR_NAME", "t")
-                .env("GIT_AUTHOR_EMAIL", "t@example.com")
-                .env("GIT_COMMITTER_NAME", "t")
-                .env("GIT_COMMITTER_EMAIL", "t@example.com")
-                .output()
-                .unwrap();
-            assert!(out.status.success());
-            String::from_utf8(out.stdout).unwrap().trim().to_string()
-        };
-        git(&["init", "-q"]);
-        git(&["commit", "-q", "--allow-empty", "-m", "old root"]);
-        let old_root = git(&["rev-parse", "HEAD"]);
+    fn retired_commit_check_matches_local_commits_without_lazy_fetching_promisor() {
+        let dir = TempDir::new("xm-retired");
+        git_out(&dir, &["init", "-q"]);
+        git_out(&dir, &["commit", "-q", "--allow-empty", "-m", "old root"]);
+        let old_root = git_out(&dir, &["rev-parse", "HEAD"]);
         assert!(holds_commit(&old_root, &dir));
-        // A fresh clone of the published repository has none of the old commits.
         assert!(!holds_commit(
             "858e515ebaf0b4acc64a08b8364c7e69dd0d6e8b",
             &dir
         ));
         assert!(!holds_retired_history("LambdaLabsHQ/xmatrix", &dir));
         assert!(!holds_retired_history("other/repo", &dir));
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
 
-    #[test]
-    fn partial_clone_does_not_lazy_fetch_missing_commit_during_retired_check() {
-        let root = std::env::temp_dir().join(format!("xm-retired-promisor-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let remote = root.join("remote.git");
-        let seed = root.join("seed");
-        let clone = root.join("clone");
+        let root = TempDir::new("xm-retired-promisor");
+        let (remote, seed, clone) = (
+            root.join("remote.git"),
+            root.join("seed"),
+            root.join("clone"),
+        );
         std::fs::create_dir_all(&seed).unwrap();
-        let git = |cwd: &std::path::Path, args: &[&str]| {
-            let out = std::process::Command::new("git")
-                .args(args)
-                .current_dir(cwd)
-                .env("GIT_AUTHOR_NAME", "t")
-                .env("GIT_AUTHOR_EMAIL", "t@example.com")
-                .env("GIT_COMMITTER_NAME", "t")
-                .env("GIT_COMMITTER_EMAIL", "t@example.com")
-                .output()
-                .unwrap();
-            assert!(
-                out.status.success(),
-                "git {:?} failed: {}",
-                args,
-                String::from_utf8_lossy(&out.stderr)
-            );
-            String::from_utf8(out.stdout).unwrap().trim().to_string()
-        };
-        git(&root, &["init", "-q", "--bare", remote.to_str().unwrap()]);
-        git(&remote, &["config", "uploadpack.allowFilter", "true"]);
-        git(
+        git_out(&root, &["init", "-q", "--bare", remote.to_str().unwrap()]);
+        git_out(&remote, &["config", "uploadpack.allowFilter", "true"]);
+        git_out(
             &remote,
             &["config", "uploadpack.allowAnySHA1InWant", "true"],
         );
-        // Seed an unrelated retired branch on the remote and a separate public main branch.
-        git(&seed, &["init", "-q", "-b", "retired"]);
-        git(&seed, &["commit", "-q", "--allow-empty", "-m", "retired root"]);
-        let retired_commit = git(&seed, &["rev-parse", "HEAD"]);
-        git(&seed, &["remote", "add", "origin", remote.to_str().unwrap()]);
-        git(&seed, &["push", "-q", "origin", "retired"]);
-        git(&seed, &["checkout", "-q", "--orphan", "main"]);
-        git(&seed, &["commit", "-q", "--allow-empty", "-m", "public root"]);
-        git(&seed, &["push", "-q", "origin", "main"]);
-        git(&remote, &["symbolic-ref", "HEAD", "refs/heads/main"]);
-
-        // Single-branch partial clone of `main` does not hold `retired_commit`,
-        // even though the promisor remote can serve it on lazy fetch.
-        // `--no-local` forces upload-pack so Git actually applies `--filter=blob:none`
-        // instead of hardlinking all bare-remote objects into the clone.
-        git(
-            &root,
-            &[
-                "clone",
-                "-q",
-                "--no-local",
-                "--single-branch",
-                "--branch",
-                "main",
-                "--filter=blob:none",
-                remote.to_str().unwrap(),
-                clone.to_str().unwrap(),
-            ],
+        git_out(&seed, &["init", "-q", "-b", "retired"]);
+        git_out(
+            &seed,
+            &["commit", "-q", "--allow-empty", "-m", "retired root"],
         );
-        assert!(
-            !holds_commit(&retired_commit, &clone),
-            "retired check must not lazy-fetch a missing commit from promisor remote"
+        let retired = git_out(&seed, &["rev-parse", "HEAD"]);
+        git_out(
+            &seed,
+            &["remote", "add", "origin", remote.to_str().unwrap()],
         );
-        std::fs::remove_dir_all(&root).unwrap();
-    }
-
-    fn input(lines: &[&str]) -> BTreeMap<String, String> {
-        parse_credential_input(&format!("{}\n", lines.join("\n")))
+        git_out(&seed, &["push", "-q", "origin", "retired"]);
+        git_out(&seed, &["checkout", "-q", "--orphan", "main"]);
+        git_out(
+            &seed,
+            &["commit", "-q", "--allow-empty", "-m", "public root"],
+        );
+        git_out(&seed, &["push", "-q", "origin", "main"]);
+        git_out(&remote, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+        let clone_args = [
+            "clone",
+            "-q",
+            "--no-local",
+            "--single-branch",
+            "--branch",
+            "main",
+            "--filter=blob:none",
+            remote.to_str().unwrap(),
+            clone.to_str().unwrap(),
+        ];
+        git_out(&root, &clone_args);
+        assert!(!holds_commit(&retired, &clone));
     }
 
     #[test]
-    fn parses_the_block_git_writes_and_stops_at_the_blank_line() {
-        let values = parse_credential_input(
+    fn credential_input_decision_output_and_operations() {
+        let parsed = parse_credential_input(
             "protocol=https\nhost=github.com\npath=LambdaLabsHQ/xmatrix.git\n\nignored=yes\n",
         );
-        assert_eq!(values.get("protocol").map(String::as_str), Some("https"));
-        assert_eq!(values.get("host").map(String::as_str), Some("github.com"));
-        assert_eq!(values.get("ignored"), None);
-    }
+        assert_eq!(parsed.get("protocol").map(String::as_str), Some("https"));
+        assert_eq!(parsed.get("host").map(String::as_str), Some("github.com"));
+        assert_eq!(parsed.get("ignored"), None);
 
-    #[test]
-    fn answers_for_the_exact_repository_git_named() {
-        let decision = decide_credential(&input(&[
-            "protocol=https",
-            "host=github.com",
-            "path=LambdaLabsHQ/xmatrix.git",
-        ]));
-        let request = decision.expect("github https requests are answerable");
-        assert_eq!(request.repository(), "LambdaLabsHQ/xmatrix");
-    }
-
-    #[test]
-    fn a_path_without_the_git_suffix_is_the_same_repository() {
-        let decision = decide_credential(&input(&[
-            "protocol=https",
-            "host=github.com",
-            "path=LambdaLabsHQ/xmatrix",
-        ]));
-        assert_eq!(
-            decision.expect("path without suffix").repository(),
-            "LambdaLabsHQ/xmatrix"
-        );
-    }
-
-    #[test]
-    fn declines_when_git_did_not_send_the_repository_path() {
-        // This is the credential.useHttpPath=false case. Answering would mean
-        // asking for a token wider than the push being performed.
-        let decision = decide_credential(&input(&["protocol=https", "host=github.com"]));
-        assert_eq!(decision, Err(CredentialDeclined::MissingRepositoryPath));
-    }
-
-    #[test]
-    fn declines_paths_that_are_not_a_repository_root() {
-        for path in ["LambdaLabsHQ", "LambdaLabsHQ/xmatrix/extra", "/", ""] {
-            let decision = decide_credential(&input(&[
-                "protocol=https",
-                "host=github.com",
-                &format!("path={path}"),
-            ]));
-            assert_eq!(
-                decision,
+        let decide = |proto: &str, host: &str, path: Option<&str>| {
+            let mut raw = format!("protocol={proto}\nhost={host}\n");
+            if let Some(p) = path {
+                raw.push_str(&format!("path={p}\n"));
+            }
+            decide_credential(&parse_credential_input(&raw)).map(|r| r.repository().to_string())
+        };
+        let cases: &[(
+            &str,
+            &str,
+            Option<&str>,
+            std::result::Result<&str, CredentialDeclined>,
+        )] = &[
+            (
+                "https",
+                "github.com",
+                Some("LambdaLabsHQ/xmatrix.git"),
+                Ok("LambdaLabsHQ/xmatrix"),
+            ),
+            (
+                "https",
+                "github.com",
+                Some("LambdaLabsHQ/xmatrix"),
+                Ok("LambdaLabsHQ/xmatrix"),
+            ),
+            (
+                "https",
+                "github.com:443",
+                Some("LambdaLabsHQ/xmatrix.git"),
+                Ok("LambdaLabsHQ/xmatrix"),
+            ),
+            (
+                "https",
+                "github.com",
+                None,
                 Err(CredentialDeclined::MissingRepositoryPath),
-                "path {path:?} must not resolve to a repository"
-            );
-        }
-    }
-
-    #[test]
-    fn declines_hosts_that_are_not_github() {
-        for host in ["gitlab.com", "github.com.evil.test", "ghe.internal"] {
-            let decision = decide_credential(&input(&[
-                "protocol=https",
-                &format!("host={host}"),
-                "path=LambdaLabsHQ/xmatrix.git",
-            ]));
-            assert_eq!(
-                decision,
+            ),
+            (
+                "https",
+                "github.com",
+                Some("LambdaLabsHQ"),
+                Err(CredentialDeclined::MissingRepositoryPath),
+            ),
+            (
+                "https",
+                "github.com",
+                Some("LambdaLabsHQ/xmatrix/extra"),
+                Err(CredentialDeclined::MissingRepositoryPath),
+            ),
+            (
+                "https",
+                "github.com",
+                Some("/"),
+                Err(CredentialDeclined::MissingRepositoryPath),
+            ),
+            (
+                "https",
+                "github.com",
+                Some(""),
+                Err(CredentialDeclined::MissingRepositoryPath),
+            ),
+            (
+                "https",
+                "gitlab.com",
+                Some("LambdaLabsHQ/xmatrix.git"),
                 Err(CredentialDeclined::NotGitHub),
-                "host {host:?} must not be answered for"
-            );
+            ),
+            (
+                "https",
+                "github.com.evil.test",
+                Some("LambdaLabsHQ/xmatrix.git"),
+                Err(CredentialDeclined::NotGitHub),
+            ),
+            (
+                "https",
+                "ghe.internal",
+                Some("LambdaLabsHQ/xmatrix.git"),
+                Err(CredentialDeclined::NotGitHub),
+            ),
+            (
+                "http",
+                "github.com",
+                Some("LambdaLabsHQ/xmatrix.git"),
+                Err(CredentialDeclined::NotGitHub),
+            ),
+        ];
+        for (proto, host, path, expected) in cases {
+            assert_eq!(decide(proto, host, *path), expected.map(str::to_string));
         }
-    }
 
-    #[test]
-    fn declines_plain_http_even_on_github() {
-        let decision = decide_credential(&input(&[
-            "protocol=http",
-            "host=github.com",
-            "path=LambdaLabsHQ/xmatrix.git",
-        ]));
-        assert_eq!(decision, Err(CredentialDeclined::NotGitHub));
-    }
-
-    #[test]
-    fn a_host_with_a_port_is_still_github() {
-        let decision = decide_credential(&input(&[
-            "protocol=https",
-            "host=github.com:443",
-            "path=LambdaLabsHQ/xmatrix.git",
-        ]));
-        assert!(decision.is_ok());
-    }
-
-    #[test]
-    fn output_uses_the_username_github_expects_for_installation_tokens() {
         assert_eq!(
             format_credential_output("ghs_example"),
             "username=x-access-token\npassword=ghs_example\n"
         );
+        for (op, expected) in [
+            ("get", CredentialOperation::Get),
+            ("store", CredentialOperation::Store),
+            ("erase", CredentialOperation::Erase),
+        ] {
+            assert_eq!(parse_credential_operation(op).unwrap(), expected);
+        }
+        assert!(parse_credential_operation("approve").is_err());
     }
 
     #[tokio::test]
-    async fn the_broker_request_carries_the_capability_and_only_the_repository() {
-        let (address, server) = http_fixture::spawn_single_request_server(|mut stream, request| async move {
-            let body = r#"{"token":"ghs_from_daemon"}"#;
-            stream
-                .write_all(
-                    format!(
-                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                        body.len()
-                    )
-                    .as_bytes(),
-                )
-                .await
-                .unwrap();
-            request
-        }).await;
-
+    async fn broker_token_requests_and_scoped_grants() {
+        let (addr, _, server) =
+            spawn_http_replies(vec![http_json("200 OK", r#"{"token":"ghs_from_daemon"}"#)]).await;
         let token = request_repository_token_from(
-            &format!("http://{address}"),
+            &format!("http://{addr}"),
             "grant-test",
             "LambdaLabsHQ/xmatrix",
         )
         .await
         .unwrap();
         assert_eq!(token.as_deref(), Some("ghs_from_daemon"));
-
-        let request = server.await.unwrap();
-        assert!(request.starts_with("POST /git/credential HTTP/1.1"));
+        let req = &server.await.unwrap()[0];
+        assert!(req.starts_with("POST /git/credential HTTP/1.1"));
         assert!(
-            request
-                .to_ascii_lowercase()
+            req.to_ascii_lowercase()
                 .contains("x-xmatrix-git-credential-capability: grant-test")
         );
-        assert!(request.contains(r#"{"repository":"LambdaLabsHQ/xmatrix"}"#));
-        // The Space belongs to the grant the daemon holds. If the caller could
-        // name one, a run could reach a Space it has nothing to do with.
+        assert!(req.contains(r#"{"repository":"LambdaLabsHQ/xmatrix"}"#));
+        assert!(!req.contains("spaceId") && !req.contains("channelId"));
+
+        let (addr, _, server) = spawn_http_replies(vec![http_json(
+            "403 Forbidden",
+            r#"{"error":"repository not granted"}"#,
+        )])
+        .await;
+        assert_eq!(
+            request_repository_token_from(
+                &format!("http://{addr}"),
+                "grant-test",
+                "OtherOrg/secrets"
+            )
+            .await
+            .unwrap(),
+            None
+        );
+        server.await.unwrap();
+
         assert!(
-            !request.contains("spaceId") && !request.contains("channelId"),
-            "the request must carry nothing that selects a Space: {request}"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_daemon_that_refuses_produces_no_credential_rather_than_an_error() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let mut request = vec![0_u8; 4096];
-            let _ = stream.read(&mut request).await.unwrap();
-            let body = r#"{"error":"repository not granted"}"#;
-            stream
-                .write_all(
-                    format!(
-                        "HTTP/1.1 403 Forbidden\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                        body.len()
-                    )
-                    .as_bytes(),
-                )
+            request_repository_token_from("http://127.0.0.1:1", "not a token", "a/b")
                 .await
-                .unwrap();
-        });
-
-        let token = request_repository_token_from(
-            &format!("http://{address}"),
-            "grant-test",
-            "OtherOrg/secrets",
-        )
-        .await
-        .unwrap();
-        assert_eq!(token, None, "Git must fall back, not fail outright");
-    }
-
-    #[tokio::test]
-    async fn a_capability_that_is_not_an_opaque_token_is_rejected_outright() {
-        let result =
-            request_repository_token_from("http://127.0.0.1:1", "not a token", "a/b").await;
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn only_the_three_git_operations_are_accepted() {
-        assert_eq!(
-            parse_credential_operation("get").unwrap(),
-            CredentialOperation::Get
+                .is_err()
         );
-        assert_eq!(
-            parse_credential_operation("store").unwrap(),
-            CredentialOperation::Store
-        );
-        assert_eq!(
-            parse_credential_operation("erase").unwrap(),
-            CredentialOperation::Erase
-        );
-        assert!(parse_credential_operation("approve").is_err());
-    }
 
-    #[tokio::test]
-    async fn a_scoped_grant_is_visible_only_inside_that_task() {
         let before = scoped_or_env_capability();
         let inside = with_scoped_capability(Some("cap-spawn".into()), async {
             scoped_or_env_capability()

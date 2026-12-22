@@ -348,102 +348,75 @@ fn homebrew_node_opt_bins(opt_root: &Path) -> Vec<PathBuf> {
 mod tests {
     use super::*;
 
-    fn mk_dir(path: &Path) {
-        std::fs::create_dir_all(path).unwrap();
+    fn with_sandbox(label: &str, run: impl FnOnce(&Path)) {
+        let root = std::env::temp_dir().join(format!("xmatrix-{label}-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        run(&root);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     fn discover_in_sandbox(home: &Path) -> Vec<PathBuf> {
-        let mut seen = HashSet::new();
-        let mut paths = Vec::new();
-        collect_unix_toolchain_paths(home, &|_| None, &[], &[], &mut |candidate| {
-            if candidate.is_dir() {
-                let key = candidate.to_string_lossy().to_string();
-                if !key.is_empty() && seen.insert(key) {
-                    paths.push(candidate);
-                }
+        let (mut seen, mut paths) = (HashSet::new(), Vec::new());
+        collect_unix_toolchain_paths(home, &|_| None, &[], &[], &mut |c| {
+            if c.is_dir() && seen.insert(c.to_string_lossy().into_owned()) {
+                paths.push(c);
             }
         });
         paths
     }
 
     #[test]
-    fn discovers_nvm_default_alias_chain_before_newer_versions() {
-        let root = std::env::temp_dir().join(format!(
-            "xmatrix-nvm-test-{}",
-            uuid::Uuid::new_v4()
-        ));
-        let nvm = root.join(".nvm");
-        mk_dir(&nvm.join("versions/node/v20.18.1/bin"));
-        mk_dir(&nvm.join("versions/node/v22.14.0/bin"));
-        mk_dir(&nvm.join("alias/lts"));
-        std::fs::write(nvm.join("alias/default"), "lts/*\n").unwrap();
-        std::fs::write(nvm.join("alias/lts/*"), "lts/iron\n").unwrap();
-        std::fs::write(nvm.join("alias/lts/iron"), "v20\n").unwrap();
+    fn discovers_nvm_aliases_semver_order_and_present_toolchains() {
+        let mk = |root: &Path, rel: &str| {
+            let p = root.join(rel);
+            std::fs::create_dir_all(&p).unwrap();
+            p
+        };
 
-        let found = discover_in_sandbox(&root);
-        assert_eq!(
-            found,
-            vec![
-                nvm.join("versions/node/v20.18.1/bin"),
-                nvm.join("versions/node/v22.14.0/bin"),
+        with_sandbox("nvm-alias", |root| {
+            let v20 = mk(root, ".nvm/versions/node/v20.18.1/bin");
+            let v22 = mk(root, ".nvm/versions/node/v22.14.0/bin");
+            mk(root, ".nvm/alias/lts");
+            std::fs::write(root.join(".nvm/alias/default"), "lts/*\n").unwrap();
+            std::fs::write(root.join(".nvm/alias/lts/*"), "lts/iron\n").unwrap();
+            std::fs::write(root.join(".nvm/alias/lts/iron"), "v20\n").unwrap();
+            assert_eq!(discover_in_sandbox(root), vec![v20, v22]);
+        });
+
+        with_sandbox("nvm-semver", |root| {
+            let v9 = mk(root, ".nvm/versions/node/v9.11.2/bin");
+            let v22_2 = mk(root, ".nvm/versions/node/v22.2.0/bin");
+            let v22_14 = mk(root, ".nvm/versions/node/v22.14.0/bin");
+            assert_eq!(discover_in_sandbox(root), vec![v22_14, v22_2, v9]);
+        });
+
+        with_sandbox("tools", |root| {
+            let expected: Vec<PathBuf> = [
+                ".volta/bin",
+                ".local/share/mise/shims",
+                "Library/Application Support/fnm/aliases/default/bin",
+                ".npm-global/bin",
+                "Library/pnpm",
+                ".bun/bin",
             ]
-        );
-        let _ = std::fs::remove_dir_all(&root);
-    }
+            .into_iter()
+            .map(|rel| mk(root, rel))
+            .collect();
+            let found = discover_in_sandbox(root);
+            for path in expected {
+                assert!(found.contains(&path), "missing {}", path.display());
+            }
+            assert!(!found.contains(&root.join(".asdf/shims")));
+        });
 
-    #[test]
-    fn discovers_nvm_sorted_by_semver_without_default_alias() {
-        let root = std::env::temp_dir().join(format!(
-            "xmatrix-nvm-semver-{}",
-            uuid::Uuid::new_v4()
-        ));
-        let nvm = root.join(".nvm");
-        mk_dir(&nvm.join("versions/node/v9.11.2/bin"));
-        mk_dir(&nvm.join("versions/node/v22.2.0/bin"));
-        mk_dir(&nvm.join("versions/node/v22.14.0/bin"));
-
-        let found = discover_in_sandbox(&root);
-        assert_eq!(
-            found,
-            vec![
-                nvm.join("versions/node/v22.14.0/bin"),
-                nvm.join("versions/node/v22.2.0/bin"),
-                nvm.join("versions/node/v9.11.2/bin"),
-            ]
-        );
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn discovers_volta_mise_fnm_pnpm_bun_and_npm_global_only_when_present() {
-        let root = std::env::temp_dir().join(format!(
-            "xmatrix-tools-test-{}",
-            uuid::Uuid::new_v4()
-        ));
-        mk_dir(&root.join(".volta/bin"));
-        mk_dir(&root.join(".local/share/mise/shims"));
-        mk_dir(&root.join("Library/Application Support/fnm/aliases/default/bin"));
-        mk_dir(&root.join(".npm-global/bin"));
-        mk_dir(&root.join("Library/pnpm"));
-        mk_dir(&root.join(".bun/bin"));
-
-        let found = discover_in_sandbox(&root);
-        assert!(found.contains(&root.join(".volta/bin")));
-        assert!(found.contains(&root.join(".local/share/mise/shims")));
-        assert!(found.contains(&root.join("Library/Application Support/fnm/aliases/default/bin")));
-        assert!(found.contains(&root.join(".npm-global/bin")));
-        assert!(found.contains(&root.join("Library/pnpm")));
-        assert!(found.contains(&root.join(".bun/bin")));
-        assert!(!found.contains(&root.join(".asdf/shims")));
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn matches_nvm_version_enforces_dot_boundary() {
-        assert!(matches_nvm_version("v22.14.0", "22"));
-        assert!(matches_nvm_version("v22.14.0", "v22.14"));
-        assert!(matches_nvm_version("v22.14.0", "22.14.0"));
-        assert!(!matches_nvm_version("v22.14.0", "2"));
-        assert!(!matches_nvm_version("v22.14.0", "22.1"));
+        for (target, ok) in [
+            ("22", true),
+            ("v22.14", true),
+            ("22.14.0", true),
+            ("2", false),
+            ("22.1", false),
+        ] {
+            assert_eq!(matches_nvm_version("v22.14.0", target), ok, "{target}");
+        }
     }
 }

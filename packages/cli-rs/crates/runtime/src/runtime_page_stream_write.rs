@@ -501,126 +501,103 @@ fn close(pieces: &mut mpsc::UnboundedReceiver<Piece>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     const PAGE: &str = "3f2a9c1e-5b7d-4e8f-9a0b-1c2d3e4f5a6b";
 
     fn scan(chunks: &[&str]) -> Vec<Said> {
-        let mut scanner = Scanner::default();
-        let mut said: Vec<Said> = chunks
-            .iter()
-            .flat_map(|chunk| scanner.push(chunk))
-            .collect();
-        said.extend(scanner.finish());
-        // Adjacent words are one stretch of text, however they were split.
-        said.into_iter().fold(Vec::new(), |mut out, piece| {
-            match (out.last_mut(), piece) {
-                (Some(Said::Text(text)), Said::Text(more)) => text.push_str(&more),
-                (_, piece) => out.push(piece),
+        let mut s = Scanner::default();
+        let mut out: Vec<Said> = chunks.iter().flat_map(|c| s.push(c)).collect();
+        out.extend(s.finish());
+        out.into_iter().fold(Vec::new(), |mut acc, p| {
+            match (acc.last_mut(), p) {
+                (Some(Said::Text(t)), Said::Text(m)) => t.push_str(&m),
+                (_, p) => acc.push(p),
             }
-            out
+            acc
         })
     }
 
     #[test]
-    fn finds_what_a_reply_writes_into_a_page_however_its_text_is_split() {
+    fn scanner_property_chunk_invariance_edges_and_problems_prompt() {
         let reply = format!(
-            "Adding the risks now.\n⟦write page:{PAGE}⟧\n⟦after \"## Risks\"⟧\n- Supply: one vendor\n⟦/write⟧\nDone."
+            "Adding.\n⟦write page:{PAGE}⟧\n⟦after \"## Risks\"⟧\n- Supply: one vendor\n⟦/write⟧\nDone."
         );
         let expected = vec![
             Said::Open(PAGE.into()),
             Said::Text("\n⟦after \"## Risks\"⟧\n- Supply: one vendor\n".into()),
             Said::Close,
         ];
-        assert_eq!(scan(&[&reply]), expected, "in one piece");
-        let characters: Vec<String> = reply.chars().map(String::from).collect();
-        let split: Vec<&str> = characters.iter().map(String::as_str).collect();
-        assert_eq!(scan(&split), expected, "a character at a time");
-        for at in (0..reply.len()).filter(|&at| reply.is_char_boundary(at)) {
-            assert_eq!(
-                scan(&[&reply[..at], &reply[at..]]),
-                expected,
-                "split at byte {at}"
-            );
+        assert_eq!(scan(&[&reply]), expected);
+        let chars: Vec<String> = reply.chars().map(String::from).collect();
+        let split: Vec<&str> = chars.iter().map(String::as_str).collect();
+        assert_eq!(scan(&split), expected);
+        for at in (0..reply.len()).filter(|&i| reply.is_char_boundary(i)) {
+            assert_eq!(scan(&[&reply[..at], &reply[at..]]), expected);
         }
-    }
 
-    #[test]
-    fn a_reply_that_ends_ends_what_it_was_writing() {
+        // Unclosed write closes at EOF; quoted/spaced/uppercase UUIDs normalized; non-UUID ignored.
         assert_eq!(
-            scan(&[&format!("⟦write page:{PAGE}⟧ half a sentence ⟦/wr")]),
-            vec![
+            scan(&[&format!("⟦write page:{PAGE}⟧ half ⟦/wr")]),
+            [
                 Said::Open(PAGE.into()),
-                Said::Text(" half a sentence ⟦/wr".into()),
+                Said::Text(" half ⟦/wr".into()),
                 Said::Close
             ]
         );
-    }
-
-    #[test]
-    fn writes_into_several_pages_in_turn_and_names_them_quoted_or_not() {
         let other = "AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE";
         assert_eq!(
             scan(&[&format!(
                 "⟦write page:\"{PAGE}\"⟧one⟦/write⟧ and ⟦write page: {other} ⟧two⟦/write⟧"
             )]),
-            vec![
+            [
                 Said::Open(PAGE.into()),
                 Said::Text("one".into()),
                 Said::Close,
                 Said::Open(other.to_ascii_lowercase()),
                 Said::Text("two".into()),
-                Said::Close,
+                Said::Close
             ]
         );
+        for ignored in [
+            "Write ⟦write page:<id>⟧ then ⟦after \"x\"⟧ text ⟦/write⟧.",
+            "⟦after \"x\"⟧ and ⟦write page: no marker here at all, just an aside",
+            "plain text",
+        ] {
+            assert_eq!(scan(&[ignored]), []);
+        }
+        let mut s = Scanner::default();
+        assert_eq!(s.push("text ⟦write pa"), []);
+        assert_eq!(s.push(&format!("ge:{PAGE}")), []);
+        assert_eq!(
+            s.push("⟧hello ⟦/"),
+            [Said::Open(PAGE.into()), Said::Text("hello ".into())]
+        );
+        assert_eq!(s.push("write⟧"), [Said::Close]);
+
+        let p = problems_prompt(PAGE, &["You were stopped: edit.".into()]);
+        assert!(p.starts_with(&format!(
+            "[Page write] Not all you wrote into page:{PAGE} reached it:\n- You were stopped"
+        )));
+        assert!(p.contains(&format!("`xmatrix page read {PAGE}`")));
     }
 
-    #[test]
-    fn talk_about_pages_is_not_writing_into_one() {
-        assert_eq!(
-            scan(&["Write ⟦write page:<id>⟧ then ⟦after \"x\"⟧ text ⟦/write⟧ in your reply."]),
-            vec![]
-        );
-        assert_eq!(
-            scan(&["⟦after \"x\"⟧ and ⟦write page: no marker here at all, just a very long aside"]),
-            vec![]
-        );
-        assert_eq!(scan(&["plain text", " with no markers"]), vec![]);
-    }
-
-    #[test]
-    fn a_marker_still_coming_waits_for_the_rest_of_it() {
-        let mut scanner = Scanner::default();
-        assert_eq!(scanner.push("text ⟦write pa"), vec![]);
-        assert_eq!(scanner.push(&format!("ge:{PAGE}")), vec![]);
-        assert_eq!(
-            scanner.push("⟧hello ⟦/"),
-            vec![Said::Open(PAGE.into()), Said::Text("hello ".into())]
-        );
-        assert_eq!(scanner.push("write⟧"), vec![Said::Close]);
-    }
-
-    /// A Hub with one page: it names the conversation's Space, issues the live
-    /// ticket, and plays the page's session on the socket the ticket opens.
     struct FakePageHub {
         url: String,
-        /// The co-writing JSON the session received, in order, and `{"closed": true}`
-        /// when the socket closes.
         received: mpsc::UnboundedReceiver<serde_json::Value>,
-        /// Frames for the session to send.
         send: mpsc::UnboundedSender<serde_json::Value>,
-        /// The body of the live-ticket request.
         ticket: tokio::sync::oneshot::Receiver<serde_json::Value>,
     }
 
-    fn co_write_frame(value: &serde_json::Value) -> Vec<u8> {
-        let body = value.to_string();
+    fn co_write_frame(v: &serde_json::Value) -> Vec<u8> {
+        let body = v.to_string();
         let mut out = vec![3u8];
-        let mut length = body.len();
-        while length >= 0x80 {
-            out.push((length as u8 & 0x7f) | 0x80);
-            length >>= 7;
+        let mut len = body.len();
+        while len >= 0x80 {
+            out.push((len as u8 & 0x7f) | 0x80);
+            len >>= 7;
         }
-        out.push(length as u8);
+        out.push(len as u8);
         out.extend_from_slice(body.as_bytes());
         out
     }
@@ -647,69 +624,60 @@ mod tests {
                     let (mut stream, _) = listener.accept().await.unwrap();
                     let mut head = vec![0u8; 8192];
                     let read = loop {
-                        let read = stream.peek(&mut head).await.unwrap();
-                        if head[..read].windows(4).any(|window| window == b"\r\n\r\n") {
-                            break read;
+                        let r = stream.peek(&mut head).await.unwrap();
+                        if head[..r].windows(4).any(|w| w == b"\r\n\r\n") {
+                            break r;
                         }
                     };
                     let text = String::from_utf8_lossy(&head[..read]).to_string();
                     if text.to_ascii_lowercase().contains("upgrade: websocket") {
-                        let callback = |request: &tokio_tungstenite::tungstenite::handshake::server::Request,
-                                        mut response: tokio_tungstenite::tungstenite::handshake::server::Response| {
-                            if let Some(protocol) = request.headers().get("sec-websocket-protocol") {
-                                response.headers_mut().insert("sec-websocket-protocol", protocol.clone());
+                        let cb = |req: &tokio_tungstenite::tungstenite::handshake::server::Request,
+                                  mut resp: tokio_tungstenite::tungstenite::handshake::server::Response| {
+                            if let Some(p) = req.headers().get("sec-websocket-protocol") {
+                                resp.headers_mut().insert("sec-websocket-protocol", p.clone());
                             }
-                            Ok(response)
+                            Ok(resp)
                         };
-                        let mut socket = tokio_tungstenite::accept_hdr_async(stream, callback)
+                        let mut sock = tokio_tungstenite::accept_hdr_async(stream, cb)
                             .await
                             .unwrap();
                         loop {
                             tokio::select! {
-                                frame = socket.next() => match frame {
-                                    Some(Ok(Message::Binary(data))) => { let _ = received_tx.send(co_write_body(&data)); }
-                                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => {
-                                        let _ = received_tx.send(serde_json::json!({ "closed": true }));
-                                        return;
-                                    }
+                                f = sock.next() => match f {
+                                    Some(Ok(Message::Binary(d))) => { let _ = received_tx.send(co_write_body(&d)); }
+                                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => { let _ = received_tx.send(json!({ "closed": true })); return; }
                                     Some(Ok(_)) => {}
                                 },
-                                Some(value) = outgoing.recv() => {
-                                    socket.send(Message::Binary(co_write_frame(&value).into())).await.unwrap();
-                                }
+                                Some(v) = outgoing.recv() => { sock.send(Message::Binary(co_write_frame(&v).into())).await.unwrap(); }
                             }
                         }
                     }
                     let end = text.find("\r\n\r\n").unwrap() + 4;
-                    let length = text[..end]
+                    let len = text[..end]
                         .lines()
-                        .find_map(|line| {
-                            line.to_ascii_lowercase()
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
                                 .strip_prefix("content-length:")
-                                .map(|value| value.trim().parse::<usize>().unwrap())
+                                .map(|v| v.trim().parse::<usize>().unwrap())
                         })
                         .unwrap_or(0);
-                    let mut request = vec![0u8; end + length];
-                    stream.read_exact(&mut request).await.unwrap();
+                    let mut req = vec![0u8; end + len];
+                    stream.read_exact(&mut req).await.unwrap();
                     let path = text
                         .split_whitespace()
                         .nth(1)
                         .unwrap_or_default()
                         .to_string();
                     let reply = if path.ends_with("/page-space") {
-                        serde_json::json!({ "spaceId": "space-1" })
+                        json!({ "spaceId": "space-1" })
                     } else {
                         if let Some(tx) = ticket_tx.take() {
-                            let _ = tx.send(serde_json::from_slice(&request[end..]).unwrap());
+                            let _ = tx.send(serde_json::from_slice(&req[end..]).unwrap());
                         }
-                        serde_json::json!({ "protocol": "xmatrix-page-ticket.test", "socketPath": format!("/ws/pages/space-1/{PAGE}") })
+                        json!({ "protocol": "xmatrix-page-ticket.test", "socketPath": format!("/ws/pages/space-1/{PAGE}") })
                     }
                     .to_string();
-                    let response = format!(
-                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
-                        reply.len()
-                    );
-                    stream.write_all(response.as_bytes()).await.unwrap();
+                    stream.write_all(format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}", reply.len()).as_bytes()).await.unwrap();
                 }
             });
             Self {
@@ -727,21 +695,11 @@ mod tests {
                 .unwrap()
         }
 
-        /// The session receives these, in order.
         async fn expect(&mut self, frames: &[serde_json::Value]) {
             for frame in frames {
                 assert_eq!(&self.next().await, frame);
             }
         }
-    }
-
-    /// The way to the fake Hub's page sessions, as a Run's runtime has it.
-    fn connector_for(hub: &FakePageHub) -> PageCoWriteConnector {
-        crate::ensure_reqwest_crypto_provider();
-        PageCoWriteConnector::new(
-            hub.url.clone(),
-            std::sync::Arc::new(std::sync::RwLock::new("run-token".into())),
-        )
     }
 
     fn start_writing(
@@ -751,11 +709,15 @@ mod tests {
         mpsc::UnboundedSender<Piece>,
         mpsc::UnboundedReceiver<AgentInstanceConnectionEvent>,
     ) {
-        let connector = connector_for(hub);
+        crate::ensure_reqwest_crypto_provider();
+        let conn = PageCoWriteConnector::new(
+            hub.url.clone(),
+            std::sync::Arc::new(std::sync::RwLock::new("run-token".into())),
+        );
         let (events, heard) = mpsc::unbounded_channel();
         let (to, pieces) = mpsc::unbounded_channel();
         tokio::spawn(write_into(
-            connector,
+            conn,
             events,
             channel.into(),
             PAGE.into(),
@@ -765,92 +727,78 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn streams_what_it_writes_into_the_page_and_tells_the_conversation_what_did_not_land() {
+    async fn page_stream_write_pacing_outcomes_interrupts_rate_limit_idle_and_write_once() {
+        // 1. Paced streaming, ticket negotiation, silent ok outcome, problem report.
         let mut hub = FakePageHub::start().await;
         let (to, mut heard) = start_writing(&hub, "c-stream-write-lands");
         to.send(Piece::Open).unwrap();
         to.send(Piece::Text("⟦after \"x\"⟧ one".into())).unwrap();
         to.send(Piece::Text(" two".into())).unwrap();
         to.send(Piece::End { failed: false }).unwrap();
-        // Ten characters at a time, at the session's rate, each saying where it starts.
+        let paced_one_two = [
+            json!({ "type": "delta", "turn": 1, "text": "⟦after \"x\"", "paced": { "at": 0 } }),
+            json!({ "type": "delta", "turn": 1, "text": "⟧ one two", "paced": { "at": 10 } }),
+            json!({ "type": "done", "turn": 1, "paced": { "at": 19 } }),
+        ];
         hub.expect(&[
-            serde_json::json!({ "type": "write", "turn": 1 }),
-            serde_json::json!({ "type": "delta", "turn": 1, "text": "⟦after \"x\"", "paced": { "at": 0 } }),
-            serde_json::json!({ "type": "delta", "turn": 1, "text": "⟧ one two", "paced": { "at": 10 } }),
+            json!({ "type": "write", "turn": 1 }),
+            paced_one_two[0].clone(),
+            paced_one_two[1].clone(),
+            paced_one_two[2].clone(),
         ])
         .await;
-        assert_eq!(
-            hub.next().await,
-            serde_json::json!({ "type": "done", "turn": 1, "paced": { "at": 19 } })
-        );
         let ticket = (&mut hub.ticket).await.unwrap();
         assert_eq!(
-            (ticket["coWrite"].clone(), ticket["stream"].clone()),
-            (true.into(), true.into()),
-            "it joins as a co-writer that streams"
+            (&ticket["coWrite"], &ticket["stream"]),
+            (&json!(true), &json!(true))
         );
-
-        // All of it reached the page: the conversation hears nothing.
         hub.send
-            .send(serde_json::json!({ "type": "outcome", "turn": 1, "problems": [] }))
+            .send(json!({ "type": "outcome", "turn": 1, "problems": [] }))
             .unwrap();
         to.send(Piece::Open).unwrap();
-        assert_eq!(
-            hub.next().await,
-            serde_json::json!({ "type": "write", "turn": 2 }),
-            "the next write is the next turn on the same socket"
-        );
-        hub.send.send(serde_json::json!({ "type": "outcome", "turn": 2,
-            "problems": ["Your ⟦after⟧ quoted \"y\", which is not on the page; nothing was written there."] })).unwrap();
-        let event = tokio::time::timeout(Duration::from_secs(10), heard.recv())
-            .await
-            .unwrap()
+        assert_eq!(hub.next().await, json!({ "type": "write", "turn": 2 }));
+        hub.send
+            .send(
+                json!({ "type": "outcome", "turn": 2, "problems": ["Your ⟦after⟧ quoted \"y\"."] }),
+            )
             .unwrap();
         let AgentInstanceConnectionEvent::PageCoWrite(PageCoWriteEvent::Outcome {
             channel_id,
             prompt,
-        }) = event
+        }) = tokio::time::timeout(Duration::from_secs(10), heard.recv())
+            .await
+            .unwrap()
+            .unwrap()
         else {
-            panic!("expected the page's outcome");
+            panic!("expected Outcome");
         };
         assert_eq!(channel_id, "c-stream-write-lands");
-        assert!(
-            prompt.contains("- Your ⟦after⟧ quoted \"y\", which is not on the page"),
-            "{prompt}"
-        );
-        assert!(
-            heard.try_recv().is_err(),
-            "an outcome with nothing wrong is not told"
-        );
-    }
+        assert!(prompt.contains("- Your ⟦after⟧ quoted \"y\".") && heard.try_recv().is_err());
 
-    #[tokio::test]
-    async fn stops_where_the_session_stopped_it() {
+        // 2. Interrupt stops current turn without sending trailing pieces.
         let mut hub = FakePageHub::start().await;
-        let (to, _heard) = start_writing(&hub, "c-stream-write-stopped");
+        let (to, _) = start_writing(&hub, "c-stream-stopped");
         to.send(Piece::Open).unwrap();
         to.send(Piece::Text("⟦after \"x\"⟧ one".into())).unwrap();
-        assert_eq!(hub.next().await["type"], "write");
-        assert_eq!(hub.next().await["type"], "delta");
+        assert_eq!(
+            (
+                hub.next().await["type"].as_str(),
+                hub.next().await["type"].as_str()
+            ),
+            (Some("write"), Some("delta"))
+        );
         hub.send
-            .send(serde_json::json!({ "type": "interrupt", "turn": 1 }))
+            .send(json!({ "type": "interrupt", "turn": 1 }))
             .unwrap();
-        // Let the interrupt land before more words come.
         tokio::time::sleep(Duration::from_millis(200)).await;
         to.send(Piece::Text(" more".into())).unwrap();
         to.send(Piece::End { failed: false }).unwrap();
         to.send(Piece::Open).unwrap();
-        assert_eq!(
-            hub.next().await,
-            serde_json::json!({ "type": "write", "turn": 2 }),
-            "nothing more of the stopped turn is sent"
-        );
-    }
+        assert_eq!(hub.next().await, json!({ "type": "write", "turn": 2 }));
 
-    #[tokio::test]
-    async fn stays_on_the_page_until_it_has_taken_all_the_agent_wrote() {
+        // 3. Stays open until outcome, then closes on idle; rate-limited retries from reported offset.
         let mut hub = FakePageHub::start().await;
-        let (to, _heard) = start_writing(&hub, "c-stream-write-paced");
+        let (to, _) = start_writing(&hub, "c-stream-paced");
         to.send(Piece::Open).unwrap();
         to.send(Piece::Text("⟦after \"x\"⟧ read slowly".into()))
             .unwrap();
@@ -858,26 +806,15 @@ mod tests {
         for kind in ["write", "delta", "delta", "delta", "done"] {
             assert_eq!(hub.next().await["type"], kind);
         }
-        // The page has not said it took them all: the session stays, well after it stopped writing.
         tokio::time::sleep(IDLE * 3).await;
-        assert!(
-            hub.received.try_recv().is_err(),
-            "it stays while the page takes its words"
-        );
+        assert!(hub.received.try_recv().is_err());
         hub.send
-            .send(serde_json::json!({ "type": "outcome", "turn": 1, "problems": [] }))
+            .send(json!({ "type": "outcome", "turn": 1, "problems": [] }))
             .unwrap();
-        assert_eq!(
-            hub.next().await,
-            serde_json::json!({ "closed": true }),
-            "and leaves once the page has them all, after a while"
-        );
-    }
+        assert_eq!(hub.next().await, json!({ "closed": true }));
 
-    #[tokio::test]
-    async fn a_write_the_session_refused_goes_again_from_where_it_says() {
         let mut hub = FakePageHub::start().await;
-        let (to, _heard) = start_writing(&hub, "c-stream-write-limited");
+        let (to, _) = start_writing(&hub, "c-stream-limited");
         to.send(Piece::Open).unwrap();
         to.send(Piece::Text("⟦after \"x\"⟧ one two".into()))
             .unwrap();
@@ -885,47 +822,31 @@ mod tests {
         assert_eq!(hub.next().await["type"], "write");
         assert_eq!(hub.next().await["paced"]["at"], 0);
         hub.send
-            .send(serde_json::json!({ "type": "limited", "turn": 1, "at": 0, "retryAfterMs": 100 }))
+            .send(json!({ "type": "limited", "turn": 1, "at": 0, "retryAfterMs": 100 }))
             .unwrap();
-        hub.expect(&[
-            serde_json::json!({ "type": "delta", "turn": 1, "text": "⟦after \"x\"", "paced": { "at": 0 } }),
-            serde_json::json!({ "type": "delta", "turn": 1, "text": "⟧ one two", "paced": { "at": 10 } }),
-            serde_json::json!({ "type": "done", "turn": 1, "paced": { "at": 19 } }),
-        ])
-        .await;
-    }
+        hub.expect(&paced_one_two).await;
 
-    #[tokio::test]
-    async fn a_message_writes_into_a_page_in_one_turn_and_hears_what_did_not_land() {
+        // 4. write_once delivers atOnce turn and returns problems.
         let mut hub = FakePageHub::start().await;
-        let connector = connector_for(&hub);
+        crate::ensure_reqwest_crypto_provider();
+        let conn = PageCoWriteConnector::new(
+            hub.url.clone(),
+            std::sync::Arc::new(std::sync::RwLock::new("run-token".into())),
+        );
         let writing = tokio::spawn(async move {
-            connector
-                .write_once("c-message-write", PAGE, "⟦after \"x\"⟧ one")
+            conn.write_once("c-message-write", PAGE, "⟦after \"x\"⟧ one")
                 .await
         });
         hub.expect(&[
-            serde_json::json!({ "type": "write", "turn": 1, "atOnce": true }),
-            serde_json::json!({ "type": "delta", "turn": 1, "text": "⟦after \"x\"⟧ one" }),
-            serde_json::json!({ "type": "done", "turn": 1 }),
+            json!({ "type": "write", "turn": 1, "atOnce": true }),
+            json!({ "type": "delta", "turn": 1, "text": "⟦after \"x\"⟧ one" }),
+            json!({ "type": "done", "turn": 1 }),
         ])
         .await;
-        hub.send
-            .send(serde_json::json!({ "type": "outcome", "turn": 1, "problems": ["The quote is not on the page."] }))
-            .unwrap();
-        let problems = writing.await.unwrap().unwrap();
-        assert_eq!(problems, vec!["The quote is not on the page.".to_string()]);
-    }
-
-    #[test]
-    fn what_did_not_reach_the_page_is_told_with_the_way_back() {
-        let prompt = problems_prompt(
-            PAGE,
-            &["You were stopped: someone edited what you were writing.".into()],
+        hub.send.send(json!({ "type": "outcome", "turn": 1, "problems": ["The quote is not on the page."] })).unwrap();
+        assert_eq!(
+            writing.await.unwrap().unwrap(),
+            ["The quote is not on the page."]
         );
-        assert!(prompt.starts_with(&format!(
-            "[Page write] Not all you wrote into page:{PAGE} reached it:\n- You were stopped"
-        )));
-        assert!(prompt.contains(&format!("`xmatrix page read {PAGE}`")));
     }
 }

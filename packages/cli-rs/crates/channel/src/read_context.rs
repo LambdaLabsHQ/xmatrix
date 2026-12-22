@@ -133,8 +133,10 @@ pub async fn load_launch_context(
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn channel(id: &str, metadata: serde_json::Value) -> protocol::SerializedChannel {
-        serde_json::from_value(serde_json::json!({
+    use serde_json::{Value, json};
+
+    fn channel(id: &str, metadata: Value) -> protocol::SerializedChannel {
+        serde_json::from_value(json!({
             "id": id, "metadata": metadata,
             "summary": "Implementation is already in the thread.",
             "mode": "open", "createdBy": "user", "createdAt": "2026-09-13"
@@ -143,58 +145,45 @@ mod tests {
     }
 
     #[test]
-    fn find_matches_every_word_in_title_topic_or_summary_whatever_the_case() {
-        let mut found = channel("a", serde_json::Value::Null);
+    fn find_routes_and_visible_thread_context() {
+        let mut found = channel("a", Value::Null);
         found.name = Some("CI 状态颜色".into());
-        assert!(crate::channel_holds_words(&found, "颜色 implementation"), "title and summary together");
-        assert!(crate::channel_holds_words(&found, "THREAD ci"));
-        assert!(!crate::channel_holds_words(&found, "颜色 billing"), "every word must appear");
-        assert!(crate::channel_holds_words(&found, "  "), "no words keep the whole list");
-    }
+        for (q, exp) in [
+            ("颜色 implementation", true),
+            ("THREAD ci", true),
+            ("颜色 billing", false),
+            ("  ", true),
+        ] {
+            assert_eq!(crate::channel_holds_words(&found, q), exp, "{q}");
+        }
 
-    #[test]
-    fn the_channel_list_names_its_space_and_the_words_to_find() {
-        assert_eq!(crate::channels_route(None, None), HubRoutes::CHANNELS);
-        assert_eq!(crate::channels_route(None, Some("   ")), HubRoutes::CHANNELS);
-        assert_eq!(
-            crate::channels_route(Some("space 1"), None),
-            format!("{}?spaceId=space%201", HubRoutes::CHANNELS)
-        );
-        assert_eq!(
-            crate::channels_route(Some("s"), Some(" CI  颜色 ")),
-            format!("{}?spaceId=s&find=CI%20%E9%A2%9C%E8%89%B2", HubRoutes::CHANNELS)
-        );
-    }
+        let base = HubRoutes::CHANNELS;
+        for (space, find, suffix) in [
+            (None, None, ""),
+            (None, Some("   "), ""),
+            (Some("space 1"), None, "?spaceId=space%201"),
+            (Some("s"), Some(" CI  颜色 "), "?spaceId=s&find=CI%20%E9%A2%9C%E8%89%B2"),
+        ] {
+            assert_eq!(crate::channels_route(space, find), format!("{base}{suffix}"));
+        }
+        assert_eq!(channel_family_route("c/1 2"), format!("{base}?familyOfChannelId=c%2F1%202"));
 
-    #[test]
-    fn read_context_requests_only_the_channel_family() {
-        assert_eq!(
-            channel_family_route("c/1 2"),
-            format!("{}?familyOfChannelId=c%2F1%202", HubRoutes::CHANNELS)
-        );
-    }
-
-    #[test]
-    fn history_context_links_only_visible_threads_to_the_exact_root() {
-        let thread = serde_json::json!({"kind": "thread", "threadRootChannelId": "parent", "threadRootMessageId": "root-message"});
         let channels = vec![
-            channel("parent", serde_json::Value::Null),
-            channel("opened", thread),
-            channel("ordinary", serde_json::json!({})),
-            channel(
-                "wrong-root",
-                serde_json::json!({"kind":"thread", "threadRootChannelId":"other", "threadRootMessageId":"secret"}),
-            ),
+            channel("parent", Value::Null),
+            channel("opened", json!({"kind": "thread", "threadRootChannelId": "parent", "threadRootMessageId": "root-message"})),
+            channel("ordinary", json!({})),
+            channel("wrong-root", json!({"kind": "thread", "threadRootChannelId": "other", "threadRootMessageId": "secret"})),
         ];
-        let context = render_context(&channels, "parent").unwrap();
-        let output = context.text;
-        assert_eq!(context.threads.len(), 1);
-        assert_eq!(context.threads[0].channel_id, "opened");
-        assert!(output.contains("Implementation is already in the thread."));
-        assert!(output.contains("\"channelId\":\"opened\""));
-        assert!(output.contains("\"rootMessageId\":\"root-message\""));
-        assert!(!output.contains("\"ordinary\""));
-        assert!(!output.contains("secret"));
+        let ctx = render_context(&channels, "parent").unwrap();
+        assert_eq!((ctx.threads.len(), ctx.threads[0].channel_id.as_str()), (1, "opened"));
+        for n in [
+            "Implementation is already in the thread.",
+            "\"channelId\":\"opened\"",
+            "\"rootMessageId\":\"root-message\"",
+        ] {
+            assert!(ctx.text.contains(n), "{n}");
+        }
+        assert!(!ctx.text.contains("\"ordinary\"") && !ctx.text.contains("secret"));
         assert!(render_context(&channels, "inaccessible").is_err());
     }
 }

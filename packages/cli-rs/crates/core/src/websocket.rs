@@ -297,14 +297,6 @@ where
     }
 }
 
-#[cfg(test)]
-fn first_addr_per_family(addrs: &[SocketAddr]) -> (Option<SocketAddr>, Option<SocketAddr>) {
-    (
-        addrs.iter().copied().find(SocketAddr::is_ipv6),
-        addrs.iter().copied().find(SocketAddr::is_ipv4),
-    )
-}
-
 async fn connect_one(addr: SocketAddr) -> std::result::Result<tokio::net::TcpStream, String> {
     match tokio::time::timeout(
         ADDRESS_CONNECT_TIMEOUT,
@@ -378,7 +370,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn relay_socket_sends_small_frames_without_waiting_for_an_ack() {
+    async fn relay_socket_nodelay_target_parsing_and_no_proxy() {
         use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -390,41 +382,17 @@ mod tests {
         let client = connect(url.into_client_request().unwrap()).await.unwrap();
         let _peer = server.await.unwrap();
         assert!(client.get_ref().get_ref().nodelay().unwrap());
-    }
 
-    #[test]
-    fn parses_secure_websocket_target() {
         assert_eq!(
             target("wss://hub.example/ws"),
             Some(("hub.example".into(), 443))
         );
         assert_eq!(target("ws://localhost/ws"), None);
-    }
-
-    #[test]
-    fn proxy_respects_no_proxy() {
         let proxy = Some("http://127.0.0.1:7890".into());
         assert_eq!(proxy_for("hub.example", proxy.clone(), None), proxy);
         assert_eq!(
             proxy_for("hub.example", proxy, Some("localhost,.example".into())),
             None
         );
-    }
-
-    #[test]
-    fn happy_eyeballs_keeps_both_families() {
-        let v4: SocketAddr = "1.2.3.4:443".parse().unwrap();
-        let v6: SocketAddr = "[2606:4700:3030::ac43:b680]:443".parse().unwrap();
-        let (got_v6, got_v4) = first_addr_per_family(&[v4, v6]);
-        assert_eq!(got_v4, Some(v4));
-        assert_eq!(got_v6, Some(v6));
-    }
-
-    #[test]
-    fn happy_eyeballs_ipv6_only_does_not_require_ipv4() {
-        let v6: SocketAddr = "[2606:4700:3030::ac43:b680]:443".parse().unwrap();
-        let (got_v6, got_v4) = first_addr_per_family(&[v6]);
-        assert_eq!(got_v6, Some(v6));
-        assert_eq!(got_v4, None);
     }
 }

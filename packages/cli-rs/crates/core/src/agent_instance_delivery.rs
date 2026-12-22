@@ -626,1019 +626,478 @@ fn delivery_was_carried_by_prompt(
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use crate::agent_instance_connection::tests::trace_test_agent;
-    use crate::protocol::{AgentInstanceServerMessage, ChannelMessage, MessageSender};
+    use std::collections::BTreeMap;
 
-    use super::{
-        PromptCarriedHistory, RegisteredAuthor, context_is_new_to_this_run,
-        delivery_is_acknowledged_and_dropped, delivery_is_context_only,
-        delivery_is_own_cross_channel_reply, delivery_is_spawn_summon_echo,
-        delivery_was_carried_by_prompt, join_after_sequence, keep_context_for_next_turn,
-        live_channel_delivery_is_own_echo, registered_author_from, take_context_for_next_turn,
-    };
+    use crate::protocol::{AgentInstanceServerMessage as Srv, ChannelMessage, MessageSender};
+    use crate::test_support::{SplitMix64, channel_msg, received_msg, replay_msg, test_agent};
 
-    fn live_channel_message_from(
-        kind: &str,
-        identity_id: Option<&str>,
-    ) -> AgentInstanceServerMessage {
-        live_channel_message_from_instance(kind, identity_id, Some("instance-1"))
+    use super::*;
+
+    fn opt(s: &str) -> Option<&str> {
+        (!s.is_empty()).then_some(s)
     }
 
-    /// Which Instance authored a test message. Agent senders always name one;
-    /// `None` is the pre-rule history shape.
-    fn sent_by_instance(message: ChannelMessage, instance_id: Option<&str>) -> ChannelMessage {
-        ChannelMessage {
-            from: MessageSender {
-                instance_id: instance_id.map(str::to_string),
-                ..message.from
-            },
-            ..message
-        }
-    }
-
-    fn live_channel_message_from_instance(
-        kind: &str,
-        identity_id: Option<&str>,
-        instance_id: Option<&str>,
-    ) -> AgentInstanceServerMessage {
-        AgentInstanceServerMessage::ChannelMessageReceived {
-            message: sent_by_instance(
-                test_channel_message(
-                    "msg-1",
-                    Some(3),
-                    kind,
-                    identity_id,
-                    "hello",
-                    "2026-08-04T00:00:00Z",
-                ),
-                instance_id,
-            ),
-            client_message_id: None,
-            ack_required: Some(true),
-            interrupt_requested: Some(true),
-            steer_allowed: None,
-            delivery_intent: None,
-            prompt: None,
-            wake_entity_version: None,
-        }
-    }
-
-    /// One replay frame built in one place, so an intent test cannot drift
-    /// from the frame declaration it is supposed to be exercising.
-    pub(crate) fn replay_frame(
-        message: ChannelMessage,
-        delivery_intent: Option<&str>,
-    ) -> AgentInstanceServerMessage {
-        AgentInstanceServerMessage::ChannelHistoryReplay {
-            message,
-            ack_required: Some(true),
-            delivery_intent: delivery_intent.map(str::to_string),
-            prompt: None,
-            interrupt_requested: None,
-            steer_allowed: None,
-        }
-    }
-
-    /// One message built in one place, so a frame test cannot drift from the
-    /// declaration it is supposed to be exercising.
-    pub(crate) fn test_channel_message(
-        message_id: &str,
-        sequence: Option<u64>,
-        kind: &str,
-        identity_id: Option<&str>,
-        body: &str,
-        sent_at: &str,
-    ) -> ChannelMessage {
-        crate::channel_fixtures::message(
-            message_id,
-            "ch-1",
-            sequence,
-            crate::channel_fixtures::sender(
-                identity_id,
-                kind,
-                "sender",
-                "user-1",
-                "sender@example.com",
-            ),
-            body,
-            sent_at,
-        )
-    }
-
-    fn registered_author(identity_id: &str, instance_id: &str) -> RegisteredAuthor {
+    fn author(id: &str, inst: &str) -> RegisteredAuthor {
         RegisteredAuthor {
-            identity_id: identity_id.into(),
-            instance_id: instance_id.into(),
+            identity_id: id.into(),
+            instance_id: inst.into(),
         }
     }
 
-    #[test]
-    fn own_live_echo_is_detected_only_for_the_registered_agent_instance() {
-        let me = registered_author("agent:1", "instance-1");
-        let own = live_channel_message_from("agent", Some("agent:1"));
-        assert!(live_channel_delivery_is_own_echo(&own, Some(&me)));
-        // A different agent, a human sender, and a sender without an identity
-        // are all real deliveries.
-        let peer = live_channel_message_from("agent", Some("agent:2"));
-        assert!(!live_channel_delivery_is_own_echo(&peer, Some(&me)));
-        let human = live_channel_message_from("user", Some("agent:1"));
-        assert!(!live_channel_delivery_is_own_echo(&human, Some(&me)));
-        let anonymous = live_channel_message_from("agent", None);
-        assert!(!live_channel_delivery_is_own_echo(&anonymous, Some(&me)));
-        // Before registration confirms an author nothing is filtered.
-        assert!(!live_channel_delivery_is_own_echo(&own, None));
+    fn with_inst(mut msg: ChannelMessage, inst: Option<&str>) -> ChannelMessage {
+        msg.from.instance_id = inst.map(str::to_string);
+        msg
+    }
+
+    fn edited(
+        mut base: ChannelMessage,
+        version: u64,
+        by: Option<(&str, &str, Option<&str>)>,
+    ) -> ChannelMessage {
+        base.entity_version = Some(version);
+        base.edited_at = Some("2026-12-03T14:36:17Z".into());
+        base.edited_by = by.map(|(kind, id, inst)| MessageSender {
+            identity_id: Some(id.into()),
+            kind: kind.into(),
+            label: id.into(),
+            user_id: String::new(),
+            email: String::new(),
+            agent_name: (kind == "agent").then(|| "antigravity".into()),
+            instance_id: inst.map(str::to_string),
+            ..channel_msg("x", None, kind, None, "").from
+        });
+        base
+    }
+
+    fn frame(msg: ChannelMessage, live: bool, intent: Option<&str>) -> Srv {
+        if live {
+            received_msg(msg, intent)
+        } else {
+            replay_msg(msg, intent)
+        }
+    }
+
+    fn ctx_frame(id: &str, ch: &str, seq: u64, body: &str, live: bool) -> Srv {
+        let mut msg = channel_msg(id, Some(seq), "user", Some("user:1"), body);
+        msg.channel_id = ch.into();
+        frame(msg, live, Some("context"))
     }
 
     #[test]
-    fn collaborative_edit_of_own_block_by_human_or_peer_is_not_own_echo() {
-        let me = registered_author("chan-1:4", "chan-1:4");
-        let mut human_edited =
-            live_channel_message_from_instance("agent", Some("agent:chan-1:4"), Some("chan-1:4"));
-        if let AgentInstanceServerMessage::ChannelMessageReceived { message, .. } =
-            &mut human_edited
+    fn own_echo_collaborative_edits_relays_and_summons() {
+        let me = author("agent:1", "instance-1");
+        let pref = author("chan-1:1", "chan-1:1");
+        let regs = [None, Some(&me), Some(&pref)];
+        for (idx, (kind, id, inst, rk, live, want)) in [
+            ("agent", "agent:1", "instance-1", 1, true, true),
+            ("agent", "agent:2", "instance-1", 1, true, false),
+            ("user", "agent:1", "instance-1", 1, true, false),
+            ("agent", "", "instance-1", 1, true, false),
+            ("agent", "agent:1", "instance-1", 0, true, false),
+            ("agent", "agent:1", "instance-2", 1, true, false),
+            ("agent", "agent:1", "", 1, true, false),
+            ("agent", "agent:chan-1:1", "chan-1:1", 2, true, true),
+            ("agent", "agent:chan-1:2", "chan-1:1", 2, true, false),
+            ("agent", "agent:chan-1:1", "chan-1:2", 2, true, false),
+            ("agent", "agent:1", "instance-1", 1, false, false),
+        ]
+        .into_iter()
+        .enumerate()
         {
-            message.entity_version = Some(2);
-            message.edited_at = Some("2026-12-03T14:36:17Z".into());
-            message.edited_by = Some(MessageSender {
-                identity_id: Some("user:daniel".into()),
-                kind: "user".into(),
-                label: "Daniel".into(),
-                user_id: "daniel".into(),
-                email: "daniel@example.com".into(),
-                agent_name: None,
-                instance_id: None,
-                ..message.from.clone()
-            });
-        }
-        assert!(!live_channel_delivery_is_own_echo(&human_edited, Some(&me)));
-        assert!(!delivery_is_acknowledged_and_dropped(
-            &human_edited,
-            Some(&me),
-            None
-        ));
-
-        let mut peer_edited =
-            live_channel_message_from_instance("agent", Some("agent:chan-1:4"), Some("chan-1:4"));
-        if let AgentInstanceServerMessage::ChannelMessageReceived { message, .. } = &mut peer_edited
-        {
-            message.entity_version = Some(3);
-            message.edited_at = Some("2026-12-03T14:37:00Z".into());
-            message.edited_by = Some(MessageSender {
-                identity_id: Some("agent:chan-1:2".into()),
-                kind: "agent".into(),
-                label: "antigravity:2".into(),
-                user_id: String::new(),
-                email: String::new(),
-                agent_name: Some("antigravity".into()),
-                instance_id: Some("chan-1:2".into()),
-                ..message.from.clone()
-            });
-        }
-        assert!(!live_channel_delivery_is_own_echo(&peer_edited, Some(&me)));
-
-        // Conversely, this instance editing a human's block is still its own echo.
-        let mut own_edit_of_human = live_channel_message_from("user", Some("user:daniel"));
-        if let AgentInstanceServerMessage::ChannelMessageReceived { message, .. } =
-            &mut own_edit_of_human
-        {
-            message.entity_version = Some(2);
-            message.edited_at = Some("2026-12-03T14:38:00Z".into());
-            message.edited_by = Some(MessageSender {
-                identity_id: Some("agent:chan-1:4".into()),
-                kind: "agent".into(),
-                label: "antigravity:4".into(),
-                user_id: String::new(),
-                email: String::new(),
-                agent_name: Some("antigravity".into()),
-                instance_id: Some("chan-1:4".into()),
-                ..message.from.clone()
-            });
-        }
-        assert!(live_channel_delivery_is_own_echo(
-            &own_edit_of_human,
-            Some(&me)
-        ));
-    }
-
-    /// Production, 2026-09-30: `claude:6` replied to its own link in a thread
-    /// and the relay into its birth Channel came back to it, first live
-    /// (interrupting its turn), then as catch-up after a restart. Its
-    /// registration-confirmed id need not equal the relay's Agent id.
-    #[test]
-    fn a_relayed_reply_to_its_own_link_is_dropped_live_and_on_catch_up() {
-        let me = registered_author("registration-agent-7", "chan-1:6");
-        let relay_message = |instance: &str, kind: &str| {
-            let mut message = test_channel_message(
-                "link-reply:r-1",
-                Some(9),
-                "user",
-                Some("user:owner-1"),
-                "hi",
-                "2026-09-30T20:26:42Z",
+            let reg = regs[rk];
+            let msg = with_inst(channel_msg("m1", Some(3), kind, opt(id), "hi"), opt(inst));
+            let f = frame(msg, live, None);
+            assert_eq!(live_channel_delivery_is_own_echo(&f, reg), want, "c{idx}");
+            assert_eq!(
+                delivery_is_acknowledged_and_dropped(&f, reg, None),
+                want,
+                "d{idx}"
             );
-            message.metadata = Some(serde_json::json!({
+        }
+
+        let mut agent = test_agent("instance-1");
+        assert_eq!(registered_author_from(&agent), Some(me.clone()));
+        for invalid in [Some("   ".into()), None] {
+            agent.instance_id = invalid;
+            assert_eq!(registered_author_from(&agent), None);
+        }
+
+        let cme = author("chan-1:4", "chan-1:4");
+        let own = with_inst(
+            channel_msg("m1", Some(3), "agent", Some("agent:chan-1:4"), "x"),
+            Some("chan-1:4"),
+        );
+        let hum = channel_msg("m2", Some(4), "user", Some("user:daniel"), "x");
+        for (base, ver, by, want) in [
+            (own.clone(), 2, ("user", "user:daniel", None), false),
+            (own, 3, ("agent", "agent:chan-1:2", Some("chan-1:2")), false),
+            (hum, 2, ("agent", "agent:chan-1:4", Some("chan-1:4")), true),
+        ] {
+            let f = received_msg(edited(base, ver, Some(by)), None);
+            assert_eq!(live_channel_delivery_is_own_echo(&f, Some(&cme)), want);
+            assert_eq!(
+                delivery_is_acknowledged_and_dropped(&f, Some(&cme), None),
+                want
+            );
+        }
+
+        let rme = author("registration-agent-7", "chan-1:6");
+        let relay = |inst: &str, kind: &str, live: bool| {
+            let mut m = channel_msg("link-reply:r-1", Some(9), "user", Some("user:o"), "hi");
+            m.metadata = Some(serde_json::json!({
                 "xmatrixProvenance": "cross_channel_reply",
                 "crossChannelReply": {
-                    "sourceChannelId": "chan-2", "sourceMessageId": "r-1", "linkMessageId": "l-1",
-                    "replierKind": kind, "replierAgentId": instance, "replierInstanceId": instance,
+                    "sourceChannelId": "ch-2", "sourceMessageId": "r-1", "linkMessageId": "l-1",
+                    "replierKind": kind, "replierAgentId": inst, "replierInstanceId": inst,
                 },
             }));
-            message
+            frame(m, live, None)
         };
-        let live =
-            |instance: &str, kind: &str| AgentInstanceServerMessage::ChannelMessageReceived {
-                message: relay_message(instance, kind),
-                client_message_id: None,
-                ack_required: Some(true),
-                interrupt_requested: Some(true),
-                steer_allowed: None,
-                delivery_intent: None,
-                prompt: None,
-                wake_entity_version: None,
-            };
-        assert!(delivery_is_acknowledged_and_dropped(
-            &live("chan-1:6", "agent"),
-            Some(&me),
-            None
-        ));
-        assert!(delivery_is_acknowledged_and_dropped(
-            &replay_frame(relay_message("chan-1:6", "agent"), None),
-            Some(&me),
-            None
-        ));
-        // Another Instance's reply, or a person's, is work for this Instance.
-        assert!(!delivery_is_own_cross_channel_reply(
-            &live("chan-1:7", "agent"),
-            Some(&me)
-        ));
-        assert!(!delivery_is_own_cross_channel_reply(
-            &live("chan-1:6", "user"),
-            Some(&me)
-        ));
-        assert!(!delivery_is_own_cross_channel_reply(
-            &live("chan-1:6", "agent"),
-            None
-        ));
-    }
-
-    /// The regression this filter existed to cause: one Agent, two live
-    /// Instances. They share the profile identity and are separate
-    /// participants, so each must hear the other rather than read it as itself.
-    #[test]
-    fn a_sibling_instance_of_the_same_agent_is_a_real_delivery() {
-        let me = registered_author("agent:1", "instance-1");
-        let sibling =
-            live_channel_message_from_instance("agent", Some("agent:1"), Some("instance-2"));
-        assert!(!live_channel_delivery_is_own_echo(&sibling, Some(&me)));
-        assert!(!delivery_is_acknowledged_and_dropped(
-            &sibling,
-            Some(&me),
-            None
-        ));
-        // And the instance's own echo is still suppressed, which is the whole
-        // reason the filter exists: it must not cancel its own active turn.
-        let mine = live_channel_message_from_instance("agent", Some("agent:1"), Some("instance-1"));
-        assert!(delivery_is_acknowledged_and_dropped(&mine, Some(&me), None));
-    }
-
-    /// A Channel-summoned Instance registers as `<channel>:<N>`, and the hub
-    /// presents its messages as `agent:<channel>:<N>`. That is still its echo.
-    #[test]
-    fn own_echo_is_detected_through_the_agent_prefixed_presentation() {
-        let me = registered_author("chan-1:1", "chan-1:1");
-        let own =
-            live_channel_message_from_instance("agent", Some("agent:chan-1:1"), Some("chan-1:1"));
-        assert!(live_channel_delivery_is_own_echo(&own, Some(&me)));
-        let other_agent =
-            live_channel_message_from_instance("agent", Some("agent:chan-1:2"), Some("chan-1:1"));
-        assert!(!live_channel_delivery_is_own_echo(&other_agent, Some(&me)));
-        let sibling =
-            live_channel_message_from_instance("agent", Some("agent:chan-1:1"), Some("chan-1:2"));
-        assert!(!live_channel_delivery_is_own_echo(&sibling, Some(&me)));
-    }
-
-    /// An Agent message that names no Instance is not this Instance's echo. The
-    /// hub refuses to commit one, so this is a message from before that rule —
-    /// history, not something to suppress.
-    #[test]
-    fn an_agent_message_without_an_instance_is_never_my_echo() {
-        let me = registered_author("agent:1", "instance-1");
-        let legacy = live_channel_message_from_instance("agent", Some("agent:1"), None);
-        assert!(!live_channel_delivery_is_own_echo(&legacy, Some(&me)));
-    }
-
-    #[test]
-    fn an_author_is_registered_only_with_its_instance() {
-        let mut agent = trace_test_agent("instance-1");
-        assert_eq!(
-            registered_author_from(&agent),
-            Some(registered_author("agent:1", "instance-1"))
-        );
-        agent.instance_id = Some("   ".into());
-        assert_eq!(registered_author_from(&agent), None);
-        agent.instance_id = None;
-        assert_eq!(registered_author_from(&agent), None);
-    }
-
-    #[test]
-    fn the_summoning_message_is_filtered_only_for_the_spawned_run() {
-        let summon = live_channel_message_from("user", Some("user:1"));
-        // The daemon spawned this run from msg-1, whose text is already the
-        // initial prompt: acknowledge and drop it instead of replaying the task.
-        assert!(delivery_is_spawn_summon_echo(&summon, Some("msg-1")));
-        // Every later message in the same channel is real work.
-        let mut follow_up = live_channel_message_from("user", Some("user:1"));
-        if let AgentInstanceServerMessage::ChannelMessageReceived { message, .. } = &mut follow_up {
-            message.message_id = "msg-2".into();
+        for (inst, kind, live, has_reg, want) in [
+            ("chan-1:6", "agent", true, true, true),
+            ("chan-1:6", "agent", false, true, true),
+            ("chan-1:7", "agent", true, true, false),
+            ("chan-1:6", "user", true, true, false),
+            ("chan-1:6", "agent", true, false, false),
+        ] {
+            let reg = has_reg.then_some(&rme);
+            let f = relay(inst, kind, live);
+            assert_eq!(delivery_is_own_cross_channel_reply(&f, reg), want);
+            assert_eq!(delivery_is_acknowledged_and_dropped(&f, reg, None), want);
         }
-        assert!(!delivery_is_spawn_summon_echo(&follow_up, Some("msg-1")));
-        // Interactive runs carry no spawn message and filter nothing.
-        assert!(!delivery_is_spawn_summon_echo(&summon, None));
-        // A live post-spawn edit to the summoning message is new work, not an echo.
-        let mut edited_summon = live_channel_message_from("user", Some("user:1"));
-        if let AgentInstanceServerMessage::ChannelMessageReceived { message, .. } =
-            &mut edited_summon
-        {
-            message.entity_version = Some(2);
-            message.edited_at = Some("2026-12-03T14:36:17Z".into());
-        }
-        assert!(!delivery_is_spawn_summon_echo(
-            &edited_summon,
-            Some("msg-1")
-        ));
-    }
 
-    /// The frame the guard has to catch. A summon commits before the instance
-    /// it spawns connects, so it only ever arrives as connect-time catch-up;
-    /// matching live delivery alone left the run re-executing its own summon.
-    #[test]
-    fn the_summon_replayed_as_catch_up_history_is_filtered_too() {
-        let replayed_summon = replay_frame(
-            test_channel_message(
-                "msg-1",
-                Some(3),
-                "user",
-                Some("user:1"),
-                "@agent:new fix the thing",
-                "2026-08-04T00:00:00Z",
+        let sum = channel_msg("msg-1", Some(3), "user", Some("user:1"), "@agent fix");
+        let oth = channel_msg("msg-2", Some(4), "user", Some("user:1"), "next");
+        for (f, sid, want) in [
+            (received_msg(sum.clone(), None), Some("msg-1"), true),
+            (replay_msg(sum.clone(), None), Some("msg-1"), true),
+            (received_msg(sum.clone(), None), None, false),
+            (received_msg(oth, None), Some("msg-1"), false),
+            (
+                received_msg(edited(sum, 2, None), None),
+                Some("msg-1"),
+                false,
             ),
-            None,
-        );
-        assert!(delivery_is_spawn_summon_echo(
-            &replayed_summon,
-            Some("msg-1")
-        ));
-    }
-
-    /// Channel 9806a6a6: the first prompt carried #1-#1405, yet the join
-    /// offered no floor, so the hub caught up from a predecessor's cursor at
-    /// #1385 and an old `/kill all`, a stop and two summons came back as work.
-    #[test]
-    fn the_join_offers_the_first_prompt_read_as_its_catch_up_floor() {
-        let carried = PromptCarriedHistory {
-            channel_id: "ch-1".into(),
-            through_sequence: 1405,
-            ..Default::default()
-        };
-        assert_eq!(join_after_sequence("ch-1", Some(&carried)), Some(1405));
-        assert_eq!(join_after_sequence("ch-2", Some(&carried)), None);
-        assert_eq!(join_after_sequence("ch-1", None), None);
-    }
-
-    #[test]
-    fn catch_up_the_first_prompt_already_carried_is_not_work() {
-        let carried = PromptCarriedHistory {
-            channel_id: "ch-1".into(),
-            through_sequence: 23,
-            ..Default::default()
-        };
-        let replay = |sequence| {
-            replay_frame(
-                test_channel_message(
-                    "msg-17",
-                    Some(sequence),
-                    "user",
-                    Some("user:1"),
-                    "/kill all",
-                    "2026-08-04T00:00:00Z",
-                ),
-                None,
-            )
-        };
-        assert!(delivery_was_carried_by_prompt(&replay(17), Some(&carried)));
-        assert!(delivery_was_carried_by_prompt(&replay(23), Some(&carried)));
-        // Anything after the read is new work, as is every run without a read.
-        assert!(!delivery_was_carried_by_prompt(&replay(24), Some(&carried)));
-        assert!(!delivery_was_carried_by_prompt(&replay(17), None));
-        // Another channel's sequences say nothing about this read.
-        let other = PromptCarriedHistory {
-            channel_id: "ch-2".into(),
-            through_sequence: 23,
-            ..Default::default()
-        };
-        assert!(!delivery_was_carried_by_prompt(&replay(17), Some(&other)));
-        // Live delivery is never backlog.
-        let mut live = live_channel_message_from("user", Some("user:1"));
-        if let AgentInstanceServerMessage::ChannelMessageReceived { message, .. } = &mut live {
-            message.sequence = Some(17);
+        ] {
+            assert_eq!(delivery_is_spawn_summon_echo(&f, sid), want);
+            assert_eq!(
+                delivery_is_acknowledged_and_dropped(&f, Some(&me), sid),
+                want
+            );
         }
-        assert!(!delivery_was_carried_by_prompt(&live, Some(&carried)));
+    }
 
-        // A replay frame for an in-place edited block whose entity_version advanced
-        // past the launch snapshot is new work, never dropped as prompt-carried.
-        let mut edited_versions = std::collections::BTreeMap::new();
-        edited_versions.insert("msg-2".into(), 2);
-        let carried_with_snapshot = PromptCarriedHistory {
+    #[test]
+    fn prompt_carried_history_watermarks_and_edit_wake_dedup() {
+        let hist = |ch: &str| PromptCarriedHistory {
+            channel_id: ch.into(),
+            through_sequence: 23,
+            ..Default::default()
+        };
+        let (c1, c2) = (hist("ch-1"), hist("ch-2"));
+        assert_eq!(join_after_sequence("ch-1", Some(&c1)), Some(23));
+        assert_eq!(join_after_sequence("ch-2", Some(&c1)), None);
+        assert_eq!(join_after_sequence("ch-1", None), None);
+
+        for (seq, live, h, want) in [
+            (17, false, Some(&c1), true),
+            (23, false, Some(&c1), true),
+            (24, false, Some(&c1), false),
+            (17, false, None, false),
+            (17, false, Some(&c2), false),
+            (17, true, Some(&c1), false),
+        ] {
+            let msg = channel_msg("msg-17", Some(seq), "user", Some("user:1"), "/kill");
+            assert_eq!(
+                delivery_was_carried_by_prompt(&frame(msg, live, None), h),
+                want
+            );
+        }
+
+        let snap = PromptCarriedHistory {
             channel_id: "ch-1".into(),
             through_sequence: 2,
             content_revision: Some(2),
             snapshot_at: Some("2026-12-14T15:00:35.100Z".into()),
             snapshot_from_sequence: Some(1),
-            edited_versions: Some(edited_versions),
+            edited_versions: Some(BTreeMap::from([("msg-2".into(), 2)])),
         };
-        let mut edited_m1 = test_channel_message(
-            "msg-1",
-            Some(1),
-            "user",
-            Some("user:1"),
-            "OpenNext 是什么？",
-            "2026-12-14T15:00:33.007Z",
+        let m1 = edited(
+            channel_msg("msg-1", Some(1), "user", Some("u1"), "n"),
+            2,
+            None,
         );
-        edited_m1.entity_version = Some(2);
-        edited_m1.edited_at = Some("2026-12-14T15:00:36.112Z".into());
+        let m2 = edited(
+            channel_msg("msg-2", Some(2), "user", Some("u1"), "o"),
+            2,
+            None,
+        );
         assert!(!delivery_was_carried_by_prompt(
-            &replay_frame(edited_m1, None),
-            Some(&carried_with_snapshot)
+            &replay_msg(m1, None),
+            Some(&snap)
         ));
-        // An edited block still at the exact version already shown in the prompt stays carried.
-        let mut unchanged_m2 = test_channel_message(
-            "msg-2",
-            Some(2),
-            "user",
-            Some("user:1"),
-            "already seen",
-            "2026-12-14T15:00:34.000Z",
-        );
-        unchanged_m2.entity_version = Some(2);
-        unchanged_m2.edited_at = Some("2026-12-14T15:00:34.500Z".into());
         assert!(delivery_was_carried_by_prompt(
-            &replay_frame(unchanged_m2, None),
-            Some(&carried_with_snapshot)
+            &replay_msg(m2, None),
+            Some(&snap)
         ));
 
-        let watermark = super::join_edit_watermark("ch-1", Some(&carried_with_snapshot));
-        assert_eq!(watermark.after_content_revision, Some(2));
+        let wm = join_edit_watermark("ch-1", Some(&snap));
+        assert_eq!(wm.after_content_revision, Some(2));
+        assert_eq!(wm.edited_after.as_deref(), Some("2026-12-14T15:00:35.100Z"));
+        assert_eq!(wm.snapshot_from_sequence, Some(1));
         assert_eq!(
-            watermark.edited_after.as_deref(),
-            Some("2026-12-14T15:00:35.100Z")
-        );
-        assert_eq!(watermark.snapshot_from_sequence, Some(1));
-        assert_eq!(
-            watermark.edited_versions.as_ref().and_then(|v| v.get("msg-2")),
+            wm.edited_versions.as_ref().and_then(|v| v.get("msg-2")),
             Some(&2)
         );
-        assert_eq!(
-            super::join_edit_watermark("ch-2", Some(&carried_with_snapshot)),
-            crate::protocol::AgentInstanceJoinEditWatermark::default()
-        );
+        assert_eq!(join_edit_watermark("ch-2", Some(&snap)), Default::default());
 
-        // Duplicate edited ChannelMessageReceived (live + join-catchup overlap or reconnect)
-        // is suppressed for the same or older entity_version, while a newer version wakes.
-        let mut live_edit = live_channel_message_from("user", Some("user:1"));
-        if let AgentInstanceServerMessage::ChannelMessageReceived { message, .. } = &mut live_edit {
-            message.channel_id = "ch-dedup".into();
-            message.message_id = "m-dedup".into();
-            message.entity_version = Some(2);
-            message.edited_at = Some("2026-12-14T15:00:36.112Z".into());
+        let wake = |ch: &str, id: &str, ver: u64, wv: Option<u64>| {
+            let mut m = edited(channel_msg(id, Some(1), "user", Some("u1"), "e"), ver, None);
+            m.channel_id = ch.into();
+            let mut f = received_msg(m, None);
+            if let Srv::ChannelMessageReceived {
+                wake_entity_version,
+                ..
+            } = &mut f
+            {
+                *wake_entity_version = wv;
+            }
+            f
+        };
+        for (ver, wv, want) in [
+            (2, None, true),
+            (2, None, false),
+            (3, None, true),
+            (4, Some(3), false),
+            (5, None, true),
+        ] {
+            let f = wake("ch-dedup", "m-dedup", ver, wv);
+            assert_eq!(accept_or_deduplicate_edit_wake(&f), want);
         }
-        assert!(super::accept_or_deduplicate_edit_wake(&live_edit));
-        assert!(!super::accept_or_deduplicate_edit_wake(&live_edit));
-        if let AgentInstanceServerMessage::ChannelMessageReceived { message, .. } = &mut live_edit {
-            message.entity_version = Some(3);
-            message.edited_at = Some("2026-12-14T15:00:40.000Z".into());
-        }
-        assert!(super::accept_or_deduplicate_edit_wake(&live_edit));
 
-        // A silent save v4 after already-woken v3 carries wake_entity_version=Some(3)
-        // and must be deduplicated, whereas a subsequent waking v5 must pass through.
-        if let AgentInstanceServerMessage::ChannelMessageReceived {
-            message,
-            wake_entity_version,
-            ..
-        } = &mut live_edit
-        {
-            message.entity_version = Some(4);
-            *wake_entity_version = Some(3);
-        }
-        assert!(!super::accept_or_deduplicate_edit_wake(&live_edit));
-        if let AgentInstanceServerMessage::ChannelMessageReceived {
-            message,
-            wake_entity_version,
-            ..
-        } = &mut live_edit
-        {
-            message.entity_version = Some(5);
-            *wake_entity_version = None;
-        }
-        assert!(super::accept_or_deduplicate_edit_wake(&live_edit));
-
-        // Recording a launch snapshot seeds already-seen edited_versions so a quick
-        // reconnect within the clock-skew window cannot re-wake on an old version.
-        super::record_prompt_carried_history_snapshot(PromptCarriedHistory {
+        record_prompt_carried_history_snapshot(PromptCarriedHistory {
             channel_id: "ch-seed".into(),
             through_sequence: 2,
-            edited_versions: Some(std::collections::BTreeMap::from([("m-seed".into(), 2)])),
+            edited_versions: Some(BTreeMap::from([("m-seed".into(), 2)])),
             ..Default::default()
         });
-        if let AgentInstanceServerMessage::ChannelMessageReceived { message, .. } = &mut live_edit {
-            message.channel_id = "ch-seed".into();
-            message.message_id = "m-seed".into();
-            message.entity_version = Some(2);
-        }
-        assert!(!super::accept_or_deduplicate_edit_wake(&live_edit));
-        if let AgentInstanceServerMessage::ChannelMessageReceived { message, .. } = &mut live_edit {
-            message.entity_version = Some(3);
-        }
-        assert!(super::accept_or_deduplicate_edit_wake(&live_edit));
-    }
-
-    /// Orientation is acknowledged and skipped; work is executed. The hub is
-    /// what knows which is which, so an unlabelled delivery stays work — a hub
-    /// that predates the field must not have its backlog silently dropped.
-    #[test]
-    fn context_deliveries_are_recognized_and_an_unlabelled_one_stays_work() {
-        let notice = test_channel_message(
-            "system:msg-1:9f2a",
-            Some(4),
-            "user",
-            Some("user:1"),
-            "xMatrix queued @agent for repo.",
-            "2026-08-04T00:00:01Z",
-        );
-        assert!(delivery_is_context_only(&replay_frame(
-            notice.clone(),
-            Some("context")
+        assert!(!accept_or_deduplicate_edit_wake(&wake(
+            "ch-seed", "m-seed", 2, None
         )));
-        assert!(!delivery_is_context_only(&replay_frame(
-            notice.clone(),
-            Some("work")
+        assert!(accept_or_deduplicate_edit_wake(&wake(
+            "ch-seed", "m-seed", 3, None
         )));
-        assert!(!delivery_is_context_only(&replay_frame(notice, None)));
-
-        // The join window arrives as context too, and a live message the hub
-        // marks as a system fact is context even though it is not a replay.
-        let live_notice = AgentInstanceServerMessage::ChannelMessageReceived {
-            message: test_channel_message(
-                "system:msg-2:1b7c",
-                Some(5),
-                "user",
-                Some("user:1"),
-                "xMatrix could not start @other.",
-                "2026-08-04T00:00:02Z",
-            ),
-            client_message_id: None,
-            ack_required: Some(true),
-            interrupt_requested: Some(true),
-            steer_allowed: None,
-            delivery_intent: Some("context".into()),
-            prompt: None,
-            wake_entity_version: None,
-        };
-        assert!(delivery_is_context_only(&live_notice));
     }
 
-    /// Co-writing controls are consumed by the run loop without a harness turn.
-    /// Dropping them as orientation leaves the real Agent disconnected from its page.
     #[test]
-    fn page_co_write_controls_reach_the_runtime_on_live_and_replayed_context() {
-        for live in [false, true] {
-            for active in [false, true] {
-                let mut frame =
-                    context_frame("page-control", "ch-page", 7, "Co-writing page live.", live);
-                let message = match &mut frame {
-                    AgentInstanceServerMessage::ChannelMessageReceived { message, .. }
-                    | AgentInstanceServerMessage::ChannelHistoryReplay { message, .. } => message,
-                    _ => unreachable!(),
-                };
-                message.from.kind = "system".into();
-                message.metadata = Some(serde_json::json!({
-                    "xmatrixProvenance": "system_fact", "xmatrixSystemNotice": true,
-                    "xmatrixPageCoWrite": { "version": 1, "spaceId": "space-qa", "pageId": "page-qa", "active": active }
-                }));
-                assert!(
-                    !delivery_is_acknowledged_and_dropped(&frame, None, None),
-                    "the run loop must receive the Hub's start/stop instruction"
-                );
-                let message = match &mut frame {
-                    AgentInstanceServerMessage::ChannelMessageReceived { message, .. }
-                    | AgentInstanceServerMessage::ChannelHistoryReplay { message, .. } => message,
-                    _ => unreachable!(),
-                };
-                message.from.kind = "user".into();
-                assert!(
-                    delivery_is_acknowledged_and_dropped(&frame, None, None),
-                    "a person's lookalike metadata remains ordinary context"
-                );
-            }
+    fn context_routing_queue_bounds_and_freshness_filters() {
+        let peer = channel_msg("msg-1", Some(4), "agent", Some("agent:2"), "peer");
+        let me = author("agent:1", "instance-1");
+        for (live, intent, want) in [
+            (false, Some("context"), true),
+            (true, Some("context"), true),
+            (false, Some("work"), false),
+            (false, None, false),
+        ] {
+            let f = frame(peer.clone(), live, intent);
+            assert_eq!(delivery_is_context_only(&f), want);
+            assert_eq!(
+                delivery_is_acknowledged_and_dropped(&f, Some(&me), None),
+                want
+            );
         }
-    }
 
-    fn context_frame(
-        message_id: &str,
-        channel_id: &str,
-        sequence: u64,
-        body: &str,
-        live: bool,
-    ) -> AgentInstanceServerMessage {
-        let mut message = test_channel_message(
-            message_id,
-            Some(sequence),
-            "user",
-            Some("user:1"),
-            body,
-            "2026-10-10T18:28:24Z",
-        );
-        message.channel_id = channel_id.into();
-        if !live {
-            return replay_frame(message, Some("context"));
+        for (live, active, kind, want_drop) in [
+            (false, false, "system", false),
+            (false, true, "system", false),
+            (true, false, "system", false),
+            (true, true, "system", false),
+            (false, true, "user", true),
+            (true, true, "user", true),
+        ] {
+            let mut m = channel_msg("page-ctrl", Some(7), kind, Some("user:1"), "Co-write");
+            m.channel_id = "ch-page".into();
+            m.metadata = Some(serde_json::json!({
+                "xmatrixProvenance": "system_fact", "xmatrixSystemNotice": true,
+                "xmatrixPageCoWrite": { "version": 1, "spaceId": "s", "pageId": "p", "active": active }
+            }));
+            let f = frame(m, live, Some("context"));
+            assert_eq!(
+                delivery_is_acknowledged_and_dropped(&f, None, None),
+                want_drop
+            );
         }
-        AgentInstanceServerMessage::ChannelMessageReceived {
-            message,
-            client_message_id: None,
-            ack_required: Some(true),
-            interrupt_requested: None,
-            steer_allowed: None,
-            delivery_intent: Some("context".into()),
-            prompt: None,
-            wake_entity_version: None,
-        }
-    }
 
-    /// A stop is context so that no peer spends a turn answering it. Dropping
-    /// it outright left every live peer unaware the Instance was gone.
-    #[test]
-    fn a_stop_delivered_as_context_reaches_the_peers_next_turn_once() {
-        let channel = "ch-context-stop";
-        let stop = context_frame("stop-1", channel, 7, "@codex:2:stop out of scope", true);
-        assert!(delivery_is_acknowledged_and_dropped(&stop, None, None));
-        keep_context_for_next_turn(&stop, None, None, Some(6));
-        // A reconnect serves it again; it is still one fact.
-        keep_context_for_next_turn(
-            &context_frame("stop-1", channel, 7, "@codex:2:stop out of scope", false),
-            None,
-            None,
-            Some(6),
-        );
-
-        let kept = take_context_for_next_turn(channel);
+        let ch = "ch-context-stop";
+        let _ = take_context_for_next_turn(ch);
+        let live_stop = ctx_frame("stop-1", ch, 7, "@codex:2:stop out of scope", true);
+        let rep_stop = ctx_frame("stop-1", ch, 7, "@codex:2:stop out of scope", false);
+        assert!(delivery_is_acknowledged_and_dropped(&live_stop, None, None));
+        keep_context_for_next_turn(&live_stop, None, None, Some(6));
+        keep_context_for_next_turn(&rep_stop, None, None, Some(6));
+        let kept = take_context_for_next_turn(ch);
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].body, "@codex:2:stop out of scope");
-        assert!(take_context_for_next_turn(channel).is_empty());
-    }
+        assert!(take_context_for_next_turn(ch).is_empty());
 
-    #[test]
-    fn only_the_newest_context_is_held_for_an_idle_run() {
-        let channel = "ch-context-bound";
-        for sequence in 1..=25 {
-            let frame = context_frame(&format!("notice-{sequence}"), channel, sequence, "n", true);
-            keep_context_for_next_turn(&frame, None, None, None);
+        let bounded = "ch-context-bound";
+        let _ = take_context_for_next_turn(bounded);
+        for seq in 1..=25 {
+            let f = ctx_frame(&format!("notice-{seq}"), bounded, seq, "n", true);
+            keep_context_for_next_turn(&f, None, None, None);
         }
-        let kept = take_context_for_next_turn(channel);
+        let kept = take_context_for_next_turn(bounded);
         assert_eq!(kept.len(), 20);
-        assert_eq!(kept[0].message_id, "notice-6");
-        assert_eq!(kept[19].message_id, "notice-25");
-    }
+        assert_eq!(
+            (kept[0].message_id.as_str(), kept[19].message_id.as_str()),
+            ("notice-6", "notice-25")
+        );
 
-    #[test]
-    fn context_this_run_already_has_is_not_kept() {
-        let me = registered_author_from(&trace_test_agent("instance-1")).expect("instance author");
-        let new = |frame: &AgentInstanceServerMessage, waterline| {
-            context_is_new_to_this_run(frame, Some(&me), Some("summon-1"), None, waterline)
-                .is_some()
+        let reg = registered_author_from(&test_agent("instance-1")).unwrap();
+        let is_new = |f: &Srv, wl| {
+            context_is_new_to_this_run(f, Some(&reg), Some("summon-1"), None, wl).is_some()
         };
-        let stop = |live| context_frame("stop-1", "ch-1", 7, "@codex:2:stop", live);
-        assert!(new(&stop(true), Some(6)));
-        assert!(new(&stop(true), None));
-        // Catch-up after a reconnect is new above the waterline only, and the
-        // join window of a resumed session is not new at all.
-        assert!(new(&stop(false), Some(6)));
-        assert!(!new(&stop(false), Some(7)));
-        assert!(!new(&stop(false), None));
-        // Work is delivered as a turn, not kept beside one.
-        let work = live_channel_message_from("user", Some("user:1"));
-        assert!(!new(&work, None));
+        let stop = |live| ctx_frame("stop-1", "ch-1", 7, "@codex:2:stop", live);
+        for (live, wl, want) in [
+            (true, Some(6), true),
+            (true, None, true),
+            (false, Some(6), true),
+            (false, Some(7), false),
+            (false, None, false),
+        ] {
+            assert_eq!(is_new(&stop(live), wl), want);
+        }
+        let non_ctx = received_msg(channel_msg("m", Some(1), "user", Some("u1"), "hi"), None);
+        assert!(!is_new(&non_ctx, None));
 
-        let with = |edit: fn(&mut ChannelMessage)| {
-            let mut frame = stop(true);
-            if let AgentInstanceServerMessage::ChannelMessageReceived { message, .. } = &mut frame {
+        for edit in [
+            (|m: &mut ChannelMessage| m.from.instance_id = Some("instance-1".into()))
+                as fn(&mut ChannelMessage),
+            |m| m.message_id = "summon-1".into(),
+            |m| m.message_id = "thread-root:stop-1".into(),
+            |m| {
+                m.metadata = Some(serde_json::json!({
+                    "xmatrixProvenance": "activity",
+                    "xmatrixActivity": { "kind": "pull_request", "repository": "a/b", "number": 1, "url": "https://github.com/a/b/pull/1" },
+                }));
+            },
+        ] {
+            let mut f = stop(true);
+            if let Srv::ChannelMessageReceived { message, .. } = &mut f {
                 edit(message);
             }
-            frame
-        };
-        assert!(!new(
-            &with(|message| message.from.instance_id = Some("instance-1".into())),
-            None
-        ));
-        assert!(!new(
-            &with(|message| message.message_id = "summon-1".into()),
-            None
-        ));
-        assert!(!new(
-            &with(|message| message.message_id = "thread-root:stop-1".into()),
-            None
-        ));
-        assert!(!new(
-            &with(|message| {
-                message.metadata = Some(serde_json::json!({
-                    "xmatrixProvenance": "activity",
-                    "xmatrixActivity": {
-                        "kind": "pull_request", "repository": "LambdaLabsHQ/xmatrix",
-                        "number": 3043,
-                        "url": "https://github.com/LambdaLabsHQ/xmatrix/pull/3043",
-                    },
-                }));
-            }),
-            None
-        ));
-        let carried = PromptCarriedHistory {
+            assert!(!is_new(&f, None));
+        }
+
+        let hist = PromptCarriedHistory {
             channel_id: "ch-1".into(),
             through_sequence: 7,
             ..Default::default()
         };
         assert!(
-            context_is_new_to_this_run(&stop(false), Some(&me), None, Some(&carried), Some(3))
+            context_is_new_to_this_run(&stop(false), Some(&reg), None, Some(&hist), Some(3))
                 .is_none()
         );
     }
 
-    /// The runtime interrupts a running turn for any delivery that gets past
-    /// this connection, so what this drops is the whole guard against a join
-    /// window cancelling real work. Pinned here because the runtime has no way
-    /// to tell the difference: catch-up carries no interrupt flag to weigh.
     #[test]
-    fn only_orientation_is_dropped_before_the_runtime_sees_a_delivery() {
-        let peer = test_channel_message(
-            "msg-1",
-            Some(1),
-            "agent",
-            Some("agent:2"),
-            "peer work",
-            "2026-08-17T00:00:01Z",
-        );
+    fn updated_blocks_coalesce_skip_own_moves_track_evictions_and_keep_tombstones() {
+        let ch = "channel-block-diffs";
+        let _ = take_context_for_next_turn(ch);
+        let me = author("agent:1", "instance-1");
+        let blk = |id: &str, seq, ver: Option<u64>, body: &str| {
+            let mut m = channel_msg(id, Some(seq), "user", Some("user:1"), body);
+            m.channel_id = ch.into();
+            m.entity_version = ver;
+            m.edited_at = Some("2026-08-17T00:01:00Z".into());
+            m
+        };
 
-        // Catch-up work reaches the runtime, which is what makes it
-        // interruptible rather than something that waits out the turn.
-        assert!(!delivery_is_acknowledged_and_dropped(
-            &replay_frame(peer.clone(), None),
-            Some(&registered_author("agent:1", "instance-1")),
-            None,
-        ));
-        assert!(!delivery_is_acknowledged_and_dropped(
-            &replay_frame(peer.clone(), Some("work")),
-            Some(&registered_author("agent:1", "instance-1")),
-            None,
-        ));
+        keep_updated_block_for_next_turn(ch, &blk("block-1", 10, Some(2), "v2"), Some(&me));
+        keep_updated_block_for_next_turn(ch, &blk("block-1", 10, Some(1), "stale"), Some(&me));
+        keep_updated_block_for_next_turn(ch, &blk("block-1", 10, Some(3), "v3"), Some(&me));
 
-        // Orientation never does.
-        assert!(delivery_is_acknowledged_and_dropped(
-            &replay_frame(peer, Some("context")),
-            Some(&registered_author("agent:1", "instance-1")),
-            None,
-        ));
+        let mut own = with_inst(blk("block-own", 11, Some(2), "mine"), Some("instance-1"));
+        own.from.kind = "agent".into();
+        own.from.identity_id = Some("agent:1".into());
+        keep_updated_block_for_next_turn(ch, &own, Some(&me));
 
-        // This instance's own message is dropped from live delivery but kept in
-        // replay, where it is legitimate context rather than work. The runtime
-        // is what must not interrupt on it, since only the runtime knows a turn
-        // is running; see `event_requests_active_turn_interrupt`.
-        let own = sent_by_instance(
-            test_channel_message(
-                "msg-2",
-                Some(2),
-                "agent",
-                Some("agent:1"),
-                "my own send",
-                "2026-08-17T00:00:02Z",
-            ),
-            Some("instance-1"),
-        );
-        assert!(!delivery_is_acknowledged_and_dropped(
-            &replay_frame(own.clone(), None),
-            Some(&registered_author("agent:1", "instance-1")),
-            None,
-        ));
-        assert!(delivery_is_acknowledged_and_dropped(
-            &AgentInstanceServerMessage::ChannelMessageReceived {
-                message: own,
-                client_message_id: None,
-                ack_required: Some(true),
-                interrupt_requested: Some(true),
-                steer_allowed: None,
-                delivery_intent: None,
-                prompt: None,
-                wake_entity_version: None,
-            },
-            Some(&registered_author("agent:1", "instance-1")),
-            None,
-        ));
+        let mut del = own;
+        del.message_id = "block-del".into();
+        del.body.clear();
+        del.edited_at = None;
+        del.deleted_at = Some("2026-08-17T00:03:00Z".into());
+        keep_updated_block_for_next_turn(ch, &del, Some(&me));
 
-        // Nor the summoning message, already delivered as the initial prompt.
-        let summon = test_channel_message(
-            "msg-3",
-            Some(3),
-            "user",
-            Some("user:1"),
-            "@agent do the thing",
-            "2026-08-17T00:00:03Z",
-        );
-        assert!(delivery_is_acknowledged_and_dropped(
-            &replay_frame(summon, None),
-            Some(&registered_author("agent:1", "instance-1")),
-            Some("msg-3"),
-        ));
-    }
-
-    #[test]
-    fn own_history_replay_is_not_treated_as_an_echo() {
-        let replay = replay_frame(
-            test_channel_message(
-                "msg-2",
-                Some(4),
-                "agent",
-                Some("agent:1"),
-                "replayed",
-                "2026-08-04T00:00:00Z",
-            ),
-            None,
-        );
-        assert!(!live_channel_delivery_is_own_echo(
-            &replay,
-            Some(&registered_author("agent:1", "instance-1"))
-        ));
-    }
-
-    #[test]
-    fn block_updates_coalesce_by_message_id_and_skip_own_edits() {
-        let channel = "channel-block-diffs";
-        let _ = super::take_context_for_next_turn(channel);
-        let me = registered_author("agent:1", "instance-1");
-
-        let mut v2 = test_channel_message(
-            "block-1",
-            Some(10),
-            "user",
-            Some("user:1"),
-            "second revision",
-            "2026-08-17T00:00:10Z",
-        );
-        v2.channel_id = channel.into();
-        v2.entity_version = Some(2);
-        v2.edited_at = Some("2026-08-17T00:01:00Z".into());
-        super::keep_updated_block_for_next_turn(channel, &v2, Some(&me));
-
-        // A stale older version must not overwrite v2.
-        let mut stale = v2.clone();
-        stale.entity_version = Some(1);
-        stale.body = "older revision".into();
-        super::keep_updated_block_for_next_turn(channel, &stale, Some(&me));
-
-        // A newer edit to the same block id replaces v2 in place.
-        let mut v3 = v2.clone();
-        v3.entity_version = Some(3);
-        v3.body = "third revision".into();
-        super::keep_updated_block_for_next_turn(channel, &v3, Some(&me));
-
-        // Own in-place edit is skipped (already confirmed via marked-reply receipt).
-        let mut own_edit = sent_by_instance(
-            test_channel_message(
-                "block-own",
-                Some(11),
-                "agent",
-                Some("agent:1"),
-                "my edited status",
-                "2026-08-17T00:02:00Z",
-            ),
-            Some("instance-1"),
-        );
-        own_edit.channel_id = channel.into();
-        own_edit.entity_version = Some(2);
-        own_edit.edited_at = Some("2026-08-17T00:02:10Z".into());
-        super::keep_updated_block_for_next_turn(channel, &own_edit, Some(&me));
-
-        // A tombstone for a block is kept even if it was originally ours.
-        let mut deleted = own_edit.clone();
-        deleted.message_id = "block-del".into();
-        deleted.body = String::new();
-        deleted.edited_at = None;
-        deleted.deleted_at = Some("2026-08-17T00:03:00Z".into());
-        super::keep_updated_block_for_next_turn(channel, &deleted, Some(&me));
-
-        let kept = super::take_context_for_next_turn(channel);
+        let kept = take_context_for_next_turn(ch);
         assert_eq!(kept.len(), 2);
-        assert_eq!(kept[0].message_id, "block-1");
-        assert_eq!(kept[0].body, "third revision");
+        assert_eq!(
+            (kept[0].message_id.as_str(), kept[0].body.as_str()),
+            ("block-1", "v3")
+        );
         assert_eq!(kept[0].entity_version, Some(3));
         assert_eq!(kept[1].message_id, "block-del");
         assert!(kept[1].deleted_at.is_some());
 
-        // Block move from another actor is kept with its new placement; own move is filtered.
-        let mut peer_move = test_channel_message(
-            "block-moved",
-            Some(9),
-            "user",
-            Some("user:1"),
-            "crystallized note",
-            "2026-08-17T00:04:00Z",
-        );
-        peer_move.channel_id = channel.into();
-        peer_move.entity_version = Some(2);
-        peer_move.moved_at = Some("2026-08-17T00:04:10Z".into());
-        peer_move.after_message_id = Some("block-1".into());
-        peer_move.moved_by = Some(MessageSender {
-            instance_id: Some("instance-other".into()),
-            ..peer_move.from.clone()
+        let mut mv = blk("block-moved", 9, Some(2), "note");
+        mv.moved_at = Some("2026-08-17T00:04:10Z".into());
+        mv.after_message_id = Some("block-1".into());
+        mv.moved_by = Some(MessageSender {
+            instance_id: Some("other".into()),
+            ..mv.from.clone()
         });
-        super::keep_updated_block_for_next_turn(channel, &peer_move, Some(&me));
+        keep_updated_block_for_next_turn(ch, &mv, Some(&me));
 
-        let mut own_move = peer_move.clone();
-        own_move.message_id = "block-moved-by-me".into();
-        own_move.moved_by = Some(MessageSender {
-            instance_id: Some("instance-1".into()),
-            ..own_move.from.clone()
-        });
-        super::keep_updated_block_for_next_turn(channel, &own_move, Some(&me));
+        mv.message_id = "block-moved-by-me".into();
+        mv.moved_by.as_mut().unwrap().instance_id = Some("instance-1".into());
+        keep_updated_block_for_next_turn(ch, &mv, Some(&me));
 
-        let moved_kept = super::take_context_for_next_turn(channel);
-        assert_eq!(moved_kept.len(), 1);
-        assert_eq!(moved_kept[0].message_id, "block-moved");
-        assert_eq!(moved_kept[0].after_message_id.as_deref(), Some("block-1"));
-    }
+        let moved = take_context_for_next_turn(ch);
+        assert_eq!(moved.len(), 1);
+        assert_eq!(moved[0].message_id, "block-moved");
+        assert_eq!(moved[0].after_message_id.as_deref(), Some("block-1"));
 
-    #[test]
-    fn context_queue_overflow_tracks_and_resets_evicted_count() {
-        let channel = "channel-eviction-tracking";
-        let _ = super::take_context_for_next_turn(channel);
-        let _ = super::take_context_evicted_count(channel);
-        for index in 0..(super::CONTEXT_FOR_NEXT_TURN_MAX + 3) {
-            let mut msg = test_channel_message(
-                &format!("evict-{index}"),
-                Some(index as u64 + 1),
-                "user",
-                Some("user:1"),
-                "edit",
-                "2026-08-17T00:05:00Z",
-            );
-            msg.channel_id = channel.into();
-            msg.edited_at = Some("2026-08-17T00:05:01Z".into());
-            super::keep_updated_block_for_next_turn(channel, &msg, None);
+        let ev_ch = "channel-eviction-tracking";
+        let _ = take_context_for_next_turn(ev_ch);
+        let _ = take_context_evicted_count(ev_ch);
+        for i in 0..(CONTEXT_FOR_NEXT_TURN_MAX + 3) {
+            let mut m = blk(&format!("evict-{i}"), i as u64 + 1, Some(2), "edit");
+            m.channel_id = ev_ch.into();
+            keep_updated_block_for_next_turn(ev_ch, &m, None);
         }
-        assert_eq!(super::take_context_evicted_count(channel), 3);
-        assert_eq!(super::take_context_evicted_count(channel), 0);
-        let kept = super::take_context_for_next_turn(channel);
-        assert_eq!(kept.len(), super::CONTEXT_FOR_NEXT_TURN_MAX);
-    }
+        assert_eq!(take_context_evicted_count(ev_ch), 3);
+        assert_eq!(take_context_evicted_count(ev_ch), 0);
+        assert_eq!(
+            take_context_for_next_turn(ev_ch).len(),
+            CONTEXT_FOR_NEXT_TURN_MAX
+        );
 
-    #[test]
-    fn context_entry_enforces_monotonic_entity_version_and_tombstone_permanence() {
-        let channel = "channel-monotonic-context";
-        let _ = super::take_context_for_next_turn(channel);
-
-        let mut v3 = test_channel_message("blk-mono", Some(1), "user", Some("user:1"), "body v3", "2026-08-17T00:06:00Z");
-        v3.channel_id = channel.into();
-        v3.entity_version = Some(3);
-        super::keep_updated_block_for_next_turn(channel, &v3, None);
-
-        // Versionless frame and same-version/older-version frames must NOT overwrite v3.
-        let mut versionless = v3.clone();
-        versionless.entity_version = None;
-        versionless.body = "stale versionless".into();
-        super::keep_updated_block_for_next_turn(channel, &versionless, None);
-
-        let mut v2 = v3.clone();
-        v2.entity_version = Some(2);
-        v2.body = "stale v2".into();
-        super::keep_updated_block_for_next_turn(channel, &v2, None);
-
-        let mut same_v3 = v3.clone();
-        same_v3.body = "same v3 overwrite".into();
-        super::keep_updated_block_for_next_turn(channel, &same_v3, None);
-
-        // Recall tombstone at v4 dominates v3 and is terminal.
-        let mut recalled = v3.clone();
-        recalled.entity_version = Some(4);
-        recalled.body = "".into();
-        recalled.recalled_at = Some("2026-08-17T00:06:05Z".into());
-        super::keep_updated_block_for_next_turn(channel, &recalled, None);
-
-        // A non-tombstone frame (even with higher version v5) must NEVER resurrect a tombstone.
-        let mut resurrected = v3.clone();
-        resurrected.entity_version = Some(5);
-        resurrected.body = "zombie v5".into();
-        resurrected.recalled_at = None;
-        super::keep_updated_block_for_next_turn(channel, &resurrected, None);
-
-        let kept = super::take_context_for_next_turn(channel);
+        // Seeded property check: entity_version is monotonic and tombstones never resurrect.
+        let mono = "channel-monotonic-context";
+        let _ = take_context_for_next_turn(mono);
+        let mut rng = SplitMix64::new(0x5eed_d311_e001);
+        let (mut expected_ver, mut tombstoned) = (None::<u64>, false);
+        for step in 0..40 {
+            let ver = (step % 7 != 0).then(|| (rng.range(12) + 1) as u64);
+            let mut m = blk("blk-mono", 1, ver, &format!("body-{step}"));
+            m.channel_id = mono.into();
+            if !tombstoned && step == 20 {
+                m.entity_version = Some(expected_ver.unwrap_or(0) + 1);
+                m.body.clear();
+                m.recalled_at = Some("2026-08-17T00:06:05Z".into());
+                expected_ver = m.entity_version;
+                tombstoned = true;
+            } else if !tombstoned
+                && let Some(v) = ver
+                && expected_ver.is_none_or(|cur| v > cur)
+            {
+                expected_ver = Some(v);
+            }
+            keep_updated_block_for_next_turn(mono, &m, None);
+        }
+        let kept = take_context_for_next_turn(mono);
         assert_eq!(kept.len(), 1);
-        assert_eq!(kept[0].entity_version, Some(4));
+        assert_eq!(kept[0].entity_version, expected_ver);
         assert!(kept[0].recalled_at.is_some());
     }
 }

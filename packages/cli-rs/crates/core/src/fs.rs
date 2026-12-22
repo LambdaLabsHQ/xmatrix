@@ -85,40 +85,22 @@ mod resolve_installed_executable_path_tests {
     use super::resolve_installed_executable_path;
     use std::path::PathBuf;
 
-    fn temp_dir(label: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "xmatrix-installed-exe-{label}-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
     #[test]
-    fn strips_deleted_suffix_when_installed_binary_exists() {
-        let dir = temp_dir("replaced");
+    fn strips_deleted_suffix_only_when_replaced_target_exists() {
+        let dir = xmatrix_test_support::TempDir::new("installed-exe");
         let installed = dir.join("xmatrix");
         std::fs::write(&installed, b"new").unwrap();
         let deleted = PathBuf::from(format!("{} (deleted)", installed.display()));
-
         assert_eq!(resolve_installed_executable_path(deleted), installed);
         assert_eq!(
             resolve_installed_executable_path(installed.clone()),
             installed
         );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 
-    #[test]
-    fn preserves_literal_filename_and_missing_targets() {
-        let dir = temp_dir("literal");
-        let literal = dir.join("xmatrix (deleted)");
+        let literal = dir.join("other (deleted)");
         std::fs::write(&literal, b"literal").unwrap();
         assert_eq!(resolve_installed_executable_path(literal.clone()), literal);
-
         let missing = dir.join("gone (deleted)");
         assert_eq!(resolve_installed_executable_path(missing.clone()), missing);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

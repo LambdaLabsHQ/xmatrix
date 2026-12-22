@@ -250,45 +250,38 @@ pub(crate) fn read_fixture_http_request(
     let mut stream = loop {
         match listener.accept() {
             Ok((stream, _)) => break stream,
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 assert!(Instant::now() < deadline, "{missing_request}");
                 std::thread::sleep(Duration::from_millis(5));
             }
-            Err(error) => panic!("accept: {error}"),
+            Err(e) => panic!("accept: {e}"),
         }
     };
-    // macOS may inherit the listener's nonblocking mode before the request arrives.
     stream.set_nonblocking(false).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
-    let mut request = Vec::new();
-    while !request.ends_with(b"\r\n\r\n") {
+    let mut req = Vec::new();
+    while !req.ends_with(b"\r\n\r\n") {
         let mut byte = [0];
         assert_eq!(stream.read(&mut byte).unwrap(), 1);
-        request.push(byte[0]);
-        assert!(request.len() < 8192);
+        req.push(byte[0]);
+        assert!(req.len() < 8192);
     }
-    let headers = String::from_utf8(request).unwrap().to_ascii_lowercase();
-    // Drain any declared request body before writing and closing: on Windows,
-    // closing a TCP socket with unread bytes in its receive buffer sends RST
-    // and aborts the client's response read.
-    if let Some(content_length) = headers.lines().find_map(|line| {
-        line.strip_prefix("content-length:")
-            .and_then(|value| value.trim().parse::<usize>().ok())
+    let headers = String::from_utf8(req).unwrap().to_ascii_lowercase();
+    if let Some(len) = headers.lines().find_map(|l| {
+        l.strip_prefix("content-length:")?
+            .trim()
+            .parse::<usize>()
+            .ok()
     }) {
-        assert!(content_length <= 65_536);
-        let mut body = vec![0u8; content_length];
+        assert!(len <= 65_536);
+        let mut body = vec![0u8; len];
         stream.read_exact(&mut body).unwrap();
     }
     (stream, headers)
 }
 
-/// What a credential-file reader returns is the provider's quota answer only:
-/// no token, account id, other field of the login file, the in-memory
-/// fingerprint of its bytes, or the config home it sits in. Every quota fact
-/// the daemon reports to the Hub is copied from this reading, so a value
-/// absent here cannot reach the Hub.
 #[cfg(test)]
 fn assert_reading_holds_nothing_of_the_login(
     usage: &LlmUsage,
@@ -297,27 +290,25 @@ fn assert_reading_holds_nothing_of_the_login(
 ) {
     use sha2::Digest;
     let raw = std::fs::read_to_string(home.join("auth.json")).unwrap();
-    let fingerprint = crate::host::lowercase_hex(&sha2::Sha256::digest(raw.as_bytes()));
+    let fp = crate::host::lowercase_hex(&sha2::Sha256::digest(raw.as_bytes()));
     let home = home.to_string_lossy();
     let wire = serde_json::to_string(usage).unwrap();
     for needle in file_values
         .iter()
         .copied()
-        .chain([fingerprint.as_str(), home.as_ref()])
+        .chain([fp.as_str(), home.as_ref()])
     {
         assert!(!wire.contains(needle), "{needle} leaked into {wire}");
     }
 }
 
-/// Write `script` to `path` as an executable stand-in for a provider CLI.
 #[cfg(all(test, unix))]
 pub(crate) fn write_test_executable(path: &std::path::Path, script: &str) {
     use std::os::unix::fs::PermissionsExt;
-    std::fs::write(path, script).expect("write test executable");
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    std::fs::write(path, script).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-/// A fresh directory under the system temp dir, removed automatically on drop.
 #[cfg(test)]
 pub(crate) struct TestTempDir(PathBuf);
 
@@ -326,12 +317,10 @@ impl TestTempDir {
     pub(crate) fn new(prefix: &str, name: &str) -> Self {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "xmatrix-{prefix}-{name}-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(&dir).expect("temp dir");
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("xm-{prefix}-{name}-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
         Self(dir)
     }
 }
@@ -358,9 +347,6 @@ impl Drop for TestTempDir {
     }
 }
 
-/// Make each of `paths` a FIFO, then run `read` on a thread of its own and
-/// return its answer. Opening a FIFO for reading blocks until a writer
-/// appears, so a `read` that opened one of them never returns and this fails.
 #[cfg(all(test, unix))]
 pub(crate) fn read_beside_fifos<T: Send + 'static>(
     paths: &[PathBuf],
@@ -368,23 +354,75 @@ pub(crate) fn read_beside_fifos<T: Send + 'static>(
 ) -> T {
     for path in paths {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let made = std::process::Command::new("mkfifo")
-            .arg(path)
-            .status()
-            .unwrap();
-        assert!(made.success());
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(path)
+                .status()
+                .unwrap()
+                .success()
+        );
     }
     let (done, finished) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let runtime = tokio::runtime::Builder::new_current_thread()
+        let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
-        let _ = done.send(runtime.block_on(read));
+        let _ = done.send(rt.block_on(read));
     });
     finished
         .recv_timeout(std::time::Duration::from_secs(20))
-        .expect("the read returned without opening a credential")
+        .expect("opened credential FIFO")
+}
+
+#[cfg(test)]
+pub(crate) fn serve_http_json(
+    path: &str,
+    responses: Vec<(Option<String>, serde_json::Value)>,
+) -> (String, std::thread::JoinHandle<Vec<String>>) {
+    use std::io::Write;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let endpoint = format!("http://{}{path}", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let mut seen = Vec::with_capacity(responses.len());
+        for (expected_header, payload) in responses {
+            let (mut stream, headers) =
+                read_fixture_http_request(&listener, "missing HTTP request");
+            if let Some(needle) = expected_header {
+                assert!(headers.contains(&needle), "missing {needle:?} in {headers}");
+            }
+            let body = payload.to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(resp.as_bytes()).unwrap();
+            seen.push(headers);
+        }
+        seen
+    });
+    (endpoint, server)
+}
+
+#[cfg(test)]
+pub(crate) fn check_quotas(
+    qs: &[crate::usage::LlmQuotaUsage],
+    want: &[(Option<&str>, Option<&str>, f64, Option<&str>)],
+) {
+    assert_eq!(qs.len(), want.len());
+    for (q, &(scope, label, pct, reset)) in qs.iter().zip(want) {
+        assert_eq!(q.scope.as_deref(), scope);
+        assert_eq!(q.label.as_deref(), label);
+        assert!(
+            (q.percent.unwrap() - pct).abs() < 1e-6,
+            "want {pct}, got {:?}",
+            q.percent
+        );
+        if let Some(r) = reset {
+            assert_eq!(q.reset_at.as_deref(), Some(r));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -405,111 +443,108 @@ fn assert_provider_window_labels(
 mod tests {
     use super::*;
 
-    fn quota_labels(quotas: &[crate::usage::LlmQuotaUsage]) -> Vec<String> {
-        quotas
-            .iter()
-            .map(|quota| {
-                format!(
-                    "{}={}%",
-                    quota.label.as_deref().unwrap_or("?"),
-                    quota.percent.unwrap_or(-1.0)
-                )
-            })
-            .collect()
-    }
-
     #[test]
     fn global_quota_probe_opt_out_flag_parses_truthy_and_falsy_values() {
-        for truthy in ["1", "true", "TRUE", "yes", "On", "  1  "] {
-            assert!(
-                quota_probes_disabled_in(|key| {
-                    (key == QUOTA_PROBES_DISABLE_ENV).then(|| truthy.to_string())
-                }),
-                "{truthy:?}"
+        for (val, exp) in [
+            (Some("1"), true),
+            (Some("true"), true),
+            (Some("TRUE"), true),
+            (Some("yes"), true),
+            (Some("On"), true),
+            (Some("  1  "), true),
+            (Some(""), false),
+            (Some("0"), false),
+            (Some("false"), false),
+            (Some("no"), false),
+            (Some("off"), false),
+            (None, false),
+        ] {
+            let env = |k: &str| {
+                (k == QUOTA_PROBES_DISABLE_ENV)
+                    .then(|| val.map(str::to_string))
+                    .flatten()
+            };
+            assert_eq!(quota_probes_disabled_in(env), exp, "{val:?}");
+            assert_eq!(
+                antigravity::is_quota_probe_disabled_value(val),
+                exp,
+                "{val:?}"
             );
-            assert!(
-                antigravity::is_quota_probe_disabled_in(|key| {
-                    (key == QUOTA_PROBES_DISABLE_ENV).then(|| truthy.to_string())
-                }),
-                "global flag must also disable Antigravity: {truthy:?}"
-            );
+            if exp {
+                assert!(antigravity::is_quota_probe_disabled_in(env), "{val:?}");
+            }
         }
-        for falsy in ["", "0", "false", "no", "off"] {
-            assert!(
-                !quota_probes_disabled_in(|key| {
-                    (key == QUOTA_PROBES_DISABLE_ENV).then(|| falsy.to_string())
-                }),
-                "{falsy:?}"
-            );
-        }
-        assert!(!quota_probes_disabled_in(|_| None));
     }
 
     #[tokio::test]
     async fn unsupported_account_bindings_read_nothing() {
         let home = std::env::temp_dir().join("xmatrix-harness-unsupported-home");
-        for provider in [
+        for p in [
             Provider::Antigravity,
             Provider::Claude,
             Provider::Cursor,
             Provider::OpenCode,
             Provider::Zai,
         ] {
-            let options = ReadOptions {
-                account: Account::Home(home.clone()),
-                force: true,
-            };
-            assert!(read(provider, options).await.is_none(), "{provider:?}");
+            assert!(
+                read(
+                    p,
+                    ReadOptions {
+                        account: Account::Home(home.clone()),
+                        force: true
+                    }
+                )
+                .await
+                .is_none()
+            );
         }
-        for provider in [
+        for p in [
             Provider::Codex,
             Provider::Grok,
             Provider::OpenCode,
             Provider::Zai,
         ] {
-            let options = ReadOptions {
-                account: Account::DefaultLogin,
-                force: true,
-            };
-            assert!(read(provider, options).await.is_none(), "{provider:?}");
+            assert!(
+                read(
+                    p,
+                    ReadOptions {
+                        account: Account::DefaultLogin,
+                        force: true
+                    }
+                )
+                .await
+                .is_none()
+            );
         }
     }
 
     #[test]
     fn live_e2e_codex_and_grok_quota_readers() {
         if std::env::var("XMATRIX_LIVE_QUOTA_E2E").ok().as_deref() != Some("1") {
-            eprintln!("skip live e2e (set XMATRIX_LIVE_QUOTA_E2E=1)");
             return;
         }
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
-            .expect("tokio runtime");
-        let codex = rt.block_on(codex::read_codex_account_usage(None, true));
-        let grok = rt.block_on(grok::read_grok_build_billing_usage(true));
-        let codex =
-            codex.expect("codex account/rateLimits/read should resolve with the local sign-in");
-        let grok = grok.expect("grok billing usage should resolve with local auth");
-        let codex_q = codex.quota_usages.as_ref().expect("codex quotas");
-        let grok_q = grok.quota_usages.as_ref().expect("grok quotas");
+            .unwrap();
+        let codex = rt
+            .block_on(codex::read_codex_account_usage(None, true))
+            .unwrap();
+        let grok = rt
+            .block_on(grok::read_grok_build_billing_usage(true))
+            .unwrap();
         assert!(
-            codex_q.iter().any(|q| {
-                let label = q.label.as_deref().unwrap_or("");
-                (label == "1w" || label == "5h") && q.percent.is_some()
-            }),
-            "codex quotas={codex_q:?}"
+            codex
+                .quota_usages
+                .unwrap()
+                .iter()
+                .any(|q| matches!(q.label.as_deref(), Some("1w" | "5h")) && q.percent.is_some())
         );
         assert!(
-            grok_q.iter().any(|q| {
-                let label = q.label.as_deref().unwrap_or("");
-                (label == "1mo" || label == "1w") && q.percent.is_some()
-            }),
-            "grok quotas={grok_q:?}"
-        );
-        eprintln!(
-            "LIVE_E2E_OK codex={:?} grok={:?}",
-            quota_labels(codex_q),
-            quota_labels(grok_q)
+            grok.quota_usages
+                .unwrap()
+                .iter()
+                .any(|q| matches!(q.label.as_deref(), Some("1mo" | "1w")) && q.percent.is_some())
         );
     }
 }

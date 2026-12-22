@@ -107,67 +107,53 @@ pub async fn ensure_machine_name(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn a_name_requires_intentional_nonempty_bounded_text() {
-        for name in ["", "  ", "Laptop\nPC", "\0name"] {
-            assert!(validate_name(name).is_err());
+    use crate::test_support::{http_json, spawn_http_replies};
+
+    #[tokio::test]
+    async fn name_validation_and_enrollment_machine_name_lookup() {
+        for bad in ["", "  ", "Laptop\nPC", "\0name"] {
+            assert!(validate_name(bad).is_err());
         }
         assert!(validate_name(&"界".repeat(65)).is_err());
         assert_eq!(validate_name(&"界".repeat(64)).unwrap(), "界".repeat(64));
         assert_eq!(validate_name("  Laptop  ").unwrap(), "Laptop");
-    }
 
-    async fn name_reply(
-        machine_id: &str,
-        name: Option<&str>,
-    ) -> (String, tokio::task::JoinHandle<()>) {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        // The client needs a process crypto provider; a test running in its
-        // own process cannot rely on another test having installed it.
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let hub = format!("http://{}", listener.local_addr().unwrap());
-        let body = serde_json::json!({ "machineId": machine_id, "name": name }).to_string();
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut request = vec![0; 4096];
-            let length = socket.read(&mut request).await.unwrap();
-            let request = String::from_utf8_lossy(&request[..length]);
-            assert!(request.starts_with("GET /api/machines/"));
-            assert!(
-                request
-                    .to_ascii_lowercase()
-                    .contains("authorization: bearer test-token")
-            );
-            let response = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                body.len(),
-                body
-            );
-            socket.write_all(response.as_bytes()).await.unwrap();
-        });
-        (hub, server)
-    }
-
-    #[tokio::test]
-    async fn enrollment_requires_a_name_for_the_exact_machine() {
         let machine_id = "machine:chosen";
-        for (returned_id, name) in [(machine_id, None), ("machine:other", Some("Laptop"))] {
-            let (hub, server) = name_reply(returned_id, name).await;
-            assert!(
-                require_machine_name(&hub, "test-token", machine_id)
-                    .await
-                    .is_err()
-            );
-            server.await.unwrap();
-        }
-        let (hub, server) = name_reply(machine_id, Some("Laptop")).await;
+        let reply = |id: &str, name: Option<&str>| {
+            http_json(
+                "200 OK",
+                &serde_json::json!({ "machineId": id, "name": name }).to_string(),
+            )
+        };
+        let (addr, _, server) = spawn_http_replies(vec![
+            reply(machine_id, None),
+            reply("machine:other", Some("Laptop")),
+            reply(machine_id, Some("Laptop")),
+        ])
+        .await;
+        let hub = format!("http://{addr}");
+        assert!(
+            require_machine_name(&hub, "test-token", machine_id)
+                .await
+                .is_err()
+        );
+        assert!(
+            require_machine_name(&hub, "test-token", machine_id)
+                .await
+                .is_err()
+        );
         assert_eq!(
             require_machine_name(&hub, "test-token", machine_id)
                 .await
                 .unwrap(),
             "Laptop"
         );
-        server.await.unwrap();
+        for req in server.await.unwrap() {
+            assert!(req.starts_with("GET /api/machines/"));
+            assert!(
+                req.to_ascii_lowercase()
+                    .contains("authorization: bearer test-token")
+            );
+        }
     }
 }

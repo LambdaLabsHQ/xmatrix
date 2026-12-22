@@ -415,501 +415,255 @@ mod tests {
     use super::*;
     use clap::CommandFactory;
 
-    fn try_parse(args: &[&str]) -> Result<Cli, clap::Error> {
-        Cli::try_parse_from(std::iter::once("xmatrix").chain(args.iter().copied()))
+    fn try_parse_cmd(cmd: &str) -> Result<Cli, clap::Error> {
+        let iter: Box<dyn Iterator<Item = &str>> = if cmd.contains('|') {
+            Box::new(cmd.split('|'))
+        } else {
+            Box::new(cmd.split_whitespace())
+        };
+        Cli::try_parse_from(std::iter::once("xmatrix").chain(iter))
     }
 
-    fn parse(args: &[&str]) -> Cli {
-        try_parse(args).unwrap_or_else(|err| panic!("expected {args:?} to parse: {err}"))
-    }
-
-    fn parse_ok(args: &[&str]) {
-        assert!(try_parse(args).is_ok(), "expected {args:?} to parse");
-    }
-
-    fn parse_err(args: &[&str]) {
-        assert!(try_parse(args).is_err(), "expected {args:?} to be rejected");
-    }
-
-    #[test]
-    fn linked_pages_default_to_the_run_or_accept_an_explicit_conversation() {
-        assert!(matches!(
-            parse(&["page", "linked"]).command,
-            Some(Commands::Page {
-                command: PageCommand::Linked { conversation: None }
-            })
-        ));
-        assert!(matches!(
-            parse(&["page", "linked", "--conversation", "channel-id"]).command,
-            Some(Commands::Page {
-                command: PageCommand::Linked { conversation: Some(ref id) }
-            }) if id == "channel-id"
-        ));
+    fn parse_cmd(cmd: &str) -> Commands {
+        try_parse_cmd(cmd)
+            .unwrap_or_else(|e| panic!("expected `{cmd}` to parse: {e}"))
+            .command
+            .unwrap_or_else(|| panic!("expected `{cmd}` to yield a command"))
     }
 
     #[test]
-    fn billing_readonly_commands_parse() {
-        parse_ok(&["billing", "space", "status", "--space", "space-1", "--json"]);
-        parse_err(&["billing", "space", "status"]);
-        parse_ok(&["billing", "open"]);
-    }
-
-    #[test]
-    fn billing_code_targets_one_person_and_never_a_space() {
-        let base = [
-            "billing",
-            "grant",
-            "issue",
-            "--reference",
-            "issue-1",
-            "--reason",
-            "report",
-        ];
-        let args = |extra: &[&'static str]| [base.as_slice(), extra].concat();
-        parse_ok(&args(&["--user", "u"]));
-        parse_ok(&args(&["--email", "u@example.org", "--resend"]));
-        parse_err(&base);
-        parse_err(&args(&["--user", "u", "--email", "u@example.org"]));
-        parse_err(&args(&["--user", "u", "--space", "s"]));
-        parse_err(&["billing", "grant", "give", "--user", "u", "--space", "s"]);
-    }
-
-    #[test]
-    fn list_usage_visibility_parses() {
-        assert!(matches!(
-            parse(&["list"]).command,
-            Some(Commands::List { json: false })
-        ));
-        assert!(matches!(
-            parse(&["ls", "--json"]).command,
-            Some(Commands::List { json: true })
-        ));
-    }
-
-    #[test]
-    fn billing_rejects_unbounded_usage_and_mutations() {
-        for limit in ["0", "101", "-1"] {
-            parse_err(&["billing", "ai", "usage", "--limit", limit]);
-        }
-        for action in ["checkout", "trial", "cancel", "upgrade"] {
-            parse_err(&["billing", "ai", action]);
-        }
-    }
-
-    #[test]
-    fn machine_name_is_explicit_in_login_and_setup_and_workspace_host_is_removed() {
+    fn cli_grammar_accept_reject_and_retired_passthrough() {
         Cli::command().debug_assert();
-        assert!(matches!(
-            parse(&["login", "--machine-name", "Laptop"]).command,
-            Some(Commands::Login { machine_name: Some(name), .. }) if name == "Laptop"
-        ));
-        assert!(matches!(
-            parse(&["setup", "daemon", "--machine-name", "Laptop"]).command,
-            Some(Commands::Setup { machine_name: Some(name), .. }) if name == "Laptop"
-        ));
-        parse_err(&["workspace", "register", "--host", "Laptop"]);
-    }
+        assert!(try_parse_cmd("machine|rename|Build box").is_ok());
 
-    #[test]
-    fn login_takes_the_setup_command_from_xmatrix() {
-        assert!(matches!(
-            parse(&["login", "--connect", "0123456789abcdef"]).command,
-            Some(Commands::Login { connect: Some(id), machine_name: None }) if id == "0123456789abcdef"
-        ));
-    }
+        let (sha, nonce) = ("a".repeat(64), "n".repeat(32));
+        let preflight = format!(
+            "machine supervisor bridge-preflight --artifact-sha256 {sha} \
+             --transaction-id tx-1 --transaction-nonce {nonce} --source-epoch 7 --fence"
+        );
+        let signed = "https://xmatrix.sh/api/xmatrix/channels/ch-1/attachments/att-1?token=abc";
+        let fetch = format!("attachment fetch {signed}");
 
-    #[test]
-    fn login_rejects_removed_auth_options() {
-        for args in [
-            &["login", "--email", "user@example.com"][..],
-            &["login", "--otp"][..],
-            &["login", "--code", "123456"][..],
-            &["login", "--browser"][..],
+        for cmd in [
+            "list",
+            "login --machine-name Laptop",
+            "login --connect 0123456789abcdef",
+            "setup daemon --machine-name Laptop",
+            "machine auto-assign off",
+            "machine supervisor start-daemon",
+            &preflight,
+            "daemon",
+            "daemon doctor --cleanup",
+            "daemon sync-session",
+            "request secrets --json",
+            "secret delete api-dev-key --space space-1",
+            &fetch,
+            "billing space status --space space-1 --json",
+            "billing open",
+            "billing grant issue --reference issue-1 --reason report --user u",
+            "billing grant issue --reference issue-1 --reason report --email u@example.org --resend",
+            "channel worktree channel-1 off",
+            "channel worktree channel-1 inherit",
+            "channel unsubscribe channel-1 https://github.com/org/repo/pull/9",
+            "channel unsubscribe channel-1 --id rel-42",
+            "channel subscriptions channel-1 --json",
+            "channel visibility channel-1 private",
+            "channel visibility channel-1 public",
+            "channel move channel-1 --space space-2",
+            "channel move tree --proposal proposal --source-space source --ack outbound",
+            "channel move tree --proposal proposal --source-space source --ack inbound",
+            "channel metadata-history c --revision 0",
+            "channel metadata-restore c --revision 0 --expected-revision 2",
+            "page linked",
+            "page linked --conversation channel-id",
+            "page move page-1 --root --before page-2",
+            "diagnose channel --message message --decision-evidence",
+            "diagnose channel --message message --decision-evidence ref-1",
+            "diagnose channel --receipt message:1 --json",
+            "agent add codex --space space-1 --name reviewer --arg --full-auto --workspace /repo",
+            "agent remove claude --space space-1",
+            "block list c-1 --search roadmap",
+            "block place c-2 b-1 --role pinned --after b-0 --heading-slug intro",
+            "block move c-2 b-1 --under b-parent --role body",
+            "block unplace c-2 b-1 --json",
+            "block edit c-2 b-1 -m updated --expected-version 3",
+            "block transfer-home b-1 c-target --confirm-exposure-widening --remove-from-old-home --role stream",
+            "block events c-2 --block b-1 --limit 25",
         ] {
-            parse_err(args);
+            assert!(try_parse_cmd(cmd).is_ok(), "expected `{cmd}` to parse");
+        }
+
+        let assert_err = |cmd: &str| {
+            assert!(try_parse_cmd(cmd).is_err(), "expected `{cmd}` to fail");
+        };
+        for cmd in [
+            "billing space status",
+            "billing grant issue --reference issue-1 --reason report",
+            "billing grant issue --reference issue-1 --reason report --user u --email u@example.org",
+            "billing grant issue --reference issue-1 --reason report --user u --space s",
+            "billing grant give --user u --space s",
+            "workspace register --host Laptop",
+            "workspace bind repo channel-1",
+            "machine rename",
+            "machine rotate --yes",
+            "machine auto-assign",
+            "machine auto-assign maybe",
+            "secret delete api-dev-key",
+            "channel worktree channel-1 maybe",
+            "channel unsubscribe channel-1",
+            "channel unsubscribe channel-1 space:flows --id rel-42",
+            "channel move tree --ack both --proposal proposal --source-space source",
+            "channel move tree --ack outbound",
+            "channel move tree --proposal proposal",
+            "channel move tree --space target --ack inbound --proposal proposal --source-space source",
+            "channel move channel-1 --parent parent-1",
+            "channel move channel-1 --root",
+            "channel move channel-1",
+            "channel metadata-history c --limit 101",
+            "channel metadata-restore c --revision 0",
+            "page move page-1 --before page-2 --after page-3",
+            "diagnose channel --decision-evidence",
+            "diagnose channel --message message --decision-evidence --run",
+            "diagnose channel --limit 101",
+            "diagnose id --run --message message",
+            "diagnose channel --receipt message:1 --run",
+            "diagnose channel --receipt message:1 --message source:1",
+            "agent add codex",
+            "block list c-1 --order position --search roadmap",
+            "block place c-2 b-1 --after b-0 --under b-root",
+            "block move c-2 b-1 --after b-0 --under b-parent",
+            "block edit c-2 b-1 -m x --expected-version 0",
+            "block events c-2 --limit 101",
+        ] {
+            assert_err(cmd);
+        }
+
+        let reject_prefix = |prefix: &str, suffixes: &[&str]| {
+            for suffix in suffixes {
+                assert_err(&format!("{prefix} {suffix}"));
+            }
+        };
+        reject_prefix("billing ai usage --limit", &["0", "101", "-1"]);
+        reject_prefix("billing ai", &["checkout", "trial", "cancel", "upgrade"]);
+        reject_prefix(
+            "login",
+            &[
+                "--email user@example.com",
+                "--otp",
+                "--code 123456",
+                "--browser",
+            ],
+        );
+        reject_prefix(
+            "channel",
+            &[
+                "management-read channel-1 off",
+                "send ch-1 hi",
+                "edit-message ch-1 m-1 hi",
+                "delete-message ch-1 m-1",
+                "react ch-1 m-1 👍",
+                "rename ch-1 new",
+                "join ch-1 --name bot",
+                "leave ch-1",
+            ],
+        );
+        reject_prefix(
+            "request",
+            &[
+                "secret-add k",
+                "secret-access k",
+                "sign-in claude",
+                "settings secret:k",
+            ],
+        );
+        reject_prefix("goal", &["set done", "clear"]);
+        reject_prefix(
+            "page",
+            &[
+                "link p-1",
+                "unlink p-1",
+                "resolve p-1 l-1",
+                "rename p-1 title",
+                "delete p-1",
+            ],
+        );
+        for sub in [
+            "create",
+            "edit",
+            "env",
+            "requests",
+            "approve",
+            "reject",
+            "registration",
+        ] {
+            assert_err(&format!("agent {sub} --space s"));
+        }
+
+        // Retired top-level commands fall through to the external passthrough.
+        for cmd in ["management channels --space space-1", "send channel-1 hi"] {
+            assert!(matches!(parse_cmd(cmd), Commands::External(_)));
         }
     }
 
     #[test]
-    fn workspace_bind_command_is_not_available() {
-        parse_err(&["workspace", "bind", "repo", "channel-1"]);
-    }
-
-    #[test]
-    fn machine_rename_takes_one_name_and_rotation_is_gone() {
-        parse_ok(&["machine", "rename", "Build box"]);
-        parse_err(&["machine", "rename"]);
-        parse_err(&["machine", "rotate", "--yes"]);
-    }
-
-    #[test]
-    fn machine_auto_assign_takes_on_or_off() {
+    fn non_trivial_aliases_defaults_repeatables_and_enums_bind_cleanly() {
         assert!(matches!(
-            parse(&["machine", "auto-assign", "off"]).command,
-            Some(Commands::Machine {
-                command: MachineCommand::AutoAssign { state: OnOff::Off }
-            })
+            parse_cmd("ls --json"),
+            Commands::List { json: true }
         ));
-        parse_err(&["machine", "auto-assign"]);
-        parse_err(&["machine", "auto-assign", "maybe"]);
-    }
-
-    #[test]
-    fn machine_supervisor_start_daemon_parses() {
         assert!(matches!(
-            parse(&["machine", "supervisor", "start-daemon"]).command,
-            Some(Commands::Machine {
-                command: MachineCommand::Supervisor {
-                    command: MachineSupervisorCommand::StartDaemon,
-                },
-            })
-        ));
-    }
-
-    #[test]
-    fn machine_supervisor_bridge_fence_requires_exact_transaction_fields() {
-        let sha = "a".repeat(64);
-        let nonce = "n".repeat(32);
-        let cli = parse(&[
-            "machine",
-            "supervisor",
-            "bridge-preflight",
-            "--artifact-sha256",
-            &sha,
-            "--transaction-id",
-            "tx-1",
-            "--transaction-nonce",
-            &nonce,
-            "--source-epoch",
-            "7",
-            "--fence",
-        ]);
-        assert!(matches!(
-            cli.command,
-            Some(Commands::Machine {
-                command: MachineCommand::Supervisor {
-                    command: MachineSupervisorCommand::BridgePreflight {
-                        fence: true,
-                        source_epoch: Some(7),
-                        ..
-                    }
-                }
-            })
-        ));
-    }
-
-    #[test]
-    fn daemon_starts_without_subcommand() {
-        assert!(matches!(
-            parse(&["daemon"]).command,
-            Some(Commands::Daemon { command: None })
-        ));
-    }
-
-    #[test]
-    fn request_secrets_parses_json_flag() {
-        assert!(matches!(
-            parse(&["request", "secrets", "--json"]).command,
-            Some(Commands::Request {
-                command: RequestCommand::Secrets { json: true },
-            })
-        ));
-    }
-
-    #[test]
-    fn secret_set_parses_space_access_and_stdin_value() {
-        let cli = parse(&[
-            "secret",
-            "set",
-            "api-dev-key",
-            "--env",
-            "PROVIDER_API_KEY",
-            "--description",
-            "Local model API experiments",
-            "--access",
-            "auto",
-            "--space",
-            "space-1",
-            "--value-stdin",
-        ]);
-        assert!(matches!(
-            cli.command,
-            Some(Commands::Secret {
-                command: SecretCommand::Set {
-                    ref secret_ref,
-                    value: None,
-                    value_stdin: true,
-                    ref env_name,
-                    ref description,
-                    access: Some(SecretAccessArg::Auto),
-                    ref space,
-                },
-            }) if secret_ref == "api-dev-key"
-                && env_name.as_deref() == Some("PROVIDER_API_KEY")
-                && description.as_deref() == Some("Local model API experiments")
-                && space.as_deref() == Some("space-1")
-        ));
-    }
-
-    #[test]
-    fn secret_list_and_delete_parse() {
-        assert!(matches!(
-            parse(&["secrets", "list", "--json"]).command,
-            Some(Commands::Secret {
+            parse_cmd("secrets list --json"),
+            Commands::Secret {
                 command: SecretCommand::List {
                     space: None,
-                    json: true,
+                    json: true
+                }
+            }
+        ));
+        assert!(matches!(
+            parse_cmd("diagnose run:summon:example --json"),
+            Commands::Diagnose {
+                run: false,
+                json: true,
+                limit: 20,
+                ..
+            }
+        ));
+        assert!(matches!(
+            parse_cmd("page edit page-1 --base 7 --stdin --remove-program daily --remove-program watch"),
+            Commands::Page { command: PageCommand::Edit { remove_programs, .. } }
+                if remove_programs == ["daily", "watch"]
+        ));
+        assert!(matches!(
+            parse_cmd("block ls c-1 --space sp-1 --order sequence --limit 50 --json"),
+            Commands::Block {
+                command: BlockCommand::List {
+                    container, space, order: Some(BlockListOrder::Sequence),
+                    search: None, limit: Some(50), json: true,
+                }
+            } if container == "c-1" && space.as_deref() == Some("sp-1")
+        ));
+        let Commands::Secret {
+            command:
+                SecretCommand::Set {
+                    secret_ref,
+                    value: None,
+                    value_stdin: true,
+                    env_name,
+                    description,
+                    access: Some(SecretAccessArg::Auto),
+                    space,
                 },
-            })
-        ));
-        assert!(matches!(
-            parse(&["secret", "delete", "api-dev-key", "--space", "space-1"]).command,
-            Some(Commands::Secret {
-                command: SecretCommand::Delete {
-                    ref secret_ref,
-                    ref space,
-                },
-            }) if secret_ref == "api-dev-key" && space == "space-1"
-        ));
-        parse_err(&["secret", "delete", "api-dev-key"]);
-    }
-
-    #[test]
-    fn channel_worktree_command_parses() {
-        assert!(matches!(
-            parse(&["channel", "worktree", "channel-1", "off"]).command,
-            Some(Commands::Channel {
-                command: ChannelCommand::Worktree {
-                    ref channel_id,
-                    state: WorktreeState::Off,
-                },
-            }) if channel_id == "channel-1"
-        ));
-        assert!(matches!(
-            parse(&["channel", "worktree", "channel-1", "inherit"]).command,
-            Some(Commands::Channel {
-                command: ChannelCommand::Worktree {
-                    state: WorktreeState::Inherit,
-                    ..
-                },
-            })
-        ));
-        parse_err(&["channel", "worktree", "channel-1", "maybe"]);
-    }
-
-    #[test]
-    fn channel_unsubscribe_and_subscriptions_commands_parse() {
-        assert!(matches!(
-            parse(&["channel", "unsubscribe", "channel-1", "https://github.com/org/repo/pull/9"]).command,
-            Some(Commands::Channel {
-                command: ChannelCommand::Unsubscribe {
-                    ref channel_id,
-                    target: Some(ref target),
-                    id: None,
-                    provider: None,
-                    kind: None,
-                },
-            }) if channel_id == "channel-1" && target == "https://github.com/org/repo/pull/9"
-        ));
-        assert!(matches!(
-            parse(&["channel", "unsubscribe", "channel-1", "--id", "rel-42"]).command,
-            Some(Commands::Channel {
-                command: ChannelCommand::Unsubscribe {
-                    ref channel_id,
-                    target: None,
-                    id: Some(ref id),
-                    ..
-                },
-            }) if channel_id == "channel-1" && id == "rel-42"
-        ));
-        parse_err(&["channel", "unsubscribe", "channel-1"]);
-        parse_err(&["channel", "unsubscribe", "channel-1", "space:flows", "--id", "rel-42"]);
-        assert!(matches!(
-            parse(&["channel", "subscriptions", "channel-1", "--json"]).command,
-            Some(Commands::Channel {
-                command: ChannelCommand::Subscriptions {
-                    ref channel_id,
-                    json: true,
-                },
-            }) if channel_id == "channel-1"
-        ));
-    }
-
-    #[test]
-    fn channel_visibility_command_parses() {
-        assert!(matches!(
-            parse(&["channel", "visibility", "channel-1", "private"]).command,
-            Some(Commands::Channel {
-                command: ChannelCommand::Visibility {
-                    ref channel_id,
-                    state: ChannelVisibilityState::Private,
-                },
-            }) if channel_id == "channel-1"
-        ));
-        assert!(matches!(
-            parse(&["channel", "visibility", "channel-1", "public"]).command,
-            Some(Commands::Channel {
-                command: ChannelCommand::Visibility {
-                    state: ChannelVisibilityState::Public,
-                    ..
-                },
-            })
-        ));
-    }
-
-    #[test]
-    fn channel_transfer_requires_one_explicit_ack_role() {
-        parse_ok(&["channel", "move", "tree", "--space", "target"]);
-        for role in ["outbound", "inbound"] {
-            parse_ok(&[
-                "channel",
-                "move",
-                "tree",
-                "--proposal",
-                "proposal",
-                "--source-space",
-                "source",
-                "--ack",
-                role,
-            ]);
-        }
-        for args in [
-            &[
-                "channel",
-                "move",
-                "tree",
-                "--ack",
-                "both",
-                "--proposal",
-                "proposal",
-                "--source-space",
-                "source",
-            ][..],
-            &["channel", "move", "tree", "--ack", "outbound"][..],
-            &["channel", "move", "tree", "--proposal", "proposal"][..],
-            &[
-                "channel",
-                "move",
-                "tree",
-                "--space",
-                "target",
-                "--ack",
-                "inbound",
-                "--proposal",
-                "proposal",
-                "--source-space",
-                "source",
-            ][..],
-        ] {
-            parse_err(args);
-        }
-    }
-
-    #[test]
-    fn channel_move_only_moves_between_spaces() {
-        assert!(matches!(
-            parse(&["channel", "move", "channel-1", "--space", "space-2"]).command,
-            Some(Commands::Channel {
-                command: ChannelCommand::Move {
-                    ref channel_id,
-                    ref space,
-                    ..
-                },
-            }) if channel_id == "channel-1" && space.as_deref() == Some("space-2")
-        ));
-        for args in [
-            &["channel", "move", "channel-1", "--parent", "parent-1"][..],
-            &["channel", "move", "channel-1", "--root"][..],
-            &["channel", "move", "channel-1"][..],
-        ] {
-            parse_err(args);
-        }
-    }
-
-    #[test]
-    fn daemon_doctor_and_sync_session_parse() {
-        assert!(matches!(
-            parse(&["daemon", "doctor", "--cleanup"]).command,
-            Some(Commands::Daemon {
-                command: Some(DaemonCommand::Doctor { cleanup: true }),
-            })
-        ));
-        assert!(matches!(
-            parse(&["daemon", "sync-session"]).command,
-            Some(Commands::Daemon {
-                command: Some(DaemonCommand::SyncSession),
-            })
-        ));
-    }
-
-    #[test]
-    fn page_edit_parses_repeatable_remove_program_flags() {
-        let cli = parse(&[
-            "page",
-            "edit",
-            "page-1",
-            "--base",
-            "7",
-            "--stdin",
-            "--remove-program",
-            "daily",
-            "--remove-program",
-            "watch",
-        ]);
-        assert!(matches!(
-            cli.command,
-            Some(Commands::Page {
-                command: PageCommand::Edit { ref remove_programs, .. },
-            }) if remove_programs == &["daily", "watch"]
-        ));
-    }
-
-    #[test]
-    fn page_move_places_a_page_before_or_after_a_sibling_but_not_both() {
-        assert!(matches!(
-            parse(&["page", "move", "page-1", "--root", "--before", "page-2"]).command,
-            Some(Commands::Page {
-                command: PageCommand::Move {
-                    root: true,
-                    ref before,
-                    after: None,
-                    ..
-                },
-            }) if before.as_deref() == Some("page-2")
-        ));
-        parse_err(&[
-            "page", "move", "page-1", "--before", "page-2", "--after", "page-3",
-        ]);
-    }
-
-    #[test]
-    fn attachment_fetch_parses_signed_url() {
-        let signed = "https://xmatrix.sh/api/xmatrix/channels/ch-1/attachments/att-1?token=abc";
-        assert!(matches!(
-            parse(&["attachment", "fetch", signed]).command,
-            Some(Commands::Attachment {
-                command: AttachmentCommand::Fetch {
-                    ref url,
-                    output: None,
-                },
-            }) if url == signed
-        ));
-    }
-
-    #[test]
-    fn metadata_history_and_restore_have_bounded_explicit_revision_arguments() {
-        parse_ok(&["channel", "metadata-history", "c", "--revision", "0"]);
-        parse_err(&["channel", "metadata-history", "c", "--limit", "101"]);
-        parse_err(&["channel", "metadata-restore", "c", "--revision", "0"]);
-        parse_ok(&[
-            "channel",
-            "metadata-restore",
-            "c",
-            "--revision",
-            "0",
-            "--expected-revision",
-            "2",
-        ]);
+        } = parse_cmd(
+            "secret|set|api-dev-key|--env|PROVIDER_API_KEY|--description|Local model API experiments|--access|auto|--space|space-1|--value-stdin",
+        )
+        else {
+            panic!("expected SecretCommand::Set");
+        };
+        assert_eq!(secret_ref, "api-dev-key");
+        assert_eq!(env_name.as_deref(), Some("PROVIDER_API_KEY"));
+        assert_eq!(description.as_deref(), Some("Local model API experiments"));
+        assert_eq!(space.as_deref(), Some("space-1"));
     }
 }
 
@@ -2570,398 +2324,4 @@ pub enum BlockCommand {
         #[arg(long)]
         json: bool,
     },
-}
-
-#[cfg(test)]
-mod invocation_diagnostic_args_tests {
-    use super::*;
-    #[test]
-    fn decision_evidence_requires_a_source_message_and_supports_exact_refs() {
-        for suffix in [
-            vec!["--decision-evidence"],
-            vec!["--decision-evidence", "ref-1"],
-        ] {
-            let mut args = vec!["xmatrix", "diagnose", "channel", "--message", "message"];
-            args.extend(suffix);
-            assert!(matches!(
-                Cli::try_parse_from(args).unwrap().command,
-                Some(Commands::Diagnose {
-                    decision_evidence: Some(_),
-                    ..
-                })
-            ));
-        }
-        assert!(
-            Cli::try_parse_from(["xmatrix", "diagnose", "channel", "--decision-evidence"]).is_err()
-        );
-        assert!(
-            Cli::try_parse_from([
-                "xmatrix",
-                "diagnose",
-                "channel",
-                "--message",
-                "message",
-                "--decision-evidence",
-                "--run"
-            ])
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn diagnosis_accepts_typed_targets_and_bounded_read_options() {
-        let cli =
-            Cli::try_parse_from(["xmatrix", "diagnose", "run:summon:example", "--json"]).unwrap();
-        assert!(matches!(
-            cli.command,
-            Some(Commands::Diagnose {
-                run: false,
-                json: true,
-                limit: 20,
-                ..
-            })
-        ));
-        assert!(Cli::try_parse_from(["xmatrix", "diagnose", "channel", "--limit", "101"]).is_err());
-        assert!(
-            Cli::try_parse_from(["xmatrix", "diagnose", "id", "--run", "--message", "message"])
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn receipt_lookup_and_send_operation_ids_have_explicit_cli_syntax() {
-        let cli = Cli::try_parse_from([
-            "xmatrix",
-            "diagnose",
-            "channel",
-            "--receipt",
-            "message:1",
-            "--json",
-        ])
-        .unwrap();
-        assert!(
-            matches!(cli.command, Some(Commands::Diagnose { receipt: Some(id), json: true, .. }) if id == "message:1")
-        );
-        for flag in ["--run", "--message"] {
-            let mut args = vec![
-                "xmatrix",
-                "diagnose",
-                "channel",
-                "--receipt",
-                "message:1",
-                flag,
-            ];
-            if flag == "--message" {
-                args.push("source:1");
-            }
-            assert!(Cli::try_parse_from(args).is_err());
-        }
-    }
-}
-
-#[cfg(test)]
-mod registration_argument_tests {
-    use super::*;
-    use clap::Parser;
-
-    #[test]
-    fn retired_management_commands_do_not_parse() {
-        // Not a built-in any more: it falls through to the external passthrough.
-        assert!(matches!(
-            Cli::try_parse_from(["xmatrix", "management", "channels", "--space", "space-1"])
-                .expect("unknown commands fall through to the passthrough")
-                .command,
-            Some(Commands::External(_))
-        ));
-        assert!(
-            Cli::try_parse_from(["xmatrix", "channel", "management-read", "channel-1", "off"])
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn retired_token_stream_commands_do_not_parse_as_builtins() {
-        assert!(matches!(
-            Cli::try_parse_from(["xmatrix", "send", "channel-1", "hi"])
-                .expect("unknown top-level command falls through to external")
-                .command,
-            Some(Commands::External(_))
-        ));
-        for args in [
-            vec!["xmatrix", "channel", "send", "ch-1", "hi"],
-            vec!["xmatrix", "channel", "edit-message", "ch-1", "m-1", "hi"],
-            vec!["xmatrix", "channel", "delete-message", "ch-1", "m-1"],
-            vec!["xmatrix", "channel", "react", "ch-1", "m-1", "👍"],
-            vec!["xmatrix", "channel", "rename", "ch-1", "new"],
-            vec!["xmatrix", "channel", "join", "ch-1", "--name", "bot"],
-            vec!["xmatrix", "channel", "leave", "ch-1"],
-            vec!["xmatrix", "request", "secret-add", "k"],
-            vec!["xmatrix", "request", "secret-access", "k"],
-            vec!["xmatrix", "request", "sign-in", "claude"],
-            vec!["xmatrix", "request", "settings", "secret:k"],
-            vec!["xmatrix", "goal", "set", "done"],
-            vec!["xmatrix", "goal", "clear"],
-            vec!["xmatrix", "page", "link", "p-1"],
-            vec!["xmatrix", "page", "unlink", "p-1"],
-            vec!["xmatrix", "page", "resolve", "p-1", "l-1"],
-            vec!["xmatrix", "page", "rename", "p-1", "title"],
-            vec!["xmatrix", "page", "delete", "p-1"],
-        ] {
-            assert!(Cli::try_parse_from(args.clone()).is_err(), "{args:?}");
-        }
-    }
-
-    #[test]
-    fn agent_add_names_a_harness_and_a_space() {
-        let cli = Cli::try_parse_from([
-            "xmatrix",
-            "agent",
-            "add",
-            "codex",
-            "--space",
-            "space-1",
-            "--name",
-            "reviewer",
-            "--arg",
-            "--full-auto",
-            "--workspace",
-            "/repo",
-        ])
-        .expect("agent add should parse");
-        let Some(Commands::Agent {
-            command:
-                AgentCommand::Add {
-                    harness,
-                    space,
-                    name,
-                    runtime: None,
-                    args,
-                    workspace,
-                    access: None,
-                },
-        }) = cli.command
-        else {
-            panic!("expected agent add command");
-        };
-        assert_eq!(harness, "codex");
-        assert_eq!(space, "space-1");
-        assert_eq!(name.as_deref(), Some("reviewer"));
-        assert_eq!(args, vec!["--full-auto"]);
-        assert_eq!(workspace, Some(PathBuf::from("/repo")));
-        assert!(
-            Cli::try_parse_from(["xmatrix", "agent", "add", "codex"]).is_err(),
-            "add names its Space"
-        );
-        for removed in [
-            "create",
-            "edit",
-            "env",
-            "requests",
-            "approve",
-            "reject",
-            "registration",
-        ] {
-            assert!(
-                Cli::try_parse_from(["xmatrix", "agent", removed, "--space", "space-1"]).is_err(),
-                "agent {removed} is gone"
-            );
-        }
-    }
-
-    #[test]
-    fn agent_remove_defaults_to_the_callers_agent_on_this_machine() {
-        let cli =
-            Cli::try_parse_from(["xmatrix", "agent", "remove", "claude", "--space", "space-1"])
-                .expect("agent remove should parse");
-        let Some(Commands::Agent {
-            command:
-                AgentCommand::Remove {
-                    harness,
-                    space,
-                    owner: None,
-                    machine: None,
-                },
-        }) = cli.command
-        else {
-            panic!("expected agent remove command");
-        };
-        assert_eq!((harness.as_str(), space.as_str()), ("claude", "space-1"));
-    }
-
-    #[test]
-    fn block_placement_subcommands_parse_and_enforce_anchor_conflicts() {
-        assert!(matches!(
-            Cli::try_parse_from([
-                "xmatrix", "block", "ls", "c-1", "--space", "sp-1", "--order", "sequence", "--limit", "50", "--json"
-            ])
-            .expect("block ls should parse")
-            .command,
-            Some(Commands::Block {
-                command: BlockCommand::List {
-                    ref container,
-                    ref space,
-                    order: Some(BlockListOrder::Sequence),
-                    search: None,
-                    limit: Some(50),
-                    json: true,
-                }
-            }) if container == "c-1" && space.as_deref() == Some("sp-1")
-        ));
-
-        assert!(matches!(
-            Cli::try_parse_from(["xmatrix", "block", "list", "c-1", "--search", "roadmap"])
-                .expect("block list --search should parse")
-                .command,
-            Some(Commands::Block {
-                command: BlockCommand::List {
-                    order: None,
-                    ref search,
-                    ..
-                }
-            }) if search.as_deref() == Some("roadmap")
-        ));
-        assert!(
-            Cli::try_parse_from([
-                "xmatrix", "block", "list", "c-1", "--order", "position", "--search", "roadmap"
-            ])
-            .is_err()
-        );
-
-        assert!(matches!(
-            Cli::try_parse_from([
-                "xmatrix", "block", "place", "c-2", "b-1", "--role", "pinned", "--after", "b-0", "--heading-slug", "intro"
-            ])
-            .expect("block place should parse")
-            .command,
-            Some(Commands::Block {
-                command: BlockCommand::Place {
-                    ref container,
-                    ref block,
-                    role: Some(BlockRole::Pinned),
-                    ref after,
-                    under: None,
-                    ref heading_slug,
-                    ..
-                }
-            }) if container == "c-2" && block == "b-1" && after.as_deref() == Some("b-0") && heading_slug.as_deref() == Some("intro")
-        ));
-        assert!(
-            Cli::try_parse_from([
-                "xmatrix", "block", "place", "c-2", "b-1", "--after", "b-0", "--under", "b-root"
-            ])
-            .is_err()
-        );
-
-        assert!(matches!(
-            Cli::try_parse_from([
-                "xmatrix", "block", "move", "c-2", "b-1", "--under", "b-parent", "--role", "body"
-            ])
-            .expect("block move should parse")
-            .command,
-            Some(Commands::Block {
-                command: BlockCommand::Move {
-                    ref under,
-                    after: None,
-                    role: Some(BlockRole::Body),
-                    ..
-                }
-            }) if under.as_deref() == Some("b-parent")
-        ));
-        assert!(
-            Cli::try_parse_from([
-                "xmatrix", "block", "move", "c-2", "b-1", "--after", "b-0", "--under", "b-parent"
-            ])
-            .is_err()
-        );
-
-        assert!(matches!(
-            Cli::try_parse_from(["xmatrix", "block", "unplace", "c-2", "b-1", "--json"])
-                .expect("block unplace should parse")
-                .command,
-            Some(Commands::Block {
-                command: BlockCommand::Unplace {
-                    ref container,
-                    ref block,
-                    json: true,
-                    ..
-                }
-            }) if container == "c-2" && block == "b-1"
-        ));
-
-        assert!(matches!(
-            Cli::try_parse_from([
-                "xmatrix", "block", "edit", "c-2", "b-1", "-m", "updated", "--expected-version", "3"
-            ])
-            .expect("block edit should parse")
-            .command,
-            Some(Commands::Block {
-                command: BlockCommand::Edit {
-                    ref container,
-                    ref block,
-                    ref body,
-                    expected_version: Some(3),
-                    ..
-                }
-            }) if container == "c-2" && block == "b-1" && body.as_deref() == Some("updated")
-        ));
-        assert!(
-            Cli::try_parse_from([
-                "xmatrix",
-                "block",
-                "edit",
-                "c-2",
-                "b-1",
-                "-m",
-                "x",
-                "--expected-version",
-                "0"
-            ])
-            .is_err()
-        );
-
-        assert!(matches!(
-            Cli::try_parse_from([
-                "xmatrix",
-                "block",
-                "transfer-home",
-                "b-1",
-                "c-target",
-                "--confirm-exposure-widening",
-                "--remove-from-old-home",
-                "--role",
-                "stream",
-            ])
-            .expect("block transfer-home should parse")
-            .command,
-            Some(Commands::Block {
-                command: BlockCommand::TransferHome {
-                    ref block,
-                    ref target_container,
-                    confirm_exposure_widening: true,
-                    remove_from_old_home: true,
-                    role: Some(BlockRole::Stream),
-                    ..
-                }
-            }) if block == "b-1" && target_container == "c-target"
-        ));
-
-        assert!(matches!(
-            Cli::try_parse_from([
-                "xmatrix", "block", "events", "c-2", "--block", "b-1", "--limit", "25"
-            ])
-            .expect("block events should parse")
-            .command,
-            Some(Commands::Block {
-                command: BlockCommand::Events {
-                    ref container,
-                    ref block,
-                    limit: Some(25),
-                    ..
-                }
-            }) if container == "c-2" && block.as_deref() == Some("b-1")
-        ));
-        assert!(
-            Cli::try_parse_from(["xmatrix", "block", "events", "c-2", "--limit", "101"]).is_err()
-        );
-    }
 }

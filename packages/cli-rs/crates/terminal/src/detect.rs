@@ -96,57 +96,39 @@ impl OutputDetector {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::thread::sleep;
 
     #[test]
-    fn detects_shell_prompt() {
-        let mut d = OutputDetector::new();
-        d.feed("some output\nuser@host:~$ ");
-        sleep(Duration::from_millis(600));
-        assert!(matches!(d.feed(""), DetectResult::Done));
-    }
+    fn detects_prompts_after_idle_and_stays_ongoing_on_output() {
+        let mut ongoing = OutputDetector::new();
+        for chunk in ["building project...", "compiling module 1"] {
+            assert!(matches!(ongoing.feed(chunk), DetectResult::Ongoing));
+        }
 
-    #[test]
-    fn ongoing_while_producing_output() {
-        let mut d = OutputDetector::new();
-        assert!(matches!(
-            d.feed("building project..."),
-            DetectResult::Ongoing
-        ));
-        assert!(matches!(
-            d.feed("compiling module 1"),
-            DetectResult::Ongoing
-        ));
-    }
+        let mut detectors: Vec<_> = [
+            "some output\nuser@host:~$ ",
+            "Done editing file.\nclaude> ",
+            "Welcome back!\n❯ \n◐ medium · /effort",
+        ]
+        .into_iter()
+        .map(|text| {
+            let mut d = OutputDetector::new();
+            d.feed(text);
+            assert!(d.has_prompt_tail(), "{text:?}");
+            d
+        })
+        .collect();
+        std::thread::sleep(Duration::from_millis(600));
+        for d in &mut detectors {
+            assert!(matches!(d.feed(""), DetectResult::Done));
+        }
 
-    #[test]
-    fn claude_prompt_detected() {
-        let mut d = OutputDetector::new();
-        d.feed("Done editing file.\nclaude> ");
-        sleep(Duration::from_millis(600));
-        assert!(matches!(d.feed(""), DetectResult::Done));
-    }
-
-    #[test]
-    fn claude_unicode_prompt_detected_before_status_line() {
-        let mut d = OutputDetector::new();
-        d.feed("Welcome back!\n❯ \n◐ medium · /effort");
-        assert!(d.has_prompt_tail());
-        sleep(Duration::from_millis(600));
-        assert!(matches!(d.feed(""), DetectResult::Done));
-    }
-
-    #[test]
-    fn codex_prompt_with_cursor_detected() {
-        let mut d = OutputDetector::new();
-        d.feed("Tip: Paste an image with Ctrl+V to attach it to your next message.\n\n>_");
-        assert!(d.has_prompt_tail());
-    }
-
-    #[test]
-    fn codex_ready_tip_detected() {
-        let mut d = OutputDetector::new();
-        d.feed("Tip: Paste an image with Ctrl+V to attach it to your next message.");
-        assert!(d.has_prompt_tail());
+        for tail in [
+            "Tip: Paste an image with Ctrl+V to attach it to your next message.\n\n>_",
+            "Tip: Paste an image with Ctrl+V to attach it to your next message.",
+        ] {
+            let mut d = OutputDetector::new();
+            d.feed(tail);
+            assert!(d.has_prompt_tail(), "{tail:?}");
+        }
     }
 }

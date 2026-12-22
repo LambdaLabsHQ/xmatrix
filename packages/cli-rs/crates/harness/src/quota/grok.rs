@@ -400,125 +400,89 @@ fn grok_period_window_label(period_type: Option<&str>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn unique_temp_home(name: &str) -> crate::quota::TestTempDir {
-        crate::quota::TestTempDir::new("grok-home", name)
-    }
+    use crate::quota::{TestTempDir, assert_provider_window_labels as assert_labels};
+    use serde_json::json;
 
     fn write_auth(home: &Path, token: &str, user: &str) {
-        std::fs::create_dir_all(home).expect("grok home");
-        std::fs::write(
-            home.join("auth.json"),
-            serde_json::json!({"https://auth.fixture::client": {
-                "key": token, "user_id": user,
-            }})
-            .to_string(),
-        )
-        .expect("auth fixture");
+        std::fs::create_dir_all(home).unwrap();
+        let body = json!({"https://auth.fixture::client": { "key": token, "user_id": user }});
+        std::fs::write(home.join("auth.json"), body.to_string()).unwrap();
     }
 
-    /// Serve one billing response per expected bearer token, in order, and
-    /// fail if a request carries any other credential.
-    fn serve_billing(expected: Vec<(&'static str, f64)>) -> (String, std::thread::JoinHandle<()>) {
-        use std::io::Write;
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let endpoint = format!("http://{}/v1/billing", listener.local_addr().unwrap());
-        let server = std::thread::spawn(move || {
-            for (token, percent) in expected {
-                let (mut stream, headers) =
-                    super::super::read_fixture_http_request(&listener, "billing request missing");
-                assert!(
-                    headers.contains(&format!("authorization: bearer {token}\r\n")),
-                    "request must carry {token}"
-                );
-                let body = serde_json::json!({"config": {
-                    "currentPeriod": {"type": "BILLING_PERIOD_TYPE_WEEKLY", "end": "2026-09-30T00:00:00Z"},
-                    "creditUsagePercent": percent,
-                }})
-                .to_string();
-                write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
-            }
-        });
-        (endpoint, server)
+    fn serve_billing(expected: &[(&str, f64)]) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        let resps = expected.iter().map(|(tok, pct)| (
+            Some(format!("authorization: bearer {tok}\r\n")),
+            json!({"config": {"currentPeriod": {"type": "BILLING_PERIOD_TYPE_WEEKLY", "end": "2026-09-30T00:00:00Z"}, "creditUsagePercent": pct}}),
+        )).collect();
+        crate::quota::serve_http_json("/v1/billing", resps)
     }
 
-    fn percent(usage: &LlmUsage) -> Option<f64> {
-        usage.quota_usages.as_ref()?.first()?.percent
+    fn pct(u: &LlmUsage) -> Option<f64> {
+        u.quota_usages.as_ref()?.first()?.percent
     }
 
     #[tokio::test]
-    async fn two_homes_never_share_a_cached_reading() {
-        let home_a = unique_temp_home("a");
-        let home_b = unique_temp_home("b");
-        write_auth(&home_a, "fixture-a", "user-a");
-        write_auth(&home_b, "fixture-b", "user-b");
-        // Exactly one provider request per account: the second read of A is a
-        // cache hit, and B's read is never answered from A's slot.
-        let (endpoint, server) = serve_billing(vec![("fixture-a", 100.0), ("fixture-b", 10.0)]);
-
-        let a = read_grok_usage_from_endpoint(&home_a, false, &endpoint)
-            .await
-            .expect("home a");
-        assert_eq!(percent(&a), Some(100.0));
-        assert_eq!(a.quota_source.as_deref(), Some("provider_api"));
-        assert!(a.quota_observed_at.is_some(), "a probe reading is stamped");
-
-        let b = read_grok_usage_from_endpoint(&home_b, false, &endpoint)
-            .await
-            .expect("home b");
-        assert_eq!(
-            percent(&b),
-            Some(10.0),
-            "B must not reuse A's exhausted reading"
+    async fn caching_isolation_rotation_containment_and_missing_login() {
+        let (ha, hb) = (
+            TestTempDir::new("grok-home", "a"),
+            TestTempDir::new("grok-home", "b"),
         );
-
-        let a_again = read_grok_usage_from_endpoint(&home_a, false, &endpoint)
+        write_auth(&ha, "fixture-a", "user-a");
+        write_auth(&hb, "fixture-b", "user-b");
+        let (ep, srv) = serve_billing(&[("fixture-a", 100.0), ("fixture-b", 10.0)]);
+        let a = read_grok_usage_from_endpoint(&ha, false, &ep)
             .await
-            .expect("home a cached");
-        assert_eq!(percent(&a_again), Some(100.0));
-        assert_eq!(a_again.quota_observed_at, a.quota_observed_at);
-
-        server.join().unwrap();
-    }
-
-    #[tokio::test]
-    async fn a_rotated_login_at_the_same_home_is_read_again() {
-        let home = unique_temp_home("rotated");
-        write_auth(&home, "fixture-old", "user-old");
-        let (endpoint, server) = serve_billing(vec![("fixture-old", 100.0), ("fixture-new", 0.0)]);
-        let old = read_grok_usage_from_endpoint(&home, false, &endpoint)
+            .unwrap();
+        assert_eq!(
+            (pct(&a), a.quota_source.as_deref()),
+            (Some(100.0), Some("provider_api"))
+        );
+        assert!(a.quota_observed_at.is_some());
+        let b = read_grok_usage_from_endpoint(&hb, false, &ep)
             .await
-            .expect("old login");
-        assert_eq!(percent(&old), Some(100.0));
-        write_auth(&home, "fixture-new", "user-new");
-        let new = read_grok_usage_from_endpoint(&home, false, &endpoint)
+            .unwrap();
+        assert_eq!(pct(&b), Some(10.0));
+        let a2 = read_grok_usage_from_endpoint(&ha, false, &ep)
             .await
-            .expect("new login");
-        assert_eq!(percent(&new), Some(0.0));
-        server.join().unwrap();
-    }
+            .unwrap();
+        assert_eq!(
+            (pct(&a2), a2.quota_observed_at),
+            (Some(100.0), a.quota_observed_at)
+        );
+        srv.join().unwrap();
 
-    #[tokio::test]
-    async fn the_login_file_reaches_only_the_provider_request() {
-        let home = unique_temp_home("containment");
-        write_auth(&home, "sentinel-grok-key", "sentinel-grok-user");
-        let (endpoint, server) = serve_billing(vec![("sentinel-grok-key", 30.0)]);
-        let usage = read_grok_usage_from_endpoint(&home, true, &endpoint)
+        let rot = TestTempDir::new("grok-home", "rotated");
+        write_auth(&rot, "fixture-old", "user-old");
+        let (ep2, srv2) = serve_billing(&[("fixture-old", 100.0), ("fixture-new", 0.0)]);
+        assert_eq!(
+            pct(&read_grok_usage_from_endpoint(&rot, false, &ep2)
+                .await
+                .unwrap()),
+            Some(100.0)
+        );
+        write_auth(&rot, "fixture-new", "user-new");
+        assert_eq!(
+            pct(&read_grok_usage_from_endpoint(&rot, false, &ep2)
+                .await
+                .unwrap()),
+            Some(0.0)
+        );
+        srv2.join().unwrap();
+
+        let cont = TestTempDir::new("grok-home", "containment");
+        write_auth(&cont, "sentinel-grok-key", "sentinel-grok-user");
+        let (ep3, srv3) = serve_billing(&[("sentinel-grok-key", 30.0)]);
+        let u = read_grok_usage_from_endpoint(&cont, true, &ep3)
             .await
-            .expect("reading");
-        server.join().unwrap();
+            .unwrap();
+        srv3.join().unwrap();
         super::super::assert_reading_holds_nothing_of_the_login(
-            &usage,
-            &home,
+            &u,
+            &cont,
             &["sentinel-grok-key", "sentinel-grok-user"],
         );
-    }
 
-    #[tokio::test]
-    async fn a_home_without_a_login_reads_nothing() {
-        let empty = unique_temp_home("empty");
-        // The reader must return before making any request.
+        let empty = TestTempDir::new("grok-home", "empty");
         assert!(
             read_grok_usage_from_endpoint(&empty, false, "http://127.0.0.1:9/unused")
                 .await
@@ -527,97 +491,58 @@ mod tests {
     }
 
     #[test]
-    fn expired_entries_are_skipped() {
-        let raw = serde_json::json!({
+    fn auth_expiry_and_billing_formats_parse_accurately() {
+        let raw = json!({
             "issuer::old": {"key": "fixture-expired", "expires_at": "2000-01-01T00:00:00Z"},
             "issuer::new": {"key": "fixture-live", "userId": "user-live"},
         })
         .to_string();
         assert_eq!(
             grok_credentials_from_auth_json(&raw),
-            Some(("fixture-live".to_string(), Some("user-live".to_string())))
+            Some(("fixture-live".into(), Some("user-live".into())))
         );
-    }
 
-    fn weekly_credits_fixture(start: &str, end: &str) -> Value {
-        serde_json::json!({"config": {
-            "currentPeriod": {"type":"USAGE_PERIOD_TYPE_WEEKLY", "start": start, "end": end},
-            "onDemandCap": {"val":0}, "onDemandUsed": {"val":0},
-            "isUnifiedBillingUser": true, "prepaidBalance": {"val":0},
-            "billingPeriodStart": start, "billingPeriodEnd": end,
-        }})
-    }
+        let monthly = json!({"config": {
+            "monthlyLimit": { "val": 150000 }, "used": { "val": 4922 }, "onDemandCap": { "val": 0 },
+            "billingPeriodStart": "2026-07-01T00:00:00+00:00", "billingPeriodEnd": "2026-08-01T00:00:00+00:00"
+        }});
+        let mq = assert_labels(grok_billing_usage_from_value(&monthly).unwrap(), &["1mo"]);
+        assert_eq!(
+            (mq[0].window.as_deref(), mq[0].used, mq[0].limit),
+            (Some("grok"), Some(4922.0), Some(150000.0))
+        );
+        assert_eq!(mq[0].reset_at.as_deref(), Some("2026-08-01T00:00:00+00:00"));
+        assert!((mq[0].percent.unwrap() - (4922.0 / 150000.0 * 100.0)).abs() < 0.01);
 
-    fn assert_single_grok_quota(payload: &Value, label: &str, reset_at: &str) -> LlmQuotaUsage {
-        let usage = grok_billing_usage_from_value(payload).unwrap();
-        assert_eq!(usage.quota_source.as_deref(), Some("provider_api"));
-        let mut quotas = usage.quota_usages.unwrap();
-        assert_eq!(quotas.len(), 1);
-        let quota = quotas.pop().unwrap();
-        assert_eq!(quota.label.as_deref(), Some(label));
-        assert_eq!(quota.window.as_deref(), Some("grok"));
-        assert_eq!(quota.reset_at.as_deref(), Some(reset_at));
-        quota
-    }
-
-    #[test]
-    fn grok_build_billing_extracts_monthly_credit_quota() {
-        let payload = serde_json::json!({
-            "config": {
-                "monthlyLimit": { "val": 150000 },
-                "used": { "val": 4922 },
-                "onDemandCap": { "val": 0 },
-                "billingPeriodStart": "2026-07-01T00:00:00+00:00",
-                "billingPeriodEnd": "2026-08-01T00:00:00+00:00"
+        for (pct_field, exp) in [(Some(23.0), 23.0), (None, 0.0)] {
+            let mut cfg = json!({
+                "currentPeriod": {"type": "USAGE_PERIOD_TYPE_WEEKLY", "start": "2026-08-13T19:53:31.648309+00:00", "end": "2026-08-20T19:53:31.648309+00:00"},
+                "onDemandCap": {"val": 0}, "onDemandUsed": {"val": 0}, "isUnifiedBillingUser": true, "prepaidBalance": {"val": 0},
+                "billingPeriodStart": "2026-08-13T19:53:31.648309+00:00", "billingPeriodEnd": "2026-08-20T19:53:31.648309+00:00",
+            });
+            if let Some(p) = pct_field {
+                cfg["creditUsagePercent"] = json!(p);
+                cfg["productUsage"] = json!([{"product": "GrokBuild", "usagePercent": p}]);
+            } else {
+                cfg["topUpMethod"] = json!("TOP_UP_METHOD_SAVED_PAYMENT_METHOD");
             }
-        });
+            let wq = assert_labels(
+                grok_billing_usage_from_value(&json!({"config": cfg})).unwrap(),
+                &["1w"],
+            );
+            assert_eq!(
+                (wq[0].window.as_deref(), wq[0].percent),
+                (Some("grok"), Some(exp))
+            );
+            assert_eq!(
+                wq[0].reset_at.as_deref(),
+                Some("2026-08-20T19:53:31.648309+00:00")
+            );
+        }
 
-        let quota = assert_single_grok_quota(&payload, "1mo", "2026-08-01T00:00:00+00:00");
-        assert_eq!(quota.used, Some(4922.0));
-        assert_eq!(quota.limit, Some(150000.0));
-        assert!((quota.percent.unwrap() - (4922.0 / 150000.0 * 100.0)).abs() < 0.01);
-    }
-
-    #[test]
-    fn grok_build_credits_format_extracts_weekly_usage_percent() {
-        // Unified SuperGrok accounts report monthlyLimit=0. The /usage meter comes
-        // from `?format=credits`: a percent plus the current weekly window.
-        let mut payload = weekly_credits_fixture(
-            "2026-08-13T19:53:31.648309+00:00",
-            "2026-08-20T19:53:31.648309+00:00",
-        );
-        payload["config"]["creditUsagePercent"] = serde_json::json!(23.0);
-        payload["config"]["productUsage"] =
-            serde_json::json!([{"product":"GrokBuild","usagePercent":23.0}]);
-
-        let quota = assert_single_grok_quota(&payload, "1w", "2026-08-20T19:53:31.648309+00:00");
-        assert_eq!(quota.percent, Some(23.0));
-    }
-
-    #[test]
-    fn grok_build_zero_monthly_limit_without_credits_is_not_a_quota() {
-        let payload = serde_json::json!({
-            "config": {
-                "monthlyLimit": { "val": 0 },
-                "used": { "val": 0 },
-                "billingPeriodEnd": "2026-09-01T00:00:00+00:00"
-            }
-        });
-        assert!(grok_billing_usage_from_value(&payload).is_none());
-    }
-
-    #[test]
-    fn grok_build_credits_omitted_percent_is_zero_usage() {
-        // Live SuperGrok `?format=credits` omits creditUsagePercent and productUsage
-        // when the weekly pool is at 0% (proto3 default). That is still a quota.
-        let mut payload = weekly_credits_fixture(
-            "2026-09-10T19:53:31.648309+00:00",
-            "2026-09-17T19:53:31.648309+00:00",
-        );
-        payload["config"]["topUpMethod"] = serde_json::json!("TOP_UP_METHOD_SAVED_PAYMENT_METHOD");
-
-        let quota = assert_single_grok_quota(&payload, "1w", "2026-09-17T19:53:31.648309+00:00");
-        assert_eq!(quota.percent, Some(0.0));
+        assert!(grok_billing_usage_from_value(&json!({"config": {
+            "monthlyLimit": { "val": 0 }, "used": { "val": 0 }, "billingPeriodEnd": "2026-09-01T00:00:00+00:00"
+        }})).is_none());
     }
 
     #[test]

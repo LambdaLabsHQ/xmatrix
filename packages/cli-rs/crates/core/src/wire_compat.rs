@@ -177,8 +177,11 @@ pub fn repair_summary(repairs: &[WireRepair]) -> Vec<(String, usize)> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use serde::Deserialize;
+    use serde_json::json;
+
+    use super::*;
+    use crate::protocol::ChannelMessage;
 
     #[derive(Debug, Deserialize, PartialEq, Eq)]
     #[serde(rename_all = "camelCase")]
@@ -199,52 +202,34 @@ mod tests {
         tags: Vec<String>,
     }
 
-    fn management_message_without_email() -> Value {
-        serde_json::json!({
+    #[test]
+    fn tolerant_decode_repairs_absent_fields_rejects_wrong_types_and_isolates_rows() {
+        let missing_email = json!({
             "messageId": "m1",
             "from": { "kind": "agent", "label": "xMatrix", "userId": "u1" },
             "body": "hello",
-        })
-    }
-
-    #[test]
-    fn an_absent_field_costs_the_field_and_nothing_else() {
-        let decoded = decode_tolerant::<Message>(&management_message_without_email()).unwrap();
-        assert_eq!(decoded.value.message_id, "m1");
-        assert_eq!(decoded.value.body, "hello");
-        assert_eq!(decoded.value.from.label, "xMatrix");
-        assert_eq!(decoded.value.from.email, "");
+        });
+        let dec = decode_tolerant::<Message>(&missing_email).unwrap();
         assert_eq!(
-            decoded.repairs,
+            (dec.value.message_id.as_str(), dec.value.body.as_str()),
+            ("m1", "hello")
+        );
+        assert_eq!(
+            (dec.value.from.label.as_str(), dec.value.from.email.as_str()),
+            ("xMatrix", "")
+        );
+        assert_eq!(
+            dec.repairs,
             vec![WireRepair {
                 field: "email".into()
             }]
         );
-    }
 
-    #[test]
-    fn a_repair_is_never_silent() {
-        let decoded = decode_tolerant::<Message>(&management_message_without_email()).unwrap();
-        assert!(
-            !decoded.repairs.is_empty(),
-            "the caller must be able to report this"
-        );
-    }
+        let complete = json!({"messageId":"m1","from":{"kind":"user","label":"Y","userId":"u1","email":"y@example.com"},"body":"hello"});
+        let clean = decode_tolerant::<Message>(&complete).unwrap();
+        assert_eq!(clean.value.from.email, "y@example.com");
+        assert!(clean.repairs.is_empty());
 
-    #[test]
-    fn a_payload_that_matches_is_not_touched() {
-        let payload = serde_json::json!({
-            "messageId": "m1",
-            "from": { "kind": "user", "label": "Y", "userId": "u1", "email": "y@example.com" },
-            "body": "hello",
-        });
-        let decoded = decode_tolerant::<Message>(&payload).unwrap();
-        assert_eq!(decoded.value.from.email, "y@example.com");
-        assert!(decoded.repairs.is_empty());
-    }
-
-    #[test]
-    fn a_non_string_field_is_filled_with_its_own_type() {
         #[derive(Debug, Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Counted {
@@ -253,53 +238,110 @@ mod tests {
             enabled: bool,
             items: Vec<String>,
         }
-        let decoded = decode_tolerant::<Counted>(&serde_json::json!({ "name": "x" })).unwrap();
-        assert_eq!(decoded.value.name, "x");
-        assert_eq!(decoded.value.count, 0);
-        assert!(!decoded.value.enabled);
-        assert!(decoded.value.items.is_empty());
-        assert_eq!(decoded.repairs.len(), 3);
-    }
+        let filled = decode_tolerant::<Counted>(&json!({ "name": "x" })).unwrap();
+        assert_eq!(
+            (
+                filled.value.name.as_str(),
+                filled.value.count,
+                filled.value.enabled
+            ),
+            ("x", 0, false)
+        );
+        assert!(filled.value.items.is_empty() && filled.repairs.len() == 3);
 
-    #[test]
-    fn a_wrong_typed_value_still_fails_instead_of_arriving_as_a_default() {
-        let payload = serde_json::json!({
-            "messageId": 7,
-            "from": { "kind": "user", "label": "Y", "userId": "u1", "email": "y@example.com" },
-            "body": "hello",
-        });
-        let error = decode_tolerant::<Message>(&payload).unwrap_err();
-        assert!(error.contains("invalid type"), "{error}");
-    }
+        let bad = json!({"messageId":7,"from":{"kind":"user","label":"Y","userId":"u1","email":"y@example.com"},"body":"hello"});
+        assert!(
+            decode_tolerant::<Message>(&bad)
+                .unwrap_err()
+                .contains("invalid type")
+        );
 
-    #[test]
-    fn one_unreadable_row_does_not_cost_the_rest_of_the_page() {
-        let rows = vec![
-            management_message_without_email(),
-            serde_json::json!({ "messageId": 7, "from": {}, "body": "bad" }),
-            serde_json::json!({
-                "messageId": "m3",
-                "from": { "kind": "user", "label": "Y", "userId": "u1", "email": "y@e.com" },
-                "body": "third",
-            }),
-        ];
-        let (decoded, repairs, failures) = decode_rows_tolerant::<Message>(&rows);
-        assert_eq!(decoded.len(), 2);
-        assert_eq!(decoded[1].body, "third");
-        assert_eq!(failures.len(), 1);
+        let m3 = json!({"messageId":"m3","from":{"kind":"user","label":"Y","userId":"u1","email":"y@e.com"},"body":"third"});
+        let (rows, repairs, fails) = decode_rows_tolerant::<Message>(&[
+            missing_email.clone(),
+            json!({ "messageId": 7, "from": {}, "body": "bad" }),
+            m3,
+        ]);
+        assert_eq!(
+            (rows.len(), rows[1].body.as_str(), fails.len()),
+            (2, "third", 1)
+        );
         assert_eq!(repair_summary(&repairs), vec![("email".to_string(), 1)]);
+
+        let (dups, dup_rep, dup_fail) =
+            decode_rows_tolerant::<Message>(&[missing_email.clone(), missing_email]);
+        assert_eq!((dups.len(), dup_fail.len(), dup_rep.len()), (2, 0, 2));
+        assert_eq!(repair_summary(&dup_rep), vec![("email".to_string(), 2)]);
     }
 
     #[test]
-    fn the_summary_counts_each_absent_field_once_per_row() {
-        let rows = vec![
-            management_message_without_email(),
-            management_message_without_email(),
-        ];
-        let (decoded, repairs, failures) = decode_rows_tolerant::<Message>(&rows);
-        assert_eq!(decoded.len(), 2);
-        assert!(failures.is_empty());
-        assert_eq!(repair_summary(&repairs), vec![("email".to_string(), 2)]);
+    fn compatibility_reports_and_real_channel_message_repairs() {
+        assert_eq!(compatibility_report(&[], 0, None), None);
+        let pol = json!({ "protocolVersion": 3, "upgradeUrl": "https://xmatrix.sh/download" });
+        for (summary, unreadable, p, needles) in [
+            (
+                vec![("email".into(), 12)],
+                0,
+                None,
+                &["`email` (12)", "xmatrix update"][..],
+            ),
+            (
+                vec![("email".into(), 1)],
+                0,
+                Some(&pol),
+                &["protocol version 3", "https://xmatrix.sh/download"][..],
+            ),
+            (vec![], 3, None, &["3 row(s)", "xmatrix update"][..]),
+        ] {
+            let report = compatibility_report(&summary, unreadable, p).unwrap();
+            for needle in needles {
+                assert!(report.contains(needle), "{report}");
+            }
+        }
+
+        let mgmt = json!({
+            "messageId":"msg-1","channelId":"ch-1","sequence":12,
+            "from":{"identityId":"xmatrix:management","kind":"agent","agentId":"agent:o:s","label":"xMatrix","name":"xMatrix","agentName":"xMatrix","userId":"u1","avatarUrl":"/brand/icon.png","instanceId":"i1"},
+            "body":"Channel About refreshed.","sentAt":"2026-09-16T21:28:46.000Z"
+        });
+        let clean = decode_tolerant::<ChannelMessage>(&mgmt).unwrap();
+        assert_eq!(
+            (
+                clean.value.from.label.as_str(),
+                clean.value.from.email.as_str()
+            ),
+            ("xMatrix", "")
+        );
+        assert!(clean.repairs.is_empty());
+
+        let mut missing_label = mgmt;
+        missing_label["from"]
+            .as_object_mut()
+            .unwrap()
+            .remove("label");
+        let rep = decode_tolerant::<ChannelMessage>(&missing_label).unwrap();
+        assert_eq!(rep.value.from.label, "");
+        assert_eq!(
+            rep.repairs,
+            vec![WireRepair {
+                field: "label".into()
+            }]
+        );
+        assert!(
+            compatibility_report(&repair_summary(&rep.repairs), 0, None)
+                .unwrap()
+                .contains("`label` (1)")
+        );
+
+        let ordinary = json!({
+            "messageId":"msg-2","channelId":"ch-1","sequence":13,
+            "from":{"kind":"user","label":"Yiming","userId":"u2","email":"yiming@example.com"},
+            "body":"second","sentAt":"2026-09-16T21:29:00.000Z"
+        });
+        let (rows, repairs, fails) =
+            decode_rows_tolerant::<ChannelMessage>(&[missing_label, ordinary]);
+        assert!(rows.len() == 2 && fails.is_empty());
+        assert_eq!(repair_summary(&repairs), vec![("label".to_string(), 1)]);
     }
 }
 
@@ -349,125 +391,4 @@ pub fn compatibility_report(
     }
     line.push('.');
     Some(line)
-}
-
-#[cfg(test)]
-mod report_tests {
-    use super::*;
-
-    #[test]
-    fn a_clean_read_reports_nothing() {
-        assert_eq!(compatibility_report(&[], 0, None), None);
-    }
-
-    #[test]
-    fn the_report_names_the_field_the_count_and_the_action() {
-        let report = compatibility_report(&[("email".to_string(), 12)], 0, None).unwrap();
-        assert!(report.contains("`email` (12)"), "{report}");
-        assert!(report.contains("xmatrix update"), "{report}");
-    }
-
-    #[test]
-    fn the_upgrade_hint_comes_from_the_hub_policy_not_this_binary() {
-        let policy = serde_json::json!({
-            "protocolVersion": 3,
-            "upgradeUrl": "https://xmatrix.sh/download",
-        });
-        let report = compatibility_report(&[("email".to_string(), 1)], 0, Some(&policy)).unwrap();
-        assert!(report.contains("protocol version 3"), "{report}");
-        assert!(report.contains("https://xmatrix.sh/download"), "{report}");
-    }
-
-    #[test]
-    fn a_missing_policy_still_produces_an_actionable_report() {
-        let report = compatibility_report(&[], 3, None).unwrap();
-        assert!(report.contains("3 row(s)"), "{report}");
-        assert!(report.contains("xmatrix update"), "{report}");
-    }
-}
-
-/// The shape this module exists for, held against the real wire struct rather
-/// than a stand-in.
-#[cfg(test)]
-mod real_protocol_tests {
-    use super::*;
-    use crate::protocol::ChannelMessage;
-
-    /// The Hub's xMatrix management sender snapshot carries no `email`
-    /// (`index-routes-channel-agent.ts`, `trustedAgentSenderPresentation`).
-    /// `MessageSender.email` now defaults cleanly, while an absent required
-    /// wire field such as `from.label` must still be repaired and reported.
-    fn management_authored_message() -> Value {
-        serde_json::json!({
-            "messageId": "msg-1",
-            "channelId": "channel-1",
-            "sequence": 12,
-            "from": {
-                "identityId": "xmatrix:management",
-                "kind": "agent",
-                "agentId": "agent:owner:suffix",
-                "label": "xMatrix",
-                "name": "xMatrix",
-                "agentName": "xMatrix",
-                "userId": "user-1",
-                "avatarUrl": "/brand/xmatrix-management-icon.png",
-                "instanceId": "instance-1"
-            },
-            "body": "Channel About refreshed.",
-            "sentAt": "2026-09-16T21:28:46.000Z"
-        })
-    }
-
-    fn management_message_missing_required_label() -> Value {
-        let mut msg = management_authored_message();
-        msg["from"].as_object_mut().unwrap().remove("label");
-        msg
-    }
-
-    #[test]
-    fn a_management_authored_message_is_readable_and_reported() {
-        let clean = decode_tolerant::<ChannelMessage>(&management_authored_message()).unwrap();
-        assert_eq!(clean.value.message_id, "msg-1");
-        assert_eq!(clean.value.body, "Channel About refreshed.");
-        assert_eq!(clean.value.from.label, "xMatrix");
-        assert_eq!(clean.value.from.user_id, "user-1");
-        assert_eq!(clean.value.from.email, "");
-        assert!(clean.repairs.is_empty());
-
-        let decoded =
-            decode_tolerant::<ChannelMessage>(&management_message_missing_required_label())
-                .unwrap();
-        assert_eq!(decoded.value.message_id, "msg-1");
-        assert_eq!(decoded.value.body, "Channel About refreshed.");
-        assert_eq!(decoded.value.from.label, "");
-        assert_eq!(
-            decoded.repairs,
-            vec![WireRepair {
-                field: "label".into()
-            }]
-        );
-
-        let report = compatibility_report(&repair_summary(&decoded.repairs), 0, None).unwrap();
-        assert!(report.contains("`label` (1)"), "{report}");
-    }
-
-    #[test]
-    fn the_rest_of_a_page_survives_one_management_message() {
-        let ordinary = serde_json::json!({
-            "messageId": "msg-2",
-            "channelId": "channel-1",
-            "sequence": 13,
-            "from": {
-                "kind": "user", "label": "Yiming", "userId": "user-2",
-                "email": "yiming@example.com"
-            },
-            "body": "second",
-            "sentAt": "2026-09-16T21:29:00.000Z"
-        });
-        let rows = vec![management_message_missing_required_label(), ordinary];
-        let (decoded, repairs, failures) = decode_rows_tolerant::<ChannelMessage>(&rows);
-        assert_eq!(decoded.len(), 2, "no row may be lost to the other's shape");
-        assert!(failures.is_empty());
-        assert_eq!(repair_summary(&repairs), vec![("label".to_string(), 1)]);
-    }
 }

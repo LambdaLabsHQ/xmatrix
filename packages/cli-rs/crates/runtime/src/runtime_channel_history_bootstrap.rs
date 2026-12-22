@@ -574,17 +574,10 @@ pub(crate) fn format_compact_edit_diff(previous: &str, current: &str) -> Option<
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_resumed_run_with_nothing_to_say_is_not_prompted() {
-        assert!(resumed_without_message(true, None));
-        assert!(resumed_without_message(true, Some("  ")));
-        assert!(!resumed_without_message(true, Some("continue the review")));
-        assert!(!resumed_without_message(false, None));
-    }
+    use serde_json::json;
 
     fn message(message_id: &str, sequence: u64, label: &str, body: &str) -> ChannelMessage {
-        serde_json::from_value(serde_json::json!({
+        serde_json::from_value(json!({
             "messageId": message_id,
             "channelId": "channel-1",
             "sequence": sequence,
@@ -592,114 +585,44 @@ mod tests {
             "body": body,
             "sentAt": format!("2026-08-10T17:0{sequence}:00.000Z"),
         }))
-        .expect("channel message fixture")
+        .unwrap()
     }
 
-    /// A peer never got a turn for a stop, so its next turn has to say it.
     #[test]
-    fn context_since_the_last_turn_names_the_stop() {
-        assert_eq!(render_channel_context_block("channel-1", &[], None), None);
-        let stop = message("m-7", 7, "Yiming Hu", "@codex:2:stop wrong branch");
-        let notice = message("m-8", 8, "xMatrix", &"x".repeat(700));
-        let block = render_channel_context_block(
-            "channel-1",
-            &[stop, notice],
-            Some("2026-08-10T17:09:00.000Z"),
-        )
-        .expect("context block");
+    fn bootstrap_gating_inline_context_started_for_and_attachments() {
+        assert!(resumed_without_message(true, None) && resumed_without_message(true, Some("  ")));
         assert!(
-            block.starts_with("Also in channel channel-1 since your last turn — 2 message(s)"),
-            "{block}"
+            !resumed_without_message(true, Some("continue"))
+                && !resumed_without_message(false, None)
         );
-        assert!(
-            block.contains(
-                "(2m ago) #7 Yiming Hu [user] [messageId=m-7]:\n  @codex:2:stop wrong branch\n"
-            ),
-            "{block}"
-        );
-        assert!(
-            block.contains(&format!("  {}…\n", "x".repeat(600))),
-            "{block}"
-        );
-        assert!(block.ends_with("End of channel context."), "{block}");
-    }
 
-    #[test]
-    fn a_new_instance_reads_the_channel_it_was_started_in() {
-        assert_eq!(
-            channel_history_bootstrap_target(Some("channel-1"), false, false, false),
-            Some("channel-1".to_string())
-        );
-    }
+        for (ch, resumed, replayed, disabled, expected) in [
+            (Some("channel-1"), false, false, false, Some("channel-1")),
+            (Some("channel-1"), true, false, false, None),
+            (Some("channel-1"), false, true, false, None),
+            (None, false, false, false, None),
+            (Some("  "), false, false, false, None),
+            (Some("channel-1"), false, false, true, None),
+        ] {
+            assert_eq!(
+                channel_history_bootstrap_target(ch, resumed, replayed, disabled).as_deref(),
+                expected
+            );
+        }
 
-    #[test]
-    fn a_reborn_keeps_its_resumed_context_instead_of_re_reading() {
-        assert_eq!(
-            channel_history_bootstrap_target(Some("channel-1"), true, false, false),
-            None
-        );
-    }
-
-    #[test]
-    fn a_join_that_already_replayed_history_is_not_duplicated() {
-        assert_eq!(
-            channel_history_bootstrap_target(Some("channel-1"), false, true, false),
-            None
-        );
-    }
-
-    #[test]
-    fn a_run_without_a_channel_or_with_the_bootstrap_disabled_reads_nothing() {
-        assert_eq!(
-            channel_history_bootstrap_target(None, false, false, false),
-            None
-        );
-        assert_eq!(
-            channel_history_bootstrap_target(Some("  "), false, false, false),
-            None
-        );
-        assert_eq!(
-            channel_history_bootstrap_target(Some("channel-1"), false, false, true),
-            None
-        );
-    }
-
-    /// A new conversation's first message that names no Agent: xMatrix picks
-    /// one and summons it by replying to that message.
-    fn first_message_and_its_summon() -> (ChannelMessage, ChannelMessage) {
-        let question = message("m1", 1, "Wei", "Is this safe? Does it cost anything?");
+        // Summon render & started_for attachments backfill.
         let mut summon = message("xmatrix-summon:m1", 2, "xMatrix", "@codex launch:force");
         summon.from.kind = "system".into();
         summon.reply_to_message_id = Some("m1".into());
-        summon.reply_to = Some(
-            serde_json::from_value(serde_json::json!({
-                "messageId": "m1",
-                "from": question.from,
-                "bodyPreview": question.body,
-                "sentAt": question.sent_at,
-            }))
-            .expect("reply context fixture"),
-        );
-        (question, summon)
-    }
-
-    /// Started for a summon, a run was handed `@codex launch:force` alone and
-    /// read that as its whole task: it reported itself ready and left the
-    /// question unanswered. The message now carries who sent it and the
-    /// question it replies to, as a later turn's message does.
-    #[test]
-    fn the_message_a_run_was_started_for_reads_like_any_later_turn() {
-        let (_, summon) = first_message_and_its_summon();
         let turn = render_started_for(Some(&summon), None, "@codex launch:force");
+        assert!(turn.starts_with(
+            "xMatrix channel channel-1 messageId=xmatrix-summon:m1 replyToMessageId=m1"
+        ));
         assert!(
-            turn.starts_with(
-                "xMatrix channel channel-1 messageId=xmatrix-summon:m1 replyToMessageId=m1"
-            ),
-            "{turn}"
+            turn.contains(" from xMatrix [system]:")
+                && !turn.contains("Reply context:")
+                && turn.ends_with("@codex launch:force")
         );
-        assert!(turn.contains(" from xMatrix [system]:"), "{turn}");
-        assert!(!turn.contains("Reply context:"), "{turn}");
-        assert!(turn.ends_with("@codex launch:force"), "{turn}");
         assert_eq!(render_started_for(None, None, "hello"), "hello");
         assert_eq!(
             render_started_for(Some(&summon), Some("Hub envelope"), "@codex launch:force"),
@@ -709,187 +632,10 @@ mod tests {
             render_started_for(Some(&summon), Some("Old envelope"), "Recovery input")
                 .ends_with("Recovery input")
         );
-    }
 
-    #[test]
-    fn channel_context_block_carries_browser_page_hint() {
-        let mut question = message("m1", 1, "Daniel", "who is this?");
-        question.metadata = Some(serde_json::json!({
-            "browserPage": { "title": "Profile  Page", "href": "https://example.test/profile" }
-        }));
-        let block =
-            render_channel_context_block("channel-1", &[question], None).expect("context block");
-        assert!(
-            block.contains(
-                "  Viewing in Chrome: Profile Page <https://example.test/profile> (`xmatrix browse` reads this page from their browser)\n"
-            ),
-            "{block}"
-        );
-    }
-
-    // Registration and the history read each take seconds against the
-    // production Hub. Run one after the other, a launch paid for both before
-    // it could join.
-    #[tokio::test(start_paused = true)]
-    async fn the_history_read_overlaps_registration_instead_of_following_it() {
-        use std::time::Duration;
-        let started = tokio::time::Instant::now();
-        let registered = register_while_priming(
-            async {
-                tokio::time::sleep(Duration::from_secs(5)).await;
-                Ok::<_, ()>("agent")
-            },
-            async { tokio::time::sleep(Duration::from_secs(4)).await },
-        )
-        .await;
-        assert_eq!(registered, Ok("agent"));
-        assert_eq!(started.elapsed(), Duration::from_secs(5));
-    }
-
-    // The join's afterSequence comes from the read, so the join may only start
-    // once the read is done, even when registration answers first.
-    #[tokio::test(start_paused = true)]
-    async fn registration_that_answers_first_still_waits_for_the_read() {
-        use std::sync::atomic::{AtomicBool, Ordering};
-        use std::time::Duration;
-        let read_done = AtomicBool::new(false);
-        let started = tokio::time::Instant::now();
-        let registered = register_while_priming(
-            async {
-                tokio::time::sleep(Duration::from_secs(1)).await;
-                Ok::<_, ()>(())
-            },
-            async {
-                tokio::time::sleep(Duration::from_secs(3)).await;
-                read_done.store(true, Ordering::SeqCst);
-            },
-        )
-        .await;
-        assert_eq!(registered, Ok(()));
-        assert!(read_done.load(Ordering::SeqCst));
-        assert_eq!(started.elapsed(), Duration::from_secs(3));
-    }
-
-    // Nothing joins after a failed registration, so the read is not waited on.
-    #[tokio::test(start_paused = true)]
-    async fn a_failed_registration_returns_without_waiting_for_the_read() {
-        use std::time::Duration;
-        let started = tokio::time::Instant::now();
-        let registered = register_while_priming(
-            async {
-                tokio::time::sleep(Duration::from_secs(1)).await;
-                Err::<(), _>("rejected")
-            },
-            async { tokio::time::sleep(Duration::from_secs(30)).await },
-        )
-        .await;
-        assert_eq!(registered, Err("rejected"));
-        assert_eq!(started.elapsed(), Duration::from_secs(1));
-    }
-
-    #[test]
-    fn parse_inline_launch_context_decodes_valid_json_and_ignores_invalid() {
-        let parsed = parse_inline_launch_context(Some(
-            r#"{"text":"Recent channel context","throughSequence":17,"startedForPrompt":"Prompt"}"#,
-        ))
-        .expect("valid inline launch context");
-        assert_eq!(parsed.text.as_deref(), Some("Recent channel context"));
-        assert_eq!(parsed.through_sequence, Some(17));
-        assert_eq!(parsed.started_for_prompt.as_deref(), Some("Prompt"));
-        assert!(parse_inline_launch_context(None).is_none());
-        assert!(parse_inline_launch_context(Some("   ")).is_none());
-        assert!(parse_inline_launch_context(Some("{not json")).is_none());
-    }
-
-    #[test]
-    fn read_and_unlink_inline_launch_context_file_reads_large_payload_and_removes_file() {
-        let path = std::env::temp_dir().join(format!(
-            "xmatrix-inline-launch-context-test-{}.json",
-            uuid::Uuid::new_v4()
-        ));
-        let large_text = "h".repeat(260 * 1024);
-        let body = serde_json::json!({
-            "text": large_text,
-            "throughSequence": 401,
-            "startedForPrompt": "Latest prompt"
-        })
-        .to_string();
-        std::fs::write(&path, body).expect("write test context file");
-
-        let raw = read_and_unlink_inline_launch_context_file(&path).expect("read context file");
-        assert!(!path.exists(), "context file should be unlinked after read");
-        let parsed = parse_inline_launch_context(Some(&raw)).expect("parse context");
-        assert_eq!(parsed.through_sequence, Some(401));
-        assert_eq!(parsed.text.as_deref().map(str::len), Some(260 * 1024));
-        assert!(read_and_unlink_inline_launch_context_file(&path).is_none());
-    }
-
-    #[test]
-    fn render_channel_context_block_marks_edited_and_deleted_blocks() {
-        let mut edited = message("m-edit", 2, "Daniel", "updated requirement");
-        edited.entity_version = Some(3);
-        edited.edited_at = Some("2026-08-10T17:02:30.000Z".into());
-
-        let mut deleted = message("m-del", 3, "Daniel", "");
-        deleted.deleted_at = Some("2026-08-10T17:03:30.000Z".into());
-
-        let block = render_channel_context_block("channel-1", &[edited, deleted], None)
-            .expect("context block");
-        assert!(block.contains("[messageId=m-edit] [edited v3]:"), "{block}");
-        assert!(block.contains("  updated requirement"), "{block}");
-        assert!(block.contains("[messageId=m-del]:\n  (deleted)"), "{block}");
-    }
-
-    #[test]
-    fn render_channel_context_block_adds_resync_hints_for_truncated_edits_and_evictions() {
-        let mut big_edit = message("m-big-edit", 4, "Daniel", &"a".repeat(700));
-        big_edit.entity_version = Some(5);
-        big_edit.edited_at = Some("2026-08-10T17:04:00.000Z".into());
-
-        let block = render_channel_context_block_with_evictions("channel-1", &[big_edit], None, 3)
-            .expect("context block with resync hints");
-        assert!(
-            block.contains("Note: 3 earlier update(s) in channel channel-1 were evicted"),
-            "{block}"
-        );
-        assert!(
-            block.contains("[truncated — run `xmatrix channel history channel-1` for full block]"),
-            "{block}"
-        );
-    }
-
-    #[test]
-    fn render_channel_context_block_marks_mid_channel_inserted_blocks() {
-        let mut after_block = message("m-after", 5, "Alice", "inserted between blocks");
-        after_block.after_message_id = Some("m-1".into());
-
-        let mut under_block = message("m-under", 6, "Bob", "nested under parent");
-        under_block.parent_message_id = Some("m-1".into());
-
-        let block = render_channel_context_block("channel-1", &[after_block, under_block], None)
-            .expect("context block");
-        assert!(block.contains("[messageId=m-after] [after=m-1]:"), "{block}");
-        assert!(block.contains("[messageId=m-under] [under=m-1]:"), "{block}");
-
-        let mut moved_block = message("m-moved", 7, "Bob", "crystallized block");
-        moved_block.entity_version = Some(4);
-        moved_block.after_message_id = Some("m-2".into());
-        moved_block.moved_at = Some("2026-08-10T17:05:00.000Z".into());
-        let moved_render = render_channel_context_block("channel-1", &[moved_block], None)
-            .expect("moved context block");
-        assert!(
-            moved_render.contains("[messageId=m-moved] [after=m-2] [moved v4]:"),
-            "{moved_render}"
-        );
-    }
-
-    #[test]
-    fn started_for_attachments_backfills_owner_coordinates_from_launch_message() {
-        let bare = message("m-launch", 1, "Daniel", "check this");
+        let mut bare = message("m-launch", 1, "Daniel", "check this");
         assert!(started_for_attachments_from(&bare).is_none());
-
-        let mut with_image = bare;
-        with_image.attachments = Some(vec![crate::protocol::ChannelAttachment {
+        bare.attachments = Some(vec![crate::protocol::ChannelAttachment {
             id: "att-shot".into(),
             kind: "image".into(),
             name: "shot.jpg".into(),
@@ -900,54 +646,197 @@ mod tests {
             data_url: String::new(),
             url: None,
         }]);
-        let resolved = started_for_attachments_from(&with_image).expect("launch attachments");
-        assert_eq!(resolved.len(), 1);
-        assert_eq!(resolved[0].id, "att-shot");
-        assert_eq!(resolved[0].channel_id.as_deref(), Some("channel-1"));
-        assert_eq!(resolved[0].message_id.as_deref(), Some("m-launch"));
+        let atts = started_for_attachments_from(&bare).unwrap();
+        assert_eq!(
+            (
+                atts.len(),
+                atts[0].id.as_str(),
+                atts[0].channel_id.as_deref(),
+                atts[0].message_id.as_deref()
+            ),
+            (1, "att-shot", Some("channel-1"), Some("m-launch"))
+        );
+
+        // Inline launch context JSON & file read-and-unlink.
+        let parsed = parse_inline_launch_context(Some(
+            r#"{"text":"Recent","throughSequence":17,"startedForPrompt":"P"}"#,
+        ))
+        .unwrap();
+        assert_eq!(
+            (
+                parsed.text.as_deref(),
+                parsed.through_sequence,
+                parsed.started_for_prompt.as_deref()
+            ),
+            (Some("Recent"), Some(17), Some("P"))
+        );
+        for bad in [None, Some("   "), Some("{not json")] {
+            assert!(parse_inline_launch_context(bad).is_none());
+        }
+        let path =
+            std::env::temp_dir().join(format!("xmatrix-inline-ctx-{}.json", uuid::Uuid::new_v4()));
+        std::fs::write(
+            &path,
+            json!({"text": "h".repeat(260 * 1024), "throughSequence": 401}).to_string(),
+        )
+        .unwrap();
+        let raw = read_and_unlink_inline_launch_context_file(&path).unwrap();
+        assert!(!path.exists() && read_and_unlink_inline_launch_context_file(&path).is_none());
+        let p2 = parse_inline_launch_context(Some(&raw)).unwrap();
+        assert_eq!(
+            (p2.through_sequence, p2.text.as_deref().map(str::len)),
+            (Some(401), Some(260 * 1024))
+        );
     }
 
     #[test]
-    fn format_compact_edit_diff_and_context_render_include_editor_and_delta_equally() {
-        assert_eq!(format_compact_edit_diff("same", "same"), None);
-        let diff = format_compact_edit_diff("line1\nold line\nline3", "line1\nnew line\nline3")
-            .expect("compact diff");
-        assert_eq!(diff, "- old line\n+ new line");
+    fn channel_context_rendering_marks_edits_deletes_inserts_diffs_and_indexes_full_body() {
+        assert_eq!(render_channel_context_block("channel-1", &[], None), None);
+        let stop = message("m-7", 7, "Yiming Hu", "@codex:2:stop wrong branch");
+        let notice = message("m-8", 8, "xMatrix", &"x".repeat(700));
+        let block = render_channel_context_block(
+            "channel-1",
+            &[stop, notice],
+            Some("2026-08-10T17:09:00.000Z"),
+        )
+        .unwrap();
+        assert!(block.starts_with("Also in channel channel-1 since your last turn — 2 message(s)"));
+        assert!(block.contains(
+            "(2m ago) #7 Yiming Hu [user] [messageId=m-7]:\n  @codex:2:stop wrong branch\n"
+        ));
+        assert!(
+            block.contains(&format!("  {}…\n", "x".repeat(600)))
+                && block.ends_with("End of channel context.")
+        );
 
-        let mut edited = message("m-doc", 109, "antigravity:8", "line1\nnew line\nline3");
+        let mut browser = message("m1", 1, "Daniel", "who?");
+        browser.metadata = Some(
+            json!({ "browserPage": { "title": "Profile  Page", "href": "https://example.test/profile" } }),
+        );
+        assert!(
+            render_channel_context_block("channel-1", &[browser], None)
+                .unwrap()
+                .contains("Viewing in Chrome: Profile Page <https://example.test/profile>")
+        );
+
+        let mut edited = message("m-edit", 2, "Daniel", "line1\nnew line\nline3");
         edited.entity_version = Some(6);
-        edited.edited_at = Some("2026-12-04T08:06:31.000Z".into());
-        edited.edited_by = Some(serde_json::from_value(serde_json::json!({
-            "kind": "agent",
-            "userId": "u-1",
-            "email": "",
-            "agentId": "agent:codex",
-            "label": "codex:2"
-        })).unwrap());
+        edited.edited_at = Some("2026-08-10T17:02:30.000Z".into());
+        edited.edited_by = Some(
+            serde_json::from_value(
+                json!({"kind":"agent","userId":"u","email":"","agentId":"a","label":"codex:2"}),
+            )
+            .unwrap(),
+        );
         edited.previous_body = Some("line1\nold line\nline3".into());
-        let rendered = render_channel_context_block("channel-1", &[edited], None)
-            .expect("edited context");
-        assert!(rendered.contains("[edited v6 by codex:2]:"), "{rendered}");
-        assert!(rendered.contains("[diff]"), "{rendered}");
-        assert!(rendered.contains("- old line"), "{rendered}");
-        assert!(rendered.contains("+ new line"), "{rendered}");
-    }
+        let mut deleted = message("m-del", 3, "Daniel", "");
+        deleted.deleted_at = Some("2026-08-10T17:03:30.000Z".into());
+        let mut after = message("m-after", 5, "Alice", "inserted");
+        after.after_message_id = Some("m-1".into());
+        let mut under = message("m-under", 6, "Bob", "nested");
+        under.parent_message_id = Some("m-1".into());
+        let mut moved = message("m-moved", 7, "Bob", "moved");
+        moved.entity_version = Some(4);
+        moved.after_message_id = Some("m-2".into());
+        moved.moved_at = Some("2026-08-10T17:05:00.000Z".into());
+        let rendered = render_channel_context_block(
+            "channel-1",
+            &[edited, deleted, after, under, moved],
+            None,
+        )
+        .unwrap();
+        assert!(
+            rendered.contains("[edited v6 by codex:2]:")
+                && rendered.contains("[diff]")
+                && rendered.contains("- old line")
+                && rendered.contains("+ new line")
+        );
+        assert!(rendered.contains("[messageId=m-del]:\n  (deleted)"));
+        assert!(
+            rendered.contains("[messageId=m-after] [after=m-1]:")
+                && rendered.contains("[messageId=m-under] [under=m-1]:")
+        );
+        assert!(rendered.contains("[messageId=m-moved] [after=m-2] [moved v4]:"));
+        assert_eq!(format_compact_edit_diff("same", "same"), None);
+        assert_eq!(
+            format_compact_edit_diff("a\nold\nc", "a\nnew\nc").as_deref(),
+            Some("- old\n+ new")
+        );
 
-    #[test]
-    fn context_render_indexes_full_untruncated_body_for_long_blocks() {
-        let long_body = format!("{}TAIL_MARKER_UNTRUNCATED", "a".repeat(800));
+        let mut big = message("m-big", 4, "Daniel", &"a".repeat(700));
+        big.entity_version = Some(5);
+        big.edited_at = Some("2026-08-10T17:04:00.000Z".into());
+        let ev = render_channel_context_block_with_evictions("channel-1", &[big], None, 3).unwrap();
+        assert!(ev.contains("Note: 3 earlier update(s) in channel channel-1 were evicted"));
+        assert!(
+            ev.contains("[truncated — run `xmatrix channel history channel-1` for full block]")
+        );
+
+        let long_body = format!("{}TAIL_MARKER", "a".repeat(800));
         let mut long_msg = message("m-long-311", 311, "antigravity:8", &long_body);
         long_msg.channel_id = "chan-long-test".into();
-        let rendered = render_channel_context_block("chan-long-test", &[long_msg], None)
-            .expect("long context");
-        assert!(rendered.contains('…'), "context preview should still be bounded");
+        assert!(
+            render_channel_context_block("chan-long-test", &[long_msg], None)
+                .unwrap()
+                .contains('…')
+        );
         assert_eq!(
-            crate::runtime_marked_reply::resolve_known_block_id("chan-long-test", "#311").as_deref(),
+            crate::runtime_marked_reply::resolve_known_block_id("chan-long-test", "#311")
+                .as_deref(),
             Some("m-long-311")
         );
         assert_eq!(
-            crate::runtime_marked_reply::known_block_body("chan-long-test", "m-long-311").as_deref(),
+            crate::runtime_marked_reply::known_block_body("chan-long-test", "m-long-311")
+                .as_deref(),
             Some(long_body.as_str())
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn register_while_priming_overlaps_waits_for_read_and_aborts_on_error() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::Duration;
+        let t0 = tokio::time::Instant::now();
+        let ok = register_while_priming(
+            async {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                Ok::<_, ()>("agent")
+            },
+            async { tokio::time::sleep(Duration::from_secs(4)).await },
+        )
+        .await;
+        assert_eq!((ok, t0.elapsed()), (Ok("agent"), Duration::from_secs(5)));
+
+        let done = AtomicBool::new(false);
+        let t1 = tokio::time::Instant::now();
+        assert_eq!(
+            register_while_priming(
+                async {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    Ok::<_, ()>(())
+                },
+                async {
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    done.store(true, Ordering::SeqCst);
+                },
+            )
+            .await,
+            Ok(())
+        );
+        assert!(done.load(Ordering::SeqCst) && t1.elapsed() == Duration::from_secs(3));
+
+        let t2 = tokio::time::Instant::now();
+        assert_eq!(
+            register_while_priming(
+                async {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    Err::<(), _>("rejected")
+                },
+                async { tokio::time::sleep(Duration::from_secs(30)).await },
+            )
+            .await,
+            Err("rejected")
+        );
+        assert_eq!(t2.elapsed(), Duration::from_secs(1));
     }
 }

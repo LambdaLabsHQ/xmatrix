@@ -183,103 +183,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn plain_text_passthrough() {
-        let mut p = AnsiParser::new();
-        assert_eq!(p.feed_str("hello world"), "hello world");
+    fn ansi_stripping_and_utf8_passthrough() {
+        for (input, expected) in [
+            ("hello world", "hello world"),
+            ("\x1b[31mERROR\x1b[0m: something", "ERROR: something"),
+            ("\x1b[2J\x1b[Hhello", "hello"),
+            ("\x1b]0;my terminal\x07prompt$ ", "prompt$ "),
+            ("line1\nline2\ttab", "line1\nline2\ttab"),
+            ("hel\x08\x08lo", "hello"),
+            ("\x1b[1;38;5;202mORANGE\x1b[0m", "ORANGE"),
+            (
+                "\x1b]0;user@host:~\x07\x1b[32muser\x1b[0m@\x1b[34mhost\x1b[0m:~$ ls\n\x1b[1;34mdir1\x1b[0m  file.txt\n",
+                "user@host:~$ ls\ndir1  file.txt\n",
+            ),
+            ("\x1bPsome data\x1b\\hello", "hello"),
+            ("❯ ", "❯ "),
+            ("\x1b[32m❯\x1b[0m prompt", "❯ prompt"),
+            ("🚀 launch", "🚀 launch"),
+        ] {
+            let mut p = AnsiParser::new();
+            assert_eq!(p.feed_str(input), expected, "input={input:?}");
+        }
     }
 
     #[test]
-    fn strips_sgr_color_codes() {
+    fn handles_split_escape_and_multibyte_chunks() {
         let mut p = AnsiParser::new();
-        // \x1b[31m = red, \x1b[0m = reset
-        assert_eq!(
-            p.feed_str("\x1b[31mERROR\x1b[0m: something"),
-            "ERROR: something"
-        );
-    }
-
-    #[test]
-    fn strips_cursor_movement() {
-        let mut p = AnsiParser::new();
-        // \x1b[2J = clear screen, \x1b[H = cursor home
-        assert_eq!(p.feed_str("\x1b[2J\x1b[Hhello"), "hello");
-    }
-
-    #[test]
-    fn strips_osc_title() {
-        let mut p = AnsiParser::new();
-        // OSC 0 ; title BEL
-        assert_eq!(p.feed_str("\x1b]0;my terminal\x07prompt$ "), "prompt$ ");
-    }
-
-    #[test]
-    fn preserves_newlines_and_tabs() {
-        let mut p = AnsiParser::new();
-        assert_eq!(p.feed_str("line1\nline2\ttab"), "line1\nline2\ttab");
-    }
-
-    #[test]
-    fn strips_c0_control_chars() {
-        let mut p = AnsiParser::new();
-        assert_eq!(p.feed_str("hel\x08\x08lo"), "hello");
-    }
-
-    #[test]
-    fn strips_bold_and_256_color() {
-        let mut p = AnsiParser::new();
-        // Bold + 256-color: \x1b[1;38;5;202m
-        assert_eq!(p.feed_str("\x1b[1;38;5;202mORANGE\x1b[0m"), "ORANGE");
-    }
-
-    #[test]
-    fn complex_mixed_output() {
-        let mut p = AnsiParser::new();
-        let input = "\x1b]0;user@host:~\x07\x1b[32muser\x1b[0m@\x1b[34mhost\x1b[0m:~$ ls\n\x1b[1;34mdir1\x1b[0m  file.txt\n";
-        let expected = "user@host:~$ ls\ndir1  file.txt\n";
-        assert_eq!(p.feed_str(input), expected);
-    }
-
-    #[test]
-    fn handles_incomplete_sequence() {
-        let mut p = AnsiParser::new();
-        // Feed ESC [ in one chunk, then the rest in another
         assert_eq!(p.feed_str("\x1b["), "");
         assert_eq!(p.feed_str("31mhello\x1b[0m"), "hello");
-    }
-
-    #[test]
-    fn dcs_passthrough_stripped() {
-        let mut p = AnsiParser::new();
-        // DCS ... ST
-        assert_eq!(p.feed_str("\x1bPsome data\x1b\\hello"), "hello");
-    }
-
-    #[test]
-    fn preserves_unicode_characters() {
-        let mut p = AnsiParser::new();
-        // ❯ is U+276F, UTF-8: E2 9D AF (3 bytes)
-        assert_eq!(p.feed_str("❯ "), "❯ ");
-    }
-
-    #[test]
-    fn unicode_with_ansi_codes() {
-        let mut p = AnsiParser::new();
-        assert_eq!(p.feed_str("\x1b[32m❯\x1b[0m prompt"), "❯ prompt");
-    }
-
-    #[test]
-    fn unicode_split_across_chunks() {
-        let mut p = AnsiParser::new();
-        // Feed ❯ (E2 9D AF) one byte at a time
+        // Split ❯ (U+276F: E2 9D AF) across chunks.
         assert_eq!(p.feed(&[0xE2]), "");
         assert_eq!(p.feed(&[0x9D]), "");
         assert_eq!(p.feed(&[0xAF, b' ']), "❯ ");
-    }
-
-    #[test]
-    fn preserves_emoji_4byte() {
-        let mut p = AnsiParser::new();
-        // 🚀 is U+1F680, 4-byte UTF-8
-        assert_eq!(p.feed_str("🚀 launch"), "🚀 launch");
     }
 }

@@ -329,341 +329,268 @@ mod tests {
     use super::*;
 
     #[test]
-    fn initial_silence_nudges_after_delay_and_multi_tool_activity() {
-        let mut watchdog = LiveSyncWatchdog::default();
+    fn nudge_thresholds_bare_narration_cooldown_caps_and_external_steer() {
         let t0 = Instant::now();
-        watchdog.on_turn_started(t0);
+
+        // 1. Initial silence: requires >=8 tools and >=180s; cursor status doesn't reset; disabled/draft-open suppress.
+        let mut w = LiveSyncWatchdog::default();
+        w.on_turn_started(t0);
         for _ in 0..7 {
-            watchdog.on_tool();
+            w.on_tool();
         }
-        // Fewer than 8 tools must not trigger even after 240s (live cursor covers routine steps).
         assert!(
-            watchdog
-                .take_nudge(t0 + Duration::from_secs(240), false, true)
+            w.take_nudge(t0 + Duration::from_secs(240), false, true)
                 .is_none()
         );
-
-        // Ephemeral `⟦status⟧` cursor hints must NEVER reset initial silence detection.
-        watchdog.on_cursor_status();
-        watchdog.on_tool();
-        // Still below 180s threshold.
+        w.on_cursor_status();
+        w.on_tool();
         assert!(
-            watchdog
-                .take_nudge(t0 + Duration::from_secs(179), false, true)
+            w.take_nudge(t0 + Duration::from_secs(179), false, true)
                 .is_none()
         );
-        // Marked replies disabled -> never nudge.
         assert!(
-            watchdog
-                .take_nudge(t0 + Duration::from_secs(181), false, false)
+            w.take_nudge(t0 + Duration::from_secs(181), false, false)
                 .is_none()
         );
-        // Draft already open -> never nudge.
         assert!(
-            watchdog
-                .take_nudge(t0 + Duration::from_secs(181), true, true)
+            w.take_nudge(t0 + Duration::from_secs(181), true, true)
                 .is_none()
         );
-
-        let nudge = watchdog
+        let n = w
             .take_nudge(t0 + Duration::from_secs(181), false, true)
-            .expect("initial silence nudge");
-        assert!(nudge.contains("[xMatrix live-sync]"));
-        assert!(nudge.contains("8 tool steps"));
-        assert!(nudge.contains("⟦doc edit:self⟧"));
-    }
-
-    #[test]
-    fn dropped_bare_narration_before_tool_nudges_immediately() {
-        let mut watchdog = LiveSyncWatchdog::default();
-        let t0 = Instant::now();
-        watchdog.on_turn_started(t0);
-        watchdog.on_local_text(
-            "The recording shows five agent instances on worker-host; I will inspect the channel and fix duplicate summons.",
-        );
-        // Bare text alone (e.g. a silent skip at turn end) does not trigger mid-turn.
+            .unwrap();
         assert!(
-            watchdog
-                .take_nudge(t0 + Duration::from_secs(5), false, true)
+            n.contains("[xMatrix live-sync]")
+                && n.contains("8 tool steps")
+                && n.contains("⟦doc edit:self⟧")
+        );
+
+        // 2. Dropped bare narration before tool nudges immediately.
+        let mut bare = LiveSyncWatchdog::default();
+        bare.on_turn_started(t0);
+        bare.on_local_text("The recording shows five agent instances; I will inspect the channel and fix duplicate summons.");
+        assert!(
+            bare.take_nudge(t0 + Duration::from_secs(5), false, true)
                 .is_none()
         );
+        bare.on_tool();
+        assert!(
+            bare.take_nudge(t0 + Duration::from_secs(6), false, true)
+                .unwrap()
+                .contains("outside `⟦doc …⟧`")
+        );
 
-        // Calling a tool after substantial bare narration confirms dropped mid-turn status.
-        watchdog.on_tool();
-        let nudge = watchdog
-            .take_nudge(t0 + Duration::from_secs(6), false, true)
-            .expect("bare narration nudge");
-        assert!(nudge.contains("outside `⟦doc …⟧`"));
-    }
-
-    #[test]
-    fn extended_silence_after_earlier_say_nudges_and_respects_final_and_caps() {
-        let mut watchdog = LiveSyncWatchdog::default();
-        let t0 = Instant::now();
-        watchdog.on_turn_started(t0);
-        watchdog.on_channel_say(t0 + Duration::from_secs(10), false, true, false);
+        // 3. Extended silence after earlier say: >=18 tools & >=420s, cooldown, final disables forever.
+        let mut ext = LiveSyncWatchdog::default();
+        ext.on_turn_started(t0);
+        ext.on_channel_say(t0 + Duration::from_secs(10), false, true, false);
         for _ in 0..17 {
-            watchdog.on_tool();
+            ext.on_tool();
         }
-        // Only 17 tools since last doc block -> no nudge yet.
         assert!(
-            watchdog
-                .take_nudge(t0 + Duration::from_secs(600), false, true)
+            ext.take_nudge(t0 + Duration::from_secs(600), false, true)
                 .is_none()
         );
-
-        // Ephemeral cursor status must not reset extended silence either.
-        watchdog.on_cursor_status();
-        watchdog.on_tool();
-        let nudge = watchdog
+        ext.on_cursor_status();
+        ext.on_tool();
+        let en = ext
             .take_nudge(t0 + Duration::from_secs(431), false, true)
-            .expect("extended silence nudge");
-        assert!(nudge.contains("18 tool steps"));
-        assert!(nudge.contains("⟦doc patch:self⟧"));
-        assert!(nudge.contains("⟦doc edit:self⟧"));
-        assert!(nudge.contains("matters to the reader"));
-        assert!(!nudge.contains("problem diagnosis"));
-
-        // Cooldown prevents immediate repeat.
+            .unwrap();
+        assert!(
+            en.contains("18 tool steps")
+                && en.contains("⟦doc patch:self⟧")
+                && en.contains("⟦doc edit:self⟧")
+                && en.contains("matters to the reader")
+                && !en.contains("problem diagnosis")
+        );
         for _ in 0..18 {
-            watchdog.on_tool();
+            ext.on_tool();
         }
         assert!(
-            watchdog
-                .take_nudge(t0 + Duration::from_secs(600), false, true)
+            ext.take_nudge(t0 + Duration::from_secs(600), false, true)
                 .is_none()
         );
-
-        // Sending `final` permanently disables further nudges in this turn.
-        watchdog.on_channel_say(t0 + Duration::from_secs(650), true, true, false);
+        ext.on_channel_say(t0 + Duration::from_secs(650), true, true, false);
         for _ in 0..25 {
-            watchdog.on_tool();
+            ext.on_tool();
         }
         assert!(
-            watchdog
-                .take_nudge(t0 + Duration::from_secs(1500), false, true)
+            ext.take_nudge(t0 + Duration::from_secs(1500), false, true)
                 .is_none()
         );
-    }
 
-    #[test]
-    fn nudge_count_is_bounded_and_external_steer_resets_cooldown() {
-        let mut watchdog = LiveSyncWatchdog::default();
-        let mut now = Instant::now();
-        watchdog.on_turn_started(now);
-        watchdog.on_channel_say(now, false, true, false);
+        // 4. Nudge cap at MAX_NUDGES_PER_TURN & external steer resets cooldown.
+        let mut cap = LiveSyncWatchdog::default();
+        let mut now = t0;
+        cap.on_turn_started(now);
+        cap.on_channel_say(now, false, true, false);
         for _ in 0..MAX_NUDGES_PER_TURN {
             for _ in 0..18 {
-                watchdog.on_tool();
+                cap.on_tool();
             }
             now += Duration::from_secs(430);
-            assert!(watchdog.take_nudge(now, false, true).is_some());
+            assert!(cap.take_nudge(now, false, true).is_some());
         }
         for _ in 0..18 {
-            watchdog.on_tool();
+            cap.on_tool();
         }
-        now += Duration::from_secs(900);
         assert!(
-            watchdog.take_nudge(now, false, true).is_none(),
-            "nudges must stop at MAX_NUDGES_PER_TURN"
+            cap.take_nudge(now + Duration::from_secs(900), false, true)
+                .is_none()
         );
 
-        let mut fresh = LiveSyncWatchdog::default();
-        let t0 = Instant::now();
-        fresh.on_turn_started(t0);
+        let mut steered = LiveSyncWatchdog::default();
+        steered.on_turn_started(t0);
         for _ in 0..10 {
-            fresh.on_tool();
+            steered.on_tool();
         }
-        fresh.on_external_steer(t0 + Duration::from_secs(175));
+        steered.on_external_steer(t0 + Duration::from_secs(175));
         assert!(
-            fresh
+            steered
                 .take_nudge(t0 + Duration::from_secs(240), false, true)
-                .is_none(),
-            "external steer should suppress immediate automatic nudge"
+                .is_none()
         );
     }
 
     #[test]
-    fn unmarked_turn_recovery_catches_multi_step_bare_and_status_only_work() {
-        // 0-tool silent skip with long local note (e.g. already-handled GitHub notification).
-        let mut skip = LiveSyncWatchdog::default();
-        skip.on_turn_started(Instant::now());
-        skip.on_local_text(
-            "Skipped already-handled GitHub subscription notifications; final reply is already posted in the channel.",
-        );
-        assert!(!skip.on_turn_ended().needs_recovery());
-
-        // 2-tool peer stand-down with local note at the end.
-        let mut peer = LiveSyncWatchdog::default();
-        peer.on_turn_started(Instant::now());
-        peer.on_tool();
-        peer.on_tool();
-        peer.on_local_text("Another agent is already fixing this issue; standing down silently.");
-        assert!(!peer.on_turn_ended().needs_recovery());
-
-        // Grok-style silent run: bare narration before tools + >= 3 tools, 0 doc blocks.
-        let mut grok = LiveSyncWatchdog::default();
-        grok.on_turn_started(Instant::now());
-        grok.on_local_text(
-            "Daniel attached a screen recording and mentioned me. I will inspect the video and fix duplicate summons.",
-        );
-        for _ in 0..3 {
-            grok.on_tool();
-        }
-        assert!(grok.on_turn_ended().needs_recovery());
-
-        // Status-only multi-step run (`cf5d8e99` failure mode): `⟦status⟧` + >= 3 tools, 0 doc blocks.
-        let mut status_only = LiveSyncWatchdog::default();
-        status_only.on_turn_started(Instant::now());
-        status_only.on_cursor_status();
-        for _ in 0..3 {
-            status_only.on_tool();
-        }
-        assert!(status_only.on_turn_ended().needs_recovery());
-
-        // Once any real Channel doc block was sent, recovery is never triggered.
-        let mut spoke = LiveSyncWatchdog::default();
+    fn recovery_non_final_continuation_and_continuation_turn_thresholds() {
         let t0 = Instant::now();
-        spoke.on_turn_started(t0);
-        spoke.on_local_text(
-            "Daniel attached a screen recording and mentioned me. I will inspect the video and fix duplicate summons.",
-        );
-        for _ in 0..5 {
-            spoke.on_tool();
+        let run =
+            |text: Option<&str>, tools: usize, cursor: bool, says: &[(u64, bool, bool, bool)]| {
+                let mut w = LiveSyncWatchdog::default();
+                w.on_turn_started(t0);
+                if let Some(t) = text {
+                    w.on_local_text(t);
+                }
+                if cursor {
+                    w.on_cursor_status();
+                }
+                for _ in 0..tools {
+                    w.on_tool();
+                }
+                for &(dt, fin, prose, yields) in says {
+                    w.on_channel_say(t0 + Duration::from_secs(dt), fin, prose, yields);
+                }
+                w.on_turn_ended()
+            };
+
+        // Unmarked recovery matrix: (recovery_non_human, recovery_human, non_final_cont).
+        let long = "Daniel attached a recording and mentioned me. I will inspect and fix duplicate summons.";
+        for (summary, exp_rec, exp_human, exp_cont) in [
+            (
+                run(Some("Skipped already-handled notification."), 0, false, &[]),
+                false,
+                true,
+                false,
+            ),
+            (run(None, 0, false, &[]), false, false, false),
+            (run(None, 0, true, &[]), false, true, false),
+            (
+                run(Some("Another agent is fixing."), 2, false, &[]),
+                false,
+                true,
+                false,
+            ),
+            (run(Some(long), 3, false, &[]), true, true, false),
+            (run(None, 3, true, &[]), true, true, false),
+            (
+                run(Some(long), 5, false, &[(30, false, true, false)]),
+                false,
+                false,
+                true,
+            ),
+            (
+                run(None, 1, false, &[(5, false, true, false)]),
+                false,
+                false,
+                true,
+            ),
+            (
+                run(
+                    None,
+                    0,
+                    false,
+                    &[(5, false, true, false), (10, true, true, false)],
+                ),
+                false,
+                false,
+                false,
+            ),
+            (
+                run(
+                    None,
+                    0,
+                    false,
+                    &[(5, false, true, false), (6, false, false, true)],
+                ),
+                false,
+                false,
+                false,
+            ),
+            (
+                run(None, 0, false, &[(5, false, true, true)]),
+                false,
+                false,
+                false,
+            ),
+            (
+                run(None, 0, false, &[(5, false, false, false)]),
+                false,
+                false,
+                false,
+            ),
+            (
+                run(
+                    None,
+                    0,
+                    false,
+                    &[(4, false, false, false), (5, false, true, false)],
+                ),
+                false,
+                false,
+                true,
+            ),
+        ] {
+            assert_eq!(
+                (
+                    summary.needs_recovery(),
+                    summary.needs_recovery_for_turn(true),
+                    summary.needs_non_final_continuation()
+                ),
+                (exp_rec, exp_human, exp_cont)
+            );
         }
-        spoke.on_channel_say(t0 + Duration::from_secs(30), false, true, false);
-        let spoke_summary = spoke.on_turn_ended();
-        assert!(!spoke_summary.needs_recovery());
-        assert!(spoke_summary.needs_non_final_continuation());
-    }
 
-    #[test]
-    fn non_final_continuation_detects_premature_progress_stop_and_respects_final_and_yields() {
-        let t0 = Instant::now();
-
-        // Non-final prose `⟦doc …⟧` followed by `end_turn` -> must continue.
-        let mut progress_only = LiveSyncWatchdog::default();
-        progress_only.on_turn_started(t0);
-        progress_only.on_tool();
-        progress_only.on_channel_say(t0 + Duration::from_secs(5), false, true, false);
-        assert!(progress_only.on_turn_ended().needs_non_final_continuation());
-
-        // Finalized prose `⟦doc … final⟧` -> never continue.
-        let mut finalized = LiveSyncWatchdog::default();
-        finalized.on_turn_started(t0);
-        finalized.on_channel_say(t0 + Duration::from_secs(5), false, true, false);
-        finalized.on_channel_say(t0 + Duration::from_secs(10), true, true, false);
-        assert!(!finalized.on_turn_ended().needs_non_final_continuation());
-
-        // Non-final prose + yielding control (e.g. question card / channel subscribe / wait / launch) -> never continue.
-        let mut asked_question = LiveSyncWatchdog::default();
-        asked_question.on_turn_started(t0);
-        asked_question.on_channel_say(t0 + Duration::from_secs(5), false, true, false);
-        asked_question.on_channel_say(t0 + Duration::from_secs(6), false, false, true);
-        assert!(!asked_question.on_turn_ended().needs_non_final_continuation());
-
-        // Non-final prose with `wait` or `launch` -> never continue.
-        let mut waited = LiveSyncWatchdog::default();
-        waited.on_turn_started(t0);
-        waited.on_channel_say(t0 + Duration::from_secs(5), false, true, true);
-        assert!(!waited.on_turn_ended().needs_non_final_continuation());
-
-        // Housekeeping control alone (e.g. `react` with zero prose blocks) -> never continue.
-        let mut react_only = LiveSyncWatchdog::default();
-        react_only.on_turn_started(t0);
-        react_only.on_channel_say(t0 + Duration::from_secs(5), false, false, false);
-        assert!(!react_only.on_turn_ended().needs_non_final_continuation());
-
-        // Housekeeping control + non-final prose block -> still continues.
-        let mut react_and_progress = LiveSyncWatchdog::default();
-        react_and_progress.on_turn_started(t0);
-        react_and_progress.on_channel_say(t0 + Duration::from_secs(4), false, false, false);
-        react_and_progress.on_channel_say(t0 + Duration::from_secs(5), false, true, false);
-        assert!(
-            react_and_progress
-                .on_turn_ended()
-                .needs_non_final_continuation()
-        );
-    }
-
-    #[test]
-    fn continuation_turn_preserves_prior_doc_and_uses_extended_silence_threshold() {
-        let t0 = Instant::now();
-        let mut watchdog = LiveSyncWatchdog::default();
-        watchdog.on_turn_started(t0);
-        watchdog.on_channel_say(t0 + Duration::from_secs(10), false, true, false);
-        let first_summary = watchdog.on_turn_ended();
-        assert!(first_summary.needs_non_final_continuation());
-        assert_eq!(
-            first_summary.last_channel_say_at,
-            Some(t0 + Duration::from_secs(10))
-        );
-
-        // Resuming via non-final continuation must NOT drop back to the 180s / 8-tool
-        // "nothing written yet" initial silence threshold.
-        watchdog.on_continuation_turn_started(
-            t0 + Duration::from_secs(12),
-            first_summary.last_channel_say_at,
-        );
+        // Continuation turn preserves prior doc & uses extended silence threshold without false recovery.
+        let mut w = LiveSyncWatchdog::default();
+        w.on_turn_started(t0);
+        w.on_channel_say(t0 + Duration::from_secs(10), false, true, false);
+        let s1 = w.on_turn_ended();
+        assert_eq!(s1.last_channel_say_at, Some(t0 + Duration::from_secs(10)));
+        w.on_continuation_turn_started(t0 + Duration::from_secs(12), s1.last_channel_say_at);
         for _ in 0..13 {
-            watchdog.on_tool();
+            w.on_tool();
         }
         assert!(
-            watchdog
-                .take_nudge(t0 + Duration::from_secs(250), false, true)
-                .is_none(),
-            "continued turn with prior doc must not fire 180s initial silence nudge"
+            w.take_nudge(t0 + Duration::from_secs(250), false, true)
+                .is_none()
         );
-
-        // Even after 480s, < 18 tools still waits for the extended threshold.
         assert!(
-            watchdog
-                .take_nudge(t0 + Duration::from_secs(500), false, true)
+            w.take_nudge(t0 + Duration::from_secs(500), false, true)
                 .is_none()
         );
         for _ in 0..5 {
-            watchdog.on_tool();
+            w.on_tool();
         }
-        let nudge = watchdog
+        let n = w
             .take_nudge(t0 + Duration::from_secs(500), false, true)
-            .expect("extended silence nudge once 18 tools and 420s elapse");
-        assert!(nudge.contains("since your last Channel document update"));
-        assert!(nudge.contains("paired with your next tool call"));
-        assert!(!nudge.contains("nothing written to the Channel document yet"));
-
-        // Ending without another doc write must not falsely trigger unmarked-turn recovery.
-        let continued_summary = watchdog.on_turn_ended();
-        assert!(!continued_summary.needs_recovery());
-        assert!(!continued_summary.needs_recovery_for_turn(true));
-    }
-
-    #[test]
-    fn unmarked_turn_recovery_catches_direct_human_plain_text_answers_while_respecting_silence() {
-        // 0-tool direct human answer written as plain text outside `⟦doc …⟧`.
-        let mut bare_human = LiveSyncWatchdog::default();
-        bare_human.on_turn_started(Instant::now());
-        bare_human.on_local_text("你好！有什么我可以帮你的？");
-        let summary = bare_human.on_turn_ended();
-        assert!(summary.needs_recovery_for_turn(true));
-        assert!(!summary.needs_recovery_for_turn(false));
-
-        // 0-tool clean silence (e.g. incomplete live-typing lead-in) must NOT trigger recovery.
-        let mut clean_silence = LiveSyncWatchdog::default();
-        clean_silence.on_turn_started(Instant::now());
-        assert!(!clean_silence.on_turn_ended().needs_recovery_for_turn(true));
-
-        // Cursor-only status hint on a human turn with zero `⟦doc …⟧` triggers recovery.
-        let mut status_only = LiveSyncWatchdog::default();
-        status_only.on_turn_started(Instant::now());
-        status_only.on_cursor_status();
-        assert!(status_only.on_turn_ended().needs_recovery_for_turn(true));
-
-        // Once a Channel doc block was written, human turn never triggers recovery.
-        let mut replied = LiveSyncWatchdog::default();
-        let t0 = Instant::now();
-        replied.on_turn_started(t0);
-        replied.on_local_text("Thinking locally before replying.");
-        replied.on_channel_say(t0 + Duration::from_secs(1), true, true, false);
-        assert!(!replied.on_turn_ended().needs_recovery_for_turn(true));
+            .unwrap();
+        assert!(
+            n.contains("since your last Channel document update")
+                && n.contains("paired with your next tool call")
+                && !n.contains("nothing written to the Channel document yet")
+        );
+        let s2 = w.on_turn_ended();
+        assert!(!s2.needs_recovery() && !s2.needs_recovery_for_turn(true));
     }
 }

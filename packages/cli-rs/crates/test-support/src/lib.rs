@@ -8,6 +8,15 @@ use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
+/// Deterministic 64-bit SplitMix PRNG for seeded property-based tests.
+pub fn splitmix64(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
 /// Temporary directory that cleans itself up on `Drop` (best-effort on Windows).
 #[derive(Debug)]
 pub struct TempDir {
@@ -378,5 +387,18 @@ pub mod http {
                 return String::from_utf8(request).unwrap();
             }
         }
+    }
+
+    pub async fn write_async_json(
+        stream: &mut tokio::net::TcpStream,
+        status: &str,
+        payload: &str,
+    ) {
+        use tokio::io::AsyncWriteExt;
+        let response = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+            payload.len()
+        );
+        stream.write_all(response.as_bytes()).await.unwrap();
     }
 }

@@ -491,47 +491,51 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_refused_credential_asks_for_a_renewed_token() {
-        let refused = parse_human_connected(
-            r#"{"type":"error","message":"Sign in again","failure":{"code":"human_auth_invalid","stage":"human.authenticate"}}"#,
-        )
-        .expect_err("refused");
-        assert!(refused.auth);
-        assert_eq!(refused.message, "Sign in again");
-        for other in [
-            r#"{"type":"error","message":"Could not connect this session","failure":{"code":"runtime.session_failed"}}"#,
-            r#"{"type":"error","message":"Could not connect this session"}"#,
-            r#"{"type":"nope"}"#,
+    fn handshake_classification_urls_and_event_parsing() {
+        for (frame, expected_auth, expected_retryable, expected_msg) in [
+            (
+                r#"{"type":"error","message":"Sign in again","failure":{"code":"human_auth_invalid","stage":"human.authenticate"}}"#,
+                true,
+                false,
+                Some("Sign in again"),
+            ),
+            (
+                r#"{"type":"error","message":"Sign in again","failure":{"code":"human_auth_invalid","retryable":false}}"#,
+                true,
+                false,
+                None,
+            ),
+            (
+                r#"{"type":"error","message":"Could not connect","failure":{"code":"service_restarting","retryable":true}}"#,
+                false,
+                true,
+                None,
+            ),
+            (
+                r#"{"type":"error","message":"Could not connect","failure":{"code":"runtime.session_failed"}}"#,
+                false,
+                false,
+                None,
+            ),
+            (
+                r#"{"type":"error","message":"Durable Object reset"}"#,
+                false,
+                false,
+                None,
+            ),
+            (r#"{"type":"nope"}"#, false, false, None),
         ] {
-            assert!(
-                !parse_human_connected(other).expect_err("rejected").auth,
-                "{other}"
+            let err = parse_human_connected(frame).unwrap_err();
+            assert_eq!(
+                (err.auth, err.retryable),
+                (expected_auth, expected_retryable),
+                "{frame}"
             );
+            if let Some(msg) = expected_msg {
+                assert_eq!(err.message, msg);
+            }
         }
-    }
 
-    #[test]
-    fn only_a_retryable_handshake_failure_is_an_outage() {
-        let restarting = parse_human_connected(
-            r#"{"type":"error","message":"Could not connect this session","failure":{"code":"service_restarting","retryable":true}}"#,
-        )
-        .expect_err("rejected");
-        assert!(restarting.retryable && !restarting.auth);
-        for refused in [
-            r#"{"type":"error","message":"Sign in again","failure":{"code":"human_auth_invalid","retryable":false}}"#,
-            r#"{"type":"error","message":"Durable Object reset because its code was updated."}"#,
-        ] {
-            assert!(
-                !parse_human_connected(refused)
-                    .expect_err("rejected")
-                    .retryable,
-                "{refused}"
-            );
-        }
-    }
-
-    #[test]
-    fn human_connection_url_discards_other_domain_paths() {
         assert_eq!(
             derive_connection_url("wss://hub.example.com/ws/machine-daemons?stale=1"),
             "wss://hub.example.com/ws/humans"
@@ -539,7 +543,7 @@ mod tests {
         assert_eq!(
             derive_connection_url_for_owner(
                 "wss://hub.example.com/ws/machine-daemons?stale=1",
-                "user_1",
+                "user_1"
             ),
             "wss://hub.example.com/ws/humans?owner=user_1"
         );
@@ -547,10 +551,7 @@ mod tests {
             derive_connection_url_for_owner("https://hub.example.com", "not a user"),
             "wss://hub.example.com/ws/humans"
         );
-    }
 
-    #[test]
-    fn human_parser_does_not_accept_machine_or_agent_registration_messages() {
         assert!(
             parse_human_server_event(r#"{"type":"machine_daemon_connected","daemon":{}}"#)
                 .is_none()
@@ -558,44 +559,23 @@ mod tests {
         assert!(
             parse_human_server_event(r#"{"type":"agent_instance_connected","agent":{}}"#).is_none()
         );
-    }
 
-    const LIVE_HUMAN_FRAME: &str = r#"{
-      "type":"channel_message_received",
-      "message":{
-        "messageId":"m1",
-        "channelId":"c1",
-        "sequence":2,
-        "from":{
-          "identityId":"human:u1",
-          "kind":"user",
-          "label":"Yiming",
-          "userId":"u1",
-          "email":"yiming@example.com"
-        },
-        "body":"hello",
-        "sentAt":"2026-07-14T00:00:00.000Z"
-      },
-      "clientMessageId":"client-1"
-    }"#;
-
-    #[test]
-    fn human_channel_message_parses_into_the_one_message_shape() {
+        let live = r#"{"type":"channel_message_received","message":{"messageId":"m1","channelId":"c1","sequence":2,"from":{"identityId":"human:u1","kind":"user","label":"Yiming","userId":"u1","email":"yiming@example.com"},"body":"hello","sentAt":"2026-07-14T00:00:00.000Z"},"clientMessageId":"client-1"}"#;
         let Some(HumanConnectionEvent::ChannelMessageReceived { message }) =
-            parse_human_server_event(LIVE_HUMAN_FRAME)
+            parse_human_server_event(live)
         else {
             panic!("expected Human channel message");
         };
-        assert_eq!(message.message_id, "m1");
-        assert_eq!(message.channel_id, "c1");
-        assert_eq!(message.sequence, Some(2));
-    }
-
-    #[test]
-    fn a_frame_without_a_nested_message_is_not_a_channel_message() {
-        // The flat frame is the shape that let a client read a field the hub
-        // never sent. It must fail to parse rather than decode as a blank.
-        let flat = LIVE_HUMAN_FRAME.replace(r#""message":{"#, r#""ignored":{"#);
-        assert!(parse_human_server_event(&flat).is_none());
+        assert_eq!(
+            (
+                message.message_id.as_str(),
+                message.channel_id.as_str(),
+                message.sequence
+            ),
+            ("m1", "c1", Some(2))
+        );
+        assert!(
+            parse_human_server_event(&live.replace(r#""message":{"#, r#""ignored":{"#)).is_none()
+        );
     }
 }

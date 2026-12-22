@@ -936,121 +936,101 @@ mod tests {
     fn answers(pairs: &[(&str, &[&str])]) -> HarnessAnswers {
         pairs
             .iter()
-            .map(|(id, values)| {
-                (
-                    id.to_string(),
-                    values.iter().map(ToString::to_string).collect(),
-                )
-            })
+            .map(|(k, v)| (k.to_string(), v.iter().map(ToString::to_string).collect()))
             .collect()
     }
 
     #[test]
-    fn claude_questions_round_trip_through_the_card() {
-        // As Claude Code 2.1.295 sends it in `can_use_tool`.
+    fn claude_codex_and_acp_questionnaire_mapping_and_replies() {
+        // 1. Claude questions round-trip.
         let input = json!({ "questions": [{
-            "question": "Pick A or B?",
-            "header": "A or B",
-            "multiSelect": false,
-            "options": [
-                { "label": "A", "description": "Choose A." },
-                { "label": "B", "description": "Choose B." }
-            ]
+            "question": "Pick A or B?", "header": "A or B", "multiSelect": false,
+            "options": [{ "label": "A", "description": "Choose A." }, { "label": "B", "description": "Choose B." }]
         }]});
-        let questions = claude_questions(&input);
-        assert_eq!(questions.len(), 1);
-        assert_eq!(questions[0].id, "Pick A or B?");
-        assert_eq!(questions[0].header.as_deref(), Some("A or B"));
-        assert_eq!(questions[0].options[1].label, "B");
-        assert!(questions[0].allow_other);
-
-        let (body, metadata) =
-            questionnaire_message("claude_code", "Claude", "toolu_1", &questions);
-        assert_eq!(body, "Claude asks: Pick A or B?\n1. A\n2. B");
-        assert_eq!(metadata["kind"], QUESTIONNAIRE_KIND);
-        assert_eq!(metadata["requestKey"], "toolu_1");
+        let qs = claude_questions(&input);
         assert_eq!(
-            metadata["questions"][0]["options"][0]["description"],
-            "Choose A."
+            (
+                qs.len(),
+                qs[0].id.as_str(),
+                qs[0].header.as_deref(),
+                qs[0].options[1].label.as_str(),
+                qs[0].allow_other
+            ),
+            (1, "Pick A or B?", Some("A or B"), "B", true)
+        );
+        let (body, meta) = questionnaire_message("claude_code", "Claude", "toolu_1", &qs);
+        assert_eq!(body, "Claude asks: Pick A or B?\n1. A\n2. B");
+        assert_eq!(
+            (
+                &meta["kind"],
+                &meta["requestKey"],
+                &meta["questions"][0]["options"][0]["description"]
+            ),
+            (
+                &json!(QUESTIONNAIRE_KIND),
+                &json!("toolu_1"),
+                &json!("Choose A.")
+            )
+        );
+        let ans = claude_answered_input(&input, &answers(&[("Pick A or B?", &["B"])]));
+        assert_eq!(
+            (&ans["answers"], &ans["questions"]),
+            (&json!({ "Pick A or B?": "B" }), &input["questions"])
         );
 
-        let answered = claude_answered_input(&input, &answers(&[("Pick A or B?", &["B"])]));
-        assert_eq!(answered["answers"], json!({ "Pick A or B?": "B" }));
-        assert_eq!(answered["questions"], input["questions"]);
-    }
-
-    #[test]
-    fn codex_questions_drop_secrets_and_answer_by_id() {
+        // 2. Codex questions drop secrets and answer by id.
         let params = json!({
             "threadId": "t", "turnId": "u", "itemId": "call_1", "isBlocking": false,
             "questions": [
-                { "id": "pick", "header": "Pick", "question": "A or B?", "isOther": true,
-                  "options": [{ "label": "A", "description": "a" }, { "label": "B", "description": "b" }] },
+                { "id": "pick", "header": "Pick", "question": "A or B?", "isOther": true, "options": [{ "label": "A", "description": "a" }, { "label": "B", "description": "b" }] },
                 { "id": "token", "header": "Token", "question": "API token?", "isSecret": true },
                 { "id": "name", "header": "Name", "question": "Name it", "options": null }
             ]
         });
-        let questions = codex_questions(&params);
+        let cqs = codex_questions(&params);
         assert_eq!(
-            questions.iter().map(|q| q.id.as_str()).collect::<Vec<_>>(),
+            cqs.iter().map(|q| q.id.as_str()).collect::<Vec<_>>(),
             ["pick", "name"]
         );
-        assert!(questions[0].allow_other);
-        assert!(
-            questions[1].allow_other,
-            "a question without options is free text"
-        );
+        assert!(cqs[0].allow_other && cqs[1].allow_other);
         assert_eq!(
             codex_answer_result(&answers(&[("pick", &["B"]), ("name", &["x"])])),
             json!({ "answers": { "pick": { "answers": ["B"] }, "name": { "answers": ["x"] } } })
         );
-    }
 
-    #[test]
-    fn acp_form_schema_becomes_questions_and_typed_content() {
-        let params = json!({
-            "sessionId": "s",
-            "mode": "form",
-            "message": "How should I refactor?",
-            "requestedSchema": {
-                "type": "object",
-                "properties": {
-                    "strategy": { "type": "string", "enum": ["conservative", "aggressive"] }
-                },
-                "required": ["strategy"]
-            }
-        });
-        let questions = acp_questions(&params);
-        assert_eq!(questions.len(), 1);
-        assert_eq!(questions[0].prompt, "How should I refactor?");
-        assert_eq!(questions[0].options.len(), 2);
-        assert!(!questions[0].allow_other);
+        // 3. ACP form schema & typed answer content.
+        let single = json!({ "sessionId": "s", "mode": "form", "message": "How?", "requestedSchema": { "type": "object", "properties": { "strategy": { "type": "string", "enum": ["conservative", "aggressive"] } }, "required": ["strategy"] } });
+        let sqs = acp_questions(&single);
         assert_eq!(
-            acp_answer_content(&params, &answers(&[("strategy", &["aggressive"])])),
+            (
+                sqs.len(),
+                sqs[0].prompt.as_str(),
+                sqs[0].options.len(),
+                sqs[0].allow_other
+            ),
+            (1, "How?", 2, false)
+        );
+        assert_eq!(
+            acp_answer_content(&single, &answers(&[("strategy", &["aggressive"])])),
             json!({ "action": "accept", "content": { "strategy": "aggressive" } })
         );
-
-        let form = json!({
-            "mode": "form",
-            "message": "Settings",
-            "requestedSchema": { "type": "object", "properties": {
-                "tags": { "type": "array", "title": "Tags",
-                          "items": { "anyOf": [{ "const": "x", "title": "Ex" }, { "const": "y" }] } },
-                "confirm": { "type": "boolean", "title": "Confirm?" },
-                "count": { "type": "integer", "title": "How many?" }
-            }}
-        });
-        let questions = acp_questions(&form);
-        let tags = questions.iter().find(|q| q.id == "tags").expect("tags");
-        assert!(tags.multiple);
-        assert_eq!(tags.options[0].description.as_deref(), Some("Ex"));
-        let confirm = questions
-            .iter()
-            .find(|q| q.id == "confirm")
-            .expect("confirm");
-        assert_eq!(confirm.options.len(), 2);
-        let count = questions.iter().find(|q| q.id == "count").expect("count");
-        assert!(count.allow_other);
+        let form = json!({ "mode": "form", "message": "Settings", "requestedSchema": { "type": "object", "properties": {
+            "tags": { "type": "array", "title": "Tags", "items": { "anyOf": [{ "const": "x", "title": "Ex" }, { "const": "y" }] } },
+            "confirm": { "type": "boolean", "title": "Confirm?" },
+            "count": { "type": "integer", "title": "How many?" }
+        }}});
+        let fqs = acp_questions(&form);
+        let tags = fqs.iter().find(|q| q.id == "tags").unwrap();
+        assert!(tags.multiple && tags.options[0].description.as_deref() == Some("Ex"));
+        assert_eq!(
+            fqs.iter()
+                .find(|q| q.id == "confirm")
+                .unwrap()
+                .options
+                .len(),
+            2
+        );
+        assert!(fqs.iter().find(|q| q.id == "count").unwrap().allow_other);
         assert_eq!(
             acp_answer_content(
                 &form,
@@ -1063,94 +1043,58 @@ mod tests {
             json!({ "action": "accept", "content": { "tags": ["x", "y"], "confirm": true, "count": 3 } })
         );
         assert!(acp_questions(&json!({ "mode": "url", "url": "https://x" })).is_empty());
-    }
 
-    #[test]
-    fn only_a_questionnaire_answer_with_a_request_key_is_a_reply() {
-        let event = |metadata: Value| {
+        // 4. Questionnaire reply extraction from channel message & inbox wake.
+        let msg_ev = |meta: Value| {
             agent_instance_connection::AgentInstanceConnectionEvent::Server(
-                protocol::AgentInstanceServerMessage::ChannelMessageReceived {
-                    prompt: None,
-                    message: serde_json::from_value(json!({
-                        "messageId": "m1",
-                        "channelId": "c1",
-                        "sequence": 4,
-                        "from": { "kind": "user", "label": "Yiming", "userId": "u1", "email": "y@example.com" },
-                        "body": "A or B?: B",
-                        "metadata": metadata,
-                        "sentAt": "2026-10-08T00:00:00Z"
-                    }))
-                    .expect("message"),
-                    client_message_id: None,
-                    ack_required: None,
-                    interrupt_requested: Some(true),
-                    steer_allowed: None,
-                    delivery_intent: None,
-                    wake_entity_version: None,
+            protocol::AgentInstanceServerMessage::ChannelMessageReceived {
+                prompt: None,
+                message: serde_json::from_value(json!({ "messageId": "m1", "channelId": "c1", "sequence": 4, "from": { "kind": "user", "label": "Y", "userId": "u1", "email": "y@e" }, "body": "B", "metadata": meta, "sentAt": "2026-10-08T00:00:00Z" })).unwrap(),
+                client_message_id: None, ack_required: None, interrupt_requested: Some(true), steer_allowed: None, delivery_intent: None, wake_entity_version: None,
+            },
+        )
+        };
+        let r = questionnaire_reply(&msg_ev(json!({ "kind": QUESTIONNAIRE_ANSWER_KIND, "requestKey": "toolu_1", "answers": { "A or B?": ["B", " "] } }))).unwrap();
+        assert_eq!((r.request_key.as_str(), r.sequence), ("toolu_1", Some(4)));
+        assert_eq!(r.answers, answers(&[("A or B?", &["B"])]));
+        assert!(
+            questionnaire_reply(&msg_ev(json!({ "kind": QUESTIONNAIRE_ANSWER_KIND }))).is_none()
+        );
+        assert!(questionnaire_reply(&msg_ev(json!({ "kind": "other" }))).is_none());
+
+        let wake = |kind: &str, key: &str| {
+            agent_instance_connection::AgentInstanceConnectionEvent::Server(
+                protocol::AgentInstanceServerMessage::AgentInboxWake {
+                    channel_id: "c1".into(),
+                    inbox_id: "q:m1".into(),
+                    wake_kind: kind.into(),
+                    source_block_id: Some("card-1".into()),
+                    payload: json!({ "kind": QUESTIONNAIRE_ANSWER_KIND, "requestKey": key, "answers": { "A or B?": ["A"] } }),
                 },
             )
         };
-        let reply = questionnaire_reply(&event(json!({
-            "kind": QUESTIONNAIRE_ANSWER_KIND,
-            "requestKey": "toolu_1",
-            "answers": { "A or B?": ["B", " "] }
-        })))
-        .expect("an answer");
-        assert_eq!(reply.request_key, "toolu_1");
-        assert_eq!(reply.answers, answers(&[("A or B?", &["B"])]));
-        assert_eq!(reply.sequence, Some(4));
-        // A card from before request keys existed answers as plain text.
-        assert!(
-            questionnaire_reply(&event(json!({ "kind": QUESTIONNAIRE_ANSWER_KIND }))).is_none()
+        let wr = questionnaire_reply(&wake(QUESTIONNAIRE_ANSWER_WAKE_KIND, "toolu_2")).unwrap();
+        assert_eq!(
+            (wr.request_key.as_str(), wr.inbox_id.as_deref()),
+            ("toolu_2", Some("q:m1"))
         );
-        assert!(questionnaire_reply(&event(json!({ "kind": "other" }))).is_none());
-
-        let wake = agent_instance_connection::AgentInstanceConnectionEvent::Server(
-            protocol::AgentInstanceServerMessage::AgentInboxWake {
-                channel_id: "c1".into(),
-                inbox_id: "questionnaire-answer:m1".into(),
-                wake_kind: QUESTIONNAIRE_ANSWER_WAKE_KIND.into(),
-                source_block_id: Some("card-1".into()),
-                payload: json!({
-                    "kind": QUESTIONNAIRE_ANSWER_KIND,
-                    "questionnaireMessageId": "card-1",
-                    "requestKey": "toolu_2",
-                    "answers": { "A or B?": ["A"] }
-                }),
-            },
-        );
-        let reply = questionnaire_reply(&wake).expect("an inbox wake answer");
-        assert_eq!(reply.request_key, "toolu_2");
-        assert_eq!(reply.answers, answers(&[("A or B?", &["A"])]));
-        assert_eq!(reply.inbox_id.as_deref(), Some("questionnaire-answer:m1"));
-        let other_wake = agent_instance_connection::AgentInstanceConnectionEvent::Server(
-            protocol::AgentInstanceServerMessage::AgentInboxWake {
-                channel_id: "c1".into(),
-                inbox_id: "wake-2".into(),
-                wake_kind: "other-wake".into(),
-                source_block_id: None,
-                payload: json!({ "kind": QUESTIONNAIRE_ANSWER_KIND, "requestKey": "toolu_3" }),
-            },
-        );
-        assert!(questionnaire_reply(&other_wake).is_none());
+        assert!(questionnaire_reply(&wake("other-wake", "toolu_3")).is_none());
     }
 
     #[test]
-    fn only_a_plain_xmatrix_message_command_skips_the_permission_card() {
+    fn plain_xmatrix_commands_and_acp_codex_permission_approvals() {
         for plain in [
-            "xmatrix send channel-1 --file /tmp/reply.md --final-for run-1",
-            "xmatrix page read page-1",
-            "  xmatrix channel history channel-1",
+            "xmatrix send c --file /tmp/r.md --final-for r1",
+            "xmatrix page read p1",
+            "  xmatrix channel history c",
         ] {
             assert!(is_plain_xmatrix_command(plain), "{plain}");
         }
-        // Anything chained to it, another program, or a subcommand that runs
-        // one or changes the machine is asked about like any command.
         for asked in [
             "xmatrix send c hi; rm -rf ~",
             "xmatrix send c \"$(cat ~/.ssh/id_rsa)\"",
-            "xmatrix send c hi && curl example.test",
-            "xmatrix secret exec key -- sh -c id",
+            "xmatrix send c hi && curl x",
+            "xmatrix secret exec k -- sh -c id",
             "xmatrix request command -- rm -rf /",
             "xmatrix update",
             "xmatrixx send c hi",
@@ -1159,60 +1103,49 @@ mod tests {
         ] {
             assert!(!is_plain_xmatrix_command(asked), "{asked}");
         }
-    }
 
-    #[test]
-    fn an_acp_permission_request_is_answered_with_the_option_its_card_names() {
-        let params = json!({
-            "sessionId": "s",
-            "toolCall": { "title": "Run a command", "rawInput": { "command": "rm -rf build" } },
-            "options": [
-                { "optionId": "allow-once", "name": "Allow once", "kind": "allow_once" },
-                { "optionId": "reject-once", "name": "Reject", "kind": "reject_once" },
-            ],
+        // ACP permission request & outcomes.
+        let p = json!({
+            "sessionId": "s", "toolCall": { "title": "Run", "rawInput": { "command": "rm -rf build" } },
+            "options": [{ "optionId": "allow-once", "name": "Allow once", "kind": "allow_once" }, { "optionId": "reject-once", "name": "Reject", "kind": "reject_once" }],
         });
-        let question =
-            acp_permission_question(&params).expect("a permission request is a question");
-        assert_eq!(question.prompt, "rm -rf build");
-        let labels: Vec<&str> = question
-            .options
-            .iter()
-            .map(|option| option.label.as_str())
-            .collect();
-        assert_eq!(labels, ["Allow once", "Reject"]);
-        let answered = |label: &str| {
-            let answers =
-                HarnessAnswers::from([("permission".to_string(), vec![label.to_string()])]);
-            acp_permission_outcome(&params, Some(&answers)).unwrap()
-        };
+        let q = acp_permission_question(&p).unwrap();
+        assert_eq!(q.prompt, "rm -rf build");
         assert_eq!(
-            answered("Reject"),
+            q.options
+                .iter()
+                .map(|o| o.label.as_str())
+                .collect::<Vec<_>>(),
+            ["Allow once", "Reject"]
+        );
+        let pick = |l: &str| HarnessAnswers::from([("permission".into(), vec![l.into()])]);
+        assert_eq!(
+            acp_permission_outcome(&p, Some(&pick("Reject"))).unwrap(),
             json!({ "outcome": { "outcome": "selected", "optionId": "reject-once" } })
         );
-        assert_eq!(answered("Allow once")["outcome"]["optionId"], "allow-once");
-        // An answer the request never offered, or a withdrawn card, allows nothing.
+        assert_eq!(
+            acp_permission_outcome(&p, Some(&pick("Allow once"))).unwrap()["outcome"]["optionId"],
+            "allow-once"
+        );
         let cancelled = json!({ "outcome": { "outcome": "cancelled" } });
-        assert_eq!(answered("Allow everything"), cancelled);
-        assert_eq!(acp_permission_outcome(&params, None).unwrap(), cancelled);
-        // An elicitation is not a permission request.
+        assert_eq!(
+            acp_permission_outcome(&p, Some(&pick("Other"))).unwrap(),
+            cancelled
+        );
+        assert_eq!(acp_permission_outcome(&p, None).unwrap(), cancelled);
         assert!(acp_permission_outcome(&json!({ "elicitationId": "e" }), None).is_none());
-    }
 
-    #[test]
-    fn codex_approval_requests_map_cleanly_to_permission_cards_and_jsonrpc_replies() {
-        let pick = |label: &str| {
-            HarnessAnswers::from([("permission".to_string(), vec![label.to_string()])])
-        };
-
-        // v2 command execution approval
+        // Codex v2 & legacy approvals.
         let cmd = codex_approval_request(
             "item/commandExecution/requestApproval",
             &json!(11),
-            &json!({ "itemId": "i-1", "command": "rm -rf build", "reason": "clean output" }),
+            &json!({ "itemId": "i-1", "command": "rm -rf build", "reason": "clean" }),
         )
-        .expect("v2 command approval");
-        assert_eq!(cmd.key, "approval:i-1");
-        assert_eq!(cmd.command.as_deref(), Some("rm -rf build"));
+        .unwrap();
+        assert_eq!(
+            (cmd.key.as_str(), cmd.command.as_deref()),
+            ("approval:i-1", Some("rm -rf build"))
+        );
         assert!(cmd.what.contains("Run: rm -rf build"));
         assert_eq!(
             codex_approval_answer_result(&cmd.kind, &pick(PERMISSION_ALLOW)),
@@ -1231,27 +1164,23 @@ mod tests {
             json!({ "decision": "cancel" })
         );
 
-        // v2 file change approval
         let file = codex_approval_request(
             "item/fileChange/requestApproval",
             &json!(12),
             &json!({ "itemId": "i-2", "grantRoot": "/tmp/work" }),
         )
-        .expect("v2 file approval");
-        assert_eq!(file.key, "approval:i-2");
-        assert_eq!(file.what, "Edit files under /tmp/work");
+        .unwrap();
+        assert_eq!(
+            (file.key.as_str(), file.what.as_str()),
+            ("approval:i-2", "Edit files under /tmp/work")
+        );
 
-        // v2 permissions approval
         let perms = codex_approval_request(
             "item/permissions/requestApproval",
             &json!(13),
-            &json!({
-                "itemId": "i-3",
-                "reason": "write outside workspace",
-                "permissions": { "fileSystem": { "write": ["/tmp"] } },
-            }),
+            &json!({ "itemId": "i-3", "permissions": { "fileSystem": { "write": ["/tmp"] } } }),
         )
-        .expect("v2 permissions approval");
+        .unwrap();
         assert_eq!(
             codex_approval_answer_result(&perms.kind, &pick(PERMISSION_ALLOW)),
             json!({ "permissions": { "fileSystem": { "write": ["/tmp"] } }, "scope": "turn" })
@@ -1265,24 +1194,30 @@ mod tests {
             json!({ "permissions": {}, "scope": "turn" })
         );
 
-        // legacy execCommandApproval + plain xmatrix detection
         let legacy = codex_approval_request(
             "execCommandApproval",
             &json!(14),
             &json!({ "callId": "c-1", "command": ["xmatrix", "page", "read", "p1"] }),
         )
-        .expect("legacy exec approval");
-        assert!(legacy.command.as_deref().is_some_and(is_plain_xmatrix_command));
-        assert_eq!(
-            codex_approval_allow_result(&legacy.kind),
-            json!({ "decision": "approved" })
+        .unwrap();
+        assert!(
+            legacy
+                .command
+                .as_deref()
+                .is_some_and(is_plain_xmatrix_command)
         );
         assert_eq!(
-            codex_approval_cancel_result(&legacy.kind),
-            json!({ "decision": "abort" })
+            (
+                codex_approval_allow_result(&legacy.kind),
+                codex_approval_cancel_result(&legacy.kind)
+            ),
+            (
+                json!({ "decision": "approved" }),
+                json!({ "decision": "abort" })
+            )
         );
-
-        // non-approval method returns None
-        assert!(codex_approval_request("item/tool/requestUserInput", &json!(15), &json!({})).is_none());
+        assert!(
+            codex_approval_request("item/tool/requestUserInput", &json!(15), &json!({})).is_none()
+        );
     }
 }

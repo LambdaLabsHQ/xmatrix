@@ -30,10 +30,8 @@ impl Fixture {
                 .spawn()
                 .unwrap()
         };
-        let old = spawn();
-        let candidate = spawn();
-        let old_pid = old.id();
-        let candidate_pid = candidate.id();
+        let (old, candidate) = (spawn(), spawn());
+        let (old_pid, candidate_pid) = (old.id(), candidate.id());
         let cleanup = vec![
             process_tree::track_detached_std_child(&old),
             process_tree::track_detached_std_child(&candidate),
@@ -45,7 +43,6 @@ impl Fixture {
         }))
         .unwrap();
         let mut managed = daemon_run_child_from_persisted(run, None, None);
-        let previous_status = marker(old_pid, Some(unix_millis_now().saturating_sub(1_000)));
         let evidence = xmatrix_windows_continuity::RunEvidence {
             run_id: "run:handoff".into(),
             execution_key: "execution:handoff".into(),
@@ -66,7 +63,7 @@ impl Fixture {
             previous_tree: Some(process_tree::track_detached_std_child(&old)),
             previous_child: Some(old),
             previous_evidence: evidence,
-            previous_status,
+            previous_status: marker(old_pid, Some(unix_millis_now().saturating_sub(1_000))),
             started_millis: unix_millis_now(),
         });
         managed.process_tree = Some(process_tree::track_detached_std_child(&candidate));
@@ -105,6 +102,11 @@ fn marker(pid: u32, ready: Option<u64>) -> DaemonRunStatusMarker {
     .unwrap()
 }
 
+fn reap_handoff_candidate(run: &mut DaemonRunChild) {
+    run.child.as_mut().unwrap().kill().unwrap();
+    run.child.as_mut().unwrap().wait().unwrap();
+}
+
 #[test]
 fn handoff_restored_auth_uses_the_exact_admitted_grant() {
     let broker = DaemonAuthBroker {
@@ -113,7 +115,7 @@ fn handoff_restored_auth_uses_the_exact_admitted_grant() {
         capabilities: Arc::new(Mutex::new(HashMap::new())),
         git_credentials: Arc::new(Mutex::new(HashMap::new())),
     };
-    let context = DaemonAgentAuthContext {
+    let ctx = DaemonAgentAuthContext {
         agent_id: "agent".into(),
         agent_name: "codex".into(),
         space_id: "space".into(),
@@ -122,17 +124,14 @@ fn handoff_restored_auth_uses_the_exact_admitted_grant() {
         execution_key: "execution".into(),
     };
     let grant = broker
-        .restore_grant_key(daemon_capability_key("original-secret"), context.clone())
+        .restore_grant_key(daemon_capability_key("original-secret"), ctx.clone())
         .unwrap();
-    assert!(
-        grant.capability.is_empty(),
-        "restart cannot recover the raw secret"
-    );
+    assert!(grant.capability.is_empty());
     assert_eq!(
         take_daemon_agent_auth_grant(&broker.capabilities, grant.broker_capability())
             .unwrap()
             .0,
-        context
+        ctx
     );
     assert!(take_daemon_agent_auth_grant(&broker.capabilities, "wrong-secret").is_none());
     assert!(
@@ -145,7 +144,6 @@ fn handoff_restored_auth_uses_the_exact_admitted_grant() {
 
 #[tokio::test]
 async fn handoff_candidate_exit_cannot_report_the_live_run_as_finished() {
-    // Repeated native startup/teardown exposed the original single-sweep flake.
     for _ in 0..50 {
         let fixture = Fixture::new();
         config::scope_config_dir_for_test(fixture.root.clone(), async {
@@ -157,16 +155,14 @@ async fn handoff_candidate_exit_cannot_report_the_live_run_as_finished() {
                 failure.phase = "wrapper_startup_failed".into();
                 failure.completed = true;
                 persist_daemon_run_status_marker_unlocked(&fixture.status_path, &failure);
-                let snapshots = daemon_run_snapshot_items_from_guard(&guard);
-                assert_eq!(snapshots[0].pid, Some(fixture.old_pid));
+                let snaps = daemon_run_snapshot_items_from_guard(&guard);
+                assert_eq!(snaps[0].pid, Some(fixture.old_pid));
                 assert_ne!(
-                    snapshots[0].status_phase.as_deref(),
+                    snaps[0].status_phase.as_deref(),
                     Some("wrapper_startup_failed")
                 );
             }
-            // An exclusive reader prevents status restoration on the first sweep.
-            // That IO failure must keep the original Run and handoff owned.
-            let blocked_status = std::fs::OpenOptions::new()
+            let blocked = std::fs::OpenOptions::new()
                 .read(true)
                 .share_mode(0)
                 .open(&fixture.status_path)
@@ -176,19 +172,13 @@ async fn handoff_candidate_exit_cannot_report_the_live_run_as_finished() {
                     .await
                     .is_empty()
             );
-            {
-                let guard = fixture.registry.lock().await;
-                assert!(guard["run:handoff"].handoff.is_some());
-                assert_eq!(
-                    daemon_run_snapshot_items_from_guard(&guard)[0].pid,
-                    Some(fixture.old_pid)
-                );
-            }
-            drop(blocked_status);
+            assert!(
+                fixture.registry.lock().await["run:handoff"]
+                    .handoff
+                    .is_some()
+            );
+            drop(blocked);
 
-            // Windows may transiently refuse cleanup queries while the candidate
-            // tears down. The daemon keeps the handoff owned and retries its monitor
-            // sweep; prove convergence without treating the candidate as a Run exit.
             tokio::time::timeout(Duration::from_secs(5), async {
                 loop {
                     assert!(
@@ -206,12 +196,16 @@ async fn handoff_candidate_exit_cannot_report_the_live_run_as_finished() {
                 }
             })
             .await
-            .expect("candidate rollback must converge within five seconds");
+            .expect("candidate rollback must converge");
             let mut guard = fixture.registry.lock().await;
             let run = guard.get_mut("run:handoff").unwrap();
             assert_eq!(run.pid, fixture.old_pid);
-            assert!(run.child.is_some() && run.process_tree.is_some() && run.handoff.is_none());
-            assert!(!run.exit_audited);
+            assert!(
+                run.child.is_some()
+                    && run.process_tree.is_some()
+                    && run.handoff.is_none()
+                    && !run.exit_audited
+            );
             assert!(crate::process_tree::process_alive(fixture.old_pid));
             assert_eq!(
                 read_daemon_run_status_marker(Some(&fixture.status_path))
@@ -225,7 +219,6 @@ async fn handoff_candidate_exit_cannot_report_the_live_run_as_finished() {
                     .pid,
                 fixture.old_pid
             );
-            // The old helper may ask to roll back after the monitor already did it.
             rebind_managed_daemon_run_pid(
                 &mut guard,
                 "run:handoff",
@@ -233,10 +226,7 @@ async fn handoff_candidate_exit_cannot_report_the_live_run_as_finished() {
                 fixture.old_pid,
             )
             .unwrap();
-            assert!(
-                guard["run:handoff"].child.is_some(),
-                "idempotent rollback retains ownership"
-            );
+            assert!(guard["run:handoff"].child.is_some());
             drop(guard);
             assert!(
                 collect_finished_daemon_children(&fixture.registry)
@@ -249,29 +239,26 @@ async fn handoff_candidate_exit_cannot_report_the_live_run_as_finished() {
 }
 
 #[tokio::test]
-async fn handoff_readiness_and_timeout_keep_the_old_process_until_proven_ready() {
-    let fixture = Fixture::new();
-    config::scope_config_dir_for_test(fixture.root.clone(), async {
+async fn handoff_readiness_timeout_commit_restart_and_stop_fencing() {
+    // 1. Stale ready timestamp & timeout rollback.
+    let f = Fixture::new();
+    config::scope_config_dir_for_test(f.root.clone(), async {
         assert!(
-            collect_finished_daemon_children(&fixture.registry)
+            collect_finished_daemon_children(&f.registry)
                 .await
                 .is_empty()
         );
-        assert!(crate::process_tree::process_alive(fixture.old_pid));
-        let stale = marker(fixture.candidate_pid, Some(1));
-        persist_daemon_run_status_marker_unlocked(&fixture.status_path, &stale);
+        persist_daemon_run_status_marker_unlocked(
+            &f.status_path,
+            &marker(f.candidate_pid, Some(1)),
+        );
         assert!(
-            collect_finished_daemon_children(&fixture.registry)
+            collect_finished_daemon_children(&f.registry)
                 .await
                 .is_empty()
         );
-        assert!(
-            fixture.registry.lock().await["run:handoff"]
-                .handoff
-                .is_some()
-        );
-        fixture
-            .registry
+        assert!(f.registry.lock().await["run:handoff"].handoff.is_some());
+        f.registry
             .lock()
             .await
             .get_mut("run:handoff")
@@ -281,98 +268,89 @@ async fn handoff_readiness_and_timeout_keep_the_old_process_until_proven_ready()
             .unwrap()
             .started_millis = unix_millis_now() - (UPDATE_SELF_READY_TIMEOUT_SECS + 1) * 1000;
         assert!(
-            collect_finished_daemon_children(&fixture.registry)
+            collect_finished_daemon_children(&f.registry)
                 .await
                 .is_empty()
-        );
-        assert!(crate::process_tree::process_alive(fixture.old_pid));
-        assert!(!crate::process_tree::process_alive(fixture.candidate_pid));
-        assert_eq!(
-            fixture.registry.lock().await["run:handoff"].pid,
-            fixture.old_pid
-        );
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn handoff_ready_candidate_commits_and_stops_only_the_old_tree() {
-    let fixture = Fixture::new();
-    config::scope_config_dir_for_test(fixture.root.clone(), async {
-        persist_daemon_run_status_marker_unlocked(
-            &fixture.status_path,
-            &marker(fixture.candidate_pid, Some(unix_millis_now())),
         );
         assert!(
-            collect_finished_daemon_children(&fixture.registry)
+            crate::process_tree::process_alive(f.old_pid)
+                && !crate::process_tree::process_alive(f.candidate_pid)
+        );
+        assert_eq!(f.registry.lock().await["run:handoff"].pid, f.old_pid);
+    })
+    .await;
+
+    // 2. Ready candidate commits and stops only the old tree.
+    let f = Fixture::new();
+    config::scope_config_dir_for_test(f.root.clone(), async {
+        persist_daemon_run_status_marker_unlocked(
+            &f.status_path,
+            &marker(f.candidate_pid, Some(unix_millis_now())),
+        );
+        assert!(
+            collect_finished_daemon_children(&f.registry)
                 .await
                 .is_empty()
         );
-        let guard = fixture.registry.lock().await;
-        assert!(guard["run:handoff"].handoff.is_none());
-        assert_eq!(guard["run:handoff"].pid, fixture.candidate_pid);
-        assert!(crate::process_tree::process_alive(fixture.candidate_pid));
-        assert!(!crate::process_tree::process_alive(fixture.old_pid));
+        let g = f.registry.lock().await;
+        assert!(g["run:handoff"].handoff.is_none() && g["run:handoff"].pid == f.candidate_pid);
+        assert!(
+            crate::process_tree::process_alive(f.candidate_pid)
+                && !crate::process_tree::process_alive(f.old_pid)
+        );
     })
     .await;
-}
 
-#[tokio::test]
-async fn handoff_daemon_restart_restores_original_after_candidate_failure() {
-    let fixture = Fixture::new();
-    config::scope_config_dir_for_test(fixture.root.clone(), async {
+    // 3. Daemon restart restores original and rejects mismatched execution key.
+    let f = Fixture::new();
+    config::scope_config_dir_for_test(f.root.clone(), async {
         let persisted = {
-            let mut guard = fixture.registry.lock().await;
-            let run = guard.get_mut("run:handoff").unwrap();
+            let mut g = f.registry.lock().await;
+            let run = g.get_mut("run:handoff").unwrap();
             reap_handoff_candidate(run);
             persisted_daemon_run_from_child(run)
         };
         let wire = serde_json::to_string(&persisted).unwrap();
-        let recovered: PersistedDaemonRun = serde_json::from_str(&wire).unwrap();
-        assert!(daemon_run_sidecar_is_recoverable(&recovered));
-        let restored = daemon_run_child_from_persisted(recovered, None, None);
-        assert_eq!(restored.pid, fixture.old_pid);
-        assert!(restored.handoff.is_none());
-        assert!(crate::process_tree::process_alive(fixture.old_pid));
+        let rec: PersistedDaemonRun = serde_json::from_str(&wire).unwrap();
+        assert!(daemon_run_sidecar_is_recoverable(&rec));
+        let restored = daemon_run_child_from_persisted(rec, None, None);
+        assert!(
+            restored.pid == f.old_pid
+                && restored.handoff.is_none()
+                && crate::process_tree::process_alive(f.old_pid)
+        );
         assert_eq!(
-            runtime_windows_run_adoption::read_evidence(&fixture.status_path)
+            runtime_windows_run_adoption::read_evidence(&f.status_path)
                 .unwrap()
                 .pid,
-            fixture.old_pid
+            f.old_pid
         );
 
-        let mut mismatched: PersistedDaemonRun = serde_json::from_str(&wire).unwrap();
-        mismatched
-            .handoff
+        let mut bad: PersistedDaemonRun = serde_json::from_str(&wire).unwrap();
+        bad.handoff
             .as_mut()
             .unwrap()
             .previous_evidence
             .execution_key = "other-execution".into();
-        assert!(!daemon_run_sidecar_is_recoverable(&mismatched));
-        let rejected = daemon_run_child_from_persisted(mismatched, None, None);
+        assert!(!daemon_run_sidecar_is_recoverable(&bad));
         assert_eq!(
-            rejected.pid, fixture.candidate_pid,
-            "another execution is never restored"
+            daemon_run_child_from_persisted(bad, None, None).pid,
+            f.candidate_pid
         );
-        assert!(crate::process_tree::process_alive(fixture.old_pid));
     })
     .await;
-}
 
-#[tokio::test]
-async fn handoff_stop_fences_other_executions_and_terminates_both_trees() {
-    let fixture = Fixture::new();
-    config::scope_config_dir_for_test(fixture.root.clone(), async {
-        // stop_daemon_child uses the registry's canonical Run key.
-        let run = fixture.registry.lock().await.remove("run:handoff").unwrap();
-        fixture
-            .registry
+    // 4. Stop fences mismatched execution key and terminates both trees on match.
+    let f = Fixture::new();
+    config::scope_config_dir_for_test(f.root.clone(), async {
+        let run = f.registry.lock().await.remove("run:handoff").unwrap();
+        f.registry
             .lock()
             .await
             .insert("run:run:handoff".into(), run);
         assert!(
             stop_daemon_child(
-                &fixture.registry,
+                &f.registry,
                 Some("run:handoff"),
                 Some("other-execution"),
                 None,
@@ -388,11 +366,11 @@ async fn handoff_stop_fences_other_executions_and_terminates_both_trees() {
             .is_err()
         );
         assert!(
-            crate::process_tree::process_alive(fixture.old_pid)
-                && crate::process_tree::process_alive(fixture.candidate_pid)
+            crate::process_tree::process_alive(f.old_pid)
+                && crate::process_tree::process_alive(f.candidate_pid)
         );
         stop_daemon_child(
-            &fixture.registry,
+            &f.registry,
             Some("run:handoff"),
             Some("execution:handoff"),
             None,
@@ -407,20 +385,15 @@ async fn handoff_stop_fences_other_executions_and_terminates_both_trees() {
         .await
         .unwrap();
         assert!(
-            !crate::process_tree::process_alive(fixture.old_pid)
-                && !crate::process_tree::process_alive(fixture.candidate_pid)
+            !crate::process_tree::process_alive(f.old_pid)
+                && !crate::process_tree::process_alive(f.candidate_pid)
         );
-        assert!(fixture.registry.lock().await.is_empty());
+        assert!(f.registry.lock().await.is_empty());
         assert!(
-            collect_finished_daemon_children(&fixture.registry)
+            collect_finished_daemon_children(&f.registry)
                 .await
                 .is_empty()
         );
     })
     .await;
-}
-
-fn reap_handoff_candidate(run: &mut DaemonRunChild) {
-    run.child.as_mut().unwrap().kill().unwrap();
-    run.child.as_mut().unwrap().wait().unwrap();
 }

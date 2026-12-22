@@ -99,16 +99,16 @@ pub(crate) async fn wait_for_trace_history(
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use super::*;
-    use crate::agent_instance_connection::tests::trace_test_agent;
+    use crate::test_support::test_agent;
 
-    fn waiting_trace_store(events: &[(&str, &str)]) -> Arc<Mutex<AgentHostTraceStore>> {
+    fn trace_store_with(events: &[(&str, &str)]) -> Arc<Mutex<AgentHostTraceStore>> {
         let store = Arc::new(Mutex::new(AgentHostTraceStore::default()));
         {
             let mut guard = store.lock().unwrap();
-            guard.bind_session(&trace_test_agent("instance:1"), now_ms());
+            guard.bind_session(&test_agent("instance:1"), now_ms());
             for (id, at) in events {
                 guard.record(
                     "channel:1",
@@ -122,7 +122,7 @@ mod tests {
         store
     }
 
-    fn waiting_trace_read(since: &str) -> TraceHistoryRead {
+    fn read_req(since: &str) -> TraceHistoryRead {
         TraceHistoryRead {
             received_order: false,
             request_id: "request:1".into(),
@@ -134,26 +134,16 @@ mod tests {
         }
     }
 
-    async fn wait_for_fresh_trace(
-        store: &std::sync::Arc<std::sync::Mutex<AgentHostTraceStore>>,
-    ) -> (std::time::Instant, AgentHostTraceHistory) {
-        let started = std::time::Instant::now();
-        let history = wait_for_trace_history(
-            store,
-            &waiting_trace_read("2026-07-20T00:00:01Z"),
-            Duration::from_secs(10),
-        )
-        .await;
-        (started, history)
-    }
-
     #[tokio::test]
-    async fn a_waiting_delta_answers_as_soon_as_a_newer_event_lands() {
-        let store = waiting_trace_store(&[("event:1", "2026-07-20T00:00:01Z")]);
-        let recorder = store.clone();
+    async fn waiting_delta_answers_on_new_event_termination_or_timeout_and_bounds_waits() {
+        let req = read_req("2026-07-20T00:00:01Z");
+
+        // 1. Answers immediately when a newer event lands.
+        let store = trace_store_with(&[("event:1", "2026-07-20T00:00:01Z")]);
+        let rec = store.clone();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(50)).await;
-            recorder.lock().unwrap().record(
+            rec.lock().unwrap().record(
                 "channel:1",
                 serde_json::json!({ "phase": "tool_call" }),
                 "event:2".into(),
@@ -161,52 +151,47 @@ mod tests {
                 now_ms(),
             );
         });
-        let (started, history) = wait_for_fresh_trace(&store).await;
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "answered on the event, not the deadline"
-        );
-        let ids: Vec<_> = history
-            .events
-            .iter()
-            .map(|event| event.id.as_str())
-            .collect();
-        assert_eq!(ids, ["event:2", "event:1"]);
-    }
+        async fn wait_promptly(
+            store: &Arc<Mutex<AgentHostTraceStore>>,
+            req: &TraceHistoryRead,
+        ) -> AgentHostTraceHistory {
+            let started = Instant::now();
+            let history = wait_for_trace_history(store, req, Duration::from_secs(10)).await;
+            assert!(started.elapsed() < Duration::from_secs(5));
+            history
+        }
 
-    #[tokio::test]
-    async fn a_waiting_delta_treats_the_inclusive_watermark_as_baseline_and_times_out() {
-        let store = waiting_trace_store(&[("event:1", "2026-07-20T00:00:01Z")]);
-        let started = std::time::Instant::now();
-        let history = wait_for_trace_history(
-            &store,
-            &waiting_trace_read("2026-07-20T00:00:01Z"),
-            Duration::from_millis(200),
-        )
-        .await;
-        assert!(
-            started.elapsed() >= Duration::from_millis(200),
-            "the watermark event is not news"
+        let history = wait_promptly(&store, &req).await;
+        assert_eq!(
+            history
+                .events
+                .iter()
+                .map(|e| e.id.as_str())
+                .collect::<Vec<_>>(),
+            ["event:2", "event:1"]
         );
-        assert_eq!(history.availability, AgentHostTraceAvailability::Available);
-        assert_eq!(history.events.len(), 1);
-    }
 
-    #[tokio::test]
-    async fn a_waiting_delta_answers_when_the_session_ends() {
-        let store = waiting_trace_store(&[("event:1", "2026-07-20T00:00:01Z")]);
-        let terminator = store.clone();
+        // 2. Inclusive watermark alone is baseline and waits out the deadline.
+        let store = trace_store_with(&[("event:1", "2026-07-20T00:00:01Z")]);
+        let started = Instant::now();
+        let history = wait_for_trace_history(&store, &req, Duration::from_millis(200)).await;
+        assert!(started.elapsed() >= Duration::from_millis(200));
+        assert_eq!(
+            (history.availability, history.events.len()),
+            (AgentHostTraceAvailability::Available, 1)
+        );
+
+        // 3. Answers promptly when the session ends.
+        let store = trace_store_with(&[("event:1", "2026-07-20T00:00:01Z")]);
+        let term = store.clone();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(50)).await;
-            terminator.lock().unwrap().terminate(None);
+            term.lock().unwrap().terminate(None);
         });
-        let (started, history) = wait_for_fresh_trace(&store).await;
-        assert!(started.elapsed() < Duration::from_secs(5));
+        let history = wait_promptly(&store, &req).await;
         assert_eq!(history.availability, AgentHostTraceAvailability::Expired);
-    }
 
-    #[test]
-    fn trace_waits_are_bounded_per_connection() {
+        // 4. Per-connection wait cap.
         let waits = std::sync::atomic::AtomicUsize::new(0);
         for _ in 0..TRACE_HISTORY_MAX_WAITS {
             assert!(try_start_trace_wait(&waits));

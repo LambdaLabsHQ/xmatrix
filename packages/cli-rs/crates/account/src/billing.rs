@@ -205,48 +205,28 @@ pub fn page_url(hub: &str) -> Result<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    use xmatrix_test_support::http as http_sync_fixture;
+    use xmatrix_test_support::http as http_fixture;
 
     use super::*;
 
-    async fn serve_once(status: &str, body: &str, request: Query) -> Result<()> {
-        use std::io::{Read, Write};
-        use std::net::TcpListener;
-
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    async fn serve_once(status: &'static str, body: &'static str, request: Query) -> Result<()> {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let hub = format!("http://{}", listener.local_addr().unwrap());
         let expected_path = request.path().unwrap();
-        let response = format!(
-            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        );
         let server = std::thread::spawn(move || {
-            let mut stream = http_sync_fixture::accept_before(
+            let mut stream = http_fixture::accept_before(
                 &listener,
                 Duration::from_secs(5),
                 "Mock request not received",
             );
-            // Windows may inherit the listener's nonblocking mode on accept.
-            // The bounded accept loop is nonblocking; header reads are blocking.
+            // Windows may inherit nonblocking mode on accept.
             stream.set_nonblocking(false).unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_secs(5)))
-                .unwrap();
-            stream
-                .set_write_timeout(Some(Duration::from_secs(5)))
-                .unwrap();
-            let mut bytes = Vec::new();
-            while !bytes.ends_with(b"\r\n\r\n") {
-                let mut byte = [0];
-                stream.read_exact(&mut byte).unwrap();
-                bytes.push(byte[0]);
-                assert!(bytes.len() < 16384);
-            }
-            let headers = String::from_utf8(bytes).unwrap().to_lowercase();
-            assert!(headers.starts_with(&format!("get {expected_path} http/1.1\r\n")));
-            assert!(headers.contains("authorization: bearer billing-test-token\r\n"));
-            stream.write_all(response.as_bytes()).unwrap();
+            let (headers, _) = http_fixture::read_request(&mut stream);
+            let lower = headers.to_lowercase();
+            assert!(lower.starts_with(&format!("get {expected_path} http/1.1\r\n")));
+            assert!(lower.contains("authorization: bearer billing-test-token\r\n"));
+            http_fixture::write_response(&mut stream, status, "application/json", body.as_bytes());
         });
         let result = query(&hub, "billing-test-token", request, true).await;
         server.join().unwrap();
@@ -256,35 +236,33 @@ mod tests {
     #[tokio::test]
     async fn queries_use_authenticated_get_and_preserve_failures() {
         let _ = rustls::crypto::ring::default_provider().install_default();
-        serve_once(
-            "200 OK",
-            r#"{"ok":true}"#,
-            Query::SpaceStatus("space-1".into()),
-        )
-        .await
-        .unwrap();
-        for status in [
-            "401 Unauthorized",
-            "403 Forbidden",
-            "500 Internal Server Error",
-        ] {
-            assert!(serve_once(
-                status,
+        for (status, body, ok) in [
+            ("200 OK", r#"{"ok":true}"#, true),
+            (
+                "401 Unauthorized",
                 r#"{"error":"billing unavailable"}"#,
-                Query::SpaceStatus("space-1".into())
-            )
-            .await
-            .is_err());
+                false,
+            ),
+            ("403 Forbidden", r#"{"error":"billing unavailable"}"#, false),
+            (
+                "500 Internal Server Error",
+                r#"{"error":"billing unavailable"}"#,
+                false,
+            ),
+            ("200 OK", "not json", false),
+        ] {
+            assert_eq!(
+                serve_once(status, body, Query::SpaceStatus("space-1".into()))
+                    .await
+                    .is_ok(),
+                ok,
+                "{status} / {body}"
+            );
         }
-        assert!(
-            serve_once("200 OK", "not json", Query::SpaceStatus("space-1".into()))
-                .await
-                .is_err()
-        );
     }
 
     #[test]
-    fn grant_candidates_are_encoded_and_not_empty() {
+    fn billing_paths_candidates_and_page_urls() {
         assert_eq!(
             candidate_path(&GrantCandidate::Email("a+b@x.io".into())).unwrap(),
             "/api/admin/billing-grants/candidate?email=a%2Bb%40x.io"
@@ -294,19 +272,11 @@ mod tests {
             "/api/admin/billing-grants/candidate?handle=%40dan"
         );
         assert!(candidate_path(&GrantCandidate::User(" ".into())).is_err());
-    }
-
-    #[test]
-    fn space_queries_are_bounded() {
         assert!(Query::SpaceStatus(" ".into()).path().is_err());
         assert_eq!(
             Query::SpaceStatus("a/b?c".into()).path().unwrap(),
             "/api/spaces/a%2Fb%3Fc/billing"
         );
-    }
-
-    #[test]
-    fn billing_pages_do_not_cross_environments_or_create_checkout() {
         assert_eq!(
             page_url(protocol::DEFAULT_HUB_URL).unwrap(),
             "https://xmatrix.page/billing"

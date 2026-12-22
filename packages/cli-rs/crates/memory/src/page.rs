@@ -1842,41 +1842,6 @@ fn render_linked_pages(pages: &[PageDocument]) -> String {
 mod page_tests {
     use super::*;
 
-    #[test]
-    fn edit_reports_removed_sections_and_program_blocks_that_cannot_run() {
-        let edited: EditResponse = serde_json::from_value(json!({
-            "revision": 225, "kind": "edit", "headRevision": 225,
-            "removedSections": ["Releases"],
-            "scheduleProblems": [{ "source": "```norn run",
-              "problem": "1:1 Unbound name remind" }],
-        }))
-        .unwrap();
-        assert_eq!(
-            render_edit_effects("roadmap", 224, &edited),
-            "⚠ Removed section \"Releases\" and everything under it. If that was not meant, see it with: xmatrix page read roadmap --revision 224\n\
-             ⚠ This does not run as written: 1:1 Unbound name remind\n    ```norn run\n"
-        );
-    }
-
-    #[test]
-    fn edit_from_an_older_hub_reports_nothing_more() {
-        let edited: EditResponse =
-            serde_json::from_value(json!({ "revision": 2, "kind": "edit", "headRevision": 2 }))
-                .unwrap();
-        assert_eq!(render_edit_effects("p", 1, &edited), "");
-    }
-
-    #[test]
-    fn edit_reports_preserved_concurrent_conflicts() {
-        let edited: EditResponse = serde_json::from_value(json!({
-            "revision": 4, "kind": "edit", "headRevision": 4, "mergedConflicts": 2
-        }))
-        .unwrap();
-        let notice = render_edit_effects("roadmap", 2, &edited);
-        assert!(notice.contains("2 concurrent conflict(s)"), "{notice}");
-        assert!(notice.contains("xmatrix page read roadmap"), "{notice}");
-    }
-
     fn page(id: &str, parent: Option<&str>, position: &str) -> PageSummary {
         PageSummary {
             page_id: id.into(),
@@ -1892,354 +1857,242 @@ mod page_tests {
         }
     }
 
-    fn document(id: &str, body: &str) -> PageDocument {
+    fn doc_rev(id: &str, body: &str, revision: u64, author: Option<(&str, &str)>) -> PageDocument {
+        let authors = author
+            .map(|(k, l)| PageAuthor {
+                kind: k.into(),
+                label: l.into(),
+            })
+            .into_iter()
+            .collect();
         PageDocument {
             summary: page(id, None, "V"),
             body: body.into(),
             revision_info: PageRevision {
-                revision: 7,
+                revision,
                 kind: "edit".into(),
-                authors: vec![],
+                authors,
                 conversation_ids: vec![],
                 created_at: "2026-09-30T00:00:00Z".into(),
             },
         }
     }
 
+    fn doc(id: &str, body: &str) -> PageDocument {
+        doc_rev(id, body, 7, None)
+    }
+
+    fn parse<T: serde::de::DeserializeOwned>(raw: &str) -> T {
+        serde_json::from_str(raw).unwrap()
+    }
+
     #[test]
-    fn an_outline_lists_headings_by_depth_with_their_slug_and_size() {
-        let entry = |id: &str, title: &str, depth, chars| PageOutlineEntry {
-            id: id.into(),
-            title: title.into(),
-            depth,
-            chars,
-        };
-        let rendered = render_page_outline(
-            &document("plan", ""),
-            &[
-                entry("", "", 0, 12),
-                entry("plan", "Plan", 1, 900),
-                entry("now", "Now", 2, 400),
-            ],
+    fn edit_effects_tree_search_and_outline_rendering() {
+        let edited: EditResponse = parse(
+            r#"{"revision":225,"kind":"edit","headRevision":225,"removedSections":["Releases"],"scheduleProblems":[{"source":"```norn run","problem":"1:1 Unbound name remind"}]}"#,
         );
-        assert!(rendered.starts_with("---\npageId: plan\ntitle: PLAN\nrevision: 7\n"));
-        assert!(rendered.ends_with(
-            "---\n- (text before the first heading) · 12 chars\n- Plan (#plan) · 900 chars\n  - Now (#now) · 400 chars\n"
-        ));
-    }
+        assert_eq!(
+            render_edit_effects("roadmap", 224, &edited),
+            "⚠ Removed section \"Releases\" and everything under it. If that was not meant, see it with: xmatrix page read roadmap --revision 224\n\
+             ⚠ This does not run as written: 1:1 Unbound name remind\n    ```norn run\n"
+        );
+        assert_eq!(
+            render_edit_effects(
+                "p",
+                1,
+                &parse(r#"{"revision":2,"kind":"edit","headRevision":2}"#)
+            ),
+            ""
+        );
+        let notice = render_edit_effects(
+            "roadmap",
+            2,
+            &parse(r#"{"revision":4,"kind":"edit","headRevision":4,"mergedConflicts":2}"#),
+        );
+        assert!(
+            notice.contains("2 concurrent conflict(s)")
+                && notice.contains("xmatrix page read roadmap")
+        );
 
-    #[test]
-    fn a_section_read_written_back_names_its_section_and_leaves_its_header_out() {
-        let rendered = render_page_section(&document("plan", "## Now\n\nship\n"), "now");
-        assert!(rendered.contains(
-            "section: now\nedit: xmatrix page edit plan --base 7 --section now -f <file>\n---\n## Now\n\nship\n"
-        ));
-        assert_eq!(read_header_section(&rendered).as_deref(), Some("now"));
-        assert_eq!(page_text(&rendered).unwrap(), "## Now\n\nship\n");
-        // A whole-page read names no section, and a page that merely says `section:` is not a header.
-        let whole = render_page_document_with(&document("plan", "# Plan\n"), None);
-        assert_eq!(read_header_section(&whole), None);
-        assert_eq!(read_header_section("section: now\n## Now\n"), None);
-    }
-
-    #[test]
-    fn a_partial_read_is_never_written_back_as_the_page() {
-        let doc = document("plan", "## Now\n\nship\n");
         let outline = render_page_outline(
-            &document("plan", ""),
-            &[PageOutlineEntry {
-                id: "now".into(),
-                title: "Now".into(),
-                depth: 1,
-                chars: 10,
-            }],
+            &doc("plan", ""),
+            &parse::<Vec<PageOutlineEntry>>(
+                r#"[{"id":"","title":"","depth":0,"chars":12},{"id":"plan","title":"Plan","depth":1,"chars":900},{"id":"now","title":"Now","depth":2,"chars":400}]"#,
+            ),
         );
-        let changes = render_page_changes(&PageChanges {
-            page_id: "plan".into(),
-            since: 1,
-            head_revision: 7,
-            revisions: vec![],
-            diff: vec![],
-        });
+        assert!(outline.starts_with("---\npageId: plan\ntitle: PLAN\nrevision: 7\n"));
+        assert!(outline.ends_with("---\n- (text before the first heading) · 12 chars\n- Plan (#plan) · 900 chars\n  - Now (#now) · 400 chars\n"));
+
+        // Single tree covers summary toggle, sibling ordering, governance/read-only badges, and orphan promotion.
+        let tree = [
+            page("b", Some("root"), "W"),
+            PageSummary {
+                summary: Some(PageSummaryLine {
+                    text: "Ships\nFriday".into(),
+                }),
+                ..page("root", None, "V")
+            },
+            PageSummary {
+                governance: true,
+                can_edit: false,
+                ..page("a", Some("root"), "V")
+            },
+            page("orphan", Some("hidden"), "V"),
+        ];
+        assert_eq!(
+            render_page_tree(&tree, true),
+            "- ROOT (root · r1)\n  Ships Friday\n  - A (a · r1) [governance] [read-only]\n  - B (b · r1)\n- ORPHAN (orphan · r1)\n"
+        );
+        assert_eq!(
+            render_page_tree(&tree, false),
+            "- ROOT (root · r1)\n  - A (a · r1) [governance] [read-only]\n  - B (b · r1)\n- ORPHAN (orphan · r1)\n"
+        );
+
+        assert_eq!(
+            render_page_search(&parse::<Vec<PageSearchHit>>(
+                r#"[{"pageId":"p1","title":"Plan","blockId":"goals","blockTitle":"Goals","snippet":"…ship the\nledger…"},{"pageId":"p1","title":"Plan","blockId":"","blockTitle":"","snippet":"Plan"}]"#,
+            )),
+            "- Plan › Goals (page:p1#goals)\n  …ship the ledger…\n- Plan (page:p1)\n"
+        );
+    }
+
+    #[test]
+    fn page_read_roundtrip_section_linked_pipe_and_header_refusal() {
+        let d = doc("plan", "## Now\n\nship\n");
+        let section = render_page_section(&d, "now");
+        assert!(section.contains("section: now\nedit: xmatrix page edit plan --base 7 --section now -f <file>\n---\n## Now\n\nship\n"));
+        assert_eq!(read_header_section(&section).as_deref(), Some("now"));
+        assert_eq!(page_text(&section).unwrap(), d.body);
+        assert_eq!(
+            read_header_section(&render_page_document_with(&doc("plan", "# Plan\n"), None)),
+            None
+        );
+        assert_eq!(read_header_section("section: now\n## Now\n"), None);
+
+        let outline = render_page_outline(
+            &doc("plan", ""),
+            &parse::<Vec<PageOutlineEntry>>(r#"[{"id":"now","title":"Now","depth":1,"chars":10}]"#),
+        );
+        let changes = render_page_changes(&parse(
+            r#"{"pageId":"plan","since":1,"headRevision":7,"revisions":[],"diff":[]}"#,
+        ));
         let revisions = "---\npageId: plan\nrevisions:\n  r7 by ana\n---\n# Plan\n".to_string();
         for (rendered, key) in [
             (&outline, "outline"),
             (&changes, "since"),
             (&revisions, "revisions"),
         ] {
-            let refused = page_text(rendered).unwrap_err().to_string();
-            assert!(refused.contains(&format!("`{key}:`")), "{refused}");
-            assert!(refused.contains("partial `xmatrix page read`"), "{refused}");
+            let err = page_text(rendered).unwrap_err().to_string();
+            assert!(
+                err.contains(&format!("`{key}:`")) && err.contains("partial `xmatrix page read`")
+            );
         }
-        // The whole page and one section still write back.
-        assert_eq!(page_text(&render_page_document(&doc)).unwrap(), doc.body);
-        assert_eq!(
-            page_text(&render_page_section(&doc, "now")).unwrap(),
-            doc.body
+
+        let full_doc = doc_rev(
+            "p",
+            "# NomadCafe\n\n## 现状\n\nOpen in Canggu.\n",
+            61,
+            Some(("agent", "codex")),
         );
-    }
-
-    #[test]
-    fn tree_shows_each_page_s_line_only_when_asked() {
-        let pages = [
-            PageSummary {
-                summary: Some(PageSummaryLine {
-                    text: "Ships\nFriday".into(),
-                }),
-                ..page("plan", None, "V")
-            },
-            page("notes", Some("plan"), "V"),
-        ];
-        assert_eq!(
-            render_page_tree(&pages, true),
-            "- PLAN (plan · r1)\n  Ships Friday\n  - NOTES (notes · r1)\n"
+        let rendered_doc = render_page_document(&full_doc);
+        assert!(rendered_doc.starts_with(
+            "---\npageId: p\ntitle: P\nrevision: 61\nheadRevision: 1\ncanEdit: true\nlastEditedBy: codex\n---\n"
+        ));
+        let awareness: PageAwareness = parse(
+            r#"{"blocks":[{"blockId":"现状","updated":{"revision":60,"authors":[{"kind":"agent","label":"codex"}],"conversationIds":["conv-1"],"createdAt":"2026-11-04T04:59:39.273Z"}},{"blockId":"","working":[{"name":"claude:1","status":"busy","conversationId":"conv-2"}]}]}"#,
         );
-        assert_eq!(
-            render_page_tree(&pages, false),
-            "- PLAN (plan · r1)\n  - NOTES (notes · r1)\n"
+        let programs: Vec<crate::page_program::PageProgram> =
+            parse(r#"[{"name":"audit","channelId":"conv-1","state":"running","requests":[]}]"#);
+        let printed = render_page_read(
+            &full_doc,
+            Some(&awareness),
+            &(crate::page_program::render_page_programs_header(&programs) + &live_write_hint("p")),
         );
-    }
-
-    #[test]
-    fn search_names_each_hit_by_its_reference_and_shows_the_text_around_it() {
-        let hit = |block: &str, snippet: &str| PageSearchHit {
-            page_id: "p1".into(),
-            title: "Plan".into(),
-            block_id: block.into(),
-            block_title: if block.is_empty() {
-                String::new()
-            } else {
-                "Goals".into()
-            },
-            snippet: snippet.into(),
-        };
-        assert_eq!(
-            render_page_search(&[hit("goals", "…ship the\nledger…"), hit("", "Plan")]),
-            "- Plan › Goals (page:p1#goals)\n  …ship the ledger…\n- Plan (page:p1)\n"
-        );
-    }
-
-    #[test]
-    fn tree_marks_the_governance_page() {
-        let rules = PageSummary {
-            governance: true,
-            can_edit: false,
-            ..page("rules", None, "V")
-        };
-        assert_eq!(
-            render_page_tree(&[rules], false),
-            "- RULES (rules · r1) [governance] [read-only]\n"
-        );
-    }
-
-    #[test]
-    fn tree_lists_children_under_their_parent_in_sibling_order() {
-        let rendered = render_page_tree(
-            &[
-                page("b", Some("root"), "W"),
-                page("root", None, "V"),
-                page("a", Some("root"), "V"),
-                page("orphan", Some("hidden"), "V"),
-            ],
-            false,
-        );
-        assert_eq!(
-            rendered,
-            "- ROOT (root · r1)\n  - A (a · r1)\n  - B (b · r1)\n- ORPHAN (orphan · r1)\n"
-        );
-    }
-
-    #[test]
-    fn document_header_carries_the_revision_to_edit_against() {
-        let doc = PageDocument {
-            summary: page("p", None, "V"),
-            body: "# P\n".into(),
-            revision_info: PageRevision {
-                revision: 1,
-                kind: "edit".into(),
-                authors: vec![PageAuthor {
-                    kind: "user".into(),
-                    label: "Yiming".into(),
-                }],
-                conversation_ids: vec![],
-                created_at: "2026-09-26T00:00:00Z".into(),
-            },
-        };
-        let rendered = render_page_document(&doc);
-        assert!(rendered.starts_with("---\npageId: p\ntitle: P\nrevision: 1\nheadRevision: 1\ncanEdit: true\nlastEditedBy: Yiming\n---\n# P\n"));
-    }
-
-    /// What a Run's `page read` printed for NomadCafe on 2026-11-04, header and all.
-    fn printed_read() -> (PageDocument, String) {
-        let doc = PageDocument {
-            summary: page("p", None, "V"),
-            body: "# NomadCafe\n\n## 现状\n\nOpen in Canggu.\n".into(),
-            revision_info: PageRevision {
-                revision: 61,
-                kind: "edit".into(),
-                authors: vec![PageAuthor {
-                    kind: "agent".into(),
-                    label: "codex".into(),
-                }],
-                conversation_ids: vec![],
-                created_at: "2026-11-04T04:59:39.273Z".into(),
-            },
-        };
-        let awareness: PageAwareness = serde_json::from_value(json!({ "blocks": [
-            { "blockId": "现状", "updated": { "revision": 60, "authors": [{ "kind": "agent", "label": "codex" }],
-                "conversationIds": ["conv-1"], "createdAt": "2026-11-04T04:59:39.273Z" } },
-            { "blockId": "", "working": [{ "name": "claude:1", "status": "busy", "conversationId": "conv-2" }] }
-        ] }))
-        .unwrap();
-        let programs: Vec<crate::page_program::PageProgram> = serde_json::from_value(json!([
-            { "name": "audit", "channelId": "conv-1", "state": "running", "requests": [] }
-        ]))
-        .unwrap();
-        let end =
-            crate::page_program::render_page_programs_header(&programs) + &live_write_hint("p");
-        let printed = render_page_read(&doc, Some(&awareness), &end);
-        (doc, printed)
-    }
-
-    #[test]
-    fn what_page_read_printed_is_written_back_as_the_page_text() {
-        let (doc, printed) = printed_read();
-        assert_eq!(page_text(&printed).unwrap(), doc.body);
-        // As a refused edit prints the head, and as the page's own text.
-        assert_eq!(page_text(&render_page_document(&doc)).unwrap(), doc.body);
-        assert_eq!(page_text(&doc.body).unwrap(), doc.body);
-    }
-
-    #[test]
-    fn a_page_read_header_cut_out_by_hand_never_reaches_the_page() {
-        let (_, printed) = printed_read();
-        // What Agents left above a page's heading: the header without its first line, or its tail.
+        for candidate in [&printed, &rendered_doc, &full_doc.body] {
+            assert_eq!(page_text(candidate).unwrap(), full_doc.body);
+        }
         for cut in [
             &printed[4..],
             &printed[printed.find("writeLive").unwrap()..],
         ] {
-            let refused = page_text(cut).unwrap_err().to_string();
             assert!(
-                refused.contains("Nothing was written: line 1 ("),
-                "{refused}"
+                page_text(cut)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("Nothing was written: line 1 (")
             );
         }
-        // The same lines quoted as code are the page's text.
         let quoted = "# CLI\n\n```\npageId: p\nheadRevision: 3\n```\n";
         assert_eq!(page_text(quoted).unwrap(), quoted);
-    }
 
-    #[test]
-    fn page_output_accepts_an_early_reader_exit_but_reports_other_write_failures() {
+        // Seeded roundtrip property check over arbitrary generated markdown bodies.
+        let mut seed = 0x517c_c1b7_2722_0a95u64;
+        let frags = [
+            "# Title\n",
+            "## Sub\n",
+            "body\n",
+            "---\n",
+            "```\npageId: x\n```\n",
+            "\n",
+        ];
+        for i in 0..32 {
+            let mut body = format!("# Page {i}\n\n");
+            for _ in 0..6 {
+                seed = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+                let z = (seed ^ (seed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+                body.push_str(frags[(z as usize) % frags.len()]);
+            }
+            assert_eq!(
+                page_text(&render_page_document(&doc("prop", &body))).unwrap(),
+                body
+            );
+        }
+
+        let linked = render_linked_pages(&[
+            doc_rev("second", "# second\n", 7, None),
+            doc_rev("first", "# first\n", 3, None),
+        ]);
+        assert!(linked.find("pageId: second").unwrap() < linked.find("pageId: first").unwrap());
+        assert!(linked.contains("revision: 7") && linked.contains("revision: 3"));
+        assert!(linked.contains("# second\n") && linked.contains("# first\n"));
+        let empty = render_linked_pages(&[]);
+        assert_eq!(empty, "(no pages linked to this conversation)\n");
+
         let (reader, writer) = io::pipe().unwrap();
         drop(reader);
-        let text = render_linked_pages(&[]);
-        write_page_output(writer, &text).unwrap();
-
-        let mut short = [0; 1];
-        let err = write_page_output(&mut short[..], &text).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::WriteZero);
-    }
-
-    #[test]
-    fn linked_pages_render_the_body_and_revision_in_link_order() {
-        let document = |id: &str, revision| PageDocument {
-            summary: page(id, None, "V"),
-            body: format!("# {id}\n"),
-            revision_info: PageRevision {
-                revision,
-                kind: "edit".into(),
-                authors: vec![],
-                conversation_ids: vec![],
-                created_at: "2026-09-30T00:00:00Z".into(),
-            },
-        };
-        let rendered = render_linked_pages(&[document("second", 7), document("first", 3)]);
-        assert!(rendered.find("pageId: second").unwrap() < rendered.find("pageId: first").unwrap());
-        assert!(rendered.contains("revision: 7") && rendered.contains("revision: 3"));
-        assert!(rendered.contains("# second\n") && rendered.contains("# first\n"));
+        write_page_output(writer, &empty).unwrap();
         assert_eq!(
-            render_linked_pages(&[]),
-            "(no pages linked to this conversation)\n"
+            write_page_output(&mut [0; 1][..], &empty)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::WriteZero
         );
     }
 
     #[test]
-    fn a_page_read_says_who_is_on_each_section_and_when_it_last_changed() {
-        let awareness: PageAwareness = serde_json::from_value(json!({
-            "pageId": "p", "headRevision": 12,
-            "blocks": [
-                { "blockId": "status", "updated": { "revision": 12, "authors": [{ "kind": "agent", "id": "a", "label": "claude:1" }],
-                    "conversationIds": ["conv-1"], "createdAt": "2026-09-27T13:00:00.000Z" },
-                  "present": [{ "name": "claude:3", "kind": "agent", "activity": "editing", "blockId": "status", "conversationId": "conv-3" },
-                    { "name": "Yiming", "kind": "user", "activity": "viewing", "blockId": "status", "conversationId": null }],
-                  "discussions": [{ "linkId": "l1", "conversationId": "conv-4", "quote": "Shipped \"today\"" }] },
-                { "blockId": "notes", "updated": null, "present": [] }
-            ]
-        }))
-        .unwrap();
+    fn awareness_changes_and_migration_rendering() {
+        let awareness: PageAwareness = parse(
+            r#"{"pageId":"p","headRevision":12,"blocks":[{"blockId":"","updated":null,"present":[],"working":[{"name":"codex:1","status":"idle","conversationId":"conv-9"}]},{"blockId":"status","updated":{"revision":12,"authors":[{"kind":"agent","id":"a","label":"claude:1"}],"conversationIds":["conv-1"],"createdAt":"2026-09-27T13:00:00.000Z"},"present":[{"name":"claude:3","kind":"agent","activity":"editing","blockId":"status","conversationId":"conv-3"},{"name":"Yiming","kind":"user","activity":"viewing","blockId":"status","conversationId":null}],"discussions":[{"linkId":"l1","conversationId":"conv-4","quote":"Shipped \"today\""}],"working":[{"name":"claude:2","status":"busy","conversationId":"conv-5"}]},{"blockId":"notes","updated":null,"present":[]}]}"#,
+        );
         assert_eq!(
             render_page_awareness(&awareness),
-            "blocks:\n  status:\n    updated: r12 2026-09-27T13:00:00.000Z by claude:1 in conversation conv-1\n    editing: claude:3 (Agent) in conversation conv-3\n    viewing: Yiming\n    discussion: \"Shipped 'today'\" in conversation conv-4 (link l1; `xmatrix page resolve` once its outcome is in the page)\n"
+            "blocks:\n  (top):\n    idle: codex:1 (Agent) in conversation conv-9\n  status:\n    updated: r12 2026-09-27T13:00:00.000Z by claude:1 in conversation conv-1\n    editing: claude:3 (Agent) in conversation conv-3\n    viewing: Yiming\n    working: claude:2 (Agent) in conversation conv-5\n    discussion: \"Shipped 'today'\" in conversation conv-4 (link l1; `xmatrix page resolve` once its outcome is in the page)\n"
         );
         assert_eq!(render_page_awareness(&PageAwareness { blocks: vec![] }), "");
-    }
 
-    #[test]
-    fn a_page_read_names_the_agents_working_in_conversations_linked_to_a_section() {
-        let awareness: PageAwareness = serde_json::from_value(json!({
-            "pageId": "p", "headRevision": 3,
-            "blocks": [
-                { "blockId": "", "updated": null, "present": [],
-                  "working": [{ "name": "codex:1", "status": "idle", "conversationId": "conv-9" }] },
-                { "blockId": "release", "updated": null, "present": [],
-                  "working": [{ "name": "claude:2", "status": "busy", "conversationId": "conv-5" }] }
-            ]
-        }))
-        .unwrap();
-        assert_eq!(
-            render_page_awareness(&awareness),
-            "blocks:\n  (top):\n    idle: codex:1 (Agent) in conversation conv-9\n  release:\n    working: claude:2 (Agent) in conversation conv-5\n"
+        let changes: PageChanges = parse(
+            r###"{"pageId":"p","since":3,"headRevision":5,"revisions":[{"revision":4,"kind":"edit","authors":[{"kind":"agent","id":"a","label":"claude:1"}],"conversationIds":["conv-1"],"createdAt":"2026-09-27T13:00:00.000Z"},{"revision":5,"kind":"edit","authors":[{"kind":"user","id":"u","label":"Yiming"}],"conversationIds":[],"createdAt":"2026-09-27T14:00:00.000Z"}],"diff":[{"kind":"same","lines":["# P","","## Status",""]},{"kind":"removed","lines":["In progress"]},{"kind":"added","lines":["Shipped"]},{"kind":"same","lines":["","## Notes","","none"]}]}"###,
         );
-    }
-
-    #[test]
-    fn a_page_read_since_shows_the_revisions_after_it_and_a_diff() {
-        let changes: PageChanges = serde_json::from_value(json!({
-            "pageId": "p", "since": 3, "headRevision": 5,
-            "revisions": [
-                { "revision": 4, "kind": "edit", "authors": [{ "kind": "agent", "id": "a", "label": "claude:1" }],
-                  "conversationIds": ["conv-1"], "createdAt": "2026-09-27T13:00:00.000Z" },
-                { "revision": 5, "kind": "edit", "authors": [{ "kind": "user", "id": "u", "label": "Yiming" }],
-                  "conversationIds": [], "createdAt": "2026-09-27T14:00:00.000Z" }
-            ],
-            "diff": [
-                { "kind": "same", "lines": ["# P", "", "## Status", ""] },
-                { "kind": "removed", "lines": ["In progress"] },
-                { "kind": "added", "lines": ["Shipped"] },
-                { "kind": "same", "lines": ["", "## Notes", "", "none"] }
-            ]
-        }))
-        .unwrap();
         assert_eq!(
             render_page_changes(&changes),
             "---\npageId: p\nsince: 3\nheadRevision: 5\nrevisions:\n  r4 2026-09-27T13:00:00.000Z by claude:1 in conversation conv-1\n  r5 2026-09-27T14:00:00.000Z by Yiming\n---\n  …\n  \n- In progress\n+ Shipped\n  \n  …\n"
         );
-    }
 
-    #[test]
-    fn a_drafted_migration_renders_as_an_outline() {
-        let view: PageMigrationView = serde_json::from_value(json!({
-            "state": "proposed", "version": 2,
-            "drafter": { "kind": "agent", "id": "agent-1", "label": "claude" },
-            "draft": { "pages": [
-                { "key": "company", "parentKey": null, "title": "Company", "body": "", "sources": ["c1"] },
-                { "key": "relay", "parentKey": "company", "title": "Relay", "body": "", "sources": [] }
-            ] }
-        }))
-        .unwrap();
+        let migration: PageMigrationView = parse(
+            r#"{"state":"proposed","version":2,"drafter":{"kind":"agent","id":"agent-1","label":"claude"},"draft":{"pages":[{"key":"company","parentKey":null,"title":"Company","body":"","sources":["c1"]},{"key":"relay","parentKey":"company","title":"Relay","body":"","sources":[]}]}}"#,
+        );
         assert_eq!(
-            render_page_migration(&view),
+            render_page_migration(&migration),
             "state: proposed · version: 2 · drafted by claude\n- Company [company] · 1 source(s)\n  - Relay [relay] · 0 source(s)\n"
         );
     }

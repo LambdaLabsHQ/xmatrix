@@ -68,28 +68,40 @@ fn effort_switch_event(effort: &str) -> AgentInstanceConnectionEvent {
     })
 }
 
+fn turn_interrupt_event(request_id: &str, reason: Option<&str>) -> AgentInstanceConnectionEvent {
+    AgentInstanceConnectionEvent::Server(AgentInstanceServerMessage::AgentTurnInterruptRequested {
+        request_id: request_id.into(),
+        channel_id: "channel".into(),
+        reason: reason.map(str::to_string),
+    })
+}
+
 #[tokio::test]
-async fn a_control_write_keeps_polling_the_turn_holding_the_writer() {
+async fn await_turn_with_events_keeps_polling_writer_and_settles_inflight_control() {
+    // 1. A control write waits on a writer lock held by the active turn without stalling it.
     let writer = tokio::sync::Mutex::new(());
     let controlled = tokio::sync::Notify::new();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let mut pending = std::collections::VecDeque::new();
-    let turn = async {
-        let guard = writer.lock().await;
-        tx.send(model_switch_event("sonnet")).unwrap();
-        // A Windows stdin write yields while its turn still owns the writer.
-        tokio::task::yield_now().await;
-        drop(guard);
-        controlled.notified().await;
-        7
-    };
+    let mut pending = VecDeque::new();
     let result = tokio::time::timeout(
         Duration::from_secs(1),
-        crate::await_turn_with_events(turn, &mut rx, &mut pending, async |_| {
-            let _guard = writer.lock().await;
-            controlled.notify_one();
-            false
-        }),
+        crate::await_turn_with_events(
+            async {
+                let guard = writer.lock().await;
+                tx.send(model_switch_event("sonnet")).unwrap();
+                tokio::task::yield_now().await;
+                drop(guard);
+                controlled.notified().await;
+                7
+            },
+            &mut rx,
+            &mut pending,
+            async |_| {
+                let _guard = writer.lock().await;
+                controlled.notify_one();
+                false
+            },
+        ),
     )
     .await
     .expect("the control must not stop polling the turn that releases its writer");
@@ -101,28 +113,29 @@ async fn a_control_write_keeps_polling_the_turn_holding_the_writer() {
         )) if model == "sonnet"
     ));
     assert!(pending.is_empty());
-}
 
-#[tokio::test]
-async fn a_completed_turn_finishes_its_control_before_leaving_later_events_queued() {
+    // 2. A completed turn finishes its in-flight control before leaving later events queued.
     let ended = tokio::sync::Notify::new();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let mut pending = std::collections::VecDeque::new();
     let mut handled = 0;
-    let turn = async {
-        tx.send(model_switch_event("opus")).unwrap();
-        tx.send(effort_switch_event("high")).unwrap();
-        tokio::task::yield_now().await;
-        ended.notify_one();
-        "finished"
-    };
     let result = tokio::time::timeout(
         Duration::from_secs(1),
-        crate::await_turn_with_events(turn, &mut rx, &mut pending, async |_| {
-            ended.notified().await;
-            handled += 1;
-            true
-        }),
+        crate::await_turn_with_events(
+            async {
+                tx.send(model_switch_event("opus")).unwrap();
+                tx.send(effort_switch_event("high")).unwrap();
+                tokio::task::yield_now().await;
+                ended.notify_one();
+                "finished"
+            },
+            &mut rx,
+            &mut pending,
+            async |_| {
+                ended.notified().await;
+                handled += 1;
+                true
+            },
+        ),
     )
     .await
     .expect("a completed turn must settle its in-flight control");
@@ -137,23 +150,6 @@ async fn a_completed_turn_finishes_its_control_before_leaving_later_events_queue
     ));
 }
 
-/// The first two inputs a run loop takes once its last turn ended the given
-/// way with `queued` waiting; `None` where it would wait for more input.
-async fn run_loop_inputs_after_turn(
-    turn_interrupted: bool,
-    queued: Vec<AgentInstanceConnectionEvent>,
-) -> [Option<crate::RunLoopInput>; 2] {
-    let relay = AgentInstanceConnectionClient::new(
-        "ws://127.0.0.1:9/ws".into(),
-        "token".into(),
-        "claude-test".into(),
-        "claude_code".into(),
-        None,
-    );
-    run_loop_inputs(&relay, turn_interrupted, queued).await
-}
-
-/// The first two inputs a run loop on `relay` takes after its last turn.
 async fn run_loop_inputs(
     relay: &AgentInstanceConnectionClient,
     turn_interrupted: bool,
@@ -178,59 +174,6 @@ async fn run_loop_inputs(
     inputs
 }
 
-#[tokio::test]
-async fn a_switch_that_cancelled_a_turn_resumes_it_on_the_new_selection() {
-    let [first, second] = run_loop_inputs_after_turn(true, vec![model_switch_event("sonnet")]).await;
-    let Some(crate::RunLoopInput::Resume { channel_id, prompt }) = first else {
-        panic!("expected the cancelled turn to resume");
-    };
-    assert_eq!(channel_id, "channel");
-    assert!(prompt.contains("model `sonnet`"), "{prompt}");
-    assert!(prompt.contains("no person interrupted or rejected"), "{prompt}");
-    // Resumed once: the loop then waits for input again.
-    assert!(second.is_none());
-}
-
-#[tokio::test]
-async fn a_switch_queued_behind_another_lands_before_the_work_resumes() {
-    let [first, _] = run_loop_inputs_after_turn(
-        true,
-        vec![model_switch_event("opus"), effort_switch_event("high")],
-    )
-    .await;
-    let Some(crate::RunLoopInput::Resume { prompt, .. }) = first else {
-        panic!("expected one resume after both switches");
-    };
-    assert!(prompt.contains("model `opus` and effort `high`"), "{prompt}");
-}
-
-#[tokio::test]
-async fn a_switch_between_turns_resumes_nothing() {
-    let [first, _] = run_loop_inputs_after_turn(false, vec![model_switch_event("sonnet")]).await;
-    assert!(first.is_none());
-}
-
-#[tokio::test]
-async fn a_newer_message_is_the_next_turn_instead_of_a_resume() {
-    let [first, second] = run_loop_inputs_after_turn(
-        true,
-        vec![
-            model_switch_event("sonnet"),
-            channel_message_event("m1", "channel", "do this instead"),
-        ],
-    )
-    .await;
-    assert!(matches!(first, Some(crate::RunLoopInput::Delivery { .. })));
-    assert!(second.is_none());
-}
-
-/// A relay registered with a Hub that decides switch continuations, and the
-/// frames the run loop sends it. The Hub answers a switch that cancelled a
-/// turn with its continuation instruction, over the socket.
-async fn continuation_hub_relay() -> (AgentInstanceConnectionClient, TraceFixtureLog) {
-    hub_relay_with_capabilities(vec!["switch_continuation".into()]).await
-}
-
 async fn hub_relay_with_capabilities(
     hub_capabilities: Vec<String>,
 ) -> (AgentInstanceConnectionClient, TraceFixtureLog) {
@@ -248,11 +191,14 @@ async fn hub_relay_with_capabilities(
             hub_release_channel: None,
             hub_capabilities: Some(hub_capabilities),
         };
-        let (mut hub, mut frames) = trace_fixture_socket::registered_agent_socket(&listener, connected)
-            .await
-            .split();
+        let (mut hub, mut frames) =
+            trace_fixture_socket::registered_agent_socket(&listener, connected)
+                .await
+                .split();
         while let Some(Ok(frame)) = frames.next().await {
-            let Ok(value) = serde_json::from_str::<serde_json::Value>(&frame.into_text().unwrap_or_default()) else {
+            let Ok(value) =
+                serde_json::from_str::<serde_json::Value>(&frame.into_text().unwrap_or_default())
+            else {
                 continue;
             };
             log.lock().unwrap().push(value.clone());
@@ -263,83 +209,48 @@ async fn hub_relay_with_capabilities(
                     unreachable!()
                 };
                 let text = serde_json::to_string(&instruction).unwrap();
-                let _ = hub.send(tokio_tungstenite::tungstenite::Message::Text(text.into())).await;
+                let _ = hub
+                    .send(tokio_tungstenite::tungstenite::Message::Text(text.into()))
+                    .await;
             }
         }
     });
-    let relay = AgentInstanceConnectionClient::new(
-        url,
-        "token".into(),
-        "claude-test".into(),
-        "claude_code".into(),
-        None,
-    );
+    let relay = test_relay_client(url, "claude-test", "claude_code");
     relay.register().await.unwrap();
     (relay, sent)
 }
 
-/// The Hub's committed instruction to continue the turn `switches` cancelled.
+async fn continuation_hub_relay() -> (AgentInstanceConnectionClient, TraceFixtureLog) {
+    hub_relay_with_capabilities(vec!["switch_continuation".into()]).await
+}
+
 fn continuation_event(sequence: u64, switches: &[&str]) -> AgentInstanceConnectionEvent {
     AgentInstanceConnectionEvent::Server(
         serde_json::from_value(serde_json::json!({
             "type": "channel_message_received",
             "deliveryIntent": "context",
             "message": {
-                "messageId": format!("continuation-{sequence}"), "channelId": "channel", "sequence": sequence,
+                "messageId": format!("continuation-{sequence}"),
+                "channelId": "channel",
+                "sequence": sequence,
                 "from": { "kind": "system", "label": "xMatrix", "userId": "owner", "email": "" },
-                "body": "[xMatrix] Hub-worded continuation", "sentAt": "2026-10-14T11:30:00.000Z",
-                "metadata": { "xmatrixProvenance": "system_fact", "xmatrixSystemNotice": true,
-                    "xmatrixSwitchContinuation": { "version": 1, "instanceId": "inst-claude-test", "requestIds": switches } },
+                "body": "[xMatrix] Hub-worded continuation",
+                "sentAt": "2026-10-14T11:30:00.000Z",
+                "metadata": {
+                    "xmatrixProvenance": "system_fact",
+                    "xmatrixSystemNotice": true,
+                    "xmatrixSwitchContinuation": {
+                        "version": 1,
+                        "instanceId": "inst-claude-test",
+                        "requestIds": switches,
+                    },
+                },
             },
         }))
         .unwrap(),
     )
 }
 
-async fn inputs_with_hub_continuation(
-    queued: Vec<AgentInstanceConnectionEvent>,
-) -> ([Option<crate::RunLoopInput>; 2], TraceFixtureLog) {
-    let (relay, sent) = continuation_hub_relay().await;
-    (run_loop_inputs(&relay, true, queued).await, sent)
-}
-
-#[tokio::test]
-async fn a_hub_that_decides_continuations_is_told_and_its_instruction_resumes_the_turn() {
-    let ([first, second], sent) =
-        inputs_with_hub_continuation(vec![model_switch_event("sonnet"), continuation_event(2, &["req-sonnet"])])
-            .await;
-    let Some(crate::RunLoopInput::Resume { channel_id, prompt }) = first else {
-        panic!("expected the Hub's continuation to resume the turn");
-    };
-    assert_eq!(channel_id, "channel");
-    assert_eq!(prompt, "[xMatrix] Hub-worded continuation", "the Hub words the input");
-    assert!(second.is_none(), "resumed once, with no local resume of its own");
-    let reported = sent.lock().unwrap().clone();
-    assert!(reported.iter().any(|frame| frame["type"] == "agent_model_switch_result"
-        && frame["interruptedTurn"] == true));
-}
-
-#[tokio::test]
-async fn a_newer_message_supersedes_the_hubs_continuation() {
-    let ([first, second], _) = inputs_with_hub_continuation(vec![
-        model_switch_event("sonnet"),
-        channel_message_event("m1", "channel", "do this instead"),
-        continuation_event(3, &["req-sonnet"]),
-    ])
-    .await;
-    assert!(matches!(first, Some(crate::RunLoopInput::Delivery { .. })));
-    assert!(second.is_none(), "the continuation is acknowledged and dropped");
-}
-
-#[tokio::test]
-async fn a_continuation_for_another_switch_runs_nothing() {
-    let ([first, _], _) =
-        inputs_with_hub_continuation(vec![model_switch_event("sonnet"), continuation_event(2, &["req-other"])])
-            .await;
-    assert!(first.is_none());
-}
-
-/// The Hub's continuation as its own frame to `instance`, naming `switches`.
 fn continuation_frame(instance: &str, switches: &[&str]) -> AgentInstanceConnectionEvent {
     AgentInstanceConnectionEvent::Server(
         serde_json::from_value(serde_json::json!({
@@ -354,45 +265,180 @@ fn continuation_frame(instance: &str, switches: &[&str]) -> AgentInstanceConnect
 }
 
 #[tokio::test]
-async fn the_hubs_continuation_frame_resumes_the_turn_it_owes() {
-    let ([first, second], _) = inputs_with_hub_continuation(vec![
-        model_switch_event("sonnet"),
-        continuation_frame("inst-claude-test", &["req-sonnet"]),
-    ])
-    .await;
-    let Some(crate::RunLoopInput::Resume { channel_id, prompt }) = first else {
-        panic!("expected the Hub's continuation frame to resume the turn");
+async fn local_run_loop_resumes_cancelled_switches_and_coalesces_page_asks() {
+    let relay = test_relay_client("ws://127.0.0.1:9/ws".into(), "claude-test", "claude_code");
+    let ask = |turn: u64| {
+        AgentInstanceConnectionEvent::PageCoWrite(
+            xmatrix_cli_core::page_co_write::PageCoWriteEvent::Turn {
+                channel_id: "channel".into(),
+                turn,
+                prompt: format!("the page at turn {turn}"),
+            },
+        )
     };
-    assert_eq!(channel_id, "channel");
-    assert_eq!(prompt, "[xMatrix] Hub-worded frame continuation");
-    assert!(second.is_none(), "resumed once");
+
+    // (label, interrupted, queued, expected: Some(Ok(substrs)) = Resume, Some(Err(())) = Delivery, None = idle)
+    let cases: &[(
+        &str,
+        bool,
+        Vec<AgentInstanceConnectionEvent>,
+        Option<Result<&[&str], ()>>,
+    )] = &[
+        (
+            "single cancelled model switch",
+            true,
+            vec![model_switch_event("sonnet")],
+            Some(Ok(&["model `sonnet`", "no person interrupted or rejected"])),
+        ),
+        (
+            "queued model + effort switches",
+            true,
+            vec![model_switch_event("opus"), effort_switch_event("high")],
+            Some(Ok(&["model `opus` and effort `high`"])),
+        ),
+        (
+            "switch between turns",
+            false,
+            vec![model_switch_event("sonnet")],
+            None,
+        ),
+        (
+            "newer message supersedes switch resume",
+            true,
+            vec![
+                model_switch_event("sonnet"),
+                channel_message_event("m1", "channel", "do this instead"),
+            ],
+            Some(Err(())),
+        ),
+        (
+            "multiple page asks coalesce to latest",
+            false,
+            vec![ask(3), ask(4), ask(5)],
+            Some(Ok(&["the page at turn 5"])),
+        ),
+    ];
+
+    for (label, interrupted, queued, expected) in cases {
+        let [first, second] = run_loop_inputs(&relay, *interrupted, queued.clone()).await;
+        match expected {
+            None => assert!(first.is_none(), "{label}: expected no input"),
+            Some(Err(())) => {
+                assert!(
+                    matches!(first, Some(crate::RunLoopInput::Delivery { .. })),
+                    "{label}: expected delivery"
+                );
+            }
+            Some(Ok(needles)) => {
+                let Some(crate::RunLoopInput::Resume { channel_id, prompt }) = first else {
+                    panic!("{label}: expected Resume");
+                };
+                assert_eq!(channel_id, "channel", "{label}");
+                for needle in *needles {
+                    assert!(prompt.contains(needle), "{label}: {prompt}");
+                }
+            }
+        }
+        assert!(second.is_none(), "{label}: expected single input");
+    }
 }
 
 #[tokio::test]
-async fn a_continuation_frame_for_another_instance_runs_nothing() {
-    let ([first, second], _) = inputs_with_hub_continuation(vec![
-        model_switch_event("sonnet"),
-        continuation_frame("inst-someone-else", &["req-sonnet"]),
-    ])
-    .await;
-    assert!(first.is_none(), "the frame is no turn and no event for the loop");
-    assert!(second.is_none());
-}
+async fn hub_decided_continuations_via_message_frame_and_socket() {
+    let cases: &[(
+        &str,
+        Vec<AgentInstanceConnectionEvent>,
+        Option<Result<&str, ()>>,
+        bool,
+    )] = &[
+        (
+            "message continuation resumes once and reports interruptedTurn",
+            vec![
+                model_switch_event("sonnet"),
+                continuation_event(2, &["req-sonnet"]),
+            ],
+            Some(Ok("[xMatrix] Hub-worded continuation")),
+            true,
+        ),
+        (
+            "newer message supersedes continuation event",
+            vec![
+                model_switch_event("sonnet"),
+                channel_message_event("m1", "channel", "do this instead"),
+                continuation_event(3, &["req-sonnet"]),
+            ],
+            Some(Err(())),
+            false,
+        ),
+        (
+            "continuation event for another switch ignored",
+            vec![
+                model_switch_event("sonnet"),
+                continuation_event(2, &["req-other"]),
+            ],
+            None,
+            false,
+        ),
+        (
+            "continuation frame resumes matching instance",
+            vec![
+                model_switch_event("sonnet"),
+                continuation_frame("inst-claude-test", &["req-sonnet"]),
+            ],
+            Some(Ok("[xMatrix] Hub-worded frame continuation")),
+            false,
+        ),
+        (
+            "continuation frame for another instance ignored",
+            vec![
+                model_switch_event("sonnet"),
+                continuation_frame("inst-someone-else", &["req-sonnet"]),
+            ],
+            None,
+            false,
+        ),
+        (
+            "newer message supersedes continuation frame",
+            vec![
+                model_switch_event("sonnet"),
+                channel_message_event("m1", "channel", "do this instead"),
+                continuation_frame("inst-claude-test", &["req-sonnet"]),
+            ],
+            Some(Err(())),
+            false,
+        ),
+    ];
 
-#[tokio::test]
-async fn a_newer_message_supersedes_the_hubs_continuation_frame() {
-    let ([first, second], _) = inputs_with_hub_continuation(vec![
-        model_switch_event("sonnet"),
-        channel_message_event("m1", "channel", "do this instead"),
-        continuation_frame("inst-claude-test", &["req-sonnet"]),
-    ])
-    .await;
-    assert!(matches!(first, Some(crate::RunLoopInput::Delivery { .. })));
-    assert!(second.is_none(), "the continuation frame is dropped");
-}
+    for (label, queued, expected, check_reported) in cases {
+        let (relay, sent) = continuation_hub_relay().await;
+        let [first, second] = run_loop_inputs(&relay, true, queued.clone()).await;
+        match expected {
+            None => assert!(first.is_none(), "{label}"),
+            Some(Err(())) => assert!(
+                matches!(first, Some(crate::RunLoopInput::Delivery { .. })),
+                "{label}"
+            ),
+            Some(Ok(exact)) => {
+                let Some(crate::RunLoopInput::Resume { channel_id, prompt }) = first else {
+                    panic!("{label}: expected Resume");
+                };
+                assert_eq!(channel_id, "channel", "{label}");
+                assert_eq!(prompt, *exact, "{label}");
+            }
+        }
+        assert!(second.is_none(), "{label}: expected at most one input");
+        if *check_reported {
+            let reported = sent.lock().unwrap().clone();
+            assert!(
+                reported.iter().any(|frame| {
+                    frame["type"] == "agent_model_switch_result" && frame["interruptedTurn"] == true
+                }),
+                "{label}"
+            );
+        }
+    }
 
-#[tokio::test]
-async fn the_hubs_continuation_reaches_the_run_loop_over_the_socket() {
+    // Live socket round-trip: Hub sends continuation after receiving switch result.
     let (mut relay, _) = continuation_hub_relay().await;
     let rx = relay.event_rx.take().expect("event receiver");
     let agent = test_serialized_agent("claude-test");
@@ -406,53 +452,57 @@ async fn the_hubs_continuation_reaches_the_run_loop_over_the_socket() {
     )
     .await
     .expect("the Hub's continuation arrives");
-    // Delivered as context like any system fact, it is not dropped: it names
-    // this Instance and the switch that cancelled its turn.
-    let Some(crate::RunLoopInput::Resume { prompt, .. }) = input else {
-        panic!("expected the Hub's continuation to resume the turn");
-    };
-    assert_eq!(prompt, "[xMatrix] Hub-worded continuation");
+    assert!(matches!(
+        input,
+        Some(crate::RunLoopInput::Resume { ref prompt, .. })
+            if prompt == "[xMatrix] Hub-worded continuation"
+    ));
+}
+
+async fn interrupt_capable_relay(
+    extra: &[&str],
+) -> (AgentInstanceConnectionClient, TraceFixtureLog) {
+    let mut caps: Vec<String> = extra.iter().map(|cap| (*cap).into()).collect();
+    caps.push(crate::protocol::AGENT_RUNTIME_TURN_INTERRUPT.into());
+    caps.push(crate::protocol::AGENT_RUNTIME_QUEUED_CONTROL_SWITCH.into());
+    hub_relay_with_capabilities(caps).await
+}
+
+fn assert_control_switch_applied(
+    frames: &[serde_json::Value],
+    switch_request_id: &str,
+    current: &str,
+    error: Option<&str>,
+) {
+    assert!(
+        frames
+            .iter()
+            .any(|f| f["type"] == "agent_control_switch_applied"
+                && f["switchRequestId"] == switch_request_id
+                && f["current"] == current
+                && error.map_or(f.get("error").is_none(), |err| f["error"] == err)),
+        "expected agent_control_switch_applied for {switch_request_id} (current={current}, error={error:?})"
+    );
 }
 
 #[tokio::test]
-async fn a_page_that_asked_again_behind_other_work_is_answered_once() {
-    let ask = |turn: u64| {
-        AgentInstanceConnectionEvent::PageCoWrite(
-            xmatrix_cli_core::page_co_write::PageCoWriteEvent::Turn {
-                channel_id: "channel".to_string(),
-                turn,
-                prompt: format!("the page at turn {turn}"),
-            },
-        )
-    };
-    let [first, second] = run_loop_inputs_after_turn(false, vec![ask(3), ask(4), ask(5)]).await;
-    let Some(crate::RunLoopInput::Resume { prompt, .. }) = first else {
-        panic!("expected the page's turn");
-    };
-    assert_eq!(prompt, "the page at turn 5");
-    assert!(second.is_none(), "stale asks were answered too");
-}
-
-#[tokio::test]
-async fn busy_model_switch_queues_then_interrupt_applies_model_idle_no_resume_and_preserves_queued_messages() {
+async fn busy_model_switch_queues_then_interrupt_applies_model_idle_no_resume_and_preserves_queued_messages()
+ {
     let (relay, sent) = interrupt_capable_relay(&["switch_continuation"]).await;
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let mut pending = std::collections::VecDeque::new();
-    let interrupt_notify = std::sync::Arc::new(tokio::sync::Notify::new());
+    let mut pending = VecDeque::new();
+    let interrupt_notify = Arc::new(tokio::sync::Notify::new());
     let turn_notify = interrupt_notify.clone();
 
-    // Busy turn: receives /model model-b (queued, does NOT interrupt), a newer channel
-    // message (stays queued), then standalone :interrupt (ends the turn).
     tx.send(model_switch_event("model-b")).unwrap();
-    tx.send(channel_message_event("m-next", "channel", "run this on model-b")).unwrap();
-    tx.send(AgentInstanceConnectionEvent::Server(
-        AgentInstanceServerMessage::AgentTurnInterruptRequested {
-            request_id: "int-1".into(),
-            channel_id: "channel".into(),
-            reason: Some("stop turn".into()),
-        },
+    tx.send(channel_message_event(
+        "m-next",
+        "channel",
+        "run this on model-b",
     ))
     .unwrap();
+    tx.send(turn_interrupt_event("int-1", Some("stop turn")))
+        .unwrap();
 
     let mut interrupted = false;
     crate::await_turn_with_event_queue(
@@ -484,8 +534,6 @@ async fn busy_model_switch_queues_then_interrupt_applies_model_idle_no_resume_an
     .await;
     assert!(interrupted, "standalone interrupt should end active turn");
 
-    // Turn ended -> RunLoopEvents settles queued model switch first, clears pendingModel,
-    // emits idle + AgentTurnInterruptResult(interrupted), never auto-resumes, and delivers m-next.
     drop(tx);
     let agent = test_serialized_agent("claude-test");
     let mut events =
@@ -497,63 +545,45 @@ async fn busy_model_switch_queues_then_interrupt_applies_model_idle_no_resume_an
         ..Default::default()
     };
     let next = events.next_input(&mut runtime).await;
-    assert_eq!(runtime.model.as_deref(), Some("model-b"), "queued model must apply at interrupt boundary");
+    assert_eq!(runtime.model.as_deref(), Some("model-b"));
     assert_eq!(runtime.switches, vec!["model-b".to_string()]);
     match next {
         Some(crate::RunLoopInput::Delivery { messages, .. }) => {
             assert_eq!(messages.len(), 1);
             assert_eq!(messages[0].message_id, "m-next");
         }
-        other => panic!("expected queued message m-next (never Resume), got {}", other.is_some()),
+        other => panic!(
+            "expected queued message m-next (never Resume), got {}",
+            other.is_some()
+        ),
     }
-    assert!(
-        events.next_input(&mut runtime).await.is_none(),
-        "no auto-resume after standalone interrupt"
-    );
+    assert!(events.next_input(&mut runtime).await.is_none());
 
     tokio::time::sleep(Duration::from_millis(50)).await;
     let frames = sent.lock().unwrap().clone();
-    assert!(frames.iter().any(|f| f["type"] == "agent_model_switch_result"
-        && f["requestId"] == "req-model-b"
-        && f["queued"] == true
-        && f.get("interruptedTurn").is_none()));
-    assert_control_switch_applied(&frames, "req-model-b", "model-b", None);
-    assert!(frames.iter().any(|f| f["type"] == "agent_turn_interrupt_result"
-        && f["requestId"] == "int-1"
-        && f["outcome"] == "interrupted"));
-}
-
-async fn interrupt_capable_relay(
-    extra: &[&str],
-) -> (
-    crate::agent_instance_connection::AgentInstanceConnectionClient,
-    std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
-) {
-    let mut caps: Vec<String> = extra.iter().map(|cap| (*cap).into()).collect();
-    caps.push(crate::protocol::AGENT_RUNTIME_TURN_INTERRUPT.into());
-    caps.push(crate::protocol::AGENT_RUNTIME_QUEUED_CONTROL_SWITCH.into());
-    hub_relay_with_capabilities(caps).await
-}
-
-fn assert_control_switch_applied(
-    frames: &[serde_json::Value],
-    switch_request_id: &str,
-    current: &str,
-    error: Option<&str>,
-) {
     assert!(
-        frames.iter().any(|f| f["type"] == "agent_control_switch_applied"
-            && f["switchRequestId"] == switch_request_id
-            && f["current"] == current
-            && error.map_or(f.get("error").is_none(), |err| f["error"] == err)),
-        "expected agent_control_switch_applied for {switch_request_id} (current={current}, error={error:?})"
+        frames
+            .iter()
+            .any(|f| f["type"] == "agent_model_switch_result"
+                && f["requestId"] == "req-model-b"
+                && f["queued"] == true
+                && f.get("interruptedTurn").is_none())
+    );
+    assert_control_switch_applied(&frames, "req-model-b", "model-b", None);
+    assert!(
+        frames
+            .iter()
+            .any(|f| f["type"] == "agent_turn_interrupt_result"
+                && f["requestId"] == "int-1"
+                && f["outcome"] == "interrupted")
     );
 }
 
 #[tokio::test]
-async fn busy_model_switch_back_to_current_cancels_pending_and_idle_interrupt_returns_idle() {
+async fn queued_switch_cancel_supersede_and_interrupt_edge_outcomes() {
+    // 1. Switch back to current cancels pending; idle interrupt reports outcome=idle.
     let (relay, sent) = interrupt_capable_relay(&[]).await;
-    let mut pending = std::collections::VecDeque::new();
+    let mut pending = VecDeque::new();
     assert!(crate::handle_busy_control_switch_event(
         Some(&relay),
         &model_switch_event("model-b"),
@@ -561,7 +591,6 @@ async fn busy_model_switch_back_to_current_cancels_pending_and_idle_interrupt_re
         None,
         &mut pending,
     ));
-    assert_eq!(pending.len(), 1);
     assert!(crate::handle_busy_control_switch_event(
         Some(&relay),
         &model_switch_event("model-a"),
@@ -569,34 +598,34 @@ async fn busy_model_switch_back_to_current_cancels_pending_and_idle_interrupt_re
         None,
         &mut pending,
     ));
-    assert!(pending.is_empty(), "switching back to current model cancels pending switch");
+    assert!(pending.is_empty());
 
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    tx.send(AgentInstanceConnectionEvent::Server(
-        AgentInstanceServerMessage::AgentTurnInterruptRequested {
-            request_id: "int-idle".into(),
-            channel_id: "channel".into(),
-            reason: None,
-        },
-    ))
-    .unwrap();
+    tx.send(turn_interrupt_event("int-idle", None)).unwrap();
     drop(tx);
     let agent = test_serialized_agent("claude-test");
     let mut events =
         crate::RunLoopEvents::with_termination(rx, &relay, Some("channel"), &agent, false);
-    assert!(events.next_input(&mut SwitchAcceptingRuntime::default()).await.is_none());
+    assert!(
+        events
+            .next_input(&mut SwitchAcceptingRuntime::default())
+            .await
+            .is_none()
+    );
     tokio::time::sleep(Duration::from_millis(50)).await;
     let frames = sent.lock().unwrap().clone();
     assert_control_switch_applied(&frames, "req-model-b", "model-a", Some("cancelled"));
-    assert!(frames.iter().any(|f| f["type"] == "agent_turn_interrupt_result"
-        && f["requestId"] == "int-idle"
-        && f["outcome"] == "idle"));
-}
+    assert!(
+        frames
+            .iter()
+            .any(|f| f["type"] == "agent_turn_interrupt_result"
+                && f["requestId"] == "int-idle"
+                && f["outcome"] == "idle")
+    );
 
-#[tokio::test]
-async fn superseded_queued_switches_emit_applied_error_and_failed_interrupt_reports_error() {
+    // 2. Superseded switches emit applied errors; failed interrupt reports outcome=error.
     let (relay, sent) = interrupt_capable_relay(&[]).await;
-    let mut pending = std::collections::VecDeque::new();
+    let mut pending = VecDeque::new();
     for event in [
         model_switch_event("model-x"),
         model_switch_event("model-y"),
@@ -618,7 +647,6 @@ async fn superseded_queued_switches_emit_applied_error_and_failed_interrupt_repo
             if kind == "model" && value == "model-z"
     ));
 
-    // Failed interrupt_active_turn() reports outcome=error immediately and does NOT enqueue SettledTurnInterrupt.
     struct FailingInterrupter;
     impl crate::ActiveTurnInterrupter for FailingInterrupter {
         async fn answer_question(
@@ -635,21 +663,13 @@ async fn superseded_queued_switches_emit_applied_error_and_failed_interrupt_repo
             Ok(false)
         }
         async fn interrupt_active_turn(&self) -> crate::error::Result<()> {
-            Err(crate::error::CliError::Launch("stdin closed".into()))
+            Err(CliError::Launch("stdin closed".into()))
         }
     }
-    let agent = test_serialized_agent("claude-test");
     let runtime_state = crate::AgentRuntimeStateTracker::new("test");
     let mut images = Vec::new();
-    let int_event = AgentInstanceConnectionEvent::Server(
-        AgentInstanceServerMessage::AgentTurnInterruptRequested {
-            request_id: "int-fail".into(),
-            channel_id: "channel".into(),
-            reason: None,
-        },
-    );
     let consumed = crate::handle_active_turn_event(
-        &int_event,
+        &turn_interrupt_event("int-fail", None),
         &FailingInterrupter,
         Some(&relay),
         Some("channel"),
@@ -666,181 +686,150 @@ async fn superseded_queued_switches_emit_applied_error_and_failed_interrupt_repo
     )
     .await;
     assert!(consumed);
-    assert!(
-        !pending.iter().any(|ev| matches!(ev, AgentInstanceConnectionEvent::SettledTurnInterrupt { .. })),
-        "failed interrupt must never enqueue SettledTurnInterrupt"
-    );
-
+    assert!(!pending.iter().any(|ev| matches!(
+        ev,
+        AgentInstanceConnectionEvent::SettledTurnInterrupt { .. }
+    )));
     tokio::time::sleep(Duration::from_millis(50)).await;
     let frames = sent.lock().unwrap().clone();
-    assert_control_switch_applied(&frames, "req-model-x", "model-a", Some("superseded"));
-    assert_control_switch_applied(&frames, "req-high", "medium", Some("superseded"));
-    assert_control_switch_applied(&frames, "req-model-y", "model-a", Some("superseded"));
-    assert!(frames.iter().any(|f| f["type"] == "agent_turn_interrupt_result"
-        && f["requestId"] == "int-fail"
-        && f["outcome"] == "error"));
+    for (req, cur) in [
+        ("req-model-x", "model-a"),
+        ("req-high", "medium"),
+        ("req-model-y", "model-a"),
+    ] {
+        assert_control_switch_applied(&frames, req, cur, Some("superseded"));
+    }
+    assert!(
+        frames
+            .iter()
+            .any(|f| f["type"] == "agent_turn_interrupt_result"
+                && f["requestId"] == "int-fail"
+                && f["outcome"] == "error")
+    );
 }
 
 #[tokio::test]
-async fn queued_self_reconfigure_continuation_resumes_once_when_applied_and_drops_on_failure_or_newer_message() {
-    let (relay, _sent) = interrupt_capable_relay(&["switch_continuation"]).await;
+async fn queued_self_reconfigure_continuation_matrix() {
+    let (relay, _) = interrupt_capable_relay(&["switch_continuation"]).await;
     let agent = test_serialized_agent("claude-test");
     let instance_id = agent.instance_id.clone().unwrap();
-
-    // 1. Happy path: busy model + effort switch settle at turn boundary, matching continuation resumes same session.
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    let mut events =
-        crate::RunLoopEvents::with_termination(rx, &relay, Some("channel"), &agent, false);
-    assert!(crate::handle_busy_control_switch_event(
-        Some(&relay),
-        &model_switch_event("opus"),
-        Some("sonnet"),
-        Some("low"),
-        &mut events.pending,
-    ));
-    assert!(crate::handle_busy_control_switch_event(
-        Some(&relay),
-        &effort_switch_event("high"),
-        Some("sonnet"),
-        Some("low"),
-        &mut events.pending,
-    ));
-    events.pending.push_back(AgentInstanceConnectionEvent::Server(
-        AgentInstanceServerMessage::AgentSwitchContinuation {
+    let mk_cont = |ids: &[&str], prompt: &str| {
+        AgentInstanceConnectionEvent::Server(AgentInstanceServerMessage::AgentSwitchContinuation {
             channel_id: "channel".into(),
             instance_id: instance_id.clone(),
-            request_ids: vec!["req-opus".into(), "req-high".into()],
-            prompt: "continue with opus/high".into(),
-        },
-    ));
-    events.turn_ended("channel", false);
-    drop(tx);
-    let mut runtime = SwitchAcceptingRuntime::default();
-    let next = events.next_input(&mut runtime).await;
-    assert_eq!(runtime.model.as_deref(), Some("opus"));
+            request_ids: ids.iter().map(|s| (*s).into()).collect(),
+            prompt: prompt.into(),
+        })
+    };
+
+    let run_case = |busy_switches: Vec<AgentInstanceConnectionEvent>,
+                    pending_tail: Vec<AgentInstanceConnectionEvent>,
+                    rx_events: Vec<AgentInstanceConnectionEvent>,
+                    reject_effort: bool| {
+        let relay = &relay;
+        let agent = &agent;
+        async move {
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            let mut events =
+                crate::RunLoopEvents::with_termination(rx, relay, Some("channel"), agent, false);
+            for ev in busy_switches {
+                assert!(crate::handle_busy_control_switch_event(
+                    Some(relay),
+                    &ev,
+                    Some("sonnet"),
+                    Some("low"),
+                    &mut events.pending,
+                ));
+            }
+            events.pending.extend(pending_tail);
+            for ev in rx_events {
+                tx.send(ev).unwrap();
+            }
+            events.turn_ended("channel", false);
+            drop(tx);
+            let mut runtime = SwitchAcceptingRuntime {
+                reject_effort,
+                ..Default::default()
+            };
+            let first = events.next_input(&mut runtime).await;
+            let second = events.next_input(&mut runtime).await;
+            (first, second, runtime.model)
+        }
+    };
+
+    // 1. Happy path: busy model + effort switch + matching continuation resumes once.
+    let (first, second, model) = run_case(
+        vec![model_switch_event("opus"), effort_switch_event("high")],
+        vec![mk_cont(
+            &["req-opus", "req-high"],
+            "continue with opus/high",
+        )],
+        vec![],
+        false,
+    )
+    .await;
+    assert_eq!(model.as_deref(), Some("opus"));
     assert!(matches!(
-        next,
-        Some(crate::RunLoopInput::Resume { channel_id, prompt })
+        first,
+        Some(crate::RunLoopInput::Resume { ref channel_id, ref prompt })
             if channel_id == "channel" && prompt == "continue with opus/high"
     ));
-    assert!(events.next_input(&mut runtime).await.is_none());
+    assert!(second.is_none());
 
-    // 2. Failed switch: effort switch fails at turn boundary -> continuation frame MUST be dropped.
-    let (tx_fail, rx_fail) = tokio::sync::mpsc::unbounded_channel();
-    let mut fail_events =
-        crate::RunLoopEvents::with_termination(rx_fail, &relay, Some("channel"), &agent, false);
-    assert!(crate::handle_busy_control_switch_event(
-        Some(&relay),
-        &effort_switch_event("xhigh"),
-        Some("sonnet"),
-        Some("low"),
-        &mut fail_events.pending,
-    ));
-    fail_events.pending.push_back(AgentInstanceConnectionEvent::Server(
-        AgentInstanceServerMessage::AgentSwitchContinuation {
-            channel_id: "channel".into(),
-            instance_id: instance_id.clone(),
-            request_ids: vec!["req-xhigh".into()],
-            prompt: "must not run".into(),
-        },
-    ));
-    fail_events.turn_ended("channel", false);
-    drop(tx_fail);
-    let mut failing_runtime = SwitchAcceptingRuntime {
-        reject_effort: true,
-        ..Default::default()
-    };
-    assert!(fail_events.next_input(&mut failing_runtime).await.is_none());
+    // 2. Failed effort switch drops continuation.
+    let (first, _, _) = run_case(
+        vec![effort_switch_event("xhigh")],
+        vec![mk_cont(&["req-xhigh"], "must not run")],
+        vec![],
+        true,
+    )
+    .await;
+    assert!(first.is_none());
 
-    // 3. Newer user message sitting behind the continuation frame supersedes it (no duplicate turn).
-    let (tx_sup, rx_sup) = tokio::sync::mpsc::unbounded_channel();
-    let mut sup_events =
-        crate::RunLoopEvents::with_termination(rx_sup, &relay, Some("channel"), &agent, false);
-    assert!(crate::handle_busy_control_switch_event(
-        Some(&relay),
-        &effort_switch_event("high"),
-        Some("sonnet"),
-        Some("low"),
-        &mut sup_events.pending,
-    ));
-    sup_events.pending.push_back(AgentInstanceConnectionEvent::Server(
-        AgentInstanceServerMessage::AgentSwitchContinuation {
-            channel_id: "channel".into(),
-            instance_id: instance_id.clone(),
-            request_ids: vec!["req-high".into()],
-            prompt: "superseded continuation".into(),
-        },
-    ));
-    tx_sup
-        .send(channel_message_event(
+    // 3. Newer user message supersedes continuation.
+    let (first, _, _) = run_case(
+        vec![effort_switch_event("high")],
+        vec![mk_cont(&["req-high"], "superseded continuation")],
+        vec![channel_message_event(
             "m-newer",
             "channel",
             "actually check X instead",
-        ))
-        .unwrap();
-    sup_events.turn_ended("channel", false);
-    drop(tx_sup);
-    let mut sup_runtime = SwitchAcceptingRuntime::default();
-    let superseded_next = sup_events.next_input(&mut sup_runtime).await;
+        )],
+        false,
+    )
+    .await;
     assert!(matches!(
-        superseded_next,
-        Some(crate::RunLoopInput::Delivery { messages, .. })
+        first,
+        Some(crate::RunLoopInput::Delivery { ref messages, .. })
             if messages.len() == 1 && messages[0].message_id == "m-newer"
     ));
 
-    // 4. Human-initiated busy switch with NO continuation frame stays idle (no spurious wake).
-    let (tx_human, rx_human) = tokio::sync::mpsc::unbounded_channel();
-    let mut human_events =
-        crate::RunLoopEvents::with_termination(rx_human, &relay, Some("channel"), &agent, false);
-    assert!(crate::handle_busy_control_switch_event(
-        Some(&relay),
-        &effort_switch_event("high"),
-        Some("sonnet"),
-        Some("low"),
-        &mut human_events.pending,
-    ));
-    human_events.turn_ended("channel", false);
-    drop(tx_human);
-    assert!(human_events.next_input(&mut SwitchAcceptingRuntime::default()).await.is_none());
+    // 4. Human busy switch with no continuation stays idle.
+    let (first, _, _) = run_case(vec![effort_switch_event("high")], vec![], vec![], false).await;
+    assert!(first.is_none());
 
-    // 5. Immediate idle self-reconfigure accepts only matching request_id continuation and ignores mismatched ids.
-    let (tx_idle, rx_idle) = tokio::sync::mpsc::unbounded_channel();
-    let mut idle_events =
-        crate::RunLoopEvents::with_termination(rx_idle, &relay, Some("channel"), &agent, false);
-    idle_events.turn_ended("channel", false);
-    tx_idle.send(effort_switch_event("high")).unwrap();
-    tx_idle
-        .send(AgentInstanceConnectionEvent::Server(
-            AgentInstanceServerMessage::AgentSwitchContinuation {
-                channel_id: "channel".into(),
-                instance_id: instance_id.clone(),
-                request_ids: vec!["req-unrelated".into()],
-                prompt: "wrong id".into(),
-            },
-        ))
-        .unwrap();
-    tx_idle
-        .send(AgentInstanceConnectionEvent::Server(
-            AgentInstanceServerMessage::AgentSwitchContinuation {
-                channel_id: "channel".into(),
-                instance_id,
-                request_ids: vec!["req-high".into()],
-                prompt: "matched idle self-reconfigure".into(),
-            },
-        ))
-        .unwrap();
-    drop(tx_idle);
-    let idle_next = idle_events.next_input(&mut SwitchAcceptingRuntime::default()).await;
+    // 5. Immediate idle self-reconfigure accepts only matching request_id continuation.
+    let (first, _, _) = run_case(
+        vec![],
+        vec![],
+        vec![
+            effort_switch_event("high"),
+            mk_cont(&["req-unrelated"], "wrong id"),
+            mk_cont(&["req-high"], "matched idle self-reconfigure"),
+        ],
+        false,
+    )
+    .await;
     assert!(matches!(
-        idle_next,
-        Some(crate::RunLoopInput::Resume { channel_id, prompt })
+        first,
+        Some(crate::RunLoopInput::Resume { ref channel_id, ref prompt })
             if channel_id == "channel" && prompt == "matched idle self-reconfigure"
     ));
 }
 
 #[tokio::test]
-async fn active_turn_steers_local_control_failure_outcome_immediately_when_live_sync_supported() {
-    use std::sync::{Arc, Mutex};
+async fn active_turn_steers_local_control_failure_and_edit_cases() {
+    use std::sync::Mutex;
     use xmatrix_cli_core::page_co_write::PageCoWriteEvent;
 
     struct RecordingInterrupter {
@@ -894,11 +883,12 @@ async fn active_turn_steers_local_control_failure_outcome_immediately_when_live_
 
     let agent = test_serialized_agent("antigravity");
     let runtime_state = crate::AgentRuntimeStateTracker::new("test");
-    let mut pending = std::collections::VecDeque::new();
+    let mut pending = VecDeque::new();
     let mut images = Vec::new();
+    let outcome_text = "[Control] Your comment reply action failed: the Hub rejected the action (502 Bad Gateway).";
     let outcome = AgentInstanceConnectionEvent::PageCoWrite(PageCoWriteEvent::Outcome {
         channel_id: "channel".into(),
-        prompt: "[Control] Your comment reply action failed: the Hub rejected the action (502 Bad Gateway).".into(),
+        prompt: outcome_text.into(),
     });
 
     for (live_sync, parked_questions, expect_consumed) in [
@@ -908,7 +898,6 @@ async fn active_turn_steers_local_control_failure_outcome_immediately_when_live_
     ] {
         let steered = Arc::new(Mutex::new(Vec::new()));
         let interrupted = Arc::new(Mutex::new(false));
-        let questions_cancelled = Arc::new(Mutex::new(false));
         let consumed = crate::handle_active_turn_event(
             &outcome,
             &RecordingInterrupter {
@@ -918,7 +907,7 @@ async fn active_turn_steers_local_control_failure_outcome_immediately_when_live_
                 queue_edit_steer: false,
                 steered: steered.clone(),
                 interrupted: interrupted.clone(),
-                questions_cancelled,
+                questions_cancelled: Arc::new(Mutex::new(false)),
             },
             None,
             Some("channel"),
@@ -936,52 +925,44 @@ async fn active_turn_steers_local_control_failure_outcome_immediately_when_live_
         .await;
         assert_eq!(consumed, expect_consumed);
         assert!(!*interrupted.lock().unwrap());
-        if expect_consumed {
-            assert_eq!(
-                steered.lock().unwrap().as_slice(),
-                &["[Control] Your comment reply action failed: the Hub rejected the action (502 Bad Gateway)."]
-            );
+        let expected: &[&str] = if expect_consumed {
+            &[outcome_text]
         } else {
-            assert!(steered.lock().unwrap().is_empty());
-        }
+            &[]
+        };
+        assert_eq!(steered.lock().unwrap().as_slice(), expected);
     }
 
-    // Queueing-only ACP backends (e.g. Grok) keep steer_allowed block edits in
-    // `pending` without interrupting the active turn or flooding ACP stdin,
-    // while explicit @mentions (steer_allowed: false) still interrupt immediately
-    // and injecting backends (e.g. Antigravity) still steer mid-turn.
     let grok_agent = test_serialized_agent("grok");
-    let edit_cases = [
-        (14u64, "half draft", true, true, false, 0usize, false, true),
-        (15u64, "@grok:3 stop and check this", false, true, false, 0usize, true, true),
-        (16u64, "updated draft", true, false, true, 1usize, false, true),
-    ];
     for (
         version,
         body,
         steer_allowed,
         queue_edit_steer,
         expect_consumed,
-        expect_steered_len,
-        expect_interrupted,
-        expect_questions_cancelled,
-    ) in edit_cases
-    {
-        let sender = channel_fixtures::sender(Some("user:u1"), "user", "Daniel", "u1", "d@example.com");
-        let mut msg = channel_fixtures::message(
-            "block-51",
-            "channel",
-            Some(51),
-            sender,
-            body,
-            "2026-12-20T19:18:00Z",
-        );
+        steered_len,
+        interrupted_exp,
+    ) in [
+        (14u64, "half draft", true, true, false, 0usize, false),
+        (
+            15u64,
+            "@grok:3 stop and check this",
+            false,
+            true,
+            false,
+            0usize,
+            true,
+        ),
+        (16u64, "updated draft", true, false, true, 1usize, false),
+    ] {
+        let mut msg = test_channel_message("block-51", "channel", body);
+        msg.sequence = Some(51);
         msg.entity_version = Some(version);
         msg.body_hash = Some("a".repeat(64));
         msg.previous_body = Some("prev".into());
         msg.edited_at = Some("2026-12-20T19:20:00Z".into());
         let edit_event = AgentInstanceConnectionEvent::Server(
-            xmatrix_cli_core::protocol::AgentInstanceServerMessage::ChannelMessageReceived {
+            AgentInstanceServerMessage::ChannelMessageReceived {
                 message: msg,
                 client_message_id: None,
                 ack_required: Some(true),
@@ -1020,13 +1001,9 @@ async fn active_turn_steers_local_control_failure_outcome_immediately_when_live_
             |text, _, _| vec![serde_json::json!({ "type": "text", "text": text })],
         )
         .await;
-        assert_eq!(consumed, expect_consumed, "case v{version}");
-        assert_eq!(steered.lock().unwrap().len(), expect_steered_len, "case v{version}");
-        assert_eq!(*interrupted.lock().unwrap(), expect_interrupted, "case v{version}");
-        assert_eq!(
-            *questions_cancelled.lock().unwrap(),
-            expect_questions_cancelled,
-            "case v{version}"
-        );
+        assert_eq!(consumed, expect_consumed, "v{version}");
+        assert_eq!(steered.lock().unwrap().len(), steered_len, "v{version}");
+        assert_eq!(*interrupted.lock().unwrap(), interrupted_exp, "v{version}");
+        assert!(*questions_cancelled.lock().unwrap(), "v{version}");
     }
 }

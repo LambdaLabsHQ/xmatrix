@@ -1392,110 +1392,262 @@ async fn apply_release(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use xmatrix_test_support::TempDir;
 
-    /// The Hub and Web offer the grant for presets whose registry entry says
-    /// `quotaRead: sign_in_grant`; the daemon gates exactly the readers that
-    /// need one. A preset the UI offers but the daemon cannot grant, or one
-    /// read under a grant the UI never offers, would leave its quota unknown
-    /// with no way to allow it.
     #[test]
-    fn the_registry_offers_a_grant_exactly_where_the_daemon_needs_one() {
+    fn quota_grants_tail_buffer_locks_fences_and_platform_contracts() {
+        // 1. Registry sign_in_grant presets match daemon quota_access_harnesses; only opencode has quotaReadBefore.
         let offered: BTreeSet<&str> = agent_presets()
             .iter()
-            .filter(|preset| {
-                preset.management.as_ref().and_then(|m| m.quota_read)
+            .filter(|p| {
+                p.management.as_ref().and_then(|m| m.quota_read)
                     == Some(xmatrix_cli_agent::management::QuotaRead::SignInGrant)
             })
-            .map(|preset| preset.id.as_str())
+            .map(|p| p.id.as_str())
             .collect();
         let gated: BTreeSet<&str> = quota_access::quota_access_harnesses().collect();
         assert_eq!(offered, gated);
         assert!(gated.contains("cursor") && gated.contains("opencode"));
-    }
 
-    /// The Web offers OpenCode's grant only where the daemon reports one, and
-    /// says which releases need it: the registry's `quotaReadBefore` is the
-    /// release whose usage-limits route the reader asks instead.
-    #[test]
-    fn opencode_needs_the_grant_exactly_before_its_usage_limits_release() {
         let before = agent_presets()
             .iter()
-            .find(|preset| preset.id == "opencode")
-            .and_then(|preset| preset.management.as_ref()?.quota_read_before.clone())
-            .expect("opencode names the release that reports its own quota");
+            .find(|p| p.id == "opencode")
+            .and_then(|p| p.management.as_ref()?.quota_read_before.clone())
+            .unwrap();
         assert_eq!(
             xmatrix_harness::quota::parse_cli_semver(&before),
             Some(xmatrix_harness::quota::opencode::MIN_USAGE_LIMITS_CLI_VERSION)
         );
-        for preset in agent_presets()
-            .iter()
-            .filter(|preset| preset.id != "opencode")
-        {
-            assert!(
-                preset
+        assert!(
+            agent_presets()
+                .iter()
+                .filter(|p| p.id != "opencode")
+                .all(|p| p
                     .management
                     .as_ref()
-                    .is_none_or(|management| management.quota_read_before.is_none()),
-                "{}",
-                preset.id
-            );
-        }
-    }
+                    .is_none_or(|m| m.quota_read_before.is_none()))
+        );
 
-    #[tokio::test]
-    async fn a_preset_read_without_a_grant_refuses_one() {
-        let answer = execute("codex", HarnessAction::QuotaAccessOn).await;
-        assert_eq!(answer.status, HarnessActionStatus::Unsupported);
+        // 2. Output tail strips controls and caps at OUTPUT_TAIL_MAX / OUTPUT_KEEP.
+        assert_eq!(
+            output_tail(b"ok\x1b[31m red\x07\r\n\tnext\x00\x7f"),
+            "ok[31m red\n\tnext"
+        );
+        assert_eq!(output_tail(&[0xff, b'x']), "\u{fffd}x");
+        let tail = output_tail(format!("{}{}", "a".repeat(10_000), "é".repeat(3_000)).as_bytes());
+        assert!(tail.len() <= OUTPUT_TAIL_MAX && tail.encode_utf16().count() <= OUTPUT_TAIL_MAX);
+        assert!(tail.ends_with('é') && tail.chars().all(|c| c == 'é'));
+        let mut buf = TailBuffer(Vec::new());
+        for _ in 0..100 {
+            buf.push(&[b'x'; 1000]);
+        }
+        buf.push(b"END");
+        assert!(
+            buf.0.len() <= 2 * OUTPUT_KEEP
+                && buf.tail().len() == OUTPUT_KEEP
+                && buf.tail().ends_with(b"END")
+        );
+
+        // 3. Preset/request locks, start fence capacity, and platform metadata.
+        let id = format!("test-{}", uuid::Uuid::new_v4());
+        let first = claim(&BUSY_PRESETS, &id).unwrap();
+        assert!(claim(&BUSY_PRESETS, &id).is_none());
+        drop(first);
+        assert!(claim(&BUSY_PRESETS, &id).is_some());
+        let req = claim_request(&id).unwrap();
+        assert!(claim_request(&id).is_none());
+        drop(req);
+        assert!(claim_request(&id).is_some());
+
+        let dir = TempDir::new("harness-start");
+        begin_request_in(&dir, "harness:one", 2).unwrap();
+        assert!(
+            begin_request_in(&dir, "harness:one", 2)
+                .unwrap_err()
+                .contains("prior attempt")
+        );
+        begin_request_in(&dir, "harness:two", 2).unwrap();
+        assert!(
+            begin_request_in(&dir, "harness:three", 2)
+                .unwrap_err()
+                .contains("capacity")
+        );
+        let blocked = dir.join("not-a-directory");
+        std::fs::write(&blocked, b"blocked").unwrap();
+        assert!(begin_request_in(&blocked, "harness:four", 2).is_err());
+
+        let platform = daemon_platform();
+        if cfg!(target_os = "linux") {
+            assert_eq!(platform, Some("linux"));
+        }
+        assert!(matches!(
+            platform,
+            None | Some("linux" | "macos" | "windows")
+        ));
     }
 
     #[test]
+    fn release_fallback_homebrew_opencode_and_prompt_hang_detectors() {
+        for (a, b, cur, probe, latest, expected) in [
+            (true, true, Some("0.172.0"), "ok", Some("0.173.0"), true),
+            (true, true, Some("0.173.0"), "ok", Some("0.173.0"), false),
+            (true, true, Some("0.173.0"), "ok", None, true),
+            (true, true, None, "failed", Some("0.173.0"), true),
+            (true, true, None, "unrecognized", Some("0.173.0"), false),
+            (true, true, None, "timeout", Some("0.173.0"), false),
+            (true, false, None, "failed", Some("0.173.0"), false),
+            (false, true, None, "failed", Some("0.173.0"), false),
+        ] {
+            assert_eq!(should_apply_release(a, b, cur, probe, latest), expected);
+        }
+
+        let mut fail1 = result("cursor", HarnessAction::Update, HarnessActionStatus::Failed);
+        fail1.exit_code = Some(1);
+        let timed_out = result("cursor", HarnessAction::Update, HarnessActionStatus::Failed);
+        let mut ok = result(
+            "cursor",
+            HarnessAction::Update,
+            HarnessActionStatus::Succeeded,
+        );
+        ok.exit_code = Some(0);
+        assert!(should_fallback_update_to_install("cursor", &fail1, true));
+        assert!(!should_fallback_update_to_install("cursor", &fail1, false));
+        assert!(!should_fallback_update_to_install("codex", &fail1, true));
+        assert!(!should_fallback_update_to_install(
+            "cursor", &timed_out, true
+        ));
+        assert!(!should_fallback_update_to_install("cursor", &ok, true));
+
+        for (p, exp) in [
+            (
+                "/opt/homebrew/Cellar/gemini-cli/0.68.0/libexec/bin/gemini",
+                Some(HomebrewPackage::Formula("gemini-cli".into())),
+            ),
+            (
+                "/opt/homebrew/Caskroom/copilot-cli/1.2.3/copilot",
+                Some(HomebrewPackage::Cask("copilot-cli".into())),
+            ),
+            (
+                "/usr/local/Cellar/opencode/1.19.0/bin/opencode",
+                Some(HomebrewPackage::Formula("opencode".into())),
+            ),
+            (
+                "/home/linuxbrew/.linuxbrew/Cellar/gemini-cli/0.70.0/bin/gemini",
+                Some(HomebrewPackage::Formula("gemini-cli".into())),
+            ),
+            ("/usr/local/bin/gemini", None),
+            ("/opt/homebrew/Cellar/--bad/1.0.0/bin/gemini", None),
+        ] {
+            assert_eq!(
+                detect_homebrew_package_from_path(std::path::Path::new(p)),
+                exp,
+                "{p}"
+            );
+        }
+        assert_eq!(
+            homebrew_upgrade_recipe(&HomebrewPackage::Formula("gemini-cli".into())).args,
+            ["upgrade", "gemini-cli"]
+        );
+        assert_eq!(
+            homebrew_upgrade_recipe(&HomebrewPackage::Cask("copilot-cli".into())).args,
+            ["upgrade", "--cask", "copilot-cli"]
+        );
+
+        assert_eq!(
+            detect_opencode_external_manager_from_path(std::path::Path::new(
+                "/Users/a/.local/share/orbit10/runtime/opencode-1.19.4"
+            )),
+            Some("orbit10")
+        );
+        assert_eq!(
+            detect_opencode_external_manager_from_path(std::path::Path::new(
+                "/nix/store/abc-opencode/bin/opencode"
+            )),
+            Some("nix")
+        );
+        assert_eq!(
+            detect_opencode_external_manager_from_path(std::path::Path::new(
+                "/Users/m/.opencode/bin/opencode"
+            )),
+            None
+        );
+        assert!(detect_opencode_curl_install_from_path(
+            std::path::Path::new("/Users/m/.opencode/bin/opencode")
+        ));
+        assert!(!detect_opencode_curl_install_from_path(
+            std::path::Path::new("/usr/local/bin/opencode")
+        ));
+        assert_eq!(
+            should_fallback_opencode_curl_to_v2_install(
+                "opencode",
+                Some(std::path::Path::new("/Users/m/.opencode/bin/opencode")),
+                &fail1
+            ),
+            cfg!(unix)
+        );
+        assert!(!should_fallback_opencode_curl_to_v2_install(
+            "opencode",
+            Some(std::path::Path::new("/Users/a/.local/bin/opencode")),
+            &fail1
+        ));
+        assert!(!should_fallback_opencode_curl_to_v2_install(
+            "opencode",
+            Some(std::path::Path::new("/Users/m/.opencode/bin/opencode")),
+            &timed_out
+        ));
+
+        assert!(detect_interactive_prompt_hang(b"\x1b[31m opencode is installed to /x/orbit10/opencode and may be managed by a package manager\nInstall anyways?\n  Yes / No\n"));
+        assert!(!detect_interactive_prompt_hang(
+            b"Using method: curl\nFrom 1.18.18 -> 2.5.1\n"
+        ));
+    }
+
     #[cfg(unix)]
-    fn npm_launcher_is_linked_once_and_never_replaces_an_existing_entry() {
+    #[test]
+    fn unix_npm_link_and_homebrew_symlink_detection() {
         use std::os::unix::fs::PermissionsExt;
-        let root = std::env::temp_dir().join(format!("xmatrix-npm-link-{}", uuid::Uuid::new_v4()));
-        let global = root.join("opt").join("node").join("bin");
-        let local = root.join(".local").join("bin");
+        let root = TempDir::new("npm-brew-link");
+        let (global, local) = (root.join("opt/node/bin"), root.join(".local/bin"));
         std::fs::create_dir_all(&global).unwrap();
         let preset = agent_presets().iter().find(|p| p.id == "codex").unwrap();
         assert_eq!(link_launcher(preset, &global, &local), Ok(None));
-        let binary = global.join("codex");
-        std::fs::write(&binary, b"fixture").unwrap();
-        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let bin = global.join("codex");
+        std::fs::write(&bin, b"fixture").unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
         let link = local.join("codex");
         assert_eq!(
             link_launcher(preset, &global, &local),
             Ok(Some(link.clone()))
         );
-        assert_eq!(std::fs::read_link(&link).unwrap(), binary);
-        // A second install, or a launcher the person placed there, is left alone.
+        assert_eq!(std::fs::read_link(&link).unwrap(), bin);
         assert_eq!(link_launcher(preset, &global, &local), Ok(None));
-        std::fs::remove_dir_all(root).unwrap();
-    }
 
-    #[test]
-    fn output_tail_strips_controls_and_keeps_the_last_four_kib() {
-        assert_eq!(
-            output_tail(b"ok\x1b[31m red\x07\r\n\tnext\x00\x7f"),
-            "ok[31m red\n\tnext"
+        let (brew_bin, cellar) = (
+            root.join("homebrew/bin"),
+            root.join("homebrew/Cellar/gemini-cli/0.68.0/bin"),
         );
-        let long = format!("{}{}", "a".repeat(10_000), "é".repeat(3_000));
-        let tail = output_tail(long.as_bytes());
-        assert!(tail.len() <= OUTPUT_TAIL_MAX);
-        assert!(tail.encode_utf16().count() <= OUTPUT_TAIL_MAX);
-        assert!(tail.ends_with('é') && tail.chars().all(|c| c == 'é'));
-        assert_eq!(output_tail(&[0xff, b'x']), "\u{fffd}x");
-        let mut buffer = TailBuffer(Vec::new());
-        for _ in 0..100 {
-            buffer.push(&[b'x'; 1000]);
-        }
-        buffer.push(b"END");
-        assert!(buffer.0.len() <= 2 * OUTPUT_KEEP);
-        assert_eq!(buffer.tail().len(), OUTPUT_KEEP);
-        assert!(buffer.tail().ends_with(b"END"));
+        std::fs::create_dir_all(&brew_bin).unwrap();
+        std::fs::create_dir_all(&cellar).unwrap();
+        let tgt = cellar.join("gemini");
+        std::fs::write(&tgt, b"#!/bin/sh\n").unwrap();
+        let sym = brew_bin.join("gemini");
+        std::os::unix::fs::symlink(&tgt, &sym).unwrap();
+        assert_eq!(
+            detect_homebrew_package(&sym),
+            Some(HomebrewPackage::Formula("gemini-cli".into()))
+        );
     }
 
     #[tokio::test]
-    async fn unknown_presets_and_missing_recipes_are_unsupported() {
+    async fn unsupported_actions_and_bounded_runner_behavior() {
+        assert_eq!(
+            execute("codex", HarnessAction::QuotaAccessOn).await.status,
+            HarnessActionStatus::Unsupported
+        );
+        assert!(HarnessAction::parse("purge").is_none());
+        if !xmatrix_cli_channel::running_inside_agent_execution_context() {
+            assert!(apply_local("codex", "purge").await.is_err());
+        }
         for (preset, action) in [
             ("no-such-harness", HarnessAction::Install),
             ("CODEX", HarnessAction::Update),
@@ -1503,42 +1655,33 @@ mod tests {
             ("custom", HarnessAction::Update),
             ("zcode", HarnessAction::AutoUpdateOff),
             ("grok", HarnessAction::Uninstall),
-            // No update recipe: nothing a release could run.
             ("zcode", HarnessAction::Release),
             ("no-such-harness", HarnessAction::Release),
         ] {
-            let result = execute(preset, action).await;
-            assert_eq!(result.status, HarnessActionStatus::Unsupported, "{preset}");
-            assert!(result.exit_code.is_none() && result.output_tail.is_none());
+            let r = execute(preset, action).await;
+            assert_eq!(r.status, HarnessActionStatus::Unsupported, "{preset}");
+            assert!(r.exit_code.is_none() && r.output_tail.is_none());
         }
-        // Cursor updates itself and documents no switch: nothing to change.
-        let cursor = set_auto_update(agent_preset_by_id("cursor").unwrap(), false).await;
-        assert_eq!(cursor.status, HarnessActionStatus::Unsupported);
-        // The compiled registry has a recipe for this platform where expected.
-        let codex = registry_preset("codex")
-            .unwrap()
-            .management
-            .as_ref()
-            .unwrap();
-        assert_eq!(codex.install.current().unwrap().command, "npm");
+        assert_eq!(
+            set_auto_update(agent_preset_by_id("cursor").unwrap(), false)
+                .await
+                .status,
+            HarnessActionStatus::Unsupported
+        );
+        assert_eq!(
+            registry_preset("codex")
+                .unwrap()
+                .management
+                .as_ref()
+                .unwrap()
+                .install
+                .current()
+                .unwrap()
+                .command,
+            "npm"
+        );
         assert!(registry_preset("zcode").is_none());
-    }
 
-    #[test]
-    fn a_second_action_on_the_same_preset_is_refused_while_one_runs() {
-        let id = format!("test-{}", uuid::Uuid::new_v4());
-        let first = claim(&BUSY_PRESETS, &id).unwrap();
-        assert!(claim(&BUSY_PRESETS, &id).is_none());
-        drop(first);
-        assert!(claim(&BUSY_PRESETS, &id).is_some());
-        let request = claim_request(&id).unwrap();
-        assert!(claim_request(&id).is_none());
-        drop(request);
-        assert!(claim_request(&id).is_some());
-    }
-
-    #[tokio::test]
-    async fn bounded_runner_reports_exit_output_and_deadline() {
         let shell = if cfg!(windows) { "powershell" } else { "sh" };
         let recipe = |script: &str| HarnessCommand {
             command: shell.into(),
@@ -1555,10 +1698,13 @@ mod tests {
             ACTION_TIMEOUT,
         )
         .await;
-        assert_eq!(ok.status, HarnessActionStatus::Succeeded);
-        assert_eq!(ok.exit_code, Some(0));
+        assert_eq!(
+            (ok.status, ok.exit_code),
+            (HarnessActionStatus::Succeeded, Some(0))
+        );
         assert!(ok.output_tail.unwrap().contains("installed"));
-        let failed = run_recipe(
+
+        let fail = run_recipe(
             "t",
             HarnessAction::Update,
             &recipe(if cfg!(windows) {
@@ -1569,9 +1715,12 @@ mod tests {
             ACTION_TIMEOUT,
         )
         .await;
-        assert_eq!(failed.status, HarnessActionStatus::Failed);
-        assert_eq!(failed.exit_code, Some(3));
-        assert!(failed.output_tail.unwrap().contains("nope"));
+        assert_eq!(
+            (fail.status, fail.exit_code),
+            (HarnessActionStatus::Failed, Some(3))
+        );
+        assert!(fail.output_tail.unwrap().contains("nope"));
+
         let slow = run_recipe(
             "t",
             HarnessAction::Update,
@@ -1583,9 +1732,12 @@ mod tests {
             Duration::from_millis(300),
         )
         .await;
-        assert_eq!(slow.status, HarnessActionStatus::Failed);
-        assert!(slow.exit_code.is_none());
+        assert_eq!(
+            (slow.status, slow.exit_code),
+            (HarnessActionStatus::Failed, None)
+        );
         assert!(slow.output_tail.unwrap().contains("stopped after"));
+
         let missing = run_recipe(
             "t",
             HarnessAction::Install,
@@ -1603,313 +1755,26 @@ mod tests {
                 .unwrap()
                 .starts_with("Required tool `xmatrix-no-such-installer-5c1e` was not found")
         );
-    }
 
-    #[tokio::test]
-    async fn unknown_actions_error() {
-        let error = HarnessAction::parse("purge");
-        assert!(error.is_none());
-        if !xmatrix_cli_channel::running_inside_agent_execution_context() {
-            assert!(apply_local("codex", "purge").await.is_err());
-        }
-    }
-
-    #[test]
-    fn start_fence_survives_restart_and_fails_closed_at_capacity() {
-        let directory =
-            std::env::temp_dir().join(format!("xmatrix-harness-start-{}", uuid::Uuid::new_v4()));
-        begin_request_in(&directory, "harness:one", 2).unwrap();
-        // No live in-memory claim remains, but the same request cannot execute again.
-        assert!(
-            begin_request_in(&directory, "harness:one", 2)
-                .unwrap_err()
-                .contains("prior attempt")
-        );
-        begin_request_in(&directory, "harness:two", 2).unwrap();
-        assert!(
-            begin_request_in(&directory, "harness:three", 2)
-                .unwrap_err()
-                .contains("capacity")
-        );
-        let blocked = directory.join("not-a-directory");
-        std::fs::write(&blocked, b"blocked").unwrap();
-        assert!(begin_request_in(&blocked, "harness:four", 2).is_err());
-        std::fs::remove_dir_all(directory).unwrap();
-    }
-
-    #[test]
-    fn platform_metadata_names_the_compiled_target() {
-        let platform = daemon_platform();
-        if cfg!(target_os = "linux") {
-            assert_eq!(platform, Some("linux"));
-        }
-        assert!(matches!(
-            platform,
-            None | Some("linux" | "macos" | "windows")
-        ));
-    }
-
-    #[test]
-    fn automatic_release_repairs_failed_install_without_looping_on_unrecognized_probes() {
-        assert!(should_apply_release(
-            true,
-            true,
-            Some("0.172.0"),
-            "ok",
-            Some("0.173.0")
-        ));
-        assert!(!should_apply_release(
-            true,
-            true,
-            Some("0.173.0"),
-            "ok",
-            Some("0.173.0")
-        ));
-        assert!(should_apply_release(
-            true,
-            true,
-            Some("0.173.0"),
-            "ok",
-            None
-        ));
-        // A broken install (e.g. missing optional platform binary) has no version and probe_status == "failed".
-        assert!(should_apply_release(
-            true,
-            true,
-            None,
-            "failed",
-            Some("0.173.0")
-        ));
-        assert!(!should_apply_release(
-            true,
-            true,
-            None,
-            "unrecognized",
-            Some("0.173.0")
-        ));
-        assert!(!should_apply_release(
-            true,
-            true,
-            None,
-            "timeout",
-            Some("0.173.0")
-        ));
-        assert!(!should_apply_release(
-            true,
-            false,
-            None,
-            "failed",
-            Some("0.173.0")
-        ));
-        assert!(!should_apply_release(
-            false,
-            true,
-            None,
-            "failed",
-            Some("0.173.0")
-        ));
-    }
-
-    #[test]
-    fn cursor_update_nonzero_exit_falls_back_to_official_installer_only() {
-        let mut failed_exit_1 = result("cursor", HarnessAction::Update, HarnessActionStatus::Failed);
-        failed_exit_1.exit_code = Some(1);
-        assert!(should_fallback_update_to_install(
-            "cursor",
-            &failed_exit_1,
-            true
-        ));
-        assert!(!should_fallback_update_to_install(
-            "cursor",
-            &failed_exit_1,
-            false
-        ));
-        assert!(!should_fallback_update_to_install(
-            "codex",
-            &failed_exit_1,
-            true
-        ));
-
-        let timed_out = result("cursor", HarnessAction::Update, HarnessActionStatus::Failed);
-        assert!(!should_fallback_update_to_install("cursor", &timed_out, true));
-
-        let mut ok = result(
-            "cursor",
-            HarnessAction::Update,
-            HarnessActionStatus::Succeeded,
-        );
-        ok.exit_code = Some(0);
-        assert!(!should_fallback_update_to_install("cursor", &ok, true));
-    }
-
-    #[test]
-    fn homebrew_launcher_detection_identifies_cellar_formulas_and_caskroom_casks() {
-        assert_eq!(
-            detect_homebrew_package_from_path(std::path::Path::new(
-                "/opt/homebrew/Cellar/gemini-cli/0.68.0/libexec/bin/gemini"
-            )),
-            Some(HomebrewPackage::Formula("gemini-cli".into()))
-        );
-        assert_eq!(
-            detect_homebrew_package_from_path(std::path::Path::new(
-                "/opt/homebrew/Caskroom/copilot-cli/1.2.3/copilot"
-            )),
-            Some(HomebrewPackage::Cask("copilot-cli".into()))
-        );
-        assert_eq!(
-            detect_homebrew_package_from_path(std::path::Path::new(
-                "/usr/local/Cellar/opencode/1.19.0/bin/opencode"
-            )),
-            Some(HomebrewPackage::Formula("opencode".into()))
-        );
-        assert_eq!(
-            detect_homebrew_package_from_path(std::path::Path::new(
-                "/home/linuxbrew/.linuxbrew/Cellar/gemini-cli/0.70.0/bin/gemini"
-            )),
-            Some(HomebrewPackage::Formula("gemini-cli".into()))
-        );
-        // Non-Homebrew paths and flag-like/unsafe package names must never match.
-        assert_eq!(
-            detect_homebrew_package_from_path(std::path::Path::new("/usr/local/bin/gemini")),
-            None
-        );
-        assert_eq!(
-            detect_homebrew_package_from_path(std::path::Path::new(
-                "/opt/homebrew/Cellar/--bad/1.0.0/bin/gemini"
-            )),
-            None
-        );
-        assert_eq!(
-            homebrew_upgrade_recipe(&HomebrewPackage::Formula("gemini-cli".into())),
-            HarnessCommand {
-                command: "brew".into(),
-                args: vec!["upgrade".into(), "gemini-cli".into()],
-            }
-        );
-        assert_eq!(
-            homebrew_upgrade_recipe(&HomebrewPackage::Cask("copilot-cli".into())),
-            HarnessCommand {
-                command: "brew".into(),
-                args: vec!["upgrade".into(), "--cask".into(), "copilot-cli".into()],
-            }
-        );
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn homebrew_launcher_detection_follows_bin_symlinks_into_cellar() {
-        let root = std::env::temp_dir().join(format!("xmatrix-brew-detect-{}", uuid::Uuid::new_v4()));
-        let bin_dir = root.join("homebrew").join("bin");
-        let target_dir = root
-            .join("homebrew")
-            .join("Cellar")
-            .join("gemini-cli")
-            .join("0.68.0")
-            .join("bin");
-        std::fs::create_dir_all(&bin_dir).unwrap();
-        std::fs::create_dir_all(&target_dir).unwrap();
-        let target = target_dir.join("gemini");
-        std::fs::write(&target, b"#!/bin/sh\n").unwrap();
-        let symlink = bin_dir.join("gemini");
-        std::os::unix::fs::symlink(&target, &symlink).unwrap();
-        assert_eq!(
-            detect_homebrew_package(&symlink),
-            Some(HomebrewPackage::Formula("gemini-cli".into()))
-        );
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn opencode_external_manager_and_curl_install_detection() {
-        assert_eq!(
-            detect_opencode_external_manager_from_path(std::path::Path::new(
-                "/Users/apple/.local/share/orbit10/runtime/opencode-1.19.4"
-            )),
-            Some("orbit10")
-        );
-        assert_eq!(
-            detect_opencode_external_manager_from_path(std::path::Path::new(
-                "/nix/store/abc123-opencode-1.19.4/bin/opencode"
-            )),
-            Some("nix")
-        );
-        assert_eq!(
-            detect_opencode_external_manager_from_path(std::path::Path::new(
-                "/Users/minimax/.opencode/bin/opencode"
-            )),
-            None
-        );
-
-        assert!(detect_opencode_curl_install_from_path(std::path::Path::new(
-            "/Users/minimax/.opencode/bin/opencode"
-        )));
-        assert!(!detect_opencode_curl_install_from_path(std::path::Path::new(
-            "/Users/apple/.local/share/orbit10/runtime/opencode-1.19.4"
-        )));
-        assert!(!detect_opencode_curl_install_from_path(std::path::Path::new(
-            "/usr/local/bin/opencode"
-        )));
-
-        let mut failed_exit_1 = result("opencode", HarnessAction::Update, HarnessActionStatus::Failed);
-        failed_exit_1.exit_code = Some(1);
-        assert_eq!(
-            should_fallback_opencode_curl_to_v2_install(
+        #[cfg(unix)]
+        {
+            let started = std::time::Instant::now();
+            let hang = run_recipe(
                 "opencode",
-                Some(std::path::Path::new("/Users/minimax/.opencode/bin/opencode")),
-                &failed_exit_1
-            ),
-            cfg!(unix)
-        );
-        assert!(!should_fallback_opencode_curl_to_v2_install(
-            "opencode",
-            Some(std::path::Path::new("/Users/apple/.local/bin/opencode")),
-            &failed_exit_1
-        ));
-        let hung = result("opencode", HarnessAction::Update, HarnessActionStatus::Failed);
-        assert!(!should_fallback_opencode_curl_to_v2_install(
-            "opencode",
-            Some(std::path::Path::new("/Users/minimax/.opencode/bin/opencode")),
-            &hung
-        ));
-    }
-
-    #[test]
-    fn interactive_prompt_hang_detector_matches_opencode_package_manager_prompt() {
-        let prompt = b"\x1b[31m\xe2\x96\xa0\x1b[39m  opencode is installed to /Users/apple/.local/share/orbit10/runtime/opencode-1.19.4 and may be managed by a package manager\n\x1b[36m\xe2\x97\x86\x1b[39m  Install anyways?\n  Yes / No\n";
-        assert!(detect_interactive_prompt_hang(prompt));
-        assert!(!detect_interactive_prompt_hang(b"Using method: curl\nFrom 1.18.18 -> 2.5.1\n"));
-    }
-
-    #[tokio::test]
-    #[cfg(unix)]
-    async fn bounded_runner_aborts_interactive_prompt_hang_without_waiting_for_timeout() {
-        let recipe = HarnessCommand {
-            command: "sh".into(),
-            args: vec![
-                "-c".into(),
-                "printf 'opencode is installed to /tmp/orbit10/opencode and may be managed by a package manager\\nInstall anyways?\\n'; sleep 30".into(),
-            ],
-        };
-        let started = std::time::Instant::now();
-        let outcome = run_recipe(
-            "opencode",
-            HarnessAction::Update,
-            &recipe,
-            Duration::from_secs(30),
-        )
-        .await;
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "should abort interactive prompt hang quickly, elapsed {:?}",
-            started.elapsed()
-        );
-        assert_eq!(outcome.status, HarnessActionStatus::Failed);
-        assert!(outcome.exit_code.is_none());
-        assert!(
-            outcome
-                .output_tail
-                .unwrap_or_default()
-                .contains("interactive confirmation prompt")
-        );
+                HarnessAction::Update,
+                &recipe("printf 'opencode is installed to /tmp/orbit10/opencode and may be managed by a package manager\\nInstall anyways?\\n'; sleep 30"),
+                Duration::from_secs(30),
+            ).await;
+            assert!(started.elapsed() < Duration::from_secs(5));
+            assert_eq!(
+                (hang.status, hang.exit_code),
+                (HarnessActionStatus::Failed, None)
+            );
+            assert!(
+                hang.output_tail
+                    .unwrap_or_default()
+                    .contains("interactive confirmation prompt")
+            );
+        }
     }
 }

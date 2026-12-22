@@ -3447,78 +3447,69 @@ fn disk_space_for_path<'a>(
 #[cfg(test)]
 mod machine_resource_tests {
     #[test]
-    fn a_new_hub_connection_forgets_the_load_reported_to_the_last_one() {
-        let mut reporter = super::DaemonRunProgressReporter::default();
-        reporter.observe_connection(Some(3));
-        reporter.resources = Some(vec![8, 4]);
-        reporter.resources_at = Some(std::time::Instant::now());
-        // The same connection, or none while reconnecting, keeps what it was told.
-        reporter.observe_connection(Some(3));
-        reporter.observe_connection(None);
-        assert_eq!(reporter.resources, Some(vec![8, 4]));
-        reporter.observe_connection(Some(4));
-        assert_eq!(reporter.resources, None);
-        assert_eq!(reporter.resources_at, None);
-        assert_eq!(reporter.connection_epoch, Some(4));
-    }
-
-    #[test]
-    fn an_unchanged_machine_reports_its_load_once_per_connection() {
+    fn resource_reporter_connection_spacing_history_signature_sampling_and_mounts() {
         let start = std::time::Instant::now();
-        let mut reporter = super::DaemonRunProgressReporter::default();
-        assert!(reporter.resource_report_due(&[8, 4], start));
-        reporter.resources = Some(vec![8, 4]);
-        reporter.resources_reported_at = Some(start);
-        // Unchanged load is never news again, however long it holds.
-        assert!(!reporter.resource_report_due(&[8, 4], start + std::time::Duration::from_secs(86_400)));
-        // A material change waits out the spacing, then goes.
-        let spacing = super::DAEMON_RESOURCE_CHANGE_SPACING;
-        assert!(!reporter.resource_report_due(&[8, 5], start + spacing - std::time::Duration::from_secs(1)));
-        assert!(reporter.resource_report_due(&[8, 5], start + spacing));
-    }
+        let mut r = super::DaemonRunProgressReporter::default();
 
-    #[test]
-    fn gaining_initial_network_sample_reports_without_waiting_change_spacing() {
-        let start = std::time::Instant::now();
-        let mut reporter = super::DaemonRunProgressReporter::default();
-        let without_network = vec![8, 4, 10, 10, 40, 2, 1, 0];
-        let with_network = vec![8, 4, 10, 10, 40, 2, 1, 1];
-        reporter.resources = Some(without_network);
-        reporter.resources_reported_at = Some(start);
-        assert!(reporter.resource_report_due(&with_network, start + std::time::Duration::from_secs(1)));
-        reporter.resources = Some(with_network.clone());
-        reporter.resources_reported_at = Some(start + std::time::Duration::from_secs(1));
-        assert!(!reporter.resource_report_due(&with_network, start + std::time::Duration::from_secs(30)));
-    }
+        // Connection epoch reset vs preservation.
+        r.observe_connection(Some(3));
+        r.resources = Some(vec![8, 4]);
+        r.resources_at = Some(start);
+        r.observe_connection(Some(3));
+        r.observe_connection(None);
+        assert_eq!(r.resources, Some(vec![8, 4]));
+        r.observe_connection(Some(4));
+        assert_eq!(
+            (r.resources.as_ref(), r.resources_at, r.connection_epoch),
+            (None, None, Some(4))
+        );
 
-    #[test]
-    fn load_history_keeps_one_sample_per_minute_within_its_bound() {
-        let start = std::time::Instant::now();
-        let mut reporter = super::DaemonRunProgressReporter::default();
-        let at = |minute: u32, second: u32| {
-            serde_json::json!({ "observedAt": format!("2026-11-06T08:{minute:02}:{second:02}Z"),
-                "cpuUsagePercent": second })
-        };
-        reporter.keep_history(at(0, 5), start);
-        reporter.keep_history(at(0, 45), start + std::time::Duration::from_secs(40));
-        reporter.keep_history(at(1, 5), start + std::time::Duration::from_secs(60));
-        assert_eq!(reporter.history, vec![at(0, 45), at(1, 5)]);
-        // The flush clock runs from the oldest unsent sample.
-        assert_eq!(reporter.history_since, Some(start));
-        for minute in 2..(super::DAEMON_RESOURCE_HISTORY_MAX as u32 + 10) {
-            reporter.keep_history(at(minute % 60, minute / 60), start);
+        // Unchanged load never re-reports; material change respects spacing; initial network sample bypasses spacing.
+        assert!(r.resource_report_due(&[8, 4], start));
+        r.resources = Some(vec![8, 4]);
+        r.resources_reported_at = Some(start);
+        assert!(!r.resource_report_due(&[8, 4], start + std::time::Duration::from_secs(86_400)));
+        let sp = super::DAEMON_RESOURCE_CHANGE_SPACING;
+        assert!(!r.resource_report_due(&[8, 5], start + sp - std::time::Duration::from_secs(1)));
+        assert!(r.resource_report_due(&[8, 5], start + sp));
+        let (no_net, with_net) = (
+            vec![8, 4, 10, 10, 40, 2, 1, 0],
+            vec![8, 4, 10, 10, 40, 2, 1, 1],
+        );
+        r.resources = Some(no_net);
+        r.resources_reported_at = Some(start);
+        assert!(r.resource_report_due(&with_net, start + std::time::Duration::from_secs(1)));
+        r.resources = Some(with_net.clone());
+        r.resources_reported_at = Some(start + std::time::Duration::from_secs(1));
+        assert!(!r.resource_report_due(&with_net, start + std::time::Duration::from_secs(30)));
+
+        // History keeps one sample/minute bounded at DAEMON_RESOURCE_HISTORY_MAX.
+        let at = |m: u32, s: u32| serde_json::json!({ "observedAt": format!("2026-11-06T08:{m:02}:{s:02}Z"), "cpuUsagePercent": s });
+        r.keep_history(at(0, 5), start);
+        r.keep_history(at(0, 45), start + std::time::Duration::from_secs(40));
+        r.keep_history(at(1, 5), start + std::time::Duration::from_secs(60));
+        assert_eq!(
+            (&r.history, r.history_since),
+            (&vec![at(0, 45), at(1, 5)], Some(start))
+        );
+        for m in 2..(super::DAEMON_RESOURCE_HISTORY_MAX as u32 + 10) {
+            r.keep_history(at(m % 60, m / 60), start);
         }
-        assert_eq!(reporter.history.len(), super::DAEMON_RESOURCE_HISTORY_MAX);
-        // The chart breaks a line after three missing minutes; a flush lags at most this.
-        assert_eq!(super::DAEMON_RESOURCE_HISTORY_FLUSH, std::time::Duration::from_secs(5 * 60));
-    }
+        assert_eq!(
+            (r.history.len(), super::DAEMON_RESOURCE_HISTORY_FLUSH),
+            (
+                super::DAEMON_RESOURCE_HISTORY_MAX,
+                std::time::Duration::from_secs(300)
+            )
+        );
 
-    #[test]
-    fn resource_signature_ignores_noise_and_reports_material_change() {
-        let sample = |cpu: f64, available: u64, load: f64| {
-            serde_json::json!({ "observedAt": "2026-09-27T20:00:00Z", "cpuLogicalCount": 8,
-                "cpuUsagePercent": cpu, "memoryTotalBytes": 1000, "memoryAvailableBytes": available,
-                "diskTotalBytes": 100, "diskAvailableBytes": 40, "loadAverage": [load, 1.0, 1.0] })
+        // Signature noise filtering, numeric sampling, and deepest-mount disk clamping.
+        let sample = |cpu: f64, avail: u64, load: f64| {
+            serde_json::json!({
+                "observedAt": "2026-09-27T20:00:00Z", "cpuLogicalCount": 8, "cpuUsagePercent": cpu,
+                "memoryTotalBytes": 1000, "memoryAvailableBytes": avail, "diskTotalBytes": 100, "diskAvailableBytes": 40,
+                "loadAverage": [load, 1.0, 1.0]
+            })
         };
         let base = super::machine_resource_signature(&sample(41.0, 500, 2.1));
         assert_eq!(
@@ -3537,18 +3528,15 @@ mod machine_resource_tests {
             base,
             super::machine_resource_signature(&sample(41.0, 500, 6.0))
         );
-    }
 
-    #[test]
-    fn resource_sample_contains_only_numeric_measurements_and_capture_time() {
-        let mut system = sysinfo::System::new();
-        let mut previous = None;
-        let now = std::time::Instant::now();
-        let value = super::sample_machine_resources_at(&mut system, &mut previous, now)
-            .expect("first observation");
-        let fields = value.as_object().expect("object");
-        assert!(fields.get("observedAt").and_then(|v| v.as_str()).is_some());
-        for (key, value) in fields {
+        let (mut sys, mut prev) = (sysinfo::System::new(), None);
+        let val = super::sample_machine_resources_at(&mut sys, &mut prev, start).unwrap();
+        let obj = val.as_object().unwrap();
+        assert!(
+            obj.get("observedAt").and_then(|v| v.as_str()).is_some()
+                && obj.get("cpuUsagePercent").is_none()
+        );
+        for (k, v) in obj {
             assert!(
                 [
                     "observedAt",
@@ -3562,37 +3550,30 @@ mod machine_resource_tests {
                     "diskTotalBytes",
                     "diskAvailableBytes"
                 ]
-                .contains(&key.as_str())
+                .contains(&k.as_str())
             );
-            if key == "loadAverage" {
-                let load = value.as_array().expect("load average triple");
-                assert_eq!(load.len(), 3);
-                assert!(load.iter().all(serde_json::Value::is_number));
-            } else if key != "observedAt" {
-                assert!(value.is_number());
+            if k == "loadAverage" {
+                assert!(
+                    v.as_array().unwrap().len() == 3
+                        && v.as_array()
+                            .unwrap()
+                            .iter()
+                            .all(serde_json::Value::is_number)
+                );
+            } else if k != "observedAt" {
+                assert!(v.is_number());
             }
         }
-        assert!(
-            fields.get("cpuUsagePercent").is_none(),
-            "first CPU sample must not fabricate usage"
-        );
-        assert!(
-            super::sample_machine_resources_at(&mut system, &mut previous, now).is_none(),
-            "too-close samples must not report usage"
-        );
+        assert!(super::sample_machine_resources_at(&mut sys, &mut prev, start).is_none());
         assert!(
             super::sample_machine_resources_at(
-                &mut system,
-                &mut previous,
-                now + sysinfo::MINIMUM_CPU_UPDATE_INTERVAL
+                &mut sys,
+                &mut prev,
+                start + sysinfo::MINIMUM_CPU_UPDATE_INTERVAL
             )
-            .is_some(),
-            "samples at the interval boundary are allowed"
+            .is_some()
         );
-    }
 
-    #[test]
-    fn disk_space_uses_the_deepest_mount_containing_the_path() {
         use std::path::Path;
         let mounts = [
             (Path::new("/"), 100, 40),
@@ -3602,8 +3583,7 @@ mod machine_resource_tests {
         ];
         assert_eq!(
             super::disk_space_for_path(Path::new("/home/user"), mounts.into_iter()),
-            Some((50, 50)),
-            "available space is clamped to the total"
+            Some((50, 50))
         );
         assert_eq!(
             super::disk_space_for_path(Path::new("/opt"), mounts.into_iter()),
@@ -3621,223 +3601,159 @@ mod handoff_export_tests {
     use super::*;
     use xmatrix_test_support::{TempDir, git};
 
-    fn git(cwd: &Path, args: &[&str]) -> String {
-        git::output(cwd, args)
-    }
-
-    fn handoff_context_req() -> MachineHandoffContextRequest {
-        MachineHandoffContextRequest { max_chars: 60_000 }
-    }
-
-    /// A stopped Run's checkout with uncommitted work, cloned from a bare remote.
-    fn stopped_checkout() -> (TempDir, PathBuf, PathBuf) {
+    async fn seed_retained_slot(
+        repo: &str,
+        req: &repo_pool::LeaseRequest,
+        dirty: (&str, &str),
+    ) -> (
+        TempDir,
+        PathBuf,
+        PathBuf,
+        repo_pool::CanonicalRepoIdentity,
+        repo_pool::RepoKeyId,
+        repo_pool::RepoPoolLayout,
+        repo_pool::LeaseResult,
+    ) {
         let root = TempDir::new("handoff-export");
-        let (remote, checkout) = (root.join("remote.git"), root.join("checkout"));
-        git::seed_remote(&remote, &checkout);
-        std::fs::write(checkout.join("wip.txt"), "half done\n").unwrap();
-        (root, remote, checkout)
-    }
-
-    struct RetainedSlotFixture {
-        _root: TempDir,
-        base: PathBuf,
-        pools: PathBuf,
-        identity: repo_pool::CanonicalRepoIdentity,
-        key: repo_pool::RepoKeyId,
-        layout: repo_pool::RepoPoolLayout,
-        lease: repo_pool::LeaseResult,
-    }
-
-    async fn seed_retained_pool_slot(
-        repository: &str,
-        request: &repo_pool::LeaseRequest,
-        dirty_file: (&str, &str),
-    ) -> RetainedSlotFixture {
-        let (root, remote, base) = stopped_checkout();
-        let pools = base.parent().unwrap().join("pools");
+        let (remote, base, pools) = (
+            root.join("remote.git"),
+            root.join("checkout"),
+            root.join("pools"),
+        );
+        git::seed_remote(&remote, &base);
+        std::fs::write(base.join("wip.txt"), "half done\n").unwrap();
         std::fs::create_dir_all(&pools).unwrap();
-        git(&base, &["remote", "set-url", "origin", repository]);
-        git(
+        git::output(&base, &["remote", "set-url", "origin", repo]);
+        git::output(
             &base,
             &[
                 "config",
                 &format!("url.{}.insteadOf", remote.display()),
-                repository,
+                repo,
             ],
         );
-        let identity = repo_pool::canonical_repo_identity(repository).unwrap();
+        let identity = repo_pool::canonical_repo_identity(repo).unwrap();
         let key = repo_pool::repo_key_id(&identity);
         let layout = repo_pool::RepoPoolLayout::create(&pools, key.clone()).unwrap();
-        let lease = repo_pool::lease_available_or_create_at(&layout, &base, repository, request)
+        let lease = repo_pool::lease_available_or_create_at(&layout, &base, repo, req)
             .await
             .unwrap();
-        std::fs::write(lease.worktree_path.join(dirty_file.0), dirty_file.1).unwrap();
-        assert!(
-            repo_pool::retain_exited_at(&layout, request)
-                .await
-                .unwrap()
-        );
-        RetainedSlotFixture {
-            _root: root,
-            base,
-            pools,
-            identity,
-            key,
-            layout,
-            lease,
-        }
+        std::fs::write(lease.worktree_path.join(dirty.0), dirty.1).unwrap();
+        assert!(repo_pool::retain_exited_at(&layout, req).await.unwrap());
+        (root, base, pools, identity, key, layout, lease)
     }
 
     #[tokio::test]
-    async fn sleeping_checkout_packages_p2p_after_its_child_registry_row_is_gone() {
-        let request = repo_pool::LeaseRequest {
-            session_key: "session-1".into(),
-            instance_id: "instance-1".into(),
-            run_id: "run-1".into(),
-            execution_key: "exec-1".into(),
+    async fn retained_pool_handoff_packaging_checkout_gate_and_broker_timeout() {
+        let repo = "https://github.com/acme/retained-handoff-p2p";
+        let req = repo_pool::LeaseRequest {
+            session_key: "s1".into(),
+            instance_id: "i1".into(),
+            run_id: "r1".into(),
+            execution_key: "e1".into(),
         };
-        let fixture = seed_retained_pool_slot(
-            "https://github.com/acme/app",
-            &request,
-            ("draft.txt", "sleeping work\n"),
-        )
-        .await;
+        let (_root, base, pools, id, key, layout, lease) =
+            seed_retained_slot(repo, &req, ("wip.txt", "unsaved\n")).await;
+
         let registry: DaemonRunRegistry = Arc::new(tokio::sync::Mutex::new(HashMap::new()));
         assert!(
-            handoff_export_source(&registry, Some("run-1"), Some("exec-1"))
+            handoff_export_source(&registry, Some("r1"), Some("e1"))
                 .await
                 .is_none()
         );
-        let source = retained_handoff_export_source_at(
-            &fixture.pools,
+        let src = retained_handoff_export_source_at(
+            &pools,
             RetainedRunAuthority {
-                run_id: Some("run-1"),
-                execution_key: Some("exec-1"),
-                instance_id: Some("instance-1"),
-                resume_session_key: Some("session-1"),
-                repo_identity: Some(fixture.identity.as_str()),
-                repo_key_id: Some(fixture.key.as_str()),
-                slot_id: Some(fixture.lease.slot_id.as_str()),
+                run_id: Some("r1"),
+                execution_key: Some("e1"),
+                instance_id: Some("i1"),
+                resume_session_key: Some("s1"),
+                repo_identity: Some(id.as_str()),
+                repo_key_id: Some(key.as_str()),
+                slot_id: Some(lease.slot_id.as_str()),
             },
         )
         .await
         .unwrap();
-        assert_eq!(source.cwd, fixture.lease.worktree_path);
-        assert_eq!(source.repository.as_deref(), Some("acme/app"));
-    }
+        assert_eq!(
+            (&src.cwd, src.repository.as_deref()),
+            (&lease.worktree_path, Some("acme/retained-handoff-p2p"))
+        );
+        drop(src);
 
-    #[tokio::test]
-    async fn handoff_packaging_of_retained_pool_slot_does_not_self_deadlock() {
-        let repository = "https://github.com/acme/retained-handoff-p2p";
-        let lease_req = repo_pool::LeaseRequest {
-            session_key: "session-deadlock-1".into(),
-            instance_id: "instance-deadlock-1".into(),
-            run_id: "run-deadlock-1".into(),
-            execution_key: "exec-deadlock-1".into(),
-        };
-        let fixture =
-            seed_retained_pool_slot(repository, &lease_req, ("wip.txt", "unsaved work\n")).await;
-
-        let stop_request = DaemonStopRequest {
-            request_id: "req-deadlock-1".into(),
-            run_id: Some(lease_req.run_id.clone()),
-            execution_key: Some(lease_req.execution_key.clone()),
-            agent_id: Some("agent-1".into()),
-            instance_id: Some(lease_req.instance_id.clone()),
-            resume_session_key: Some(lease_req.session_key.clone()),
-            repo_identity: Some(fixture.identity.as_str().to_string()),
-            repo_key_id: Some(fixture.key.as_str().to_string()),
-            slot_id: Some(fixture.lease.slot_id.as_str().to_string()),
+        let stop = DaemonStopRequest {
+            request_id: "req-1".into(),
+            run_id: Some("r1".into()),
+            execution_key: Some("e1".into()),
+            agent_id: Some("a1".into()),
+            instance_id: Some("i1".into()),
+            resume_session_key: Some("s1".into()),
+            repo_identity: Some(id.as_str().into()),
+            repo_key_id: Some(key.as_str().into()),
+            slot_id: Some(lease.slot_id.as_str().into()),
             pid: None,
-            reason: Some("Handoff requested".into()),
+            reason: Some("Handoff".into()),
             worktree_disposition: Some(MachineWorktreeDisposition::Retain),
-            handoff_context: Some(handoff_context_req()),
+            handoff_context: Some(MachineHandoffContextRequest { max_chars: 60_000 }),
             relay_lease: None,
         };
-        let handoff_p2p = runtime_handoff_p2p::HandoffTransferServer::new();
-        let offer = tokio::time::timeout(
-            Duration::from_secs(10),
-            handoff_package_for_stop_at(
-                Some(&fixture.pools),
-                &stop_request,
-                None,
-                None,
-                &handoff_p2p,
-                "machine-test",
-            ),
-        )
-        .await
-        .expect("retained handoff packaging must not self-deadlock on its own pool guard");
+        let p2p = runtime_handoff_p2p::HandoffTransferServer::new();
         assert!(
-            offer.is_some(),
-            "dirty retained checkout should produce a P2P handoff package"
+            tokio::time::timeout(
+                Duration::from_secs(10),
+                handoff_package_for_stop_at(Some(&pools), &stop, None, None, &p2p, "m-test")
+            )
+            .await
+            .unwrap()
+            .is_some()
         );
-        // Pool lock must be completely free afterwards for a subsequent checkout.
         let next = tokio::time::timeout(
             Duration::from_secs(10),
             repo_pool::checkout_for_session_at(
-                &fixture.layout,
-                &fixture.base,
-                repository,
+                &layout,
+                &base,
+                repo,
                 &repo_pool::LeaseRequest {
-                    session_key: "session-other".into(),
-                    instance_id: "instance-other".into(),
-                    run_id: "run-other".into(),
-                    execution_key: "exec-other".into(),
+                    session_key: "s2".into(),
+                    instance_id: "i2".into(),
+                    run_id: "r2".into(),
+                    execution_key: "e2".into(),
                 },
             ),
         )
         .await
-        .expect("subsequent checkout on the same pool must not block after handoff")
-        .expect("subsequent checkout should succeed");
-        assert_ne!(next.worktree_path, fixture.lease.worktree_path);
-    }
+        .unwrap()
+        .unwrap();
+        assert_ne!(next.worktree_path, lease.worktree_path);
 
-    #[tokio::test]
-    async fn session_repo_checkout_gate_serializes_same_pair_without_blocking_other_repos() {
-        let same_a = session_repo_checkout_gate("sess-1", "github.com/acme/repo-a");
-        let same_a_2 = session_repo_checkout_gate("sess-1", "github.com/acme/repo-a");
-        let other_repo = session_repo_checkout_gate("sess-1", "github.com/acme/repo-b");
-        let other_session = session_repo_checkout_gate("sess-2", "github.com/acme/repo-a");
+        // Session repo checkout gate serializes same pair only.
+        let (a1, a2, b1, a_other) = (
+            session_repo_checkout_gate("sess-1", "github.com/acme/repo-a"),
+            session_repo_checkout_gate("sess-1", "github.com/acme/repo-a"),
+            session_repo_checkout_gate("sess-1", "github.com/acme/repo-b"),
+            session_repo_checkout_gate("sess-2", "github.com/acme/repo-a"),
+        );
+        let _held = a1.lock().await;
+        assert!(a2.try_lock().is_err() && b1.try_lock().is_ok() && a_other.try_lock().is_ok());
 
-        let _held = same_a.lock().await;
-        assert!(
-            same_a_2.try_lock().is_err(),
-            "same (session, repo) pair must serialize"
-        );
-        assert!(
-            other_repo.try_lock().is_ok(),
-            "different repo for same session must not be blocked"
-        );
-        assert!(
-            other_session.try_lock().is_ok(),
-            "different session for same repo must not be blocked"
-        );
-    }
-
-    #[tokio::test]
-    async fn local_daemon_request_times_out_cleanly_when_broker_hangs() {
+        // Hung local broker times out cleanly.
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let accept_task = tokio::spawn(async move {
+        let t = tokio::spawn(async move {
             let (_stream, _) = listener.accept().await.unwrap();
             tokio::time::sleep(Duration::from_secs(10)).await;
         });
         let err = request_local_daemon_request_json_with_timeout::<serde_json::Value>(
             &format!("http://{addr}"),
-            "cap-test",
+            "cap",
             "POST",
             "/request/repo-checkout",
             Some(serde_json::json!({ "repository": "acme/demo" })),
             Duration::from_millis(150),
         )
         .await
-        .expect_err("hung local broker must time out instead of blocking forever");
-        accept_task.abort();
-        let msg = err.to_string();
-        assert!(
-            msg.contains("timed out"),
-            "timeout error should explain the timeout: {msg}"
-        );
+        .unwrap_err();
+        t.abort();
+        assert!(err.to_string().contains("timed out"));
     }
 }

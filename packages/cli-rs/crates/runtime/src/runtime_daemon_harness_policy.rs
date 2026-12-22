@@ -468,19 +468,12 @@ pub(crate) fn spawn_overrides_with_policy(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "xmatrix-harness-policy-{name}-{}",
-            uuid::Uuid::new_v4()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
+    use xmatrix_test_support::TempDir;
 
     #[test]
-    fn policy_persists_atomically_and_keeps_other_presets() {
-        let dir = temp_dir("persist");
+    fn policy_persistence_locks_observations_json_controls_and_spawn_overrides() {
+        // 1. Atomic persistence preserves other presets & malformed files.
+        let dir = TempDir::new("harness-policy");
         let path = dir.join("nested").join(POLICY_FILE);
         assert_eq!(
             HarnessPolicy::read(&path).unwrap(),
@@ -490,56 +483,50 @@ mod tests {
         HarnessPolicy::record(&path, "claude", false).unwrap();
         HarnessPolicy::record(&path, "codex", false).unwrap();
         let policy = HarnessPolicy::read(&path).unwrap();
-        assert_eq!(policy.auto_update("codex"), Some(false));
-        assert_eq!(policy.auto_update("claude"), Some(false));
-        assert_eq!(policy.auto_update("gemini"), None);
+        assert_eq!(
+            (
+                policy.auto_update("codex"),
+                policy.auto_update("claude"),
+                policy.auto_update("gemini")
+            ),
+            (Some(false), Some(false), None)
+        );
         let raw: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(raw["claude"], serde_json::json!({"autoUpdate": false}));
-        // No temporary file is left beside the record.
         assert_eq!(
             std::fs::read_dir(path.parent().unwrap()).unwrap().count(),
             2
         );
-        // A malformed record is never overwritten.
         std::fs::write(&path, b"{not json").unwrap();
         assert!(HarnessPolicy::record(&path, "codex", true).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), b"{not json");
-        std::fs::remove_dir_all(dir).unwrap();
-    }
 
-    #[cfg(unix)]
-    #[test]
-    fn policy_unlocks_while_an_inherited_descriptor_remains_open() {
-        let dir = temp_dir("inherited-lock");
-        let path = dir.join(POLICY_FILE);
-        let held = lock_policy(&path).unwrap();
-        let inherited = held.0.try_clone().unwrap();
-        assert!(
-            HarnessPolicy::record(&path, "codex", true)
-                .unwrap_err()
-                .contains("in progress")
-        );
-        drop(held);
-        // A dup models the open description a concurrent fork retains. The
-        // policy critical section ended, so a new writer must be admitted.
-        HarnessPolicy::record(&path, "codex", true).unwrap();
-        assert_eq!(
-            HarnessPolicy::read(&path).unwrap().auto_update("codex"),
-            Some(true)
-        );
-        drop(inherited);
-        std::fs::remove_dir_all(dir).unwrap();
-    }
+        #[cfg(unix)]
+        {
+            let ldir = TempDir::new("policy-lock");
+            let lpath = ldir.join(POLICY_FILE);
+            let held = lock_policy(&lpath).unwrap();
+            let inherited = held.0.try_clone().unwrap();
+            assert!(
+                HarnessPolicy::record(&lpath, "codex", true)
+                    .unwrap_err()
+                    .contains("in progress")
+            );
+            drop(held);
+            HarnessPolicy::record(&lpath, "codex", true).unwrap();
+            assert_eq!(
+                HarnessPolicy::read(&lpath).unwrap().auto_update("codex"),
+                Some(true)
+            );
+            drop(inherited);
+        }
 
-    #[test]
-    fn observations_report_what_the_harness_would_do() {
-        let home = temp_dir("observed");
+        // 2. Observed auto-update states & daemon update scheduling.
+        let home = TempDir::new("policy-obs");
         let empty = HarnessPolicy::default();
         let preset = |id| agent_preset_by_id(id).unwrap();
-        let observed = |id, policy| observed_auto_update(preset(id), policy, Some(&home), |_| None);
-        // Nothing configured: a built-in updater runs at its upstream default,
-        // and the daemon's schedule runs only once the owner turns it on.
+        let obs = |id, p| observed_auto_update(preset(id), p, Some(&home), |_| None);
         for (id, state) in [
             ("claude", "enabled"),
             ("cursor", "enabled"),
@@ -549,230 +536,210 @@ mod tests {
             ("kiro", "enabled"),
             ("custom", "unknown"),
         ] {
-            assert_eq!(observed(id, &empty), state, "{id}");
+            assert_eq!(obs(id, &empty), state, "{id}");
         }
-        let mut policy = empty.clone();
-        policy.0.insert("gemini".into(), true);
-        policy.0.insert("codex".into(), true);
-        policy.0.insert("claude".into(), false);
-        policy.0.insert("kiro".into(), false);
-        policy.0.insert("grok".into(), true);
-        let mut grok_off = empty.clone();
+        let mut pol = HarnessPolicy::default();
+        for (id, v) in [
+            ("gemini", true),
+            ("codex", true),
+            ("claude", false),
+            ("kiro", false),
+            ("grok", true),
+        ] {
+            pol.0.insert(id.into(), v);
+        }
+        let mut grok_off = HarnessPolicy::default();
         grok_off.0.insert("grok".into(), false);
-        assert_eq!(observed("codex", &policy), "enabled");
-        assert_eq!(observed("claude", &policy), "disabled");
-        assert_eq!(observed("kiro", &policy), "disabled");
-        // A daemon-scheduled harness with its own switch follows the policy.
-        assert_eq!(observed("grok", &empty), "unknown");
-        assert_eq!(observed("grok", &policy), "enabled");
-        assert_eq!(observed("grok", &grok_off), "disabled");
-        let AutoUpdateControl::Json(control) = &preset("gemini")
+        assert_eq!(
+            (obs("codex", &pol), obs("claude", &pol), obs("kiro", &pol)),
+            ("enabled", "disabled", "disabled")
+        );
+        assert_eq!(
+            (
+                obs("grok", &empty),
+                obs("grok", &pol),
+                obs("grok", &grok_off)
+            ),
+            ("unknown", "enabled", "disabled")
+        );
+
+        let AutoUpdateControl::Json(ctrl) = &preset("gemini")
             .management
             .as_ref()
             .unwrap()
             .auto_update
             .controls[0]
         else {
-            panic!();
+            panic!()
         };
-        let path = set_json_control(control, false, &home).unwrap();
-        assert_eq!(observed("gemini", &policy), "disabled");
-        set_json_control(control, true, &home).unwrap();
-        assert_eq!(observed("gemini", &policy), "enabled");
-        std::fs::write(&path, b"not json").unwrap();
-        assert_eq!(observed("gemini", &policy), "unknown");
-        assert!(schedules_updates(
-            preset("codex").management.as_ref().unwrap()
-        ));
-        assert!(!schedules_updates(
-            preset("claude").management.as_ref().unwrap()
-        ));
-        std::fs::remove_dir_all(home).unwrap();
-    }
+        let gpath = set_json_control(ctrl, false, &home).unwrap();
+        assert_eq!(obs("gemini", &pol), "disabled");
+        set_json_control(ctrl, true, &home).unwrap();
+        assert_eq!(obs("gemini", &pol), "enabled");
+        std::fs::write(&gpath, b"not json").unwrap();
+        assert_eq!(obs("gemini", &pol), "unknown");
+        assert!(
+            schedules_updates(preset("codex").management.as_ref().unwrap())
+                && !schedules_updates(preset("claude").management.as_ref().unwrap())
+        );
 
-    #[test]
-    fn claude_follows_its_own_updater_gate() {
-        let home = temp_dir("claude-gate");
-        let empty = HarnessPolicy::default();
-        let claude = agent_preset_by_id("claude").unwrap();
-        let observed = |policy: &HarnessPolicy, vars: &[(&str, &str)]| {
-            let vars: BTreeMap<String, String> = vars
+        for id in ["claude", "cursor", "codex", "copilot"] {
+            assert!(
+                runs_updates(preset(id), || "enabled")
+                    && !runs_updates(preset(id), || "disabled")
+                    && !runs_updates(preset(id), || "unknown")
+            );
+        }
+        assert!(
+            daemon_runs_updates(preset("codex"), &pol)
+                && !daemon_runs_updates(preset("codex"), &empty)
+        );
+
+        // 3. Claude updater gate (env vars, .claude.json, .claude/settings.json).
+        let chome = TempDir::new("claude-gate");
+        let cobs = |p: &HarnessPolicy, vars: &[(&str, &str)]| {
+            let m: BTreeMap<_, _> = vars
                 .iter()
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect();
-            observed_auto_update(claude, policy, Some(&home), |key| vars.get(key).cloned())
+            observed_auto_update(preset("claude"), p, Some(&chome), |k| m.get(k).cloned())
         };
-        assert_eq!(observed(&empty, &[]), "enabled");
-        assert_eq!(
-            observed(&empty, &[("DISABLE_AUTOUPDATER", "true")]),
-            "disabled"
-        );
-        assert_eq!(observed(&empty, &[("DISABLE_AUTOUPDATER", "0")]), "enabled");
-        assert_eq!(observed(&empty, &[("DISABLE_UPDATES", "x")]), "disabled");
-        assert_eq!(
-            observed(&empty, &[("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")]),
-            "disabled"
-        );
+        assert_eq!(cobs(&empty, &[]), "enabled");
+        for (k, v, exp) in [
+            ("DISABLE_AUTOUPDATER", "true", "disabled"),
+            ("DISABLE_AUTOUPDATER", "0", "enabled"),
+            ("DISABLE_UPDATES", "x", "disabled"),
+            ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1", "disabled"),
+        ] {
+            assert_eq!(cobs(&empty, &[(k, v)]), exp);
+        }
         let mut on = HarnessPolicy::default();
         on.0.insert("claude".into(), true);
-        // xMatrix clears the switch on its own launches.
-        assert_eq!(observed(&on, &[("DISABLE_AUTOUPDATER", "1")]), "enabled");
-
-        let global = home.join(".claude.json");
-        std::fs::write(&global, br#"{"autoUpdates":false,"installMethod":"npm"}"#).unwrap();
-        assert_eq!(observed(&empty, &[]), "disabled");
+        assert_eq!(cobs(&on, &[("DISABLE_AUTOUPDATER", "1")]), "enabled");
         std::fs::write(
-            &global,
-            br#"{"autoUpdates":false,"installMethod":"native","autoUpdatesProtectedForNative":true}"#,
+            chome.join(".claude.json"),
+            br#"{"autoUpdates":false,"installMethod":"npm"}"#,
         )
         .unwrap();
-        assert_eq!(observed(&empty, &[]), "enabled");
-
-        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        assert_eq!(cobs(&empty, &[]), "disabled");
+        std::fs::write(chome.join(".claude.json"), br#"{"autoUpdates":false,"installMethod":"native","autoUpdatesProtectedForNative":true}"#).unwrap();
+        assert_eq!(cobs(&empty, &[]), "enabled");
+        std::fs::create_dir_all(chome.join(".claude")).unwrap();
         std::fs::write(
-            home.join(".claude/settings.json"),
+            chome.join(".claude/settings.json"),
             br#"{"env":{"DISABLE_AUTOUPDATER":"1"}}"#,
         )
         .unwrap();
-        assert_eq!(observed(&empty, &[]), "disabled");
-        assert_eq!(observed(&on, &[]), "disabled");
-        std::fs::remove_dir_all(home).unwrap();
-    }
-
-    #[test]
-    fn daemon_updates_every_harness_whose_switch_shows_on() {
-        let preset = |id| agent_preset_by_id(id).unwrap();
-        // The switch alone decides, whoever would otherwise update the harness:
-        // Claude (interactive-only updater), Cursor (self-updater that never
-        // runs in a headless launch) and Codex (no updater) alike.
-        for id in ["claude", "cursor", "codex", "copilot"] {
-            assert!(runs_updates(preset(id), || "enabled"), "{id}");
-            assert!(!runs_updates(preset(id), || "disabled"), "{id}");
-            assert!(!runs_updates(preset(id), || "unknown"), "{id}");
-        }
-        // A harness without an updater shows on only while the owner's policy is.
-        let mut on = HarnessPolicy::default();
-        on.0.insert("codex".into(), true);
-        assert!(daemon_runs_updates(preset("codex"), &on));
-        assert!(!daemon_runs_updates(
-            preset("codex"),
-            &HarnessPolicy::default()
-        ));
-    }
-
-    #[test]
-    fn enabling_launch_controls_clears_inherited_disable_switches() {
-        let mut policy = HarnessPolicy::default();
-        policy.0.insert("claude".into(), true);
-        policy.0.insert("copilot".into(), true);
-        policy.0.insert("junie".into(), true);
-        let claude = spawn_overrides_with_policy(&policy, Some("claude"), None, &[], &[]);
-        assert_eq!(claude.remove_env, vec!["DISABLE_AUTOUPDATER"]);
-        let copilot = spawn_overrides_with_policy(&policy, Some("copilot"), None, &[], &[]);
         assert_eq!(
-            copilot.env,
-            vec![("COPILOT_AUTO_UPDATE".into(), "true".into())]
+            (cobs(&empty, &[]), cobs(&on, &[])),
+            ("disabled", "disabled")
         );
-        let junie = spawn_overrides_with_policy(
-            &policy,
-            Some("junie"),
-            Some("acp"),
-            &[],
-            &["--skip-update-check".into()],
-        );
-        assert!(junie.acp_args.is_empty());
-    }
 
-    #[test]
-    fn json_control_sets_nested_key_and_preserves_other_keys() {
-        let home = temp_dir("json");
-        let control = FileControl {
+        // 4. JSON control preserves sibling keys, rejects invalid JSON/paths.
+        let jhome = TempDir::new("json-ctrl");
+        let fc = FileControl {
             path: "~/.gemini/settings.json".into(),
             key: "general.enableAutoUpdate".into(),
             enabled: true,
             disabled: false,
         };
-        // Absent file and parents are created.
-        let path = set_json_control(&control, false, &home).unwrap();
-        assert_eq!(path, home.join(".gemini/settings.json"));
-        let read = || -> serde_json::Value {
-            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap()
+        let jpath = set_json_control(&fc, false, &jhome).unwrap();
+        let read_j = || {
+            serde_json::from_slice::<serde_json::Value>(&std::fs::read(&jpath).unwrap()).unwrap()
         };
         assert_eq!(
-            read(),
-            serde_json::json!({"general": {"enableAutoUpdate": false}})
+            read_j(),
+            serde_json::json!({"general":{"enableAutoUpdate":false}})
         );
         std::fs::write(
-            &path,
+            &jpath,
             br#"{"theme":"dark","general":{"vimMode":true,"enableAutoUpdate":false},"mcp":[1,2]}"#,
         )
         .unwrap();
-        set_json_control(&control, true, &home).unwrap();
+        set_json_control(&fc, true, &jhome).unwrap();
         assert_eq!(
-            read(),
-            serde_json::json!({
-                "theme": "dark",
-                "general": {"vimMode": true, "enableAutoUpdate": true},
-                "mcp": [1, 2]
-            })
+            read_j(),
+            serde_json::json!({"theme":"dark","general":{"vimMode":true,"enableAutoUpdate":true},"mcp":[1,2]})
         );
-        // JSON with comments, a non-object root, or a scalar on the key path
-        // fails and leaves the file as it was.
-        for original in [
+        for bad in [
             &b"{ // comment\n \"a\": 1 }"[..],
             b"[1, 2]",
             br#"{"general": "flat"}"#,
         ] {
-            std::fs::write(&path, original).unwrap();
-            assert!(set_json_control(&control, true, &home).is_err());
-            assert_eq!(std::fs::read(&path).unwrap(), original);
+            std::fs::write(&jpath, bad).unwrap();
+            assert!(
+                set_json_control(&fc, true, &jhome).is_err()
+                    && std::fs::read(&jpath).unwrap() == bad
+            );
         }
-        for escape in ["/etc/settings.json", "~/../x.json", "~/"] {
-            let control = FileControl {
-                path: escape.into(),
-                ..control.clone()
-            };
-            assert!(set_json_control(&control, true, &home).is_err(), "{escape}");
+        for esc in ["/etc/settings.json", "~/../x.json", "~/"] {
+            assert!(
+                set_json_control(
+                    &FileControl {
+                        path: esc.into(),
+                        ..fc.clone()
+                    },
+                    true,
+                    &jhome
+                )
+                .is_err()
+            );
         }
-        std::fs::remove_dir_all(home).unwrap();
-    }
 
-    #[test]
-    fn spawn_overrides_apply_only_to_the_disabled_preset() {
-        let mut policy = HarnessPolicy::default();
-        policy.0.insert("claude".into(), false);
-        policy.0.insert("junie".into(), false);
-        policy.0.insert("kimi".into(), true);
-        let args = vec!["--dangerously-skip-permissions".to_string()];
-        let claude = spawn_overrides_with_policy(&policy, Some("claude"), None, &args, &[]);
-        assert_eq!(claude.runtime_args, args);
-        assert_eq!(
-            claude.env,
-            vec![("DISABLE_AUTOUPDATER".to_string(), "1".to_string())]
-        );
-        // Policy on, no policy, or an unknown preset add nothing.
-        for id in [Some("kimi"), Some("gemini"), Some("no-such"), None] {
-            let none = spawn_overrides_with_policy(&policy, id, None, &args, &[]);
-            assert!(none.env.is_empty() && none.runtime_args == args, "{id:?}");
+        // 5. Spawn overrides for enabled vs disabled presets.
+        let mut en = HarnessPolicy::default();
+        for id in ["claude", "copilot", "junie"] {
+            en.0.insert(id.into(), true);
         }
-        // An ACP launch without explicit argv carries the flag in its ACP args.
-        let junie = spawn_overrides_with_policy(&policy, Some("junie"), Some("acp"), &[], &[]);
         assert_eq!(
-            junie.acp_args,
-            vec!["--acp=true".to_string(), "--skip-update-check".to_string()]
+            spawn_overrides_with_policy(&en, Some("claude"), None, &[], &[]).remove_env,
+            ["DISABLE_AUTOUPDATER"]
         );
-        assert!(junie.runtime_args.is_empty() && junie.env.is_empty());
-        let explicit = spawn_overrides_with_policy(
-            &policy,
+        assert_eq!(
+            spawn_overrides_with_policy(&en, Some("copilot"), None, &[], &[]).env,
+            [("COPILOT_AUTO_UPDATE".into(), "true".into())]
+        );
+        assert!(
+            spawn_overrides_with_policy(
+                &en,
+                Some("junie"),
+                Some("acp"),
+                &[],
+                &["--skip-update-check".into()]
+            )
+            .acp_args
+            .is_empty()
+        );
+
+        let mut dis = HarnessPolicy::default();
+        dis.0.insert("claude".into(), false);
+        dis.0.insert("junie".into(), false);
+        dis.0.insert("kimi".into(), true);
+        let args = vec!["--dangerously-skip-permissions".to_string()];
+        let c = spawn_overrides_with_policy(&dis, Some("claude"), None, &args, &[]);
+        assert_eq!(
+            (c.runtime_args, c.env),
+            (
+                args.clone(),
+                vec![("DISABLE_AUTOUPDATER".into(), "1".into())]
+            )
+        );
+        for id in [Some("kimi"), Some("gemini"), Some("no-such"), None] {
+            let n = spawn_overrides_with_policy(&dis, id, None, &args, &[]);
+            assert!(n.env.is_empty() && n.runtime_args == args);
+        }
+        let j = spawn_overrides_with_policy(&dis, Some("junie"), Some("acp"), &[], &[]);
+        assert_eq!(j.acp_args, ["--acp=true", "--skip-update-check"]);
+        let j_exp = spawn_overrides_with_policy(
+            &dis,
             Some("junie"),
             Some("acp"),
-            &["--acp=true".to_string(), "--skip-update-check".to_string()],
+            &["--acp=true".into(), "--skip-update-check".into()],
             &[],
         );
-        assert_eq!(
-            explicit.runtime_args,
-            vec!["--acp=true".to_string(), "--skip-update-check".to_string()]
+        assert!(
+            j_exp.acp_args.is_empty()
+                && j_exp.runtime_args == ["--acp=true", "--skip-update-check"]
         );
-        assert!(explicit.acp_args.is_empty());
     }
 }

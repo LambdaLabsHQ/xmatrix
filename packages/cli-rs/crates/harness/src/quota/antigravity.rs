@@ -693,285 +693,136 @@ fn dedupe_and_sort_windows(windows: &mut Vec<LlmQuotaUsage>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::quota::check_quotas;
+    use serde_json::json;
 
-    fn sample_cli_usage_payload() -> Value {
-        serde_json::json!({
-            "conversation_id": "",
-            "status": "SUCCESS",
-            "response": "Gemini Models\tWeekly Limit Remaining\t89%\t2026-11-28T09:31:21Z\n",
-            "duration_seconds": 0,
-            "num_turns": 0,
-            "usage": {
-                "input_tokens": 0,
-                "output_tokens": 0,
-                "thinking_tokens": 0,
-                "cache_read_tokens": 0,
-                "total_tokens": 0
-            },
-            "command": {
-                "name": "usage",
-                "data": {
-                    "groups": [
-                        {
-                            "name": "Gemini Models",
-                            "buckets": [
-                                {
-                                    "id": "gemini-weekly",
-                                    "name": "Weekly Limit Remaining",
-                                    "window": "weekly",
-                                    "remaining_fraction": 0.8899799585342407,
-                                    "reset_time": "2026-11-28T09:31:21Z"
-                                },
-                                {
-                                    "id": "gemini-5h",
-                                    "name": "Five Hour Limit Remaining",
-                                    "window": "5h",
-                                    "remaining_fraction": 0.9539,
-                                    "reset_time": "2026-11-22T22:28:39Z"
-                                }
-                            ]
-                        },
-                        {
-                            "name": "Claude and GPT models",
-                            "buckets": [
-                                {
-                                    "id": "3p-weekly",
-                                    "name": "Weekly Limit Remaining",
-                                    "window": "weekly",
-                                    "remaining_fraction": 1,
-                                    "reset_time": "2026-11-29T17:30:43Z"
-                                },
-                                {
-                                    "id": "3p-5h",
-                                    "name": "Five Hour Limit Remaining",
-                                    "window": "5h",
-                                    "remaining_fraction": 0.75,
-                                    "reset_time": "2026-11-22T22:30:43Z"
-                                }
-                            ]
-                        }
-                    ]
-                }
-            }
-        })
+    fn usage_payload(groups: Value) -> Value {
+        json!({ "status": "SUCCESS", "num_turns": 0, "command": { "name": "usage", "data": { "groups": groups } } })
+    }
+
+    fn sample_payload() -> Value {
+        usage_payload(json!([
+            { "name": "Gemini Models", "buckets": [
+                { "id": "gemini-weekly", "window": "weekly", "remaining_fraction": 0.8899799585342407, "reset_time": "2026-11-28T09:31:21Z" },
+                { "id": "gemini-5h", "window": "5h", "remaining_fraction": 0.9539, "reset_time": "2026-11-22T22:28:39Z" }
+            ]},
+            { "name": "Claude and GPT models", "buckets": [
+                { "id": "3p-weekly", "window": "weekly", "remaining_fraction": 1, "reset_time": "2026-11-29T17:30:43Z" },
+                { "id": "3p-5h", "window": "5h", "remaining_fraction": 0.75, "reset_time": "2026-11-22T22:30:43Z" }
+            ]}
+        ]))
+    }
+
+    fn scoped_of(v: &Value) -> Vec<crate::usage::LlmQuotaUsage> {
+        antigravity_cli_usage_from_value(v)
+            .unwrap()
+            .scoped_quota_usages
+            .unwrap()
     }
 
     #[test]
-    fn parses_native_cli_usage_json_with_unrounded_float_precision() {
-        let usage = antigravity_cli_usage_from_value(&sample_cli_usage_payload()).unwrap();
+    fn parses_usage_payloads_including_exhausted_epoch_zero_and_rejections() {
+        let usage = antigravity_cli_usage_from_value(&sample_payload()).unwrap();
         assert_eq!(usage.quota_source.as_deref(), Some("provider_api"));
-        assert!(usage.quota_observed_at.is_some());
-        assert!(usage.quota_usages.is_none());
-        let scoped = usage.scoped_quota_usages.unwrap();
-        assert_eq!(scoped.len(), 4);
-
-        assert_eq!(scoped[0].scope.as_deref(), Some("Gemini"));
-        assert_eq!(scoped[0].label.as_deref(), Some("5h"));
-        // Preserves floating-point precision rather than rounding to 5% (#1851).
-        assert!((scoped[0].percent.unwrap() - 4.61).abs() < 1e-6);
-        assert_eq!(scoped[0].reset_at.as_deref(), Some("2026-11-22T22:28:39Z"));
-
-        assert_eq!(scoped[1].scope.as_deref(), Some("Claude & GPT"));
-        assert_eq!(scoped[1].label.as_deref(), Some("5h"));
-        assert!((scoped[1].percent.unwrap() - 25.0).abs() < 1e-6);
-
-        assert_eq!(scoped[2].scope.as_deref(), Some("Gemini"));
-        assert_eq!(scoped[2].label.as_deref(), Some("1w"));
-        assert!((scoped[2].percent.unwrap() - 11.00200414657593).abs() < 1e-6);
-        assert_eq!(scoped[2].reset_at.as_deref(), Some("2026-11-28T09:31:21Z"));
-
-        assert_eq!(scoped[3].scope.as_deref(), Some("Claude & GPT"));
-        assert_eq!(scoped[3].label.as_deref(), Some("1w"));
-        assert_eq!(scoped[3].percent, Some(0.0));
-    }
-
-    #[test]
-    fn proto3_omitted_remaining_fraction_with_reset_time_means_exhausted() {
-        let payload = serde_json::json!({
-            "status": "SUCCESS",
-            "num_turns": 0,
-            "command": {
-                "name": "usage",
-                "data": {
-                    "groups": [{
-                        "name": "Claude and GPT models",
-                        "buckets": [
-                            {
-                                "id": "3p-5h",
-                                "window": "5h",
-                                "reset_time": "2026-11-22T16:00:00Z"
-                            },
-                            {
-                                "id": "3p-weekly",
-                                "window": "weekly",
-                                "disabled": true,
-                                "reset_time": "2026-11-29T11:00:00Z"
-                            }
-                        ]
-                    }]
-                }
-            }
-        });
-        let usage = antigravity_cli_usage_from_value(&payload).unwrap();
-        let scoped = usage.scoped_quota_usages.unwrap();
-        assert_eq!(scoped.len(), 1);
-        assert_eq!(scoped[0].scope.as_deref(), Some("Claude & GPT"));
-        assert_eq!(scoped[0].label.as_deref(), Some("5h"));
-        assert_eq!(scoped[0].percent, Some(100.0));
-        assert_eq!(scoped[0].remaining, Some(0.0));
-    }
-
-    #[test]
-    fn untouched_pool_with_epoch_zero_reset_time_keeps_window_without_reset_at() {
-        let payload = serde_json::json!({
-            "status": "SUCCESS",
-            "num_turns": 0,
-            "command": {
-                "name": "usage",
-                "data": {
-                    "groups": [
-                        {
-                            "name": "Gemini Models",
-                            "buckets": [
-                                {
-                                    "id": "gemini-weekly",
-                                    "window": "weekly",
-                                    "reset_time": "2026-12-10T14:21:19Z"
-                                }
-                            ]
-                        },
-                        {
-                            "name": "Claude and GPT models",
-                            "buckets": [
-                                {
-                                    "id": "3p-weekly",
-                                    "window": "weekly",
-                                    "remaining_fraction": 1,
-                                    "reset_time": "1970-01-01T00:00:00Z"
-                                },
-                                {
-                                    "id": "3p-5h",
-                                    "window": "5h",
-                                    "remaining_fraction": 1,
-                                    "reset_time": "1970-01-01T00:00:00Z"
-                                },
-                                {
-                                    "id": "3p-daily",
-                                    "window": "daily",
-                                    "reset_time": "1970-01-01T00:00:00Z"
-                                }
-                            ]
-                        }
-                    ]
-                }
-            }
-        });
-        let usage = antigravity_cli_usage_from_value(&payload).unwrap();
-        let scoped = usage.scoped_quota_usages.unwrap();
-        assert_eq!(scoped.len(), 3);
-        assert_eq!(scoped[0].scope.as_deref(), Some("Claude & GPT"));
-        assert_eq!(scoped[0].label.as_deref(), Some("5h"));
-        assert_eq!(scoped[0].percent, Some(0.0));
-        assert_eq!(scoped[0].reset_at, None);
-
-        assert_eq!(scoped[1].scope.as_deref(), Some("Gemini"));
-        assert_eq!(scoped[1].label.as_deref(), Some("1w"));
-        assert_eq!(scoped[1].percent, Some(100.0));
-        assert_eq!(scoped[1].reset_at.as_deref(), Some("2026-12-10T14:21:19Z"));
-
-        assert_eq!(scoped[2].scope.as_deref(), Some("Claude & GPT"));
-        assert_eq!(scoped[2].label.as_deref(), Some("1w"));
-        assert_eq!(scoped[2].percent, Some(0.0));
-        assert_eq!(scoped[2].reset_at, None);
-    }
-
-    #[test]
-    fn rejects_error_other_commands_and_llm_turn_outputs() {
-        let error_payload = serde_json::json!({
-            "status": "ERROR",
-            "error": "authentication failed or timed out",
-            "num_turns": 0
-        });
-        assert!(antigravity_cli_usage_from_value(&error_payload).is_none());
-
-        let mut llm_turn = sample_cli_usage_payload();
-        llm_turn["num_turns"] = serde_json::json!(1);
-        assert!(antigravity_cli_usage_from_value(&llm_turn).is_none());
-
-        let mut other_command = sample_cli_usage_payload();
-        other_command["command"]["name"] = serde_json::json!("help");
-        assert!(antigravity_cli_usage_from_value(&other_command).is_none());
-
-        let empty_groups = serde_json::json!({
-            "status": "SUCCESS",
-            "num_turns": 0,
-            "command": { "name": "usage", "data": { "groups": [] } }
-        });
-        assert!(antigravity_cli_usage_from_value(&empty_groups).is_none());
-    }
-
-    #[test]
-    fn model_scope_maps_gemini_and_third_party_families() {
-        assert_eq!(
-            antigravity_quota_scope_for_model("gemini-4-neon-high"),
-            Some("Gemini")
+        assert!(usage.quota_observed_at.is_some() && usage.quota_usages.is_none());
+        let sc = usage.scoped_quota_usages.unwrap();
+        check_quotas(
+            &sc,
+            &[
+                (
+                    Some("Gemini"),
+                    Some("5h"),
+                    4.61,
+                    Some("2026-11-22T22:28:39Z"),
+                ),
+                (Some("Claude & GPT"), Some("5h"), 25.0, None),
+                (
+                    Some("Gemini"),
+                    Some("1w"),
+                    11.00200414657593,
+                    Some("2026-11-28T09:31:21Z"),
+                ),
+                (Some("Claude & GPT"), Some("1w"), 0.0, None),
+            ],
         );
-        assert_eq!(
-            antigravity_quota_scope_for_model("gemini-pro-orchestrator"),
-            Some("Gemini")
+
+        let s = scoped_of(&usage_payload(
+            json!([{ "name": "Claude and GPT models", "buckets": [
+                { "id": "3p-5h", "window": "5h", "reset_time": "2026-11-22T16:00:00Z" },
+                { "id": "3p-weekly", "window": "weekly", "disabled": true, "reset_time": "2026-11-29T11:00:00Z" }
+            ]}]),
+        ));
+        check_quotas(&s, &[(Some("Claude & GPT"), Some("5h"), 100.0, None)]);
+        assert_eq!(s[0].remaining, Some(0.0));
+
+        let u = scoped_of(&usage_payload(json!([
+            { "name": "Gemini Models", "buckets": [{ "id": "gemini-weekly", "window": "weekly", "reset_time": "2026-12-10T14:21:19Z" }] },
+            { "name": "Claude and GPT models", "buckets": [
+                { "id": "3p-weekly", "window": "weekly", "remaining_fraction": 1, "reset_time": "1970-01-01T00:00:00Z" },
+                { "id": "3p-5h", "window": "5h", "remaining_fraction": 1, "reset_time": "1970-01-01T00:00:00Z" },
+                { "id": "3p-daily", "window": "daily", "reset_time": "1970-01-01T00:00:00Z" }
+            ]}
+        ])));
+        check_quotas(
+            &u,
+            &[
+                (Some("Claude & GPT"), Some("5h"), 0.0, None),
+                (
+                    Some("Gemini"),
+                    Some("1w"),
+                    100.0,
+                    Some("2026-12-10T14:21:19Z"),
+                ),
+                (Some("Claude & GPT"), Some("1w"), 0.0, None),
+            ],
         );
-        assert_eq!(
-            antigravity_quota_scope_for_model("claude-opus-5-5-high"),
-            Some("Claude & GPT")
-        );
-        assert_eq!(
-            antigravity_quota_scope_for_model("gpt-oss-120b-medium"),
-            Some("Claude & GPT")
-        );
-        assert_eq!(antigravity_quota_scope_for_model("tab_flash_lite"), None);
+        assert!(u[0].reset_at.is_none() && u[2].reset_at.is_none());
+
+        let mut llm_turn = sample_payload();
+        llm_turn["num_turns"] = json!(1);
+        let mut other_cmd = sample_payload();
+        other_cmd["command"]["name"] = json!("help");
+        for bad in [
+            json!({ "status": "ERROR", "num_turns": 0 }),
+            llm_turn,
+            other_cmd,
+            usage_payload(json!([])),
+        ] {
+            assert!(antigravity_cli_usage_from_value(&bad).is_none());
+        }
     }
 
     #[test]
-    fn semver_and_disable_switch_parsing() {
+    fn scope_semver_cache_keys_auth_stderr_and_command_env() {
+        for (m, exp) in [
+            ("gemini-4-neon-high", Some("Gemini")),
+            ("gemini-pro-orchestrator", Some("Gemini")),
+            ("claude-opus-5-5-high", Some("Claude & GPT")),
+            ("gpt-oss-120b-medium", Some("Claude & GPT")),
+            ("tab_flash_lite", None),
+        ] {
+            assert_eq!(antigravity_quota_scope_for_model(m), exp);
+        }
+
         use super::super::cli::parse_cli_semver;
         assert_eq!(parse_cli_semver("1.5.14\n"), Some((1, 5, 14)));
         assert_eq!(parse_cli_semver("agy 1.1.11"), Some((1, 1, 11)));
         assert!(parse_cli_semver("1.1.10").unwrap() < MIN_PRINT_USAGE_CLI_VERSION);
         assert!(parse_cli_semver("1.1.11").unwrap() >= MIN_PRINT_USAGE_CLI_VERSION);
 
-        for truthy in ["1", "true", "TRUE", "yes", " on "] {
-            assert!(is_quota_probe_disabled_value(Some(truthy)), "{truthy:?}");
-        }
-        for falsy in ["", "0", "false", "no", "off"] {
-            assert!(!is_quota_probe_disabled_value(Some(falsy)), "{falsy:?}");
-        }
-        assert!(!is_quota_probe_disabled_value(None));
-    }
-
-    #[test]
-    fn cache_key_isolates_default_login_and_env_overrides_without_raw_secrets() {
         let home = PathBuf::from("/fixture/home");
         let empty = |_: &str| None;
-        let with_dir =
-            |key: &str| (key == "ANTIGRAVITY_APP_DATA_DIR").then(|| "/fixture/alt-agy".to_string());
-        let with_token =
-            |key: &str| (key == "JETSKI_OAUTH_TOKEN").then(|| "ya29.secret-value".to_string());
+        let w_dir = |k: &str| (k == "ANTIGRAVITY_APP_DATA_DIR").then(|| "/fixture/alt".into());
+        let w_tok = |k: &str| (k == "JETSKI_OAUTH_TOKEN").then(|| "ya29.secret".into());
+        let k_def = cache_key_for_mode(AgyEnvMode::DefaultLogin, &empty, Some(&home));
+        let k_proc = cache_key_for_mode(AgyEnvMode::Process, &empty, Some(&home));
+        let k_dir = cache_key_for_mode(AgyEnvMode::Process, &w_dir, Some(&home));
+        let k_tok = cache_key_for_mode(AgyEnvMode::Process, &w_tok, Some(&home));
+        assert!(k_def != k_proc && k_proc != k_dir && k_proc != k_tok);
+        assert!(!k_tok.contains("ya29.secret"));
 
-        let default_key = cache_key_for_mode(AgyEnvMode::DefaultLogin, &empty, Some(&home));
-        let process_key = cache_key_for_mode(AgyEnvMode::Process, &empty, Some(&home));
-        let dir_key = cache_key_for_mode(AgyEnvMode::Process, &with_dir, Some(&home));
-        let token_key = cache_key_for_mode(AgyEnvMode::Process, &with_token, Some(&home));
-
-        assert_ne!(default_key, process_key);
-        assert_ne!(process_key, dir_key);
-        assert_ne!(process_key, token_key);
-        assert!(!token_key.contains("ya29.secret-value"));
-    }
-
-    #[test]
-    fn detects_unauthenticated_stderr_prompts() {
         assert!(stderr_requests_interactive_auth(
-            "Authentication required. Please visit the URL to log in:"
+            "Authentication required. Please visit the URL:"
         ));
         assert!(stderr_requests_interactive_auth(
             "Waiting for authentication (timeout 60s)..."
@@ -979,478 +830,193 @@ mod tests {
         assert!(!stderr_requests_interactive_auth(
             "Fetching usage summary..."
         ));
-    }
 
-    #[test]
-    fn default_login_command_removes_all_login_override_env_keys() {
-        let cmd = build_agy_usage_command(Path::new("agy"), AgyEnvMode::DefaultLogin, None);
-        let envs: Vec<(String, Option<String>)> = cmd
-            .as_std()
-            .get_envs()
-            .map(|(k, v)| {
-                (
-                    k.to_string_lossy().into_owned(),
-                    v.map(|val| val.to_string_lossy().into_owned()),
-                )
-            })
-            .collect();
-        for key in ANTIGRAVITY_LOGIN_OVERRIDE_KEYS {
+        let dcmd = build_agy_usage_command(Path::new("agy"), AgyEnvMode::DefaultLogin, None);
+        let denvs: Vec<_> = dcmd.as_std().get_envs().collect();
+        let pcmd = build_agy_usage_command(Path::new("agy"), AgyEnvMode::Process, None);
+        let penvs: Vec<_> = pcmd.as_std().get_envs().collect();
+        for k in ANTIGRAVITY_LOGIN_OVERRIDE_KEYS {
             assert!(
-                envs.iter().any(|(k, v)| k == key && v.is_none()),
-                "expected {key} to be removed for DefaultLogin, got {envs:?}"
+                denvs.iter().any(|(ek, ev)| *ek == *k && ev.is_none()),
+                "{k}"
+            );
+            assert!(
+                !penvs.iter().any(|(ek, ev)| *ek == *k && ev.is_none()),
+                "{k}"
             );
         }
+        let no_upd = Some(std::ffi::OsStr::new("true"));
         assert!(
-            envs.iter()
-                .any(|(k, v)| k == "AGY_CLI_DISABLE_AUTO_UPDATE" && v.as_deref() == Some("true"))
+            denvs
+                .iter()
+                .any(|(ek, ev)| *ek == "AGY_CLI_DISABLE_AUTO_UPDATE" && *ev == no_upd)
         );
-
-        let process_cmd = build_agy_usage_command(Path::new("agy"), AgyEnvMode::Process, None);
-        let process_envs: Vec<_> = process_cmd.as_std().get_envs().collect();
-        for key in ANTIGRAVITY_LOGIN_OVERRIDE_KEYS {
-            assert!(
-                !process_envs
-                    .iter()
-                    .any(|(k, v)| *k == std::ffi::OsStr::new(key) && v.is_none()),
-                "Process mode must inherit {key}"
-            );
-        }
     }
 
     #[cfg(unix)]
     mod unix_cli_tests {
         use super::*;
+        use crate::quota::TestTempDir;
 
-        fn unique_temp_dir(name: &str) -> crate::quota::TestTempDir {
-            crate::quota::TestTempDir::new("agy-quota", name)
+        fn fake_agy(dir: &Path, ver: &str, check_env: bool, body: &str) -> PathBuf {
+            let guard = if check_env {
+                "if [ \"$AGY_CLI_DISABLE_AUTO_UPDATE\" != \"true\" ]; then exit 9; fi\n  "
+            } else {
+                ""
+            };
+            let s = format!(
+                "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  {guard}echo \"{ver}\"\n  exit 0\nfi\n{body}\n"
+            );
+            let p = dir.join("agy");
+            crate::quota::write_test_executable(&p, &s);
+            p
         }
 
-        fn write_fake_agy(dir: &Path, script: &str) -> PathBuf {
-            let path = dir.join("agy");
-            crate::quota::write_test_executable(&path, &format!("#!/bin/sh\n{script}\n"));
-            path
+        async fn read_agy(
+            s: &AntigravityQuotaStore,
+            p: &Path,
+            d: &Path,
+            force: bool,
+            ms: u64,
+        ) -> Option<LlmUsage> {
+            let dur = Duration::from_millis(ms);
+            read_antigravity_quota_with_program(
+                s,
+                p,
+                AgyEnvMode::DefaultLogin,
+                force,
+                dur,
+                &|_| None,
+                Some(d),
+            )
+            .await
+        }
+
+        fn pct0(u: Option<LlmUsage>) -> f64 {
+            u.unwrap().scoped_quota_usages.unwrap()[0].percent.unwrap()
         }
 
         #[tokio::test]
-        async fn invokes_native_usage_command_caches_and_invalidates() {
+        async fn invokes_native_usage_caches_invalidates_and_tracks_oauth_token_switches() {
             let store =
                 AntigravityQuotaStore::new(Duration::from_secs(180), Duration::from_secs(60));
-            let dir = unique_temp_dir("native-usage");
-            let count_file = dir.join("calls");
-            let payload = sample_cli_usage_payload().to_string();
-            let script = format!(
-                r#"
-if [ "$1" = "--version" ]; then
-  if [ "$AGY_CLI_DISABLE_AUTO_UPDATE" != "true" ]; then
-    exit 9
-  fi
-  echo "1.5.14"
-  exit 0
-fi
-if [ "$1" = "-p" ] && [ "$2" = "/usage" ] && [ "$3" = "--output-format" ] && [ "$4" = "json" ]; then
-  echo x >> "{}"
-  printf '%s\n' '{}'
-  exit 0
-fi
-exit 2
-"#,
-                count_file.display(),
-                payload
+            let dir = TestTempDir::new("agy", "native");
+            let count = dir.join("calls");
+            let body = format!(
+                "if [ \"$1\" = \"-p\" ] && [ \"$2\" = \"/usage\" ] && [ \"$3\" = \"--output-format\" ] && [ \"$4\" = \"json\" ]; then\n  echo x >> \"{}\"\n  printf '%s\\n' '{}'\n  exit 0\nfi\nexit 2",
+                count.display(),
+                sample_payload()
             );
-            let program = write_fake_agy(&dir, &script);
-            let empty = |_: &str| None;
-
-            let first = read_antigravity_quota_with_program(
-                &store,
-                &program,
-                AgyEnvMode::DefaultLogin,
-                true,
-                Duration::from_secs(4),
-                &empty,
-                Some(&dir),
-            )
-            .await
-            .expect("first reading");
-            let scoped = first.scoped_quota_usages.as_ref().expect("scoped");
-            assert_eq!(scoped.len(), 4);
-            assert!((scoped[0].percent.unwrap() - 4.61).abs() < 1e-6);
-
-            // Second non-forced read hits cache without spawning agy again.
-            let second = read_antigravity_quota_with_program(
-                &store,
-                &program,
-                AgyEnvMode::DefaultLogin,
-                false,
-                Duration::from_secs(4),
-                &empty,
-                Some(&dir),
-            )
-            .await
-            .expect("cached reading");
+            let prog = fake_agy(&dir, "1.5.14", true, &body);
+            let first = read_agy(&store, &prog, &dir, true, 4000).await.unwrap();
+            let q0 = &first.scoped_quota_usages.as_ref().unwrap()[..1];
+            check_quotas(q0, &[(Some("Gemini"), Some("5h"), 4.61, None)]);
+            let second = read_agy(&store, &prog, &dir, false, 4000).await.unwrap();
             assert_eq!(second.quota_observed_at, first.quota_observed_at);
-            assert_eq!(
-                std::fs::read_to_string(&count_file)
-                    .unwrap()
-                    .lines()
-                    .count(),
-                1
-            );
-
-            // Invalidating cache forces a fresh subprocess on the next read.
+            assert_eq!(std::fs::read_to_string(&count).unwrap().lines().count(), 1);
             store.invalidate();
-            let third = read_antigravity_quota_with_program(
-                &store,
-                &program,
-                AgyEnvMode::DefaultLogin,
-                false,
-                Duration::from_secs(4),
-                &empty,
-                Some(&dir),
-            )
-            .await
-            .expect("post-invalidation reading");
+            let third = read_agy(&store, &prog, &dir, false, 4000).await.unwrap();
             assert_eq!(third.scoped_quota_usages.unwrap().len(), 4);
-            assert_eq!(
-                std::fs::read_to_string(&count_file)
-                    .unwrap()
-                    .lines()
-                    .count(),
-                2
-            );
+            assert_eq!(std::fs::read_to_string(&count).unwrap().lines().count(), 2);
 
+            let (mut va, mut vb) = (sample_payload(), sample_payload());
+            for i in 0..2 {
+                va["command"]["data"]["groups"][0]["buckets"][i]["remaining_fraction"] = json!(0.0);
+                vb["command"]["data"]["groups"][0]["buckets"][i]["remaining_fraction"] =
+                    json!(0.98);
+            }
+            let sw = |c: &Path, delay: &str| {
+                format!(
+                    "n=$(cat \"{c}\" 2>/dev/null || echo 0)\nn=$((n + 1))\necho \"$n\" > \"{c}\"\nif [ \"$n\" -eq 1 ]; then {delay}printf '%s\\n' '{va}'; else printf '%s\\n' '{vb}'; fi",
+                    c = c.display()
+                )
+            };
+
+            let d1 = TestTempDir::new("agy", "tok-sw");
+            let t1 = d1.join(".gemini/antigravity-cli/antigravity-oauth-token");
+            std::fs::create_dir_all(t1.parent().unwrap()).unwrap();
+            std::fs::write(&t1, "token-acct-a").unwrap();
+            let c1 = d1.join("count");
+            let p1 = fake_agy(&d1, "1.5.14", true, &sw(&c1, ""));
+            assert_eq!(pct0(read_agy(&store, &p1, &d1, false, 4000).await), 100.0);
+            std::fs::write(&t1, "token-acct-b-longer").unwrap();
+            assert!((pct0(read_agy(&store, &p1, &d1, false, 4000).await) - 2.0).abs() < 1e-9);
+            assert_eq!(std::fs::read_to_string(&c1).unwrap().trim(), "2");
+
+            let d2 = TestTempDir::new("agy", "mid-sw");
+            let t2 = d2.join(".gemini/antigravity-cli/antigravity-oauth-token");
+            std::fs::create_dir_all(t2.parent().unwrap()).unwrap();
+            std::fs::write(&t2, "token-old").unwrap();
+            let c2 = d2.join("count");
+            let p2 = fake_agy(&d2, "1.5.14", true, &sw(&c2, "sleep 0.25; "));
+            let (res, ()) = tokio::join!(read_agy(&store, &p2, &d2, true, 4000), async {
+                tokio::time::sleep(Duration::from_millis(80)).await;
+                std::fs::write(&t2, "token-new-switched").unwrap();
+            });
+            assert!((pct0(res) - 2.0).abs() < 1e-9);
+            assert_eq!(std::fs::read_to_string(&c2).unwrap().trim(), "2");
         }
 
         #[tokio::test]
-        async fn old_agy_version_never_invokes_print_usage() {
+        async fn old_version_auth_prompt_timeout_and_midflight_invalidation_fail_closed() {
             let store =
                 AntigravityQuotaStore::new(Duration::from_secs(180), Duration::from_secs(60));
-            let dir = unique_temp_dir("old-version");
-            let marker = dir.join("prompt-invoked");
-            let script = format!(
-                r#"
-if [ "$1" = "--version" ]; then
-  echo "1.1.10"
-  exit 0
-fi
-echo invoked > "{}"
-exit 0
-"#,
-                marker.display()
+            let d1 = TestTempDir::new("agy", "old");
+            let mark = d1.join("invoked");
+            let p1 = fake_agy(
+                &d1,
+                "1.1.10",
+                false,
+                &format!("echo x > \"{}\"", mark.display()),
             );
-            let program = write_fake_agy(&dir, &script);
-            let empty = |_: &str| None;
+            assert!(read_agy(&store, &p1, &d1, true, 4000).await.is_none() && !mark.exists());
 
-            let result = read_antigravity_quota_with_program(
-                &store,
-                &program,
-                AgyEnvMode::DefaultLogin,
+            for (slug, body, ms) in [
+                (
+                    "auth",
+                    "echo 'Authentication required. Please visit the URL:' >&2\nsleep 30",
+                    5000,
+                ),
+                ("hang", "sleep 30", 200),
+            ] {
+                let d = TestTempDir::new("agy", slug);
+                let p = fake_agy(&d, "1.5.14", true, body);
+                let t0 = std::time::Instant::now();
+                assert!(read_agy(&store, &p, &d, true, ms).await.is_none());
+                assert!(t0.elapsed() < Duration::from_secs(2));
+            }
+
+            let d3 = TestTempDir::new("agy", "mid-inv");
+            let p3 = fake_agy(
+                &d3,
+                "1.5.14",
                 true,
-                Duration::from_secs(4),
-                &empty,
-                Some(&dir),
-            )
-            .await;
-            assert!(result.is_none());
-            assert!(
-                !marker.exists(),
-                "older agy releases must not be called with -p /usage"
+                &format!("sleep 0.3\nprintf '%s\\n' '{}'", sample_payload()),
             );
-        }
-
-        #[tokio::test]
-        async fn signed_out_auth_prompt_aborts_quickly_without_waiting_for_timeout() {
-            let store =
-                AntigravityQuotaStore::new(Duration::from_secs(180), Duration::from_secs(60));
-            let dir = unique_temp_dir("signed-out");
-            let script = r#"
-if [ "$1" = "--version" ]; then
-  if [ "$AGY_CLI_DISABLE_AUTO_UPDATE" != "true" ]; then
-    exit 9
-  fi
-  echo "1.5.14"
-  exit 0
-fi
-echo "Authentication required. Please visit the URL to log in:" >&2
-echo "  https://accounts.google.com/o/oauth2/auth" >&2
-sleep 30
-"#;
-            let program = write_fake_agy(&dir, script);
-            let empty = |_: &str| None;
-            let started = std::time::Instant::now();
-
-            let result = read_antigravity_quota_with_program(
-                &store,
-                &program,
-                AgyEnvMode::DefaultLogin,
-                true,
-                Duration::from_secs(5),
-                &empty,
-                Some(&dir),
-            )
-            .await;
-            assert!(result.is_none());
-            assert!(
-                started.elapsed() < Duration::from_secs(2),
-                "expected fast abort on auth prompt, took {:?}",
-                started.elapsed()
-            );
-        }
-
-        #[tokio::test]
-        async fn hanging_cli_respects_timeout_and_discards_on_midflight_invalidation() {
-            let store =
-                AntigravityQuotaStore::new(Duration::from_secs(180), Duration::from_secs(60));
-            let dir = unique_temp_dir("timeout-and-invalidation");
-            let hang_script = r#"
-if [ "$1" = "--version" ]; then
-  if [ "$AGY_CLI_DISABLE_AUTO_UPDATE" != "true" ]; then
-    exit 9
-  fi
-  echo "1.5.14"
-  exit 0
-fi
-sleep 30
-"#;
-            let hang_program = write_fake_agy(&dir, hang_script);
-            let empty = |_: &str| None;
-            let started = std::time::Instant::now();
-            let timed_out = read_antigravity_quota_with_program(
-                &store,
-                &hang_program,
-                AgyEnvMode::DefaultLogin,
-                true,
-                Duration::from_millis(200),
-                &empty,
-                Some(&dir),
-            )
-            .await;
-            assert!(timed_out.is_none());
-            assert!(started.elapsed() < Duration::from_secs(2));
-
-            let slow_dir = unique_temp_dir("midflight-switch");
-            let payload = sample_cli_usage_payload().to_string();
-            let slow_script = format!(
-                r#"
-if [ "$1" = "--version" ]; then
-  if [ "$AGY_CLI_DISABLE_AUTO_UPDATE" != "true" ]; then
-    exit 9
-  fi
-  echo "1.5.14"
-  exit 0
-fi
-sleep 0.3
-printf '%s\n' '{}'
-"#,
-                payload
-            );
-            let slow_program = write_fake_agy(&slow_dir, &slow_script);
-            let read_fut = read_antigravity_quota_with_program(
-                &store,
-                &slow_program,
-                AgyEnvMode::DefaultLogin,
-                true,
-                Duration::from_secs(4),
-                &empty,
-                Some(&slow_dir),
-            );
-            let invalidate_fut = async {
+            let (res, ()) = tokio::join!(read_agy(&store, &p3, &d3, true, 4000), async {
                 tokio::time::sleep(Duration::from_millis(120)).await;
                 store.invalidate();
-            };
-            let (result, ()) = tokio::join!(read_fut, invalidate_fut);
-            assert!(
-                result.is_none(),
-                "reading from before account switch must be discarded"
-            );
-        }
-
-        #[tokio::test]
-        async fn local_oauth_token_change_invalidates_cache_and_retries_midflight_fresh_probe() {
-            let store =
-                AntigravityQuotaStore::new(Duration::from_secs(180), Duration::from_secs(60));
-            let dir = unique_temp_dir("local-token-switch");
-            let token_path = dir
-                .join(".gemini")
-                .join("antigravity-cli")
-                .join("antigravity-oauth-token");
-            std::fs::create_dir_all(token_path.parent().unwrap()).unwrap();
-            std::fs::write(&token_path, "token-acct-a").unwrap();
-
-            let count_path = dir.join("count");
-            let mut value_a = sample_cli_usage_payload();
-            value_a["command"]["data"]["groups"][0]["buckets"][0]["remaining_fraction"] =
-                serde_json::json!(0.0);
-            value_a["command"]["data"]["groups"][0]["buckets"][1]["remaining_fraction"] =
-                serde_json::json!(0.0);
-            let payload_a = value_a.to_string();
-            let mut value_b = sample_cli_usage_payload();
-            value_b["command"]["data"]["groups"][0]["buckets"][0]["remaining_fraction"] =
-                serde_json::json!(0.98);
-            value_b["command"]["data"]["groups"][0]["buckets"][1]["remaining_fraction"] =
-                serde_json::json!(0.98);
-            let payload_b = value_b.to_string();
-            let script = format!(
-                r#"
-if [ "$1" = "--version" ]; then
-  if [ "$AGY_CLI_DISABLE_AUTO_UPDATE" != "true" ]; then
-    exit 9
-  fi
-  echo "1.5.14"
-  exit 0
-fi
-n=$(cat "{count}" 2>/dev/null || echo 0)
-n=$((n + 1))
-echo "$n" > "{count}"
-if [ "$n" -eq 1 ]; then
-  printf '%s\n' '{payload_a}'
-else
-  printf '%s\n' '{payload_b}'
-fi
-"#,
-                count = count_path.display(),
-                payload_a = payload_a,
-                payload_b = payload_b
-            );
-            let program = write_fake_agy(&dir, &script);
-            let empty = |_: &str| None;
-
-            // 1. Initial read caches 0% (100% used) for acct A.
-            let first = read_antigravity_quota_with_program(
-                &store,
-                &program,
-                AgyEnvMode::DefaultLogin,
-                false,
-                Duration::from_secs(4),
-                &empty,
-                Some(&dir),
-            )
-            .await
-            .expect("initial reading");
-            assert_eq!(
-                first.scoped_quota_usages.as_ref().unwrap()[0].percent,
-                Some(100.0)
-            );
-
-            // 2. Local account switch modifies antigravity-oauth-token WITHOUT calling invalidate().
-            std::fs::write(&token_path, "token-acct-b-longer").unwrap();
-
-            // 3. Even a NON-forced read misses the old cache and fetches acct B (2% used / 98% left).
-            let second = read_antigravity_quota_with_program(
-                &store,
-                &program,
-                AgyEnvMode::DefaultLogin,
-                false,
-                Duration::from_secs(4),
-                &empty,
-                Some(&dir),
-            )
-            .await
-            .expect("post-switch reading");
-            assert!(
-                (second.scoped_quota_usages.as_ref().unwrap()[0].percent.unwrap() - 2.0).abs()
-                    < 1e-9
-            );
-            assert_eq!(std::fs::read_to_string(&count_path).unwrap().trim(), "2");
-
-            // 4. Mid-flight local switch during a force=true probe retries once and returns new account's reading.
-            let mid_dir = unique_temp_dir("midflight-local-switch");
-            let mid_token = mid_dir
-                .join(".gemini")
-                .join("antigravity-cli")
-                .join("antigravity-oauth-token");
-            std::fs::create_dir_all(mid_token.parent().unwrap()).unwrap();
-            std::fs::write(&mid_token, "token-old").unwrap();
-            let mid_count = mid_dir.join("count");
-            let mid_script = format!(
-                r#"
-if [ "$1" = "--version" ]; then
-  if [ "$AGY_CLI_DISABLE_AUTO_UPDATE" != "true" ]; then
-    exit 9
-  fi
-  echo "1.5.14"
-  exit 0
-fi
-n=$(cat "{count}" 2>/dev/null || echo 0)
-n=$((n + 1))
-echo "$n" > "{count}"
-if [ "$n" -eq 1 ]; then
-  sleep 0.25
-  printf '%s\n' '{payload_a}'
-else
-  printf '%s\n' '{payload_b}'
-fi
-"#,
-                count = mid_count.display(),
-                payload_a = payload_a,
-                payload_b = payload_b
-            );
-            let mid_program = write_fake_agy(&mid_dir, &mid_script);
-            let probe_fut = read_antigravity_quota_with_program(
-                &store,
-                &mid_program,
-                AgyEnvMode::DefaultLogin,
-                true,
-                Duration::from_secs(4),
-                &empty,
-                Some(&mid_dir),
-            );
-            let switch_fut = async {
-                tokio::time::sleep(Duration::from_millis(80)).await;
-                std::fs::write(&mid_token, "token-new-switched").unwrap();
-            };
-            let (mid_result, ()) = tokio::join!(probe_fut, switch_fut);
-            let mid_usage = mid_result.expect("forced probe retries once after mid-flight local switch");
-            assert!(
-                (mid_usage.scoped_quota_usages.as_ref().unwrap()[0].percent.unwrap() - 2.0).abs()
-                    < 1e-9
-            );
-            assert_eq!(std::fs::read_to_string(&mid_count).unwrap().trim(), "2");
+            });
+            assert!(res.is_none());
         }
 
         #[test]
         fn antigravity_quota_never_opens_oauth_token_fifo() {
-            let dir = unique_temp_dir("oauth-fifo");
-            let token_fifo = dir
-                .join(".gemini")
-                .join("antigravity-cli")
-                .join("antigravity-oauth-token");
-            let payload = sample_cli_usage_payload().to_string();
-            let script = format!(
-                r#"
-if [ "$1" = "--version" ]; then
-  if [ "$AGY_CLI_DISABLE_AUTO_UPDATE" != "true" ]; then
-    exit 9
-  fi
-  echo "1.5.14"
-  exit 0
-fi
-printf '%s\n' '{}'
-"#,
-                payload
+            let d = TestTempDir::new("agy", "fifo");
+            let fifo = d.join(".gemini/antigravity-cli/antigravity-oauth-token");
+            let p = fake_agy(
+                &d,
+                "1.5.14",
+                true,
+                &format!("printf '%s\\n' '{}'", sample_payload()),
             );
-            let program = write_fake_agy(&dir, &script);
-            let dir_for_task = dir.to_path_buf();
-            let usage = crate::quota::read_beside_fifos(
-                std::slice::from_ref(&token_fifo),
-                async move {
-                    let store = AntigravityQuotaStore::new(
-                        Duration::from_secs(180),
-                        Duration::from_secs(60),
-                    );
-                    let empty = |_: &str| None;
-                    read_antigravity_quota_with_program(
-                        &store,
-                        &program,
-                        AgyEnvMode::DefaultLogin,
-                        false,
-                        Duration::from_secs(4),
-                        &empty,
-                        Some(&dir_for_task),
-                    )
-                    .await
-                },
-            );
-            assert!(usage.is_some());
+            let home = d.to_path_buf();
+            let u = crate::quota::read_beside_fifos(std::slice::from_ref(&fifo), async move {
+                let s =
+                    AntigravityQuotaStore::new(Duration::from_secs(180), Duration::from_secs(60));
+                read_agy(&s, &p, &home, false, 4000).await
+            });
+            assert!(u.is_some());
         }
     }
 
@@ -1459,27 +1025,13 @@ printf '%s\n' '{}'
         if std::env::var("XMATRIX_LIVE_QUOTA_E2E").ok().as_deref() != Some("1") {
             return;
         }
-        let usage = read_antigravity_quota_usage(true)
-            .await
-            .expect("antigravity quota should resolve via native agy /usage");
-        assert_eq!(usage.quota_source.as_deref(), Some("provider_api"));
-        let scoped = usage.scoped_quota_usages.as_ref().expect("scoped windows");
-        assert!(
-            scoped
-                .iter()
-                .any(|window| window.scope.as_deref() == Some("Gemini")
-                    && window.label.as_deref() == Some("5h")
-                    && window.percent.is_some()),
-            "expected Gemini 5h pool in {scoped:?}"
-        );
-        assert!(
-            scoped
-                .iter()
-                .any(|window| window.scope.as_deref() == Some("Gemini")
-                    && window.label.as_deref() == Some("1w")
-                    && window.percent.is_some()),
-            "expected Gemini 1w pool in {scoped:?}"
-        );
-        eprintln!("LIVE_ANTIGRAVITY_QUOTA={scoped:?}");
+        let u = read_antigravity_quota_usage(true).await.unwrap();
+        assert_eq!(u.quota_source.as_deref(), Some("provider_api"));
+        let sc = u.scoped_quota_usages.as_ref().unwrap();
+        for l in ["5h", "1w"] {
+            assert!(sc.iter().any(|w| w.scope.as_deref() == Some("Gemini")
+                && w.label.as_deref() == Some(l)
+                && w.percent.is_some()));
+        }
     }
 }

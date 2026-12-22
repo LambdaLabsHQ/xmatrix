@@ -329,138 +329,104 @@ pub(crate) async fn send_loopback_http(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{http_json, spawn_http_replies};
+    use xmatrix_test_support::TempDir;
 
-    #[test]
-    fn control_urls_are_exact_loopback_origins() {
-        assert_eq!(
-            normalize_loopback_control_url("http://127.0.0.1:4455"),
-            Some("http://127.0.0.1:4455".into())
-        );
-        assert_eq!(
-            normalize_loopback_control_url("http://[::1]:4455/"),
-            Some("http://[::1]:4455".into())
-        );
-        for invalid in [
-            "http://localhost:4455",
-            "https://127.0.0.1:4455",
-            "http://127.0.0.1",
-            "http://127.0.0.1:4455/path",
-            "http://user@127.0.0.1:4455",
-        ] {
-            assert_eq!(normalize_loopback_control_url(invalid), None, "{invalid}");
-        }
-    }
-
-    #[tokio::test]
-    async fn rejoin_wakes_only_the_disabled_supervisor_for_this_hub_and_generation() {
-        let root = xmatrix_test_support::TempDir::new("rejoin");
-        let hub = "https://hub.example.com";
-        assert!(!wake_disabled_after_rejoin(&root, hub).await.unwrap());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let generation = "00000000-0000-0000-0000-000000000003";
+    fn write_state(
+        root: &std::path::Path,
+        addr: std::net::SocketAddr,
+        generation: &str,
+        cap: &str,
+    ) {
         persist_control_state(
-            &root,
+            root,
             &DaemonControlState {
                 schema_version: DAEMON_CONTROL_SCHEMA_VERSION,
                 generation: generation.into(),
                 pid: std::process::id(),
-                url: format!("http://{}", listener.local_addr().unwrap()),
-                capability: "c".repeat(32),
+                url: format!("http://{addr}"),
+                capability: cap.into(),
                 updated_at: "1".into(),
             },
         )
         .unwrap();
-        let server = tokio::spawn(async move {
-            for (state, origin, epoch) in [
-                ("ready", hub, generation),
-                ("disabled", "https://other.example.com", generation),
-                ("disabled", hub, "replaced"),
-                ("disabled", hub, generation),
-                ("starting", hub, generation),
-            ] {
-                let (mut stream, _) = listener.accept().await.unwrap();
-                let mut first_line = String::new();
-                tokio::io::AsyncBufReadExt::read_line(
-                    &mut tokio::io::BufReader::new(&mut stream),
-                    &mut first_line,
-                )
-                .await
-                .unwrap();
-                let body = if state == "starting" {
-                    assert_eq!(first_line, "POST /daemon/restart HTTP/1.1\r\n");
-                    serde_json::json!({"lifecycle":state})
-                } else {
-                    assert_eq!(first_line, "GET /daemon/status HTTP/1.1\r\n");
-                    serde_json::json!({"schemaVersion":1, "lifecycle":state, "generation":epoch, "hubUrl":origin, "updatedAt":"1"})
-                }.to_string();
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                stream.write_all(response.as_bytes()).await.unwrap();
-            }
-        });
+    }
+
+    #[test]
+    fn control_urls_are_exact_loopback_origins() {
+        for (url, expected) in [
+            ("http://127.0.0.1:4455", Some("http://127.0.0.1:4455")),
+            ("http://[::1]:4455/", Some("http://[::1]:4455")),
+            ("http://localhost:4455", None),
+            ("https://127.0.0.1:4455", None),
+            ("http://127.0.0.1", None),
+            ("http://127.0.0.1:4455/path", None),
+            ("http://user@127.0.0.1:4455", None),
+        ] {
+            assert_eq!(
+                normalize_loopback_control_url(url).as_deref(),
+                expected,
+                "{url}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn rejoin_wakes_only_matching_disabled_supervisor_and_restart_sends_capability() {
+        let root = TempDir::new("rejoin");
+        let hub = "https://hub.example.com";
+        let generation = "00000000-0000-0000-0000-000000000003";
+        assert!(!wake_disabled_after_rejoin(&root, hub).await.unwrap());
+
+        let status_body = |state: &str, origin: &str, epoch: &str| {
+            http_json(
+                "200 OK",
+                &serde_json::json!({"schemaVersion":1,"lifecycle":state,"generation":epoch,"hubUrl":origin,"updatedAt":"1"}).to_string(),
+            )
+        };
+        let (addr, _, server) = spawn_http_replies(vec![
+            status_body("ready", hub, generation),
+            status_body("disabled", "https://other.example.com", generation),
+            status_body("disabled", hub, "replaced"),
+            status_body("disabled", hub, generation),
+            http_json("200 OK", r#"{"lifecycle":"starting"}"#),
+        ])
+        .await;
+        write_state(&root, addr, generation, &"c".repeat(32));
         for expected in [false, false, false, true] {
             assert_eq!(
                 wake_disabled_after_rejoin(&root, hub).await.unwrap(),
                 expected
             );
         }
-        server.await.unwrap();
-    }
+        let reqs = server.await.unwrap();
+        for req in &reqs[..4] {
+            assert!(req.starts_with("GET /daemon/status HTTP/1.1\r\n"));
+        }
+        assert!(reqs[4].starts_with("POST /daemon/restart HTTP/1.1\r\n"));
 
-    #[tokio::test]
-    async fn restart_sends_capability_and_reads_lifecycle() {
-        let root = std::env::temp_dir().join(format!(
-            "xmatrix-daemon-control-test-{}",
-            uuid::Uuid::new_v4()
-        ));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        persist_control_state(
-            &root,
-            &DaemonControlState {
-                schema_version: DAEMON_CONTROL_SCHEMA_VERSION,
-                generation: "00000000-0000-0000-0000-000000000002".into(),
-                pid: std::process::id(),
-                url: format!("http://{address}"),
-                capability: "a".repeat(32),
-                updated_at: "1".into(),
-            },
-        )
-        .unwrap();
-        let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let mut request = Vec::new();
-            while request.len() < 4096 && !request.windows(4).any(|window| window == b"\r\n\r\n") {
-                let mut chunk = [0_u8; 512];
-                let read = stream.read(&mut chunk).await.unwrap();
-                if read == 0 {
-                    break;
-                }
-                request.extend_from_slice(&chunk[..read]);
-            }
-            let text = String::from_utf8_lossy(&request);
-            assert!(text.starts_with("POST /daemon/restart HTTP/1.1"));
-            assert!(text.contains(
-                "x-xmatrix-daemon-control-capability: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-            ));
-            let body = r#"{"lifecycle":"draining"}"#;
-            let response = format!(
-                "HTTP/1.1 202 Accepted\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            stream.write_all(response.as_bytes()).await.unwrap();
-        });
-
-        let outcome = request_daemon_restart(&root).await.unwrap();
+        let root2 = TempDir::new("restart");
+        let (addr, _, server) = spawn_http_replies(vec![http_json(
+            "202 Accepted",
+            r#"{"lifecycle":"draining"}"#,
+        )])
+        .await;
+        write_state(
+            &root2,
+            addr,
+            "00000000-0000-0000-0000-000000000002",
+            &"a".repeat(32),
+        );
         assert_eq!(
-            outcome,
+            request_daemon_restart(&root2).await.unwrap(),
             DaemonControlOutcome::Available(DaemonControlResponse {
                 lifecycle: "draining".into(),
             })
         );
-        server.await.unwrap();
-        let _ = std::fs::remove_dir_all(root);
+        let req = &server.await.unwrap()[0];
+        assert!(req.starts_with("POST /daemon/restart HTTP/1.1"));
+        assert!(
+            req.contains("x-xmatrix-daemon-control-capability: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        );
     }
 }

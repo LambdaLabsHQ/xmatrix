@@ -222,25 +222,22 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn complete_json_returns_without_waiting_for_connection_close() {
+    async fn local_http_response_returns_on_content_length_and_rejects_bad_framing() {
         let (mut client, mut server) = tokio::io::duplex(1024);
         server
             .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
             .await
             .unwrap();
-        let response = tokio::time::timeout(
+        let resp = tokio::time::timeout(
             std::time::Duration::from_secs(1),
             read_local_http_response(&mut client),
         )
         .await
         .unwrap()
         .unwrap();
-        assert_eq!(response, (200, b"{}".to_vec()));
+        assert_eq!(resp, (200, b"{}".to_vec()));
         drop(server);
-    }
 
-    #[tokio::test]
-    async fn ambiguous_oversized_and_truncated_responses_fail_closed() {
         for raw in [
             "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n{}",
             "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Length: 2\r\n\r\n{}",
@@ -250,11 +247,11 @@ mod tests {
         ] {
             assert!(read_local_http_response(&mut raw.as_bytes()).await.is_err());
         }
-        let response = read_local_http_response(
+        let r = read_local_http_response(
             &mut b"HTTP/1.1 403 reason 200 OK\r\nContent-Length: 2\r\n\r\n{}".as_slice(),
         )
         .await
         .unwrap();
-        assert_eq!(response.0, 403);
+        assert_eq!(r.0, 403);
     }
 }

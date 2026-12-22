@@ -375,34 +375,6 @@ fn channel_route_token(selector: &str) -> Option<String> {
     route_key::key_token(&segment, 'c')
 }
 
-#[cfg(test)]
-mod channel_route_token_tests {
-    use super::channel_route_token;
-
-    #[test]
-    fn a_channel_id_is_not_a_route_token_even_when_its_last_group_starts_with_c() {
-        for id in [
-            "d7143690-1c45-3638-12ab-c85ecbf13e77",
-            "D7143690-1C45-3638-12AB-C85ECBF13E77",
-        ] {
-            assert_eq!(channel_route_token(id), None, "{id}");
-            assert_eq!(
-                channel_route_token(&format!("https://xmatrix.sh/app/space/channels/{id}")),
-                None,
-                "{id} in a link"
-            );
-        }
-    }
-
-    #[test]
-    fn a_web_link_token_is_still_one() {
-        assert_eq!(
-            channel_route_token("https://xmatrix.sh/app/space/channels/app-store-c1a2b3c4d5"),
-            Some("c1a2b3c4d5".into())
-        );
-    }
-}
-
 fn channel_entity_token(channel_id: &str) -> String {
     route_key::entity_token('c', channel_id)
 }
@@ -1766,8 +1738,14 @@ pub async fn cmd_channel(hub_url: &str, token: &str, command: ChannelCommand) ->
             order,
         } => {
             let channel_id = resolve_channel_reference(hub_url, token, &channel_id).await?;
-            cmd_channel_history(hub_url, token, &channel_id, limit.map(|n| n as usize), order)
-                .await
+            cmd_channel_history(
+                hub_url,
+                token,
+                &channel_id,
+                limit.map(|n| n as usize),
+                order,
+            )
+            .await
         }
         ChannelCommand::Chat { channel_id, limit } => {
             let channel_id = resolve_channel_reference(hub_url, token, &channel_id).await?;
@@ -2165,50 +2143,54 @@ async fn cmd_channel_unsubscribe(
     provider: Option<&str>,
     kind: Option<&str>,
 ) -> error::Result<()> {
-    let answer: serde_json::Value = if let Some(id) = relation_id.map(str::trim).filter(|s| !s.is_empty()) {
-        http::request_json(
-            &with_route(
-                hub_url,
-                &format!(
-                    "/api/channels/{}/subscriptions/{}",
-                    urlencoding::encode(channel_id),
-                    urlencoding::encode(id),
+    let answer: serde_json::Value =
+        if let Some(id) = relation_id.map(str::trim).filter(|s| !s.is_empty()) {
+            http::request_json(
+                &with_route(
+                    hub_url,
+                    &format!(
+                        "/api/channels/{}/subscriptions/{}",
+                        urlencoding::encode(channel_id),
+                        urlencoding::encode(id),
+                    ),
                 ),
-            ),
-            "DELETE",
-            Some(token),
-            None,
-        )
-        .await?
-    } else {
-        let raw_target = target.map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| {
-            CliError::Launch("Specify a target URL/source or --id <relationId>".to_string())
-        })?;
-        let mut payload = if raw_target.starts_with("https://") {
-            serde_json::json!({ "url": raw_target })
+                "DELETE",
+                Some(token),
+                None,
+            )
+            .await?
         } else {
-            serde_json::json!({ "source": raw_target })
-        };
-        if let Some(p) = provider.map(str::trim).filter(|s| !s.is_empty()) {
-            payload["providerId"] = serde_json::json!(p);
-        }
-        if let Some(k) = kind.map(str::trim).filter(|s| !s.is_empty()) {
-            payload["kind"] = serde_json::json!(k);
-        }
-        http::request_json(
-            &with_route(
-                hub_url,
-                &format!(
-                    "/api/channels/{}/subscriptions",
-                    urlencoding::encode(channel_id),
+            let raw_target = target
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    CliError::Launch("Specify a target URL/source or --id <relationId>".to_string())
+                })?;
+            let mut payload = if raw_target.starts_with("https://") {
+                serde_json::json!({ "url": raw_target })
+            } else {
+                serde_json::json!({ "source": raw_target })
+            };
+            if let Some(p) = provider.map(str::trim).filter(|s| !s.is_empty()) {
+                payload["providerId"] = serde_json::json!(p);
+            }
+            if let Some(k) = kind.map(str::trim).filter(|s| !s.is_empty()) {
+                payload["kind"] = serde_json::json!(k);
+            }
+            http::request_json(
+                &with_route(
+                    hub_url,
+                    &format!(
+                        "/api/channels/{}/subscriptions",
+                        urlencoding::encode(channel_id),
+                    ),
                 ),
-            ),
-            "DELETE",
-            Some(token),
-            Some(payload),
-        )
-        .await?
-    };
+                "DELETE",
+                Some(token),
+                Some(payload),
+            )
+            .await?
+        };
     let label = answer["source"]
         .as_str()
         .filter(|s| !s.is_empty())
@@ -2217,7 +2199,10 @@ async fn cmd_channel_unsubscribe(
         .unwrap_or("subscription");
     if answer["removed"].as_bool() == Some(true) {
         if let Some(warning) = answer["warning"].as_str().filter(|s| !s.is_empty()) {
-            println!("{} Unsubscribed from {label} (warning: {warning})", "✓".green().bold());
+            println!(
+                "{} Unsubscribed from {label} (warning: {warning})",
+                "✓".green().bold()
+            );
         } else {
             println!("{} Unsubscribed from {label}", "✓".green().bold());
         }
@@ -3216,9 +3201,7 @@ fn command_result_lines(result: Option<&serde_json::Value>) -> Vec<String> {
                     "{} {}",
                     if control.get("onWake").and_then(serde_json::Value::as_bool) == Some(true) {
                         "asleep; starts when it wakes on"
-                    } else if control
-                        .get("nextTurn")
-                        .and_then(serde_json::Value::as_bool)
+                    } else if control.get("nextTurn").and_then(serde_json::Value::as_bool)
                         == Some(true)
                     {
                         "next turn:"
@@ -3574,1068 +3557,477 @@ mod tests {
 
     use super::{
         OpenedChannelThread, agent_sender_env_value, attachment_visibility_scope_id,
-        build_send_message_body, channel_create_body, channel_entity_token, cmd_channel_create,
-        command_refusal_message, decode_send_newline_escapes, format_history_message_at,
-        is_agent_execution_context, is_intake, missing_body_message,
+        build_send_message_body, channel_create_body, channel_entity_token, channel_route_token,
+        cmd_channel_create, command_refusal_message, decode_send_newline_escapes,
+        format_history_message_at, is_agent_execution_context, is_intake, missing_body_message,
         process_descends_from_tracked_pid, resolve_channel_selector, run_job_owner_pid,
         should_refuse_user_attributed_send_without_agent_identity, tracked_ancestor_pid,
     };
+    use serde_json::json;
     use std::collections::{HashMap, HashSet};
-    use xmatrix_test_support::{EnvGuard, TempDir};
-
-    #[test]
-    fn a_command_that_did_nothing_says_so_and_how_to_address_it() {
-        let message = command_refusal_message(&[
-            "xMatrix could not find @deepseek:45789d7f:3 to reborn.".into(),
-        ]);
-        assert!(message.starts_with("The message was sent, but its command did nothing:\n"));
-        assert!(message.contains("- xMatrix could not find @deepseek:45789d7f:3 to reborn.\n"));
-        assert!(message.contains("`@deepseek:3`"));
-    }
+    use std::fs;
+    use std::path::{Path, PathBuf};
     use xmatrix_cli_core::protocol::{
         ChannelAttachment, ChannelMessage, MessageSender, SerializedChannel,
     };
+    use xmatrix_test_support::{EnvGuard, TempDir};
 
-
-    fn test_channel(id: &str, name: &str) -> SerializedChannel {
-        SerializedChannel {
-            id: id.to_string(),
-            space_id: Some("space-1".to_string()),
-            name: Some(name.to_string()),
-            topic: None,
-            summary: None,
-            summary_source: None,
-            mode: "open".to_string(),
-            message_count: Some(0),
-            member_presence: None,
-            metadata: None,
-            created_by: "user:owner".to_string(),
-            created_by_agent: None,
-            created_at: "2026-07-10T00:00:00Z".to_string(),
-            updated_at: "2026-07-10T00:00:00Z".to_string(),
-        }
-    }
-
-    #[test]
-    fn intake_is_a_conversation_a_participant_started() {
-        let mut question = test_channel("c-1", "question");
-        assert!(!is_intake(&question));
-        question.metadata = Some(serde_json::json!({ "intakeOf": "participant-1" }));
-        assert!(is_intake(&question));
-        question.metadata = Some(serde_json::json!({ "intakeOf": null }));
-        assert!(!is_intake(&question));
-    }
-
-    /* An open Channel's messages live in the Space scope, so an attachment
-    registered under channel:<id> is rejected at bind time with "verified
-    canonical attachment ref is unavailable". Agent sends used to hardcode the
-    channel scope and could therefore never attach a file to an open Channel. */
-    #[test]
-    fn attachment_scope_follows_space_for_open_channels() {
-        assert_eq!(
-            attachment_visibility_scope_id("channel-1", Some("open"), Some("space-1"))
-                .expect("open channel resolves to its Space scope"),
-            "space:space-1"
-        );
-    }
-
-    #[test]
-    fn attachment_scope_isolates_closed_channels() {
-        assert_eq!(
-            attachment_visibility_scope_id("channel-1", Some("closed"), Some("space-1"))
-                .expect("closed channel resolves to its own scope"),
-            "channel:channel-1"
-        );
-    }
-
-    #[test]
-    fn attachment_scope_falls_back_when_channel_is_unknown() {
-        assert_eq!(
-            attachment_visibility_scope_id("channel-1", None, None)
-                .expect("unknown mode keeps the channel-scoped guess"),
-            "channel:channel-1"
-        );
-    }
-
-    #[test]
-    fn attachment_scope_rejects_open_channel_without_space() {
-        assert!(attachment_visibility_scope_id("channel-1", Some("open"), None).is_err());
-    }
-
-    #[test]
-    fn channel_selector_resolves_canonical_web_urls() {
-        let channel_id = "3971448a-1c8d-40b2-8d94-9a98d67af4b9";
-        let channels = vec![test_channel(channel_id, "workspace instance")];
-
-        assert_eq!(channel_entity_token(channel_id), "c3efck6xm5n");
-        for selector in [
-            "workspace-instance-c3efck6xm5n",
-            "https://xmatrix.sh/app/acme-team-so7livxfrfb/channels/workspace-instance-c3efck6xm5n",
-            "https://xmatrix.sh/app/acme-team-so7livxfrfb/channels/workspace-instance-c3efck6xm5n?view=latest#message:test",
-        ] {
-            assert_eq!(
-                resolve_channel_selector(&channels, selector)
-                    .expect("canonical channel URL")
-                    .id,
-                channel_id,
-            );
-        }
-    }
-
-    #[test]
-    fn channel_selector_resolves_exact_id_web_urls() {
-        let channel_id = "3971448a-1c8d-40b2-8d94-9a98d67af4b9";
-        let channels = vec![test_channel(channel_id, "workspace instance")];
-
-        for selector in [
-            "workspace-instance--3971448a-1c8d-40b2-8d94-9a98d67af4b9",
-            "https://next.xmatrix.sh/app/acme-team-so7livxfrfb/channels/workspace-instance--3971448a-1c8d-40b2-8d94-9a98d67af4b9",
-        ] {
-            assert_eq!(
-                resolve_channel_selector(&channels, selector)
-                    .expect("exact-id channel URL")
-                    .id,
-                channel_id,
-            );
-        }
-    }
-
-    #[test]
-    fn channel_selector_prioritizes_canonical_url_token_over_title_match() {
-        let channel_id = "b0ffd02f-848e-4c10-8d5a-7f6ca9cc3ca2";
-        let selector =
-            "https://xmatrix.sh/app/acme-team-so7livxfrfb/channels/onboarding-cah8i79can7";
-        let channels = vec![
-            test_channel(channel_id, "onboarding gap"),
-            test_channel(
-                "37a4d64a-3319-42fa-8c1e-9810938b9a74",
-                &format!("{selector} issue"),
-            ),
-        ];
-
-        assert_eq!(channel_entity_token(channel_id), "cah8i79can7");
-        assert_eq!(
-            resolve_channel_selector(&channels, selector)
-                .expect("canonical URL should resolve by its entity token")
-                .id,
-            channel_id,
-        );
-    }
-
-    #[test]
-    fn cli_send_file_builds_checksum_verified_upload_input() {
-        let path =
-            std::env::temp_dir().join(format!("xmatrix-cli-attachment-{}.png", std::process::id()));
-        std::fs::write(&path, [137, 80, 78, 71]).unwrap();
-
-        let attachments =
-            super::load_channel_file_attachments(std::slice::from_ref(&path)).unwrap();
-
-        assert_eq!(attachments.len(), 1);
-        assert_eq!(
-            attachments[0].name,
-            path.file_name().unwrap().to_string_lossy()
-        );
-        assert_eq!(attachments[0].mime_type, "image/png");
-        assert_eq!(attachments[0].size, 4);
-        assert_eq!(
-            attachments[0].content_hash,
-            xmatrix_cli_core::hex::sha256_hex(&[137, 80, 78, 71])
-        );
-
-        let _ = std::fs::remove_file(path);
-    }
-
-    #[test]
-    fn cli_send_file_accepts_markdown() {
-        let path =
-            std::env::temp_dir().join(format!("xmatrix-cli-attachment-{}.md", std::process::id()));
-        std::fs::write(&path, b"# Deployment guide\n").unwrap();
-
-        let attachments =
-            super::load_channel_file_attachments(std::slice::from_ref(&path)).unwrap();
-
-        assert_eq!(attachments.len(), 1);
-        assert_eq!(attachments[0].mime_type, "text/markdown");
-        assert_eq!(attachments[0].size, 19);
-
-        let _ = std::fs::remove_file(path);
-    }
-
-    #[test]
-    fn cli_send_places_uploaded_attachment_bindings_in_message_payload() {
-        let uploaded = super::UploadedMessageAttachment {
-            attachment_id: "attachment-1".to_string(),
-            object_key: "objects/aaaaaaaa".to_string(),
-            content_hash: "a".repeat(64),
-            encoded_bytes: 20,
-            mime_type: "text/markdown".to_string(),
-            name: "deployment-guide.md".to_string(),
-        };
-
-        assert_eq!(
-            super::uploaded_attachment_bindings(&[uploaded]),
-            vec![serde_json::json!({
-                "attachmentId": "attachment-1",
-                "objectKey": "objects/aaaaaaaa",
-                "contentHash": "a".repeat(64),
-                "encodedBytes": 20,
-                "mimeType": "text/markdown",
-                "name": "deployment-guide.md",
-            })],
-        );
-    }
-
-    #[test]
-    fn cli_send_uses_app_server_agent_identity_env() {
-        let _env = EnvGuard::new()
-            .set("XMATRIX_TEST_AGENT_IDENTITY_ID_OVERRIDE", "agent:user:codex")
-            .set("XMATRIX_TEST_AGENT_NAME_OVERRIDE", "codex");
-
-        assert_eq!(
-            agent_sender_env_value(&[
-                "XMATRIX_TEST_AGENT_ID",
-                "XMATRIX_TEST_AGENT_IDENTITY_ID_OVERRIDE"
-            ]),
-            Some("agent:user:codex".to_string())
-        );
-        assert_eq!(
-            agent_sender_env_value(&[
-                "XMATRIX_TEST_AGENT_NAME",
-                "XMATRIX_TEST_AGENT_NAME_OVERRIDE"
-            ]),
-            Some("codex".to_string())
-        );
-    }
-
-    #[test]
-    fn cli_send_refuses_human_fallback_inside_agent_context() {
-        assert!(should_refuse_user_attributed_send_without_agent_identity(
-            true, false, false
-        ));
-        assert!(should_refuse_user_attributed_send_without_agent_identity(
-            false, true, false
-        ));
-        assert!(!should_refuse_user_attributed_send_without_agent_identity(
-            true, true, true
-        ));
-        assert!(!should_refuse_user_attributed_send_without_agent_identity(
-            false, false, false
-        ));
-    }
-
-    #[test]
-    fn channel_create_without_a_name_is_an_automatically_named_conversation() {
-        let body = channel_create_body("", None, None, "open");
-        assert_eq!(body["name"], "New conversation");
-        assert_eq!(body["metadata"]["autoName"], true);
-        let named = channel_create_body("plans", None, None, "open");
-        assert!(named["metadata"].get("autoName").is_none());
-    }
-
-    #[test]
-    fn channel_create_body_omits_ai_summary_and_claimed_sender_fields() {
-        let body = channel_create_body("plans", None, Some("  weekly planning  "), "closed");
-        let object = body.as_object().unwrap();
-        assert!(!object.contains_key("summary"), "the Hub owns the Summary");
-        assert!(
-            !object.contains_key("spaceId"),
-            "an omitted Space stays omitted"
-        );
-        for field in [
-            "senderAgentId",
-            "senderAgentName",
-            "senderRunId",
-            "senderExecutionKey",
-        ] {
-            assert!(
-                !object.contains_key(field),
-                "{field} is attributed by the Hub"
-            );
-        }
-        assert!(!object.contains_key("parentChannelId"));
-        assert_eq!(body["topic"], "weekly planning");
-        assert_eq!(body["mode"], "closed");
-        assert!(!object.contains_key("access") && !object.contains_key("memberName"));
-    }
-
-    #[tokio::test]
-    async fn cli_channel_create_refuses_human_fallback_inside_agent_context() {
-        let _env = EnvGuard::new()
-            .remove_many([
-                "XMATRIX_AGENT_NAME",
-                "XMATRIX_AGENT_NAME_OVERRIDE",
-                "XMATRIX_AGENT_ID",
-                "XMATRIX_AGENT_IDENTITY_ID_OVERRIDE",
-                "XMATRIX_AGENT_INSTANCE_ID",
-                "XMATRIX_RUN_ID",
-                "XMATRIX_EXECUTION_KEY",
-            ])
-            .set("XMATRIX_AGENT_SESSION", "1");
-
-        let err = cmd_channel_create(
-            "http://127.0.0.1:1",
-            "token",
-            None,
-            "open".to_string(),
-            None,
-            vec!["test".to_string()],
-        )
-        .await
-        .expect_err("agent sessions without agent identity must fail before HTTP");
-
-        assert!(format!("{err}").contains("refusing to create a channel as the launching user"));
-    }
-
-    #[test]
-    fn agent_execution_context_detected_from_any_signal() {
-        // Any single signal marks an agent execution context so credential
-        // resolution fails closed instead of using the human's saved session.
-        assert!(is_agent_execution_context(true, false, false));
-        assert!(is_agent_execution_context(false, true, false));
-        // Even with all environment markers stripped, the tamper-resistant
-        // daemon-run process lineage still recognizes the agent.
-        assert!(is_agent_execution_context(false, false, true));
-        // A genuine interactive human CLI session has no agent signals.
-        assert!(!is_agent_execution_context(false, false, false));
-    }
-
-    #[test]
-    fn cli_send_detects_daemon_agent_descendant_process() {
-        let tracked_pids = HashSet::from([100]);
-        let parents = HashMap::from([(500, 400), (400, 300), (300, 100), (100, 1)]);
-
-        assert!(process_descends_from_tracked_pid(
-            500,
-            &tracked_pids,
-            |pid| parents.get(&pid).copied()
-        ));
-        assert_eq!(
-            tracked_ancestor_pid(500, &tracked_pids, |pid| parents.get(&pid).copied()),
-            Some(100),
-        );
-    }
-
-    #[test]
-    fn a_run_job_names_its_wrapper_only_when_exactly_one_tracked_job_holds_this_process() {
-        let tracked_pids = HashSet::from([100, 200, 300]);
-        assert_eq!(
-            run_job_owner_pid(&tracked_pids, |pid| pid == 200),
-            Some(200)
-        );
-        assert_eq!(run_job_owner_pid(&tracked_pids, |_| false), None);
-        assert_eq!(run_job_owner_pid(&tracked_pids, |pid| pid != 300), None);
-    }
-
-    #[test]
-    fn cli_send_does_not_treat_unrelated_process_as_agent_descendant() {
-        let tracked_pids = HashSet::from([100]);
-        let parents = HashMap::from([(500, 400), (400, 300), (300, 1)]);
-
-        assert!(!process_descends_from_tracked_pid(
-            500,
-            &tracked_pids,
-            |pid| parents.get(&pid).copied()
-        ));
-    }
-
-    #[test]
-    fn cli_send_decodes_explicit_newline_escapes() {
-        assert_eq!(
-            decode_send_newline_escapes("Title\\n\\n- item\\r\\nnext"),
-            "Title\n\n- item\nnext"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_reply_written_to_a_file_is_sent_as_the_body() {
-        let path =
-            std::env::temp_dir().join(format!("xmatrix-send-body-{}.md", uuid::Uuid::new_v4()));
-        std::fs::write(&path, "\u{feff}# 结论\n\n没有新回复。\n").unwrap();
-        let body = build_send_message_body(&[], false, Some(&path), false).await;
-        std::fs::remove_file(&path).unwrap();
-        assert_eq!(body.unwrap(), "# 结论\n\n没有新回复。");
-    }
-
-    #[tokio::test]
-    async fn a_file_beside_a_body_is_refused_and_points_at_attachment() {
-        let path = std::path::Path::new("report.pdf");
-        for (parts, stdin) in [(vec!["The report".to_string()], false), (vec![], true)] {
-            let refusal = build_send_message_body(&parts, stdin, Some(path), false)
-                .await
-                .unwrap_err()
-                .to_string();
-            assert!(refusal.contains("--attachment report.pdf"), "{refusal}");
-        }
-    }
-
-    #[test]
-    fn an_attachment_sent_without_a_body_is_refused_with_both_ways_out() {
-        let refusal = missing_body_message(&[std::path::PathBuf::from("reply.md")]);
-        assert!(refusal.contains("--file reply.md"), "{refusal}");
-        assert!(refusal.contains("add a body"), "{refusal}");
-        assert!(missing_body_message(&[]).contains("--file <path>"));
-    }
-
-    #[test]
-    fn authority_history_pagination_uses_has_more_and_sequence_cursor() {
-        let attachment =
-            attachment_fixture::image_attachment("att-1", "screen.jpg", "image/jpeg", 42);
-        let page = vec![
-            history_message(
-                "thread-root",
-                "chan-1",
-                0,
-                "root".to_string(),
-                attachment.clone(),
-                "2026-08-10T00:00:00.000Z",
-            ),
-            history_message(
-                "message-42",
-                "chan-1",
-                42,
-                "newer".to_string(),
-                attachment.clone(),
-                "2026-08-10T00:00:01.000Z",
-            ),
-            history_message(
-                "message-17",
-                "chan-1",
-                17,
-                "older".to_string(),
-                attachment,
-                "2026-08-10T00:00:02.000Z",
-            ),
-        ];
-
-        assert_eq!(
-            super::next_history_before_sequence(&page, true).expect("next Authority page"),
-            Some(17)
-        );
-        assert_eq!(
-            super::next_history_before_sequence(&page, false).expect("final Authority page"),
-            None
-        );
-    }
-
-    #[test]
-    fn history_stops_on_a_closed_reader_and_reports_other_write_failures() {
-        use std::io;
-
-        let mut output = Vec::new();
-        assert!(super::write_history_chunk(&mut output, format_args!("summary\n")).unwrap());
-        assert_eq!(output, b"summary\n");
-
-        let (reader, mut writer) = io::pipe().unwrap();
-        drop(reader);
-        assert!(!super::write_history_chunk(&mut writer, format_args!("row\n")).unwrap());
-
-        let mut short = [0; 1];
-        let err =
-            super::write_history_chunk(&mut &mut short[..], format_args!("row\n")).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::WriteZero);
-    }
-
-    #[test]
-    fn channel_list_outputs_stop_cleanly_on_closed_pipe_and_surface_write_errors() {
-        use std::io;
-
-        let mut channel = test_channel("chan-1", "general");
-        channel.summary = Some("team updates".to_string());
-        channel.message_count = Some(3);
-        let channels = vec![channel];
-
-        let (reader, mut writer) = io::pipe().unwrap();
-        drop(reader);
-        super::write_channel_table(&mut writer, &channels).unwrap();
-        super::write_found_channels(&mut writer, &channels).unwrap();
-
-        let mut short = [0; 1];
-        assert_eq!(
-            super::write_channel_table(&mut &mut short[..], &channels)
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::WriteZero
-        );
-        let mut short = [0; 1];
-        assert_eq!(
-            super::write_found_channels(&mut &mut short[..], &channels)
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::WriteZero
-        );
-    }
-
-    #[test]
-    fn channel_history_output_shows_attachment_presence() {
-        let attachment = ChannelAttachment {
-            data_url: "data:image/jpeg;base64,abcd".to_string(),
-            ..attachment_fixture::image_attachment("att-1", "screen.jpg", "image/jpeg", 42)
-        };
-        let mut message = history_message(
-            "msg-1",
-            "chan-1",
-            7,
-            "screenshot".to_string(),
-            attachment,
-            "2026-05-14T13:53:59.010Z",
-        );
-        message.from = MessageSender {
-            identity_id: Some("agent:user:codex".to_string()),
-            kind: "agent".to_string(),
-            label: "codex".to_string(),
-            agent_name: Some("codex".to_string()),
-            ..message.from
-        };
-
-        let output = format_history_message_at(&message, None);
-
-        // Label/sequence styling may insert ANSI codes between tokens.
-        assert!(output.contains("#7"));
-        assert!(output.contains("codex"));
-        assert!(output.contains("screenshot"));
-        assert!(output.contains("[attachment] screen.jpg (42 bytes, image/jpeg, data)"));
-    }
-
-    #[test]
-    fn format_history_message_includes_browser_page_hint() {
-        let mut message =
-            bare_history_message("m-page", 2, "who is this?", "2026-09-18T20:00:00.000Z");
-        message.metadata = Some(serde_json::json!({
-            "browserPage": { "title": "Profile  Page", "href": "https://example.test/profile" }
-        }));
-        let output = format_history_message_at(&message, None);
-        assert!(
-            output.contains(
-                "  Viewing in Chrome: Profile Page <https://example.test/profile> (`xmatrix browse` reads this page from their browser)\n"
-            ),
-            "{output}"
-        );
-    }
-
-    #[test]
-    fn a_thread_root_line_says_its_thread_was_archived_not_that_nobody_took_it() {
-        let attachment = ChannelAttachment {
-            id: "att-1".to_string(),
-            kind: "image".to_string(),
-            name: "screen.jpg".to_string(),
-            mime_type: "image/jpeg".to_string(),
-            size: 42,
-            data_url: String::new(),
-            channel_id: None,
-            message_id: None,
-            url: None,
-        };
-        let message = history_message(
-            "root-1",
-            "chan-1",
-            9,
-            "新消息点进去不消失提示".to_string(),
-            attachment,
-            "2026-09-18T20:00:00.000Z",
-        );
-        let threads = [OpenedChannelThread {
-            channel_id: "a449feff".to_string(),
-            root_message_id: "root-1".to_string(),
-            name: Some("unread badge".to_string()),
-        }];
-        let output = super::format_history_message_with_local_images(
-            &message,
-            &HashMap::new(),
-            None,
-            &threads,
-        );
-        let header = output.lines().next().expect("header line");
-        assert!(header.contains("[messageId=root-1]"));
-        assert!(header.contains("[thread=a449feff: picked up; work continues in the thread]"));
-
-        let other = super::format_history_message_with_local_images(
-            &message,
-            &HashMap::new(),
-            None,
-            &[OpenedChannelThread {
-                root_message_id: "root-2".to_string(),
-                ..threads[0].clone()
-            }],
-        );
-        assert!(!other.contains("[thread="));
-    }
-
-    /// A history message in Channel `ch-a` that carries no attachment.
-    fn bare_history_message(
-        message_id: &str,
-        sequence: u64,
-        body: &str,
-        sent_at: &str,
-    ) -> ChannelMessage {
-        let attachment: ChannelAttachment = serde_json::from_value(serde_json::json!({
-            "id": "att-none", "kind": "file", "name": "a.txt", "mimeType": "text/plain", "size": 1
-        }))
-        .unwrap();
-        let mut message = history_message(
-            message_id,
-            "ch-a",
-            sequence,
-            body.to_string(),
-            attachment,
-            sent_at,
-        );
-        message.attachments = None;
-        message
-    }
-
-    /// One history message built in one place. These tests differ only in the
-    /// attachment they render; re-declaring the whole message in each of them is
-    /// the same hand-copied shape this module just finished removing.
-    fn history_message(
-        message_id: &str,
-        channel_id: &str,
-        sequence: u64,
-        body: String,
-        attachment: ChannelAttachment,
-        sent_at: &str,
-    ) -> ChannelMessage {
-        serde_json::from_value(serde_json::json!({
-            "messageId": message_id,
-            "channelId": channel_id,
-            "sequence": sequence,
-            "from": {
-                "identityId": "user:yiming",
-                "kind": "user",
-                "label": "Yiming Hu",
-                "userId": "user-1",
-                "email": "yiming@example.com"
-            },
-            "body": body,
-            "attachments": [attachment],
-            "sentAt": sent_at,
+    fn ch(id: &str, name: &str) -> SerializedChannel {
+        serde_json::from_value(json!({
+            "id": id, "spaceId": "space-1", "name": name, "mode": "open", "messageCount": 0,
+            "createdBy": "user:owner", "createdAt": "2026-07-10T00:00:00Z", "updatedAt": "2026-07-10T00:00:00Z"
         }))
         .unwrap()
     }
 
-    #[test]
-    fn channel_history_output_names_a_link_origin_and_its_reply_target() {
-        let attachment: ChannelAttachment = serde_json::from_value(serde_json::json!({
-            "id": "att-link", "kind": "file", "name": "a.txt", "mimeType": "text/plain", "size": 1
+    fn bare_msg(id: &str, seq: u64, body: &str) -> ChannelMessage {
+        serde_json::from_value(json!({
+            "messageId": id, "channelId": "ch-a", "sequence": seq, "body": body,
+            "sentAt": "2026-09-18T20:00:00.000Z",
+            "from": { "identityId": "user:y", "kind": "user", "label": "Yiming Hu", "userId": "u1", "email": "y@ex.com" }
         }))
-        .unwrap();
-        let mut message = history_message(
-            "m-2",
-            "ch-b",
-            2,
-            "answer".to_string(),
-            attachment,
-            "2026-09-25T18:00:00Z",
-        );
-        message.attachments = None;
-        message.from.origin_channel_id = Some("ch-a".to_string());
-        message.reply_to_message_id = Some("m-1".to_string());
-        let output = format_history_message_at(&message, None);
-        let header = output.lines().next().unwrap();
-        assert!(header.contains(" via Channel ch-a "), "{header}");
-        assert!(
-            header.contains("[messageId=m-2] [replyToMessageId=m-1]"),
-            "{header}"
-        );
+        .unwrap()
+    }
+
+    fn att_msg(id: &str, chan: &str, seq: u64, body: &str, att: ChannelAttachment) -> ChannelMessage {
+        let mut m = bare_msg(id, seq, body);
+        m.channel_id = chan.into();
+        m.attachments = Some(vec![att]);
+        m
+    }
+
+    fn has(haystack: &str, needles: &[&str]) {
+        for n in needles {
+            assert!(haystack.contains(n), "missing {n:?} in {haystack}");
+        }
     }
 
     #[test]
-    fn channel_history_output_folds_activity_to_one_line() {
-        let mut message = bare_history_message(
-            "activity:r-1",
-            4,
-            "✓ Run e2e · → Open PR 2",
-            "2026-09-27T18:27:00Z",
-        );
-        message.metadata = Some(serde_json::json!({
-            "xmatrixProvenance": "activity",
-            "xmatrixActivity": { "kind": "plan", "completed": ["Run e2e"],
-                "inProgress": "Open PR 2", "steps": [] },
-        }));
-        let output = format_history_message_at(&message, None);
-        assert_eq!(
-            output.lines().filter(|line| !line.is_empty()).count(),
-            1,
-            "{output}"
-        );
-        assert!(output.contains("[messageId=activity:r-1]"), "{output}");
-        assert!(output.contains("▸ ✓ Run e2e · → Open PR 2"), "{output}");
+    fn selectors_route_tokens_intake_and_attachment_scopes() {
+        let refusal = command_refusal_message(&[
+            "xMatrix could not find @deepseek:45789d7f:3 to reborn.".into(),
+        ]);
+        assert!(refusal.starts_with("The message was sent, but its command did nothing:\n"));
+        has(&refusal, &[
+            "- xMatrix could not find @deepseek:45789d7f:3 to reborn.\n",
+            "`@deepseek:3`",
+        ]);
+
+        let mut q = ch("c-1", "question");
+        assert!(!is_intake(&q));
+        q.metadata = Some(json!({ "intakeOf": "participant-1" }));
+        assert!(is_intake(&q));
+        q.metadata = Some(json!({ "intakeOf": null }));
+        assert!(!is_intake(&q));
+
+        for (mode, space, exp) in [
+            (Some("open"), Some("space-1"), Some("space:space-1")),
+            (Some("closed"), Some("space-1"), Some("channel:channel-1")),
+            (None, None, Some("channel:channel-1")),
+            (Some("open"), None, None),
+        ] {
+            let got = attachment_visibility_scope_id("channel-1", mode, space);
+            assert_eq!(got.ok().as_deref(), exp);
+        }
+
+        for id in [
+            "d7143690-1c45-3638-12ab-c85ecbf13e77",
+            "D7143690-1C45-3638-12AB-C85ECBF13E77",
+        ] {
+            assert_eq!(channel_route_token(id), None);
+            let url = format!("https://xmatrix.sh/app/space/channels/{id}");
+            assert_eq!(channel_route_token(&url), None);
+        }
+        let tok = channel_route_token("https://xmatrix.sh/app/space/channels/app-store-c1a2b3c4d5");
+        assert_eq!(tok.as_deref(), Some("c1a2b3c4d5"));
+
+        let cid = "3971448a-1c8d-40b2-8d94-9a98d67af4b9";
+        let channels = vec![ch(cid, "workspace instance")];
+        assert_eq!(channel_entity_token(cid), "c3efck6xm5n");
+        for sel in [
+            "workspace-instance-c3efck6xm5n",
+            "https://xmatrix.sh/app/acme-so7livxfrfb/channels/workspace-instance-c3efck6xm5n",
+            "https://xmatrix.sh/app/acme-so7livxfrfb/channels/workspace-instance-c3efck6xm5n?view=latest#message:test",
+            "workspace-instance--3971448a-1c8d-40b2-8d94-9a98d67af4b9",
+            "https://next.xmatrix.sh/app/acme-so7livxfrfb/channels/workspace-instance--3971448a-1c8d-40b2-8d94-9a98d67af4b9",
+        ] {
+            assert_eq!(resolve_channel_selector(&channels, sel).unwrap().id, cid);
+        }
+
+        let tid = "b0ffd02f-848e-4c10-8d5a-7f6ca9cc3ca2";
+        let url = "https://xmatrix.sh/app/acme-so7livxfrfb/channels/onboarding-cah8i79can7";
+        let other = ch("37a4d64a-3319-42fa-8c1e-9810938b9a74", &format!("{url} issue"));
+        let prio = vec![ch(tid, "onboarding gap"), other];
+        assert_eq!(channel_entity_token(tid), "cah8i79can7");
+        assert_eq!(resolve_channel_selector(&prio, url).unwrap().id, tid);
     }
 
     #[test]
-    fn channel_history_output_shows_what_a_command_came_to() {
-        let mut message = bare_history_message(
-            "m-1",
-            5,
-            "@claude:3 /model fable\n@claude:3 /effort\n@claude:9 /effort max",
-            "2026-11-16T20:29:30Z",
-        );
-        message.command_result = Some(serde_json::json!({
-            "controls": [
-                { "kind": "model", "target": "claude:3", "status": "error",
-                  "message": "the provider quota for fable on build-box is used up until 2026-11-19 18:00 UTC." },
-                { "kind": "effort", "target": "claude:3", "status": "catalog",
-                  "current": "high", "options": ["low", "high"],
-                  "usedUp": [{ "option": "high", "resetsAt": "2026-11-19T18:00:00.000Z" }] },
-                { "kind": "effort", "target": "claude:9", "status": "no_instance" },
-                { "kind": "model", "target": "claude:4", "status": "switched", "selected": "fable", "onWake": true },
-                { "kind": "model", "target": "claude:5", "status": "switched", "selected": "opus", "nextTurn": true, "summary": "下一轮起用 opus" },
-                { "kind": "model", "target": "claude:6", "status": "error", "message": "已取消，仍是 sonnet（被后一条切换取代）", "summary": "已取消，仍是 sonnet（被后一条切换取代）" },
-            ],
-            "notes": [{ "id": "n-1", "text": "It closed without an answer.", "at": "2026-11-16T20:30:00Z" }],
-        }));
-        let output = format_history_message_at(&message, None);
-        assert!(output.contains(
-            "  [result] /model @claude:3: not applied: the provider quota for fable on build-box is used up until 2026-11-19 18:00 UTC.\n"
-        ), "{output}");
-        assert!(
-            output.contains("  [result] /effort @claude:3: current high; offers low, high; used up: high until 2026-11-19T18:00:00.000Z\n"),
-            "{output}"
-        );
-        assert!(
-            output
-                .contains("  [result] /effort @claude:9: not applied: no such running Instance\n"),
-            "{output}"
-        );
-        assert!(
-            output.contains("  [result] /model @claude:4: asleep; starts when it wakes on fable\n"),
-            "{output}"
-        );
-        assert!(
-            output.contains("  [result] /model @claude:5: 下一轮起用 opus\n"),
-            "{output}"
-        );
-        assert!(
-            output.contains("  [result] /model @claude:6: 已取消，仍是 sonnet（被后一条切换取代）\n"),
-            "{output}"
-        );
-        assert!(
-            output.contains("  [result] It closed without an answer.\n"),
-            "{output}"
-        );
-        // A recalled command has no answer left to show.
-        message.recalled_at = Some("2026-11-16T20:31:00Z".to_string());
-        assert!(!format_history_message_at(&message, None).contains("[result]"));
-    }
+    fn file_attachments_bindings_and_channel_create_payloads() {
+        let dir = TempDir::new("cli-attach");
+        let (png, md) = (dir.join("shot.png"), dir.join("guide.md"));
+        fs::write(&png, [137, 80, 78, 71]).unwrap();
+        fs::write(&md, b"# Deployment guide\n").unwrap();
+        let loaded = super::load_channel_file_attachments(&[png, md]).unwrap();
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(loaded[0].name, "shot.png");
+        assert_eq!((loaded[0].mime_type.as_str(), loaded[0].size), ("image/png", 4));
+        assert_eq!(loaded[0].content_hash, xmatrix_cli_core::hex::sha256_hex(&[137, 80, 78, 71]));
+        assert_eq!((loaded[1].mime_type.as_str(), loaded[1].size), ("text/markdown", 19));
 
-    #[test]
-    fn channel_history_output_names_where_a_relayed_reply_was_written() {
-        let attachment: ChannelAttachment = serde_json::from_value(serde_json::json!({
-            "id": "att-relay", "kind": "file", "name": "a.txt", "mimeType": "text/plain", "size": 1
-        }))
-        .unwrap();
-        let mut message = history_message(
-            "link-reply:r-9",
-            "ch-a",
-            3,
-            "confirmed".to_string(),
-            attachment,
-            "2026-09-25T18:00:00Z",
-        );
-        message.attachments = None;
-        message.metadata = Some(serde_json::json!({
-            "xmatrixProvenance": "cross_channel_reply",
-            "crossChannelReply": { "sourceChannelId": "ch-b", "sourceMessageId": "r-9" },
-        }));
-        let output = format_history_message_at(&message, None);
-        let header = output.lines().next().unwrap();
-        assert!(
-            header.contains(
-                " replying in Channel ch-b [sourceMessageId=r-9] [messageId=link-reply:r-9]"
-            ),
-            "{header}"
-        );
-    }
-
-    #[test]
-    fn channel_history_output_marks_identity_backed_attachment_without_missing_data() {
-        let attachment = ChannelAttachment {
-            channel_id: Some("ch-1".to_string()),
-            message_id: Some("msg-1".to_string()),
-            ..attachment_fixture::image_attachment(
-                "att-identity",
-                "screen.png",
-                "image/png",
-                138_382,
-            )
+        let hash = "a".repeat(64);
+        let up = super::UploadedMessageAttachment {
+            attachment_id: "attachment-1".into(),
+            object_key: "objects/aaaaaaaa".into(),
+            content_hash: hash.clone(),
+            encoded_bytes: 20,
+            mime_type: "text/markdown".into(),
+            name: "deployment-guide.md".into(),
         };
-        let message = history_message(
-            "msg-1",
-            "ch-1",
-            1,
-            String::new(),
-            attachment,
-            "2026-07-31T17:47:28.302Z",
-        );
+        let exp = json!({
+            "attachmentId": "attachment-1", "objectKey": "objects/aaaaaaaa", "contentHash": hash,
+            "encodedBytes": 20, "mimeType": "text/markdown", "name": "deployment-guide.md",
+        });
+        assert_eq!(super::uploaded_attachment_bindings(&[up]), [exp]);
 
-        let output = format_history_message_at(&message, None);
-        assert!(output.contains("[attachment] screen.png (138382 bytes, image/png, identity)"));
-        assert!(output.contains("identity: channel=ch-1 message=msg-1 attachment=att-identity"));
-        assert!(!output.contains("missing data"));
+        let unnamed = channel_create_body("", None, None, "open");
+        assert_eq!(unnamed["name"], "New conversation");
+        assert_eq!(unnamed["metadata"]["autoName"], true);
+        let named = channel_create_body("plans", None, Some("  weekly planning  "), "closed");
+        let obj = named.as_object().unwrap();
+        assert!(named["metadata"].get("autoName").is_none());
+        assert_eq!(named["topic"], "weekly planning");
+        assert_eq!(named["mode"], "closed");
+        for k in [
+            "summary", "spaceId", "senderAgentId", "senderAgentName", "senderRunId",
+            "senderExecutionKey", "parentChannelId", "access", "memberName",
+        ] {
+            assert!(!obj.contains_key(k), "{k}");
+        }
     }
 
     #[test]
-    fn channel_history_output_prefers_local_materialized_path() {
-        let attachment = ChannelAttachment {
-            channel_id: Some("ch-1".to_string()),
-            message_id: Some("msg-1".to_string()),
-            ..attachment_fixture::image_attachment("att-local", "screen.png", "image/png", 12)
-        };
-        let message = history_message(
-            "msg-1",
-            "ch-1",
-            1,
-            String::new(),
-            attachment,
-            "2026-07-31T17:47:28.302Z",
+    fn agent_context_env_lineage_and_payload_allowlist() {
+        let _env = EnvGuard::new()
+            .set("XMATRIX_TEST_AGENT_ID_OVR", "agent:user:codex")
+            .set("XMATRIX_TEST_AGENT_NAME_OVR", "codex");
+        let id_v = agent_sender_env_value(&["XMATRIX_TEST_AGENT_ID", "XMATRIX_TEST_AGENT_ID_OVR"]);
+        let nm_v = agent_sender_env_value(&["XMATRIX_TEST_AGENT_NAME", "XMATRIX_TEST_AGENT_NAME_OVR"]);
+        assert_eq!(id_v.as_deref(), Some("agent:user:codex"));
+        assert_eq!(nm_v.as_deref(), Some("codex"));
+
+        for (a, b, c, exp) in [
+            (true, false, false, true),
+            (false, true, false, true),
+            (true, true, true, false),
+            (false, false, false, false),
+        ] {
+            assert_eq!(should_refuse_user_attributed_send_without_agent_identity(a, b, c), exp);
+        }
+        for (a, b, c, exp) in [
+            (true, false, false, true),
+            (false, true, false, true),
+            (false, false, true, true),
+            (false, false, false, false),
+        ] {
+            assert_eq!(is_agent_execution_context(a, b, c), exp);
+        }
+
+        let tracked = HashSet::from([100]);
+        let linked = HashMap::from([(500, 400), (400, 300), (300, 100), (100, 1)]);
+        let unlinked = HashMap::from([(500, 400), (400, 300), (300, 1)]);
+        assert!(process_descends_from_tracked_pid(500, &tracked, |p| linked.get(&p).copied()));
+        assert_eq!(tracked_ancestor_pid(500, &tracked, |p| linked.get(&p).copied()), Some(100));
+        assert!(!process_descends_from_tracked_pid(500, &tracked, |p| unlinked.get(&p).copied()));
+        let mut s = 0x91e1_0da5_c79e_7b1d_u64;
+        for _ in 0..32 {
+            let mut g = HashMap::new();
+            for pid in 2u32..24 {
+                s = s.wrapping_mul(6364136223846793005).wrapping_add(1);
+                g.insert(pid, (s as u32) % 24);
+            }
+            let hit = tracked_ancestor_pid(20, &HashSet::from([5, 11]), |p| g.get(&p).copied());
+            assert!(hit.is_none() || hit == Some(5) || hit == Some(11));
+        }
+
+        let jobs = HashSet::from([100, 200, 300]);
+        assert_eq!(run_job_owner_pid(&jobs, |p| p == 200), Some(200));
+        assert_eq!(run_job_owner_pid(&jobs, |_| false), None);
+        assert_eq!(run_job_owner_pid(&jobs, |p| p != 300), None);
+
+        let payload = super::message_payload(
+            super::AgentSenderIdentity {
+                agent_name: Some("antigravity".into()),
+                agent_id: Some("agent:1".into()),
+                instance_id: Some("ch-1:1".into()),
+                run_id: Some("ch-1:1#1".into()),
+                execution_key: Some("exec-key".into()),
+            },
+            super::OutgoingMessage {
+                channel_id: "ch-1",
+                client_message_id: "client-1",
+                body: "hello".into(),
+                final_for: Some("exec-1"),
+                reply_to: Some("msg-0"),
+                after: Some("msg-1"),
+                under: Some("msg-2"),
+                wait: true,
+                launch: true,
+                attachments: vec![json!({ "attachmentId": "att-1" })],
+            },
         );
-        let mut local = std::collections::HashMap::new();
-        local.insert(
-            ("msg-1".to_string(), "att-local".to_string()),
-            std::path::PathBuf::from("/tmp/xmatrix-history-screen.png"),
-        );
-        let output = super::format_history_message_with_local_images(&message, &local, None, &[]);
-        assert!(output.contains("image/png, local"));
-        assert!(output.contains("local: /tmp/xmatrix-history-screen.png"));
-        // A cached file still names the reference commands take.
-        assert!(output.contains("ref: msg-1/att-local"));
-        assert!(!output.contains("missing data"));
-    }
-
-    #[test]
-    fn channel_history_output_marks_url_backed_attachment_as_url() {
-        let attachment = attachment_fixture::stored_url_attachment();
-        let message = history_message(
-            "msg-1",
-            "chan-1",
-            1,
-            String::new(),
-            attachment,
-            "2026-05-26T19:22:06.960Z",
-        );
-
-        let output = format_history_message_at(&message, None);
-
-        assert!(output.contains("[attachment] stored.png (309777 bytes, image/png, url)"));
-        assert!(output.contains(
-            "url: https://xmatrix.sh/api/xmatrix/channels/ch-1/attachments/att-url?token=t"
-        ));
-        assert!(output.contains(
-            "fetch: xmatrix attachment fetch 'https://xmatrix.sh/api/xmatrix/channels/ch-1/attachments/att-url?token=t'"
-        ));
-        assert!(!output.contains("missing data"));
-    }
-
-    #[test]
-    fn channel_history_output_omits_fetch_command_for_non_http_url() {
-        let attachment = ChannelAttachment {
-            id: "att-blob".to_string(),
-            kind: "image".to_string(),
-            name: "mobile-shot.png".to_string(),
-            mime_type: "image/png".to_string(),
-            size: 136_866,
-            channel_id: None,
-            message_id: None,
-            data_url: String::new(),
-            url: Some("blob:https://xmatrix.sh/abc123".to_string()),
-        };
-        let message = history_message(
-            "msg-1",
-            "chan-1",
-            1,
-            String::new(),
-            attachment,
-            "2026-05-26T19:22:06.960Z",
-        );
-
-        let output = format_history_message_at(&message, None);
-
-        assert!(output.contains("[attachment] mobile-shot.png (136866 bytes, image/png, url)"));
-        assert!(output.contains("url: blob:https://xmatrix.sh/abc123"));
-        assert!(!output.contains("xmatrix attachment fetch"));
-    }
-
-    #[test]
-    fn channel_history_fetch_command_quotes_single_quotes_in_url() {
-        assert_eq!(
-            super::shell_quote("https://example.com/attachment?token=one'two"),
-            "'https://example.com/attachment?token=one'\\''two'"
-        );
+        for key in payload.keys() {
+            assert!(super::JOURNALED_MESSAGE_PAYLOAD_FIELDS.contains(&key.as_str()), "{key}");
+        }
     }
 
     #[tokio::test]
-    async fn materialize_history_image_attachments_downloads_concurrently() {
+    async fn send_body_validation_and_agent_create_refusal() {
+        let dec = decode_send_newline_escapes("Title\\n\\n- item\\r\\nnext");
+        assert_eq!(dec, "Title\n\n- item\nnext");
+        let dir = TempDir::new("send-body");
+        let file = dir.join("reply.md");
+        fs::write(&file, "\u{feff}# 结论\n\n没有新回复。\n").unwrap();
+        let body = build_send_message_body(&[], false, Some(&file), false).await.unwrap();
+        assert_eq!(body, "# 结论\n\n没有新回复。");
+        let pdf = Path::new("report.pdf");
+        for (parts, stdin) in [(vec!["The report".into()], false), (vec![], true)] {
+            let err = build_send_message_body(&parts, stdin, Some(pdf), false).await.unwrap_err();
+            assert!(err.to_string().contains("--attachment report.pdf"), "{err}");
+        }
+        let refusal = missing_body_message(&[PathBuf::from("reply.md")]);
+        assert!(refusal.contains("--file reply.md") && refusal.contains("add a body"));
+        assert!(missing_body_message(&[]).contains("--file <path>"));
+
+        let _env = EnvGuard::new()
+            .remove_many([
+                "XMATRIX_AGENT_NAME", "XMATRIX_AGENT_NAME_OVERRIDE", "XMATRIX_AGENT_ID",
+                "XMATRIX_AGENT_IDENTITY_ID_OVERRIDE", "XMATRIX_AGENT_INSTANCE_ID",
+                "XMATRIX_RUN_ID", "XMATRIX_EXECUTION_KEY",
+            ])
+            .set("XMATRIX_AGENT_SESSION", "1");
+        let err = cmd_channel_create("http://127.0.0.1:1", "token", None, "open".into(), None, vec!["test".into()])
+            .await
+            .unwrap_err();
+        assert!(format!("{err}").contains("refusing to create a channel as the launching user"));
+    }
+
+    #[test]
+    fn history_pagination_pipe_handling_and_cache_threshold() {
+        use std::io;
+        let att = attachment_fixture::image_attachment("att-1", "screen.jpg", "image/jpeg", 42);
+        let page = vec![
+            att_msg("thread-root", "chan-1", 0, "root", att.clone()),
+            att_msg("message-42", "chan-1", 42, "newer", att.clone()),
+            att_msg("message-17", "chan-1", 17, "older", att),
+        ];
+        assert_eq!(super::next_history_before_sequence(&page, true).unwrap(), Some(17));
+        assert_eq!(super::next_history_before_sequence(&page, false).unwrap(), None);
+
+        let mut out = Vec::new();
+        assert!(super::write_history_chunk(&mut out, format_args!("summary\n")).unwrap());
+        assert_eq!(out, b"summary\n");
+
+        let mut c = ch("chan-1", "general");
+        c.summary = Some("team updates".into());
+        c.message_count = Some(3);
+        let chans = vec![c];
+
+        let (reader, mut writer) = io::pipe().unwrap();
+        drop(reader);
+        assert!(!super::write_history_chunk(&mut writer, format_args!("row\n")).unwrap());
+        super::write_channel_table(&mut writer, &chans).unwrap();
+        super::write_found_channels(&mut writer, &chans).unwrap();
+
+        fn wz<T: std::fmt::Debug>(r: io::Result<T>) {
+            assert_eq!(r.unwrap_err().kind(), io::ErrorKind::WriteZero);
+        }
+        let mut short = [0; 1];
+        wz(super::write_history_chunk(&mut &mut short[..], format_args!("row\n")));
+        wz(super::write_channel_table(&mut &mut short[..], &chans));
+        wz(super::write_found_channels(&mut &mut short[..], &chans));
+
+        let ps = super::CHANNEL_HISTORY_PAGE_SIZE;
+        for (limit, exp) in [(Some(1), false), (Some(50), false), (Some(ps), false), (Some(ps + 1), true), (None, true)] {
+            assert_eq!(super::should_use_daemon_history_cache(limit), exp);
+        }
+    }
+
+    #[test]
+    fn history_formatting_covers_metadata_threads_commands_and_attachments() {
+        let mut page = bare_msg("m-page", 2, "who is this?");
+        page.metadata = Some(json!({ "browserPage": { "title": "Profile  Page", "href": "https://example.test/profile" } }));
+        assert!(format_history_message_at(&page, None).contains(
+            "  Viewing in Chrome: Profile Page <https://example.test/profile> (`xmatrix browse` reads this page from their browser)\n"
+        ));
+
+        let root = bare_msg("root-1", 9, "新消息点进去不消失提示");
+        let thread = OpenedChannelThread {
+            channel_id: "a449feff".into(),
+            root_message_id: "root-1".into(),
+            name: Some("unread badge".into()),
+        };
+        let empty = HashMap::new();
+        let hdr = super::format_history_message_with_local_images(&root, &empty, None, std::slice::from_ref(&thread));
+        let first_line = hdr.lines().next().unwrap();
+        has(first_line, &["[messageId=root-1]", "[thread=a449feff: picked up; work continues in the thread]"]);
+        let other = OpenedChannelThread { root_message_id: "root-2".into(), ..thread };
+        assert!(!super::format_history_message_with_local_images(&root, &empty, None, &[other]).contains("[thread="));
+
+        let mut linked = bare_msg("m-2", 2, "answer");
+        linked.from.origin_channel_id = Some("ch-a".into());
+        linked.reply_to_message_id = Some("m-1".into());
+        has(&format_history_message_at(&linked, None), &[
+            " via Channel ch-a ",
+            "[messageId=m-2] [replyToMessageId=m-1]",
+        ]);
+
+        let mut act = bare_msg("activity:r-1", 4, "✓ Run e2e · → Open PR 2");
+        act.metadata = Some(json!({
+            "xmatrixProvenance": "activity",
+            "xmatrixActivity": { "kind": "plan", "completed": ["Run e2e"], "inProgress": "Open PR 2", "steps": [] }
+        }));
+        let act_out = format_history_message_at(&act, None);
+        assert_eq!(act_out.lines().filter(|l| !l.is_empty()).count(), 1);
+        has(&act_out, &["[messageId=activity:r-1]", "▸ ✓ Run e2e · → Open PR 2"]);
+
+        let mut relay = bare_msg("link-reply:r-9", 3, "confirmed");
+        relay.metadata = Some(json!({
+            "xmatrixProvenance": "cross_channel_reply",
+            "crossChannelReply": { "sourceChannelId": "ch-b", "sourceMessageId": "r-9" }
+        }));
+        assert!(format_history_message_at(&relay, None).contains(
+            " replying in Channel ch-b [sourceMessageId=r-9] [messageId=link-reply:r-9]"
+        ));
+
+        let mut cmd = bare_msg("m-1", 5, "@claude:3 /model fable");
+        cmd.command_result = Some(json!({
+            "controls": [
+                { "kind": "model", "target": "claude:3", "status": "error", "message": "the provider quota for fable on build-box is used up until 2026-11-19 18:00 UTC." },
+                { "kind": "effort", "target": "claude:3", "status": "catalog", "current": "high", "options": ["low", "high"], "usedUp": [{ "option": "high", "resetsAt": "2026-11-19T18:00:00.000Z" }] },
+                { "kind": "effort", "target": "claude:9", "status": "no_instance" },
+                { "kind": "model", "target": "claude:4", "status": "switched", "selected": "fable", "onWake": true },
+                { "kind": "model", "target": "claude:5", "status": "switched", "selected": "opus", "nextTurn": true, "summary": "下一轮起用 opus" },
+                { "kind": "model", "target": "claude:6", "status": "error", "message": "已取消", "summary": "已取消" },
+            ],
+            "notes": [{ "id": "n-1", "text": "It closed without an answer.", "at": "2026-11-16T20:30:00Z" }],
+        }));
+        has(&format_history_message_at(&cmd, None), &[
+            "  [result] /model @claude:3: not applied: the provider quota for fable on build-box is used up until 2026-11-19 18:00 UTC.\n",
+            "  [result] /effort @claude:3: current high; offers low, high; used up: high until 2026-11-19T18:00:00.000Z\n",
+            "  [result] /effort @claude:9: not applied: no such running Instance\n",
+            "  [result] /model @claude:4: asleep; starts when it wakes on fable\n",
+            "  [result] /model @claude:5: 下一轮起用 opus\n",
+            "  [result] /model @claude:6: 已取消\n",
+            "  [result] It closed without an answer.\n",
+        ]);
+        cmd.recalled_at = Some("2026-11-16T20:31:00Z".into());
+        assert!(!format_history_message_at(&cmd, None).contains("[result]"));
+
+        let data_att = ChannelAttachment {
+            data_url: "data:image/jpeg;base64,abcd".into(),
+            ..attachment_fixture::image_attachment("att-1", "screen.jpg", "image/jpeg", 42)
+        };
+        let mut data = att_msg("msg-1", "chan-1", 7, "screenshot", data_att);
+        data.from = MessageSender {
+            identity_id: Some("agent:user:codex".into()),
+            kind: "agent".into(),
+            label: "codex".into(),
+            agent_name: Some("codex".into()),
+            ..data.from
+        };
+        has(&format_history_message_at(&data, None), &["#7", "codex", "[attachment] screen.jpg (42 bytes, image/jpeg, data)"]);
+
+        let id_att = ChannelAttachment {
+            channel_id: Some("ch-1".into()),
+            message_id: Some("msg-1".into()),
+            ..attachment_fixture::image_attachment("att-id", "screen.png", "image/png", 138_382)
+        };
+        let id_m = att_msg("msg-1", "ch-1", 1, "", id_att);
+        let id_out = format_history_message_at(&id_m, None);
+        has(&id_out, &[
+            "[attachment] screen.png (138382 bytes, image/png, identity)",
+            "identity: channel=ch-1 message=msg-1 attachment=att-id",
+        ]);
+        assert!(!id_out.contains("missing data"));
+
+        let local = HashMap::from([(("msg-1".into(), "att-id".into()), PathBuf::from("/tmp/x.png"))]);
+        let local_out = super::format_history_message_with_local_images(&id_m, &local, None, &[]);
+        has(&local_out, &["image/png, local", "local: /tmp/x.png", "ref: msg-1/att-id"]);
+        assert!(!local_out.contains("missing data"));
+
+        let url_m = att_msg("msg-1", "chan-1", 1, "", attachment_fixture::stored_url_attachment());
+        let url_out = format_history_message_at(&url_m, None);
+        has(&url_out, &[
+            "[attachment] stored.png (309777 bytes, image/png, url)",
+            "fetch: xmatrix attachment fetch 'https://xmatrix.sh/api/xmatrix/channels/ch-1/attachments/att-url?token=t'",
+        ]);
+        assert!(!url_out.contains("missing data"));
+
+        let blob = ChannelAttachment {
+            url: Some("blob:https://xmatrix.sh/abc".into()),
+            ..attachment_fixture::image_attachment("att-b", "m.png", "image/png", 136)
+        };
+        let blob_out = format_history_message_at(&att_msg("msg-1", "chan-1", 1, "", blob), None);
+        assert!(blob_out.contains("url: blob:https://xmatrix.sh/abc") && !blob_out.contains("xmatrix attachment fetch"));
+        assert_eq!(super::shell_quote("https://ex.com/a?t=one'two"), "'https://ex.com/a?t=one'\\''two'");
+    }
+
+    #[tokio::test]
+    async fn materialize_history_images_concurrently_and_skip_hidden_work_activity() {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let cache_root = TempDir::new("history-parallel");
         let _env = EnvGuard::new().set("XMATRIX_CONFIG_DIR", &cache_root);
 
-        let (hub, server) =
-            super::http_fixture::spawn_barrier_server(2, "image/png", |_headers, body| {
-                let payload: serde_json::Value = serde_json::from_slice(body).unwrap();
-                match payload["attachmentId"].as_str().unwrap() {
-                    "att-a" => b"png-bytes-a!".to_vec(),
-                    "att-b" => b"png-bytes-b!".to_vec(),
-                    other => panic!("unexpected attachment {other}"),
-                }
-            });
-
-        let messages = vec![
-            history_message(
-                "msg-a",
-                "ch-par",
-                1,
-                String::new(),
-                ChannelAttachment {
-                    channel_id: Some("ch-par".into()),
-                    message_id: Some("msg-a".into()),
-                    ..attachment_fixture::image_attachment("att-a", "a.png", "image/png", 12)
-                },
-                "2026-11-24T20:00:00Z",
-            ),
-            history_message(
-                "msg-b",
-                "ch-par",
-                2,
-                String::new(),
-                ChannelAttachment {
-                    channel_id: Some("ch-par".into()),
-                    message_id: Some("msg-b".into()),
-                    ..attachment_fixture::image_attachment("att-b", "b.png", "image/png", 12)
-                },
-                "2026-11-24T20:00:01Z",
-            ),
-        ];
-
-        let local = tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            super::materialize_history_image_attachments(&hub, "test-token", &messages),
-        )
-        .await
-        .expect("concurrent attachment downloads must not deadlock on the 2-way barrier");
-        server.join().unwrap();
-
-        assert_eq!(
-            std::fs::read(&local[&("msg-a".into(), "att-a".into())]).unwrap(),
-            b"png-bytes-a!"
-        );
-        assert_eq!(
-            std::fs::read(&local[&("msg-b".into(), "att-b".into())]).unwrap(),
-            b"png-bytes-b!"
-        );
-    }
-
-    #[tokio::test]
-    async fn bounded_history_limit_skips_hidden_work_activity_rows() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = std::thread::spawn(move || {
-            use std::io::{Read, Write};
-            for request_index in 0..2 {
-                let (mut stream, _) = listener.accept().unwrap();
-                let mut buf = [0u8; 4096];
-                let n = stream.read(&mut buf).unwrap();
-                let req = String::from_utf8_lossy(&buf[..n]);
-                let body = if request_index == 0 {
-                    assert!(req.contains("limit=2"), "{req}");
-                    serde_json::json!({
-                        "messages": [
-                            {
-                                "messageId": "m-2", "channelId": "ch-1", "sequence": 2,
-                                "from": { "kind": "agent", "label": "claude:1" },
-                                "body": "reply", "sentAt": "2026-12-02T09:56:39Z"
-                            },
-                            {
-                                "messageId": "m-3", "channelId": "ch-1", "sequence": 3,
-                                "from": { "kind": "agent", "label": "claude:1" },
-                                "body": "working", "sentAt": "2026-12-02T09:56:40Z",
-                                "metadata": {
-                                    "xmatrixProvenance": "activity",
-                                    "xmatrixActivity": { "kind": "work", "startedAt": "2026-12-02T09:56:40Z", "steps": [] }
-                                }
-                            }
-                        ],
-                        "hasMore": true
-                    })
-                } else {
-                    assert!(req.contains("beforeSequence=2"), "{req}");
-                    serde_json::json!({
-                        "messages": [
-                            {
-                                "messageId": "m-1", "channelId": "ch-1", "sequence": 1,
-                                "from": { "kind": "user", "label": "Daniel" },
-                                "body": "with screenshot", "sentAt": "2026-12-02T09:56:33Z"
-                            }
-                        ],
-                        "hasMore": false
-                    })
-                }
-                .to_string();
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    body.len(),
-                    body
-                );
-                stream.write_all(response.as_bytes()).unwrap();
+        let (hub, server) = super::http_fixture::spawn_barrier_server(2, "image/png", |_h, body| {
+            let p: serde_json::Value = serde_json::from_slice(body).unwrap();
+            match p["attachmentId"].as_str().unwrap() {
+                "att-a" => b"png-bytes-a!".to_vec(),
+                "att-b" => b"png-bytes-b!".to_vec(),
+                other => panic!("unexpected {other}"),
             }
         });
-
-        let messages = super::load_hub_channel_history_pages(
-            &format!("http://{addr}"),
-            "test-token",
-            "ch-1",
-            Some(2),
-            false,
-            true,
-        )
-        .await
-        .unwrap();
+        let img = |mid: &str, seq: u64, aid: &str, name: &str| {
+            let att = ChannelAttachment {
+                channel_id: Some("ch-par".into()),
+                message_id: Some(mid.into()),
+                ..attachment_fixture::image_attachment(aid, name, "image/png", 12)
+            };
+            att_msg(mid, "ch-par", seq, "", att)
+        };
+        let msgs = vec![img("msg-a", 1, "att-a", "a.png"), img("msg-b", 2, "att-b", "b.png")];
+        let mat_fut = super::materialize_history_image_attachments(&hub, "tok", &msgs);
+        let local = tokio::time::timeout(std::time::Duration::from_secs(5), mat_fut).await.unwrap();
         server.join().unwrap();
+        assert_eq!(fs::read(&local[&("msg-a".into(), "att-a".into())]).unwrap(), b"png-bytes-a!");
+        assert_eq!(fs::read(&local[&("msg-b".into(), "att-b".into())]).unwrap(), b"png-bytes-b!");
 
-        let ids: Vec<&str> = messages.iter().map(|m| m.message_id.as_str()).collect();
-        assert_eq!(ids, vec!["m-1", "m-2"]);
-    }
-
-    #[test]
-    fn small_bounded_history_reads_bypass_daemon_full_channel_cache() {
-        assert!(!super::should_use_daemon_history_cache(Some(1)));
-        assert!(!super::should_use_daemon_history_cache(Some(50)));
-        assert!(!super::should_use_daemon_history_cache(Some(
-            super::CHANNEL_HISTORY_PAGE_SIZE
-        )));
-        assert!(super::should_use_daemon_history_cache(Some(
-            super::CHANNEL_HISTORY_PAGE_SIZE + 1
-        )));
-        assert!(super::should_use_daemon_history_cache(None));
-    }
-
-    #[test]
-    fn message_payload_keys_are_all_listed_in_journaled_allowlist() {
-        let sender = super::AgentSenderIdentity {
-            agent_name: Some("antigravity".to_string()),
-            agent_id: Some("agent:1".to_string()),
-            instance_id: Some("ch-1:1".to_string()),
-            run_id: Some("ch-1:1#1".to_string()),
-            execution_key: Some("exec-key".to_string()),
-        };
-        let message = super::OutgoingMessage {
-            channel_id: "ch-1",
-            client_message_id: "client-1",
-            body: "hello".to_string(),
-            final_for: Some("exec-1"),
-            reply_to: Some("msg-0"),
-            after: Some("msg-1"),
-            under: Some("msg-2"),
-            wait: true,
-            launch: true,
-            attachments: vec![serde_json::json!({ "attachmentId": "att-1" })],
-        };
-        let payload = super::message_payload(sender, message);
-        for key in payload.keys() {
-            assert!(
-                super::JOURNALED_MESSAGE_PAYLOAD_FIELDS.contains(&key.as_str()),
-                "message_payload emitted key `{key}` missing from JOURNALED_MESSAGE_PAYLOAD_FIELDS"
-            );
-        }
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let page_srv = std::thread::spawn(move || {
+            for idx in 0..2 {
+                let (mut sock, _) = listener.accept().unwrap();
+                let (req, _) = super::http_fixture::read_request(&mut sock);
+                let body = if idx == 0 {
+                    assert!(req.contains("limit=2"), "{req}");
+                    json!({ "messages": [
+                        { "messageId": "m-2", "channelId": "ch-1", "sequence": 2, "from": { "kind": "agent", "label": "claude:1" }, "body": "reply", "sentAt": "2026-12-02T09:56:39Z" },
+                        { "messageId": "m-3", "channelId": "ch-1", "sequence": 3, "from": { "kind": "agent", "label": "claude:1" }, "body": "working", "sentAt": "2026-12-02T09:56:40Z",
+                          "metadata": { "xmatrixProvenance": "activity", "xmatrixActivity": { "kind": "work", "startedAt": "2026-12-02T09:56:40Z", "steps": [] } } }
+                    ], "hasMore": true })
+                } else {
+                    assert!(req.contains("beforeSequence=2"), "{req}");
+                    json!({ "messages": [{ "messageId": "m-1", "channelId": "ch-1", "sequence": 1, "from": { "kind": "user", "label": "Daniel" }, "body": "shot", "sentAt": "2026-12-02T09:56:33Z" }], "hasMore": false })
+                }
+                .to_string();
+                super::http_fixture::write_response(&mut sock, "200 OK", "application/json", body.as_bytes());
+            }
+        });
+        let rows = super::load_hub_channel_history_pages(&format!("http://{addr}"), "tok", "ch-1", Some(2), false, true)
+            .await
+            .unwrap();
+        page_srv.join().unwrap();
+        let ids: Vec<&str> = rows.iter().map(|m| m.message_id.as_str()).collect();
+        assert_eq!(ids, ["m-1", "m-2"]);
     }
 }

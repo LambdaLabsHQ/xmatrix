@@ -212,68 +212,58 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn balance_is_an_amount_in_a_currency_with_the_provider_verdict() {
-        let usage = deepseek_balance_usage_from_value(&json!({
+    fn balance_parsing_key_resolution_and_model_routing() {
+        let u = deepseek_balance_usage_from_value(&json!({
             "is_available": true,
-            "balance_infos": [{ "currency": "CNY", "total_balance": "110.00",
-                "granted_balance": "10.00", "topped_up_balance": "100.00" }]
+            "balance_infos": [{ "currency": "CNY", "total_balance": "110.00", "granted_balance": "10.00", "topped_up_balance": "100.00" }]
         }))
         .unwrap();
-        assert_eq!(usage.quota_source.as_deref(), Some("provider_api"));
-        assert!(usage.quota_observed_at.is_some());
-        assert!(usage.quota_usages.is_none());
-        assert!(crate::usage::has_llm_usage(&usage));
-        let account = usage.quota_account.unwrap();
-        assert_eq!(account.allowed, Some(true));
-        let credits = account.credits.unwrap();
-        assert_eq!(credits.balance, Some(110.0));
-        assert_eq!(credits.currency.as_deref(), Some("CNY"));
-    }
-
-    #[test]
-    fn the_currency_with_money_is_reported_and_an_empty_account_reads_zero() {
-        let usage = deepseek_balance_usage_from_value(&json!({
-            "is_available": true,
-            "balance_infos": [
-                { "currency": "CNY", "total_balance": "0.00" },
-                { "currency": "usd", "total_balance": "3.5" }
-            ]
-        }))
-        .unwrap();
-        let credits = usage.quota_account.unwrap().credits.unwrap();
+        assert_eq!(u.quota_source.as_deref(), Some("provider_api"));
+        assert!(u.quota_observed_at.is_some() && u.quota_usages.is_none());
+        assert!(crate::usage::has_llm_usage(&u));
+        let acct = u.quota_account.unwrap();
+        let cred = acct.credits.unwrap();
         assert_eq!(
-            (credits.balance, credits.currency.as_deref()),
+            (acct.allowed, cred.balance, cred.currency.as_deref()),
+            (Some(true), Some(110.0), Some("CNY"))
+        );
+
+        let multi = deepseek_balance_usage_from_value(&json!({
+            "is_available": true,
+            "balance_infos": [{ "currency": "CNY", "total_balance": "0.00" }, { "currency": "usd", "total_balance": "3.5" }]
+        }))
+        .unwrap()
+        .quota_account
+        .unwrap()
+        .credits
+        .unwrap();
+        assert_eq!(
+            (multi.balance, multi.currency.as_deref()),
             (Some(3.5), Some("USD"))
         );
 
         let empty = deepseek_balance_usage_from_value(&json!({
-            "is_available": false,
-            "balance_infos": [{ "currency": "CNY", "total_balance": "0.00" }]
+            "is_available": false, "balance_infos": [{ "currency": "CNY", "total_balance": "0.00" }]
         }))
+        .unwrap()
+        .quota_account
         .unwrap();
-        let account = empty.quota_account.unwrap();
-        assert_eq!(account.allowed, Some(false));
-        assert_eq!(account.credits.unwrap().balance, Some(0.0));
-    }
+        assert_eq!(
+            (empty.allowed, empty.credits.unwrap().balance),
+            (Some(false), Some(0.0))
+        );
 
-    #[test]
-    fn a_body_without_a_balance_is_not_a_reading() {
-        for body in [
+        for bad in [
             json!({ "error": { "message": "Authentication Fails" } }),
             json!({ "is_available": true, "balance_infos": [] }),
             json!({ "is_available": true, "balance_infos": [{ "currency": "CNY" }] }),
             json!({ "balance_infos": [{ "currency": "yuan", "total_balance": "1" }] }),
         ] {
-            assert!(deepseek_balance_usage_from_value(&body).is_none(), "{body}");
+            assert!(deepseek_balance_usage_from_value(&bad).is_none());
         }
-    }
 
-    #[test]
-    fn the_key_resolves_as_the_harness_resolves_it() {
         let home = crate::quota::TestTempDir::new("dsh", "resolve");
-        let key = |inherited: Option<&str>| {
-            deepseek_api_key_in(Some(&home), inherited.map(str::to_string))
-        };
+        let key = |inh: Option<&str>| deepseek_api_key_in(Some(&home), inh.map(str::to_string));
         assert_eq!(key(None), None);
         std::fs::write(
             home.join(".env"),
@@ -282,11 +272,8 @@ mod tests {
         .unwrap();
         assert_eq!(key(None).as_deref(), Some("sk-env-file"));
         assert_eq!(key(Some(" sk-launch ")).as_deref(), Some("sk-launch"));
-        std::fs::write(
-            home.join(".credentials.yaml"),
-            "version: 1\n\nrefs:\n  # note\n  OPENAI_API_KEY: sk-other\n  DEEPSEEK_API_KEY: \"sk-stored\" # mine\n\nrecords:\n  llm/x:\n    DEEPSEEK_API_KEY: sk-record\n",
-        )
-        .unwrap();
+        let creds = "version: 1\nrefs:\n  OPENAI_API_KEY: sk-other\n  DEEPSEEK_API_KEY: \"sk-stored\" # mine\nrecords:\n  llm/x:\n    DEEPSEEK_API_KEY: sk-record\n";
+        std::fs::write(home.join(".credentials.yaml"), creds).unwrap();
         assert_eq!(key(Some("sk-launch")).as_deref(), Some("sk-stored"));
         std::fs::write(
             home.join(".credentials.yaml"),
@@ -294,18 +281,15 @@ mod tests {
         )
         .unwrap();
         assert_eq!(key(Some("sk-launch")).as_deref(), Some("sk-launch"));
-    }
 
-    #[test]
-    fn only_a_model_on_the_api_key_route_spends_the_key() {
-        assert!(model_spends_api_key(None));
-        assert!(model_spends_api_key(Some("deepseek-flash")));
-        assert!(model_spends_api_key(Some(
-            r#"["deepseek-official","deepseek-flash"]"#
-        )));
-        assert!(!model_spends_api_key(Some(
-            r#"["deepseek-account","deepseek-flash"]"#
-        )));
-        assert!(!model_spends_api_key(Some(r#"["llm-pi-ai","gpt-5"]"#)));
+        for (m, exp) in [
+            (None, true),
+            (Some("deepseek-flash"), true),
+            (Some(r#"["deepseek-official","deepseek-flash"]"#), true),
+            (Some(r#"["deepseek-account","deepseek-flash"]"#), false),
+            (Some(r#"["llm-pi-ai","gpt-5"]"#), false),
+        ] {
+            assert_eq!(model_spends_api_key(m), exp);
+        }
     }
 }

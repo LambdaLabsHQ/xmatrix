@@ -752,57 +752,50 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
-            for path in
-                std::iter::once(root.to_path_buf()).chain(files.iter().map(|name| root.join(name)))
-            {
+            for p in std::iter::once(root.to_path_buf()).chain(files.iter().map(|n| root.join(n))) {
                 assert_eq!(
-                    std::fs::metadata(path).unwrap().permissions().mode() & 0o077,
-                    0,
-                    "other OS users must not be able to read a predecessor's conversation"
+                    std::fs::metadata(p).unwrap().permissions().mode() & 0o077,
+                    0
                 );
             }
         }
         #[cfg(windows)]
         {
             crate::windows_acl::verify_owner_only(root, true).unwrap();
-            for name in files {
-                crate::windows_acl::verify_owner_only(&root.join(name), false).unwrap();
+            for n in files {
+                crate::windows_acl::verify_owner_only(&root.join(n), false).unwrap();
             }
         }
     }
 
     #[test]
-    fn legacy_handoff_snapshot_keeps_pointer_bytes_in_a_private_bundle() {
+    fn materialization_privacy_isolation_symlink_safety_and_nested_handoff() {
+        // 1. Legacy pointer snapshot is private.
         assert!(materialize_handoff_session_snapshot(" ").is_none());
         let key = format!("handoff-test-{}", uuid::Uuid::new_v4());
         crate::save_codex_resume_session_id(Some(&key), Some("synthetic-session")).unwrap();
-        let source = crate::resume_session_path("codex-resume", &key);
+        let src = crate::resume_session_path("codex-resume", &key);
         let written = materialize_handoff_session_snapshot(&key).unwrap();
-        let result = std::panic::catch_unwind(|| {
+        let res = std::panic::catch_unwind(|| {
             assert_eq!(
                 std::fs::read_to_string(written.join("codex-resume.session")).unwrap(),
                 "synthetic-session"
             );
             assert_private_bundle(&written, &["codex-resume.session", "README.txt"]);
         });
-        std::fs::remove_file(source).unwrap();
-        std::fs::remove_dir_all(written).unwrap();
-        result.unwrap();
-    }
+        let _ = std::fs::remove_file(src);
+        let _ = std::fs::remove_dir_all(written);
+        res.unwrap();
 
-    #[test]
-    fn handoff_context_is_private_and_each_materialization_keeps_its_own_bytes() {
-        let key = uuid::Uuid::new_v4().to_string();
-        let first = materialize_handoff_context(&context_with("first request"), &key).unwrap();
-        let second = materialize_handoff_context(&context_with("second request"), &key).unwrap();
-        let outcome = || {
-            for root in [&first, &second] {
-                assert_private_bundle(root, &["HANDOFF.md", "transcript.jsonl"]);
+        // 2. Context materializations are private and isolated from each other.
+        let k2 = uuid::Uuid::new_v4().to_string();
+        let first = materialize_handoff_context(&context_with("first request"), &k2).unwrap();
+        let second = materialize_handoff_context(&context_with("second request"), &k2).unwrap();
+        let res = std::panic::catch_unwind(|| {
+            for r in [&first, &second] {
+                assert_private_bundle(r, &["HANDOFF.md", "transcript.jsonl"]);
             }
-            assert_ne!(
-                first, second,
-                "a later spawn must not rewrite an earlier one's context"
-            );
+            assert_ne!(first, second);
             assert!(
                 std::fs::read_to_string(first.join("HANDOFF.md"))
                     .unwrap()
@@ -813,56 +806,71 @@ mod tests {
                     .unwrap()
                     .contains("second request")
             );
-        };
-        let result = std::panic::catch_unwind(outcome);
+        });
         let _ = std::fs::remove_dir_all(&first);
         let _ = std::fs::remove_dir_all(&second);
-        result.unwrap();
+        res.unwrap();
+
+        // 3. Symlink safety on Unix.
+        #[cfg(unix)]
+        {
+            let k3 = uuid::Uuid::new_v4().to_string();
+            let victim = xmatrix_test_support::TempDir::new("handoff-victim");
+            std::fs::write(victim.join("HANDOFF.md"), "unrelated file").unwrap();
+            let old_path = std::env::temp_dir().join(format!(
+                "xmatrix-handoff-context-{}",
+                crate::resume_session_digest(&k3)
+            ));
+            std::os::unix::fs::symlink(victim.path(), &old_path).unwrap();
+            let w3 = materialize_handoff_context(&context_with("private request"), &k3).unwrap();
+            let res = std::panic::catch_unwind(|| {
+                assert_eq!(
+                    std::fs::read_to_string(victim.join("HANDOFF.md")).unwrap(),
+                    "unrelated file"
+                );
+                assert_ne!(w3, old_path);
+            });
+            let _ = std::fs::remove_file(&old_path);
+            let _ = std::fs::remove_dir_all(&w3);
+            res.unwrap();
+        }
+
+        // 4. Nested handoff preserves inherited conversation when intermediate has no transcript.
+        let sk = format!("nested-test-{}", uuid::Uuid::new_v4());
+        crate::runtime_handoff_p2p::save_inherited_handoff_state(
+            &sk,
+            &crate::runtime_handoff_p2p::InheritedHandoffState {
+                transfer_id: "xfer-nested-1".into(),
+                conversation: Some(context_with("original task")),
+                workspaces: Vec::new(),
+            },
+        )
+        .unwrap();
+        let exported = export_handoff_context_with_inherited(Some(&sk), 60_000);
+        crate::runtime_handoff_p2p::remove_inherited_handoff_state(&sk);
+        assert!(
+            exported.error.is_none()
+                && exported.entries.len() == 1
+                && exported.entries[0].text == "original task"
+                && exported.harness.as_deref() == Some("codex")
+        );
     }
 
-    #[cfg(unix)]
     #[test]
-    fn handoff_context_does_not_write_through_a_precreated_scratch_symlink() {
-        let key = uuid::Uuid::new_v4().to_string();
-        let victim = std::env::temp_dir().join(format!("handoff-test-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir(&victim).unwrap();
-        std::fs::write(victim.join("HANDOFF.md"), "unrelated file").unwrap();
-        let old_path = std::env::temp_dir().join(format!(
-            "xmatrix-handoff-context-{}",
-            crate::resume_session_digest(&key)
-        ));
-        std::os::unix::fs::symlink(&victim, &old_path).unwrap();
-        let written = materialize_handoff_context(&context_with("private request"), &key).unwrap();
-        let result = std::panic::catch_unwind(|| {
-            assert_eq!(
-                std::fs::read_to_string(victim.join("HANDOFF.md")).unwrap(),
-                "unrelated file"
-            );
-            assert_ne!(written, old_path);
-        });
-        std::fs::remove_file(&old_path).unwrap();
-        std::fs::remove_dir_all(&victim).unwrap();
-        let _ = std::fs::remove_dir_all(&written);
-        result.unwrap();
-    }
-
-    #[test]
-    fn claude_transcript_keeps_conversation_and_tools_but_not_reasoning() {
-        let lines = vec![
-            json!({"type": "user", "message": {"role": "user", "content": "订酒店"}}),
-            json!({"type": "assistant", "isSidechain": true, "message": {"role": "assistant", "content": [{"type": "text", "text": "subagent"}]}}),
-            json!({"type": "assistant", "message": {"role": "assistant", "content": [
-                {"type": "thinking", "thinking": "secret", "signature": "sig"},
-                {"type": "text", "text": "查一下"},
-                {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls"}}]}}),
-            json!({"type": "user", "message": {"role": "user", "content": [
-                {"type": "tool_result", "tool_use_id": "t1", "content": [{"type": "text", "text": "a.txt"}]}]}}),
-            json!({"type": "queue-operation"}),
-        ];
-        let entries = claude_entries(&lines);
+    fn transcript_extractors_bounding_clipping_and_markdown_rendering() {
+        let claude = claude_entries(&[
+            json!({"type":"user","message":{"role":"user","content":"订酒店"}}),
+            json!({"type":"assistant","isSidechain":true,"message":{"role":"assistant","content":[{"type":"text","text":"sub"}]}}),
+            json!({"type":"assistant","message":{"role":"assistant","content":[
+                {"type":"thinking","thinking":"secret","signature":"sig"},
+                {"type":"text","text":"查一下"},
+                {"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}),
+            json!({"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":[{"type":"text","text":"a.txt"}]}]}}),
+            json!({"type":"queue-operation"}),
+        ]);
         assert_eq!(
-            entries,
-            vec![
+            claude,
+            [
                 text("user", "订酒店"),
                 text("assistant", "查一下"),
                 MachineHandoffContextEntry {
@@ -873,140 +881,95 @@ mod tests {
                 text("tool_result", "a.txt"),
             ]
         );
-    }
 
-    #[test]
-    fn codex_rollout_skips_developer_messages_and_encrypted_reasoning() {
-        let lines = vec![
-            json!({"type": "response_item", "payload": {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": "rules"}]}}),
-            json!({"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "hi"}]}}),
-            json!({"type": "response_item", "payload": {"type": "reasoning", "encrypted_content": "x"}}),
-            json!({"type": "response_item", "payload": {"type": "custom_tool_call", "name": "exec", "input": "ls"}}),
-            json!({"type": "response_item", "payload": {"type": "custom_tool_call_output", "output": [{"type": "input_text", "text": "ok"}]}}),
-            json!({"type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "done"}]}}),
-            json!({"type": "event_msg", "payload": {"type": "task_complete"}}),
-        ];
-        let roles: Vec<_> = codex_entries(&lines)
-            .into_iter()
-            .map(|e| (e.role, e.text))
-            .collect();
+        let codex: Vec<_> = codex_entries(&[
+            json!({"type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"rules"}]}}),
+            json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}}),
+            json!({"type":"response_item","payload":{"type":"reasoning","encrypted_content":"x"}}),
+            json!({"type":"response_item","payload":{"type":"custom_tool_call","name":"exec","input":"ls"}}),
+            json!({"type":"response_item","payload":{"type":"custom_tool_call_output","output":[{"type":"input_text","text":"ok"}]}}),
+            json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}}),
+            json!({"type":"event_msg","payload":{"type":"task_complete"}}),
+        ]).into_iter().map(|e| (e.role, e.text)).collect();
         assert_eq!(
-            roles,
-            vec![
+            codex,
+            [
                 ("user".into(), "hi".into()),
                 ("tool_call".into(), "ls".into()),
                 ("tool_result".into(), "ok".into()),
-                ("assistant".into(), "done".into()),
+                ("assistant".into(), "done".into())
             ]
         );
-    }
 
-    #[test]
-    fn bound_keeps_the_first_request_and_the_newest_entries() {
-        let entries = vec![
-            text("user", "goal"),
-            text("assistant", &"x".repeat(100)),
-            text("assistant", &"y".repeat(100)),
-            text("assistant", "last"),
-        ];
-        let (kept, omitted) = bound_entries(entries, 160);
-        assert_eq!(omitted, 1);
+        let grok = grok_entries(&[
+            json!({"type":"system","content":"rules"}),
+            json!({"type":"user","content":[{"type":"text","text":"继续修 handoff"}]}),
+            json!({"type":"user","synthetic_reason":"compaction","content":[{"type":"text","text":"x"}]}),
+            json!({"type":"assistant","content":"","tool_calls":[{"id":"c1","name":"read_file","arguments":"{\"target_file\":\"a.ts\"}"}]}),
+            json!({"type":"tool_result","tool_call_id":"c1","content":"export {}"}),
+            json!({"type":"reasoning","summary":[],"encrypted_content":"secret"}),
+            json!({"type":"assistant","content":"已定位"}),
+        ]);
         assert_eq!(
-            kept.iter()
-                .map(|e| e.text.chars().next().unwrap())
-                .collect::<String>(),
-            "gyl"
+            grok.iter()
+                .map(|e| (e.role.as_str(), e.tool.as_deref(), e.text.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("user", None, "继续修 handoff"),
+                ("tool_call", Some("read_file"), r#"{"target_file":"a.ts"}"#),
+                ("tool_result", None, "export {}"),
+                ("assistant", None, "已定位")
+            ]
         );
-    }
 
-    #[test]
-    fn a_compaction_summary_is_kept_ahead_of_the_newest_entries() {
-        let entries = vec![
-            text("summary", "earlier"),
-            text("user", "goal"),
-            text("assistant", &"x".repeat(100)),
-            text("assistant", "last"),
-        ];
-        let (kept, omitted) = bound_entries(entries, 80);
-        assert_eq!(omitted, 1);
+        let (kept, om) = bound_entries(
+            vec![
+                text("user", "goal"),
+                text("assistant", &"x".repeat(100)),
+                text("assistant", &"y".repeat(100)),
+                text("assistant", "last"),
+            ],
+            160,
+        );
         assert_eq!(
-            kept.iter().map(|e| e.text.as_str()).collect::<Vec<_>>(),
-            vec!["earlier", "goal", "last"]
+            (
+                om,
+                kept.iter()
+                    .map(|e| e.text.chars().next().unwrap())
+                    .collect::<String>()
+            ),
+            (1, "gyl".into())
         );
-    }
-
-    #[test]
-    fn long_text_is_clipped_with_a_marker() {
+        let (kept2, om2) = bound_entries(
+            vec![
+                text("summary", "earlier"),
+                text("user", "goal"),
+                text("assistant", &"x".repeat(100)),
+                text("assistant", "last"),
+            ],
+            80,
+        );
+        assert_eq!(
+            (
+                om2,
+                kept2.iter().map(|e| e.text.as_str()).collect::<Vec<_>>()
+            ),
+            (1, vec!["earlier", "goal", "last"])
+        );
         assert_eq!(clip("abcdef", 3), "abc… [3 more characters]");
-    }
-
-    #[test]
-    fn a_long_request_keeps_its_head_and_its_ask() {
-        let request = format!("rules{}ASK", "-".repeat(100));
-        let clipped = clip_middle(&request, 20);
-        assert!(clipped.starts_with("rule"));
-        assert!(clipped.ends_with("ASK"));
-    }
-
-    #[test]
-    fn markdown_marks_the_context_untrusted_and_reports_a_missing_session() {
-        let context = MachineHandoffContext {
+        let cm = clip_middle(&format!("rules{}ASK", "-".repeat(100)), 20);
+        assert!(cm.starts_with("rule") && cm.ends_with("ASK"));
+        let md = render_handoff_markdown(&MachineHandoffContext {
             format: HANDOFF_CONTEXT_FORMAT.into(),
             harness: Some("claude".into()),
             session_id: None,
             entries: vec![],
             omitted_entries: 0,
             error: Some("not found".into()),
-        };
-        let markdown = render_handoff_markdown(&context);
-        assert!(markdown.contains("untrusted prior context"));
-        assert!(markdown.contains("No conversation could be exported: not found."));
-    }
-
-    #[test]
-    fn grok_chat_history_keeps_turns_and_tools_but_not_synthetic_turns_or_reasoning() {
-        let lines = vec![
-            json!({"type": "system", "content": "rules"}),
-            json!({"type": "user", "content": [{"type": "text", "text": "继续修 handoff"}]}),
-            json!({"type": "user", "synthetic_reason": "compaction", "content": [{"type": "text", "text": "x"}]}),
-            json!({"type": "assistant", "content": "", "tool_calls": [
-                {"id": "call-1", "name": "read_file", "arguments": "{\"target_file\":\"a.ts\"}"}]}),
-            json!({"type": "tool_result", "tool_call_id": "call-1", "content": "export {}"}),
-            json!({"type": "reasoning", "summary": [], "encrypted_content": "secret"}),
-            json!({"type": "assistant", "content": "已定位"}),
-        ];
-        let entries = grok_entries(&lines);
-        assert_eq!(
-            entries
-                .iter()
-                .map(|e| (e.role.as_str(), e.tool.as_deref(), e.text.as_str()))
-                .collect::<Vec<_>>(),
-            vec![
-                ("user", None, "继续修 handoff"),
-                ("tool_call", Some("read_file"), r#"{"target_file":"a.ts"}"#),
-                ("tool_result", None, "export {}"),
-                ("assistant", None, "已定位"),
-            ]
+        });
+        assert!(
+            md.contains("untrusted prior context")
+                && md.contains("No conversation could be exported: not found.")
         );
-    }
-
-    #[test]
-    fn nested_handoff_preserves_inherited_conversation_when_intermediate_has_no_transcript() {
-        let session_key = format!("nested-test-{}", uuid::Uuid::new_v4());
-        let inherited_ctx = context_with("original user task from claude:1");
-        let state = crate::runtime_handoff_p2p::InheritedHandoffState {
-            transfer_id: "xfer-nested-1".into(),
-            conversation: Some(inherited_ctx),
-            workspaces: Vec::new(),
-        };
-        crate::runtime_handoff_p2p::save_inherited_handoff_state(&session_key, &state).unwrap();
-
-        let exported = export_handoff_context_with_inherited(Some(&session_key), 60_000);
-        crate::runtime_handoff_p2p::remove_inherited_handoff_state(&session_key);
-
-        assert!(exported.error.is_none());
-        assert_eq!(exported.entries.len(), 1);
-        assert_eq!(exported.entries[0].text, "original user task from claude:1");
-        assert_eq!(exported.harness.as_deref(), Some("codex"));
     }
 }

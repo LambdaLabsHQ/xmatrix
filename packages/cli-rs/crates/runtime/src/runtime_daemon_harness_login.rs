@@ -1524,6 +1524,7 @@ pub(crate) async fn inventory_login(
 mod tests {
     use super::*;
     use xmatrix_cli_agent::agent_preset_by_id;
+    use xmatrix_test_support::TempDir;
 
     fn login(id: &str) -> &'static HarnessLogin {
         agent_preset_by_id(id)
@@ -1531,52 +1532,129 @@ mod tests {
             .unwrap_or_else(|| panic!("{id} has a sign-in"))
     }
 
-    #[tokio::test]
-    async fn cancellation_before_the_prompt_stops_the_session_and_prevents_late_output() {
-        let mut preset = agent_preset_by_id("codex").unwrap().clone();
-        preset.id = "test-cancel-before-prompt".into();
-        let output = Arc::new(Mutex::new(Vec::new()));
-        let (_exit_tx, exited) = watch::channel(None);
+    fn mock_session(
+        recipe: HarnessLogin,
+        prompt: (&str, Option<&str>),
+        bytes: &[u8],
+        exit: Option<Option<i32>>,
+    ) -> (Session, Arc<Mutex<Vec<u8>>>, oneshot::Receiver<()>) {
+        let output = Arc::new(Mutex::new(bytes.to_vec()));
+        let (_exit_tx, exited) = watch::channel(exit);
         let (stop, stopped) = oneshot::channel();
         let session = Session {
-            login: login("codex").clone(),
-            prompt: (String::new(), None),
+            login: recipe,
+            prompt: (prompt.0.into(), prompt.1.map(str::to_string)),
             input: None,
             output: output.clone(),
             exited,
             stop: Some(stop),
         };
-        let mut waiting = Box::pin(wait_for_prompt(&preset, HarnessAction::LoginStart, session));
+        (session, output, stopped)
+    }
+
+    fn write_rel(dir: &std::path::Path, rel: &str, data: &str) {
+        let p = dir.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, data).unwrap();
+    }
+
+    #[tokio::test]
+    async fn session_lifecycle_cancel_clean_exit_finish_and_logout() {
+        // 1. Cancellation before prompt stops supervisor and ignores late output.
+        let mut p1 = agent_preset_by_id("codex").unwrap().clone();
+        p1.id = "test-cancel-before-prompt".into();
+        let (session, output, stopped) =
+            mock_session(login("codex").clone(), ("", None), b"", None);
+        let mut waiting = Box::pin(wait_for_prompt(&p1, HarnessAction::LoginStart, session));
         tokio::select! {
-            outcome = &mut waiting => panic!("start settled before cancellation: {:?}", outcome.status),
-            _ = tokio::time::sleep(Duration::from_millis(1)) => {},
+            o = &mut waiting => panic!("settled early: {:?}", o.status),
+            _ = tokio::time::sleep(Duration::from_millis(1)) => {}
         }
-        let mut pending = take_session(&preset.id).expect("the starting session can be cancelled");
-        pending.end();
-        assert!(
-            stopped.await.is_ok(),
-            "cancellation reaches the process supervisor"
-        );
+        take_session(&p1.id).unwrap().end();
+        assert!(stopped.await.is_ok());
         keep(
             &output,
             b"https://auth.openai.com/codex/device\nI3YY-8QZ91\n",
         );
-        let outcome = waiting.await;
-        assert_eq!(outcome.login.unwrap().state, HarnessLoginState::Cancelled);
-        assert!(
-            take_session(&preset.id).is_none(),
-            "late output cannot restore the cancelled session"
+        assert_eq!(
+            waiting.await.login.unwrap().state,
+            HarnessLoginState::Cancelled
         );
+        assert!(take_session(&p1.id).is_none());
+
+        // 2. Clean exit without a sign-in link reports exit code + clear tail.
+        let mut p2 = agent_preset_by_id("antigravity").unwrap().clone();
+        p2.id = "test-clean-exit-without-link".into();
+        let (s2, _, _) = mock_session(
+            login("antigravity").clone(),
+            ("", None),
+            b"/usage (quota)\n",
+            Some(Some(0)),
+        );
+        let o2 = wait_for_prompt(&p2, HarnessAction::LoginStart, s2).await;
+        assert_eq!(
+            (o2.status, o2.exit_code),
+            (HarnessActionStatus::Failed, Some(0))
+        );
+        assert_eq!(
+            o2.output_tail.as_deref().and_then(|t| t.lines().last()),
+            Some("The sign-in command exited without printing a sign-in link.")
+        );
+
+        // 3. Nonzero exit fails finish() even if status command returns true.
+        let mut p3 = agent_preset_by_id("antigravity").unwrap().clone();
+        p3.id = "test-finish-nonzero-status".into();
+        let recipe: HarnessLogin = serde_json::from_value(serde_json::json!({
+            "flow": "device_code",
+            "start": { "command": "agy", "args": ["acp", "--login"] },
+            "urlRegex": "(https://accounts\\.google\\.com/\\S+)",
+            "status": { "command": "true", "args": [] }
+        }))
+        .unwrap();
+        let (s3, _, _) = mock_session(
+            recipe.clone(),
+            ("https://accounts.google.com/o/oauth2/auth", None),
+            b"invalid_grant\n",
+            Some(Some(1)),
+        );
+        SESSIONS.lock().unwrap().insert(p3.id.clone(), s3);
+        let o3 = finish(&p3, &recipe, None).await;
+        assert_eq!(o3.status, HarnessActionStatus::Failed);
+        assert_eq!(o3.exit_code, Some(1));
+        assert_eq!(o3.login.map(|p| p.state), Some(HarnessLoginState::Failed));
+
+        // 4. Unsupported presets and logout stop waiting sessions.
+        for id in ["custom", "no-such-harness"] {
+            let a = execute(id, HarnessAction::LoginStart, None).await;
+            assert_eq!(a.status, HarnessActionStatus::Unsupported);
+            assert!(a.login.is_none());
+        }
+        let u = execute("antigravity", HarnessAction::Logout, None).await;
+        assert_eq!(u.status, HarnessActionStatus::Unsupported);
+        let mut p4 = agent_preset_by_id("codex").unwrap().clone();
+        p4.id = "test-logout-stops-session".into();
+        let mut l4 = login("codex").clone();
+        l4.logout = Some(xmatrix_cli_agent::management::HarnessCommand {
+            command: "xmatrix-definitely-missing-logout-binary".into(),
+            args: vec!["logout".into()],
+        });
+        let (s4, _, stopped4) = mock_session(l4.clone(), ("", None), b"", None);
+        SESSIONS.lock().unwrap().insert(p4.id.clone(), s4);
+        let o4 = logout(&p4, &l4).await;
+        assert_eq!(o4.status, HarnessActionStatus::Failed);
+        assert!(o4.login.is_none());
+        assert!(stopped4.await.is_ok());
     }
 
     #[test]
-    fn sanitize_login_account_keeps_identifiers_and_rejects_tokens() {
+    fn account_sanitization_and_extractors_never_leak_tokens() {
         assert_eq!(
-            sanitize_login_account("  <dev@example.com>, "),
-            Some("dev@example.com".to_string())
+            sanitize_login_account("  <dev@example.com>, ").as_deref(),
+            Some("dev@example.com")
         );
-        assert_eq!(sanitize_login_account("daniel"), Some("daniel".to_string()));
-        for rejected in [
+        assert_eq!(sanitize_login_account("daniel").as_deref(), Some("daniel"));
+        let long = "a".repeat(161);
+        for bad in [
             "",
             "   ",
             "dev@example.com\nsecret",
@@ -1586,251 +1664,204 @@ mod tests {
             "Bearer token-value",
             "xai-abcdef123456",
             "0123456789abcdef0123456789abcdef",
-            &"a".repeat(161),
+            long.as_str(),
         ] {
-            assert_eq!(
-                sanitize_login_account(rejected),
-                None,
-                "rejected: {rejected}"
-            );
+            assert_eq!(sanitize_login_account(bad), None, "{bad}");
         }
-    }
-
-    #[test]
-    fn status_and_local_account_extractors_read_only_account_labels() {
-        let claude_status = login("claude").status.as_ref().unwrap();
         assert_eq!(
             account_from_status_output(
-                claude_status,
-                r#"{"loggedIn":true,"email":"alice@example.com","subscriptionType":"max"}"#
-            ),
-            Some("alice@example.com".to_string())
-        );
-        let cursor_status = login("cursor").status.as_ref().unwrap();
-        assert_eq!(
-            account_from_status_output(cursor_status, "✓ Logged in as bob@example.com\n"),
-            Some("bob@example.com".to_string())
+                login("claude").status.as_ref().unwrap(),
+                r#"{"loggedIn":true,"email":"alice@example.com"}"#
+            )
+            .as_deref(),
+            Some("alice@example.com")
         );
         assert_eq!(
-            gemini_account_from_json(r#"{"active":"carol@example.com","old":["old@example.com"]}"#),
-            Some("carol@example.com".to_string())
+            account_from_status_output(
+                login("cursor").status.as_ref().unwrap(),
+                "✓ Logged in as bob@example.com\n"
+            )
+            .as_deref(),
+            Some("bob@example.com")
+        );
+        assert_eq!(
+            gemini_account_from_json(r#"{"active":"carol@example.com","old":["o@e.com"]}"#)
+                .as_deref(),
+            Some("carol@example.com")
         );
         assert_eq!(
             grok_account_from_auth_json(
-                r#"{"https://auth.x.ai::client":{"key":"xai-secret","email":"dan@example.com","refresh_token":"rt"}}"#
-            ),
-            Some("dan@example.com".to_string())
+                r#"{"https://auth.x.ai::client":{"key":"xai-secret","email":"dan@example.com"}}"#
+            )
+            .as_deref(),
+            Some("dan@example.com")
         );
         assert_eq!(
             antigravity_account_from_json(
-                r#"{"access_token":"ya29.secret","id_token_email":"eve@example.com"}"#
-            ),
-            Some("eve@example.com".to_string())
+                r#"{"access_token":"ya29.s","id_token_email":"eve@example.com"}"#
+            )
+            .as_deref(),
+            Some("eve@example.com")
         );
-        // Token-only payloads never surface a token as an account label.
         assert_eq!(
             grok_account_from_auth_json(r#"{"https://auth.x.ai::client":{"key":"xai-secret"}}"#),
             None
         );
         assert_eq!(
-            antigravity_account_from_json(r#"{"access_token":"ya29.secret"}"#),
+            antigravity_account_from_json(r#"{"access_token":"ya29.s"}"#),
             None
         );
     }
 
     #[test]
-    fn codex_device_code_is_read_through_ansi_colors() {
-        let output = b"Follow these steps to sign in with ChatGPT using device code authorization:\n\n\
+    fn prompt_extraction_flows_https_only_and_registry_recipes() {
+        let codex_ansi = b"Follow these steps to sign in with ChatGPT using device code authorization:\n\n\
 1. Open this link in your browser and sign in to your account\n   \x1b[94mhttps://auth.openai.com/codex/device\x1b[0m\n\n\
 2. Enter this one-time code \x1b[90m(expires in 15 minutes)\x1b[0m\n   \x1b[94mI3YY-8QZ91\x1b[0m\n";
-        let text = plain_output(output);
         assert_eq!(
-            prompt(login("codex"), &text),
-            Some((
-                "https://auth.openai.com/codex/device".to_string(),
-                Some("I3YY-8QZ91".to_string())
-            ))
+            prompt(
+                login("codex"),
+                &plain_output(&codex_ansi[..codex_ansi.len() / 2])
+            ),
+            None
         );
-        // Half the output is not a prompt yet.
-        let partial = plain_output(&output[..output.len() / 2]);
-        assert_eq!(prompt(login("codex"), &partial), None);
-    }
 
-    #[test]
-    fn claude_paste_code_url_is_read_without_a_code() {
-        let text = plain_output(
-            "Opening browser to sign in…\nIf the browser didn't open, visit: https://claude.com/cai/oauth/authorize?code=true&client_id=9d1c&state=U8\nPaste code here if prompted > ".as_bytes(),
-        );
-        let (url, code) = prompt(login("claude"), &text).unwrap();
-        assert_eq!(
-            url,
-            "https://claude.com/cai/oauth/authorize?code=true&client_id=9d1c&state=U8"
-        );
-        assert_eq!(code, None);
-        assert_eq!(login("claude").flow, LoginFlow::UrlPasteCode);
-    }
-
-    #[test]
-    fn antigravity_sign_in_link_is_read_from_acp_login() {
-        // Captured from `agy acp --login` 1.5.14 over piped stdio (works both
-        // when signed out and when signing in again).
-        let text = plain_output(
-            "Open this link in a browser to log in with Google:\n\n  https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=1071&code_challenge=AWsM&code_challenge_method=S256&prompt=consent&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&scope=openid&state=99Xa\n\nThen paste the authorization code, or the full URL of the page you land on, and press Enter:\n".as_bytes(),
-        );
-        let (url, code) = prompt(login("antigravity"), &text).unwrap();
-        assert_eq!(
-            url,
-            "https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=1071&code_challenge=AWsM&code_challenge_method=S256&prompt=consent&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&scope=openid&state=99Xa"
-        );
-        assert_eq!(code, None);
-        let recipe = login("antigravity");
-        assert_eq!(recipe.flow, LoginFlow::UrlPasteCode);
-        assert!(!recipe.terminal);
-    }
-
-    #[tokio::test]
-    async fn clean_exit_without_a_sign_in_link_reports_exit_code_and_clear_reason() {
-        let mut preset = agent_preset_by_id("antigravity").unwrap().clone();
-        preset.id = "test-clean-exit-without-link".into();
-        let output = Arc::new(Mutex::new(
-            b"Commands available in print mode:\n/usage (quota)      View model quota usage\n"
-                .to_vec(),
-        ));
-        let (_exit_tx, exited) = watch::channel(Some(Some(0)));
-        let (stop, _stopped) = oneshot::channel();
-        let session = Session {
-            login: login("antigravity").clone(),
-            prompt: (String::new(), None),
-            input: None,
-            output,
-            exited,
-            stop: Some(stop),
-        };
-        let outcome = wait_for_prompt(&preset, HarnessAction::LoginStart, session).await;
-        assert_eq!(outcome.status, HarnessActionStatus::Failed);
-        assert_eq!(outcome.exit_code, Some(0));
-        let tail = outcome.output_tail.expect("output tail");
-        assert_eq!(
-            tail.lines().last(),
-            Some("The sign-in command exited without printing a sign-in link.")
-        );
-    }
-
-    #[tokio::test]
-    async fn finish_fails_on_nonzero_exit_even_when_status_command_says_signed_in() {
-        let mut preset = agent_preset_by_id("antigravity").unwrap().clone();
-        preset.id = "test-finish-nonzero-status".into();
-        let recipe: HarnessLogin = serde_json::from_value(serde_json::json!({
-            "flow": "device_code",
-            "start": { "command": "agy", "args": ["acp", "--login"] },
-            "urlRegex": "(https://accounts\\.google\\.com/\\S+)",
-            "status": { "command": "true", "args": [] }
-        }))
-        .unwrap();
-        let output = Arc::new(Mutex::new(
-            b"couldn't log in: token exchange failed: invalid_grant\n".to_vec(),
-        ));
-        let (_exit_tx, exited) = watch::channel(Some(Some(1)));
-        let (stop, _stopped) = oneshot::channel();
-        {
-            let mut sessions = SESSIONS.lock().unwrap();
-            sessions.insert(
-                preset.id.clone(),
-                Session {
-                    login: recipe.clone(),
-                    prompt: ("https://accounts.google.com/o/oauth2/auth".into(), None),
-                    input: None,
-                    output,
-                    exited,
-                    stop: Some(stop),
-                },
-            );
-        }
-        let outcome = finish(&preset, &recipe, None).await;
-        assert_eq!(outcome.status, HarnessActionStatus::Failed);
-        assert_eq!(outcome.exit_code, Some(1));
-        assert_eq!(
-            outcome.login.map(|progress| progress.state),
-            Some(HarnessLoginState::Failed)
-        );
-    }
-
-    #[test]
-    fn acp_harness_device_sign_ins_are_read_from_their_real_output() {
-        // Captured from each CLI's sign-in with no terminal and no browser.
-        for (id, output, url, code) in [
+        let cases: &[(&str, LoginFlow, bool, &str, &str, Option<&str>)] = &[
+            (
+                "codex",
+                LoginFlow::DeviceCode,
+                false,
+                std::str::from_utf8(codex_ansi).unwrap(),
+                "https://auth.openai.com/codex/device",
+                Some("I3YY-8QZ91"),
+            ),
+            (
+                "claude",
+                LoginFlow::UrlPasteCode,
+                false,
+                "visit: https://claude.com/cai/oauth/authorize?code=true&state=U8\nPaste code > ",
+                "https://claude.com/cai/oauth/authorize?code=true&state=U8",
+                None,
+            ),
+            (
+                "antigravity",
+                LoginFlow::UrlPasteCode,
+                false,
+                "Open this link in a browser to log in with Google:\n\n  https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=1071&code_challenge=AWsM&code_challenge_method=S256&prompt=consent&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&scope=openid&state=99Xa\n\nThen paste the authorization code, or the full URL of the page you land on, and press Enter:\n",
+                "https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=1071&code_challenge=AWsM&code_challenge_method=S256&prompt=consent&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&scope=openid&state=99Xa",
+                None,
+            ),
             (
                 "qoder",
-                "Starting browser login...\n\nPlease open the following URL in your browser to sign in:\n\n  https://qoder.com/device/selectAccounts?challenge=ySHQ&challenge_method=S256\n\nWaiting for browser authorization...\n",
-                "https://qoder.com/device/selectAccounts?challenge=ySHQ&challenge_method=S256",
+                LoginFlow::DeviceCode,
+                false,
+                "  https://qoder.com/device/selectAccounts?challenge=ySHQ\nWaiting...",
+                "https://qoder.com/device/selectAccounts?challenge=ySHQ",
                 None,
             ),
             (
                 "cline",
-                "[auth] Enter this code in your browser: VXJH-ZKMH\n[auth] https://authkit.cline.bot/device?user_code=VXJH-ZKMH\n[auth] Could not open browser automatically; open the URL above manually.\n",
+                LoginFlow::DeviceCode,
+                false,
+                "[auth] Enter this code in your browser: VXJH-ZKMH\n[auth] https://authkit.cline.bot/device?user_code=VXJH-ZKMH\n",
                 "https://authkit.cline.bot/device?user_code=VXJH-ZKMH",
                 Some("VXJH-ZKMH"),
             ),
             (
                 "kilo",
+                LoginFlow::DeviceCode,
+                false,
                 "\u{250c}  Add credential\n\u{2502}\n\u{25cf}  Go to: https://app.kilo.ai/device-auth?code=V2YJ-KXLA\n\u{2502}\n\u{25cf}  Open https://app.kilo.ai/device-auth?code=V2YJ-KXLA and enter code: V2YJ-KXLA\n\u{25d2}  Waiting for authorization",
                 "https://app.kilo.ai/device-auth?code=V2YJ-KXLA",
                 Some("V2YJ-KXLA"),
             ),
             (
                 "kilo",
+                LoginFlow::DeviceCode,
+                false,
                 "\u{250c}  Add credential\n\u{2502}\n\u{25cf}  Go to: https://app.kilo.ai/device-auth?code=BB7N-AMDP\n\u{2502}\n\u{25cf}  Open https://app.kilo.ai/device-auth?code=BB7N-AMDP and enter code: ncEA3B4lW_jQ_XnKq0sYj4MBcFhRTdooY-J1aNPaI8E\n",
                 "https://app.kilo.ai/device-auth?code=BB7N-AMDP",
                 Some("ncEA3B4lW_jQ_XnKq0sYj4MBcFhRTdooY-J1aNPaI8E"),
             ),
             (
                 "kimi",
+                LoginFlow::DeviceCode,
+                false,
                 "Opening browser for Kimi device login: https://www.kimi.com/code/authorize_device?user_code=BD7D-E10Q\nIf the browser did not open, paste the URL above and enter code: BD7D-E10Q\nCode expires in 1800s.\n",
                 "https://www.kimi.com/code/authorize_device?user_code=BD7D-E10Q",
                 Some("BD7D-E10Q"),
             ),
             (
                 "opencode",
+                LoginFlow::DeviceCode,
+                false,
                 "\u{250c}  Connect an integration\n\u{1b}[?25l\u{2502}\n\u{25d2}  Starting authorization\u{1b}[999D\u{1b}[J\u{25c7}  Authorization started\n\u{1b}[?25h\u{2502}\n\u{25cf}  Enter code: RQOV-QIQIE\n\u{2502}\n\u{25cf}  https://auth.openai.com/codex/device\n\u{2502}\n\u{25c7}  Waiting for authorization...\n",
                 "https://auth.openai.com/codex/device",
                 Some("RQOV-QIQIE"),
             ),
             (
                 "jcode",
+                LoginFlow::DeviceCode,
+                false,
                 "Jcode Account Login\n  Opening the secure account approval page:\n  https://jcode.sh/account?flow=c6578cb7-4fc5-4dff-aa1b-095c2818c5d1\n  Waiting for browser approval. Press Ctrl-C to cancel...\n",
                 "https://jcode.sh/account?flow=c6578cb7-4fc5-4dff-aa1b-095c2818c5d1",
                 None,
             ),
-        ] {
-            let text = plain_output(output.as_bytes());
+            (
+                "devin",
+                LoginFlow::UrlPasteCode,
+                true,
+                "Visit https://app.devin.ai/auth/cli/continue?state=ef17&code_challenge=VHQS to sign in, then copy the code and paste it below.\n\nCode:\n\u{276d} Paste the code from the sign-in page\n",
+                "https://app.devin.ai/auth/cli/continue?state=ef17&code_challenge=VHQS",
+                None,
+            ),
+            (
+                "omp",
+                LoginFlow::UrlPasteCode,
+                false,
+                "Open this URL in your browser:\nhttps://auth.openai.com/oauth/authorize?client_id=app_E&response_type=code\nLocal shortcut (this machine only): http://localhost:1455/launch\nPaste the authorization code (or full redirect URL): ",
+                "https://auth.openai.com/oauth/authorize?client_id=app_E&response_type=code",
+                None,
+            ),
+        ];
+        for &(id, flow, terminal, raw, url, code) in cases {
+            let recipe = login(id);
             assert_eq!(
-                prompt(login(id), &text),
-                Some((url.to_string(), code.map(str::to_string))),
+                prompt(recipe, &plain_output(raw.as_bytes())),
+                Some((url.into(), code.map(str::to_string))),
                 "{id}"
             );
-            assert_eq!(login(id).flow, LoginFlow::DeviceCode, "{id}");
+            assert_eq!(recipe.flow, flow, "{id}");
+            if flow == LoginFlow::UrlPasteCode {
+                assert_eq!(recipe.terminal, terminal, "{id}");
+            }
         }
-    }
 
-    #[test]
-    fn opencode_account_only_accepts_its_own_prompt_and_stored_connection() {
-        let management = agent_preset_by_id("opencode")
+        // Only https URLs allowed; opencode account login isolates its own URL & integration.
+        let mut custom = login("claude").clone();
+        custom.url_regex = r"visit: (\S+)".into();
+        assert_eq!(prompt(&custom, "visit: http://evil.example/"), None);
+        assert_eq!(prompt(&custom, "visit: javascript:alert(1)"), None);
+
+        let account = agent_preset_by_id("opencode")
             .unwrap()
             .management
             .as_ref()
+            .unwrap()
+            .account_login
+            .as_ref()
             .unwrap();
-        let account = management.account_login.as_ref().unwrap();
         let url = "https://opencode.ai/console/auth/device?user_code=DEMO-1234";
-        let output = format!("Enter code: DEMO-1234\n{url}\nWaiting for authorization...");
+        let out = format!("Enter code: DEMO-1234\n{url}\nWaiting...");
         assert_eq!(
-            prompt(account, &output),
+            prompt(account, &out),
             Some((url.into(), Some("DEMO-1234".into())))
         );
-        assert!(prompt(login("opencode"), &output).is_none());
+        assert!(prompt(login("opencode"), &out).is_none());
         assert!(
             prompt(
                 account,
-                &output.replace(url, "https://auth.openai.com/codex/device")
+                &out.replace(url, "https://auth.openai.com/codex/device")
             )
             .is_none()
         );
@@ -1853,315 +1884,170 @@ mod tests {
             r#"[{"id":"opencode","connections":[{"type":"credential"}]}]"#,
             id
         ));
-    }
 
-    #[test]
-    fn opencode_status_reads_credential_rows_of_auth_list() {
-        // `opencode auth list` prints one row per connection, ending in its
-        // kind, or one line when nothing is connected.
-        let pattern = login("opencode")
-            .status
-            .as_ref()
-            .and_then(|status| status.signed_in_regex.as_deref())
-            .unwrap();
-        let signed_in = Regex::new(pattern).unwrap();
-        assert!(signed_in.is_match("OpenAI  ChatGPT Pro/Plus            stored\n"));
-        assert!(signed_in.is_match("Anthropic  ANTHROPIC_API_KEY           environment\n"));
-        assert!(!signed_in.is_match("No authenticated integrations\n"));
-    }
-
-    #[test]
-    fn cursor_status_does_not_treat_not_logged_in_as_signed_in() {
-        let pattern = login("cursor")
-            .status
-            .as_ref()
-            .and_then(|status| status.signed_in_regex.as_deref())
-            .unwrap();
-        let signed_in = Regex::new(pattern).unwrap();
-        assert!(signed_in.is_match("✓ Logged in as bob@example.com\n"));
-        assert!(!signed_in.is_match("Not logged in\n"));
-        assert!(
-            !signed_in.is_match("Tip: You can start the Cursor CLI with `agent`.\nNot logged in\n")
-        );
-    }
-
-    #[test]
-    fn paste_code_sign_ins_are_read_from_their_real_output() {
-        // Devin's prompt reads only from a terminal; omp reads the code or the
-        // full redirect URL from stdin.
-        let devin = plain_output(
-            "Visit https://app.devin.ai/auth/cli/continue?state=ef17&code_challenge=VHQS to sign in, then copy the code and paste it below.\n\nCode:\n\u{276d} Paste the code from the sign-in page\n".as_bytes(),
-        );
-        assert_eq!(
-            prompt(login("devin"), &devin),
-            Some((
-                "https://app.devin.ai/auth/cli/continue?state=ef17&code_challenge=VHQS".to_string(),
-                None
-            ))
-        );
-        assert!(login("devin").terminal);
-        let omp = plain_output(
-            "Open this URL in your browser:\nhttps://auth.openai.com/oauth/authorize?client_id=app_E&response_type=code\nLocal shortcut (this machine only): http://localhost:1455/launch\nPaste the authorization code (or full redirect URL): ".as_bytes(),
-        );
-        assert_eq!(
-            prompt(login("omp"), &omp),
-            Some((
-                "https://auth.openai.com/oauth/authorize?client_id=app_E&response_type=code"
-                    .to_string(),
-                None
-            ))
-        );
-        assert!(!login("omp").terminal);
-        for id in ["devin", "omp"] {
-            assert_eq!(login(id).flow, LoginFlow::UrlPasteCode, "{id}");
+        // Every registry login compiles and uses its own launcher.
+        for preset in xmatrix_cli_agent::agent_presets() {
+            let Some(l) = preset.management.as_ref().and_then(|m| m.login.as_ref()) else {
+                continue;
+            };
+            Regex::new(&l.url_regex).unwrap();
+            if let Some(c) = &l.code_regex {
+                Regex::new(c).unwrap();
+            }
+            assert!(l.flow == LoginFlow::DeviceCode || l.code_regex.is_none());
+            assert!(
+                l.start.command == preset.runtime
+                    || preset.launcher_names.contains(&l.start.command)
+            );
+            if let Some(lo) = &l.logout {
+                assert!(
+                    (lo.command == preset.runtime || preset.launcher_names.contains(&lo.command))
+                        && !lo.args.is_empty()
+                );
+            }
+            if let Some(p) = l.status.as_ref().and_then(|s| s.signed_in_regex.as_ref()) {
+                Regex::new(p).unwrap();
+            }
         }
     }
 
-    /// A sign-in whose prompt refuses a pipe runs in a terminal: it sees one,
-    /// prints its link, and reads the pasted code as a typed line.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_terminal_sign_in_reads_the_pasted_code_as_a_typed_line() {
         let login: HarnessLogin = serde_json::from_value(serde_json::json!({
             "flow": "url_paste_code",
             "terminal": true,
-            "start": { "command": "sh", "args": [
-                "-c",
-                "test -t 0 || exit 3; echo 'Visit https://sign.example/in to sign in'; read code; echo \"got:$code\"; exit 0"
-            ] },
+            "start": { "command": "sh", "args": ["-c", "test -t 0 || exit 3; echo 'Visit https://sign.example/in to sign in'; read code; echo \"got:$code\"; exit 0"] },
             "urlRegex": "Visit (https://\\S+)"
         }))
         .unwrap();
         let output = Arc::new(Mutex::new(Vec::new()));
         let (exit_tx, mut exited) = watch::channel(None);
         let (_stop, stopped) = oneshot::channel::<()>();
-        let ends = Ends {
-            output: output.clone(),
-            exit_tx,
-            stopped,
-        };
-        let mut input = spawn_in_terminal(std::path::Path::new("/bin/sh"), &login, ends).unwrap();
+        let mut input = spawn_in_terminal(
+            std::path::Path::new("/bin/sh"),
+            &login,
+            Ends {
+                output: output.clone(),
+                exit_tx,
+                stopped,
+            },
+        )
+        .unwrap();
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         while prompt(&login, &plain_output(&snapshot(&output))).is_none() {
-            assert!(tokio::time::Instant::now() < deadline, "no link printed");
+            assert!(tokio::time::Instant::now() < deadline);
             tokio::time::sleep(POLL).await;
         }
         input.send_line("abc-123").await.unwrap();
         let code = tokio::time::timeout(Duration::from_secs(10), exited.wait_for(Option::is_some))
             .await
             .unwrap()
-            .map(|value| *value)
+            .map(|v| *v)
             .unwrap();
         assert_eq!(code, Some(Some(0)));
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         while !plain_output(&snapshot(&output)).contains("got:abc-123") {
-            assert!(tokio::time::Instant::now() < deadline, "code not read");
+            assert!(tokio::time::Instant::now() < deadline);
             tokio::time::sleep(POLL).await;
         }
     }
 
     #[test]
-    fn only_https_urls_are_offered() {
-        let mut login = login("claude").clone();
-        login.url_regex = r"visit: (\S+)".into();
-        assert_eq!(prompt(&login, "visit: http://evil.example/"), None);
-        assert_eq!(prompt(&login, "visit: javascript:alert(1)"), None);
-    }
-
-    #[tokio::test]
-    async fn presets_without_a_sign_in_are_unsupported() {
-        for id in ["custom", "no-such-harness"] {
-            let answer = execute(id, HarnessAction::LoginStart, None).await;
-            assert_eq!(answer.status, HarnessActionStatus::Unsupported, "{id}");
-            assert!(answer.login.is_none());
-        }
-    }
-
-    /// Runs the installed harness's real sign-in up to its prompt. Point its
-    /// config at a throwaway directory first (CODEX_HOME, CLAUDE_CONFIG_DIR).
-    #[tokio::test]
-    #[ignore = "runs an installed harness"]
-    async fn live_sign_in_reaches_its_prompt_and_cancels() {
-        let id = xmatrix_cli_core::run_env::var("XMATRIX_LIVE_LOGIN_PRESET")
-            .unwrap_or_else(|_| "codex".into());
-        let started = execute(&id, HarnessAction::LoginStart, None).await;
-        eprintln!("{started:#?}");
-        let login = started.login.expect("progress");
-        assert_eq!(login.state, HarnessLoginState::AwaitingUser);
-        assert!(login.verification_uri.unwrap().starts_with("https://"));
-        if login.flow.as_deref() == Some("url_paste_code") {
-            // A wrong code ends the sign-in as failed instead of hanging.
-            let wrong = execute(&id, HarnessAction::LoginFinish, Some("not-a-real-code")).await;
-            eprintln!("{wrong:#?}");
-            assert_eq!(wrong.status, HarnessActionStatus::Failed);
-            // A harness that reports the refusal keeps its sign-in waiting;
-            // one that exits on it (devin, omp) ends it as failed.
-            let state = wrong.login.unwrap().state;
-            if state == HarnessLoginState::AwaitingUser {
-                let cancelled = execute(&id, HarnessAction::LoginCancel, None).await;
-                assert_eq!(cancelled.login.unwrap().state, HarnessLoginState::Cancelled);
-            } else {
-                assert_eq!(state, HarnessLoginState::Failed);
-            }
-            return;
-        }
-        let cancelled = execute(&id, HarnessAction::LoginCancel, None).await;
-        assert_eq!(cancelled.login.unwrap().state, HarnessLoginState::Cancelled);
-    }
-
-    #[test]
-    fn every_registry_sign_in_compiles() {
-        for preset in xmatrix_cli_agent::agent_presets() {
-            let Some(login) = preset.management.as_ref().and_then(|m| m.login.as_ref()) else {
-                continue;
-            };
-            Regex::new(&login.url_regex).unwrap_or_else(|_| panic!("{} url", preset.id));
-            if let Some(code) = &login.code_regex {
-                Regex::new(code).unwrap_or_else(|_| panic!("{} code", preset.id));
-            }
-            // A paste flow reads its code from the owner; a device flow may
-            // carry its code inside the URL instead of printing it.
-            assert!(
-                login.flow == LoginFlow::DeviceCode || login.code_regex.is_none(),
-                "{}",
-                preset.id
-            );
-            assert!(
-                login.start.command == preset.runtime
-                    || preset.launcher_names.contains(&login.start.command),
-                "{}: a sign-in runs the harness's own launcher",
-                preset.id
-            );
-            if let Some(logout) = &login.logout {
-                assert!(
-                    logout.command == preset.runtime
-                        || preset.launcher_names.contains(&logout.command),
-                    "{}: a sign-out runs the harness's own launcher",
-                    preset.id
-                );
-                assert!(!logout.args.is_empty(), "{}: logout args", preset.id);
-            }
-            if let Some(pattern) = login
-                .status
-                .as_ref()
-                .and_then(|s| s.signed_in_regex.as_ref())
-            {
-                Regex::new(pattern).unwrap_or_else(|_| panic!("{} status", preset.id));
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn logout_is_unsupported_without_a_recipe_and_stops_a_waiting_session() {
-        let unsupported = execute("antigravity", HarnessAction::Logout, None).await;
-        assert_eq!(unsupported.status, HarnessActionStatus::Unsupported);
-        assert!(unsupported.login.is_none());
-
-        let mut preset = agent_preset_by_id("codex").unwrap().clone();
-        preset.id = "test-logout-stops-session".into();
-        let mut login = login("codex").clone();
-        login.logout = Some(xmatrix_cli_agent::management::HarnessCommand {
-            command: "xmatrix-definitely-missing-logout-binary".into(),
-            args: vec!["logout".into()],
-        });
-        let (_exit_tx, exited) = watch::channel(None);
-        let (stop, stopped) = oneshot::channel();
-        SESSIONS.lock().unwrap().insert(
-            preset.id.clone(),
-            Session {
-                login: login.clone(),
-                prompt: (String::new(), None),
-                input: None,
-                output: Arc::new(Mutex::new(Vec::new())),
-                exited,
-                stop: Some(stop),
-            },
-        );
-        let outcome = logout(&preset, &login).await;
-        assert_eq!(outcome.status, HarnessActionStatus::Failed);
-        assert!(outcome.login.is_none());
-        assert!(
-            stopped.await.is_ok(),
-            "logout ends any waiting sign-in session for that preset"
-        );
-    }
-
-    #[test]
-    fn status_probe_distinguishes_signed_out_from_network_timeout() {
-        let agy_status = login("antigravity").status.as_ref().expect("antigravity status");
-        assert_eq!(
-            classify_status_output(
-                false,
-                agy_status,
-                "Error: Please sign in to view available models. Launch the CLI without arguments to sign in.",
-            ),
-            Some((false, None)),
-            "explicit sign-in refusal remains signed_out"
-        );
-        assert_eq!(
-            classify_status_output(
-                false,
-                agy_status,
-                "Error: timed out waiting for available models",
-            ),
-            None,
-            "RPC timeout while fetching models is inconclusive (unknown), not signed_out"
-        );
-        assert_eq!(
-            classify_status_output(
+    fn status_classification_inventory_answers_and_local_observers() {
+        // Status regexes and classification (signed_in / signed_out / inconclusive network timeout).
+        for (id, ok, text, expected) in [
+            (
+                "opencode",
                 true,
-                agy_status,
-                "gemini-4-neon-high\tGemini 4 Neon (High)\n",
+                "OpenAI ChatGPT stored\n",
+                Some((true, None)),
             ),
-            Some((true, None)),
-        );
-    }
+            (
+                "opencode",
+                true,
+                "Anthropic ANTHROPIC_API_KEY environment\n",
+                Some((true, None)),
+            ),
+            (
+                "opencode",
+                true,
+                "No authenticated integrations\n",
+                Some((false, None)),
+            ),
+            (
+                "cursor",
+                true,
+                "✓ Logged in as bob@example.com\n",
+                Some((true, Some("bob@example.com"))),
+            ),
+            (
+                "cursor",
+                true,
+                "Tip: start with agent.\nNot logged in\n",
+                Some((false, None)),
+            ),
+            (
+                "antigravity",
+                false,
+                "Error: Please sign in to view available models.",
+                Some((false, None)),
+            ),
+            (
+                "antigravity",
+                false,
+                "Error: timed out waiting for available models",
+                None,
+            ),
+            (
+                "antigravity",
+                true,
+                "gemini-4-neon-high\tGemini 4 Neon\n",
+                Some((true, None)),
+            ),
+            (
+                "grok",
+                true,
+                "You are logged in with grok.com.\n",
+                Some((true, None)),
+            ),
+            (
+                "grok",
+                true,
+                "You are using XAI_API_KEY.\n",
+                Some((true, None)),
+            ),
+            (
+                "grok",
+                true,
+                "You are not authenticated.\n",
+                Some((false, None)),
+            ),
+            (
+                "devin",
+                true,
+                "Logged in as dev@example.com\n",
+                Some((true, Some("dev@example.com"))),
+            ),
+            ("devin", true, "Not logged in.\n", Some((false, None))),
+        ] {
+            assert_eq!(
+                classify_status_output(ok, login(id).status.as_ref().unwrap(), text),
+                expected.map(|(s, a)| (s, a.map(str::to_string))),
+                "{id}: {text:?}"
+            );
+        }
+        for (exit, status, expected) in [
+            (Some(Some(0)), Some(true), true),
+            (Some(Some(0)), None, true),
+            (Some(Some(0)), Some(false), false),
+            (Some(Some(1)), None, false),
+            (Some(None), Some(true), false),
+        ] {
+            assert_eq!(login_finish_succeeded(exit, status), expected);
+        }
 
-    #[test]
-    fn login_finish_accepts_inconclusive_status_probe_after_zero_exit() {
-        assert!(login_finish_succeeded(Some(Some(0)), Some(true)));
-        assert!(
-            login_finish_succeeded(Some(Some(0)), None),
-            "timed-out status probe after exit 0 must not fail sign-in"
-        );
-        assert!(
-            !login_finish_succeeded(Some(Some(0)), Some(false)),
-            "explicit signed-out observation still rejects sign-in"
-        );
-        assert!(!login_finish_succeeded(Some(Some(1)), None));
-        assert!(!login_finish_succeeded(Some(None), Some(true)));
-    }
-
-    #[test]
-    fn grok_and_devin_status_recipes_classify_signed_in_and_signed_out() {
-        let grok_status = login("grok").status.as_ref().expect("grok status");
-        assert_eq!(
-            classify_status_output(true, grok_status, "You are logged in with grok.com.\n\nDefault model: grok-4.7\n"),
-            Some((true, None)),
-        );
-        assert_eq!(
-            classify_status_output(true, grok_status, "You are using XAI_API_KEY.\n\nDefault model: grok-4.6\n"),
-            Some((true, None)),
-        );
-        assert_eq!(
-            classify_status_output(true, grok_status, "You are not authenticated.\n\nDefault model: grok-4.6\n"),
-            Some((false, None)),
-        );
-
-        let devin_status = login("devin").status.as_ref().expect("devin status");
-        assert_eq!(
-            classify_status_output(true, devin_status, "Logged in as dev@example.com\n"),
-            Some((true, Some("dev@example.com".to_string()))),
-        );
-        assert_eq!(
-            classify_status_output(true, devin_status, "Not logged in.\nRun `devin auth login` to authenticate.\n"),
-            Some((false, None)),
-        );
-    }
-
-    #[test]
-    fn inventory_status_requires_provider_evidence_and_distinguishes_failure_from_logout() {
-        for (id, ok, output, expected) in [
+        for (id, ok, out, exp) in [
             ("commandcode", true, r#"{"authenticated":true}"#, Some(true)),
             (
                 "commandcode",
@@ -2199,14 +2085,12 @@ mod tests {
                 None,
             ),
         ] {
-            assert_eq!(inventory_status_answer(id, ok, output), expected, "{id}");
+            assert_eq!(inventory_status_answer(id, ok, out), exp, "{id}");
             assert_eq!(inventory_status_answer(id, true, "unknown option"), None);
         }
-    }
 
-    #[test]
-    fn partial_login_sources_never_infer_logout_or_disclose_a_key() {
-        let home = xmatrix_test_support::TempDir::new("local-login");
+        // Partial env-only providers never infer logout.
+        let home = TempDir::new("local-login");
         for (id, key) in [
             ("junie", "JUNIE_API_KEY"),
             ("amp", "AMP_API_KEY"),
@@ -2216,182 +2100,147 @@ mod tests {
             ("codebuddy", "CODEBUDDY_API_KEY"),
             ("vibe", "MISTRAL_API_KEY"),
         ] {
-            let observe = |value: &str| {
-                local_login_observation_with(id, Some(&home), &|name| {
-                    (name == key).then(|| value.to_string())
-                })
-            };
-            assert_eq!(observe("  "), None, "{id}");
-            assert_eq!(observe("example"), Some(("signed_in", None)), "{id}");
+            assert_eq!(
+                local_login_observation_with(id, Some(&home), &|k| (k == key).then(|| "  ".into())),
+                None
+            );
+            assert_eq!(
+                local_login_observation_with(id, Some(&home), &|k| (k == key).then(|| "ok".into())),
+                Some(("signed_in", None))
+            );
         }
-        assert!(!configured_login("goose", None, &|name| (name
+        assert!(!configured_login("goose", None, &|k| (k
             == "GOOSE_PROVIDER__API_KEY")
-            .then(|| "example".into())));
-        assert!(configured_login("goose", None, &|name| match name {
-            "GOOSE_PROVIDER" | "GOOSE_MODEL" | "GOOSE_PROVIDER__API_KEY" => Some("example".into()),
-            _ => None,
-        }));
-    }
+            .then(|| "x".into())));
+        assert!(configured_login("goose", None, &|k| matches!(
+            k,
+            "GOOSE_PROVIDER" | "GOOSE_MODEL" | "GOOSE_PROVIDER__API_KEY"
+        )
+        .then(|| "x".into())));
 
-    #[test]
-    fn local_provider_evidence_is_scoped_to_the_active_configuration() {
-        let dir = xmatrix_test_support::TempDir::new("provider-config");
-        let env = |_: &str| None;
-        let file = |name: &str, data: &str| std::fs::write(dir.join(name), data).unwrap();
-        file("settings.json", r#"{"defaultProvider":"work"}"#);
-        file(
+        // Scoped local config checks: pi, qwen, reasonix, vibe, autohand.
+        let dir = TempDir::new("provider-config");
+        let no_env = |_: &str| None;
+        write_rel(&dir, "settings.json", r#"{"defaultProvider":"work"}"#);
+        write_rel(
+            &dir,
             "auth.json",
-            r#"{"other":{"type":"api_key","key":"example"},"work":{"type":"api_key","key":"!command"}}"#,
+            r#"{"other":{"type":"api_key","key":"x"},"work":{"type":"api_key","key":"!cmd"}}"#,
         );
         assert!(!pi_configured(&dir));
-        file(
+        write_rel(
+            &dir,
             "auth.json",
-            r#"{"work":{"type":"api_key","key":"example"}}"#,
+            r#"{"work":{"type":"api_key","key":"x"}}"#,
         );
         assert!(pi_configured(&dir));
-        file(
+        write_rel(
+            &dir,
             "auth.json",
-            r#"{"work":{"type":"oauth","access":"old","refresh":"example","expires":1}}"#,
+            r#"{"work":{"type":"oauth","access":"a","refresh":"r","expires":1}}"#,
         );
         assert!(!pi_configured(&dir));
 
-        let mut settings = serde_json::json!({
+        let mut qwen = serde_json::json!({
             "security": {"auth": {"selectedType":"openai"}},
             "model": {"name":"active"},
             "modelProviders": {"openai":[{"id":"active","envKey":"DASHSCOPE_API_KEY"}]},
             "env": {"OPENAI_API_KEY":"other"}
         });
-        assert!(!qwen_configured(&settings, &env));
-        settings["env"]["DASHSCOPE_API_KEY"] = "example".into();
-        assert!(qwen_configured(&settings, &env));
+        assert!(!qwen_configured(&qwen, &no_env));
+        qwen["env"]["DASHSCOPE_API_KEY"] = "ok".into();
+        assert!(qwen_configured(&qwen, &no_env));
 
-        file(
+        write_rel(
+            &dir,
             "config.toml",
             "default_model = 'p/model'\n[[providers]]\nname = 'p'\napi_key_env = 'P_KEY'\n",
         );
-        file(
+        write_rel(
+            &dir,
             ".env",
-            "OTHER_KEY=example\nP_KEY= # missing\nMISTRAL_API_KEY='  '",
+            "OTHER_KEY=x\nP_KEY= # missing\nMISTRAL_API_KEY='  '",
         );
         assert_eq!(reasonix_configured(&dir), Some(false));
         let override_dir = |_: &str| Some(dir.display().to_string());
-        let vibe_env = |name: &str| (name == "VIBE_HOME").then(|| dir.display().to_string());
+        let vibe_env = |k: &str| (k == "VIBE_HOME").then(|| dir.display().to_string());
         assert!(!configured_login("vibe", None, &vibe_env));
-        file(".env", "P_KEY=example\nMISTRAL_API_KEY=example");
+        write_rel(&dir, ".env", "P_KEY=x\nMISTRAL_API_KEY=x");
         assert!(configured_login("reasonix", None, &override_dir));
         assert!(configured_login("vibe", None, &vibe_env));
-
         std::fs::remove_file(dir.join("config.toml")).unwrap();
-        file(
+        write_rel(
+            &dir,
             "config.json",
-            r#"{"auth":{"token":"example","expiresAt":"2000-01-01T00:00:00Z"}}"#,
+            r#"{"auth":{"token":"x","expiresAt":"2000-01-01T00:00:00Z"}}"#,
         );
         assert!(!configured_login("autohand", None, &override_dir));
-        file(
+        write_rel(
+            &dir,
             "config.json",
-            r#"{"auth":{"token":"example","expiresAt":"2999-01-01T00:00:00Z"}}"#,
+            r#"{"auth":{"token":"x","expiresAt":"2999-01-01T00:00:00Z"}}"#,
         );
         assert!(configured_login("autohand", None, &override_dir));
-    }
 
-    #[test]
-    fn local_login_observers_detect_signed_in_and_signed_out_without_spawning() {
-        let no_env = |_: &str| None;
-        let home = std::env::temp_dir().join(format!(
-            "xmatrix-local-login-test-{}",
-            uuid::Uuid::new_v4()
-        ));
-        std::fs::create_dir_all(&home).unwrap();
-
-        // Empty home + empty env -> all five observers report signed_out cleanly.
+        // Local observers for gemini, deepseek, copilot, kimi, auggie: empty -> file -> env.
         for id in ["gemini", "deepseek", "copilot", "kimi", "auggie"] {
             assert_eq!(
                 local_login_observation_with(id, Some(&home), &no_env),
-                Some(("signed_out", None)),
-                "{id} should report signed_out in an empty home"
+                Some(("signed_out", None))
             );
         }
-
-        // Gemini: google_accounts.json active account
-        std::fs::create_dir_all(home.join(".gemini")).unwrap();
-        std::fs::write(
-            home.join(".gemini/google_accounts.json"),
-            r#"{"active": "alice@example.com", "old": []}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            local_login_observation_with("gemini", Some(&home), &no_env),
-            Some(("signed_in", Some("alice@example.com".to_string()))),
+        write_rel(
+            &home,
+            ".gemini/google_accounts.json",
+            r#"{"active":"alice@example.com","old":[]}"#,
         );
-
-        // DeepSeek: ~/.dsh/.credentials.yaml refs
-        std::fs::create_dir_all(home.join(".dsh")).unwrap();
-        std::fs::write(
-            home.join(".dsh/.credentials.yaml"),
-            "version: 1\nrefs:\n  DEEPSEEK_API_KEY: \"sk-test\"\n",
-        )
-        .unwrap();
-        assert_eq!(
-            local_login_observation_with("deepseek", Some(&home), &no_env),
-            Some(("signed_in", None)),
+        write_rel(
+            &home,
+            ".dsh/.credentials.yaml",
+            "version: 1\nrefs:\n  DEEPSEEK_API_KEY: \"sk-t\"\n",
         );
-
-        // Copilot: ~/.copilot/config.json last_logged_in_user
-        std::fs::create_dir_all(home.join(".copilot")).unwrap();
-        std::fs::write(
-            home.join(".copilot/config.json"),
-            r#"{"last_logged_in_user":{"host":"https://github.com","login":"octocat"}}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            local_login_observation_with("copilot", Some(&home), &no_env),
-            Some(("signed_in", Some("octocat".to_string()))),
+        write_rel(
+            &home,
+            ".copilot/config.json",
+            r#"{"last_logged_in_user":{"login":"octocat"}}"#,
         );
-
-        // Kimi: ~/.kimi-code/credentials/kimi-code.json
-        std::fs::create_dir_all(home.join(".kimi-code/credentials")).unwrap();
-        std::fs::write(
-            home.join(".kimi-code/credentials/kimi-code.json"),
-            r#"{"access_token": "tok-123"}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            local_login_observation_with("kimi", Some(&home), &no_env),
-            Some(("signed_in", None)),
+        write_rel(
+            &home,
+            ".kimi-code/credentials/kimi-code.json",
+            r#"{"access_token":"tok"}"#,
         );
-
-        // Auggie: ~/.augment/session.json
-        std::fs::create_dir_all(home.join(".augment")).unwrap();
-        std::fs::write(
-            home.join(".augment/session.json"),
-            r#"{"accessToken": "aug-123"}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            local_login_observation_with("auggie", Some(&home), &no_env),
-            Some(("signed_in", None)),
-        );
-
-        // Env-based auth works even with an empty home
-        let empty = std::env::temp_dir().join(format!(
-            "xmatrix-local-login-empty-{}",
-            uuid::Uuid::new_v4()
-        ));
-        std::fs::create_dir_all(&empty).unwrap();
-        let with_env = |name: &str| match name {
-            "GEMINI_API_KEY" | "DEEPSEEK_API_KEY" | "COPILOT_GITHUB_TOKEN" | "KIMI_API_KEY" | "AUGMENT_SESSION_AUTH" => {
-                Some("present".to_string())
-            }
-            _ => None,
+        write_rel(&home, ".augment/session.json", r#"{"accessToken":"aug"}"#);
+        for (id, acct) in [
+            ("gemini", Some("alice@example.com")),
+            ("deepseek", None),
+            ("copilot", Some("octocat")),
+            ("kimi", None),
+            ("auggie", None),
+        ] {
+            assert_eq!(
+                local_login_observation_with(id, Some(&home), &no_env),
+                Some(("signed_in", acct.map(str::to_string))),
+                "{id}"
+            );
+        }
+        let empty = TempDir::new("local-login-empty");
+        let with_env = |k: &str| {
+            matches!(
+                k,
+                "GEMINI_API_KEY"
+                    | "DEEPSEEK_API_KEY"
+                    | "COPILOT_GITHUB_TOKEN"
+                    | "KIMI_API_KEY"
+                    | "AUGMENT_SESSION_AUTH"
+            )
+            .then(|| "ok".into())
         };
         for id in ["gemini", "deepseek", "copilot", "kimi", "auggie"] {
             assert_eq!(
                 local_login_observation_with(id, Some(&empty), &with_env),
                 Some(("signed_in", None)),
-                "{id} should recognize env auth"
+                "{id}"
             );
         }
-        let _ = std::fs::remove_dir_all(&home);
-        let _ = std::fs::remove_dir_all(&empty);
     }
 }

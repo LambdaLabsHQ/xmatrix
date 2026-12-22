@@ -174,48 +174,24 @@ mod tests {
             "data": {
                 "level": "pro",
                 "limits": [
-                    {
-                        "type": "TOKENS_LIMIT",
-                        "unit": 3,
-                        "number": 5,
-                        "percentage": 40.5,
-                        "nextResetTime": 1790012345000i64
-                    },
-                    {
-                        "type": "TOKENS_LIMIT",
-                        "unit": 6,
-                        "number": 1,
-                        "percentage": 52.0,
-                        "nextResetTime": 1790617145000i64
-                    },
-                    {
-                        "type": "TIME_LIMIT",
-                        "percentage": 12.3,
-                        "currentValue": 123,
-                        "usage": 1000
-                    }
+                    { "type": "TOKENS_LIMIT", "unit": 3, "number": 5, "percentage": 40.5, "nextResetTime": 1790012345000i64 },
+                    { "type": "TOKENS_LIMIT", "unit": 6, "number": 1, "percentage": 52.0, "nextResetTime": 1790617145000i64 },
+                    { "type": "TIME_LIMIT", "percentage": 12.3, "currentValue": 123, "usage": 1000 }
                 ]
             }
         });
-
         let usage = zai_coding_plan_usage_from_value(&payload).unwrap();
-        assert_eq!(usage.quota_source.as_deref(), Some("provider_api"));
-        assert!(usage.quota_observed_at.is_some());
+        assert!(
+            usage.quota_source.as_deref() == Some("provider_api")
+                && usage.quota_observed_at.is_some()
+        );
         let quotas = usage.quota_usages.unwrap();
-        assert!(
-            quotas
-                .iter()
-                .any(|q| q.label.as_deref() == Some("5h") && q.percent == Some(40.5))
-        );
-        assert!(
-            quotas
-                .iter()
-                .any(|q| q.label.as_deref() == Some("1w") && q.percent == Some(52.0))
-        );
-        assert!(
-            quotas
-                .iter()
-                .any(|q| q.label.as_deref() == Some("mcp") && q.percent == Some(12.3))
-        );
+        for (label, pct) in [("5h", 40.5), ("1w", 52.0), ("mcp", 12.3)] {
+            assert!(
+                quotas
+                    .iter()
+                    .any(|q| q.label.as_deref() == Some(label) && q.percent == Some(pct))
+            );
+        }
     }
 }

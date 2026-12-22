@@ -313,211 +313,168 @@ pub(crate) fn cursor_period_usage_from_value(value: &Value) -> Option<LlmUsage> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::quota::check_quotas;
+    use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    /// A Cursor sign-in that counts how often any credential source is opened.
-    struct CountingSignIn {
-        token: Option<&'static str>,
-        opened: AtomicUsize,
-    }
+    struct CountingSignIn(Option<&'static str>, AtomicUsize);
 
     impl CountingSignIn {
         fn new(token: Option<&'static str>) -> Self {
-            Self {
-                token,
-                opened: AtomicUsize::new(0),
-            }
+            Self(token, AtomicUsize::new(0))
         }
     }
 
     impl CursorSignIn for CountingSignIn {
         fn access_token(&self) -> Pin<Box<dyn Future<Output = Option<String>> + Send + '_>> {
-            self.opened.fetch_add(1, Ordering::SeqCst);
-            Box::pin(async move { self.token.map(str::to_string) })
+            self.1.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move { self.0.map(str::to_string) })
         }
     }
 
-    /// An endpoint nothing listens on: reaching it would be a request to Cursor.
     const NO_PROVIDER: &str = "http://127.0.0.1:9/never";
 
     #[tokio::test]
-    async fn without_a_grant_no_credential_source_is_opened() {
+    async fn grant_gates_containment_and_ungranted_rejection() {
         let sign_in = CountingSignIn::new(Some("sentinel-cursor-token"));
-        let read = read_cursor_period_usage_with(true, None, &sign_in, NO_PROVIDER).await;
-        assert!(matches!(read, GrantedRead::Closed), "{read:?}");
-        assert_eq!(sign_in.opened.load(Ordering::SeqCst), 0);
-    }
+        assert!(matches!(
+            read_cursor_period_usage_with(true, None, &sign_in, NO_PROVIDER).await,
+            GrantedRead::Closed
+        ));
+        assert_eq!(sign_in.1.load(Ordering::SeqCst), 0);
 
-    #[test]
-    fn the_local_sign_in_is_reachable_only_through_the_granted_reader() {
-        // `read` (the ungranted entrypoint) has no Cursor reading for any
-        // account binding: only `read_granted` can open Cursor's sign-in.
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .unwrap();
         for account in [
             super::super::Account::Process,
             super::super::Account::DefaultLogin,
         ] {
-            let options = super::super::ReadOptions {
+            let opts = super::super::ReadOptions {
                 account,
                 force: true,
             };
             assert!(
-                runtime
-                    .block_on(super::super::read(super::super::Provider::Cursor, options))
+                super::super::read(super::super::Provider::Cursor, opts)
+                    .await
                     .is_none()
             );
         }
         assert!(super::super::Provider::Cursor.needs_sign_in_grant_at(None));
-    }
 
-    #[tokio::test]
-    async fn under_a_grant_the_sign_in_reaches_only_the_request_to_cursor() {
-        use std::io::Write;
         const TOKEN: &str = "sentinel-cursor-access-token";
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let endpoint = format!("http://{}/usage", listener.local_addr().unwrap());
-        let server = std::thread::spawn(move || {
-            let (mut stream, headers) =
-                super::super::read_fixture_http_request(&listener, "Cursor request missing");
-            assert!(headers.contains(&format!("authorization: bearer {TOKEN}\r\n")));
-            let body = serde_json::json!({
-                "billingCycleEnd": "1900000000000",
-                "planUsage": {"autoPercentUsed": 10, "apiPercentUsed": 20}
-            })
-            .to_string();
-            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
-        });
-        let sign_in = CountingSignIn::new(Some(TOKEN));
+        let (ep, srv) = crate::quota::serve_http_json(
+            "/usage",
+            vec![(
+                Some(format!("authorization: bearer {TOKEN}\r\n")),
+                json!({ "billingCycleEnd": "1900000000000", "planUsage": {"autoPercentUsed": 10, "apiPercentUsed": 20} }),
+            )],
+        );
         let grant = SignInReadGrant::new("sentinel-grant-key");
-        let read = read_cursor_period_usage_with(true, Some(&grant), &sign_in, &endpoint).await;
-        server.join().unwrap();
+        let read = read_cursor_period_usage_with(
+            true,
+            Some(&grant),
+            &CountingSignIn::new(Some(TOKEN)),
+            &ep,
+        )
+        .await;
+        srv.join().unwrap();
         let GrantedRead::Read {
             usage: Some(usage),
             bound: Some(bound),
         } = read
         else {
-            panic!("a first read under a grant reads and binds: {read:?}");
+            panic!("expected bound read: {read:?}");
         };
-        // The reading is what the daemon reports to the Hub; the binding stays
-        // in local config. Neither holds the token, and the reading holds
-        // neither the grant's key nor its fingerprint.
         let wire = serde_json::to_string(&usage).unwrap();
         for needle in [TOKEN, "sentinel-grant-key", bound.as_str()] {
-            assert!(!wire.contains(needle), "{needle} leaked into {wire}");
+            assert!(!wire.contains(needle), "{needle} leaked");
         }
-        assert!(!bound.contains(TOKEN));
-        assert_eq!(usage.scoped_quota_usages.map(|pools| pools.len()), Some(2));
-    }
+        assert!(!bound.contains(TOKEN) && usage.scoped_quota_usages.map(|p| p.len()) == Some(2));
 
-    #[tokio::test]
-    async fn another_sign_in_voids_the_grant_without_asking_cursor() {
-        let grant = SignInReadGrant {
+        let bound_grant = SignInReadGrant {
             sign_in: Some(super::super::grant::sign_in_fingerprint(
                 "grant-key",
                 "the-granted-account-key",
             )),
             ..SignInReadGrant::new("grant-key")
         };
-        let same = CountingSignIn::new(Some("the-granted-account-key"));
-        let read = read_cursor_period_usage_with(true, Some(&grant), &same, NO_PROVIDER).await;
-        assert!(
-            matches!(read, GrantedRead::Read { bound: None, .. }),
-            "{read:?}"
-        );
-
-        let other = CountingSignIn::new(Some("another-account-key"));
-        let read = read_cursor_period_usage_with(false, Some(&grant), &other, NO_PROVIDER).await;
-        assert!(matches!(read, GrantedRead::SignInChanged), "{read:?}");
+        assert!(matches!(
+            read_cursor_period_usage_with(
+                true,
+                Some(&bound_grant),
+                &CountingSignIn::new(Some("the-granted-account-key")),
+                NO_PROVIDER
+            )
+            .await,
+            GrantedRead::Read { bound: None, .. }
+        ));
+        assert!(matches!(
+            read_cursor_period_usage_with(
+                false,
+                Some(&bound_grant),
+                &CountingSignIn::new(Some("another-account-key")),
+                NO_PROVIDER
+            )
+            .await,
+            GrantedRead::SignInChanged
+        ));
     }
 
     #[test]
-    fn secret_text_drops_blank_and_keeps_a_token() {
+    fn token_parsing_payload_buckets_models_and_rejections() {
         assert_eq!(
             token_from_secret("  cursor-test-token\n").as_deref(),
             Some("cursor-test-token")
         );
-        assert!(token_from_secret(" \n").is_none());
-        assert!(token_from_secret("").is_none());
-    }
+        assert!(token_from_secret(" \n").is_none() && token_from_secret("").is_none());
 
-    #[test]
-    fn parses_billing_cycle_and_bucket_percents() {
-        let value = serde_json::json!({
-            "billingCycleEnd": "1791883943000",
-            "enabled": true,
-            "planUsage": {
-                "totalPercentUsed": 60.35,
-                "autoPercentUsed": 59.01,
-                "apiPercentUsed": 100
-            }
-        });
-        let usage = cursor_period_usage_from_value(&value).expect("usage");
-        assert_eq!(usage.quota_source.as_deref(), Some("provider_api"));
-        assert!(usage.quota_observed_at.is_some());
-        // Beside the pools the cycle total gates nothing.
-        assert!(usage.quota_usages.is_none());
-        let pools = usage.scoped_quota_usages.expect("pools");
-        assert_eq!(pools.len(), 2);
-        assert_eq!(pools[0].scope.as_deref(), Some("Auto"));
-        assert_eq!(pools[0].label.as_deref(), Some("1mo"));
-        assert_eq!(pools[0].percent, Some(59.01));
-        assert_eq!(pools[0].remaining, None);
-        assert_eq!(pools[0].reset_at.as_deref(), Some("2026-10-13T09:32:23Z"));
-        assert_eq!(pools[1].scope.as_deref(), Some("API"));
-        assert_eq!(pools[1].percent, Some(100.0));
-        assert_eq!(pools[1].remaining, Some(0.0));
-    }
-
-    #[test]
-    fn without_pools_the_cycle_total_is_the_account_window() {
-        let value = serde_json::json!({
-            "billingCycleEnd": "1791883943000",
-            "planUsage": { "totalPercentUsed": 60.35 }
-        });
-        let usage = cursor_period_usage_from_value(&value).expect("usage");
-        let windows = usage.quota_usages.expect("account window");
-        assert_eq!(windows.len(), 1);
-        assert_eq!(windows[0].label.as_deref(), Some("1mo"));
-        assert_eq!(windows[0].scope, None);
-        assert_eq!(windows[0].percent, Some(60.35));
+        let u = cursor_period_usage_from_value(&json!({
+            "billingCycleEnd": "1791883943000", "enabled": true,
+            "planUsage": { "totalPercentUsed": 60.35, "autoPercentUsed": 59.01, "apiPercentUsed": 100 }
+        })).unwrap();
         assert!(
-            usage
-                .scoped_quota_usages
-                .is_some_and(|pools| pools.is_empty())
+            u.quota_source.as_deref() == Some("provider_api")
+                && u.quota_observed_at.is_some()
+                && u.quota_usages.is_none()
         );
-    }
+        let pools = u.scoped_quota_usages.unwrap();
+        check_quotas(
+            &pools,
+            &[
+                (
+                    Some("Auto"),
+                    Some("1mo"),
+                    59.01,
+                    Some("2026-10-13T09:32:23Z"),
+                ),
+                (Some("API"), Some("1mo"), 100.0, None),
+            ],
+        );
+        assert!(pools[0].remaining.is_none() && pools[1].remaining == Some(0.0));
 
-    #[test]
-    fn models_spend_the_auto_or_the_api_pool() {
-        for model in ["", "default", "Auto", "default[]", "composer-2.5", "grok-4"] {
-            assert_eq!(cursor_quota_scope_for_model(model), "Auto", "{model:?}");
-        }
-        for model in ["claude-4.5-sonnet", "gpt-5", "gemini-3-pro"] {
-            assert_eq!(cursor_quota_scope_for_model(model), "API", "{model:?}");
-        }
-    }
+        let tot = cursor_period_usage_from_value(&json!({ "billingCycleEnd": "1791883943000", "planUsage": { "totalPercentUsed": 60.35 } })).unwrap();
+        assert!(tot.scoped_quota_usages.is_some_and(|p| p.is_empty()));
+        check_quotas(
+            &tot.quota_usages.unwrap(),
+            &[(None, Some("1mo"), 60.35, None)],
+        );
 
-    #[test]
-    fn disabled_or_empty_payload_is_unavailable() {
-        assert!(cursor_period_usage_from_value(&serde_json::json!({ "enabled": false })).is_none());
-        assert!(cursor_period_usage_from_value(&serde_json::json!({ "enabled": true })).is_none());
-        assert!(cursor_period_usage_from_value(&serde_json::json!({})).is_none());
-    }
-
-    #[test]
-    fn iso_reset_timestamps_pass_through() {
-        let value = serde_json::json!({
-            "billingCycleEnd": "2026-10-13T08:12:23Z",
-            "enabled": true,
-            "planUsage": { "totalPercentUsed": 12 }
-        });
-        let usage = cursor_period_usage_from_value(&value).expect("usage");
+        let iso = cursor_period_usage_from_value(&json!({ "billingCycleEnd": "2026-10-13T08:12:23Z", "enabled": true, "planUsage": { "totalPercentUsed": 12 } })).unwrap();
         assert_eq!(
-            usage.quota_usages.as_ref().unwrap()[0].reset_at.as_deref(),
+            iso.quota_usages.unwrap()[0].reset_at.as_deref(),
             Some("2026-10-13T08:12:23Z")
         );
+
+        for m in ["", "default", "Auto", "default[]", "composer-2.5", "grok-4"] {
+            assert_eq!(cursor_quota_scope_for_model(m), "Auto", "{m:?}");
+        }
+        for m in ["claude-4.5-sonnet", "gpt-5", "gemini-3-pro"] {
+            assert_eq!(cursor_quota_scope_for_model(m), "API", "{m:?}");
+        }
+        for bad in [
+            json!({ "enabled": false }),
+            json!({ "enabled": true }),
+            json!({}),
+        ] {
+            assert!(cursor_period_usage_from_value(&bad).is_none());
+        }
     }
 }

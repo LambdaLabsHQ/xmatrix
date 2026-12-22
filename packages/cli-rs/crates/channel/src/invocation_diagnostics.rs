@@ -626,133 +626,92 @@ pub async fn cmd_decision_evidence(
 
 #[cfg(test)]
 mod tests {
-    use xmatrix_test_support::http as http_sync_fixture;
-
-    use xmatrix_test_support::http as http_fixture;
-
     use super::*;
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
 
     #[tokio::test]
-    async fn diagnosis_uses_only_the_read_endpoint_and_drops_unknown_private_fields() {
+    async fn diagnosis_uses_read_endpoint_and_drops_unknown_private_fields() {
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = std::thread::spawn(move || {
-            let mut stream = http_sync_fixture::accept_before(
-                &listener,
-                Duration::from_secs(5),
-                "diagnostic fixture did not receive request",
-            );
-            // Accepted sockets inherit nonblocking mode on Windows. The bounded
-            // fixture read below needs blocking mode with its explicit timeout.
-            stream.set_nonblocking(false).unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_secs(5)))
-                .unwrap();
-            let mut bytes = Vec::new();
-            let mut buffer = [0_u8; 1024];
-            loop {
-                let count = stream.read(&mut buffer).unwrap();
-                if count == 0 {
-                    break;
-                }
-                bytes.extend_from_slice(&buffer[..count]);
-                if let Some(header_end) = bytes.windows(4).position(|chunk| chunk == b"\r\n\r\n") {
-                    let headers = String::from_utf8_lossy(&bytes[..header_end]);
-                    let length = http_fixture::content_length(&headers).unwrap_or(0);
-                    if bytes.len() >= header_end + 4 + length {
-                        break;
-                    }
-                }
-            }
-            let request = String::from_utf8(bytes).unwrap();
-            assert!(request.starts_with("POST /api/invocations/diagnostics "));
-            let body: serde_json::Value =
-                serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap()).unwrap();
-            assert_eq!(body["runId"], "run:one");
-            let json = serde_json::json!({"schemaVersion":1,"generatedAt":"2026-09-13T00:00:00Z", "channelId":"channel",
-                "sourceMessageIds":["message"],"selection":{"kind":"run","limit":1,"hasOlderMessages":false},
-                "run":{"runId":"run:one","activity":{"runStatus":"exited","updatedAt":"2026-09-13T00:00:00Z",
-                    "phase":"wrapper_startup_failed","token":"PRIVATE_SENTINEL","cwd":"/private/path"}},
-                "launches":[{"launchId":"launch","channelId":"channel","sourceMessageId":"message","runId":"run:one",
-                    "state":"connected","createdAt":"2026-09-13T00:00:00Z","retryable":false,
-                    "sourceMention":"@agent:new:/private/path","errorMessage":"PRIVATE_SENTINEL"}],
-                "targets":[{"id":"target", "channelId":"channel", "sourceMessageId":"message", "sourceEntityVersion":1,
-                    "targetName":"agent", "channelInstanceId":"1", "resolution":"resolved", "runId":"run:one",
-                    "createdAt":"2026-09-13T00:00:00Z", "sourceMention":"PRIVATE_SENTINEL", "sourceBodyHash":"PRIVATE_SENTINEL"}],
-                "executions":[{"id":"binding", "channelId":"channel", "sourceMessageId":"message",
-                    "sourceEntityVersion":1, "sourceBodyHash":"PRIVATE_SENTINEL", "runId":"run:one",
-                    "instanceId":"instance", "executionId":"execution", "revision":2,
-                    "state":"completed", "inputDisposition":"submitted", "runStatus":"exited",
-                    "startedAt":"2026-09-13T00:00:00Z", "updatedAt":"2026-09-13T00:00:01Z",
-                    "observedAt":"2026-09-13T00:00:02Z"}],
-                "rejections":[],"nextCursor":null,"rawStderr":"PRIVATE_SENTINEL"}).to_string();
-            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", json.len(), json).unwrap();
-        });
-        let report = load(
-            &format!("http://{address}"),
-            "fixture-token",
-            "run:one",
-            false,
-            20,
-            None,
-        )
-        .await
-        .unwrap();
+        let (hub_url, server) = crate::http_fixture::spawn_barrier_server(
+            1,
+            "application/json",
+            |headers, body| {
+                assert!(headers.starts_with("POST /api/invocations/diagnostics "));
+                assert_eq!(
+                    serde_json::from_slice::<serde_json::Value>(body).unwrap()["runId"],
+                    "run:one"
+                );
+                serde_json::to_vec(&serde_json::json!({
+                    "schemaVersion": 1, "generatedAt": "2026-09-13T00:00:00Z", "channelId": "channel",
+                    "sourceMessageIds": ["message"], "selection": {"kind": "run", "limit": 1, "hasOlderMessages": false},
+                    "run": {"runId": "run:one", "activity": {"runStatus": "exited", "updatedAt": "2026-09-13T00:00:00Z",
+                        "phase": "wrapper_startup_failed", "token": "PRIVATE_SENTINEL", "cwd": "/private/path"}},
+                    "launches": [{"launchId": "launch", "channelId": "channel", "sourceMessageId": "message", "runId": "run:one",
+                        "state": "connected", "createdAt": "2026-09-13T00:00:00Z", "retryable": false,
+                        "sourceMention": "@agent:new:/private/path", "errorMessage": "PRIVATE_SENTINEL"}],
+                    "targets": [{"id": "target", "channelId": "channel", "sourceMessageId": "message", "sourceEntityVersion": 1,
+                        "targetName": "agent", "channelInstanceId": "1", "resolution": "resolved", "runId": "run:one",
+                        "createdAt": "2026-09-13T00:00:00Z", "sourceMention": "PRIVATE_SENTINEL", "sourceBodyHash": "PRIVATE_SENTINEL"}],
+                    "executions": [{"id": "binding", "channelId": "channel", "sourceMessageId": "message",
+                        "sourceEntityVersion": 1, "sourceBodyHash": "PRIVATE_SENTINEL", "runId": "run:one",
+                        "instanceId": "instance", "executionId": "execution", "revision": 2,
+                        "state": "completed", "inputDisposition": "submitted", "runStatus": "exited",
+                        "startedAt": "2026-09-13T00:00:00Z", "updatedAt": "2026-09-13T00:00:01Z",
+                        "observedAt": "2026-09-13T00:00:02Z"}],
+                    "rejections": [], "nextCursor": null, "rawStderr": "PRIVATE_SENTINEL"
+                }))
+                .unwrap()
+            },
+        );
+        let report = load(&hub_url, "fixture-token", "run:one", false, 20, None)
+            .await
+            .unwrap();
         server.join().unwrap();
         let json = serde_json::to_string(&report).unwrap();
         assert!(json.contains("wrapper_startup_failed"));
-        assert_eq!(report.executions.len(), 1);
-        assert_eq!(report.targets.len(), 1);
+        assert_eq!((report.executions.len(), report.targets.len()), (1, 1));
         assert_eq!(report.executions[0].state, "completed");
-        assert!(!json.contains("PRIVATE_SENTINEL"));
-        assert!(!json.contains("/private/path"));
-        assert!(!json.contains("sourceMention"));
+        for forbidden in ["PRIVATE_SENTINEL", "/private/path", "sourceMention"] {
+            assert!(!json.contains(forbidden), "{forbidden}");
+        }
     }
 
     #[test]
-    fn terminal_output_cannot_emit_control_sequences() {
+    fn safe_output_and_continuation_records_strip_control_and_private_fields() {
         assert_eq!(safe("agent\x1b[2J\nname"), "agent[2Jname");
         assert_eq!(safe(&"a".repeat(1000)).len(), 300);
-    }
 
-    #[test]
-    fn an_accepted_reborn_reports_before_its_successor_run_exists() {
-        let record: Continuation = serde_json::from_value(serde_json::json!({
+        let reborn: Continuation = serde_json::from_value(serde_json::json!({
             "schemaVersion": 1, "kind": "reborn", "runId": "successor", "channelId": "channel",
             "sourceMessageId": "message", "sourceMessageVersion": 1,
             "sourceInstanceId": "instance-a", "sourceRunId": "prior", "sourceName": "Alpha", "sourceOrdinal": 1,
-            "targetInstanceId": "instance-a", "targetName": "Alpha",
-            "createdAt": "2026-09-13T00:00:00Z",
-            "reborn": { "state": "failed", "stopRequired": true, "errorCode": "reborn_spawn_failed",
-                "updatedAt": "2026-09-13T00:00:05Z" },
+            "targetInstanceId": "instance-a", "targetName": "Alpha", "createdAt": "2026-09-13T00:00:00Z",
+            "reborn": { "state": "failed", "stopRequired": true, "errorCode": "reborn_spawn_failed", "updatedAt": "2026-09-13T00:00:05Z" },
         }))
         .unwrap();
-        assert!(record.activity.is_none());
-        let reborn = record.reborn.expect("reborn progress");
-        assert_eq!(reborn.state, "failed");
-        assert_eq!(reborn.error_code.as_deref(), Some("reborn_spawn_failed"));
-    }
+        assert!(reborn.activity.is_none());
+        let r = reborn.reborn.expect("reborn progress");
+        assert_eq!(
+            (r.state.as_str(), r.error_code.as_deref()),
+            ("failed", Some("reborn_spawn_failed"))
+        );
 
-    #[test]
-    fn continuation_report_keeps_source_identity_without_private_snapshot_fields() {
-        let record: Continuation = serde_json::from_value(serde_json::json!({
+        let handoff: Continuation = serde_json::from_value(serde_json::json!({
             "schemaVersion": 1, "kind": "handoff", "runId": "successor", "channelId": "channel",
             "sourceMessageId": "message", "sourceMessageVersion": 1,
             "sourceInstanceId": "instance-a", "sourceRunId": "prior", "sourceName": "Alpha", "sourceOrdinal": 1,
-            "targetInstanceId": "instance-b", "targetName": "Beta",
-            "createdAt": "2026-09-13T00:00:00Z", "sourceMention": "PRIVATE_SENTINEL",
-            "sourceContentHash": "PRIVATE_SENTINEL", "metadata": { "token": "PRIVATE_SENTINEL" },
+            "targetInstanceId": "instance-b", "targetName": "Beta", "createdAt": "2026-09-13T00:00:00Z",
+            "sourceMention": "PRIVATE_SENTINEL", "sourceContentHash": "PRIVATE_SENTINEL",
+            "metadata": { "token": "PRIVATE_SENTINEL" },
             "activity": { "runStatus": "running", "updatedAt": "2026-09-13T00:00:00Z", "phase": "runtime_ready" },
-        })).unwrap();
-        assert_eq!(record.source_run_id, "prior");
-        assert_eq!(record.run_id, "successor");
-        assert!(record.activity.is_some());
+        }))
+        .unwrap();
+        assert_eq!(
+            (handoff.source_run_id.as_str(), handoff.run_id.as_str()),
+            ("prior", "successor")
+        );
+        assert!(handoff.activity.is_some());
         assert!(
-            !serde_json::to_string(&record)
+            !serde_json::to_string(&handoff)
                 .unwrap()
                 .contains("PRIVATE_SENTINEL")
         );

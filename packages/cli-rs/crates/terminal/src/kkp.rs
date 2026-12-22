@@ -126,56 +126,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn scans_push_pop_set() {
-        let mut s = KkpScanner::new();
-        let events = s.scan(b"hello \x1b[>7u world \x1b[<u tail \x1b[=5;1u end");
-        assert_eq!(
-            events,
-            vec![KkpControl::Push(7), KkpControl::Pop(1), KkpControl::Set(5),]
-        );
+    fn scans_kkp_sequences_and_ignores_other_csi() {
+        let cases: &[(&[u8], &[KkpControl])] = &[
+            (
+                b"hello \x1b[>7u world \x1b[<u tail \x1b[=5;1u end",
+                &[KkpControl::Push(7), KkpControl::Pop(1), KkpControl::Set(5)],
+            ),
+            (b"\x1b[<3u", &[KkpControl::Pop(3)]),
+            (b"\x1b[>0c\x1b[H\x1b[?25h", &[]),
+            (b"\x1bZ\x1b[>7u", &[KkpControl::Push(7)]),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(KkpScanner::new().scan(input), *expected);
+        }
     }
 
     #[test]
-    fn scans_pop_with_explicit_count() {
-        let mut s = KkpScanner::new();
-        let events = s.scan(b"\x1b[<3u");
-        assert_eq!(events, vec![KkpControl::Pop(3)]);
-    }
-
-    #[test]
-    fn ignores_non_u_csi() {
-        let mut s = KkpScanner::new();
-        let events = s.scan(b"\x1b[>0c\x1b[H\x1b[?25h");
-        assert!(events.is_empty());
-    }
-
-    #[test]
-    fn continues_partial_esc_across_calls() {
+    fn continues_partial_sequences_and_encodes_enter() {
         let mut s = KkpScanner::new();
         assert!(s.scan(b"\x1b").is_empty());
         assert!(s.scan(b"[>").is_empty());
-        let events = s.scan(b"7u");
-        assert_eq!(events, vec![KkpControl::Push(7)]);
-    }
-
-    #[test]
-    fn continues_partial_csi_across_calls() {
-        let mut s = KkpScanner::new();
+        assert_eq!(s.scan(b"7u"), vec![KkpControl::Push(7)]);
         assert!(s.scan(b"\x1b[>1").is_empty());
-        let events = s.scan(b"2u");
-        assert_eq!(events, vec![KkpControl::Push(12)]);
-    }
-
-    #[test]
-    fn resets_after_bogus_escape() {
-        let mut s = KkpScanner::new();
-        // ESC followed by a non-[ should abandon and still find the next one.
-        let events = s.scan(b"\x1bZ\x1b[>7u");
-        assert_eq!(events, vec![KkpControl::Push(7)]);
-    }
-
-    #[test]
-    fn encode_enter_follows_flags() {
+        assert_eq!(s.scan(b"2u"), vec![KkpControl::Push(12)]);
         assert_eq!(encode_enter(0), b"\r");
         assert_eq!(encode_enter(1), b"\x1b[13u");
         assert_eq!(encode_enter(7), b"\x1b[13u");

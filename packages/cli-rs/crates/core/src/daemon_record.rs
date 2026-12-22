@@ -164,8 +164,9 @@ pub fn update_record(apply: impl FnOnce(&mut DaemonRecord)) -> Result<DaemonReco
 mod tests {
     use super::*;
 
-    fn record() -> DaemonRecord {
-        DaemonRecord {
+    #[test]
+    fn daemon_record_roundtrip_future_schema_and_sparse_locators() {
+        let full = DaemonRecord {
             schema_version: DAEMON_RECORD_SCHEMA_VERSION,
             pid: 4242,
             generation: Some("gen-1".into()),
@@ -175,41 +176,30 @@ mod tests {
             auth_broker_socket: Some("/tmp/xmatrix/auth-broker.sock".into()),
             request_broker_socket: Some("/tmp/xmatrix/request-broker.sock".into()),
             updated_at: "2026-09-18T00:00:00Z".into(),
-        }
-    }
+        };
+        let dec: DaemonRecord =
+            serde_json::from_slice(&serde_json::to_vec(&full).unwrap()).unwrap();
+        assert_eq!(dec, full);
 
-    #[test]
-    fn one_record_carries_every_locator_that_lives_in_three_files_today() {
-        let encoded = serde_json::to_vec(&record()).unwrap();
-        let decoded: DaemonRecord = serde_json::from_slice(&encoded).unwrap();
-        assert_eq!(decoded, record());
-        assert!(decoded.auth_broker_url.is_some());
-        assert!(decoded.request_broker_url.is_some());
-        assert!(decoded.host_control_url.is_some());
-        assert!(decoded.auth_broker_socket.is_some());
-        assert!(decoded.request_broker_socket.is_some());
-    }
-
-    #[test]
-    fn a_future_schema_is_refused_by_name_rather_than_silently_ignored() {
-        let mut future = record();
+        let mut future = full;
         future.schema_version = DAEMON_RECORD_SCHEMA_VERSION + 1;
-        let encoded = serde_json::to_vec(&future).unwrap();
-        let decoded: DaemonRecord = serde_json::from_slice(&encoded).unwrap();
-        assert_ne!(decoded.schema_version, DAEMON_RECORD_SCHEMA_VERSION);
-    }
+        let fdec: DaemonRecord =
+            serde_json::from_slice(&serde_json::to_vec(&future).unwrap()).unwrap();
+        assert_ne!(fdec.schema_version, DAEMON_RECORD_SCHEMA_VERSION);
 
-    #[test]
-    fn absent_locators_round_trip_as_absent_rather_than_empty_strings() {
         let sparse = DaemonRecord {
             schema_version: DAEMON_RECORD_SCHEMA_VERSION,
             pid: 7,
             updated_at: "2026-09-18T00:00:00Z".into(),
             ..Default::default()
         };
-        let encoded = String::from_utf8(serde_json::to_vec(&sparse).unwrap()).unwrap();
-        assert!(!encoded.contains("authBrokerUrl"), "{encoded}");
-        let decoded: DaemonRecord = serde_json::from_str(&encoded).unwrap();
-        assert_eq!(decoded.auth_broker_url, None);
+        let raw = serde_json::to_string(&sparse).unwrap();
+        assert!(!raw.contains("authBrokerUrl"), "{raw}");
+        assert_eq!(
+            serde_json::from_str::<DaemonRecord>(&raw)
+                .unwrap()
+                .auth_broker_url,
+            None
+        );
     }
 }

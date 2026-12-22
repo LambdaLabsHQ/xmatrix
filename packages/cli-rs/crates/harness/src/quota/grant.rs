@@ -125,64 +125,46 @@ mod tests {
     use super::*;
     use base64::Engine;
 
-    fn jwt(subject: &str, issued: u64) -> String {
-        let encode = |value: serde_json::Value| {
-            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(value.to_string())
+    fn jwt(sub: &str, iat: u64) -> String {
+        let enc = |v: serde_json::Value| {
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(v.to_string())
         };
         format!(
             "{}.{}.signature",
-            encode(serde_json::json!({"alg": "HS256"})),
-            encode(serde_json::json!({"sub": subject, "iat": issued}))
+            enc(serde_json::json!({"alg": "HS256"})),
+            enc(serde_json::json!({"sub": sub, "iat": iat}))
         )
     }
 
     #[test]
-    fn the_first_read_binds_and_a_refreshed_token_of_that_account_keeps_the_grant() {
-        let grant = SignInReadGrant::new("grant-key");
-        let GrantMatch::Same { bound: Some(bound) } = match_grant(&grant, &jwt("user_a", 1)) else {
-            panic!("an unbound grant binds on its first read");
-        };
-        let bound_grant = SignInReadGrant {
-            sign_in: Some(bound),
-            ..grant
-        };
-        assert_eq!(
-            match_grant(&bound_grant, &jwt("user_a", 2)),
-            GrantMatch::Same { bound: None }
-        );
-        assert_eq!(
-            match_grant(&bound_grant, &jwt("user_b", 2)),
-            GrantMatch::Changed
-        );
-    }
-
-    #[test]
-    fn another_api_key_is_another_sign_in() {
-        let grant = SignInReadGrant::new("grant-key");
-        let GrantMatch::Same { bound } = match_grant(&grant, "key_one") else {
-            panic!("binds");
-        };
-        let grant = SignInReadGrant {
-            sign_in: bound,
-            ..grant
-        };
-        assert_eq!(
-            match_grant(&grant, "key_one"),
-            GrantMatch::Same { bound: None }
-        );
-        assert_eq!(match_grant(&grant, "key_two"), GrantMatch::Changed);
-    }
-
-    #[test]
-    fn a_fingerprint_names_nothing_of_the_sign_in_and_differs_per_grant() {
-        let token = jwt("user_sentinel", 1);
-        let one = sign_in_fingerprint("key-one", &token);
-        let two = sign_in_fingerprint("key-two", &token);
-        assert_ne!(one, two);
-        for fingerprint in [&one, &two] {
-            assert!(
-                !fingerprint.contains("user_sentinel") && !token.contains(fingerprint.as_str())
+    fn grant_binding_refresh_mismatch_and_fingerprint_isolation() {
+        for (first, same, other) in [
+            (jwt("user_a", 1), jwt("user_a", 2), jwt("user_b", 2)),
+            ("key_one".into(), "key_one".into(), "key_two".into()),
+        ] {
+            let grant = SignInReadGrant::new("grant-key");
+            let GrantMatch::Same { bound: Some(bound) } = match_grant(&grant, &first) else {
+                panic!("first read must bind");
+            };
+            let bound_grant = SignInReadGrant {
+                sign_in: Some(bound),
+                ..grant
+            };
+            assert_eq!(
+                match_grant(&bound_grant, &same),
+                GrantMatch::Same { bound: None }
             );
+            assert_eq!(match_grant(&bound_grant, &other), GrantMatch::Changed);
+        }
+
+        let token = jwt("user_sentinel", 1);
+        let (one, two) = (
+            sign_in_fingerprint("key-one", &token),
+            sign_in_fingerprint("key-two", &token),
+        );
+        assert_ne!(one, two);
+        for fp in [&one, &two] {
+            assert!(!fp.contains("user_sentinel") && !token.contains(fp.as_str()));
         }
     }
 }

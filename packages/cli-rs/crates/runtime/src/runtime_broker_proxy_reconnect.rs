@@ -75,145 +75,84 @@ mod tests {
     use super::*;
     use std::io::Write;
     use std::net::TcpListener;
-
-    struct Fixture(std::path::PathBuf);
-
-    impl Fixture {
-        fn new() -> Self {
-            let root = std::env::temp_dir()
-                .join(format!("xmatrix-broker-reconnect-{}", uuid::Uuid::new_v4()));
-            std::fs::create_dir(&root).unwrap();
-            Self(root)
-        }
-
-        fn state(&self, name: &str, url: &str) -> std::path::PathBuf {
-            let path = self.0.join(name);
-            std::fs::write(&path, serde_json::json!({ "url": url }).to_string()).unwrap();
-            path
-        }
-    }
-
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
+    use xmatrix_test_support::TempDir;
 
     fn listener() -> (TcpListener, String) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        (listener, url)
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        (l, url)
+    }
+
+    fn write_state(root: &TempDir, name: &str, url: &str) -> std::path::PathBuf {
+        let path = root.join(name);
+        std::fs::write(&path, serde_json::json!({ "url": url }).to_string()).unwrap();
+        path
     }
 
     #[test]
-    fn replaced_daemon_port_receives_the_original_run_proof() {
-        let root = Fixture::new();
+    fn broker_reconnect_discovers_replacement_isolates_old_port_and_validates_state() {
+        let root = TempDir::new("broker-reconnect");
+
+        // 1. Replaced daemon port receives the original run proof.
         let (old, old_url) = listener();
         let (new, new_url) = listener();
         drop(old);
-        let state = root.state("daemon-auth-broker.json", &new_url);
-        let (mut upstream, selected) =
-            connect_broker_upstream(&old_url, &state, Duration::from_secs(1)).unwrap();
-        assert_eq!(selected, new_url);
-        let (mut receiver, _) = new.accept().unwrap();
-        let request =
-            b"GET /auth/token HTTP/1.1\r\nx-xmatrix-auth-capability: original-run-proof\r\n\r\n";
-        upstream.write_all(request).unwrap();
-        let mut bytes = vec![0; request.len()];
-        receiver.read_exact(&mut bytes).unwrap();
-        assert_eq!(bytes, request);
-    }
+        let state = write_state(&root, "daemon-auth-broker.json", &new_url);
+        let (mut up, sel) = connect_broker_upstream(&old_url, &state, Duration::from_secs(1)).unwrap();
+        assert_eq!(sel, new_url);
+        let (mut rx, _) = new.accept().unwrap();
+        let req = b"GET /auth/token HTTP/1.1\r\nx-xmatrix-auth-capability: original-run-proof\r\n\r\n";
+        up.write_all(req).unwrap();
+        let mut got = vec![0; req.len()];
+        rx.read_exact(&mut got).unwrap();
+        assert_eq!(got, req);
 
-    #[test]
-    fn reused_old_port_never_receives_the_run_proof_or_a_replayed_write() {
-        let root = Fixture::new();
-        let (current, current_url) = listener();
+        // 2. Reused old port never receives traffic when state points elsewhere.
+        let (cur, cur_url) = listener();
         let (other, other_url) = listener();
-        current.set_nonblocking(true).unwrap();
-        let state = root.state("daemon-request-broker.json", &other_url);
-        let (mut stream, selected) =
-            connect_broker_upstream(&current_url, &state, Duration::from_secs(1)).unwrap();
-        assert_eq!(selected, other_url);
-        let (mut receiver, _) = other.accept().unwrap();
-        stream.write_all(b"POST").unwrap();
-        let mut bytes = [0; 4];
-        receiver.read_exact(&mut bytes).unwrap();
-        drop(receiver);
-        assert_eq!(
-            current.accept().unwrap_err().kind(),
-            io::ErrorKind::WouldBlock
-        );
-    }
+        cur.set_nonblocking(true).unwrap();
+        let state = write_state(&root, "daemon-request-broker.json", &other_url);
+        let (mut up, sel) = connect_broker_upstream(&cur_url, &state, Duration::from_secs(1)).unwrap();
+        assert_eq!(sel, other_url);
+        let (mut rx, _) = other.accept().unwrap();
+        up.write_all(b"POST").unwrap();
+        let mut b = [0; 4];
+        rx.read_exact(&mut b).unwrap();
+        drop(rx);
+        assert_eq!(cur.accept().unwrap_err().kind(), io::ErrorKind::WouldBlock);
 
-    #[test]
-    fn discovery_is_bounded_and_cannot_redirect_credentials_off_host() {
-        let root = Fixture::new();
-        let (old, old_url) = listener();
-        drop(old);
-        for url in [
+        // 3. Discovery rejects off-host/malformed/oversized URLs and invalid JSON.
+        for bad_url in [
             "https://127.0.0.1:1234",
             "http://192.0.2.1:1234",
             "http://localhost:1234",
             "http://127.0.0.1:0",
             "http://127.0.0.1:1234/auth/token",
         ] {
-            let state = root.state("daemon-auth-broker.json", url);
-            assert_eq!(
-                connect_broker_upstream(&old_url, &state, Duration::from_secs(1))
-                    .unwrap_err()
-                    .kind(),
-                io::ErrorKind::InvalidData
-            );
+            let s = write_state(&root, "daemon-auth-broker.json", bad_url);
+            assert_eq!(connect_broker_upstream(&old_url, &s, Duration::from_secs(1)).unwrap_err().kind(), io::ErrorKind::InvalidData);
         }
-        let state = root.0.join("daemon-auth-broker.json");
-        std::fs::write(&state, vec![b' '; MAX_BROKER_STATE_BYTES as usize + 1]).unwrap();
-        assert_eq!(
-            connect_broker_upstream(&old_url, &state, Duration::from_secs(1))
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::InvalidData
-        );
-        std::fs::write(&state, b"not-json").unwrap();
-        assert_eq!(
-            connect_broker_upstream(&old_url, &state, Duration::from_secs(1))
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::InvalidData
-        );
-    }
+        let s = root.join("daemon-auth-broker.json");
+        for bytes in [vec![b' '; MAX_BROKER_STATE_BYTES as usize + 1], b"not-json".to_vec()] {
+            std::fs::write(&s, bytes).unwrap();
+            assert_eq!(connect_broker_upstream(&old_url, &s, Duration::from_secs(1)).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        }
 
-    #[test]
-    fn discovery_stays_in_the_captured_profile_and_broker_kind() {
-        let root = Fixture::new();
-        let (old, old_url) = listener();
-        let (_other, other_url) = listener();
-        root.state("daemon-request-broker.json", &other_url);
-        let missing = root.0.join("daemon-auth-broker.json");
-        let (_, selected) =
-            connect_broker_upstream(&old_url, &missing, Duration::from_secs(1)).unwrap();
-        assert_eq!(selected, old_url);
-        let unchanged = root.state("daemon-auth-broker.json", &old_url);
-        let (_, selected) =
-            connect_broker_upstream(&old_url, &unchanged, Duration::from_secs(1)).unwrap();
-        assert_eq!(selected, old_url);
-        drop(old);
-    }
+        // 4. Stays on captured broker when state is missing or unchanged.
+        let (live, live_url) = listener();
+        assert_eq!(connect_broker_upstream(&live_url, &root.join("missing.json"), Duration::from_secs(1)).unwrap().1, live_url);
+        let same = write_state(&root, "same.json", &live_url);
+        assert_eq!(connect_broker_upstream(&live_url, &same, Duration::from_secs(1)).unwrap().1, live_url);
+        drop(live);
 
-    #[cfg(unix)]
-    #[test]
-    fn discovery_rejects_symlinked_state() {
-        let root = Fixture::new();
-        let (old, old_url) = listener();
-        let (_new, new_url) = listener();
-        drop(old);
-        let target = root.state("target.json", &new_url);
-        let link = root.0.join("daemon-auth-broker.json");
-        std::os::unix::fs::symlink(target, &link).unwrap();
-        assert_eq!(
-            connect_broker_upstream(&old_url, &link, Duration::from_secs(1))
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::InvalidData
-        );
+        // 5. Symlinked state rejected on Unix.
+        #[cfg(unix)]
+        {
+            let (_t, t_url) = listener();
+            let target = write_state(&root, "target.json", &t_url);
+            let link = root.join("symlink.json");
+            std::os::unix::fs::symlink(target, &link).unwrap();
+            assert_eq!(connect_broker_upstream(&old_url, &link, Duration::from_secs(1)).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        }
     }
 }

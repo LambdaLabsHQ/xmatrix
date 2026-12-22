@@ -774,36 +774,24 @@ mod block_tests {
     use super::*;
 
     fn sample_block_json(external: bool) -> Value {
-        json!({
-            "blockId": "blk-1",
-            "containerId": "page-b",
-            "containerKind": "page",
-            "homeContainerId": if external { "chan-a" } else { "page-b" },
-            "homeContainerKind": if external { "channel" } else { "page" },
-            "isExternalPlacement": external,
-            "blockKind": "section",
-            "entityVersion": 3,
-            "contentHash": "abc123",
-            "body": "Ship unified\nblocks cleanly.",
-            "payloadBundleBase64": null,
-            "authorKind": "user",
-            "authorId": "u-1",
-            "position": "V",
-            "parentBlockId": null,
-            "role": "body",
-            "localSequence": 2,
-            "headingSlug": "status",
-            "placedAt": "2026-12-02T13:00:00Z",
-            "updatedAt": "2026-12-02T13:05:00Z",
-            "editedAt": null,
-            "recalledAt": null,
-            "canEditContent": !external,
-            "canMoveOrUnplace": true
-        })
+        let mut v: Value = serde_json::from_str(
+            r#"{"blockId":"blk-1","containerId":"page-b","containerKind":"page","homeContainerId":"page-b","homeContainerKind":"page","isExternalPlacement":false,"blockKind":"section","entityVersion":3,"contentHash":"abc123","body":"Ship unified\nblocks cleanly.","payloadBundleBase64":null,"authorKind":"user","authorId":"u-1","position":"V","parentBlockId":null,"role":"body","localSequence":2,"headingSlug":"status","placedAt":"2026-12-02T13:00:00Z","updatedAt":"2026-12-02T13:05:00Z","editedAt":null,"recalledAt":null,"canEditContent":true,"canMoveOrUnplace":true}"#,
+        )
+        .unwrap();
+        if external {
+            v["homeContainerId"] = json!("chan-a");
+            v["homeContainerKind"] = json!("channel");
+            v["isExternalPlacement"] = json!(true);
+            v["canEditContent"] = json!(false);
+        }
+        v
     }
 
     #[test]
-    fn route_builders_encode_segments_and_query_params() {
+    fn route_payload_and_renderer_contracts() {
+        colored::control::set_override(false);
+
+        // Edge cases not already exercised end-to-end by `cmd_block_exercises_all_phase4_routes_over_http`.
         assert_eq!(
             list_blocks_route(
                 "sp 1",
@@ -819,30 +807,6 @@ mod block_tests {
             "/api/spaces/sp-1/containers/c-1/blocks/search?q=alpha%20beta&limit=10"
         );
         assert_eq!(
-            place_block_route("sp-1", "c-2"),
-            "/api/spaces/sp-1/containers/c-2/blocks/place"
-        );
-        assert_eq!(
-            move_block_route("sp-1", "c-2", "b-1"),
-            "/api/spaces/sp-1/containers/c-2/blocks/b-1/move"
-        );
-        assert_eq!(
-            single_block_route("sp-1", "c-2", "b-1"),
-            "/api/spaces/sp-1/containers/c-2/blocks/b-1"
-        );
-        assert_eq!(
-            transfer_home_route("sp-1", "b-1"),
-            "/api/spaces/sp-1/blocks/b-1/transfer-home"
-        );
-        assert_eq!(
-            block_events_route("sp-1", "c-2", Some("b-1"), Some(20)),
-            "/api/spaces/sp-1/containers/c-2/block-events?blockId=b-1&limit=20"
-        );
-    }
-
-    #[test]
-    fn payload_builders_match_phase4_hub_route_contracts() {
-        assert_eq!(
             place_payload(
                 "b-1",
                 Some(BlockRole::Pinned),
@@ -850,23 +814,7 @@ mod block_tests {
                 None,
                 Some("overview")
             ),
-            json!({
-                "blockId": "b-1",
-                "role": "pinned",
-                "afterBlockId": "b-0",
-                "headingSlug": "overview"
-            })
-        );
-        assert_eq!(
-            move_payload(None, Some("b-parent"), Some(BlockRole::Body)),
-            json!({
-                "role": "body",
-                "underBlockId": "b-parent"
-            })
-        );
-        assert_eq!(
-            edit_payload("new body", Some(4)),
-            json!({ "body": "new body", "expectedVersion": 4 })
+            json!({"blockId": "b-1", "role": "pinned", "afterBlockId": "b-0", "headingSlug": "overview"})
         );
         assert_eq!(
             transfer_home_payload(
@@ -877,477 +825,244 @@ mod block_tests {
                 Some("b-prev"),
                 None
             ),
-            json!({
-                "targetContainerId": "page-target",
-                "confirmExposureWidening": true,
-                "keepInOldHome": false,
-                "role": "stream",
-                "afterBlockId": "b-prev"
-            })
+            json!({"targetContainerId": "page-target", "confirmExposureWidening": true,
+                "keepInOldHome": false, "role": "stream", "afterBlockId": "b-prev"})
         );
         assert_eq!(
             transfer_home_payload("page-target", false, false, None, None, None),
-            json!({ "targetContainerId": "page-target" })
+            json!({"targetContainerId": "page-target"})
         );
-    }
 
-    #[test]
-    fn list_and_read_renderers_surface_external_home_and_permissions() {
-        let list_resp: ListBlocksResponse = serde_json::from_value(json!({
-            "containerId": "page-b",
-            "containerKind": "page",
-            "blocks": [sample_block_json(true)]
-        }))
-        .unwrap();
-        let rendered_list = render_block_list("page-b", &list_resp);
-        assert!(rendered_list.contains("container: page:page-b · 1 block(s)"));
-        assert!(rendered_list.contains(
-            "- blk-1 [section/body] v3 pos=V seq=2 [external home=channel:chan-a · read-only · can-move · #status]"
-        ));
-        assert!(rendered_list.contains("  Ship unified blocks cleanly.\n"));
+        let list_out = render_block_list(
+            "page-b",
+            &serde_json::from_value(json!({"containerId": "page-b", "containerKind": "page", "blocks": [sample_block_json(true)]})).unwrap(),
+        );
+        assert!(list_out.contains("container: page:page-b · 1 block(s)"));
+        assert!(list_out.contains("- blk-1 [section/body] v3 pos=V seq=2 [external home=channel:chan-a · read-only · can-move · #status]"));
+        assert!(list_out.contains("  Ship unified blocks cleanly.\n"));
 
-        let read_resp: ReadBlockResponse = serde_json::from_value(json!({
-            "block": sample_block_json(false)
-        }))
-        .unwrap();
-        let rendered_read = render_block_read(&read_resp.block);
+        let read_resp: ReadBlockResponse =
+            serde_json::from_value(json!({"block": sample_block_json(false)})).unwrap();
+        let read_out = render_block_read(&read_resp.block);
         assert!(
-            rendered_read
+            read_out
                 .starts_with("---\nblockId: blk-1\ncontainer: page:page-b\nhome: page:page-b\n")
         );
-        assert!(rendered_read.contains("canEditContent: true\ncanMoveOrUnplace: true\n"));
-        assert!(rendered_read.ends_with("---\nShip unified\nblocks cleanly.\n"));
-    }
+        assert!(read_out.contains("canEditContent: true\ncanMoveOrUnplace: true\n"));
+        assert!(read_out.ends_with("---\nShip unified\nblocks cleanly.\n"));
 
-    #[test]
-    fn mutation_and_event_renderers_format_phase4_responses() {
-        colored::control::set_override(false);
-        let mutation: PlacementMutationResponse = serde_json::from_value(json!({
-            "placement": {
-                "spaceId": "sp-1",
-                "containerId": "page-b",
-                "containerKind": "page",
-                "blockId": "blk-1",
-                "homeContainerId": "chan-a",
-                "position": "V",
-                "parentBlockId": null,
-                "role": "body",
-                "localSequence": 4,
-                "placedAt": "2026-12-02T13:00:00Z",
-                "updatedAt": "2026-12-02T13:00:00Z"
-            },
-            "event": {
-                "eventId": "ev-1",
-                "blockId": "blk-1",
-                "eventKind": "placed",
-                "actorKind": "agent",
-                "actorId": "ag-6",
-                "toPosition": "V",
-                "occurredAt": "2026-12-02T13:00:00Z"
-            }
-        }))
-        .unwrap();
-        let placed_out = render_placement_mutation("Placed", &mutation);
-        assert!(placed_out.contains("Placed block blk-1 in page:page-b"));
-        assert!(placed_out.contains("home=chan-a, event=placed:ev-1"));
+        fn parse<T: serde::de::DeserializeOwned>(s: &str) -> T {
+            serde_json::from_str(s).unwrap()
+        }
+        let placed_out = render_placement_mutation(
+            "Placed",
+            &parse(
+                r#"{"placement":{"spaceId":"sp-1","containerId":"page-b","containerKind":"page","blockId":"blk-1","homeContainerId":"chan-a","position":"V","parentBlockId":null,"role":"body","localSequence":4,"placedAt":"2026-12-02T13:00:00Z","updatedAt":"2026-12-02T13:00:00Z"},"event":{"eventId":"ev-1","blockId":"blk-1","eventKind":"placed","actorKind":"agent","actorId":"ag-6","toPosition":"V","occurredAt":"2026-12-02T13:00:00Z"}}"#,
+            ),
+        );
+        assert!(
+            placed_out.contains("Placed block blk-1 in page:page-b")
+                && placed_out.contains("home=chan-a, event=placed:ev-1")
+        );
 
-        let edit: EditBlockResponse = serde_json::from_value(json!({
-            "kind": "edit",
-            "blockId": "blk-1",
-            "homeContainerId": "page-a",
-            "homeContainerKind": "page",
-            "entityVersion": 2,
-            "revision": 2,
-            "nonHomeTargets": [{ "containerId": "page-b", "containerKind": "page" }]
-        }))
-        .unwrap();
-        let edit_out = render_edit_result(&edit);
-        assert!(edit_out.contains(
-            "Edited block blk-1 (home=page:page-a, v2, r2, fanned out to 1 non-home container(s))"
+        assert!(render_edit_result(&parse(
+            r#"{"kind":"edit","blockId":"blk-1","homeContainerId":"page-a","homeContainerKind":"page","entityVersion":2,"revision":2,"nonHomeTargets":[{"containerId":"page-b","containerKind":"page"}]}"#,
+        )).contains("Edited block blk-1 (home=page:page-a, v2, r2, fanned out to 1 non-home container(s))"));
+        assert!(render_edit_result(&parse(
+            r#"{"kind":"suggestion","blockId":"blk-1","homeContainerId":"page-a","homeContainerKind":"page","entityVersion":2,"revision":3,"nonHomeTargets":[]}"#,
+        )).contains("Proposed suggestion for block blk-1"));
+
+        let tr_out = render_transfer_home_result(&parse(
+            r#"{"blockId":"blk-1","transferred":true,"oldHomeContainerId":"page-a","oldHomeContainerKind":"page","newHomeContainerId":"page-b","newHomeContainerKind":"page","widensExposure":true,"placement":{"containerId":"page-b","containerKind":"page","blockId":"blk-1","homeContainerId":"page-b","position":"W","role":"body","localSequence":5},"event":{"eventId":"ev-2","blockId":"blk-1","eventKind":"home_transferred","actorKind":"user","actorId":"u-1","occurredAt":"2026-12-02T13:10:00Z"}}"#,
         ));
+        assert!(
+            tr_out.contains(
+                "Transferred home of block blk-1: page:page-a -> page:page-b [exposure widened]"
+            ) && tr_out.contains("[event=home_transferred:ev-2]")
+        );
 
-        let suggestion: EditBlockResponse = serde_json::from_value(json!({
-            "kind": "suggestion",
-            "blockId": "blk-1",
-            "homeContainerId": "page-a",
-            "homeContainerKind": "page",
-            "entityVersion": 2,
-            "revision": 3,
-            "nonHomeTargets": []
-        }))
-        .unwrap();
-        assert!(render_edit_result(&suggestion).contains("Proposed suggestion for block blk-1"));
-
-        let transfer: TransferHomeResponse = serde_json::from_value(json!({
-            "blockId": "blk-1",
-            "transferred": true,
-            "oldHomeContainerId": "page-a",
-            "oldHomeContainerKind": "page",
-            "newHomeContainerId": "page-b",
-            "newHomeContainerKind": "page",
-            "widensExposure": true,
-            "placement": {
-                "containerId": "page-b",
-                "containerKind": "page",
-                "blockId": "blk-1",
-                "homeContainerId": "page-b",
-                "position": "W",
-                "role": "body",
-                "localSequence": 5
-            },
-            "event": {
-                "eventId": "ev-2",
-                "blockId": "blk-1",
-                "eventKind": "home_transferred",
-                "actorKind": "user",
-                "actorId": "u-1",
-                "occurredAt": "2026-12-02T13:10:00Z"
-            }
-        }))
-        .unwrap();
-        let transfer_out = render_transfer_home_result(&transfer);
-        assert!(transfer_out.contains(
-            "Transferred home of block blk-1: page:page-a -> page:page-b [exposure widened]"
-        ));
-        assert!(transfer_out.contains("[event=home_transferred:ev-2]"));
-
-        let events_resp: ListEventsResponse = serde_json::from_value(json!({
-            "events": [{
-                "eventId": "ev-3",
-                "blockId": "blk-1",
-                "eventKind": "moved",
-                "actorKind": "agent",
-                "actorId": "ag-6",
-                "fromPosition": "V",
-                "toPosition": "W",
-                "targetKind": "after",
-                "targetBlockId": "blk-0",
-                "occurredAt": "2026-12-02T13:05:00Z"
-            }]
-        }))
-        .unwrap();
-        let events_out = render_block_events(&events_resp.events);
+        let events_resp: ListEventsResponse = parse(
+            r#"{"events":[{"eventId":"ev-3","blockId":"blk-1","eventKind":"moved","actorKind":"agent","actorId":"ag-6","fromPosition":"V","toPosition":"W","targetKind":"after","targetBlockId":"blk-0","occurredAt":"2026-12-02T13:05:00Z"}]}"#,
+        );
         assert_eq!(
-            events_out,
+            render_block_events(&events_resp.events),
             "- 2026-12-02T13:05:00Z moved block=blk-1 by=agent:ag-6 (pos V -> W, after:blk-0) [ev-3]\n"
         );
     }
 
     #[tokio::test]
     async fn cmd_block_exercises_all_phase4_routes_over_http() {
-        use std::io::Write;
+        use BlockCommand as B;
         use std::net::TcpListener;
         use xmatrix_test_support::http as http_fixture;
 
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let space_id = "11111111-1111-1111-1111-111111111111";
+        let sid = "11111111-1111-1111-1111-111111111111";
+        let sp = Some(sid.to_string());
+        let (a, b, blk) = ("page-a", "page-b", "blk-1");
+        let list_reply = json!({"containerId": a, "containerKind": "page", "blocks": [sample_block_json(false)]});
+        let ok = json!({"ok": true});
+
+        // Step 0 checks typed deserialization + render (`json: false`); steps 1..7 check raw JSON
+        // emission while exercising every HTTP verb, route, bearer auth, and JSON request body.
+        let steps: Vec<(BlockCommand, &str, Option<Value>)> = vec![
+            (
+                B::List {
+                    container: a.into(),
+                    space: sp.clone(),
+                    order: Some(BlockListOrder::Position),
+                    search: None,
+                    limit: Some(10),
+                    json: false,
+                },
+                "GET containers/page-a/blocks?order=position&limit=10",
+                None,
+            ),
+            (
+                B::Read {
+                    container: a.into(),
+                    block: blk.into(),
+                    space: sp.clone(),
+                    json: true,
+                },
+                "GET containers/page-a/blocks/blk-1",
+                None,
+            ),
+            (
+                B::Place {
+                    container: b.into(),
+                    block: blk.into(),
+                    space: sp.clone(),
+                    role: Some(BlockRole::Body),
+                    after: Some("blk-0".into()),
+                    under: None,
+                    heading_slug: None,
+                    json: true,
+                },
+                "POST containers/page-b/blocks/place",
+                Some(json!({"blockId": blk, "role": "body", "afterBlockId": "blk-0"})),
+            ),
+            (
+                B::Move {
+                    container: b.into(),
+                    block: blk.into(),
+                    space: sp.clone(),
+                    after: None,
+                    under: Some("blk-root".into()),
+                    role: Some(BlockRole::Pinned),
+                    json: true,
+                },
+                "POST containers/page-b/blocks/blk-1/move",
+                Some(json!({"role": "pinned", "underBlockId": "blk-root"})),
+            ),
+            (
+                B::Edit {
+                    container: b.into(),
+                    block: blk.into(),
+                    space: sp.clone(),
+                    body: Some("updated body".into()),
+                    file: None,
+                    stdin: false,
+                    expected_version: Some(3),
+                    json: true,
+                },
+                "PATCH containers/page-b/blocks/blk-1",
+                Some(json!({"body": "updated body", "expectedVersion": 3})),
+            ),
+            (
+                B::Unplace {
+                    container: b.into(),
+                    block: blk.into(),
+                    space: sp.clone(),
+                    json: true,
+                },
+                "DELETE containers/page-b/blocks/blk-1",
+                None,
+            ),
+            (
+                B::TransferHome {
+                    block: blk.into(),
+                    target_container: b.into(),
+                    space: sp.clone(),
+                    confirm_exposure_widening: false,
+                    remove_from_old_home: true,
+                    role: None,
+                    after: None,
+                    under: None,
+                    json: true,
+                },
+                "POST blocks/blk-1/transfer-home",
+                Some(json!({"targetContainerId": b, "keepInOldHome": false})),
+            ),
+            (
+                B::Events {
+                    container: b.into(),
+                    block: Some(blk.into()),
+                    space: sp,
+                    limit: Some(5),
+                    json: true,
+                },
+                "GET containers/page-b/block-events?blockId=blk-1&limit=5",
+                None,
+            ),
+        ];
+
+        let replies: Vec<_> = steps
+            .iter()
+            .enumerate()
+            .map(|(i, (cmd, _, _))| {
+                let status = if matches!(cmd, B::Place { .. }) {
+                    "201 Created"
+                } else {
+                    "200 OK"
+                };
+                (status, if i == 0 { &list_reply } else { &ok }.to_string())
+            })
+            .collect();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let hub = format!("http://{}", listener.local_addr().unwrap());
-
         let server = std::thread::spawn(move || {
-            let mut seen = Vec::new();
-            for step in 0..8 {
-                let (mut socket, _) = listener.accept().unwrap();
-                let (headers, bytes) = http_fixture::read_request(&mut socket);
-                assert!(
-                    headers
-                        .to_ascii_lowercase()
-                        .contains("authorization: bearer test-block-token"),
-                    "missing bearer auth in step {step}: {headers}"
-                );
-                let request_line = headers.lines().next().unwrap_or("").to_string();
-                let body: Value = if bytes.is_empty() {
-                    Value::Null
-                } else {
-                    serde_json::from_slice(&bytes).unwrap()
-                };
-                seen.push((request_line, body));
-                let (status, payload) = match step {
-                    0 => (
-                        "200 OK",
-                        json!({
-                            "containerId": "page-a",
-                            "containerKind": "page",
-                            "blocks": [sample_block_json(false)]
-                        }),
-                    ),
-                    1 => ("200 OK", json!({ "block": sample_block_json(false) })),
-                    2 => (
-                        "201 Created",
-                        json!({
-                            "placement": {
-                                "containerId": "page-b",
-                                "containerKind": "page",
-                                "blockId": "blk-1",
-                                "homeContainerId": "page-a",
-                                "position": "V",
-                                "role": "body",
-                                "localSequence": 1
-                            },
-                            "event": {
-                                "eventId": "ev-place",
-                                "blockId": "blk-1",
-                                "eventKind": "placed",
-                                "actorKind": "agent",
-                                "actorId": "ag-6",
-                                "occurredAt": "2026-12-02T13:00:00Z"
-                            }
-                        }),
-                    ),
-                    3 => (
-                        "200 OK",
-                        json!({
-                            "placement": {
-                                "containerId": "page-b",
-                                "containerKind": "page",
-                                "blockId": "blk-1",
-                                "homeContainerId": "page-a",
-                                "position": "W",
-                                "role": "pinned",
-                                "localSequence": 1
-                            },
-                            "event": {
-                                "eventId": "ev-move",
-                                "blockId": "blk-1",
-                                "eventKind": "moved",
-                                "actorKind": "agent",
-                                "actorId": "ag-6",
-                                "occurredAt": "2026-12-02T13:01:00Z"
-                            }
-                        }),
-                    ),
-                    4 => (
-                        "200 OK",
-                        json!({
-                            "kind": "edit",
-                            "blockId": "blk-1",
-                            "homeContainerId": "page-a",
-                            "homeContainerKind": "page",
-                            "entityVersion": 4,
-                            "revision": 4,
-                            "nonHomeTargets": [{ "containerId": "page-b", "containerKind": "page" }]
-                        }),
-                    ),
-                    5 => (
-                        "200 OK",
-                        json!({
-                            "placement": {
-                                "containerId": "page-b",
-                                "containerKind": "page",
-                                "blockId": "blk-1",
-                                "homeContainerId": "page-a",
-                                "position": "W",
-                                "role": "pinned",
-                                "localSequence": 1,
-                                "removedAt": "2026-12-02T13:02:00Z"
-                            },
-                            "event": {
-                                "eventId": "ev-unplace",
-                                "blockId": "blk-1",
-                                "eventKind": "unplaced",
-                                "actorKind": "agent",
-                                "actorId": "ag-6",
-                                "occurredAt": "2026-12-02T13:02:00Z"
-                            }
-                        }),
-                    ),
-                    6 => (
-                        "200 OK",
-                        json!({
-                            "blockId": "blk-1",
-                            "transferred": true,
-                            "oldHomeContainerId": "page-a",
-                            "oldHomeContainerKind": "page",
-                            "newHomeContainerId": "page-b",
-                            "newHomeContainerKind": "page",
-                            "widensExposure": false,
-                            "placement": null,
-                            "event": null
-                        }),
-                    ),
-                    _ => (
-                        "200 OK",
-                        json!({
-                            "events": [{
-                                "eventId": "ev-place",
-                                "blockId": "blk-1",
-                                "eventKind": "placed",
-                                "actorKind": "agent",
-                                "actorId": "ag-6",
-                                "occurredAt": "2026-12-02T13:00:00Z"
-                            }]
-                        }),
-                    ),
-                };
-                let encoded = payload.to_string();
-                write!(
-                    socket,
-                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{encoded}",
-                    encoded.len()
-                )
-                .unwrap();
-            }
-            seen
+            replies
+                .into_iter()
+                .map(|(status, encoded)| {
+                    let (mut socket, _) = listener.accept().unwrap();
+                    let (headers, bytes) = http_fixture::read_request(&mut socket);
+                    assert!(
+                        headers
+                            .to_ascii_lowercase()
+                            .contains("authorization: bearer test-block-token")
+                    );
+                    let line = headers.lines().next().unwrap_or("").to_string();
+                    let body = if bytes.is_empty() {
+                        Value::Null
+                    } else {
+                        serde_json::from_slice(&bytes).unwrap()
+                    };
+                    http_fixture::write_response(
+                        &mut socket,
+                        status,
+                        "application/json",
+                        encoded.as_bytes(),
+                    );
+                    (line, body)
+                })
+                .collect::<Vec<_>>()
         });
 
-        let sp = Some(space_id.to_string());
-        cmd_block(
-            &hub,
-            "test-block-token",
-            BlockCommand::List {
-                container: "page-a".into(),
-                space: sp.clone(),
-                order: Some(BlockListOrder::Position),
-                search: None,
-                limit: Some(10),
-                json: false,
-            },
-        )
-        .await
-        .unwrap();
-        cmd_block(
-            &hub,
-            "test-block-token",
-            BlockCommand::Read {
-                container: "page-a".into(),
-                block: "blk-1".into(),
-                space: sp.clone(),
-                json: true,
-            },
-        )
-        .await
-        .unwrap();
-        cmd_block(
-            &hub,
-            "test-block-token",
-            BlockCommand::Place {
-                container: "page-b".into(),
-                block: "blk-1".into(),
-                space: sp.clone(),
-                role: Some(BlockRole::Body),
-                after: Some("blk-0".into()),
-                under: None,
-                heading_slug: None,
-                json: false,
-            },
-        )
-        .await
-        .unwrap();
-        cmd_block(
-            &hub,
-            "test-block-token",
-            BlockCommand::Move {
-                container: "page-b".into(),
-                block: "blk-1".into(),
-                space: sp.clone(),
-                after: None,
-                under: Some("blk-root".into()),
-                role: Some(BlockRole::Pinned),
-                json: false,
-            },
-        )
-        .await
-        .unwrap();
-        cmd_block(
-            &hub,
-            "test-block-token",
-            BlockCommand::Edit {
-                container: "page-b".into(),
-                block: "blk-1".into(),
-                space: sp.clone(),
-                body: Some("updated body".into()),
-                file: None,
-                stdin: false,
-                expected_version: Some(3),
-                json: false,
-            },
-        )
-        .await
-        .unwrap();
-        cmd_block(
-            &hub,
-            "test-block-token",
-            BlockCommand::Unplace {
-                container: "page-b".into(),
-                block: "blk-1".into(),
-                space: sp.clone(),
-                json: false,
-            },
-        )
-        .await
-        .unwrap();
-        cmd_block(
-            &hub,
-            "test-block-token",
-            BlockCommand::TransferHome {
-                block: "blk-1".into(),
-                target_container: "page-b".into(),
-                space: sp.clone(),
-                confirm_exposure_widening: false,
-                remove_from_old_home: true,
-                role: None,
-                after: None,
-                under: None,
-                json: false,
-            },
-        )
-        .await
-        .unwrap();
-        cmd_block(
-            &hub,
-            "test-block-token",
-            BlockCommand::Events {
-                container: "page-b".into(),
-                block: Some("blk-1".into()),
-                space: sp,
-                limit: Some(5),
-                json: false,
-            },
-        )
-        .await
-        .unwrap();
-
-        let seen = server.join().unwrap();
-        assert_eq!(seen.len(), 8);
-        assert!(seen[0].0.starts_with(&format!(
-            "GET /api/spaces/{space_id}/containers/page-a/blocks?order=position&limit=10 "
-        )));
-        assert!(seen[1].0.starts_with(&format!(
-            "GET /api/spaces/{space_id}/containers/page-a/blocks/blk-1 "
-        )));
-        assert!(seen[2].0.starts_with(&format!(
-            "POST /api/spaces/{space_id}/containers/page-b/blocks/place "
-        )));
-        assert_eq!(
-            seen[2].1,
-            json!({ "blockId": "blk-1", "role": "body", "afterBlockId": "blk-0" })
-        );
-        assert!(seen[3].0.starts_with(&format!(
-            "POST /api/spaces/{space_id}/containers/page-b/blocks/blk-1/move "
-        )));
-        assert_eq!(
-            seen[3].1,
-            json!({ "role": "pinned", "underBlockId": "blk-root" })
-        );
-        assert!(seen[4].0.starts_with(&format!(
-            "PATCH /api/spaces/{space_id}/containers/page-b/blocks/blk-1 "
-        )));
-        assert_eq!(
-            seen[4].1,
-            json!({ "body": "updated body", "expectedVersion": 3 })
-        );
-        assert!(seen[5].0.starts_with(&format!(
-            "DELETE /api/spaces/{space_id}/containers/page-b/blocks/blk-1 "
-        )));
-        assert!(seen[6].0.starts_with(&format!(
-            "POST /api/spaces/{space_id}/blocks/blk-1/transfer-home "
-        )));
-        assert_eq!(
-            seen[6].1,
-            json!({ "targetContainerId": "page-b", "keepInOldHome": false })
-        );
-        assert!(seen[7].0.starts_with(&format!(
-            "GET /api/spaces/{space_id}/containers/page-b/block-events?blockId=blk-1&limit=5 "
-        )));
+        let mut expected = Vec::with_capacity(steps.len());
+        for (command, verb_route, expected_body) in steps {
+            let (verb, route) = verb_route.split_once(' ').unwrap();
+            cmd_block(&hub, "test-block-token", command).await.unwrap();
+            expected.push((format!("{verb} /api/spaces/{sid}/{route} "), expected_body));
+        }
+        for ((line, body), (prefix, exp_body)) in server.join().unwrap().into_iter().zip(expected) {
+            assert!(
+                line.starts_with(&prefix),
+                "expected {prefix:?}, got {line:?}"
+            );
+            if let Some(exp) = exp_body {
+                assert_eq!(body, exp);
+            }
+        }
     }
 }

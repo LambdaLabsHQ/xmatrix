@@ -1,36 +1,24 @@
-//! The Machine Daemon reconnect loop against a scripted Hub, on paused time.
-//!
-//! Each test drops an established session the way a lost network path does
-//! (the Hub goes silent, so only the heartbeat notices) and then fails the next
-//! attempt at one step. The daemon host must be told what the connection is
-//! stuck on, and the loop must reach the next session by itself.
+//! Machine Daemon reconnect loop against a scripted Hub on paused time.
 use std::collections::VecDeque;
 use std::pin::Pin;
 use std::sync::atomic::AtomicUsize;
 use std::task::{Context, Poll};
 
-use super::*;
+use serde_json::{Value, json};
 
-/// What the scripted Hub does with one credential enrollment.
+use super::{MachineDaemonConnectionEvent as Ev, *};
+
 enum Enroll {
     Answer,
-    /// The request is accepted and no reply ever arrives.
     Stall,
 }
 
-/// What the scripted Hub does with one dial.
 enum Dialed {
-    /// Authenticates the socket and answers liveness until told to go silent.
     Session,
-    /// The Hub has read the connect frame, but has not yet admitted this socket.
     SlowAdmission,
-    /// Accepts the socket and never answers the connect frame.
     SilentHandshake,
-    /// Answers the connect frame with a refusal it does not call retryable.
     Refuse(&'static str),
-    /// The network does not reach the Hub.
     Unreachable,
-    /// The dial itself never returns.
     Hang,
 }
 
@@ -41,7 +29,6 @@ struct ScriptedSocket {
 
 impl futures_util::Stream for ScriptedSocket {
     type Item = std::result::Result<Message, MachineDaemonSocketError>;
-
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         self.incoming.poll_recv(cx)
     }
@@ -49,27 +36,22 @@ impl futures_util::Stream for ScriptedSocket {
 
 impl futures_util::Sink<Message> for ScriptedSocket {
     type Error = MachineDaemonSocketError;
-
     fn poll_ready(
         self: Pin<&mut Self>,
         _: &mut Context<'_>,
     ) -> Poll<std::result::Result<(), Self::Error>> {
         Poll::Ready(Ok(()))
     }
-
     fn start_send(self: Pin<&mut Self>, item: Message) -> std::result::Result<(), Self::Error> {
-        // A half-open socket keeps accepting writes; only silence gives it away.
         let _ = self.outgoing.send(item);
         Ok(())
     }
-
     fn poll_flush(
         self: Pin<&mut Self>,
         _: &mut Context<'_>,
     ) -> Poll<std::result::Result<(), Self::Error>> {
         Poll::Ready(Ok(()))
     }
-
     fn poll_close(
         self: Pin<&mut Self>,
         _: &mut Context<'_>,
@@ -82,10 +64,8 @@ impl futures_util::Sink<Message> for ScriptedSocket {
 struct HubScript {
     enrollments: Mutex<VecDeque<Enroll>>,
     dials: Mutex<VecDeque<Dialed>>,
-    /// Sessions the Hub has authenticated so far; also the connection epoch.
     sessions: AtomicUsize,
-    reports: Mutex<Vec<(usize, serde_json::Value)>>,
-    /// The live session answers liveness while this is false.
+    reports: Mutex<Vec<(usize, Value)>>,
     silent: Arc<AtomicBool>,
 }
 
@@ -93,7 +73,6 @@ struct HubScript {
 struct ScriptedHub(Arc<HubScript>);
 
 impl ScriptedHub {
-    /// A Hub that follows the scripts and then answers everything normally.
     fn new(enrollments: Vec<Enroll>, dials: Vec<Dialed>) -> Self {
         Self(Arc::new(HubScript {
             enrollments: Mutex::new(enrollments.into()),
@@ -101,23 +80,32 @@ impl ScriptedHub {
             ..HubScript::default()
         }))
     }
-
-    /// The network path under the live session is lost without a close.
-    fn lose_the_network_path(&self) {
+    fn lose_network(&self) {
         self.0.silent.store(true, Ordering::Release);
     }
-
     fn sessions(&self) -> usize {
         self.0.sessions.load(Ordering::Acquire)
     }
+    async fn wait_for_report(&self, pred: impl Fn(&Value) -> bool) {
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !self
+                .0
+                .reports
+                .lock()
+                .unwrap()
+                .last()
+                .is_some_and(|(_, v)| pred(v))
+            {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("expected report");
+    }
 }
 
-fn daemon_json() -> serde_json::Value {
-    serde_json::json!({
-        "id": "daemon-1", "userId": "user-1", "name": "daemon", "email": "u@example.com",
-        "metadata": {}, "connectedAt": "2026-10-13T00:00:00Z",
-        "lastSeenAt": "2026-10-13T00:00:00Z", "status": "online",
-    })
+fn daemon_json() -> Value {
+    json!({"id":"daemon-1","userId":"user-1","name":"daemon","email":"u@example.com","metadata":{},"connectedAt":"2026-10-13T00:00:00Z","lastSeenAt":"2026-10-13T00:00:00Z","status":"online"})
 }
 
 impl MachineDaemonDial for ScriptedHub {
@@ -125,11 +113,13 @@ impl MachineDaemonDial for ScriptedHub {
 
     async fn enroll(
         &self,
-        _enrollment_token: &str,
-        _identity: &MachineDaemonIdentity,
+        _: &str,
+        _: &MachineDaemonIdentity,
     ) -> Result<MachineDaemonCredentialResponse> {
-        let step = self.0.enrollments.lock().unwrap().pop_front();
-        if matches!(step, Some(Enroll::Stall)) {
+        if matches!(
+            self.0.enrollments.lock().unwrap().pop_front(),
+            Some(Enroll::Stall)
+        ) {
             std::future::pending::<()>().await;
         }
         Ok(MachineDaemonCredentialResponse {
@@ -159,67 +149,45 @@ impl MachineDaemonDial for ScriptedHub {
                 transient: true,
             });
         }
-        let (incoming_tx, incoming) = mpsc::unbounded_channel();
-        let (outgoing, mut outgoing_rx) = mpsc::unbounded_channel::<Message>();
+        let (in_tx, incoming) = mpsc::unbounded_channel();
+        let (outgoing, mut out_rx) = mpsc::unbounded_channel::<Message>();
         let hub = self.0.clone();
         hub.silent.store(false, Ordering::Release);
         tokio::spawn(async move {
-            // The first frame is the connect frame.
-            if outgoing_rx.recv().await.is_none() {
+            if out_rx.recv().await.is_none() {
                 return;
             }
             match step {
                 Dialed::SlowAdmission => tokio::time::sleep(Duration::from_secs(5)).await,
                 Dialed::SilentHandshake => {
-                    // Hold the socket open and say nothing.
-                    while outgoing_rx.recv().await.is_some() {}
-                    drop(incoming_tx);
+                    while out_rx.recv().await.is_some() {}
                     return;
                 }
-                Dialed::Refuse(message) => {
-                    let _ = incoming_tx.send(Ok(Message::Text(
-                        serde_json::json!({
-                            "type": "error",
-                            "message": message,
-                            "failure": {
-                                "code": "runtime.session_failed",
-                                "diagnosticId": "diag_1",
-                                "retryable": false,
-                            },
-                        })
-                        .to_string()
-                        .into(),
-                    )));
-                    while outgoing_rx.recv().await.is_some() {}
+                Dialed::Refuse(msg) => {
+                    let frame = json!({"type":"error","message":msg,"failure":{"code":"runtime.session_failed","diagnosticId":"diag_1","retryable":false}});
+                    let _ = in_tx.send(Ok(Message::Text(frame.to_string().into())));
+                    while out_rx.recv().await.is_some() {}
                     return;
                 }
                 _ => {}
             }
             let epoch = hub.sessions.fetch_add(1, Ordering::AcqRel) + 1;
-            let _ = incoming_tx.send(Ok(Message::Text(
-                serde_json::json!({
-                    "type": "machine_daemon_connected",
-                    "daemon": daemon_json(),
-                    "connectionEpoch": epoch,
-                })
-                .to_string()
-                .into(),
-            )));
-            while let Some(frame) = outgoing_rx.recv().await {
+            let conn = json!({"type":"machine_daemon_connected","daemon":daemon_json(),"connectionEpoch":epoch});
+            let _ = in_tx.send(Ok(Message::Text(conn.to_string().into())));
+            while let Some(frame) = out_rx.recv().await {
                 if hub.silent.load(Ordering::Acquire) {
                     continue;
                 }
                 match frame {
-                    Message::Ping(payload) => {
-                        let _ = incoming_tx.send(Ok(Message::Pong(payload)));
+                    Message::Ping(p) => {
+                        let _ = in_tx.send(Ok(Message::Pong(p)));
                     }
-                    Message::Text(text) => {
-                        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
-                        if value["type"] != "ping" {
-                            hub.reports.lock().unwrap().push((epoch, value));
+                    Message::Text(t) => {
+                        let v: Value = serde_json::from_str(&t).unwrap();
+                        if v["type"] != "ping" {
+                            hub.reports.lock().unwrap().push((epoch, v));
                         }
-                        let _ = incoming_tx
-                            .send(Ok(Message::Text(r#"{"type":"pong"}"#.to_string().into())));
+                        let _ = in_tx.send(Ok(Message::Text(r#"{"type":"pong"}"#.into())));
                     }
                     _ => {}
                 }
@@ -231,192 +199,140 @@ impl MachineDaemonDial for ScriptedHub {
 
 fn client() -> MachineDaemonConnectionClient {
     MachineDaemonConnectionClient::new(
-        "wss://example.test/ws".to_string(),
-        "token".to_string(),
-        "daemon".to_string(),
-        "machine-1".to_string(),
-        "host-1".to_string(),
+        "wss://example.test/ws".into(),
+        "token".into(),
+        "daemon".into(),
+        "machine-1".into(),
+        "host-1".into(),
         None,
         Vec::new(),
     )
 }
 
-/// Registers against `hub` and waits for the first session.
-async fn connected_client(
-    hub: &ScriptedHub,
-) -> (
-    MachineDaemonConnectionClient,
-    mpsc::UnboundedReceiver<MachineDaemonConnectionEvent>,
-) {
-    let mut client = client();
-    client.register_with(hub.clone()).await.expect("registered");
-    let mut events = client.event_rx.take().expect("event stream");
-    assert_connected(next_event(&mut events).await);
-    assert!(client.is_connected());
-    (client, events)
-}
-
-/// The next connection event, or a failure once the loop has plainly stopped.
-async fn next_event(
-    events: &mut mpsc::UnboundedReceiver<MachineDaemonConnectionEvent>,
-) -> MachineDaemonConnectionEvent {
-    // Twenty minutes of silence is past every bound in the loop, including the
-    // operating system's own fifteen-minute retransmission timeout.
-    tokio::time::timeout(Duration::from_secs(20 * 60), events.recv())
+async fn next_ev(ev: &mut mpsc::UnboundedReceiver<Ev>) -> Ev {
+    tokio::time::timeout(Duration::from_secs(20 * 60), ev.recv())
         .await
-        .expect("the reconnect loop reports within twenty minutes")
-        .expect("the connection actor is alive")
+        .unwrap()
+        .unwrap()
 }
 
-fn disconnected(event: MachineDaemonConnectionEvent) -> String {
-    match event {
-        MachineDaemonConnectionEvent::Disconnected { reason } => reason,
-        other => panic!("expected a disconnect, got {other:?}"),
+fn disc(ev: Ev) -> String {
+    match ev {
+        Ev::Disconnected { reason } => reason,
+        other => panic!("expected disconnect, got {other:?}"),
     }
 }
 
-fn assert_connected(event: MachineDaemonConnectionEvent) {
-    assert!(
-        matches!(event, MachineDaemonConnectionEvent::Connected { .. }),
-        "expected a connection, got {event:?}"
-    );
+fn assert_conn(ev: Ev) {
+    assert!(matches!(ev, Ev::Connected { .. }), "got {ev:?}");
 }
 
-/// Connects to `hub`, loses the session's network path, and expects the
-/// heartbeat to notice, the next attempt to fail for `reason`, and the attempt
-/// after that to connect.
-async fn recovers_after_one_failed_attempt(
+async fn connected(
     hub: &ScriptedHub,
-    reason: &str,
-) -> MachineDaemonConnectionClient {
-    let (client, mut events) = connected_client(hub).await;
-    hub.lose_the_network_path();
-    assert!(disconnected(next_event(&mut events).await).contains("heartbeat timed out"));
-    assert_eq!(disconnected(next_event(&mut events).await), reason);
-    assert_connected(next_event(&mut events).await);
-    assert!(client.is_connected(), "{reason}");
-    client
+) -> (MachineDaemonConnectionClient, mpsc::UnboundedReceiver<Ev>) {
+    let mut c = client();
+    c.register_with(hub.clone()).await.unwrap();
+    let mut ev = c.event_rx.take().unwrap();
+    assert_conn(next_ev(&mut ev).await);
+    assert!(c.is_connected());
+    (c, ev)
 }
 
-// A stop or restart can cancel registration during an outage. A detached
-// enrollment must never acquire a new epoch behind the replacement's back.
+async fn recover_after_fail(hub: &ScriptedHub, reason: &str) -> MachineDaemonConnectionClient {
+    let (c, mut ev) = connected(hub).await;
+    hub.lose_network();
+    assert!(disc(next_ev(&mut ev).await).contains("heartbeat timed out"));
+    assert_eq!(disc(next_ev(&mut ev).await), reason);
+    assert_conn(next_ev(&mut ev).await);
+    assert!(c.is_connected(), "{reason}");
+    c
+}
+
 #[tokio::test(start_paused = true)]
-async fn cancelled_enrollment_cannot_reconnect_after_shutdown() {
+async fn cancelled_enrollment_and_slow_first_admission() {
     let hub = ScriptedHub::new(vec![Enroll::Stall], Vec::new());
-    let mut client = client();
+    let mut c = client();
     assert!(
-        tokio::time::timeout(Duration::from_secs(1), client.register_with(hub.clone()))
+        tokio::time::timeout(Duration::from_secs(1), c.register_with(hub.clone()))
             .await
             .is_err()
     );
-    drop(client);
+    drop(c);
     tokio::time::sleep(Duration::from_secs(90)).await;
     assert_eq!(hub.sessions(), 0);
-}
 
-// The first inventory probe can finish between sending the connect frame
-// and receiving its reply. The host needs a signal to start discovery on a
-// usable socket even when there was never a disconnect.
-#[tokio::test(start_paused = true)]
-async fn first_admission_wakes_discovery_and_the_connection_stays_up() {
     let hub = ScriptedHub::new(vec![Enroll::Stall], vec![Dialed::SlowAdmission]);
-    let mut client = client();
-    client.register_with(hub.clone()).await.unwrap();
-    let mut events = client.event_rx.take().unwrap();
-    assert_eq!(client.connection_epoch(), None);
+    let mut c = client();
+    c.register_with(hub.clone()).await.unwrap();
+    let mut ev = c.event_rx.take().unwrap();
+    assert_eq!(c.connection_epoch(), None);
     assert!(
-        tokio::time::timeout(Duration::from_secs(1), events.recv())
+        tokio::time::timeout(Duration::from_secs(1), ev.recv())
             .await
             .is_err()
     );
-    let admitted = tokio::time::timeout(Duration::from_secs(10), events.recv())
-        .await
-        .expect("first authenticated connection wakes the host")
-        .unwrap();
-    assert_connected(admitted);
-    assert_eq!(client.connection_epoch(), Some(1));
-    let inventory = serde_json::json!({"schemaVersion":1, "capturedAt":"2026-12-01T00:00:00Z",
-        "items":[{"id":"codex","installed":true,"probeStatus":"ok","login":"signed_in"}]});
-    client.report_harness_inventory(inventory.clone()).unwrap();
+    assert_conn(
+        tokio::time::timeout(Duration::from_secs(10), ev.recv())
+            .await
+            .unwrap()
+            .unwrap(),
+    );
+    assert_eq!(c.connection_epoch(), Some(1));
+    let inv = json!({"schemaVersion":1,"capturedAt":"2026-12-01T00:00:00Z","items":[{"id":"codex","installed":true,"probeStatus":"ok","login":"signed_in"}]});
+    c.report_harness_inventory(inv.clone()).unwrap();
     tokio::time::sleep(Duration::from_secs(180)).await;
-    assert_eq!(hub.sessions(), 1);
-    assert!(client.is_connected());
-    assert!(events.try_recv().is_err());
+    assert!(c.is_connected() && hub.sessions() == 1 && ev.try_recv().is_err());
     let reports = hub.0.reports.lock().unwrap();
     assert_eq!(reports.len(), 1);
-    assert_eq!(reports[0].1["harnessInventory"], inventory);
-    assert_eq!(reports[0].1["registryConnectionEpoch"], 1);
+    assert_eq!(
+        (
+            &reports[0].1["harnessInventory"],
+            &reports[0].1["registryConnectionEpoch"]
+        ),
+        (&inv, &json!(1))
+    );
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_credential_reply_that_never_arrives_does_not_hold_the_reconnect_loop() {
-    // The first enrollment registers the daemon; the one that follows the lost
-    // session is written onto a dead connection and never answered.
+async fn failed_enrollment_dial_steps_initial_dial_and_long_outage_recover() {
     let hub = ScriptedHub::new(vec![Enroll::Answer, Enroll::Stall], Vec::new());
     let started = Instant::now();
-    let client = recovers_after_one_failed_attempt(
+    let c = recover_after_fail(
         &hub,
         "Machine Daemon credential enrollment failed: the Hub did not answer within 20s",
     )
     .await;
-    assert_eq!(client.connection_epoch(), Some(2));
-    // Heartbeat detection, one enrollment bound and one backoff: about a
-    // minute, where the unbounded request used to wait on the socket itself.
-    assert!(
-        started.elapsed() < Duration::from_secs(90),
-        "{:?}",
-        started.elapsed()
-    );
-}
+    assert!(c.connection_epoch() == Some(2) && started.elapsed() < Duration::from_secs(90));
 
-#[tokio::test(start_paused = true)]
-async fn every_failed_dial_step_is_reported_with_its_reason_and_retried() {
-    let steps = [
-        // Used to back off in silence, leaving the host on the heartbeat
-        // reason for as long as the handshake kept timing out.
+    for (step, reason) in [
         (
             Dialed::SilentHandshake,
             "Machine Daemon handshake timed out; the Hub did not answer the connect frame within 15s",
         ),
-        // Used to raise an error without changing the reported state.
         (
             Dialed::Refuse("The Hub could not complete this Machine Daemon connect"),
             "Hub refused the Machine Daemon connection: The Hub could not complete this Machine Daemon connect (code=runtime.session_failed, diagnosticId=diag_1)",
         ),
-        // No step bound covers a dial that never returns; the attempt bound does.
         (
             Dialed::Hang,
             "Machine Daemon connection attempt did not finish within 45s",
         ),
-    ];
-    for (step, reason) in steps {
+    ] {
         let hub = ScriptedHub::new(Vec::new(), vec![Dialed::Session, step]);
-        recovers_after_one_failed_attempt(&hub, reason).await;
+        recover_after_fail(&hub, reason).await;
     }
-}
 
-#[tokio::test(start_paused = true)]
-async fn a_first_session_that_follows_a_failed_dial_is_announced_as_restored() {
-    // Enrollment starts the host, but it must see the failed dial before
-    // the first successful connection.
     let hub = ScriptedHub::new(Vec::new(), vec![Dialed::Unreachable]);
-    let mut client = client();
-    client.register_with(hub.clone()).await.expect("registered");
-    let mut events = client.event_rx.take().expect("event stream");
-
+    let mut c = client();
+    c.register_with(hub.clone()).await.unwrap();
+    let mut ev = c.event_rx.take().unwrap();
     assert_eq!(
-        disconnected(next_event(&mut events).await),
+        disc(next_ev(&mut ev).await),
         "Machine Daemon connection timed out"
     );
-    // Without this the host stayed on `reconnecting` while connected.
-    assert_connected(next_event(&mut events).await);
-    assert!(client.is_connected());
-    assert_eq!(hub.sessions(), 1);
-}
+    assert_conn(next_ev(&mut ev).await);
+    assert!(c.is_connected() && hub.sessions() == 1);
 
-#[tokio::test(start_paused = true)]
-async fn an_outage_of_any_length_ends_with_the_next_session() {
-    // Twelve failed attempts across every step, then the Hub is back.
     let dials = (0..4).flat_map(|_| {
         [
             Dialed::Unreachable,
@@ -428,166 +344,79 @@ async fn an_outage_of_any_length_ends_with_the_next_session() {
         Vec::new(),
         std::iter::once(Dialed::Session).chain(dials).collect(),
     );
-    let (client, mut events) = connected_client(&hub).await;
-
-    hub.lose_the_network_path();
+    let (c, mut ev) = connected(&hub).await;
+    hub.lose_network();
     let mut reported = 0;
     loop {
-        match next_event(&mut events).await {
-            MachineDaemonConnectionEvent::Disconnected { .. } => reported += 1,
-            MachineDaemonConnectionEvent::Connected { .. } => break,
-            other => panic!("unexpected event {other:?}"),
+        match next_ev(&mut ev).await {
+            Ev::Disconnected { .. } => reported += 1,
+            Ev::Connected { .. } => break,
+            other => panic!("unexpected {other:?}"),
         }
     }
-    // The lost session and each failed attempt were all reported.
-    assert_eq!(reported, 13);
-    assert!(client.is_connected());
-    assert_eq!(hub.sessions(), 2);
+    assert!(reported == 13 && c.is_connected() && hub.sessions() == 2);
 }
 
-// The Hub fence is already covered at its port. This exercises the missing
-// sender boundary: an observation queued at epoch 1 must never reach epoch 2,
-// where even an empty full snapshot could terminalize a newly admitted Run.
 #[tokio::test(start_paused = true)]
-async fn reconnect_discards_queued_snapshots_without_rebinding_effect_results() {
+async fn reconnect_discards_stale_snapshots_and_old_auth_refreshes() {
     let hub = ScriptedHub::new(Vec::new(), Vec::new());
-    let (client, mut events) = connected_client(&hub).await;
-    let snapshots = || {
+    let (c, mut ev) = connected(&hub).await;
+    let snaps = || {
         [false, true].map(|complete| {
-            client
-                .bind_registry_causality(
-                    serde_json::from_value(serde_json::json!({
-                        "type": "machine_run_snapshot", "snapshotComplete": complete, "runs": [],
-                    }))
-                    .unwrap(),
-                )
-                .unwrap()
+            let rep = serde_json::from_value(
+                json!({"type":"machine_run_snapshot","snapshotComplete":complete,"runs":[]}),
+            )
+            .unwrap();
+            c.bind_registry_causality(rep).unwrap()
         })
     };
-    let old_snapshots = snapshots();
-    let spawn: MachineDaemonReport = serde_json::from_value(serde_json::json!({
-        "type": "machine_spawn_result", "requestId": "spawn-before-reconnect",
-        "machineId": "machine-1", "canonicalCwd": "/workspace", "channelId": "channel-1",
-        "agentName": "agent-1", "ok": true,
-        "registryConnectionEpoch": 1, "registrySequence": 3,
-    }))
-    .unwrap();
-    hub.lose_the_network_path();
-    assert!(disconnected(next_event(&mut events).await).contains("heartbeat timed out"));
-    // The actor is now in backoff. These instructions were already stamped by
-    // their producer; its queue survives the socket that stamped them.
-    for report in old_snapshots {
-        client
-            .instruction_tx
-            .send(ConnectionInstruction::Report(report))
+    let old = snaps();
+    let spawn: MachineDaemonReport = serde_json::from_value(json!({"type":"machine_spawn_result","requestId":"spawn-before-reconnect","machineId":"machine-1","canonicalCwd":"/workspace","channelId":"channel-1","agentName":"agent-1","ok":true,"registryConnectionEpoch":1,"registrySequence":3})).unwrap();
+    hub.lose_network();
+    assert!(disc(next_ev(&mut ev).await).contains("heartbeat timed out"));
+    for r in old {
+        c.instruction_tx
+            .send(ConnectionInstruction::Report(r))
             .unwrap();
     }
-    client
-        .instruction_tx
+    c.instruction_tx
         .send(ConnectionInstruction::Report(spawn.clone()))
         .unwrap();
-    assert_connected(next_event(&mut events).await);
-    assert_eq!(client.connection_epoch(), Some(2));
-    let fresh = snapshots();
-    for report in &fresh {
-        client.send_report(report.clone()).unwrap();
+    assert_conn(next_ev(&mut ev).await);
+    assert_eq!(c.connection_epoch(), Some(2));
+    let fresh = snaps();
+    for r in &fresh {
+        c.send_report(r.clone()).unwrap();
     }
-    tokio::time::timeout(Duration::from_secs(1), async {
-        loop {
-            if hub
-                .0
-                .reports
-                .lock()
-                .unwrap()
-                .last()
-                .is_some_and(|(_, value)| {
-                    value["registryConnectionEpoch"] == 2 && value["snapshotComplete"] == true
-                })
-            {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(1)).await;
-        }
-    })
-    .await
-    .expect("current snapshots and the durable spawn result reach the new socket");
-    let reports = hub.0.reports.lock().unwrap().clone();
-    assert_eq!(
-        reports,
-        vec![
-            (2, serde_json::to_value(spawn).unwrap()),
-            (2, serde_json::to_value(&fresh[0]).unwrap()),
-            (2, serde_json::to_value(&fresh[1]).unwrap()),
-        ],
-        "old full and partial snapshots are discarded; current evidence and historical effects are unchanged"
-    );
-}
+    hub.wait_for_report(|v| v["registryConnectionEpoch"] == 2 && v["snapshotComplete"] == true)
+        .await;
+    let want: Vec<_> = [&spawn, &fresh[0], &fresh[1]]
+        .into_iter()
+        .map(|r| (2, serde_json::to_value(r).unwrap()))
+        .collect();
+    assert_eq!(*hub.0.reports.lock().unwrap(), want);
 
-// A refresh can finish minting while its socket is offline. Reconnect already
-// enrolled a fresh credential, so draining that queued refresh must never roll
-// the socket or HTTP credential cache back to the previous connection's token.
-#[tokio::test(start_paused = true)]
-async fn reconnect_discards_old_auth_refreshes_and_keeps_current_refreshes() {
     let hub = ScriptedHub::new(Vec::new(), Vec::new());
-    let (client, mut events) = connected_client(&hub).await;
-    hub.lose_the_network_path();
-    assert!(disconnected(next_event(&mut events).await).contains("heartbeat timed out"));
-    client
-        .instruction_tx
-        .send(ConnectionInstruction::RefreshAuthCredential {
-            credential: "old-credential".into(),
-            connection_epoch: Some(1),
-        })
-        .unwrap();
-    client
-        .instruction_tx
-        .send(ConnectionInstruction::RefreshAuthCredential {
-            credential: "offline-credential".into(),
-            connection_epoch: None,
-        })
-        .unwrap();
-    assert_connected(next_event(&mut events).await);
-    // An enrollment that began before reconnect can also finish afterwards.
-    client
-        .instruction_tx
-        .send(ConnectionInstruction::RefreshAuthCredential {
-            credential: "late-old-credential".into(),
-            connection_epoch: Some(1),
-        })
-        .unwrap();
-    client
-        .instruction_tx
-        .send(ConnectionInstruction::RefreshAuthCredential {
-            credential: "current-credential".into(),
-            connection_epoch: Some(2),
-        })
-        .unwrap();
-    tokio::time::timeout(Duration::from_secs(1), async {
-        loop {
-            if hub
-                .0
-                .reports
-                .lock()
-                .unwrap()
-                .last()
-                .is_some_and(|(_, value)| {
-                    value["type"] == "refresh_auth" && value["token"] == "current-credential"
-                })
-            {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(1)).await;
-        }
-    })
-    .await
-    .expect("the current connection's refresh reaches the Hub");
+    let (c, mut ev) = connected(&hub).await;
+    hub.lose_network();
+    assert!(disc(next_ev(&mut ev).await).contains("heartbeat timed out"));
+    let send_auth = |cred: &str, epoch: Option<u64>| {
+        c.instruction_tx
+            .send(ConnectionInstruction::RefreshAuthCredential {
+                credential: cred.into(),
+                connection_epoch: epoch,
+            })
+            .unwrap();
+    };
+    send_auth("old-credential", Some(1));
+    send_auth("offline-credential", None);
+    assert_conn(next_ev(&mut ev).await);
+    send_auth("late-old-credential", Some(1));
+    send_auth("current-credential", Some(2));
+    hub.wait_for_report(|v| v["type"] == "refresh_auth" && v["token"] == "current-credential")
+        .await;
     let reports = hub.0.reports.lock().unwrap();
-    assert_eq!(
-        reports.len(),
-        1,
-        "a refresh from the old connection is discarded"
-    );
-    assert_eq!(reports[0].0, 2);
+    assert_eq!((reports.len(), reports[0].0), (1, 2));
     assert_eq!(reports[0].1["token"], "current-credential");
-    assert_eq!(client.machine_credential().unwrap(), "current-credential");
+    assert_eq!(c.machine_credential().unwrap(), "current-credential");
 }

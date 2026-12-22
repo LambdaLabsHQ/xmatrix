@@ -574,28 +574,29 @@ fn force_session_agent(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{AgentHostTraceAvailability as Avail, AgentHostTraceHistoryQuery as Query, *};
+    use crate::test_support::{SplitMix64, test_agent};
 
-    fn agent(instance_id: &str) -> SerializedAgent {
+    fn agent(id: &str) -> SerializedAgent {
         SerializedAgent {
             id: "agent:owner:one".into(),
             user_id: "owner".into(),
             name: "codex".into(),
             email: "owner@example.com".into(),
-            ..crate::agent_instance_connection::tests::trace_test_agent(instance_id)
+            ..test_agent(id)
         }
     }
 
     fn read(
-        store: &mut AgentHostTraceStore,
-        instance_id: &str,
+        s: &mut AgentHostTraceStore,
+        inst: &str,
         max_events: usize,
         since: Option<&str>,
         now_ms: u64,
     ) -> AgentHostTraceHistory {
-        store.history(
-            instance_id,
-            AgentHostTraceHistoryQuery {
+        s.history(
+            inst,
+            Query {
                 max_events,
                 since,
                 ..Default::default()
@@ -604,340 +605,185 @@ mod tests {
         )
     }
 
-    fn record(store: &mut AgentHostTraceStore, id: &str, now_ms: u64) {
-        let timestamp = time::OffsetDateTime::from_unix_timestamp_nanos(
+    fn rec_at(s: &mut AgentHostTraceStore, id: &str, ts: &str, now_ms: u64) {
+        let p = serde_json::json!({
+            "agent": { "id": "spoofed", "instanceId": "spoofed" },
+            "payload": { "delta": id },
+        });
+        s.record("channel:one", p, id.into(), ts.into(), now_ms);
+    }
+
+    fn rec(s: &mut AgentHostTraceStore, id: &str, now_ms: u64) {
+        let ts = time::OffsetDateTime::from_unix_timestamp_nanos(
             1_784_505_600_000_000_000 + i128::from(now_ms) * 1_000_000,
         )
-        .expect("test timestamp is in range")
+        .unwrap()
         .format(&time::format_description::well_known::Rfc3339)
-        .expect("test timestamp formats as RFC3339");
-        record_at(store, id, &timestamp, now_ms);
+        .unwrap();
+        rec_at(s, id, &ts, now_ms);
     }
 
-    fn record_at(store: &mut AgentHostTraceStore, id: &str, timestamp: &str, now_ms: u64) {
-        store.record(
-            "channel:one",
-            serde_json::json!({
-                "agent": { "id": "spoofed", "instanceId": "spoofed" },
-                "payload": { "delta": id },
-            }),
-            id.into(),
-            timestamp.into(),
-            now_ms,
-        );
+    fn one_store() -> AgentHostTraceStore {
+        let mut s = AgentHostTraceStore::default();
+        s.bind_session(&agent("i:1"), 0);
+        rec(&mut s, "e:1", 1_000);
+        s
     }
 
-    fn one_event_trace_store() -> AgentHostTraceStore {
-        let mut store = AgentHostTraceStore::default();
-        store.bind_session(&agent("instance:one"), 0);
-        record(&mut store, "event:one", 1_000);
-        store
-    }
-
-    #[test]
-    fn same_instance_reconnect_preserves_trace_but_replacement_drops_it() {
-        let mut store = one_event_trace_store();
-
-        store.bind_session(&agent("instance:one"), 2_000);
-        let retained = read(&mut store, "instance:one", 500, None, 2_000);
-        assert_eq!(retained.availability, AgentHostTraceAvailability::Available);
-        assert_eq!(retained.events.len(), 1);
-        assert_eq!(
-            retained.events[0].metadata["payload"]["agent"]["id"],
-            "agent:owner:one"
-        );
-        assert_eq!(
-            retained.events[0].metadata["payload"]["agent"]["instanceId"],
-            "instance:one"
-        );
-
-        store.bind_session(&agent("instance:two"), 3_000);
-        assert_eq!(
-            read(&mut store, "instance:one", 500, None, 3_000).availability,
-            AgentHostTraceAvailability::Unavailable
-        );
-        assert!(
-            read(&mut store, "instance:two", 500, None, 3_000)
-                .events
-                .is_empty()
-        );
-    }
-
-    #[test]
-    fn terminal_session_is_purged_and_cannot_be_rebound() {
-        let mut store = one_event_trace_store();
-        store.terminate(Some("instance:one"));
-
-        let expired = read(&mut store, "instance:one", 500, None, 2_000);
-        assert_eq!(expired.availability, AgentHostTraceAvailability::Expired);
-        assert!(!expired.complete);
-        assert!(expired.events.is_empty());
-
-        store.bind_session(&agent("instance:one"), 3_000);
-        assert_eq!(store.current_instance_id(), None);
-        assert_eq!(
-            read(&mut store, "instance:one", 500, None, 3_000).availability,
-            AgentHostTraceAvailability::Expired
-        );
-    }
-
-    fn page(
-        store: &mut AgentHostTraceStore,
-        max_events: usize,
-        max_bytes: Option<usize>,
-        before: Option<&str>,
-        now_ms: u64,
-    ) -> AgentHostTraceHistory {
-        store.history(
-            "instance:one",
-            AgentHostTraceHistoryQuery {
-                max_events,
-                max_bytes,
-                before,
-                ..Default::default()
-            },
-            now_ms,
-        )
+    fn assert_empty(h: &AgentHostTraceHistory, avail: Avail) {
+        assert_eq!(h.availability, avail);
+        assert!(!h.complete && h.events.is_empty() && h.next_cursor.is_none());
     }
 
     fn walk(
-        store: &mut AgentHostTraceStore,
+        s: &mut AgentHostTraceStore,
         max_events: usize,
         max_bytes: Option<usize>,
         now_ms: u64,
     ) -> (Vec<String>, usize, bool) {
-        let mut ids = Vec::new();
-        let mut pages = 0;
-        let mut cursor: Option<String> = None;
+        let (mut ids, mut pages, mut cursor) = (Vec::new(), 0, None::<String>);
         loop {
-            let history = page(store, max_events, max_bytes, cursor.as_deref(), now_ms);
+            let q = Query {
+                max_events,
+                max_bytes,
+                before: cursor.as_deref(),
+                ..Default::default()
+            };
+            let h = s.history("i:1", q, now_ms);
             pages += 1;
-            ids.extend(history.events.iter().map(|event| event.id.clone()));
-            match history.next_cursor {
+            ids.extend(h.events.iter().map(|e| e.id.clone()));
+            match h.next_cursor {
                 Some(next) => {
-                    assert!(
-                        !history.complete,
-                        "a page with an older cursor is not complete"
-                    );
+                    assert!(!h.complete);
                     cursor = Some(next);
                 }
-                None => return (ids, pages, history.complete),
+                None => return (ids, pages, h.complete),
             }
         }
     }
 
     #[test]
-    fn retention_eviction_is_bounded_and_never_claims_completeness() {
-        let mut store = AgentHostTraceStore::default();
-        store.bind_session(&agent("instance:one"), 0);
-        for index in 0..=HOST_TRACE_MAX_EVENTS {
-            record(&mut store, &format!("event:{index}"), index as u64 * 1_000);
-        }
-        let now_ms = HOST_TRACE_MAX_EVENTS as u64 * 1_000;
-        let first = read(
-            &mut store,
-            "instance:one",
-            HOST_TRACE_MAX_EVENTS,
-            None,
-            now_ms,
+    fn session_binding_replacement_termination_and_ttl_expiry() {
+        let mut s = one_store();
+        s.bind_session(&agent("i:1"), 2_000);
+        let r = read(&mut s, "i:1", 500, None, 2_000);
+        assert_eq!((r.availability, r.events.len()), (Avail::Available, 1));
+        assert_eq!(
+            r.events[0].metadata["payload"]["agent"]["id"],
+            "agent:owner:one"
         );
         assert_eq!(
-            first.events.len(),
-            HOST_TRACE_PAGE_MAX_EVENTS,
-            "one read is one page"
+            r.events[0].metadata["payload"]["agent"]["instanceId"],
+            "i:1"
         );
+
+        s.bind_session(&agent("i:2"), 3_000);
         assert_eq!(
-            first.events[0].id,
-            format!("event:{}", HOST_TRACE_MAX_EVENTS)
+            read(&mut s, "i:1", 500, None, 3_000).availability,
+            Avail::Unavailable
         );
+        assert!(read(&mut s, "i:2", 500, None, 3_000).events.is_empty());
 
-        let (ids, _, complete) = walk(&mut store, HOST_TRACE_PAGE_MAX_EVENTS, None, now_ms);
-        assert_eq!(ids.len(), HOST_TRACE_MAX_EVENTS);
-        assert_eq!(ids.last().map(String::as_str), Some("event:1"));
-        assert!(!complete, "an evicted prefix is never complete");
-    }
-
-    #[test]
-    fn pages_walk_every_retained_event_once_newest_first() {
-        let mut store = AgentHostTraceStore::default();
-        store.bind_session(&agent("instance:one"), 0);
-        for index in 0..25 {
-            record(&mut store, &format!("event:{index:02}"), 1_000 + index);
-        }
-        let (ids, pages, complete) = walk(&mut store, 10, None, 2_000);
-        assert_eq!(pages, 3);
-        assert!(
-            complete,
-            "nothing was evicted, so the oldest page closes the history"
-        );
-        let expected = (0..25)
-            .rev()
-            .map(|index| format!("event:{index:02}"))
-            .collect::<Vec<_>>();
-        assert_eq!(ids, expected);
-    }
-
-    #[test]
-    fn a_page_respects_its_byte_budget_but_always_makes_progress() {
-        let mut store = AgentHostTraceStore::default();
-        store.bind_session(&agent("instance:one"), 0);
-        for index in 0..6 {
-            record(&mut store, &format!("event:{index}"), 1_000 + index);
-        }
-        let newest_two = store.events[4].encoded_bytes + store.events[5].encoded_bytes;
-        let bounded = page(&mut store, 500, Some(newest_two), None, 2_000);
-        assert_eq!(bounded.events.len(), 2);
-        assert!(bounded.next_cursor.is_some());
-
-        let (ids, pages, complete) = walk(&mut store, 500, Some(1), 2_000);
+        let mut s = one_store();
+        s.terminate(Some("i:1"));
+        assert_empty(&read(&mut s, "i:1", 500, None, 2_000), Avail::Expired);
+        s.bind_session(&agent("i:1"), 3_000);
+        assert_eq!(s.current_instance_id(), None);
         assert_eq!(
-            (ids.len(), pages),
-            (6, 6),
-            "a budget below one event still yields one per page"
+            read(&mut s, "i:1", 500, None, 3_000).availability,
+            Avail::Expired
         );
-        assert!(complete);
+
+        let mut s = one_store();
+        let ttl = 1_000 + HOST_TRACE_MAX_AGE_MS + 1;
+        let max = HOST_TRACE_MAX_EVENTS;
+        assert_empty(&read(&mut s, "i:1", max, None, ttl), Avail::Expired);
+        assert_eq!(s.current_instance_id(), Some("i:1"));
+        rec(&mut s, "e:2", ttl + 1);
+        let r = read(&mut s, "i:1", max, None, ttl + 1);
+        assert_eq!(
+            (r.availability, r.events.len(), r.complete),
+            (Avail::Available, 1, false)
+        );
+        assert_eq!(r.events[0].id, "e:2");
+
+        let mut s = one_store();
+        s.reap_expired(ttl);
+        assert_eq!(
+            (s.retained_event_count(), s.has_expired_history()),
+            (0, true)
+        );
+        assert_eq!(s.current_instance_id(), Some("i:1"));
     }
 
     #[test]
-    fn cursor_breaks_timestamp_ties_by_event_id() {
-        let mut store = AgentHostTraceStore::default();
-        store.bind_session(&agent("instance:one"), 0);
-        for id in ["event:c", "event:a", "event:d", "event:b"] {
-            record_at(&mut store, id, "2026-07-20T00:00:00Z", 1_000);
+    fn pagination_byte_budgets_eviction_and_seeded_ordering_property() {
+        let mut s = AgentHostTraceStore::default();
+        s.bind_session(&agent("i:1"), 0);
+        let max = HOST_TRACE_MAX_EVENTS;
+        for i in 0..=max {
+            rec(&mut s, &format!("e:{i}"), i as u64 * 1_000);
         }
-        let (ids, pages, complete) = walk(&mut store, 1, None, 1_000);
-        assert_eq!(ids, vec!["event:d", "event:c", "event:b", "event:a"]);
-        assert_eq!(pages, 4);
-        assert!(complete);
-    }
+        let now = max as u64 * 1_000;
+        let first = read(&mut s, "i:1", max, None, now);
+        assert_eq!(first.events.len(), HOST_TRACE_PAGE_MAX_EVENTS);
+        assert_eq!(first.events[0].id, format!("e:{max}"));
+        let (ids, _, complete) = walk(&mut s, HOST_TRACE_PAGE_MAX_EVENTS, None, now);
+        assert_eq!((ids.len(), complete), (max, false));
+        assert_eq!(ids.last().map(String::as_str), Some("e:1"));
 
-    #[test]
-    fn invalid_cursor_fails_closed() {
-        let mut store = one_event_trace_store();
-        for cursor in [
-            "no-separator",
-            "not-a-time|event:one",
-            "2026-07-20T00:00:00Z|",
-        ] {
-            let history = page(&mut store, 500, None, Some(cursor), 1_000);
-            assert_eq!(history.availability, AgentHostTraceAvailability::Available);
-            assert!(!history.complete);
-            assert!(history.events.is_empty() && history.next_cursor.is_none());
-        }
-    }
+        let mut small = one_store();
+        rec(&mut small, "e:2", 2_000);
+        let lim = read(&mut small, "i:1", 1, None, 2_000);
+        assert_eq!((lim.events.len(), lim.complete), (1, false));
 
-    #[test]
-    fn an_event_larger_than_one_page_is_dropped_as_incomplete() {
-        let mut store = AgentHostTraceStore::default();
-        store.bind_session(&agent("instance:one"), 0);
-        store.record(
+        let mut big = AgentHostTraceStore::default();
+        big.bind_session(&agent("i:1"), 0);
+        let huge = serde_json::json!({ "output": "x".repeat(HOST_TRACE_MAX_EVENT_BYTES) });
+        big.record(
             "channel:one",
-            serde_json::json!({ "output": "x".repeat(HOST_TRACE_MAX_EVENT_BYTES) }),
-            "event:huge".into(),
+            huge,
+            "e:huge".into(),
             "2026-07-20T00:00:00Z".into(),
             1_000,
         );
-        record(&mut store, "event:small", 1_000);
-        let history = read(&mut store, "instance:one", 500, None, 1_000);
-        assert_eq!(history.events.len(), 1);
-        assert!(!history.complete);
+        rec(&mut big, "e:small", 1_000);
+        let h = read(&mut big, "i:1", 500, None, 1_000);
+        assert_eq!((h.events.len(), h.complete), (1, false));
+
+        let mut rng = SplitMix64::new(0x7a1e_5700_0001);
+        for trial in 0..12 {
+            let mut s = AgentHostTraceStore::default();
+            s.bind_session(&agent("i:1"), 0);
+            let n = 6 + rng.range(24);
+            let mut expected: Vec<(u64, String)> = Vec::with_capacity(n);
+            for i in 0..n {
+                let ts = 1_000 + (rng.range(6) as u64) * 1_000;
+                let id = format!("e:{trial}:{i:02}:{}", rng.range(10));
+                rec(&mut s, &id, ts);
+                expected.push((ts, id));
+            }
+            expected.sort_by(|a, b| b.cmp(a));
+            let want: Vec<String> = expected.into_iter().map(|(_, id)| id).collect();
+            let psz = 1 + rng.range(7);
+            let budget = [None, Some(1), Some(s.events[0].encoded_bytes * 2)][trial % 3];
+            let (ids, pages, complete) = walk(&mut s, psz, budget, 10_000);
+            assert_eq!(ids, want, "trial {trial}");
+            assert!(complete, "trial {trial}");
+            if budget == Some(1) {
+                assert_eq!(pages, n);
+            }
+        }
     }
 
     #[test]
-    fn caller_limit_never_claims_complete_history() {
-        let mut store = one_event_trace_store();
-        record(&mut store, "event:two", 2_000);
-
-        let history = read(&mut store, "instance:one", 1, None, 2_000);
-        assert_eq!(history.events.len(), 1);
-        assert!(!history.complete);
-    }
-
-    #[test]
-    fn since_filter_uses_instant_order_with_an_inclusive_boundary() {
-        let mut store = AgentHostTraceStore::default();
-        store.bind_session(&agent("instance:one"), 0);
-        record_at(
-            &mut store,
-            "event:before-offset",
-            "2026-07-20T01:00:00.100000000+02:00",
-            1_000,
-        );
-        record_at(
-            &mut store,
-            "event:equal-offset",
-            "2026-07-19T19:00:00.100000000-05:00",
-            2_000,
-        );
-        record_at(
-            &mut store,
-            "event:equal-precision",
-            "2026-07-20T00:00:00.100000000Z",
-            3_000,
-        );
-        record_at(
-            &mut store,
-            "event:after-submillisecond",
-            "2026-07-20T00:00:00.100000001Z",
-            4_000,
-        );
-        record_at(
-            &mut store,
-            "event:before-submillisecond",
-            "2026-07-20T00:00:00.099999999Z",
-            5_000,
-        );
-
-        let history = read(
-            &mut store,
-            "instance:one",
-            HOST_TRACE_MAX_EVENTS,
-            Some("2026-07-20T00:00:00.1Z"),
-            5_000,
-        );
-
-        assert_eq!(history.availability, AgentHostTraceAvailability::Available);
-        assert!(history.complete);
-        assert_eq!(
-            history
-                .events
-                .iter()
-                .map(|event| event.id.as_str())
-                .collect::<Vec<_>>(),
-            vec![
-                "event:after-submillisecond",
-                "event:equal-precision",
-                "event:equal-offset",
-            ]
-        );
-    }
-
-    #[test]
-    fn invalid_since_fails_closed_without_changing_host_availability() {
-        let mut store = one_event_trace_store();
-
-        let history = read(
-            &mut store,
-            "instance:one",
-            HOST_TRACE_MAX_EVENTS,
-            Some("not-a-timestamp"),
-            1_000,
-        );
-
-        assert_eq!(history.availability, AgentHostTraceAvailability::Available);
-        assert!(!history.complete);
-        assert!(history.events.is_empty());
-    }
-
-    #[test]
-    fn trace_timestamps_use_the_bounded_rfc3339_nanosecond_profile() {
+    fn timestamps_since_filters_fail_closed_cursors_and_received_order() {
         assert_eq!(
             trace_timestamp_epoch_nanos("2026-07-20T00:00:00.1Z"),
             trace_timestamp_epoch_nanos("2026-07-19t19:00:00.100000000-05:00")
         );
         assert!(trace_timestamp_epoch_nanos("2026-07-20T00:00:00.123456789Z").is_some());
-
-        for invalid in [
+        for bad in [
             "2026-07-20",
             "2026-07-20 00:00:00Z",
             "2026-07-20T00:00:00+0000",
@@ -945,150 +791,106 @@ mod tests {
             "2026-07-20T00:00:60Z",
             "2026-02-30T00:00:00Z",
         ] {
-            assert_eq!(
-                trace_timestamp_epoch_nanos(invalid),
-                None,
-                "unexpectedly accepted {invalid}"
-            );
+            assert_eq!(trace_timestamp_epoch_nanos(bad), None, "{bad}");
         }
-    }
 
-    #[test]
-    fn invalid_record_timestamp_is_not_retained_or_reported_complete() {
-        let mut store = AgentHostTraceStore::default();
-        store.bind_session(&agent("instance:one"), 0);
-        record_at(
-            &mut store,
-            "event:invalid",
-            "2026-07-20T00:00:00.1234567890Z",
-            1_000,
+        let max = HOST_TRACE_MAX_EVENTS;
+        let mut s = one_store();
+        for cur in ["no-separator", "not-a-time|e:1", "2026-07-20T00:00:00Z|"] {
+            let q = Query {
+                max_events: 500,
+                before: Some(cur),
+                ..Default::default()
+            };
+            assert_empty(&s.history("i:1", q, 1_000), Avail::Available);
+        }
+        assert_empty(
+            &read(&mut s, "i:1", max, Some("bad"), 1_000),
+            Avail::Available,
         );
 
+        let mut bad = AgentHostTraceStore::default();
+        bad.bind_session(&agent("i:1"), 0);
+        rec_at(&mut bad, "e:bad", "2026-07-20T00:00:00.1234567890Z", 1_000);
         for since in [None, Some("2026-07-20T00:00:00Z")] {
-            let history = read(
-                &mut store,
-                "instance:one",
-                HOST_TRACE_MAX_EVENTS,
-                since,
-                1_000,
-            );
-            assert_eq!(history.availability, AgentHostTraceAvailability::Available);
-            assert!(!history.complete);
-            assert!(history.events.is_empty());
+            assert_empty(&read(&mut bad, "i:1", max, since, 1_000), Avail::Available);
         }
-    }
 
-    #[test]
-    fn ttl_eviction_expires_history_without_terminating_the_live_session() {
-        let mut store = one_event_trace_store();
+        let mut s = AgentHostTraceStore::default();
+        s.bind_session(&agent("i:1"), 0);
+        for (i, (id, ts)) in [
+            ("before-offset", "2026-07-20T01:00:00.100000000+02:00"),
+            ("equal-offset", "2026-07-19T19:00:00.100000000-05:00"),
+            ("equal-precision", "2026-07-20T00:00:00.100000000Z"),
+            ("after-subms", "2026-07-20T00:00:00.100000001Z"),
+            ("before-subms", "2026-07-20T00:00:00.099999999Z"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            rec_at(&mut s, id, ts, (i as u64 + 1) * 1_000);
+        }
+        let h = read(&mut s, "i:1", max, Some("2026-07-20T00:00:00.1Z"), 5_000);
+        assert!(h.complete);
+        let ids: Vec<_> = h.events.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["after-subms", "equal-precision", "equal-offset"]);
 
-        let history = read(
-            &mut store,
-            "instance:one",
-            HOST_TRACE_MAX_EVENTS,
-            None,
-            1_000 + HOST_TRACE_MAX_AGE_MS + 1,
-        );
-        assert_eq!(history.availability, AgentHostTraceAvailability::Expired);
-        assert!(!history.complete);
-        assert!(history.events.is_empty());
-        assert_eq!(store.current_instance_id(), Some("instance:one"));
-
-        record(&mut store, "event:two", 1_000 + HOST_TRACE_MAX_AGE_MS + 2);
-        let restarted = read(
-            &mut store,
-            "instance:one",
-            HOST_TRACE_MAX_EVENTS,
-            None,
-            1_000 + HOST_TRACE_MAX_AGE_MS + 2,
-        );
-        assert_eq!(
-            restarted.availability,
-            AgentHostTraceAvailability::Available
-        );
-        assert_eq!(restarted.events.len(), 1);
-        assert_eq!(restarted.events[0].id, "event:two");
-        assert!(!restarted.complete);
-    }
-
-    #[test]
-    fn active_reap_expires_silent_history_without_unbinding_the_session() {
-        let mut store = one_event_trace_store();
-
-        store.reap_expired(1_000 + HOST_TRACE_MAX_AGE_MS + 1);
-
-        assert_eq!(store.retained_event_count(), 0);
-        assert!(store.has_expired_history());
-        assert_eq!(store.current_instance_id(), Some("instance:one"));
-    }
-    #[test]
-    fn received_order_preserves_stream_through_clock_reversal_and_paging() {
-        let mut store = AgentHostTraceStore::default();
-        store.bind_session(&agent("instance:one"), 0);
+        let mut s = AgentHostTraceStore::default();
+        s.bind_session(&agent("i:1"), 0);
         for (id, at) in [
             ("z-first", "2026-07-20T00:00:02Z"),
             ("a-second", "2026-07-20T00:00:02Z"),
             ("m-third", "2026-07-20T00:00:01Z"),
         ] {
-            record_at(&mut store, id, at, 1_000);
+            rec_at(&mut s, id, at, 1_000);
         }
-        let query = AgentHostTraceHistoryQuery {
+        let q = Query {
             received_order: true,
             max_events: 1,
             ..Default::default()
         };
-        let newest = store.history("instance:one", query, 1_000);
+        let newest = s.history("i:1", q, 1_000);
         assert_eq!(newest.events[0].id, "m-third");
         let before = newest.next_cursor.unwrap();
-        let older = store.history(
-            "instance:one",
-            AgentHostTraceHistoryQuery {
+        let older = s.history(
+            "i:1",
+            Query {
                 before: Some(&before),
-                ..query
+                ..q
             },
             1_000,
         );
         assert_eq!(older.events[0].id, "a-second");
-        let waterline = format!(
+        let wl = format!(
             "received:{}:2",
             older.events[0].trace_order.as_ref().unwrap().stream_id
         );
-        let delta = store.history(
-            "instance:one",
-            AgentHostTraceHistoryQuery {
+        let delta = s.history(
+            "i:1",
+            Query {
                 max_events: 10,
-                since: Some(&waterline),
-                ..query
+                since: Some(&wl),
+                ..q
             },
             1_000,
         );
+        let d_ids: Vec<_> = delta.events.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(d_ids, ["m-third", "a-second"]);
+        s.bind_session(&agent("i:1"), 2_000);
         assert_eq!(
-            delta
-                .events
-                .iter()
-                .map(|event| event.id.as_str())
-                .collect::<Vec<_>>(),
-            ["m-third", "a-second"]
-        );
-        store.bind_session(&agent("instance:one"), 2_000);
-        assert_eq!(
-            store.history("instance:one", query, 2_000).events[0].trace_order,
+            s.history("i:1", q, 2_000).events[0].trace_order,
             newest.events[0].trace_order
         );
-        store.bind_session(&agent("instance:two"), 3_000);
-        record_at(&mut store, "new-stream", "2026-07-20T00:00:03Z", 3_000);
-        assert_eq!(
-            store
-                .history(
-                    "instance:two",
-                    AgentHostTraceHistoryQuery {
-                        since: Some(&waterline),
-                        ..query
-                    },
-                    3_000
-                )
-                .availability,
-            AgentHostTraceAvailability::Expired
+        s.bind_session(&agent("i:2"), 3_000);
+        rec_at(&mut s, "new-stream", "2026-07-20T00:00:03Z", 3_000);
+        let stale = s.history(
+            "i:2",
+            Query {
+                since: Some(&wl),
+                ..q
+            },
+            3_000,
         );
+        assert_eq!(stale.availability, Avail::Expired);
     }
 }

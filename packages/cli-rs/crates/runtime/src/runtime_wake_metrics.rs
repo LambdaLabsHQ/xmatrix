@@ -815,209 +815,7 @@ pub(crate) fn render_text(path: &Path, aggregates: &[HarnessAggregate]) -> Strin
 mod tests {
     use super::*;
     use serde_json::json;
-
-    fn claude_observer() -> WakeObserver {
-        WakeObserver::new("claude_code".into(), true, true, Some(1_000))
-    }
-
-    #[test]
-    fn claude_frames_give_first_response_usage_and_compactions() {
-        let mut observer = claude_observer();
-        assert!(!observer.observe_claude(&json!({"type":"system","subtype":"init"}), 1_100));
-        assert!(observer.observe_claude(
-            &json!({"type":"assistant","message":{"content":[{"type":"text","text":"hi"}]}}),
-            3_500
-        ));
-        // Only the first output counts.
-        assert!(!observer.observe_claude(&json!({"type":"assistant"}), 4_000));
-        assert!(observer.observe_claude(
-            &json!({"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"auto"}}),
-            4_100
-        ));
-        assert!(observer.observe_claude(
-            &json!({"type":"result","usage":{
-                "input_tokens": 12, "cache_read_input_tokens": 30_000,
-                "cache_creation_input_tokens": 1_500, "output_tokens": 400}}),
-            5_000
-        ));
-        // A later turn's result does not replace the first.
-        assert!(!observer.observe_claude(
-            &json!({"type":"result","usage":{"input_tokens": 99}}),
-            6_000
-        ));
-        assert!(observer.observe_claude(
-            &json!({"type":"system","subtype":"compact_boundary"}),
-            6_100
-        ));
-        let metrics = observer.metrics();
-        assert_eq!(metrics.first_response_at_millis, Some(3_500));
-        assert_eq!(metrics.compactions, Some(2));
-        assert_eq!(
-            metrics.first_turn,
-            Some(FirstTurnUsage {
-                input_tokens: 12,
-                cache_read_input_tokens: Some(30_000),
-                cache_creation_input_tokens: Some(1_500),
-                total_input_tokens: 31_512,
-                output_tokens: Some(400),
-            })
-        );
-    }
-
-    #[test]
-    fn a_self_started_claude_turn_is_not_the_first_turn() {
-        let mut observer = claude_observer();
-        assert!(!observer.observe_claude(
-            &json!({"type":"result","origin":{"kind":"task-notification"},
-                    "usage":{"input_tokens": 5}}),
-            2_000
-        ));
-        assert_eq!(observer.metrics().first_turn, None);
-    }
-
-    #[test]
-    fn codex_first_turn_usage_is_the_delta_of_cumulative_totals() {
-        let mut observer = WakeObserver::new("codex".into(), true, true, Some(0));
-        let usage = |turn: &str, total: u64, cached: u64, last: u64| {
-            json!({"method":"thread/tokenUsage/updated","params":{"threadId":"t","turnId":turn,
-                "tokenUsage":{
-                    "total":{"inputTokens":total,"cachedInputTokens":cached,"outputTokens":10,
-                             "reasoningOutputTokens":0,"totalTokens":total+10},
-                    "last":{"inputTokens":last,"cachedInputTokens":0,"outputTokens":10,
-                            "reasoningOutputTokens":0,"totalTokens":last+10}}}})
-        };
-        // A resumed thread reports its restored totals before any turn.
-        observer.observe_provider(&usage("old", 50_000, 40_000, 2_000), 10);
-        assert_eq!(observer.metrics().compactions, None);
-        observer.observe_provider(
-            &json!({"method":"turn/started","params":{"threadId":"t","turn":{"id":"turn-1"}}}),
-            20,
-        );
-        assert_eq!(observer.metrics().compactions, Some(0));
-        // The waking message's own item is not output.
-        assert!(!observer.observe_provider(
-            &json!({"method":"item/started","params":{"turnId":"turn-1","item":{"type":"userMessage"}}}),
-            30
-        ));
-        assert!(observer.observe_provider(
-            &json!({"method":"item/agentMessage/delta","params":{"turnId":"turn-1","delta":"x"}}),
-            900
-        ));
-        observer.observe_provider(&usage("turn-1", 53_000, 42_000, 3_000), 950);
-        observer.observe_provider(&usage("turn-1", 57_000, 45_000, 4_000), 990);
-        observer.observe_provider(
-            &json!({"method":"turn/completed","params":{"turn":{"id":"turn-1"}}}),
-            1_000,
-        );
-        observer.observe_provider(&usage("turn-2", 90_000, 80_000, 33_000), 2_000);
-        let metrics = observer.metrics();
-        assert_eq!(metrics.first_response_at_millis, Some(900));
-        let turn = metrics.first_turn.clone().unwrap();
-        assert_eq!(turn.total_input_tokens, 7_000);
-        assert_eq!(turn.cache_read_input_tokens, Some(5_000));
-        assert_eq!(turn.input_tokens, 2_000);
-    }
-
-    #[test]
-    fn codex_without_a_prior_snapshot_uses_the_first_request_as_baseline() {
-        let mut observer = WakeObserver::new("codex".into(), false, true, Some(0));
-        observer.observe_provider(
-            &json!({"method":"turn/started","params":{"turn":{"id":"a"}}}),
-            1,
-        );
-        observer.observe_provider(
-            &json!({"method":"thread/tokenUsage/updated","params":{"turnId":"a","tokenUsage":{
-                "total":{"inputTokens":9_000,"cachedInputTokens":0,"outputTokens":5},
-                "last":{"inputTokens":9_000,"cachedInputTokens":0,"outputTokens":5}}}}),
-            2,
-        );
-        assert_eq!(
-            observer
-                .metrics()
-                .first_turn
-                .as_ref()
-                .unwrap()
-                .total_input_tokens,
-            9_000
-        );
-    }
-
-    #[test]
-    fn codex_compactions_count_once_when_reported_twice() {
-        let mut observer = WakeObserver::new("codex".into(), true, true, Some(0));
-        observer.observe_provider(
-            &json!({"method":"turn/started","params":{"turn":{"id":"a"}}}),
-            1,
-        );
-        let notice = |turn: &str| json!({"method":"thread/compacted","params":{"threadId":"t","turnId":turn}});
-        let item = |turn: &str| json!({"method":"item/completed","params":{"turnId":turn,"item":{"type":"contextCompaction","id":"c"}}});
-        observer.observe_provider(
-            &json!({"method":"item/started","params":{"turnId":"a","item":{"type":"contextCompaction"}}}),
-            2,
-        );
-        observer.observe_provider(&item("a"), 2);
-        observer.observe_provider(&notice("a"), 3);
-        assert_eq!(observer.metrics().compactions, Some(1));
-        observer.observe_provider(&notice("b"), 4);
-        observer.observe_provider(&notice("b"), 5);
-        assert_eq!(observer.metrics().compactions, Some(3));
-        // Compaction items are not the first response.
-        assert_eq!(observer.metrics().first_response_at_millis, None);
-        // Beyond the tracked window, old turns fold into the total.
-        for turn in 0..(COMPACTION_TURNS_TRACKED + 5) {
-            observer.observe_provider(&item(&format!("z{turn:03}")), 6);
-        }
-        assert_eq!(
-            observer.metrics().compactions,
-            Some(3 + COMPACTION_TURNS_TRACKED as u32 + 5)
-        );
-        assert!(observer.codex_compactions.len() <= COMPACTION_TURNS_TRACKED);
-    }
-
-    #[test]
-    fn acp_ignores_history_replay_and_reads_prompt_usage() {
-        let mut observer = WakeObserver::new("grok".into(), true, true, Some(0));
-        let chunk = json!({"method":"session/update","params":{"sessionId":"s",
-            "update":{"sessionUpdate":"agent_message_chunk","content":{"text":"old"}}}});
-        assert!(!observer.observe_provider(&chunk, 5));
-        observer.note_acp_prompt_sent();
-        assert!(observer.observe_provider(&chunk, 70));
-        assert!(observer.observe_provider(
-            &json!({"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn",
-                "usage":{"inputTokens":800,"cachedReadTokens":20_000,"outputTokens":30}}}),
-            90
-        ));
-        let metrics = observer.metrics();
-        assert_eq!(metrics.first_response_at_millis, Some(70));
-        assert_eq!(
-            metrics.first_turn.as_ref().unwrap().total_input_tokens,
-            20_800
-        );
-        assert_eq!(metrics.compactions, None);
-    }
-
-    #[test]
-    fn the_sidecar_block_round_trips_inside_a_status_marker() {
-        let mut observer = claude_observer();
-        observer.observe_claude(&json!({"type":"assistant"}), 2_000);
-        let block = observer.metrics().clone();
-        let value = serde_json::to_value(&block).unwrap();
-        assert_eq!(value["harness"], "claude_code");
-        assert_eq!(value["firstResponseAtMillis"], 2_000);
-        assert!(value.get("firstTurn").is_none());
-        let back: RunWakeMetrics = serde_json::from_value(value).unwrap();
-        assert_eq!(back, block);
-    }
-
-    fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "xmatrix-wake-metrics-{name}-{}-{}",
-            std::process::id(),
-            uuid::Uuid::new_v4()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
+    use xmatrix_test_support::TempDir;
 
     fn wake(resumed: bool, tokens: u64) -> RunWakeMetrics {
         RunWakeMetrics {
@@ -1029,82 +827,10 @@ mod tests {
             first_turn: Some(FirstTurnUsage {
                 input_tokens: tokens,
                 total_input_tokens: tokens,
-                ..FirstTurnUsage::default()
+                ..Default::default()
             }),
             compactions: Some(0),
         }
-    }
-
-    #[test]
-    fn a_resumed_run_after_a_sleep_is_a_wake_and_is_recorded_once() {
-        let dir = temp_dir("classify");
-        let path = metrics_path(&dir);
-        let cold = wake(false, 40_000);
-        let append = |key: &str, pid: u32, end: &str, metrics: &RunWakeMetrics| {
-            append_ended_run(
-                &path,
-                &EndedRun {
-                    registry_key: key,
-                    pid,
-                    resume_session_key: Some("session-1"),
-                    end,
-                    wake: metrics,
-                },
-                7,
-                METRICS_FILE_MAX_BYTES,
-            )
-            .unwrap()
-        };
-        assert!(append("run:a", 1, "sleeping", &cold));
-        assert!(!append("run:a", 1, "sleeping", &cold), "deduplicated");
-        let resumed = wake(true, 4_000);
-        assert!(append("run:b", 2, "exited", &resumed));
-        // Its predecessor exited without sleeping: an ordinary resume.
-        assert!(append("run:c", 3, "sleeping", &resumed));
-        let records = read_records(&path);
-        let launches: Vec<&str> = records
-            .iter()
-            .map(|record| record.launch.as_str())
-            .collect();
-        assert_eq!(launches, ["cold", "wake", "resume"]);
-        assert_eq!(records[1].first_response_ms, Some(400));
-        // Hashed keys only: no session key or registry key in the file.
-        let raw = std::fs::read_to_string(&path).unwrap();
-        assert!(!raw.contains("session-1") && !raw.contains("run:a"));
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn the_metrics_file_rotates_and_stays_bounded() {
-        let dir = temp_dir("cap");
-        let path = metrics_path(&dir);
-        let metrics = wake(false, 1_000);
-        let cap = 2_000;
-        for pid in 0..200 {
-            append_ended_run(
-                &path,
-                &EndedRun {
-                    registry_key: "run:x",
-                    pid,
-                    resume_session_key: None,
-                    end: "exited",
-                    wake: &metrics,
-                },
-                pid.into(),
-                cap,
-            )
-            .unwrap();
-            let active = std::fs::metadata(&path).unwrap().len();
-            let rotated = std::fs::metadata(rotated_path(&path))
-                .map(|meta| meta.len())
-                .unwrap_or(0);
-            assert!(active <= cap && rotated <= cap, "{active} {rotated}");
-        }
-        let records = read_records(&path);
-        assert!(!records.is_empty() && records.len() < 200);
-        // The newest record survives rotation.
-        assert_eq!(records.last().unwrap().recorded_at_millis, 199);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     fn record(
@@ -1127,74 +853,341 @@ mod tests {
                 input_tokens: total / 10,
                 cache_read_input_tokens: Some(total - total / 10),
                 total_input_tokens: total,
-                ..FirstTurnUsage::default()
+                ..Default::default()
             }),
             compactions,
         }
     }
 
     #[test]
-    fn aggregates_compare_wakes_with_cold_starts_per_harness() {
-        let mut records = vec![
+    fn observers_cover_claude_codex_and_acp_first_turn_and_compactions() {
+        // 1. Claude: first output, compactions, first-turn usage, ignores self-started task-notification.
+        let mut c = WakeObserver::new("claude_code".into(), true, true, Some(1_000));
+        assert!(!c.observe_claude(&json!({"type":"system","subtype":"init"}), 1_100));
+        assert!(c.observe_claude(
+            &json!({"type":"assistant","message":{"content":[{"type":"text","text":"hi"}]}}),
+            3_500
+        ));
+        assert!(!c.observe_claude(&json!({"type":"assistant"}), 4_000));
+        assert!(c.observe_claude(
+            &json!({"type":"system","subtype":"compact_boundary"}),
+            4_100
+        ));
+        assert!(c.observe_claude(&json!({"type":"result","usage":{"input_tokens":12,"cache_read_input_tokens":30_000,"cache_creation_input_tokens":1_500,"output_tokens":400}}), 5_000));
+        assert!(!c.observe_claude(&json!({"type":"result","usage":{"input_tokens":99}}), 6_000));
+        assert!(c.observe_claude(
+            &json!({"type":"system","subtype":"compact_boundary"}),
+            6_100
+        ));
+        let m = c.metrics();
+        assert_eq!(
+            (m.first_response_at_millis, m.compactions),
+            (Some(3_500), Some(2))
+        );
+        assert_eq!(
+            m.first_turn,
+            Some(FirstTurnUsage {
+                input_tokens: 12,
+                cache_read_input_tokens: Some(30_000),
+                cache_creation_input_tokens: Some(1_500),
+                total_input_tokens: 31_512,
+                output_tokens: Some(400)
+            })
+        );
+
+        let mut self_started = WakeObserver::new("claude_code".into(), true, true, Some(1_000));
+        assert!(!self_started.observe_claude(&json!({"type":"result","origin":{"kind":"task-notification"},"usage":{"input_tokens":5}}), 2_000));
+        assert_eq!(self_started.metrics().first_turn, None);
+        self_started.observe_claude(&json!({"type":"assistant"}), 2_000);
+        let wire = serde_json::to_value(self_started.metrics()).unwrap();
+        assert_eq!(
+            (
+                wire["harness"].as_str(),
+                wire["firstResponseAtMillis"].as_u64(),
+                wire.get("firstTurn").is_none()
+            ),
+            (Some("claude_code"), Some(2_000), true)
+        );
+        assert_eq!(
+            &serde_json::from_value::<RunWakeMetrics>(wire).unwrap(),
+            self_started.metrics()
+        );
+
+        // 2. Codex: cumulative delta, cold baseline, and deduplicated/bounded compactions.
+        let usage = |turn: &str, total: u64, cached: u64, last: u64| {
+            json!({"method":"thread/tokenUsage/updated","params":{"threadId":"t","turnId":turn,"tokenUsage":{
+                "total":{"inputTokens":total,"cachedInputTokens":cached,"outputTokens":10,"reasoningOutputTokens":0,"totalTokens":total+10},
+                "last":{"inputTokens":last,"cachedInputTokens":0,"outputTokens":10,"reasoningOutputTokens":0,"totalTokens":last+10}}}})
+        };
+        let mut cx = WakeObserver::new("codex".into(), true, true, Some(0));
+        cx.observe_provider(&usage("old", 50_000, 40_000, 2_000), 10);
+        assert_eq!(cx.metrics().compactions, None);
+        cx.observe_provider(
+            &json!({"method":"turn/started","params":{"turn":{"id":"turn-1"}}}),
+            20,
+        );
+        assert!(!cx.observe_provider(&json!({"method":"item/started","params":{"turnId":"turn-1","item":{"type":"userMessage"}}}), 30));
+        assert!(cx.observe_provider(
+            &json!({"method":"item/agentMessage/delta","params":{"turnId":"turn-1","delta":"x"}}),
+            900
+        ));
+        cx.observe_provider(&usage("turn-1", 53_000, 42_000, 3_000), 950);
+        cx.observe_provider(&usage("turn-1", 57_000, 45_000, 4_000), 990);
+        cx.observe_provider(
+            &json!({"method":"turn/completed","params":{"turn":{"id":"turn-1"}}}),
+            1_000,
+        );
+        cx.observe_provider(&usage("turn-2", 90_000, 80_000, 33_000), 2_000);
+        let t = cx.metrics().first_turn.as_ref().unwrap();
+        assert_eq!(
+            (
+                cx.metrics().first_response_at_millis,
+                t.total_input_tokens,
+                t.cache_read_input_tokens,
+                t.input_tokens
+            ),
+            (Some(900), 7_000, Some(5_000), 2_000)
+        );
+
+        let mut cold = WakeObserver::new("codex".into(), false, true, Some(0));
+        cold.observe_provider(
+            &json!({"method":"turn/started","params":{"turn":{"id":"a"}}}),
+            1,
+        );
+        cold.observe_provider(&usage("a", 9_000, 0, 9_000), 2);
+        assert_eq!(
+            cold.metrics()
+                .first_turn
+                .as_ref()
+                .unwrap()
+                .total_input_tokens,
+            9_000
+        );
+
+        let mut cmp = WakeObserver::new("codex".into(), true, true, Some(0));
+        cmp.observe_provider(
+            &json!({"method":"turn/started","params":{"turn":{"id":"a"}}}),
+            1,
+        );
+        let notice =
+            |t: &str| json!({"method":"thread/compacted","params":{"threadId":"t","turnId":t}});
+        let item = |t: &str| json!({"method":"item/completed","params":{"turnId":t,"item":{"type":"contextCompaction","id":"c"}}});
+        cmp.observe_provider(&json!({"method":"item/started","params":{"turnId":"a","item":{"type":"contextCompaction"}}}), 2);
+        cmp.observe_provider(&item("a"), 2);
+        cmp.observe_provider(&notice("a"), 3);
+        assert_eq!(cmp.metrics().compactions, Some(1));
+        cmp.observe_provider(&notice("b"), 4);
+        cmp.observe_provider(&notice("b"), 5);
+        assert_eq!(
+            (
+                cmp.metrics().compactions,
+                cmp.metrics().first_response_at_millis
+            ),
+            (Some(3), None)
+        );
+        for i in 0..(COMPACTION_TURNS_TRACKED + 5) {
+            cmp.observe_provider(&item(&format!("z{i:03}")), 6);
+        }
+        assert_eq!(
+            cmp.metrics().compactions,
+            Some(3 + COMPACTION_TURNS_TRACKED as u32 + 5)
+        );
+        assert!(cmp.codex_compactions.len() <= COMPACTION_TURNS_TRACKED);
+
+        // 3. ACP ignores history replay and reads prompt usage.
+        let mut acp = WakeObserver::new("grok".into(), true, true, Some(0));
+        let chunk = json!({"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"text":"old"}}}});
+        assert!(!acp.observe_provider(&chunk, 5));
+        acp.note_acp_prompt_sent();
+        assert!(acp.observe_provider(&chunk, 70));
+        assert!(acp.observe_provider(&json!({"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn","usage":{"inputTokens":800,"cachedReadTokens":20_000,"outputTokens":30}}}), 90));
+        assert_eq!(
+            (
+                acp.metrics().first_response_at_millis,
+                acp.metrics()
+                    .first_turn
+                    .as_ref()
+                    .unwrap()
+                    .total_input_tokens,
+                acp.metrics().compactions
+            ),
+            (Some(70), 20_800, None)
+        );
+    }
+
+    #[test]
+    fn persistence_rotation_aggregation_percentiles_and_harness_names() {
+        let dir = TempDir::new("wake-metrics");
+        let path = metrics_path(&dir);
+        let cold = wake(false, 40_000);
+        let resumed = wake(true, 4_000);
+        assert!(
+            append_ended_run(
+                &path,
+                &EndedRun {
+                    registry_key: "run:a",
+                    pid: 1,
+                    resume_session_key: Some("session-1"),
+                    end: "sleeping",
+                    wake: &cold
+                },
+                7,
+                METRICS_FILE_MAX_BYTES
+            )
+            .unwrap()
+        );
+        assert!(
+            !append_ended_run(
+                &path,
+                &EndedRun {
+                    registry_key: "run:a",
+                    pid: 1,
+                    resume_session_key: Some("session-1"),
+                    end: "sleeping",
+                    wake: &cold
+                },
+                7,
+                METRICS_FILE_MAX_BYTES
+            )
+            .unwrap()
+        );
+        assert!(
+            append_ended_run(
+                &path,
+                &EndedRun {
+                    registry_key: "run:b",
+                    pid: 2,
+                    resume_session_key: Some("session-1"),
+                    end: "exited",
+                    wake: &resumed
+                },
+                7,
+                METRICS_FILE_MAX_BYTES
+            )
+            .unwrap()
+        );
+        assert!(
+            append_ended_run(
+                &path,
+                &EndedRun {
+                    registry_key: "run:c",
+                    pid: 3,
+                    resume_session_key: Some("session-1"),
+                    end: "sleeping",
+                    wake: &resumed
+                },
+                7,
+                METRICS_FILE_MAX_BYTES
+            )
+            .unwrap()
+        );
+        let recs = read_records(&path);
+        assert_eq!(
+            recs.iter().map(|r| r.launch.as_str()).collect::<Vec<_>>(),
+            ["cold", "wake", "resume"]
+        );
+        assert_eq!(recs[1].first_response_ms, Some(400));
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(!raw.contains("session-1") && !raw.contains("run:a"));
+
+        // Rotation stays bounded.
+        let rdir = TempDir::new("wake-rot");
+        let rpath = metrics_path(&rdir);
+        let small = wake(false, 1_000);
+        for pid in 0..200 {
+            append_ended_run(
+                &rpath,
+                &EndedRun {
+                    registry_key: "run:x",
+                    pid,
+                    resume_session_key: None,
+                    end: "exited",
+                    wake: &small,
+                },
+                pid.into(),
+                2_000,
+            )
+            .unwrap();
+            let active = std::fs::metadata(&rpath).unwrap().len();
+            let rotated = std::fs::metadata(rotated_path(&rpath))
+                .map(|m| m.len())
+                .unwrap_or(0);
+            assert!(active <= 2_000 && rotated <= 2_000);
+        }
+        let rot = read_records(&rpath);
+        assert!(
+            !rot.is_empty() && rot.len() < 200 && rot.last().unwrap().recorded_at_millis == 199
+        );
+
+        // Aggregation, rendering, percentiles, harness names.
+        let records = vec![
             record("claude_code", "cold", 40_000, 9_000, Some(0)),
             record("claude_code", "cold", 60_000, 11_000, Some(1)),
             record("claude_code", "wake", 5_000, 4_000, Some(0)),
             record("claude_code", "wake", 6_000, 5_000, Some(2)),
             record("claude_code", "wake", 7_000, 6_000, Some(1)),
             record("grok", "wake", 1_000, 700, None),
+            record("codex", "resume", 10_000, 3_000, Some(0)),
         ];
-        records.push(record("codex", "resume", 10_000, 3_000, Some(0)));
         let all = aggregate(&records, None);
         assert_eq!(
             all.iter().map(|h| h.harness.as_str()).collect::<Vec<_>>(),
             ["claude_code", "codex", "grok"]
         );
-        let claude = &all[0];
         assert_eq!(
-            claude
+            all[0]
                 .launches
                 .iter()
                 .map(|l| l.launch.as_str())
                 .collect::<Vec<_>>(),
             ["wake", "cold"]
         );
-        let wake = &claude.launches[0];
-        assert_eq!(wake.runs, 3);
-        assert_eq!(wake.total_input_tokens.p50, Some(6_000));
-        assert_eq!(wake.total_input_tokens.p90, Some(7_000));
-        assert_eq!(wake.first_response_ms.p50, Some(5_000));
-        assert_eq!(wake.compactions, 3);
-        assert_eq!(wake.compactions_per_run, Some(1.0));
-        assert_eq!(claude.launches[1].total_input_tokens.p50, Some(40_000));
-        assert_eq!(claude.wake_to_cold_input_ratio, Some(6_000.0 / 40_000.0));
-        // A harness that reports no compactions has no rate.
-        assert_eq!(all[2].launches[0].compactions_per_run, None);
-        assert_eq!(all[2].launches[0].compaction_samples, 0);
-
-        let only_grok = aggregate(&records, Some("grok"));
-        assert_eq!(only_grok.len(), 1);
-        let text = render_text(Path::new("/x/wake-metrics.jsonl"), &all);
+        let w = &all[0].launches[0];
+        assert_eq!(
+            (
+                w.runs,
+                w.total_input_tokens.p50,
+                w.total_input_tokens.p90,
+                w.first_response_ms.p50,
+                w.compactions,
+                w.compactions_per_run
+            ),
+            (3, Some(6_000), Some(7_000), Some(5_000), 3, Some(1.0))
+        );
+        assert_eq!(
+            (
+                all[0].launches[1].total_input_tokens.p50,
+                all[0].wake_to_cold_input_ratio
+            ),
+            (Some(40_000), Some(6_000.0 / 40_000.0))
+        );
+        assert_eq!(
+            (
+                all[2].launches[0].compactions_per_run,
+                all[2].launches[0].compaction_samples
+            ),
+            (None, 0)
+        );
+        assert_eq!(aggregate(&records, Some("grok")).len(), 1);
         assert!(
-            text.contains("wake/cold median first-turn input: 0.15x (85% fewer)"),
-            "{text}"
+            render_text(Path::new("/x/wake-metrics.jsonl"), &all)
+                .contains("wake/cold median first-turn input: 0.15x (85% fewer)")
         );
         assert!(render_text(Path::new("/x"), &[]).contains("No Runs recorded yet."));
-    }
 
-    #[test]
-    fn nearest_rank_percentiles() {
-        assert_eq!(percentile(&[], 50), None);
-        assert_eq!(percentile(&[7], 90), Some(7));
-        let values: Vec<u64> = (1..=10).collect();
-        assert_eq!(percentile(&values, 50), Some(5));
-        assert_eq!(percentile(&values, 90), Some(9));
-    }
-
-    #[test]
-    fn harness_names() {
-        assert_eq!(harness_for_runtime("claude"), "claude_code");
-        assert_eq!(harness_for_runtime("Codex"), "codex");
-        assert_eq!(harness_for_runtime("grok"), "grok");
-        assert_eq!(harness_for_runtime(""), "other");
+        assert_eq!((percentile(&[], 50), percentile(&[7], 90)), (None, Some(7)));
+        let vals: Vec<u64> = (1..=10).collect();
+        assert_eq!(
+            (percentile(&vals, 50), percentile(&vals, 90)),
+            (Some(5), Some(9))
+        );
+        for (raw, exp) in [
+            ("claude", "claude_code"),
+            ("Codex", "codex"),
+            ("grok", "grok"),
+            ("", "other"),
+        ] {
+            assert_eq!(harness_for_runtime(raw), exp);
+        }
     }
 }

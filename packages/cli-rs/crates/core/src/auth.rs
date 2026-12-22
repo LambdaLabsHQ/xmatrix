@@ -679,39 +679,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cli_callback_payload_accepts_camel_case_refresh_token() {
+    fn callback_payload_and_refresh_outage_classification() {
         let payload: CliCallbackPayload =
             serde_json::from_str(r#"{"token":"access","refreshToken":"refresh","state":"state"}"#)
-                .expect("callback payload should parse");
-
+                .unwrap();
         assert_eq!(payload.refresh_token.as_deref(), Some("refresh"));
-    }
 
-    fn hub_refusal(status: u16, retryable: bool, message: &str) -> CliError {
-        CliError::HttpStatus(Box::new(crate::error::HttpStatusError {
-            status,
-            code: None,
-            retryable,
-            message: message.into(),
-        }))
-    }
-
-    #[test]
-    fn an_outage_during_refresh_does_not_read_as_a_failed_session() {
-        let outage = refresh_failure(hub_refusal(503, true, "xMatrix is restarting; try again"));
-        assert!(matches!(outage, CliError::RelayTransient(_)), "{outage:?}");
-        assert!(outage.is_transient());
+        let refusal = |status, retryable, message: &str| {
+            CliError::HttpStatus(Box::new(crate::error::HttpStatusError {
+                status,
+                code: None,
+                retryable,
+                message: message.into(),
+            }))
+        };
+        let outage = refresh_failure(refusal(503, true, "xMatrix is restarting; try again"));
+        assert!(matches!(outage, CliError::RelayTransient(_)) && outage.is_transient());
         assert!(!outage.to_string().contains("Session refresh failed"));
 
-        let refused = refresh_failure(hub_refusal(401, false, "Invalid refresh token"));
+        let refused = refresh_failure(refusal(401, false, "Invalid refresh token"));
         assert!(matches!(refused, CliError::Auth(_)));
         assert_eq!(
             refused.to_string(),
             "Session refresh failed: Invalid refresh token"
         );
-        // A 503 the Hub did not call retryable is still its answer.
         assert!(matches!(
-            refresh_failure(hub_refusal(503, false, "Internal error")),
+            refresh_failure(refusal(503, false, "Internal error")),
             CliError::Auth(_)
         ));
     }
