@@ -17,41 +17,10 @@ import type {
   VoiceHandoffSurfaceRef,
 } from "./codex-voice-client";
 import type { SpaceLiveEvent } from "./space-live-events";
-import type {
-  VoiceActiveSurface,
-  VoiceChannelMessageEntry,
-} from "./space-voice-context";
+import type { VoiceActiveSurface, VoiceChannelMessageEntry } from "./space-voice-context";
 import { stripVoiceDirectives } from "./viewport-bridge";
 
-export type {
-  VoiceFinalReplyAction,
-  VoiceHandoffPayload,
-  VoiceHandoffSurfaceRef,
-};
-
-/**
- * Per-call open Voice Channel & real xMatrix Agent Brain 2 coordinator.
- *
- * Keeps voice completely decoupled from bespoke per-action Space tools and
- * keeps voice handoffs cleanly separated from Channel document prose:
- * - Lazily creates one regular `open` Channel on the first spoken turn or task
- *   delegation (no clutter on accidental mic clicks).
- * - Enforces a strict fail-closed P0#2 audience boundary (`canWriteToOpenChannel`):
- *   if the voice session has loaded any restricted Page or closed Channel context,
- *   no open Channel is created and no title, transcript, or handoff body is
- *   written to an open Channel.
- * - Persists spoken dialogue into one living transcript block via `launch: false`
- *   and versioned transcript checkpoints. Only delegated tasks start work.
- * - Dispatches natural-language tasks as runtime `voiceHandoff` records linked
- *   to the active `voiceBlockId` (`clientMessageId: handoffId`, stable UUID per
- *   delegation item), without inserting `[Voice task]` prose or splitting the
- *   living transcript block. First handoff includes `@agent` (`start`);
- *   follow-ups send intent only (`steer`).
- * - Speaks ONLY the authoritative finalized reply named by the Hub invocation
- *   receipt (`execution.finalReply.messageId`) plus Norn question/confirm cards,
- *   and triggers auto-hangup strictly on a matching structured
- *   `execution.finalReply.voiceAction` (`callId` + `handoffId`).
- */
+export type { VoiceFinalReplyAction, VoiceHandoffPayload, VoiceHandoffSurfaceRef };
 
 export interface VoiceSessionChannelInfo {
   id: string;
@@ -92,7 +61,13 @@ export interface VoiceHandoffRecord {
 }
 
 export interface VoiceHandoffReceipt {
-  readonly executionState?: "accepted" | "running" | "completed" | "failed" | "interrupted" | "unknown";
+  readonly executionState?:
+    | "accepted"
+    | "running"
+    | "completed"
+    | "failed"
+    | "interrupted"
+    | "unknown";
   readonly launchState?: string;
   readonly agentName?: string;
   readonly targetHarness?: string;
@@ -146,12 +121,6 @@ export interface VoiceSessionChannelBridgeConfig {
   getRegistrations?: () => readonly AgentRegistrationSummary[];
   getChannelActiveAgentSummon?: () => string | null;
   getActiveSurface: () => VoiceActiveSurface;
-  /**
-   * P0#2 audience boundary: returns false whenever the voice session holds or
-   * has touched restricted Page or closed Channel context, blocking ALL writes
-   * (channel creation/title, transcripts, and model-generated task bodies) to
-   * an open Voice Channel.
-   */
   canWriteToOpenChannel?: () => boolean;
   createChannel: (input: {
     spaceId: string;
@@ -182,20 +151,11 @@ export interface VoiceSessionChannelBridgeConfig {
     limit: number,
     signal?: AbortSignal,
   ) => Promise<VoiceChannelMessageEntry[]>;
-  /**
-   * Authoritative execution receipt lookup (`execution.state`, `launches`,
-   * `execution.finalReply.messageId`, and structured `voiceAction`) so Voice
-   * reports real handoff progress, speaks strictly the finalized reply, and
-   * hangs up only when `callId` and `handoffId` both match.
-   */
   fetchHandoffReceipt?: (
     channelId: string,
     sourceMessageId: string,
     signal?: AbortSignal,
   ) => Promise<VoiceHandoffReceipt | null>;
-  /**
-   * Legacy single-field final reply lookup fallback used by older tests.
-   */
   fetchFinalReplyMessageId?: (
     channelId: string,
     sourceMessageId: string,
@@ -215,34 +175,27 @@ export interface VoiceSessionChannelBridgeConfig {
 const DEFAULT_POLL_INTERVAL_MS = 5_000;
 const DEFAULT_MAX_BUSY_POLL_MS = 180_000;
 const MAX_TRANSCRIPT_BLOCK_CHARS = 12_000;
+const EXPLICIT_MENTION_RE = /(?:^|[\s([{"'「『（])[@＠][a-zA-Z0-9][a-zA-Z0-9._-]*(?::[1-9]\d*)?/u;
 
-/** Validates structured `execution.finalReply.voiceAction` from Hub receipts. */
 export function parseVoiceFinalReplyAction(raw: unknown): VoiceFinalReplyAction | null {
   return parseVoiceAction(raw) ?? null;
 }
 
-/**
- * Resolves the optional `voiceHandoff.surface` reference per Hub contract:
- * - Global Space views omit `surface`.
- * - Channel Voice anchored to the currently viewed Channel omits `surface`.
- * - Restricted views outside the anchored Channel omit `surface`.
- * - Titles are never included; only `{ kind, id }` is sent so Hub enforces access.
- */
 export function buildVoiceHandoffSurface(input: {
   mode: VoiceSessionMode;
   activeSurface: VoiceActiveSurface;
   anchoredChannel?: VoiceSessionChannelInfo | null;
 }): VoiceHandoffSurfaceRef | undefined {
   const { activeSurface, mode, anchoredChannel } = input;
-  if (activeSurface.kind !== "channel" && activeSurface.kind !== "page") {
-    return undefined;
-  }
+  if (activeSurface.kind !== "channel" && activeSurface.kind !== "page") return undefined;
   const id = activeSurface.id?.trim();
-  if (!id) return undefined;
-  if (mode === "channel" && anchoredChannel && activeSurface.kind === "channel" && id === anchoredChannel.id) {
-    return undefined;
-  }
-  if (activeSurface.isRestricted) {
+  if (!id || activeSurface.isRestricted) return undefined;
+  if (
+    mode === "channel" &&
+    anchoredChannel &&
+    activeSurface.kind === "channel" &&
+    id === anchoredChannel.id
+  ) {
     return undefined;
   }
   return { kind: activeSurface.kind, id };
@@ -251,85 +204,41 @@ export function buildVoiceHandoffSurface(input: {
 function parseSummonLabels(summon: string | null): { agentLabel?: string; machineLabel?: string } {
   if (!summon) return {};
   const trimmed = summon.trim();
-  const agentMatch = /^@([a-zA-Z0-9._-]+(?::[1-9]\d*)?)/u.exec(trimmed);
+  const agent = /^@([a-zA-Z0-9._-]+(?::[1-9]\d*)?)/u.exec(trimmed)?.[1];
   const machineMatch = /\bmachine:(?:"([^"]+)"|([^\s]+))/u.exec(trimmed);
-  const agentLabel = agentMatch?.[1] && agentMatch[1] !== "auto" ? agentMatch[1] : undefined;
   const machineLabel = (machineMatch?.[1] ?? machineMatch?.[2])?.trim() || undefined;
   return {
-    ...(agentLabel ? { agentLabel } : {}),
+    ...(agent && agent !== "auto" ? { agentLabel: agent } : {}),
     ...(machineLabel ? { machineLabel } : {}),
   };
 }
 
-function isEligibleRegistration(reg: AgentRegistrationSummary): boolean {
-  return (
-    reg.state === "enabled" &&
-    reg.routingReady &&
-    reg.live?.machine.online !== false
-  );
-}
-
 function formatRegistrationSummon(reg: AgentRegistrationSummary): string {
   const machine = machineMentionValue(reg.key.machineId, reg.machineName);
-  return formatAutoLaunchMention(
-    {
-      harness: reg.key.harness,
-      ...(machine ? { machine } : {}),
-    },
-    true,
-  );
+  return formatAutoLaunchMention({ harness: reg.key.harness, ...(machine ? { machine } : {}) }, true);
 }
 
-/**
- * Chooses the initial `@agent` launch mention for the Voice Channel's backing
- * xMatrix Agent Run, preferring the signed-in user's own online Codex
- * registration on the voice machine and falling back cleanly to `@auto`.
- */
 export function selectVoiceBackingAgentSummon(input: {
   registrations?: readonly AgentRegistrationSummary[];
   userId?: string | null;
   voiceMachineId?: string | null;
   voiceMachineName?: string | null;
 }): string {
-  const eligible = (input.registrations ?? []).filter(isEligibleRegistration);
-  const owned = input.userId
-    ? eligible.filter((reg) => reg.key.ownerUserId === input.userId)
-    : [];
-
-  if (input.voiceMachineId) {
-    const ownedCodexOnVoiceMachine = owned.find(
-      (reg) =>
-        reg.key.machineId === input.voiceMachineId &&
-        reg.key.harness.toLowerCase() === "codex",
-    );
-    if (ownedCodexOnVoiceMachine) {
-      return formatRegistrationSummon(ownedCodexOnVoiceMachine);
-    }
-    const ownedAnyOnVoiceMachine = owned.find(
-      (reg) => reg.key.machineId === input.voiceMachineId,
-    );
-    if (ownedAnyOnVoiceMachine) {
-      return formatRegistrationSummon(ownedAnyOnVoiceMachine);
-    }
-  }
-
-  const ownedCodex = owned.find(
-    (reg) => reg.key.harness.toLowerCase() === "codex",
+  const eligible = (input.registrations ?? []).filter(
+    (r) => r.state === "enabled" && r.routingReady && r.live?.machine.online !== false,
   );
-  if (ownedCodex) return formatRegistrationSummon(ownedCodex);
-
-  if (owned[0]) return formatRegistrationSummon(owned[0]);
-
-  return "@auto";
+  const owned = input.userId ? eligible.filter((r) => r.key.ownerUserId === input.userId) : [];
+  const isCodex = (r: AgentRegistrationSummary) => r.key.harness.toLowerCase() === "codex";
+  const onMachine = (r: AgentRegistrationSummary) =>
+    Boolean(input.voiceMachineId && r.key.machineId === input.voiceMachineId);
+  const best =
+    owned.find((r) => onMachine(r) && isCodex(r)) ??
+    owned.find(onMachine) ??
+    owned.find(isCodex) ??
+    owned[0];
+  return best ? formatRegistrationSummon(best) : "@auto";
 }
 
-const EXPLICIT_MENTION_RE = /(?:^|[\s([{"'「『（])[@＠][a-zA-Z0-9][a-zA-Z0-9._-]*(?::[1-9]\d*)?/u;
-
-/**
- * Derives an exact `@agentName:ordinal` summon from the most recent non-activity
- * Agent message in a Channel so Channel Voice naturally continues with that
- * Channel's active collaborator instead of spawning an unrelated Agent.
- */
 export function selectChannelActiveAgentSummon(
   messages: readonly VoiceChannelMessageEntry[],
 ): string | null {
@@ -338,21 +247,12 @@ export function selectChannelActiveAgentSummon(
     if (!msg || msg.isActivity || msg.kind !== "agent") continue;
     const rawName = (msg.agentName || msg.author || "").trim();
     if (!rawName || /\s/u.test(rawName)) continue;
-    const instanceId = msg.instanceId?.trim() ?? "";
-    const ordinalMatch = /:([1-9]\d*)$/u.exec(instanceId);
-    if (ordinalMatch) {
-      return `@${rawName}:${ordinalMatch[1]}`;
-    }
-    return `@${rawName}`;
+    const ordinal = /:([1-9]\d*)$/u.exec(msg.instanceId?.trim() ?? "")?.[1];
+    return ordinal ? `@${rawName}:${ordinal}` : `@${rawName}`;
   }
   return null;
 }
 
-/**
- * Resolves the summon mention for a delegated voice task in Channel Voice mode:
- * explicit user `@mentions` pass through untouched; otherwise prefer the
- * Channel's active Agent before falling back to the Space backing Agent selector.
- */
 export function selectChannelVoiceAgentSummon(input: {
   task: string;
   channelActiveAgentSummon?: string | null;
@@ -362,17 +262,9 @@ export function selectChannelVoiceAgentSummon(input: {
   voiceMachineName?: string | null;
 }): string | null {
   if (EXPLICIT_MENTION_RE.test(input.task)) return null;
-  const active = input.channelActiveAgentSummon?.trim();
-  if (active) return active;
-  return selectVoiceBackingAgentSummon({
-    registrations: input.registrations,
-    userId: input.userId,
-    voiceMachineId: input.voiceMachineId,
-    voiceMachineName: input.voiceMachineName,
-  });
+  return input.channelActiveAgentSummon?.trim() || selectVoiceBackingAgentSummon(input);
 }
 
-/** Formats spoken conversation turns into one clean living Markdown transcript block. */
 export function formatVoiceTranscriptBlock(
   turns: readonly VoiceTranscriptTurn[],
   maxChars = MAX_TRANSCRIPT_BLOCK_CHARS,
@@ -381,14 +273,11 @@ export function formatVoiceTranscriptBlock(
   const lines: string[] = [];
   for (const turn of turns) {
     const cleaned = turn.text.replace(/\s+/gu, " ").trim();
-    if (!cleaned) continue;
-    const speaker = turn.role === "user" ? "You" : "Voice";
-    lines.push(`- **${speaker}**: ${cleaned}`);
+    if (cleaned) lines.push(`- **${turn.role === "user" ? "You" : "Voice"}**: ${cleaned}`);
   }
   if (lines.length === 0) return header;
-
-  let body = `${header}\n\n${lines.join("\n")}`;
-  if (body.length <= maxChars) return body;
+  const full = `${header}\n\n${lines.join("\n")}`;
+  if (full.length <= maxChars) return full;
 
   const kept: string[] = [];
   let total = header.length + 34;
@@ -398,48 +287,29 @@ export function formatVoiceTranscriptBlock(
     kept.unshift(line);
     total += line.length + 1;
   }
-  body = `${header}\n\n- _… earlier turns omitted_\n${kept.join("\n")}`;
-  return body;
+  return `${header}\n\n- _… earlier turns omitted_\n${kept.join("\n")}`;
 }
 
-/**
- * Formats a delegated voice handoff body:
- * - First handoff includes only the launch summon line plus the user's intent.
- * - Subsequent handoffs (steers/follow-ups) send only the user's intent.
- * Fixed voice delivery and hangup instructions are injected by Hub runtime,
- * never embedded into Channel prose.
- */
 export function formatVoiceChannelTaskBody(input: {
   summon: string | null;
   task: string;
 }): string {
   const intent = input.task.trim();
   const summon = input.summon?.trim();
-  if (!summon) return intent;
-  return `${summon}\n\n${intent}`;
+  return summon ? `${summon}\n\n${intent}` : intent;
 }
 
-/** Strips noisy markdown/code syntax and control directives so voice playback sounds natural. */
 export function formatAgentReplyForSpeech(rawBody: string, maxChars = 1_100): string {
+  // Strip directives BEFORE markdown underscores so `[[end_call]]` cannot degrade to `[[endcall]]`.
   const withoutFences = rawBody.replace(/```[\s\S]*?```/gu, " [code omitted] ");
-  // Strip any residual voice directives BEFORE removing markdown underscores so
-  // tokens such as `[[end_call]]` cannot degrade into `[[endcall]]`.
-  const withoutDirectives = stripVoiceDirectives(withoutFences);
-  const unwrappedLinks = unwrapMarkdownLinks(withoutDirectives);
-  const strippedMarkdown = unwrappedLinks
+  const stripped = unwrapMarkdownLinks(stripVoiceDirectives(withoutFences))
     .replace(/^#{1,6}\s+/gmu, "")
     .replace(/[*_`~>]+/gu, "")
     .replace(/\r?\n+/gu, " ")
     .replace(/\s{2,}/gu, " ")
     .trim();
-  if (!strippedMarkdown) return "";
-  if (strippedMarkdown.length <= maxChars) return strippedMarkdown;
-  return `${strippedMarkdown.slice(0, maxChars - 1).trimEnd()}…`;
-}
-
-function summarizeProgressLine(body: string): string {
-  const clean = formatAgentReplyForSpeech(body, 96);
-  return clean ? `Thinking: ${clean}` : "Thinking: Voice Agent working…";
+  if (!stripped) return "";
+  return stripped.length <= maxChars ? stripped : `${stripped.slice(0, maxChars - 1).trimEnd()}…`;
 }
 
 export class VoiceSessionChannelBridge {
@@ -454,7 +324,7 @@ export class VoiceSessionChannelBridge {
 
   private channel: VoiceSessionChannelInfo | null = null;
   private ensureChannelPromise: Promise<VoiceSessionChannelInfo | null> | null = null;
-  private readonly createRequestKey: string;
+  private readonly createRequestKey = crypto.randomUUID();
   private transcriptMessageId: string | null = null;
   private transcriptSequence?: number;
   private transcriptEntityVersion: number | null = null;
@@ -500,7 +370,6 @@ export class VoiceSessionChannelBridge {
     this.voiceMachineName = config.voiceMachineName ?? null;
     this.pollIntervalMs = config.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
     this.maxBusyPollMs = config.maxBusyPollMs ?? DEFAULT_MAX_BUSY_POLL_MS;
-    this.createRequestKey = crypto.randomUUID();
     if (this.mode === "channel" && config.anchoredChannel) {
       this.channel = {
         id: config.anchoredChannel.id,
@@ -529,35 +398,42 @@ export class VoiceSessionChannelBridge {
   }
 
   getHandoffs(): readonly VoiceHandoffRecord[] {
-    return this.handoffs.map((record) => ({ ...record }));
+    return this.handoffs.map((r) => ({ ...r }));
+  }
+
+  setAnchorMessageId(messageId: string | null): void {
+    this.explicitAnchorMessageId = messageId?.trim() || null;
+  }
+
+  setVoiceMachine(machine: { machineId: string; machineName: string }): void {
+    this.voiceMachineId = machine.machineId;
+    this.voiceMachineName = machine.machineName;
+  }
+
+  flush(): Promise<void> {
+    return this.writeChain;
   }
 
   private emitHandoffs(): void {
-    this.config.onHandoffsChange?.(this.handoffs.map((record) => ({ ...record })));
+    this.config.onHandoffsChange?.(this.handoffs.map((r) => ({ ...r })));
   }
 
   private upsertHandoffRecord(record: VoiceHandoffRecord): void {
     const idx = this.handoffs.findIndex((item) => item.handoffId === record.handoffId);
-    if (idx >= 0) {
-      this.handoffs[idx] = record;
-    } else {
-      this.handoffs.push(record);
-    }
+    if (idx >= 0) this.handoffs[idx] = record;
+    else this.handoffs.push(record);
     this.emitHandoffs();
   }
 
   private updateHandoffRecord(
     handoffId: string,
-    patch: Partial<Omit<VoiceHandoffRecord, "handoffId" | "callId" | "voiceBlockId" | "intent" | "createdAt">>,
+    patch: Partial<
+      Omit<VoiceHandoffRecord, "handoffId" | "callId" | "voiceBlockId" | "intent" | "createdAt">
+    >,
   ): void {
     const idx = this.handoffs.findIndex((item) => item.handoffId === handoffId);
     if (idx < 0) return;
-    const prev = this.handoffs[idx]!;
-    this.handoffs[idx] = {
-      ...prev,
-      ...patch,
-      updatedAt: this.now(),
-    };
+    this.handoffs[idx] = { ...this.handoffs[idx]!, ...patch, updatedAt: this.now() };
     this.emitHandoffs();
   }
 
@@ -566,19 +442,15 @@ export class VoiceSessionChannelBridge {
     const now = this.now();
     for (let i = 0; i < this.handoffs.length; i += 1) {
       const item = this.handoffs[i]!;
-      if (item.handoffId === exceptHandoffId) continue;
-      if (item.status === "dispatched" || item.status === "running" || item.status === "needs_input") {
+      if (
+        item.handoffId !== exceptHandoffId &&
+        (item.status === "dispatched" || item.status === "running" || item.status === "needs_input")
+      ) {
         this.handoffs[i] = { ...item, status: "superseded", updatedAt: now };
         changed = true;
       }
     }
-    if (changed) {
-      this.emitHandoffs();
-    }
-  }
-
-  setAnchorMessageId(messageId: string | null): void {
-    this.explicitAnchorMessageId = messageId?.trim() || null;
+    if (changed) this.emitHandoffs();
   }
 
   private setActiveVoiceBlockId(nextId: string | null): void {
@@ -587,27 +459,21 @@ export class VoiceSessionChannelBridge {
     this.config.onActiveVoiceBlockChange?.(nextId);
   }
 
-  private isTargetChannelWriteAllowed(): boolean {
-    if (this.mode === "channel" && this.channel?.isRestricted) {
-      return true;
-    }
-    return this.isOpenChannelWriteAllowed();
+  private isOpenChannelWriteAllowed(): boolean {
+    return this.config.canWriteToOpenChannel ? this.config.canWriteToOpenChannel() : true;
   }
 
-  private buildVoiceBlockMetadata(
-    segmentIndex: number,
-    startedAtMs: number,
-    underMessageId?: string,
-  ): Record<string, unknown> {
-    const meta: VoiceBlockMetadata = {
-      callId: this.callId,
-      mode: this.mode,
-      segmentIndex,
-      startedAt: new Date(startedAtMs).toISOString(),
-      ...(underMessageId ? { anchorMessageId: underMessageId } : {}),
-      ...(this.config.memberName?.trim() ? { participantName: this.config.memberName.trim() } : {}),
-    };
-    return { [VOICE_BLOCK_METADATA_KEY]: meta };
+  private isTargetChannelWriteAllowed(): boolean {
+    return (
+      (this.mode === "channel" && Boolean(this.channel?.isRestricted)) ||
+      this.isOpenChannelWriteAllowed()
+    );
+  }
+
+  private isBlockedByRestricted(surface: VoiceActiveSurface): boolean {
+    return this.mode === "channel"
+      ? !this.isTargetChannelWriteAllowed()
+      : !this.isOpenChannelWriteAllowed() || Boolean(surface.isRestricted);
   }
 
   private buildSealFold(
@@ -617,15 +483,13 @@ export class VoiceSessionChannelBridge {
     messageId?: string | null,
   ): BlockFold {
     const durationMs = startedAtMs > 0 ? Math.max(0, this.now() - startedAtMs) : 0;
-    const hasUserTurn = turns.some((turn) => turn.role === "user" && turn.text.trim().length > 0);
+    const hasUserTurn = turns.some((t) => t.role === "user" && t.text.trim().length > 0);
     let summaryTurns: readonly VoiceTranscriptTurn[] = turns;
     if (!hasUserTurn && messageId) {
-      const blockHandoff = [...this.handoffs]
+      const handoff = [...this.handoffs]
         .reverse()
         .find((item) => item.voiceBlockId === messageId && item.intent.trim().length > 0);
-      if (blockHandoff) {
-        summaryTurns = [{ role: "user", text: blockHandoff.intent }, ...turns];
-      }
+      if (handoff) summaryTurns = [{ role: "user", text: handoff.intent }, ...turns];
     }
     return {
       defaultCollapsed: true,
@@ -644,15 +508,6 @@ export class VoiceSessionChannelBridge {
     this.config.onChannelReady?.({ ...this.channel });
   }
 
-  setVoiceMachine(machine: { machineId: string; machineName: string }): void {
-    this.voiceMachineId = machine.machineId;
-    this.voiceMachineName = machine.machineName;
-  }
-
-  private isOpenChannelWriteAllowed(): boolean {
-    return this.config.canWriteToOpenChannel ? this.config.canWriteToOpenChannel() : true;
-  }
-
   private enqueueWrite<T>(op: () => Promise<T>): Promise<T> {
     const next = this.writeChain.then(op, op);
     this.writeChain = next.then(
@@ -665,114 +520,112 @@ export class VoiceSessionChannelBridge {
   private async ensureChannelLocked(seedText: string): Promise<VoiceSessionChannelInfo | null> {
     if (this.disposed || !this.isTargetChannelWriteAllowed()) return null;
     if (this.channel) return this.channel;
-    if (!this.ensureChannelPromise) {
-      const seed = seedText.replace(/\s+/gu, " ").trim().slice(0, 140) || "Voice session";
-      this.ensureChannelPromise = this.config
-        .createChannel({
-          spaceId: this.config.spaceId,
-          memberName: this.config.memberName,
-          body: seed,
-          requestKey: this.createRequestKey,
-        })
-        .then((created) => {
-          if (this.disposed) return null;
-          this.channel = { id: created.id, name: created.name || "Voice" };
-          this.config.onChannelReady?.({ ...this.channel });
-          return this.channel;
-        })
-        .catch(() => {
-          this.ensureChannelPromise = null;
-          return null;
-        });
-    }
+    this.ensureChannelPromise ??= this.config
+      .createChannel({
+        spaceId: this.config.spaceId,
+        memberName: this.config.memberName,
+        body: seedText.replace(/\s+/gu, " ").trim().slice(0, 140) || "Voice session",
+        requestKey: this.createRequestKey,
+      })
+      .then((created) => {
+        if (this.disposed) return null;
+        this.channel = { id: created.id, name: created.name || "Voice" };
+        this.config.onChannelReady?.({ ...this.channel });
+        return this.channel;
+      })
+      .catch(() => {
+        this.ensureChannelPromise = null;
+        return null;
+      });
     return this.ensureChannelPromise;
   }
 
-  private isTranscriptPatchConflict(error: unknown): boolean {
-    if (!error || typeof error !== "object") return false;
-    const candidate = error as { status?: unknown; code?: unknown };
-    return (
-      candidate.status === 409
-      || candidate.code === "message_version_conflict"
-      || candidate.code === "message_edit_conflict"
-    );
-  }
-
-  private async sealCurrentTranscriptBlockLocked(channelId: string): Promise<void> {
-    const messageId = this.transcriptMessageId;
-    const body = this.lastPostedTranscriptBody;
-    if (!messageId || !body) {
-      this.setActiveVoiceBlockId(null);
-      this.transcriptEntityVersion = null;
-      this.lastPostedTranscriptBody = null;
-      this.transcriptAnchorMessageId = null;
-      return;
-    }
-    const sealedTurns = this.transcriptTurns.slice(
-      this.transcriptSegmentStartIndex,
-      this.persistedTranscriptTurnCount,
-    );
-    const fold = this.buildSealFold(
-      sealedTurns,
-      Math.max(1, this.transcriptSegmentIndex),
-      this.transcriptSegmentStartedAt,
-      messageId,
-    );
+  private async patchSealFold(input: {
+    channelId: string;
+    messageId: string;
+    body: string;
+    entityVersion: number | null;
+    turns: readonly VoiceTranscriptTurn[];
+    segmentIndex: number;
+    startedAtMs: number;
+  }): Promise<void> {
     try {
       await this.config.patchMessage({
-        channelId,
-        messageId,
-        body,
-        baseBody: body,
-        ...(this.transcriptEntityVersion !== null ? { expectedEntityVersion: this.transcriptEntityVersion } : {}),
-        fold,
+        channelId: input.channelId,
+        messageId: input.messageId,
+        body: input.body,
+        baseBody: input.body,
+        ...(input.entityVersion !== null ? { expectedEntityVersion: input.entityVersion } : {}),
+        fold: this.buildSealFold(input.turns, input.segmentIndex, input.startedAtMs, input.messageId),
       });
     } catch {
-      // Best-effort fold on seal (e.g. if a human edited the block concurrently, leave it intact).
+      // Best-effort fold on seal.
     }
+  }
+
+  private clearActiveTranscriptState(): void {
     this.setActiveVoiceBlockId(null);
     this.transcriptEntityVersion = null;
     this.lastPostedTranscriptBody = null;
     this.transcriptAnchorMessageId = null;
   }
 
+  private async sealCurrentTranscriptBlockLocked(channelId: string): Promise<void> {
+    if (this.transcriptMessageId && this.lastPostedTranscriptBody) {
+      await this.patchSealFold({
+        channelId,
+        messageId: this.transcriptMessageId,
+        body: this.lastPostedTranscriptBody,
+        entityVersion: this.transcriptEntityVersion,
+        turns: this.transcriptTurns.slice(
+          this.transcriptSegmentStartIndex,
+          this.persistedTranscriptTurnCount,
+        ),
+        segmentIndex: Math.max(1, this.transcriptSegmentIndex),
+        startedAtMs: this.transcriptSegmentStartedAt,
+      });
+    }
+    this.clearActiveTranscriptState();
+  }
+
   private async postFreshTranscriptBlock(
     channelId: string,
-    body: string,
-    persistedTurnCount: number,
-    options: {
-      segmentIndex: number;
-      startedAtMs: number;
-      underMessageId?: string;
-    },
+    turnCount: number,
+    options: { segmentIndex: number; startedAtMs: number; underMessageId?: string },
   ): Promise<void> {
+    const body = formatVoiceTranscriptBlock(
+      this.transcriptTurns.slice(this.transcriptSegmentStartIndex, turnCount),
+    );
+    const meta: VoiceBlockMetadata = {
+      callId: this.callId,
+      mode: this.mode,
+      segmentIndex: options.segmentIndex,
+      startedAt: new Date(options.startedAtMs).toISOString(),
+      ...(options.underMessageId ? { anchorMessageId: options.underMessageId } : {}),
+      ...(this.config.memberName?.trim() ? { participantName: this.config.memberName.trim() } : {}),
+    };
     const posted = await this.config.postMessage({
       channelId,
       body,
       launch: false,
       ...(options.underMessageId ? { underMessageId: options.underMessageId } : {}),
-      metadata: this.buildVoiceBlockMetadata(
-        options.segmentIndex,
-        options.startedAtMs,
-        options.underMessageId,
-      ),
+      metadata: { [VOICE_BLOCK_METADATA_KEY]: meta },
     });
-    if (posted.messageId) {
-      this.transcriptSegmentIndex = options.segmentIndex;
-      this.transcriptSegmentStartedAt = options.startedAtMs;
-      this.transcriptLastTurnAt = options.startedAtMs;
-      this.transcriptAnchorMessageId = options.underMessageId ?? null;
-      this.externalWriteSinceActiveBlock = false;
-      this.transcriptSequence = posted.sequence;
-      this.setActiveVoiceBlockId(posted.messageId);
-      this.transcriptEntityVersion =
-        typeof posted.entityVersion === "number" && posted.entityVersion >= 1
-          ? posted.entityVersion
-          : 1;
-      this.lastPostedTranscriptBody = body;
-      this.persistedTranscriptTurnCount = persistedTurnCount;
-      this.ownMessageIds.add(posted.messageId);
-    }
+    if (!posted.messageId) return;
+    this.transcriptSegmentIndex = options.segmentIndex;
+    this.transcriptSegmentStartedAt = options.startedAtMs;
+    this.transcriptLastTurnAt = options.startedAtMs;
+    this.transcriptAnchorMessageId = options.underMessageId ?? null;
+    this.externalWriteSinceActiveBlock = false;
+    this.transcriptSequence = posted.sequence;
+    this.setActiveVoiceBlockId(posted.messageId);
+    this.transcriptEntityVersion =
+      typeof posted.entityVersion === "number" && posted.entityVersion >= 1
+        ? posted.entityVersion
+        : 1;
+    this.lastPostedTranscriptBody = body;
+    this.persistedTranscriptTurnCount = turnCount;
+    this.ownMessageIds.add(posted.messageId);
   }
 
   private async flushTranscriptLocked(seedText: string): Promise<VoiceSessionChannelInfo | null> {
@@ -781,46 +634,34 @@ export class VoiceSessionChannelBridge {
     if (!channel || this.disposed) return null;
     const nowMs = this.now();
     const turnCount = this.transcriptTurns.length;
-    const activeBlock = this.transcriptMessageId
-      ? {
-          messageId: this.transcriptMessageId,
-          segmentIndex: Math.max(1, this.transcriptSegmentIndex),
-          lastTurnAt: this.transcriptLastTurnAt || this.transcriptSegmentStartedAt || nowMs,
-          anchorMessageId: this.transcriptAnchorMessageId,
-        }
-      : null;
-
     const decision = decideVoiceBlockPlacement({
-      activeBlock,
+      activeBlock: this.transcriptMessageId
+        ? {
+            messageId: this.transcriptMessageId,
+            segmentIndex: Math.max(1, this.transcriptSegmentIndex),
+            lastTurnAt: this.transcriptLastTurnAt || this.transcriptSegmentStartedAt || nowMs,
+            anchorMessageId: this.transcriptAnchorMessageId,
+          }
+        : null,
       externalWriteSinceActiveBlock: this.externalWriteSinceActiveBlock,
       explicitAnchorMessageId: this.explicitAnchorMessageId,
       nowMs,
-      ...(this.config.silenceSplitMs !== undefined ? { silenceSplitMs: this.config.silenceSplitMs } : {}),
+      ...(this.config.silenceSplitMs !== undefined
+        ? { silenceSplitMs: this.config.silenceSplitMs }
+        : {}),
     });
 
-    if (decision.action === "seal_and_create") {
-      await this.sealCurrentTranscriptBlockLocked(channel.id);
-      this.transcriptSegmentStartIndex = Math.min(
-        this.persistedTranscriptTurnCount,
-        Math.max(0, turnCount - 1),
-      );
-      const nextBody = formatVoiceTranscriptBlock(
-        this.transcriptTurns.slice(this.transcriptSegmentStartIndex, turnCount),
-      );
-      await this.postFreshTranscriptBlock(channel.id, nextBody, turnCount, {
-        segmentIndex: decision.nextSegmentIndex,
-        startedAtMs: nowMs,
-        ...(decision.underMessageId ? { underMessageId: decision.underMessageId } : {}),
-      });
-      return channel;
-    }
-
-    if (decision.action === "create_new") {
-      const nextBody = formatVoiceTranscriptBlock(
-        this.transcriptTurns.slice(this.transcriptSegmentStartIndex, turnCount),
-      );
-      await this.postFreshTranscriptBlock(channel.id, nextBody, turnCount, {
-        segmentIndex: decision.segmentIndex,
+    if (decision.action === "seal_and_create" || decision.action === "create_new") {
+      if (decision.action === "seal_and_create") {
+        await this.sealCurrentTranscriptBlockLocked(channel.id);
+        this.transcriptSegmentStartIndex = Math.min(
+          this.persistedTranscriptTurnCount,
+          Math.max(0, turnCount - 1),
+        );
+      }
+      await this.postFreshTranscriptBlock(channel.id, turnCount, {
+        segmentIndex:
+          decision.action === "seal_and_create" ? decision.nextSegmentIndex : decision.segmentIndex,
         startedAtMs: nowMs,
         ...(decision.underMessageId ? { underMessageId: decision.underMessageId } : {}),
       });
@@ -835,8 +676,12 @@ export class VoiceSessionChannelBridge {
         channelId: channel.id,
         messageId: decision.messageId,
         body,
-        ...(this.lastPostedTranscriptBody !== null ? { baseBody: this.lastPostedTranscriptBody } : {}),
-        ...(this.transcriptEntityVersion !== null ? { expectedEntityVersion: this.transcriptEntityVersion } : {}),
+        ...(this.lastPostedTranscriptBody !== null
+          ? { baseBody: this.lastPostedTranscriptBody }
+          : {}),
+        ...(this.transcriptEntityVersion !== null
+          ? { expectedEntityVersion: this.transcriptEntityVersion }
+          : {}),
       });
       this.lastPostedTranscriptBody = body;
       this.persistedTranscriptTurnCount = turnCount;
@@ -848,21 +693,20 @@ export class VoiceSessionChannelBridge {
             ? this.transcriptEntityVersion + 1
             : null;
     } catch (error) {
-      if (!this.isTranscriptPatchConflict(error)) throw error;
-      // Phase 3 Voice Seal: a human edited the living transcript block. Seal it untouched
-      // and open a fresh continuation block carrying EVERY turn not yet persisted to the server
-      // (including earlier turns whose PATCH failed transiently before this 409).
-      this.setActiveVoiceBlockId(null);
-      this.transcriptEntityVersion = null;
-      this.lastPostedTranscriptBody = null;
+      const candidate =
+        error && typeof error === "object" ? (error as { status?: unknown; code?: unknown }) : null;
+      const isConflict =
+        candidate !== null &&
+        (candidate.status === 409 ||
+          candidate.code === "message_version_conflict" ||
+          candidate.code === "message_edit_conflict");
+      if (!isConflict) throw error;
+      this.clearActiveTranscriptState();
       this.transcriptSegmentStartIndex = Math.min(
         this.persistedTranscriptTurnCount,
         Math.max(0, turnCount - 1),
       );
-      const continuationBody = formatVoiceTranscriptBlock(
-        this.transcriptTurns.slice(this.transcriptSegmentStartIndex, turnCount),
-      );
-      await this.postFreshTranscriptBlock(channel.id, continuationBody, turnCount, {
+      await this.postFreshTranscriptBlock(channel.id, turnCount, {
         segmentIndex: Math.max(1, this.transcriptSegmentIndex) + 1,
         startedAtMs: nowMs,
         ...(this.explicitAnchorMessageId ? { underMessageId: this.explicitAnchorMessageId } : {}),
@@ -871,102 +715,88 @@ export class VoiceSessionChannelBridge {
     return channel;
   }
 
-  /**
-   * Seals and folds the currently active living transcript block when a call ends
-   * so the Channel document settles cleanly into a 1-line collapsible Voice Block.
-   */
   sealActiveTranscriptBlock(): Promise<void> {
-    const channelId = this.channel?.id;
-    const messageId = this.transcriptMessageId;
-    const body = this.lastPostedTranscriptBody;
-    const entityVersion = this.transcriptEntityVersion;
-    const segmentIndex = Math.max(1, this.transcriptSegmentIndex);
-    const startedAtMs = this.transcriptSegmentStartedAt;
-    const sealedTurns = this.transcriptTurns.slice(
-      this.transcriptSegmentStartIndex,
-      this.persistedTranscriptTurnCount,
-    );
+    const snap = {
+      channelId: this.channel?.id,
+      messageId: this.transcriptMessageId,
+      body: this.lastPostedTranscriptBody,
+      entityVersion: this.transcriptEntityVersion,
+      segmentIndex: Math.max(1, this.transcriptSegmentIndex),
+      startedAtMs: this.transcriptSegmentStartedAt,
+      turns: this.transcriptTurns.slice(
+        this.transcriptSegmentStartIndex,
+        this.persistedTranscriptTurnCount,
+      ),
+    };
     return this.enqueueWrite(async () => {
       if (this.channel && this.transcriptMessageId) {
         await this.sealCurrentTranscriptBlockLocked(this.channel.id);
         return;
       }
-      if (!channelId || !messageId || !body) return;
-      const fold = this.buildSealFold(sealedTurns, segmentIndex, startedAtMs, messageId);
-      try {
-        await this.config.patchMessage({
-          channelId,
-          messageId,
-          body,
-          baseBody: body,
-          ...(entityVersion !== null ? { expectedEntityVersion: entityVersion } : {}),
-          fold,
+      if (snap.channelId && snap.messageId && snap.body) {
+        await this.patchSealFold({
+          channelId: snap.channelId,
+          messageId: snap.messageId,
+          body: snap.body,
+          entityVersion: snap.entityVersion,
+          turns: snap.turns,
+          segmentIndex: snap.segmentIndex,
+          startedAtMs: snap.startedAtMs,
         });
-      } catch {
-        // Best-effort fold on teardown.
       }
     });
   }
 
-  /**
-   * Lazily records a spoken user or assistant turn into the Voice Channel's
-   * living transcript block. Uses `launch: false` for the initial block and
-   * silent `PATCH`es afterward so pure chitchat never wakes the backing Agent.
-   * Refuses fail-closed whenever restricted/closed context is active for an open target (P0#2).
-   */
   recordTranscript(role: "user" | "assistant", rawText: string): Promise<void> {
     const text = rawText.replace(/\s+/gu, " ").trim();
-    if (!text || this.disposed || !this.isTargetChannelWriteAllowed()) {
-      return Promise.resolve();
-    }
+    if (!text || this.disposed || !this.isTargetChannelWriteAllowed()) return Promise.resolve();
     return this.enqueueWrite(async () => {
       if (this.disposed || !this.isTargetChannelWriteAllowed()) return;
-      if (role === "user") {
-        this.hasUserSpoken = true;
-      }
+      if (role === "user") this.hasUserSpoken = true;
       this.transcriptTurns.push({ role, text });
-      // Buffer an opening assistant greeting until the human speaks or delegates a
-      // task so accidental clicks do not create empty open Voice Channels or empty
-      // transcript blocks in an anchored Channel.
+      // Buffer opening greeting until human speaks or delegates so accidental clicks leave zero clutter.
       if (
-        role === "assistant"
-        && !this.hasUserSpoken
-        && !this.transcriptMessageId
-        && (this.mode === "channel" || (!this.channel && !this.ensureChannelPromise))
+        role === "assistant" &&
+        !this.hasUserSpoken &&
+        !this.transcriptMessageId &&
+        (this.mode === "channel" || (!this.channel && !this.ensureChannelPromise))
       ) {
         return;
       }
       try {
         await this.flushTranscriptLocked(text);
       } catch {
-        // Best-effort transcript logging; never break the active voice call.
+        // Best-effort transcript logging.
       }
     });
   }
 
-  /**
-   * Delegates a natural-language task directly to the real xMatrix Agent Run
-   * via a runtime `voiceHandoff` record linked to the active Voice Block
-   * (`clientMessageId: handoffId`), without writing `[Voice task]` prose into
-   * the Channel document or splitting the living transcript block.
-   * Refuses fail-closed when restricted Page or closed Channel context is in
-   * scope for an open target (P0#2).
-   */
+  private resolveHandoffId(itemId?: string, retryHandoffId?: string): string {
+    if (retryHandoffId) return retryHandoffId;
+    if (!itemId) return crypto.randomUUID();
+    const existing = this.itemIdToHandoffId.get(itemId);
+    if (existing) return existing;
+    const fresh = crypto.randomUUID();
+    this.itemIdToHandoffId.set(itemId, fresh);
+    return fresh;
+  }
+
   delegateTask(
     rawTask: string,
     activeSurface?: VoiceActiveSurface,
     options?: VoiceDelegateTaskOptions,
-  ): Promise<{ dispatched: boolean; handoffId?: string; channel: VoiceSessionChannelInfo | null; summary: string }> {
+  ): Promise<{
+    dispatched: boolean;
+    handoffId?: string;
+    channel: VoiceSessionChannelInfo | null;
+    summary: string;
+  }> {
     const task = rawTask.trim();
     if (!task || this.disposed) {
       return Promise.resolve({ dispatched: false, channel: this.getChannel(), summary: "" });
     }
     const surface = activeSurface ?? this.config.getActiveSurface();
-    const blockedByRestrictedContext =
-      this.mode === "channel"
-        ? !this.isTargetChannelWriteAllowed()
-        : !this.isOpenChannelWriteAllowed() || surface.isRestricted;
-    if (blockedByRestrictedContext) {
+    if (this.isBlockedByRestricted(surface)) {
       this.config.onStatusLabel?.("Open-channel write paused (restricted context)");
       return Promise.resolve({
         dispatched: false,
@@ -986,28 +816,9 @@ export class VoiceSessionChannelBridge {
       });
     }
 
-    const retryHandoffId = options?.retryHandoffId?.trim() || undefined;
-    let handoffId: string;
-    if (retryHandoffId) {
-      handoffId = retryHandoffId;
-    } else if (itemId) {
-      const existingId = this.itemIdToHandoffId.get(itemId);
-      if (existingId) {
-        handoffId = existingId;
-      } else {
-        handoffId = crypto.randomUUID();
-        this.itemIdToHandoffId.set(itemId, handoffId);
-      }
-    } else {
-      handoffId = crypto.randomUUID();
-    }
+    const handoffId = this.resolveHandoffId(itemId, options?.retryHandoffId?.trim() || undefined);
+    if (itemId) this.inFlightItemIds.add(itemId);
 
-    if (itemId) {
-      this.inFlightItemIds.add(itemId);
-    }
-
-    // A steer/new handoff supersedes even a result already waiting for a pause
-    // in the call. Retire the old receipt immediately.
     this.replyLifetime.abort();
     this.replyLifetime = new AbortController();
     const { signal } = this.replyLifetime;
@@ -1020,11 +831,7 @@ export class VoiceSessionChannelBridge {
         if (this.disposed) {
           return { dispatched: false, handoffId, channel: this.getChannel(), summary: "" };
         }
-        const blockedNow =
-          this.mode === "channel"
-            ? !this.isTargetChannelWriteAllowed()
-            : !this.isOpenChannelWriteAllowed() || surface.isRestricted;
-        if (blockedNow) {
+        if (this.isBlockedByRestricted(surface)) {
           this.config.onStatusLabel?.("Open-channel write paused (restricted context)");
           return {
             dispatched: false,
@@ -1036,9 +843,6 @@ export class VoiceSessionChannelBridge {
         }
 
         this.hasUserSpoken = true;
-        // Establish the living transcript block with `launch: false` BEFORE
-        // dispatching the runtime handoff so the handoff always anchors to a
-        // real `voiceBlockId` and future transcript patches update it in place.
         if (!this.transcriptMessageId) {
           const ch = await this.flushTranscriptLocked(task);
           if (!ch || !this.transcriptMessageId) {
@@ -1060,38 +864,32 @@ export class VoiceSessionChannelBridge {
           };
         }
 
-        // Idempotent retries bind the entire original request, including an absent surface.
-        // A new transcript segment or a navigation between attempts must not change its digest.
-        const priorRecord = this.handoffs.find((item) => item.handoffId === handoffId);
-        const voiceBlockId = priorRecord?.voiceBlockId ?? this.transcriptMessageId;
-        const summon = priorRecord ? priorRecord.summon ?? null :
-          this.mode === "channel"
-            ? !this.agentLaunched
+        const prior = this.handoffs.find((item) => item.handoffId === handoffId);
+        const voiceBlockId = prior?.voiceBlockId ?? this.transcriptMessageId;
+        const summonInput = {
+          registrations: this.config.getRegistrations?.(),
+          userId: this.config.userId,
+          voiceMachineId: this.voiceMachineId,
+          voiceMachineName: this.voiceMachineName,
+        };
+        const summon = prior
+          ? prior.summon ?? null
+          : this.agentLaunched
+            ? null
+            : this.mode === "channel"
               ? selectChannelVoiceAgentSummon({
                   task,
                   channelActiveAgentSummon: this.config.getChannelActiveAgentSummon?.(),
-                  registrations: this.config.getRegistrations?.(),
-                  userId: this.config.userId,
-                  voiceMachineId: this.voiceMachineId,
-                  voiceMachineName: this.voiceMachineName,
+                  ...summonInput,
                 })
-              : null
-            : !this.agentLaunched
-              ? selectVoiceBackingAgentSummon({
-                  registrations: this.config.getRegistrations?.(),
-                  userId: this.config.userId,
-                  voiceMachineId: this.voiceMachineId,
-                  voiceMachineName: this.voiceMachineName,
-                })
-              : null;
+              : selectVoiceBackingAgentSummon(summonInput);
 
-        const intent = priorRecord?.intent ?? task;
-        const body = formatVoiceChannelTaskBody({ summon, task: intent });
-        const previousHandoffId = priorRecord
-          ? priorRecord.previousHandoffId
+        const intent = prior?.intent ?? task;
+        const previousHandoffId = prior
+          ? prior.previousHandoffId
           : this.lastDispatchedHandoffId ?? undefined;
-        const handoffSurface = priorRecord
-          ? priorRecord.surface
+        const handoffSurface = prior
+          ? prior.surface
           : buildVoiceHandoffSurface({
               mode: this.mode,
               activeSurface: surface,
@@ -1107,79 +905,72 @@ export class VoiceSessionChannelBridge {
         const summonLabels = parseSummonLabels(summon);
         const now = this.now();
         const lastKnownAgent =
-          summonLabels.agentLabel
-          ?? priorRecord?.agentLabel
-          ?? [...this.handoffs].reverse().find((item) => item.agentLabel)?.agentLabel;
+          summonLabels.agentLabel ??
+          prior?.agentLabel ??
+          [...this.handoffs].reverse().find((i) => i.agentLabel)?.agentLabel;
         const lastKnownMachine =
-          summonLabels.machineLabel
-          ?? priorRecord?.machineLabel
-          ?? [...this.handoffs].reverse().find((item) => item.machineLabel)?.machineLabel
-          ?? this.voiceMachineName
-          ?? undefined;
+          summonLabels.machineLabel ??
+          prior?.machineLabel ??
+          [...this.handoffs].reverse().find((i) => i.machineLabel)?.machineLabel ??
+          this.voiceMachineName ??
+          undefined;
 
         this.upsertHandoffRecord({
           handoffId,
           callId: this.callId,
           voiceBlockId,
-          ...(previousHandoffId ? { previousHandoffId } : {}),
           intent,
+          status: "dispatched",
+          ...(previousHandoffId ? { previousHandoffId } : {}),
           ...(summon ? { summon } : {}),
           ...(handoffSurface ? { surface: handoffSurface } : {}),
-          status: "dispatched",
           ...(lastKnownAgent ? { agentLabel: lastKnownAgent } : {}),
           ...(lastKnownMachine ? { machineLabel: lastKnownMachine } : {}),
-          createdAt: priorRecord?.createdAt ?? now,
+          createdAt: prior?.createdAt ?? now,
           updatedAt: now,
         });
 
         try {
           const posted = await this.config.postMessage({
             channelId: channel.id,
-            body,
+            body: formatVoiceChannelTaskBody({ summon, task: intent }),
             launch: true,
             clientMessageId: handoffId,
             voiceHandoff,
           });
-          const effectiveHandoffId = posted.messageId?.trim() || handoffId;
+          const effectiveId = posted.messageId?.trim() || handoffId;
           this.ownMessageIds.add(handoffId);
-          this.ownMessageIds.add(effectiveHandoffId);
-          // Voice handoffs are runtime records, NOT Channel document blocks, so
-          // dispatching or steering a handoff never splits the active Voice Block.
+          this.ownMessageIds.add(effectiveId);
           this.agentLaunched = true;
-          this.lastDispatchedHandoffId = effectiveHandoffId;
-          if (itemId) {
-            this.dispatchedItemIds.add(itemId);
-          }
-          if (effectiveHandoffId !== handoffId) {
-            const idx = this.handoffs.findIndex((item) => item.handoffId === handoffId);
+          this.lastDispatchedHandoffId = effectiveId;
+          if (itemId) this.dispatchedItemIds.add(itemId);
+          if (effectiveId !== handoffId) {
+            const idx = this.handoffs.findIndex((i) => i.handoffId === handoffId);
             if (idx >= 0) {
               this.handoffs[idx] = {
                 ...this.handoffs[idx]!,
-                handoffId: effectiveHandoffId,
+                handoffId: effectiveId,
                 updatedAt: this.now(),
               };
               this.emitHandoffs();
             }
           }
           if (!signal.aborted) {
-            this.pendingTaskId = effectiveHandoffId;
+            this.pendingTaskId = effectiveId;
             this.busySinceAt = this.now();
             this.startSafetyPoll();
             this.config.onStatusLabel?.(`Thinking: Voice Agent working in #${channel.name}…`);
           }
-
           return {
             dispatched: true,
-            handoffId: effectiveHandoffId,
+            handoffId: effectiveId,
             channel: { ...channel },
             summary: "Task submitted. Wait silently for the final result.",
           };
         } catch (error) {
-          const reason = error instanceof Error && error.message ? error.message : "failed to send task";
-          this.updateHandoffRecord(handoffId, {
-            status: "failed",
-            errorMessage: reason,
-          });
+          const reason =
+            error instanceof Error && error.message ? error.message : "failed to send task";
+          this.updateHandoffRecord(handoffId, { status: "failed", errorMessage: reason });
           this.config.onStatusLabel?.("Voice Agent dispatch failed");
           return {
             dispatched: false,
@@ -1189,52 +980,45 @@ export class VoiceSessionChannelBridge {
           };
         }
       } finally {
-        if (itemId) {
-          this.inFlightItemIds.delete(itemId);
-        }
+        if (itemId) this.inFlightItemIds.delete(itemId);
       }
     });
   }
 
-  /** Retries a failed handoff using the same stable `handoffId` (`clientMessageId`). */
-  retryHandoff(
-    handoffId: string,
-  ): Promise<{ dispatched: boolean; handoffId?: string; channel: VoiceSessionChannelInfo | null; summary: string }> {
+  retryHandoff(handoffId: string): Promise<{
+    dispatched: boolean;
+    handoffId?: string;
+    channel: VoiceSessionChannelInfo | null;
+    summary: string;
+  }> {
     const existing = this.handoffs.find((item) => item.handoffId === handoffId);
     if (!existing || existing.status !== "failed") {
       return Promise.resolve({ dispatched: false, channel: this.getChannel(), summary: "" });
     }
-    return this.delegateTask(existing.intent, undefined, {
-      retryHandoffId: existing.handoffId,
-    });
+    return this.delegateTask(existing.intent, undefined, { retryHandoffId: existing.handoffId });
   }
 
   handleLiveEvent(event: SpaceLiveEvent): void {
     if (this.disposed || !this.channel) return;
-
     if (event.kind === "channel_invocations_changed") {
-      if (event.channelId !== this.channel.id) return;
-      void this.checkAuthoritativeFinalReply();
+      if (event.channelId === this.channel.id) void this.checkAuthoritativeFinalReply();
       return;
     }
-
     if (event.kind === "agent_instance_state") {
       if (event.channelId !== this.channel.id) return;
-      const isBusy = event.status === "busy" || event.status === "starting";
-      if (isBusy && this.pendingTaskId) {
-        this.updateHandoffRecord(this.pendingTaskId, {
-          status: "running",
-          ...(event.agentName ? { agentLabel: event.agentName } : {}),
-        });
-      } else if (!isBusy) {
-        // Never guess finality from `idle` alone; re-check the authoritative invocation receipt.
+      if (event.status === "busy" || event.status === "starting") {
+        if (this.pendingTaskId) {
+          this.updateHandoffRecord(this.pendingTaskId, {
+            status: "running",
+            ...(event.agentName ? { agentLabel: event.agentName } : {}),
+          });
+        }
+      } else {
         void this.checkAuthoritativeFinalReply();
       }
       return;
     }
-
-    if (event.kind !== "channel_message") return;
-    if (event.channelId !== this.channel.id) return;
+    if (event.kind !== "channel_message" || event.channelId !== this.channel.id) return;
     if (event.channelName && event.channelName !== event.channelId) {
       this.syncChannelName(event.channelName);
     }
@@ -1250,50 +1034,41 @@ export class VoiceSessionChannelBridge {
       return this.config.fetchHandoffReceipt(channelId, sourceMessageId, signal);
     }
     if (this.config.fetchFinalReplyMessageId) {
-      const finalReplyMessageId = await this.config.fetchFinalReplyMessageId(
-        channelId,
-        sourceMessageId,
-        signal,
-      );
-      return finalReplyMessageId ? { finalReplyMessageId } : null;
+      const id = await this.config.fetchFinalReplyMessageId(channelId, sourceMessageId, signal);
+      return id ? { finalReplyMessageId: id } : null;
     }
     return null;
   }
 
   private async checkAuthoritativeFinalReply(): Promise<boolean> {
-    if (this.disposed || !this.channel || !this.pendingTaskId) {
-      return false;
-    }
+    if (this.disposed || !this.channel || !this.pendingTaskId) return false;
     if (this.receiptCheckInFlight) {
       this.receiptCheckQueued = true;
       return false;
     }
     this.receiptCheckInFlight = true;
     const channelId = this.channel.id;
-    const taskMessageId = this.pendingTaskId;
+    const taskId = this.pendingTaskId;
     const { signal } = this.replyLifetime;
     try {
-      const receipt = await this.loadHandoffReceipt(channelId, taskMessageId, signal);
-      if (signal.aborted || !receipt || this.pendingTaskId !== taskMessageId) {
-        return false;
-      }
+      const receipt = await this.loadHandoffReceipt(channelId, taskId, signal);
+      if (signal.aborted || !receipt || this.pendingTaskId !== taskId) return false;
 
       const receiptAgent = receipt.agentName?.trim() || receipt.targetHarness?.trim() || undefined;
       const receiptMachine = receipt.hostName?.trim() || undefined;
       const receiptPhase = receipt.phase?.trim() || undefined;
 
-      const failed =
+      if (
         !receipt.finalReplyMessageId &&
-        (receipt.executionState === "failed"
-          || receipt.launchState === "failed"
-          || Boolean(receipt.errorMessage));
-      if (failed) {
-        const errorMessage = receipt.errorMessage?.trim() || "Voice Agent execution failed";
+        (receipt.executionState === "failed" ||
+          receipt.launchState === "failed" ||
+          Boolean(receipt.errorMessage))
+      ) {
         this.pendingTaskId = null;
         this.stopSafetyPoll();
-        this.updateHandoffRecord(taskMessageId, {
+        this.updateHandoffRecord(taskId, {
           status: "failed",
-          errorMessage,
+          errorMessage: receipt.errorMessage?.trim() || "Voice Agent execution failed",
           ...(receiptAgent ? { agentLabel: receiptAgent } : {}),
           ...(receiptMachine ? { machineLabel: receiptMachine } : {}),
         });
@@ -1303,11 +1078,13 @@ export class VoiceSessionChannelBridge {
 
       if (!receipt.finalReplyMessageId) {
         const nextStatus: VoiceHandoffStatus | undefined =
-          receipt.executionState === "running" || receipt.launchState === "connected" || receipt.launchState === "spawned"
+          receipt.executionState === "running" ||
+          receipt.launchState === "connected" ||
+          receipt.launchState === "spawned"
             ? "running"
             : undefined;
         if (nextStatus || receiptAgent || receiptMachine || receiptPhase) {
-          this.updateHandoffRecord(taskMessageId, {
+          this.updateHandoffRecord(taskId, {
             ...(nextStatus ? { status: nextStatus } : {}),
             ...(receiptAgent ? { agentLabel: receiptAgent } : {}),
             ...(receiptMachine ? { machineLabel: receiptMachine } : {}),
@@ -1317,56 +1094,50 @@ export class VoiceSessionChannelBridge {
         return false;
       }
 
-      const finalMessageId = receipt.finalReplyMessageId;
-      let message = this.observedAgentMessages.get(finalMessageId);
+      const finalId = receipt.finalReplyMessageId;
+      let message = this.observedAgentMessages.get(finalId);
       if (!message) {
         const history = await this.config.fetchHistory(channelId, 16, signal);
-        if (signal.aborted || this.pendingTaskId !== taskMessageId) return false;
-        const found = history.find((entry) => entry.id === finalMessageId && !entry.isActivity);
-        if (found && found.body.trim()) {
+        if (signal.aborted || this.pendingTaskId !== taskId) return false;
+        const found = history.find((e) => e.id === finalId && !e.isActivity);
+        if (found?.body.trim()) {
           message = { author: found.author || "Agent", body: found.body.trim() };
-          this.observedAgentMessages.set(finalMessageId, message);
+          this.observedAgentMessages.set(finalId, message);
         }
       }
       if (!message) return false;
 
       const voiceAction = parseVoiceFinalReplyAction(receipt.voiceAction);
-      // Defense in depth: while the execution is still running, a final reply
-      // whose voiceAction explicitly names an earlier/different handoff must
-      // never prematurely settle this handoff or discard its upcoming reply.
-      const executionStillActive =
-        receipt.executionState === "accepted" || receipt.executionState === "running";
-      if (executionStillActive && voiceAction && voiceAction.handoffId !== taskMessageId) {
-        return false;
-      }
+      const stillActive = receipt.executionState === "accepted" || receipt.executionState === "running";
+      if (stillActive && voiceAction && voiceAction.handoffId !== taskId) return false;
       const shouldEndCall = Boolean(
-        voiceAction
-        && voiceAction.kind === "end_call"
-        && voiceAction.callId === this.callId
-        && voiceAction.handoffId === taskMessageId,
+        voiceAction?.kind === "end_call" &&
+          voiceAction.callId === this.callId &&
+          voiceAction.handoffId === taskId,
       );
 
       this.pendingTaskId = null;
       this.stopSafetyPoll();
-      this.updateHandoffRecord(taskMessageId, {
+      this.updateHandoffRecord(taskId, {
         status: "completed",
-        finalReplyMessageId: finalMessageId,
+        finalReplyMessageId: finalId,
         errorMessage: undefined,
-        ...(receiptAgent ? { agentLabel: receiptAgent } : message.author ? { agentLabel: message.author } : {}),
+        ...(receiptAgent
+          ? { agentLabel: receiptAgent }
+          : message.author
+            ? { agentLabel: message.author }
+            : {}),
         ...(receiptMachine ? { machineLabel: receiptMachine } : {}),
       });
-      this.announceAgentReply(finalMessageId, message.author, message.body, taskMessageId, shouldEndCall);
+      this.announceAgentReply(finalId, message.author, message.body, taskId, shouldEndCall);
       return true;
     } catch {
       return false;
     } finally {
       this.receiptCheckInFlight = false;
-      if (this.receiptCheckQueued && !this.disposed && this.pendingTaskId) {
-        this.receiptCheckQueued = false;
-        void this.checkAuthoritativeFinalReply();
-      } else {
-        this.receiptCheckQueued = false;
-      }
+      const rerun = this.receiptCheckQueued && !this.disposed && Boolean(this.pendingTaskId);
+      this.receiptCheckQueued = false;
+      if (rerun) void this.checkAuthoritativeFinalReply();
     }
   }
 
@@ -1375,32 +1146,33 @@ export class VoiceSessionChannelBridge {
     isOwnMessage: boolean,
     change: "created" | "edited" = "created",
   ): void {
-    if (this.disposed || !this.channel) return;
-    if (this.ownMessageIds.has(message.id)) return;
-    if (message.isActivity) return;
-    // A replayed history tail can include messages from before the call.
-    if (this.transcriptMessageId && this.transcriptSequence !== undefined &&
-        message.sequence !== undefined && message.sequence <= this.transcriptSequence) return;
-
+    if (this.disposed || !this.channel || this.ownMessageIds.has(message.id) || message.isActivity) {
+      return;
+    }
+    if (
+      this.transcriptMessageId &&
+      this.transcriptSequence !== undefined &&
+      message.sequence !== undefined &&
+      message.sequence <= this.transcriptSequence
+    ) {
+      return;
+    }
     const body = message.body.trim();
     if (!body) return;
 
-    // Any independent document block written after our active voice block (a
-    // colleague's post, an Agent's published reply, a Norn question card, or
-    // the user typing directly in the Channel) seals the active voice block on
-    // the next spoken turn so causal reading order stays intact.
     if (change === "created" && this.transcriptMessageId && message.id !== this.transcriptMessageId) {
       this.externalWriteSinceActiveBlock = true;
     }
-
-    if (this.mode === "channel" && !isOwnMessage && this.syncedChannelDocSnapshots.get(message.id) !== body) {
+    if (
+      this.mode === "channel" &&
+      !isOwnMessage &&
+      this.syncedChannelDocSnapshots.get(message.id) !== body
+    ) {
       this.syncedChannelDocSnapshots.set(message.id, body);
       this.config.onChannelDocumentUpdate?.(message);
     }
-
     if (isOwnMessage) return;
 
-    // Norn ask / confirm / choose cards posted by the backing Agent keep an independent immediate speech path.
     if (message.isNornCard || message.id.startsWith("norn:")) {
       if (this.announcedSnapshots.get(message.id) === body) return;
       this.announcedSnapshots.set(message.id, body);
@@ -1426,22 +1198,20 @@ export class VoiceSessionChannelBridge {
     }
 
     if (message.kind !== "agent") return;
-
-    this.observedAgentMessages.set(message.id, {
-      author: message.author || "Agent",
-      body,
+    this.observedAgentMessages.set(message.id, { author: message.author || "Agent", body });
+    if (this.announcedSnapshots.get(message.id) === body || !this.pendingTaskId) return;
+    const progress = formatAgentReplyForSpeech(body, 96);
+    this.updateHandoffRecord(this.pendingTaskId, {
+      status: "running",
+      ...(message.agentName || message.author
+        ? { agentLabel: message.agentName || message.author }
+        : {}),
+      phaseLabel: progress || undefined,
     });
-    if (this.announcedSnapshots.get(message.id) === body) return;
-
-    if (this.pendingTaskId) {
-      this.updateHandoffRecord(this.pendingTaskId, {
-        status: "running",
-        ...(message.agentName || message.author ? { agentLabel: message.agentName || message.author } : {}),
-        phaseLabel: formatAgentReplyForSpeech(body, 96) || undefined,
-      });
-      this.config.onStatusLabel?.(summarizeProgressLine(body));
-      void this.checkAuthoritativeFinalReply();
-    }
+    this.config.onStatusLabel?.(
+      progress ? `Thinking: ${progress}` : "Thinking: Voice Agent working…",
+    );
+    void this.checkAuthoritativeFinalReply();
   }
 
   private announceAgentReply(
@@ -1451,11 +1221,9 @@ export class VoiceSessionChannelBridge {
     handoffId: string,
     shouldEndCall: boolean,
   ): void {
-    if (this.disposed || !this.channel) return;
-    if (this.announcedSnapshots.get(messageId) === body) return;
+    if (this.disposed || !this.channel || this.announcedSnapshots.get(messageId) === body) return;
     this.announcedSnapshots.set(messageId, body);
     this.config.onStatusLabel?.(`Replied in #${this.channel.name}`);
-
     const spokenText = formatAgentReplyForSpeech(body);
     if (!spokenText && !shouldEndCall) return;
     this.config.onAgentReply({
@@ -1479,16 +1247,13 @@ export class VoiceSessionChannelBridge {
   }
 
   private stopSafetyPoll(): void {
-    if (this.pollTimer) {
-      clearInterval(this.pollTimer);
-      this.pollTimer = null;
-    }
+    if (!this.pollTimer) return;
+    clearInterval(this.pollTimer);
+    this.pollTimer = null;
   }
 
   private async runSafetyPollTick(): Promise<void> {
-    if (this.disposed || !this.pendingTaskId || !this.channel || this.pollInFlight) {
-      return;
-    }
+    if (this.disposed || !this.pendingTaskId || !this.channel || this.pollInFlight) return;
     if (Date.now() - this.busySinceAt > this.maxBusyPollMs) {
       this.pendingTaskId = null;
       this.replyLifetime.abort();
@@ -1498,14 +1263,10 @@ export class VoiceSessionChannelBridge {
     const { signal } = this.replyLifetime;
     this.pollInFlight = true;
     try {
-      const resolvedByReceipt = await this.checkAuthoritativeFinalReply();
-      if (resolvedByReceipt || signal.aborted || !this.pendingTaskId) return;
-
-      const messages = await this.config.fetchHistory(
-        this.channel.id,
-        16,
-        signal,
-      );
+      if ((await this.checkAuthoritativeFinalReply()) || signal.aborted || !this.pendingTaskId) {
+        return;
+      }
+      const messages = await this.config.fetchHistory(this.channel.id, 16, signal);
       if (signal.aborted || !this.pendingTaskId) return;
       for (const msg of messages) {
         const isOwn =
@@ -1518,10 +1279,6 @@ export class VoiceSessionChannelBridge {
     } finally {
       this.pollInFlight = false;
     }
-  }
-
-  flush(): Promise<void> {
-    return this.writeChain;
   }
 
   dispose(): void {

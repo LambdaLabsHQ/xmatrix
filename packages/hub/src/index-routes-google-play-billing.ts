@@ -1,18 +1,18 @@
-import type { Hono, Context } from "hono";
+import type { Hono } from "hono";
 import { spaceBilling } from "@xmatrix/billing";
 import { BillingControlError, PostgresGooglePlayBillingRepository } from "@xmatrix/db";
 import { sha256Hex } from "@xmatrix/protocol";
 import { acknowledgeGooglePlaySubscription, GooglePlayBillingError, googlePlayBillingFact, googlePlaySubscriptionConfig,
   retrieveGooglePlaySubscription, validPurchaseToken, verifyGooglePlayPush, type GooglePlaySubscriptionConfig } from "./google-play/subscriptions";
-import { requireAuth, requireHumanAuth, productCommandId } from "./index-shared";
-import { storeBillingDatabase, storeErrorResponse as errorResponse, storeRequestBody } from "./store-billing";
+import { productCommandId } from "./index-shared";
+import { hubRouter, PRIVATE_NO_STORE, type HubContext } from "./route-helpers";
+import { storeBillingRepositories, storeErrorResponse as errorResponse, storeRequestBody } from "./store-billing";
 import type { Env } from "./types";
 
-type BillingContext = Context<{ Bindings: Env }>;
-function repositories(env: Env) {
-  const { db, billing } = storeBillingDatabase(env, "google-play");
-  return { billing, play: new PostgresGooglePlayBillingRepository(db, billing) };
-}
+const repositories = (env: Env) => {
+  const { billing, store: play } = storeBillingRepositories(env, "google-play", (db, b) => new PostgresGooglePlayBillingRepository(db, b));
+  return { billing, play };
+};
 const body = (request: Request, limit = 8192) =>
   storeRequestBody(request, limit, () => new GooglePlayBillingError("invalid_google_play_request", "Google Play billing request is invalid"));
 
@@ -21,7 +21,7 @@ const body = (request: Request, limit = 8192) =>
  * account id names the owner and Space it was bought for; a signed-in caller
  * must be that owner in that Space.
  */
-async function reconcile(c: BillingContext, config: GooglePlaySubscriptionConfig, purchaseToken: string,
+async function reconcile(c: HubContext, config: GooglePlaySubscriptionConfig, purchaseToken: string,
   actor?: { userId: string; spaceId: string }) {
   const requestId = crypto.randomUUID();
   const { billing, play } = repositories(c.env);
@@ -53,56 +53,49 @@ async function reconcile(c: BillingContext, config: GooglePlaySubscriptionConfig
 
 export function registerIndexRoutesGooglePlayBilling(app: Hono<{ Bindings: Env }>): void {
   if (!spaceBilling.metered) return;
-  app.get("/api/spaces/:spaceId/billing/google-play", async (c) => {
-    try {
-      const user = requireHumanAuth(await requireAuth(c.req.raw, c.env));
-      const { billing } = repositories(c.env);
-      const current = await billing.readSpaceBilling({ requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"), actorUserId: user.id });
-      const config = googlePlaySubscriptionConfig(c.env.GOOGLE_PLAY_SUBSCRIPTIONS_CONFIG);
-      return c.json({ subscriptionId: config.subscriptionId, products: [
-        { basePlanId: config.monthlyBasePlanId, interval: "month" }, { basePlanId: config.annualBasePlanId, interval: "year" }],
-      billing: current.billing }, 200, { "cache-control": "private, no-store" });
-    } catch (error) { return errorResponse(c, error); }
+  const r = hubRouter(app, { errors: errorResponse, headers: PRIVATE_NO_STORE });
+  r.get("/api/spaces/:spaceId/billing/google-play", { auth: "human" }, async ({ c, user }) => {
+    const current = await repositories(c.env).billing.readSpaceBilling({
+      requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"), actorUserId: user.id,
+    });
+    const config = googlePlaySubscriptionConfig(c.env.GOOGLE_PLAY_SUBSCRIPTIONS_CONFIG);
+    return {
+      subscriptionId: config.subscriptionId,
+      products: [{ basePlanId: config.monthlyBasePlanId, interval: "month" }, { basePlanId: config.annualBasePlanId, interval: "year" }],
+      billing: current.billing,
+    };
   });
-  app.post("/api/spaces/:spaceId/billing/google-play/prepare", async (c) => {
-    try {
-      const user = requireHumanAuth(await requireAuth(c.req.raw, c.env));
-      const input = await body(c.req.raw);
-      if (input.interval !== "month" && input.interval !== "year") throw new GooglePlayBillingError("invalid_google_play_request", "Choose a subscription period");
-      const config = googlePlaySubscriptionConfig(c.env.GOOGLE_PLAY_SUBSCRIPTIONS_CONFIG);
-      const basePlanId = input.interval === "month" ? config.monthlyBasePlanId : config.annualBasePlanId;
-      const commandId = productCommandId(c.req.raw, "google-play-purchase-prepare");
-      const result = await repositories(c.env).play.prepare({ requestId: commandId, commandId, actorUserId: user.id,
-        spaceId: c.req.param("spaceId"), interval: input.interval, productId: basePlanId });
-      return c.json({ ...result, subscriptionId: config.subscriptionId, basePlanId }, 200, { "cache-control": "private, no-store" });
-    } catch (error) { return errorResponse(c, error); }
+  r.post("/api/spaces/:spaceId/billing/google-play/prepare", { auth: "human" }, async ({ c, user }) => {
+    const input = await body(c.req.raw);
+    if (input.interval !== "month" && input.interval !== "year") throw new GooglePlayBillingError("invalid_google_play_request", "Choose a subscription period");
+    const config = googlePlaySubscriptionConfig(c.env.GOOGLE_PLAY_SUBSCRIPTIONS_CONFIG);
+    const basePlanId = input.interval === "month" ? config.monthlyBasePlanId : config.annualBasePlanId;
+    const commandId = productCommandId(c.req.raw, "google-play-purchase-prepare");
+    const result = await repositories(c.env).play.prepare({
+      requestId: commandId, commandId, actorUserId: user.id, spaceId: c.req.param("spaceId"), interval: input.interval, productId: basePlanId,
+    });
+    return { ...result, subscriptionId: config.subscriptionId, basePlanId };
   });
-  app.post("/api/spaces/:spaceId/billing/google-play/reconcile", async (c) => {
-    try {
-      const user = requireHumanAuth(await requireAuth(c.req.raw, c.env));
-      const input = await body(c.req.raw);
-      const result = await reconcile(c, googlePlaySubscriptionConfig(c.env.GOOGLE_PLAY_SUBSCRIPTIONS_CONFIG),
-        validPurchaseToken(input.purchaseToken), { userId: user.id, spaceId: c.req.param("spaceId") });
-      return c.json(result, 200, { "cache-control": "private, no-store" });
-    } catch (error) { return errorResponse(c, error); }
+  r.post("/api/spaces/:spaceId/billing/google-play/reconcile", { auth: "human" }, async ({ c, user }) => {
+    const input = await body(c.req.raw);
+    return reconcile(c, googlePlaySubscriptionConfig(c.env.GOOGLE_PLAY_SUBSCRIPTIONS_CONFIG),
+      validPurchaseToken(input.purchaseToken), { userId: user.id, spaceId: c.req.param("spaceId") });
   });
-  app.post("/api/billing/google-play/notifications", async (c) => {
-    try {
-      const config = googlePlaySubscriptionConfig(c.env.GOOGLE_PLAY_SUBSCRIPTIONS_CONFIG);
-      const notice = await verifyGooglePlayPush(config, c.req.header("authorization") ?? null, await body(c.req.raw, 32_768));
-      if (notice) {
-        try { await reconcile(c, config, notice.purchaseToken); }
-        catch (error) {
-          // Pub/Sub redelivers anything but success. Only a passing outage is
-          // worth a retry; a purchase this Hub refuses stays refused.
-          const refused = (error instanceof GooglePlayBillingError && !error.retryable) ||
-            (error instanceof BillingControlError && !error.retryable && error.status < 500);
-          if (!refused) throw error;
-          console.warn(JSON.stringify({ event: "google_play_notification_refused", code: error.code }));
-          return c.json({ received: true, ignored: error.code });
-        }
+  r.post("/api/billing/google-play/notifications", { headers: undefined }, async ({ c }) => {
+    const config = googlePlaySubscriptionConfig(c.env.GOOGLE_PLAY_SUBSCRIPTIONS_CONFIG);
+    const notice = await verifyGooglePlayPush(config, c.req.header("authorization") ?? null, await body(c.req.raw, 32_768));
+    if (notice) {
+      try { await reconcile(c, config, notice.purchaseToken); }
+      catch (error) {
+        // Pub/Sub redelivers anything but success. Only a passing outage is
+        // worth a retry; a purchase this Hub refuses stays refused.
+        const refused = (error instanceof GooglePlayBillingError && !error.retryable) ||
+          (error instanceof BillingControlError && !error.retryable && error.status < 500);
+        if (!refused) throw error;
+        console.warn(JSON.stringify({ event: "google_play_notification_refused", code: error.code }));
+        return c.json({ received: true, ignored: error.code });
       }
-      return c.json({ received: true });
-    } catch (error) { return errorResponse(c, error); }
+    }
+    return c.json({ received: true });
   });
 }

@@ -149,100 +149,54 @@ fn redelivery_window(result: &Value) -> Duration {
 mod tests {
     use super::*;
     use serde_json::json;
-
-    fn store() -> (DaemonCommandResults, PathBuf) {
-        let root =
-            std::env::temp_dir().join(format!("xmatrix-command-results-{}", uuid::Uuid::new_v4()));
-        (DaemonCommandResults::new(root.clone()), root)
-    }
+    use xmatrix_test_support::TempDir;
 
     #[test]
-    fn a_kept_result_answers_until_hub_confirms_it() {
-        let (results, root) = store();
-        // The value 4.7.0 could not read back: (1.0 - 0.9004436) * 100.0.
-        let result = json!({
+    fn command_results_keep_confirm_heal_corruption_expire_and_report_unwritable() {
+        // 1. Keep, read, drop_if_quota_probe, confirm.
+        let root = TempDir::new("command-results");
+        let results = DaemonCommandResults::new(root.join("keep"));
+        let probe = json!({
             "type": "machine_quota_probe_result",
             "requestId": "probe/1:a",
             "probe": { "usedPercent": (1.0 - 0.900_443_6_f64) * 100.0 },
         });
         assert_eq!(results.unconfirmed("probe/1:a"), None);
-        results.keep("probe/1:a", &result).unwrap();
-        results
-            .keep("other", &json!({ "type": "machine_stop_result" }))
-            .unwrap();
-        assert_eq!(results.unconfirmed("probe/1:a"), Some(result.clone()));
+        results.keep("probe/1:a", &probe).unwrap();
+        results.keep("other", &json!({ "type": "machine_stop_result" })).unwrap();
+        assert_eq!(results.unconfirmed("probe/1:a"), Some(probe));
         assert_eq!(results.all_unconfirmed().len(), 2);
         results.drop_if_quota_probe("probe/1:a");
-        assert_eq!(results.unconfirmed("probe/1:a"), None);
-        assert_eq!(results.all_unconfirmed().len(), 1);
-        // Non-quota results survive `drop_if_quota_probe` so a redelivered
-        // claim can still rebind them to a new lease.
         results.drop_if_quota_probe("other");
-        assert!(results.unconfirmed("other").is_some());
+        assert!(results.unconfirmed("probe/1:a").is_none() && results.unconfirmed("other").is_some());
         results.confirmed("other");
         assert!(results.all_unconfirmed().is_empty());
-        let _ = fs::remove_dir_all(root);
-    }
 
-    #[test]
-    fn a_damaged_result_costs_only_its_own_command() {
-        let (results, root) = store();
-        results
-            .keep("good", &json!({ "type": "machine_stop_result" }))
-            .unwrap();
-        results
-            .keep("bad", &json!({ "type": "machine_stop_result" }))
-            .unwrap();
+        // 2. Corrupt file costs only its own command and can be replaced.
+        results.keep("good", &json!({ "type": "machine_stop_result" })).unwrap();
+        results.keep("bad", &json!({ "type": "machine_stop_result" })).unwrap();
         fs::write(results.path("bad"), b"{\"type\":").unwrap();
-        assert_eq!(results.unconfirmed("bad"), None);
-        assert!(!results.path("bad").exists());
+        assert!(results.unconfirmed("bad").is_none() && !results.path("bad").exists());
         assert!(results.unconfirmed("good").is_some());
-        // The command whose result was lost keeps a new one.
-        results
-            .keep("bad", &json!({ "type": "machine_stop_result" }))
-            .unwrap();
+        results.keep("bad", &json!({ "type": "machine_stop_result" })).unwrap();
         assert_eq!(results.all_unconfirmed().len(), 2);
-        let _ = fs::remove_dir_all(root);
-    }
 
-    #[test]
-    fn a_result_hub_can_no_longer_ask_for_is_removed() {
-        let (results, root) = store();
-        results
-            .keep("probe", &json!({ "type": "machine_quota_probe_result" }))
-            .unwrap();
-        results
-            .keep("spawn", &json!({ "type": "machine_spawn_result" }))
-            .unwrap();
-        let ten_minutes_ago = SystemTime::now() - 10 * MINUTE;
+        // 3. Stale quota probe expires while spawn result stays.
+        let exp = DaemonCommandResults::new(root.join("expire"));
+        exp.keep("probe", &json!({ "type": "machine_quota_probe_result" })).unwrap();
+        exp.keep("spawn", &json!({ "type": "machine_spawn_result" })).unwrap();
+        let old = SystemTime::now() - 10 * MINUTE;
         for id in ["probe", "spawn"] {
-            fs::File::options()
-                .write(true)
-                .open(results.path(id))
-                .unwrap()
-                .set_modified(ten_minutes_ago)
-                .unwrap();
+            fs::File::options().write(true).open(exp.path(id)).unwrap().set_modified(old).unwrap();
         }
-        let left = results.all_unconfirmed();
-        assert_eq!(left.len(), 1);
-        assert_eq!(left[0]["type"], "machine_spawn_result");
-        assert!(!results.path("probe").exists());
-        let _ = fs::remove_dir_all(root);
-    }
+        let left = exp.all_unconfirmed();
+        assert!(left.len() == 1 && left[0]["type"] == "machine_spawn_result" && !exp.path("probe").exists());
 
-    #[test]
-    fn an_unwritable_store_reports_why_and_reads_as_empty() {
-        let (_, root) = store();
-        fs::create_dir_all(&root).unwrap();
+        // 4. Unwritable store reports path and reads empty.
         let blocker = root.join("file");
         fs::write(&blocker, b"x").unwrap();
-        let results = DaemonCommandResults::new(blocker.join("results"));
-        let error = results
-            .keep("id", &json!({ "type": "machine_stop_result" }))
-            .unwrap_err();
-        assert!(error.contains("results"), "{error}");
-        assert_eq!(results.unconfirmed("id"), None);
-        assert!(results.all_unconfirmed().is_empty());
-        let _ = fs::remove_dir_all(root);
+        let bad = DaemonCommandResults::new(blocker.join("results"));
+        assert!(bad.keep("id", &json!({ "type": "machine_stop_result" })).unwrap_err().contains("results"));
+        assert!(bad.unconfirmed("id").is_none() && bad.all_unconfirmed().is_empty());
     }
 }

@@ -8,63 +8,45 @@
  * They live here rather than beside the other Space routes because
  * `index-routes-auth-space.ts` sits at the repository's 5000-line ceiling.
  */
-import type { Context, Hono } from "hono";
+import type { Hono } from "hono";
 import type { Env } from "./types";
-import { productCommandId, requireAuth, requestErrorResponse } from "./index-shared";
+import { productCommandId } from "./index-shared";
+import { actorProfileFields, hubRouter, readJsonObject } from "./route-helpers";
 import { decideSpaceJoinRequest, joinOpenSpace, listSpaceJoinRequests } from "./spaces";
 
-type RouteContext = Context<{ Bindings: Env }>;
-
-/** The routes' one shape: authenticate, then answer what the Space's call returns as the caller. */
-async function joinRequestRoute(
-  c: RouteContext,
-  run: (actorUserId: string) => Promise<Record<string, unknown>>,
-): Promise<Response> {
-  try {
-    const authUser = await requireAuth(c.req.raw, c.env);
-    return c.json(await run(authUser.id));
-  } catch (error) {
-    return requestErrorResponse(c, error);
-  }
-}
-
 export function registerIndexRoutesSpaceJoinRequests(app: Hono<{ Bindings: Env }>): void {
-  app.post("/api/spaces/:spaceId/join", (c) =>
-    joinRequestRoute(c, async (actorUserId) => {
-      const spaceId = c.req.param("spaceId");
-      const authUser = await requireAuth(c.req.raw, c.env);
-      return joinOpenSpace(c.env, {
-        commandId: productCommandId(c.req.raw, "join-open-space", `${spaceId}:${actorUserId}`),
-        spaceId, actorUserId,
-        ...(authUser.email ? { email: authUser.email } : {}),
-        ...(authUser.name ? { name: authUser.name } : {}),
-        ...(authUser.avatarUrl ? { avatarUrl: authUser.avatarUrl } : {}),
-      });
-    }));
+  const routes = hubRouter(app);
 
-  app.get("/api/spaces/:spaceId/join-requests", (c) =>
-    joinRequestRoute(c, async (actorUserId) => {
-      // Every pending request, not the first page: an admin cannot approve one
-      // they were never shown.
-      const joinRequests: unknown[] = [];
-      let cursor: string | undefined;
-      do {
-        const page = await listSpaceJoinRequests(c.env, { spaceId: c.req.param("spaceId"), actorUserId, limit: 200,
-          ...(cursor ? { cursor } : {}) });
-        joinRequests.push(...(Array.isArray(page.joinRequests) ? page.joinRequests : []));
-        cursor = typeof page.cursor === "string" && page.cursor ? page.cursor : undefined;
-      } while (cursor);
-      return { joinRequests };
-    }));
+  routes.post("/api/spaces/:spaceId/join", { auth: "any" }, ({ c, user: authUser }) => {
+    const spaceId = c.req.param("spaceId");
+    return joinOpenSpace(c.env, {
+      commandId: productCommandId(c.req.raw, "join-open-space", `${spaceId}:${authUser.id}`),
+      spaceId, actorUserId: authUser.id,
+      ...actorProfileFields(authUser),
+    });
+  });
 
-  app.post("/api/spaces/:spaceId/join-requests/:requestId/decide", (c) =>
-    joinRequestRoute(c, async (actorUserId) => {
-      const body = await c.req.json().catch(() => ({})) as Record<string, unknown>;
-      const requestId = c.req.param("requestId");
-      // The owning Space is resolved from the request id.
-      return decideSpaceJoinRequest(c.env, {
-        commandId: productCommandId(c.req.raw, "decide-space-join-request", requestId),
-        joinRequestId: requestId, actorUserId, approve: body.approve === true,
-      });
-    }));
+  routes.get("/api/spaces/:spaceId/join-requests", { auth: "any" }, async ({ c, user }) => {
+    // Every pending request, not the first page: an admin cannot approve one
+    // they were never shown.
+    const joinRequests: unknown[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await listSpaceJoinRequests(c.env, { spaceId: c.req.param("spaceId"), actorUserId: user.id, limit: 200,
+        ...(cursor ? { cursor } : {}) });
+      joinRequests.push(...(Array.isArray(page.joinRequests) ? page.joinRequests : []));
+      cursor = typeof page.cursor === "string" && page.cursor ? page.cursor : undefined;
+    } while (cursor);
+    return { joinRequests };
+  });
+
+  routes.post("/api/spaces/:spaceId/join-requests/:requestId/decide", { auth: "any" }, async ({ c, user }) => {
+    const body = await readJsonObject(c);
+    const requestId = c.req.param("requestId");
+    // The owning Space is resolved from the request id.
+    return decideSpaceJoinRequest(c.env, {
+      commandId: productCommandId(c.req.raw, "decide-space-join-request", requestId),
+      joinRequestId: requestId, actorUserId: user.id, approve: body.approve === true,
+    });
+  });
 }

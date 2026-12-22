@@ -84,35 +84,22 @@ mod tests {
     }
 
     #[test]
-    fn a_space_id_passes_through() {
-        assert!(looks_like_space_id("0b5c1d9e-7f3a-4c2b-9e1d-2a6f8c4b5e70"));
-        assert!(!looks_like_space_id("acme-team-so7livxfrfb"));
-    }
-
-    #[test]
-    fn the_route_key_matches_the_web_link() {
-        // The key production links use for this Space.
-        let lambda = space("0b5c1d9e-7f3a-4c2b-9e1d-2a6f8c4b5e70", "Acme Team");
-        assert_eq!(space_route_key(&lambda), "acme-team-so7livxfrfb");
-    }
-
-    #[test]
-    fn a_route_key_or_link_resolves_to_its_space() {
+    fn space_ids_route_keys_and_link_resolution() {
+        let target = "0b5c1d9e-7f3a-4c2b-9e1d-2a6f8c4b5e70";
+        assert!(looks_like_space_id(target) && !looks_like_space_id("acme-team-so7livxfrfb"));
         let spaces = [
             space("11111111-1111-4111-8111-111111111111", "Other"),
-            space("0b5c1d9e-7f3a-4c2b-9e1d-2a6f8c4b5e70", "Acme Team"),
+            space(target, "Acme Team"),
         ];
-        let id = Some("0b5c1d9e-7f3a-4c2b-9e1d-2a6f8c4b5e70".to_string());
-        assert_eq!(match_space("acme-team-so7livxfrfb", &spaces), id);
-        // A renamed Space still matches by the id token its old links carry.
-        assert_eq!(match_space("old-name-so7livxfrfb", &spaces), id);
-        assert_eq!(
-            match_space(
-                &space_reference("https://xmatrix.sh/app/acme-team-so7livxfrfb/channels/bugs-c1"),
-                &spaces
-            ),
-            id
-        );
-        assert_eq!(match_space("lambda-labs", &spaces), None);
+        assert_eq!(space_route_key(&spaces[1]), "acme-team-so7livxfrfb");
+        let link = space_reference("https://xmatrix.sh/app/acme-team-so7livxfrfb/channels/bugs-c1");
+        for (query, want) in [
+            ("acme-team-so7livxfrfb", Some(target)),
+            ("old-name-so7livxfrfb", Some(target)),
+            (link.as_str(), Some(target)),
+            ("lambda-labs", None),
+        ] {
+            assert_eq!(match_space(query, &spaces).as_deref(), want);
+        }
     }
 }

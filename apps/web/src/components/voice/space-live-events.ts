@@ -1,18 +1,9 @@
 import {
   channelActivityOf,
-  isChannelActivity,
   isDocumentBlockRecord,
   type ChannelMessage,
 } from "@xmatrix/protocol";
-import type { VoiceChannelMessageEntry } from "./space-voice-context";
-
-/**
- * Space-wide live event bus bridging authoritative Hub WebSocket push frames
- * (`human-relay.ts`) to Space-level consumers such as Codex Voice.
- *
- * Kept React/DOM-free so event filtering and watch matching stay directly
- * testable under Node.
- */
+import { toVoiceChannelMessageEntry, type VoiceChannelMessageEntry } from "./space-voice-context";
 
 export type SpaceLiveEvent =
   | {
@@ -62,9 +53,7 @@ export type SpaceLiveEventListener = (event: SpaceLiveEvent) => void;
 export const SPACE_LIVE_EVENT_NAME = "xmatrix:space-live-event";
 
 export function subscribeSpaceLiveEvents(listener: SpaceLiveEventListener): () => void {
-  if (typeof window === "undefined") {
-    return () => {};
-  }
+  if (typeof window === "undefined") return () => {};
   const onEvent = (raw: Event) => {
     const detail = (raw as CustomEvent<SpaceLiveEvent>).detail;
     if (!detail) return;
@@ -88,14 +77,9 @@ export function publishSpaceLiveEvent(event: SpaceLiveEvent): void {
 export function shouldDeliverMessageToVoice(entry: ChannelMessage): boolean {
   if (entry.deletedAt || entry.recalledAt) return false;
   if (!(entry.body ?? "").trim()) return false;
-  if (!isDocumentBlockRecord(entry)) {
-    return false;
-  }
+  if (!isDocumentBlockRecord(entry)) return false;
   const activity = channelActivityOf(entry.metadata);
-  if (activity?.kind === "work" && activity.inProgress) {
-    return false;
-  }
-  return true;
+  return !(activity?.kind === "work" && activity.inProgress);
 }
 
 export function buildVoiceChannelMessageEvent(input: {
@@ -107,30 +91,15 @@ export function buildVoiceChannelMessageEvent(input: {
   at?: number;
 }): Extract<SpaceLiveEvent, { kind: "channel_message" }> | null {
   if (!shouldDeliverMessageToVoice(input.entry)) return null;
-  const author = (
-    input.entry.from?.label ||
-    input.entry.from?.agentName ||
-    input.entry.from?.kind ||
-    "member"
-  ).trim();
+  const message = toVoiceChannelMessageEntry(input.entry, false);
+  if (!message) return null;
   return {
     kind: "channel_message",
     change: input.change,
     ...(input.spaceId ? { spaceId: input.spaceId } : {}),
     channelId: input.entry.channelId,
     channelName: (input.channelName || input.entry.channelId).trim(),
-    message: {
-      id: input.entry.messageId,
-      ...(typeof input.entry.sequence === "number" ? { sequence: input.entry.sequence } : {}),
-      author,
-      ...(input.entry.from?.agentName ? { agentName: input.entry.from.agentName } : {}),
-      ...(input.entry.from?.instanceId ? { instanceId: input.entry.from.instanceId } : {}),
-      kind: input.entry.from?.kind,
-      body: (input.entry.body ?? "").trim(),
-      editedAt: input.entry.editedAt ?? null,
-      ...(isChannelActivity(input.entry.metadata) ? { isActivity: true } : {}),
-      ...(input.entry.messageId.startsWith("norn:") ? { isNornCard: true } : {}),
-    },
+    message,
     isOwnMessage: input.isOwnMessage,
     at: input.at ?? Date.now(),
   };

@@ -6,7 +6,8 @@ import {
   SettledCache,
 } from "@xmatrix/protocol";
 import { readGitHubFile, type GitHubFileContent } from "./app-connectors";
-import type { findAppConnection as FindAppConnection } from "./apps";
+import { findAppConnection as defaultFindAppConnection, type findAppConnection as FindAppConnection } from "./apps";
+import type { HubContext } from "./route-helpers";
 import type { Env } from "./types";
 
 const GITHUB_FILE_CACHE_MS = 60_000;
@@ -88,4 +89,22 @@ export async function readEmbeddedGitHubFile(
     ? await githubFiles.read(`${connection!.id}\u0000${connection!.version}\u0000${href}`, GITHUB_FILE_CACHE_MS, read)
     : await read();
   return { ok: true, file };
+}
+
+/** Route-level wrapper around `readEmbeddedGitHubFile` shared by Page and Channel embeds. */
+export async function embeddedGitHubFileRouteResponse(
+  c: HubContext,
+  input: {
+    readonly spaceId: string;
+    readonly actorUserId: string;
+    readonly documentBody: string;
+    readonly containerLabel: "page" | "message";
+  },
+): Promise<GitHubFileContent | Response> {
+  const outcome = await readEmbeddedGitHubFile(c.env, {
+    ...input,
+    rawHref: c.req.query("href") ?? "",
+  }, { findAppConnection: defaultFindAppConnection });
+  if (!outcome.ok) return c.json({ error: outcome.error, code: outcome.code }, outcome.status);
+  return outcome.file;
 }

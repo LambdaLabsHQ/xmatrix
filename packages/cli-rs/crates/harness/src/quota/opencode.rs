@@ -600,12 +600,12 @@ pub(crate) fn opencode_budget_usage_from_limits(limits: &Value, model: &str) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{OpenCodeQuotaSource as Src, *};
+    use crate::quota::assert_provider_window_labels as assert_labels;
+    use serde_json::json;
 
-    /// `GET /api/experimental/usage/limits` `data` as the OpenCode 2.4 schema
-    /// (`UsageLimits.Info`) describes it.
     fn limits() -> Value {
-        serde_json::json!({
+        json!({
             "workspace": { "id": "wrk_1", "usageURL": "https://opencode.ai/wrk_1/activity/overview" },
             "go": {
                 "rolling": { "percent": 8, "limited": false, "resetsAt": 1_790_000_000_000_i64 },
@@ -613,467 +613,222 @@ mod tests {
                 "monthly": { "percent": 3, "limited": false, "resetsAt": 1_791_000_000_000_i64 }
             },
             "budgets": [
-                { "id": "all", "limit": 100, "spent": 20, "scope": "combined", "per": "set",
-                  "coverage": "all", "models": [], "vendors": [], "picked": false, "shared": true,
-                  "resetsAt": 1_790_000_000_000_i64 },
-                { "id": "kimi", "limit": 10, "spent": 9, "scope": "each", "per": "model",
-                  "coverage": "models", "vendors": [], "picked": true, "shared": false,
-                  "models": [{ "providerID": "opencode", "modelID": "kimi-k2", "name": "Kimi K2" }],
-                  "resetsAt": 1_790_100_000_000_i64 }
+                { "id": "all", "limit": 100, "spent": 20, "scope": "combined", "per": "set", "coverage": "all", "models": [], "vendors": [], "picked": false, "shared": true, "resetsAt": 1_790_000_000_000_i64 },
+                { "id": "kimi", "limit": 10, "spent": 9, "scope": "each", "per": "model", "coverage": "models", "vendors": [], "picked": true, "shared": false, "models": [{ "providerID": "opencode", "modelID": "kimi-k2", "name": "Kimi K2" }], "resetsAt": 1_790_100_000_000_i64 }
             ]
         })
     }
 
     #[test]
-    fn the_model_provider_selects_the_quota_account() {
-        assert_eq!(
-            opencode_quota_source(Some("opencode-go/kimi-k2")),
-            OpenCodeQuotaSource::Go
-        );
-        assert_eq!(
-            opencode_quota_source(Some("opencode/kimi-k2")),
-            OpenCodeQuotaSource::Zen {
-                model: "kimi-k2".into()
-            }
-        );
-        for other in ["openai/gpt-6.1-terra", "anthropic/claude-opus"] {
-            assert_eq!(
-                opencode_quota_source(Some(other)),
-                OpenCodeQuotaSource::None
-            );
+    fn source_limits_budgets_auth_listening_and_command_contract() {
+        for (model, exp) in [
+            (Some("opencode-go/kimi-k2"), Src::Go),
+            (Some("opencode/kimi-k2"), Src::Zen { model: "kimi-k2".into() }),
+            (Some("openai/gpt-6.1-terra"), Src::None),
+            (Some("anthropic/claude-opus"), Src::None),
+            (None, Src::Unknown),
+            (Some(" "), Src::Unknown),
+        ] {
+            assert_eq!(opencode_quota_source(model), exp);
         }
-        assert_eq!(opencode_quota_source(None), OpenCodeQuotaSource::Unknown);
-        assert_eq!(
-            opencode_quota_source(Some(" ")),
-            OpenCodeQuotaSource::Unknown
-        );
-    }
 
-    #[tokio::test]
-    async fn a_model_on_another_provider_reads_no_opencode_quota() {
-        assert!(
-            read_opencode_usage_for_model(true, Some("openai/gpt-6.1-terra"))
-                .await
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn go_allowance_maps_to_5h_1w_1mo_windows() {
-        let usage = opencode_go_usage_from_limits(&limits()).unwrap();
-        assert!(usage.quota_observed_at.is_some());
-        let quotas = crate::quota::assert_provider_window_labels(usage, &["5h", "1w", "1mo"]);
-        assert_eq!(quotas[0].percent, Some(8.0));
-        assert_eq!(quotas[0].remaining, None);
-        assert_eq!(quotas[0].reset_at.as_deref(), Some("2026-09-21T14:13:20Z"));
-        // `limited` is used up.
-        assert_eq!(quotas[1].remaining, Some(0.0));
-    }
-
-    #[test]
-    fn signed_out_or_go_less_workspaces_have_no_go_reading() {
+        let go = opencode_go_usage_from_limits(&limits()).unwrap();
+        assert!(go.quota_observed_at.is_some());
+        let gq = assert_labels(go, &["5h", "1w", "1mo"]);
+        assert_eq!((gq[0].percent, gq[0].remaining, gq[1].remaining), (Some(8.0), None, Some(0.0)));
+        assert_eq!(gq[0].reset_at.as_deref(), Some("2026-09-21T14:13:20Z"));
         assert!(opencode_go_usage_from_limits(&Value::Null).is_none());
-        let mut console_only = limits();
-        console_only.as_object_mut().unwrap().remove("go");
-        assert!(opencode_go_usage_from_limits(&console_only).is_none());
-    }
+        let mut no_go = limits();
+        no_go.as_object_mut().unwrap().remove("go");
+        assert!(opencode_go_usage_from_limits(&no_go).is_none());
 
-    #[test]
-    fn the_tightest_budget_covering_a_zen_model_is_its_window() {
-        let kimi = opencode_budget_usage_from_limits(&limits(), "kimi-k2").unwrap();
-        let window = &kimi.quota_usages.unwrap()[0];
-        assert_eq!(window.label.as_deref(), Some("budget"));
-        assert_eq!(window.used, Some(9.0));
-        assert_eq!(window.limit, Some(10.0));
-        assert_eq!(window.percent, Some(90.0));
+        let kimi = opencode_budget_usage_from_limits(&limits(), "kimi-k2").unwrap().quota_usages.unwrap();
+        let k0 = &kimi[0];
+        assert_eq!((k0.label.as_deref(), k0.used, k0.limit, k0.percent), (Some("budget"), Some(9.0), Some(10.0), Some(90.0)));
+        let glm = opencode_budget_usage_from_limits(&limits(), "glm-5").unwrap().quota_usages.unwrap();
+        assert_eq!(glm[0].percent, Some(20.0));
+        let mut unb = limits();
+        unb["budgets"] = json!([]);
+        assert!(opencode_budget_usage_from_limits(&unb, "glm-5").is_none());
 
-        let other = opencode_budget_usage_from_limits(&limits(), "glm-5").unwrap();
-        assert_eq!(other.quota_usages.unwrap()[0].percent, Some(20.0));
+        for (line, exp) in [
+            ("Server listening on http://127.0.0.1:46193", Some("http://127.0.0.1:46193")),
+            ("opencode server listening on http://127.0.0.1:4096\n", Some("http://127.0.0.1:4096")),
+            ("listening on http://0.0.0.0:80", None),
+            ("Warning: unsecured", None),
+        ] {
+            assert_eq!(opencode_listening_url(line).as_deref(), exp);
+        }
 
-        let mut unbudgeted = limits();
-        unbudgeted["budgets"] = serde_json::json!([]);
-        assert!(opencode_budget_usage_from_limits(&unbudgeted, "glm-5").is_none());
-    }
-
-    #[test]
-    fn the_listening_line_names_a_loopback_port() {
-        assert_eq!(
-            opencode_listening_url("Server listening on http://127.0.0.1:46193").as_deref(),
-            Some("http://127.0.0.1:46193")
-        );
-        assert_eq!(
-            opencode_listening_url("opencode server listening on http://127.0.0.1:4096\n")
-                .as_deref(),
-            Some("http://127.0.0.1:4096")
-        );
-        assert_eq!(
-            opencode_listening_url("listening on http://0.0.0.0:80"),
-            None
-        );
-        assert_eq!(opencode_listening_url("Warning: unsecured"), None);
-    }
-
-    #[test]
-    fn the_server_is_loopback_only_and_password_protected() {
-        let password = one_time_password();
-        assert_eq!(password.len(), 32);
-        assert_ne!(password, one_time_password());
-        let command = opencode_serve_command(Path::new("opencode"), None, &password);
-        let std = command.as_std();
-        let args: Vec<_> = std
-            .get_args()
-            .map(|arg| arg.to_string_lossy().into_owned())
-            .collect();
+        let pw = one_time_password();
+        assert!(pw.len() == 32 && pw != one_time_password());
+        let cmd = opencode_serve_command(Path::new("opencode"), None, &pw);
+        let args: Vec<_> = cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
         assert_eq!(args, ["serve", "--hostname", "127.0.0.1", "--port", "0"]);
-        assert!(
-            std.get_envs()
-                .any(|(key, value)| key == "OPENCODE_SERVER_PASSWORD"
-                    && value.is_some_and(|value| value == password.as_str()))
-        );
-    }
+        let has_pw = cmd.as_std().get_envs().any(|(k, v)| k == "OPENCODE_SERVER_PASSWORD" && v == Some(pw.as_ref()));
+        assert!(has_pw);
 
-    #[cfg(unix)]
-    mod fake_cli {
-        use super::*;
+        let key = json!({ "opencode-go": { "type": "api", "key": "k" } });
+        let tok = json!({ "opencode-go": { "type": "oauth", "access": "t", "expires": 2_000 } });
+        assert_eq!(go_sign_in_from_auth(&key, 0), Some(GoSignIn::Key("k".into())));
+        assert_eq!(go_sign_in_from_auth(&tok, 1_000), Some(GoSignIn::Key("t".into())));
+        assert_eq!(go_sign_in_from_auth(&tok, 2_000), Some(GoSignIn::Expired));
+        assert_eq!(go_sign_in_from_auth(&json!({ "openai": { "type": "oauth", "access": "t" } }), 0), None);
 
-        fn temp_dir(name: &str) -> crate::quota::TestTempDir {
-            crate::quota::TestTempDir::new("opencode-usage", name)
-        }
+        let go_v = opencode_go_usage_from_value(&json!({ "usage": {
+            "rolling": { "status": "ok", "percent": 8, "resetsAt": "2026-09-21T12:25:57.573Z" },
+            "weekly": { "status": "exceeded", "percent": 40 }
+        }}))
+        .unwrap();
+        let gvq = assert_labels(go_v, &["5h", "1w"]);
+        assert_eq!((gvq[0].percent, gvq[1].remaining), (Some(8.0), Some(0.0)));
+        assert!(opencode_go_usage_from_value(&json!({})).is_none());
 
-        /// An `opencode` that prints `version` and, for `serve`, the
-        /// listening line of a loopback server answering `body`.
-        fn fake_opencode(dir: &Path, version: &str, port: u16) -> PathBuf {
-            let marker = dir.join("served");
-            let script = format!(
-                r#"#!/bin/sh
-if [ "$1" = "--version" ]; then echo "opencode v{version}"; exit 0; fi
-if [ "$1" = "serve" ] && [ -n "$OPENCODE_SERVER_PASSWORD" ]; then
-  echo served > "{marker}"
-  echo "Server listening on http://127.0.0.1:{port}"
-  sleep 30
-fi
-exit 2
-"#,
-                marker = marker.display()
-            );
-            let path = dir.join("opencode");
-            crate::quota::write_test_executable(&path, &script);
-            path
-        }
-
-        #[tokio::test]
-        async fn serve_is_asked_with_its_password_and_killed() {
-            use std::io::Write;
-            let dir = temp_dir("serve");
-            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            listener.set_nonblocking(true).unwrap();
-            let port = listener.local_addr().unwrap().port();
-            let program = fake_opencode(&dir, "2.4.1", port);
-            let server = std::thread::spawn(move || {
-                let (mut stream, request) =
-                    crate::quota::read_fixture_http_request(&listener, "no usage request");
-                let body =
-                    serde_json::json!({ "location": { "directory": "/" }, "data": limits() })
-                        .to_string();
-                write!(
-                    stream,
-                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                    body.len()
-                )
-                .unwrap();
-                request
-            });
-            let data = ask_opencode_serve(&program, Some(&dir), Duration::from_secs(10))
-                .await
-                .expect("usage limits");
-            let request = server.join().unwrap();
-            assert!(
-                request.starts_with("get /api/experimental/usage/limits "),
-                "{request}"
-            );
-            assert!(request.contains("authorization: basic "), "{request}");
-            assert!(opencode_go_usage_from_limits(&data).is_some());
-        }
-
-        #[tokio::test]
-        async fn an_opencode_without_the_usage_route_is_never_served() {
-            let dir = temp_dir("old");
-            let program = fake_opencode(&dir, "1.19.6", 9);
-            assert!(
-                ask_opencode_serve(&program, Some(&dir), Duration::from_secs(10))
-                    .await
-                    .is_none()
-            );
-            assert!(!dir.join("served").exists());
-        }
-
-        /// OpenCode's `auth.json` is a FIFO here: opening it for reading
-        /// blocks until a writer appears, so a reader that touched it would
-        /// never return.
-        #[test]
-        fn a_read_opens_no_opencode_credential() {
-            let dir = temp_dir("no-credentials");
-            let program = fake_opencode(&dir, "2.4.1", 9);
-            let home = dir.to_path_buf();
-            crate::quota::read_beside_fifos(
-                &[dir
-                    .join(".local")
-                    .join("share")
-                    .join("opencode")
-                    .join("auth.json")],
-                async move { ask_opencode_serve(&program, Some(&home), Duration::from_secs(5)).await },
-            );
-        }
-
-        /// An endpoint nothing listens on: reaching it would be a request to OpenCode.
-        const NO_PROVIDER: &str = "http://127.0.0.1:9/never";
-
-        fn auth_dir(dir: &Path) -> PathBuf {
-            dir.join(".local").join("share").join("opencode")
-        }
-
-        fn local_sign_in(dir: &Path) -> LocalOpenCodeSignIn {
-            LocalOpenCodeSignIn {
-                dirs: vec![auth_dir(dir)],
-            }
-        }
-
-        /// OpenCode 1.x without a grant: its `auth.json` (a FIFO) is never
-        /// opened and the Go endpoint never asked.
-        #[test]
-        fn before_2_2_without_a_grant_no_credential_is_opened() {
-            let dir = temp_dir("closed");
-            let program = fake_opencode(&dir, "1.19.6", 9);
-            let home = dir.to_path_buf();
-            let read =
-                crate::quota::read_beside_fifos(&[auth_dir(&dir).join("auth.json")], async move {
-                    read_opencode_usage_granted_with(
-                        true,
-                        Some("opencode-go/kimi-k2"),
-                        None,
-                        Some(&program),
-                        Some(&home),
-                        &local_sign_in(&home),
-                        NO_PROVIDER,
-                    )
-                    .await
-                });
-            assert!(matches!(read, GrantedRead::Closed), "{read:?}");
-            assert!(!dir.join("served").exists());
-        }
-
-        /// From 2.2.0 OpenCode answers for itself: a grant reads nothing.
-        #[test]
-        fn from_2_2_a_grant_opens_no_credential() {
-            let dir = temp_dir("official");
-            let program = fake_opencode(&dir, "2.4.1", 9);
-            let home = dir.to_path_buf();
-            let read =
-                crate::quota::read_beside_fifos(&[auth_dir(&dir).join("auth.json")], async move {
-                    let grant = SignInReadGrant::new("grant-key");
-                    read_opencode_usage_granted_with(
-                        true,
-                        None,
-                        Some(&grant),
-                        Some(&program),
-                        Some(&home),
-                        &local_sign_in(&home),
-                        NO_PROVIDER,
-                    )
-                    .await
-                });
-            assert!(
-                matches!(read, GrantedRead::Read { bound: None, .. }),
-                "{read:?}"
-            );
-            assert!(dir.join("served").exists(), "opencode serve was asked");
-        }
-
-        #[tokio::test]
-        async fn before_2_2_under_a_grant_the_key_reaches_only_the_go_request() {
-            use std::io::Write;
-            const KEY: &str = "sentinel-opencode-go-key";
-            const OTHER: &str = "sentinel-openai-access-token";
-            let dir = temp_dir("granted");
-            let program = fake_opencode(&dir, "1.19.6", 9);
-            std::fs::create_dir_all(auth_dir(&dir)).unwrap();
-            std::fs::write(
-                auth_dir(&dir).join("auth.json"),
-                serde_json::json!({
-                    "opencode-go": { "type": "api", "key": KEY },
-                    "openai": { "type": "oauth", "access": OTHER, "refresh": "sentinel-refresh",
-                                "expires": i64::MAX, "accountId": "sentinel-account" }
-                })
-                .to_string(),
-            )
-            .unwrap();
-            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            listener.set_nonblocking(true).unwrap();
-            let endpoint = format!("http://{}/zen/go/v1/usage", listener.local_addr().unwrap());
-            let server = std::thread::spawn(move || {
-                let (mut stream, request) =
-                    crate::quota::read_fixture_http_request(&listener, "no Go usage request");
-                let body = serde_json::json!({ "usage": {
-                    "rolling": { "status": "ok", "percent": 8, "resetsAt": "2026-09-21T12:25:57Z" },
-                    "weekly": { "status": "ok", "percent": 30, "resetsAt": "2026-09-28T00:00:00Z" },
-                    "monthly": { "status": "exceeded", "percent": 100, "resetsAt": "2026-10-14T20:57:54Z" }
-                }})
-                .to_string();
-                write!(
-                    stream,
-                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                    body.len()
-                )
-                .unwrap();
-                request
-            });
-            let grant = SignInReadGrant::new("sentinel-grant-key");
-            let read = read_opencode_usage_granted_with(
-                true,
-                Some("opencode-go/kimi-k2"),
-                Some(&grant),
-                Some(&program),
-                Some(&dir),
-                &local_sign_in(&dir),
-                &endpoint,
-            )
-            .await;
-            let request = server.join().unwrap();
-            assert!(request.starts_with("get /zen/go/v1/usage "), "{request}");
-            assert!(
-                request.contains(&format!("authorization: bearer {KEY}\r\n")),
-                "{request}"
-            );
-            assert!(!request.contains(OTHER), "{request}");
-            let GrantedRead::Read {
-                usage: Some(usage),
-                bound: Some(bound),
-            } = read
-            else {
-                panic!("a first read under a grant reads and binds: {read:?}");
-            };
-            // The reading is all the daemon reports to the Hub; the binding
-            // stays in local config.
-            crate::quota::assert_reading_holds_nothing_of_the_login(
-                &usage,
-                &auth_dir(&dir),
-                &[
-                    KEY,
-                    OTHER,
-                    "sentinel-refresh",
-                    "sentinel-account",
-                    "sentinel-grant-key",
-                    bound.as_str(),
-                ],
-            );
-            assert!(!bound.contains(KEY));
-            let quotas = crate::quota::assert_provider_window_labels(usage, &["5h", "1w", "1mo"]);
-            assert_eq!(quotas[0].percent, Some(8.0));
-            assert_eq!(quotas[2].remaining, Some(0.0));
-            assert!(!dir.join("served").exists(), "1.x is never served");
+        for (ver, exp) in [(Some((1, 19, 6)), true), (Some((2, 1, 9)), true), (Some((2, 2, 0)), false), (None, false)] {
+            assert_eq!(needs_sign_in_grant(ver), exp);
         }
     }
 
-    /// A Go sign-in for the gate tests that need no OpenCode binary.
     struct FixedSignIn(Option<GoSignIn>);
-
     impl OpenCodeSignIn for FixedSignIn {
         fn go_sign_in(&self) -> Option<GoSignIn> {
             match &self.0 {
-                Some(GoSignIn::Key(key)) => Some(GoSignIn::Key(key.clone())),
+                Some(GoSignIn::Key(k)) => Some(GoSignIn::Key(k.clone())),
                 Some(GoSignIn::Expired) => Some(GoSignIn::Expired),
                 None => None,
             }
         }
     }
 
-    const NO_GO_ENDPOINT: &str = "http://127.0.0.1:9/never";
+    const NO_PROVIDER: &str = "http://127.0.0.1:9/never";
 
     #[tokio::test]
-    async fn an_expired_sign_in_is_neither_refreshed_nor_used() {
+    async fn grant_gates_reject_other_provider_expired_or_changed_sign_in() {
+        assert!(read_opencode_usage_for_model(true, Some("openai/gpt-6.1-terra")).await.is_none());
         let grant = SignInReadGrant::new("grant-key");
-        let read = read_go_usage_under_grant(
-            true,
-            &grant,
-            &FixedSignIn(Some(GoSignIn::Expired)),
-            NO_GO_ENDPOINT,
-        )
-        .await;
-        assert!(matches!(read, GrantedRead::SignInExpired), "{read:?}");
-    }
-
-    #[tokio::test]
-    async fn another_sign_in_voids_the_grant_without_asking_opencode() {
-        let grant = SignInReadGrant {
-            sign_in: Some(crate::quota::grant::sign_in_fingerprint(
-                "grant-key",
-                "the-granted-go-key",
-            )),
-            ..SignInReadGrant::new("grant-key")
-        };
+        let exp = read_go_usage_under_grant(true, &grant, &FixedSignIn(Some(GoSignIn::Expired)), NO_PROVIDER).await;
+        assert!(matches!(exp, GrantedRead::SignInExpired));
+        let fp = crate::quota::grant::sign_in_fingerprint("grant-key", "the-granted-go-key");
+        let bound = SignInReadGrant { sign_in: Some(fp), ..grant };
         let other = FixedSignIn(Some(GoSignIn::Key("another-go-key".into())));
-        let read = read_go_usage_under_grant(false, &grant, &other, NO_GO_ENDPOINT).await;
-        assert!(matches!(read, GrantedRead::SignInChanged), "{read:?}");
+        assert!(matches!(read_go_usage_under_grant(false, &bound, &other, NO_PROVIDER).await, GrantedRead::SignInChanged));
     }
 
-    #[test]
-    fn the_go_entry_is_a_key_or_an_unexpired_token() {
-        let key = serde_json::json!({ "opencode-go": { "type": "api", "key": "k" } });
-        assert_eq!(
-            go_sign_in_from_auth(&key, 0),
-            Some(GoSignIn::Key("k".into()))
-        );
-        let token = serde_json::json!({ "opencode-go": { "type": "oauth", "access": "t", "expires": 2_000 } });
-        assert_eq!(
-            go_sign_in_from_auth(&token, 1_000),
-            Some(GoSignIn::Key("t".into()))
-        );
-        assert_eq!(go_sign_in_from_auth(&token, 2_000), Some(GoSignIn::Expired));
-        let other = serde_json::json!({ "openai": { "type": "oauth", "access": "t" } });
-        assert_eq!(go_sign_in_from_auth(&other, 0), None);
+    #[cfg(unix)]
+    mod fake_cli {
+        use super::*;
+        use crate::quota::TestTempDir;
+
+        fn fake_opencode(dir: &Path, ver: &str, port: u16) -> PathBuf {
+            let marker = dir.join("served");
+            let script = format!(
+                "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"opencode v{ver}\"; exit 0; fi\n\
+                 if [ \"$1\" = \"serve\" ] && [ -n \"$OPENCODE_SERVER_PASSWORD\" ]; then\n  echo served > \"{}\"\n  echo \"Server listening on http://127.0.0.1:{port}\"\n  sleep 30\nfi\nexit 2\n",
+                marker.display()
+            );
+            let path = dir.join("opencode");
+            crate::quota::write_test_executable(&path, &script);
+            path
+        }
+
+        fn auth_dir(dir: &Path) -> PathBuf {
+            dir.join(".local/share/opencode")
+        }
+
+        async fn read_granted_at(dir: &Path, prog: &Path, model: Option<&str>, grant: Option<&SignInReadGrant>, ep: &str) -> GrantedRead {
+            let sign_in = LocalOpenCodeSignIn { dirs: vec![auth_dir(dir)] };
+            read_opencode_usage_granted_with(true, model, grant, Some(prog), Some(dir), &sign_in, ep).await
+        }
+
+        #[tokio::test]
+        async fn serve_route_and_legacy_granted_go_endpoint_containment() {
+            let dir = TestTempDir::new("opencode-usage", "serve");
+            let resp = json!({ "location": { "directory": "/" }, "data": limits() });
+            let (ep, server) = crate::quota::serve_http_json("", vec![(Some("authorization: basic ".into()), resp)]);
+            let port: u16 = ep.rsplit(':').next().unwrap().parse().unwrap();
+            let prog = fake_opencode(&dir, "2.4.1", port);
+            let data = ask_opencode_serve(&prog, Some(&dir), Duration::from_secs(10)).await.unwrap();
+            assert!(server.join().unwrap()[0].starts_with("get /api/experimental/usage/limits "));
+            assert!(opencode_go_usage_from_limits(&data).is_some());
+
+            let old = TestTempDir::new("opencode-usage", "old");
+            let old_p = fake_opencode(&old, "1.19.6", 9);
+            assert!(ask_opencode_serve(&old_p, Some(&old), Duration::from_secs(10)).await.is_none());
+            assert!(!old.join("served").exists());
+
+            const KEY: &str = "sentinel-opencode-go-key";
+            const OTHER: &str = "sentinel-openai-access-token";
+            let gdir = TestTempDir::new("opencode-usage", "granted");
+            let gprog = fake_opencode(&gdir, "1.19.6", 9);
+            std::fs::create_dir_all(auth_dir(&gdir)).unwrap();
+            let auth_json = json!({
+                "opencode-go": { "type": "api", "key": KEY },
+                "openai": { "type": "oauth", "access": OTHER, "refresh": "sentinel-refresh", "expires": i64::MAX, "accountId": "sentinel-account" }
+            });
+            std::fs::write(auth_dir(&gdir).join("auth.json"), auth_json.to_string()).unwrap();
+            let go_body = json!({ "usage": {
+                "rolling": { "status": "ok", "percent": 8, "resetsAt": "2026-09-21T12:25:57Z" },
+                "weekly": { "status": "ok", "percent": 30, "resetsAt": "2026-09-28T00:00:00Z" },
+                "monthly": { "status": "exceeded", "percent": 100, "resetsAt": "2026-10-14T20:57:54Z" }
+            }});
+            let (go_ep, go_srv) = crate::quota::serve_http_json(
+                "/zen/go/v1/usage",
+                vec![(Some(format!("authorization: bearer {KEY}\r\n")), go_body)],
+            );
+            let grant = SignInReadGrant::new("sentinel-grant-key");
+            let read = read_granted_at(&gdir, &gprog, Some("opencode-go/kimi-k2"), Some(&grant), &go_ep).await;
+            let go_reqs = go_srv.join().unwrap();
+            assert!(go_reqs[0].starts_with("get /zen/go/v1/usage ") && !go_reqs[0].contains(OTHER));
+            let GrantedRead::Read { usage: Some(usage), bound: Some(bound) } = read else {
+                panic!("expected bound read: {read:?}");
+            };
+            let secrets = [KEY, OTHER, "sentinel-refresh", "sentinel-account", "sentinel-grant-key", bound.as_str()];
+            crate::quota::assert_reading_holds_nothing_of_the_login(&usage, &auth_dir(&gdir), &secrets);
+            assert!(!bound.contains(KEY) && !gdir.join("served").exists());
+            let q = assert_labels(usage, &["5h", "1w", "1mo"]);
+            assert_eq!((q[0].percent, q[2].remaining), (Some(8.0), Some(0.0)));
+        }
+
+        #[test]
+        fn official_and_ungranted_reads_never_open_credentials_fifo() {
+            let dir = TestTempDir::new("opencode-usage", "no-creds");
+            let prog = fake_opencode(&dir, "2.4.1", 9);
+            let home = dir.to_path_buf();
+            crate::quota::read_beside_fifos(&[auth_dir(&dir).join("auth.json")], async move {
+                ask_opencode_serve(&prog, Some(&home), Duration::from_secs(5)).await
+            });
+
+            for (slug, ver, model, granted, expect_served) in [
+                ("closed", "1.19.6", Some("opencode-go/kimi-k2"), false, false),
+                ("official", "2.4.1", None, true, true),
+            ] {
+                let d = TestTempDir::new("opencode-usage", slug);
+                let p = fake_opencode(&d, ver, 9);
+                let h = d.to_path_buf();
+                let res = crate::quota::read_beside_fifos(&[auth_dir(&d).join("auth.json")], async move {
+                    let g = granted.then(|| SignInReadGrant::new("grant-key"));
+                    read_granted_at(&h, &p, model, g.as_ref(), NO_PROVIDER).await
+                });
+                assert_eq!(d.join("served").exists(), expect_served);
+                if granted {
+                    assert!(matches!(res, GrantedRead::Read { bound: None, .. }));
+                } else {
+                    assert!(matches!(res, GrantedRead::Closed));
+                }
+            }
+        }
     }
 
-    #[test]
-    fn the_go_endpoint_maps_to_5h_1w_1mo_windows() {
-        let usage = opencode_go_usage_from_value(&serde_json::json!({ "usage": {
-            "rolling": { "status": "ok", "percent": 8, "resetsAt": "2026-09-21T12:25:57.573Z" },
-            "weekly": { "status": "exceeded", "percent": 40 }
-        }}))
-        .unwrap();
-        let quotas = crate::quota::assert_provider_window_labels(usage, &["5h", "1w"]);
-        assert_eq!(quotas[0].percent, Some(8.0));
-        assert_eq!(quotas[1].remaining, Some(0.0));
-        assert!(opencode_go_usage_from_value(&serde_json::json!({})).is_none());
-    }
-
-    #[test]
-    fn only_releases_before_2_2_need_a_grant() {
-        assert!(needs_sign_in_grant(Some((1, 19, 6))));
-        assert!(needs_sign_in_grant(Some((2, 1, 9))));
-        assert!(!needs_sign_in_grant(Some((2, 2, 0))));
-        assert!(!needs_sign_in_grant(None));
-    }
-
-    /// The installed `opencode` (or `XMATRIX_LIVE_OPENCODE`) serves the usage
-    /// limits route: `data` is null when it is not signed in.
     #[tokio::test]
     async fn live_e2e_opencode_usage_limits() {
         if std::env::var("XMATRIX_LIVE_QUOTA_E2E").ok().as_deref() != Some("1") {
-            eprintln!("skip live e2e (set XMATRIX_LIVE_QUOTA_E2E=1)");
             return;
         }
-        let program = std::env::var_os("XMATRIX_LIVE_OPENCODE")
+        let prog = std::env::var_os("XMATRIX_LIVE_OPENCODE")
             .map(PathBuf::from)
             .or_else(resolve_opencode_program)
             .expect("an opencode binary");
-        let home = home_dir_path();
-        let data = ask_opencode_serve(&program, home.as_deref(), OPENCODE_USAGE_TIMEOUT)
-            .await
-            .expect("opencode serve answered");
-        eprintln!(
-            "LIVE_E2E_OK opencode signed_in={} go={:?}",
-            !data.is_null(),
-            opencode_go_usage_from_limits(&data).and_then(|usage| usage.quota_usages)
-        );
+        let data = ask_opencode_serve(&prog, home_dir_path().as_deref(), OPENCODE_USAGE_TIMEOUT).await.unwrap();
+        let _ = opencode_go_usage_from_limits(&data);
     }
 }

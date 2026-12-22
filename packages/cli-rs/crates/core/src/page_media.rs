@@ -336,102 +336,86 @@ pub fn refused_images_note(refused: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::SplitMix64;
 
-    fn hash(byte: char) -> String {
-        byte.to_string().repeat(64)
+    fn hash(ch: char) -> String {
+        ch.to_string().repeat(64)
     }
 
     #[test]
-    fn reading_names_saved_images_by_their_local_path_and_writing_maps_them_back() {
+    fn page_media_roundtrip_foreign_paths_and_refusals() {
         let image = format!("{}.png", hash('a'));
         let video = format!("{}.mp4", hash('b'));
         let page = format!(
             "# Notes\n\n![shot.png](xmatrix:page-media/{image} \"Before\") and `![x](xmatrix:page-media/{video})`\n\n![clip](xmatrix:page-media/{video})\n"
         );
         assert_eq!(page_media_images(&page), vec![image.clone(), video.clone()]);
-        // Joined as this platform joins paths: on Windows, its last separator is a backslash.
         let local =
             PathBuf::from("/home/me/.config/xmatrix/attachment-cache/page-media").join(&image);
-        let saved = HashMap::from([(image.clone(), local.clone())]);
-        let read = to_local(&page, &saved);
+        let read = to_local(&page, &HashMap::from([(image.clone(), local.clone())]));
         assert!(read.contains(&format!("![shot.png]({} \"Before\")", local.display())));
-        assert!(
-            read.contains(&format!("![clip](xmatrix:page-media/{video})")),
-            "a video stays on the page"
-        );
+        assert!(read.contains(&format!("![clip](xmatrix:page-media/{video})")));
         assert_eq!(to_page(&read, HashSet::new()), (page, Vec::new()));
-    }
 
-    #[test]
-    fn a_path_saved_on_another_machine_maps_back_by_its_name() {
-        let image = format!("{}.webp", hash('c'));
-        let written = format!(
-            "![a](<C:\\Users\\Jo Ann\\.config\\xmatrix\\attachment-cache\\page-media\\{image}>) ![b](file:///Users/jo/.config/xmatrix/attachment-cache/page-media/{image})"
+        let webp = format!("{}.webp", hash('c'));
+        let cross = format!(
+            "![a](<C:\\Users\\Jo Ann\\.config\\xmatrix\\attachment-cache\\page-media\\{webp}>) ![b](file:///Users/jo/.config/xmatrix/attachment-cache/page-media/{webp})"
         );
         assert_eq!(
-            to_page(&written, HashSet::new()).0,
-            format!("![a](xmatrix:page-media/{image}) ![b](xmatrix:page-media/{image})")
+            to_page(&cross, HashSet::new()).0,
+            format!("![a](xmatrix:page-media/{webp}) ![b](xmatrix:page-media/{webp})")
         );
-    }
 
-    #[test]
-    fn an_image_of_any_other_local_file_is_left_out_unless_the_page_had_it() {
-        let written = "Before ![chart](/tmp/chart.png) ![me](~/me.jpg) ![d](C:\\x.png) ![r](./diagram.png) \
-             ![f](file:///tmp/a.png) ![ok](https://example.com/a.png) ![data](data:image/png;base64,AA) [link](/tmp/x.txt) after";
-        let (page, refused) = to_page(written, HashSet::new());
+        let mixed = "Before ![chart](/tmp/chart.png) ![me](~/me.jpg) ![d](C:\\x.png) ![r](./diagram.png) \
+            ![f](file:///tmp/a.png) ![ok](https://example.com/a.png) ![data](data:image/png;base64,AA) [link](/tmp/x.txt) after";
         assert_eq!(
-            page,
-            "Before      ![ok](https://example.com/a.png) ![data](data:image/png;base64,AA) [link](/tmp/x.txt) after"
+            to_page(mixed, HashSet::new()),
+            (
+                "Before      ![ok](https://example.com/a.png) ![data](data:image/png;base64,AA) [link](/tmp/x.txt) after".into(),
+                vec!["/tmp/chart.png".into(), "~/me.jpg".into(), "C:\\x.png".into(), "./diagram.png".into(), "file:///tmp/a.png".into()]
+            )
         );
         assert_eq!(
-            refused,
-            [
-                "/tmp/chart.png",
-                "~/me.jpg",
-                "C:\\x.png",
-                "./diagram.png",
-                "file:///tmp/a.png"
-            ]
-        );
-        let existing = HashSet::from(["./diagram.png".to_string()]);
-        assert_eq!(
-            to_page("![r](./diagram.png)", existing),
-            ("![r](./diagram.png)".to_string(), Vec::new()),
-            "an image the page already showed stays"
+            to_page(
+                "![r](./diagram.png)",
+                HashSet::from(["./diagram.png".into()])
+            ),
+            ("![r](./diagram.png)".into(), Vec::new())
         );
     }
 
     #[test]
-    fn written_in_pieces_an_image_is_held_until_it_is_whole() {
-        let image = format!("{}.gif", hash('d'));
-        let local = format!("/x/attachment-cache/page-media/{image}");
-        let text =
-            format!("one ![a]({local}) two ![b](/tmp/b.png) three! ![c](https://e.com/c.png)");
+    fn streaming_to_page_holds_partial_images_across_arbitrary_splits() {
+        let gif = format!("{}.gif", hash('d'));
+        let text = format!(
+            "one ![a](/x/attachment-cache/page-media/{gif}) two ![b](/tmp/b.png) three! ![c](https://e.com/c.png)"
+        );
         let expected =
-            format!("one ![a](xmatrix:page-media/{image}) two  three! ![c](https://e.com/c.png)");
-        for size in 1..text.len() {
+            format!("one ![a](xmatrix:page-media/{gif}) two  three! ![c](https://e.com/c.png)");
+
+        let mut rng = SplitMix64::new(0x9a6e_0001);
+        for trial in 0..24 {
             let mut writing = ToPage::default();
             let mut out = String::new();
-            let mut piece = String::new();
-            for ch in text.chars() {
-                piece.push(ch);
-                if piece.len() >= size {
-                    out.push_str(&writing.push(&piece));
-                    piece.clear();
-                }
+            let mut rest = text.as_str();
+            while !rest.is_empty() {
+                let take = if trial < 6 {
+                    trial + 1
+                } else {
+                    1 + rng.range(16)
+                };
+                let end = rest.char_indices().nth(take).map_or(rest.len(), |(i, _)| i);
+                out.push_str(&writing.push(&rest[..end]));
+                rest = &rest[end..];
             }
-            out.push_str(&writing.push(&piece));
             out.push_str(&writing.finish());
-            assert_eq!(out, expected, "pieces of {size}");
+            assert_eq!(out, expected, "trial {trial}");
             assert_eq!(writing.refused(), ["/tmp/b.png"]);
         }
+
         let mut writing = ToPage::default();
         assert_eq!(writing.push("words and ![an"), "words and ");
         assert_eq!(writing.push(" unfinished image"), "");
-        assert_eq!(
-            writing.finish(),
-            "![an unfinished image",
-            "an image never closed is text"
-        );
+        assert_eq!(writing.finish(), "![an unfinished image");
     }
 }

@@ -1,9 +1,31 @@
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// These fixtures exercise the CLI outside an Agent Run. A standby wrapper
-/// can restore the parent's profile at startup even after the test removes
-/// the profile selector. Keep the OS environment and let each test supply
-/// its own xMatrix configuration.
+#[allow(dead_code)]
+pub struct TempDir(PathBuf);
+
+#[allow(dead_code)]
+impl TempDir {
+    pub fn new(label: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("xmatrix-{label}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Runs the CLI binary outside any inherited `XMATRIX_*` environment.
+#[allow(dead_code)]
 pub fn standalone_cli() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_xmatrix"));
     for (key, _) in std::env::vars_os() {

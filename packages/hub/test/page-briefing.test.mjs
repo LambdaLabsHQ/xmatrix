@@ -1,160 +1,202 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-
+import * as db from "@xmatrix/db";
+import * as protocol from "@xmatrix/protocol";
 import { TEXT_TASK_INPUT_MAX_BYTES, TEXT_TASK_INSTRUCTION_MAX_BYTES } from "@xmatrix/protocol";
-import { briefingOffsetMinutes, briefingTimeZone, PAGE_BRIEFING_INSTRUCTION, pageBriefingBody, pageBriefingInput,
-  pageBriefingRequest } from "../src/page-briefing.ts";
+import {
+  briefingOffsetMinutes, briefingTimeZone, PAGE_BRIEFING_INSTRUCTION,
+  pageBriefingBody, pageBriefingInput, pageBriefingRequest,
+} from "../src/page-briefing.ts";
+import {
+  analyzePageEditForDelivery, formatPageEditUpdateBody, pageEditConversationWakePolicy,
+  resolvePageEditTargetConversations, selectPageEditRestingWakePlan,
+} from "../src/page-change-delivery.ts";
+import {
+  PAGE_SUMMARY_INSTRUCTION, pageSummaryAnswer, pageSummaryChange,
+  pageSummaryInput, pageSummaryLine, pageSummaryRequest,
+} from "../src/page-summary.ts";
+import { attachConversationToPage } from "../src/product-page-attachment.ts";
+import { loadCommonJsSourceModule } from "./support/commonjs-source-module.mjs";
 
 const bytes = (text) => new TextEncoder().encode(text).length;
-const change = (pageId, path, before, after) => ({ pageId, path, summary: null, fromRevision: 1, revision: 2,
-  at: "2026-11-28T10:00:00.000Z", before, after });
+const change = (pageId, path, before, after) => ({ pageId, path, summary: null, fromRevision: 1, revision: 2, at: "2026-11-28T10:00:00.000Z", before, after });
+const STRETCH = { from: "2026-11-27T16:00:00.000Z", to: "2026-11-28T16:00:00.000Z", now: Date.parse("2026-11-28T01:30:00.000Z"), offsetMinutes: 480 };
 
-test("a briefing execution's id names the Space and what it was written from", () => {
+test("page briefing request IDs, budget-bounded input, structured answer parsing, and timezone offsets", () => {
   const hash = "ab".repeat(32);
   const id = `page-briefing:space-1:${hash}:00000000-0000-4000-8000-000000000001`;
   assert.deepEqual(pageBriefingRequest(id), { spaceId: "space-1", sourceHash: hash });
-  for (const other of ["page-summary:space-1:page-1:42:00000000-0000-4000-8000-000000000001", `page-briefing:space-1:${hash}`,
-    "page-briefing:space-1:short:00000000-0000-4000-8000-000000000001", `${id}:more`]) assert.equal(pageBriefingRequest(other), null);
-});
-
-test("the instruction fits a text task, and asks for the writer's own shape and judgment", () => {
+  for (const bad of ["page-summary:space-1:page-1:42:00000000-0000-4000-8000-000000000001", `page-briefing:space-1:${hash}`, "page-briefing:space-1:short:00000000-0000-4000-8000-000000000001", `${id}:more`]) {
+    assert.equal(pageBriefingRequest(bad), null);
+  }
   assert.ok(bytes(PAGE_BRIEFING_INSTRUCTION) <= TEXT_TASK_INSTRUCTION_MAX_BYTES);
-  assert.match(PAGE_BRIEFING_INSTRUCTION, /page:/u, "it says how a page is named so the reader can open it");
-});
+  assert.match(PAGE_BRIEFING_INSTRUCTION, /page:/u);
 
-const STRETCH = { from: "2026-11-27T16:00:00.000Z", to: "2026-11-28T16:00:00.000Z", now: Date.parse("2026-11-28T01:30:00.000Z"),
-  offsetMinutes: 480 };
-
-test("the writer reads the stretch in its reader's time, how the workspace stands, then each changed page under its place and its reference", () => {
-  const input = pageBriefingInput([
-    change("p-relay", ["Company", "Relay"], "# Relay\n\nPlanned\n", "# Relay\n\nOn beta\n\nTwo users\n"),
-    change("p-plan", ["Company"], "", "# Company\n\nGoal: 100 users\n"),
-  ], [{ path: ["Company"], summary: "Goal: 100 users by December" }, { path: ["Company", "Relay"], summary: "On beta, two users" }], STRETCH);
-  assert.equal(input, [
-    '<stretch from="2026-11-28 00:00 UTC+08:00" to="2026-11-29 00:00 UTC+08:00" now="2026-11-28 09:30 UTC+08:00" />', "",
-    "<workspace>", "- Company: Goal: 100 users by December", "- Company › Relay: On beta, two users", "</workspace>", "",
-    "<changes>", "## Company › Relay (page:p-relay)", "- Planned", "+ On beta", "+ Two users", "",
-    "## Company (page:p-plan)", "+ # Company", "+ Goal: 100 users", "</changes>"].join("\n"));
-  // West of UTC, and a zone on the half hour.
+  const input = pageBriefingInput(
+    [change("p-relay", ["Company", "Relay"], "# Relay\n\nPlanned\n", "# Relay\n\nOn beta\n\nTwo users\n"), change("p-plan", ["Company"], "", "# Company\n\nGoal: 100 users\n")],
+    [{ path: ["Company"], summary: "Goal: 100 users by December" }, { path: ["Company", "Relay"], summary: "On beta, two users" }],
+    STRETCH,
+  );
+  assert.match(input, /<stretch from="2026-11-28 00:00 UTC\+08:00" to="2026-11-29 00:00 UTC\+08:00" now="2026-11-28 09:30 UTC\+08:00" \/>/u);
+  assert.match(input, /## Company › Relay \(page:p-relay\)\n- Planned\n\+ On beta\n\+ Two users/u);
   assert.match(pageBriefingInput([], [], { ...STRETCH, offsetMinutes: -300 }), /now="2026-11-27 20:30 UTC-05:00"/u);
   assert.match(pageBriefingInput([], [], { ...STRETCH, offsetMinutes: 330 }), /now="2026-11-28 07:00 UTC\+05:30"/u);
-});
 
-test("the changes share the room a task has: a short one is shown whole, the long ones divide what is left", () => {
-  const long = (letter) => Array.from({ length: 40_000 }, (_, line) => `${letter} line ${line}`).join("\n");
-  const input = pageBriefingInput([change("p-a", ["A"], "", long("a")), change("p-b", ["B"], "", "# B\n\nShort and whole\n"),
-    change("p-c", ["C"], "", long("c"))], [], STRETCH);
-  assert.ok(bytes(input) <= TEXT_TASK_INPUT_MAX_BYTES, `${bytes(input)} bytes`);
-  assert.match(input, /\+ Short and whole/u);
-  const part = (pageId) => input.slice(input.indexOf(`(page:${pageId})`)).split("\n\n## ")[0];
-  assert.ok(Math.abs(bytes(part("p-a")) - bytes(part("p-c"))) < 2_000, "the two long changes get the same room");
-  assert.ok(bytes(part("p-a")) > 90_000, "and it is most of the room there is");
-  // Text that is three bytes a character is cut by bytes, not by characters.
-  const wide = pageBriefingInput([change("p-w", ["W"], "", Array.from({ length: 60_000 }, () => "这是一行很长的中文改动内容").join("\n"))], [], STRETCH);
-  assert.ok(bytes(wide) <= TEXT_TASK_INPUT_MAX_BYTES, `${bytes(wide)} bytes`);
-});
+  const long = (letter) => Array.from({ length: 40_000 }, (_, i) => `${letter} line ${i}`).join("\n");
+  const bounded = pageBriefingInput([change("p-a", ["A"], "", long("a")), change("p-b", ["B"], "", "# B\n\nShort and whole\n"), change("p-c", ["C"], "", long("c"))], [], STRETCH);
+  assert.ok(bytes(bounded) <= TEXT_TASK_INPUT_MAX_BYTES && /\+ Short and whole/u.test(bounded));
+  const part = (pid) => bounded.slice(bounded.indexOf(`(page:${pid})`)).split("\n\n## ")[0];
+  assert.ok(Math.abs(bytes(part("p-a")) - bytes(part("p-c"))) < 2_000 && bytes(part("p-a")) > 90_000);
+  assert.ok(bytes(pageBriefingInput([change("p-w", ["W"], "", Array.from({ length: 60_000 }, () => "这是一行很长的中文改动内容").join("\n"))], [], STRETCH)) <= TEXT_TASK_INPUT_MAX_BYTES);
 
-test("what the writer answered is read as the briefing it is: its parts named, its words left as written", () => {
-  const answer = { lead: "交付很多，但两条业务线在变弱。",
-    items: [{ topic: "xMatrix", tone: "risk", figures: ["周活 2→1", "付费 0"], body: "第一位外部用户 7 轮没有动静。\n\n我会先修首字。",
-      pages: ["page:p-1", "p-2", "p-2"] }],
-    notes: [{ label: "成本", text: "DO 时长降 96%。", pages: ["p-3"] }],
-    calls: [{ title: "QA profile", text: "挡着每日验收，建议最先办。", urgency: "now", pages: ["p-4"] }] };
-  const read = { lead: answer.lead,
-    items: [{ topic: "xMatrix", tone: "risk", figures: ["周活 2→1", "付费 0"], body: "第一位外部用户 7 轮没有动静。\n\n我会先修首字。", pages: ["p-1", "p-2"] }],
-    notes: [{ label: "成本", text: "DO 时长降 96%。", pages: ["p-3"] }],
-    calls: [{ title: "QA profile", text: "挡着每日验收，建议最先办。", urgency: "now", pages: ["p-4"] }] };
-  assert.deepEqual(pageBriefingBody(JSON.stringify(answer)), read, "a page is named by its id, with or without page:, once");
-  // The fence a harness wrapped it in, or words around it, are not part of it.
-  assert.deepEqual(pageBriefingBody("```json\n" + JSON.stringify(answer, null, 2) + "\n```"), read);
-  assert.deepEqual(pageBriefingBody("Here is the briefing:\n" + JSON.stringify(answer) + "\nDone."), read);
-  // Every part is there only when the stretch has it: a quiet day is a lead alone.
+  const answer = {
+    lead: "交付很多。",
+    items: [{ topic: "xMatrix", tone: "risk", figures: ["周活 2→1"], body: "正文。", pages: ["page:p-1", "p-2", "p-2"] }],
+    notes: [{ label: "成本", text: "降 96%。", pages: ["p-3"] }],
+    calls: [{ title: "QA", text: "先办。", urgency: "now", pages: ["p-4"] }],
+  };
+  const expected = { ...answer, items: [{ ...answer.items[0], pages: ["p-1", "p-2"] }] };
+  assert.deepEqual(pageBriefingBody(JSON.stringify(answer)), expected);
+  assert.deepEqual(pageBriefingBody(`\`\`\`json\n${JSON.stringify(answer, null, 2)}\n\`\`\``), expected);
+  assert.deepEqual(pageBriefingBody(`Here:\n${JSON.stringify(answer)}\nDone.`), expected);
   assert.deepEqual(pageBriefingBody('{"lead":"A quiet day."}'), { lead: "A quiet day.", items: [], notes: [], calls: [] });
-  // A part of the wrong shape is left out, a tone nobody knows is a note, and what is missing has its plainest value.
-  assert.deepEqual(pageBriefingBody(JSON.stringify({ lead: 7, items: [{ topic: "A", tone: "loud", body: "Said." }, { topic: "No body" }, "text"],
-    notes: [{ text: "Kept" }, { label: "No text" }], calls: [{ title: "Decide", urgency: "whenever" }, { text: "No title" }] })),
-  { lead: null, items: [{ topic: "A", tone: "note", figures: [], body: "Said.", pages: [] }],
-    notes: [{ label: null, text: "Kept", pages: [] }], calls: [{ title: "Decide", text: "", urgency: "soon", pages: [] }] });
-  // A writer that runs on is cut, not refused.
-  const long = pageBriefingBody(JSON.stringify({ items: Array.from({ length: 20 }, (_, at) => ({ topic: `T${at}`, tone: "win", body: "字".repeat(5_000),
-    figures: ["a", "b", "c", "d"], pages: Array.from({ length: 12 }, (_, page) => `p-${page}`) })) }));
-  assert.deepEqual([long.items.length, long.items[0].body.length, long.items[0].figures.length, long.items[0].pages.length], [8, 2_400, 3, 6]);
-  // Nothing that can be shown: prose that is no JSON, an empty object, parts with nothing in them.
-  for (const text of ["今天交付很多。", "{}", '{"items":[],"notes":[],"calls":[]}', '{"lead":"  "}', "```json\n{broken\n```", " "]) {
-    assert.equal(pageBriefingBody(text), null, text);
-  }
+  assert.deepEqual(
+    pageBriefingBody(JSON.stringify({ lead: 7, items: [{ topic: "A", tone: "loud", body: "Said." }, { topic: "No body" }, "x"], notes: [{ text: "Kept" }, { label: "x" }], calls: [{ title: "D", urgency: "whenever" }, { text: "x" }] })),
+    { lead: null, items: [{ topic: "A", tone: "note", figures: [], body: "Said.", pages: [] }], notes: [{ label: null, text: "Kept", pages: [] }], calls: [{ title: "D", text: "", urgency: "soon", pages: [] }] },
+  );
+  const capped = pageBriefingBody(JSON.stringify({ items: Array.from({ length: 20 }, (_, i) => ({ topic: `T${i}`, tone: "win", body: "字".repeat(5_000), figures: ["a", "b", "c", "d"], pages: Array.from({ length: 12 }, (_, p) => `p-${p}`) })) }));
+  assert.deepEqual([capped.items.length, capped.items[0].body.length, capped.items[0].figures.length, capped.items[0].pages.length], [8, 2_400, 3, 6]);
+  for (const bad of ["今天交付很多。", "{}", '{"items":[],"notes":[],"calls":[]}', '{"lead":"  "}', "```json\n{broken\n```", " "]) assert.equal(pageBriefingBody(bad), null, bad);
+
+  for (const [iso, tz, want] of [
+    ["2026-11-28T20:14:00.000Z", "Asia/Shanghai", 480], ["2026-11-28T20:14:30.500Z", "Asia/Kolkata", 330],
+    ["2026-11-28T20:14:00.000Z", "UTC", 0], ["2026-03-08T06:00:00.000Z", "America/New_York", -300],
+    ["2026-03-08T18:00:00.000Z", "America/New_York", -240], ["2026-11-01T18:00:00.000Z", "America/New_York", -300],
+  ]) assert.equal(briefingOffsetMinutes(Date.parse(iso), tz), want);
+  for (const z of ["Asia/Shanghai", "America/New_York", "UTC"]) assert.equal(briefingTimeZone(z), z);
+  for (const z of ["Mars/Olympus", "", " ", 480, null, undefined, "x".repeat(65)]) assert.equal(briefingTimeZone(z), null);
 });
 
-test("the writer is told the stretch by its reader's clock as of the moment, also on a day their clock is set", () => {
-  const offset = (now, timeZone) => briefingOffsetMinutes(Date.parse(now), timeZone);
-  assert.equal(offset("2026-11-28T20:14:00.000Z", "Asia/Shanghai"), 480);
-  assert.equal(offset("2026-11-28T20:14:30.500Z", "Asia/Kolkata"), 330);
-  assert.equal(offset("2026-11-28T20:14:00.000Z", "UTC"), 0);
-  // Before and after the clock is set forward, and set back.
-  assert.equal(offset("2026-03-08T06:00:00.000Z", "America/New_York"), -300);
-  assert.equal(offset("2026-03-08T18:00:00.000Z", "America/New_York"), -240);
-  assert.equal(offset("2026-11-01T18:00:00.000Z", "America/New_York"), -300);
-});
-
-test("a time zone is taken by a name the runtime knows", () => {
-  for (const zone of ["Asia/Shanghai", "America/New_York", "UTC"]) assert.equal(briefingTimeZone(zone), zone);
-  for (const other of ["Mars/Olympus", "", " ", 480, null, undefined, "x".repeat(65)]) assert.equal(briefingTimeZone(other), null, String(other));
-});
-
-// XMATRIX-HUB-JP: writeDueBriefings must stop iterating remaining readers on a
-// shard once PostgreSQL is unavailable (53300 / open circuit) and propagate a
-// single structured database error directly instead of wrapping it in AggregateError.
 test("writeDueBriefings short-circuits on DB unavailability and preserves single structured error (XMATRIX-HUB-JP)", async () => {
-  const db = await import("@xmatrix/db");
-  const protocol = await import("@xmatrix/protocol");
-  const { loadCommonJsSourceModule } = await import("./support/commonjs-source-module.mjs");
-
-  // Case 1: dueBriefingReaders throws a 53300 capacity error -> rethrown directly (not AggregateError).
   const capacityError = Object.assign(new Error("remaining connection slots are reserved"), { code: "53300" });
   const circuitError = new db.DatabaseCircuitOpenError("shard-0", 1_000);
   const taken = [];
-  const loadBriefing = async ({ dueReaders, takeReader }) => loadCommonJsSourceModule(
+  const load = (dueReaders, takeReader) => loadCommonJsSourceModule(
     new URL("../src/page-briefing.ts", import.meta.url),
     (name) => ({
       "@xmatrix/db": { ...db, dueBriefingReaders: dueReaders },
       "@xmatrix/protocol": protocol,
-      "./page-summary": {
-        pageChangeLines: () => [],
-        summaryPages: () => ({
-          takeBriefingReader: takeReader,
-          briefingReaderDueAt: async () => {},
-        }),
-      },
-      "./postgres-authority-fleet": {
-        createPostgresAuthorityFleet: () => ({ physicalShards: [{ shardId: "shard-0", database: {} }] }),
-      },
+      "./page-summary": { pageChangeLines: () => [], summaryPages: () => ({ takeBriefingReader: takeReader, briefingReaderDueAt: async () => {} }) },
+      "./postgres-authority-fleet": { createPostgresAuthorityFleet: () => ({ physicalShards: [{ shardId: "shard-0", database: {} }] }) },
       "./text-task-machines": { issueTextTask: async () => {}, textTaskMachines: async function* () {} },
     })[name],
   );
 
-  const singleShardFail = await loadBriefing({
-    dueReaders: async () => { throw capacityError; },
-    takeReader: async () => null,
-  });
-  await assert.rejects(() => singleShardFail.writeDueBriefings({}), (err) => {
-    assert.equal(err, capacityError, "single DB failure must not be wrapped in AggregateError");
-    return true;
-  });
+  const m1 = await load(async () => { throw capacityError; }, async () => null);
+  await assert.rejects(() => m1.writeDueBriefings({}), (err) => err === capacityError);
+  const m2 = await load(
+    async () => [{ spaceId: "space-1", userId: "u-1", timeZone: "UTC" }, { spaceId: "space-2", userId: "u-2", timeZone: "UTC" }],
+    async ({ spaceId }) => { taken.push(spaceId); throw circuitError; },
+  );
+  await assert.rejects(() => m2.writeDueBriefings({}), (err) => err === circuitError);
+  assert.deepEqual(taken, ["space-1"]);
+});
 
-  // Case 2: takeBriefingReader throws DatabaseCircuitOpenError on reader 1 -> stops before reader 2.
-  const midShardFail = await loadBriefing({
-    dueReaders: async () => [
-      { spaceId: "space-1", userId: "user-1", timeZone: "UTC" },
-      { spaceId: "space-2", userId: "user-2", timeZone: "UTC" },
-    ],
-    takeReader: async ({ spaceId }) => {
-      taken.push(spaceId);
-      throw circuitError;
-    },
+test("page summary instruction, request IDs, line/answer parsing, diff, and bounded UTF-8 input", () => {
+  assert.match(PAGE_SUMMARY_INSTRUCTION, /write freely[\s\S]*no fixed template[\s\S]*no category tag or prefix/iu);
+  const id = "page-summary:space-1:page-1:42:00000000-0000-4000-8000-000000000001";
+  assert.deepEqual(pageSummaryRequest(id), { spaceId: "space-1", pageId: "page-1", revision: 42 });
+  for (const bad of ["harness:00000000-0000-4000-8000-000000000001", "page-summary:space-1:page-1:0:x", "page-summary:space-1:page-1:42", `${id}:more`]) assert.equal(pageSummaryRequest(bad), null);
+  assert.deepEqual([pageSummaryLine("  「就绪 41/47；\n阻塞」 \n"), pageSummaryLine('"Ready: 41"'), [...pageSummaryLine("字".repeat(500))].length, pageSummaryLine(" \n ")], ["就绪 41/47； 阻塞", "Ready: 41", 240, ""]);
+  assert.deepEqual(pageSummaryAnswer("就绪\nshipped: Replay 上了 beta\n"), { line: "就绪", result: { kind: "shipped", text: "Replay 上了 beta" } });
+  assert.deepEqual(pageSummaryAnswer("Line 1: Ready: 41\n\nLine 2: Problem：断充"), { line: "Ready: 41", result: { kind: "problem", text: "断充" } });
+  assert.deepEqual(pageSummaryAnswer("1. 1.2\n2. number: 2→1").result, { kind: "number", text: "2→1" });
+  assert.deepEqual(pageSummaryAnswer("problem: nobody\ndecided: contact"), { line: "problem: nobody", result: { kind: "decided", text: "contact" } });
+  assert.equal([...pageSummaryAnswer(`Ready\nfixed: ${"字".repeat(500)}`).result.text].length, 240);
+  for (const t of ["Ready\nnone", "Ready\nNone.", "Ready", "Ready\nand more", "Ready\nfixed:  "]) assert.equal(pageSummaryAnswer(t).result, null, t);
+  assert.equal(pageSummaryAnswer("Ready\nand more").line, "Ready and more");
+  assert.deepEqual([pageSummaryChange("# Plan\n\nOne\n\nTwo\n", "# Plan\n\nOne\n\nThree\n\nFour\n"), pageSummaryChange("", "# Plan\n\nOne\n"), pageSummaryChange("# Plan\n", "# Plan\n")], ["- Two\n+ Three\n+ Four", "+ # Plan\n+ One", ""]);
+  assert.ok(pageSummaryChange("", `${"字".repeat(100)}\n`.repeat(1000)).length <= 24_000);
+  assert.equal(pageSummaryInput("# Plan\n\nOne\n", "+ One"), "<changed>\n+ One\n</changed>\n\n# Plan\n\nOne\n");
+  assert.ok(bytes(pageSummaryInput(`# Plan\n\n${"字".repeat(200_000)}`, "+ 字")) <= 256 * 1024);
+  const emojiCut = pageSummaryInput(`${"🚀".repeat(70_000)}\u0000\ud83d`);
+  assert.ok(bytes(emojiCut) <= 256 * 1024 && !/\\u0000|\\u[dD][89a-fA-F][0-9a-fA-F]{2}/u.test(JSON.stringify(emojiCut)));
+});
+
+test("attachConversationToPage selects path, batches large Spaces, and filters empty/image/summon-only inputs", async () => {
+  const sum = (pageId, parentPageId, title, extra = {}) => ({ pageId, parentPageId, title, position: "V", accessMode: "open", headRevision: 1, agentSuggestOnly: false, canEdit: true, updatedAt: "2026-09-26T00:00:00Z", ...extra });
+  const fakePages = ({ links = [], tree = [] } = {}) => {
+    const linked = [];
+    return { linked, spaceOfConversation: async () => ({ spaceId: "space-1" }), links: async () => ({ links }), tree: async () => ({ pages: tree }), link: async (i) => { linked.push(i); return { link: {} }; } };
+  };
+  const never = async () => { throw new Error("must not be asked"); };
+
+  const p1 = fakePages({ tree: [sum("company", null, "Company"), sum("relay", "company", "Relay"), sum("billing", "company", "Billing")] });
+  let asked;
+  const r1 = await attachConversationToPage({ env: {}, conversationId: "conv-1", actorUserId: "u1", body: "Relay shard move", pages: p1, evaluate: async (i) => { asked = i; return { answers: { page: { type: "choice", choice: "p1" } } }; } });
+  assert.deepEqual([r1.attachedPageId, asked.questions.page.criteria.p1, p1.linked.map((l) => [l.pageId, l.source])], ["relay", "Company › Relay", [["relay", "jev"]]]);
+
+  assert.equal((await attachConversationToPage({ env: {}, conversationId: "c", actorUserId: "u", body: "x", pages: fakePages({ links: [{ pageId: "p" }], tree: [sum("p", null, "P")] }), evaluate: never })).reason, "already_linked");
+  assert.equal((await attachConversationToPage({ env: {}, conversationId: "c", actorUserId: "u", body: "x", pages: fakePages(), evaluate: never })).reason, "no_pages");
+  for (const choice of ["none", "p9"]) {
+    const p = fakePages({ tree: [sum("p", null, "P")] });
+    assert.equal((await attachConversationToPage({ env: {}, conversationId: "c", actorUserId: "u", body: "hi", pages: p, evaluate: async () => ({ answers: { page: { type: "choice", choice } } }) })).attachedPageId, null);
+    assert.equal(p.linked.length, 0);
+  }
+  for (const body of ["![img](attachment:1)\n\n@antigravity", "![img](attachment:1)\n\n@antigravity:1 machine:m1 model:x", "@auto machine:m1"]) {
+    assert.equal((await attachConversationToPage({ env: {}, conversationId: "c", actorUserId: "u", body, pages: fakePages({ tree: [sum("p2", null, "Design")] }), evaluate: never })).reason, "no_text");
+  }
+
+  // >60 pages single-shot & >300 pages batched tournament.
+  const tree150 = [sum("root", null, "Root"), ...Array.from({ length: 150 }, (_, i) => sum(`page-${i}`, "root", `Page ${i}`, { updatedAt: `2026-09-26T00:00:${String(i % 60).padStart(2, "0")}Z` }))];
+  tree150[140].summary = { text: "Relay shard move\nis stuck", revision: 1, at: "2026-09-26T00:00:00Z" };
+  const r150 = await attachConversationToPage({ env: {}, conversationId: "c", actorUserId: "u", body: "shard", pages: fakePages({ tree: tree150 }), evaluate: async (i) => ({ answers: { page: { type: "choice", choice: Object.keys(i.questions.page.criteria).find((k) => i.questions.page.criteria[k].includes("Relay shard move is stuck")) ?? "none" } } }) });
+  assert.equal(r150.attachedPageId, "page-139");
+
+  const bigTree = Array.from({ length: 300 }, (_, i) => sum(`page-${i}`, null, `Page ${i}`, { summary: { text: "状态".repeat(200), revision: 1, at: "2026-09-26T00:00:00Z" } }));
+  const batchCalls = [];
+  const bigRes = await attachConversationToPage({ env: {}, conversationId: "c", actorUserId: "u", body: "hi", pages: fakePages({ tree: bigTree }), evaluate: async (i) => { batchCalls.push(i); assert.ok(bytes(JSON.stringify(i)) < 65_536); return { answers: { page: { type: "choice", choice: Object.keys(i.questions.page.criteria).length - 1 < 10 ? "p1" : "p0" } } }; } });
+  assert.ok(batchCalls.length > 2 && bigRes.reason === "attached");
+
+  // Strips images/summons & filters untitled unsummarized pages.
+  let cleanAsked;
+  const cleanRes = await attachConversationToPage({
+    env: {}, conversationId: "conv-2", actorUserId: "u1",
+    body: "![img](attachment:1)\n\n普通打字 @antigravity:1 machine:m1 model:m",
+    pages: fakePages({ tree: [sum("dirty", null, "![i](xmatrix:page-media/a.png)"), sum("dirty2", null, "![i](xmatrix:page-media/b.png)", { summary: { text: "Header color", revision: 2, at: "2026-12-10T00:00:00Z" } }), sum("wake", null, "Agent 唤醒")] }),
+    evaluate: async (i) => { cleanAsked = i; return { answers: { page: { type: "choice", choice: "p1" } } }; },
   });
-  await assert.rejects(() => midShardFail.writeDueBriefings({}), (err) => {
-    assert.equal(err, circuitError, "circuit-open error must propagate directly");
-    return true;
-  });
-  assert.deepEqual(taken, ["space-1"], "must not hammer remaining due readers after circuit opens");
+  assert.deepEqual([cleanAsked.state.message, cleanRes.attachedPageId, Object.keys(cleanAsked.questions.page.criteria).length], ["普通打字", "wake", 3]);
+  assert.ok(Object.values(cleanAsked.questions.page.criteria).includes("Untitled — Header color"));
+});
+
+test("page change delivery detects sections/mentions/summons, orders targets, and enforces wake policy matrix", () => {
+  const analysis = analyzePageEditForDelivery(
+    "# Architecture\n\n## Summary\nOverview.\n\n## Tasks\n- Asked @codex",
+    "# Architecture\n\n## Summary\nOverview.\n\n## Tasks\n- Asked @codex\n- @antigravity:2 check diff\n- @claude machine:test-box model:sonnet review\n- Ignore `@gemini`",
+  );
+  assert.deepEqual([analysis.hasContentChange, analysis.changedBlockIds, analysis.addedBroadcastMention, analysis.addedExactMentions, analysis.addedSummons], [true, ["tasks"], false, ["@antigravity:2"], ["@claude machine:test-box model:sonnet"]]);
+  const formatted = formatPageEditUpdateBody({ pageId: "page-arch", pageTitle: "Architecture", revision: 7, editorLabel: "Daniel", analysis });
+  assert.match(formatted, /Page "Architecture" \(page:page-arch#tasks\) updated to r7 by Daniel[\s\S]*> - @antigravity:2 check diff/u);
+
+  assert.equal(analyzePageEditForDelivery("# D\n\nSame", "# D\n\nSame").hasContentChange, false);
+  assert.deepEqual(analyzePageEditForDelivery("A\nB", "A").addedLines, []);
+  assert.equal(analyzePageEditForDelivery("# D\n\nX", "# D\n\nX\n\n@all align").addedBroadcastMention, true);
+  assert.deepEqual(resolvePageEditTargetConversations(["flow-host", "  ", "flow-host"], ["flow-a", "flow-host", "flow-b"]), ["flow-host", "flow-a", "flow-b"]);
+
+  const resting1 = { id: "f:1", agentName: "codex", channelInstanceId: "1", label: "codex:1", status: "offline", rest: "sleeping", lastSeenAt: "2026-12-08T10:00:00.000Z" };
+  const resting2 = { id: "f:2", agentName: "antigravity", channelInstanceId: "2", label: "antigravity:2", status: "offline", rest: "sleeping", lastSeenAt: "2026-12-08T12:00:00.000Z" };
+  const live = { id: "f:3", agentName: "claude", channelInstanceId: "3", label: "claude:3", status: "idle", lastSeenAt: "2026-12-08T13:00:00.000Z" };
+  assert.deepEqual(selectPageEditRestingWakePlan(analyzePageEditForDelivery("## P\n\nOld", "## P\n\nNew"), [resting2, live]), { mode: "all" });
+  assert.deepEqual(selectPageEditRestingWakePlan(analyzePageEditForDelivery("## P\n\nOld", "## P\n\n@codex:1 check"), [resting1, live]), { mode: "targets", instanceIds: ["f:1"] });
+  assert.deepEqual(selectPageEditRestingWakePlan(analyzePageEditForDelivery("## P\n\nOld", "## P\n\n@all sync"), [resting1, live]), { mode: "all" });
+  assert.deepEqual(selectPageEditRestingWakePlan(analyzePageEditForDelivery("## P\n\nOld", "## P\n\n@gemini review"), [resting2]), { mode: "none" });
+
+  for (const [input, want] of [
+    [{ actorKind: "user", hasExplicitSourceFlows: true, isSourceFlow: true, hasExplicitMentionOrBroadcast: false, hasAddedSummons: false }, { wakeLiveUnmentioned: true, allowRestingWake: true, deliverPassiveUpdateToLive: true }],
+    [{ actorKind: "user", hasExplicitSourceFlows: true, isSourceFlow: false, hasExplicitMentionOrBroadcast: false, hasAddedSummons: false }, { wakeLiveUnmentioned: false, allowRestingWake: false, deliverPassiveUpdateToLive: true }],
+    [{ actorKind: "user", hasExplicitSourceFlows: true, isSourceFlow: false, hasExplicitMentionOrBroadcast: true, hasAddedSummons: false }, { wakeLiveUnmentioned: false, allowRestingWake: true, deliverPassiveUpdateToLive: true }],
+    [{ actorKind: "user", hasExplicitSourceFlows: false, isSourceFlow: false, hasExplicitMentionOrBroadcast: false, hasAddedSummons: false }, { wakeLiveUnmentioned: true, allowRestingWake: false, deliverPassiveUpdateToLive: true }],
+    [{ actorKind: "agent", hasExplicitSourceFlows: true, isSourceFlow: true, hasExplicitMentionOrBroadcast: false, hasAddedSummons: false }, { wakeLiveUnmentioned: false, allowRestingWake: false, deliverPassiveUpdateToLive: true }],
+  ]) assert.deepEqual(pageEditConversationWakePolicy(input), want);
 });

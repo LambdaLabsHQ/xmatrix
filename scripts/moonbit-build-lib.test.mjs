@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
@@ -6,7 +8,9 @@ import {
   moonBitTypeToTs,
   normalizeGeneratedSourceMap,
   parseMbtiDeclarations,
+  readOptionalUtf8,
   synthesizeRichMoonBitDts,
+  writeFileAtomically,
 } from "./moonbit-build-lib.mjs";
 
 test("synthesizes strict TypeScript interfaces, enums, FixedArray, tuples, and optional fields from .mbti", () => {
@@ -81,4 +85,22 @@ test("normalizes MoonBit Source Map v3 paths to relative POSIX and shifts mappin
   assert.equal(norm.file, "preview.js");
   assert.deepEqual(norm.sources, ["../../mbt/preview/preview.mbt"]);
   assert.equal(norm.mappings, ";AAAA,SAASA");
+});
+
+test("readOptionalUtf8 and writeFileAtomically handle missing files and replace contents without leftover temps", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "moonbit-build-lib-test-"));
+  try {
+    const target = path.join(tmpDir, "nested", "pkg.generated.mbti");
+    assert.equal(readOptionalUtf8(target), null);
+
+    writeFileAtomically(target, "first\n");
+    assert.equal(readOptionalUtf8(target), "first\n");
+
+    writeFileAtomically(target, "second\n");
+    assert.equal(readOptionalUtf8(target), "second\n");
+
+    assert.deepEqual(fs.readdirSync(path.dirname(target)), ["pkg.generated.mbti"]);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

@@ -1,11 +1,10 @@
 import { PostgresPageMigrationRepository } from "@xmatrix/db";
 import type { Hono } from "hono";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
-import { requireAuth, requireHumanAuth } from "./index-shared";
-import { authorityFailure, runPrincipalOf } from "./run-principal";
+import { runPrincipalOf } from "./run-principal";
 import { launchTargetRepos } from "./launch-target-repositories";
 import { startPageImport } from "./page-import";
-import { jsonBody, NO_STORE } from "./route-json";
+import { hubRouter, NO_STORE, readJsonObject, stringList, trimmedString } from "./route-helpers";
 import type { Env } from "./types";
 
 /**
@@ -30,78 +29,67 @@ function titles(value: unknown): Record<string, string> {
 
 export function registerPageMigrationRoutes(app: Hono<{ Bindings: Env }>): void {
   const path = "/api/spaces/:spaceId/page-migration";
+  const routes = hubRouter(app, { errors: "authority", headers: NO_STORE });
 
-  app.get(path, async (c) => {
-    try {
-      return c.json(await repository(c.env).get({ requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"),
-        principal: runPrincipalOf(await requireAuth(c.req.raw, c.env)) }), 200, NO_STORE);
-    } catch (error) {
-      return authorityFailure(c, error);
-    }
-  });
+  routes.get(path, { auth: "principal" }, ({ c, principal }) =>
+    repository(c.env).get({ requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"), principal }));
 
   // Import onboarding: the Space's repositories to start from, and starting.
   // Both are an owner's or admin's, which reading the migration checks.
-  app.get(`${path}/import/repositories`, async (c) => {
-    try {
-      const user = requireHumanAuth(await requireAuth(c.req.raw, c.env));
-      const spaceId = c.req.param("spaceId");
-      await repository(c.env).get({ requestId: crypto.randomUUID(), spaceId, principal: runPrincipalOf(user) });
-      return c.json(await launchTargetRepos(c.env, spaceId, user.id), 200, NO_STORE);
-    } catch (error) {
-      return authorityFailure(c, error);
-    }
+  routes.get(`${path}/import/repositories`, { auth: "human" }, async ({ c, user }) => {
+    const spaceId = c.req.param("spaceId");
+    await repository(c.env).get({ requestId: crypto.randomUUID(), spaceId, principal: runPrincipalOf(user) });
+    return launchTargetRepos(c.env, spaceId, user.id);
   });
 
-  app.post(`${path}/import`, async (c) => {
-    try {
-      const user = requireHumanAuth(await requireAuth(c.req.raw, c.env));
-      const spaceId = c.req.param("spaceId");
-      const migration = await repository(c.env).get({ requestId: crypto.randomUUID(), spaceId,
-        principal: runPrincipalOf(user) });
-      if (migration.state === "applied") {
-        return c.json({ error: "This Space already runs on pages", code: "page_migration_applied" }, 409);
-      }
-      const input = await jsonBody(c);
-      return c.json(await startPageImport(c.env, { spaceId, userId: user.id,
-        repository: typeof input.repository === "string" ? input.repository.trim() : "" }), 200, NO_STORE);
-    } catch (error) {
-      return authorityFailure(c, error);
+  routes.post(`${path}/import`, { auth: "human" }, async ({ c, user }) => {
+    const spaceId = c.req.param("spaceId");
+    const migration = await repository(c.env).get({
+      requestId: crypto.randomUUID(),
+      spaceId,
+      principal: runPrincipalOf(user),
+    });
+    if (migration.state === "applied") {
+      return c.json({ error: "This Space already runs on pages", code: "page_migration_applied" }, 409);
     }
+    const input = await readJsonObject(c);
+    return startPageImport(c.env, {
+      spaceId,
+      userId: user.id,
+      repository: trimmedString(input.repository) ?? "",
+    });
   });
 
-  app.put(`${path}/draft`, async (c) => {
-    try {
-      const principal = runPrincipalOf(await requireAuth(c.req.raw, c.env));
-      const input = await jsonBody(c);
-      return c.json(await repository(c.env).submit({ requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"),
-        principal, version: Number(input.version), draft: input.draft }), 200, NO_STORE);
-    } catch (error) {
-      return authorityFailure(c, error);
-    }
+  routes.put(`${path}/draft`, { auth: "principal" }, async ({ c, principal }) => {
+    const input = await readJsonObject(c);
+    return repository(c.env).submit({
+      requestId: crypto.randomUUID(),
+      spaceId: c.req.param("spaceId"),
+      principal,
+      version: Number(input.version),
+      draft: input.draft,
+    });
   });
 
-  app.patch(`${path}/draft`, async (c) => {
-    try {
-      const user = requireHumanAuth(await requireAuth(c.req.raw, c.env));
-      const input = await jsonBody(c);
-      return c.json(await repository(c.env).revise({ requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"),
-        principal: { kind: "user", id: user.id }, version: Number(input.version),
-        drop: Array.isArray(input.drop) ? input.drop.filter((key): key is string => typeof key === "string") : [],
-        titles: titles(input.titles) }), 200, NO_STORE);
-    } catch (error) {
-      return authorityFailure(c, error);
-    }
+  routes.patch(`${path}/draft`, { auth: "human" }, async ({ c, user }) => {
+    const input = await readJsonObject(c);
+    return repository(c.env).revise({
+      requestId: crypto.randomUUID(),
+      spaceId: c.req.param("spaceId"),
+      principal: { kind: "user", id: user.id },
+      version: Number(input.version),
+      drop: stringList(input.drop),
+      titles: titles(input.titles),
+    });
   });
 
-  app.post(`${path}/apply`, async (c) => {
-    try {
-      const principal = runPrincipalOf(await requireAuth(c.req.raw, c.env));
-      const input = await jsonBody(c);
-      return c.json(await repository(c.env).apply({ requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"),
-        principal, version: Number(input.version) }), 200, NO_STORE);
-    } catch (error) {
-      return authorityFailure(c, error);
-    }
+  routes.post(`${path}/apply`, { auth: "principal" }, async ({ c, principal }) => {
+    const input = await readJsonObject(c);
+    return repository(c.env).apply({
+      requestId: crypto.randomUUID(),
+      spaceId: c.req.param("spaceId"),
+      principal,
+      version: Number(input.version),
+    });
   });
 }

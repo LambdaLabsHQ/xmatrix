@@ -2,10 +2,10 @@ import type { Hono } from "hono";
 import { readLogExcerptStatus } from "@xmatrix/db";
 import { HUB_ROUTES, type LogExcerptStatus } from "@xmatrix/protocol";
 import { requireAuth } from "./index-shared";
-import { isMachineField, issueToOnlineDaemon, MACHINE_ACTION_DELIVERY, NO_STORE, readActionBody, refuse,
-  signedInHuman, type MachineActionDelivery } from "./machine-action-routes";
-import { privateRouteResponse } from "./private-route-response";
+import { isMachineField, issueToOnlineDaemon, MACHINE_ACTION_DELIVERY, readActionBody, refuse,
+  type MachineActionDelivery } from "./machine-action-routes";
 import { machineDatabase } from "./machines";
+import { hubRouter, PRIVATE_NO_STORE } from "./route-helpers";
 import type { Env } from "./types";
 
 const OWNER_ONLY = "Only the Machine's owner can read its daemon logs";
@@ -33,11 +33,10 @@ const LOG_EXCERPT_PORT: LogExcerptPort = {
 export function registerLogExcerptRoutes(app: Hono<{ Bindings: Env }>,
   dependencies: Partial<LogExcerptPort> = {}): void {
   const port = { ...LOG_EXCERPT_PORT, ...dependencies };
-  const owner = (request: Request, env: Env) => signedInHuman(port.authenticate, request, env);
+  const ownerAuth = { kind: "human", forbidden: OWNER_ONLY, headers: PRIVATE_NO_STORE } as const;
+  const routes = hubRouter(app, { errors: "private", headers: PRIVATE_NO_STORE, authenticate: port.authenticate });
 
-  app.post(HUB_ROUTES.machine_log_excerpts, (c) => privateRouteResponse(c, async () => {
-    const user = await owner(c.req.raw, c.env);
-    if (!user) return refuse(OWNER_ONLY, 403);
+  routes.post(HUB_ROUTES.machine_log_excerpts, { auth: ownerAuth, status: 202 }, async ({ c, user }) => {
     const body = await readActionBody(c.req.raw, 4_096, "Log excerpt");
     if (body instanceof Response) return body;
     if (!isMachineField(body.machineId) || Object.keys(body).some((key) => key !== "machineId")) {
@@ -47,15 +46,13 @@ export function registerLogExcerptRoutes(app: Hono<{ Bindings: Env }>,
     const refused = await issueToOnlineDaemon(port, c.env, { ownerUserId: user.id, machineId: body.machineId, requestId,
       commandType: "log_excerpt", payload: { type: "machine_log_excerpt", requestId } });
     if (refused) return refused;
-    return Response.json({ controlId: requestId, status: "queued" }, { status: 202, headers: NO_STORE });
-  }));
+    return { controlId: requestId, status: "queued" };
+  });
 
-  app.get(`${HUB_ROUTES.machine_log_excerpts}/:controlId`, (c) => privateRouteResponse(c, async () => {
-    const user = await owner(c.req.raw, c.env);
-    if (!user) return refuse(OWNER_ONLY, 403);
+  routes.get(`${HUB_ROUTES.machine_log_excerpts}/:controlId`, { auth: ownerAuth }, async ({ c, user }) => {
     const controlId = c.req.param("controlId") ?? "";
     if (!/^logs:[0-9a-f-]{36}$/u.test(controlId)) return refuse(NOT_FOUND, 404);
     const status = await port.status(c.env, user.id, controlId);
-    return status.status === "missing" ? refuse(NOT_FOUND, 404) : Response.json(status, { headers: NO_STORE });
-  }));
+    return status.status === "missing" ? refuse(NOT_FOUND, 404) : status;
+  });
 }

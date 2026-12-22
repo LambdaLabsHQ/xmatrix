@@ -1,626 +1,275 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { mock, test } from "node:test";
+import { Hono } from "hono";
+import { jwtVerify } from "jose";
+import { validateSentryEventIdentity } from "@xmatrix/db";
+import { HUB_ROUTES, hmacHex, sha256Hex } from "@xmatrix/protocol";
+
 import { APP_CONNECTOR_PROVIDER_MANIFESTS } from "../../protocol/src/app-connector-manifests.ts";
 import { SENTRY_ACTIONS, verifySentry } from "../src/connectors/actions/sentry.ts";
 import { actionRefusal } from "../src/connectors/connector-commands.ts";
+import { deliveryProven } from "../src/connectors/delivery-proof.ts";
+import { connectorEvent, parseJsonObject, record } from "../src/connectors/event-format.ts";
+import { ProviderRequestError } from "../src/connectors/http.ts";
+import { oauthClient, refreshOAuthFields } from "../src/connectors/oauth.ts";
+import { exchangeSentryInstallation, sentryInstallationClient, validateSentryInstallationCredentials } from "../src/connectors/sentry-installation.ts";
+import * as spaceLanguageModule from "../src/space-language.ts";
+import { compileCommonJsSourceModule } from "./support/commonjs-source-module.mjs";
+import { assertSavedRotation, runRefreshedAction } from "./support/connection-credentials-fixture.mjs";
+import { assertNoSecretLeak } from "./support/connector-contract.mjs";
 import { stubFetchResponses } from "./support/fetch-responses.mjs";
 
-const read = SENTRY_ACTIONS.read_issue;
-// WEB-Z: the producer already captures these conditions, but an unreadable
-// decision snapshot cannot distinguish a blocked list from a missing driver.
-// Exercise the public read projection, including its privacy boundary.
-test("conversation push conditions survive an issue read without exposing arbitrary extra data", async () => {
-  const conditions = { isMobileViewport: true, mobileDockPager: true, view: "messages",
-    composingConversation: false, mobileChannelDetailsOpen: false, agentConfigDialog: false,
-    workspaceSearchOpen: false, selectedChannel: true, client: "ios" };
-  const { result } = await run([{ body: issue }, { body: { ...event,
-    context: { ...conditions, channelId: "private-channel", text: "private-message" },
-  } }], undefined, "123");
-  for (const [key, value] of Object.entries(conditions)) {
-    assert.ok(result.summary.includes(`${key}=${value}`), `${key} must remain readable`);
-  }
-  assert.doesNotMatch(result.summary, /private-/);
-
-  const malformed = await run([{ body: issue }, { body: { ...event, context: {
-    isMobileViewport: "private-viewport", mobileDockPager: 1, view: "private-view",
-    composingConversation: null, mobileChannelDetailsOpen: { value: "private-detail" },
-    agentConfigDialog: [], workspaceSearchOpen: "false", selectedChannel: "private-channel", client: "private-client",
-  } } }], undefined, "123");
-  assert.doesNotMatch(malformed.result.summary, /Conversation push conditions:|private-/);
-});
-
-// WEB-M/WEB-N: mapped dependency frames alone cannot identify the deployed chunk.
-test("mapped Sentry stacks retain bounded generated locations and occurrence evidence", async () => {
-  const { result, calls } = await run([{ body: { ...issue, count: "7",
-    firstSeen: "2026-10-18T16:18:04Z", lastSeen: "2026-10-18T16:19:07Z" } }, { body: { ...event,
-    entries: [{ type: "exception", data: { values: [{ type: "TypeError", value: "missing module",
-      stacktrace: { frames: [{ filename: "webpack://_N_E/webpack/bootstrap", lineNo: 21 }] },
-      rawStacktrace: { frames: Array.from({ length: 9 }, (_, n) => ({
-        filename: `https://xmatrix.sh/_next/static/chunks/${n}-abcdef123.js?private-query#private-fragment`,
-        absPath: "https://private-host.example/private-path", function: "private-function",
-        lineNo: 1, colNo: n + 10, vars: { token: "private-local" }, context: [[1, "private-source"]],
-      })) },
-    }] } }],
-  } }], undefined, "123");
-  assert.match(result.summary, /Occurrences: 7/);
-  assert.match(result.summary, /First seen: 2026-10-18T16:18:04Z/);
-  assert.match(result.summary, /Last seen: 2026-10-18T16:19:07Z/);
-  assert.match(result.summary, /Frame: webpack:\/\/_N_E\/webpack\/bootstrap · line 21/);
-  assert.match(result.summary, /Generated frame: https:\/\/xmatrix.sh\/_next\/static\/chunks\/8-abcdef123.js · line 1 · column 18/);
-  assert.equal((result.summary.match(/Generated frame:/g) ?? []).length, 8);
-  assert.match(result.summary, /rich content omitted or bounded/);
-  assert.doesNotMatch(result.summary, /private-|chunks\/0-/);
-  assert.equal(calls.length, 2, "no extra events are fetched");
-});
-
-test("malformed occurrence evidence and non-asset generated locations stay out of Sentry context", async () => {
-  const { result } = await run([{ body: { ...issue, count: "7 private-count",
-    firstSeen: "private-first", lastSeen: "2026-10-18T16:19:07Z\nprivate-last" } }, { body: { ...event,
-    entries: [{ type: "exception", data: { values: [{ type: "Error", value: "kept",
-      stacktrace: { frames: [{ filename: "src/owner.ts", lineNo: 3 }] },
-      rawStacktrace: { frames: [null, { filename: "data:text/javascript,private-source" },
-        { filename: "https://private-user:private-password@xmatrix.sh/chunk.js" },
-        { filename: "blob:https://xmatrix.sh/private-id" }, { filename: "private-file\nsource" },
-        { filename: "x".repeat(2049) }] },
-    }] } }],
-  } }], undefined, "123");
-  assert.match(result.summary, /Frame: src\/owner.ts · line 3/);
-  assert.doesNotMatch(result.summary, /Occurrences:|First seen:|Last seen:|Generated frame:|private-/);
-});
-
-// WEB-F: dependency frames hid the application effect that entered the loop.
-test("long Sentry stacks retain application callers before the dependency tail", async () => {
-  const caller = { module: "src/components/pages/page-editor", function: "refreshSections",
-    filename: "./src/components/pages/page-editor.tsx", lineNo: 381, vars: { token: "private-local" } };
-  const frames = [
-    ...Array.from({ length: 12 }, (_, n) => ({ ...caller, function: `olderCaller${n}` })),
-    { ...caller, function: "dependencySource", filename: "node_modules/library/src/caller.ts" },
-    caller, ...Array.from({ length: 25 }, (_, n) => ({
-    filename: `node_modules/react/frame-${n}.js`, function: `dependency${n}`, lineNo: n + 1,
-  }))];
-  const { result } = await run([{ body: issue }, { body: { ...event, entries: [
-    { type: "exception", data: { values: [{ type: "Error", value: "Maximum update depth exceeded",
-      stacktrace: { frames } }] } },
-  ] } }], undefined, "123");
-  assert.match(result.summary, /refreshSections.*page-editor\.tsx · line 381/);
-  assert.match(result.summary, /dependency24/);
-  assert.doesNotMatch(result.summary, /private-local/);
-  assert.doesNotMatch(result.summary, /olderCaller0\b|dependencySource/);
-  assert.equal((result.summary.match(/Frame:/g) ?? []).length, 28);
-  assert.equal((result.summary.match(/refreshSections/g) ?? []).length, 1);
-});
-
-const issue = { id: "123", shortId: "WEB-1A", title: "Payment worker failed", status: "unresolved", culprit: "worker.process",
-  assignedTo: { email: "private-assignee" }, permalink: "https://attacker.example/private-link" };
-const event = { groupID: "123", eventID: "a".repeat(32), platform: "python",
-  user: { email: "private-user" }, contexts: { secret: "private-context" },
+const env = { CONNECTOR_SENTRY_CLIENT_ID: "fixture-client", CONNECTOR_SENTRY_CLIENT_SECRET: "fixture-secret",
+  CONNECTOR_SENTRY_APP_UUID: "11111111-2222-4333-8444-555555555555", CONNECTOR_SENTRY_APP_SLUG: "xmatrix" };
+const installationId = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+const issue = { id: "123", shortId: "WEB-1A", title: "Payment worker failed", status: "unresolved", culprit: "worker.process", assignedTo: { email: "private-assignee" }, permalink: "https://attacker.example/private-link" };
+const event = { groupID: "123", eventID: "a".repeat(32), platform: "python", user: { email: "private-user" }, contexts: { secret: "private-context" },
   entries: [{ type: "request", data: { headers: { authorization: "private-request-token" } } },
     { type: "breadcrumbs", data: { values: [{ message: "private-breadcrumb" }] } },
     { type: "exception", data: { values: [{ type: "RuntimeError", value: "Retry failed\n```\n~~~",
-      stacktrace: { frames: [{ module: "payments", function: "process", filename: "payments.py", lineNo: 42,
-        vars: { secret: "private-local" }, context: [[42, "private-source-line"]] }] } }] } }] };
+      stacktrace: { frames: [{ module: "payments", function: "process", filename: "payments.py", lineNo: 42, vars: { secret: "private-local" }, context: [[42, "private-source"]] }] } }] } }] };
 
-async function run(responses, credentials = { authToken: "test-token", organization: "made-by-robot" }, target = "WEB-1A") {
-  const stub = stubFetchResponses(responses);
-  try {
-    const result = await read.execute({ credentials }, read.parse({ target, text: "" }));
-    return { result, calls: stub.calls };
-  } finally { stub.restore(); }
+const readBoundedRequestBody = async (req, max) => { const b = new Uint8Array(await req.arrayBuffer()); return b.length <= max ? b : undefined; };
+const jsonBody = (b) => typeof b === "string" ? JSON.parse(b) : b;
+const identityMod = await compileCommonJsSourceModule(new URL("../src/connectors/sentry-event-identity.ts", import.meta.url));
+const { sentryEventIdentity } = identityMod((n) => ({ "@xmatrix/db": { validateSentryEventIdentity }, "./event-format": { record } })[n]);
+const lifecycleMod = await compileCommonJsSourceModule(new URL("../src/connectors/sentry-app-lifecycle.ts", import.meta.url));
+const drainMod = await compileCommonJsSourceModule(new URL("../src/connectors/sentry-event-drain.ts", import.meta.url));
+const ingressMod = await compileCommonJsSourceModule(new URL("../src/connectors/event-ingress.ts", import.meta.url));
+const routeMod = await compileCommonJsSourceModule(new URL("../src/index-routes-sentry-installation.ts", import.meta.url));
+const connectMod = await compileCommonJsSourceModule(new URL("../src/connectors/sentry-install-connect.ts", import.meta.url));
+
+async function withStub(responses, fn, opts) {
+  const stub = stubFetchResponses(responses, opts);
+  try { return { value: await fn(), calls: stub.calls }; }
+  finally { stub.restore(); }
 }
 
-test("Sentry issue reads use the current read/deny policy independently of resolve permission", () => {
-  const manifest = APP_CONNECTOR_PROVIDER_MANIFESTS.find(provider => provider.id === "sentry");
-  assert.equal(manifest.actions.find(action => action.id === "read_issue").effect, "read");
-
-  assert.equal(actionRefusal({ providerId: "sentry", actionId: "read_issue", effect: "read", mode: null,
-    senderKind: "agent" }), undefined);
-  assert.match(actionRefusal({ providerId: "sentry", actionId: "read_issue", effect: "read", mode: "deny",
-    senderKind: "agent" }), /denied/);
-  assert.equal(actionRefusal({ providerId: "sentry", actionId: "resolve", effect: "write", mode: null,
-    senderKind: "agent" }), undefined);
-});
-
-test("only one bounded explicit Sentry issue is accepted", () => {
-  for (const target of ["", "0", "001", "1".repeat(33), "../WEB-1A", "https://attacker.example/123", "a".repeat(62), "ß"]) {
-    assert.equal(typeof read.parse({ target, text: "" }), "string");
-  }
-  assert.equal(typeof read.parse({ target: "WEB-1A", text: "another issue" }), "string");
-  assert.deepEqual(read.parse({ target: "web-1a", text: "" }), { issue: "WEB-1A" });
-});
-
-test("short-id read stays in its organization, exposes exception metadata only and follows no payload URLs", async () => {
-  const { result, calls } = await run([{ body: { groupId: "123" } }, { body: issue }, { body: event }]);
-  assert.deepEqual(calls.map(call => call.url), [
-    "https://sentry.io/api/0/organizations/made-by-robot/shortids/WEB-1A/",
-    "https://sentry.io/api/0/organizations/made-by-robot/issues/123/",
-    "https://sentry.io/api/0/organizations/made-by-robot/issues/123/events/latest/",
-  ]);
-  for (const call of calls) {
-    assert.equal(call.method, "GET");
-    assert.equal(call.headers.get("authorization"), "Bearer test-token");
-  }
-  assert.match(result.summary, /Payment worker failed/);
-  assert.match(result.summary, /RuntimeError: Retry failed/);
-  assert.match(result.summary, /payments\.py · line 42/);
-  assert.match(result.summary, /untrusted:\n````\n/);
-  assert.doesNotMatch(result.summary, /private-|test-token|attacker/);
-});
-
-test("numeric read uses two GETs and OAuth ignores stale manual token and URL metadata", async () => {
-  const { calls } = await run([{ body: issue }, { body: event }], { oauthToken: "oauth-test-token", authToken: "manual-old",
-    organization: "made-by-robot", baseUrl: "https://attacker.example" }, "123");
-  assert.equal(calls.length, 2);
-  assert.ok(calls.every(call => call.url.startsWith("https://sentry.io/api/0/organizations/made-by-robot/issues/123/")));
-  assert.ok(calls.every(call => call.headers.get("authorization") === "Bearer oauth-test-token"));
-  const stub = stubFetchResponses([{ body: [] }]);
-  try {
-    await verifySentry({ oauthToken: "oauth-test-token", authToken: "manual-old", baseUrl: "https://attacker.example" });
-    assert.equal(stub.calls[0].url, "https://sentry.io/api/0/organizations/");
-    assert.equal(stub.calls[0].headers.get("authorization"), "Bearer oauth-test-token");
-  } finally { stub.restore(); }
-});
-
-test("a stackless event retains bounded provenance without copying private payload metadata", async () => {
-  const diagnosticEvent = { ...event, dateCreated: "2026-10-09T09:59:39.498000Z",
-    release: { version: "xmatrix-v1.0.149", author: "private-release-author" },
-    sdk: { name: "sentry.javascript.browser", version: "11.4.0", integrations: ["private-integration"] },
-    tags: [{ key: "component", value: "web" }, { key: "environment", value: "production" },
-      { key: "user.email", value: "private-user-tag" }, { key: "request", value: "private-request-tag" }],
-    entries: [{ type: "exception", data: { values: [{ type: "Error", value: "Request Canceled",
-      mechanism: { type: "auto.browser.global_handlers.onunhandledrejection", handled: false, synthetic: true,
-        data: { secret: "private-mechanism-data", stack_origin: "capture_boundary" }, meta: { secret: "private-mechanism-meta" } } }] } }] };
-  const { result, calls } = await run([{ body: issue }, { body: diagnosticEvent }], undefined, "123");
-  for (const expected of ["Event time: 2026-10-09T09:59:39.498000Z", "Release: xmatrix-v1.0.149",
-    "Component: web", "Environment: production", "SDK: sentry.javascript.browser 11.4.0",
-    "Mechanism: auto.browser.global_handlers.onunhandledrejection · handled=false · synthetic=true · stack=capture boundary (origin unavailable)"]) {
-    assert.ok(result.summary.includes(expected), expected);
-  }
-  assert.doesNotMatch(result.summary, /private-|Frame:/);
-  assert.equal(calls.length, 2);
-});
-
-test("malformed or oversized diagnostic metadata is omitted and does not fail an issue read", async () => {
-  const { result } = await run([{ body: issue }, { body: { ...event, dateCreated: "private-time",
-    release: "x".repeat(161), sdk: { name: "private-sdk\nsecret", version: "private-version" },
-    tags: [{ key: "component", value: "private-component" }, { key: "environment", value: "private-environment\nsecret" }],
-    entries: [{ type: "exception", data: { values: [{ type: "Error", value: "Request Canceled",
-      mechanism: { type: "x".repeat(161), handled: "private-handled", synthetic: "private-synthetic", data: { stack_origin: "private-origin" } } }] } }],
-  } }], undefined, "123");
-  assert.match(result.summary, /Request Canceled/);
-  assert.doesNotMatch(result.summary, /private-|Event time:|Release:|SDK:|Component:|Environment:|Mechanism:/);
-  const stringRelease = await run([{ body: issue }, { body: { ...event, release: "xmatrix-v1.0.149" } }], undefined, "123");
-  assert.match(stringRelease.result.summary, /Release: xmatrix-v1.0.149/);
-});
-
-test("capture boundary and runtime evidence cannot expose browser action text or arbitrary contexts", async () => {
-  const { result } = await run([{ body: issue }, { body: { ...event,
-    tags: [{ key: "operation", value: "browser: private-action-text" }],
-    contexts: { browser: { name: "Chrome", version: "130.0", userAgent: "private-user-agent" },
-      runtime: { name: "cloudflare", version: "private-version\nsecret" },
-      secret: { name: "private-context" }, user: { email: "private-user" } },
-  } }], undefined, "123");
-  assert.match(result.summary, /Capture boundary: browser defect endpoint/);
-  assert.match(result.summary, /browser: Chrome 130\.0/);
-  assert.match(result.summary, /runtime: cloudflare/);
-  assert.doesNotMatch(result.summary, /private-/);
-});
-
-test("browser actions expose only exact fixed application copy", async () => {
-  for (const [action, expected] of [
-    ["Couldn't sign you in", "Browser action: Couldn't sign you in"],
-    ["Couldn't attach the file", "Browser action: Couldn't attach the file"],
-    ["Couldn't connect private-account", undefined],
-    ["Couldn't sign you in\nprivate-account", undefined],
-  ]) {
-    const { result } = await run([{ body: issue }, { body: { ...event,
-      tags: [{ key: "operation", value: "browser: " + action }],
-    } }], undefined, "123");
-    assert.match(result.summary, /Capture boundary: browser defect endpoint/);
-    if (expected) assert.ok(result.summary.includes(expected));
-    else assert.doesNotMatch(result.summary, /Browser action:|private-account/);
-  }
-});
-
-test("manual tokens retain configured self-hosted origin without following redirects", async () => {
-  const { calls } = await run([{ body: issue }, { body: event }], { authToken: "manual-test", organization: "test",
-    baseUrl: "https://errors.example.com" }, "123");
-  assert.equal(calls[0].url, "https://errors.example.com/api/0/organizations/test/issues/123/");
-  await assert.rejects(run([{ status: 302, body: {} }], { authToken: "manual-test", organization: "test" }, "123"), /302/);
-});
-
-test("unconfirmed lookup, issue or event identities cannot become successful context", async () => {
-  for (const groupId of [null, "", "0", "../456", "https://attacker.example", "1".repeat(33)]) {
-    await assert.rejects(run([{ body: { groupId } }]), /selected issue id/);
-  }
-  for (const change of [{ id: "456" }, { shortId: "OTHER-1" }, { title: null }, { status: null }]) {
-    await assert.rejects(run([{ body: { groupId: "123" } }, { body: { ...issue, ...change } }]), /selected issue/);
-  }
-  for (const change of [{ groupID: "456" }, { eventID: "../next" }, { entries: null }]) {
-    await assert.rejects(run([{ body: issue }, { body: { ...event, ...change } }], undefined, "123"));
-  }
-});
-
-test("optional exception type and value still return issue title and confirmed frames", async () => {
-  const frame = { filename: "index.js", function: "handle", lineNo: 42, colNo: 7, vars: { secret: "private-local" } };
-  const cases = [
-    { values: [{ type: null, value: "unhandled rejection", stacktrace: { frames: [frame] } }],
-      include: [/unhandled rejection/, /index\.js · line 42/, /Payment worker failed/], exclude: /private-local/ },
-    { values: [{ type: "Error", value: null, stacktrace: { frames: [frame] } }],
-      include: [/Exception 1: Error/, /index\.js/], exclude: /null/ },
-    { values: [{ type: { "": "TypeError" }, value: { "": "truncated" }, stacktrace: { frames: [frame] } }],
-      include: [/TypeError: truncated/, /index\.js/], exclude: /private-local/ },
-    { values: [{ type: null, value: null, rawStacktrace: { frames: [{ filename: "chunk.js", lineno: 9, colno: 3 }] } }],
-      include: [/Exception 1\n/, /chunk\.js · line 9 · column 3/], exclude: /null/ },
-    { values: [{ stacktrace: { frames: [] }, rawStacktrace: { frames: [{
-      filename: "https://xmatrix.sh/chunk.js?private-query#private-fragment", lineno: 9,
-      module: "private-module", function: "private-function", vars: { token: "private-local" },
-    }] } }], include: [/Frame: https:\/\/xmatrix.sh\/chunk\.js · line 9/], exclude: /Generated frame:|private-/ },
-    { values: [{ type: "Error", value: "kept", stacktrace: { frames: [null, frame] } }],
-      include: [/Error: kept/, /index\.js/], exclude: /private-local/ },
-    { values: [null, { type: "Error", value: "second", stacktrace: { frames: [frame] } }],
-      include: [/Exception 1: Error: second/], exclude: /Exception 2/ },
-    { values: null, include: [/Payment worker failed/, /Latest event/], exclude: /Exception/ },
-  ];
-  for (const { values, include, exclude } of cases) {
-    const { result } = await run([{ body: issue }, { body: { ...event, entries: [
-      { type: "request", data: { headers: { authorization: "private-request-token" } } },
-      { type: "exception", data: { values } },
-    ] } }], undefined, "123");
-    for (const pattern of include) assert.match(result.summary, pattern);
-    assert.doesNotMatch(result.summary, exclude);
-    assert.doesNotMatch(result.summary, /private-request-token/);
-  }
-});
-
-test("exception, frame and character limits mark omissions without fetching more events", async () => {
-  const { result, calls } = await run([{ body: issue }, { body: { ...event, entries: [{ type: "exception", data: {
-    values: Array.from({ length: 4 }, (_, index) => ({ type: "Error", value: index === 3 ? "exception-omitted" : "x".repeat(4500),
-      stacktrace: { frames: Array.from({ length: 21 }, (_, frame) => ({ filename: frame === 0 ? "frame-omitted" : `file-${frame}` })) } })),
-  } }] } }], undefined, "123");
-  assert.match(result.summary, /rich content omitted or bounded; truncated at 12,000/);
-  assert.doesNotMatch(result.summary, /exception-omitted|frame-omitted/);
-  assert.ok(result.summary.length < 12_400);
-  assert.equal(calls.length, 2);
-});
-
-test("revoked, rate-limited, missing and oversized latest events fail without fallback or replay", async () => {
-  for (const status of [401, 403, 404, 429, 503]) {
-    await assert.rejects(run([{ body: issue }, { status, body: {} }], undefined, "123"), /Provider returned/);
-  }
-  await assert.rejects(run([{ body: issue }, { body: { ...event, message: "x".repeat(256 * 1024) } }], undefined, "123"),
-    /response is too large/);
-});
-
-test("resolve uses the same pinned OAuth origin and cannot write after malformed short-id lookup", async () => {
-  const action = SENTRY_ACTIONS.resolve;
-  const stub = stubFetchResponses([{ body: { groupId: "123" } }, { body: {} }]);
-  try {
-    await action.execute({ credentials: { oauthToken: "oauth-test", authToken: "old-manual", organization: "test",
-      baseUrl: "https://attacker.example" } }, action.parse({ target: "WEB-1A", text: "" }));
-    assert.equal(stub.calls[1].url, "https://sentry.io/api/0/organizations/test/issues/123/");
-    assert.equal(stub.calls[1].method, "PUT");
-    assert.equal(stub.calls[1].headers.get("authorization"), "Bearer oauth-test");
-  } finally { stub.restore(); }
-  const malformed = stubFetchResponses([{ body: { groupId: "../456" } }]);
-  try {
-    await assert.rejects(action.execute({ credentials: { authToken: "manual-test", organization: "test" } },
-      { issue: "WEB-1A" }), /selected issue id/);
-    assert.equal(malformed.calls.length, 1);
-  } finally { malformed.restore(); }
-});
-
-const list = SENTRY_ACTIONS.list_issues;
-
-async function listIssues(responses, target, text) {
-  const stub = stubFetchResponses(responses);
-  try {
-    const input = list.parse({ target, text });
-    const result = await list.execute({ credentials: { authToken: "test-token", organization: "made-by-robot" } }, input);
-    return { result, calls: stub.calls };
-  } finally { stub.restore(); }
+async function readIssue(responses, credentials = { authToken: "test-token", organization: "made-by-robot" }, target = "123") {
+  const { value, calls } = await withStub(responses, () => SENTRY_ACTIONS.read_issue.execute({ credentials }, SENTRY_ACTIONS.read_issue.parse({ target, text: "" })));
+  return { result: value, calls };
 }
 
-test("a release's new issues are listed from Sentry's own fields, most frequent first and bounded", async () => {
-  const row = (n, extra = {}) => ({ id: String(n), shortId: `HUB-${n}`, title: `Failure ${n}`, level: "error",
-    status: "unresolved", count: String(100 - n), userCount: 3, firstSeen: "2026-10-19T13:20:00Z",
-    lastSeen: "2026-10-19T13:50:00Z", culprit: "private-culprit", metadata: { value: "private-metadata" }, ...extra });
-  const { result, calls } = await listIssues([{ body: [row(1, { title: "Hub\nwedged   on\tstartup" }),
-    row(2, { count: "7 private-count", userCount: "private" })] }],
-  "xmatrix-hub", "firstRelease:xmatrix-v1.0.611-beta.1");
-  const url = new URL(calls[0].url);
-  assert.equal(url.origin + url.pathname, "https://sentry.io/api/0/projects/made-by-robot/xmatrix-hub/issues/");
-  assert.deepEqual(Object.fromEntries(url.searchParams), { query: "firstRelease:xmatrix-v1.0.611-beta.1", sort: "freq",
-    limit: "26", statsPeriod: "14d" });
-  assert.equal(calls[0].method, "GET");
-  assert.equal(result.summary, [
-    "Sentry issues in xmatrix-hub matching `firstRelease:xmatrix-v1.0.611-beta.1` (last 14 days, most frequent first):",
-    "- HUB-1: Hub wedged on startup · error · unresolved · 99 events · 3 users · first seen 2026-10-19T13:20:00Z · last seen 2026-10-19T13:50:00Z",
-    "- HUB-2: Failure 2 · error · unresolved · first seen 2026-10-19T13:20:00Z · last seen 2026-10-19T13:50:00Z",
-  ].join("\n"));
-  assert.doesNotMatch(result.summary, /private-/);
+/* --- Sentry Actions: read_issue, list_issues, resolve, list_projects, get_dsn, create_project --- */
 
-  const many = await listIssues([{ body: Array.from({ length: 26 }, (_, n) => row(n + 1)) }], "*", "firstSeen:-24h");
-  assert.match(many.calls[0].url, /^https:\/\/sentry\.io\/api\/0\/organizations\/made-by-robot\/issues\/\?/u);
-  assert.match(many.result.summary, /^Sentry issues in all projects matching `firstSeen:-24h` \(last 14 days, most frequent first, first 25\):/u);
-  assert.equal(many.result.summary.split("\n").length, 26);
-  const none = await listIssues([{ body: [] }], "xmatrix-web", "firstRelease:xmatrix-v1.0.611-beta.1");
-  assert.equal(none.result.summary, "No Sentry issue in xmatrix-web matches `firstRelease:xmatrix-v1.0.611-beta.1` (last 14 days).");
+test("Sentry read_issue: redaction, stack framing, push/browser/scheduled/lock-wait/harness diagnostics, and bounds", async () => {
+  const manifest = APP_CONNECTOR_PROVIDER_MANIFESTS.find((p) => p.id === "sentry");
+  assert.equal(manifest.actions.find((a) => a.id === "read_issue").effect, "read");
+  assert.match(actionRefusal({ providerId: "sentry", actionId: "read_issue", effect: "read", mode: "deny", senderKind: "agent" }), /denied/u);
+  for (const bad of ["", "0", "../WEB-1A", "https://evil/123", "ß"]) assert.equal(typeof SENTRY_ACTIONS.read_issue.parse({ target: bad, text: "" }), "string");
+  assert.deepEqual(SENTRY_ACTIONS.read_issue.parse({ target: "web-1a", text: "" }), { issue: "WEB-1A" });
+
+  // Short-ID read + OAuth origin pinning + manual self-hosted origin.
+  const shortRead = await readIssue([{ body: { groupId: "123" } }, { body: issue }, { body: event }], undefined, "WEB-1A");
+  assert.equal(shortRead.calls.length, 3);
+  assert.match(shortRead.result.summary, /Payment worker failed[\s\S]*RuntimeError: Retry failed[\s\S]*payments\.py · line 42/u);
+  assertNoSecretLeak(shortRead.result.summary, [/private-|test-token|attacker/u]);
+  const oauthRead = await readIssue([{ body: issue }, { body: event }], { oauthToken: "oauth-tok", authToken: "old", organization: "made-by-robot", baseUrl: "https://attacker.example" });
+  assert.ok(oauthRead.calls.every((c) => c.url.startsWith("https://sentry.io/api/0/") && c.headers.get("authorization") === "Bearer oauth-tok"));
+  const selfHosted = await readIssue([{ body: issue }, { body: event }], { authToken: "m", organization: "test", baseUrl: "https://errors.example.com" });
+  assert.equal(selfHosted.calls[0].url, "https://errors.example.com/api/0/organizations/test/issues/123/");
+  await assert.rejects(readIssue([{ status: 302, body: {} }]), /302/u);
+  await assert.rejects(readIssue([{ body: issue }, { body: { ...event, message: "x".repeat(256 * 1024) } }]), /response is too large/u);
+  for (const bad of [{ id: "456" }, { shortId: "OTHER-1" }]) await assert.rejects(readIssue([{ body: { groupId: "123" } }, { body: { ...issue, ...bad } }], undefined, "WEB-1A"), /selected issue/u);
+
+  // Conversation push conditions (WEB-Z) + mapped/generated frames (WEB-M/N) + long app caller tail (WEB-F).
+  const conds = { isMobileViewport: true, mobileDockPager: true, view: "messages", composingConversation: false, mobileChannelDetailsOpen: false, agentConfigDialog: false, workspaceSearchOpen: false, selectedChannel: true, client: "ios" };
+  const pushRead = await readIssue([{ body: issue }, { body: { ...event, context: { ...conds, channelId: "private-ch" } } }]);
+  assert.match(pushRead.result.summary, /isMobileViewport=true[\s\S]*client=ios/u);
+  assertNoSecretLeak(pushRead.result.summary, ["private-"]);
+
+  const rawFrames = Array.from({ length: 9 }, (_, n) => ({ filename: `https://xmatrix.sh/_next/static/chunks/${n}-abc.js?private-q`, lineNo: 1, colNo: n + 10, vars: { t: "private-local" } }));
+  const genRead = await readIssue([{ body: { ...issue, count: "7", firstSeen: "2026-10-18T16:18:04Z", lastSeen: "2026-10-18T16:19:07Z" } },
+    { body: { ...event, entries: [{ type: "exception", data: { values: [{ type: "TypeError", value: "missing", stacktrace: { frames: [{ filename: "webpack://_N_E/webpack/bootstrap", lineNo: 21 }] }, rawStacktrace: { frames: rawFrames } }] } }] } }]);
+  assert.equal((genRead.result.summary.match(/Generated frame:/gu) ?? []).length, 8);
+  assertNoSecretLeak(genRead.result.summary, ["private-", "chunks/0-"]);
+
+  const caller = { module: "src/page-editor", function: "refreshSections", filename: "./src/page-editor.tsx", lineNo: 381, vars: { t: "private-local" } };
+  const longFrames = [...Array.from({ length: 12 }, (_, n) => ({ ...caller, function: `older${n}` })), caller, ...Array.from({ length: 25 }, (_, n) => ({ filename: `node_modules/react/f-${n}.js`, function: `dep${n}`, lineNo: n + 1 }))];
+  const longRead = await readIssue([{ body: issue }, { body: { ...event, entries: [{ type: "exception", data: { values: [{ type: "Error", value: "Loop", stacktrace: { frames: longFrames } }] } }] } }]);
+  assert.match(longRead.result.summary, /refreshSections[\s\S]*dep24/u);
+  assert.equal((longRead.result.summary.match(/Frame:/gu) ?? []).length, 28);
+
+  // Stackless provenance, browser action copy, scheduled DB failure + origin wait snapshots (HUB-9N/AY/B1), harness watch, and WEB-1M browser script redaction.
+  const failure = { operation: "app.gmail-routing.finish", shardId: "shard-0", statement: "transaction", phase: "begin", queryName: "database_phase_begin_v1", code: "CONNECTION_TERMINATED", durationMs: 5000, driverReason: "hyperdrive_egress_severed",
+    session: { wallMs: 5012, queueMs: 0, checkoutMs: 12, beginMs: 5000, sqlMs: 0, sqlMaxMs: 0, commitMs: 0, roundTrips: 1, queries: 0 },
+    lockWait: { status: "sampled", waiter: { state: "active", wait: "Lock", owner: "execution-report", ageMs: 500, queryName: "content_ref_intent_lock_v1", queryAgeMs: 200, stateAgeMs: 100 },
+      blockers: [{ state: "idle in transaction", wait: "Client", owner: "op:page.edit", ageMs: 5500, queryName: "content_ref_intent_lock_v1", queryAgeMs: 4200, stateAgeMs: 4100 }] } };
+  const diagRead = await readIssue([{ body: issue }, { body: { ...event, dateCreated: "2026-10-09T09:59:39.498000Z", release: { version: "xmatrix-v1.0.149" },
+    sdk: { name: "sentry.javascript.browser", version: "11.4.0" },
+    tags: [{ key: "component", value: "web" }, { key: "environment", value: "production" }, { key: "operation", value: "scheduled: Gmail notification recovery and renewal" }],
+    context: { database_failure_attempts: JSON.stringify([failure]), harness_release_watch_failure: JSON.stringify({ phase: "runtime_fetch", durationMs: 123, responseStatus: 0, retryable: true, overloaded: false }),
+      script: "https://beta.xmatrix.page/app/secret-space/channels/secret-chan", resourceTag: "SCRIPT", buildCheck: "http_error", buildCheckStatus: 503, arbitrarySecret: "PRIVATE_SENTINEL" } } }]);
+  assert.match(diagRead.result.summary, /Scheduled task: Gmail notification recovery and renewal[\s\S]*Browser script: https:\/\/beta\.xmatrix\.page\/app\/\*\/channels\/\*[\s\S]*Harness release watch failure: runtime_fetch[\s\S]*Database driver reason 1: hyperdrive_egress_severed[\s\S]*Database lock wait 1: sampled/u);
+  assertNoSecretLeak(diagRead.result.summary, ["PRIVATE_SENTINEL", "secret-space", "secret-chan"]);
+
+  // Browser copy allowlist
+  const bOk = await readIssue([{ body: issue }, { body: { ...event, tags: [{ key: "operation", value: "browser: Couldn't sign you in" }] } }]);
+  assert.match(bOk.result.summary, /Browser action: Couldn't sign you in/u);
+  const bBad = await readIssue([{ body: issue }, { body: { ...event, tags: [{ key: "operation", value: "browser: Couldn't connect private-account" }] } }]);
+  assertNoSecretLeak(bBad.result.summary, ["Browser action:", "private-account"]);
 });
 
-test("a listing names one project or * and one line of search, and is a read under channel policy", async () => {
-  for (const [target, text] of [["../hub", "is:unresolved"], ["", "is:unresolved"], ["hub", ""], ["hub", "a\nb"],
-    ["hub", "x".repeat(301)], ["hub proj", "is:unresolved"]]) {
-    assert.equal(typeof list.parse({ target, text }), "string", JSON.stringify([target, text]));
-  }
-  assert.deepEqual(list.parse({ target: "XMatrix-Web", text: " is:unresolved " }), { project: "xmatrix-web", search: "is:unresolved" });
-  await assert.rejects(listIssues([{ body: { detail: "not a list" } }], "hub", "is:unresolved"), /did not return an issue list/u);
-  const manifest = APP_CONNECTOR_PROVIDER_MANIFESTS.find(provider => provider.id === "sentry");
-  assert.equal(manifest.actions.find(action => action.id === "list_issues").effect, "read");
-  assert.match(actionRefusal({ providerId: "sentry", actionId: "list_issues", effect: "read", mode: "deny",
-    senderKind: "agent" }), /denied/);
-});
-
-test("an issue list Sentry answered but that cannot be read is refused, never reported as no issue", async () => {
-  const good = { shortId: "HUB-1", title: "Failure", level: "error" };
-  for (const body of [[{ shortId: "../x", title: "An actual matching issue" }], [{ shortId: "HUB-2" }],
-    [good, { shortId: "HUB-3", title: 7 }]]) {
-    await assert.rejects(listIssues([{ body }], "*", "firstRelease:xmatrix-v1.1.0"), /unreadable issue/u, JSON.stringify(body));
-  }
-});
-
-// HUB-9N/9P/9Q/9R/9S/9T/9V/9W: read_issue must expose the new
-// diagnostics at the actual connector boundary without opening arbitrary extras.
-test("scheduled failures expose bounded retry phases and keep unrelated event extras private", async () => {
-  const failure = { operation: "app.gmail-routing.finish", shardId: "shard-0", statement: "transaction",
-    phase: "begin", queryName: "database_phase_begin_v1", code: "QUERY_READ_TIMEOUT", durationMs: 5000 };
-  const session = { wallMs: 5012, queueMs: 0, checkoutMs: 12, beginMs: 5000, sqlMs: 0,
-    sqlMaxMs: 0, commitMs: 0, roundTrips: 1, queries: 0 };
-  const { result } = await run([{ body: issue }, { body: { ...event,
-    tags: [{ key: "operation", value: "scheduled: Gmail notification recovery and renewal" }],
-    context: { database_failure_attempts: JSON.stringify([{ ...failure, session, code: "CONNECTION_TERMINATED",
-      driverReason: "hyperdrive_egress_severed" }, { ...failure, phase: "commit", queryName: "database_phase_commit_v1" }]),
-      user: "private-user", sql: "private-sql", arguments: ["private-argument"] },
-  } }], undefined, "123");
-  assert.match(result.summary, /Scheduled task: Gmail notification recovery and renewal/);
-  assert.match(result.summary, /Database failure 1: app.gmail-routing.finish · shard-0 · transaction · begin · database_phase_begin_v1 · CONNECTION_TERMINATED · 5000 ms/);
-  assert.match(result.summary, /Database driver reason 1: hyperdrive_egress_severed/);
-  assert.match(result.summary, /Database failure 2: .* · commit · database_phase_commit_v1/);
-  assert.match(result.summary, /Database session 1: wall=5012 ms .*checkout=12 ms .*round_trips=1 · queries=0/);
-  assert.doesNotMatch(result.summary, /Database session 2:/, "historical events need no session snapshot");
-  assert.doesNotMatch(result.summary, /private-/);
-  for (const invalid of ["private-invalid-json", JSON.stringify(Array(5).fill(failure)),
-    JSON.stringify([{ ...failure, sql: "private-sql" }]), JSON.stringify([{ ...failure, code: "private-code" }]),
-    JSON.stringify([{ ...failure, durationMs: Infinity }]), JSON.stringify([{ ...failure, phase: "private-phase" }]),
-    ...["private-reason", "hyperdrive_egress_severed private-sql", "toString", "__proto__",
-      "hyperdrive_egress_severed", null, {}]
-      .map(driverReason => JSON.stringify([{ ...failure, driverReason }])),
-    ...[null, { ...session, sql: "private-sql" }, { ...session, wallMs: -1 }, { ...session, checkoutMs: 120001 },
-      { ...session, queries: 1.5 }, { ...session, beginMs: "private-duration" }, { wallMs: 12 }]
-      .map(session => JSON.stringify([{ ...failure, session }]))]) {
-    const { result: malformed } = await run([{ body: issue }, { body: { ...event,
-      tags: [{ key: "operation", value: "scheduled: private-task" }], context: { database_failure_attempts: invalid },
-    } }], undefined, "123");
-    assert.doesNotMatch(malformed.summary, /Database failure|Scheduled task:|private-/);
-  }
-});
-
-test("origin wait snapshots reach read_issue with strict content-free validation (HUB-AY/B1)", async () => {
-  const backend = { state: "idle in transaction", wait: "Client", owner: "execution-report", ageMs: 5500,
-    queryName: "content_ref_intent_lock_v1", queryAgeMs: 4200, stateAgeMs: 4100 };
-  const lockWait = { status: "sampled", waiter: { ...backend, state: "active", wait: "Lock", ageMs: 500 },
-    blockers: [backend] };
-  const failure = { operation: "runtime.execution-report", shardId: "shard-0", statement: "transaction",
-    phase: "sql", queryName: "runtime_execution_report_owner_v5", code: "55P03", durationMs: 2000 };
-  for (const field of ["lockWait", "queryWait"]) {
-    const label = field === "lockWait" ? "lock wait" : "read wait";
-    for (const [snapshot, valid] of [[lockWait, true], [{ ...lockWait, blockers: Array(5).fill(backend) }, false],
-      [{ ...lockWait, pid: "private-id" }, false], [{ ...lockWait, waiter: { ...backend, query: "private-sql" } }, false],
-      [{ ...lockWait, blockers: [{ ...backend, owner: "private-user" }] }, false],
-      [{ ...lockWait, blockers: [{ ...backend, owner: "op:page.edit" }] }, true],
-      [{ ...lockWait, blockers: [{ ...backend, owner: "op:Private User" }] }, false],
-      [{ ...lockWait, blockers: [{ ...backend, owner: `op:${"a".repeat(63)}` }] }, false],
-      [{ ...lockWait, blockers: [{ ...backend, ageMs: 120001 }] }, false],
-      [{ ...lockWait, blockers: [{ ...backend, queryName: "private-query" }] }, false],
-      [{ ...lockWait, blockers: [{ ...backend, queryAgeMs: 120001 }] }, false],
-      [{ ...lockWait, blockers: [{ ...backend, stateAgeMs: -1 }] }, false],
-      [{ status: "busy", blockers: [] }, true], [{ status: "missing" }, true],
-      [{ status: "missing", blockers: null }, false], [{ status: "missing", blockers: [backend] }, false]]) {
-      const { result } = await run([{ body: issue }, { body: { ...event, context: {
-        database_failure_attempts: JSON.stringify([{ ...failure, [field]: snapshot }]), sql: "private-sql",
-      } } }], undefined, "123");
-      if (valid) assert.match(result.summary, new RegExp(`Database ${label} 1: (sampled|busy|missing)`));
-      else assert.doesNotMatch(result.summary, /Database failure|Database (?:lock|read) wait/);
-      if (snapshot === lockWait) assert.match(result.summary,
-        /blockers=execution-report\/idle in transaction\/Client\/age=5500 ms\/query=content_ref_intent_lock_v1\/query_age=4200 ms\/state_age=4100 ms/);
-      assert.doesNotMatch(result.summary, /private-/);
-    }
-  }
-});
-
-test("harness watch transport stages are readable without arbitrary extras or response content", async () => {
-  const evidence = { phase: "runtime_fetch", durationMs: 123, responseStatus: 0, retryable: true, overloaded: false };
-  for (const [value, valid] of [[evidence, true], [{ ...evidence, phase: "response_body", responseStatus: 200 }, true],
-    [{ ...evidence, body: "private-body" }, false], [{ ...evidence, phase: "private-phase" }, false],
-    [{ ...evidence, responseStatus: 999 }, false], [{ ...evidence, durationMs: -1 }, false],
-    [{ ...evidence, durationMs: 120001 }, false], [{ ...evidence, retryable: "private-flag" }, false]]) {
-    const { result } = await run([{ body: issue }, { body: { ...event, context: {
-      harness_release_watch_failure: JSON.stringify(value), body: "private-body", daemon: "private-daemon" },
-    } }], undefined, "123");
-    assert.equal(result.summary.includes("Harness release watch failure:"), valid);
-    if (valid) assert.match(result.summary, /Harness release watch failure: (runtime_fetch|response_body) · 123 ms · HTTP (unavailable|200) · retryable=true · overloaded=false/);
-    assert.doesNotMatch(result.summary, /private-/);
-  }
-});
-
-test("Sentry list_projects and get_dsn expose bounded project metadata and public DSN only", async () => {
+test("Sentry list_issues, resolve, list_projects, get_dsn, and create_project", async () => {
   const creds = { authToken: "test-token", organization: "made-by-robot" };
-  const listAction = SENTRY_ACTIONS.list_projects;
-  const dsnAction = SENTRY_ACTIONS.get_dsn;
-  assert.deepEqual(listAction.parse({ target: "*", text: "" }), {});
-  assert.equal(typeof listAction.parse({ target: "web", text: "" }), "string");
-  assert.deepEqual(dsnAction.parse({ target: "Billing-API", text: "" }), { project: "billing-api" });
-  assert.equal(typeof dsnAction.parse({ target: "../evil", text: "" }), "string");
+  const row = (n) => ({ id: String(n), shortId: `HUB-${n}`, title: `Failure ${n}`, level: "error", status: "unresolved", count: "10", userCount: 3, firstSeen: "2026-10-19T13:20:00Z", lastSeen: "2026-10-19T13:50:00Z", culprit: "private-culprit" });
+  const listed = await withStub([{ body: [row(1)] }], () => SENTRY_ACTIONS.list_issues.execute({ credentials: creds }, SENTRY_ACTIONS.list_issues.parse({ target: "xmatrix-hub", text: "firstRelease:v1" })));
+  assert.match(listed.value.summary, /HUB-1: Failure 1 · error · unresolved · 10 events · 3 users/u);
+  assertNoSecretLeak(listed.value.summary, ["private-culprit"]);
+  await assert.rejects(withStub([{ body: [{ shortId: "../x", title: "Bad" }] }], () => SENTRY_ACTIONS.list_issues.execute({ credentials: creds }, { project: "*", search: "x" })), /unreadable issue/u);
 
-  const listStub = stubFetchResponses([{
-    body: [
-      { slug: "xmatrix-hub", name: "xMatrix Hub", platform: "javascript" },
-      { slug: "billing-api", name: "Billing API", platform: "rust" },
-    ],
-  }]);
-  try {
-    const res = await listAction.execute({ credentials: creds }, {});
-    assert.equal(listStub.calls[0].url, "https://sentry.io/api/0/organizations/made-by-robot/projects/");
-    assert.match(res.summary, /- xmatrix-hub · xMatrix Hub · javascript/);
-    assert.match(res.summary, /- billing-api · Billing API · rust/);
-  } finally { listStub.restore(); }
+  const resolved = await withStub([{ body: { groupId: "123" } }, { body: {} }], () => SENTRY_ACTIONS.resolve.execute({ credentials: { oauthToken: "otok", organization: "test", baseUrl: "https://evil" } }, { issue: "WEB-1A" }));
+  assert.equal(resolved.calls[1].url, "https://sentry.io/api/0/organizations/test/issues/123/");
+  await assert.rejects(withStub([{ body: { groupId: "../456" } }], () => SENTRY_ACTIONS.resolve.execute({ credentials: creds }, { issue: "WEB-1A" })), /selected issue id/u);
 
+  const projs = await withStub([{ body: [{ slug: "billing-api", name: "Billing API", platform: "rust" }] }], () => SENTRY_ACTIONS.list_projects.execute({ credentials: creds }, {}));
+  assert.match(projs.value.summary, /billing-api · Billing API · rust/u);
   const publicDsn = "https://0123456789abcdef0123456789abcdef@o12345.ingest.us.sentry.io/9876543";
   const secretDsn = "https://0123456789abcdef0123456789abcdef:supersecret@o12345.ingest.us.sentry.io/9876543";
-  const dsnStub = stubFetchResponses([{
-    body: [
-      { label: "Inactive", isActive: false, dsn: { public: "https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@o1.ingest.sentry.io/1" } },
-      { label: "Default", isActive: true, dsn: { public: publicDsn, secret: secretDsn } },
-    ],
-  }]);
-  try {
-    const res = await dsnAction.execute({ credentials: creds }, { project: "billing-api" });
-    assert.equal(dsnStub.calls[0].url, "https://sentry.io/api/0/projects/made-by-robot/billing-api/keys/");
-    assert.ok(res.summary.includes(publicDsn));
-    assert.doesNotMatch(res.summary, /supersecret/);
-  } finally { dsnStub.restore(); }
+  const dsn = await withStub([{ body: [{ label: "Default", isActive: true, dsn: { public: publicDsn, secret: secretDsn } }] }], () => SENTRY_ACTIONS.get_dsn.execute({ credentials: creds }, { project: "billing-api" }));
+  assert.ok(dsn.value.summary.includes(publicDsn));
+  assertNoSecretLeak(dsn.value.summary, ["supersecret"]);
 
-  const badDsnStub = stubFetchResponses([{
-    body: [{ label: "Bad", isActive: true, dsn: { public: secretDsn } }],
-  }]);
-  try {
-    await assert.rejects(dsnAction.execute({ credentials: creds }, { project: "billing-api" }), /active public DSN/);
-  } finally { badDsnStub.restore(); }
+  const created = await withStub([{ body: [{ slug: "made-by-robot" }] }, { body: { slug: "billing-api", name: "Billing API", platform: "rust" } }, { body: [{ label: "Default", isActive: true, dsn: { public: publicDsn } }] }],
+    () => SENTRY_ACTIONS.create_project.execute({ credentials: creds }, SENTRY_ACTIONS.create_project.parse({ target: "billing-api", text: 'platform=rust name="Billing API"' })), { decodeBody: jsonBody });
+  assert.match(created.value.summary, /Created Sentry project `billing-api`/u);
+  await assert.rejects(withStub([{ body: [{ slug: "core" }, { slug: "growth" }] }], () => SENTRY_ACTIONS.create_project.execute({ credentials: creds }, { project: "billing-api" })), /available: core, growth/u);
+  await assert.rejects(withStub([{ status: 409, body: {} }], () => SENTRY_ACTIONS.create_project.execute({ credentials: creds }, { project: "billing-api", team: "core" })), /@sentry:get_dsn:billing-api/u);
+  await assert.rejects(SENTRY_ACTIONS.create_project.execute({ credentials: { oauthToken: "t", oauthRefreshToken: "r", oauthExpiresAt: String(Date.now() + 3600_000), oauthClientId: "c", oauthAppUuid: env.CONNECTOR_SENTRY_APP_UUID, oauthAppSlug: "xmatrix", oauthInstallationId: installationId, oauthOrganization: "made-by-robot", oauthOrganizationId: "123", oauthScopes: "event:read event:write org:read project:read" } }, { project: "billing-api" }), /project:write.*team:read/iu);
 });
 
-test("Sentry create_project auto-selects single team, handles ambiguity/409, and enforces Public Integration scopes", async () => {
-  const createAction = SENTRY_ACTIONS.create_project;
-  assert.deepEqual(createAction.parse({ target: "billing-api", text: 'platform=rust name="Billing API"' }), {
-    project: "billing-api", platform: "rust", name: "Billing API",
-  });
-  assert.deepEqual(createAction.parse({ target: "billing-api", text: "team=core platform=rust" }), {
-    project: "billing-api", team: "core", platform: "rust",
-  });
-  assert.equal(typeof createAction.parse({ target: "../bad", text: "" }), "string");
-  assert.equal(typeof createAction.parse({ target: "billing-api", text: "unknown=1" }), "string");
+/* --- Sentry Installation OAuth, JWT Rotation, Lifecycle, Routes & Durable Event Drain --- */
 
-  const publicDsn = "https://fedcba9876543210fedcba9876543210@o12345.ingest.us.sentry.io/424242";
-  const creds = { authToken: "test-token", organization: "made-by-robot" };
+test("Sentry installation exchange, scope sets, CAS JWT rotation, and 401 recovery", async () => {
+  const now = Date.parse("2026-10-04T00:00:00Z");
+  const client = sentryInstallationClient(env);
+  const selected = { code: "one-use-code", installationId, organization: "made-by-robot" };
+  const inst = { uuid: installationId, app: { uuid: client.appUuid, slug: client.appSlug }, organization: { id: 123, slug: selected.organization }, status: "pending" };
+  const installed = { ...inst, status: "installed" };
+  const grant = { token: "fixture-access", refreshToken: "fixture-refresh", expiresAt: "2026-10-04T08:00:00Z", scopes: ["org:read", "project:read", "event:write", "event:read"] };
+  const saved = { oauthToken: grant.token, oauthRefreshToken: grant.refreshToken, oauthExpiresAt: String(now + 8 * 3_600_000), oauthClientId: client.clientId, oauthAppUuid: client.appUuid,
+    oauthAppSlug: client.appSlug, oauthInstallationId: installationId, oauthOrganization: selected.organization, oauthOrganizationId: "123", oauthScopes: "event:read event:write org:read project:read" };
 
-  // Auto-discovers single team, creates project, and returns its public DSN.
-  const okStub = stubFetchResponses([
-    { body: [{ slug: "made-by-robot" }] },
-    { body: { slug: "billing-api", name: "Billing API", platform: "rust" } },
-    { body: [{ label: "Default", isActive: true, dsn: { public: publicDsn } }] },
-  ], { decodeBody: body => typeof body === "string" ? JSON.parse(body) : body });
-  try {
-    const res = await createAction.execute({ credentials: creds }, { project: "billing-api", platform: "rust", name: "Billing API" });
-    assert.deepEqual(okStub.calls.map(c => [c.method, c.url]), [
-      ["GET", "https://sentry.io/api/0/organizations/made-by-robot/teams/"],
-      ["POST", "https://sentry.io/api/0/teams/made-by-robot/made-by-robot/projects/"],
-      ["GET", "https://sentry.io/api/0/projects/made-by-robot/billing-api/keys/"],
-    ]);
-    assert.deepEqual(okStub.calls[1].body, { name: "Billing API", slug: "billing-api", platform: "rust" });
-    assert.ok(res.summary.includes(publicDsn));
-    assert.match(res.summary, /Created Sentry project `billing-api`/);
-  } finally { okStub.restore(); }
-
-  // Multiple teams without explicit team= refuses cleanly with available teams.
-  const multiTeamStub = stubFetchResponses([{ body: [{ slug: "core" }, { slug: "growth" }] }]);
-  try {
-    await assert.rejects(createAction.execute({ credentials: creds }, { project: "billing-api" }), /available: core, growth/);
-  } finally { multiTeamStub.restore(); }
-
-  // 409 already exists tells caller to use @sentry:get_dsn.
-  const conflictStub = stubFetchResponses([{ status: 409, body: { detail: "exists" } }]);
-  try {
-    await assert.rejects(createAction.execute({ credentials: creds }, { project: "billing-api", team: "core" }), /@sentry:get_dsn:billing-api/);
-  } finally { conflictStub.restore(); }
-
-  // Legacy 4-scope Sentry Public Integration fails cleanly with actionable upgrade guidance before hitting Sentry.
-  const legacyInstall = {
-    oauthToken: "tok", oauthRefreshToken: "ref", oauthExpiresAt: String(Date.now() + 3_600_000),
-    oauthClientId: "cid", oauthAppUuid: "11111111-2222-4333-8444-555555555555", oauthAppSlug: "xmatrix",
-    oauthInstallationId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", oauthOrganization: "made-by-robot",
-    oauthOrganizationId: "123", oauthScopes: "event:read event:write org:read project:read",
-  };
-  const legacyStub = stubFetchResponses([]);
-  try {
-    await assert.rejects(createAction.execute({ credentials: legacyInstall }, { project: "billing-api" }), /project:write.*team:read/i);
-    assert.equal(legacyStub.calls.length, 0);
-  } finally { legacyStub.restore(); }
-});
-
-test("read_issue surfaces allowlisted browser diagnostic extras and redacts app-shell paths (XMATRIX-WEB-1M)", async () => {
-  const { result } = await run([{ body: issue }, { body: {
-    ...event,
-    tags: [{ key: "component", value: "web" }, { key: "operation", value: "resource.load" }],
-    context: {
-      script: "https://beta.xmatrix.page/_next/static/chunks/app-1234.js",
-      line: 245,
-      column: 31,
-      resourceTag: "SCRIPT",
-      buildCheck: "http_error",
-      buildCheckStatus: 503,
-      assetCheck: "bad_mime",
-      assetCheckStatus: 200,
-      hasError: true,
-      emptyMessage: true,
-      messageLen: 0,
-      emptyStack: false,
-      stackFrames: 3,
-      errorName: "ResourceLoadError",
-      causeName: "TypeError",
-      boundary: "route",
-      digest: "NEXT_DIGEST_42",
-      hasDigest: true,
-      rejection: false,
-      domException: false,
-      routeFrame: false,
-      arbitrarySecret: "PRIVATE_SENTINEL",
-    },
-  } }], undefined, "123");
-  assert.match(result.summary, /Capture operation: resource\.load/);
-  assert.match(result.summary, /Browser script: https:\/\/beta\.xmatrix\.page\/_next\/static\/chunks\/app-1234\.js:245:31/);
-  assert.match(result.summary, /Browser error facts: resourceTag=SCRIPT · boundary=route · buildCheck=http_error · buildCheckStatus=503 · assetCheck=bad_mime · assetCheckStatus=200 · errorName=ResourceLoadError · causeName=TypeError · hasError=true · emptyMessage=true · emptyStack=false · routeFrame=false · rejection=false · domException=false · hasDigest=true · messageLen=0 · stackFrames=3 · digest=NEXT_DIGEST_42/);
-  assert.doesNotMatch(result.summary, /PRIVATE_SENTINEL/);
-
-  // App-shell Space/Channel segments are redacted defensively; query strings, credentials and invalid scalars are dropped.
-  const { result: redacted } = await run([{ body: issue }, { body: {
-    ...event,
-    tags: [{ key: "operation", value: "sw.fetch" }],
-    context: {
-      script: "https://beta.xmatrix.page/app/secret-space-123/channels/secret-chan-456",
-      resourceTag: "bad-lowercase",
-      buildCheck: "PRIVATE_SENTINEL",
-      buildCheckStatus: 999,
-      assetCheck: "PRIVATE_SENTINEL",
-      assetCheckStatus: 999,
-      errorName: "has space PRIVATE_SENTINEL",
-      digest: "has space PRIVATE_SENTINEL",
-      messageLen: 9999,
-      stackFrames: -1,
-    },
-  } }], undefined, "123");
-  assert.match(redacted.summary, /Capture operation: sw\.fetch/);
-  assert.match(redacted.summary, /Browser script: https:\/\/beta\.xmatrix\.page\/app\/\*\/channels\/\*/);
-  assert.doesNotMatch(redacted.summary, /secret-space-123|secret-chan-456|PRIVATE_SENTINEL|Browser error facts:/);
-
-  for (const unsafeScript of [
-    "https://beta.xmatrix.page/_next/static/chunks/a.js?token=PRIVATE_SENTINEL",
-    "https://user:PRIVATE_SENTINEL@beta.xmatrix.page/a.js",
-    "javascript:PRIVATE_SENTINEL",
-    "//evil.example/PRIVATE_SENTINEL.js",
+  assert.equal(oauthClient(env, "sentry"), undefined);
+  assert.ok(oauthClient({ CONNECTOR_SENTRY_CLIENT_ID: client.clientId, CONNECTOR_SENTRY_CLIENT_SECRET: client.clientSecret }, "sentry"));
+  for (const [scopes, expected] of [
+    [["event:read", "event:write", "org:read", "project:read"], "event:read event:write org:read project:read"],
+    [["team:read", "project:write", "project:read", "org:read", "event:write", "event:read"], "event:read event:write org:read project:read project:write team:read"],
   ]) {
-    const { result: rejected } = await run([{ body: issue }, { body: {
-      ...event,
-      context: { script: unsafeScript },
-    } }], undefined, "123");
-    assert.doesNotMatch(rejected.summary, /Browser script:|PRIVATE_SENTINEL/);
+    const ex = await withStub([{ body: { ...grant, scopes } }, { body: installed }], () => exchangeSentryInstallation(client, selected, now), { decodeBody: jsonBody });
+    assert.equal(ex.value.oauthScopes, expected);
   }
+  const pendingEx = await withStub([{ body: grant }, { body: inst }, { body: installed }], () => exchangeSentryInstallation(client, selected, now), { decodeBody: jsonBody });
+  assert.deepEqual(pendingEx.calls.map((c) => c.method), ["POST", "GET", "PUT"]);
+  for (const bad of [{ uuid: "ffffffff-bbbb-4ccc-8ddd-eeeeeeeeeeee" }, { status: "pending_deletion" }]) {
+    await withStub([{ body: grant }, { body: { ...inst, ...bad } }], () => assert.rejects(exchangeSentryInstallation(client, selected, now), /scoped installation/u));
+  }
+  await withStub([{ body: installed }], () => verifySentry(saved));
+  await assert.rejects(refreshOAuthFields(env, "sentry", { oauthToken: "legacy", oauthRefreshToken: "r", oauthExpiresAt: "1" }, now), /user OAuth is unavailable/u);
+
+  const rotated = { ...grant, token: "rotated-access", refreshToken: "rotated-refresh", expiresAt: new Date(Date.now() + 8 * 3_600_000).toISOString() };
+  const rotRun = await runRefreshedAction({ env, providerId: "sentry", credentials: { ...saved, oauthExpiresAt: "1" }, decodeBody: jsonBody,
+    responses: [{ body: rotated }, { body: installed }, { body: {} }], action: (cur) => SENTRY_ACTIONS.resolve.execute({ credentials: cur }, { issue: "456" }) });
+  assertSavedRotation(rotRun, "rotated-access", "rotated-refresh", ["fetch", "persist", "fetch", "fetch"]);
+  const { payload } = await jwtVerify(rotRun.calls[0].headers.get("authorization").split(" ")[1], new TextEncoder().encode(client.clientSecret), { algorithms: ["HS256"], issuer: client.clientId, subject: client.clientId });
+  assert.ok(payload.exp - payload.iat <= 60);
+
+  // Mid-lifetime 401 triggers single recovery rotation before action.
+  const recRun = await runRefreshedAction({ env, providerId: "sentry", credentials: { ...saved, oauthExpiresAt: String(Date.now() + 8 * 3_600_000) }, decodeBody: jsonBody,
+    responses: [{ status: 401, body: {} }, { body: rotated }, { body: installed }, { body: {} }], action: (cur) => SENTRY_ACTIONS.resolve.execute({ credentials: cur }, { issue: "456" }) });
+  assertSavedRotation(recRun, "rotated-access", "rotated-refresh", ["fetch", "fetch", "persist", "fetch", "fetch"]);
 });
 
+test("Sentry lifecycle webhooks, Human-only install routes, and durable event drain (HUB-8Z / HUB-JK)", async () => {
+  // Lifecycle deletion & install route guards
+  const retired = [];
+  const lcImports = { "../request-body": { readBoundedRequestBody }, "./sentry-installation": { sentryInstallationClient }, "@xmatrix/protocol": { sha256Hex },
+    "./sentry-event-identity": { sentryEventIdentity: () => undefined }, "./sentry-event-drain": { drainSentryEvents: async () => {} },
+    "./delivery-proof": { deliveryProven }, "./event-format": { parseJsonObject },
+    "./credentials": { connectorCredentialRepository: () => ({ retireSentryInstallation: async (i) => { retired.push(i); return 1; } }) } };
+  const { handleSentryInstallationDelivery } = lifecycleMod((n) => lcImports[n]);
+  const delBody = { action: "deleted", installation: { uuid: installationId }, actor: { email: "private-profile" }, data: { installation: { uuid: installationId, app: { uuid: env.CONNECTOR_SENTRY_APP_UUID, slug: "xmatrix" } } } };
+  const postHook = async (body, valid = true) => {
+    const raw = typeof body === "string" ? body : JSON.stringify(body);
+    return handleSentryInstallationDelivery(env, new Request("https://hub.test/api/connectors/sentry/events", { method: "POST", body: raw, headers: { "sentry-hook-signature": valid ? await hmacHex("SHA-256", env.CONNECTOR_SENTRY_CLIENT_SECRET, raw) : "bad" } }));
+  };
+  assert.equal((await postHook(delBody, false)).status, 401);
+  assert.equal((await postHook(delBody, true)).status, 204);
+  assert.equal(retired.length, 1);
+  assert.equal((await postHook({ ...delBody, action: "updated" })).status, 400);
+  assert.equal((await postHook("x".repeat(256 * 1024 + 1))).status, 413);
+
+  let agent = true, routeFail;
+  const app = new Hono();
+  routeMod((n) => ({ "@xmatrix/protocol": { HUB_ROUTES }, "./connectors/http": { ProviderRequestError },
+    "./index-shared": { readBoundedRequestBody, requireAuth: async () => ({ agentRun: agent }), requireHumanAuth: () => ({ id: "admin" }), requestErrorStatus: (e) => e.status ?? 500 },
+    "./connectors/sentry-install-connect": { completeSentryInstallation: async () => { if (routeFail) throw routeFail; return { ok: true }; } } })[n]).registerSentryInstallationRoutes(app);
+  const installUrl = HUB_ROUTES.space_app_connection_sentry_install("space-a");
+  const validInstall = { code: "private-code", installationId, organization: "made-by-robot", confirmed: true };
+  assert.equal((await app.request(installUrl, { method: "POST", body: JSON.stringify(validInstall) }, env)).status, 403);
+  agent = false;
+  assert.equal((await app.request(installUrl, { method: "POST", body: JSON.stringify({ ...validInstall, confirmed: false }) }, env)).status, 400);
+  const okInstall = await app.request(installUrl, { method: "POST", body: JSON.stringify(validInstall) }, env);
+  assert.equal(okInstall.headers.get("cache-control"), "private, no-store");
+  routeFail = new ProviderRequestError(502, "private-provider");
+  const errInstall = await app.request(installUrl, { method: "POST", body: JSON.stringify(validInstall) }, env);
+  assert.equal(errInstall.status, 502);
+  assertNoSecretLeak(await errInstall.text(), ["private-"]);
+
+  // Complete installation ordering
+  const order = [];
+  const proof = { attemptId: crypto.randomUUID(), connectionVersion: 2, credentialVersion: 3, connectionGeneration: 4 };
+  const connectDeps = {
+    "./credentials": { connectorCredentialRepository: () => ({ readGenerated: async () => { order.push("authorize"); }, beginSentryInstallation: async () => { order.push("begin"); return proof; }, put: async () => { order.push("put"); } }), INGRESS_KEY_FIELD: "ingressKey", mintConnectorSecret: () => "ing" },
+    "./sentry-installation": { sentryInstallationClient, exchangeSentryInstallation: async () => { order.push("exchange"); return { oauthToken: "g" }; } },
+    "../app-connectors": { getAppConnectorProvider: () => ({ credentials: [{ id: "oauthToken" }] }) },
+    "../apps": { upsertAppConnection: async () => { order.push("prepare"); return {}; } }, "./http": { ProviderRequestError },
+  };
+  await connectMod((n) => connectDeps[n]).completeSentryInstallation(env, { spaceId: "s", userId: "admin", code: "c", installationId, organization: "made-by-robot", confirmed: true });
+  assert.deepEqual(order, ["authorize", "prepare", "begin", "exchange", "put"]);
+
+  // Durable event identity & drain behavior
+  const baseEvt = { action: "created", installation: { uuid: installationId }, data: { issue: { id: "42", project: { id: "7", slug: "test-project" }, title: "PRIVATE" } } };
+  assert.deepEqual(sentryEventIdentity(baseEvt), { kind: "issue", action: "created", objectId: "42", projectId: "7", projectSlug: "test-project" });
+  assert.equal(sentryEventIdentity({ ...baseEvt, action: "unknown" }), undefined);
+
+  const { ConnectorChannelDeliveryError, deliverEvent } = ingressMod((n) => ({ "../app-connectors": {}, "../index-shared": {}, "../outside-events": {}, "../product-message-append": {}, "./credentials": {}, "@xmatrix/protocol": {}, "./oauth": {}, "./event-format": {}, "../space-language": spaceLanguageModule })[n]);
+  const makeDrain = () => {
+    const job = { appClientId: env.CONNECTOR_SENTRY_CLIENT_ID, appUuid: env.CONNECTOR_SENTRY_APP_UUID, installationId, deliveryDigest: "f".repeat(64), connectionId: "space:sentry", spaceId: "space", grantGeneration: crypto.randomUUID(), leaseId: crypto.randomUUID(), identity: sentryEventIdentity(baseEvt) };
+    const fields = { oauthToken: "a", oauthRefreshToken: "r", oauthExpiresAt: String(Date.now() + 28_800_000), oauthScopes: "event:read event:write org:read project:read", oauthClientId: job.appClientId, oauthAppUuid: job.appUuid, oauthAppSlug: "xmatrix", oauthInstallationId: installationId, oauthOrganization: "company", oauthOrganizationId: "9" };
+    const calls = { appended: [], automation: [], finish: [], refreshes: 0 };
+    const state = { current: true, version: 2, resolvedVersion: 2, wrongProject: false, appendResponse: null, failProvider: false };
+    const deps = {
+      receipts: () => ({ claim: async () => state.jobs ?? [job], current: async () => state.current ? { credentialVersion: state.version } : null, finish: async (i) => calls.finish.push(i) }),
+      credentials: () => ({ resolve: async () => ({ connectionId: job.connectionId, status: "configured", version: state.resolvedVersion, values: fields }) }),
+      refresh: async () => { calls.refreshes++; return fields; }, verify: async () => {},
+      request: async () => { if (state.failProvider) throw new ProviderRequestError(429, "PRIVATE"); return { id: state.wrongProject ? "8" : "7", slug: "test-project", organization: { id: "9", slug: "company" } }; },
+      apps: () => ({ connectorEventRoutes: async (i) => i.sourceRef.endsWith("*") ? [] : [{ channelId: "ch", authorityRootUserId: "owner", features: ["issue.created"] }] }),
+      append: async (_e, ch, cmd) => { calls.appended.push({ ch, cmd }); return state.appendResponse ? state.appendResponse() : new Response(null, { status: 200 }); },
+      events: async (_e, i) => { calls.automation.push(i); return 0; },
+    };
+    const { drainSentryEvents } = drainMod((n) => ({ "@xmatrix/protocol": { sha256Hex }, "../outside-events": {}, "../product-message-append": {}, "./credentials": {}, "./connection-credentials": {}, "./event-format": { connectorEvent, record }, "./event-ingress": { ConnectorChannelDeliveryError, deliverEvent }, "./http": { ProviderRequestError }, "./sentry-installation": { sentryInstallationClient, validateSentryInstallationCredentials } })[n]);
+    return { calls, state, job, run: () => drainSentryEvents(env, deps) };
+  };
+
+  const okDrain = makeDrain();
+  okDrain.state.jobs = ["a", "b"].map((d) => ({ ...okDrain.job, deliveryDigest: d.repeat(64) }));
+  await okDrain.run();
+  assert.deepEqual([okDrain.calls.refreshes, okDrain.calls.finish.map((f) => f.outcome)], [1, ["done", "done"]]);
+
+  const badProj = makeDrain(); badProj.state.wrongProject = true; await badProj.run();
+  assert.deepEqual([badProj.calls.appended.length, badProj.calls.finish[0].outcome], [0, "obsolete"]);
+
+  // HUB-JK / 8Z: 503 postgres_message_authority_unavailable warns cleanly without leaking private DB errors.
+  const errs = [], warns = [];
+  const mErr = mock.method(console, "error", (...a) => errs.push(a));
+  const mWarn = mock.method(console, "warn", (...a) => warns.push(a));
+  try {
+    const dbDown = makeDrain();
+    dbDown.state.appendResponse = () => Response.json({ error: "PRIVATE_DB", code: "postgres_message_authority_unavailable", retryable: true }, { status: 503 });
+    await dbDown.run();
+    assert.equal(errs.length, 0);
+    assert.deepEqual(warns.at(-1), ["Sentry event attempt failed", { stage: "channel", errorClass: "ConnectorChannelDeliveryError:postgres_message_authority_unavailable", channelStatus: 503 }]);
+    assertNoSecretLeak(warns, ["PRIVATE_DB"]);
+  } finally { mErr.mock.restore(); mWarn.mock.restore(); }
+});

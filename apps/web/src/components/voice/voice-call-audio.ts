@@ -1,34 +1,15 @@
 import { getDesktopBridge } from "@/lib/desktop/bridge";
+import { createHiddenAudioElement } from "./voice-utils";
 
-/**
- * Synthesized phone-call ringback and pickup audio cues for Codex Live Voice.
- *
- * Generates compact mono 16-bit PCM WAV blobs in pure TypeScript and plays them
- * through hidden `<audio>` elements (`blob:` URLs, permitted by CSP `media-src`).
- * Deliberately avoids `AudioContext` so Chromium / macOS Electron's audio-service
- * WebRTC AEC3 reference loop is never disrupted.
- */
+// Synthesized mono 16-bit PCM WAV call cues played via hidden <audio> elements (no AudioContext, AEC-safe).
 
 const SAMPLE_RATE_HZ = 16_000;
-const RINGBACK_LEAD_IN_SECONDS = 0.12;
-const RINGBACK_TONE_SECONDS = 1.0;
-const RINGBACK_CYCLE_SECONDS = 2.6;
-const RINGBACK_FADE_IN_SECONDS = 0.035;
-const RINGBACK_FADE_OUT_SECONDS = 0.06;
-const RINGBACK_AMPLITUDE = 0.16;
-
-const CONNECTED_DURATION_SECONDS = 0.22;
-const CONNECTED_NOTE_ONE_START = 0.0;
-const CONNECTED_NOTE_ONE_END = 0.09;
-const CONNECTED_NOTE_TWO_START = 0.075;
-const CONNECTED_NOTE_TWO_END = 0.215;
-
-const ENDED_DURATION_SECONDS = 0.48;
+const TWO_PI = 2 * Math.PI;
 const ENDED_NOTES = [
-  { start: 0.0, duration: 0.17, hz: 659.25, gain: 0.19, decay: 13.5 }, // E5
-  { start: 0.11, duration: 0.19, hz: 523.25, gain: 0.2, decay: 12.5 }, // C5
-  { start: 0.22, duration: 0.26, hz: 392.0, gain: 0.21, decay: 8.5 }, // G4
-  { start: 0.22, duration: 0.26, hz: 261.63, gain: 0.055, decay: 9.0 }, // C4 soft resolution under G4
+  { start: 0.0, duration: 0.17, hz: 659.25, gain: 0.19, decay: 13.5 },
+  { start: 0.11, duration: 0.19, hz: 523.25, gain: 0.2, decay: 12.5 },
+  { start: 0.22, duration: 0.26, hz: 392.0, gain: 0.21, decay: 8.5 },
+  { start: 0.22, duration: 0.26, hz: 261.63, gain: 0.055, decay: 9.0 },
 ] as const;
 
 function writeAscii(view: DataView, offset: number, text: string): void {
@@ -37,29 +18,29 @@ function writeAscii(view: DataView, offset: number, text: string): void {
   }
 }
 
-/** Encodes normalized mono float samples (`[-1, 1]`) as a standard 16-bit PCM WAV byte array. */
-export function encodeMonoPcm16Wav(samples: Float32Array, sampleRate = SAMPLE_RATE_HZ): Uint8Array<ArrayBuffer> {
+export function encodeMonoPcm16Wav(
+  samples: Float32Array,
+  sampleRate = SAMPLE_RATE_HZ,
+): Uint8Array<ArrayBuffer> {
   const dataByteLength = samples.length * 2;
   const buffer = new ArrayBuffer(44 + dataByteLength);
   const view = new DataView(buffer);
-
   writeAscii(view, 0, "RIFF");
   view.setUint32(4, 36 + dataByteLength, true);
   writeAscii(view, 8, "WAVE");
   writeAscii(view, 12, "fmt ");
-  view.setUint32(16, 16, true); // PCM chunk size
-  view.setUint16(20, 1, true); // PCM format
-  view.setUint16(22, 1, true); // mono
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
   view.setUint32(24, sampleRate, true);
-  view.setUint32(28, sampleRate * 2, true); // byte rate
-  view.setUint16(32, 2, true); // block align
-  view.setUint16(34, 16, true); // bits per sample
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
   writeAscii(view, 36, "data");
   view.setUint32(40, dataByteLength, true);
-
   for (let i = 0; i < samples.length; i += 1) {
     const clamped = Math.max(-1, Math.min(1, samples[i] ?? 0));
-    const int16 = clamped < 0 ? Math.round(clamped * 0x8000) : Math.round(clamped * 0x7fff);
+    const int16 = Math.round(clamped * (clamped < 0 ? 0x8000 : 0x7fff));
     view.setInt16(44 + i * 2, int16, true);
   }
   return new Uint8Array(buffer);
@@ -78,85 +59,51 @@ function hannEnvelope(elapsed: number, duration: number, fadeIn: number, fadeOut
   return gain;
 }
 
-/**
- * Synthesizes a warm, classic dual-tone phone ringback loop (`440 Hz + 480 Hz`):
- * - 120 ms silent lead-in so immediate abort / first-run voice dialog produces zero blip
- * - 1.00 s soft dual-sine tone with smooth Hann attack & release
- * - 1.48 s trailing silence (2.60 s total loop cadence)
- */
 export function synthesizeCallRingbackWav(sampleRate = SAMPLE_RATE_HZ): Uint8Array<ArrayBuffer> {
-  const totalSamples = Math.round(RINGBACK_CYCLE_SECONDS * sampleRate);
+  const totalSamples = Math.round(2.6 * sampleRate);
   const samples = new Float32Array(totalSamples);
-  const twoPi = 2 * Math.PI;
-  const toneEnd = RINGBACK_LEAD_IN_SECONDS + RINGBACK_TONE_SECONDS;
-
   for (let i = 0; i < totalSamples; i += 1) {
-    const t = i / sampleRate;
-    if (t < RINGBACK_LEAD_IN_SECONDS || t >= toneEnd) continue;
-    const localTime = t - RINGBACK_LEAD_IN_SECONDS;
-    const env = hannEnvelope(
-      localTime,
-      RINGBACK_TONE_SECONDS,
-      RINGBACK_FADE_IN_SECONDS,
-      RINGBACK_FADE_OUT_SECONDS,
-    );
-    const wave = 0.5 * (Math.sin(twoPi * 440 * localTime) + Math.sin(twoPi * 480 * localTime));
-    samples[i] = wave * env * RINGBACK_AMPLITUDE;
+    const local = i / sampleRate - 0.12;
+    if (local < 0 || local >= 1.0) continue;
+    const env = hannEnvelope(local, 1.0, 0.035, 0.06);
+    const wave = 0.5 * (Math.sin(TWO_PI * 440 * local) + Math.sin(TWO_PI * 480 * local));
+    samples[i] = wave * env * 0.16;
   }
   return encodeMonoPcm16Wav(samples, sampleRate);
 }
 
-/**
- * Synthesizes a brief, subtle two-note rising pickup chime (`C5 -> E5`, ~220 ms)
- * played once when the call transitions from ringing to live.
- */
 export function synthesizeCallConnectedWav(sampleRate = SAMPLE_RATE_HZ): Uint8Array<ArrayBuffer> {
-  const totalSamples = Math.round(CONNECTED_DURATION_SECONDS * sampleRate);
+  const totalSamples = Math.round(0.22 * sampleRate);
   const samples = new Float32Array(totalSamples);
-  const twoPi = 2 * Math.PI;
-
   for (let i = 0; i < totalSamples; i += 1) {
     const t = i / sampleRate;
     let sample = 0;
-    if (t >= CONNECTED_NOTE_ONE_START && t <= CONNECTED_NOTE_ONE_END) {
-      const local = t - CONNECTED_NOTE_ONE_START;
-      const dur = CONNECTED_NOTE_ONE_END - CONNECTED_NOTE_ONE_START;
-      sample += Math.sin(twoPi * 523.25 * local) * hannEnvelope(local, dur, 0.01, 0.04) * 0.11;
+    if (t <= 0.09) {
+      sample += Math.sin(TWO_PI * 523.25 * t) * hannEnvelope(t, 0.09, 0.01, 0.04) * 0.11;
     }
-    if (t >= CONNECTED_NOTE_TWO_START && t <= CONNECTED_NOTE_TWO_END) {
-      const local = t - CONNECTED_NOTE_TWO_START;
-      const dur = CONNECTED_NOTE_TWO_END - CONNECTED_NOTE_TWO_START;
-      sample += Math.sin(twoPi * 659.25 * local) * hannEnvelope(local, dur, 0.01, 0.065) * 0.12;
+    if (t >= 0.075 && t <= 0.215) {
+      const local = t - 0.075;
+      sample += Math.sin(TWO_PI * 659.25 * local) * hannEnvelope(local, 0.14, 0.01, 0.065) * 0.12;
     }
     samples[i] = sample;
   }
   return encodeMonoPcm16Wav(samples, sampleRate);
 }
 
-function warmBellSample(twoPi: number, hz: number, localTime: number, duration: number, decay: number): number {
-  const env = Math.exp(-decay * localTime) * hannEnvelope(localTime, duration, 0.008, 0.035);
-  const tone =
-    Math.sin(twoPi * hz * localTime) +
-    0.18 * Math.sin(twoPi * hz * 2 * localTime) +
-    0.05 * Math.sin(twoPi * hz * 3 * localTime);
-  return tone * env;
-}
-
-/**
- * Synthesizes a warm, musical three-note descending call-ended cadence
- * (`E5 -> C5 -> G4/C4`, 480 ms) with soft harmonic warmth and smooth decay
- * so both manual and assistant-initiated hangups have a clear, pleasant cue.
- */
 export function synthesizeCallEndedWav(sampleRate = SAMPLE_RATE_HZ): Uint8Array<ArrayBuffer> {
-  const samples = new Float32Array(Math.round(ENDED_DURATION_SECONDS * sampleRate));
-  const twoPi = 2 * Math.PI;
+  const samples = new Float32Array(Math.round(0.48 * sampleRate));
   for (const note of ENDED_NOTES) {
     const startIdx = Math.max(0, Math.floor(note.start * sampleRate));
     const endIdx = Math.min(samples.length - 1, Math.ceil((note.start + note.duration) * sampleRate));
     for (let i = startIdx; i <= endIdx; i += 1) {
       const local = i / sampleRate - note.start;
       if (local < 0 || local > note.duration) continue;
-      samples[i] = (samples[i] ?? 0) + warmBellSample(twoPi, note.hz, local, note.duration, note.decay) * note.gain;
+      const env = Math.exp(-note.decay * local) * hannEnvelope(local, note.duration, 0.008, 0.035);
+      const tone =
+        Math.sin(TWO_PI * note.hz * local) +
+        0.18 * Math.sin(TWO_PI * note.hz * 2 * local) +
+        0.05 * Math.sin(TWO_PI * note.hz * 3 * local);
+      samples[i] = (samples[i] ?? 0) + tone * env * note.gain;
     }
   }
   return encodeMonoPcm16Wav(samples, sampleRate);
@@ -173,26 +120,15 @@ export interface VoiceCallAudioController {
 
 type VoiceCallAudioCue = "ringback" | "connected" | "ended";
 
-function createHiddenAudioElement(cue: VoiceCallAudioCue, src: string, loop: boolean): HTMLAudioElement {
-  const audio = document.createElement("audio");
-  audio.src = src;
-  audio.loop = loop;
-  audio.preload = "auto";
-  audio.muted = false;
-  audio.volume = 1;
-  audio.setAttribute("playsinline", "true");
-  audio.setAttribute("aria-hidden", "true");
-  audio.dataset.codexVoiceCue = cue;
-  audio.style.position = "fixed";
-  audio.style.width = "0";
-  audio.style.height = "0";
-  audio.style.opacity = "0";
-  audio.style.pointerEvents = "none";
-  document.body?.appendChild(audio);
-  return audio;
-}
+const CUE_CONFIG: Record<VoiceCallAudioCue, { synth: () => Uint8Array<ArrayBuffer>; loop: boolean }> = {
+  ringback: { synth: synthesizeCallRingbackWav, loop: true },
+  connected: { synth: synthesizeCallConnectedWav, loop: false },
+  ended: { synth: synthesizeCallEndedWav, loop: false },
+};
 
-function stopAudioElement(audio: HTMLAudioElement | null): void {
+const ALL_CUES: readonly VoiceCallAudioCue[] = ["ringback", "connected", "ended"];
+
+function stopAudioElement(audio: HTMLAudioElement | undefined): void {
   if (!audio) return;
   try {
     audio.pause();
@@ -208,24 +144,15 @@ function playAudioFromStart(audio: HTMLAudioElement): void {
   } catch {
     // Ignore seek errors before metadata loads.
   }
-  void Promise.resolve(audio.play()).catch(() => {
-    // Best-effort cue: autoplay blocks must never interrupt the voice call.
-  });
+  void Promise.resolve(audio.play()).catch(() => {});
 }
 
 export function createVoiceCallAudioController(): VoiceCallAudioController {
-  let ringbackUrl: string | null = null;
-  let connectedUrl: string | null = null;
-  let endedUrl: string | null = null;
-  let ringbackEl: HTMLAudioElement | null = null;
-  let connectedEl: HTMLAudioElement | null = null;
-  let endedEl: HTMLAudioElement | null = null;
+  const cues: Partial<Record<VoiceCallAudioCue, { url: string; el: HTMLAudioElement }>> = {};
   let ringing = false;
   let disposed = false;
-
-  // An older shell or ordinary browser still uses the inline WAVs. Only
-  // one player owns a cue, including during immediate redial.
   const setNativeCue = getDesktopBridge()?.setVoiceCallCue;
+
   const sendNativeCue = (cue: VoiceCallAudioCue | "stop"): boolean => {
     if (!setNativeCue) return false;
     try {
@@ -236,53 +163,53 @@ export function createVoiceCallAudioController(): VoiceCallAudioController {
     }
   };
 
-  const canCreateMedia = (): boolean =>
-    typeof document !== "undefined" &&
-    typeof Blob !== "undefined" &&
-    typeof URL !== "undefined" &&
-    typeof URL.createObjectURL === "function";
+  const ensureCue = (cue: VoiceCallAudioCue): HTMLAudioElement | null => {
+    if (
+      disposed ||
+      typeof document === "undefined" ||
+      typeof Blob === "undefined" ||
+      typeof URL?.createObjectURL !== "function"
+    ) {
+      return null;
+    }
+    if (!cues[cue]) {
+      const cfg = CUE_CONFIG[cue];
+      const url = URL.createObjectURL(new Blob([cfg.synth()], { type: "audio/wav" }));
+      cues[cue] = {
+        url,
+        el: createHiddenAudioElement({
+          src: url,
+          loop: cfg.loop,
+          preload: "auto",
+          datasetKey: "codexVoiceCue",
+          datasetValue: cue,
+        }),
+      };
+    }
+    return cues[cue]!.el;
+  };
 
-  const ensureCueElement = (cue: VoiceCallAudioCue): HTMLAudioElement | null => {
-    if (disposed || !canCreateMedia()) return null;
-    if (cue === "ringback") {
-      if (!ringbackEl) {
-        ringbackUrl ??= URL.createObjectURL(new Blob([synthesizeCallRingbackWav()], { type: "audio/wav" }));
-        ringbackEl = createHiddenAudioElement("ringback", ringbackUrl, true);
-      }
-      return ringbackEl;
+  const stopOtherCues = (except?: VoiceCallAudioCue) => {
+    for (const cue of ALL_CUES) {
+      if (cue !== except) stopAudioElement(cues[cue]?.el);
     }
-    if (cue === "connected") {
-      if (!connectedEl) {
-        connectedUrl ??= URL.createObjectURL(new Blob([synthesizeCallConnectedWav()], { type: "audio/wav" }));
-        connectedEl = createHiddenAudioElement("connected", connectedUrl, false);
-      }
-      return connectedEl;
-    }
-    if (!endedEl) {
-      endedUrl ??= URL.createObjectURL(new Blob([synthesizeCallEndedWav()], { type: "audio/wav" }));
-      endedEl = createHiddenAudioElement("ended", endedUrl, false);
-    }
-    return endedEl;
   };
 
   const stop = (): void => {
     ringing = false;
     sendNativeCue("stop");
-    stopAudioElement(ringbackEl);
-    stopAudioElement(connectedEl);
-    stopAudioElement(endedEl);
+    stopOtherCues();
   };
 
   return {
     startRinging() {
       if (disposed || ringing) return;
-      stopAudioElement(connectedEl);
-      stopAudioElement(endedEl);
+      stopOtherCues("ringback");
       if (sendNativeCue("ringback")) {
         ringing = true;
         return;
       }
-      const audio = ensureCueElement("ringback");
+      const audio = ensureCue("ringback");
       if (!audio) return;
       ringing = true;
       playAudioFromStart(audio);
@@ -291,26 +218,20 @@ export function createVoiceCallAudioController(): VoiceCallAudioController {
     playConnected() {
       if (disposed) return;
       ringing = false;
-      stopAudioElement(ringbackEl);
-      stopAudioElement(endedEl);
+      stopOtherCues("connected");
       if (sendNativeCue("connected")) return;
-      const audio = ensureCueElement("connected");
-      // Preload the hangup cue once connected so both manual and assistant-initiated
-      // hangups play immediately with zero decode lag.
-      ensureCueElement("ended");
-      if (!audio) return;
-      playAudioFromStart(audio);
+      const audio = ensureCue("connected");
+      ensureCue("ended"); // Preload hangup cue for zero decode lag.
+      if (audio) playAudioFromStart(audio);
     },
 
     playEnded() {
       if (disposed) return;
       ringing = false;
-      stopAudioElement(ringbackEl);
-      stopAudioElement(connectedEl);
+      stopOtherCues("ended");
       if (sendNativeCue("ended")) return;
-      const audio = ensureCueElement("ended");
-      if (!audio) return;
-      playAudioFromStart(audio);
+      const audio = ensureCue("ended");
+      if (audio) playAudioFromStart(audio);
     },
 
     stop,
@@ -319,20 +240,14 @@ export function createVoiceCallAudioController(): VoiceCallAudioController {
       if (disposed) return;
       disposed = true;
       stop();
-      ringbackEl?.remove();
-      ringbackEl = null;
-      connectedEl?.remove();
-      connectedEl = null;
-      endedEl?.remove();
-      endedEl = null;
-      if (typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
-        if (ringbackUrl) URL.revokeObjectURL(ringbackUrl);
-        if (connectedUrl) URL.revokeObjectURL(connectedUrl);
-        if (endedUrl) URL.revokeObjectURL(endedUrl);
+      const canRevoke = typeof URL?.revokeObjectURL === "function";
+      for (const cue of ALL_CUES) {
+        const entry = cues[cue];
+        if (!entry) continue;
+        entry.el.remove();
+        if (canRevoke) URL.revokeObjectURL(entry.url);
+        delete cues[cue];
       }
-      ringbackUrl = null;
-      connectedUrl = null;
-      endedUrl = null;
     },
 
     isRinging() {
