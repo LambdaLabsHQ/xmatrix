@@ -43,17 +43,6 @@ export function parseJsonCursor(value: unknown, arity: number): string[] | null 
   }
 }
 
-/** Validates an optional optimistic-concurrency `expectedVersion` >= `minimum`. */
-export function assertExpectedVersion(
-  value: number | undefined,
-  minimum: number,
-  onInvalid: () => Error,
-): void {
-  if (value !== undefined && (!Number.isSafeInteger(value) || value < minimum)) {
-    throw onInvalid();
-  }
-}
-
 /** Parses a bounded integer page limit with a caller-supplied error factory. */
 export function parseBoundedLimit(
   value: number | undefined,

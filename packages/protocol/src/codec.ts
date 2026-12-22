@@ -107,12 +107,6 @@ export const nonNegInt: Decoder<number> = (value: unknown) =>
 export const posInt: Decoder<number> = (value: unknown) =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 1 ? value : undefined;
 
-export const intRange = (min: number, max: number): Decoder<number> =>
-  (value: unknown) =>
-    typeof value === "number" && Number.isSafeInteger(value) && value >= min && value <= max
-      ? value
-      : undefined;
-
 export type CompactRecord<T extends Record<string, unknown>> = {
   [K in keyof T as undefined extends T[K] ? never : K]: T[K];
 } & {
