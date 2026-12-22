@@ -8,6 +8,10 @@
       "types": "./src/generated/web_bundle.d.ts",
       "default": "./src/generated/web_bundle.js"
     },
+    "#mbt/component_engines": {
+      "types": "./src/generated/web_bundle.d.ts",
+      "default": "./src/generated/web_bundle.js"
+    },
     "#mbt/dashboard_models": {
       "types": "./src/generated/web_bundle.d.ts",
       "default": "./src/generated/web_bundle.js"
@@ -21,6 +25,10 @@
       "default": "./src/generated/web_bundle.js"
     },
     "#mbt/memory_selection": {
+      "types": "./src/generated/web_bundle.d.ts",
+      "default": "./src/generated/web_bundle.js"
+    },
+    "#mbt/relay_and_lib_models": {
       "types": "./src/generated/web_bundle.d.ts",
       "default": "./src/generated/web_bundle.js"
     },

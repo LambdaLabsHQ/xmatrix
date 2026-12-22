@@ -7,6 +7,7 @@ import {
   "xmatrix/web_mbt/editor_bridge_models",
   "xmatrix/web_mbt/lib_core",
   "xmatrix/web_mbt/memory_selection",
+  "xmatrix/web_mbt/relay_and_lib_models",
   "xmatrix/web_mbt/shell_state",
   "xmatrix/web_mbt/ui_models",
   "xmatrix/web_mbt/voice_workspace_models",
@@ -269,6 +270,166 @@ pub fn cache_history_models__wsn_plan_browser_path_push(String, String, String, 
 pub fn cache_history_models__wsn_plan_pending_nav_status(Double, Double, Double, Bool) -> String
 
 pub fn cache_history_models__wsn_view_for_route_segment(String) -> String?
+
+pub fn component_engines__cap_plan_cursor_placements(String) -> String
+
+pub fn component_engines__cby_can_transmit_sync(Bool, Bool, Bool, Bool, Bool) -> Bool
+
+pub fn component_engines__cby_compute_recovery_deltas(String) -> String
+
+pub fn component_engines__cby_fallback_reason(Bool, Int32, String) -> String
+
+pub fn component_engines__cby_plan_close_decision(Bool, Bool, Int32, Int32, Bool) -> String
+
+pub fn component_engines__cby_plan_notice_transition(String) -> String
+
+pub fn component_engines__cby_plan_ticket_validation(String) -> String
+
+pub fn component_engines__ccp_dedup_resolve_ids(FixedArray[String], Int32) -> FixedArray[String]
+
+pub fn component_engines__ccp_is_revoked_status(Int32) -> Bool
+
+pub fn component_engines__ccp_plan_catalog_change_targets(String, FixedArray[String], FixedArray[String]) -> FixedArray[String]
+
+pub fn component_engines__ccp_plan_catalog_page_diff(String) -> String
+
+pub fn component_engines__ccp_plan_load_action(String) -> String
+
+pub fn component_engines__ccp_plan_query_cache_event(String) -> String
+
+pub fn component_engines__ccp_plan_route_outcome(String) -> String
+
+pub fn component_engines__ccp_plan_route_resolve(String) -> String
+
+pub fn component_engines__cvc_build_machine_candidates(String) -> String
+
+pub fn component_engines__cvc_build_patch_message_payload(String) -> String
+
+pub fn component_engines__cvc_build_send_message_payload(String) -> String
+
+pub fn component_engines__cvc_is_peer_connected(String, String, String) -> Bool
+
+pub fn component_engines__cvc_is_peer_failed(String, String) -> Bool
+
+pub fn component_engines__cvc_parse_entity_version(Bool, Double, Bool, Double) -> Int32
+
+pub fn component_engines__cvc_plan_catalog_error(String, String) -> String
+
+pub fn component_engines__cvc_plan_context_batch(String, String, Int32, Int32, Int32) -> String
+
+pub fn component_engines__cvc_plan_disconnect_state(String, String) -> String
+
+pub fn component_engines__cvc_plan_opening_reminder_tick(String) -> String
+
+pub fn component_engines__cvc_plan_server_event(String, Bool) -> String
+
+pub fn component_engines__cvc_plan_sideband_outcome(String) -> String
+
+pub fn component_engines__cvc_should_fallback_speak_to_context(String, String, Bool, Bool) -> String
+
+pub fn component_engines__cvc_starts_conversation(String) -> Bool
+
+pub fn component_engines__fcf_compute_flag_limits(FixedArray[Double], FixedArray[Bool], FixedArray[Double], Double, Double) -> FixedArray[Double]
+
+pub fn component_engines__fcf_decide_mobile_inline_row(String) -> String
+
+pub fn component_engines__fcf_parse_pixel_limit(String) -> Double
+
+pub fn component_engines__fcf_plan_layout(String) -> String
+
+pub fn component_engines__fcf_resolve_desktop_margin_mode(Double, Double, Double) -> String
+
+pub fn component_engines__fsd_is_backwards_selection(Int32, Int32, Int32, Int32) -> Bool
+
+pub fn component_engines__fsd_is_transferable(Bool, Bool, Bool, Bool, Bool, Bool) -> Bool
+
+pub fn component_engines__fsd_plan_cross_selection(String) -> String
+
+pub fn component_engines__fsd_plan_key_down(String) -> String
+
+pub fn component_engines__fsd_resolve_row_message_id(String, String) -> String
+
+pub fn component_engines__fsd_restore_gesture_plan(String) -> String
+
+pub fn component_engines__fsd_row_covers_under_words_grid(Int32, Int32, Int32, Int32, Int32, Bool, Bool, Bool) -> Bool
+
+pub fn component_engines__fsd_should_delete_slice_attachments(Bool, Bool, Bool, Bool, Int32, Int32, Int32) -> Bool
+
+pub fn component_engines__hr_classify_packet_frame(String, Bool, Bool) -> String
+
+pub fn component_engines__hr_events_affect_shell(String, FixedArray[String]) -> Bool
+
+pub fn component_engines__hr_extract_norn_request_ref(String, String) -> String
+
+pub fn component_engines__hr_plan_channel_history_gate(String) -> String
+
+pub fn component_engines__hr_plan_channel_updated_effects(String) -> String
+
+pub fn component_engines__hr_plan_focus_channel_source(String, String, String, String, String, String) -> String
+
+pub fn component_engines__hr_plan_history_commit_watermark(String) -> String
+
+pub fn component_engines__hr_plan_message_updated(String) -> String
+
+pub fn component_engines__hr_plan_registration_quota_refetch(Bool, String) -> String
+
+pub fn component_engines__hr_plan_space_membership_effects(String) -> String
+
+pub fn component_engines__ivc_plan_close_transition(String) -> String
+
+pub fn component_engines__ivc_plan_dismiss_step(Double, Double, Double, Double, Double, Double) -> String
+
+pub fn component_engines__ivc_plan_key_down_action(String) -> String
+
+pub fn component_engines__ivc_plan_navigate(Bool, Int32, Int32, Int32, Bool, Double) -> String
+
+pub fn component_engines__ivc_plan_open_transition(String) -> String
+
+pub fn component_engines__ivc_plan_press_transition(Double, Double, String, Double, Double) -> String
+
+pub fn component_engines__ivc_plan_render_diff(String) -> String
+
+pub fn component_engines__ivc_plan_spring_already_there(Double, Double, Double, Double, Double, Double, Double, Double, Double, Double, Double) -> Bool
+
+pub fn component_engines__ivc_plan_tap_action(String) -> String
+
+pub fn component_engines__ivc_plan_wheel_action(String) -> String
+
+pub fn component_engines__ivc_plan_will_change(String) -> String
+
+pub fn component_engines__lbnv_attachment_id_from_src(String, Bool) -> String
+
+pub fn component_engines__lbnv_is_attachment_picture_row(String, FixedArray[String]) -> Bool
+
+pub fn component_engines__lbnv_normalize_code_language(String) -> String
+
+pub fn component_engines__lbnv_plan_code_block_sync(String) -> String
+
+pub fn component_engines__lbnv_plan_image_render(String) -> String
+
+pub fn component_engines__mce_find_mention_agent_index(FixedArray[String], FixedArray[Bool], String) -> Int32
+
+pub fn component_engines__mce_find_unique_instance_target_index(FixedArray[String], String) -> Int32
+
+pub fn component_engines__mce_normalize_candidate_action(String) -> String
+
+pub fn component_engines__mce_plan_agent_command_completion(String) -> String
+
+pub fn component_engines__mce_plan_channel_target_entries(String) -> String
+
+pub fn component_engines__mis_segment_message_interaction(String) -> String
+
+pub fn component_engines__wce_diff_recent_offscreen_rows(String) -> String
+
+pub fn component_engines__wce_measure_block_side(String) -> String
+
+pub fn component_engines__wce_parse_transform_offset(String) -> String
+
+pub fn component_engines__wce_partition_signature(String) -> String
+
+pub fn component_engines__wce_reconcile_offscreen_pulses(String) -> String
+
+pub fn component_engines__wce_should_report_presence(String, String, String, Bool, String, Double, Double) -> String
 
 pub fn dashboard_models__build_agent_trace_result(FixedArray[@dashboard_models.MbtRawTraceEvent], Bool) -> @dashboard_models.MbtTraceBuildResult
 
@@ -907,6 +1068,252 @@ pub fn memory_selection__sc_find_active_slash_command(String, Int32) -> @memory_
 pub fn memory_selection__sc_normalize_slash_token(String) -> String
 
 pub fn memory_selection__stabilize_streaming_markdown_links(String) -> @memory_selection.MbtStabilizedStreamingLinks
+
+pub fn relay_and_lib_models__ar_assemble_authored_release_notes(FixedArray[String], FixedArray[String]) -> String
+
+pub fn relay_and_lib_models__ar_classify_session_check(Bool, Bool, Bool, Bool) -> String
+
+pub fn relay_and_lib_models__ar_compare_release_versions(String, String) -> Int32
+
+pub fn relay_and_lib_models__ar_emails_match(String, String) -> Bool
+
+pub fn relay_and_lib_models__ar_expires_at_seconds(Double) -> Double
+
+pub fn relay_and_lib_models__ar_filter_oauth_prompt(String) -> String
+
+pub fn relay_and_lib_models__ar_has_complete_desktop_mac_assets(String, FixedArray[String]) -> Bool
+
+pub fn relay_and_lib_models__ar_is_passkey_cancel_code(String) -> Bool
+
+pub fn relay_and_lib_models__ar_ordered_release_note_files(FixedArray[String]) -> FixedArray[String]
+
+pub fn relay_and_lib_models__ar_parse_stable_wave_number(String, String) -> Int32
+
+pub fn relay_and_lib_models__ar_resolve_account_url(String, String, Bool, Bool, String, Bool, String, String) -> String
+
+pub fn relay_and_lib_models__ar_select_latest_published_release_index(FixedArray[String], FixedArray[Bool], FixedArray[Bool], FixedArray[Bool], String) -> Int32
+
+pub fn relay_and_lib_models__ar_sign_in_step(Bool) -> String
+
+pub fn relay_and_lib_models__ar_sort_stable_wave_tags(String, FixedArray[String]) -> FixedArray[String]
+
+pub fn relay_and_lib_models__ar_split_oauth_scopes(String) -> FixedArray[String]
+
+pub fn relay_and_lib_models__at_cache_eviction_excess_count(Int32, Bool) -> Int32
+
+pub fn relay_and_lib_models__at_classify_error_payload(Bool, String, Bool, String, Bool, Bool, String, Int32) -> @relay_and_lib_models.MbtApiErrorPlan
+
+pub fn relay_and_lib_models__at_classify_range_status(Int32, Int32, Int32, Int32) -> String
+
+pub fn relay_and_lib_models__at_dedupe_attachment_indices(FixedArray[String]) -> FixedArray[Int32]
+
+pub fn relay_and_lib_models__at_hash_progress_percent(Double) -> Int32
+
+pub fn relay_and_lib_models__at_is_client_http_status(Bool, Int32) -> Bool
+
+pub fn relay_and_lib_models__at_media_cache_key(String, String, String) -> String
+
+pub fn relay_and_lib_models__at_media_cache_limits(Bool) -> @relay_and_lib_models.MbtMediaCacheLimits
+
+pub fn relay_and_lib_models__at_parse_product_media_headers(String, String, String, Double, Double, Double, String, String, Double) -> @relay_and_lib_models.MbtParsedMediaHeaders
+
+pub fn relay_and_lib_models__at_plan_multipart_upload(Double, Double, Int32, Double, Double, Double, Bool, FixedArray[Double], Bool, Double, Int32, Int32) -> @relay_and_lib_models.MbtMultipartPlan
+
+pub fn relay_and_lib_models__at_plan_parallel_ranges(String, Double, Double, Int32) -> @relay_and_lib_models.MbtRangeDownloadPlan
+
+pub fn relay_and_lib_models__at_resolve_stream_url(Bool, String, Bool, String, String, String) -> String
+
+pub fn relay_and_lib_models__at_should_fallback_direct_put(Bool, Int32, String, Bool) -> Bool
+
+pub fn relay_and_lib_models__at_should_use_parallel_download(Double, Bool) -> Bool
+
+pub fn relay_and_lib_models__at_upload_progress_percent(Double, Double) -> Int32
+
+pub fn relay_and_lib_models__at_validate_stream_ticket(String, Double, Bool, Bool, Double) -> @relay_and_lib_models.MbtStreamTicketValidation
+
+pub fn relay_and_lib_models__at_web_proxy_path(String) -> String
+
+pub fn relay_and_lib_models__ee_build_stage_quote(String, String, String, String, Bool, String, Bool, Double, Double) -> @relay_and_lib_models.MbtStageQuoteResult
+
+pub fn relay_and_lib_models__ee_clamp_content_height(Double) -> Int32
+
+pub fn relay_and_lib_models__ee_clamp_pending_sends(Double) -> Int32
+
+pub fn relay_and_lib_models__ee_classify_deliver_sign_in(Bool, String, Bool, Bool, String) -> @relay_and_lib_models.MbtDeliverSignInResult
+
+pub fn relay_and_lib_models__ee_classify_session_reply(String, Bool, Int32) -> String
+
+pub fn relay_and_lib_models__ee_filter_bound_tabs(FixedArray[Double], FixedArray[String], FixedArray[String], FixedArray[Bool], FixedArray[Bool]) -> FixedArray[@relay_and_lib_models.MbtBoundTabItem]
+
+pub fn relay_and_lib_models__ee_filter_play_buckets(FixedArray[String]) -> FixedArray[String]
+
+pub fn relay_and_lib_models__ee_filter_recent_items(FixedArray[String], FixedArray[String], FixedArray[String]) -> FixedArray[@relay_and_lib_models.MbtRecentItem]
+
+pub fn relay_and_lib_models__ee_format_embed_title(String) -> String
+
+pub fn relay_and_lib_models__ee_is_app_conversation_open_path(String) -> Bool
+
+pub fn relay_and_lib_models__ee_is_app_conversation_path(String) -> Bool
+
+pub fn relay_and_lib_models__ee_is_plain_left_click(Int32, Bool, Bool, Bool, Bool) -> Bool
+
+pub fn relay_and_lib_models__ee_is_play_bucket(String) -> Bool
+
+pub fn relay_and_lib_models__ee_is_play_console_url(String, String, String) -> Bool
+
+pub fn relay_and_lib_models__ee_is_valid_client_message_id(String) -> Bool
+
+pub fn relay_and_lib_models__ee_is_valid_message_id(String) -> Bool
+
+pub fn relay_and_lib_models__ee_parse_positive_int_param(String) -> Int32
+
+pub fn relay_and_lib_models__ee_validate_early_input(Int32, Bool, Bool, Bool) -> @relay_and_lib_models.MbtEarlyInputDecision
+
+pub fn relay_and_lib_models__ee_validate_opened_channel(String, String, String, Int32) -> Bool
+
+pub fn relay_and_lib_models__ee_validate_start_conversation(String, String, Bool, String, Bool, String, Bool, Int32, Bool, String, Bool, String, Bool, String) -> @relay_and_lib_models.MbtStartConvValidation
+
+pub fn relay_and_lib_models__ee_validate_user(Bool, String, Bool, String, Bool, String, Bool, String) -> @relay_and_lib_models.MbtEmbedUserResult
+
+pub fn relay_and_lib_models__er_clamp_stack_frames(Int32) -> Int32
+
+pub fn relay_and_lib_models__er_classify_asset_probe_response(Int32, Bool, String, String, String, String) -> @relay_and_lib_models.MbtProbeAssetDecision
+
+pub fn relay_and_lib_models__er_classify_delivery_status(Bool, Int32) -> String
+
+pub fn relay_and_lib_models__er_classify_live_build_payload(String, String) -> String
+
+pub fn relay_and_lib_models__er_classify_resource_probe_outcome(String) -> String
+
+pub fn relay_and_lib_models__er_classify_resource_tag(String) -> @relay_and_lib_models.MbtResourceFailureSpec
+
+pub fn relay_and_lib_models__er_decide_boundary_delivery(String) -> String
+
+pub fn relay_and_lib_models__er_has_expected_static_asset_mime(String, String) -> Bool
+
+pub fn relay_and_lib_models__er_is_recent_window(Double, Double, Double) -> Bool
+
+pub fn relay_and_lib_models__er_is_screen_boundary_event(Bool, String) -> Bool
+
+pub fn relay_and_lib_models__er_is_versioned_static_asset_path(String) -> Bool
+
+pub fn relay_and_lib_models__er_normalize_service_worker_error(String, String) -> @relay_and_lib_models.MbtSwErrorNormalized
+
+pub fn relay_and_lib_models__er_should_accept_resource_error(Bool, Bool, Bool, Int32, Bool, Double, Double) -> Bool
+
+pub fn relay_and_lib_models__er_should_drop_resource_by_build(String, Bool) -> Bool
+
+pub fn relay_and_lib_models__mp_build_wrap_source_key(String, String) -> String
+
+pub fn relay_and_lib_models__mp_check_import_limits(Int32, Double, Int32, Double) -> String
+
+pub fn relay_and_lib_models__mp_default_workspace_name(String, String, String) -> String
+
+pub fn relay_and_lib_models__mp_format_migration_finish(String, Int32, Int32, Int32, Int32, Int32) -> @relay_and_lib_models.MbtMigrationFinishSummary
+
+pub fn relay_and_lib_models__mp_is_import_text_path(String) -> Bool
+
+pub fn relay_and_lib_models__mp_order_page_children(FixedArray[String], FixedArray[String], FixedArray[String]) -> FixedArray[Int32]
+
+pub fn relay_and_lib_models__mp_parse_pending_notion_session(String, Double) -> @relay_and_lib_models.MbtNotionSessionParsed
+
+pub fn relay_and_lib_models__mp_plan_bucket_entry_paths(FixedArray[Bool], FixedArray[String], FixedArray[Int32], FixedArray[String]) -> FixedArray[String]
+
+pub fn relay_and_lib_models__mp_plan_discovered_children(FixedArray[String], FixedArray[String], FixedArray[Bool], Int32, Int32, Int32) -> @relay_and_lib_models.MbtDiscoveredChildrenPlan
+
+pub fn relay_and_lib_models__mp_plan_docx_media(String, FixedArray[String]) -> @relay_and_lib_models.MbtDocxPathsPlan
+
+pub fn relay_and_lib_models__mp_plan_export_batch_sizes(FixedArray[Int32], Int32, Int32) -> FixedArray[Int32]
+
+pub fn relay_and_lib_models__mp_session_can_park(Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> Bool
+
+pub fn relay_and_lib_models__mp_session_can_transmit_sync(Bool, Bool, Bool, Bool) -> Bool
+
+pub fn relay_and_lib_models__mp_session_close_action(Int32, Int32) -> String
+
+pub fn relay_and_lib_models__mp_session_user_changed(String, String, String, String, String, String) -> Bool
+
+pub fn relay_and_lib_models__mp_session_verified_epoch_action(Bool, String, Bool, String) -> String
+
+pub fn relay_and_lib_models__mp_should_retry_make(Bool, Double, Double) -> Bool
+
+pub fn relay_and_lib_models__mp_should_skip_import_path(String) -> Bool
+
+pub fn relay_and_lib_models__rs_close_socket_action(Bool, Int32) -> String
+
+pub fn relay_and_lib_models__rs_plan_resume_action(Bool, Bool, Bool, Int32, Bool) -> String
+
+pub fn relay_and_lib_models__rs_reconnect_delay_ms(Int32, Double, Double, Double) -> Double
+
+pub fn relay_and_lib_models__sw_classify_ping_send(Int32, Bool, Double, Double) -> String
+
+pub fn relay_and_lib_models__sw_classify_server_frame(String, Bool, String, Bool, String, Bool, String, String, Bool) -> @relay_and_lib_models.MbtServerFrameRoute
+
+pub fn relay_and_lib_models__sw_find_expired_timestamps(FixedArray[Double], Double, Double) -> FixedArray[Int32]
+
+pub fn relay_and_lib_models__sw_normalize_focus_key(Bool, String) -> String
+
+pub fn relay_and_lib_models__sw_parse_client_prefix(String) -> @relay_and_lib_models.MbtClientPrefix
+
+pub fn relay_and_lib_models__sw_plan_focus_switch(String, String, Bool, Int32) -> String
+
+pub fn relay_and_lib_models__sw_plan_liveness_clients(FixedArray[Bool], FixedArray[Int32]) -> FixedArray[String]
+
+pub fn relay_and_lib_models__sw_plan_pending_queue(FixedArray[String], FixedArray[String], String, String, Int32) -> @relay_and_lib_models.MbtPendingQueuePlan
+
+pub fn relay_and_lib_models__sw_pool_key(String, String, String) -> String
+
+pub fn relay_and_lib_models__sw_select_browser_read_client(String, FixedArray[Bool], FixedArray[String], FixedArray[String], FixedArray[Bool], FixedArray[Bool]) -> Int32
+
+pub fn relay_and_lib_models__sw_should_force_destroy_on_detach(Int32, Int32, String) -> Bool
+
+pub fn relay_and_lib_models__sw_should_immediate_idle_close(String, String, Int32) -> Bool
+
+pub fn relay_and_lib_models__tc_crossed_eviction_bucket(Int32, Int32, Int32) -> Bool
+
+pub fn relay_and_lib_models__tc_db_name(String, String, String) -> String
+
+pub fn relay_and_lib_models__tc_decide_admission(Double, String, String, Double, Double, FixedArray[String], FixedArray[Double], String, Bool, Double, Bool, Double, String) -> @relay_and_lib_models.MbtTailAdmissionDecision
+
+pub fn relay_and_lib_models__tc_decide_provisional_admission(Double, String, String, Double, Double, FixedArray[String], FixedArray[Double], String, String) -> @relay_and_lib_models.MbtTailAdmissionDecision
+
+pub fn relay_and_lib_models__tc_dedupe_non_empty_strings(FixedArray[String], Int32) -> FixedArray[String]
+
+pub fn relay_and_lib_models__tc_dedupe_revision_ref_indices(FixedArray[String], FixedArray[Double], Int32) -> FixedArray[Int32]
+
+pub fn relay_and_lib_models__tc_extract_mirror_timestamp(String) -> Double
+
+pub fn relay_and_lib_models__tc_filter_keys_by_prefix(FixedArray[String], String) -> FixedArray[String]
+
+pub fn relay_and_lib_models__tc_page_doc_key(String, String) -> String
+
+pub fn relay_and_lib_models__tc_page_revision_key(String, String, Int32) -> String
+
+pub fn relay_and_lib_models__tc_partition_catalog_by_space(FixedArray[String], FixedArray[String], String) -> @relay_and_lib_models.MbtSpaceCatalogPartition
+
+pub fn relay_and_lib_models__tc_plan_eviction(FixedArray[String], FixedArray[Double], FixedArray[Double], Double) -> FixedArray[String]
+
+pub fn relay_and_lib_models__tc_plan_message_window(Double, FixedArray[String], FixedArray[Double], FixedArray[Int32], Int32, Int32) -> @relay_and_lib_models.MbtTailWindowPlan
+
+pub fn relay_and_lib_models__tc_plan_trim_keys_by_timestamp(FixedArray[String], FixedArray[Double], Int32) -> FixedArray[String]
+
+pub fn relay_and_lib_models__tc_select_open_bundle_tier(Int32, Int32, Int32, Int32) -> String
+
+pub fn relay_and_lib_models__tc_sync_startup_catalog_key(String, String) -> String
+
+pub fn relay_and_lib_models__tc_sync_startup_tail_key(String, String) -> String
+
+pub fn relay_and_lib_models__tc_validate_sync_tail_mirror_json(String, String, String) -> String
+
+pub fn relay_and_lib_models__wp_normalize_pool_config(Int32, Int32) -> @relay_and_lib_models.MbtWarmPoolBudget
+
+pub fn relay_and_lib_models__wp_plan_acquire_action(Bool, Bool, Bool, Bool) -> String
+
+pub fn relay_and_lib_models__wp_plan_lru_evictions(FixedArray[String], String, Int32) -> FixedArray[String]
+
+pub fn relay_and_lib_models__wp_plan_prewarm_action(Bool, Bool, Bool) -> String
+
+pub fn relay_and_lib_models__wp_session_pool_budget(Bool) -> @relay_and_lib_models.MbtWarmPoolBudget
 
 pub fn shell_state__ss_advance_channel_watermark(@shell_state.MbtOutgoingWatermarkInput) -> @shell_state.MbtOutgoingWatermarkResult
 

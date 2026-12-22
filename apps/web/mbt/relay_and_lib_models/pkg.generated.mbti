@@ -1,0 +1,450 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "xmatrix/web_mbt/relay_and_lib_models"
+
+// Values
+pub fn ar_assemble_authored_release_notes(FixedArray[String], FixedArray[String]) -> String
+
+pub fn ar_classify_session_check(Bool, Bool, Bool, Bool) -> String
+
+pub fn ar_compare_release_versions(String, String) -> Int32
+
+pub fn ar_emails_match(String, String) -> Bool
+
+pub fn ar_expires_at_seconds(Double) -> Double
+
+pub fn ar_filter_oauth_prompt(String) -> String
+
+pub fn ar_has_complete_desktop_mac_assets(String, FixedArray[String]) -> Bool
+
+pub fn ar_is_passkey_cancel_code(String) -> Bool
+
+pub fn ar_ordered_release_note_files(FixedArray[String]) -> FixedArray[String]
+
+pub fn ar_parse_stable_wave_number(String, String) -> Int32
+
+pub fn ar_resolve_account_url(String, String, Bool, Bool, String, Bool, String, String) -> String
+
+pub fn ar_select_latest_published_release_index(FixedArray[String], FixedArray[Bool], FixedArray[Bool], FixedArray[Bool], String) -> Int32
+
+pub fn ar_sign_in_step(Bool) -> String
+
+pub fn ar_sort_stable_wave_tags(String, FixedArray[String]) -> FixedArray[String]
+
+pub fn ar_split_oauth_scopes(String) -> FixedArray[String]
+
+pub fn at_cache_eviction_excess_count(Int32, Bool) -> Int32
+
+pub fn at_classify_error_payload(Bool, String, Bool, String, Bool, Bool, String, Int32) -> MbtApiErrorPlan
+
+pub fn at_classify_range_status(Int32, Int32, Int32, Int32) -> String
+
+pub fn at_dedupe_attachment_indices(FixedArray[String]) -> FixedArray[Int32]
+
+pub fn at_hash_progress_percent(Double) -> Int32
+
+pub fn at_is_client_http_status(Bool, Int32) -> Bool
+
+pub fn at_media_cache_key(String, String, String) -> String
+
+pub fn at_media_cache_limits(Bool) -> MbtMediaCacheLimits
+
+pub fn at_parse_product_media_headers(String, String, String, Double, Double, Double, String, String, Double) -> MbtParsedMediaHeaders
+
+pub fn at_plan_multipart_upload(Double, Double, Int32, Double, Double, Double, Bool, FixedArray[Double], Bool, Double, Int32, Int32) -> MbtMultipartPlan
+
+pub fn at_plan_parallel_ranges(String, Double, Double, Int32) -> MbtRangeDownloadPlan
+
+pub fn at_resolve_stream_url(Bool, String, Bool, String, String, String) -> String
+
+pub fn at_should_fallback_direct_put(Bool, Int32, String, Bool) -> Bool
+
+pub fn at_should_use_parallel_download(Double, Bool) -> Bool
+
+pub fn at_upload_progress_percent(Double, Double) -> Int32
+
+pub fn at_validate_stream_ticket(String, Double, Bool, Bool, Double) -> MbtStreamTicketValidation
+
+pub fn at_web_proxy_path(String) -> String
+
+pub fn ee_build_stage_quote(String, String, String, String, Bool, String, Bool, Double, Double) -> MbtStageQuoteResult
+
+pub fn ee_clamp_content_height(Double) -> Int32
+
+pub fn ee_clamp_pending_sends(Double) -> Int32
+
+pub fn ee_classify_deliver_sign_in(Bool, String, Bool, Bool, String) -> MbtDeliverSignInResult
+
+pub fn ee_classify_session_reply(String, Bool, Int32) -> String
+
+pub fn ee_filter_bound_tabs(FixedArray[Double], FixedArray[String], FixedArray[String], FixedArray[Bool], FixedArray[Bool]) -> FixedArray[MbtBoundTabItem]
+
+pub fn ee_filter_play_buckets(FixedArray[String]) -> FixedArray[String]
+
+pub fn ee_filter_recent_items(FixedArray[String], FixedArray[String], FixedArray[String]) -> FixedArray[MbtRecentItem]
+
+pub fn ee_format_embed_title(String) -> String
+
+pub fn ee_is_app_conversation_open_path(String) -> Bool
+
+pub fn ee_is_app_conversation_path(String) -> Bool
+
+pub fn ee_is_plain_left_click(Int32, Bool, Bool, Bool, Bool) -> Bool
+
+pub fn ee_is_play_bucket(String) -> Bool
+
+pub fn ee_is_play_console_url(String, String, String) -> Bool
+
+pub fn ee_is_valid_client_message_id(String) -> Bool
+
+pub fn ee_is_valid_message_id(String) -> Bool
+
+pub fn ee_parse_positive_int_param(String) -> Int32
+
+pub fn ee_validate_early_input(Int32, Bool, Bool, Bool) -> MbtEarlyInputDecision
+
+pub fn ee_validate_opened_channel(String, String, String, Int32) -> Bool
+
+pub fn ee_validate_start_conversation(String, String, Bool, String, Bool, String, Bool, Int32, Bool, String, Bool, String, Bool, String) -> MbtStartConvValidation
+
+pub fn ee_validate_user(Bool, String, Bool, String, Bool, String, Bool, String) -> MbtEmbedUserResult
+
+pub fn er_clamp_stack_frames(Int32) -> Int32
+
+pub fn er_classify_asset_probe_response(Int32, Bool, String, String, String, String) -> MbtProbeAssetDecision
+
+pub fn er_classify_delivery_status(Bool, Int32) -> String
+
+pub fn er_classify_live_build_payload(String, String) -> String
+
+pub fn er_classify_resource_probe_outcome(String) -> String
+
+pub fn er_classify_resource_tag(String) -> MbtResourceFailureSpec
+
+pub fn er_decide_boundary_delivery(String) -> String
+
+pub fn er_has_expected_static_asset_mime(String, String) -> Bool
+
+pub fn er_is_recent_window(Double, Double, Double) -> Bool
+
+pub fn er_is_screen_boundary_event(Bool, String) -> Bool
+
+pub fn er_is_versioned_static_asset_path(String) -> Bool
+
+pub fn er_normalize_service_worker_error(String, String) -> MbtSwErrorNormalized
+
+pub fn er_should_accept_resource_error(Bool, Bool, Bool, Int32, Bool, Double, Double) -> Bool
+
+pub fn er_should_drop_resource_by_build(String, Bool) -> Bool
+
+pub fn mp_build_wrap_source_key(String, String) -> String
+
+pub fn mp_check_import_limits(Int32, Double, Int32, Double) -> String
+
+pub fn mp_default_workspace_name(String, String, String) -> String
+
+pub fn mp_format_migration_finish(String, Int32, Int32, Int32, Int32, Int32) -> MbtMigrationFinishSummary
+
+pub fn mp_is_import_text_path(String) -> Bool
+
+pub fn mp_order_page_children(FixedArray[String], FixedArray[String], FixedArray[String]) -> FixedArray[Int32]
+
+pub fn mp_parse_pending_notion_session(String, Double) -> MbtNotionSessionParsed
+
+pub fn mp_plan_bucket_entry_paths(FixedArray[Bool], FixedArray[String], FixedArray[Int32], FixedArray[String]) -> FixedArray[String]
+
+pub fn mp_plan_discovered_children(FixedArray[String], FixedArray[String], FixedArray[Bool], Int32, Int32, Int32) -> MbtDiscoveredChildrenPlan
+
+pub fn mp_plan_docx_media(String, FixedArray[String]) -> MbtDocxPathsPlan
+
+pub fn mp_plan_export_batch_sizes(FixedArray[Int32], Int32, Int32) -> FixedArray[Int32]
+
+pub fn mp_session_can_park(Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> Bool
+
+pub fn mp_session_can_transmit_sync(Bool, Bool, Bool, Bool) -> Bool
+
+pub fn mp_session_close_action(Int32, Int32) -> String
+
+pub fn mp_session_user_changed(String, String, String, String, String, String) -> Bool
+
+pub fn mp_session_verified_epoch_action(Bool, String, Bool, String) -> String
+
+pub fn mp_should_retry_make(Bool, Double, Double) -> Bool
+
+pub fn mp_should_skip_import_path(String) -> Bool
+
+pub fn rs_close_socket_action(Bool, Int32) -> String
+
+pub fn rs_plan_resume_action(Bool, Bool, Bool, Int32, Bool) -> String
+
+pub fn rs_reconnect_delay_ms(Int32, Double, Double, Double) -> Double
+
+pub fn sw_classify_ping_send(Int32, Bool, Double, Double) -> String
+
+pub fn sw_classify_server_frame(String, Bool, String, Bool, String, Bool, String, String, Bool) -> MbtServerFrameRoute
+
+pub fn sw_find_expired_timestamps(FixedArray[Double], Double, Double) -> FixedArray[Int32]
+
+pub fn sw_normalize_focus_key(Bool, String) -> String
+
+pub fn sw_parse_client_prefix(String) -> MbtClientPrefix
+
+pub fn sw_plan_focus_switch(String, String, Bool, Int32) -> String
+
+pub fn sw_plan_liveness_clients(FixedArray[Bool], FixedArray[Int32]) -> FixedArray[String]
+
+pub fn sw_plan_pending_queue(FixedArray[String], FixedArray[String], String, String, Int32) -> MbtPendingQueuePlan
+
+pub fn sw_pool_key(String, String, String) -> String
+
+pub fn sw_select_browser_read_client(String, FixedArray[Bool], FixedArray[String], FixedArray[String], FixedArray[Bool], FixedArray[Bool]) -> Int32
+
+pub fn sw_should_force_destroy_on_detach(Int32, Int32, String) -> Bool
+
+pub fn sw_should_immediate_idle_close(String, String, Int32) -> Bool
+
+pub fn tc_crossed_eviction_bucket(Int32, Int32, Int32) -> Bool
+
+pub fn tc_db_name(String, String, String) -> String
+
+pub fn tc_decide_admission(Double, String, String, Double, Double, FixedArray[String], FixedArray[Double], String, Bool, Double, Bool, Double, String) -> MbtTailAdmissionDecision
+
+pub fn tc_decide_provisional_admission(Double, String, String, Double, Double, FixedArray[String], FixedArray[Double], String, String) -> MbtTailAdmissionDecision
+
+pub fn tc_dedupe_non_empty_strings(FixedArray[String], Int32) -> FixedArray[String]
+
+pub fn tc_dedupe_revision_ref_indices(FixedArray[String], FixedArray[Double], Int32) -> FixedArray[Int32]
+
+pub fn tc_extract_mirror_timestamp(String) -> Double
+
+pub fn tc_filter_keys_by_prefix(FixedArray[String], String) -> FixedArray[String]
+
+pub fn tc_page_doc_key(String, String) -> String
+
+pub fn tc_page_revision_key(String, String, Int32) -> String
+
+pub fn tc_partition_catalog_by_space(FixedArray[String], FixedArray[String], String) -> MbtSpaceCatalogPartition
+
+pub fn tc_plan_eviction(FixedArray[String], FixedArray[Double], FixedArray[Double], Double) -> FixedArray[String]
+
+pub fn tc_plan_message_window(Double, FixedArray[String], FixedArray[Double], FixedArray[Int32], Int32, Int32) -> MbtTailWindowPlan
+
+pub fn tc_plan_trim_keys_by_timestamp(FixedArray[String], FixedArray[Double], Int32) -> FixedArray[String]
+
+pub fn tc_select_open_bundle_tier(Int32, Int32, Int32, Int32) -> String
+
+pub fn tc_sync_startup_catalog_key(String, String) -> String
+
+pub fn tc_sync_startup_tail_key(String, String) -> String
+
+pub fn tc_validate_sync_tail_mirror_json(String, String, String) -> String
+
+pub fn wp_normalize_pool_config(Int32, Int32) -> MbtWarmPoolBudget
+
+pub fn wp_plan_acquire_action(Bool, Bool, Bool, Bool) -> String
+
+pub fn wp_plan_lru_evictions(FixedArray[String], String, Int32) -> FixedArray[String]
+
+pub fn wp_plan_prewarm_action(Bool, Bool, Bool) -> String
+
+pub fn wp_session_pool_budget(Bool) -> MbtWarmPoolBudget
+
+// Errors
+
+// Types and methods
+pub(all) struct MbtApiErrorPlan {
+  message : String
+  status : Int32
+  has_code : Bool
+  code : String
+  retryable : Bool
+}
+
+pub(all) struct MbtBoundTabItem {
+  tab_id : Int32
+  title : String
+  href : String
+  current : Bool
+  active : Bool
+}
+
+pub(all) struct MbtClientPrefix {
+  valid : Bool
+  client_id : String
+  original_request_id : String
+}
+
+pub(all) struct MbtDeliverSignInResult {
+  ok : Bool
+  error : String
+}
+
+pub(all) struct MbtDiscoveredChildrenPlan {
+  enqueue_indices : FixedArray[Int32]
+  warnings : FixedArray[String]
+}
+
+pub(all) struct MbtDocxPathsPlan {
+  valid : Bool
+  doc_index : Int32
+  rels_index : Int32
+  page_dir : String
+  storage_media_prefix : String
+  media_indices : FixedArray[Int32]
+  media_target_paths : FixedArray[String]
+}
+
+pub(all) struct MbtEarlyInputDecision {
+  valid : Bool
+  focus : Bool
+  append_at_end : Bool
+}
+
+pub(all) struct MbtEmbedUserResult {
+  valid : Bool
+  id : String
+  email : String
+  name : String
+  avatar_url : String
+}
+
+pub(all) struct MbtMediaCacheLimits {
+  cache_max_bytes : Int32
+  cache_max_entries : Int32
+  parallel_max_bytes : Int32
+}
+
+pub(all) struct MbtMigrationFinishSummary {
+  phase : String
+  detail : String
+}
+
+pub(all) struct MbtMultipartPlan {
+  valid : Bool
+  can_parallel : Bool
+  initial_completed_bytes : Double
+  pending_parts : FixedArray[Int32]
+  worker_count : Int32
+}
+
+pub(all) struct MbtNotionSessionParsed {
+  valid : Bool
+  import_session : String
+  has_workspace_id : Bool
+  workspace_id : String
+  has_workspace_name : Bool
+  workspace_name : String
+  saved_at : Double
+}
+
+pub(all) struct MbtParsedMediaHeaders {
+  ok : Bool
+  error_message : String
+  id : String
+  name_encoded : String
+  mime_type : String
+  version : Int32
+  size : Double
+}
+
+pub(all) struct MbtPendingQueuePlan {
+  remove_index : Int32
+  should_push : Bool
+}
+
+pub(all) struct MbtProbeAssetDecision {
+  status : String
+  http_status : Int32
+}
+
+pub(all) struct MbtRangeDownloadPlan {
+  valid : Bool
+  ranges : FixedArray[MbtRangeSlice]
+  concurrency : Int32
+  is_direct : Bool
+}
+
+pub(all) struct MbtRangeSlice {
+  index : Int32
+  start : Double
+  end : Double
+  expected : Double
+}
+
+pub(all) struct MbtRecentItem {
+  path : String
+  title : String
+  href : String
+}
+
+pub(all) struct MbtResourceFailureSpec {
+  valid : Bool
+  tag : String
+  code : String
+}
+
+pub(all) struct MbtServerFrameRoute {
+  action : String
+  client_id : String
+  original_request_id : String
+  read_id : String
+}
+
+pub(all) struct MbtSpaceCatalogPartition {
+  changed : Bool
+  kept_indices : FixedArray[Int32]
+  removed_channel_ids : FixedArray[String]
+}
+
+pub(all) struct MbtStageQuoteResult {
+  valid : Bool
+  id : Double
+  text : String
+  label : String
+  href : String
+  has_html : Bool
+  html : String
+}
+
+pub(all) struct MbtStartConvValidation {
+  valid : Bool
+  has_request_key : Bool
+  has_client_message_id : Bool
+  has_raw_question : Bool
+  has_title : Bool
+  title : String
+  has_space_id : Bool
+  has_label : Bool
+  label : String
+}
+
+pub(all) struct MbtStreamTicketValidation {
+  valid : Bool
+  ticket : String
+}
+
+pub(all) struct MbtSwErrorNormalized {
+  code : String
+  stripped_path : String
+}
+
+pub(all) struct MbtTailAdmissionDecision {
+  decision : String
+  reason : String
+}
+
+pub(all) struct MbtTailWindowPlan {
+  valid : Bool
+  selected_indices : FixedArray[Int32]
+  trimmed_for_budget : Bool
+  window_bytes : Int32
+  tail_sequence : Double
+}
+
+pub(all) struct MbtWarmPoolBudget {
+  max_parked : Int32
+  idle_ttl_ms : Int32
+}
+
+// Type aliases
+
+// Traits
