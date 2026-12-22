@@ -13,7 +13,7 @@ use xmatrix_cli_core::machine_daemon_connection::{
     MachineHandoffContext, MachineHandoffContextEntry,
 };
 
-use crate::config;
+use crate::{JsonExt, config};
 
 pub(crate) const HANDOFF_CONTEXT_FORMAT: &str = "xmatrix.handoff-context.v1";
 /// The most a single message keeps; a tool's call and result keep less, as
@@ -274,10 +274,10 @@ fn read_claude_entries(path: &Path) -> std::io::Result<Vec<MachineHandoffContext
 fn claude_entries(lines: &[Value]) -> Vec<MachineHandoffContextEntry> {
     let mut entries = Vec::new();
     for line in lines {
-        let kind = line.get("type").and_then(Value::as_str);
+        let kind = line.str_field("type");
         if !matches!(kind, Some("user" | "assistant"))
-            || line.get("isSidechain").and_then(Value::as_bool) == Some(true)
-            || line.get("isMeta").and_then(Value::as_bool) == Some(true)
+            || line.bool_field("isSidechain") == Some(true)
+            || line.bool_field("isMeta") == Some(true)
         {
             continue;
         }
@@ -285,26 +285,22 @@ fn claude_entries(lines: &[Value]) -> Vec<MachineHandoffContextEntry> {
             continue;
         };
         let role = message
-            .get("role")
-            .and_then(Value::as_str)
+            .str_field("role")
             .unwrap_or(kind.unwrap_or_default());
         match message.get("content") {
             Some(Value::String(text)) => entries.extend(entry(role, None, text, MESSAGE_MAX_CHARS)),
             Some(Value::Array(blocks)) => {
                 for block in blocks {
-                    match block.get("type").and_then(Value::as_str) {
+                    match block.str_field("type") {
                         Some("text") => entries.extend(entry(
                             role,
                             None,
-                            block
-                                .get("text")
-                                .and_then(Value::as_str)
-                                .unwrap_or_default(),
+                            block.str_field("text").unwrap_or_default(),
                             MESSAGE_MAX_CHARS,
                         )),
                         Some("tool_use") => entries.extend(entry(
                             "tool_call",
-                            block.get("name").and_then(Value::as_str),
+                            block.str_field("name"),
                             &block.get("input").map(compact_json).unwrap_or_default(),
                             TOOL_CALL_MAX_CHARS,
                         )),
@@ -359,15 +355,15 @@ fn read_codex_entries(path: &Path) -> std::io::Result<Vec<MachineHandoffContextE
 fn codex_entries(lines: &[Value]) -> Vec<MachineHandoffContextEntry> {
     let mut entries = Vec::new();
     for line in lines {
-        if line.get("type").and_then(Value::as_str) != Some("response_item") {
+        if line.str_field("type") != Some("response_item") {
             continue;
         }
         let Some(item) = line.get("payload") else {
             continue;
         };
-        match item.get("type").and_then(Value::as_str) {
+        match item.str_field("type") {
             Some("message") => {
-                let role = item.get("role").and_then(Value::as_str).unwrap_or_default();
+                let role = item.str_field("role").unwrap_or_default();
                 if matches!(role, "user" | "assistant") {
                     entries.extend(entry(
                         role,
@@ -380,11 +376,10 @@ fn codex_entries(lines: &[Value]) -> Vec<MachineHandoffContextEntry> {
             Some("function_call" | "custom_tool_call" | "local_shell_call") => {
                 entries.extend(entry(
                     "tool_call",
-                    item.get("name").and_then(Value::as_str),
-                    &item
-                        .get("arguments")
-                        .or_else(|| item.get("input"))
-                        .or_else(|| item.get("action"))
+                    item.str_field("name"),
+                    &["arguments", "input", "action"]
+                        .iter()
+                        .find_map(|k| item.get(*k))
                         .map(compact_json)
                         .unwrap_or_default(),
                     TOOL_CALL_MAX_CHARS,
@@ -459,21 +454,16 @@ fn grok_entries(lines: &[Value]) -> Vec<MachineHandoffContextEntry> {
     let mut entries = Vec::new();
     for line in lines {
         let content = line.get("content").map(content_text).unwrap_or_default();
-        match line.get("type").and_then(Value::as_str) {
+        match line.str_field("type") {
             Some("user") if line.get("synthetic_reason").is_none() => {
                 entries.extend(entry("user", None, &content, MESSAGE_MAX_CHARS))
             }
             Some("assistant") => {
                 entries.extend(entry("assistant", None, &content, MESSAGE_MAX_CHARS));
-                for call in line
-                    .get("tool_calls")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                {
+                for call in line.arr_field("tool_calls").unwrap_or_default() {
                     entries.extend(entry(
                         "tool_call",
-                        call.get("name").and_then(Value::as_str),
+                        call.str_field("name"),
                         &call.get("arguments").map(compact_json).unwrap_or_default(),
                         TOOL_CALL_MAX_CHARS,
                     ));

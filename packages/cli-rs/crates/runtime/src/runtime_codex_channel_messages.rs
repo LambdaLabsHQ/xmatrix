@@ -62,23 +62,7 @@ fn format_incoming_channel_message(
     body: &str,
     attachments: Option<&[protocol::ChannelAttachment]>,
 ) -> String {
-    format_incoming_channel_message_delivered_at(
-        None,
-        IncomingChannelMessage {
-            channel_label,
-            message_id: None,
-            reply_to_message_id: None,
-            after_message_id: None,
-            parent_message_id: None,
-            reply_to: None,
-            reply_to_current_agent: false,
-            from,
-            metadata: None,
-            body,
-            attachments,
-            local_files: None,
-        },
-    )
+    format_incoming_channel_message_with_local_paths(channel_label, from, body, attachments, None)
 }
 
 #[cfg(test)]
@@ -109,7 +93,7 @@ fn format_incoming_channel_message_with_local_paths(
             metadata: None,
             body,
             attachments,
-            local_files: Some(&files),
+            local_files: local_image_paths.map(|_| &files),
         },
     )
 }
@@ -564,16 +548,18 @@ const HANDOFF_REPLACEMENT_REMOVED_ENV: [&str; 7] = [
 
 fn current_handoff_broker_env() -> BTreeMap<String, String> {
     let mut env = BTreeMap::new();
-    if let Some(state) = read_daemon_auth_broker_state() {
-        let url = state.url.trim();
-        if !url.is_empty() {
-            env.insert(DAEMON_AUTH_URL_ENV.to_string(), url.to_string());
-        }
-    }
-    if let Some(state) = read_daemon_request_broker_state() {
-        let url = state.url.trim();
-        if !url.is_empty() {
-            env.insert(DAEMON_REQUEST_URL_ENV.to_string(), url.to_string());
+    for (key, url) in [
+        (
+            DAEMON_AUTH_URL_ENV,
+            read_daemon_auth_broker_state().map(|s| s.url),
+        ),
+        (
+            DAEMON_REQUEST_URL_ENV,
+            read_daemon_request_broker_state().map(|s| s.url),
+        ),
+    ] {
+        if let Some(url) = url.as_deref().and_then(non_empty_trimmed) {
+            env.insert(key.to_string(), url.to_string());
         }
     }
     env
@@ -650,7 +636,7 @@ fn recovered_run_env_from_persisted_run(
             ("XMATRIX_OWNER_USER_ID", "ownerUserId"),
             ("XMATRIX_WORKSPACE_MACHINE_ID", "machineId"),
         ] {
-            insert_non_empty(env_key, registration.get(json_key).and_then(Value::as_str));
+            insert_non_empty(env_key, registration.str_field(json_key));
         }
     }
     env

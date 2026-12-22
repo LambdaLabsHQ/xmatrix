@@ -1,26 +1,4 @@
-//! Cursor Agent subscription quota, read from the DashboardService usage
-//! endpoint behind the CLI's stored login.
-//!
-//! Cursor offers no official quota interface, so this reader opens Cursor's
-//! own sign-in only under the owner's per-machine [`SignInReadGrant`]
-//! (`super::grant`). Without one it reads nothing and the quota is unknown;
-//! exhaustion is still recognised from Cursor's own out-of-quota errors.
-//!
-//! Current Cursor Agent builds keep that login in the macOS login keychain
-//! (`cursor-access-token` / `cursor-user`) and do not write `auth.json`.
-//! Older installs and Windows still use `%APPDATA%/Cursor/auth.json`,
-//! `~/.cursor/auth.json`, or the XDG config path. An explicit
-//! `CURSOR_API_KEY` or `CURSOR_AUTH_TOKEN` wins over both.
-//!
-//! Cursor reports a billing-cycle meter (`totalPercentUsed`) plus Auto and API
-//! pool percentages. The CLI has no machine-readable `usage` subcommand, so
-//! this reader calls the same Connect RPC the dashboard and `/usage` use.
-//! The Auto and API pools are scoped windows: each constrains only the models
-//! that spend it ([`cursor_quota_scope_for_model`]), and the runtime marks
-//! every catalog row with its pool.
-//!
-//! Generic ACP otherwise has no account quota source for Cursor; without this
-//! hook the Agents page and `xmatrix list` show `-`.
+//! Cursor Agent subscription quota, read from DashboardService behind a [`SignInReadGrant`].
 
 use std::future::Future;
 use std::path::PathBuf;
@@ -29,7 +7,7 @@ use std::pin::Pin;
 use serde_json::Value;
 
 use super::grant::{GrantedRead, SignInReadGrant};
-use super::windows::percent_window;
+use super::windows::scoped_percent_window;
 use crate::{
     fields::{first_f64, first_string},
     host::{home_dir_path, provider_client},
@@ -39,29 +17,20 @@ use crate::{
 const CURSOR_PERIOD_USAGE_URL: &str =
     "https://api2.cursor.sh/aiserver.v1.DashboardService/GetCurrentPeriodUsage";
 
-/// Candidate auth.json locations the Cursor Agent CLI writes, in precedence
-/// order. The CLI title-cases the domain on Windows (`Cursor`) and uses the
-/// lowercase domain under XDG / `~/.cursor` elsewhere.
 fn cursor_auth_paths() -> Vec<PathBuf> {
     let mut paths = Vec::new();
     if let Some(appdata) = std::env::var_os("APPDATA") {
         let base = PathBuf::from(appdata);
-        paths.extend([
-            base.join("Cursor").join("auth.json"),
-            base.join("cursor").join("auth.json"),
-        ]);
+        paths.extend([base.join("Cursor/auth.json"), base.join("cursor/auth.json")]);
     }
     if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
-        paths.push(PathBuf::from(xdg).join("cursor").join("auth.json"));
+        paths.push(PathBuf::from(xdg).join("cursor/auth.json"));
     }
     if let Some(home) = home_dir_path() {
         paths.extend([
-            home.join(".cursor").join("auth.json"),
-            home.join(".config").join("cursor").join("auth.json"),
-            home.join("AppData")
-                .join("Roaming")
-                .join("Cursor")
-                .join("auth.json"),
+            home.join(".cursor/auth.json"),
+            home.join(".config/cursor/auth.json"),
+            home.join("AppData/Roaming/Cursor/auth.json"),
         ]);
     }
     paths
@@ -80,16 +49,10 @@ fn token_from_secret(raw: &str) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
-/// Where the Cursor Agent CLI keeps the sign-in it uses for dashboard RPCs.
-///
-/// Every credential source this reader can open sits behind this one call, so
-/// a read without a grant provably never reaches any of them.
 pub(crate) trait CursorSignIn: Sync {
     fn access_token(&self) -> Pin<Box<dyn Future<Output = Option<String>> + Send + '_>>;
 }
 
-/// Cursor's own sign-in on this machine: the explicit `CURSOR_API_KEY` or
-/// `CURSOR_AUTH_TOKEN`, then the macOS keychain item, then `auth.json`.
 struct LocalCursorSignIn;
 
 impl CursorSignIn for LocalCursorSignIn {
@@ -115,10 +78,7 @@ impl CursorSignIn for LocalCursorSignIn {
     }
 }
 
-/// Cursor billing-cycle and Auto/API bucket quotas from GetCurrentPeriodUsage,
-/// read only under the owner's [`SignInReadGrant`]. Cursor has no official
-/// quota interface; without a grant no credential source is opened and the
-/// quota stays unknown.
+/// Cursor billing-cycle and Auto/API bucket quotas, read only under a [`SignInReadGrant`].
 pub async fn read_cursor_period_usage(force: bool, grant: Option<&SignInReadGrant>) -> GrantedRead {
     read_cursor_period_usage_with(force, grant, &LocalCursorSignIn, CURSOR_PERIOD_USAGE_URL).await
 }
@@ -160,12 +120,6 @@ pub(crate) async fn read_cursor_period_usage_with(
     .await
 }
 
-fn rfc3339_from_unix_millis(raw: &str) -> Option<String> {
-    let digits: String = raw.chars().take_while(|ch| ch.is_ascii_digit()).collect();
-    let millis: i64 = digits.parse().ok().filter(|m| *m > 0)?;
-    super::rfc3339_from_unix_secs(millis / 1000)
-}
-
 fn cursor_reset_at(root: &serde_json::Map<String, Value>) -> Option<String> {
     let raw = first_string(
         root,
@@ -182,12 +136,12 @@ fn cursor_reset_at(root: &serde_json::Map<String, Value>) -> Option<String> {
     if raw.contains('T') {
         return Some(raw);
     }
-    rfc3339_from_unix_millis(&raw)
+    let digits: String = raw.chars().take_while(|ch| ch.is_ascii_digit()).collect();
+    let millis: i64 = digits.parse().ok().filter(|m| *m > 0)?;
+    super::rfc3339_from_unix_secs(millis / 1000)
 }
 
-/// The pool a Cursor model spends: `Auto` (Auto, Composer, Grok, the runtime
-/// `default`) or `API` (third-party Claude, GPT, Gemini, ...). The scope its
-/// catalog row carries and the scope of that pool's window.
+/// The pool a Cursor model spends: `Auto` or `API`.
 pub fn cursor_quota_scope_for_model(model: &str) -> &'static str {
     let id = model.trim().to_ascii_lowercase();
     if id.is_empty()
@@ -203,37 +157,31 @@ pub fn cursor_quota_scope_for_model(model: &str) -> &'static str {
     }
 }
 
-/// A billing-cycle window, `scope`d to a pool or of the whole account.
 fn cycle_window(
     percent: Option<f64>,
     reset_at: Option<&str>,
     scope: Option<&str>,
 ) -> Option<LlmQuotaUsage> {
-    let percent = percent.filter(|value| value.is_finite() && *value >= 0.0)?;
-    let mut window = percent_window(
+    let percent = percent.filter(|v| v.is_finite() && *v >= 0.0)?;
+    Some(scoped_percent_window(
         "1mo",
         "cursor",
         percent,
         percent >= 100.0,
         reset_at.map(str::to_string),
-    );
-    window.scope = scope.map(str::to_string);
-    Some(window)
+        scope,
+    ))
 }
 
-/// The Auto and API pools as scoped windows. The cycle total is the account
-/// window only when Cursor reports no pool: beside them it is neither, since a
-/// used-up total does not stop a pool that still has quota.
 pub(crate) fn cursor_period_usage_from_value(value: &Value) -> Option<LlmUsage> {
     let root = value.as_object()?;
-    // A disabled meter still answers; treat it as no reading rather than inventing 0%.
     if root.get("enabled").and_then(Value::as_bool) == Some(false) {
         return None;
     }
     let plan = root
         .get("planUsage")
         .and_then(Value::as_object)
-        .or(Some(root))?;
+        .unwrap_or(root);
     let reset_at = cursor_reset_at(root);
     let reset_at = reset_at.as_deref();
     let pools: Vec<LlmQuotaUsage> = [
@@ -258,7 +206,7 @@ pub(crate) fn cursor_period_usage_from_value(value: &Value) -> Option<LlmUsage> 
         return None;
     }
     Some(super::provider_usage(
-        account.map(|window| vec![window]),
+        account.map(|w| vec![w]),
         Some(pools),
         None,
     ))

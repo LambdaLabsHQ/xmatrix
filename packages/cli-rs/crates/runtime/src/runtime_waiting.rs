@@ -13,7 +13,7 @@ use serde_json::Value;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
-use crate::protocol;
+use crate::{JsonExt, protocol};
 
 /// A tool call that has not returned after this long is a wait, not work.
 pub(crate) const TOOL_WAIT_THRESHOLD: Duration = Duration::from_secs(15);
@@ -228,11 +228,14 @@ pub(crate) fn claude_tool_wait(tool: &str, input: &Value) -> Option<ToolWait> {
     if matches!(tool, "Task" | "Agent") {
         return None;
     }
-    let text = |pointer: &str| input.pointer(pointer).and_then(Value::as_str);
     Some(tool_wait(
-        text("/description"),
-        text("/command"),
-        &[text("/url"), text("/query"), text("/questions/0/question")],
+        input.str_at("/description"),
+        input.str_at("/command"),
+        &[
+            input.str_at("/url"),
+            input.str_at("/query"),
+            input.str_at("/questions/0/question"),
+        ],
         tool,
     ))
 }
@@ -240,16 +243,15 @@ pub(crate) fn claude_tool_wait(tool: &str, input: &Value) -> Option<ToolWait> {
 /// The wait for a Codex app-server thread item, or `None` for an item that is
 /// never a wait: messages, reasoning, file edits, and subagent calls.
 pub(crate) fn codex_item_wait(item: &Value) -> Option<ToolWait> {
-    let kind = item.get("type").and_then(Value::as_str)?;
-    let text = |key: &str| item.get(key).and_then(Value::as_str);
+    let kind = item.str_field("type")?;
     match kind {
         "commandExecution" => {
             let command = crate::runtime_channel_activity::codex_command_text(item);
             Some(tool_wait(None, command.as_deref(), &[], kind))
         }
-        "webSearch" => Some(tool_wait(None, None, &[text("query")], kind)),
+        "webSearch" => Some(tool_wait(None, None, &[item.str_field("query")], kind)),
         "mcpToolCall" | "dynamicToolCall" => {
-            let name = [text("server"), text("tool")]
+            let name = [item.str_field("server"), item.str_field("tool")]
                 .into_iter()
                 .flatten()
                 .collect::<Vec<_>>()
@@ -279,29 +281,24 @@ pub(crate) fn acp_tool_is_terminal(status: Option<&str>) -> bool {
     })
 }
 
+fn acp_tool_input(update: &Value) -> Option<&Value> {
+    update.get("rawInput").or_else(|| update.get("args"))
+}
+
 /// Whether an ACP tool call explicitly started a long-lived daemon process or
 /// standing cron (`IsDaemon: true`), which the agent is not waiting on to end.
 pub(crate) fn acp_tool_is_daemon(update: &Value) -> bool {
-    let input = update.get("rawInput").or_else(|| update.get("args"));
-    input.is_some_and(|input| {
-        input.get("IsDaemon").and_then(Value::as_bool) == Some(true)
-            || input.get("isDaemon").and_then(Value::as_bool) == Some(true)
+    acp_tool_input(update).is_some_and(|input| {
+        input.bool_field("IsDaemon") == Some(true) || input.bool_field("isDaemon") == Some(true)
     })
 }
 
 /// Whether an ACP `tool_call_update` carries tool metadata rather than only a
 /// status change.
 pub(crate) fn acp_tool_has_wait_metadata(update: &Value) -> bool {
-    update.get("rawInput").is_some()
-        || update.get("args").is_some()
-        || update
-            .get("title")
-            .and_then(Value::as_str)
-            .is_some_and(|text| !text.trim().is_empty())
-        || update
-            .get("name")
-            .and_then(Value::as_str)
-            .is_some_and(|text| !text.trim().is_empty())
+    acp_tool_input(update).is_some()
+        || update.trimmed_str("title").is_some()
+        || update.trimmed_str("name").is_some()
 }
 
 pub(crate) fn acp_command_text(input: &Value) -> Option<String> {
@@ -329,17 +326,13 @@ pub(crate) fn acp_command_text(input: &Value) -> Option<String> {
 /// The wait for an ACP `tool_call` / `tool_call_update` payload, or `None` for
 /// a subagent call (a subagent is working, not waiting).
 pub(crate) fn acp_tool_wait(update: &Value) -> Option<ToolWait> {
-    let name = update.get("name").and_then(Value::as_str);
+    let name = update.str_field("name");
     if matches!(name, Some("Task" | "Agent" | "invoke_subagent")) {
         return None;
     }
-    let title = update.get("title").and_then(Value::as_str);
-    let input = update.get("rawInput").or_else(|| update.get("args"));
-    let text = |pointer: &str| {
-        input
-            .and_then(|value| value.pointer(pointer))
-            .and_then(Value::as_str)
-    };
+    let title = update.str_field("title");
+    let input = acp_tool_input(update);
+    let text = |pointer: &str| input.and_then(|value| value.str_at(pointer));
     let description = text("/toolSummary")
         .or_else(|| text("/description"))
         .or_else(|| text("/Description"));
@@ -473,6 +466,12 @@ pub(crate) struct CursorBackgroundCommands {
     tracked: Vec<TrackedChildCommand>,
 }
 
+fn live_descendants(child_pid: Option<u32>) -> HashSet<u32> {
+    child_pid
+        .map(xmatrix_process_tree::live_descendant_pids)
+        .unwrap_or_default()
+}
+
 impl CursorBackgroundCommands {
     pub(crate) fn new(enabled: bool) -> Self {
         Self {
@@ -485,14 +484,7 @@ impl CursorBackgroundCommands {
     /// written to stdin so no child spawned during the turn can leak into the
     /// baseline, while persistent startup/MCP children are always excluded.
     pub(crate) fn begin_turn(&mut self, child_pid: Option<u32>) {
-        if !self.enabled {
-            return;
-        }
-        self.begin_turn_with(|| {
-            child_pid
-                .map(xmatrix_process_tree::live_descendant_pids)
-                .unwrap_or_default()
-        });
+        self.begin_turn_with(|| live_descendants(child_pid));
     }
 
     fn begin_turn_with(&mut self, snapshot_pids: impl FnOnce() -> HashSet<u32>) {
@@ -511,14 +503,7 @@ impl CursorBackgroundCommands {
         child_pid: Option<u32>,
         now_millis: u64,
     ) {
-        if !self.enabled {
-            return;
-        }
-        self.observe_tool_update_with(update, now_millis, || {
-            child_pid
-                .map(xmatrix_process_tree::live_descendant_pids)
-                .unwrap_or_default()
-        });
+        self.observe_tool_update_with(update, now_millis, || live_descendants(child_pid));
     }
 
     fn observe_tool_update_with(
@@ -530,11 +515,10 @@ impl CursorBackgroundCommands {
         if !self.enabled {
             return;
         }
-        let Some(id) = update.get("toolCallId").and_then(Value::as_str) else {
+        let Some(id) = update.str_field("toolCallId") else {
             return;
         };
-        let status = update.get("status").and_then(Value::as_str);
-        if acp_tool_is_terminal(status) {
+        if acp_tool_is_terminal(update.str_field("status")) {
             let Some(tool) = self.open_execute_tools.remove(id) else {
                 return;
             };
@@ -585,14 +569,7 @@ impl CursorBackgroundCommands {
     }
 
     pub(crate) fn refresh(&mut self, child_pid: Option<u32>) -> bool {
-        if !self.enabled || self.tracked.is_empty() {
-            return false;
-        }
-        self.refresh_with(|| {
-            child_pid
-                .map(xmatrix_process_tree::live_descendant_pids)
-                .unwrap_or_default()
-        })
+        self.refresh_with(|| live_descendants(child_pid))
     }
 
     fn refresh_with(&mut self, snapshot_pids: impl FnOnce() -> HashSet<u32>) -> bool {
@@ -652,27 +629,17 @@ impl CursorBackgroundCommands {
 }
 
 fn is_acp_execute_tool(update: &Value) -> bool {
-    if update.get("kind").and_then(Value::as_str) == Some("execute") {
-        return true;
-    }
-    if update
-        .get("rawInput")
-        .or_else(|| update.get("args"))
-        .and_then(acp_command_text)
-        .is_some()
-    {
-        return true;
-    }
-    update.get("title").and_then(Value::as_str) == Some("Terminal")
+    update.str_field("kind") == Some("execute")
+        || acp_tool_input(update).and_then(acp_command_text).is_some()
+        || update.str_field("title") == Some("Terminal")
 }
 
 fn acp_execute_description(update: &Value) -> Option<String> {
-    let input = update.get("rawInput").or_else(|| update.get("args"));
-    if let Some(command) = input.and_then(acp_command_text) {
+    if let Some(command) = acp_tool_input(update).and_then(acp_command_text) {
         return one_line(&command, DETAIL_MAX_CHARS);
     }
-    let title = update.get("title").and_then(Value::as_str)?.trim();
-    if title.is_empty() || title.eq_ignore_ascii_case("terminal") {
+    let title = update.trimmed_str("title")?;
+    if title.eq_ignore_ascii_case("terminal") {
         return None;
     }
     let unwrapped = title
@@ -912,17 +879,14 @@ fn read_antigravity_running_task_count_at(
     let mut finished: HashSet<String> = HashSet::new();
     let messages = sys.join("messages");
     let restarted_at = read_antigravity_server_restart_nanos(&messages);
-    for dir in [messages.clone(), messages.join("undelivered")] {
-        for_each_json_in_dir(&dir, true, |_, value| {
-            let sender = value
-                .get("sender")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            if let Some(task) = sender.strip_prefix(&sender_prefix) {
-                finished.insert(task.to_string());
-            }
-        });
-    }
+    for_each_message_json(&messages, |_, value| {
+        if let Some(task) = value
+            .str_field("sender")
+            .and_then(|s| s.strip_prefix(&sender_prefix))
+        {
+            finished.insert(task.to_string());
+        }
+    });
     let running = logs
         .iter()
         .filter(|(task, modified)| {
@@ -930,6 +894,10 @@ fn read_antigravity_running_task_count_at(
         })
         .count();
     u32::try_from(running).unwrap_or(u32::MAX)
+}
+
+fn path_mtime(path: &Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(path).ok()?.modified().ok()
 }
 
 fn for_each_json_in_dir(dir: &Path, skip_read_json: bool, mut visit: impl FnMut(&Path, Value)) {
@@ -945,12 +913,17 @@ fn for_each_json_in_dir(dir: &Path, skip_read_json: bool, mut visit: impl FnMut(
         {
             continue;
         }
-        let Ok(raw) = std::fs::read_to_string(&path) else {
-            continue;
-        };
-        if let Ok(value) = serde_json::from_str::<Value>(&raw) {
+        if let Ok(raw) = std::fs::read_to_string(&path)
+            && let Ok(value) = serde_json::from_str::<Value>(&raw)
+        {
             visit(&path, value);
         }
+    }
+}
+
+fn for_each_message_json(messages_dir: &Path, mut visit: impl FnMut(&Path, Value)) {
+    for dir in [messages_dir.to_path_buf(), messages_dir.join("undelivered")] {
+        for_each_json_in_dir(&dir, true, &mut visit);
     }
 }
 
@@ -959,19 +932,10 @@ fn read_alive_subagent_records(
 ) -> Vec<(String, Option<std::time::SystemTime>)> {
     let mut records = Vec::new();
     for_each_json_in_dir(subagents_dir, false, |path, value| {
-        if value.get("state").and_then(Value::as_str) != Some("SUBAGENT_STATE_ALIVE") {
-            return;
-        }
-        if let Some(id) = value
-            .get("conversationId")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
+        if value.str_field("state") == Some("SUBAGENT_STATE_ALIVE")
+            && let Some(id) = value.trimmed_str("conversationId")
         {
-            let mtime = std::fs::metadata(path)
-                .ok()
-                .and_then(|meta| meta.modified().ok());
-            records.push((id.to_string(), mtime));
+            records.push((id.to_string(), path_mtime(path)));
         }
     });
     records
@@ -979,23 +943,16 @@ fn read_alive_subagent_records(
 
 fn read_antigravity_server_restart_nanos(messages_dir: &Path) -> Option<i128> {
     let mut restarted_at: Option<i128> = None;
-    for dir in [messages_dir.to_path_buf(), messages_dir.join("undelivered")] {
-        for_each_json_in_dir(&dir, true, |path, value| {
-            let sender = value
-                .get("sender")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            if sender == "system"
-                && value
-                    .get("content")
-                    .and_then(Value::as_str)
-                    .is_some_and(|content| content.contains("stopped due to server restart"))
-            {
-                let ts = message_timestamp_nanos(&value, path);
-                restarted_at = Some(restarted_at.map_or(ts, |prev| prev.max(ts)));
-            }
-        });
-    }
+    for_each_message_json(messages_dir, |path, value| {
+        if value.str_field("sender") == Some("system")
+            && value
+                .str_field("content")
+                .is_some_and(|c| c.contains("stopped due to server restart"))
+        {
+            let ts = message_timestamp_nanos(&value, path);
+            restarted_at = Some(restarted_at.map_or(ts, |prev| prev.max(ts)));
+        }
+    });
     restarted_at
 }
 
@@ -1023,10 +980,7 @@ fn is_fresh_after_restart(
 
 fn observe_antigravity_session_mtimes(sys: &Path, mut visit: impl FnMut(std::time::SystemTime)) {
     let mut observe_path = |path: &Path| {
-        if let Some(modified) = std::fs::metadata(path)
-            .ok()
-            .and_then(|meta| meta.modified().ok())
-        {
+        if let Some(modified) = path_mtime(path) {
             visit(modified);
         }
     };
@@ -1052,9 +1006,10 @@ fn latest_subagent_activity_time(
     subagent_file_mtime: Option<std::time::SystemTime>,
 ) -> Option<std::time::SystemTime> {
     let mut latest = subagent_file_mtime;
-    observe_antigravity_session_mtimes(child_sys, |modified| {
+    let mut bump = |modified: std::time::SystemTime| {
         latest = Some(latest.map_or(modified, |prev| prev.max(modified)));
-    });
+    };
+    observe_antigravity_session_mtimes(child_sys, &mut bump);
     let child_messages = child_sys.join("messages");
     for dir in [child_messages.clone(), child_messages.join("undelivered")] {
         if let Ok(entries) = std::fs::read_dir(dir) {
@@ -1066,7 +1021,7 @@ fn latest_subagent_activity_time(
                     && let Some(modified) =
                         entry.metadata().ok().and_then(|meta| meta.modified().ok())
                 {
-                    latest = Some(latest.map_or(modified, |prev| prev.max(modified)));
+                    bump(modified);
                 }
             }
         }
@@ -1082,30 +1037,21 @@ fn read_parent_subagent_reports<'a>(
     let mut latest: HashMap<&'a str, (i128, bool)> = HashMap::new();
     let mut report_count: usize = 0;
     for_each_json_in_dir(messages_dir, true, |path, value| {
-        let Some(sender) = value.get("sender").and_then(Value::as_str) else {
+        let Some(sender) = value.str_field("sender") else {
             return;
         };
-        let matched_child = if let Some(&child_id) = alive_ids.get(sender) {
-            Some(child_id)
-        } else if sender == "system" {
-            let content = value
-                .get("content")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            alive_ids
-                .iter()
-                .copied()
-                .find(|child_id| content.contains(*child_id))
-        } else {
-            None
-        };
+        let matched_child = alive_ids.get(sender).copied().or_else(|| {
+            (sender == "system").then(|| {
+                let content = value.str_field("content").unwrap_or_default();
+                alive_ids.iter().copied().find(|id| content.contains(*id))
+            })?
+        });
         let Some(child_id) = matched_child else {
             return;
         };
         let ts_nanos = message_timestamp_nanos(&value, path);
         let is_read = value
-            .get("id")
-            .and_then(Value::as_str)
+            .str_field("id")
             .is_some_and(|id| read_ids.contains(id));
         if is_read {
             report_count += 1;
@@ -1125,14 +1071,11 @@ fn read_parent_subagent_reports<'a>(
 fn read_latest_assignment_nanos(child_messages_dir: &Path, parent_id: &str) -> Option<i128> {
     let mut latest: Option<i128> = None;
     for_each_json_in_dir(child_messages_dir, true, |path, value| {
-        if value.get("sender").and_then(Value::as_str) != Some(parent_id) {
+        if value.str_field("sender") != Some(parent_id) {
             return;
         }
         let ts_nanos = message_timestamp_nanos(&value, path);
-        latest = Some(match latest {
-            Some(existing) => existing.max(ts_nanos),
-            None => ts_nanos,
-        });
+        latest = Some(latest.map_or(ts_nanos, |prev| prev.max(ts_nanos)));
     });
     latest
 }
@@ -1157,17 +1100,12 @@ fn dir_has_any_entry(dir: &Path) -> bool {
 }
 
 fn message_timestamp_nanos(value: &Value, path: &Path) -> i128 {
-    if let Some(raw) = value.get("timestamp").and_then(Value::as_str)
-        && let Ok(parsed) = OffsetDateTime::parse(raw.trim(), &Rfc3339)
+    if let Some(raw) = value.trimmed_str("timestamp")
+        && let Ok(parsed) = OffsetDateTime::parse(raw, &Rfc3339)
     {
         return parsed.unix_timestamp_nanos();
     }
-    std::fs::metadata(path)
-        .ok()
-        .and_then(|meta| meta.modified().ok())
-        .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
-        .map(|duration| duration.as_nanos() as i128)
-        .unwrap_or(0)
+    path_mtime(path).and_then(modified_unix_nanos).unwrap_or(0)
 }
 
 #[cfg(test)]

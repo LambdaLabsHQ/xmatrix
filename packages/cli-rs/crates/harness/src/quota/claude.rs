@@ -1,18 +1,4 @@
-//! Claude subscription quota, asked of Claude Code itself.
-//!
-//! Claude Code answers the stream-json control request `get_usage` with its
-//! `/usage` data: `rate_limits_available`, and `rate_limits` holding the 5h
-//! (`five_hour`) and 1w (`seven_day`) account windows, each model's own weekly
-//! window (`model_scoped`), and `extra_usage`. `skip_behaviors` leaves out the
-//! scan of local transcripts that only the `/usage` dialog needs. The request
-//! sends no prompt and starts no turn, and Claude Code reads its own sign-in
-//! (keychain, credentials file, token variables) itself: nothing here opens a
-//! Claude credential or calls an Anthropic endpoint.
-//!
-//! A running session is asked over its own stdin (the runtime passes its
-//! exchange to [`read_claude_usage_with`]); otherwise a `claude -p` stream-json
-//! process is started, asked, and killed. Every request also returns Claude
-//! Code's `rate_limit_event` verdict, which stands in for a reading while fresh.
+//! Claude subscription quota, asked of Claude Code via stream-json `get_usage`.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -22,13 +8,12 @@ use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 
 use super::cache::KeyedProviderUsageCache;
-use super::cli::{self, CliVersion};
+use super::cli::{self, CliVersion, LoginEnvMode as ClaudeLogin};
 use super::windows::normalized_quota_percent;
 use crate::host::home_dir_path;
 use crate::usage::{LlmQuotaAccount, LlmQuotaCredits, LlmQuotaUsage, LlmUsage};
 
-/// Environment that makes a Claude Code spawn bill something other than the
-/// default login (a token, an API key, a gateway, a relocated config dir).
+/// Environment that makes a Claude Code spawn bill something other than the default login.
 pub const CLAUDE_LOGIN_OVERRIDE_KEYS: &[&str] = &[
     "CLAUDE_CODE_OAUTH_TOKEN",
     "CLAUDE_CONFIG_DIR",
@@ -37,51 +22,23 @@ pub const CLAUDE_LOGIN_OVERRIDE_KEYS: &[&str] = &[
     "ANTHROPIC_BASE_URL",
 ];
 
-/// First Claude Code release whose `get_usage` takes `skip_behaviors`
-/// (Agent SDK 0.3.261 ships it with Claude Code 2.1.261).
 const MIN_GET_USAGE_CLI_VERSION: CliVersion = (2, 1, 261);
-/// A spawned `claude` answered in about 2 s (2.1.331); the daemon's probe
-/// gives one target 5 s.
 const CLAUDE_USAGE_TIMEOUT: Duration = Duration::from_millis(4_500);
-/// The answer is one line of a few KiB; bound what a misbehaving binary can
-/// make the reader buffer.
 const MAX_USAGE_STDOUT_BYTES: u64 = 4 * 1024 * 1024;
+const CLAUDE_RATE_LIMIT_VERDICT_TTL: Duration = Duration::from_secs(10 * 60);
+const CLAUDE_ACCOUNT_WINDOWS: [(&str, &str); 2] = [("five_hour", "5h"), ("seven_day", "1w")];
 
-/// Readings per login (this process's, or the default one), 3 min fresh and a
-/// failure retried after 1 min.
 static CLAUDE_USAGE: KeyedProviderUsageCache =
     KeyedProviderUsageCache::new(Duration::from_secs(180), Duration::from_secs(60));
-
-/// How long Claude Code's own verdict stands in for a `get_usage` reading.
-const CLAUDE_RATE_LIMIT_VERDICT_TTL: Duration = Duration::from_secs(10 * 60);
-
-/// The quota Claude Code was told on this process's latest request.
 static CLAUDE_RATE_LIMIT_VERDICT: std::sync::Mutex<Option<(std::time::Instant, LlmUsage)>> =
     std::sync::Mutex::new(None);
 
-/// Drop cached Claude Code quota readings and any held rate-limit verdict so a
-/// newly signed-in (or signed-out) account never inherits the previous one.
 pub(crate) fn invalidate_claude_quota_cache() {
     CLAUDE_USAGE.invalidate();
     if let Ok(mut verdict) = CLAUDE_RATE_LIMIT_VERDICT.lock() {
         *verdict = None;
     }
 }
-
-/// Claude Code's `rate_limit_event` as a partial reading: the account windows
-/// of `unifiedWindows` only, never a model's own limit.
-///
-/// Every request returns Anthropic's verdict (`allowed`, `allowed_warning`,
-/// `rejected`) and both account windows' utilization as a fraction. A
-/// `get_usage` reading rounds to whole percents and carries no verdict, so an
-/// account at 99.6% that Anthropic still serves would read as 100% and show as
-/// a hard limit (2026-10-05). `isUsingOverage` means the account is being
-/// served past its windows on extra usage.
-///
-/// A `rejected` verdict states no account state: it may refuse one model
-/// (`seven_day_fable`) while the account serves every other, and only a
-/// `get_usage` reading says which limit it was.
-const CLAUDE_ACCOUNT_WINDOWS: [(&str, &str); 2] = [("five_hour", "5h"), ("seven_day", "1w")];
 
 fn claude_window_usage(
     label: &str,
@@ -109,12 +66,12 @@ pub(crate) fn claude_rate_limit_event_usage(value: &Value) -> Option<LlmUsage> {
     let quotas: Vec<LlmQuotaUsage> = CLAUDE_ACCOUNT_WINDOWS
         .into_iter()
         .filter_map(|(key, label)| {
-            let window = windows.get(key)?;
-            let fraction = window.get("utilization").and_then(Value::as_f64)?;
+            let w = windows.get(key)?;
+            let frac = w.get("utilization").and_then(Value::as_f64)?;
             Some(claude_window_usage(
                 label,
-                normalized_quota_percent(Some(fraction * 100.0), None, None),
-                claude_resets_at(window),
+                normalized_quota_percent(Some(frac * 100.0), None, None),
+                claude_resets_at(w),
                 None,
             ))
         })
@@ -154,9 +111,7 @@ fn fresh_claude_rate_limit_verdict() -> Option<LlmUsage> {
     (seen.elapsed() < CLAUDE_RATE_LIMIT_VERDICT_TTL).then(|| usage.clone())
 }
 
-/// The `get_usage` control request: plan rate limits only. `detached` (a
-/// live session) lets later messages pass it; a CLI that does not know it
-/// ignores it.
+/// The `get_usage` control request (plan rate limits only).
 pub fn claude_get_usage_control_request(request_id: &str, detached: bool) -> Value {
     let mut request = serde_json::json!({ "subtype": "get_usage", "skip_behaviors": true });
     if detached {
@@ -169,9 +124,6 @@ pub fn claude_get_usage_control_request(request_id: &str, detached: bool) -> Val
     })
 }
 
-/// The answer to the `get_usage` request `request_id`: `Some(Some(report))`
-/// on success, `Some(None)` when Claude refused it (an older CLI, a session
-/// that cannot answer), `None` for any other frame.
 fn claude_get_usage_answer(frame: &Value, request_id: &str) -> Option<Option<Value>> {
     if frame.get("type").and_then(Value::as_str) != Some("control_response") {
         return None;
@@ -184,8 +136,6 @@ fn claude_get_usage_answer(frame: &Value, request_id: &str) -> Option<Option<Val
     Some(success.then(|| response.get("response").cloned()).flatten())
 }
 
-/// One window of `rate_limits`: `utilization` is a 0-100 percent and
-/// `resets_at` an ISO 8601 instant; a window without a utilization is unknown.
 fn claude_usage_window(window: &Value, label: &str, scope: Option<&str>) -> Option<LlmQuotaUsage> {
     let percent = normalized_quota_percent(
         window.get("utilization").and_then(Value::as_f64),
@@ -203,15 +153,7 @@ fn claude_usage_window(window: &Value, label: &str, scope: Option<&str>) -> Opti
     ))
 }
 
-/// A `get_usage` answer as a complete reading: `five_hour` is the account's
-/// 5h window, `seven_day` its 1w window, and each `model_scoped` row the 1w
-/// window of the models its `display_name` names. `model_scoped` absent means
-/// Claude knows nothing of them (a cached answer), so the reading states no
-/// scoped windows; present and empty, it clears any seen before. Extra usage
-/// that is on and not spent marks the account as served past its windows.
-///
-/// The shape is experimental upstream: every field is optional here, and an
-/// answer without a known window is no reading.
+/// Parse a `get_usage` answer into account windows, model-scoped windows, and extra-usage state.
 pub fn claude_usage_report_from_value(report: &Value) -> Option<LlmUsage> {
     if report.get("rate_limits_available").and_then(Value::as_bool) != Some(true) {
         return None;
@@ -231,7 +173,7 @@ pub fn claude_usage_report_from_value(report: &Value) -> Option<LlmUsage> {
                         .get("display_name")
                         .and_then(Value::as_str)
                         .map(str::trim)
-                        .filter(|scope| !scope.is_empty())?;
+                        .filter(|s| !s.is_empty())?;
                     claude_usage_window(row, "1w", Some(scope))
                 })
                 .collect()
@@ -241,11 +183,11 @@ pub fn claude_usage_report_from_value(report: &Value) -> Option<LlmUsage> {
     }
     let extra = limits.get("extra_usage");
     let extra_usage_serves = extra
-        .and_then(|extra| extra.get("is_enabled"))
+        .and_then(|e| e.get("is_enabled"))
         .and_then(Value::as_bool)
         == Some(true)
         && extra
-            .and_then(|extra| extra.get("utilization"))
+            .and_then(|e| e.get("utilization"))
             .and_then(Value::as_f64)
             .is_none_or(|spent| spent < 100.0);
     Some(super::provider_usage(
@@ -259,30 +201,21 @@ pub fn claude_usage_report_from_value(report: &Value) -> Option<LlmUsage> {
     ))
 }
 
-/// Which login a read stands for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ClaudeLogin {
-    /// The login this process's environment resolves (a running session's).
-    Process,
-    /// Claude Code's default login: [`CLAUDE_LOGIN_OVERRIDE_KEYS`] removed.
-    DefaultLogin,
-}
-
 fn claude_credential_paths(
     login: ClaudeLogin,
     env: &(dyn Fn(&str) -> Option<String> + Sync),
     home: Option<&Path>,
 ) -> Vec<PathBuf> {
     let mut paths = Vec::new();
-    let config_dir = if login == ClaudeLogin::Process {
-        env("CLAUDE_CONFIG_DIR")
-            .map(|raw| raw.trim().to_string())
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-    } else {
-        None
-    }
-    .or_else(|| home.map(|h| h.join(".claude")));
+    let config_dir = (login == ClaudeLogin::Process)
+        .then(|| {
+            env("CLAUDE_CONFIG_DIR")
+                .map(|r| r.trim().to_string())
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        })
+        .flatten()
+        .or_else(|| home.map(|h| h.join(".claude")));
     if let Some(dir) = config_dir {
         paths.push(dir.join(".credentials.json"));
     }
@@ -295,42 +228,24 @@ fn claude_credential_paths(
 fn claude_login_key(login: ClaudeLogin, env: &(dyn Fn(&str) -> Option<String> + Sync)) -> String {
     let home = home_dir_path();
     let creds = claude_credential_paths(login, env, home.as_deref());
-    match login {
-        ClaudeLogin::DefaultLogin => {
-            cli::login_cache_key_with_creds("default", home.as_deref(), &[], &[], env, &creds)
-        }
-        ClaudeLogin::Process => cli::login_cache_key_with_creds(
-            "process",
-            home.as_deref(),
-            CLAUDE_LOGIN_OVERRIDE_KEYS,
-            &["CLAUDE_CONFIG_DIR", "ANTHROPIC_BASE_URL"],
-            env,
-            &creds,
-        ),
-    }
+    cli::mode_login_cache_key(
+        login,
+        home.as_deref(),
+        CLAUDE_LOGIN_OVERRIDE_KEYS,
+        &["CLAUDE_CONFIG_DIR", "ANTHROPIC_BASE_URL"],
+        env,
+        &creds,
+    )
 }
 
-fn process_env(key: &str) -> Option<String> {
-    std::env::var(key).ok()
-}
-
-/// The `claude` a spawn resolves: `PATH`, then the native installer's
-/// `~/.local/bin` and the older `~/.claude/local` install.
 fn resolve_claude_program() -> Option<PathBuf> {
     let fallbacks: Vec<PathBuf> = home_dir_path()
-        .map(|home| {
-            vec![
-                home.join(".local").join("bin").join("claude"),
-                home.join(".claude").join("local").join("claude"),
-            ]
-        })
+        .map(|h| vec![h.join(".local/bin/claude"), h.join(".claude/local/claude")])
         .unwrap_or_default();
     cli::resolve_program("claude", &fallbacks)
 }
 
-/// Whether a running Claude Code of the release its `system/init` frame
-/// stated (`claude_code_version`) answers `get_usage`. An older or unknown
-/// release is logged once and never asked.
+/// Whether a running Claude Code release answers `get_usage`.
 pub fn claude_version_answers_get_usage(version: Option<&str>) -> bool {
     cli::version_at_least(
         "a running session",
@@ -340,17 +255,13 @@ pub fn claude_version_answers_get_usage(version: Option<&str>) -> bool {
     )
 }
 
-/// Read this process's Claude quota through `ask`, an exchange that sends
-/// [`claude_get_usage_control_request`] to a Claude Code and returns its
-/// answer's `response` (a running session's own stdin). `verdict` lets a fresh
-/// `rate_limit_event` answer instead; a read after a refusal passes false,
-/// since the verdict only repeats the refusal.
+/// Read this process's Claude quota through `ask` (or a fresh `rate_limit_event` when `verdict`).
 pub async fn read_claude_usage_with<F, Fut>(force: bool, verdict: bool, ask: F) -> Option<LlmUsage>
 where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = Option<Value>>,
 {
-    read_claude_usage_as(ClaudeLogin::Process, force, verdict, &process_env, ask).await
+    read_claude_usage_as(ClaudeLogin::Process, force, verdict, &cli::process_env, ask).await
 }
 
 async fn read_claude_usage_as<F, Fut>(
@@ -367,8 +278,8 @@ where
     if super::quota_probes_disabled_in(env) {
         return None;
     }
-    if verdict && let Some(verdict) = fresh_claude_rate_limit_verdict() {
-        return Some(verdict);
+    if verdict && let Some(v) = fresh_claude_rate_limit_verdict() {
+        return Some(v);
     }
     let mut ask = Some(ask);
     CLAUDE_USAGE
@@ -389,38 +300,28 @@ where
         .await
 }
 
-/// Claude subscription quota for this process's login: a fresh verdict (when
-/// `verdict`), else a briefly started `claude` asked `get_usage`.
 pub async fn read_claude_usage(force: bool, verdict: bool) -> Option<LlmUsage> {
     read_claude_usage_with(force, verdict, || ask_spawned_claude(ClaudeLogin::Process)).await
 }
 
-/// What this process already knows of its Claude quota, asking nothing: a
-/// fresh verdict (when `verdict`), else a current reading.
 pub fn known_claude_usage(verdict: bool) -> Option<LlmUsage> {
     if super::quota_probes_disabled() {
         return None;
     }
-    if verdict && let Some(verdict) = fresh_claude_rate_limit_verdict() {
-        return Some(verdict);
+    if verdict && let Some(v) = fresh_claude_rate_limit_verdict() {
+        return Some(v);
     }
     CLAUDE_USAGE
-        .hit(&claude_login_key(ClaudeLogin::Process, &process_env))
+        .hit(&claude_login_key(ClaudeLogin::Process, &cli::process_env))
         .flatten()
 }
 
-/// Claude subscription quota for Claude Code's default login, asked of a
-/// `claude` started without [`CLAUDE_LOGIN_OVERRIDE_KEYS`]. It never answers
-/// from a rate-limit verdict, and concurrent reads share one process.
-///
-/// The caller must first prove a spawn of its target resolves this same login
-/// (none of [`CLAUDE_LOGIN_OVERRIDE_KEYS`], no HOME override).
 pub(crate) async fn read_claude_usage_for_default_account(force: bool) -> Option<LlmUsage> {
     read_claude_usage_as(
         ClaudeLogin::DefaultLogin,
         force,
         false,
-        &process_env,
+        &cli::process_env,
         || ask_spawned_claude(ClaudeLogin::DefaultLogin),
     )
     .await
@@ -454,17 +355,10 @@ fn claude_usage_command(
         ])
         .stdin(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());
-    if login == ClaudeLogin::DefaultLogin {
-        for key in CLAUDE_LOGIN_OVERRIDE_KEYS {
-            command.env_remove(key);
-        }
-    }
+    cli::strip_login_overrides(&mut command, login, CLAUDE_LOGIN_OVERRIDE_KEYS);
     command
 }
 
-/// Start `program` in stream-json mode, send `get_usage` and nothing else,
-/// read the answer, and kill it, all within `timeout`. A release older than
-/// [`MIN_GET_USAGE_CLI_VERSION`] is never started.
 async fn ask_claude_program(
     program: &Path,
     login: ClaudeLogin,
@@ -490,10 +384,9 @@ async fn ask_claude_program(
         .await?;
         let mut lines = BufReader::new(stdout.take(MAX_USAGE_STDOUT_BYTES)).lines();
         while let Some(line) = lines.next_line().await.ok()? {
-            let Ok(frame) = serde_json::from_str::<Value>(&line) else {
-                continue;
-            };
-            if let Some(answer) = claude_get_usage_answer(&frame, &request_id) {
+            if let Ok(frame) = serde_json::from_str::<Value>(&line)
+                && let Some(answer) = claude_get_usage_answer(&frame, &request_id)
+            {
                 return answer;
             }
         }

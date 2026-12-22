@@ -58,8 +58,7 @@ pub fn update_recovery_state_path(config_dir: &Path) -> PathBuf {
 }
 
 pub fn reject_symlink(path: &Path, label: &str) -> Result<()> {
-    let metadata = crate::fs::metadata_if_exists(path)?;
-    if metadata.is_some_and(|metadata| metadata.file_type().is_symlink()) {
+    if crate::fs::metadata_if_exists(path)?.is_some_and(|m| m.file_type().is_symlink()) {
         return Err(CliError::Auth(format!(
             "Refusing symlinked {label}: {}",
             path.display()
@@ -73,8 +72,8 @@ fn write_private_json<T: Serialize>(path: &Path, value: &T, label: &str) -> Resu
         std::fs::create_dir_all(parent)?;
     }
     reject_symlink(path, label)?;
-    let bytes = serde_json::to_vec_pretty(value)?;
-    config::write_private_file_atomically(path, &bytes).map_err(CliError::Io)
+    config::write_private_file_atomically(path, &serde_json::to_vec_pretty(value)?)
+        .map_err(CliError::Io)
 }
 
 pub fn persist_control_state(config_dir: &Path, state: &DaemonControlState) -> Result<()> {
@@ -97,14 +96,9 @@ pub fn persist_update_recovery_state<T: Serialize>(config_dir: &Path, state: &T)
 pub fn remove_control_state_if_generation(config_dir: &Path, generation: &str) -> Result<()> {
     let path = control_state_path(config_dir);
     reject_symlink(&path, "daemon control state")?;
-    let current = match std::fs::read_to_string(&path) {
-        Ok(raw) => serde_json::from_str::<DaemonControlState>(&raw).ok(),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(err) => return Err(CliError::Io(err)),
-    };
-    if current
-        .as_ref()
-        .is_some_and(|state| state.generation == generation)
+    if let Some(raw) = crate::fs::missing_file_as_none(std::fs::read_to_string(&path))?
+        && serde_json::from_str::<DaemonControlState>(&raw)
+            .is_ok_and(|s| s.generation == generation)
     {
         std::fs::remove_file(path)?;
     }
@@ -119,7 +113,19 @@ async fn request_control_json<T: serde::de::DeserializeOwned>(
     ok_statuses: &[u16],
     label: &str,
 ) -> Result<DaemonControlOutcome<T>> {
-    let Some((status, response_body)) = send_control_request(state, path, method, body).await?
+    let Some((status, response_body)) = send_loopback_json_request(
+        &state.url,
+        DAEMON_CONTROL_CAPABILITY_HEADER,
+        &state.capability,
+        method,
+        path,
+        body,
+        Duration::from_secs(5),
+        Some(64 * 1024),
+        "Invalid daemon control URL",
+        "Malformed daemon control response",
+    )
+    .await?
     else {
         return Ok(DaemonControlOutcome::Unavailable);
     };
@@ -131,31 +137,27 @@ async fn request_control_json<T: serde::de::DeserializeOwned>(
             "Daemon {label} request failed with status {status}"
         )));
     }
-    let response = serde_json::from_slice(&response_body)
-        .map_err(|err| CliError::Auth(format!("Malformed daemon {label}: {err}")))?;
-    Ok(DaemonControlOutcome::Available(response))
+    serde_json::from_slice(&response_body)
+        .map(DaemonControlOutcome::Available)
+        .map_err(|err| CliError::Auth(format!("Malformed daemon {label}: {err}")))
 }
 
 pub async fn daemon_status(config_dir: &Path) -> Result<DaemonControlOutcome<DaemonStatus>> {
-    let Some(state) = load_control_state(config_dir)? else {
-        return Ok(DaemonControlOutcome::Unavailable);
-    };
-    status_with_state(&state).await
-}
-
-async fn status_with_state(
-    state: &DaemonControlState,
-) -> Result<DaemonControlOutcome<DaemonStatus>> {
-    request_control_json(state, DAEMON_STATUS_PATH, "GET", &[], &[200], "status").await
+    match load_control_state(config_dir)? {
+        Some(state) => {
+            request_control_json(&state, DAEMON_STATUS_PATH, "GET", &[], &[200], "status").await
+        }
+        None => Ok(DaemonControlOutcome::Unavailable),
+    }
 }
 
 pub async fn request_daemon_restart(
     config_dir: &Path,
 ) -> Result<DaemonControlOutcome<DaemonControlResponse>> {
-    let Some(state) = load_control_state(config_dir)? else {
-        return Ok(DaemonControlOutcome::Unavailable);
-    };
-    restart_with_state(&state, false).await
+    match load_control_state(config_dir)? {
+        Some(state) => restart_with_state(&state, false).await,
+        None => Ok(DaemonControlOutcome::Unavailable),
+    }
 }
 
 async fn restart_with_state(
@@ -178,13 +180,20 @@ async fn restart_with_state(
     .await
 }
 
-/// A removed Machine may still have a supervisor but no session broker.
-/// Pin both requests to the same supervisor even if the state file changes.
 pub async fn wake_disabled_after_rejoin(config_dir: &Path, hub_url: &str) -> Result<bool> {
     let Some(state) = load_control_state(config_dir)? else {
         return Ok(false);
     };
-    let DaemonControlOutcome::Available(status) = status_with_state(&state).await? else {
+    let DaemonControlOutcome::Available(status) = request_control_json::<DaemonStatus>(
+        &state,
+        DAEMON_STATUS_PATH,
+        "GET",
+        &[],
+        &[200],
+        "status",
+    )
+    .await?
+    else {
         return Ok(false);
     };
     if status.lifecycle != "disabled"
@@ -215,7 +224,7 @@ pub(crate) fn valid_capability_token(value: &str, min_len: usize) -> bool {
     (min_len..=256).contains(&value.len())
         && value
             .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
 fn validate_control_state(state: &DaemonControlState) -> Result<()> {
@@ -240,41 +249,20 @@ pub(crate) fn normalize_loopback_control_url(value: &str) -> Option<String> {
         || url.query().is_some()
         || url.fragment().is_some()
         || !matches!(url.path(), "" | "/")
+        || url.port().is_none()
     {
         return None;
     }
-    let address = url
+    let ip = url
         .host_str()?
-        .trim_start_matches('[')
-        .trim_end_matches(']')
+        .trim_matches(|c| c == '[' || c == ']')
         .parse::<IpAddr>()
         .ok()?;
-    if !address.is_loopback() || url.port().is_none() {
+    if !ip.is_loopback() {
         return None;
     }
     url.set_path("");
     Some(url.as_str().trim_end_matches('/').to_string())
-}
-
-async fn send_control_request(
-    state: &DaemonControlState,
-    path: &str,
-    method: &str,
-    body: &[u8],
-) -> Result<Option<(u16, Vec<u8>)>> {
-    send_loopback_json_request(
-        &state.url,
-        DAEMON_CONTROL_CAPABILITY_HEADER,
-        &state.capability,
-        method,
-        path,
-        body,
-        Duration::from_secs(5),
-        Some(64 * 1024),
-        "Invalid daemon control URL",
-        "Malformed daemon control response",
-    )
-    .await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -295,18 +283,32 @@ pub(crate) async fn send_loopback_json_request(
     let address = url
         .strip_prefix("http://")
         .ok_or_else(|| CliError::Auth(invalid_url_error.into()))?;
-    let request = format!(
+    let mut wire = format!(
         "{method} {path} HTTP/1.1\r\nhost: {address}\r\n{capability_header}: {capability}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
         body.len()
-    );
-    let Some(response) =
-        send_loopback_http(address, request.as_bytes(), body, timeout, response_limit).await
-    else {
+    )
+    .into_bytes();
+    wire.extend_from_slice(body);
+    let Some(response) = tokio::time::timeout(timeout, async {
+        let mut stream = tokio::net::TcpStream::connect(address).await?;
+        stream.write_all(&wire).await?;
+        stream.flush().await?;
+        let mut response = Vec::new();
+        if let Some(limit) = response_limit {
+            stream.take(limit).read_to_end(&mut response).await?;
+        } else {
+            stream.read_to_end(&mut response).await?;
+        }
+        Ok::<Vec<u8>, std::io::Error>(response)
+    })
+    .await
+    .ok()
+    .and_then(std::result::Result::ok) else {
         return Ok(None);
     };
     let split = response
         .windows(4)
-        .position(|window| window == b"\r\n\r\n")
+        .position(|w| w == b"\r\n\r\n")
         .ok_or_else(|| CliError::Auth(malformed_response_error.into()))?;
     let status = http_response_status(&String::from_utf8_lossy(&response[..split]))
         .ok_or_else(|| CliError::Auth(malformed_response_error.into()))?;
@@ -321,38 +323,6 @@ pub(crate) fn http_response_status(response: &str) -> Option<u16> {
         .nth(1)?
         .parse()
         .ok()
-}
-
-/// The URL and capability policy stays with each local-control caller.
-pub(crate) async fn send_loopback_http(
-    address: &str,
-    request: &[u8],
-    body: &[u8],
-    timeout: Duration,
-    response_limit: Option<u64>,
-) -> Option<Vec<u8>> {
-    tokio::time::timeout(timeout, async {
-        let mut stream = tokio::net::TcpStream::connect(address).await?;
-        if body.is_empty() {
-            stream.write_all(request).await?;
-        } else {
-            let mut payload = Vec::with_capacity(request.len() + body.len());
-            payload.extend_from_slice(request);
-            payload.extend_from_slice(body);
-            stream.write_all(&payload).await?;
-        }
-        stream.flush().await?;
-        let mut response = Vec::new();
-        if let Some(limit) = response_limit {
-            stream.take(limit).read_to_end(&mut response).await?;
-        } else {
-            stream.read_to_end(&mut response).await?;
-        }
-        Ok::<Vec<u8>, std::io::Error>(response)
-    })
-    .await
-    .ok()?
-    .ok()
 }
 
 #[cfg(test)]

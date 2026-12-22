@@ -3,6 +3,7 @@
 use serde_json::Value;
 use xmatrix_cli_core::protocol::LIVE_OUTPUT_TOOL_DETAIL_MAX_CHARS;
 
+use crate::JsonExt;
 use crate::runtime_live_output_diff::{extract_acp_diff_path, extract_codex_changes_detail};
 
 /// Sanitizes a tool target summary into a single-line, redacted string of at
@@ -242,12 +243,8 @@ pub(super) fn extract_tool_detail_from_input(input: Option<&Value>) -> Option<St
 pub(super) fn extract_acp_tool_detail(update: Option<&Value>) -> Option<String> {
     let update = update?;
     if let Some(path) = update
-        .get("locations")
-        .and_then(Value::as_array)
-        .and_then(|items| items.first())
-        .and_then(|loc| loc.get("path"))
-        .and_then(Value::as_str)
-        .filter(|path| !path.trim().is_empty())
+        .str_at("/locations/0/path")
+        .and_then(crate::non_empty_trimmed)
     {
         return sanitize_tool_detail(&compact_path(path));
     }
@@ -273,8 +270,7 @@ pub(super) fn extract_codex_tool_detail(payload: &Value) -> Option<String> {
         })
         .or_else(|| {
             details
-                .and_then(|d| d.get("arguments"))
-                .and_then(Value::as_str)
+                .and_then(|d| d.str_field("arguments"))
                 .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
                 .and_then(|parsed| extract_tool_detail_from_input(Some(&parsed)))
         })

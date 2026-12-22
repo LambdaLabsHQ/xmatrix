@@ -307,7 +307,7 @@ fn replay_unconfirmed_command_results(
             // A quota probe is bound to a single connection epoch: Hub never
             // redelivers or accepts it on a later connection, so drop it now.
             if runtime_daemon_command_results::is_quota_probe_result(&value)
-                && let Some(control_id) = value.get("requestId").and_then(Value::as_str)
+                && let Some(control_id) = value.str_field("requestId")
             {
                 results.confirmed(control_id);
             }
@@ -323,13 +323,10 @@ fn replay_unconfirmed_command_results(
 }
 
 fn completion_lease_is_current(result: &Value, owns_epoch: impl Fn(u64) -> bool) -> bool {
-    match result
+    result
         .pointer("/relayLease/daemonEpoch")
         .and_then(Value::as_u64)
-    {
-        Some(epoch) => owns_epoch(epoch),
-        None => true,
-    }
+        .is_none_or(owns_epoch)
 }
 
 #[cfg(windows)]

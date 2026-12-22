@@ -9,24 +9,15 @@ fn codex_is_primary_output_phase(phase: Option<&str>) -> bool {
 }
 
 fn codex_thread_agent_message_text(item: &Value) -> Option<String> {
-    item.get("text")
-        .and_then(Value::as_str)
-        .map(ToString::to_string)
+    item.str_field("text").map(ToString::to_string)
 }
 
 fn codex_response_item_id(value: &Value) -> Option<String> {
     value
-        .get("itemId")
-        .or_else(|| value.get("item_id"))
-        .or_else(|| value.get("id"))
-        .and_then(Value::as_str)
-        .or_else(|| {
-            value
-                .get("item")
-                .and_then(|item| item.get("id"))
-                .and_then(Value::as_str)
-        })
-        .filter(|id| !id.trim().is_empty())
+        .trimmed_str("itemId")
+        .or_else(|| value.trimmed_str("item_id"))
+        .or_else(|| value.trimmed_str("id"))
+        .or_else(|| value.str_at("/item/id").and_then(non_empty_trimmed))
         .map(ToString::to_string)
 }
 
@@ -78,38 +69,25 @@ fn codex_response_text_value(value: &Value) -> Option<String> {
 }
 
 fn codex_raw_response_message_text(item: &Value) -> Option<(String, Option<String>)> {
-    if item.get("type").and_then(Value::as_str) != Some("message") {
-        return None;
-    }
-    if item.get("role").and_then(Value::as_str) != Some("assistant") {
+    if item.str_field("type") != Some("message") || item.str_field("role") != Some("assistant") {
         return None;
     }
     if ["channel", "phase"].iter().any(|key| {
-        item.get(*key)
-            .and_then(Value::as_str)
-            .is_some_and(|value| matches!(value, "analysis" | "reasoning"))
+        matches!(item.str_field(key), Some("analysis" | "reasoning"))
     }) {
         return None;
     }
 
-    let mut text = String::new();
-    for content in item.get("content").and_then(Value::as_array)? {
-        if content.get("type").and_then(Value::as_str) == Some("output_text")
-            && let Some(part) = content.get("text").and_then(Value::as_str)
-        {
-            text.push_str(part);
-        }
-    }
-
+    let text: String = item
+        .arr_field("content")?
+        .iter()
+        .filter(|c| c.str_field("type") == Some("output_text"))
+        .filter_map(|c| c.str_field("text"))
+        .collect();
     if text.trim().is_empty() {
         return None;
     }
-
-    let phase = item
-        .get("phase")
-        .and_then(Value::as_str)
-        .map(ToString::to_string);
-    Some((text, phase))
+    Some((text, item.str_field("phase").map(ToString::to_string)))
 }
 
 fn codex_app_event_matches_active_turn(
@@ -117,42 +95,28 @@ fn codex_app_event_matches_active_turn(
     thread_id: &str,
     turn_id: Option<&str>,
 ) -> bool {
-    let event_turn_id = codex_app_event_turn_id(params);
     // A turn id is the strongest scope. A resumed Codex thread can report a
     // redirected thread id while continuing the exact turn returned by
     // `turn/start`; rejecting those events drops every tool trace and leaves the
     // wrapper waiting forever for a completion it already received.
-    if let (Some(expected), Some(actual)) = (turn_id, event_turn_id) {
+    if let (Some(expected), Some(actual)) = (turn_id, codex_app_event_turn_id(params)) {
         return actual == expected;
     }
-
-    params.get("threadId").and_then(Value::as_str) == Some(thread_id)
+    params.str_field("threadId") == Some(thread_id)
 }
 
 fn codex_app_event_turn_id(params: &Value) -> Option<&str> {
-    params.get("turnId").and_then(Value::as_str).or_else(|| {
-        params
-            .get("turn")
-            .and_then(|turn| turn.get("id"))
-            .and_then(Value::as_str)
-    })
+    params.str_field("turnId").or_else(|| params.str_at("/turn/id"))
 }
 
 #[cfg(test)]
 fn codex_thread_status_type(params: &Value) -> Option<&str> {
-    params
-        .get("status")
-        .and_then(|status| status.get("type"))
-        .and_then(Value::as_str)
+    params.str_at("/status/type")
 }
 
 #[cfg(test)]
 fn codex_thread_response_status_type(response: &Value) -> Option<&str> {
-    response
-        .get("thread")
-        .and_then(|thread| thread.get("status"))
-        .and_then(|status| status.get("type"))
-        .and_then(Value::as_str)
+    response.str_at("/thread/status/type")
 }
 
 #[cfg(test)]
@@ -167,11 +131,11 @@ where
     let mut active_turn_id = None;
     for event in events {
         let params = event.get("params").unwrap_or(&Value::Null);
-        if params.get("threadId").and_then(Value::as_str) != Some(thread_id) {
+        if params.str_field("threadId") != Some(thread_id) {
             continue;
         }
         let event_turn_id = codex_app_event_turn_id(params);
-        match event.get("method").and_then(Value::as_str) {
+        match event.str_field("method") {
             Some("turn/started") => active_turn_id = event_turn_id.map(ToString::to_string),
             Some("turn/completed")
                 if event_turn_id == active_turn_id.as_deref() || event_turn_id.is_none() =>
@@ -262,37 +226,31 @@ fn codex_runtime_trace_payload(
     let details = codex_runtime_details(method, params, item);
     let raw_preview = codex_runtime_raw_preview(params, category);
 
-    let mut payload = serde_json::Map::new();
-    payload.insert("threadId".to_string(), Value::String(thread_id.to_string()));
-    if let Some(turn_id) = turn_id {
-        payload.insert("turnId".to_string(), Value::String(turn_id.to_string()));
+    let mut payload = serde_json::json!({
+        "threadId": thread_id,
+        "runtimeMethod": method,
+        "category": category,
+        "status": status,
+        "summary": summary,
+    });
+    if let Some(obj) = payload.as_object_mut() {
+        for (key, value) in [
+            ("turnId", turn_id.map(str::to_string)),
+            ("message", error_message),
+            ("itemId", codex_response_item_id(params)),
+            ("itemType", item.str_field("type").map(str::to_string)),
+            ("toolName", codex_runtime_tool_name(item)),
+            ("rawPreview", (!raw_preview.is_empty()).then_some(raw_preview)),
+        ] {
+            if let Some(value) = value {
+                obj.insert(key.to_string(), Value::String(value));
+            }
+        }
+        if let Some(details) = details {
+            obj.insert("details".to_string(), details);
+        }
     }
-    payload.insert(
-        "runtimeMethod".to_string(),
-        Value::String(method.to_string()),
-    );
-    payload.insert("category".to_string(), Value::String(category.to_string()));
-    payload.insert("status".to_string(), Value::String(status.to_string()));
-    payload.insert("summary".to_string(), Value::String(summary));
-    if let Some(message) = error_message {
-        payload.insert("message".to_string(), Value::String(message));
-    }
-    if let Some(item_id) = codex_response_item_id(params) {
-        payload.insert("itemId".to_string(), Value::String(item_id));
-    }
-    if let Some(item_type) = item.get("type").and_then(Value::as_str) {
-        payload.insert("itemType".to_string(), Value::String(item_type.to_string()));
-    }
-    if let Some(tool_name) = codex_runtime_tool_name(item) {
-        payload.insert("toolName".to_string(), Value::String(tool_name));
-    }
-    if let Some(details) = details {
-        payload.insert("details".to_string(), details);
-    }
-    if !raw_preview.is_empty() {
-        payload.insert("rawPreview".to_string(), Value::String(raw_preview));
-    }
-    Value::Object(payload)
+    payload
 }
 
 fn codex_runtime_category(method: &str, item: &Value) -> &'static str {
@@ -318,11 +276,7 @@ fn codex_runtime_category(method: &str, item: &Value) -> &'static str {
     if codex_is_tool_trace_item(item) {
         return "tool";
     }
-    let item_type = item
-        .get("type")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_ascii_lowercase();
+    let item_type = item.str_field("type").unwrap_or_default().to_ascii_lowercase();
     if item_type.contains("reasoning") {
         return "reasoning";
     }
@@ -349,12 +303,7 @@ fn codex_runtime_status(method: &str, item: &Value) -> &'static str {
         return "delta";
     }
     if method == "thread/status/changed" {
-        return match item
-            .get("status")
-            .and_then(|status| status.get("type"))
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-        {
+        return match item.str_at("/status/type").unwrap_or_default() {
             "active" => "started",
             "idle" => "completed",
             "systemError" => "failed",
@@ -370,11 +319,7 @@ fn codex_runtime_status(method: &str, item: &Value) -> &'static str {
     ) {
         return "delta";
     }
-    match item
-        .get("status")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-    {
+    match item.str_field("status").unwrap_or_default() {
         "completed" | "complete" | "success" => "completed",
         "failed" | "error" => "failed",
         "cancelled" | "canceled" => "cancelled",
@@ -385,35 +330,20 @@ fn codex_runtime_status(method: &str, item: &Value) -> &'static str {
 
 fn codex_runtime_summary(method: &str, item: &Value, category: &str, status: &str) -> String {
     let subject = codex_runtime_tool_name(item)
-        .or_else(|| {
-            item.get("type")
-                .and_then(Value::as_str)
-                .map(ToString::to_string)
-        })
+        .or_else(|| item.str_field("type").map(ToString::to_string))
         .unwrap_or_else(|| method.to_string());
     format!("{category} {status}: {subject}")
 }
 
 fn codex_runtime_tool_name(item: &Value) -> Option<String> {
-    item.get("name")
-        .or_else(|| item.get("toolName"))
-        .or_else(|| item.get("tool_name"))
-        .or_else(|| item.get("callName"))
-        .or_else(|| item.get("call_name"))
-        .and_then(Value::as_str)
-        .filter(|value| !value.trim().is_empty())
+    ["name", "toolName", "tool_name", "callName", "call_name"]
+        .into_iter()
+        .find_map(|key| item.trimmed_str(key))
+        .or_else(|| item.str_at("/action/type").and_then(non_empty_trimmed))
         .map(ToString::to_string)
         .or_else(|| {
-            item.get("action")
-                .and_then(|action| action.get("type"))
-                .and_then(Value::as_str)
-                .filter(|value| !value.trim().is_empty())
-                .map(ToString::to_string)
-        })
-        .or_else(|| {
-            item.as_object().and_then(|map| {
-                first_string(map, &["server_label", "serverLabel", "tool", "command"])
-            })
+            item.as_object()
+                .and_then(|map| first_string(map, &["server_label", "serverLabel", "tool", "command"]))
         })
 }
 
@@ -543,14 +473,9 @@ fn codex_runtime_trace_value(value: &Value, depth: usize) -> Value {
 
 fn codex_runtime_sensitive_key(key: &str) -> bool {
     let lower = key.to_ascii_lowercase();
-    lower.contains("token")
-        || lower.contains("secret")
-        || lower.contains("password")
-        || lower.contains("authorization")
-        || lower.contains("apikey")
-        || lower.contains("api_key")
-        || lower.contains("dataurl")
-        || lower.contains("data_url")
+    ["token", "secret", "password", "authorization", "apikey", "api_key", "dataurl", "data_url"]
+        .iter()
+        .any(|needle| lower.contains(needle))
 }
 
 fn truncate_chars(value: &str, limit: usize) -> String {
@@ -562,11 +487,7 @@ fn truncate_chars(value: &str, limit: usize) -> String {
 }
 
 fn codex_is_tool_trace_item(item: &Value) -> bool {
-    let item_type = item
-        .get("type")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_ascii_lowercase();
+    let item_type = item.str_field("type").unwrap_or_default().to_ascii_lowercase();
     if matches!(
         item_type.as_str(),
         "commandexecution"
@@ -604,12 +525,9 @@ fn codex_is_tool_trace_item(item: &Value) -> bool {
 }
 
 fn codex_is_assistant_message_trace_item(item: &Value) -> bool {
-    let item_type = item
-        .get("type")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    item_type == "message" && item.get("role").and_then(Value::as_str) == Some("assistant")
+    item.str_field("type")
+        .is_some_and(|t| t.eq_ignore_ascii_case("message"))
+        && item.str_field("role") == Some("assistant")
 }
 
 fn codex_visible_output<'a>(primary_output: &'a str, fallback_output: &'a str) -> &'a str {

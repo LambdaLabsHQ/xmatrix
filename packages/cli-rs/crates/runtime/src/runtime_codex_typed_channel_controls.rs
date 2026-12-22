@@ -33,34 +33,30 @@ fn apply_codex_typed_channel_command(
 ) -> bool {
     let detail = match command {
         CodexTypedChannelCommand::Model { model } => {
-            let requested = clean_run_model(&model);
-            let selected = requested.as_deref().and_then(|requested| {
-                available_models
-                    .iter()
-                    .find(|candidate| {
-                        candidate.id.eq_ignore_ascii_case(requested)
-                            || candidate.model.eq_ignore_ascii_case(requested)
-                    })
-                    .map(|candidate| candidate.model.clone())
-            });
-            if let Some(selected) = selected {
-                if latest_model.as_deref() != Some(selected.as_str()) {
-                    app.clear_model_parameters();
-                }
-                app.current_model = Some(selected.clone());
-                *latest_model = Some(selected.clone());
-                *latest_effort = codex_default_effort_for_model(available_models, Some(&selected));
-                app.current_effort = latest_effort.clone();
-                write_current_run_model(Some(&selected));
-                write_current_run_effort(latest_effort.as_deref());
-                write_current_run_status("model_selected", false, Some(&selected));
-                None
-            } else if requested.is_none() {
+            if clean_run_model(&model).is_none() {
                 Some("A Codex model is required".to_string())
-            } else if available_models.is_empty() {
-                Some("Codex model catalog is unavailable".to_string())
             } else {
-                Some(format!("Model '{}' is not available", model.trim()))
+                match agent_presentation::resolve_switchable_model(
+                    available_models,
+                    "Codex",
+                    &model,
+                ) {
+                    Ok(selected) => {
+                        if latest_model.as_deref() != Some(selected.as_str()) {
+                            app.clear_model_parameters();
+                        }
+                        app.current_model = Some(selected.clone());
+                        *latest_model = Some(selected.clone());
+                        *latest_effort =
+                            codex_default_effort_for_model(available_models, Some(&selected));
+                        app.current_effort = latest_effort.clone();
+                        write_current_run_model(Some(&selected));
+                        write_current_run_effort(latest_effort.as_deref());
+                        write_current_run_status("model_selected", false, Some(&selected));
+                        None
+                    }
+                    Err(err) => Some(err),
+                }
             }
         }
         CodexTypedChannelCommand::Effort { effort } => {

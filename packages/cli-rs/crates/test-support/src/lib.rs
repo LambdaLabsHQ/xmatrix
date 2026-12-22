@@ -389,11 +389,7 @@ pub mod http {
         }
     }
 
-    pub async fn write_async_json(
-        stream: &mut tokio::net::TcpStream,
-        status: &str,
-        payload: &str,
-    ) {
+    pub async fn write_async_json(stream: &mut tokio::net::TcpStream, status: &str, payload: &str) {
         use tokio::io::AsyncWriteExt;
         let response = format!(
             "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",

@@ -1,33 +1,26 @@
-//! Grok Build billing quota: monthly credits and the optional weekly window,
-//! read from the xAI billing endpoint behind the CLI's own OAuth credentials.
+//! Grok Build billing quota: monthly credits and optional weekly window.
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::cache::KeyedProviderUsageCache;
-use super::windows::normalized_quota_percent;
+use super::windows::{normalized_quota_percent, used_limit_window};
 use crate::fields::{first_f64, first_string, nested_val_number};
-use crate::host::{home_dir_path, lowercase_hex, provider_client};
+use crate::host::{home_dir_path, lowercase_hex};
 use crate::usage::{LlmQuotaUsage, LlmUsage};
 
 const GROK_BUILD_BILLING_URL: &str = "https://cli-chat-proxy.grok.com/v1/billing?format=credits";
 
-/// Billing readings keyed by login source and credential fingerprint, so one
-/// account's reading never answers for another target or a rotated token.
 static GROK_BILLING: KeyedProviderUsageCache =
     KeyedProviderUsageCache::new(Duration::from_secs(120), Duration::from_secs(60));
 
-/// Drop cached Grok billing readings so a newly signed-in (or signed-out)
-/// account never inherits the previous one.
 pub(crate) fn invalidate_grok_quota_cache() {
     GROK_BILLING.invalidate();
 }
 
-/// Credentials the in-instance reader uses: the CLI's explicit token, else the
-/// default `~/.grok/auth.json`.
 fn grok_build_oauth_credentials() -> Option<GrokAuthSnapshot> {
     if let Some(token) = crate::host::env_non_empty("GROK_CLI_OAUTH_TOKEN") {
         let content_fingerprint = lowercase_hex(&Sha256::digest(token.as_bytes()));
@@ -40,14 +33,9 @@ fn grok_build_oauth_credentials() -> Option<GrokAuthSnapshot> {
     grok_auth_snapshot_in(&home_dir_path()?.join(".grok"))
 }
 
-/// The first unexpired access token (and its user id) in one `auth.json` body.
 fn grok_credentials_from_auth_json(raw: &str) -> Option<(String, Option<String>)> {
     let value: Value = serde_json::from_str(raw).ok()?;
-    let now_ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()?
-        .as_millis() as i64;
-    // ~/.grok/auth.json is keyed by issuer::client_id entries with a `key` access token.
+    let now_ms = super::now_unix_ms();
     value.as_object()?.values().find_map(|entry| {
         let entry = entry.as_object()?;
         let token = first_string(entry, &["key", "accessToken", "access_token"])?;
@@ -74,32 +62,28 @@ fn chrono_like_parse_rfc3339_millis(value: &str) -> Result<i64, ()> {
     let parsed =
         time::OffsetDateTime::parse(trimmed, &time::format_description::well_known::Rfc3339)
             .map_err(|_| ())?;
-    let millis = parsed.unix_timestamp_nanos() / 1_000_000;
-    i64::try_from(millis).map_err(|_| ())
+    i64::try_from(parsed.unix_timestamp_nanos() / 1_000_000).map_err(|_| ())
 }
 
 fn grok_cli_user_agent() -> String {
-    let grok_home = home_dir_path()
-        .map(|home| home.join(".grok"))
-        .unwrap_or_else(|| PathBuf::from(".grok"));
-    grok_cli_user_agent_in(&grok_home)
+    grok_cli_user_agent_in(
+        &home_dir_path()
+            .map(|h| h.join(".grok"))
+            .unwrap_or_else(|| PathBuf::from(".grok")),
+    )
 }
 
 fn grok_cli_user_agent_in(grok_home: &Path) -> String {
     let version = crate::host::env_non_empty("GROK_CLI_VERSION").or_else(|| {
-        let raw = std::fs::read_to_string(grok_home.join("version.json")).ok()?;
-        let value: Value = serde_json::from_str(&raw).ok()?;
+        let value: Value =
+            serde_json::from_str(&std::fs::read_to_string(grok_home.join("version.json")).ok()?)
+                .ok()?;
         first_string(value.as_object()?, &["version"])
     });
     format!("grok/{}", version.as_deref().unwrap_or("xmatrix"))
 }
 
 /// Grok Build subscription/credit allowance from cli-chat-proxy billing.
-/// Unified SuperGrok accounts expose `{ config: { currentPeriod, creditUsagePercent? } }`
-/// via `?format=credits`. Proto3 JSON omits `creditUsagePercent` at 0%, so a
-/// current period without a percent is zero usage, not a missing quota.
-/// Legacy monthly-credit accounts still send
-/// `{ config: { monthlyLimit: {val}, used: {val}, billingPeriodEnd } }`.
 pub async fn read_grok_build_billing_usage(force: bool) -> Option<LlmUsage> {
     if super::quota_probes_disabled() {
         return None;
@@ -145,7 +129,6 @@ async fn read_grok_usage_with_snapshot(
     usage
 }
 
-/// The billing request the Grok CLI itself sends for one OAuth credential.
 fn grok_billing_request(
     endpoint: &str,
     token: &str,
@@ -156,10 +139,7 @@ fn grok_billing_request(
         .strip_prefix("grok/")
         .unwrap_or("xmatrix")
         .to_string();
-    let mut request = provider_client()
-        .get(endpoint)
-        .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
-        .header(reqwest::header::ACCEPT, "application/json")
+    let mut request = super::bearer_json_get(endpoint, token)
         .header(reqwest::header::USER_AGENT, user_agent)
         .header("X-Grok-CLI-Version", &version)
         .header("X-XAI-Token-Auth", "xai-grok-cli")
@@ -172,9 +152,6 @@ fn grok_billing_request(
     request
 }
 
-/// One snapshot of a Grok home's `auth.json`: the credential it yields and a
-/// one-way fingerprint of the exact bytes. The fingerprint is an in-memory
-/// cache key only; neither the file nor the digest is logged or sent.
 struct GrokAuthSnapshot {
     token: String,
     user_id: Option<String>,
@@ -198,12 +175,6 @@ fn grok_quota_cache_key(grok_home: &Path, content_fingerprint: &str) -> String {
     format!("{}\u{0}{content_fingerprint}", base.to_string_lossy())
 }
 
-/// Grok Build billing read from one explicit Grok config home.
-///
-/// The pre-launch probe resolves that home exactly as a spawn of its target
-/// would and passes it in; the process environment (including
-/// `GROK_CLI_OAUTH_TOKEN`) is never consulted here, and two targets share a
-/// cache slot only when they share the home and the exact credential bytes.
 pub(crate) async fn read_grok_build_billing_usage_for_home(
     grok_home: &Path,
     force: bool,
@@ -214,15 +185,11 @@ pub(crate) async fn read_grok_build_billing_usage_for_home(
     read_grok_usage_from_endpoint(grok_home, force, GROK_BUILD_BILLING_URL).await
 }
 
-// The production entrypoint fixes the provider URL; tests use loopback.
 async fn read_grok_usage_from_endpoint(
     grok_home: &Path,
     force: bool,
     endpoint: &str,
 ) -> Option<LlmUsage> {
-    // Resolve the credential before the cache: a rotated `auth.json` must not
-    // reuse the previous account's reading, and a home without a credential is
-    // a miss that never touches another account's slot.
     let snapshot = grok_auth_snapshot_in(grok_home)?;
     let key = grok_quota_cache_key(grok_home, &snapshot.content_fingerprint);
     read_grok_usage_with_snapshot(
@@ -242,9 +209,6 @@ pub fn grok_billing_usage_from_value(value: &Value) -> Option<LlmUsage> {
 
 pub fn grok_billing_quota_usages(map: &serde_json::Map<String, Value>) -> Vec<LlmQuotaUsage> {
     let config = map.get("config").and_then(Value::as_object).unwrap_or(map);
-
-    let limit = nested_val_number(config, &["monthlyLimit", "monthly_limit", "limit"]);
-    let used = nested_val_number(config, &["used", "includedUsed", "included_used"]);
     let period_end = first_string(
         config,
         &[
@@ -256,30 +220,31 @@ pub fn grok_billing_quota_usages(map: &serde_json::Map<String, Value>) -> Vec<Ll
             "resetsAt",
         ],
     );
-
-    // Weekly fields are optional; present only when xAI returns them.
-    let weekly_limit = nested_val_number(config, &["weeklyLimit", "weekly_limit"]);
-    let weekly_used = nested_val_number(config, &["weeklyUsed", "weekly_used"]);
-
-    let mut quotas = Vec::new();
-    // Unified SuperGrok billing: percent + currentPeriod, monthlyLimit is 0.
-    if let Some(quota) = grok_credits_period_quota(config) {
-        quotas.push(quota);
-    }
-    for (label, limit, used) in [("1mo", limit, used), ("1w", weekly_limit, weekly_used)] {
-        if let (Some(limit), Some(used)) = (limit, used)
-            && limit > 0.0
+    let mut quotas: Vec<LlmQuotaUsage> = grok_credits_period_quota(config).into_iter().collect();
+    for (label, limit_keys, used_keys) in [
+        (
+            "1mo",
+            ["monthlyLimit", "monthly_limit", "limit"].as_slice(),
+            ["used", "includedUsed", "included_used"].as_slice(),
+        ),
+        (
+            "1w",
+            ["weeklyLimit", "weekly_limit"].as_slice(),
+            ["weeklyUsed", "weekly_used"].as_slice(),
+        ),
+    ] {
+        if let (Some(limit), Some(used)) = (
+            nested_val_number(config, limit_keys),
+            nested_val_number(config, used_keys),
+        ) && limit > 0.0
         {
-            quotas.push(LlmQuotaUsage {
-                label: Some(label.to_string()),
-                window: Some("grok".to_string()),
-                used: Some(used),
-                limit: Some(limit),
-                remaining: Some((limit - used).max(0.0)),
-                percent: Some((used / limit) * 100.0),
-                reset_at: period_end.clone(),
-                scope: None,
-            });
+            quotas.push(used_limit_window(
+                label,
+                "grok",
+                used,
+                limit,
+                period_end.clone(),
+            ));
         }
     }
     quotas
@@ -301,14 +266,11 @@ fn grok_credits_period_quota(config: &serde_json::Map<String, Value>) -> Option<
     )
     .or_else(|| grok_product_usage_percent(config))
     .or_else(|| period.is_some().then_some(0.0))?;
-    let period_type =
-        period.and_then(|period| first_string(period, &["type", "periodType", "period_type"]));
+    let period_type = period.and_then(|p| first_string(p, &["type", "periodType", "period_type"]));
     let label =
         grok_period_window_label(period_type.as_deref()).unwrap_or_else(|| "1w".to_string());
     let reset_at = period
-        .and_then(|period| {
-            first_string(period, &["end", "endsAt", "ends_at", "resetAt", "reset_at"])
-        })
+        .and_then(|p| first_string(p, &["end", "endsAt", "ends_at", "resetAt", "reset_at"]))
         .or_else(|| {
             first_string(
                 config,
@@ -323,12 +285,9 @@ fn grok_credits_period_quota(config: &serde_json::Map<String, Value>) -> Option<
     Some(LlmQuotaUsage {
         label: Some(label),
         window: Some("grok".to_string()),
-        used: None,
-        limit: None,
-        remaining: None,
         percent: normalized_quota_percent(Some(percent), None, None),
         reset_at,
-        scope: None,
+        ..LlmQuotaUsage::default()
     })
 }
 
@@ -338,10 +297,7 @@ fn grok_product_usage_percent(config: &serde_json::Map<String, Value>) -> Option
         .or_else(|| config.get("product_usage"))
         .and_then(Value::as_array)?;
     let mut fallback = None;
-    for item in items {
-        let Some(item) = item.as_object() else {
-            continue;
-        };
+    for item in items.iter().filter_map(Value::as_object) {
         let percent = first_f64(item, &["usagePercent", "usage_percent", "percent"]);
         let product = first_string(item, &["product", "name"]).unwrap_or_default();
         if product.eq_ignore_ascii_case("GrokBuild")
@@ -349,9 +305,7 @@ fn grok_product_usage_percent(config: &serde_json::Map<String, Value>) -> Option
         {
             return percent;
         }
-        if fallback.is_none() {
-            fallback = percent;
-        }
+        fallback = fallback.or(percent);
     }
     fallback
 }

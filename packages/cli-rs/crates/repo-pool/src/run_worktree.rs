@@ -639,14 +639,6 @@ impl WorktreeGcPolicy {
             named_min_age: named_orphan_min_age(),
         }
     }
-
-    fn under_pressure() -> Self {
-        Self {
-            apply: true,
-            keep: 0,
-            named_min_age: PRESSURE_NAMED_TTL.min(named_orphan_min_age()),
-        }
-    }
 }
 
 pub async fn gc_run_worktrees(live_cwds: HashSet<PathBuf>) -> RunWorktreeGcOutcome {
@@ -665,10 +657,15 @@ pub async fn reclaim_worktree_storage_if_needed(
     let root = run_worktrees_root();
     let pressure = volume_available_bytes(&root).is_some_and(|b| b < disk_warn_bytes());
     let policy = if pressure {
-        WorktreeGcPolicy::under_pressure()
+        WorktreeGcPolicy {
+            apply: true,
+            keep: 0,
+            named_min_age: PRESSURE_NAMED_TTL.min(named_orphan_min_age()),
+        }
     } else {
         WorktreeGcPolicy::opportunistic()
     };
+    let foreign_idle = policy.named_min_age;
     let outcome = gc_run_worktrees_with_policy(&root, live_cwds, policy).await;
     let keep_idle = if pressure {
         0
@@ -678,11 +675,6 @@ pub async fn reclaim_worktree_storage_if_needed(
     repo_pool::log_pool_reclaim_outcome(
         &repo_pool::reclaim_pool_slots(pool_liveness, keep_idle).await,
     );
-    let foreign_idle = if pressure {
-        PRESSURE_NAMED_TTL.min(named_orphan_min_age())
-    } else {
-        named_orphan_min_age()
-    };
     if let Some(f) =
         crate::machine_worktrees::reclaim_foreign_worktrees_if_enabled(live_cwds, foreign_idle)
             .await

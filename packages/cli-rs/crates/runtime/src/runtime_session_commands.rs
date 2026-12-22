@@ -90,6 +90,15 @@ struct SessionConnectOutcome {
     active_runs: Option<usize>,
 }
 
+impl SessionConnectOutcome {
+    fn status(daemon: &'static str) -> Self {
+        Self {
+            daemon,
+            active_runs: None,
+        }
+    }
+}
+
 async fn restart_local_daemon_if_current(saved: &CliSession) -> error::Result<&'static str> {
     use xmatrix_cli_core::daemon_control::{DaemonControlOutcome, request_daemon_restart};
     // A later sign-in supersedes this request.
@@ -126,38 +135,22 @@ async fn connect_imported_session(
             .await?
             .is_none()
         {
-            return Ok(SessionConnectOutcome {
-                daemon: "machine-name-required",
-                active_runs: None,
-            });
+            return Ok(SessionConnectOutcome::status("machine-name-required"));
         }
     }
     match daemon_auth::reload_saved_session_in_local_daemon().await {
-        Ok(outcome) => Ok(SessionConnectOutcome {
-            daemon: reload_outcome_name(&outcome),
-            active_runs: None,
+        Ok(outcome) => Ok(SessionConnectOutcome::status(reload_outcome_name(&outcome))),
+        Err(CliError::DaemonOwnerChanged) if setup_machine => Ok(SessionConnectOutcome::status(
+            restart_local_daemon_if_current(saved).await?,
+        )),
+        Err(CliError::DaemonOwnerBusy { .. }) if setup_machine && force_replace_owner => Ok(
+            SessionConnectOutcome::status(restart_local_daemon_if_current(saved).await?),
+        ),
+        Err(CliError::DaemonOwnerBusy { active_runs }) => Ok(SessionConnectOutcome {
+            daemon: "owner-busy",
+            active_runs: Some(active_runs),
         }),
-        Err(CliError::DaemonOwnerChanged) if setup_machine => Ok(SessionConnectOutcome {
-            daemon: restart_local_daemon_if_current(saved).await?,
-            active_runs: None,
-        }),
-        Err(CliError::DaemonOwnerBusy { active_runs }) => {
-            if setup_machine && force_replace_owner {
-                Ok(SessionConnectOutcome {
-                    daemon: restart_local_daemon_if_current(saved).await?,
-                    active_runs: None,
-                })
-            } else {
-                Ok(SessionConnectOutcome {
-                    daemon: "owner-busy",
-                    active_runs: Some(active_runs),
-                })
-            }
-        }
-        Err(_) => Ok(SessionConnectOutcome {
-            daemon: "unavailable",
-            active_runs: None,
-        }),
+        Err(_) => Ok(SessionConnectOutcome::status("unavailable")),
     }
 }
 

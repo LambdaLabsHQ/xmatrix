@@ -1,8 +1,3 @@
-//! The same bounded grammar artifact as `@xmatrix/protocol`. This module parses
-//! data only; resolving identities and granting execution remain Hub duties.
-//!
-//! Offsets returned by [`match_interaction_grammar`] are UTF-16 code-unit
-//! positions in the original message, matching TypeScript's string indexing.
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::LazyLock;
 
@@ -10,16 +5,13 @@ use regex::Regex;
 use serde::Deserialize;
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Grammar {
-    #[serde(rename = "schemaVersion")]
-    version: u8,
+    schema_version: u8,
     limits: Limits,
-    #[serde(rename = "mentionBoundary")]
     mention_boundary: MentionBoundary,
     rules: Vec<Rule>,
-    #[serde(rename = "argumentFormats")]
     argument_formats: HashMap<String, String>,
-    #[serde(rename = "launchFields")]
     launch_fields: Vec<String>,
 }
 
@@ -33,8 +25,8 @@ struct MentionBoundary {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Limits {
-    #[serde(rename = "bodyLength")]
     body_length: usize,
     terms: usize,
     depth: usize,
@@ -76,9 +68,7 @@ struct CompiledGrammar {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InteractionGrammarMatch {
-    /// UTF-16 start offset in `body`.
     pub start: usize,
-    /// UTF-16 end offset in `body`.
     pub end: usize,
     pub arguments: BTreeMap<String, String>,
 }
@@ -104,7 +94,7 @@ fn compile_terms(
     formats: &HashMap<String, String>,
     limits: &Limits,
     names: &mut HashSet<String>,
-    ordered_names: &mut Vec<String>,
+    ordered: &mut Vec<String>,
     depth: usize,
 ) -> String {
     assert!(
@@ -116,32 +106,19 @@ fn compile_terms(
         match term {
             Term::Literal { values } => {
                 assert!(
-                    !values.is_empty()
-                        && values.len() <= 16
-                        && values.iter().all(|v| !v.is_empty() && v.len() <= 128),
+                    (1..=16).contains(&values.len())
+                        && values.iter().all(|v| (1..=128).contains(&v.len())),
                     "invalid interaction literal"
                 );
-                out.push_str("(?:");
-                for (idx, value) in values.iter().enumerate() {
-                    if idx > 0 {
-                        out.push('|');
-                    }
-                    out.push_str(&regex::escape(value));
-                }
-                out.push(')');
+                let alts: Vec<_> = values.iter().map(|v| regex::escape(v)).collect();
+                out.push_str(&format!("(?:{})", alts.join("|")));
             }
             Term::Space => out.push_str(&format!("[{JS_WS_CLASS}]+")),
             Term::Optional { terms: inner } => {
-                out.push_str("(?:");
-                out.push_str(&compile_terms(
-                    inner,
-                    formats,
-                    limits,
-                    names,
-                    ordered_names,
-                    depth + 1,
+                out.push_str(&format!(
+                    "(?:{})?",
+                    compile_terms(inner, formats, limits, names, ordered, depth + 1)
                 ));
-                out.push_str(")?");
             }
             Term::Argument { name, format } => {
                 assert!(
@@ -150,11 +127,10 @@ fn compile_terms(
                 );
                 let fmt = formats
                     .get(format)
-                    .unwrap_or_else(|| panic!("unknown argument format {format}"));
-                // Convert JS `[\s\S]` to `(?s:.)` or keep valid Rust regex syntax.
-                let rust_fmt = fmt.replace(r"[\s\S]", r"(?s:.)");
-                ordered_names.push(name.clone());
-                out.push_str(&format!("(?P<{name}>{rust_fmt})"));
+                    .unwrap_or_else(|| panic!("unknown argument format {format}"))
+                    .replace(r"[\s\S]", r"(?s:.)");
+                ordered.push(name.clone());
+                out.push_str(&format!("(?P<{name}>{fmt})"));
             }
         }
     }
@@ -166,47 +142,44 @@ static GRAMMAR: LazyLock<CompiledGrammar> = LazyLock::new(|| {
         "../../../../protocol/src/message-interaction-grammar.json"
     ))
     .expect("checked-in interaction grammar");
-    assert_eq!(grammar.version, 1);
+    assert_eq!(grammar.schema_version, 1);
 
     let mut rules = Vec::with_capacity(grammar.rules.len());
     let mut by_id = HashMap::with_capacity(grammar.rules.len());
     for rule in grammar.rules {
-        let mut names = HashSet::new();
-        let mut ordered_names = Vec::new();
-        let source = compile_terms(
+        let (mut names, mut arg_names) = (HashSet::new(), Vec::new());
+        let src = compile_terms(
             &rule.terms,
             &grammar.argument_formats,
             &grammar.limits,
             &mut names,
-            &mut ordered_names,
+            &mut arg_names,
             0,
         );
-        let regex_source = if rule.mode == "mention" {
-            format!(r"(?iu)(?P<invocation>{source})")
+        let re = if rule.mode == "mention" {
+            format!(r"(?iu)(?P<invocation>{src})")
         } else {
-            format!(r"(?iu)^[{JS_WS_CLASS}]*(?P<invocation>{source})[{JS_WS_CLASS}]*$")
+            format!(r"(?iu)^[{JS_WS_CLASS}]*(?P<invocation>{src})[{JS_WS_CLASS}]*$")
         };
-        let pattern = Regex::new(&regex_source).expect("valid compiled interaction grammar rule");
-        let idx = rules.len();
-        by_id.insert(rule.id.clone(), idx);
+        by_id.insert(rule.id.clone(), rules.len());
         rules.push(CompiledRule {
             rule,
-            arg_names: ordered_names,
-            pattern,
+            arg_names,
+            pattern: Regex::new(&re).expect("valid compiled interaction grammar rule"),
         });
     }
 
-    let boundary = grammar.mention_boundary;
-    let char_class = |punctuation: &str| {
+    let b = grammar.mention_boundary;
+    let char_class = |punct: &str| {
         Regex::new(&format!(
             r"^[{JS_WS_CLASS}{}{}{}&&[^\p{{N}}]]$",
-            boundary.brackets_and_quotes, boundary.scripts, punctuation
+            b.brackets_and_quotes, b.scripts, punct
         ))
         .expect("valid mention boundary character class")
     };
     CompiledGrammar {
-        open_char: char_class(&boundary.open_punctuation),
-        close_char: char_class(&boundary.close_punctuation),
+        open_char: char_class(&b.open_punctuation),
+        close_char: char_class(&b.close_punctuation),
         body_length_limit: grammar.limits.body_length,
         launch_fields: grammar.launch_fields,
         rules,
@@ -214,53 +187,35 @@ static GRAMMAR: LazyLock<CompiledGrammar> = LazyLock::new(|| {
     }
 });
 
-fn utf16_offset(s: &str, byte_idx: usize) -> usize {
-    s[..byte_idx].encode_utf16().count()
-}
-
 static DOMAIN_OR_ID_CONT_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[\p{L}\p{N}_]$").expect("valid domain continuation regex"));
 
-fn open_boundary_ok(prefix: &str) -> bool {
-    let trimmed = prefix.trim_end_matches(['*', '_']);
-    let Some(prev) = trimmed.chars().next_back() else {
-        return true;
-    };
+fn matches_char(re: &Regex, ch: char) -> bool {
     let mut buf = [0u8; 4];
-    GRAMMAR.open_char.is_match(prev.encode_utf8(&mut buf))
+    re.is_match(ch.encode_utf8(&mut buf))
+}
+
+fn open_boundary_ok(prefix: &str) -> bool {
+    prefix
+        .trim_end_matches(['*', '_'])
+        .chars()
+        .next_back()
+        .is_none_or(|prev| matches_char(&GRAMMAR.open_char, prev))
 }
 
 fn close_boundary_ok(tail: &str) -> bool {
-    let trimmed = tail.trim_start_matches(['*', '_']);
-    let mut chars = trimmed.chars();
-    let Some(next) = chars.next() else {
-        return true;
-    };
-    if next == '[' || next == '{' {
-        return false;
+    let mut chars = tail.trim_start_matches(['*', '_']).chars();
+    match chars.next() {
+        None => true,
+        Some('[' | '{') => false,
+        Some('.') => chars
+            .next()
+            .is_none_or(|after| !matches_char(&DOMAIN_OR_ID_CONT_RE, after)),
+        Some(':') => chars.next().is_none_or(is_js_whitespace),
+        Some(next) => matches_char(&GRAMMAR.close_char, next),
     }
-    if next == '.' {
-        return match chars.next() {
-            None => true,
-            Some(after) => {
-                let mut buf = [0u8; 4];
-                !DOMAIN_OR_ID_CONT_RE.is_match(after.encode_utf8(&mut buf))
-            }
-        };
-    }
-    if next == ':' {
-        return match chars.next() {
-            None => true,
-            Some(after) => is_js_whitespace(after),
-        };
-    }
-    let mut buf = [0u8; 4];
-    GRAMMAR.close_char.is_match(next.encode_utf8(&mut buf))
 }
 
-/// Checks whether a candidate `@mention` token bounded by `prefix` (text before
-/// `@`) and `tail` (text immediately after the mention handle) satisfies the
-/// shared `message-interaction-grammar.json` open/close boundary rules.
 pub fn mention_boundaries_ok(prefix: &str, tail: &str) -> bool {
     open_boundary_ok(prefix) && close_boundary_ok(tail)
 }
@@ -271,21 +226,18 @@ fn build_match(
     caps: &regex::Captures<'_>,
 ) -> InteractionGrammarMatch {
     let inv = caps.name("invocation").expect("invocation capture");
-    let mut arguments = BTreeMap::new();
-    for name in &compiled.arg_names {
-        if let Some(m) = caps.name(name) {
-            arguments.insert(name.clone(), m.as_str().to_string());
-        }
-    }
+    let arguments = compiled
+        .arg_names
+        .iter()
+        .filter_map(|name| Some((name.clone(), caps.name(name)?.as_str().to_string())))
+        .collect();
     InteractionGrammarMatch {
-        start: utf16_offset(body, inv.start()),
-        end: utf16_offset(body, inv.end()),
+        start: body[..inv.start()].encode_utf16().count(),
+        end: body[..inv.end()].encode_utf16().count(),
         arguments,
     }
 }
 
-/// Match a checked-in grammar rule against `body`, returning UTF-16 offsets
-/// identical to `@xmatrix/protocol`'s `matchInteractionGrammar`.
 pub fn match_interaction_grammar(rule_id: &str, body: &str) -> Vec<InteractionGrammarMatch> {
     if body.encode_utf16().count() > GRAMMAR.body_length_limit {
         return Vec::new();
@@ -295,7 +247,6 @@ pub fn match_interaction_grammar(rule_id: &str, body: &str) -> Vec<InteractionGr
     };
     let compiled = &GRAMMAR.rules[idx];
     let mut matches = Vec::new();
-
     if compiled.rule.mode == "mention" {
         let mut cursor = 0usize;
         while cursor <= body.len() {
@@ -308,13 +259,7 @@ pub fn match_interaction_grammar(rule_id: &str, body: &str) -> Vec<InteractionGr
                 matches.push(build_match(body, compiled, &caps));
                 cursor = full.end().max(cursor + 1);
             } else {
-                // Advance past the start of the failed invocation so later mentions still match.
-                let next_char_len = body[inv.start()..]
-                    .chars()
-                    .next()
-                    .map(char::len_utf8)
-                    .unwrap_or(1);
-                cursor = inv.start() + next_char_len;
+                cursor = inv.start() + body[inv.start()..].chars().next().map_or(1, char::len_utf8);
             }
             while cursor < body.len() && !body.is_char_boundary(cursor) {
                 cursor += 1;
@@ -323,42 +268,29 @@ pub fn match_interaction_grammar(rule_id: &str, body: &str) -> Vec<InteractionGr
     } else if let Some(caps) = compiled.pattern.captures(body) {
         matches.push(build_match(body, compiled, &caps));
     }
-
     matches
 }
 
-/// Whether `rule_id` is marked retired in the shared grammar artifact.
 pub fn is_retired_interaction_rule(rule_id: &str) -> bool {
     GRAMMAR
         .by_id
         .get(rule_id)
-        .map(|&idx| GRAMMAR.rules[idx].rule.retired)
-        .unwrap_or(false)
+        .is_some_and(|&idx| GRAMMAR.rules[idx].rule.retired)
 }
 
-/// Launch condition fields declared by the shared grammar artifact.
 pub fn launch_fields() -> &'static [String] {
     &GRAMMAR.launch_fields
 }
 
-/// Runtime control tokens come from the shared grammar rather than another
-/// hard-coded `/model`, `/effort`, `/reasoning`, `/goal` list in each adapter.
 pub fn runtime_control_operation(token: &str) -> Option<&'static str> {
     GRAMMAR
         .rules
         .iter()
-        .filter(|compiled| compiled.rule.id.starts_with("runtime."))
-        .find_map(|compiled| {
-            compiled.rule.terms.iter().find_map(|term| match term {
-                Term::Literal { values }
-                    if values.iter().any(|value| {
-                        value.starts_with('/') && value.eq_ignore_ascii_case(token)
-                    }) =>
-                {
-                    Some(compiled.rule.operation.as_str())
-                }
-                _ => None,
-            })
+        .filter(|c| c.rule.id.starts_with("runtime."))
+        .find_map(|c| {
+            c.rule.terms.iter().any(|term| {
+                matches!(term, Term::Literal { values } if values.iter().any(|v| v.starts_with('/') && v.eq_ignore_ascii_case(token)))
+            }).then_some(c.rule.operation.as_str())
         })
 }
 
