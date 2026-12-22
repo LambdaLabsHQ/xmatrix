@@ -1,7 +1,14 @@
+import {
+  formatOpenApiOperationList as mbtFormatOpenApiOperationList,
+  formatOpenApiOutputText,
+  splitOpenApiSchemaSelector,
+  stripOpenApiSecretsJson,
+  validateOpenApiNoSecretsJson,
+} from "#mbt/runtime_policies";
+import { shieldJson, unshieldValue } from "../../mbt-json";
 import { record, text } from "../event-format";
 import { ProviderRequestError } from "../http";
 import { applySelectProjection, type SelectProjection } from "../select-projection";
-import { quoteRetrievedText } from "./common";
 
 /**
  * Shared OpenAPI / discovery catalog runner primitives for App Store Connect
@@ -9,14 +16,8 @@ import { quoteRetrievedText } from "./common";
  * and operation listing stay strictly aligned across providers.
  */
 
-export const OPENAPI_MAX_OUTPUT = 12_000;
 export const OPENAPI_MAX_INPUT = 16_000;
 export const OPENAPI_OPERATIONS_LIMIT = 80;
-
-/** Unified secret-key filter covering OAuth tokens, API keys, cookies, and review credentials. */
-export const OPENAPI_SECRET_KEY = /password|privatekey|authorization|cookie|secret|apikey|accesstoken|refreshtoken/iu;
-const EXTRA_SECRET_KEYS = new Set(["demoAccountName", "demoAccountPassword", "reviewNote"]);
-const FORBIDDEN_PROTO_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 export const isSafeOpenApiObject = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
@@ -35,13 +36,9 @@ export function rejectOpenApiSecrets(
 ): void {
   if (depth > 24) openApiProblem("The request is too deeply nested");
   if (!value || typeof value !== "object") return;
-  for (const [key, child] of Object.entries(value)) {
-    if (FORBIDDEN_PROTO_KEYS.has(key)) openApiProblem("Invalid object field");
-    if (OPENAPI_SECRET_KEY.test(key) || key === "demoAccountName" || key === "demoAccountPassword") {
-      openApiProblem(message);
-    }
-    rejectOpenApiSecrets(child, message, depth + 1);
-  }
+  const { json } = shieldJson(value);
+  const err = validateOpenApiNoSecretsJson(json, message, depth);
+  if (err) openApiProblem(err);
 }
 
 export interface StripOpenApiSecretsOptions {
@@ -56,26 +53,10 @@ export function stripOpenApiSecrets(
   depth = 0,
 ): unknown {
   if (depth > 24) return "[depth limit]";
-  if (Array.isArray(value)) return value.map((item) => stripOpenApiSecrets(item, options, depth + 1));
-  if (!isSafeOpenApiObject(value)) return value;
-  const row = record(value);
-  const review = options.stripReviewDetails === true && /^(?:appStore|betaApp)ReviewDetails$/u.test(text(row.type));
-  return Object.fromEntries(
-    Object.entries(row)
-      .filter(([key]) => !OPENAPI_SECRET_KEY.test(key) && !EXTRA_SECRET_KEYS.has(key))
-      .map(([key, child]) => [
-        key,
-        review && key === "attributes"
-          ? stripOpenApiSecrets(
-            Object.fromEntries(
-              Object.entries(record(child)).filter(([name]) => name !== "notes" && !name.startsWith("contact")),
-            ),
-            options,
-            depth + 1,
-          )
-          : stripOpenApiSecrets(child, options, depth + 1),
-      ]),
-  );
+  if (value === undefined) return undefined;
+  const { json, shielded } = shieldJson(value);
+  const outJson = stripOpenApiSecretsJson(json, options.stripReviewDetails === true, depth);
+  return unshieldValue(JSON.parse(outJson) as unknown, shielded);
 }
 
 export function cleanOpenApiValue(
@@ -92,12 +73,11 @@ export function formatOpenApiOutput(
   select?: SelectProjection,
   options?: StripOpenApiSecretsOptions & { readonly emptyFallback?: string },
 ): string {
-  const json = JSON.stringify(cleanOpenApiValue(value, select, options), null, 2) ?? options?.emptyFallback ?? "null";
-  return quoteRetrievedText(
-    json.length <= OPENAPI_MAX_OUTPUT
-      ? json
-      : `${json.slice(0, OPENAPI_MAX_OUTPUT)}\n[output truncated; narrow with select or a smaller page]`,
-  );
+  const cleaned = cleanOpenApiValue(value, select, options);
+  const hasValue = cleaned !== undefined;
+  const { json, shielded } = hasValue ? shieldJson(cleaned) : { json: "", shielded: false };
+  const raw = formatOpenApiOutputText(hasValue, json, options?.emptyFallback ?? "null");
+  return unshieldValue(raw, shielded);
 }
 
 export function walkOpenApiSchemaSelector(
@@ -106,7 +86,7 @@ export function walkOpenApiSchemaSelector(
   resolveRef: (ref: string) => unknown,
 ): unknown {
   let schema: unknown = root;
-  for (const part of selector?.split(".").filter(Boolean) ?? []) {
+  for (const part of splitOpenApiSchemaSelector(selector)) {
     const ref = text(record(schema).$ref);
     if (ref) schema = resolveRef(ref);
     if (!isSafeOpenApiObject(schema) || !hasOwn(schema, part)) {
@@ -123,7 +103,5 @@ export function formatOpenApiOperationList(
   narrowHint: string,
   limit = OPENAPI_OPERATIONS_LIMIT,
 ): string {
-  const body = lines.slice(0, limit).join("\n")
-    + (lines.length > limit ? `\n[showing ${limit}; ${narrowHint}]` : "");
-  return `${header}\n${quoteRetrievedText(body)}`;
+  return mbtFormatOpenApiOperationList(header, lines, narrowHint, limit);
 }

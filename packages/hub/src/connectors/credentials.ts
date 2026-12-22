@@ -1,3 +1,8 @@
+import {
+  buildConnectorIngressUrl,
+  connectorAppPolicyDbConfig,
+  encodeConnectorSecretBase64Url,
+} from "#mbt/runtime_policies";
 import { trimEnd } from "@xmatrix/protocol";
 import { PostgresAppleCommerceRepository, PostgresMailSnapshotLeaseRepository, PostgresStripeAccountRepository } from "@xmatrix/db";
 import { PostgresGmailRoutingRepository } from "@xmatrix/db";
@@ -12,15 +17,24 @@ import type { Env } from "../types";
  * binding, so their credentials do too.
  */
 function appPolicyDatabase(env: Env, receipt = false): AuthorityDatabase {
-  const connectionString = env.RELAY_POSTGRES?.connectionString;
-  const shardId = env.RELAY_POSTGRES_SHARD_ID?.trim();
-  if (!connectionString || !shardId) {
-    throw new Error("Connectors require the PostgreSQL App policy authority");
+  const cfg = connectorAppPolicyDbConfig(
+    env.RELAY_POSTGRES?.connectionString,
+    env.RELAY_POSTGRES_SHARD_ID,
+    receipt,
+  );
+  if (!cfg.ok) {
+    throw new Error(cfg.error);
   }
-  return createAuthorityDatabase({ ...postgresDatabaseObservers(env),
-    connectionString, shardId, applicationName: "xmatrix-hub-connectors",
-    ...(receipt ? { connectTimeoutMs: 200, statementTimeoutMs: 200, transactionTimeoutMs: 600, lockTimeoutMs: 50 } :
-      { statementTimeoutMs: 5_000, transactionTimeoutMs: 10_000, lockTimeoutMs: 2_000 }) });
+  return createAuthorityDatabase({
+    ...postgresDatabaseObservers(env),
+    connectionString: cfg.connectionString,
+    shardId: cfg.shardId,
+    applicationName: cfg.applicationName,
+    ...(cfg.hasConnectTimeoutMs ? { connectTimeoutMs: cfg.connectTimeoutMs } : {}),
+    statementTimeoutMs: cfg.statementTimeoutMs,
+    transactionTimeoutMs: cfg.transactionTimeoutMs,
+    lockTimeoutMs: cfg.lockTimeoutMs,
+  });
 }
 
 export function connectorCredentialRepository(env: Env): PostgresAppCredentialRepository {
@@ -57,15 +71,14 @@ export function connectorPermissionRepository(env: Env): PostgresAppPermissionRe
 /** 128 bits, URL-safe: the secret half of a connection's ingress URL. */
 export function mintConnectorSecret(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(24));
-  return btoa(String.fromCharCode(...bytes)).replace(/\+/gu, "-").replace(/\//gu, "_").replace(/=+$/u, "");
+  return encodeConnectorSecretBase64Url(bytes);
 }
 
 /** The credential field every event-receiving connection keeps for its URL. */
 export const INGRESS_KEY_FIELD = "ingressKey";
 
 export function connectorIngressUrl(origin: string, providerId: string, spaceId: string, ingressKey: string): string {
-  return `${trimEnd(origin, "/")}/api/connectors/${encodeURIComponent(providerId)}/events/` +
-    `${encodeURIComponent(spaceId)}/${encodeURIComponent(ingressKey)}`;
+  return buildConnectorIngressUrl(trimEnd(origin, "/"), providerId, spaceId, ingressKey);
 }
 
 export function connectorTelegramRoomRepository(env: Env): PostgresTelegramRoomRepository {
