@@ -1,4 +1,4 @@
-import { hash } from "node:crypto";
+import { createHash, hash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -175,7 +175,7 @@ function canStartRegexLiteral(prefix) {
   return /(?:^|[^\w$])(?:return|case|throw|typeof|void|delete|in|of|yield|await|else|do)\s*$/u.test(trimmed);
 }
 
-function stripJsBoth(source) {
+function stripJsBoth(source, { keepModuleSpecifiers = true } = {}) {
   const commentChunks = [];
   const maskedChunks = [];
   let i = 0;
@@ -196,7 +196,7 @@ function stripJsBoth(source) {
       if (ch === 96) {
         maskedChunks.push(`\`${maskPreservingNewlines(raw.slice(1, -1))}\``);
       } else {
-        const keep = isModuleSpecifierContext(recentPrefix());
+        const keep = keepModuleSpecifiers && isModuleSpecifierContext(recentPrefix());
         maskedChunks.push(keep ? raw : `${raw[0]}${maskPreservingNewlines(raw.slice(1, -1))}${raw[raw.length - 1]}`);
       }
       i = end;
@@ -941,23 +941,40 @@ function createTestHasher(rawRootDir) {
     return digest;
   }
 
-  function hashPackageManifest(absPath) {
-    const cached = manifestHashCache.get(absPath);
+  function hashPackageManifest(absPath, { excludeExactImports = false } = {}) {
+    const cacheKey = excludeExactImports ? `${absPath}|no-exact-imports` : absPath;
+    const cached = manifestHashCache.get(cacheKey);
     if (cached !== undefined) return cached;
     try {
       const parsed = JSON.parse(readFileSync(absPath, "utf8"));
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
         const normalized = { ...parsed };
         delete normalized.version;
+        if (
+          excludeExactImports
+          && normalized.imports
+          && typeof normalized.imports === "object"
+          && !Array.isArray(normalized.imports)
+        ) {
+          const wildcardImports = {};
+          for (const [key, value] of Object.entries(normalized.imports)) {
+            if (key.includes("*")) wildcardImports[key] = value;
+          }
+          if (Object.keys(wildcardImports).length > 0) {
+            normalized.imports = wildcardImports;
+          } else {
+            delete normalized.imports;
+          }
+        }
         const digest = hash("sha256", JSON.stringify(normalized));
-        manifestHashCache.set(absPath, digest);
+        manifestHashCache.set(cacheKey, digest);
         return digest;
       }
     } catch {
       // Fall through to raw file hash.
     }
     const raw = hashFile(absPath);
-    manifestHashCache.set(absPath, raw);
+    manifestHashCache.set(cacheKey, raw);
     return raw;
   }
 
@@ -1043,7 +1060,8 @@ function createTestHasher(rawRootDir) {
     if (specifier.startsWith("#")) {
       const ownerDir = owningPackageDir(fromFile);
       const ownerMeta = ownerDir ? workspaceByDir.get(ownerDir) : null;
-      let target = ownerMeta?.importsMap.get(specifier) ?? null;
+      const exactTarget = ownerMeta?.importsMap.get(specifier) ?? null;
+      let target = exactTarget;
       if (!target && ownerMeta?.importsPatterns?.length) {
         for (const pat of ownerMeta.importsPatterns) {
           if (
@@ -1057,7 +1075,12 @@ function createTestHasher(rawRootDir) {
           }
         }
       }
-      return target ? { kind: "file", target, pkgName: ownerMeta.name } : { kind: "unresolved", target: null, pkgName: null };
+      const subpathImport = exactTarget && ownerMeta
+        ? `${ownerMeta.name}:${specifier}=>${relPosix(exactTarget)}`
+        : null;
+      return target
+        ? { kind: "file", target, pkgName: ownerMeta.name, subpathImport }
+        : { kind: "unresolved", target: null, pkgName: null, subpathImport: null };
     }
     if (specifier.startsWith("@xmatrix/")) {
       const exact = workspaceExportMap.get(specifier);
@@ -1220,21 +1243,92 @@ function createTestHasher(rawRootDir) {
     return info;
   }
 
-  const PURE_GEN_DISALLOWED_RE = /\b(?:import|require|eval|Function|Proxy|Reflect|globalThis|window|process|delete|with)\b|\bObject\s*\.\s*(?:defineProperty|defineProperties|assign|setPrototypeOf)\b|\bexport\s+(?:default|\*)/u;
-  const MOONBIT_RECORD_CONST_RE = /^_M0FP[A-Za-z0-9_$]+N6recordS\d+$/u;
+  const PURE_GEN_HARD_DISALLOWED_RE = /(?<![A-Za-z0-9_$.])(?:import|require|eval|Function|Proxy|Reflect|process|delete|with)(?![A-Za-z0-9_$])|(?<![A-Za-z0-9_$.])Object\s*\.\s*(?:defineProperty|defineProperties|assign|setPrototypeOf)(?![A-Za-z0-9_$])|(?<![A-Za-z0-9_$.])export\s+(?:default|\*)/u;
+  const PURE_GEN_REINTERPRET_FN_RE = /^\$(?:i64|f64|i32|f32)_reinterpret_(?:f64|i64|f32|i32)$/u;
+  const PURE_GEN_TEXT_DECODER_IIFE_RE = /^\(\s*\([^()]*\)\s*=>\s*function\s*\([^()]*\)\s*\{[\s\S]*\}\s*\)\s*\(([\s\S]*)\)$/u;
+  const PURE_GEN_TEXT_DECODER_ARG_RE = /^new\s+TextDecoder\s*\(\s*(?:"\s*"|\s*)(?:,\s*\{\s*ignoreBOM\s*:\s*(?:true|false)\s*\}\s*)?\)$/u;
+  const PURE_GEN_UINT8_ARRAY_RE = /^new\s+Uint8Array\s*\(\s*(?:\[\s*(?:-?\d+(?:\s*,\s*-?\d+)*)?\s*\])?\s*\)$/u;
 
   function isPureGeneratedConstInit(rhsStripped) {
-    if (!rhsStripped || !rhsStripped.trim()) return false;
-    if (/(?:(?<![=!<>])=(?![=>])|\+\+|--|\bfunction\b|=>|\bawait\b|\byield\b)/u.test(rhsStripped)) {
+    const trimmed = rhsStripped?.trim() ?? "";
+    if (!trimmed) return false;
+    if (/(?:(?<![=!<>])=(?![=>])|\+\+|--|\bfunction\b|=>|\bawait\b|\byield\b)/u.test(trimmed)) {
       return false;
     }
     // Strip `new <Ident>(` constructor calls; no other call expressions are allowed
     // at module evaluation time so initialization stays strictly side-effect-free.
-    const withoutNew = rhsStripped.replace(/\bnew\s+[A-Za-z_$][A-Za-z0-9_$]*\s*\(/gu, "(");
-    if (/\b[A-Za-z_$][A-Za-z0-9_$]*\s*\(/u.test(withoutNew)) {
+    const withoutNew = trimmed.replace(/\bnew\s+[A-Za-z_$][A-Za-z0-9_$]*\s*\(/gu, "(");
+    if (/(?<![A-Za-z0-9_$])[A-Za-z_$][A-Za-z0-9_$]*\s*\(/u.test(withoutNew)) {
       return false;
     }
     return true;
+  }
+
+  function isPureGeneratedCallInit(rhsStripped) {
+    const trimmed = rhsStripped?.trim() ?? "";
+    if (!trimmed) return false;
+    if (/(?:(?<![=!<>])=(?![=>])|\+\+|--|\bfunction\b|=>|\bawait\b|\byield\b)/u.test(trimmed)) {
+      return false;
+    }
+    // Reject member method calls (e.g. `foo.bar()`) in eager top-level initializers;
+    // only direct calls to verified local functions and `new <LocalCtor>(...)` are permitted.
+    if (/\.[A-Za-z_$][A-Za-z0-9_$]*\s*\(/u.test(trimmed)) {
+      return false;
+    }
+    return true;
+  }
+
+  function isPureGeneratedFunctionVarInit(rhsStripped) {
+    const trimmed = rhsStripped?.trim() ?? "";
+    if (!trimmed) return false;
+    if (/^\([^()]*\)\s*=>/u.test(trimmed)) return true;
+    if (/^function\s*\([^()]*\)\s*\{[\s\S]*\}$/u.test(trimmed)) return true;
+    const iifeMatch = PURE_GEN_TEXT_DECODER_IIFE_RE.exec(trimmed);
+    if (iifeMatch) {
+      // Split outer arguments at top-level commas (outside `{}` / `()`).
+      const argsStr = iifeMatch[1];
+      const args = [];
+      let depth = 0;
+      let start = 0;
+      for (let i = 0; i < argsStr.length; i += 1) {
+        const ch = argsStr[i];
+        if (ch === "(" || ch === "{" || ch === "[") depth += 1;
+        else if (ch === ")" || ch === "}" || ch === "]") depth -= 1;
+        else if (ch === "," && depth === 0) {
+          const piece = argsStr.slice(start, i).trim();
+          if (piece) args.push(piece);
+          start = i + 1;
+        }
+      }
+      const tail = argsStr.slice(start).trim();
+      if (tail) args.push(tail);
+      if (args.length > 0 && args.every((arg) => PURE_GEN_TEXT_DECODER_ARG_RE.test(arg))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function scanTopLevelStatementEnd(stripped, start) {
+    const len = stripped.length;
+    let scan = start;
+    let pDepth = 0;
+    let bDepth = 0;
+    let kDepth = 0;
+    while (scan < len) {
+      const ch = stripped[scan];
+      if (ch === "(") pDepth += 1;
+      else if (ch === ")") pDepth -= 1;
+      else if (ch === "{") bDepth += 1;
+      else if (ch === "}") bDepth -= 1;
+      else if (ch === "[") kDepth += 1;
+      else if (ch === "]") kDepth -= 1;
+      else if (ch === "," && pDepth === 0 && bDepth === 0 && kDepth === 0) return -1;
+      else if (ch === ";" && pDepth === 0 && bDepth === 0 && kDepth === 0) return scan;
+      if (pDepth < 0 || bDepth < 0 || kDepth < 0) return -1;
+      scan += 1;
+    }
+    return -1;
   }
 
   function analyzePureGeneratedModule(absFile) {
@@ -1250,14 +1344,15 @@ function createTestHasher(rawRootDir) {
       pureGeneratedCache.set(absFile, null);
       return null;
     }
-    const { commentStripped, stripped } = stripJsBoth(rawSource);
-    if (!/\bexport\s*\{/u.test(stripped) || PURE_GEN_DISALLOWED_RE.test(stripped)) {
+    const { commentStripped, stripped } = stripJsBoth(rawSource, { keepModuleSpecifiers: false });
+    if (!/\bexport\s*\{/u.test(stripped) || PURE_GEN_HARD_DISALLOWED_RE.test(stripped)) {
       pureGeneratedCache.set(absFile, null);
       return null;
     }
 
     const decls = new Map();
     const exportsMap = new Map();
+    const initBlockLocalNames = new Set();
     const len = stripped.length;
     let pos = 0;
 
@@ -1285,12 +1380,22 @@ function createTestHasher(rawRootDir) {
         end,
         text: commentStripped.slice(start, end),
         stripped: stripped.slice(start, end),
+        protoTag: undefined,
+        eagerInit: false,
+        isInitBlock: false,
+        tokens: null,
         ...extra,
       });
     };
 
     const fnRe = /function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(/uy;
     const clsRe = /class\s+([A-Za-z_$][A-Za-z0-9_$]*)(?:\s+extends\s+Error)?\s*\{/uy;
+    const protoTagRe = /([A-Za-z_$][A-Za-z0-9_$]*)\.prototype\.\$tag\s*=\s*(-?\d+)\s*;/uy;
+    const mapInitHeadRe = /const\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*\[\s*\]\s*;/uy;
+    const constBindRe = /const\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=/uy;
+    const letZeroRe = /let\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*0\s*;/uy;
+    const whileTrueRe = /while\s*\(\s*true\s*\)\s*\{/uy;
+    const varAssignLocalRe = /var\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*;/uy;
     const varRe = /(var|const)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=/uy;
     const expRe = /export\s*\{/uy;
 
@@ -1331,40 +1436,126 @@ function createTestHasher(rawRootDir) {
         continue;
       }
 
+      protoTagRe.lastIndex = pos;
+      const protoTagMatch = protoTagRe.exec(stripped);
+      if (protoTagMatch) {
+        const ctorName = protoTagMatch[1];
+        const tagValue = protoTagMatch[2];
+        const ctorDecl = decls.get(ctorName);
+        if (!ctorDecl || ctorDecl.kind !== "function" || ctorDecl.protoTag !== undefined) {
+          return failClosed();
+        }
+        ctorDecl.protoTag = tagValue;
+        pos += protoTagMatch[0].length;
+        continue;
+      }
+
+      // Recognize MoonBit's top-level static Map eager-init block:
+      //   const _bind = [];
+      //   const m = _M0MPB3Map3Map...(...);
+      //   [const _bind$N = ...;]*
+      //   let _tmp = 0;
+      //   while (true) { ... }
+      //   var _M0FP... = m;
+      mapInitHeadRe.lastIndex = pos;
+      const mapHeadMatch = mapInitHeadRe.exec(stripped);
+      if (mapHeadMatch) {
+        const blockStart = pos;
+        let cur = pos + mapHeadMatch[0].length;
+        const blockLocals = new Set([mapHeadMatch[1]]);
+        const skipLocalWs = () => {
+          while (cur < len && /\s/u.test(stripped[cur])) cur += 1;
+        };
+        let mapVarName = null;
+        let parsedMapBlock = false;
+        while (cur < len) {
+          skipLocalWs();
+          constBindRe.lastIndex = cur;
+          const cb = constBindRe.exec(stripped);
+          if (cb) {
+            const bindName = cb[1];
+            const semiIdx = scanTopLevelStatementEnd(stripped, cur + cb[0].length);
+            if (semiIdx === -1) break;
+            const rhs = stripped.slice(cur + cb[0].length, semiIdx).trim();
+            if (/(?:(?<![=!<>])=(?![=>])|\+\+|--|\bfunction\b|=>|\bawait\b|\byield\b)/u.test(rhs)) {
+              break;
+            }
+            if (!mapVarName) mapVarName = bindName;
+            blockLocals.add(bindName);
+            cur = semiIdx + 1;
+            continue;
+          }
+          letZeroRe.lastIndex = cur;
+          const lz = letZeroRe.exec(stripped);
+          if (lz && mapVarName) {
+            const idxVar = lz[1];
+            blockLocals.add(idxVar);
+            cur += lz[0].length;
+            skipLocalWs();
+            whileTrueRe.lastIndex = cur;
+            const wt = whileTrueRe.exec(stripped);
+            if (!wt) break;
+            const openBrace = cur + wt[0].length - 1;
+            const closeBrace = findMatchingDelim(stripped, openBrace, "{", "}");
+            if (closeBrace === -1) break;
+            cur = closeBrace + 1;
+            skipLocalWs();
+            varAssignLocalRe.lastIndex = cur;
+            const va = varAssignLocalRe.exec(stripped);
+            if (!va || va[2] !== mapVarName) break;
+            const targetName = va[1];
+            if (decls.has(targetName)) break;
+            const blockEnd = cur + va[0].length;
+            // Ensure temporary names do not collide with declared globals.
+            let collides = false;
+            for (const localName of blockLocals) {
+              if (decls.has(localName) || initBlockLocalNames.has(localName)) {
+                collides = true;
+                break;
+              }
+            }
+            if (collides) break;
+            for (const localName of blockLocals) initBlockLocalNames.add(localName);
+            recordDecl("var", targetName, blockStart, blockEnd, {
+              rhsText: commentStripped.slice(blockStart, blockEnd),
+              rhsStripped: stripped.slice(blockStart, blockEnd),
+              eagerInit: true,
+              isInitBlock: true,
+              blockLocals,
+            });
+            pos = blockEnd;
+            parsedMapBlock = true;
+          }
+          break;
+        }
+        if (parsedMapBlock) continue;
+        return failClosed();
+      }
+
       varRe.lastIndex = pos;
       const varMatch = varRe.exec(stripped);
       if (varMatch) {
         const name = varMatch[2];
         if (decls.has(name)) return failClosed();
         const rhsStart = pos + varMatch[0].length;
-        let scan = rhsStart;
-        let pDepth = 0;
-        let bDepth = 0;
-        let kDepth = 0;
-        let semiIdx = -1;
-        while (scan < len) {
-          const ch = stripped[scan];
-          if (ch === "(") pDepth += 1;
-          else if (ch === ")") pDepth -= 1;
-          else if (ch === "{") bDepth += 1;
-          else if (ch === "}") bDepth -= 1;
-          else if (ch === "[") kDepth += 1;
-          else if (ch === "]") kDepth -= 1;
-          else if (ch === "," && pDepth === 0 && bDepth === 0 && kDepth === 0) return failClosed();
-          else if (ch === ";" && pDepth === 0 && bDepth === 0 && kDepth === 0) {
-            semiIdx = scan;
-            break;
-          }
-          if (pDepth < 0 || bDepth < 0 || kDepth < 0) return failClosed();
-          scan += 1;
-        }
+        const semiIdx = scanTopLevelStatementEnd(stripped, rhsStart);
         if (semiIdx === -1) return failClosed();
-        const rhsStripped = stripped.slice(rhsStart, semiIdx);
-        if (!isPureGeneratedConstInit(rhsStripped)) return failClosed();
-        recordDecl("var", name, pos, semiIdx + 1, {
-          rhsText: commentStripped.slice(rhsStart, semiIdx).trim(),
-          rhsStripped: rhsStripped.trim(),
-        });
+        const rhsText = commentStripped.slice(rhsStart, semiIdx).trim();
+        const rhsStripped = stripped.slice(rhsStart, semiIdx).trim();
+        if (
+          name === "$reinterpret_view"
+          && /^new\s+DataView\s*\(\s*new\s+ArrayBuffer\s*\(\s*8\s*\)\s*\)$/u.test(rhsStripped)
+        ) {
+          recordDecl("scratch-view", name, pos, semiIdx + 1, { rhsText, rhsStripped });
+        } else if (isPureGeneratedFunctionVarInit(rhsStripped)) {
+          recordDecl("function-var", name, pos, semiIdx + 1, { rhsText, rhsStripped });
+        } else if (isPureGeneratedConstInit(rhsStripped)) {
+          recordDecl("var", name, pos, semiIdx + 1, { rhsText, rhsStripped, eagerInit: false });
+        } else if (isPureGeneratedCallInit(rhsStripped)) {
+          recordDecl("var", name, pos, semiIdx + 1, { rhsText, rhsStripped, eagerInit: true });
+        } else {
+          return failClosed();
+        }
         pos = semiIdx + 1;
         continue;
       }
@@ -1398,29 +1589,119 @@ function createTestHasher(rawRootDir) {
       if (!decls.has(local)) return failClosed();
     }
 
-    // Verify all `new Ctor(...)` in top-level const initializers reference local
-    // pure declarations, and verify every top-level var/const is strictly immutable.
-    const varNames = [];
+    // Verify `globalThis` only appears as `globalThis.crypto` inside `_M0FPB12random__seed`,
+    // and `window` only appears when locally shadowed inside a function declaration.
+    const globalThisRe = /(?<![A-Za-z0-9_$.])globalThis(?![A-Za-z0-9_$])/gu;
+    const windowRe = /(?<![A-Za-z0-9_$.])window(?![A-Za-z0-9_$])/gu;
+    const localWindowDeclRe = /(?<![A-Za-z0-9_$.])(?:const|let|var)\s+window(?![A-Za-z0-9_$])/u;
+    const fnParamWindowRe = /^function\s+[A-Za-z_$][A-Za-z0-9_$]*\s*\([^)]*(?<![A-Za-z0-9_$])window(?![A-Za-z0-9_$])/u;
     for (const d of decls.values()) {
-      if (d.kind !== "var") continue;
-      varNames.push(d);
-      const newRe = /\bnew\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(/gu;
-      let nm;
-      while ((nm = newRe.exec(d.rhsStripped)) !== null) {
-        const ctor = decls.get(nm[1]);
-        if (!ctor || (ctor.kind !== "function" && ctor.kind !== "class")) return failClosed();
+      globalThisRe.lastIndex = 0;
+      let gm;
+      while ((gm = globalThisRe.exec(d.stripped)) !== null) {
+        if (d.name !== "_M0FPB12random__seed" || d.kind !== "function-var") return failClosed();
+        const after = d.stripped.slice(gm.index + 10, gm.index + 24);
+        if (!/^\.crypto(?![A-Za-z0-9_$])\s*(?!=[^=])/u.test(after)) return failClosed();
+      }
+      windowRe.lastIndex = 0;
+      if (windowRe.test(d.stripped)) {
+        if (
+          (d.kind !== "function" && d.kind !== "function-var")
+          || (!localWindowDeclRe.test(d.stripped) && !fnParamWindowRe.test(d.stripped))
+        ) {
+          return failClosed();
+        }
       }
     }
 
-    if (varNames.length > 0) {
-      const varNameSet = new Set(varNames.map((d) => d.name));
+    // Verify all `new Ctor(...)` and eager call targets in top-level var initializers,
+    // and collect immutable top-level bindings for mutation checking.
+    const varDecls = [];
+    const refCellVarNames = new Set();
+    const refCellWriters = new Map();
+    const uint8VarNames = new Set();
+    const hasScratchView = decls.has("$reinterpret_view");
+    for (const d of decls.values()) {
+      if (d.kind === "function-var") {
+        varDecls.push(d);
+        continue;
+      }
+      if (d.kind !== "var") continue;
+      varDecls.push(d);
+      if (!d.isInitBlock) {
+        if (/^(?:new\s+_M0TP(?:B|C13ref)3Ref[A-Za-z0-9_$]*\s*\(|\{\s*val\s*:)/u.test(d.rhsStripped)) {
+          refCellVarNames.add(d.name);
+        }
+        if (PURE_GEN_UINT8_ARRAY_RE.test(d.rhsStripped)) {
+          uint8VarNames.add(d.name);
+        } else {
+          const newRe = /\bnew\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(/gu;
+          let nm;
+          while ((nm = newRe.exec(d.rhsStripped)) !== null) {
+            const ctor = decls.get(nm[1]);
+            if (!ctor || (ctor.kind !== "function" && ctor.kind !== "class")) return failClosed();
+          }
+        }
+        if (d.eagerInit) {
+          const callRe = /(?<![A-Za-z0-9_$.])([A-Za-z_$][A-Za-z0-9_$]*)\s*\(/gu;
+          let cm;
+          while ((cm = callRe.exec(d.rhsStripped)) !== null) {
+            const calleeName = cm[1];
+            const before = d.rhsStripped.slice(Math.max(0, cm.index - 8), cm.index);
+            if (/\bnew\s+$/u.test(before)) continue;
+            const callee = decls.get(calleeName);
+            if (!callee || (callee.kind !== "function" && callee.kind !== "function-var")) {
+              return failClosed();
+            }
+          }
+        }
+      } else {
+        // Verify init block only calls declared local functions/constructors (never unknown globals).
+        const callRe = /(?<![A-Za-z0-9_$.])([A-Za-z_$][A-Za-z0-9_$]*)\s*\(/gu;
+        let cm;
+        while ((cm = callRe.exec(d.rhsStripped)) !== null) {
+          const calleeName = cm[1];
+          if (calleeName === "if" || calleeName === "while" || calleeName === "for") continue;
+          const callee = decls.get(calleeName);
+          if (!callee || (callee.kind !== "function" && callee.kind !== "function-var" && callee.kind !== "class")) {
+            return failClosed();
+          }
+        }
+      }
+    }
+
+    if (varDecls.length > 0 || hasScratchView || initBlockLocalNames.size > 0) {
+      const immutableNameSet = new Set(varDecls.map((d) => d.name));
+      const idRe = /(?<![A-Za-z0-9_$])[A-Za-z_$][A-Za-z0-9_$]*(?![A-Za-z0-9_$])/gu;
       for (const d of decls.values()) {
-        if (d.kind !== "function" && d.kind !== "class") continue;
-        const idRe = /\b[A-Za-z_$][A-Za-z0-9_$]*\b/gu;
+        if (d.kind !== "function" && d.kind !== "function-var" && d.kind !== "class" && !d.isInitBlock) {
+          continue;
+        }
+        idRe.lastIndex = 0;
         let im;
         while ((im = idRe.exec(d.stripped)) !== null) {
           const name = im[0];
-          if (!varNameSet.has(name)) continue;
+          const prevChar = im.index > 0 ? d.stripped[im.index - 1] : "";
+          if (prevChar === ".") continue;
+          if (hasScratchView && name === "$reinterpret_view") {
+            if (d.kind !== "function" || !PURE_GEN_REINTERPRET_FN_RE.test(d.name)) {
+              return failClosed();
+            }
+            continue;
+          }
+          if (initBlockLocalNames.has(name) && (!d.isInitBlock || !d.blockLocals.has(name))) {
+            const localBindRe = new RegExp(`(?<![A-Za-z0-9_$.])(?:const|let|var)\\s+${name.replace(/\$/gu, "\\$")}(?![A-Za-z0-9_$])`, "u");
+            const paramBindRe = new RegExp(`^function\\s+[A-Za-z_$][A-Za-z0-9_$]*\\s*\\([^)]*(?<![A-Za-z0-9_$])${name.replace(/\$/gu, "\\$")}(?![A-Za-z0-9_$])`, "u");
+            if ((d.kind !== "function" && d.kind !== "function-var") || (!localBindRe.test(d.stripped) && !paramBindRe.test(d.stripped))) {
+              return failClosed();
+            }
+          }
+          if (!immutableNameSet.has(name)) continue;
+          // Allow the declaration's own `var <name> = ...` / `var <target> = m;` header.
+          if ((d.kind === "function-var" || d.isInitBlock) && name === d.name) {
+            const declBefore = d.stripped.slice(Math.max(0, im.index - 8), im.index);
+            if (/(?:var|const)\s+$/u.test(declBefore)) continue;
+          }
           const before = d.stripped.slice(Math.max(0, im.index - 4), im.index);
           if (/(?:\+\+|--)\s*$/u.test(before)) return failClosed();
           const after = d.stripped.slice(im.index + name.length, im.index + name.length + 48);
@@ -1428,93 +1709,137 @@ function createTestHasher(rawRootDir) {
             return failClosed();
           }
           if (/^\s*(?:\.[A-Za-z_$][A-Za-z0-9_$]*|\[[^\]]+\])+\s*(?:\+\+|--|(?:[+\-*/%&|^]|<<|>>|>>>|\?\?|&&|\|\|)?=(?![=>]))/u.test(after)) {
+            // MoonBit mutable Ref cells (`{ val: ... }` / `new _M0TPB3Ref...`) are sound to slice
+            // as long as every reader/writer transitively includes all writers of that Ref cell.
+            if (refCellVarNames.has(name) && /^\s*\.\s*val\s*=(?![=>])/u.test(after)) {
+              let writers = refCellWriters.get(name);
+              if (!writers) {
+                writers = new Set();
+                refCellWriters.set(name, writers);
+              }
+              writers.add(d.name);
+              continue;
+            }
+            return failClosed();
+          }
+          if (uint8VarNames.has(name) && /^\s*\.\s*(?:set|fill|copyWithin|reverse|sort)\s*\(/u.test(after)) {
             return failClosed();
           }
         }
       }
     }
 
-    const recordVars = new Map();
-    for (const d of varNames) {
-      if (MOONBIT_RECORD_CONST_RE.test(d.name)) {
-        recordVars.set(d.name, d);
-      }
-    }
+    const alphaRenameable = (d) => d.kind === "function" || d.kind === "function-var" || d.kind === "var";
 
-    const symbolHashCache = new Map();
-
-    function canonicalizeRecordRefs(rawText, strippedText, onDep, recStack = new Set()) {
-      if (recordVars.size === 0) return rawText;
-      const idRe = /\b_M0FP[A-Za-z0-9_$]+N6recordS\d+\b/gu;
-      let out = "";
+    function getDeclTokens(d) {
+      if (d.tokens !== null) return d.tokens;
+      const chunks = [];
+      const idRe = /(?<![A-Za-z0-9_$])[A-Za-z_$][A-Za-z0-9_$]*(?![A-Za-z0-9_$])/gu;
       let last = 0;
       let m;
-      while ((m = idRe.exec(strippedText)) !== null) {
-        const recName = m[0];
-        const recDecl = recordVars.get(recName);
-        if (!recDecl || recStack.has(recName)) continue;
-        out += rawText.slice(last, m.index);
-        const nextStack = new Set(recStack);
-        nextStack.add(recName);
-        const inlined = canonicalizeRecordRefs(recDecl.rhsText, recDecl.rhsStripped, onDep, nextStack);
-        const depRe = /\b[A-Za-z_$][A-Za-z0-9_$]*\b/gu;
-        let dm;
-        while ((dm = depRe.exec(recDecl.rhsStripped)) !== null) {
-          if (!recordVars.has(dm[0]) && decls.has(dm[0])) onDep(dm[0]);
-        }
-        out += `/*rec*/(${inlined})`;
-        last = m.index + recName.length;
+      while ((m = idRe.exec(d.stripped)) !== null) {
+        const name = m[0];
+        if (!decls.has(name)) continue;
+        if (m.index > 0 && d.stripped[m.index - 1] === ".") continue;
+        if (d.isInitBlock && d.blockLocals.has(name)) continue;
+        if (m.index > last) chunks.push(d.text.slice(last, m.index));
+        chunks.push({ ref: name });
+        last = m.index + name.length;
       }
-      if (last === 0) return rawText;
-      return out + rawText.slice(last);
+      if (last < d.text.length) chunks.push(d.text.slice(last));
+      d.tokens = chunks;
+      return chunks;
     }
+
+    function canonicalizeSubgraph(rootNames) {
+      const idMap = new Map();
+      const queue = [];
+      const visited = new Set();
+      let nextId = 0;
+
+      const register = (name) => {
+        if (!visited.has(name)) {
+          visited.add(name);
+          const d = decls.get(name);
+          if (d && alphaRenameable(d)) {
+            idMap.set(name, `$D${nextId}`);
+            nextId += 1;
+          }
+          queue.push(name);
+        }
+        return idMap.get(name) ?? name;
+      };
+
+      for (const root of rootNames) register(root);
+
+      const hasher = createHash("sha256");
+      for (let qi = 0; qi < queue.length; qi += 1) {
+        if (qi > 0) hasher.update("\n---\n");
+        const sym = queue[qi];
+        const d = decls.get(sym);
+        if (!d) return null;
+        const canonSym = idMap.get(sym) ?? sym;
+        hasher.update(canonSym);
+        hasher.update(":");
+        const tokens = getDeclTokens(d);
+        for (const tok of tokens) {
+          if (typeof tok === "string") hasher.update(tok);
+          else hasher.update(register(tok.ref));
+        }
+        const writers = refCellWriters.get(sym);
+        if (writers) {
+          for (const writerName of writers) register(writerName);
+        }
+        if (d.protoTag !== undefined) {
+          hasher.update(`\n#tag:${d.protoTag}`);
+        }
+      }
+      return hasher.digest("hex");
+    }
+
+    let moduleInitDigest = null;
+    const getModuleInitDigest = () => {
+      if (moduleInitDigest !== null) return moduleInitDigest;
+      const eagerRoots = [];
+      for (const d of decls.values()) {
+        if (d.eagerInit) eagerRoots.push(d.name);
+      }
+      moduleInitDigest = eagerRoots.length > 0 ? (canonicalizeSubgraph(eagerRoots) ?? "invalid") : "none";
+      return moduleInitDigest;
+    };
+
+    const symbolHashCache = new Map();
 
     function hashExport(exportedName) {
       if (symbolHashCache.has(exportedName)) return symbolHashCache.get(exportedName);
       const rootInternal = exportsMap.get(exportedName);
       if (!rootInternal) return null;
-      const visitedDecls = new Set();
-      const queue = [rootInternal];
-      const parts = [];
-      const enqueueDep = (dep) => {
-        if (!visitedDecls.has(dep)) queue.push(dep);
-      };
-
-      while (queue.length > 0) {
-        const sym = queue.pop();
-        if (visitedDecls.has(sym)) continue;
-        visitedDecls.add(sym);
-        const d = decls.get(sym);
-        if (!d) return null;
-        if (recordVars.has(sym)) {
-          const canonRhs = canonicalizeRecordRefs(d.rhsText, d.rhsStripped, enqueueDep, new Set([sym]));
-          const depRe = /\b[A-Za-z_$][A-Za-z0-9_$]*\b/gu;
-          let dm;
-          while ((dm = depRe.exec(d.rhsStripped)) !== null) {
-            if (!recordVars.has(dm[0]) && decls.has(dm[0])) enqueueDep(dm[0]);
-          }
-          parts.push(`root-rec:${canonRhs}`);
-          continue;
-        }
-        const canonText = canonicalizeRecordRefs(d.text, d.stripped, enqueueDep);
-        const idRe = /\b[A-Za-z_$][A-Za-z0-9_$]*\b/gu;
-        let im;
-        while ((im = idRe.exec(d.stripped)) !== null) {
-          const id = im[0];
-          if (recordVars.has(id)) continue;
-          if (decls.has(id)) enqueueDep(id);
-        }
-        parts.push(`${sym}:${canonText}`);
-      }
-
-      parts.sort();
-      const rootKey = recordVars.has(rootInternal) ? `export:${exportedName}` : `export:${exportedName}->${rootInternal}`;
-      const digest = hash("sha256", `${rootKey}\n${parts.join("\n---\n")}`);
+      const bodyDigest = canonicalizeSubgraph([rootInternal]);
+      if (!bodyDigest) return null;
+      const initDigest = getModuleInitDigest();
+      const digest = hash("sha256", `export:${exportedName}\ninit:${initDigest}\nbody:${bodyDigest}`);
       symbolHashCache.set(exportedName, digest);
       return digest;
     }
 
-    const info = { exportsMap, hashExport };
+    let exportedTypeNames = null;
+    const hasExportedType = (typeName) => {
+      if (exportedTypeNames === null) {
+        exportedTypeNames = new Set();
+        const dtsPath = absFile.replace(/\.m?js$/u, ".d.ts");
+        try {
+          const dtsSource = readFileSync(dtsPath, "utf8");
+          for (const tm of dtsSource.matchAll(/\bexport\s+(?:type|interface)\s+([A-Za-z_$][A-Za-z0-9_$]*)\b/gu)) {
+            exportedTypeNames.add(tm[1]);
+          }
+        } catch {
+          // No sibling .d.ts; leave empty so unknown properties fail closed.
+        }
+      }
+      return exportedTypeNames.has(typeName);
+    };
+
+    const info = { exportsMap, hashExport, hasExportedType };
     pureGeneratedCache.set(absFile, info);
     return info;
   }
@@ -1529,6 +1854,7 @@ function createTestHasher(rawRootDir) {
       const empty = {
         relativeImports: [],
         symbolImports: [],
+        subpathImports: [],
         workspaceImports: [],
         workspaceManifests: [],
         repoAssetFiles: [],
@@ -1549,6 +1875,7 @@ function createTestHasher(rawRootDir) {
     const { commentStripped, stripped } = stripJsBoth(source);
     const relativeImports = new Set();
     const symbolImportsMap = new Map();
+    const subpathImports = new Set();
     const workspaceImports = new Set();
     const workspaceManifests = new Set();
     const repoAssetFiles = new Set();
@@ -1603,6 +1930,7 @@ function createTestHasher(rawRootDir) {
       }
       if (resolved.kind !== "file") return;
       if (resolved.pkgName) workspaceManifests.add(resolved.pkgName);
+      if (resolved.subpathImport) subpathImports.add(resolved.subpathImport);
       const barrel = analyzeBarrel(resolved.target);
       if (barrel && !barrel.hasUnresolvedExport && namedSymbols !== null) {
         const resolvedTargets = [];
@@ -1653,11 +1981,61 @@ function createTestHasher(rawRootDir) {
       addTarget(resolved, namedSymbols);
     };
 
+    const isTypeScript = /\.(?:[cm]?tsx?)$/u.test(absFile);
+    let codeOnlyStripped = null;
+    const extractStaticNamespaceSymbols = (starClause, matchStart, matchEnd, resolved) => {
+      const aliasMatch = /^\*\s+as\s+([A-Za-z_$][A-Za-z0-9_$]*)$/u.exec(starClause.trim());
+      if (!aliasMatch || resolved.kind !== "file") return null;
+      const pureGen = analyzePureGeneratedModule(resolved.target);
+      if (!pureGen) return null;
+      if (codeOnlyStripped === null) {
+        // Mask preserved module-specifier string literals (e.g. `"#mbt/..."`, `"@xmatrix/core-mbt"`)
+        // so namespace aliases like `mbt` do not falsely match inside import path strings.
+        codeOnlyStripped = stripped.replace(/(["'])(?:\\.|(?!\1)[^\\\n])*\1/gu, (m) => " ".repeat(m.length));
+      }
+      const alias = aliasMatch[1];
+      const escapedAlias = alias.replace(/\$/gu, "\\$");
+      const aliasRe = new RegExp(`(?<![A-Za-z0-9_$.])${escapedAlias}(?![A-Za-z0-9_$])`, "gu");
+      const memberSymbols = new Set();
+      let am;
+      while ((am = aliasRe.exec(codeOnlyStripped)) !== null) {
+        if (am.index >= matchStart && am.index < matchEnd) continue;
+        // Skip object literal property keys (`{ mbt: value }`), not ternary (`cond ? mbt : x`).
+        const after = codeOnlyStripped.slice(am.index + alias.length);
+        const before = codeOnlyStripped.slice(Math.max(0, am.index - 24), am.index);
+        if (/^\s*:(?!:)/u.test(after) && /[{,]\s*$/u.test(before)) continue;
+        // Fail closed on shadowing declarations (`const mbt = ...`).
+        if (/(?:^|[^.\w$])(?:const|let|var|function|class)\s+$/u.test(before)) return null;
+        const propMatch = /^\s*\.\s*([A-Za-z_$][A-Za-z0-9_$]*)/u.exec(after);
+        if (!propMatch) return null;
+        const prop = propMatch[1];
+        if (!pureGen.exportsMap.has(prop)) {
+          const afterProp = after.slice(propMatch[0].length);
+          if (
+            isTypeScript
+            && pureGen.hasExportedType?.(prop)
+            && !/^\s*[(.[]/u.test(afterProp)
+          ) {
+            continue;
+          }
+          return null;
+        }
+        memberSymbols.add(prop);
+      }
+      return memberSymbols.size > 0 ? [...memberSymbols] : null;
+    };
+
     ESM_IMPORT_RE.lastIndex = 0;
     let match;
     while ((match = ESM_IMPORT_RE.exec(stripped)) !== null) {
       const [, typeOnly, starClause, namedOnly, defaultOrMixed, spec] = match;
       if (typeOnly) continue;
+      if (starClause && !namedOnly && !defaultOrMixed) {
+        const resolved = resolveSpecifier(absFile, spec);
+        const nsSymbols = extractStaticNamespaceSymbols(starClause, match.index, match.index + match[0].length, resolved);
+        addTarget(resolved, nsSymbols);
+        continue;
+      }
       addNamedClauseTarget(spec, namedOnly && !starClause && !defaultOrMixed ? namedOnly : null);
     }
 
@@ -1668,7 +2046,6 @@ function createTestHasher(rawRootDir) {
       addNamedClauseTarget(spec, namedClause && !starClause ? namedClause : null);
     }
 
-    const isTypeScript = /\.(?:[cm]?tsx?)$/u.test(absFile);
     CALL_IMPORT_RE.lastIndex = 0;
     while ((match = CALL_IMPORT_RE.exec(stripped)) !== null) {
       const callKind = match[1];
@@ -2695,6 +3072,7 @@ function createTestHasher(rawRootDir) {
         target,
         symbols: [...syms].sort(),
       })),
+      subpathImports: [...subpathImports].sort(),
       workspaceImports: [...workspaceImports].sort(),
       workspaceManifests: [...workspaceManifests].sort(),
       repoAssetFiles: [...repoAssetFiles].sort(),
@@ -2731,6 +3109,7 @@ function createTestHasher(rawRootDir) {
     const queue = [absEntry];
     const workspacePkgs = new Set();
     const workspaceManifests = new Set();
+    const subpathImports = new Set();
     const fallbackDirs = new Set();
     const repoAssetFiles = new Set();
     const repoAssetDirs = new Set();
@@ -2777,6 +3156,7 @@ function createTestHasher(rawRootDir) {
       }
       for (const pkg of analysis.workspaceImports) workspacePkgs.add(pkg);
       for (const pkg of analysis.workspaceManifests) workspaceManifests.add(pkg);
+      for (const subImp of analysis.subpathImports ?? []) subpathImports.add(subImp);
       if (!(entryIsPureTmpdir && isIgnoredOpaque)) {
         for (const assetFile of analysis.repoAssetFiles) repoAssetFiles.add(assetFile);
         for (const assetDir of analysis.repoAssetDirs) repoAssetDirs.add(assetDir);
@@ -2907,9 +3287,17 @@ function createTestHasher(rawRootDir) {
       parts.push(`fallback-support:${toPosix(path.relative(rootDir, dir))}/test/support=${hashDirectory(path.join(dir, "test/support"))}`);
     }
 
+    const excludeExactImports = fallbackDirs.size === 0 && !needsRepoMeta && !needsFullHub;
     for (const pkg of [...workspaceManifests].sort()) {
       const meta = workspaceMap.get(pkg);
-      if (meta) parts.push(`pkg-manifest:${pkg}=${hashPackageManifest(meta.manifestPath)}`);
+      if (meta) {
+        parts.push(`pkg-manifest:${pkg}=${hashPackageManifest(meta.manifestPath, { excludeExactImports })}`);
+      }
+    }
+    if (excludeExactImports) {
+      for (const subImp of [...subpathImports].sort()) {
+        parts.push(`pkg-import:${subImp}`);
+      }
     }
 
     for (const pkg of [...workspacePkgs].sort()) {

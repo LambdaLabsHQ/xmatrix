@@ -239,13 +239,21 @@ permissions, per-scope `cancel-in-progress: true` concurrency, and automatic
 pruning via `actions-cache-prune.yml`. `scripts/test-content-cache.mjs` traces
 exact file-level dependencies through workspace package entrypoints, package-local
 `@/` source aliases, `#imports`
-(such as `@xmatrix/core-mbt`'s `#mbt`), destructured `await import(...)`, and
-verified pure re-export barrels (`packages/protocol/src/index.ts`,
-`packages/db/src/index.ts`), ignores compile-time TypeScript `import().Type`
-queries and workspace `package.json` `"version"` stamps, and scopes
-`pnpm-lock.yaml` hashing per workspace importer closure — failing closed on
-namespace/default/dynamic imports, opaque filesystem/eval reads (`skipOpaqueIo`),
-non-barrel modules, global or unresolvable
+(such as `@xmatrix/core-mbt`'s `#mbt` and co-located `#mbt/*` consolidated
+MoonBit bundles, tracking exact non-wildcard `#imports` mappings per test so
+unrelated new subpath aliases do not invalidate untouched suites), destructured
+`await import(...)`, verified pure re-export barrels
+(`packages/protocol/src/index.ts`, `packages/db/src/index.ts`), and verified
+pure generated MoonBit ESM bundles (`core.js`, `db_bundle.js`, `hub_bundle.js`,
+`protocol_bundle.js`, `web_bundle.js`) by alpha-canonicalized per-export
+subgraph closure (including `.prototype.$tag`, pure FFI helpers, eager
+module-init digest, MoonBit `Ref` writer closures, and static dot-access
+namespace imports with sibling `.d.ts` type-only erasure), ignores compile-time
+TypeScript `import().Type` queries and workspace `package.json` `"version"`
+stamps, and scopes `pnpm-lock.yaml` hashing per workspace importer closure —
+failing closed on dynamic namespace/default/dynamic imports, unauthorized
+globals or mutations, opaque filesystem/eval reads (`skipOpaqueIo`), non-barrel
+modules, global or unresolvable
 lockfile changes, or PostgreSQL migration changes so unrelated edits do not
 trigger full-suite cache misses. All suites default to `skipOpaqueIo`. Non-`fs`
 `readFile` identifiers are ignored, static `__dirname`/`import.meta.url`/

@@ -877,10 +877,12 @@ test("pure generated ESM modules slice named imports by symbol closure and fail 
     "packages/core-mbt/src/alpha.ts": "import { alpha_fn } from '#mbt';\nexport const runAlpha = (x: number) => alpha_fn(x);\n",
     "packages/core-mbt/src/beta.ts": "import { beta_fn } from '#mbt';\nexport const runBeta = () => beta_fn();\n",
     "packages/core-mbt/src/ns.ts": "import * as mbt from '#mbt';\nexport const runNs = () => mbt.beta_fn();\n",
+    "packages/core-mbt/src/dyn-ns.ts": "import * as mbt from '#mbt';\nexport const runDynNs = () => Object.keys(mbt);\n",
     "packages/core-mbt/src/index.ts": [
       "export * from './alpha.js';",
       "export * from './beta.js';",
       "export * from './ns.js';",
+      "export * from './dyn-ns.js';",
       "",
     ].join("\n"),
     "packages/protocol/package.json": JSON.stringify({
@@ -890,46 +892,55 @@ test("pure generated ESM modules slice named imports by symbol closure and fail 
     "packages/protocol/test/alpha.test.mjs": "import { runAlpha } from '@xmatrix/core-mbt';\nconsole.log(runAlpha(1));\n",
     "packages/protocol/test/beta.test.mjs": "import { runBeta } from '@xmatrix/core-mbt';\nconsole.log(runBeta());\n",
     "packages/protocol/test/ns.test.mjs": "import { runNs } from '@xmatrix/core-mbt';\nconsole.log(runNs());\n",
+    "packages/protocol/test/dyn-ns.test.mjs": "import { runDynNs } from '@xmatrix/core-mbt';\nconsole.log(runDynNs());\n",
   });
 
   const files = [
     "packages/protocol/test/alpha.test.mjs",
     "packages/protocol/test/beta.test.mjs",
     "packages/protocol/test/ns.test.mjs",
+    "packages/protocol/test/dyn-ns.test.mjs",
   ];
   const coreJsPath = path.join(root, "packages/core-mbt/generated/core.js");
 
   partitionCachedTests({ rootDir: root, scope: "protocol-unit", files, env }).recordPassed();
 
   // 1. Changing alpha_fn AND renumbering beta_fn's compiler record suffix S10 -> S11
-  // invalidates alpha and namespace-import ns, while keeping beta cached.
+  // invalidates alpha and dynamic namespace-import dyn-ns, while keeping beta and
+  // static dot-access namespace-import ns cached.
   await writeFile(coreJsPath, makeCoreJs({
     alphaBody: "return _M0FP27xmatrix4core10helper__fn(x) + 2;",
     betaRecNum: 11,
   }));
   const afterAlpha = partitionCachedTests({ rootDir: root, scope: "protocol-unit", files, env });
-  assert.deepEqual(afterAlpha.cachedFiles, ["packages/protocol/test/beta.test.mjs"]);
+  assert.deepEqual(afterAlpha.cachedFiles, [
+    "packages/protocol/test/beta.test.mjs",
+    "packages/protocol/test/ns.test.mjs",
+  ]);
   assert.deepEqual(afterAlpha.uncachedFiles, [
     "packages/protocol/test/alpha.test.mjs",
-    "packages/protocol/test/ns.test.mjs",
+    "packages/protocol/test/dyn-ns.test.mjs",
   ]);
   afterAlpha.recordPassed();
 
-  // 2. Changing transitive helper used by alpha_fn invalidates alpha and ns, not beta.
+  // 2. Changing transitive helper used by alpha_fn invalidates alpha and dyn-ns, not beta or ns.
   await writeFile(coreJsPath, makeCoreJs({
     alphaBody: "return _M0FP27xmatrix4core10helper__fn(x) + 2;",
     betaRecNum: 11,
     helperBody: "return v * 3;",
   }));
   const afterHelper = partitionCachedTests({ rootDir: root, scope: "protocol-unit", files, env });
-  assert.deepEqual(afterHelper.cachedFiles, ["packages/protocol/test/beta.test.mjs"]);
+  assert.deepEqual(afterHelper.cachedFiles, [
+    "packages/protocol/test/beta.test.mjs",
+    "packages/protocol/test/ns.test.mjs",
+  ]);
   assert.deepEqual(afterHelper.uncachedFiles, [
     "packages/protocol/test/alpha.test.mjs",
-    "packages/protocol/test/ns.test.mjs",
+    "packages/protocol/test/dyn-ns.test.mjs",
   ]);
   afterHelper.recordPassed();
 
-  // 3. Changing beta_fn's record constant value invalidates beta and ns, not alpha.
+  // 3. Changing beta_fn's record constant value invalidates beta, ns, and dyn-ns, not alpha.
   await writeFile(coreJsPath, makeCoreJs({
     alphaBody: "return _M0FP27xmatrix4core10helper__fn(x) + 2;",
     betaRecNum: 11,
@@ -941,6 +952,7 @@ test("pure generated ESM modules slice named imports by symbol closure and fail 
   assert.deepEqual(afterBetaVal.uncachedFiles, [
     "packages/protocol/test/beta.test.mjs",
     "packages/protocol/test/ns.test.mjs",
+    "packages/protocol/test/dyn-ns.test.mjs",
   ]);
   afterBetaVal.recordPassed();
 
@@ -1214,4 +1226,173 @@ test("postgres-migration.fixture.mjs and dingtalk-crossdb.fixture.mjs cache soun
   );
   const r5 = partitionCachedTests({ rootDir: root, scope: "pg-fx", files, forcePostgres: true, env });
   assert.deepEqual(r5.uncacheableFiles, files);
+});
+
+test("consolidated MoonBit bundles slice per export across prototype.$tag, $reinterpret_view, $bytes_literal, random_seed, static Map, Ref writers, and compiler renumbering", async (t) => {
+  const makeBundle = ({
+    tag = 1,
+    alphaConstrNum = 100,
+    alphaText = "alpha-v1",
+    genericName = "_M0MPC15array10FixedArray11from__arrayGsE",
+    bytesLitNum = 0,
+    writerBody = "_M0FP37xmatrix4test15preset__registry.val = next;",
+    extraGlobalThis = false,
+    badScratchUse = false,
+    mutateBytes = false,
+    mapEntriesVal = '"k1"',
+  } = {}) => [
+    "// Generated MoonBit consolidated bundle fixture",
+    "var $reinterpret_view = new DataView(new ArrayBuffer(8));",
+    "function $i64_reinterpret_f64(a) { $reinterpret_view.setBigUint64(0, BigInt.asUintN(64, a), false); return $reinterpret_view.getFloat64(0, false); }",
+    `var $bytes_literal$${bytesLitNum} = new Uint8Array([1, 2, 3]);`,
+    "function _M0DTPC14json4Json4Null() {}",
+    `_M0DTPC14json4Json4Null.prototype.$tag = ${tag};`,
+    "function _M0TPC13ref3Ref(v) { this.val = v; }",
+    "function _M0MPB3Map3Map() { return {}; }",
+    "function _M0MPB3Map3set(m, k, v) { m[k] = v; }",
+    "var _M0FPB12random__seed = () => { const cryptoObj = globalThis.crypto; return cryptoObj ? 1 : 0; };",
+    "var _M0FPB19int__to__string__js = (x, radix) => x.toString(radix);",
+    "var _M0FPB18double__max__value = $i64_reinterpret_f64(9218868437227405311n);",
+    "var _M0FPB4seed = _M0FPB12random__seed();",
+    `var _M0FP37xmatrix4test5alphaN6constrS${alphaConstrNum} = ${JSON.stringify(alphaText)};`,
+    `function ${genericName}(arr) { return arr; }`,
+    `function _M0FP37xmatrix4test7entries() { return [{ _0: ${mapEntriesVal}, _1: "v1" }]; }`,
+    "const _bind = [];",
+    "const m = _M0MPB3Map3Map();",
+    "const _bind$2 = _M0FP37xmatrix4test7entries();",
+    "let _tmp = 0;",
+    "while (true) { const i = _tmp; if (i < _bind$2.length) { _M0MPB3Map3set(m, _bind$2[i]._0, _bind$2[i]._1); _tmp = i + 1 | 0; continue; } else { break; } }",
+    "var _M0FP37xmatrix4test10static__map = m;",
+    "var _M0FP37xmatrix4test15preset__registry = new _M0TPC13ref3Ref([]);",
+    `function _M0FP37xmatrix4test12write__preset(next) { ${writerBody} return 1; }`,
+    "function _M0FP37xmatrix4test11read__preset() { return _M0FP37xmatrix4test15preset__registry.val; }",
+    `function _M0FP37xmatrix4test5alpha(x) { let eval$$ = x; const window = 1; ${extraGlobalThis ? "void globalThis.foo; " : ""}${badScratchUse ? "void $reinterpret_view; " : ""}${mutateBytes ? `$bytes_literal$${bytesLitNum}.fill(0); ` : ""}return ${genericName}([_M0FP37xmatrix4test5alphaN6constrS${alphaConstrNum}, eval$$, window, $bytes_literal$${bytesLitNum}]); }`,
+    "function _M0FP37xmatrix4test4beta() { return new _M0DTPC14json4Json4Null(); }",
+    "export { _M0FP37xmatrix4test5alpha as alphaFn, _M0FP37xmatrix4test4beta as betaFn, _M0FP37xmatrix4test11read__preset as readPreset, _M0FP37xmatrix4test12write__preset as writePreset };",
+    "",
+  ].join("\n");
+
+  const { root, env } = await setupFixture(t, {
+    "packages/hub/package.json": JSON.stringify({
+      name: "@xmatrix/hub",
+      imports: {
+        "#mbt/mod_a": { types: "./src/generated/hub_bundle.d.ts", default: "./src/generated/hub_bundle.js" },
+        "#mbt/mod_b": { types: "./src/generated/hub_bundle.d.ts", default: "./src/generated/hub_bundle.js" },
+      },
+    }),
+    "packages/hub/src/generated/hub_bundle.d.ts": [
+      "export interface RoutePlan { status: number; }",
+      "export function alphaFn(x: number): unknown;",
+      "export function betaFn(): RoutePlan;",
+      "export function readPreset(): unknown;",
+      "export function writePreset(next: unknown): number;",
+    ].join("\n"),
+    "packages/hub/src/generated/hub_bundle.js": makeBundle(),
+    "packages/hub/src/a.ts": "import * as mbt from '#mbt/mod_a';\nexport const runA = (x: number): mbt.RoutePlan => mbt.alphaFn(x) as mbt.RoutePlan;\n",
+    "packages/hub/src/b.ts": "import { betaFn } from '#mbt/mod_b';\nexport const runB = () => betaFn();\n",
+    "packages/hub/src/p.ts": "import { readPreset } from '#mbt/mod_b';\nexport const runP = () => readPreset();\n",
+    "packages/hub/test/a.test.mjs": "import { runA } from '../src/a.ts';\nconsole.log(runA(1));\n",
+    "packages/hub/test/b.test.mjs": "import { runB } from '../src/b.ts';\nconsole.log(runB());\n",
+    "packages/hub/test/p.test.mjs": "import { runP } from '../src/p.ts';\nconsole.log(runP());\n",
+  });
+
+  const files = [
+    "packages/hub/test/a.test.mjs",
+    "packages/hub/test/b.test.mjs",
+    "packages/hub/test/p.test.mjs",
+  ];
+  const bundlePath = path.join(root, "packages/hub/src/generated/hub_bundle.js");
+  const pkgPath = path.join(root, "packages/hub/package.json");
+
+  partitionCachedTests({ rootDir: root, scope: "mbt-bundle", files, env }).recordPassed();
+
+  // 1. Compiler renumbering (N6constrS100->S999, $bytes_literal$0->$1, monomorphized generic rename)
+  // AND adding a new unused `#mbt/mod_c` exact import in package.json keep ALL tests cached.
+  await writeFile(bundlePath, makeBundle({
+    alphaConstrNum: 999,
+    genericName: "_M0MPC15array10FixedArray11from__arrayGRP9OtherTypeE",
+    bytesLitNum: 1,
+  }));
+  await writeFile(pkgPath, JSON.stringify({
+    name: "@xmatrix/hub",
+    imports: {
+      "#mbt/mod_a": { types: "./src/generated/hub_bundle.d.ts", default: "./src/generated/hub_bundle.js" },
+      "#mbt/mod_b": { types: "./src/generated/hub_bundle.d.ts", default: "./src/generated/hub_bundle.js" },
+      "#mbt/mod_c": { types: "./src/generated/hub_bundle.d.ts", default: "./src/generated/hub_bundle.js" },
+    },
+  }));
+  const afterRenumber = partitionCachedTests({ rootDir: root, scope: "mbt-bundle", files, env });
+  assert.deepEqual(afterRenumber.cachedFiles, files);
+  assert.deepEqual(afterRenumber.uncachedFiles, []);
+
+  // 2. Changing alpha's constant value invalidates ONLY a.test.mjs (even though a.ts uses `import * as mbt` + `mbt.RoutePlan` type!).
+  await writeFile(bundlePath, makeBundle({
+    alphaConstrNum: 999,
+    alphaText: "alpha-v2",
+    genericName: "_M0MPC15array10FixedArray11from__arrayGRP9OtherTypeE",
+    bytesLitNum: 1,
+  }));
+  const afterAlphaText = partitionCachedTests({ rootDir: root, scope: "mbt-bundle", files, env });
+  assert.deepEqual(afterAlphaText.cachedFiles, ["packages/hub/test/b.test.mjs", "packages/hub/test/p.test.mjs"]);
+  assert.deepEqual(afterAlphaText.uncachedFiles, ["packages/hub/test/a.test.mjs"]);
+  afterAlphaText.recordPassed();
+
+  // 3. Changing prototype.$tag on Json.Null invalidates ONLY b.test.mjs.
+  await writeFile(bundlePath, makeBundle({
+    tag: 2,
+    alphaConstrNum: 999,
+    alphaText: "alpha-v2",
+    genericName: "_M0MPC15array10FixedArray11from__arrayGRP9OtherTypeE",
+    bytesLitNum: 1,
+  }));
+  const afterTag = partitionCachedTests({ rootDir: root, scope: "mbt-bundle", files, env });
+  assert.deepEqual(afterTag.cachedFiles, ["packages/hub/test/a.test.mjs", "packages/hub/test/p.test.mjs"]);
+  assert.deepEqual(afterTag.uncachedFiles, ["packages/hub/test/b.test.mjs"]);
+  afterTag.recordPassed();
+
+  // 4. Changing the writer of a MoonBit Ref cell invalidates readers (p.test.mjs) without invalidating unrelated exports (a, b).
+  await writeFile(bundlePath, makeBundle({
+    tag: 2,
+    alphaConstrNum: 999,
+    alphaText: "alpha-v2",
+    genericName: "_M0MPC15array10FixedArray11from__arrayGRP9OtherTypeE",
+    bytesLitNum: 1,
+    writerBody: "_M0FP37xmatrix4test15preset__registry.val = [next];",
+  }));
+  const afterRefWrite = partitionCachedTests({ rootDir: root, scope: "mbt-bundle", files, env });
+  assert.deepEqual(afterRefWrite.cachedFiles, ["packages/hub/test/a.test.mjs", "packages/hub/test/b.test.mjs"]);
+  assert.deepEqual(afterRefWrite.uncachedFiles, ["packages/hub/test/p.test.mjs"]);
+  afterRefWrite.recordPassed();
+
+  // 5. Changing an eager top-level static Map initializer invalidates EVERY importer soundly.
+  await writeFile(bundlePath, makeBundle({
+    tag: 2,
+    alphaConstrNum: 999,
+    alphaText: "alpha-v2",
+    genericName: "_M0MPC15array10FixedArray11from__arrayGRP9OtherTypeE",
+    bytesLitNum: 1,
+    writerBody: "_M0FP37xmatrix4test15preset__registry.val = [next];",
+    mapEntriesVal: '"k2"',
+  }));
+  const afterEagerMap = partitionCachedTests({ rootDir: root, scope: "mbt-bundle", files, env });
+  assert.deepEqual(afterEagerMap.cachedFiles, []);
+  assert.deepEqual(afterEagerMap.uncachedFiles, files);
+  afterEagerMap.recordPassed();
+
+  // 6. Unauthorized globalThis access, $reinterpret_view misuse, or Uint8Array mutation all fail closed.
+  for (const badOpts of [{ extraGlobalThis: true }, { badScratchUse: true }, { mutateBytes: true }]) {
+    await writeFile(bundlePath, makeBundle({
+      tag: 2,
+      alphaConstrNum: 999,
+      alphaText: "alpha-v2",
+      genericName: "_M0MPC15array10FixedArray11from__arrayGRP9OtherTypeE",
+      bytesLitNum: 1,
+      writerBody: "_M0FP37xmatrix4test15preset__registry.val = [next];",
+      mapEntriesVal: '"k2"',
+      ...badOpts,
+    }));
+    const afterBad = partitionCachedTests({ rootDir: root, scope: "mbt-bundle", files, env });
+    assert.deepEqual(afterBad.cachedFiles, []);
+    assert.deepEqual(afterBad.uncachedFiles, files);
+  }
 });
