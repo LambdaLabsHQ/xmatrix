@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde_json::Value;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 
 use super::cache::KeyedProviderUsageCache;
 use super::cli::{self, CliVersion};
@@ -51,7 +51,6 @@ const MAX_USAGE_STDOUT_BYTES: u64 = 4 * 1024 * 1024;
 /// failure retried after 1 min.
 static CLAUDE_USAGE: KeyedProviderUsageCache =
     KeyedProviderUsageCache::new(Duration::from_secs(180), Duration::from_secs(60));
-static CLAUDE_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 /// How long Claude Code's own verdict stands in for a `get_usage` reading.
 const CLAUDE_RATE_LIMIT_VERDICT_TTL: Duration = Duration::from_secs(10 * 60);
@@ -63,8 +62,7 @@ static CLAUDE_RATE_LIMIT_VERDICT: std::sync::Mutex<Option<(std::time::Instant, L
 /// Drop cached Claude Code quota readings and any held rate-limit verdict so a
 /// newly signed-in (or signed-out) account never inherits the previous one.
 pub(crate) fn invalidate_claude_quota_cache() {
-    CLAUDE_GENERATION.fetch_add(1, Ordering::AcqRel);
-    CLAUDE_USAGE.clear();
+    CLAUDE_USAGE.invalidate();
     if let Ok(mut verdict) = CLAUDE_RATE_LIMIT_VERDICT.lock() {
         *verdict = None;
     }
@@ -83,6 +81,24 @@ pub(crate) fn invalidate_claude_quota_cache() {
 /// A `rejected` verdict states no account state: it may refuse one model
 /// (`seven_day_fable`) while the account serves every other, and only a
 /// `get_usage` reading says which limit it was.
+const CLAUDE_ACCOUNT_WINDOWS: [(&str, &str); 2] = [("five_hour", "5h"), ("seven_day", "1w")];
+
+fn claude_window_usage(
+    label: &str,
+    percent: Option<f64>,
+    reset_at: Option<String>,
+    scope: Option<&str>,
+) -> LlmQuotaUsage {
+    LlmQuotaUsage {
+        label: Some(label.to_string()),
+        window: Some("claude".to_string()),
+        percent,
+        reset_at,
+        scope: scope.map(str::to_string),
+        ..LlmQuotaUsage::default()
+    }
+}
+
 pub(crate) fn claude_rate_limit_event_usage(value: &Value) -> Option<LlmUsage> {
     if value.get("type").and_then(Value::as_str) != Some("rate_limit_event") {
         return None;
@@ -90,44 +106,37 @@ pub(crate) fn claude_rate_limit_event_usage(value: &Value) -> Option<LlmUsage> {
     let info = value.get("rate_limit_info")?;
     let status = info.get("status").and_then(Value::as_str)?;
     let windows = info.get("unifiedWindows").and_then(Value::as_object)?;
-    let quotas: Vec<LlmQuotaUsage> = [("five_hour", "5h"), ("seven_day", "1w")]
+    let quotas: Vec<LlmQuotaUsage> = CLAUDE_ACCOUNT_WINDOWS
         .into_iter()
         .filter_map(|(key, label)| {
             let window = windows.get(key)?;
             let fraction = window.get("utilization").and_then(Value::as_f64)?;
-            Some(LlmQuotaUsage {
-                label: Some(label.to_string()),
-                window: Some("claude".to_string()),
-                percent: normalized_quota_percent(Some(fraction * 100.0), None, None),
-                reset_at: claude_resets_at(window),
-                ..LlmQuotaUsage::default()
-            })
+            Some(claude_window_usage(
+                label,
+                normalized_quota_percent(Some(fraction * 100.0), None, None),
+                claude_resets_at(window),
+                None,
+            ))
         })
         .collect();
     if quotas.is_empty() {
         return None;
     }
     let on_overage = info.get("isUsingOverage").and_then(Value::as_bool) == Some(true);
-    Some(LlmUsage {
-        quota_source: Some("provider_api".to_string()),
-        quota_observed_at: super::observed_now(),
-        quota_usages: Some(quotas),
-        quota_account: (status != "rejected").then(|| LlmQuotaAccount {
+    Some(super::provider_usage(
+        Some(quotas),
+        None,
+        (status != "rejected").then(|| LlmQuotaAccount {
             allowed: Some(true),
             credits: on_overage.then(LlmQuotaCredits::default),
             reset_credits: None,
         }),
-        ..LlmUsage::default()
-    })
+    ))
 }
 
 /// A rate-limit verdict's `resetsAt` (Unix seconds) as RFC 3339.
 pub fn claude_resets_at(value: &Value) -> Option<String> {
-    let secs = value.get("resetsAt").and_then(Value::as_i64)?;
-    time::OffsetDateTime::from_unix_timestamp(secs)
-        .ok()?
-        .format(&time::format_description::well_known::Rfc3339)
-        .ok()
+    super::rfc3339_from_unix_secs(value.get("resetsAt").and_then(Value::as_i64)?)
 }
 
 /// Keep a `rate_limit_event` as this process's account quota; returns it.
@@ -183,17 +192,15 @@ fn claude_usage_window(window: &Value, label: &str, scope: Option<&str>) -> Opti
         None,
         None,
     )?;
-    Some(LlmQuotaUsage {
-        label: Some(label.to_string()),
-        window: Some("claude".to_string()),
-        percent: Some(percent),
-        reset_at: window
+    Some(claude_window_usage(
+        label,
+        Some(percent),
+        window
             .get("resets_at")
             .and_then(Value::as_str)
             .map(str::to_string),
-        scope: scope.map(str::to_string),
-        ..LlmQuotaUsage::default()
-    })
+        scope,
+    ))
 }
 
 /// A `get_usage` answer as a complete reading: `five_hour` is the account's
@@ -210,7 +217,7 @@ pub fn claude_usage_report_from_value(report: &Value) -> Option<LlmUsage> {
         return None;
     }
     let limits = report.get("rate_limits")?.as_object()?;
-    let account: Vec<LlmQuotaUsage> = [("five_hour", "5h"), ("seven_day", "1w")]
+    let account: Vec<LlmQuotaUsage> = CLAUDE_ACCOUNT_WINDOWS
         .into_iter()
         .filter_map(|(key, label)| claude_usage_window(limits.get(key)?, label, None))
         .collect();
@@ -241,18 +248,15 @@ pub fn claude_usage_report_from_value(report: &Value) -> Option<LlmUsage> {
             .and_then(|extra| extra.get("utilization"))
             .and_then(Value::as_f64)
             .is_none_or(|spent| spent < 100.0);
-    Some(LlmUsage {
-        quota_source: Some("provider_api".to_string()),
-        quota_observed_at: super::observed_now(),
-        quota_usages: (!account.is_empty()).then_some(account),
-        scoped_quota_usages: scoped,
-        quota_account: extra_usage_serves.then(|| LlmQuotaAccount {
+    Some(super::provider_usage(
+        (!account.is_empty()).then_some(account),
+        scoped,
+        extra_usage_serves.then(|| LlmQuotaAccount {
             allowed: None,
             credits: Some(LlmQuotaCredits::default()),
             reset_credits: None,
         }),
-        ..LlmUsage::default()
-    })
+    ))
 }
 
 /// Which login a read stands for.
@@ -290,21 +294,20 @@ fn claude_credential_paths(
 
 fn claude_login_key(login: ClaudeLogin, env: &(dyn Fn(&str) -> Option<String> + Sync)) -> String {
     let home = home_dir_path();
-    let base = match login {
+    let creds = claude_credential_paths(login, env, home.as_deref());
+    match login {
         ClaudeLogin::DefaultLogin => {
-            cli::login_cache_key("default", home.as_deref(), &[], &[], env)
+            cli::login_cache_key_with_creds("default", home.as_deref(), &[], &[], env, &creds)
         }
-        ClaudeLogin::Process => cli::login_cache_key(
+        ClaudeLogin::Process => cli::login_cache_key_with_creds(
             "process",
             home.as_deref(),
             CLAUDE_LOGIN_OVERRIDE_KEYS,
             &["CLAUDE_CONFIG_DIR", "ANTHROPIC_BASE_URL"],
             env,
+            &creds,
         ),
-    };
-    let cred_fp =
-        cli::credential_state_fingerprint(&claude_credential_paths(login, env, home.as_deref()));
-    format!("{base}\u{0}{cred_fp}")
+    }
 }
 
 fn process_env(key: &str) -> Option<String> {
@@ -367,27 +370,22 @@ where
     if verdict && let Some(verdict) = fresh_claude_rate_limit_verdict() {
         return Some(verdict);
     }
-    let key = claude_login_key(login, env);
-    if let Some(cached) = CLAUDE_USAGE.hit_unless_forced(&key, force) {
-        return cached;
-    }
+    let mut ask = Some(ask);
     CLAUDE_USAGE
-        .single_flight(&key, || async {
-            let gen_before = CLAUDE_GENERATION.load(Ordering::Acquire);
-            let usage = ask()
-                .await
-                .as_ref()
-                .and_then(claude_usage_report_from_value);
-            // The exchange may outlive a login switch; never file the reading
-            // under another login's key or return a stale account's snapshot.
-            if CLAUDE_GENERATION.load(Ordering::Acquire) != gen_before
-                || claude_login_key(login, env) != key
-            {
-                return None;
-            }
-            CLAUDE_USAGE.store(&key, usage.clone());
-            usage
-        })
+        .read_fenced(
+            force,
+            false,
+            || claude_login_key(login, env),
+            || {
+                let ask = ask.take();
+                async move {
+                    ask?()
+                        .await
+                        .as_ref()
+                        .and_then(claude_usage_report_from_value)
+                }
+            },
+        )
         .await
 }
 
@@ -485,11 +483,11 @@ async fn ask_claude_program(
         NEXT_REQUEST.fetch_add(1, Ordering::Relaxed)
     );
     let exchange = async {
-        let mut line =
-            serde_json::to_vec(&claude_get_usage_control_request(&request_id, false)).ok()?;
-        line.push(b'\n');
-        stdin.write_all(&line).await.ok()?;
-        stdin.flush().await.ok()?;
+        cli::write_json_line(
+            &mut stdin,
+            &claude_get_usage_control_request(&request_id, false),
+        )
+        .await?;
         let mut lines = BufReader::new(stdout.take(MAX_USAGE_STDOUT_BYTES)).lines();
         while let Some(line) = lines.next_line().await.ok()? {
             let Ok(frame) = serde_json::from_str::<Value>(&line) else {
@@ -503,8 +501,7 @@ async fn ask_claude_program(
     };
     let answer = tokio::time::timeout(timeout, exchange).await.ok().flatten();
     drop(stdin);
-    let _ = child.start_kill();
-    let _ = child.wait().await;
+    cli::kill_and_wait(&mut child).await;
     answer
 }
 

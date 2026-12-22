@@ -27,8 +27,9 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 
+use super::cache::KeyedCache;
 use super::cli::{self, CliVersion};
-use super::grant::{GrantMatch, GrantedRead, SignInReadGrant};
+use super::grant::{GrantedRead, SignInReadGrant};
 use super::windows::percent_window;
 use crate::fields::{first_f64, first_string};
 use crate::host::{home_dir_path, provider_client};
@@ -277,7 +278,6 @@ async fn read_go_usage_under_grant(
 ) -> GrantedRead {
     let cache = super::cache::account_meter_cache(super::cache::AccountMeter::OpenCode);
     let token = match sign_in.go_sign_in() {
-        // Signed out: nothing to bind and nothing to ask.
         None => {
             return GrantedRead::Read {
                 usage: cache.unavailable(),
@@ -290,38 +290,35 @@ async fn read_go_usage_under_grant(
         }
         Some(GoSignIn::Key(token)) => token,
     };
-    let bound = match super::grant::match_grant(grant, &token) {
-        GrantMatch::Same { bound } => bound,
-        GrantMatch::Changed => {
-            // Another account's reading must not outlive the grant.
-            cache.clear();
-            return GrantedRead::SignInChanged;
-        }
-    };
-    // A first read under a new grant asks afresh: the cache may hold a
-    // reading of the sign-in a voided grant was bound to.
-    if let Some(cached) = cache.hit_unless_forced(force || bound.is_some()) {
-        return GrantedRead::Read {
-            usage: cached,
-            bound,
-        };
-    }
-    let Some(value) = cache
-        .fetch_json(
-            "opencode",
+    super::grant::read_under_grant(
+        super::cache::AccountMeter::OpenCode,
+        "opencode",
+        force,
+        grant,
+        &token,
+        |token| {
             provider_client()
                 .get(endpoint)
                 .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
                 .header(reqwest::header::ACCEPT, "application/json")
-                .header(reqwest::header::USER_AGENT, "xmatrix/opencode"),
-        )
-        .await
-    else {
-        return GrantedRead::Read { usage: None, bound };
-    };
-    let usage = opencode_go_usage_from_value(&value);
-    cache.store(usage.clone());
-    GrantedRead::Read { usage, bound }
+                .header(reqwest::header::USER_AGENT, "xmatrix/opencode")
+        },
+        opencode_go_usage_from_value,
+    )
+    .await
+}
+
+const GO_WINDOWS: [(&str, &str); 3] = [("rolling", "5h"), ("weekly", "1w"), ("monthly", "1mo")];
+
+fn opencode_go_windows(
+    root: &Value,
+    parse: impl Fn(&Value, &str) -> Option<LlmQuotaUsage>,
+) -> Option<LlmUsage> {
+    let quotas = GO_WINDOWS
+        .into_iter()
+        .filter_map(|(field, label)| parse(root.get(field)?, label))
+        .collect();
+    super::observed_provider_quotas(quotas)
 }
 
 /// The Go endpoint's `usage.rolling` / `weekly` / `monthly` meters as 5h, 1w
@@ -329,42 +326,34 @@ async fn read_go_usage_under_grant(
 pub(crate) fn opencode_go_usage_from_value(value: &Value) -> Option<LlmUsage> {
     let payload = value
         .get("usage")
-        .and_then(Value::as_object)
-        .or_else(|| value.as_object())?;
-    let quotas = [("rolling", "5h"), ("weekly", "1w"), ("monthly", "1mo")]
-        .into_iter()
-        .filter_map(|(field, label)| {
-            let entry = payload.get(field).and_then(Value::as_object)?;
-            let percent = first_f64(
-                entry,
-                &[
-                    "percent",
-                    "usedPercent",
-                    "used_percent",
-                    "usagePercent",
-                    "usage_percent",
-                ],
-            )?;
-            let exhausted = first_string(entry, &["status"])
-                .is_some_and(|status| !status.eq_ignore_ascii_case("ok"))
-                || percent >= 100.0;
-            Some(percent_window(
-                label,
-                "opencode",
-                percent,
-                exhausted,
-                first_string(entry, &["resetsAt", "resets_at", "resetAt", "reset_at"]),
-            ))
-        })
-        .collect();
-    super::observed_provider_quotas(quotas)
+        .filter(|v| v.is_object())
+        .unwrap_or(value);
+    opencode_go_windows(payload, |entry, label| {
+        let entry = entry.as_object()?;
+        let percent = first_f64(
+            entry,
+            &[
+                "percent",
+                "usedPercent",
+                "used_percent",
+                "usagePercent",
+                "usage_percent",
+            ],
+        )?;
+        let exhausted = first_string(entry, &["status"])
+            .is_some_and(|status| !status.eq_ignore_ascii_case("ok"))
+            || percent >= 100.0;
+        Some(percent_window(
+            label,
+            "opencode",
+            percent,
+            exhausted,
+            first_string(entry, &["resetsAt", "resets_at", "resetAt", "reset_at"]),
+        ))
+    })
 }
 
-/// The last answer (`key`, `data`, `None` for a failed read) and when it was taken.
-/// Holding the lock across a read makes concurrent readers share one server.
-static OPENCODE_LIMITS: tokio::sync::Mutex<Option<(Instant, String, Option<Value>)>> =
-    tokio::sync::Mutex::const_new(None);
-static OPENCODE_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static OPENCODE_LIMITS: KeyedCache<Value> = KeyedCache::new(FRESH_TTL, ERROR_TTL);
 
 fn opencode_limits_cache_key(home: Option<&Path>) -> String {
     let mut paths: Vec<PathBuf> = opencode_auth_dirs()
@@ -384,10 +373,9 @@ fn opencode_limits_cache_key(home: Option<&Path>) -> String {
 
 /// Drop cached OpenCode quota readings so a newly signed-in (or signed-out)
 /// account never inherits the previous one.
-pub(crate) async fn invalidate_opencode_quota_cache() {
-    OPENCODE_GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+pub(crate) fn invalidate_opencode_quota_cache() {
+    OPENCODE_LIMITS.invalidate();
     super::cache::account_meter_cache(super::cache::AccountMeter::OpenCode).clear();
-    *OPENCODE_LIMITS.lock().await = None;
 }
 
 async fn read_opencode_usage_limits(
@@ -398,36 +386,14 @@ async fn read_opencode_usage_limits(
     if super::quota_probes_disabled() {
         return None;
     }
-    let mut cached = OPENCODE_LIMITS.lock().await;
-    for attempt in 0..2 {
-        let key = opencode_limits_cache_key(home);
-        if !force
-            && attempt == 0
-            && let Some((taken, cached_key, limits)) = cached.as_ref()
-            && *cached_key == key
-            && taken.elapsed()
-                < if limits.is_some() {
-                    FRESH_TTL
-                } else {
-                    ERROR_TTL
-                }
-        {
-            return limits.clone();
-        }
-        let gen_before = OPENCODE_GENERATION.load(std::sync::atomic::Ordering::Acquire);
-        let limits = ask_opencode_serve(program, home, OPENCODE_USAGE_TIMEOUT).await;
-        let gen_same = OPENCODE_GENERATION.load(std::sync::atomic::Ordering::Acquire) == gen_before;
-        let key_same = opencode_limits_cache_key(home) == key;
-        if !gen_same || !key_same {
-            if gen_same && !key_same && force && attempt == 0 {
-                continue;
-            }
-            return None;
-        }
-        *cached = Some((Instant::now(), key, limits.clone()));
-        return limits;
-    }
-    None
+    OPENCODE_LIMITS
+        .read_fenced(
+            force,
+            true,
+            || opencode_limits_cache_key(home),
+            || ask_opencode_serve(program, home, OPENCODE_USAGE_TIMEOUT),
+        )
+        .await
 }
 
 /// The `opencode` a spawn resolves: `PATH`, then the installer's
@@ -516,40 +482,30 @@ async fn ask_opencode_serve(
         body.get("data").cloned()
     };
     let limits = tokio::time::timeout(timeout, exchange).await.ok().flatten();
-    let _ = child.start_kill();
-    let _ = child.wait().await;
+    cli::kill_and_wait(&mut child).await;
     limits
 }
 
 /// Unix milliseconds as RFC 3339.
 fn reset_from_millis(value: Option<&Value>) -> Option<String> {
     let millis = value?.as_f64().filter(|millis| millis.is_finite())?;
-    time::OffsetDateTime::from_unix_timestamp_nanos((millis * 1_000_000.0) as i128)
-        .ok()?
-        .format(&time::format_description::well_known::Rfc3339)
-        .ok()
+    super::rfc3339_from_unix_millis(millis as i64)
 }
 
 /// The Go allowance as 5h (`rolling`), 1w and 1mo windows; a window OpenCode
 /// marks `limited` is used up whatever its percent says.
 pub(crate) fn opencode_go_usage_from_limits(limits: &Value) -> Option<LlmUsage> {
-    let go = limits.get("go")?;
-    let quotas = [("rolling", "5h"), ("weekly", "1w"), ("monthly", "1mo")]
-        .into_iter()
-        .filter_map(|(field, label)| {
-            let meter = go.get(field)?;
-            let percent = meter.get("percent").and_then(Value::as_f64)?;
-            let limited = meter.get("limited").and_then(Value::as_bool) == Some(true);
-            Some(percent_window(
-                label,
-                "opencode",
-                percent,
-                limited || percent >= 100.0,
-                reset_from_millis(meter.get("resetsAt")),
-            ))
-        })
-        .collect();
-    super::observed_provider_quotas(quotas)
+    opencode_go_windows(limits.get("go")?, |meter, label| {
+        let percent = meter.get("percent").and_then(Value::as_f64)?;
+        let limited = meter.get("limited").and_then(Value::as_bool) == Some(true);
+        Some(percent_window(
+            label,
+            "opencode",
+            percent,
+            limited || percent >= 100.0,
+            reset_from_millis(meter.get("resetsAt")),
+        ))
+    })
 }
 
 /// Whether a Console budget constrains the Zen model `model`.
@@ -623,7 +579,12 @@ mod tests {
     fn source_limits_budgets_auth_listening_and_command_contract() {
         for (model, exp) in [
             (Some("opencode-go/kimi-k2"), Src::Go),
-            (Some("opencode/kimi-k2"), Src::Zen { model: "kimi-k2".into() }),
+            (
+                Some("opencode/kimi-k2"),
+                Src::Zen {
+                    model: "kimi-k2".into(),
+                },
+            ),
             (Some("openai/gpt-6.1-terra"), Src::None),
             (Some("anthropic/claude-opus"), Src::None),
             (None, Src::Unknown),
@@ -635,25 +596,43 @@ mod tests {
         let go = opencode_go_usage_from_limits(&limits()).unwrap();
         assert!(go.quota_observed_at.is_some());
         let gq = assert_labels(go, &["5h", "1w", "1mo"]);
-        assert_eq!((gq[0].percent, gq[0].remaining, gq[1].remaining), (Some(8.0), None, Some(0.0)));
+        assert_eq!(
+            (gq[0].percent, gq[0].remaining, gq[1].remaining),
+            (Some(8.0), None, Some(0.0))
+        );
         assert_eq!(gq[0].reset_at.as_deref(), Some("2026-09-21T14:13:20Z"));
         assert!(opencode_go_usage_from_limits(&Value::Null).is_none());
         let mut no_go = limits();
         no_go.as_object_mut().unwrap().remove("go");
         assert!(opencode_go_usage_from_limits(&no_go).is_none());
 
-        let kimi = opencode_budget_usage_from_limits(&limits(), "kimi-k2").unwrap().quota_usages.unwrap();
+        let kimi = opencode_budget_usage_from_limits(&limits(), "kimi-k2")
+            .unwrap()
+            .quota_usages
+            .unwrap();
         let k0 = &kimi[0];
-        assert_eq!((k0.label.as_deref(), k0.used, k0.limit, k0.percent), (Some("budget"), Some(9.0), Some(10.0), Some(90.0)));
-        let glm = opencode_budget_usage_from_limits(&limits(), "glm-5").unwrap().quota_usages.unwrap();
+        assert_eq!(
+            (k0.label.as_deref(), k0.used, k0.limit, k0.percent),
+            (Some("budget"), Some(9.0), Some(10.0), Some(90.0))
+        );
+        let glm = opencode_budget_usage_from_limits(&limits(), "glm-5")
+            .unwrap()
+            .quota_usages
+            .unwrap();
         assert_eq!(glm[0].percent, Some(20.0));
         let mut unb = limits();
         unb["budgets"] = json!([]);
         assert!(opencode_budget_usage_from_limits(&unb, "glm-5").is_none());
 
         for (line, exp) in [
-            ("Server listening on http://127.0.0.1:46193", Some("http://127.0.0.1:46193")),
-            ("opencode server listening on http://127.0.0.1:4096\n", Some("http://127.0.0.1:4096")),
+            (
+                "Server listening on http://127.0.0.1:46193",
+                Some("http://127.0.0.1:46193"),
+            ),
+            (
+                "opencode server listening on http://127.0.0.1:4096\n",
+                Some("http://127.0.0.1:4096"),
+            ),
             ("listening on http://0.0.0.0:80", None),
             ("Warning: unsecured", None),
         ] {
@@ -663,17 +642,33 @@ mod tests {
         let pw = one_time_password();
         assert!(pw.len() == 32 && pw != one_time_password());
         let cmd = opencode_serve_command(Path::new("opencode"), None, &pw);
-        let args: Vec<_> = cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        let args: Vec<_> = cmd
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
         assert_eq!(args, ["serve", "--hostname", "127.0.0.1", "--port", "0"]);
-        let has_pw = cmd.as_std().get_envs().any(|(k, v)| k == "OPENCODE_SERVER_PASSWORD" && v == Some(pw.as_ref()));
+        let has_pw = cmd
+            .as_std()
+            .get_envs()
+            .any(|(k, v)| k == "OPENCODE_SERVER_PASSWORD" && v == Some(pw.as_ref()));
         assert!(has_pw);
 
         let key = json!({ "opencode-go": { "type": "api", "key": "k" } });
         let tok = json!({ "opencode-go": { "type": "oauth", "access": "t", "expires": 2_000 } });
-        assert_eq!(go_sign_in_from_auth(&key, 0), Some(GoSignIn::Key("k".into())));
-        assert_eq!(go_sign_in_from_auth(&tok, 1_000), Some(GoSignIn::Key("t".into())));
+        assert_eq!(
+            go_sign_in_from_auth(&key, 0),
+            Some(GoSignIn::Key("k".into()))
+        );
+        assert_eq!(
+            go_sign_in_from_auth(&tok, 1_000),
+            Some(GoSignIn::Key("t".into()))
+        );
         assert_eq!(go_sign_in_from_auth(&tok, 2_000), Some(GoSignIn::Expired));
-        assert_eq!(go_sign_in_from_auth(&json!({ "openai": { "type": "oauth", "access": "t" } }), 0), None);
+        assert_eq!(
+            go_sign_in_from_auth(&json!({ "openai": { "type": "oauth", "access": "t" } }), 0),
+            None
+        );
 
         let go_v = opencode_go_usage_from_value(&json!({ "usage": {
             "rolling": { "status": "ok", "percent": 8, "resetsAt": "2026-09-21T12:25:57.573Z" },
@@ -684,7 +679,12 @@ mod tests {
         assert_eq!((gvq[0].percent, gvq[1].remaining), (Some(8.0), Some(0.0)));
         assert!(opencode_go_usage_from_value(&json!({})).is_none());
 
-        for (ver, exp) in [(Some((1, 19, 6)), true), (Some((2, 1, 9)), true), (Some((2, 2, 0)), false), (None, false)] {
+        for (ver, exp) in [
+            (Some((1, 19, 6)), true),
+            (Some((2, 1, 9)), true),
+            (Some((2, 2, 0)), false),
+            (None, false),
+        ] {
             assert_eq!(needs_sign_in_grant(ver), exp);
         }
     }
@@ -704,14 +704,30 @@ mod tests {
 
     #[tokio::test]
     async fn grant_gates_reject_other_provider_expired_or_changed_sign_in() {
-        assert!(read_opencode_usage_for_model(true, Some("openai/gpt-6.1-terra")).await.is_none());
+        assert!(
+            read_opencode_usage_for_model(true, Some("openai/gpt-6.1-terra"))
+                .await
+                .is_none()
+        );
         let grant = SignInReadGrant::new("grant-key");
-        let exp = read_go_usage_under_grant(true, &grant, &FixedSignIn(Some(GoSignIn::Expired)), NO_PROVIDER).await;
+        let exp = read_go_usage_under_grant(
+            true,
+            &grant,
+            &FixedSignIn(Some(GoSignIn::Expired)),
+            NO_PROVIDER,
+        )
+        .await;
         assert!(matches!(exp, GrantedRead::SignInExpired));
         let fp = crate::quota::grant::sign_in_fingerprint("grant-key", "the-granted-go-key");
-        let bound = SignInReadGrant { sign_in: Some(fp), ..grant };
+        let bound = SignInReadGrant {
+            sign_in: Some(fp),
+            ..grant
+        };
         let other = FixedSignIn(Some(GoSignIn::Key("another-go-key".into())));
-        assert!(matches!(read_go_usage_under_grant(false, &bound, &other, NO_PROVIDER).await, GrantedRead::SignInChanged));
+        assert!(matches!(
+            read_go_usage_under_grant(false, &bound, &other, NO_PROVIDER).await,
+            GrantedRead::SignInChanged
+        ));
     }
 
     #[cfg(unix)]
@@ -735,25 +751,51 @@ mod tests {
             dir.join(".local/share/opencode")
         }
 
-        async fn read_granted_at(dir: &Path, prog: &Path, model: Option<&str>, grant: Option<&SignInReadGrant>, ep: &str) -> GrantedRead {
-            let sign_in = LocalOpenCodeSignIn { dirs: vec![auth_dir(dir)] };
-            read_opencode_usage_granted_with(true, model, grant, Some(prog), Some(dir), &sign_in, ep).await
+        async fn read_granted_at(
+            dir: &Path,
+            prog: &Path,
+            model: Option<&str>,
+            grant: Option<&SignInReadGrant>,
+            ep: &str,
+        ) -> GrantedRead {
+            let sign_in = LocalOpenCodeSignIn {
+                dirs: vec![auth_dir(dir)],
+            };
+            read_opencode_usage_granted_with(
+                true,
+                model,
+                grant,
+                Some(prog),
+                Some(dir),
+                &sign_in,
+                ep,
+            )
+            .await
         }
 
         #[tokio::test]
         async fn serve_route_and_legacy_granted_go_endpoint_containment() {
             let dir = TestTempDir::new("opencode-usage", "serve");
             let resp = json!({ "location": { "directory": "/" }, "data": limits() });
-            let (ep, server) = crate::quota::serve_http_json("", vec![(Some("authorization: basic ".into()), resp)]);
+            let (ep, server) = crate::quota::serve_http_json(
+                "",
+                vec![(Some("authorization: basic ".into()), resp)],
+            );
             let port: u16 = ep.rsplit(':').next().unwrap().parse().unwrap();
             let prog = fake_opencode(&dir, "2.4.1", port);
-            let data = ask_opencode_serve(&prog, Some(&dir), Duration::from_secs(10)).await.unwrap();
+            let data = ask_opencode_serve(&prog, Some(&dir), Duration::from_secs(10))
+                .await
+                .unwrap();
             assert!(server.join().unwrap()[0].starts_with("get /api/experimental/usage/limits "));
             assert!(opencode_go_usage_from_limits(&data).is_some());
 
             let old = TestTempDir::new("opencode-usage", "old");
             let old_p = fake_opencode(&old, "1.19.6", 9);
-            assert!(ask_opencode_serve(&old_p, Some(&old), Duration::from_secs(10)).await.is_none());
+            assert!(
+                ask_opencode_serve(&old_p, Some(&old), Duration::from_secs(10))
+                    .await
+                    .is_none()
+            );
             assert!(!old.join("served").exists());
 
             const KEY: &str = "sentinel-opencode-go-key";
@@ -776,14 +818,36 @@ mod tests {
                 vec![(Some(format!("authorization: bearer {KEY}\r\n")), go_body)],
             );
             let grant = SignInReadGrant::new("sentinel-grant-key");
-            let read = read_granted_at(&gdir, &gprog, Some("opencode-go/kimi-k2"), Some(&grant), &go_ep).await;
+            let read = read_granted_at(
+                &gdir,
+                &gprog,
+                Some("opencode-go/kimi-k2"),
+                Some(&grant),
+                &go_ep,
+            )
+            .await;
             let go_reqs = go_srv.join().unwrap();
             assert!(go_reqs[0].starts_with("get /zen/go/v1/usage ") && !go_reqs[0].contains(OTHER));
-            let GrantedRead::Read { usage: Some(usage), bound: Some(bound) } = read else {
+            let GrantedRead::Read {
+                usage: Some(usage),
+                bound: Some(bound),
+            } = read
+            else {
                 panic!("expected bound read: {read:?}");
             };
-            let secrets = [KEY, OTHER, "sentinel-refresh", "sentinel-account", "sentinel-grant-key", bound.as_str()];
-            crate::quota::assert_reading_holds_nothing_of_the_login(&usage, &auth_dir(&gdir), &secrets);
+            let secrets = [
+                KEY,
+                OTHER,
+                "sentinel-refresh",
+                "sentinel-account",
+                "sentinel-grant-key",
+                bound.as_str(),
+            ];
+            crate::quota::assert_reading_holds_nothing_of_the_login(
+                &usage,
+                &auth_dir(&gdir),
+                &secrets,
+            );
             assert!(!bound.contains(KEY) && !gdir.join("served").exists());
             let q = assert_labels(usage, &["5h", "1w", "1mo"]);
             assert_eq!((q[0].percent, q[2].remaining), (Some(8.0), Some(0.0)));
@@ -799,16 +863,25 @@ mod tests {
             });
 
             for (slug, ver, model, granted, expect_served) in [
-                ("closed", "1.19.6", Some("opencode-go/kimi-k2"), false, false),
+                (
+                    "closed",
+                    "1.19.6",
+                    Some("opencode-go/kimi-k2"),
+                    false,
+                    false,
+                ),
                 ("official", "2.4.1", None, true, true),
             ] {
                 let d = TestTempDir::new("opencode-usage", slug);
                 let p = fake_opencode(&d, ver, 9);
                 let h = d.to_path_buf();
-                let res = crate::quota::read_beside_fifos(&[auth_dir(&d).join("auth.json")], async move {
-                    let g = granted.then(|| SignInReadGrant::new("grant-key"));
-                    read_granted_at(&h, &p, model, g.as_ref(), NO_PROVIDER).await
-                });
+                let res = crate::quota::read_beside_fifos(
+                    &[auth_dir(&d).join("auth.json")],
+                    async move {
+                        let g = granted.then(|| SignInReadGrant::new("grant-key"));
+                        read_granted_at(&h, &p, model, g.as_ref(), NO_PROVIDER).await
+                    },
+                );
                 assert_eq!(d.join("served").exists(), expect_served);
                 if granted {
                     assert!(matches!(res, GrantedRead::Read { bound: None, .. }));
@@ -828,7 +901,9 @@ mod tests {
             .map(PathBuf::from)
             .or_else(resolve_opencode_program)
             .expect("an opencode binary");
-        let data = ask_opencode_serve(&prog, home_dir_path().as_deref(), OPENCODE_USAGE_TIMEOUT).await.unwrap();
+        let data = ask_opencode_serve(&prog, home_dir_path().as_deref(), OPENCODE_USAGE_TIMEOUT)
+            .await
+            .unwrap();
         let _ = opencode_go_usage_from_limits(&data);
     }
 }

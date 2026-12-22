@@ -65,17 +65,9 @@ fn broker_url_from_state(bytes: &[u8]) -> Option<String> {
 }
 
 pub(crate) fn daemon_request_broker() -> Option<(String, String)> {
-    // The capability is this Run's own secret and only ever arrives by
-    // environment; the locator is public routing and must stay current.
-    let capability = crate::run_env::var(DAEMON_REQUEST_CAPABILITY_ENV).ok()?;
-    let capability = capability.trim().to_string();
-    if capability.is_empty() {
-        return None;
-    }
+    let capability = config::non_empty_env(DAEMON_REQUEST_CAPABILITY_ENV)?;
     let seed = crate::run_env::var(DAEMON_REQUEST_URL_ENV).ok()?;
     let url = if config::agent_cli_hub().is_some() {
-        // A child CLI uses its wrapper's stable, Run-bound proxy; an ambient
-        // installation locator may belong to a different connection profile.
         loopback_broker_url(&seed)?
     } else {
         resolve_broker_url(daemon_request_broker_locator(), &seed)?
@@ -83,13 +75,8 @@ pub(crate) fn daemon_request_broker() -> Option<(String, String)> {
     Some((url, capability))
 }
 
-/// True when this process was spawned by the daemon as an Agent Run. The Hub
-/// then authenticates the CLI as that Agent, and Agent principals never manage
-/// Agents or decide human-reviewed requests.
 pub fn inside_agent_run() -> bool {
-    crate::run_env::var("XMATRIX_RUN_ID")
-        .ok()
-        .is_some_and(|value| !value.trim().is_empty())
+    config::non_empty_env("XMATRIX_RUN_ID").is_some()
 }
 
 /// After `xmatrix update`, a live Run still presents its spawn-time capability
@@ -111,17 +98,11 @@ pub(crate) enum DaemonRequestCapabilityRediscovery {
 pub(crate) fn rediscovered_daemon_request_capability(
     current_capability: &str,
 ) -> DaemonRequestCapabilityRediscovery {
-    let Some(run_id) = crate::run_env::var("XMATRIX_RUN_ID")
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-    else {
-        return DaemonRequestCapabilityRediscovery::None;
-    };
-    let Some(execution_key) = run_execution_key() else {
-        return DaemonRequestCapabilityRediscovery::None;
-    };
-    let Some(url) = daemon_request_broker_locator() else {
+    let (Some(run_id), Some(execution_key), Some(url)) = (
+        config::non_empty_env("XMATRIX_RUN_ID"),
+        run_execution_key(),
+        daemon_request_broker_locator(),
+    ) else {
         return DaemonRequestCapabilityRediscovery::None;
     };
     let current = current_capability.trim();
@@ -168,17 +149,11 @@ struct PersistedRunRequestCapability {
 /// the capability the daemon issued to that same Run, which is the proof every
 /// brokered request already rests on.
 pub fn run_execution_key() -> Option<String> {
-    let env = |name: &str| {
-        crate::run_env::var(name)
-            .ok()
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty())
-    };
-    if let Some(key) = env("XMATRIX_EXECUTION_KEY") {
+    if let Some(key) = config::non_empty_env("XMATRIX_EXECUTION_KEY") {
         return Some(key);
     }
-    let run_id = env("XMATRIX_RUN_ID")?;
-    let capability = env(DAEMON_REQUEST_CAPABILITY_ENV)?;
+    let run_id = config::non_empty_env("XMATRIX_RUN_ID")?;
+    let capability = config::non_empty_env(DAEMON_REQUEST_CAPABILITY_ENV)?;
     let runs = read_persisted_runs_for_request_capability().ok()?;
     recorded_execution_key(&runs, &run_id, &capability)
 }

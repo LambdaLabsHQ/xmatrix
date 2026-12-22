@@ -79,7 +79,10 @@ async fn provider_inbox_replays_deferred_first_and_enforces_message_and_byte_bud
     let err = count_box.defer(deferred).unwrap_err().to_string();
     assert!(
         err.contains("Codex WebSocket transport: notification backlog full")
-            && err.contains(&format!("{}/{BACKLOG_MESSAGES} messages", BACKLOG_MESSAGES + 1))
+            && err.contains(&format!(
+                "{}/{BACKLOG_MESSAGES} messages",
+                BACKLOG_MESSAGES + 1
+            ))
             && count_box.next().await.is_none()
             && count_box.has_failure()
             && !count_box.retryable()
@@ -96,6 +99,7 @@ async fn provider_inbox_replays_deferred_first_and_enforces_message_and_byte_bud
     assert!(accepted > 0);
     let err = byte_box.error().to_string();
     assert!(
-        err.contains("notification backlog full") && err.contains(&format!("{BACKLOG_BYTES} bytes"))
+        err.contains("notification backlog full")
+            && err.contains(&format!("{BACKLOG_BYTES} bytes"))
     );
 }

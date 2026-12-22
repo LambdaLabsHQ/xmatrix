@@ -128,6 +128,75 @@ impl ProviderTransportFailure {
     }
 }
 
+#[derive(Debug)]
+pub struct AgentOperationError {
+    pub message: String,
+    pub failure: crate::protocol::AgentOperationFailure,
+}
+impl std::fmt::Display for AgentOperationError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "{} [{}; stage={}",
+            self.message, self.failure.code, self.failure.stage
+        )?;
+        if let Some(origin) = &self.failure.origin_stage {
+            write!(formatter, "; origin={origin}")?;
+        }
+        write!(formatter, "; {}]", self.failure.diagnostic_id)
+    }
+}
+impl std::error::Error for AgentOperationError {}
+impl From<AgentOperationError> for CliError {
+    fn from(error: AgentOperationError) -> Self {
+        Self::AgentOperation(Box::new(error))
+    }
+}
+impl CliError {
+    pub fn operation_failure(&self) -> Option<&crate::protocol::AgentOperationFailure> {
+        match self {
+            Self::AgentOperation(error) => Some(&error.failure),
+            _ => None,
+        }
+    }
+    /// The message of a Hub HTTP refusal, whichever way it was built.
+    pub fn http_message(&self) -> Option<&str> {
+        match self {
+            Self::Http(message) => Some(message),
+            Self::HttpStatus(error) => Some(&error.message),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn http_status(&self) -> Option<&HttpStatusError> {
+        match self {
+            Self::HttpStatus(error) => Some(error),
+            _ => None,
+        }
+    }
+
+    /// An outage a later attempt may get past: the network never delivered
+    /// the request or its answer, or the Hub said `retryable: true`. Anything
+    /// else is a rejection and retrying it repeats the same answer.
+    pub fn is_transient(&self) -> bool {
+        match self {
+            Self::HttpStatus(error) => error.retryable,
+            Self::Request(error) => {
+                error.is_connect() || error.is_timeout() || error.is_request() || error.is_body()
+            }
+            _ => self.is_relay_transient(),
+        }
+    }
+
+    pub fn is_relay_transient(&self) -> bool {
+        matches!(self, Self::RelayTransient(_))
+            || self
+                .operation_failure()
+                .is_some_and(|failure| failure.retryable)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{CliError, ProviderTransportFailure, describe_error_chain};
@@ -196,74 +265,5 @@ mod tests {
         });
         let described = describe_error_chain(&deep);
         assert!(described.starts_with("cause-0: cause-1") && !described.contains("cause-7"));
-    }
-}
-
-#[derive(Debug)]
-pub struct AgentOperationError {
-    pub message: String,
-    pub failure: crate::protocol::AgentOperationFailure,
-}
-impl std::fmt::Display for AgentOperationError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            formatter,
-            "{} [{}; stage={}",
-            self.message, self.failure.code, self.failure.stage
-        )?;
-        if let Some(origin) = &self.failure.origin_stage {
-            write!(formatter, "; origin={origin}")?;
-        }
-        write!(formatter, "; {}]", self.failure.diagnostic_id)
-    }
-}
-impl std::error::Error for AgentOperationError {}
-impl From<AgentOperationError> for CliError {
-    fn from(error: AgentOperationError) -> Self {
-        Self::AgentOperation(Box::new(error))
-    }
-}
-impl CliError {
-    pub fn operation_failure(&self) -> Option<&crate::protocol::AgentOperationFailure> {
-        match self {
-            Self::AgentOperation(error) => Some(&error.failure),
-            _ => None,
-        }
-    }
-    /// The message of a Hub HTTP refusal, whichever way it was built.
-    pub fn http_message(&self) -> Option<&str> {
-        match self {
-            Self::Http(message) => Some(message),
-            Self::HttpStatus(error) => Some(&error.message),
-            _ => None,
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn http_status(&self) -> Option<&HttpStatusError> {
-        match self {
-            Self::HttpStatus(error) => Some(error),
-            _ => None,
-        }
-    }
-
-    /// An outage a later attempt may get past: the network never delivered
-    /// the request or its answer, or the Hub said `retryable: true`. Anything
-    /// else is a rejection and retrying it repeats the same answer.
-    pub fn is_transient(&self) -> bool {
-        match self {
-            Self::HttpStatus(error) => error.retryable,
-            Self::Request(error) => {
-                error.is_connect() || error.is_timeout() || error.is_request() || error.is_body()
-            }
-            _ => self.is_relay_transient(),
-        }
-    }
-
-    pub fn is_relay_transient(&self) -> bool {
-        matches!(self, Self::RelayTransient(_))
-            || self
-                .operation_failure()
-                .is_some_and(|failure| failure.retryable)
     }
 }

@@ -35,19 +35,16 @@ pub(crate) fn invalidate_deepseek_quota_cache() {
 /// The harness home: `$DSH_HOME` unless blank, else `~/.dsh`.
 fn dsh_home() -> Option<PathBuf> {
     let home = home_dir_path();
-    match std::env::var("DSH_HOME") {
-        Ok(value) if !value.trim().is_empty() => {
-            let value = value.trim();
-            match value
-                .strip_prefix("~/")
-                .or_else(|| value.strip_prefix("~\\"))
-            {
-                Some(rest) => home.map(|home| home.join(rest)),
-                None if value == "~" => home,
-                None => Some(PathBuf::from(value)),
-            }
-        }
-        _ => home.map(|home| home.join(".dsh")),
+    let Some(value) = crate::host::env_non_empty("DSH_HOME") else {
+        return home.map(|home| home.join(".dsh"));
+    };
+    match value
+        .strip_prefix("~/")
+        .or_else(|| value.strip_prefix("~\\"))
+    {
+        Some(rest) => home.map(|home| home.join(rest)),
+        None if value == "~" => home,
+        None => Some(PathBuf::from(value)),
     }
 }
 
@@ -105,13 +102,13 @@ fn deepseek_api_key_in(home: Option<&Path>, inherited: Option<String>) -> Option
 /// A key sent to another endpoint (`DEEPSEEK_BASE_URL`) is not an account
 /// whose balance the official API can state.
 fn official_endpoint() -> bool {
-    match std::env::var("DEEPSEEK_BASE_URL") {
-        Ok(value) if !value.trim().is_empty() => {
-            let rest = value.trim().trim_start_matches("https://");
-            rest.split(['/', ':']).next() == Some("api.deepseek.com")
-        }
-        _ => true,
-    }
+    crate::host::env_non_empty("DEEPSEEK_BASE_URL").is_none_or(|value| {
+        value
+            .trim_start_matches("https://")
+            .split(['/', ':'])
+            .next()
+            == Some("api.deepseek.com")
+    })
 }
 
 /// Whether the session's model spends the API key. `dsh` names a model as a
@@ -190,10 +187,10 @@ pub(crate) fn deepseek_balance_usage_from_value(value: &Value) -> Option<LlmUsag
         .find(|(balance, _)| *balance > 0.0)
         .or(balances.first())?
         .clone();
-    Some(LlmUsage {
-        quota_source: Some("provider_api".to_string()),
-        quota_observed_at: super::observed_now(),
-        quota_account: Some(LlmQuotaAccount {
+    Some(super::provider_usage(
+        None,
+        None,
+        Some(LlmQuotaAccount {
             allowed: value.get("is_available").and_then(Value::as_bool),
             credits: Some(LlmQuotaCredits {
                 balance: Some(balance),
@@ -202,8 +199,7 @@ pub(crate) fn deepseek_balance_usage_from_value(value: &Value) -> Option<LlmUsag
             }),
             reset_credits: None,
         }),
-        ..LlmUsage::default()
-    })
+    ))
 }
 
 #[cfg(test)]

@@ -4,6 +4,7 @@ mod cross_space_access;
 pub use cross_space_access::cmd_access;
 mod document;
 pub use document::{cmd_channel_doc, cmd_channel_inline_comment};
+mod hub;
 mod invocation_diagnostics;
 pub use invocation_diagnostics::{cmd_decision_evidence, cmd_diagnose};
 mod marked_control;
@@ -23,10 +24,17 @@ pub use marked_reply::{
 };
 mod message_receipt;
 pub use message_receipt::cmd_message_receipt;
+mod read_context;
+pub use read_context::{
+    ChannelReadContext, LaunchContext, load_channel_read_context, load_launch_context,
+};
+mod subscription_wait;
+pub use subscription_wait::cmd_channel_subscribe_wait;
 #[cfg(test)]
 use xmatrix_test_support::http as http_fixture;
 
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -35,7 +43,9 @@ use colored::Colorize;
 use futures_util::future::join;
 use futures_util::stream::{self, StreamExt};
 use serde::Deserialize;
+use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use urlencoding::encode as enc;
 use xmatrix_cli_args::{
     ChannelCommand, ChannelHistoryOrder, ChannelVisibilityState, SpaceCommand, WorktreeState,
 };
@@ -45,34 +55,26 @@ use xmatrix_cli_core::human_connection::{HumanConnectionClient, HumanConnectionE
 use xmatrix_cli_core::media_cache::{CachedMedia, LocalCopy, MEDIA_FETCH_CONCURRENCY};
 use xmatrix_cli_core::protocol::{self, HubRoutes, with_route};
 use xmatrix_cli_core::route_key;
+use xmatrix_cli_core::stdout::write_line;
 use xmatrix_cli_core::text_input::{self, TextRoutes, TextSource};
 use xmatrix_cli_core::wire_compat;
 use xmatrix_cli_core::{config, http};
 
-mod read_context;
-mod subscription_wait;
-pub use read_context::{
-    ChannelReadContext, LaunchContext, load_channel_read_context, load_launch_context,
+use crate::hub::{
+    ChannelEnvelope, ChannelsEnvelope, Hub, SubscribeKind, channel_path,
+    format_subscription_placement_note, non_empty, print_json, put_flag, put_opt_str, space_path,
+    str_map, subscribe_request, unsubscribe_request, with_query,
 };
-pub use subscription_wait::cmd_channel_subscribe_wait;
 
 const CHANNEL_FILE_ATTACHMENT_MAX_BYTES: u64 = xmatrix_cli_core::private_upload::BLOB_MAX_BYTES;
-// Relay authority bounds one channel-history query to 200 enriched rows (older
-// Hubs clamp to 50, and any Hub may return fewer under its page byte budget).
-// Fetching history is still unbounded from the CLI's perspective, but it must
-// advance through this bounded Authority window using its sequence cursor.
 const CHANNEL_HISTORY_PAGE_SIZE: usize = 200;
-// Cap eager uncached downloads during `channel history` so reading a long
-// screenshot-heavy channel does not pull dozens of historical images at once.
 const HISTORY_EAGER_ATTACHMENT_LIMIT: usize = 8;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ChannelHistoryResponse {
-    /// Rows stay raw so one row this CLI is too old to read cannot cost the
-    /// caller the whole page. See `wire_compat::decode_rows_tolerant`.
     #[serde(default)]
-    messages: Vec<serde_json::Value>,
+    messages: Vec<Value>,
     #[serde(default)]
     has_more: bool,
 }
@@ -84,26 +86,21 @@ pub async fn cmd_channels(
     intake: bool,
     find: Option<&str>,
 ) -> error::Result<()> {
-    #[derive(Deserialize)]
-    struct ChannelsResponse {
-        channels: Vec<protocol::SerializedChannel>,
-    }
-
-    let url = with_route(hub_url, &channels_route(space_id, find));
-    let response: ChannelsResponse = http::request_json(&url, "GET", Some(token), None).await?;
-    let mut channels = response.channels;
+    let mut channels = Hub::new(hub_url, token)
+        .get::<ChannelsEnvelope>(&channels_route(space_id, find))
+        .await?
+        .channels;
     if intake {
         channels.retain(is_intake);
     }
     if let Some(words) = find {
-        channels.retain(|channel| channel_holds_words(channel, words));
+        channels.retain(|ch| channel_holds_words(ch, words));
     }
     if channels.is_empty() {
         xmatrix_cli_core::stdout::write_stdout_line(format_args!("No channels available."))?;
         return Ok(());
     }
-    // Conversations are one list, most recently active first; pages say how work is organized.
-    channels.sort_by(|left, right| channel_activity(right).cmp(channel_activity(left)));
+    channels.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
     let mut out = io::stdout().lock();
     if find.is_some() {
         write_found_channels(&mut out, &channels)?;
@@ -113,136 +110,90 @@ pub async fn cmd_channels(
     Ok(())
 }
 
-/// The channel list, narrowed to a Space and to the conversations that hold
-/// the words. The Hub keeps only the matches, so finding one conversation in a
-/// large Space reads a few rows. An older Hub ignores `find` and answers with
-/// the whole list, which `channel_holds_words` filters to the same result.
 pub fn channels_route(space_id: Option<&str>, find: Option<&str>) -> String {
-    let words = find.map(|words| words.split_whitespace().collect::<Vec<_>>().join(" "));
-    let query = [("spaceId", space_id), ("find", words.as_deref())]
-        .into_iter()
-        .filter_map(|(name, value)| {
-            value
-                .filter(|value| !value.is_empty())
-                .map(|value| (name, value))
-        })
-        .map(|(name, value)| format!("{name}={}", urlencoding::encode(value)))
-        .collect::<Vec<_>>()
-        .join("&");
-    if query.is_empty() {
-        HubRoutes::CHANNELS.to_string()
-    } else {
-        format!("{}?{query}", HubRoutes::CHANNELS)
-    }
+    let words = find.map(|w| w.split_whitespace().collect::<Vec<_>>().join(" "));
+    with_query(
+        HubRoutes::CHANNELS,
+        &[("spaceId", space_id), ("find", words.as_deref())],
+    )
 }
 
-/// Whether a conversation's title, topic or summary holds every word, whatever the case.
-///
-/// The Hub applies the same rule to the list it answers; this keeps the
-/// result the same against a Hub that does not.
 pub fn channel_holds_words(channel: &protocol::SerializedChannel, words: &str) -> bool {
     let text = [&channel.name, &channel.topic, &channel.summary]
         .into_iter()
         .flatten()
-        .map(|part| part.to_lowercase())
+        .map(|s| s.to_lowercase())
         .collect::<Vec<_>>()
         .join("\n");
     words
         .split_whitespace()
-        .all(|word| text.contains(&word.to_lowercase()))
+        .all(|w| text.contains(&w.to_lowercase()))
 }
 
-/// Found conversations with what tells them apart: last activity and summary.
+fn write_lines(out: &mut impl Write, lines: impl IntoIterator<Item = String>) -> io::Result<()> {
+    for line in lines {
+        if !write_line(out, format_args!("{line}"))? {
+            return Ok(());
+        }
+    }
+    Ok(())
+}
+
 fn write_found_channels(
     out: &mut impl Write,
     channels: &[protocol::SerializedChannel],
 ) -> io::Result<()> {
-    for channel in channels {
-        if !xmatrix_cli_core::stdout::write_line(
-            out,
-            format_args!(
-                "{}  {}  {} messages  {}",
-                channel_label(channel).bold(),
-                channel_activity(channel),
-                channel.message_count.unwrap_or(0),
-                channel.id.dimmed()
-            ),
-        )? {
-            return Ok(());
-        }
-        if let Some(summary) = channel
-            .summary
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            && !xmatrix_cli_core::stdout::write_line(
-                out,
-                format_args!("  {}", summary.replace('\n', " ")),
-            )?
-        {
-            return Ok(());
+    let mut rows = Vec::with_capacity(channels.len() * 2 + 1);
+    for ch in channels {
+        rows.push(format!(
+            "{}  {}  {} messages  {}",
+            channel_label(ch).bold(),
+            ch.updated_at,
+            ch.message_count.unwrap_or(0),
+            ch.id.dimmed()
+        ));
+        if let Some(s) = non_empty(ch.summary.as_deref()) {
+            rows.push(format!("  {}", s.replace('\n', " ")));
         }
     }
-    xmatrix_cli_core::stdout::write_line(
-        out,
-        format_args!(
-            "{} found. Read one with `xmatrix channel history <ID>`.",
-            channels.len()
-        ),
-    )?;
-    Ok(())
+    rows.push(format!(
+        "{} found. Read one with `xmatrix channel history <ID>`.",
+        channels.len()
+    ));
+    write_lines(out, rows)
 }
 
-/// A conversation an open project's participant started, for the project's triage.
 pub fn is_intake(channel: &protocol::SerializedChannel) -> bool {
     channel
         .metadata
         .as_ref()
-        .and_then(|metadata| metadata.get("intakeOf"))
-        .is_some_and(|value| value.is_string())
-}
-
-/// The Hub advances `updatedAt` with each message, so it orders by activity.
-fn channel_activity(channel: &protocol::SerializedChannel) -> &str {
-    channel.updated_at.as_str()
+        .and_then(|m| m.get("intakeOf"))
+        .is_some_and(Value::is_string)
 }
 
 fn write_channel_table(
     out: &mut impl Write,
     channels: &[protocol::SerializedChannel],
 ) -> io::Result<()> {
-    if !xmatrix_cli_core::stdout::write_line(
-        out,
-        format_args!(
+    let header = format!(
+        "{:<24} {:<8} {:<9} {:<24} {}",
+        "NAME".bold(),
+        "MODE".bold(),
+        "MESSAGES".bold(),
+        "PRESENCE".bold(),
+        "ID".bold()
+    );
+    let rows = channels.iter().map(|ch| {
+        format!(
             "{:<24} {:<8} {:<9} {:<24} {}",
-            "NAME".bold(),
-            "MODE".bold(),
-            "MESSAGES".bold(),
-            "PRESENCE".bold(),
-            "ID".bold()
-        ),
-    )? {
-        return Ok(());
-    }
-
-    for channel in channels {
-        let label = channel_label(channel);
-        let presence = channel_presence_labels(channel);
-        if !xmatrix_cli_core::stdout::write_line(
-            out,
-            format_args!(
-                "{:<24} {:<8} {:<9} {:<24} {}",
-                label,
-                channel.mode,
-                channel.message_count.unwrap_or(0),
-                presence,
-                channel.id.dimmed()
-            ),
-        )? {
-            return Ok(());
-        }
-    }
-    Ok(())
+            channel_label(ch),
+            ch.mode,
+            ch.message_count.unwrap_or(0),
+            channel_presence_labels(ch),
+            ch.id.dimmed()
+        )
+    });
+    write_lines(out, std::iter::once(header).chain(rows))
 }
 
 fn resolve_channel_selector<'a>(
@@ -253,51 +204,36 @@ fn resolve_channel_selector<'a>(
     if selector.is_empty() {
         return Err(CliError::Launch("channel root cannot be empty".into()));
     }
-
-    let exact_route_id = channel_exact_route_id(selector);
-    let route_token = channel_route_token(selector);
-    let mut matches = exact_route_id
-        .as_deref()
-        .map(|channel_id| {
-            channels
-                .iter()
-                .filter(|channel| channel.id == channel_id)
-                .collect::<Vec<_>>()
-        })
+    let mut matches: Vec<_> = channel_exact_route_id(selector)
+        .map(|id| channels.iter().filter(|ch| ch.id == id).collect())
         .unwrap_or_default();
-    if matches.is_empty() {
-        matches = route_token
-            .as_deref()
-            .map(|token| {
-                channels
-                    .iter()
-                    .filter(|channel| channel_entity_token(&channel.id) == token)
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-    }
-    if matches.is_empty() {
-        let selector_key = route_key::slug(selector);
+    if matches.is_empty()
+        && let Some(token) = channel_route_token(selector)
+    {
         matches = channels
             .iter()
-            .filter(|channel| {
-                channel.id == selector
-                    || channel.id.starts_with(selector)
-                    || channel
-                        .name
-                        .as_deref()
-                        .is_some_and(|name| name.eq_ignore_ascii_case(selector))
-                    || channel.name.as_deref().is_some_and(|name| {
-                        let name_key = route_key::slug(name);
-                        selector_key == name_key
-                            || selector_key.starts_with(&format!("{name_key}-"))
+            .filter(|ch| channel_entity_token(&ch.id) == token)
+            .collect();
+    }
+    if matches.is_empty() {
+        let key = route_key::slug(selector);
+        matches = channels
+            .iter()
+            .filter(|ch| {
+                ch.id == selector
+                    || ch.id.starts_with(selector)
+                    || ch.name.as_deref().is_some_and(|n| {
+                        let nk = route_key::slug(n);
+                        n.eq_ignore_ascii_case(selector)
+                            || key == nk
+                            || key.starts_with(&format!("{nk}-"))
                     })
             })
             .collect();
     }
-    matches.sort_by(|left, right| left.id.cmp(&right.id));
+    matches.sort_by(|a, b| a.id.cmp(&b.id));
     match matches.as_slice() {
-        [channel] => Ok(*channel),
+        [ch] => Ok(*ch),
         [] => Err(CliError::Launch(format!(
             "channel root not found: {selector}"
         ))),
@@ -305,7 +241,7 @@ fn resolve_channel_selector<'a>(
             "channel root is ambiguous: {}",
             matches
                 .iter()
-                .map(|channel| format!("{} ({})", channel_label(channel), channel.id))
+                .map(|ch| format!("{} ({})", channel_label(ch), ch.id))
                 .collect::<Vec<_>>()
                 .join(", ")
         ))),
@@ -317,40 +253,23 @@ pub async fn resolve_channel_reference(
     token: &str,
     selector: &str,
 ) -> error::Result<String> {
+    let hub = Hub::new(hub_url, token);
     if let Some(public_id) = route_key::share_short_id(selector, "f") {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct ShareResolveTarget {
-            target_id: String,
-        }
-        #[derive(Deserialize)]
-        struct ShareResolveResponse {
-            target: ShareResolveTarget,
-        }
-        let route = format!("/api/share/resolve/channel/{public_id}");
-        let response: ShareResolveResponse =
-            http::request_json(&with_route(hub_url, &route), "GET", Some(token), None).await?;
-        return Ok(response.target.target_id);
+        let res: Value = hub
+            .get(&format!("/api/share/resolve/channel/{public_id}"))
+            .await?;
+        return res["target"]["targetId"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| CliError::Relay("share resolve response missing targetId".into()));
     }
-    if let Some(channel_id) = channel_exact_route_id(selector) {
-        return Ok(channel_id);
+    if let Some(id) = channel_exact_route_id(selector) {
+        return Ok(id);
     }
     if channel_route_token(selector).is_none() {
         return Ok(selector.trim().to_string());
     }
-
-    #[derive(Deserialize)]
-    struct ChannelsResponse {
-        channels: Vec<protocol::SerializedChannel>,
-    }
-
-    let response: ChannelsResponse = http::request_json(
-        &with_route(hub_url, HubRoutes::CHANNELS),
-        "GET",
-        Some(token),
-        None,
-    )
-    .await?;
+    let response: ChannelsEnvelope = hub.get(HubRoutes::CHANNELS).await?;
     Ok(resolve_channel_selector(&response.channels, selector)?
         .id
         .clone())
@@ -359,20 +278,16 @@ pub async fn resolve_channel_reference(
 fn channel_exact_route_id(selector: &str) -> Option<String> {
     route_key::last_segment(selector)?
         .split_once("--")
-        .map(|(_, channel_id)| channel_id.trim().to_string())
-        .filter(|channel_id| !channel_id.is_empty())
+        .and_then(|(_, id)| non_empty(Some(id)))
+        .map(str::to_string)
 }
 
-/// The `c…` short token of a web conversation link. A whole Channel id is
-/// never one, even when its last group happens to read like one
-/// (`…-c85ecbf13e77`): taking it for a token sent the lookup through the whole
-/// catalog instead of straight to the Channel.
 fn channel_route_token(selector: &str) -> Option<String> {
-    let segment = route_key::last_segment(selector)?;
-    if uuid::Uuid::parse_str(segment.trim()).is_ok() {
-        return None;
-    }
-    route_key::key_token(&segment, 'c')
+    let seg = route_key::last_segment(selector)?;
+    uuid::Uuid::parse_str(seg.trim())
+        .is_err()
+        .then(|| route_key::key_token(&seg, 'c'))
+        .flatten()
 }
 
 fn channel_entity_token(channel_id: &str) -> String {
@@ -384,225 +299,136 @@ pub async fn cmd_spaces(hub_url: &str, token: &str) -> error::Result<()> {
     struct SpacesResponse {
         spaces: Vec<protocol::SerializedSpace>,
     }
-
-    let response: SpacesResponse = http::request_json(
-        &with_route(hub_url, HubRoutes::SPACES),
-        "GET",
-        Some(token),
-        None,
-    )
-    .await?;
-
+    let response: SpacesResponse = Hub::new(hub_url, token).get(HubRoutes::SPACES).await?;
     if response.spaces.is_empty() {
         xmatrix_cli_core::stdout::write_stdout_line(format_args!("No spaces available."))?;
         return Ok(());
     }
-
-    let mut out = io::stdout().lock();
-    if !xmatrix_cli_core::stdout::write_line(
-        &mut out,
-        format_args!(
-            "{:<24} {:<8} {:<24} {}",
-            "NAME".bold(),
-            "ROLE".bold(),
-            "MEMBERS".bold(),
-            "ID".bold()
-        ),
-    )? {
-        return Ok(());
-    }
-
     let current_user = config::load_session_for_hub(hub_url)
         .await
-        .map(|session| session.user.id);
-    for space in &response.spaces {
+        .map(|s| s.user.id);
+    let header = format!(
+        "{:<24} {:<8} {:<24} {}",
+        "NAME".bold(),
+        "ROLE".bold(),
+        "MEMBERS".bold(),
+        "ID".bold()
+    );
+    let rows = response.spaces.iter().map(|s| {
         let role = current_user
             .as_ref()
-            .and_then(|user_id| {
-                space
-                    .members
+            .and_then(|uid| {
+                s.members
                     .iter()
-                    .find(|member| &member.user_id == user_id)
-                    .map(|member| member.role.as_str())
+                    .find(|m| &m.user_id == uid)
+                    .map(|m| m.role.as_str())
             })
             .unwrap_or("-");
-        if !xmatrix_cli_core::stdout::write_line(
-            &mut out,
-            format_args!(
-                "{:<24} {:<8} {:<24} {}",
-                space.name,
-                role,
-                space.members.len(),
-                space.id.dimmed()
-            ),
-        )? {
-            return Ok(());
-        }
-    }
-
+        format!(
+            "{:<24} {:<8} {:<24} {}",
+            s.name,
+            role,
+            s.members.len(),
+            s.id.dimmed()
+        )
+    });
+    write_lines(
+        &mut io::stdout().lock(),
+        std::iter::once(header).chain(rows),
+    )?;
     Ok(())
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SpaceDeletion {
-    space_id: String,
-    #[serde(default)]
-    space_name: String,
-    purge_after: String,
+async fn space_or_run_space(hub: Hub<'_>, space_id: Option<String>) -> error::Result<String> {
+    if let Some(id) = space_id.filter(|v| !v.trim().is_empty()) {
+        return xmatrix_cli_core::space_ref::resolve_space_ref(hub.url, hub.token, &id).await;
+    }
+    let conv = xmatrix_cli_core::run_env::var("XMATRIX_AUTO_JOIN_CHANNEL_ID")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .ok_or_else(|| {
+            CliError::Launch(
+                "pass <space-id> (outside a Run there is no conversation to resolve it from)"
+                    .into(),
+            )
+        })?;
+    let res: Value = hub.get(&channel_path(&conv, "/page-space")).await?;
+    res["spaceId"]
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| CliError::Relay("page-space response missing spaceId".into()))
 }
 
-/// The Space named, or the Space of the conversation this Run works in.
-async fn space_or_run_space(
-    hub_url: &str,
-    token: &str,
-    space_id: Option<String>,
-) -> error::Result<String> {
-    if let Some(space_id) = space_id.filter(|value| !value.trim().is_empty()) {
-        return xmatrix_cli_core::space_ref::resolve_space_ref(hub_url, token, &space_id).await;
+fn require_space_name(parts: &[String]) -> error::Result<String> {
+    let name = parts.join(" ").trim().to_string();
+    if name.is_empty() {
+        return Err(CliError::Launch("Space name cannot be empty".into()));
     }
-    let Some(conversation) = xmatrix_cli_core::run_env::var("XMATRIX_AUTO_JOIN_CHANNEL_ID")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-    else {
-        return Err(CliError::Launch(
-            "pass <space-id> (outside a Run there is no conversation to resolve it from)".into(),
-        ));
-    };
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct PageSpace {
-        space_id: String,
-    }
-    let route = format!(
-        "/api/channels/{}/page-space",
-        urlencoding::encode(&conversation)
-    );
-    let response: PageSpace =
-        http::request_json(&with_route(hub_url, &route), "GET", Some(token), None).await?;
-    Ok(response.space_id)
+    Ok(name)
 }
 
 pub async fn cmd_space(hub_url: &str, token: &str, command: SpaceCommand) -> error::Result<()> {
+    let hub = Hub::new(hub_url, token);
+    let ok = "✓".green().bold();
     match command {
         SpaceCommand::LaunchTargets { space_id } => {
-            let space_id = space_or_run_space(hub_url, token, space_id).await?;
-            let route = format!(
-                "/api/spaces/{}/launch-targets",
-                urlencoding::encode(&space_id)
-            );
-            let value: serde_json::Value =
-                http::request_json(&with_route(hub_url, &route), "GET", Some(token), None).await?;
+            let space_id = space_or_run_space(hub, space_id).await?;
+            let value: Value = hub.get(&space_path(&space_id, "/launch-targets")).await?;
             xmatrix_cli_core::stdout::write_stdout_line(format_args!(
                 "{}",
                 serde_json::to_string_pretty(&value)?
             ))?;
-            Ok(())
         }
         SpaceCommand::Create { name } => {
-            let space_name = name.join(" ").trim().to_string();
-            if space_name.is_empty() {
-                return Err(CliError::Launch("Space name cannot be empty".into()));
-            }
-            #[derive(Deserialize)]
-            struct SpaceResponse {
-                space: protocol::SerializedSpace,
-            }
-            let response: SpaceResponse = http::request_json(
-                &with_route(hub_url, HubRoutes::SPACES),
-                "POST",
-                Some(token),
-                Some(serde_json::json!({ "name": space_name })),
-            )
-            .await?;
-            println!(
-                "{} Created space {} ({})",
-                "✓".green().bold(),
-                response.space.name,
-                response.space.id.dimmed()
+            let res: Value = hub
+                .post(
+                    HubRoutes::SPACES,
+                    Some(json!({ "name": require_space_name(&name)? })),
+                )
+                .await?;
+            let (sname, sid) = (
+                res["space"]["name"].as_str().unwrap_or(""),
+                res["space"]["id"].as_str().unwrap_or(""),
             );
-            Ok(())
+            println!("{ok} Created space {sname} ({})", sid.dimmed());
         }
         SpaceCommand::Rename { space_id, name } => {
-            let space_name = name.join(" ").trim().to_string();
-            if space_name.is_empty() {
-                return Err(CliError::Launch("Space name cannot be empty".into()));
-            }
-            http::request_json::<serde_json::Value>(
-                &with_route(
-                    hub_url,
-                    &format!("/api/spaces/{}", urlencoding::encode(&space_id)),
-                ),
-                "PATCH",
-                Some(token),
-                Some(serde_json::json!({ "name": space_name })),
+            hub.patch::<Value>(
+                &space_path(&space_id, ""),
+                json!({ "name": require_space_name(&name)? }),
             )
             .await?;
-            println!("{} Renamed space {}", "✓".green().bold(), space_id);
-            Ok(())
+            println!("{ok} Renamed space {space_id}");
         }
         SpaceCommand::Delete { space_id } => {
-            #[derive(Deserialize)]
-            struct DeleteResponse {
-                deletion: SpaceDeletion,
-            }
-            let response: DeleteResponse = http::request_json(
-                &with_route(
-                    hub_url,
-                    &format!("/api/spaces/{}", urlencoding::encode(&space_id)),
-                ),
-                "DELETE",
-                Some(token),
-                None,
-            )
-            .await?;
+            let res: Value = hub.delete(&space_path(&space_id, ""), None).await?;
+            let purge = res["deletion"]["purgeAfter"].as_str().unwrap_or("");
             println!(
-                "{} Deleted space {}. It is purged after {}; until then restore it with: xmatrix space restore {}",
-                "✓".green().bold(),
-                space_id,
-                response.deletion.purge_after,
-                space_id
+                "{ok} Deleted space {space_id}. It is purged after {purge}; until then restore it with: xmatrix space restore {space_id}"
             );
-            Ok(())
         }
         SpaceCommand::Restore { space_id } => {
-            http::request_json::<serde_json::Value>(
-                &with_route(
-                    hub_url,
-                    &format!("/api/spaces/{}/restore", urlencoding::encode(&space_id)),
-                ),
-                "POST",
-                Some(token),
-                None,
-            )
-            .await?;
-            println!("{} Restored space {}", "✓".green().bold(), space_id);
-            Ok(())
+            hub.post::<Value>(&space_path(&space_id, "/restore"), None)
+                .await?;
+            println!("{ok} Restored space {space_id}");
         }
         SpaceCommand::Deletions => {
-            #[derive(Deserialize)]
-            struct DeletionsResponse {
-                deletions: Vec<SpaceDeletion>,
-            }
-            let response: DeletionsResponse = http::request_json(
-                &with_route(hub_url, "/api/space-deletions"),
-                "GET",
-                Some(token),
-                None,
-            )
-            .await?;
-            if response.deletions.is_empty() {
+            let res: Value = hub.get("/api/space-deletions").await?;
+            let list = res["deletions"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            if list.is_empty() {
                 println!("No deleted spaces can be restored.");
             }
-            for deletion in response.deletions {
+            for d in list {
                 println!(
                     "{}  {}  purged after {}",
-                    deletion.space_id.dimmed(),
-                    deletion.space_name,
-                    deletion.purge_after
+                    d["spaceId"].as_str().unwrap_or("").dimmed(),
+                    d["spaceName"].as_str().unwrap_or(""),
+                    d["purgeAfter"].as_str().unwrap_or("")
                 );
             }
-            Ok(())
         }
         SpaceCommand::AddMember {
             space_id,
@@ -617,47 +443,25 @@ pub async fn cmd_space(hub_url: &str, token: &str, command: SpaceCommand) -> err
                     "member role must be admin, member, or viewer".into(),
                 ));
             }
-            http::request_json::<serde_json::Value>(
-                &with_route(
-                    hub_url,
-                    &format!("/api/spaces/{}/members", urlencoding::encode(&space_id)),
-                ),
-                "POST",
-                Some(token),
-                Some(serde_json::json!({
-                    "userId": user_id,
-                    "role": role,
-                    "email": email,
-                    "name": name,
-                })),
+            hub.post::<Value>(
+                &space_path(&space_id, "/members"),
+                Some(json!({ "userId": user_id, "role": role, "email": email, "name": name })),
             )
             .await?;
-            println!("{} Updated space member", "✓".green().bold());
-            Ok(())
+            println!("{ok} Updated space member");
         }
         SpaceCommand::RemoveMember { space_id, user_id } => {
-            http::request_json::<serde_json::Value>(
-                &with_route(
-                    hub_url,
-                    &format!(
-                        "/api/spaces/{}/members/{}",
-                        urlencoding::encode(&space_id),
-                        urlencoding::encode(&user_id)
-                    ),
-                ),
-                "DELETE",
-                Some(token),
+            hub.delete::<Value>(
+                &space_path(&space_id, &format!("/members/{}", enc(&user_id))),
                 None,
             )
             .await?;
-            println!("{} Removed space member", "✓".green().bold());
-            Ok(())
+            println!("{ok} Removed space member");
         }
     }
+    Ok(())
 }
 
-/// What an Agent's message writes into pages (`⟦write page:<id>⟧ … ⟦/write⟧`) goes into those pages now,
-/// as its reply's words would, and the message keeps a note of where each went instead of the words.
 async fn write_message_into_pages(
     hub_url: &str,
     token: &str,
@@ -668,39 +472,40 @@ async fn write_message_into_pages(
     let parts = page_write_parts(message);
     if !parts
         .iter()
-        .any(|part| matches!(part, PageWritePart::Write { .. }))
+        .any(|p| matches!(p, PageWritePart::Write { .. }))
     {
         return message.to_string();
     }
-    let connector = PageCoWriteConnector::new(
-        hub_url.to_string(),
-        std::sync::Arc::new(std::sync::RwLock::new(token.to_string())),
+    let conn = PageCoWriteConnector::new(
+        hub_url.into(),
+        Arc::new(std::sync::RwLock::new(token.into())),
     );
     let mut sent = String::new();
     for part in parts {
         match part {
             PageWritePart::Text(text) => sent.push_str(&text),
             PageWritePart::Write { page, body } => {
-                match connector.write_once(channel_id, &page, &body).await {
-                    Ok(problems) if problems.is_empty() => {
+                match conn.write_once(channel_id, &page, &body).await {
+                    Ok(probs) if probs.is_empty() => {
                         eprintln!("{} Wrote into page {page}", "✓".green().bold());
-                        sent.push_str(&format!("(written into page:{page})"));
+                        let _ = write!(sent, "(written into page:{page})");
                     }
-                    Ok(problems) => {
-                        for problem in &problems {
-                            eprintln!("{} page {page}: {problem}", "⚠".yellow().bold());
-                        }
-                        sent.push_str(&format!(
+                    Ok(probs) => {
+                        probs
+                            .iter()
+                            .for_each(|p| eprintln!("{} page {page}: {p}", "⚠".yellow().bold()));
+                        let _ = write!(
+                            sent,
                             "(not all written into page:{page}: {})",
-                            problems.join(" ")
-                        ));
+                            probs.join(" ")
+                        );
                     }
-                    Err(error) => {
+                    Err(err) => {
                         eprintln!(
-                            "{} Could not write into page {page}: {error}; `xmatrix page edit` writes into a page that takes no live words",
+                            "{} Could not write into page {page}: {err}; `xmatrix page edit` writes into a page that takes no live words",
                             "⚠".yellow().bold()
                         );
-                        sent.push_str(&format!("(could not write into page:{page})"));
+                        let _ = write!(sent, "(could not write into page:{page})");
                     }
                 }
             }
@@ -727,15 +532,12 @@ struct SendResponse {
     message: PublishedMessage,
     #[serde(default, rename = "sendOperation")]
     send_operation: Option<SendOperation>,
-    /// Summons this send did not ask to start: they stay mentions.
     #[serde(default, rename = "mentionsNotLaunched")]
     mentions_not_launched: Vec<String>,
-    /// Lifecycle commands in the message (stop, reborn, handoff) that did nothing.
     #[serde(default, rename = "commandRefusals")]
     command_refusals: Vec<String>,
 }
 
-/// One message as the Channel's append route takes it.
 struct OutgoingMessage<'a> {
     channel_id: &'a str,
     client_message_id: &'a str,
@@ -746,12 +548,9 @@ struct OutgoingMessage<'a> {
     under: Option<&'a str>,
     wait: bool,
     launch: bool,
-    /// The bindings of attachments already uploaded for this message.
-    attachments: Vec<serde_json::Value>,
+    attachments: Vec<Value>,
 }
 
-/// Single source of truth for keys permitted on journaled channel message
-/// append payloads (shared with `runtime_daemon_message_send::private_payload`).
 pub const JOURNALED_MESSAGE_PAYLOAD_FIELDS: &[&str] = &[
     "body",
     "clientMessageId",
@@ -770,156 +569,113 @@ pub const JOURNALED_MESSAGE_PAYLOAD_FIELDS: &[&str] = &[
     "launch",
 ];
 
-/// The body of the append request for `message` from `sender`.
-fn message_payload(
-    sender: AgentSenderIdentity,
-    message: OutgoingMessage<'_>,
-) -> serde_json::Map<String, serde_json::Value> {
-    let OutgoingMessage {
-        channel_id: _,
-        client_message_id,
-        body,
-        final_for,
-        reply_to,
-        after,
-        under,
-        wait,
-        launch,
-        attachments,
-    } = message;
-    let mut payload = serde_json::Map::new();
-    payload.insert("body".into(), serde_json::Value::String(body));
-    if let Some(id) = final_for {
-        payload.insert(
-            "finalReplyExecutionId".into(),
-            serde_json::Value::String(id.to_string()),
-        );
-    }
-    if let Some(id) = reply_to {
-        payload.insert(
-            "replyToMessageId".into(),
-            serde_json::Value::String(id.to_string()),
-        );
-    }
-    if let Some(id) = after {
-        payload.insert(
-            "afterMessageId".into(),
-            serde_json::Value::String(id.to_string()),
-        );
-    }
-    if let Some(id) = under {
-        payload.insert(
-            "underMessageId".into(),
-            serde_json::Value::String(id.to_string()),
-        );
-    }
-    if wait {
-        payload.insert("awaitsResponse".into(), serde_json::Value::Bool(true));
-    }
-    if launch {
-        payload.insert("launch".into(), serde_json::Value::Bool(true));
-    }
-    payload.insert(
-        "clientMessageId".into(),
-        serde_json::Value::String(client_message_id.to_string()),
-    );
-    for (key, value) in [
-        ("senderAgentId", sender.agent_id),
-        ("senderAgentName", sender.agent_name),
-        ("senderAgentInstanceId", sender.instance_id),
-        ("senderRunId", sender.run_id),
-        ("senderExecutionKey", sender.execution_key),
-    ] {
-        if let Some(value) = value {
-            payload.insert(key.into(), serde_json::Value::String(value));
-        }
-    }
-    if !attachments.is_empty() {
-        payload.insert("attachments".into(), serde_json::Value::Array(attachments));
+fn message_payload(sender: AgentSenderIdentity, msg: OutgoingMessage<'_>) -> Map<String, Value> {
+    let mut payload = str_map(&[
+        ("body", Some(&msg.body)),
+        ("clientMessageId", Some(msg.client_message_id)),
+        ("finalReplyExecutionId", msg.final_for),
+        ("replyToMessageId", msg.reply_to),
+        ("afterMessageId", msg.after),
+        ("underMessageId", msg.under),
+        ("senderAgentId", sender.agent_id.as_deref()),
+        ("senderAgentName", sender.agent_name.as_deref()),
+        ("senderAgentInstanceId", sender.instance_id.as_deref()),
+        ("senderRunId", sender.run_id.as_deref()),
+        ("senderExecutionKey", sender.execution_key.as_deref()),
+    ]);
+    put_flag(&mut payload, "awaitsResponse", msg.wait);
+    put_flag(&mut payload, "launch", msg.launch);
+    if !msg.attachments.is_empty() {
+        payload.insert("attachments".into(), Value::Array(msg.attachments));
     }
     payload
 }
 
-/// Append `message` to its Channel as `sender`: an Agent's goes through its
-/// daemon's send journal. `xmatrix send`
-/// and a reply the runtime sends for its Agent (`marked_reply`) both end here.
 async fn append_message(
     hub_url: &str,
     token: &str,
     sender: AgentSenderIdentity,
-    message: OutgoingMessage<'_>,
+    msg: OutgoingMessage<'_>,
 ) -> std::result::Result<SendResponse, CliError> {
-    let has_agent_sender_identity = sender.has_identity();
-    let (channel_id, client_message_id, launch, has_placement) = (
-        message.channel_id,
-        message.client_message_id,
-        message.launch,
-        message.after.is_some() || message.under.is_some(),
+    let has_agent = sender.has_identity();
+    let (channel_id, client_id, launch, placed) = (
+        msg.channel_id,
+        msg.client_message_id,
+        msg.launch,
+        msg.after.is_some() || msg.under.is_some(),
     );
-    let payload = message_payload(sender, message);
-
-    if has_agent_sender_identity {
+    let payload = message_payload(sender, msg);
+    if has_agent {
         xmatrix_cli_core::presentation_barrier::wait_for_current_presentation().await;
     }
-    let route = if has_agent_sender_identity {
-        "document/append"
-    } else {
-        "messages"
-    };
-    let append_url = with_route(
+    let url = with_route(
         hub_url,
-        &format!("/api/channels/{}/{route}", urlencoding::encode(channel_id)),
+        &channel_path(
+            channel_id,
+            if has_agent {
+                "/document/append"
+            } else {
+                "/messages"
+            },
+        ),
     );
-    let response = match http::request_journaled_message::<SendResponse>(
-        &append_url,
+    let res = match http::request_journaled_message::<SendResponse>(
+        &url,
         token,
-        serde_json::Value::Object(payload),
-        has_agent_sender_identity,
+        Value::Object(payload),
+        has_agent,
     )
     .await
     {
-        Ok(response) => response,
-        // A daemon from before --launch or after:/under: refuses the field before
-        // anything is sent; dropping it would misroute summons or block placement.
-        Err(error)
-            if (launch || has_placement)
-                && error
+        Ok(res) => res,
+        Err(err)
+            if (launch || placed)
+                && err
                     .to_string()
                     .contains("Journaled send contains unsupported fields") =>
         {
-            let feature = if launch {
+            let feat = if launch {
                 "--launch"
             } else {
                 "after:/under: block placement"
             };
             return Err(CliError::Launch(format!(
-                "{error}. This machine's xMatrix daemon is too old for {feature}: run `xmatrix update`, then send again."
+                "{err}. This machine's xMatrix daemon is too old for {feat}: run `xmatrix update`, then send again."
             )));
         }
-        Err(error) => return Err(error),
+        Err(err) => return Err(err),
     };
-    if response.message.message_id != client_message_id || response.message.channel_id != channel_id
-    {
+    if res.message.message_id != client_id || res.message.channel_id != channel_id {
         return Err(CliError::Relay(format!(
-            "The send response did not confirm message {client_message_id} in the requested Channel"
+            "The send response did not confirm message {client_id} in the requested Channel"
         )));
     }
-    Ok(response)
+    Ok(res)
 }
 
+fn ensure_agent_identity(sender: &AgentSenderIdentity, action: &str) -> error::Result<()> {
+    let has_id = sender.has_identity();
+    let in_session = agent_sender_env_value(&["XMATRIX_AGENT_SESSION"]).is_some();
+    let in_lineage = !has_id && process_descends_from_persisted_daemon_agent_run();
+    if should_refuse_user_attributed_send_without_agent_identity(in_session, in_lineage, has_id) {
+        return Err(CliError::Launch(format!(
+            "Agent session: refusing to {action} as the launching user — no agent identity was available (expected XMATRIX_AGENT_NAME / XMATRIX_RUN_ID / XMATRIX_EXECUTION_KEY)"
+        )));
+    }
+    Ok(())
+}
+
+#[derive(Default)]
 pub(crate) struct SendOptions<'a> {
     pub message_parts: &'a [String],
     pub attachment_paths: &'a [PathBuf],
     pub read_stdin: bool,
-    /// A UTF-8 file holding the whole message body.
     pub body_file: Option<&'a Path>,
     pub escape_newlines: bool,
     pub message_id: Option<&'a str>,
     pub final_for: Option<&'a str>,
     pub reply_to: Option<&'a str>,
-    /// The sender is waiting on whoever the message mentions.
     pub wait: bool,
-    /// Start the Agents the message summons; without it they are only mentioned.
     pub launch: bool,
 }
 
@@ -927,132 +683,97 @@ pub(crate) async fn cmd_send(
     hub_url: &str,
     token: &str,
     channel_id: &str,
-    options: SendOptions<'_>,
+    opts: SendOptions<'_>,
 ) -> error::Result<()> {
-    let SendOptions {
-        message_parts,
-        attachment_paths,
-        read_stdin,
-        body_file,
-        escape_newlines,
-        message_id,
-        final_for,
-        reply_to,
-        wait,
-        launch,
-    } = options;
-    if let Some(id) = final_for
+    if let Some(id) = opts.final_for
         && uuid::Uuid::parse_str(id)
             .ok()
-            .is_none_or(|uuid| uuid.to_string() != id)
+            .is_none_or(|u| u.to_string() != id)
     {
         return Err(CliError::Launch(
             "--final-for requires a canonical execution UUID".into(),
         ));
     }
-    let client_message_id = match message_id {
+    let client_id = match opts.message_id {
         Some(id) => message_receipt::validated_message_id(id)?.to_string(),
         None => uuid::Uuid::new_v4().to_string(),
     };
-    let message =
-        build_send_message_body(message_parts, read_stdin, body_file, escape_newlines).await?;
+    let message = build_send_message_body(
+        opts.message_parts,
+        opts.read_stdin,
+        opts.body_file,
+        opts.escape_newlines,
+    )
+    .await?;
     if message.is_empty() {
-        return Err(CliError::Launch(missing_body_message(attachment_paths)));
+        return Err(CliError::Launch(missing_body_message(
+            opts.attachment_paths,
+        )));
     }
-    let attachments = load_channel_file_attachments(attachment_paths)?;
+    let attachments = load_channel_file_attachments(opts.attachment_paths)?;
     let channel_id = &resolve_channel_reference(hub_url, token, channel_id).await?;
-
     let sender = AgentSenderIdentity::from_env();
-    let has_agent_sender_identity = sender.has_identity();
-
-    // Identity isolation: inside an agent session a send MUST be attributed to the agent. If no
-    // agent identity is present, refuse rather than silently posting as the launching user —
-    // "I launched you, so you can only send as your own identity."
-    let in_agent_session = agent_sender_env_value(&["XMATRIX_AGENT_SESSION"]).is_some();
-    let in_daemon_agent_lineage = if has_agent_sender_identity {
-        false
-    } else {
-        process_descends_from_persisted_daemon_agent_run()
-    };
-    if should_refuse_user_attributed_send_without_agent_identity(
-        in_agent_session,
-        in_daemon_agent_lineage,
-        has_agent_sender_identity,
-    ) {
-        return Err(CliError::Launch(
-            "Agent session: refusing to send as the launching user — no agent identity was \
-             available (expected XMATRIX_AGENT_NAME / XMATRIX_RUN_ID / XMATRIX_EXECUTION_KEY)"
-                .into(),
-        ));
-    }
-    // Expose the operation identity before any message/attachment network write,
-    // including when the later response is lost. Reuse it for receipt lookup.
-    if final_for.is_some() && !sender.is_run_session() {
+    ensure_agent_identity(&sender, "send")?;
+    if opts.final_for.is_some() && !sender.is_run_session() {
         return Err(CliError::Launch(
             "--final-for requires the authenticated Agent Run session".into(),
         ));
     }
-    // An Agent's message writes into pages as its reply does; a retry of the same send writes nothing again.
-    let written = if has_agent_sender_identity && message_id.is_none() {
+    let body = if sender.has_identity() && opts.message_id.is_none() {
         write_message_into_pages(hub_url, token, channel_id, &message).await
     } else {
-        message.clone()
+        message
     };
-    let message = written;
-    eprintln!("Sending message {client_message_id}");
-    let uploaded = upload_channel_file_attachments(
+    eprintln!("Sending message {client_id}");
+    let uploaded =
+        upload_channel_file_attachments(hub_url, token, channel_id, &client_id, attachments)
+            .await?;
+    let res = append_message(
         hub_url,
         token,
-        channel_id,
-        &client_message_id,
-        attachments,
+        sender,
+        OutgoingMessage {
+            channel_id,
+            client_message_id: &client_id,
+            body,
+            final_for: opts.final_for,
+            reply_to: opts.reply_to,
+            after: None,
+            under: None,
+            wait: opts.wait,
+            launch: opts.launch,
+            attachments: uploaded_attachment_bindings(&uploaded),
+        },
     )
     .await?;
-
-    let outgoing = OutgoingMessage {
-        channel_id,
-        client_message_id: &client_message_id,
-        body: message,
-        final_for,
-        reply_to,
-        after: None,
-        under: None,
-        wait,
-        launch,
-        attachments: uploaded_attachment_bindings(&uploaded),
-    };
-    let response = append_message(hub_url, token, sender, outgoing).await?;
 
     println!(
         "{} Sent to channel {} ({})",
         "✓".green().bold(),
         channel_id,
-        response.message.message_id.dimmed()
+        res.message.message_id.dimmed()
     );
-    if response
+    if res
         .send_operation
         .as_ref()
-        .is_some_and(|operation| operation.recovered_from_receipt)
+        .is_some_and(|op| op.recovered_from_receipt)
     {
         println!("The existing receipt was recovered.");
     }
-    if !response.mentions_not_launched.is_empty() {
+    if !res.mentions_not_launched.is_empty() {
         println!(
             "Not started, only mentioned: {}. To start an Agent, send with --launch.",
-            response.mentions_not_launched.join(", ")
+            res.mentions_not_launched.join(", ")
         );
     }
-    if !response.command_refusals.is_empty() {
+    if !res.command_refusals.is_empty() {
         return Err(CliError::Launch(command_refusal_message(
-            &response.command_refusals,
+            &res.command_refusals,
         )));
     }
-
     Ok(())
 }
 
-/// The message is published; its command was not carried out. Saying so as
-/// an error stops an Agent from reporting a stop or reborn that never happened.
 fn command_refusal_message(refusals: &[String]) -> String {
     format!(
         "The message was sent, but its command did nothing:\n{}\nAddress an Instance by its \
@@ -1060,7 +781,7 @@ fn command_refusal_message(refusals: &[String]) -> String {
          collaborators declaratively.",
         refusals
             .iter()
-            .map(|refusal| format!("- {refusal}"))
+            .map(|r| format!("- {r}"))
             .collect::<Vec<_>>()
             .join("\n")
     )
@@ -1085,63 +806,45 @@ struct UploadedMessageAttachment {
     name: String,
 }
 
-impl UploadedMessageAttachment {
-    fn binding(&self) -> serde_json::Value {
-        serde_json::json!({
-            "attachmentId": self.attachment_id,
-            "objectKey": self.object_key,
-            "contentHash": self.content_hash,
-            "encodedBytes": self.encoded_bytes,
-            "mimeType": self.mime_type,
-            "name": self.name,
-        })
-    }
-}
-
 pub(crate) fn load_channel_file_attachments(
     paths: &[PathBuf],
 ) -> error::Result<Vec<PendingFileAttachment>> {
-    let mut attachments = Vec::with_capacity(paths.len());
-    for path in paths {
-        let metadata = std::fs::metadata(path)
-            .map_err(|err| CliError::Launch(format!("Cannot read {}: {err}", path.display())))?;
-        if !metadata.is_file() {
-            return Err(CliError::Launch(format!(
-                "{} is not a file",
-                path.display()
-            )));
-        }
-        let size = metadata.len();
-        if size == 0 || size > CHANNEL_FILE_ATTACHMENT_MAX_BYTES {
-            return Err(CliError::Launch(format!(
-                "{} must be between 1 byte and {} GiB",
-                path.display(),
-                CHANNEL_FILE_ATTACHMENT_MAX_BYTES >> 30
-            )));
-        }
-
-        let mime_type = xmatrix_cli_core::media_types::media_type_for_path(path);
-        // Hashed from disk in chunks; the upload reads the file again as it sends it.
-        let (content_hash, size) = xmatrix_cli_core::private_upload::sha256_file(path)
-            .map_err(|err| CliError::Launch(format!("Cannot read {}: {err}", path.display())))?;
-        let name = path
-            .file_name()
-            .and_then(|value| value.to_str())
-            .unwrap_or("attachment")
-            .chars()
-            .take(120)
-            .collect::<String>();
-
-        attachments.push(PendingFileAttachment {
-            name,
-            mime_type: mime_type.to_string(),
-            path: path.clone(),
-            size,
-            content_hash,
-        });
-    }
-
-    Ok(attachments)
+    paths
+        .iter()
+        .map(|path| {
+            let meta = std::fs::metadata(path)
+                .map_err(|e| CliError::Launch(format!("Cannot read {}: {e}", path.display())))?;
+            if !meta.is_file() {
+                return Err(CliError::Launch(format!(
+                    "{} is not a file",
+                    path.display()
+                )));
+            }
+            if meta.len() == 0 || meta.len() > CHANNEL_FILE_ATTACHMENT_MAX_BYTES {
+                return Err(CliError::Launch(format!(
+                    "{} must be between 1 byte and {} GiB",
+                    path.display(),
+                    CHANNEL_FILE_ATTACHMENT_MAX_BYTES >> 30
+                )));
+            }
+            let (content_hash, size) = xmatrix_cli_core::private_upload::sha256_file(path)
+                .map_err(|e| CliError::Launch(format!("Cannot read {}: {e}", path.display())))?;
+            let name = path
+                .file_name()
+                .and_then(|v| v.to_str())
+                .unwrap_or("attachment")
+                .chars()
+                .take(120)
+                .collect();
+            Ok(PendingFileAttachment {
+                name,
+                mime_type: xmatrix_cli_core::media_types::media_type_for_path(path).into(),
+                path: path.clone(),
+                size,
+                content_hash,
+            })
+        })
+        .collect()
 }
 
 #[doc(hidden)]
@@ -1151,12 +854,6 @@ pub fn load_channel_image_attachments(
     load_channel_file_attachments(paths)
 }
 
-/// Visibility scope an uploaded attachment object must be registered under.
-///
-/// Mirrors the Hub's `channelScope`: a closed Channel isolates to
-/// `channel:<id>`, an open one rides its Space scope. An unknown mode keeps the
-/// old channel-scoped guess so callers that cannot see the Channel at all
-/// behave as before.
 fn attachment_visibility_scope_id(
     channel_id: &str,
     mode: Option<&str>,
@@ -1165,7 +862,7 @@ fn attachment_visibility_scope_id(
     match mode {
         Some("closed") | None => Ok(format!("channel:{channel_id}")),
         Some(_) => space_id
-            .map(|space_id| format!("space:{space_id}"))
+            .map(|id| format!("space:{id}"))
             .ok_or_else(|| CliError::Launch("Channel response omitted its Space identity".into())),
     }
 }
@@ -1177,80 +874,63 @@ async fn upload_channel_file_attachments(
     message_id: &str,
     attachments: Vec<PendingFileAttachment>,
 ) -> error::Result<Vec<UploadedMessageAttachment>> {
-    #[derive(Deserialize)]
-    struct ChannelsResponse {
-        channels: Vec<protocol::SerializedChannel>,
-    }
-
     if attachments.is_empty() {
         return Ok(Vec::new());
     }
-    /* The scope has to match what the Hub computes for the message itself
-    (relay-authority-domain-commands channelScope), or binding the uploaded object
-    fails with "verified canonical attachment ref is unavailable". The Channel's
-    mode and Space come from the channel list narrowed to this Channel's
-    family: the whole list of a large Space is megabytes for one row. */
-    let listed: ChannelsResponse = http::request_json(
-        &with_route(hub_url, &read_context::channel_family_route(channel_id)),
-        "GET",
-        Some(token),
-        None,
-    )
-    .await?;
-    let channel = listed
-        .channels
-        .into_iter()
-        .find(|candidate| candidate.id == channel_id);
-    let visibility_scope_id = attachment_visibility_scope_id(
+    let listed: ChannelsEnvelope = Hub::new(hub_url, token)
+        .get(&read_context::channel_family_route(channel_id))
+        .await?;
+    let ch = listed.channels.into_iter().find(|c| c.id == channel_id);
+    let scope = attachment_visibility_scope_id(
         channel_id,
-        channel.as_ref().map(|channel| channel.mode.as_str()),
-        channel
-            .as_ref()
-            .and_then(|channel| channel.space_id.as_deref()),
+        ch.as_ref().map(|c| c.mode.as_str()),
+        ch.as_ref().and_then(|c| c.space_id.as_deref()),
     )?;
-    let mut uploaded = Vec::with_capacity(attachments.len());
-    for attachment in attachments {
-        let encoded_bytes = attachment.size;
-        let requested_id = uuid::Uuid::new_v4().to_string();
+    let mut uploaded: Vec<UploadedMessageAttachment> = Vec::with_capacity(attachments.len());
+    for att in attachments {
+        let ref_id = uuid::Uuid::new_v4().to_string();
         let attachment_id = xmatrix_cli_core::private_upload::upload(
             hub_url,
             token,
             xmatrix_cli_core::private_upload::PrivateFile {
-                scope: &visibility_scope_id,
+                scope: &scope,
                 owner_kind: "message_attachment",
                 owner_id: message_id,
-                ref_id: &requested_id,
-                content_hash: &attachment.content_hash,
-                mime_type: &attachment.mime_type,
-                path: &attachment.path,
-                size: attachment.size,
+                ref_id: &ref_id,
+                content_hash: &att.content_hash,
+                mime_type: &att.mime_type,
+                path: &att.path,
+                size: att.size,
             },
         )
         .await?;
-        // The owner already holds these bytes under one ref. A second file of
-        // the same bytes reuses that id; sending it twice would conflict.
         if uploaded
             .iter()
-            .any(|item: &UploadedMessageAttachment| item.attachment_id == attachment_id)
+            .any(|item| item.attachment_id == attachment_id)
         {
             continue;
         }
         uploaded.push(UploadedMessageAttachment {
             attachment_id,
-            object_key: format!("objects/{}", attachment.content_hash),
-            content_hash: attachment.content_hash,
-            encoded_bytes,
-            mime_type: attachment.mime_type,
-            name: attachment.name,
+            object_key: format!("objects/{}", att.content_hash),
+            content_hash: att.content_hash,
+            encoded_bytes: att.size,
+            mime_type: att.mime_type,
+            name: att.name,
         });
     }
     Ok(uploaded)
 }
 
-fn uploaded_attachment_bindings(uploaded: &[UploadedMessageAttachment]) -> Vec<serde_json::Value> {
+fn uploaded_attachment_bindings(uploaded: &[UploadedMessageAttachment]) -> Vec<Value> {
     uploaded
         .iter()
-        .map(UploadedMessageAttachment::binding)
+        .map(|a| {
+            json!({
+                "attachmentId": a.attachment_id, "objectKey": a.object_key, "contentHash": a.content_hash,
+                "encodedBytes": a.encoded_bytes, "mimeType": a.mime_type, "name": a.name,
+            })
+        })
         .collect()
 }
 
@@ -1258,8 +938,7 @@ pub fn agent_sender_env_value(names: &[&str]) -> Option<String> {
     names.iter().find_map(|name| {
         xmatrix_cli_core::run_env::var(name)
             .ok()
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty())
+            .and_then(|v| non_empty(Some(&v)).map(str::to_string))
     })
 }
 
@@ -1288,35 +967,21 @@ impl AgentSenderIdentity {
         }
     }
 
-    /// Whether this is an authenticated Agent Run: only one names the
-    /// execution a final reply ends.
     fn is_run_session(&self) -> bool {
         self.run_id.is_some() && self.execution_key.is_some() && self.instance_id.is_some()
     }
 
     fn has_identity(&self) -> bool {
-        has_agent_sender_identity(
-            self.agent_name.as_deref(),
-            self.agent_id.as_deref(),
-            self.instance_id.as_deref(),
-            self.run_id.as_deref(),
-            self.execution_key.as_deref(),
-        )
+        [
+            &self.agent_name,
+            &self.agent_id,
+            &self.instance_id,
+            &self.run_id,
+            &self.execution_key,
+        ]
+        .into_iter()
+        .any(Option::is_some)
     }
-}
-
-fn has_agent_sender_identity(
-    sender_agent_name: Option<&str>,
-    sender_agent_id: Option<&str>,
-    sender_agent_instance_id: Option<&str>,
-    sender_run_id: Option<&str>,
-    sender_execution_key: Option<&str>,
-) -> bool {
-    sender_agent_name.is_some()
-        || sender_agent_id.is_some()
-        || sender_agent_instance_id.is_some()
-        || sender_run_id.is_some()
-        || sender_execution_key.is_some()
 }
 
 fn should_refuse_user_attributed_send_without_agent_identity(
@@ -1327,39 +992,16 @@ fn should_refuse_user_attributed_send_without_agent_identity(
     !has_agent_sender_identity && (in_agent_session_env || in_daemon_agent_lineage)
 }
 
-/// Returns true when the current process is executing inside an xMatrix agent
-/// run rather than as an interactive human CLI session.
-///
-/// This is the credential-isolation gate: an agent shares the launching user's
-/// OS account, so any CLI command it runs could otherwise fall back to the
-/// user's saved session (`~/.config/xmatrix/config.json`) and act as the human.
-/// Detection combines launcher/attribution environment markers with the
-/// tamper-resistant daemon-run process lineage, so an agent that deliberately
-/// unsets its `XMATRIX_*` environment is still recognized through its parent
-/// process chain and cannot silently downgrade to the human credential path.
 pub fn running_inside_agent_execution_context() -> bool {
-    let in_agent_session = agent_sender_env_value(&["XMATRIX_AGENT_SESSION"]).is_some();
-    let has_agent_identity = has_agent_sender_identity(
-        agent_sender_env_value(&["XMATRIX_AGENT_NAME", "XMATRIX_AGENT_NAME_OVERRIDE"]).as_deref(),
-        agent_sender_env_value(&["XMATRIX_AGENT_ID", "XMATRIX_AGENT_IDENTITY_ID_OVERRIDE"])
-            .as_deref(),
-        agent_sender_env_value(&["XMATRIX_AGENT_INSTANCE_ID"]).as_deref(),
-        agent_sender_env_value(&["XMATRIX_RUN_ID"]).as_deref(),
-        agent_sender_env_value(&["XMATRIX_EXECUTION_KEY"]).as_deref(),
-    );
     is_agent_execution_context(
-        in_agent_session,
-        has_agent_identity,
+        agent_sender_env_value(&["XMATRIX_AGENT_SESSION"]).is_some(),
+        AgentSenderIdentity::from_env().has_identity(),
         process_descends_from_persisted_daemon_agent_run(),
     )
 }
 
-fn is_agent_execution_context(
-    in_agent_session_env: bool,
-    has_agent_identity_env: bool,
-    in_daemon_agent_lineage: bool,
-) -> bool {
-    in_agent_session_env || has_agent_identity_env || in_daemon_agent_lineage
+fn is_agent_execution_context(in_session: bool, has_identity: bool, in_lineage: bool) -> bool {
+    in_session || has_identity || in_lineage
 }
 
 #[derive(Debug, Deserialize)]
@@ -1382,141 +1024,93 @@ struct DaemonRunStatusForSendGuard {
 }
 
 fn process_descends_from_persisted_daemon_agent_run() -> bool {
-    if persisted_daemon_agent_run_ancestor_pid().is_some() {
-        return true;
-    }
-    // Several matching Jobs name no single Run to act for, but still prove
-    // this is an Agent's command: fail closed on the Owner session.
     #[cfg(windows)]
     {
-        persisted_daemon_agent_run_pids()
-            .into_iter()
-            .any(xmatrix_process_tree::current_process_in_run_job)
+        persisted_daemon_agent_run_ancestor_pid().is_some()
+            || persisted_daemon_agent_run_pids()
+                .into_iter()
+                .any(xmatrix_process_tree::current_process_in_run_job)
     }
     #[cfg(not(windows))]
-    false
+    {
+        persisted_daemon_agent_run_ancestor_pid().is_some()
+    }
 }
 
-/// Returns the exact daemon-managed Agent wrapper PID in the current process
-/// ancestry. This remains available when a provider strips the inherited
-/// `XMATRIX_*` environment from tool subprocesses.
 pub fn persisted_daemon_agent_run_ancestor_pid() -> Option<u32> {
-    let tracked_pids = persisted_daemon_agent_run_pids();
-    if tracked_pids.is_empty() {
+    let tracked = persisted_daemon_agent_run_pids();
+    if tracked.is_empty() {
         return None;
     }
     #[cfg(windows)]
     {
-        // The parent chain breaks when a process between the wrapper and this
-        // command exits first (launcher shims, restarted provider shells), and
-        // a provider may also strip `XMATRIX_*`. Membership in the wrapper's
-        // kill-on-close Job survives both, so it decides when the chain
-        // cannot; otherwise such a command fell back to the Owner's session
-        // and posted as the human (#2051).
         xmatrix_process_tree::parent_process_ids()
             .and_then(|parents| {
-                tracked_ancestor_pid(std::process::id(), &tracked_pids, |pid| {
+                tracked_ancestor_pid(std::process::id(), &tracked, |pid| {
                     parents.get(&pid).copied()
                 })
             })
             .or_else(|| {
-                run_job_owner_pid(
-                    &tracked_pids,
-                    xmatrix_process_tree::current_process_in_run_job,
-                )
+                run_job_owner_pid(&tracked, xmatrix_process_tree::current_process_in_run_job)
             })
     }
     #[cfg(not(windows))]
-    tracked_ancestor_pid(std::process::id(), &tracked_pids, parent_process_id)
+    tracked_ancestor_pid(std::process::id(), &tracked, parent_process_id)
 }
 
-/// The tracked Agent wrapper whose Job this process belongs to. Exactly one
-/// match is required: anything else is not evidence of one Run.
 #[cfg(any(windows, test))]
-fn run_job_owner_pid(tracked_pids: &HashSet<u32>, in_job_of: impl Fn(u32) -> bool) -> Option<u32> {
-    let mut owners = tracked_pids.iter().copied().filter(|pid| in_job_of(*pid));
+fn run_job_owner_pid(tracked: &HashSet<u32>, in_job: impl Fn(u32) -> bool) -> Option<u32> {
+    let mut owners = tracked.iter().copied().filter(|pid| in_job(*pid));
     let owner = owners.next()?;
     owners.next().is_none().then_some(owner)
 }
 
 fn persisted_daemon_agent_run_pids() -> HashSet<u32> {
-    let mut runs = read_persisted_daemon_runs_for_send_guard();
-    runs.extend(read_persisted_daemon_run_sidecars_for_send_guard());
-    runs.into_iter()
-        .filter(daemon_run_is_recent_agent_context)
-        .map(|run| run.pid)
-        .collect()
-}
-
-fn read_persisted_daemon_runs_for_send_guard() -> Vec<PersistedDaemonRunForSendGuard> {
-    let path = config::config_dir().join("daemon-run-registry.json");
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    serde_json::from_str::<Vec<PersistedDaemonRunForSendGuard>>(&raw).unwrap_or_default()
-}
-
-fn read_persisted_daemon_run_sidecars_for_send_guard() -> Vec<PersistedDaemonRunForSendGuard> {
+    const MAX_AGE_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+    let now_ms = config::unix_now_secs().saturating_mul(1000);
+    let mut runs: Vec<PersistedDaemonRunForSendGuard> =
+        std::fs::read_to_string(config::config_dir().join("daemon-run-registry.json"))
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
     let dir = config::daemon_run_log_dir();
-    config::daemon_run_sidecar_paths(&dir)
-        .filter_map(|path| {
-            let raw = std::fs::read_to_string(path).ok()?;
-            serde_json::from_str::<PersistedDaemonRunForSendGuard>(&raw).ok()
+    runs.extend(
+        config::daemon_run_sidecar_paths(&dir)
+            .filter_map(|p| serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()),
+    );
+    runs.into_iter()
+        .filter(|r| {
+            (r.run_id.is_some() || r.execution_key.is_some())
+                && r.status_file_path
+                    .as_deref()
+                    .and_then(|p| std::fs::read_to_string(p).ok())
+                    .and_then(|raw| serde_json::from_str::<DaemonRunStatusForSendGuard>(&raw).ok())
+                    .is_some_and(|m| {
+                        m.pid == r.pid && now_ms.saturating_sub(m.updated_at_millis) <= MAX_AGE_MS
+                    })
         })
+        .map(|r| r.pid)
         .collect()
-}
-
-fn daemon_run_is_recent_agent_context(run: &PersistedDaemonRunForSendGuard) -> bool {
-    const MAX_DAEMON_RUN_STATUS_AGE_MILLIS: u64 = 7 * 24 * 60 * 60 * 1000;
-    if run.run_id.is_none() && run.execution_key.is_none() {
-        return false;
-    }
-    let Some(path) = run.status_file_path.as_deref() else {
-        return false;
-    };
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return false;
-    };
-    let Ok(marker) = serde_json::from_str::<DaemonRunStatusForSendGuard>(&raw) else {
-        return false;
-    };
-    marker.pid == run.pid
-        && unix_millis_now_for_send_guard().saturating_sub(marker.updated_at_millis)
-            <= MAX_DAEMON_RUN_STATUS_AGE_MILLIS
-}
-
-fn unix_millis_now_for_send_guard() -> u64 {
-    config::unix_now_secs().saturating_mul(1000)
-}
-
-#[cfg(test)]
-fn process_descends_from_tracked_pid(
-    current_pid: u32,
-    tracked_pids: &HashSet<u32>,
-    parent_lookup: impl FnMut(u32) -> Option<u32>,
-) -> bool {
-    tracked_ancestor_pid(current_pid, tracked_pids, parent_lookup).is_some()
 }
 
 fn tracked_ancestor_pid(
-    current_pid: u32,
-    tracked_pids: &HashSet<u32>,
-    mut parent_lookup: impl FnMut(u32) -> Option<u32>,
+    current: u32,
+    tracked: &HashSet<u32>,
+    mut parent_of: impl FnMut(u32) -> Option<u32>,
 ) -> Option<u32> {
-    if tracked_pids.contains(&current_pid) {
-        return Some(current_pid);
+    if tracked.contains(&current) {
+        return Some(current);
     }
-    let mut seen = HashSet::new();
-    let mut pid = current_pid;
+    let (mut seen, mut pid) = (HashSet::new(), current);
     for _ in 0..64 {
         if !seen.insert(pid) {
             return None;
         }
-        let parent = parent_lookup(pid)?;
+        let parent = parent_of(pid)?;
         if parent == 0 || parent == pid {
             return None;
         }
-        if tracked_pids.contains(&parent) {
+        if tracked.contains(&parent) {
             return Some(parent);
         }
         pid = parent;
@@ -1526,17 +1120,13 @@ fn tracked_ancestor_pid(
 
 #[cfg(unix)]
 fn parent_process_id(pid: u32) -> Option<u32> {
-    let output = std::process::Command::new("ps")
+    let out = std::process::Command::new("ps")
         .args(["-o", "ppid=", "-p", &pid.to_string()])
         .output()
         .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    String::from_utf8_lossy(&output.stdout)
-        .trim()
-        .parse::<u32>()
-        .ok()
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().parse().ok())?
 }
 
 #[cfg(all(not(unix), not(windows)))]
@@ -1545,6 +1135,7 @@ fn parent_process_id(_pid: u32) -> Option<u32> {
 }
 
 pub async fn cmd_channel(hub_url: &str, token: &str, command: ChannelCommand) -> error::Result<()> {
+    let hub = Hub::new(hub_url, token);
     match command {
         ChannelCommand::Create {
             space,
@@ -1576,12 +1167,12 @@ pub async fn cmd_channel(hub_url: &str, token: &str, command: ChannelCommand) ->
             under,
             after,
         } => {
-            let channel_id = resolve_channel_reference(hub_url, token, &channel_id).await?;
+            let cid = hub.resolve_channel(&channel_id).await?;
             if !wait {
                 return cmd_channel_subscribe(
                     hub_url,
                     token,
-                    &channel_id,
+                    &cid,
                     &pull_request,
                     under.as_deref(),
                     after.as_deref(),
@@ -1589,11 +1180,11 @@ pub async fn cmd_channel(hub_url: &str, token: &str, command: ChannelCommand) ->
                 .await
                 .map(|_| ());
             }
-            let token = token.to_string();
+            let tok = token.to_string();
             subscription_wait::cmd_channel_subscribe_wait(
                 hub_url,
-                || std::future::ready(Ok(token.clone())),
-                &channel_id,
+                || std::future::ready(Ok(tok.clone())),
+                &cid,
                 &pull_request,
                 std::time::Duration::from_secs(timeout.max(1) * 60),
                 under.as_deref(),
@@ -1608,21 +1199,63 @@ pub async fn cmd_channel(hub_url: &str, token: &str, command: ChannelCommand) ->
             provider,
             kind,
         } => {
-            let channel_id = resolve_channel_reference(hub_url, token, &channel_id).await?;
-            cmd_channel_unsubscribe(
-                hub_url,
-                token,
-                &channel_id,
+            let cid = hub.resolve_channel(&channel_id).await?;
+            let (route, payload) = unsubscribe_request(
+                &cid,
                 target.as_deref(),
                 id.as_deref(),
                 provider.as_deref(),
                 kind.as_deref(),
-            )
-            .await
+            )?;
+            let ans: Value = hub.delete(&route, payload).await?;
+            let label = non_empty(ans["source"].as_str())
+                .or(target.as_deref())
+                .or(id.as_deref())
+                .unwrap_or("subscription");
+            if ans["removed"] == true {
+                let warn = non_empty(ans["warning"].as_str())
+                    .map(|w| format!(" (warning: {w})"))
+                    .unwrap_or_default();
+                println!("{} Unsubscribed from {label}{warn}", "✓".green().bold());
+            } else {
+                println!("Not subscribed to {label} in this channel.");
+            }
+            Ok(())
         }
         ChannelCommand::Subscriptions { channel_id, json } => {
-            let channel_id = resolve_channel_reference(hub_url, token, &channel_id).await?;
-            cmd_channel_subscriptions(hub_url, token, &channel_id, json).await
+            let cid = hub.resolve_channel(&channel_id).await?;
+            let res: Value = hub.get(&channel_path(&cid, "/subscriptions")).await?;
+            if json {
+                return print_json(&res);
+            }
+            let items = res["subscriptions"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            if items.is_empty() {
+                println!("No subscriptions in this channel.");
+                return Ok(());
+            }
+            for item in items {
+                let (src, kind, id) = (
+                    item["source"].as_str().unwrap_or(""),
+                    item["kind"].as_str().unwrap_or(""),
+                    item["id"].as_str().unwrap_or(""),
+                );
+                let feats: Vec<_> = item["features"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .filter(|f| !f.starts_with("subscriber:") && !f.starts_with("anchor:"))
+                    .collect();
+                if feats.is_empty() {
+                    println!("{src}  [{kind}]  id={id}");
+                } else {
+                    println!("{src}  [{kind}]  ({})  id={id}", feats.join(", "));
+                }
+            }
+            Ok(())
         }
         ChannelCommand::MetadataHistory {
             channel_id,
@@ -1630,42 +1263,35 @@ pub async fn cmd_channel(hub_url: &str, token: &str, command: ChannelCommand) ->
             revision,
             limit,
         } => {
-            let channel_id = resolve_channel_reference(hub_url, token, &channel_id).await?;
-            let mut route = format!(
-                "/api/channels/{}/metadata-history?limit={limit}",
-                urlencoding::encode(&channel_id)
+            let (_, base) = hub.channel_route(&channel_id, "/metadata-history").await?;
+            let (lim, before, rev) = (
+                limit.to_string(),
+                before_revision.map(|n| n.to_string()),
+                revision.map(|n| n.to_string()),
             );
-            if let Some(n) = before_revision {
-                route.push_str(&format!("&beforeRevision={n}"));
-            }
-            if let Some(n) = revision {
-                route.push_str(&format!("&revision={n}"));
-            }
-            let response: serde_json::Value =
-                http::request_json(&with_route(hub_url, &route), "GET", Some(token), None).await?;
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&response).unwrap_or_default()
+            let route = with_query(
+                &base,
+                &[
+                    ("limit", Some(&lim)),
+                    ("beforeRevision", before.as_deref()),
+                    ("revision", rev.as_deref()),
+                ],
             );
-            Ok(())
+            print_json(&hub.get::<Value>(&route).await?)
         }
         ChannelCommand::MetadataRestore {
             channel_id,
             revision,
             expected_revision,
         } => {
-            let channel_id = resolve_channel_reference(hub_url, token, &channel_id).await?;
-            let route = format!(
-                "/api/channels/{}/metadata-restore",
-                urlencoding::encode(&channel_id)
-            );
-            let response: serde_json::Value = http::request_json(&with_route(hub_url, &route), "POST", Some(token),
-                Some(serde_json::json!({ "revision": revision, "expectedRevision": expected_revision }))).await?;
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&response).unwrap_or_default()
-            );
-            Ok(())
+            let (_, route) = hub.channel_route(&channel_id, "/metadata-restore").await?;
+            print_json(
+                &hub.post::<Value>(
+                    &route,
+                    Some(json!({ "revision": revision, "expectedRevision": expected_revision })),
+                )
+                .await?,
+            )
         }
         ChannelCommand::Move {
             channel_id,
@@ -1678,78 +1304,92 @@ pub async fn cmd_channel(hub_url: &str, token: &str, command: ChannelCommand) ->
                 if running_inside_agent_execution_context() {
                     return Err(CliError::Auth("Agents cannot acknowledge transfers. Ask human admins to confirm outbound/inbound in Web.".into()));
                 }
-                let source = source_space.as_deref().unwrap_or_default();
-                let proposal_id = proposal.as_deref().unwrap_or_default();
-                let response: serde_json::Value = http::request_json(
-                    &with_route(
-                        hub_url,
-                        &format!(
-                            "/api/spaces/{}/channel-transfers/{}/ack",
-                            urlencoding::encode(source),
-                            urlencoding::encode(proposal_id)
-                        ),
-                    ),
-                    "POST",
-                    Some(token),
-                    Some(serde_json::json!({ "role": role })),
-                )
-                .await?;
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&response).unwrap_or_default()
-                );
-                return Ok(());
-            }
-            let channel_id = resolve_channel_reference(hub_url, token, &channel_id).await?;
-            let space_id = space.unwrap_or_default();
-            let response: serde_json::Value = http::request_json(
-                &with_route(
-                    hub_url,
+                let route = space_path(
+                    source_space.as_deref().unwrap_or_default(),
                     &format!(
-                        "/api/channels/{}/transfer-proposals",
-                        urlencoding::encode(&channel_id)
+                        "/channel-transfers/{}/ack",
+                        enc(proposal.as_deref().unwrap_or_default())
                     ),
-                ),
-                "POST",
-                Some(token),
-                Some(serde_json::json!({ "spaceId": space_id })),
-            )
-            .await?;
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&response).unwrap_or_default()
-            );
+                );
+                return print_json(
+                    &hub.post::<Value>(&route, Some(json!({ "role": role })))
+                        .await?,
+                );
+            }
+            let (_, route) = hub
+                .channel_route(&channel_id, "/transfer-proposals")
+                .await?;
+            print_json(
+                &hub.post::<Value>(
+                    &route,
+                    Some(json!({ "spaceId": space.unwrap_or_default() })),
+                )
+                .await?,
+            )?;
             println!(
                 "Proposal created. Human admins must separately confirm outbound and inbound in Web or with --proposal <id> --source-space <id> --ack <role>. Agents must stop here."
             );
             Ok(())
         }
         ChannelCommand::Visibility { channel_id, state } => {
-            let channel_id = resolve_channel_reference(hub_url, token, &channel_id).await?;
-            cmd_channel_visibility(hub_url, token, &channel_id, state).await
+            let cid = hub.resolve_channel(&channel_id).await?;
+            let (mode, label) = match state {
+                ChannelVisibilityState::Public => ("open", "public"),
+                ChannelVisibilityState::Private => ("closed", "private"),
+            };
+            let res: ChannelEnvelope = hub
+                .patch(&channel_path(&cid, ""), json!({ "mode": mode }))
+                .await?;
+            println!(
+                "{} Changed channel {} visibility to {label}",
+                "✓".green().bold(),
+                res.channel.id.dimmed()
+            );
+            Ok(())
         }
         ChannelCommand::Worktree { channel_id, state } => {
-            let channel_id = resolve_channel_reference(hub_url, token, &channel_id).await?;
-            cmd_channel_worktree(hub_url, token, &channel_id, state).await
+            let cid = hub.resolve_channel(&channel_id).await?;
+            let (mode, label) = match state {
+                WorktreeState::On => ("isolated", "isolated"),
+                WorktreeState::Off => ("disabled", "disabled"),
+                WorktreeState::Inherit => ("inherit-parent", "inheriting the parent channel"),
+            };
+            let res: ChannelEnvelope = hub
+                .patch(
+                    &protocol::channel_worktree_route(&cid),
+                    json!({ "mode": mode }),
+                )
+                .await?;
+            println!(
+                "{} Worktree mode {label} for {} ({})",
+                "✓".green().bold(),
+                channel_label(&res.channel),
+                res.channel.id.dimmed()
+            );
+            Ok(())
         }
         ChannelCommand::History {
             channel_id,
             limit,
             order,
         } => {
-            let channel_id = resolve_channel_reference(hub_url, token, &channel_id).await?;
             cmd_channel_history(
                 hub_url,
                 token,
-                &channel_id,
+                &hub.resolve_channel(&channel_id).await?,
                 limit.map(|n| n as usize),
                 order,
             )
             .await
         }
         ChannelCommand::Chat { channel_id, limit } => {
-            let channel_id = resolve_channel_reference(hub_url, token, &channel_id).await?;
-            cmd_channel_chat(hub_url, token, &channel_id, limit).await
+            cmd_channel_chat(
+                hub_url,
+                token,
+                &hub.resolve_channel(&channel_id).await?,
+                limit,
+            )
+            .await
         }
         ChannelCommand::Doc { command } => cmd_channel_doc(hub_url, token, command).await,
         ChannelCommand::Comment { command } => {
@@ -1758,32 +1398,22 @@ pub async fn cmd_channel(hub_url: &str, token: &str, command: ChannelCommand) ->
     }
 }
 
-/// A send's body can also be resent from a file.
 const SEND_TEXT_ROUTES: TextRoutes<'static> = TextRoutes {
     stdin: true,
     file_flag: Some("--file"),
 };
 
-/// Why a send without a body was refused. A message is its text; a file sent alone is a reply
-/// nobody can read in the conversation.
 fn missing_body_message(attachment_paths: &[PathBuf]) -> String {
-    let Some(first) = attachment_paths.first() else {
-        return "A message needs a body: pass it as arguments, on --stdin, or with --file <path>."
-            .into();
-    };
-    let path = first.display();
-    format!(
-        "Nothing was sent: the message has no body, and --attachment only attaches a file. If {path} holds the reply, send its text with `--file {path}`. To attach it, add a body that says what it is."
-    )
-}
-
-/// Why `--file` beside another body was refused: it is the body, and the sender most likely
-/// meant to attach the file.
-fn second_body_message(path: &Path) -> String {
-    let path = path.display();
-    format!(
-        "Nothing was sent: --file reads the message body from {path}, and this send already has a body. To attach {path} to that body, use `--attachment {path}`."
-    )
+    match attachment_paths.first() {
+        None => "A message needs a body: pass it as arguments, on --stdin, or with --file <path>."
+            .into(),
+        Some(first) => {
+            let p = first.display();
+            format!(
+                "Nothing was sent: the message has no body, and --attachment only attaches a file. If {p} holds the reply, send its text with `--file {p}`. To attach it, add a body that says what it is."
+            )
+        }
+    }
 }
 
 async fn build_send_message_body(
@@ -1792,16 +1422,14 @@ async fn build_send_message_body(
     body_file: Option<&Path>,
     escape_newlines: bool,
 ) -> error::Result<String> {
-    let arguments = message_parts.join(" ");
-    text_input::ensure_text_intact(
-        "message",
-        &arguments,
-        TextSource::Argument,
-        SEND_TEXT_ROUTES,
-    )?;
+    let args = message_parts.join(" ");
+    text_input::ensure_text_intact("message", &args, TextSource::Argument, SEND_TEXT_ROUTES)?;
     let mut message = if let Some(path) = body_file {
-        if read_stdin || !arguments.trim().is_empty() {
-            return Err(CliError::Launch(second_body_message(path)));
+        if read_stdin || !args.trim().is_empty() {
+            let p = path.display();
+            return Err(CliError::Launch(format!(
+                "Nothing was sent: --file reads the message body from {p}, and this send already has a body. To attach {p} to that body, use `--attachment {p}`."
+            )));
         }
         let text = text_input::read_text_file(path)?;
         text_input::ensure_text_intact("message", &text, TextSource::File, SEND_TEXT_ROUTES)?;
@@ -1814,18 +1442,16 @@ async fn build_send_message_body(
         if message_parts.is_empty() {
             input
         } else if input.trim().is_empty() {
-            arguments
+            args
         } else {
-            format!("{arguments}\n{input}")
+            format!("{args}\n{input}")
         }
     } else {
-        arguments
+        args
     };
-
     if escape_newlines {
         message = decode_send_newline_escapes(&message);
     }
-
     Ok(message.trim().to_string())
 }
 
@@ -1844,139 +1470,54 @@ async fn cmd_channel_create(
     summary: Option<String>,
     channel_name: Vec<String>,
 ) -> error::Result<()> {
-    #[derive(Deserialize)]
-    struct CreateResponse {
-        channel: protocol::SerializedChannel,
-    }
-
     let mode = mode.trim().to_ascii_lowercase();
     if mode != "open" && mode != "closed" {
         return Err(CliError::Launch(
             "channel mode must be open or closed".into(),
         ));
     }
-
-    let sender = AgentSenderIdentity::from_env();
-    let has_agent_sender_identity = sender.has_identity();
-    let in_agent_session = agent_sender_env_value(&["XMATRIX_AGENT_SESSION"]).is_some();
-    let in_daemon_agent_lineage = if has_agent_sender_identity {
-        false
-    } else {
-        process_descends_from_persisted_daemon_agent_run()
-    };
-    if should_refuse_user_attributed_send_without_agent_identity(
-        in_agent_session,
-        in_daemon_agent_lineage,
-        has_agent_sender_identity,
-    ) {
-        return Err(CliError::Launch(
-            "Agent session: refusing to create a channel as the launching user — no agent identity was \
-             available (expected XMATRIX_AGENT_NAME / XMATRIX_RUN_ID / XMATRIX_EXECUTION_KEY)"
-                .into(),
-        ));
-    }
-
-    let response: CreateResponse = http::request_json(
-        &with_route(hub_url, HubRoutes::CHANNELS),
-        "POST",
-        Some(token),
-        Some(channel_create_body(
-            channel_name.join(" ").trim(),
-            space_id.as_deref(),
-            summary.as_deref(),
-            &mode,
-        )),
-    )
-    .await?;
-
+    ensure_agent_identity(&AgentSenderIdentity::from_env(), "create a channel")?;
+    let res: ChannelEnvelope = Hub::new(hub_url, token)
+        .post(
+            HubRoutes::CHANNELS,
+            Some(channel_create_body(
+                channel_name.join(" ").trim(),
+                space_id.as_deref(),
+                summary.as_deref(),
+                &mode,
+            )),
+        )
+        .await?;
     println!(
         "{} Created channel {} ({})",
         "✓".green().bold(),
-        channel_label(&response.channel),
-        response.channel.id.dimmed()
+        channel_label(&res.channel),
+        res.channel.id.dimmed()
     );
     Ok(())
 }
 
-/// The create request the Hub accepts. The Hub owns the Channel Summary and
-/// attributes the creator from the authenticated principal, so neither a
-/// `summary` nor caller-claimed sender fields are sent; `--topic` is the
-/// caller's description. Without a name it is a new conversation, as the web
-/// starts one: xMatrix names it from its first message, which Jev may also
-/// read as work for an Agent.
 fn channel_create_body(
     name: &str,
     space_id: Option<&str>,
     topic: Option<&str>,
     mode: &str,
-) -> serde_json::Value {
+) -> Value {
     let mut body = if name.is_empty() {
-        serde_json::json!({
-            "name": "New conversation",
-            "mode": mode,
-            "metadata": { "createdBy": "cli", "autoName": true },
-        })
+        json!({ "name": "New conversation", "mode": mode, "metadata": { "createdBy": "cli", "autoName": true } })
     } else {
-        serde_json::json!({
-            "name": name,
-            "mode": mode,
-            "metadata": { "createdBy": "cli" },
-        })
+        json!({ "name": name, "mode": mode, "metadata": { "createdBy": "cli" } })
     };
-    let fields = [("spaceId", space_id), ("topic", topic)];
-    for (key, value) in fields {
-        if let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) {
-            body[key] = serde_json::Value::String(value.to_string());
-        }
+    if let Some(obj) = body.as_object_mut() {
+        put_opt_str(obj, "spaceId", non_empty(space_id));
+        put_opt_str(obj, "topic", non_empty(topic));
     }
     body
 }
 
-/// The Hub answers once it is decided, so the caller knows whether the pull
-/// request will report to the conversation before it stops watching it.
-fn is_workflow_run_url(url: &str) -> bool {
-    url.trim().starts_with("https://github.com/") && url.contains("/actions/runs/")
-}
-
-/// What a subscription left to wait for.
 pub(crate) enum Subscribed {
-    /// Its report is still to come.
     Pending,
-    /// A workflow run that already completed, with its conclusion.
     Completed(String),
-}
-
-pub(crate) fn build_subscribe_payload(
-    url: &str,
-    under: Option<&str>,
-    after: Option<&str>,
-) -> serde_json::Value {
-    let mut payload = serde_json::json!({ "url": url.trim() });
-    if let Some(obj) = payload.as_object_mut() {
-        if let Some(anchor) = under.map(str::trim).filter(|v| !v.is_empty()) {
-            obj.insert("underMessageId".into(), serde_json::json!(anchor));
-        } else if let Some(anchor) = after.map(str::trim).filter(|v| !v.is_empty()) {
-            obj.insert("afterMessageId".into(), serde_json::json!(anchor));
-        }
-    }
-    payload
-}
-
-pub(crate) fn format_subscription_placement_note(answer: &serde_json::Value) -> String {
-    match (
-        answer["blockMessageId"].as_str().filter(|v| !v.is_empty()),
-        answer["underMessageId"].as_str().filter(|v| !v.is_empty()),
-        answer["afterMessageId"].as_str().filter(|v| !v.is_empty()),
-    ) {
-        (Some(block_id), Some(anchor), _) => {
-            format!(" [block {block_id}, under {anchor}]")
-        }
-        (Some(block_id), None, Some(anchor)) => {
-            format!(" [block {block_id}, after {anchor}]")
-        }
-        (Some(block_id), None, None) => format!(" [block {block_id}]"),
-        _ => String::new(),
-    }
 }
 
 pub(crate) async fn cmd_channel_subscribe(
@@ -1987,367 +1528,79 @@ pub(crate) async fn cmd_channel_subscribe(
     under: Option<&str>,
     after: Option<&str>,
 ) -> error::Result<Subscribed> {
-    let trimmed_source = pull_request.trim();
-    if trimmed_source.eq_ignore_ascii_case("space:flows")
-        || trimmed_source.eq_ignore_ascii_case("space:pages")
-    {
-        let is_pages = trimmed_source.eq_ignore_ascii_case("space:pages");
-        let mut payload = serde_json::json!({
-            "enabled": true,
-            "source": if is_pages { "pages" } else { "flows" }
-        });
-        if let Some(u) = under.map(str::trim).filter(|s| !s.is_empty()) {
-            payload["underMessageId"] = serde_json::json!(u);
-        }
-        if let Some(a) = after.map(str::trim).filter(|s| !s.is_empty()) {
-            payload["afterMessageId"] = serde_json::json!(a);
-        }
-        let answer: serde_json::Value = http::request_json(
-            &with_route(
-                hub_url,
-                &format!(
-                    "/api/channels/{}/space-flows",
-                    urlencoding::encode(channel_id)
-                ),
-            ),
-            "POST",
-            Some(token),
-            Some(payload),
-        )
+    let (kind, suffix, payload) = subscribe_request(pull_request, under, after);
+    let ans: Value = Hub::new(hub_url, token)
+        .post(&channel_path(channel_id, suffix), Some(payload))
         .await?;
-        let placement_note = format_subscription_placement_note(&answer);
-        if is_pages {
-            println!(
-                "{} Subscribed to Space Pages{placement_note}: open Memory Page summary and result updates in this Space arrive in real time",
-                "✓".green().bold()
-            );
-        } else {
-            println!(
-                "{} Subscribed to Space Flows{placement_note}: open Flow creations and summary updates in this Space arrive in real time",
-                "✓".green().bold()
-            );
-        }
-        return Ok(Subscribed::Pending);
-    }
-    if is_workflow_run_url(pull_request) {
-        return cmd_channel_subscribe_workflow_run(
-            hub_url,
-            token,
-            channel_id,
-            pull_request,
-            under,
-            after,
-        )
-        .await;
-    }
-    let answer: serde_json::Value = http::request_json(
-        &with_route(
-            hub_url,
-            &format!(
-                "/api/channels/{}/pull-requests",
-                urlencoding::encode(channel_id)
-            ),
-        ),
-        "POST",
-        Some(token),
-        Some(build_subscribe_payload(pull_request, under, after)),
-    )
-    .await?;
-    let name = format!(
-        "{}#{}",
-        answer["repository"].as_str().unwrap_or_default(),
-        answer["number"]
-    );
-    let placement_note = format_subscription_placement_note(&answer);
-    match answer["subscription"].as_str() {
-        Some("subscribed") => {
-            println!(
-                "{} Subscribed to {name}{placement_note}: its CI verdict, reviews, comments and merge arrive in this conversation",
-                "✓".green().bold()
-            );
-            Ok(Subscribed::Pending)
-        }
-        Some("closed") => Err(CliError::Launch(format!(
-            "{name} is closed, so it reports nothing more and is not subscribed."
-        ))),
-        _ => Err(CliError::Launch(format!(
-            "This Space's GitHub connection does not reach {name}, so nothing about it will arrive in this conversation. Watch it yourself."
-        ))),
-    }
-}
-
-/// Follow a workflow run: its verdict arrives in the conversation when it
-/// completes, and the subscription ends with it.
-async fn cmd_channel_subscribe_workflow_run(
-    hub_url: &str,
-    token: &str,
-    channel_id: &str,
-    run_url: &str,
-    under: Option<&str>,
-    after: Option<&str>,
-) -> error::Result<Subscribed> {
-    let answer: serde_json::Value = http::request_json(
-        &with_route(
-            hub_url,
-            &format!(
-                "/api/channels/{}/workflow-runs",
-                urlencoding::encode(channel_id)
-            ),
-        ),
-        "POST",
-        Some(token),
-        Some(build_subscribe_payload(run_url, under, after)),
-    )
-    .await?;
-    let name = match answer["name"].as_str().filter(|name| !name.is_empty()) {
-        Some(title) => format!(
-            "{} run {} ({title})",
-            answer["repository"].as_str().unwrap_or_default(),
-            answer["runId"]
-        ),
-        None => format!(
-            "{} run {}",
-            answer["repository"].as_str().unwrap_or_default(),
-            answer["runId"]
-        ),
-    };
-    let placement_note = format_subscription_placement_note(&answer);
-    match answer["subscription"].as_str() {
-        Some("subscribed") => {
-            println!(
-                "{} Subscribed to {name}{placement_note}: its verdict arrives in this conversation when it completes",
-                "✓".green().bold()
-            );
-            Ok(Subscribed::Pending)
-        }
-        Some("completed") => {
-            let conclusion = answer["conclusion"]
-                .as_str()
-                .unwrap_or("completed")
-                .to_string();
-            println!("{name} already completed: {conclusion}. Nothing to wait for.");
-            Ok(Subscribed::Completed(conclusion))
-        }
-        _ => Err(CliError::Launch(format!(
-            "This Space's GitHub connection does not reach {name}, so its verdict will not arrive in this conversation."
-        ))),
-    }
-}
-
-async fn cmd_channel_unsubscribe(
-    hub_url: &str,
-    token: &str,
-    channel_id: &str,
-    target: Option<&str>,
-    relation_id: Option<&str>,
-    provider: Option<&str>,
-    kind: Option<&str>,
-) -> error::Result<()> {
-    let answer: serde_json::Value =
-        if let Some(id) = relation_id.map(str::trim).filter(|s| !s.is_empty()) {
-            http::request_json(
-                &with_route(
-                    hub_url,
-                    &format!(
-                        "/api/channels/{}/subscriptions/{}",
-                        urlencoding::encode(channel_id),
-                        urlencoding::encode(id),
-                    ),
-                ),
-                "DELETE",
-                Some(token),
-                None,
-            )
-            .await?
-        } else {
-            let raw_target = target
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| {
-                    CliError::Launch("Specify a target URL/source or --id <relationId>".to_string())
-                })?;
-            let mut payload = if raw_target.starts_with("https://") {
-                serde_json::json!({ "url": raw_target })
+    let note = format_subscription_placement_note(&ans);
+    match kind {
+        SubscribeKind::SpacePages | SubscribeKind::SpaceFlows => {
+            let (label, desc) = if kind == SubscribeKind::SpacePages {
+                ("Space Pages", "open Memory Page summary and result updates")
             } else {
-                serde_json::json!({ "source": raw_target })
+                ("Space Flows", "open Flow creations and summary updates")
             };
-            if let Some(p) = provider.map(str::trim).filter(|s| !s.is_empty()) {
-                payload["providerId"] = serde_json::json!(p);
-            }
-            if let Some(k) = kind.map(str::trim).filter(|s| !s.is_empty()) {
-                payload["kind"] = serde_json::json!(k);
-            }
-            http::request_json(
-                &with_route(
-                    hub_url,
-                    &format!(
-                        "/api/channels/{}/subscriptions",
-                        urlencoding::encode(channel_id),
-                    ),
-                ),
-                "DELETE",
-                Some(token),
-                Some(payload),
-            )
-            .await?
-        };
-    let label = answer["source"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .or(target)
-        .or(relation_id)
-        .unwrap_or("subscription");
-    if answer["removed"].as_bool() == Some(true) {
-        if let Some(warning) = answer["warning"].as_str().filter(|s| !s.is_empty()) {
             println!(
-                "{} Unsubscribed from {label} (warning: {warning})",
+                "{} Subscribed to {label}{note}: {desc} in this Space arrive in real time",
                 "✓".green().bold()
             );
-        } else {
-            println!("{} Unsubscribed from {label}", "✓".green().bold());
+            Ok(Subscribed::Pending)
         }
-    } else {
-        println!("Not subscribed to {label} in this channel.");
-    }
-    Ok(())
-}
-
-async fn cmd_channel_subscriptions(
-    hub_url: &str,
-    token: &str,
-    channel_id: &str,
-    json_output: bool,
-) -> error::Result<()> {
-    let response: serde_json::Value = http::request_json(
-        &with_route(
-            hub_url,
-            &format!(
-                "/api/channels/{}/subscriptions",
-                urlencoding::encode(channel_id),
-            ),
-        ),
-        "GET",
-        Some(token),
-        None,
-    )
-    .await?;
-    if json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&response).unwrap_or_else(|_| response.to_string())
-        );
-        return Ok(());
-    }
-    let Some(items) = response["subscriptions"].as_array() else {
-        println!("No subscriptions in this channel.");
-        return Ok(());
-    };
-    if items.is_empty() {
-        println!("No subscriptions in this channel.");
-        return Ok(());
-    }
-    for item in items {
-        let source = item["source"].as_str().unwrap_or("");
-        let kind = item["kind"].as_str().unwrap_or("");
-        let id = item["id"].as_str().unwrap_or("");
-        let features = item["features"]
-            .as_array()
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|v| v.as_str())
-                    .filter(|f| !f.starts_with("subscriber:") && !f.starts_with("anchor:"))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            })
-            .unwrap_or_default();
-        if features.is_empty() {
-            println!("{source}  [{kind}]  id={id}");
-        } else {
-            println!("{source}  [{kind}]  ({features})  id={id}");
+        SubscribeKind::WorkflowRun => {
+            let title = non_empty(ans["name"].as_str())
+                .map(|t| format!(" ({t})"))
+                .unwrap_or_default();
+            let name = format!(
+                "{} run {}{title}",
+                ans["repository"].as_str().unwrap_or_default(),
+                ans["runId"]
+            );
+            match ans["subscription"].as_str() {
+                Some("subscribed") => {
+                    println!(
+                        "{} Subscribed to {name}{note}: its verdict arrives in this conversation when it completes",
+                        "✓".green().bold()
+                    );
+                    Ok(Subscribed::Pending)
+                }
+                Some("completed") => {
+                    let c = ans["conclusion"]
+                        .as_str()
+                        .unwrap_or("completed")
+                        .to_string();
+                    println!("{name} already completed: {c}. Nothing to wait for.");
+                    Ok(Subscribed::Completed(c))
+                }
+                _ => Err(CliError::Launch(format!(
+                    "This Space's GitHub connection does not reach {name}, so its verdict will not arrive in this conversation."
+                ))),
+            }
+        }
+        SubscribeKind::PullRequest => {
+            let name = format!(
+                "{}#{}",
+                ans["repository"].as_str().unwrap_or_default(),
+                ans["number"]
+            );
+            match ans["subscription"].as_str() {
+                Some("subscribed") => {
+                    println!(
+                        "{} Subscribed to {name}{note}: its CI verdict, reviews, comments and merge arrive in this conversation",
+                        "✓".green().bold()
+                    );
+                    Ok(Subscribed::Pending)
+                }
+                Some("closed") => Err(CliError::Launch(format!(
+                    "{name} is closed, so it reports nothing more and is not subscribed."
+                ))),
+                _ => Err(CliError::Launch(format!(
+                    "This Space's GitHub connection does not reach {name}, so nothing about it will arrive in this conversation. Watch it yourself."
+                ))),
+            }
         }
     }
-    Ok(())
 }
 
-async fn cmd_channel_visibility(
-    hub_url: &str,
-    token: &str,
-    channel_id: &str,
-    state: ChannelVisibilityState,
-) -> error::Result<()> {
-    #[derive(Deserialize)]
-    struct VisibilityResponse {
-        channel: protocol::SerializedChannel,
-    }
-
-    let (mode, label) = match state {
-        ChannelVisibilityState::Public => ("open", "public"),
-        ChannelVisibilityState::Private => ("closed", "private"),
-    };
-    let response: VisibilityResponse = http::request_json(
-        &with_route(
-            hub_url,
-            &format!("/api/channels/{}", urlencoding::encode(channel_id)),
-        ),
-        "PATCH",
-        Some(token),
-        Some(serde_json::json!({ "mode": mode })),
-    )
-    .await?;
-
-    println!(
-        "{} Changed channel {} visibility to {}",
-        "✓".green().bold(),
-        response.channel.id.dimmed(),
-        label
-    );
-    Ok(())
-}
-
-async fn cmd_channel_worktree(
-    hub_url: &str,
-    token: &str,
-    channel_id: &str,
-    state: WorktreeState,
-) -> error::Result<()> {
-    #[derive(Deserialize)]
-    struct WorktreeResponse {
-        channel: protocol::SerializedChannel,
-    }
-
-    let mode = match state {
-        WorktreeState::On => "isolated",
-        WorktreeState::Off => "disabled",
-        WorktreeState::Inherit => "inherit-parent",
-    };
-    let response: WorktreeResponse = http::request_json(
-        &with_route(hub_url, &protocol::channel_worktree_route(channel_id)),
-        "PATCH",
-        Some(token),
-        Some(serde_json::json!({ "mode": mode })),
-    )
-    .await?;
-
-    let label = channel_label(&response.channel);
-    let state_label = match state {
-        WorktreeState::On => "isolated",
-        WorktreeState::Off => "disabled",
-        WorktreeState::Inherit => "inheriting the parent channel",
-    };
-    println!(
-        "{} Worktree mode {} for {} ({})",
-        "✓".green().bold(),
-        state_label,
-        label,
-        response.channel.id.dimmed()
-    );
-    Ok(())
-}
-
-/// Every message in a channel, oldest first. This is the one history read that
-/// covers a channel completely: it pages backwards by sequence, so it also
-/// returns the sequence-zero thread root a projection `afterSequence` walk
-/// cannot reach.
 pub async fn load_full_channel_history(
     hub_url: &str,
     token: &str,
@@ -2356,12 +1609,8 @@ pub async fn load_full_channel_history(
     load_channel_history_bounded(hub_url, token, channel_id, None, false).await
 }
 
-/// Bounded tail reads within one Hub page bypass the daemon's full-channel
-/// history cache: the cache always fetches 200 rows and walks the whole channel
-/// on any `contentRevision` change, which turns `--limit 10` into a multi-megabyte
-/// full read on active channels.
 fn should_use_daemon_history_cache(limit: Option<usize>) -> bool {
-    limit.is_none_or(|max_total| max_total > CHANNEL_HISTORY_PAGE_SIZE)
+    limit.is_none_or(|n| n > CHANNEL_HISTORY_PAGE_SIZE)
 }
 
 async fn load_channel_history_bounded(
@@ -2371,9 +1620,6 @@ async fn load_channel_history_bounded(
     limit: Option<usize>,
     skip_work_activity: bool,
 ) -> error::Result<Vec<protocol::ChannelMessage>> {
-    // The machine daemon holds a shared validated full-history cache; use it
-    // only for unbounded or multi-page reads so small `--limit` reads stay
-    // bounded to a single Hub page. Any failure degrades to the direct walk below.
     if should_use_daemon_history_cache(limit)
         && let Some((mut messages, repairs, unreadable)) =
             daemon_cached_channel_history(channel_id, token).await
@@ -2381,12 +1627,12 @@ async fn load_channel_history_bounded(
         report_repaired_history(hub_url, &repairs, unreadable).await;
         sort_channel_history(&mut messages);
         if skip_work_activity {
-            messages.retain(|msg| !protocol::is_work_activity(msg.metadata.as_ref()));
+            messages.retain(|m| !protocol::is_work_activity(m.metadata.as_ref()));
         }
-        if let Some(limit) = limit
-            && messages.len() > limit
+        if let Some(n) = limit
+            && messages.len() > n
         {
-            messages.drain(..messages.len() - limit);
+            messages.drain(..messages.len() - n);
         }
         return Ok(messages);
     }
@@ -2408,131 +1654,119 @@ async fn load_hub_channel_history_pages(
     by_position: bool,
     skip_work_activity: bool,
 ) -> error::Result<Vec<protocol::ChannelMessage>> {
-    let mut cursor: Option<ChannelHistoryCursor> = None;
-    let mut pages: Vec<Vec<protocol::ChannelMessage>> = Vec::new();
-    let mut seen_message_ids = HashSet::new();
-    let mut collected = 0usize;
-    let mut page_repairs: Vec<wire_compat::WireRepair> = Vec::new();
-    let mut unreadable_rows = 0usize;
-    let mut first_unreadable: Option<String> = None;
+    let hub = Hub::new(hub_url, token);
+    let base = channel_path(channel_id, "/history");
+    let (mut cursor, mut pages, mut seen, mut collected) = (
+        None::<ChannelHistoryCursor>,
+        Vec::new(),
+        HashSet::new(),
+        0usize,
+    );
+    let (mut repairs, mut unreadable_rows, mut first_unreadable) =
+        (Vec::new(), 0usize, None::<String>);
 
     loop {
-        let page_limit = match limit {
-            Some(max_total) => max_total
-                .saturating_sub(collected)
-                .clamp(1, CHANNEL_HISTORY_PAGE_SIZE),
-            None => CHANNEL_HISTORY_PAGE_SIZE,
+        let lim = limit
+            .map_or(CHANNEL_HISTORY_PAGE_SIZE, |n| {
+                n.saturating_sub(collected)
+                    .clamp(1, CHANNEL_HISTORY_PAGE_SIZE)
+            })
+            .to_string();
+        let seq = match &cursor {
+            Some(ChannelHistoryCursor::Sequence(s)) => Some(s.to_string()),
+            _ => None,
         };
-        let mut route = format!(
-            "/api/channels/{}/history?{}limit={}",
-            urlencoding::encode(channel_id),
-            if by_position { "order=position&" } else { "" },
-            page_limit
+        let (pos, mid) = match &cursor {
+            Some(ChannelHistoryCursor::Position(p, id)) => (Some(p.as_str()), Some(id.as_str())),
+            _ => (None, None),
+        };
+        let route = with_query(
+            &base,
+            &[
+                ("order", by_position.then_some("position")),
+                ("limit", Some(&lim)),
+                ("beforeSequence", seq.as_deref()),
+                ("beforePosition", pos),
+                ("beforeMessageId", mid),
+            ],
         );
-        match &cursor {
-            Some(ChannelHistoryCursor::Sequence(before_seq)) => {
-                route.push_str("&beforeSequence=");
-                route.push_str(&before_seq.to_string());
-            }
-            Some(ChannelHistoryCursor::Position(before_pos, before_id)) => {
-                route.push_str("&beforePosition=");
-                route.push_str(&urlencoding::encode(before_pos));
-                route.push_str("&beforeMessageId=");
-                route.push_str(&urlencoding::encode(before_id));
-            }
-            None => {}
-        }
 
-        let response: ChannelHistoryResponse =
-            http::request_json(&with_route(hub_url, &route), "GET", Some(token), None).await?;
-        if response.messages.is_empty() {
-            if !by_position && response.has_more {
+        let res: ChannelHistoryResponse = hub.get(&route).await?;
+        if res.messages.is_empty() {
+            if !by_position && res.has_more {
                 return Err(CliError::Relay(
-                    "Channel history reported another page without messages".to_string(),
+                    "Channel history reported another page without messages".into(),
                 ));
             }
             break;
         }
-
-        let (page, repairs, unreadable) =
-            wire_compat::decode_rows_tolerant::<protocol::ChannelMessage>(&response.messages);
-        page_repairs.extend(repairs);
+        let (page, page_repairs, unreadable) =
+            wire_compat::decode_rows_tolerant::<protocol::ChannelMessage>(&res.messages);
+        repairs.extend(page_repairs);
         unreadable_rows += unreadable.len();
-        if let Some(first) = unreadable.first()
-            && first_unreadable.is_none()
-        {
-            first_unreadable = Some(first.clone());
-        }
+        first_unreadable = first_unreadable.or_else(|| unreadable.into_iter().next());
         if page.is_empty() {
             if !by_position {
-                // Every row on this page was unreadable, so pagination has nothing
-                // to advance on. Fail rather than silently truncate the history.
                 return Err(CliError::Relay(format!(
                     "Channel history page could not be read by this xMatrix CLI: {}",
-                    first_unreadable.unwrap_or_else(|| "unknown payload shape".to_string()),
+                    first_unreadable.unwrap_or_else(|| "unknown payload shape".into())
                 )));
             }
             break;
         }
-
-        let next_cursor = if by_position {
-            if response.has_more {
-                page.first().and_then(|msg| {
-                    msg.position
-                        .clone()
-                        .map(|pos| ChannelHistoryCursor::Position(pos, msg.message_id.clone()))
+        let next = if by_position {
+            res.has_more
+                .then(|| {
+                    page.first().and_then(|m| {
+                        m.position
+                            .clone()
+                            .map(|p| ChannelHistoryCursor::Position(p, m.message_id.clone()))
+                    })
                 })
-            } else {
-                None
-            }
+                .flatten()
         } else {
-            next_history_before_sequence(&page, response.has_more)?
-                .map(ChannelHistoryCursor::Sequence)
+            next_history_before_sequence(&page, res.has_more)?.map(ChannelHistoryCursor::Sequence)
         };
-        let deduped: Vec<protocol::ChannelMessage> = page
+        let deduped: Vec<_> = page
             .into_iter()
-            .filter(|msg| seen_message_ids.insert(msg.message_id.clone()))
-            .filter(|msg| !skip_work_activity || !protocol::is_work_activity(msg.metadata.as_ref()))
+            .filter(|m| {
+                seen.insert(m.message_id.clone())
+                    && (!skip_work_activity || !protocol::is_work_activity(m.metadata.as_ref()))
+            })
             .collect();
         collected += deduped.len();
         pages.push(deduped);
-        if limit.is_some_and(|max_total| collected >= max_total) {
+        if limit.is_some_and(|n| collected >= n) {
             break;
         }
-
-        let Some(next_cursor) = next_cursor else {
-            break;
-        };
-        if cursor.as_ref() == Some(&next_cursor) {
+        let Some(next) = next else { break };
+        if cursor.as_ref() == Some(&next) {
             if !by_position {
                 return Err(CliError::Relay(
-                    "Channel history pagination did not advance its sequence cursor".to_string(),
+                    "Channel history pagination did not advance its sequence cursor".into(),
                 ));
             }
             break;
         }
-        cursor = Some(next_cursor);
+        cursor = Some(next);
     }
 
-    report_repaired_history(hub_url, &page_repairs, unreadable_rows).await;
+    report_repaired_history(hub_url, &repairs, unreadable_rows).await;
     if by_position {
         pages.reverse();
     }
-    let mut messages: Vec<protocol::ChannelMessage> = pages.into_iter().flatten().collect();
+    let mut messages: Vec<_> = pages.into_iter().flatten().collect();
     if !by_position {
         sort_channel_history(&mut messages);
     }
-    if let Some(max_total) = limit
-        && messages.len() > max_total
+    if let Some(n) = limit
+        && messages.len() > n
     {
-        messages.drain(..messages.len() - max_total);
+        messages.drain(..messages.len() - n);
     }
     Ok(messages)
 }
 
-/// Never silent: a read that only worked because this CLI repaired the payload
-/// has to say so, and say what to do about it. The Hub's policy is read only
-/// when there is something to report, so a clean read costs no extra request.
 async fn report_repaired_history(
     hub_url: &str,
     repairs: &[wire_compat::WireRepair],
@@ -2542,54 +1776,29 @@ async fn report_repaired_history(
     if summary.is_empty() && unreadable_rows == 0 {
         return;
     }
-    if let Some(report) = wire_compat::compatibility_report(
-        &summary,
-        unreadable_rows,
-        hub_compatibility_policy(hub_url).await.as_ref(),
-    ) {
-        eprintln!("{report}");
-    }
-}
-
-/// Best effort: the report is still actionable without the Hub's policy, so a
-/// failed read here must never turn a working history read into an error.
-async fn hub_compatibility_policy(hub_url: &str) -> Option<serde_json::Value> {
-    http::request_json::<serde_json::Value>(
+    let policy = http::request_json::<Value>(
         &with_route(hub_url, protocol::CLIENT_COMPATIBILITY_PATH),
         "GET",
         None,
         None,
     )
     .await
-    .ok()
+    .ok();
+    if let Some(report) =
+        wire_compat::compatibility_report(&summary, unreadable_rows, policy.as_ref())
+    {
+        eprintln!("{report}");
+    }
 }
 
 fn sort_channel_history(messages: &mut [protocol::ChannelMessage]) {
-    messages.sort_by(|left, right| {
-        left.sent_at
-            .cmp(&right.sent_at)
-            .then_with(|| left.message_id.cmp(&right.message_id))
+    messages.sort_by(|a, b| {
+        a.sent_at
+            .cmp(&b.sent_at)
+            .then_with(|| a.message_id.cmp(&b.message_id))
     });
 }
 
-const DAEMON_REQUEST_URL_ENV: &str = "XMATRIX_DAEMON_REQUEST_URL";
-const DAEMON_REQUEST_CAPABILITY_ENV: &str = "XMATRIX_DAEMON_REQUEST_CAPABILITY";
-const DAEMON_REQUEST_CAPABILITY_HEADER: &str = "x-xmatrix-request-capability";
-
-#[derive(Deserialize)]
-struct DaemonChannelHistoryResponse {
-    /// Raw for the same reason the Hub page is: the daemon serves the Hub's
-    /// shape, so it carries the Hub's forward-compatibility problem too.
-    #[serde(default)]
-    messages: Vec<serde_json::Value>,
-}
-
-/// Ask the machine daemon's request broker for the channel's full history.
-/// `None` means "no usable broker answer" for any reason — env absent,
-/// non-loopback URL, refusal, transport error, or an empty/error body — and
-/// the caller falls back to the direct Hub walk, so this path can only ever
-/// remove cost, never correctness. The daemon reads the Hub with this run's
-/// own token, so authorization is unchanged.
 async fn daemon_cached_channel_history(
     channel_id: &str,
     token: &str,
@@ -2598,46 +1807,33 @@ async fn daemon_cached_channel_history(
     Vec<wire_compat::WireRepair>,
     usize,
 )> {
-    let url = xmatrix_cli_core::run_env::var(DAEMON_REQUEST_URL_ENV).ok()?;
-    let capability = xmatrix_cli_core::run_env::var(DAEMON_REQUEST_CAPABILITY_ENV).ok()?;
-    let url = url.trim();
-    let capability = capability.trim();
-    if url.is_empty() || capability.is_empty() {
-        return None;
-    }
-    let parsed = reqwest::Url::parse(url).ok()?;
+    let url = xmatrix_cli_core::run_env::var("XMATRIX_DAEMON_REQUEST_URL").ok()?;
+    let cap = xmatrix_cli_core::run_env::var("XMATRIX_DAEMON_REQUEST_CAPABILITY").ok()?;
+    let (url, cap) = (non_empty(Some(&url))?, non_empty(Some(&cap))?);
     if !matches!(
-        parsed.host_str(),
-        Some("127.0.0.1") | Some("localhost") | Some("[::1]")
+        reqwest::Url::parse(url).ok()?.host_str(),
+        Some("127.0.0.1" | "localhost" | "[::1]")
     ) {
         return None;
     }
-    let response = reqwest::Client::new()
+    let res = reqwest::Client::new()
         .post(format!(
             "{}/request/channel-history",
             url.trim_end_matches('/')
         ))
-        .header(DAEMON_REQUEST_CAPABILITY_HEADER, capability)
-        .json(&serde_json::json!({ "channelId": channel_id, "runToken": token }))
+        .header("x-xmatrix-request-capability", cap)
+        .json(&json!({ "channelId": channel_id, "runToken": token }))
         .timeout(std::time::Duration::from_secs(180))
         .send()
         .await
         .ok()?;
-    if !response.status().is_success() {
+    if !res.status().is_success() {
         return None;
     }
-    let body: DaemonChannelHistoryResponse = response.json().await.ok()?;
-    if body.messages.is_empty() {
-        return None;
-    }
-    let (messages, repairs, unreadable) =
+    let body: ChannelHistoryResponse = res.json().await.ok()?;
+    let (msgs, repairs, unreadable) =
         wire_compat::decode_rows_tolerant::<protocol::ChannelMessage>(&body.messages);
-    if messages.is_empty() {
-        // Nothing survived, so the broker answer is unusable; the direct walk
-        // reports the incompatibility itself.
-        return None;
-    }
-    Some((messages, repairs, unreadable.len()))
+    (!msgs.is_empty()).then_some((msgs, repairs, unreadable.len()))
 }
 
 async fn cmd_channel_history(
@@ -2647,33 +1843,29 @@ async fn cmd_channel_history(
     limit: Option<usize>,
     order: Option<ChannelHistoryOrder>,
 ) -> error::Result<()> {
-    let history_future = async {
+    let hist = async {
         if order == Some(ChannelHistoryOrder::Position) {
             load_hub_channel_history_pages(hub_url, token, channel_id, limit, true, true).await
         } else {
             load_channel_history_bounded(hub_url, token, channel_id, limit, true).await
         }
     };
-    let (messages_result, context_result) = join(
-        history_future,
-        load_channel_read_context(hub_url, token, channel_id),
-    )
-    .await;
-    let messages = messages_result?;
+    let (msgs_res, ctx_res) =
+        join(hist, load_channel_read_context(hub_url, token, channel_id)).await;
+    let messages = msgs_res?;
     let mut out = io::stdout();
-    let threads = match context_result {
-        Ok(context) => {
-            if !write_history_chunk(&mut out, format_args!("{}\n", context.text))? {
+    let threads = match ctx_res {
+        Ok(ctx) => {
+            if !write_history_chunk(&mut out, format_args!("{}\n", ctx.text))? {
                 return Ok(());
             }
-            context.threads
+            ctx.threads
         }
-        Err(error) => {
-            eprintln!("Channel context unavailable: {error}");
+        Err(err) => {
+            eprintln!("Channel context unavailable: {err}");
             Vec::new()
         }
     };
-
     if messages.is_empty() {
         write_history_chunk(
             &mut out,
@@ -2681,34 +1873,19 @@ async fn cmd_channel_history(
         )?;
         return Ok(());
     }
-
     let local_images = materialize_history_image_attachments(hub_url, token, &messages).await;
-    for message in &messages {
-        if protocol::is_work_activity(message.metadata.as_ref()) {
-            continue;
-        }
-        let text = format_history_message_with_local_images(
-            message,
-            &local_images,
-            xmatrix_cli_core::instant::now_utc_rfc3339().as_deref(),
-            &threads,
-        );
+    let now = xmatrix_cli_core::instant::now_utc_rfc3339();
+    for msg in messages
+        .iter()
+        .filter(|m| !protocol::is_work_activity(m.metadata.as_ref()))
+    {
+        let text =
+            format_history_message_with_local_images(msg, &local_images, now.as_deref(), &threads);
         if !write_history_chunk(&mut out, format_args!("{text}"))? {
             break;
         }
     }
-
     Ok(())
-}
-
-fn history_page_before_sequence(messages: &[protocol::ChannelMessage]) -> Option<u64> {
-    messages
-        .iter()
-        .filter_map(|message| message.sequence)
-        // Thread roots are projected with sequence zero and are not valid Authority
-        // beforeSequence cursors. They can appear on every page.
-        .filter(|sequence| *sequence > 0)
-        .min()
 }
 
 fn next_history_before_sequence(
@@ -2718,12 +1895,14 @@ fn next_history_before_sequence(
     if !has_more {
         return Ok(None);
     }
-    history_page_before_sequence(messages)
+    messages
+        .iter()
+        .filter_map(|m| m.sequence.filter(|&seq| seq > 0))
+        .min()
         .map(Some)
         .ok_or_else(|| {
             CliError::Relay(
-                "Channel history reported another page without a positive sequence cursor"
-                    .to_string(),
+                "Channel history reported another page without a positive sequence cursor".into(),
             )
         })
 }
@@ -2734,25 +1913,22 @@ fn print_channel_chat_messages(
     mut messages: Vec<protocol::ChannelMessage>,
 ) -> usize {
     messages.sort_by(protocol::compare_channel_messages);
-
     let mut printed = 0usize;
-    for message in messages {
-        if !seen.insert(message.message_id.clone()) {
+    for msg in messages {
+        if !seen.insert(msg.message_id.clone()) {
             continue;
         }
-        if let Some(sequence) = message.sequence {
-            *last_sequence = (*last_sequence).max(sequence);
+        if let Some(seq) = msg.sequence {
+            *last_sequence = (*last_sequence).max(seq);
         }
-        if !protocol::is_work_activity(message.metadata.as_ref()) {
-            print!("{}", format_history_message(&message));
+        if !protocol::is_work_activity(msg.metadata.as_ref()) {
+            print!("{}", format_history_message(&msg));
         }
         printed += 1;
     }
     printed
 }
 
-/// A cold legacy #seq may belong to a Flow that has not cut over yet.
-/// Only the alias is used. Always read the current bytes from the document.
 pub async fn resolve_channel_sequence(
     hub_url: &str,
     token: &str,
@@ -2762,17 +1938,16 @@ pub async fn resolve_channel_sequence(
     let Some(after) = sequence.checked_sub(1) else {
         return Ok(None);
     };
-    let query = format!("afterSequence={after}");
-    let rows = fetch_history_rows(hub_url, token, channel_id, 1, Some(&query)).await?;
+    let rows = fetch_channel_chat_history(hub_url, token, channel_id, 1, Some(after)).await?;
     Ok(rows
         .into_iter()
-        .find(|row| {
-            row.channel_id == channel_id
-                && row.sequence == Some(sequence)
-                && row.recalled_at.is_none()
-                && row.deleted_at.is_none()
+        .find(|r| {
+            r.channel_id == channel_id
+                && r.sequence == Some(sequence)
+                && r.recalled_at.is_none()
+                && r.deleted_at.is_none()
         })
-        .map(|row| row.message_id))
+        .map(|r| r.message_id))
 }
 
 pub async fn fetch_recent_channel_messages(
@@ -2781,8 +1956,8 @@ pub async fn fetch_recent_channel_messages(
     channel_id: &str,
     limit: u32,
 ) -> error::Result<Vec<protocol::ChannelMessage>> {
-    let resolved_channel_id = resolve_channel_reference(hub_url, token, channel_id).await?;
-    fetch_channel_chat_history(hub_url, token, &resolved_channel_id, limit, None).await
+    let resolved = resolve_channel_reference(hub_url, token, channel_id).await?;
+    fetch_channel_chat_history(hub_url, token, &resolved, limit, None).await
 }
 
 pub(crate) async fn fetch_channel_chat_history(
@@ -2792,36 +1967,16 @@ pub(crate) async fn fetch_channel_chat_history(
     limit: u32,
     after_sequence: Option<u64>,
 ) -> error::Result<Vec<protocol::ChannelMessage>> {
-    let query = after_sequence.map(|seq| format!("afterSequence={seq}"));
-    fetch_history_rows(hub_url, token, channel_id, limit, query.as_deref()).await
-}
-
-async fn fetch_history_rows(
-    hub_url: &str,
-    token: &str,
-    channel_id: &str,
-    limit: u32,
-    query: Option<&str>,
-) -> error::Result<Vec<protocol::ChannelMessage>> {
-    #[derive(Deserialize)]
-    struct HistoryResponse {
-        messages: Vec<serde_json::Value>,
-    }
-
-    let mut route = format!(
-        "/api/channels/{}/history?limit={}",
-        urlencoding::encode(channel_id),
-        limit.clamp(1, 500)
+    let (lim, after) = (
+        limit.clamp(1, 500).to_string(),
+        after_sequence.map(|s| s.to_string()),
     );
-    if let Some(query) = query {
-        route.push('&');
-        route.push_str(query);
-    }
-    let response: HistoryResponse =
-        http::request_json(&with_route(hub_url, &route), "GET", Some(token), None).await?;
-    let (rows, _, _) =
-        wire_compat::decode_rows_tolerant::<protocol::ChannelMessage>(&response.messages);
-    Ok(rows)
+    let route = with_query(
+        &channel_path(channel_id, "/history"),
+        &[("limit", Some(&lim)), ("afterSequence", after.as_deref())],
+    );
+    let res: ChannelHistoryResponse = Hub::new(hub_url, token).get(&route).await?;
+    Ok(wire_compat::decode_rows_tolerant::<protocol::ChannelMessage>(&res.messages).0)
 }
 
 async fn cmd_channel_chat(
@@ -2831,139 +1986,84 @@ async fn cmd_channel_chat(
     limit: u32,
 ) -> error::Result<()> {
     let limit = limit.clamp(1, 500);
-    let mut seen = HashSet::new();
-    let mut last_sequence = 0u64;
-    let owner_user_id = config::load_session_for_hub(hub_url)
+    let (mut seen, mut last_seq) = (HashSet::new(), 0u64);
+    let owner = config::load_session_for_hub(hub_url)
         .await
-        .map(|session| session.user.id)
+        .map(|s| s.user.id)
         .unwrap_or_default();
     let mut human = HumanConnectionClient::connect_with_owner(
         hub_url,
-        token.to_string(),
-        "xmatrix-cli-chat".to_string(),
-        &owner_user_id,
+        token.into(),
+        "xmatrix-cli-chat".into(),
+        &owner,
     )
     .await?;
-    human.focus_channel(Some(channel_id.to_string()))?;
-
-    let initial = fetch_channel_chat_history(hub_url, token, channel_id, limit, None).await?;
-    print_channel_chat_messages(&mut seen, &mut last_sequence, initial);
-
+    human.focus_channel(Some(channel_id.into()))?;
+    print_channel_chat_messages(
+        &mut seen,
+        &mut last_seq,
+        fetch_channel_chat_history(hub_url, token, channel_id, limit, None).await?,
+    );
     println!(
         "{} Opening Human chat {}. Commands: /refresh, /history, /help, /quit",
         "●".green().bold(),
         channel_id.dimmed()
     );
-
-    let stdin = tokio::io::stdin();
-    let mut lines = BufReader::new(stdin).lines();
+    let mut lines = BufReader::new(tokio::io::stdin()).lines();
 
     loop {
         print!("xmatrix:{}> ", short_channel_id(channel_id));
-        std::io::stdout()
+        io::stdout()
             .flush()
-            .map_err(|err| CliError::Launch(format!("flush stdout: {err}")))?;
-
+            .map_err(|e| CliError::Launch(format!("flush stdout: {e}")))?;
         tokio::select! {
             line = lines.next_line() => {
-                let Some(line) = line.map_err(|err| CliError::Launch(format!("read stdin: {err}")))? else {
-                    break;
-                };
-                let input = line.trim();
-                if input.is_empty() {
-                    continue;
-                }
-
-                match input {
+                let Some(line) = line.map_err(|e| CliError::Launch(format!("read stdin: {e}")))? else { break; };
+                match line.trim() {
+                    "" => continue,
                     "/quit" | "/exit" => break,
-                    "/help" => {
-                        println!("/refresh  fetch messages after the latest local sequence");
-                        println!("/history  reload the latest {limit} messages through relay");
-                        println!("/quit     exit chat");
-                    }
-                    "/refresh" => {
-                        let messages = fetch_channel_chat_history(
-                            hub_url,
-                            token,
-                            channel_id,
-                            limit,
-                            Some(last_sequence),
-                        ).await?;
-                        let entry_count = messages.len();
-                        if print_channel_chat_messages(&mut seen, &mut last_sequence, messages) == 0 {
-                            println!("No new messages.");
+                    "/help" => println!("/refresh  fetch messages after the latest local sequence\n/history  reload the latest {limit} messages through relay\n/quit     exit chat"),
+                    "/refresh" | "/history" => {
+                        let is_refresh = line.trim() == "/refresh";
+                        let msgs = fetch_channel_chat_history(hub_url, token, channel_id, limit, is_refresh.then_some(last_seq)).await?;
+                        let count = msgs.len();
+                        if print_channel_chat_messages(&mut seen, &mut last_seq, msgs) == 0 {
+                            println!("{}", if is_refresh { "No new messages." } else { "No unseen messages in the latest window." });
                         }
-                        if entry_count >= limit as usize {
-                            println!(
-                                "{} Refresh returned {entry_count} messages; run /refresh again if more may be pending.",
-                                "⚠".yellow().bold()
-                            );
+                        if is_refresh && count >= limit as usize {
+                            println!("{} Refresh returned {count} messages; run /refresh again if more may be pending.", "⚠".yellow().bold());
                         }
                     }
-                    "/history" => {
-                        let messages = fetch_channel_chat_history(
-                            hub_url,
-                            token,
-                            channel_id,
-                            limit,
-                            None,
-                        ).await?;
-                        if print_channel_chat_messages(&mut seen, &mut last_sequence, messages) == 0 {
-                            println!("No unseen messages in the latest window.");
-                        }
-                    }
-                    command if command.starts_with('/') => {
-                        println!("Unknown command: {command}. Try /help.");
-                    }
+                    cmd if cmd.starts_with('/') => println!("Unknown command: {cmd}. Try /help."),
                     body => {
-                        cmd_send(
-                            hub_url,
-                            token,
-                            channel_id,
-                            SendOptions { message_parts: &[body.to_string()], attachment_paths: &[],
-                                read_stdin: false, body_file: None, escape_newlines: false, message_id: None, final_for: None, reply_to: None, wait: false,
-                                // A person typing here starts the Agents they summon, as in the web composer.
-                                launch: true },
-                        ).await?;
+                        let parts = [body.to_string()];
+                        cmd_send(hub_url, token, channel_id, SendOptions { message_parts: &parts, launch: true, ..Default::default() }).await?;
                     }
                 }
             }
             event = human.event_rx.recv() => {
-                let Some(event) = event else {
-                    break;
-                };
+                let Some(event) = event else { break; };
                 match event {
-                    HumanConnectionEvent::ChannelMessageReceived { message }
-                        if message.channel_id == channel_id => {
-                        print_channel_chat_messages(&mut seen, &mut last_sequence, vec![message]);
+                    HumanConnectionEvent::ChannelMessageReceived { message } if message.channel_id == channel_id => {
+                        print_channel_chat_messages(&mut seen, &mut last_seq, vec![message]);
                     }
-                    HumanConnectionEvent::Connected { reconnected: true, .. } => {
-                        println!("{} Reconnected; use /refresh to fetch any missed messages.", "↻".cyan().bold());
-                    }
-                    HumanConnectionEvent::Disconnected { reason } => {
-                        println!("{} Disconnected: {reason}", "⚠".yellow().bold());
-                    }
-                    HumanConnectionEvent::ChannelMessageUpdated { channel_id: event_channel_id, message }
-                        if event_channel_id == channel_id => {
+                    HumanConnectionEvent::ChannelMessageUpdated { channel_id: cid, message } if cid == channel_id => {
                         seen.remove(&message.message_id);
-                        print_channel_chat_messages(&mut seen, &mut last_sequence, vec![message]);
+                        print_channel_chat_messages(&mut seen, &mut last_seq, vec![message]);
                     }
-                    HumanConnectionEvent::Error { message } => {
-                        println!("{} Human connection error: {message}", "⚠".yellow().bold());
-                    }
+                    HumanConnectionEvent::Connected { reconnected: true, .. } => println!("{} Reconnected; use /refresh to fetch any missed messages.", "↻".cyan().bold()),
+                    HumanConnectionEvent::Disconnected { reason } => println!("{} Disconnected: {reason}", "⚠".yellow().bold()),
+                    HumanConnectionEvent::Error { message } => println!("{} Human connection error: {message}", "⚠".yellow().bold()),
                     _ => {}
                 }
             }
         }
     }
-
     let _ = human.focus_channel(None);
     human.close().await;
     Ok(())
 }
 
-/// A short reader such as head can finish after the context or any message.
-/// Stop rendering further rows in that case, but surface other output errors.
 fn write_history_chunk(out: &mut impl Write, text: std::fmt::Arguments<'_>) -> io::Result<bool> {
     xmatrix_cli_core::stdout::write_chunk(out, text)
 }
@@ -2978,8 +2078,6 @@ pub fn format_history_message(message: &protocol::ChannelMessage) -> String {
 }
 
 #[cfg(test)]
-/// Render one history line against a fixed clock, so a whole transcript shares
-/// one anchor and a test can pin the ages it asserts on.
 pub(crate) fn format_history_message_at(
     message: &protocol::ChannelMessage,
     read_at: Option<&str>,
@@ -2987,447 +2085,314 @@ pub(crate) fn format_history_message_at(
     format_history_message_with_local_images(message, &HashMap::new(), read_at, &[])
 }
 
-/// Format one history entry. When Relay V2 attachments only carry identity
-/// coordinates (no data URL / signed URL), prefer a materialized local path so
-/// agents and humans do not see a false "missing data" state for successful
-/// uploads.
+fn append_attachment_lines(
+    output: &mut String,
+    msg: &protocol::ChannelMessage,
+    att: &protocol::ChannelAttachment,
+    local_images: &HashMap<(String, String), PathBuf>,
+) {
+    let url = att.url.as_deref().filter(|v| !v.is_empty());
+    let local = local_images
+        .get(&(msg.message_id.clone(), att.id.clone()))
+        .map(|p| p.display().to_string());
+    let has_id = att.channel_id.as_deref().is_some_and(|v| !v.is_empty())
+        && att.message_id.as_deref().is_some_and(|v| !v.is_empty())
+        && !att.id.is_empty();
+    let kind = if local.is_some() {
+        "local"
+    } else if !att.data_url.is_empty() {
+        "data"
+    } else if url.is_some() {
+        "url"
+    } else if has_id {
+        "identity"
+    } else {
+        "missing data"
+    };
+    let _ = writeln!(
+        output,
+        "  [attachment] {} ({} bytes, {}, {kind})",
+        att.name, att.size, att.mime_type
+    );
+    if !att.id.is_empty() {
+        let mid = att
+            .message_id
+            .as_deref()
+            .filter(|v| !v.is_empty())
+            .unwrap_or(&msg.message_id);
+        let _ = writeln!(output, "    ref: {mid}/{}", att.id);
+    }
+    if let Some(path) = local.as_deref() {
+        let _ = writeln!(output, "    local: {path}");
+    }
+    if let Some(url) = url {
+        let _ = writeln!(output, "    url: {url}");
+        if url.starts_with("http://") || url.starts_with("https://") {
+            let _ = writeln!(
+                output,
+                "    fetch: xmatrix attachment fetch {}",
+                shell_quote(url)
+            );
+        }
+    } else if has_id && local.is_none() {
+        let cid = att.channel_id.as_deref().unwrap_or(&msg.channel_id);
+        let mid = att.message_id.as_deref().unwrap_or(&msg.message_id);
+        let _ = writeln!(
+            output,
+            "    identity: channel={cid} message={mid} attachment={}\n    fetch: product-media (POST /api/relay-v2/message-attachments/product-media)",
+            att.id
+        );
+    }
+}
+
 pub(crate) fn format_history_message_with_local_images(
-    message: &protocol::ChannelMessage,
+    msg: &protocol::ChannelMessage,
     local_images: &HashMap<(String, String), PathBuf>,
     read_at: Option<&str>,
     threads: &[OpenedChannelThread],
 ) -> String {
-    let sequence = message
-        .sequence
-        .map(|value| format!("#{value} "))
+    let seq = msg.sequence.map(|v| format!("#{v} ")).unwrap_or_default();
+    let thread = thread_root_marker(threads, &msg.message_id)
+        .map(|m| format!(" {m}"))
         .unwrap_or_default();
-    // A thread root says so on its own line: a reader who never turns back to
-    // the `Opened threads` block must still see that this message was picked
-    // up, and whether the thread was archived.
-    let thread_marker = thread_root_marker(threads, &message.message_id)
-        .map(|marker| format!(" {marker}"))
-        .unwrap_or_default();
-    // `sentAt` is UTC and says so, but a reader in another zone still has to
-    // subtract to learn how stale a message is — and that subtraction against a
-    // local clock is wrong by the zone offset. The age removes the need.
     let age = read_at
-        .and_then(|now| xmatrix_cli_core::instant::relative_age(&message.sent_at, now))
-        .map(|age| format!("({age}) "))
+        .and_then(|now| xmatrix_cli_core::instant::relative_age(&msg.sent_at, now))
+        .map(|a| format!("({a}) "))
         .unwrap_or_default();
-    // A link message's ordinal belongs to the Channel it came from, and a reply
-    // to it is how an answer returns there; a reader of history needs both.
-    let origin = match protocol::cross_channel_reply_source(message.metadata.as_ref()) {
-        Some(source) => format!(
+    let origin = match protocol::cross_channel_reply_source(msg.metadata.as_ref()) {
+        Some(s) => format!(
             " replying in Channel {}{}",
-            source.channel_id,
-            source
-                .message_id
+            s.channel_id,
+            s.message_id
                 .map(|id| format!(" [sourceMessageId={id}]"))
                 .unwrap_or_default()
         ),
-        None => message
-            .from
-            .origin_channel_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|channel| !channel.is_empty())
-            .map(|channel| format!(" via Channel {channel}"))
+        None => non_empty(msg.from.origin_channel_id.as_deref())
+            .map(|ch| format!(" via Channel {ch}"))
             .unwrap_or_default(),
     };
-    let reply = message
+    let reply = msg
         .reply_to_message_id
         .as_deref()
         .map(|id| format!(" [replyToMessageId={id}]"))
         .unwrap_or_default();
-    let placement = protocol::block_placement_tags(message);
-    // Activity folds to one line, as it does on the web
-    // (docs/design/conversation-activity.md §4.3).
-    if let Some(folded) = protocol::folded_history_line(message) {
-        return format!(
-            "{} {}{}{}{origin} [messageId={}]{reply}{placement}{thread_marker} {}\n\n",
-            message.sent_at.dimmed(),
-            age.dimmed(),
-            sequence.dimmed(),
-            message.from.label.bold(),
-            message.message_id,
-            folded.dimmed()
-        );
-    }
-    let mut output = format!(
-        "{} {}{}{}{origin} [messageId={}]{reply}{placement}{thread_marker}\n",
-        message.sent_at.dimmed(),
+    let header = format!(
+        "{} {}{}{}{origin} [messageId={}]{reply}{}{thread}",
+        msg.sent_at.dimmed(),
         age.dimmed(),
-        sequence.dimmed(),
-        message.from.label.bold(),
-        message.message_id
+        seq.dimmed(),
+        msg.from.label.bold(),
+        msg.message_id,
+        protocol::block_placement_tags(msg)
     );
-
-    if message.deleted_at.is_some() {
-        output.push_str("  [message deleted]\n");
-    } else if message.recalled_at.is_some() {
-        output.push_str("  [message recalled]\n");
-    } else if message.body.is_empty() {
-        output.push('\n');
+    if let Some(folded) = protocol::folded_history_line(msg) {
+        return format!("{header} {}\n\n", folded.dimmed());
+    }
+    let mut out = format!("{header}\n");
+    if msg.deleted_at.is_some() {
+        out.push_str("  [message deleted]\n");
+    } else if msg.recalled_at.is_some() {
+        out.push_str("  [message recalled]\n");
+    } else if msg.body.is_empty() {
+        out.push('\n');
     } else {
-        for line in message.body.lines() {
-            output.push_str(&format!("  {line}\n"));
+        for line in msg.body.lines() {
+            let _ = writeln!(out, "  {line}");
         }
-        if let Some(edited_at) = message.edited_at.as_deref() {
-            output.push_str(&format!("  [edited {edited_at}]\n"));
-        }
-    }
-    if let Some(attachments) = message.attachments.as_deref() {
-        for attachment in attachments {
-            let url = attachment.url.as_deref().filter(|value| !value.is_empty());
-            let local_path = local_images
-                .get(&(message.message_id.clone(), attachment.id.clone()))
-                .map(|path| path.display().to_string());
-            let has_identity = attachment
-                .channel_id
-                .as_deref()
-                .is_some_and(|value| !value.is_empty())
-                && attachment
-                    .message_id
-                    .as_deref()
-                    .is_some_and(|value| !value.is_empty())
-                && !attachment.id.is_empty();
-            let has_data = if local_path.is_some() {
-                "local"
-            } else if !attachment.data_url.is_empty() {
-                "data"
-            } else if url.is_some() {
-                "url"
-            } else if has_identity {
-                "identity"
-            } else {
-                "missing data"
-            };
-            output.push_str(&format!(
-                "  [attachment] {} ({} bytes, {}, {})\n",
-                attachment.name, attachment.size, attachment.mime_type, has_data
-            ));
-            // What commands that name a Channel file take (`@x:publish_video`,
-            // a program's `X.prepareVideo`): `<message id>/<attachment id>`.
-            if !attachment.id.is_empty() {
-                output.push_str(&format!(
-                    "    ref: {}/{}\n",
-                    attachment
-                        .message_id
-                        .as_deref()
-                        .filter(|value| !value.is_empty())
-                        .unwrap_or(message.message_id.as_str()),
-                    attachment.id
-                ));
-            }
-            if let Some(path) = local_path.as_deref() {
-                output.push_str(&format!("    local: {path}\n"));
-            }
-            if let Some(url) = url {
-                output.push_str(&format!("    url: {url}\n"));
-                if url.starts_with("http://") || url.starts_with("https://") {
-                    output.push_str(&format!(
-                        "    fetch: xmatrix attachment fetch {}\n",
-                        shell_quote(url)
-                    ));
-                }
-            } else if has_identity && local_path.is_none() {
-                let channel_id = attachment
-                    .channel_id
-                    .as_deref()
-                    .unwrap_or(message.channel_id.as_str());
-                let message_id = attachment
-                    .message_id
-                    .as_deref()
-                    .unwrap_or(message.message_id.as_str());
-                output.push_str(&format!(
-                    "    identity: channel={channel_id} message={message_id} attachment={}\n",
-                    attachment.id
-                ));
-                output.push_str(
-                    "    fetch: product-media (POST /api/relay-v2/message-attachments/product-media)\n",
-                );
-            }
+        if let Some(edited) = msg.edited_at.as_deref() {
+            let _ = writeln!(out, "  [edited {edited}]");
         }
     }
-    if message.recalled_at.is_none() && message.deleted_at.is_none() {
-        if let Some((title, href)) = protocol::browser_page(message.metadata.as_ref()) {
-            let title = if title.is_empty() {
-                href.clone()
-            } else {
-                title
-            };
-            output.push_str(&format!(
-                "  Viewing in Chrome: {title} <{href}> (`xmatrix browse` reads this page from their browser)\n"
-            ));
+    for att in msg.attachments.as_deref().into_iter().flatten() {
+        append_attachment_lines(&mut out, msg, att, local_images);
+    }
+    if msg.recalled_at.is_none() && msg.deleted_at.is_none() {
+        if let Some((title, href)) = protocol::browser_page(msg.metadata.as_ref()) {
+            let title = if title.is_empty() { &href } else { &title };
+            let _ = writeln!(
+                out,
+                "  Viewing in Chrome: {title} <{href}> (`xmatrix browse` reads this page from their browser)"
+            );
         }
-        for line in command_result_lines(message.command_result.as_ref()) {
-            output.push_str(&format!("  [result] {line}\n"));
+        for line in command_result_lines(msg.command_result.as_ref()) {
+            let _ = writeln!(out, "  [result] {line}");
         }
     }
-    output.push('\n');
-    output
+    out.push('\n');
+    out
 }
 
-/// What the Hub recorded a message's commands came to, one line per statement
-/// or note. The web draws these on the command itself; a reader of history
-/// has no other place to learn whether a `/model` switch took effect.
-fn command_result_lines(result: Option<&serde_json::Value>) -> Vec<String> {
+fn command_result_lines(result: Option<&Value>) -> Vec<String> {
     let Some(result) = result else {
         return Vec::new();
     };
-    let text = |value: &serde_json::Value, key: &str| {
-        value
-            .get(key)
-            .and_then(serde_json::Value::as_str)
-            .map(str::trim)
-            .filter(|text| !text.is_empty())
-            .map(str::to_string)
-    };
+    let text = |v: &Value, k: &str| non_empty(v.get(k).and_then(Value::as_str)).map(str::to_string);
     let mut lines = Vec::new();
-    for control in result
-        .get("controls")
-        .and_then(serde_json::Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        let statement = format!(
+    for c in result["controls"].as_array().into_iter().flatten() {
+        let stmt = format!(
             "/{} @{}",
-            text(control, "kind").unwrap_or_else(|| "control".to_string()),
-            text(control, "target").unwrap_or_default()
+            text(c, "kind").unwrap_or_else(|| "control".into()),
+            text(c, "target").unwrap_or_default()
         );
-        let outcome = match text(control, "status").as_deref() {
-            Some("switched") => text(control, "summary").unwrap_or_else(|| {
-                format!(
-                    "{} {}",
-                    if control.get("onWake").and_then(serde_json::Value::as_bool) == Some(true) {
-                        "asleep; starts when it wakes on"
-                    } else if control.get("nextTurn").and_then(serde_json::Value::as_bool)
-                        == Some(true)
-                    {
-                        "next turn:"
-                    } else {
-                        "switched to"
-                    },
-                    text(control, "selected").unwrap_or_default()
-                )
+        let outcome = match text(c, "status").as_deref() {
+            Some("switched") => text(c, "summary").unwrap_or_else(|| {
+                let pfx = if c["onWake"] == true {
+                    "asleep; starts when it wakes on"
+                } else if c["nextTurn"] == true {
+                    "next turn:"
+                } else {
+                    "switched to"
+                };
+                format!("{pfx} {}", text(c, "selected").unwrap_or_default())
             }),
             Some("catalog") => {
-                let options = control
-                    .get("options")
-                    .and_then(serde_json::Value::as_array)
+                let opts = c["options"]
+                    .as_array()
                     .into_iter()
                     .flatten()
-                    .filter_map(serde_json::Value::as_str)
+                    .filter_map(Value::as_str)
                     .collect::<Vec<_>>()
                     .join(", ");
-                let used_up = control
-                    .get("usedUp")
-                    .and_then(serde_json::Value::as_array)
+                let used: Vec<_> = c["usedUp"]
+                    .as_array()
                     .into_iter()
                     .flatten()
-                    .filter_map(|entry| {
+                    .filter_map(|e| {
                         Some(format!(
                             "{} until {}",
-                            text(entry, "option")?,
-                            text(entry, "resetsAt")?
+                            text(e, "option")?,
+                            text(e, "resetsAt")?
                         ))
                     })
-                    .collect::<Vec<_>>();
-                let offers = if options.is_empty() {
-                    "has reported no options yet".to_string()
+                    .collect();
+                let offers = if opts.is_empty() {
+                    "has reported no options yet".into()
                 } else {
-                    format!("offers {options}")
+                    format!("offers {opts}")
                 };
-                let listed = match text(control, "current") {
-                    Some(current) => format!("current {current}; {offers}"),
-                    None => offers,
-                };
-                if used_up.is_empty() {
+                let listed = text(c, "current")
+                    .map_or(offers.clone(), |cur| format!("current {cur}; {offers}"));
+                if used.is_empty() {
                     listed
                 } else {
-                    format!("{listed}; used up: {}", used_up.join(", "))
+                    format!("{listed}; used up: {}", used.join(", "))
                 }
             }
-            Some("no_instance") => "not applied: no such running Instance".to_string(),
-            Some("error") => text(control, "summary").unwrap_or_else(|| {
-                format!(
-                    "not applied: {}",
-                    text(control, "message").unwrap_or_default()
-                )
+            Some("no_instance") => "not applied: no such running Instance".into(),
+            Some("error") => text(c, "summary").unwrap_or_else(|| {
+                format!("not applied: {}", text(c, "message").unwrap_or_default())
             }),
-            other => other.unwrap_or("unknown").to_string(),
+            other => other.unwrap_or("unknown").into(),
         };
-        lines.push(format!("{statement}: {outcome}"));
+        lines.push(format!("{stmt}: {outcome}"));
     }
-    for note in result
-        .get("notes")
-        .and_then(serde_json::Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        if let Some(note) = text(note, "text") {
-            lines.push(note.replace('\n', " "));
+    for n in result["notes"].as_array().into_iter().flatten() {
+        if let Some(t) = text(n, "text") {
+            lines.push(t.replace('\n', " "));
         }
     }
-    for interrupt in result
-        .get("interrupts")
-        .and_then(serde_json::Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        if let Some(name) = text(interrupt, "agentName") {
-            let target = match text(interrupt, "channelInstanceId") {
-                Some(ordinal) => format!("@{name}:{ordinal}"),
-                None => format!("@{name}"),
-            };
-            lines.push(format!("Interrupted {target}"));
+    for i in result["interrupts"].as_array().into_iter().flatten() {
+        if let Some(name) = text(i, "agentName") {
+            lines.push(format!(
+                "Interrupted {}",
+                text(i, "channelInstanceId")
+                    .map_or_else(|| format!("@{name}"), |o| format!("@{name}:{o}"))
+            ));
         }
     }
     lines
 }
 
-/// Materialize identity-backed image attachments via the product-media read path
-/// so recent history entries point at real local files without eagerly pulling
-/// dozens of older uncached attachments across long conversations.
 async fn materialize_history_image_attachments(
     hub_url: &str,
     token: &str,
     messages: &[protocol::ChannelMessage],
 ) -> HashMap<(String, String), PathBuf> {
-    let mut seen = HashSet::new();
-    let mut targets = Vec::new();
-    let mut uncached_selected = 0usize;
-    // Walk newest-first so recent attachments get the eager download budget while
-    // already-cached older attachments still resolve locally with zero network I/O.
-    for message in messages.iter().rev() {
-        let Some(attachments) = message.attachments.as_deref() else {
-            continue;
-        };
-        for attachment in attachments.iter().rev() {
-            if !attachment.data_url.is_empty()
-                || attachment
-                    .url
-                    .as_deref()
-                    .is_some_and(|value| !value.is_empty())
-            {
+    let (mut seen, mut targets, mut uncached) = (HashSet::new(), Vec::new(), 0usize);
+    for msg in messages.iter().rev() {
+        for att in msg.attachments.as_deref().into_iter().flatten().rev() {
+            if !att.data_url.is_empty() || att.url.as_deref().is_some_and(|v| !v.is_empty()) {
                 continue;
             }
-            let channel_id = attachment
+            let cid = att
                 .channel_id
                 .as_deref()
-                .filter(|value| !value.is_empty())
-                .unwrap_or(message.channel_id.as_str());
-            let message_id = attachment
+                .filter(|v| !v.is_empty())
+                .unwrap_or(&msg.channel_id);
+            let mid = att
                 .message_id
                 .as_deref()
-                .filter(|value| !value.is_empty())
-                .unwrap_or(message.message_id.as_str());
-            if channel_id.is_empty() || message_id.is_empty() || attachment.id.is_empty() {
+                .filter(|v| !v.is_empty())
+                .unwrap_or(&msg.message_id);
+            if cid.is_empty() || mid.is_empty() || att.id.is_empty() {
                 continue;
             }
-            let key = (message.message_id.clone(), attachment.id.clone());
+            let key = (msg.message_id.clone(), att.id.clone());
             if !seen.insert(key.clone()) {
                 continue;
             }
             let stem = xmatrix_cli_core::attachment_cache::cache_stem_for_identity(
-                channel_id,
-                message_id,
-                &attachment.id,
-                attachment.size,
+                cid, mid, &att.id, att.size,
             );
-            let cached_path = xmatrix_cli_core::attachment_cache::cached_attachment_path(&stem);
-            let is_cached = std::fs::metadata(&cached_path).is_ok_and(|meta| {
-                meta.is_file() && meta.len() > 0 && meta.len() == attachment.size
-            });
-            if !is_cached {
-                if uncached_selected >= HISTORY_EAGER_ATTACHMENT_LIMIT {
+            let cached = std::fs::metadata(
+                xmatrix_cli_core::attachment_cache::cached_attachment_path(&stem),
+            )
+            .is_ok_and(|m| m.is_file() && m.len() > 0 && m.len() == att.size);
+            if !cached {
+                if uncached >= HISTORY_EAGER_ATTACHMENT_LIMIT {
                     continue;
                 }
-                uncached_selected += 1;
+                uncached += 1;
             }
-            targets.push((key, channel_id, message_id, attachment));
+            targets.push((key, cid, mid, att, stem));
         }
     }
     let mut local = HashMap::with_capacity(targets.len());
     let mut downloads = stream::iter(targets)
-        .map(|(key, channel_id, message_id, attachment)| async move {
-            let result = download_message_attachment_product_media(
-                hub_url,
-                token,
-                channel_id,
-                message_id,
-                &attachment.id,
-                attachment.size,
-                &attachment.mime_type,
-                &attachment.name,
-            )
-            .await;
-            (key, attachment, result)
+        .map(|(key, cid, mid, att, stem)| async move {
+            let media = CachedMedia {
+                stem,
+                expected_size: Some(att.size),
+                content_hash: None,
+                mime_type: &att.mime_type,
+                copy: LocalCopy::Named {
+                    prefix: "history",
+                    id: &att.id,
+                    name: &att.name,
+                },
+            };
+            let url = with_route(hub_url, HubRoutes::MESSAGE_ATTACHMENT_PRODUCT_MEDIA);
+            let body = json!({ "channelId": cid, "messageId": mid, "attachmentId": att.id });
+            let res = media
+                .fetch(|| async {
+                    http::client()?
+                        .post(&url)
+                        .bearer_auth(token)
+                        .header(reqwest::header::CONTENT_TYPE, "application/json")
+                        .header(reqwest::header::CACHE_CONTROL, "no-store")
+                        .json(&body)
+                        .send()
+                        .await
+                        .map_err(|e| CliError::Http(format!("product-media request failed: {e}")))
+                })
+                .await;
+            (key, att, res)
         })
         .buffer_unordered(MEDIA_FETCH_CONCURRENCY);
-    while let Some((key, attachment, result)) = downloads.next().await {
-        match result {
+    while let Some((key, att, res)) = downloads.next().await {
+        match res {
             Ok(path) => {
                 local.insert(key, path);
             }
-            Err(err) => {
-                eprintln!(
-                    "{} failed to materialize attachment {} ({}): {err}",
-                    "⚠".yellow().bold(),
-                    attachment.name,
-                    attachment.id
-                );
-            }
+            Err(err) => eprintln!(
+                "{} failed to materialize attachment {} ({}): {err}",
+                "⚠".yellow().bold(),
+                att.name,
+                att.id
+            ),
         }
     }
     local
-}
-
-async fn download_message_attachment_product_media(
-    hub_url: &str,
-    token: &str,
-    channel_id: &str,
-    message_id: &str,
-    attachment_id: &str,
-    expected_size: u64,
-    expected_mime: &str,
-    name: &str,
-) -> error::Result<PathBuf> {
-    let media = CachedMedia {
-        stem: xmatrix_cli_core::attachment_cache::cache_stem_for_identity(
-            channel_id,
-            message_id,
-            attachment_id,
-            expected_size,
-        ),
-        expected_size: Some(expected_size),
-        content_hash: None,
-        mime_type: expected_mime,
-        copy: LocalCopy::Named {
-            prefix: "history",
-            id: attachment_id,
-            name,
-        },
-    };
-    let url = with_route(hub_url, HubRoutes::MESSAGE_ATTACHMENT_PRODUCT_MEDIA);
-    let body = serde_json::json!({
-        "channelId": channel_id,
-        "messageId": message_id,
-        "attachmentId": attachment_id,
-    });
-    media
-        .fetch(|| async {
-            http::client()?
-                .post(&url)
-                .bearer_auth(token)
-                .header(reqwest::header::CONTENT_TYPE, "application/json")
-                .header(reqwest::header::CACHE_CONTROL, "no-store")
-                .json(&body)
-                .send()
-                .await
-                .map_err(|err| CliError::Http(format!("product-media request failed: {err}")))
-        })
-        .await
 }
 
 fn shell_quote(value: &str) -> String {
@@ -3442,93 +2407,57 @@ pub fn channel_label(channel: &protocol::SerializedChannel) -> String {
 }
 
 pub fn channel_presence_labels(channel: &protocol::SerializedChannel) -> String {
-    let Some(presence) = channel.member_presence.as_ref() else {
+    let Some(presence) = channel.member_presence.as_ref().filter(|p| !p.is_empty()) else {
         return "-".into();
     };
-    if presence.is_empty() {
-        return "-".into();
-    }
-
-    let mut entries = presence
+    let mut entries: Vec<_> = presence
         .iter()
-        .filter(|(member, presence)| !is_daemon_channel_presence(member, presence))
-        .collect::<Vec<_>>();
+        .filter(|(m, p)| {
+            !(m.starts_with("agent:") && {
+                let l = p.label.as_deref().unwrap_or(m).trim().to_ascii_lowercase();
+                l == "xmatrix-daemon" || l.starts_with("xmatrix-daemon-")
+            })
+        })
+        .collect();
     if entries.is_empty() {
         return "-".into();
     }
-
-    entries.sort_by(|(left_member, left), (right_member, right)| {
-        let left_label = channel_presence_label(left_member, left);
-        let right_label = channel_presence_label(right_member, right);
-        channel_presence_rank(left)
-            .cmp(&channel_presence_rank(right))
-            .then_with(|| left_label.cmp(&right_label))
+    let label = |m: &str, p: &protocol::ChannelMemberPresence| {
+        non_empty(p.label.as_deref())
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                m.strip_prefix("user:")
+                    .map(|id| format!("web:{}", short_channel_id(id)))
+                    .unwrap_or_else(|| m.into())
+            })
+    };
+    let rank = |p: &protocol::ChannelMemberPresence| match (p.kind.as_str(), p.status.as_deref()) {
+        ("agent", _) => 2,
+        (_, Some("online" | "busy")) => 0,
+        (_, Some("idle")) => 1,
+        _ => 2,
+    };
+    entries.sort_by(|(lm, lp), (rm, rp)| {
+        rank(lp)
+            .cmp(&rank(rp))
+            .then_with(|| label(lm, lp).cmp(&label(rm, rp)))
     });
-
     entries
         .into_iter()
-        .map(|(member, presence)| {
-            let label = channel_presence_label(member, presence);
-            let kind = if presence.kind == "agent" {
+        .map(|(m, p)| {
+            let l = label(m, p);
+            let k = if p.kind == "agent" {
                 "ai"
             } else {
-                presence.kind.as_str()
+                p.kind.as_str()
             };
-            match (presence.kind.as_str(), presence.status.as_deref()) {
-                ("agent", _) | (_, None) => format!("{}({})", label, kind),
-                (_, Some(status)) => format!("{}({}:{})", label, kind, status),
+            match (p.kind.as_str(), p.status.as_deref()) {
+                ("agent", _) | (_, None) => format!("{l}({k})"),
+                (_, Some(s)) => format!("{l}({k}:{s})"),
             }
         })
         .collect::<Vec<_>>()
         .join(", ")
-}
-
-fn channel_presence_label(member: &str, presence: &protocol::ChannelMemberPresence) -> String {
-    presence
-        .label
-        .as_ref()
-        .filter(|name| !name.trim().is_empty())
-        .cloned()
-        .unwrap_or_else(|| fallback_member_label(member))
-}
-
-fn presence_status_rank(status: &str) -> u8 {
-    match status {
-        "online" | "busy" => 0,
-        "idle" => 1,
-        _ => 2,
-    }
-}
-
-fn channel_presence_rank(presence: &protocol::ChannelMemberPresence) -> u8 {
-    if presence.kind == "agent" {
-        return 2;
-    }
-    presence
-        .status
-        .as_deref()
-        .map(presence_status_rank)
-        .unwrap_or(2)
-}
-
-fn is_daemon_channel_presence(member: &str, presence: &protocol::ChannelMemberPresence) -> bool {
-    if !member.starts_with("agent:") {
-        return false;
-    }
-    let label = presence
-        .label
-        .as_deref()
-        .unwrap_or(member)
-        .trim()
-        .to_ascii_lowercase();
-    label == "xmatrix-daemon" || label.starts_with("xmatrix-daemon-")
-}
-
-fn fallback_member_label(member: &str) -> String {
-    member
-        .strip_prefix("user:")
-        .map(|id| format!("web:{}", short_channel_id(id)))
-        .unwrap_or_else(|| member.to_string())
 }
 
 pub(crate) fn short_channel_id(channel_id: &str) -> String {
@@ -3542,7 +2471,7 @@ pub fn channel_name_from_cache(
     cache
         .lock()
         .ok()
-        .and_then(|guard| guard.get(channel_id).cloned())
+        .and_then(|g| g.get(channel_id).cloned())
         .unwrap_or_else(|| short_channel_id(channel_id))
 }
 
@@ -3555,41 +2484,19 @@ mod tests {
         ));
     }
 
-    use super::{
-        OpenedChannelThread, agent_sender_env_value, attachment_visibility_scope_id,
-        build_send_message_body, channel_create_body, channel_entity_token, channel_route_token,
-        cmd_channel_create, command_refusal_message, decode_send_newline_escapes,
-        format_history_message_at, is_agent_execution_context, is_intake, missing_body_message,
-        process_descends_from_tracked_pid, resolve_channel_selector, run_job_owner_pid,
-        should_refuse_user_attributed_send_without_agent_identity, tracked_ancestor_pid,
-    };
-    use serde_json::json;
-    use std::collections::{HashMap, HashSet};
+    use super::*;
+    use crate::hub::test_util::{bare_msg, ch, parse};
     use std::fs;
-    use std::path::{Path, PathBuf};
-    use xmatrix_cli_core::protocol::{
-        ChannelAttachment, ChannelMessage, MessageSender, SerializedChannel,
-    };
+    use xmatrix_cli_core::protocol::{ChannelAttachment, ChannelMessage, MessageSender};
     use xmatrix_test_support::{EnvGuard, TempDir};
 
-    fn ch(id: &str, name: &str) -> SerializedChannel {
-        serde_json::from_value(json!({
-            "id": id, "spaceId": "space-1", "name": name, "mode": "open", "messageCount": 0,
-            "createdBy": "user:owner", "createdAt": "2026-07-10T00:00:00Z", "updatedAt": "2026-07-10T00:00:00Z"
-        }))
-        .unwrap()
-    }
-
-    fn bare_msg(id: &str, seq: u64, body: &str) -> ChannelMessage {
-        serde_json::from_value(json!({
-            "messageId": id, "channelId": "ch-a", "sequence": seq, "body": body,
-            "sentAt": "2026-09-18T20:00:00.000Z",
-            "from": { "identityId": "user:y", "kind": "user", "label": "Yiming Hu", "userId": "u1", "email": "y@ex.com" }
-        }))
-        .unwrap()
-    }
-
-    fn att_msg(id: &str, chan: &str, seq: u64, body: &str, att: ChannelAttachment) -> ChannelMessage {
+    fn att_msg(
+        id: &str,
+        chan: &str,
+        seq: u64,
+        body: &str,
+        att: ChannelAttachment,
+    ) -> ChannelMessage {
         let mut m = bare_msg(id, seq, body);
         m.channel_id = chan.into();
         m.attachments = Some(vec![att]);
@@ -3608,16 +2515,19 @@ mod tests {
             "xMatrix could not find @deepseek:45789d7f:3 to reborn.".into(),
         ]);
         assert!(refusal.starts_with("The message was sent, but its command did nothing:\n"));
-        has(&refusal, &[
-            "- xMatrix could not find @deepseek:45789d7f:3 to reborn.\n",
-            "`@deepseek:3`",
-        ]);
+        has(
+            &refusal,
+            &[
+                "- xMatrix could not find @deepseek:45789d7f:3 to reborn.\n",
+                "`@deepseek:3`",
+            ],
+        );
 
         let mut q = ch("c-1", "question");
         assert!(!is_intake(&q));
-        q.metadata = Some(json!({ "intakeOf": "participant-1" }));
+        q.metadata = Some(json!({"intakeOf": "participant-1"}));
         assert!(is_intake(&q));
-        q.metadata = Some(json!({ "intakeOf": null }));
+        q.metadata = Some(json!({"intakeOf": null}));
         assert!(!is_intake(&q));
 
         for (mode, space, exp) in [
@@ -3629,14 +2539,12 @@ mod tests {
             let got = attachment_visibility_scope_id("channel-1", mode, space);
             assert_eq!(got.ok().as_deref(), exp);
         }
-
         for id in [
             "d7143690-1c45-3638-12ab-c85ecbf13e77",
             "D7143690-1C45-3638-12AB-C85ECBF13E77",
         ] {
-            assert_eq!(channel_route_token(id), None);
             let url = format!("https://xmatrix.sh/app/space/channels/{id}");
-            assert_eq!(channel_route_token(&url), None);
+            assert!(channel_route_token(id).is_none() && channel_route_token(&url).is_none());
         }
         let tok = channel_route_token("https://xmatrix.sh/app/space/channels/app-store-c1a2b3c4d5");
         assert_eq!(tok.as_deref(), Some("c1a2b3c4d5"));
@@ -3653,11 +2561,15 @@ mod tests {
         ] {
             assert_eq!(resolve_channel_selector(&channels, sel).unwrap().id, cid);
         }
-
         let tid = "b0ffd02f-848e-4c10-8d5a-7f6ca9cc3ca2";
         let url = "https://xmatrix.sh/app/acme-so7livxfrfb/channels/onboarding-cah8i79can7";
-        let other = ch("37a4d64a-3319-42fa-8c1e-9810938b9a74", &format!("{url} issue"));
-        let prio = vec![ch(tid, "onboarding gap"), other];
+        let prio = vec![
+            ch(tid, "onboarding gap"),
+            ch(
+                "37a4d64a-3319-42fa-8c1e-9810938b9a74",
+                &format!("{url} issue"),
+            ),
+        ];
         assert_eq!(channel_entity_token(tid), "cah8i79can7");
         assert_eq!(resolve_channel_selector(&prio, url).unwrap().id, tid);
     }
@@ -3668,15 +2580,27 @@ mod tests {
         let (png, md) = (dir.join("shot.png"), dir.join("guide.md"));
         fs::write(&png, [137, 80, 78, 71]).unwrap();
         fs::write(&md, b"# Deployment guide\n").unwrap();
-        let loaded = super::load_channel_file_attachments(&[png, md]).unwrap();
+        let loaded = load_channel_file_attachments(&[png, md]).unwrap();
         assert_eq!(loaded.len(), 2);
-        assert_eq!(loaded[0].name, "shot.png");
-        assert_eq!((loaded[0].mime_type.as_str(), loaded[0].size), ("image/png", 4));
-        assert_eq!(loaded[0].content_hash, xmatrix_cli_core::hex::sha256_hex(&[137, 80, 78, 71]));
-        assert_eq!((loaded[1].mime_type.as_str(), loaded[1].size), ("text/markdown", 19));
+        assert_eq!(
+            (
+                loaded[0].name.as_str(),
+                loaded[0].mime_type.as_str(),
+                loaded[0].size
+            ),
+            ("shot.png", "image/png", 4)
+        );
+        assert_eq!(
+            loaded[0].content_hash,
+            xmatrix_cli_core::hex::sha256_hex(&[137, 80, 78, 71])
+        );
+        assert_eq!(
+            (loaded[1].mime_type.as_str(), loaded[1].size),
+            ("text/markdown", 19)
+        );
 
         let hash = "a".repeat(64);
-        let up = super::UploadedMessageAttachment {
+        let up = UploadedMessageAttachment {
             attachment_id: "attachment-1".into(),
             object_key: "objects/aaaaaaaa".into(),
             content_hash: hash.clone(),
@@ -3684,24 +2608,21 @@ mod tests {
             mime_type: "text/markdown".into(),
             name: "deployment-guide.md".into(),
         };
-        let exp = json!({
-            "attachmentId": "attachment-1", "objectKey": "objects/aaaaaaaa", "contentHash": hash,
-            "encodedBytes": 20, "mimeType": "text/markdown", "name": "deployment-guide.md",
-        });
-        assert_eq!(super::uploaded_attachment_bindings(&[up]), [exp]);
+        let exp: Value = parse(&format!(
+            r#"{{"attachmentId":"attachment-1","objectKey":"objects/aaaaaaaa","contentHash":"{hash}","encodedBytes":20,"mimeType":"text/markdown","name":"deployment-guide.md"}}"#
+        ));
+        assert_eq!(uploaded_attachment_bindings(&[up]), [exp]);
 
         let unnamed = channel_create_body("", None, None, "open");
-        assert_eq!(unnamed["name"], "New conversation");
-        assert_eq!(unnamed["metadata"]["autoName"], true);
+        assert!(unnamed["name"] == "New conversation" && unnamed["metadata"]["autoName"] == true);
         let named = channel_create_body("plans", None, Some("  weekly planning  "), "closed");
         let obj = named.as_object().unwrap();
-        assert!(named["metadata"].get("autoName").is_none());
-        assert_eq!(named["topic"], "weekly planning");
-        assert_eq!(named["mode"], "closed");
-        for k in [
-            "summary", "spaceId", "senderAgentId", "senderAgentName", "senderRunId",
-            "senderExecutionKey", "parentChannelId", "access", "memberName",
-        ] {
+        assert!(
+            named["metadata"].get("autoName").is_none()
+                && named["topic"] == "weekly planning"
+                && named["mode"] == "closed"
+        );
+        for k in "summary spaceId senderAgentId senderAgentName senderRunId senderExecutionKey parentChannelId access memberName".split_whitespace() {
             assert!(!obj.contains_key(k), "{k}");
         }
     }
@@ -3712,9 +2633,12 @@ mod tests {
             .set("XMATRIX_TEST_AGENT_ID_OVR", "agent:user:codex")
             .set("XMATRIX_TEST_AGENT_NAME_OVR", "codex");
         let id_v = agent_sender_env_value(&["XMATRIX_TEST_AGENT_ID", "XMATRIX_TEST_AGENT_ID_OVR"]);
-        let nm_v = agent_sender_env_value(&["XMATRIX_TEST_AGENT_NAME", "XMATRIX_TEST_AGENT_NAME_OVR"]);
-        assert_eq!(id_v.as_deref(), Some("agent:user:codex"));
-        assert_eq!(nm_v.as_deref(), Some("codex"));
+        let nm_v =
+            agent_sender_env_value(&["XMATRIX_TEST_AGENT_NAME", "XMATRIX_TEST_AGENT_NAME_OVR"]);
+        assert_eq!(
+            (id_v.as_deref(), nm_v.as_deref()),
+            (Some("agent:user:codex"), Some("codex"))
+        );
 
         for (a, b, c, exp) in [
             (true, false, false, true),
@@ -3722,7 +2646,10 @@ mod tests {
             (true, true, true, false),
             (false, false, false, false),
         ] {
-            assert_eq!(should_refuse_user_attributed_send_without_agent_identity(a, b, c), exp);
+            assert_eq!(
+                should_refuse_user_attributed_send_without_agent_identity(a, b, c),
+                exp
+            );
         }
         for (a, b, c, exp) in [
             (true, false, false, true),
@@ -3736,9 +2663,14 @@ mod tests {
         let tracked = HashSet::from([100]);
         let linked = HashMap::from([(500, 400), (400, 300), (300, 100), (100, 1)]);
         let unlinked = HashMap::from([(500, 400), (400, 300), (300, 1)]);
-        assert!(process_descends_from_tracked_pid(500, &tracked, |p| linked.get(&p).copied()));
-        assert_eq!(tracked_ancestor_pid(500, &tracked, |p| linked.get(&p).copied()), Some(100));
-        assert!(!process_descends_from_tracked_pid(500, &tracked, |p| unlinked.get(&p).copied()));
+        assert_eq!(
+            tracked_ancestor_pid(500, &tracked, |p| linked.get(&p).copied()),
+            Some(100)
+        );
+        assert_eq!(
+            tracked_ancestor_pid(500, &tracked, |p| unlinked.get(&p).copied()),
+            None
+        );
         let mut s = 0x91e1_0da5_c79e_7b1d_u64;
         for _ in 0..32 {
             let mut g = HashMap::new();
@@ -3747,86 +2679,110 @@ mod tests {
                 g.insert(pid, (s as u32) % 24);
             }
             let hit = tracked_ancestor_pid(20, &HashSet::from([5, 11]), |p| g.get(&p).copied());
-            assert!(hit.is_none() || hit == Some(5) || hit == Some(11));
+            assert!(matches!(hit, None | Some(5 | 11)));
         }
 
         let jobs = HashSet::from([100, 200, 300]);
         assert_eq!(run_job_owner_pid(&jobs, |p| p == 200), Some(200));
-        assert_eq!(run_job_owner_pid(&jobs, |_| false), None);
-        assert_eq!(run_job_owner_pid(&jobs, |p| p != 300), None);
-
-        let payload = super::message_payload(
-            super::AgentSenderIdentity {
-                agent_name: Some("antigravity".into()),
-                agent_id: Some("agent:1".into()),
-                instance_id: Some("ch-1:1".into()),
-                run_id: Some("ch-1:1#1".into()),
-                execution_key: Some("exec-key".into()),
-            },
-            super::OutgoingMessage {
-                channel_id: "ch-1",
-                client_message_id: "client-1",
-                body: "hello".into(),
-                final_for: Some("exec-1"),
-                reply_to: Some("msg-0"),
-                after: Some("msg-1"),
-                under: Some("msg-2"),
-                wait: true,
-                launch: true,
-                attachments: vec![json!({ "attachmentId": "att-1" })],
-            },
+        assert!(
+            run_job_owner_pid(&jobs, |_| false).is_none()
+                && run_job_owner_pid(&jobs, |p| p != 300).is_none()
         );
-        for key in payload.keys() {
-            assert!(super::JOURNALED_MESSAGE_PAYLOAD_FIELDS.contains(&key.as_str()), "{key}");
+
+        let sender = AgentSenderIdentity {
+            agent_name: Some("antigravity".into()),
+            agent_id: Some("agent:1".into()),
+            instance_id: Some("ch-1:1".into()),
+            run_id: Some("ch-1:1#1".into()),
+            execution_key: Some("exec-key".into()),
+        };
+        let out = OutgoingMessage {
+            channel_id: "ch-1",
+            client_message_id: "client-1",
+            body: "hello".into(),
+            final_for: Some("exec-1"),
+            reply_to: Some("msg-0"),
+            after: Some("msg-1"),
+            under: Some("msg-2"),
+            wait: true,
+            launch: true,
+            attachments: vec![json!({"attachmentId": "att-1"})],
+        };
+        for key in message_payload(sender, out).keys() {
+            assert!(
+                JOURNALED_MESSAGE_PAYLOAD_FIELDS.contains(&key.as_str()),
+                "{key}"
+            );
         }
     }
 
     #[tokio::test]
     async fn send_body_validation_and_agent_create_refusal() {
-        let dec = decode_send_newline_escapes("Title\\n\\n- item\\r\\nnext");
-        assert_eq!(dec, "Title\n\n- item\nnext");
+        assert_eq!(
+            decode_send_newline_escapes("Title\\n\\n- item\\r\\nnext"),
+            "Title\n\n- item\nnext"
+        );
         let dir = TempDir::new("send-body");
         let file = dir.join("reply.md");
         fs::write(&file, "\u{feff}# 结论\n\n没有新回复。\n").unwrap();
-        let body = build_send_message_body(&[], false, Some(&file), false).await.unwrap();
+        let body = build_send_message_body(&[], false, Some(&file), false)
+            .await
+            .unwrap();
         assert_eq!(body, "# 结论\n\n没有新回复。");
         let pdf = Path::new("report.pdf");
         for (parts, stdin) in [(vec!["The report".into()], false), (vec![], true)] {
-            let err = build_send_message_body(&parts, stdin, Some(pdf), false).await.unwrap_err();
+            let err = build_send_message_body(&parts, stdin, Some(pdf), false)
+                .await
+                .unwrap_err();
             assert!(err.to_string().contains("--attachment report.pdf"), "{err}");
         }
         let refusal = missing_body_message(&[PathBuf::from("reply.md")]);
-        assert!(refusal.contains("--file reply.md") && refusal.contains("add a body"));
-        assert!(missing_body_message(&[]).contains("--file <path>"));
+        assert!(
+            refusal.contains("--file reply.md")
+                && refusal.contains("add a body")
+                && missing_body_message(&[]).contains("--file <path>")
+        );
 
         let _env = EnvGuard::new()
             .remove_many([
-                "XMATRIX_AGENT_NAME", "XMATRIX_AGENT_NAME_OVERRIDE", "XMATRIX_AGENT_ID",
-                "XMATRIX_AGENT_IDENTITY_ID_OVERRIDE", "XMATRIX_AGENT_INSTANCE_ID",
-                "XMATRIX_RUN_ID", "XMATRIX_EXECUTION_KEY",
+                "XMATRIX_AGENT_NAME",
+                "XMATRIX_AGENT_NAME_OVERRIDE",
+                "XMATRIX_AGENT_ID",
+                "XMATRIX_AGENT_IDENTITY_ID_OVERRIDE",
+                "XMATRIX_AGENT_INSTANCE_ID",
+                "XMATRIX_RUN_ID",
+                "XMATRIX_EXECUTION_KEY",
             ])
             .set("XMATRIX_AGENT_SESSION", "1");
-        let err = cmd_channel_create("http://127.0.0.1:1", "token", None, "open".into(), None, vec!["test".into()])
-            .await
-            .unwrap_err();
+        let err = cmd_channel_create(
+            "http://127.0.0.1:1",
+            "token",
+            None,
+            "open".into(),
+            None,
+            vec!["test".into()],
+        )
+        .await
+        .unwrap_err();
         assert!(format!("{err}").contains("refusing to create a channel as the launching user"));
     }
 
     #[test]
     fn history_pagination_pipe_handling_and_cache_threshold() {
-        use std::io;
         let att = attachment_fixture::image_attachment("att-1", "screen.jpg", "image/jpeg", 42);
         let page = vec![
             att_msg("thread-root", "chan-1", 0, "root", att.clone()),
             att_msg("message-42", "chan-1", 42, "newer", att.clone()),
             att_msg("message-17", "chan-1", 17, "older", att),
         ];
-        assert_eq!(super::next_history_before_sequence(&page, true).unwrap(), Some(17));
-        assert_eq!(super::next_history_before_sequence(&page, false).unwrap(), None);
+        assert_eq!(next_history_before_sequence(&page, true).unwrap(), Some(17));
+        assert_eq!(next_history_before_sequence(&page, false).unwrap(), None);
 
         let mut out = Vec::new();
-        assert!(super::write_history_chunk(&mut out, format_args!("summary\n")).unwrap());
-        assert_eq!(out, b"summary\n");
+        assert!(
+            write_history_chunk(&mut out, format_args!("summary\n")).unwrap()
+                && out == b"summary\n"
+        );
 
         let mut c = ch("chan-1", "general");
         c.summary = Some("team updates".into());
@@ -3835,31 +2791,49 @@ mod tests {
 
         let (reader, mut writer) = io::pipe().unwrap();
         drop(reader);
-        assert!(!super::write_history_chunk(&mut writer, format_args!("row\n")).unwrap());
-        super::write_channel_table(&mut writer, &chans).unwrap();
-        super::write_found_channels(&mut writer, &chans).unwrap();
+        assert!(!write_history_chunk(&mut writer, format_args!("row\n")).unwrap());
+        write_channel_table(&mut writer, &chans).unwrap();
+        write_found_channels(&mut writer, &chans).unwrap();
 
-        fn wz<T: std::fmt::Debug>(r: io::Result<T>) {
-            assert_eq!(r.unwrap_err().kind(), io::ErrorKind::WriteZero);
-        }
-        let mut short = [0; 1];
-        wz(super::write_history_chunk(&mut &mut short[..], format_args!("row\n")));
-        wz(super::write_channel_table(&mut &mut short[..], &chans));
-        wz(super::write_found_channels(&mut &mut short[..], &chans));
+        let mut s = [0; 1];
+        assert_eq!(
+            write_history_chunk(&mut &mut s[..], format_args!("row\n"))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::WriteZero
+        );
+        assert_eq!(
+            write_channel_table(&mut &mut s[..], &chans)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::WriteZero
+        );
+        assert_eq!(
+            write_found_channels(&mut &mut s[..], &chans)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::WriteZero
+        );
 
-        let ps = super::CHANNEL_HISTORY_PAGE_SIZE;
-        for (limit, exp) in [(Some(1), false), (Some(50), false), (Some(ps), false), (Some(ps + 1), true), (None, true)] {
-            assert_eq!(super::should_use_daemon_history_cache(limit), exp);
+        let ps = CHANNEL_HISTORY_PAGE_SIZE;
+        for (limit, exp) in [
+            (Some(1), false),
+            (Some(50), false),
+            (Some(ps), false),
+            (Some(ps + 1), true),
+            (None, true),
+        ] {
+            assert_eq!(should_use_daemon_history_cache(limit), exp);
         }
     }
 
     #[test]
     fn history_formatting_covers_metadata_threads_commands_and_attachments() {
         let mut page = bare_msg("m-page", 2, "who is this?");
-        page.metadata = Some(json!({ "browserPage": { "title": "Profile  Page", "href": "https://example.test/profile" } }));
-        assert!(format_history_message_at(&page, None).contains(
-            "  Viewing in Chrome: Profile Page <https://example.test/profile> (`xmatrix browse` reads this page from their browser)\n"
+        page.metadata = Some(parse(
+            r#"{"browserPage":{"title":"Profile  Page","href":"https://example.test/profile"}}"#,
         ));
+        assert!(format_history_message_at(&page, None).contains("  Viewing in Chrome: Profile Page <https://example.test/profile> (`xmatrix browse` reads this page from their browser)\n"));
 
         let root = bare_msg("root-1", 9, "新消息点进去不消失提示");
         let thread = OpenedChannelThread {
@@ -3868,59 +2842,74 @@ mod tests {
             name: Some("unread badge".into()),
         };
         let empty = HashMap::new();
-        let hdr = super::format_history_message_with_local_images(&root, &empty, None, std::slice::from_ref(&thread));
-        let first_line = hdr.lines().next().unwrap();
-        has(first_line, &["[messageId=root-1]", "[thread=a449feff: picked up; work continues in the thread]"]);
-        let other = OpenedChannelThread { root_message_id: "root-2".into(), ..thread };
-        assert!(!super::format_history_message_with_local_images(&root, &empty, None, &[other]).contains("[thread="));
+        let hdr = format_history_message_with_local_images(
+            &root,
+            &empty,
+            None,
+            std::slice::from_ref(&thread),
+        );
+        has(
+            hdr.lines().next().unwrap(),
+            &[
+                "[messageId=root-1]",
+                "[thread=a449feff: picked up; work continues in the thread]",
+            ],
+        );
+        let other = OpenedChannelThread {
+            root_message_id: "root-2".into(),
+            ..thread
+        };
+        assert!(
+            !format_history_message_with_local_images(&root, &empty, None, &[other])
+                .contains("[thread=")
+        );
 
         let mut linked = bare_msg("m-2", 2, "answer");
         linked.from.origin_channel_id = Some("ch-a".into());
         linked.reply_to_message_id = Some("m-1".into());
-        has(&format_history_message_at(&linked, None), &[
-            " via Channel ch-a ",
-            "[messageId=m-2] [replyToMessageId=m-1]",
-        ]);
+        has(
+            &format_history_message_at(&linked, None),
+            &[
+                " via Channel ch-a ",
+                "[messageId=m-2] [replyToMessageId=m-1]",
+            ],
+        );
 
         let mut act = bare_msg("activity:r-1", 4, "✓ Run e2e · → Open PR 2");
-        act.metadata = Some(json!({
-            "xmatrixProvenance": "activity",
-            "xmatrixActivity": { "kind": "plan", "completed": ["Run e2e"], "inProgress": "Open PR 2", "steps": [] }
-        }));
+        act.metadata = Some(parse(
+            r#"{"xmatrixProvenance":"activity","xmatrixActivity":{"kind":"plan","completed":["Run e2e"],"inProgress":"Open PR 2","steps":[]}}"#,
+        ));
         let act_out = format_history_message_at(&act, None);
         assert_eq!(act_out.lines().filter(|l| !l.is_empty()).count(), 1);
-        has(&act_out, &["[messageId=activity:r-1]", "▸ ✓ Run e2e · → Open PR 2"]);
+        has(
+            &act_out,
+            &["[messageId=activity:r-1]", "▸ ✓ Run e2e · → Open PR 2"],
+        );
 
         let mut relay = bare_msg("link-reply:r-9", 3, "confirmed");
-        relay.metadata = Some(json!({
-            "xmatrixProvenance": "cross_channel_reply",
-            "crossChannelReply": { "sourceChannelId": "ch-b", "sourceMessageId": "r-9" }
-        }));
+        relay.metadata = Some(parse(
+            r#"{"xmatrixProvenance":"cross_channel_reply","crossChannelReply":{"sourceChannelId":"ch-b","sourceMessageId":"r-9"}}"#,
+        ));
         assert!(format_history_message_at(&relay, None).contains(
             " replying in Channel ch-b [sourceMessageId=r-9] [messageId=link-reply:r-9]"
         ));
 
         let mut cmd = bare_msg("m-1", 5, "@claude:3 /model fable");
-        cmd.command_result = Some(json!({
-            "controls": [
-                { "kind": "model", "target": "claude:3", "status": "error", "message": "the provider quota for fable on build-box is used up until 2026-11-19 18:00 UTC." },
-                { "kind": "effort", "target": "claude:3", "status": "catalog", "current": "high", "options": ["low", "high"], "usedUp": [{ "option": "high", "resetsAt": "2026-11-19T18:00:00.000Z" }] },
-                { "kind": "effort", "target": "claude:9", "status": "no_instance" },
-                { "kind": "model", "target": "claude:4", "status": "switched", "selected": "fable", "onWake": true },
-                { "kind": "model", "target": "claude:5", "status": "switched", "selected": "opus", "nextTurn": true, "summary": "下一轮起用 opus" },
-                { "kind": "model", "target": "claude:6", "status": "error", "message": "已取消", "summary": "已取消" },
+        cmd.command_result = Some(parse(
+            r#"{"controls":[{"kind":"model","target":"claude:3","status":"error","message":"the provider quota for fable on build-box is used up until 2026-11-19 18:00 UTC."},{"kind":"effort","target":"claude:3","status":"catalog","current":"high","options":["low","high"],"usedUp":[{"option":"high","resetsAt":"2026-11-19T18:00:00.000Z"}]},{"kind":"effort","target":"claude:9","status":"no_instance"},{"kind":"model","target":"claude:4","status":"switched","selected":"fable","onWake":true},{"kind":"model","target":"claude:5","status":"switched","selected":"opus","nextTurn":true,"summary":"下一轮起用 opus"},{"kind":"model","target":"claude:6","status":"error","message":"已取消","summary":"已取消"}],"notes":[{"id":"n-1","text":"It closed without an answer.","at":"2026-11-16T20:30:00Z"}]}"#,
+        ));
+        has(
+            &format_history_message_at(&cmd, None),
+            &[
+                "  [result] /model @claude:3: not applied: the provider quota for fable on build-box is used up until 2026-11-19 18:00 UTC.\n",
+                "  [result] /effort @claude:3: current high; offers low, high; used up: high until 2026-11-19T18:00:00.000Z\n",
+                "  [result] /effort @claude:9: not applied: no such running Instance\n",
+                "  [result] /model @claude:4: asleep; starts when it wakes on fable\n",
+                "  [result] /model @claude:5: 下一轮起用 opus\n",
+                "  [result] /model @claude:6: 已取消\n",
+                "  [result] It closed without an answer.\n",
             ],
-            "notes": [{ "id": "n-1", "text": "It closed without an answer.", "at": "2026-11-16T20:30:00Z" }],
-        }));
-        has(&format_history_message_at(&cmd, None), &[
-            "  [result] /model @claude:3: not applied: the provider quota for fable on build-box is used up until 2026-11-19 18:00 UTC.\n",
-            "  [result] /effort @claude:3: current high; offers low, high; used up: high until 2026-11-19T18:00:00.000Z\n",
-            "  [result] /effort @claude:9: not applied: no such running Instance\n",
-            "  [result] /model @claude:4: asleep; starts when it wakes on fable\n",
-            "  [result] /model @claude:5: 下一轮起用 opus\n",
-            "  [result] /model @claude:6: 已取消\n",
-            "  [result] It closed without an answer.\n",
-        ]);
+        );
         cmd.recalled_at = Some("2026-11-16T20:31:00Z".into());
         assert!(!format_history_message_at(&cmd, None).contains("[result]"));
 
@@ -3936,7 +2925,14 @@ mod tests {
             agent_name: Some("codex".into()),
             ..data.from
         };
-        has(&format_history_message_at(&data, None), &["#7", "codex", "[attachment] screen.jpg (42 bytes, image/jpeg, data)"]);
+        has(
+            &format_history_message_at(&data, None),
+            &[
+                "#7",
+                "codex",
+                "[attachment] screen.jpg (42 bytes, image/jpeg, data)",
+            ],
+        );
 
         let id_att = ChannelAttachment {
             channel_id: Some("ch-1".into()),
@@ -3945,32 +2941,59 @@ mod tests {
         };
         let id_m = att_msg("msg-1", "ch-1", 1, "", id_att);
         let id_out = format_history_message_at(&id_m, None);
-        has(&id_out, &[
-            "[attachment] screen.png (138382 bytes, image/png, identity)",
-            "identity: channel=ch-1 message=msg-1 attachment=att-id",
-        ]);
+        has(
+            &id_out,
+            &[
+                "[attachment] screen.png (138382 bytes, image/png, identity)",
+                "identity: channel=ch-1 message=msg-1 attachment=att-id",
+            ],
+        );
         assert!(!id_out.contains("missing data"));
 
-        let local = HashMap::from([(("msg-1".into(), "att-id".into()), PathBuf::from("/tmp/x.png"))]);
-        let local_out = super::format_history_message_with_local_images(&id_m, &local, None, &[]);
-        has(&local_out, &["image/png, local", "local: /tmp/x.png", "ref: msg-1/att-id"]);
+        let local = HashMap::from([(
+            ("msg-1".into(), "att-id".into()),
+            PathBuf::from("/tmp/x.png"),
+        )]);
+        let local_out = format_history_message_with_local_images(&id_m, &local, None, &[]);
+        has(
+            &local_out,
+            &["image/png, local", "local: /tmp/x.png", "ref: msg-1/att-id"],
+        );
         assert!(!local_out.contains("missing data"));
 
-        let url_m = att_msg("msg-1", "chan-1", 1, "", attachment_fixture::stored_url_attachment());
-        let url_out = format_history_message_at(&url_m, None);
-        has(&url_out, &[
-            "[attachment] stored.png (309777 bytes, image/png, url)",
-            "fetch: xmatrix attachment fetch 'https://xmatrix.sh/api/xmatrix/channels/ch-1/attachments/att-url?token=t'",
-        ]);
+        let url_out = format_history_message_at(
+            &att_msg(
+                "msg-1",
+                "chan-1",
+                1,
+                "",
+                attachment_fixture::stored_url_attachment(),
+            ),
+            None,
+        );
+        has(
+            &url_out,
+            &[
+                "[attachment] stored.png (309777 bytes, image/png, url)",
+                "fetch: xmatrix attachment fetch 'https://xmatrix.sh/api/xmatrix/channels/ch-1/attachments/att-url?token=t'",
+            ],
+        );
         assert!(!url_out.contains("missing data"));
 
-        let blob = ChannelAttachment {
+        let blob_att = ChannelAttachment {
             url: Some("blob:https://xmatrix.sh/abc".into()),
             ..attachment_fixture::image_attachment("att-b", "m.png", "image/png", 136)
         };
-        let blob_out = format_history_message_at(&att_msg("msg-1", "chan-1", 1, "", blob), None);
-        assert!(blob_out.contains("url: blob:https://xmatrix.sh/abc") && !blob_out.contains("xmatrix attachment fetch"));
-        assert_eq!(super::shell_quote("https://ex.com/a?t=one'two"), "'https://ex.com/a?t=one'\\''two'");
+        let blob_out =
+            format_history_message_at(&att_msg("msg-1", "chan-1", 1, "", blob_att), None);
+        assert!(
+            blob_out.contains("url: blob:https://xmatrix.sh/abc")
+                && !blob_out.contains("xmatrix attachment fetch")
+        );
+        assert_eq!(
+            shell_quote("https://ex.com/a?t=one'two"),
+            "'https://ex.com/a?t=one'\\''two'"
+        );
     }
 
     #[tokio::test]
@@ -3979,9 +3002,11 @@ mod tests {
         let cache_root = TempDir::new("history-parallel");
         let _env = EnvGuard::new().set("XMATRIX_CONFIG_DIR", &cache_root);
 
-        let (hub, server) = super::http_fixture::spawn_barrier_server(2, "image/png", |_h, body| {
-            let p: serde_json::Value = serde_json::from_slice(body).unwrap();
-            match p["attachmentId"].as_str().unwrap() {
+        let (hub, server) = http_fixture::spawn_barrier_server(2, "image/png", |_h, body| {
+            match serde_json::from_slice::<Value>(body).unwrap()["attachmentId"]
+                .as_str()
+                .unwrap()
+            {
                 "att-a" => b"png-bytes-a!".to_vec(),
                 "att-b" => b"png-bytes-b!".to_vec(),
                 other => panic!("unexpected {other}"),
@@ -3995,37 +3020,50 @@ mod tests {
             };
             att_msg(mid, "ch-par", seq, "", att)
         };
-        let msgs = vec![img("msg-a", 1, "att-a", "a.png"), img("msg-b", 2, "att-b", "b.png")];
-        let mat_fut = super::materialize_history_image_attachments(&hub, "tok", &msgs);
-        let local = tokio::time::timeout(std::time::Duration::from_secs(5), mat_fut).await.unwrap();
+        let msgs = vec![
+            img("msg-a", 1, "att-a", "a.png"),
+            img("msg-b", 2, "att-b", "b.png"),
+        ];
+        let fut = materialize_history_image_attachments(&hub, "tok", &msgs);
+        let local = tokio::time::timeout(std::time::Duration::from_secs(5), fut)
+            .await
+            .unwrap();
         server.join().unwrap();
-        assert_eq!(fs::read(&local[&("msg-a".into(), "att-a".into())]).unwrap(), b"png-bytes-a!");
-        assert_eq!(fs::read(&local[&("msg-b".into(), "att-b".into())]).unwrap(), b"png-bytes-b!");
+        assert_eq!(
+            fs::read(&local[&("msg-a".into(), "att-a".into())]).unwrap(),
+            b"png-bytes-a!"
+        );
+        assert_eq!(
+            fs::read(&local[&("msg-b".into(), "att-b".into())]).unwrap(),
+            b"png-bytes-b!"
+        );
 
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let page_srv = std::thread::spawn(move || {
             for idx in 0..2 {
                 let (mut sock, _) = listener.accept().unwrap();
-                let (req, _) = super::http_fixture::read_request(&mut sock);
-                let body = if idx == 0 {
+                let (req, _) = http_fixture::read_request(&mut sock);
+                let body: &[u8] = if idx == 0 {
                     assert!(req.contains("limit=2"), "{req}");
-                    json!({ "messages": [
-                        { "messageId": "m-2", "channelId": "ch-1", "sequence": 2, "from": { "kind": "agent", "label": "claude:1" }, "body": "reply", "sentAt": "2026-12-02T09:56:39Z" },
-                        { "messageId": "m-3", "channelId": "ch-1", "sequence": 3, "from": { "kind": "agent", "label": "claude:1" }, "body": "working", "sentAt": "2026-12-02T09:56:40Z",
-                          "metadata": { "xmatrixProvenance": "activity", "xmatrixActivity": { "kind": "work", "startedAt": "2026-12-02T09:56:40Z", "steps": [] } } }
-                    ], "hasMore": true })
+                    br#"{"messages":[{"messageId":"m-2","channelId":"ch-1","sequence":2,"from":{"kind":"agent","label":"claude:1"},"body":"reply","sentAt":"2026-12-02T09:56:39Z"},{"messageId":"m-3","channelId":"ch-1","sequence":3,"from":{"kind":"agent","label":"claude:1"},"body":"working","sentAt":"2026-12-02T09:56:40Z","metadata":{"xmatrixProvenance":"activity","xmatrixActivity":{"kind":"work","startedAt":"2026-12-02T09:56:40Z","steps":[]}}}],"hasMore":true}"#
                 } else {
                     assert!(req.contains("beforeSequence=2"), "{req}");
-                    json!({ "messages": [{ "messageId": "m-1", "channelId": "ch-1", "sequence": 1, "from": { "kind": "user", "label": "Daniel" }, "body": "shot", "sentAt": "2026-12-02T09:56:33Z" }], "hasMore": false })
-                }
-                .to_string();
-                super::http_fixture::write_response(&mut sock, "200 OK", "application/json", body.as_bytes());
+                    br#"{"messages":[{"messageId":"m-1","channelId":"ch-1","sequence":1,"from":{"kind":"user","label":"Daniel"},"body":"shot","sentAt":"2026-12-02T09:56:33Z"}],"hasMore":false}"#
+                };
+                http_fixture::write_response(&mut sock, "200 OK", "application/json", body);
             }
         });
-        let rows = super::load_hub_channel_history_pages(&format!("http://{addr}"), "tok", "ch-1", Some(2), false, true)
-            .await
-            .unwrap();
+        let rows = load_hub_channel_history_pages(
+            &format!("http://{addr}"),
+            "tok",
+            "ch-1",
+            Some(2),
+            false,
+            true,
+        )
+        .await
+        .unwrap();
         page_srv.join().unwrap();
         let ids: Vec<&str> = rows.iter().map(|m| m.message_id.as_str()).collect();
         assert_eq!(ids, ["m-1", "m-2"]);

@@ -213,7 +213,10 @@ pub(crate) fn sha256_file(path: &Path) -> Result<(String, u64), String> {
         hasher.update(&buf[..n]);
         total += n as u64;
     }
-    Ok((xmatrix_cli_core::hex::lowercase_hex(&hasher.finalize()), total))
+    Ok((
+        xmatrix_cli_core::hex::lowercase_hex(&hasher.finalize()),
+        total,
+    ))
 }
 
 /// Pack `manifest` + git bundles into an owner-only local archive file (`XMHP\x01`).
@@ -289,7 +292,10 @@ pub(crate) fn write_handoff_package_file(
     private(&tmp_path, false)?;
     std::fs::rename(&tmp_path, out_path)
         .map_err(|error| format!("could not finalize handoff package: {error}"))?;
-    Ok((xmatrix_cli_core::hex::lowercase_hex(&hasher.finalize()), written))
+    Ok((
+        xmatrix_cli_core::hex::lowercase_hex(&hasher.finalize()),
+        written,
+    ))
 }
 
 /// Unpack a verified local archive file into `dest_dir` (owner-only), writing
@@ -321,7 +327,10 @@ pub(crate) fn unpack_handoff_package_file(
     let manifest: HandoffPackageManifest = serde_json::from_slice(&manifest_bytes)
         .map_err(|error| format!("invalid handoff manifest JSON: {error}"))?;
     if manifest.format != HANDOFF_PACKAGE_FORMAT {
-        return Err(format!("unsupported handoff package format {}", manifest.format));
+        return Err(format!(
+            "unsupported handoff package format {}",
+            manifest.format
+        ));
     }
     if manifest.transfer_id != expected_transfer_id {
         return Err("handoff package transfer id mismatch".into());
@@ -350,7 +359,9 @@ pub(crate) fn unpack_handoff_package_file(
         private(&target_path, false)?;
         let actual_sha = xmatrix_cli_core::hex::lowercase_hex(&hasher.finalize());
         if actual_sha != meta.bundle_sha256 {
-            return Err(format!("workspace bundle {idx} SHA-256 verification failed"));
+            return Err(format!(
+                "workspace bundle {idx} SHA-256 verification failed"
+            ));
         }
         workspaces.push(InheritedHandoffWorkspace {
             meta,
@@ -385,59 +396,113 @@ fn random_bytes_32() -> Result<[u8; 32], String> {
     Ok(out)
 }
 
-fn compute_auth_mac(
-    access_token: &[u8],
-    domain: &str,
-    transfer_id: &str,
-    source_machine_id: &str,
-    binding_salt: &[u8],
-    receiver_pk: &[u8],
-    sender_pk: Option<&[u8]>,
-) -> [u8; 32] {
-    let key = hmac::Key::new(hmac::HMAC_SHA256, access_token);
-    let mut ctx = hmac::Context::with_key(&key);
-    ctx.update(domain.as_bytes());
-    ctx.update(b"\0");
-    ctx.update(transfer_id.as_bytes());
-    ctx.update(b"\0");
-    ctx.update(source_machine_id.as_bytes());
-    ctx.update(b"\0");
-    ctx.update(binding_salt);
-    ctx.update(receiver_pk);
-    if let Some(pk) = sender_pk {
-        ctx.update(pk);
-    }
-    let tag = ctx.sign();
-    let mut out = [0u8; 32];
-    out.copy_from_slice(tag.as_ref());
-    out
+struct HandshakeAuth<'a> {
+    transfer_id: &'a str,
+    source_machine_id: &'a str,
+    binding_salt: &'a [u8],
+    access_token: &'a [u8],
 }
 
-fn verify_auth_mac(
-    access_token: &[u8],
-    domain: &str,
-    transfer_id: &str,
-    source_machine_id: &str,
-    binding_salt: &[u8],
-    receiver_pk: &[u8],
-    sender_pk: Option<&[u8]>,
-    claimed_mac: &[u8],
-) -> Result<(), String> {
-    let key = hmac::Key::new(hmac::HMAC_SHA256, access_token);
-    let mut msg = Vec::with_capacity(256);
-    msg.extend_from_slice(domain.as_bytes());
-    msg.push(0);
-    msg.extend_from_slice(transfer_id.as_bytes());
-    msg.push(0);
-    msg.extend_from_slice(source_machine_id.as_bytes());
-    msg.push(0);
-    msg.extend_from_slice(binding_salt);
-    msg.extend_from_slice(receiver_pk);
-    if let Some(pk) = sender_pk {
-        msg.extend_from_slice(pk);
+impl HandshakeAuth<'_> {
+    fn mac_message(&self, domain: &str, receiver_pk: &[u8], sender_pk: Option<&[u8]>) -> Vec<u8> {
+        let mut msg = Vec::with_capacity(256);
+        for part in [
+            domain.as_bytes(),
+            self.transfer_id.as_bytes(),
+            self.source_machine_id.as_bytes(),
+        ] {
+            msg.extend_from_slice(part);
+            msg.push(0);
+        }
+        msg.extend_from_slice(self.binding_salt);
+        msg.extend_from_slice(receiver_pk);
+        if let Some(pk) = sender_pk {
+            msg.extend_from_slice(pk);
+        }
+        msg
     }
-    hmac::verify(&key, &msg, claimed_mac)
+
+    fn sign(&self, domain: &str, receiver_pk: &[u8], sender_pk: Option<&[u8]>) -> [u8; 32] {
+        let key = hmac::Key::new(hmac::HMAC_SHA256, self.access_token);
+        let tag = hmac::sign(&key, &self.mac_message(domain, receiver_pk, sender_pk));
+        let mut out = [0u8; 32];
+        out.copy_from_slice(tag.as_ref());
+        out
+    }
+
+    fn verify(
+        &self,
+        domain: &str,
+        receiver_pk: &[u8],
+        sender_pk: Option<&[u8]>,
+        claimed_mac: &[u8],
+    ) -> Result<(), String> {
+        let key = hmac::Key::new(hmac::HMAC_SHA256, self.access_token);
+        hmac::verify(
+            &key,
+            &self.mac_message(domain, receiver_pk, sender_pk),
+            claimed_mac,
+        )
         .map_err(|_| "handoff peer authentication failed".to_string())
+    }
+
+    fn derive_key(
+        &self,
+        my_private: EphemeralPrivateKey,
+        peer_public: &[u8],
+        receiver_pk: &[u8],
+        sender_pk: &[u8],
+    ) -> Result<LessSafeKey, String> {
+        let peer = UnparsedPublicKey::new(&X25519, peer_public);
+        agreement::agree_ephemeral(my_private, &peer, |shared_secret| {
+            let mut salt_bytes = Vec::with_capacity(128);
+            salt_bytes.extend_from_slice(b"xmatrix-handoff-p2p-v1:");
+            salt_bytes.extend_from_slice(self.transfer_id.as_bytes());
+            salt_bytes.push(b':');
+            salt_bytes.extend_from_slice(self.source_machine_id.as_bytes());
+            salt_bytes.extend_from_slice(self.binding_salt);
+            let prk = hkdf::Salt::new(HKDF_SHA256, &salt_bytes).extract(shared_secret);
+            let mut raw_key = [0u8; 32];
+            prk.expand(&[receiver_pk, sender_pk], ChaChaKeyLen)
+                .and_then(|okm| okm.fill(&mut raw_key))
+                .map_err(|_| "HKDF expansion failed".to_string())?;
+            let unbound = UnboundKey::new(&CHACHA20_POLY1305, &raw_key)
+                .map_err(|_| "AEAD key initialization failed".to_string())?;
+            Ok(LessSafeKey::new(unbound))
+        })
+        .map_err(|_| "X25519 key agreement failed".to_string())?
+    }
+}
+
+fn generate_ephemeral_x25519() -> Result<(EphemeralPrivateKey, [u8; 32]), String> {
+    let rng = SystemRandom::new();
+    let sk = EphemeralPrivateKey::generate(&X25519, &rng)
+        .map_err(|_| "X25519 key generation failed".to_string())?;
+    let pk = sk
+        .compute_public_key()
+        .map_err(|_| "X25519 public key failed".to_string())?;
+    let mut pk_bytes = [0u8; 32];
+    pk_bytes.copy_from_slice(pk.as_ref());
+    Ok((sk, pk_bytes))
+}
+
+fn build_hello_frame(kind: u8, pk: &[u8; 32], mac: &[u8; 32]) -> [u8; 65] {
+    let mut frame = [0u8; 65];
+    frame[0] = kind;
+    frame[1..33].copy_from_slice(pk);
+    frame[33..65].copy_from_slice(mac);
+    frame
+}
+
+fn parse_hello_frame<'a>(
+    frame: &'a [u8],
+    expected_kind: u8,
+    err: &str,
+) -> Result<(&'a [u8], &'a [u8]), String> {
+    if frame.len() != 65 || frame[0] != expected_kind {
+        return Err(err.into());
+    }
+    Ok((&frame[1..33], &frame[33..65]))
 }
 
 struct ChaChaKeyLen;
@@ -445,37 +510,6 @@ impl hkdf::KeyType for ChaChaKeyLen {
     fn len(&self) -> usize {
         32
     }
-}
-
-fn derive_session_key(
-    my_private: EphemeralPrivateKey,
-    peer_public: &[u8],
-    transfer_id: &str,
-    source_machine_id: &str,
-    binding_salt: &[u8],
-    receiver_pk: &[u8],
-    sender_pk: &[u8],
-) -> Result<LessSafeKey, String> {
-    let peer = UnparsedPublicKey::new(&X25519, peer_public);
-    agreement::agree_ephemeral(my_private, &peer, |shared_secret| {
-        let mut salt_bytes = Vec::with_capacity(128);
-        salt_bytes.extend_from_slice(b"xmatrix-handoff-p2p-v1:");
-        salt_bytes.extend_from_slice(transfer_id.as_bytes());
-        salt_bytes.push(b':');
-        salt_bytes.extend_from_slice(source_machine_id.as_bytes());
-        salt_bytes.extend_from_slice(binding_salt);
-        let salt = hkdf::Salt::new(HKDF_SHA256, &salt_bytes);
-        let prk = salt.extract(shared_secret);
-        let info = [receiver_pk, sender_pk];
-        let mut raw_key = [0u8; 32];
-        prk.expand(&info, ChaChaKeyLen)
-            .and_then(|okm| okm.fill(&mut raw_key))
-            .map_err(|_| "HKDF expansion failed".to_string())?;
-        let unbound = UnboundKey::new(&CHACHA20_POLY1305, &raw_key)
-            .map_err(|_| "AEAD key initialization failed".to_string())?;
-        Ok(LessSafeKey::new(unbound))
-    })
-    .map_err(|_| "X25519 key agreement failed".to_string())?
 }
 
 fn chunk_nonce(seq: u64) -> Nonce {
@@ -496,7 +530,9 @@ fn chunk_aad(transfer_id: &str, kind: u8, seq: u64) -> Vec<u8> {
 
 enum P2pStream {
     Tcp(TcpStream),
-    WebSocket(Box<tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>>),
+    WebSocket(
+        Box<tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>>,
+    ),
 }
 
 impl P2pStream {
@@ -750,7 +786,8 @@ impl HandoffTransferServer {
             }
             entry
         };
-        let ws = connect_handoff_pipe(hub_url, pipe_path, transfer_id, "sender", pipe_token).await?;
+        let ws =
+            connect_handoff_pipe(hub_url, pipe_path, transfer_id, "sender", pipe_token).await?;
         let mut transport = P2pStream::WebSocket(Box::new(ws));
         let served = tokio::time::timeout(
             TRANSFER_IO_TIMEOUT,
@@ -772,57 +809,31 @@ async fn serve_over_transport(
     if transfer.expires_at <= Instant::now() {
         return Err("handoff transfer expired".into());
     }
+    let auth = HandshakeAuth {
+        transfer_id: &transfer.transfer_id,
+        source_machine_id: &transfer.source_machine_id,
+        binding_salt: &transfer.binding_salt,
+        access_token: &transfer.access_token,
+    };
     // 1. Receive CLIENT_HELLO: [0x01][receiver_pk: 32][mac: 32]
     let hello = transport.recv_frame(128).await?;
-    if hello.len() != 65 || hello[0] != MSG_CLIENT_HELLO {
-        return Err("invalid client hello".into());
-    }
-    let receiver_pk = &hello[1..33];
-    let claimed_mac = &hello[33..65];
-    verify_auth_mac(
-        &transfer.access_token,
-        "client",
-        &transfer.transfer_id,
-        &transfer.source_machine_id,
-        &transfer.binding_salt,
-        receiver_pk,
-        None,
-        claimed_mac,
-    )?;
+    let (receiver_pk, claimed_mac) =
+        parse_hello_frame(&hello, MSG_CLIENT_HELLO, "invalid client hello")?;
+    auth.verify("client", receiver_pk, None, claimed_mac)?;
 
     // 2. Generate per-connection ephemeral X25519 keypair and send SERVER_HELLO.
-    let rng = SystemRandom::new();
-    let sender_sk = EphemeralPrivateKey::generate(&X25519, &rng)
-        .map_err(|_| "X25519 key generation failed".to_string())?;
-    let sender_pk = sender_sk
-        .compute_public_key()
-        .map_err(|_| "X25519 public key failed".to_string())?;
-    let sender_pk_bytes = sender_pk.as_ref();
-    let server_mac = compute_auth_mac(
-        &transfer.access_token,
-        "server",
-        &transfer.transfer_id,
-        &transfer.source_machine_id,
-        &transfer.binding_salt,
-        receiver_pk,
-        Some(sender_pk_bytes),
-    );
-    let mut server_hello = Vec::with_capacity(65);
-    server_hello.push(MSG_SERVER_HELLO);
-    server_hello.extend_from_slice(sender_pk_bytes);
-    server_hello.extend_from_slice(&server_mac);
-    transport.send_frame(&server_hello).await?;
+    let (sender_sk, sender_pk_bytes) = generate_ephemeral_x25519()?;
+    let server_mac = auth.sign("server", receiver_pk, Some(&sender_pk_bytes));
+    transport
+        .send_frame(&build_hello_frame(
+            MSG_SERVER_HELLO,
+            &sender_pk_bytes,
+            &server_mac,
+        ))
+        .await?;
 
     // 3. Derive ChaCha20-Poly1305 session key.
-    let aead_key = derive_session_key(
-        sender_sk,
-        receiver_pk,
-        &transfer.transfer_id,
-        &transfer.source_machine_id,
-        &transfer.binding_salt,
-        receiver_pk,
-        sender_pk_bytes,
-    )?;
+    let aead_key = auth.derive_key(sender_sk, receiver_pk, receiver_pk, &sender_pk_bytes)?;
 
     // 4. Stream encrypted 64 KiB chunks directly from the private local archive.
     let mut file = tokio::fs::File::open(&transfer.package_path)
@@ -1006,58 +1017,31 @@ async fn receive_over_transport(
         return Err("invalid handoff offer cryptographic parameters".into());
     }
 
+    let auth = HandshakeAuth {
+        transfer_id: &offer.transfer_id,
+        source_machine_id: &offer.source_machine_id,
+        binding_salt: &binding_salt,
+        access_token: &access_token,
+    };
     // 1. Generate ephemeral X25519 keypair and send CLIENT_HELLO.
-    let rng = SystemRandom::new();
-    let receiver_sk = EphemeralPrivateKey::generate(&X25519, &rng)
-        .map_err(|_| "X25519 key generation failed".to_string())?;
-    let receiver_pk = receiver_sk
-        .compute_public_key()
-        .map_err(|_| "X25519 public key failed".to_string())?;
-    let receiver_pk_bytes = receiver_pk.as_ref();
-
-    let client_mac = compute_auth_mac(
-        &access_token,
-        "client",
-        &offer.transfer_id,
-        &offer.source_machine_id,
-        &binding_salt,
-        receiver_pk_bytes,
-        None,
-    );
-    let mut client_hello = Vec::with_capacity(65);
-    client_hello.push(MSG_CLIENT_HELLO);
-    client_hello.extend_from_slice(receiver_pk_bytes);
-    client_hello.extend_from_slice(&client_mac);
-    transport.send_frame(&client_hello).await?;
+    let (receiver_sk, receiver_pk_bytes) = generate_ephemeral_x25519()?;
+    let client_mac = auth.sign("client", &receiver_pk_bytes, None);
+    transport
+        .send_frame(&build_hello_frame(
+            MSG_CLIENT_HELLO,
+            &receiver_pk_bytes,
+            &client_mac,
+        ))
+        .await?;
 
     // 2. Receive and authenticate SERVER_HELLO.
     let server_hello = transport.recv_frame(128).await?;
-    if server_hello.len() != 65 || server_hello[0] != MSG_SERVER_HELLO {
-        return Err("invalid server hello".into());
-    }
-    let sender_pk = &server_hello[1..33];
-    let claimed_mac = &server_hello[33..65];
-    verify_auth_mac(
-        &access_token,
-        "server",
-        &offer.transfer_id,
-        &offer.source_machine_id,
-        &binding_salt,
-        receiver_pk_bytes,
-        Some(sender_pk),
-        claimed_mac,
-    )?;
+    let (sender_pk, claimed_mac) =
+        parse_hello_frame(&server_hello, MSG_SERVER_HELLO, "invalid server hello")?;
+    auth.verify("server", &receiver_pk_bytes, Some(sender_pk), claimed_mac)?;
 
     // 3. Derive ChaCha20-Poly1305 session key.
-    let aead_key = derive_session_key(
-        receiver_sk,
-        sender_pk,
-        &offer.transfer_id,
-        &offer.source_machine_id,
-        &binding_salt,
-        receiver_pk_bytes,
-        sender_pk,
-    )?;
+    let aead_key = auth.derive_key(receiver_sk, sender_pk, &receiver_pk_bytes, sender_pk)?;
 
     // 4. Receive and decrypt stream into a fresh owner-only temp file.
     ensure_private_dir(dest_dir)?;
@@ -1182,10 +1166,8 @@ async fn connect_handoff_pipe(
     transfer_id: &str,
     role: &str,
     token: &str,
-) -> Result<
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>,
-    String,
-> {
+) -> Result<tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>, String>
+{
     let base = xmatrix_cli_core::protocol::with_route(hub_url, pipe_path);
     let ws_base = base
         .replacen("https://", "wss://", 1)
@@ -1275,8 +1257,7 @@ mod tests {
 
     #[tokio::test]
     async fn direct_p2p_e2ee_transfer_delivers_bundle_verifies_sha_and_evicts_source() {
-        let scratch = std::env::temp_dir().join(format!("p2p-test-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&scratch).unwrap();
+        let scratch = xmatrix_test_support::TempDir::new("p2p-test");
         let bundle_src = scratch.join("repo.bundle");
         let bundle_bytes = b"synthetic-git-bundle-bytes-with-uncommitted-code-diff".repeat(2000);
         std::fs::write(&bundle_src, &bundle_bytes).unwrap();
@@ -1294,7 +1275,7 @@ mod tests {
             unpushed_commits: vec!["aaaaaaa local wip".into()],
             changed_files: vec!["M\tapps/web/src/search.tsx".into()],
             bundle_size,
-            bundle_sha256: bundle_sha.clone(),
+            bundle_sha256: bundle_sha,
         };
         let (pkg_sha, pkg_bytes) = write_handoff_package_file(
             &pkg_path,
@@ -1320,28 +1301,34 @@ mod tests {
             .await
             .unwrap();
         // Restrict to loopback for deterministic hermetic test.
-        offer.direct_endpoints.retain(|ep| ep.starts_with("127.0.0.1:"));
+        offer
+            .direct_endpoints
+            .retain(|ep| ep.starts_with("127.0.0.1:"));
         assert_eq!(offer.direct_endpoints.len(), 1);
 
         // Unauthorized peer with wrong accessToken must be rejected immediately.
         let mut bad_offer = offer.clone();
-        bad_offer.access_token =
-            base64::engine::general_purpose::STANDARD.encode([0x42u8; 32]);
-        let bad_dest = scratch.join("bad-dest");
-        let bad_stream = race_direct_tcp("machine:source", &bad_offer).await.unwrap();
-        let mut bad_transport = P2pStream::Tcp(bad_stream);
-        assert!(receive_over_transport(&mut bad_transport, &bad_offer, &bad_dest).await.is_err());
+        bad_offer.access_token = base64::engine::general_purpose::STANDARD.encode([0x42u8; 32]);
+        let mut bad_transport =
+            P2pStream::Tcp(race_direct_tcp("machine:source", &bad_offer).await.unwrap());
+        assert!(
+            receive_over_transport(&mut bad_transport, &bad_offer, &scratch.join("bad-dest"))
+                .await
+                .is_err()
+        );
 
         // Authorized peer pulls, decrypts, verifies SHA-256, and sends encrypted ACK.
         let ok_dest = scratch.join("ok-dest");
-        let ok_stream = race_direct_tcp("machine:source", &offer).await.unwrap();
-        let mut ok_transport = P2pStream::Tcp(ok_stream);
+        let mut ok_transport =
+            P2pStream::Tcp(race_direct_tcp("machine:source", &offer).await.unwrap());
         let state = receive_over_transport(&mut ok_transport, &offer, &ok_dest)
             .await
             .unwrap();
 
-        assert_eq!(state.transfer_id, transfer_id);
-        assert_eq!(state.workspaces.len(), 1);
+        assert_eq!(
+            (state.transfer_id.as_str(), state.workspaces.len()),
+            (transfer_id.as_str(), 1)
+        );
         assert_eq!(state.workspaces[0].meta, ws_meta);
         assert_eq!(
             std::fs::read(ok_dest.join(&state.workspaces[0].bundle_file)).unwrap(),
@@ -1354,8 +1341,9 @@ mod tests {
 
         // Source evicts transfer and deletes its local package after encrypted ACK.
         tokio::time::sleep(Duration::from_millis(100)).await;
-        assert!(!pkg_path.exists(), "source package file must be deleted after ACK");
-
-        let _ = std::fs::remove_dir_all(&scratch);
+        assert!(
+            !pkg_path.exists(),
+            "source package file must be deleted after ACK"
+        );
     }
 }

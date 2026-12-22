@@ -47,13 +47,13 @@ use runtime_ws_json_reader::{
 mod runtime_agent_connection_lifecycle;
 use runtime_agent_connection_lifecycle::{
     emit_agent_connection_reconnected_lifecycle, next_agent_event_or_termination,
-    send_agent_reconnected_lifecycle, try_handle_vendor_connection_lifecycle,
+    try_handle_vendor_connection_lifecycle,
 };
 mod runtime_run_loop_input;
 use runtime_run_loop_input::{
     ActiveTurnInterrupter, ChannelControlledRuntime, RunLoopEvents, RunLoopInput,
     SWITCH_CONTINUATION_FRAME, active_turn_interrupt_request, await_turn_with_live_sync,
-    handle_active_turn_event, handle_busy_control_switch_event,
+    handle_active_turn_event, handle_busy_control_switch_event, reassert_busy_on_reconnect,
 };
 #[cfg(test)]
 use runtime_run_loop_input::{await_turn_with_event_queue, await_turn_with_events};
@@ -66,10 +66,10 @@ mod runtime_daemon_harness_action;
 mod runtime_daemon_harness_native;
 pub use runtime_daemon_harness_action::{apply_local, local_inventory};
 mod runtime_daemon_codex_voice;
+mod runtime_daemon_control;
 mod runtime_daemon_harness_inventory;
 mod runtime_daemon_harness_login;
 mod runtime_daemon_harness_policy;
-mod runtime_daemon_control;
 mod runtime_daemon_idle_sleep;
 mod runtime_daemon_lease_retry;
 mod runtime_machine_network;
