@@ -2,8 +2,7 @@ import { recentModelCatalogCtes, beforeOpenCodeSignIn, inventoryModelCatalog } f
 import { RegistrationPreparationAuthority } from "./registration-preparation-authority.js";
 import { assertQuotaRetryAdmission } from "./agent-quota-retry.js";
 import { hostnameMetadata } from "./hostname-metadata.js";
-import { registrationRepository, summonRepositoryCatalog,
-  type RegistrationRepositoryCatalog } from "./registration-repository-authority.js";
+import { registrationRepository, summonRepositoryCatalog, type RegistrationRepositoryCatalog } from "./registration-repository-authority.js";
 import {
   agentLaunchAccess, registrationAccessAskCapability, agentLaunchExecutable, AUTO_LAUNCH_FIELDS,
   formatAutoLaunchMention, parseLaunchConditions, agentPresetForLauncher, agentPresetById,
@@ -16,8 +15,8 @@ import {
   routingModelOptionNamed, routingModelWrittenName, routingQuotaScopeConstrains,
   hostObservedRequirements, machineResourceObservation, machineMentionValue, machineTagSelects,
   harnessParameterObservation, launchHarnessParameters, launchReusePolicy, daemonOfflineRefusal,
-  launchRefusal, validateHarnessParameterValues, utf8ByteLength, hasControlCharacter,
-  currentRoutingQuotaWindows, RUN_PHASES_BEFORE_READY, MACHINE_TEXT_TASK_CAPABILITY,
+  launchRefusal, validateHarnessParameterValues, currentRoutingQuotaWindows, RUN_PHASES_BEFORE_READY,
+  MACHINE_TEXT_TASK_CAPABILITY,
   type AgentQuotaRetryAdmission, type QuotaRetryRegistration, type SpaceAgentRegistrationKey,
   type RegistrationResourceLimits, type AgentRoutingRequirements, type RegistrationLaunchBinding,
   type MachineResourceObservation, type RoutingModelOption, type RoutingQuotaWindow,
@@ -26,6 +25,16 @@ import {
   type LaunchParameterEvidence, type SpaceLaunchPreviewSelection, type ChannelStandbyCollaboratorHint,
   type AgentRegistrationLaunch,
 } from "@xmatrix/protocol";
+import {
+  buildDispatchedInferredConditionsJson, buildMachineWorkspaceBatchJson,
+  computeAllowedSummonSkipCountsJson, computeRegistrationAllowedModels,
+  evaluateAccountBillingRefusal, evaluateCandidateSignedOut, evaluateCommitIntentFence,
+  evaluateRecheckEditedByActor, evaluateRecoverIntentRow, evaluateRoutableLaunchPlan,
+  isBareSummonBurst, parseNornRetrySourceMessageId, planReconnectingPartition,
+  projectCandidateWorkspacesJson, resolveHarnessUpdatePlatform, sameHarnessParameterValuesJson,
+  validateLaunchConditionsMatch, validateLaunchTextField, validatePrepareLaunchRequest,
+  validateSelectedModelSelection,
+} from "#mbt/page_message_control";
 import { singleReadStatements } from "./single-read-statements.js";
 import { retryBeforeCommit, retryTransactionBeforeCommit } from "./transaction-recovery.js";
 import type { AuthorityDatabase, DatabaseQuery, DatabaseTransaction } from "./contracts.js";
@@ -54,19 +63,16 @@ import {
 } from "./reusable-channel-instance.js";
 
 export interface ReusableMessageSelection extends ReusableChannelInstanceMatch {
-  readonly selectionIndex: number;
-  readonly sourceMention: string;
+  readonly selectionIndex: number; readonly sourceMention: string;
 }
 
 interface LaunchRequest {
-  quotaRetry?: AgentQuotaRetryAdmission;
-  commandId: string; actorUserId: string; channelId: string;
+  quotaRetry?: AgentQuotaRetryAdmission; commandId: string; actorUserId: string; channelId: string;
   sourceMessageId?: string; selectionIndex: number; body: string; key: SpaceAgentRegistrationKey;
-  requirements: AgentRoutingRequirements; modelResource?: string;
-  useRuntimeDefaultModel?: true; preferredModel?: string; workspaceReference?: string;
-  requiredHostCapabilities?: string[]; runMetadata?: Record<string, unknown>;
-  launchConditions?: AutoLaunchTags; runId?: string; instanceId?: string;
-  initialMessageId?: string; presentationMessageId?: string;
+  requirements: AgentRoutingRequirements; modelResource?: string; useRuntimeDefaultModel?: true;
+  preferredModel?: string; workspaceReference?: string; requiredHostCapabilities?: string[];
+  runMetadata?: Record<string, unknown>; launchConditions?: AutoLaunchTags; runId?: string;
+  instanceId?: string; initialMessageId?: string; presentationMessageId?: string;
   parameterEvidence?: LaunchParameterEvidence; machineName?: string;
   handoffContext?: Record<string, unknown>; handoffPackage?: Record<string, unknown>;
 }
@@ -93,12 +99,13 @@ export interface RegistrationLaunchCandidate {
   daemon?: { id: string; email: string; hostId: string };
 }
 
-/** Allowed declared models under both grant and policy; empty for runtime default, undefined when disallowed. */
 export function registrationAllowedModels(configuration: ReturnType<typeof parseSpaceAgentConfiguration>,
   grant: RegistrationResourceLimits, policy: RegistrationResourceLimits): string[] | undefined {
-  const declared = [...new Set([...(configuration.routing?.models ?? []), ...(configuration.model ? [configuration.model] : [])])];
-  const models = declared.filter(model => grant.models.includes(model) && policy.models.includes(model));
-  return declared.length && !models.length ? undefined : models;
+  const res = computeRegistrationAllowedModels(
+    configuration.routing?.models ?? [], Boolean(configuration.model), configuration.model ?? "",
+    grant.models, policy.models,
+  );
+  return res.disallowed ? undefined : res.models;
 }
 
 export type RegistrationModelFacts = Pick<RegistrationLaunchCandidate, "models" | "modelCatalog" | "modelAliases" |
@@ -111,7 +118,6 @@ export const STARTUP_LATENCY_SAMPLES = 200;
 export const STARTUP_LATENCY_MIN_SAMPLES = 10;
 const FIRST_REPLY_WINDOW = 40;
 const FIRST_REPLY_MIN_SAMPLES = 3;
-
 export const MACHINE_RECONNECT_GRACE_SECONDS = 120;
 export const MACHINE_RECONNECT_WAIT_SECONDS = 300;
 const RECONNECTING_DAEMON_SQL = (alias: string) => `(${alias}status='offline'
@@ -120,12 +126,12 @@ const RECONNECTING_DAEMON_SQL = (alias: string) => `(${alias}status='offline'
     AND online_daemon.machine_id=${alias}machine_id AND online_daemon.status='online'))`;
 const RECONNECT_WAIT_UNTIL_SQL = (alias: string) =>
   `CASE WHEN ${alias}status='offline' THEN ${alias}updated_at+interval '${MACHINE_RECONNECT_WAIT_SECONDS} seconds' END`;
-
 export const STARTUP_FAILURE_WINDOW_MINUTES = 30;
 export const SILENT_SUMMONS = 3;
 export const SILENT_SUMMON_WINDOW_HOURS = 24;
 export const SILENT_SUMMON_HISTORY_DAYS = 7;
 export const HANDOFF_FALLBACK_ATTEMPTS = 3;
+
 export type RegistrationLaunchChooser = (input: {
   message: string; sourceSequence?: number; tags: AutoLaunchTags; candidates: RegistrationLaunchCandidate[];
   blocked?: readonly LaunchMachineBlock[]; managedWorkspace?: boolean; managedOnly?: true;
@@ -136,56 +142,35 @@ export type RegistrationLaunchChooser = (input: {
   parameters?: Record<string, string>; useRuntimeDefaultModel?: true; preferredModel?: string;
   workspaceReference?: string; parameterEvidence?: LaunchParameterEvidence }>;
 
-/** Whether Jev read anything for this launch: an intent, a harness's fit, or a choice with more than one
- * option. Otherwise every choice was the only option there was, and the constraints alone decided it. */
-function jevDecided(evidence: LaunchParameterEvidence): boolean {
-  return evidence.intent?.source === "jev" || evidence.fit !== undefined || evidence.choices.some(choice => !choice.only);
-}
+const jevDecided = (e: LaunchParameterEvidence) => e.intent?.source === "jev" || e.fit !== undefined || e.choices.some((c) => !c.only);
 
-/** The Machine routing bound, recorded so the summon can show `machine:` the way it shows Jev's choices. */
 function boundMachine(machineId: string, machineName: string | undefined): { id: string; name?: string } {
   const presented = machineName ? machineMentionValue(machineId, machineName) : undefined;
   const name = presented && presented !== machineId && !presented.startsWith("machine:") ? presented : undefined;
   return { id: machineId, ...(name ? { name } : {}) };
 }
 
-/** A Norn delivery message ID for a hand-on retry (`norn:<requestRef>:<epoch>`, epoch >= 1). */
-function parseNornRetrySourceMessageId(sourceMessageId: string): { requestRef: string; epoch: number } | undefined {
-  const match = /^norn:([^:]+):([1-9]\d*)$/u.exec(sourceMessageId);
-  if (!match) return undefined;
-  const epoch = Number(match[2]);
-  return Number.isSafeInteger(epoch) && epoch >= 1 ? { requestRef: match[1]!, epoch } : undefined;
-}
-
 const text = (value: string, maximum = 300) => {
-  if (typeof value !== "string" || !value || value !== value.trim() || utf8ByteLength(value) > maximum ||
-    hasControlCharacter(value)) throw new RegistrationAccessError("invalid_registration_launch", 400);
+  if (!validateLaunchTextField(typeof value === "string" ? value : "", typeof value === "string", maximum)) {
+    throw new RegistrationAccessError("invalid_registration_launch", 400);
+  }
   return value;
 };
-/** The runtime default names no model and requests no model resource. Any
- * named model must be one of the candidate's allowed models, compared
- * literally; an empty list allows none. A preferred model rides only on the
- * runtime default of a registration that declares no models, and must be in
- * the runtime's own fresh catalog on a daemon that applies it. */
+
 function requireSelectedModel(candidate: RegistrationLaunchCandidate,
   selected: { model: string; modelResource?: string; useRuntimeDefaultModel?: true; preferredModel?: string }): RoutingModelOption | undefined {
-  const native = selected.preferredModel === undefined ? undefined
-    : candidate.modelCatalog?.find(option => option.model === selected.preferredModel);
-  if (selected.preferredModel !== undefined && (!selected.useRuntimeDefaultModel || candidate.models.length ||
-    !candidate.supportsNativeModel || !native)) throw new RegistrationAccessError("registration_selection_invalid", 409);
-  if (selected.useRuntimeDefaultModel ? selected.model !== "" || selected.modelResource
-    : !candidate.models.includes(selected.modelResource ?? selected.model)) {
+  const native = selected.preferredModel === undefined ? undefined : candidate.modelCatalog?.find((o) => o.model === selected.preferredModel);
+  if (!validateSelectedModelSelection(selected.preferredModel !== undefined, selected.useRuntimeDefaultModel === true,
+    candidate.models.length, candidate.supportsNativeModel === true, Boolean(native), selected.model,
+    Boolean(selected.modelResource), candidate.models.includes(selected.modelResource ?? selected.model))) {
     throw new RegistrationAccessError("registration_selection_invalid", 409);
   }
   return native;
 }
 
-function sameHarnessParameterValues(left: Record<string, string>, right: Record<string, string>): boolean {
-  return Object.keys(left).length === Object.keys(right).length &&
-    Object.entries(left).every(([id, value]) => right[id] === value);
-}
+const sameHarnessParameterValues = (left: Record<string, string>, right: Record<string, string>) =>
+  sameHarnessParameterValuesJson(JSON.stringify(left), JSON.stringify(right));
 
-/** The chooser cannot add, drop or reinterpret the author's parameter values. */
 function validateSelectedHarnessParameters(candidate: RegistrationLaunchCandidate,
   selected: Awaited<ReturnType<RegistrationLaunchChooser>>, tags: AutoLaunchTags): void {
   try {
@@ -202,30 +187,13 @@ const selectedParameters = (selected: Awaited<ReturnType<RegistrationLaunchChoos
   ...compact({
     modelResource: selected.modelResource || undefined,
     useRuntimeDefaultModel: selected.useRuntimeDefaultModel ? (true as const) : undefined,
-    preferredModel: selected.preferredModel || undefined,
-    parameterEvidence: selected.parameterEvidence,
+    preferredModel: selected.preferredModel || undefined, parameterEvidence: selected.parameterEvidence,
   }),
-  requirements: compact({
-    parameters: selected.parameters, model: selected.model,
-    effort: selected.effort || undefined, unattended: false, requiredCapabilities: [], harness,
-  }),
+  requirements: compact({ parameters: selected.parameters, model: selected.model, effort: selected.effort || undefined, unattended: false, requiredCapabilities: [], harness }),
 });
 
-/** Internal composition boundary: Space admission, global resource reservation,
- * then one Space transaction creating Run + binding + Instance + Launch. A lost
- * commit response keeps the exact intent/reservation for reconciliation. */
-
-/** A message that is only `@name`, with no task and no launch conditions, does
- * not start another Instance of that harness when the same person already
- * started one with the same text in this Channel inside this window. A message
- * that adds a task or a condition, or the same tap after the window, still
- * starts its own. */
 const BARE_SUMMON_BURST_SECONDS = 8;
 
-/** The executable is the machine owner's declared launch, else the harness
- * preset's runtime. A harness key (`claude_code`) is never an executable: a
- * declared one (copied from a legacy Profile) resolves to its preset's runtime,
- * and an unknown harness is refused rather than exec'd by name. */
 function registrationLaunchRuntime(launch: AgentRegistrationLaunch | undefined, harness: string): string {
   if (launch) return agentLaunchExecutable(launch.runtime);
   const runtime = agentPresetForLauncher(harness)?.runtime;
@@ -233,10 +201,6 @@ function registrationLaunchRuntime(launch: AgentRegistrationLaunch | undefined, 
   return runtime;
 }
 
-/** How the Hub starts this harness on the machine, as spawn fields. The daemon
- * keeps no installation record and fills gaps from the Hub preset, which it
- * requires to name the registration's harness; a declared runtime (e.g. an
- * absolute path) need not resolve to a preset, so the harness names it. */
 export function registrationLaunchSpawnFields(launch: AgentRegistrationLaunch | undefined, harness: string) {
   if (refusedAgentHarness(harness) || refusedAgentHarness(launch?.runtime) || refusedAgentHarness(launch?.backend)) {
     throw new RegistrationAccessError("registration_harness_refused", 409);
@@ -244,303 +208,205 @@ export function registrationLaunchSpawnFields(launch: AgentRegistrationLaunch | 
   const { access, runtimeArgs, acpArgs } = agentLaunchAccess(launch, agentPresetById(harness) ?? agentPresetForLauncher(harness));
   return compact({
     runtime: registrationLaunchRuntime(launch, harness), agentPresetId: harness,
-    runtimeArgs: runtimeArgs.length ? runtimeArgs : undefined,
-    agentBackend: launch?.backend || undefined,
-    agentAcpArgs: acpArgs.length ? acpArgs : undefined,
-    access, sandboxMode: "off" as const,
+    runtimeArgs: runtimeArgs.length ? runtimeArgs : undefined, agentBackend: launch?.backend || undefined,
+    agentAcpArgs: acpArgs.length ? acpArgs : undefined, access, sandboxMode: "off" as const,
   });
 }
 
 function groupRows<T>(rows: readonly T[], keyOf: (row: T) => string): Map<string, T[]> {
   const map = new Map<string, T[]>();
-  for (const row of rows) {
-    const k = keyOf(row), list = map.get(k);
-    if (list) list.push(row); else map.set(k, [row]);
-  }
+  for (const row of rows) { const k = keyOf(row), list = map.get(k); if (list) list.push(row); else map.set(k, [row]); }
   return map;
 }
-
 const candidateTriple = (owner: unknown, machine: unknown, harness: unknown) => `${owner}\0${machine}\0${harness}`;
 const machinePair = (owner: unknown, machine: unknown) => `${owner}\0${machine}`;
+const matchCandidate = (candidates: readonly RegistrationLaunchCandidate[], key: SpaceAgentRegistrationKey) =>
+  candidates.find((item) => sameAgentRegistration(item.key, key) && item.key.spaceId === key.spaceId);
 
-function matchCandidate(candidates: readonly RegistrationLaunchCandidate[], key: SpaceAgentRegistrationKey) {
-  return candidates.find(item => sameAgentRegistration(item.key, key) && item.key.spaceId === key.spaceId);
-}
-
-/** A summon's repository list, read at most once and only when asked for. */
 type RepositoryCatalogRead = () => Promise<RegistrationRepositoryCatalog | undefined> | undefined;
-
 function repositoryCatalogRead(read: RepositoryCatalogRead): RepositoryCatalogRead {
   let started = false, value: ReturnType<RepositoryCatalogRead>;
-  return () => {
-    if (!started) { started = true; value = read(); }
-    return value;
-  };
+  return () => { if (!started) { started = true; value = read(); } return value; };
 }
 
 export class PostgresRegistrationLaunchRepository extends RegistrationPreparationAuthority {
   private readSpace<T extends QueryResultRow = QueryResultRow>(requestId: string, operation: string, query: DatabaseQuery) {
-    return this.database.transaction({ requestId, operation, placement: this.placement, statement: "single_read" },
-      tx => tx.query<T>(query));
+    return this.database.transaction({ requestId, operation, placement: this.placement, statement: "single_read" }, (tx) => tx.query<T>(query));
   }
-
-  private readDir<T extends QueryResultRow = QueryResultRow>(requestId: string, operation: string, query: DatabaseQuery,
-    directory: AuthorityDatabase = this.directory) {
-    return directory.transaction({ requestId, operation, statement: "single_read" }, tx => tx.query<T>(query));
+  private readDir<T extends QueryResultRow = QueryResultRow>(requestId: string, operation: string, query: DatabaseQuery, directory: AuthorityDatabase = this.directory) {
+    return directory.transaction({ requestId, operation, statement: "single_read" }, (tx) => tx.query<T>(query));
   }
-
-  private async withSpaceSingleReads<T>(requestId: string, operation: string,
-    work: (tx: DatabaseTransaction) => Promise<T>): Promise<T> {
+  private async withSpaceSingleReads<T>(requestId: string, operation: string, work: (tx: DatabaseTransaction) => Promise<T>): Promise<T> {
     const session = typeof this.database.openSession === "function" ? this.database.openSession() : undefined;
-    try {
-      return await work(singleReadStatements(session ?? this.database, { requestId, operation, placement: this.placement }));
-    } finally {
-      await session?.close();
-    }
+    try { return await work(singleReadStatements(session ?? this.database, { requestId, operation, placement: this.placement })); }
+    finally { await session?.close(); }
   }
 
-  // Only dispatch can supply a catalog row. Recovery reuses the spelling
-  // already checked against that row and saved in the immutable intent.
   private async prepare(raw: LaunchRequest, nativeModel?: RoutingModelOption | "replay") {
     const key = parseSpaceAgentRegistrationKey(raw.key), requirements = parseAgentRoutingRequirements(raw.requirements);
-    if (refusedAgentHarness(key.harness) || refusedAgentHarness(requirements.harness)) {
-      throw new RegistrationAccessError("registration_harness_refused", 409);
-    }
-    if (key.spaceId !== this.placement.spaceId || requirements.harness && requirements.harness !== key.harness ||
-      !Number.isSafeInteger(raw.selectionIndex) || raw.selectionIndex < 0 || raw.selectionIndex >= 32) {
-      throw new RegistrationAccessError("invalid_registration_launch", 400);
-    }
-    if (raw.useRuntimeDefaultModel !== undefined && raw.useRuntimeDefaultModel !== true) {
-      throw new RegistrationAccessError("invalid_registration_launch", 400);
-    }
-    if (!requirements.model && !raw.useRuntimeDefaultModel || raw.useRuntimeDefaultModel && (requirements.model || raw.modelResource)) {
-      throw new RegistrationAccessError("invalid_registration_launch", 400);
-    }
-    if (raw.preferredModel !== undefined && (!raw.useRuntimeDefaultModel || text(raw.preferredModel, 160) !== raw.preferredModel)) {
-      throw new RegistrationAccessError("invalid_registration_launch", 400);
-    }
-    if (Object.hasOwn(raw, "oneshot")) throw new RegistrationAccessError("invalid_registration_launch", 400);
-    // `repositoryAuthorization` is retired and never read; it stays in the
-    // request identity so a launch staged while it was written still replays.
-    const input = { ...raw, key, requirements, repositoryAuthorization: (raw as { repositoryAuthorization?: unknown }).repositoryAuthorization, commandId: text(raw.commandId, 200), actorUserId: text(raw.actorUserId),
-      channelId: text(raw.channelId),
+    const prepCheck = validatePrepareLaunchRequest(
+      Boolean(refusedAgentHarness(key.harness) || refusedAgentHarness(requirements.harness)),
+      key.spaceId === this.placement.spaceId, !requirements.harness || requirements.harness === key.harness,
+      raw.selectionIndex, raw.useRuntimeDefaultModel !== undefined, raw.useRuntimeDefaultModel === true,
+      Boolean(requirements.model), Boolean(raw.modelResource), raw.preferredModel !== undefined,
+      raw.preferredModel === undefined || validateLaunchTextField(typeof raw.preferredModel === "string" ? raw.preferredModel : "", typeof raw.preferredModel === "string", 160),
+      Object.hasOwn(raw, "oneshot"),
+    );
+    if (!prepCheck.ok) throw new RegistrationAccessError(prepCheck.error_code ?? "invalid_registration_launch", prepCheck.error_status);
+    const input = { ...raw, key, requirements, repositoryAuthorization: (raw as { repositoryAuthorization?: unknown }).repositoryAuthorization,
+      commandId: text(raw.commandId, 200), actorUserId: text(raw.actorUserId), channelId: text(raw.channelId),
       sourceMessageId: raw.sourceMessageId === undefined ? undefined : text(raw.sourceMessageId),
       presentationMessageId: raw.presentationMessageId === undefined ? undefined : text(raw.presentationMessageId),
       workspaceReference: raw.workspaceReference === undefined ? undefined : text(raw.workspaceReference) };
     const bodyHash = await digestCanonicalCloneCborV1(input.body);
-    // The summon text is a slice of the hashed body at this selection, so it
-    // adds nothing to the request identity; a launch staged before it was
-    // recorded still replays. Where the launch is drawn is the same kind of
-    // fact: a handoff staged before that link existed still recovers.
     const { runMetadata: callerMetadata, presentationMessageId: _shownOn, handoffContext: _carried, handoffPackage: _package, ...identity } = input;
     const { sourceMention: summonText, handoffSourceInstanceId: handoffSource, ...runMetadata } = callerMetadata ?? {};
-    const bareSummonBurst = typeof summonText === "string" && summonText.length > 0
-      && input.sourceMessageId !== undefined && input.quotaRetry === undefined && handoffSource === undefined
-      && input.launchConditions === undefined
-      && input.body.trim() === summonText.trim();
-    const requestDigest = await digestCanonicalCloneCborV1({ ...identity, body: bodyHash,
-      ...(Object.keys(runMetadata).length ? { runMetadata } : {}) });
+    const bareSummonBurst = isBareSummonBurst(typeof summonText === "string" ? summonText : undefined,
+      input.sourceMessageId !== undefined, input.quotaRetry !== undefined, handoffSource !== undefined, input.launchConditions !== undefined, input.body);
+    const requestDigest = await digestCanonicalCloneCborV1({ ...identity, body: bodyHash, ...(Object.keys(runMetadata).length ? { runMetadata } : {}) });
     const dbSession = typeof this.database.openSession === "function" ? this.database.openSession() : undefined;
-    const dirSession = this.directory === this.database
-      ? dbSession
-      : typeof this.directory.openSession === "function" ? this.directory.openSession() : undefined;
-    const db = dbSession ?? this.database;
-    const dir = dirSession ?? this.directory;
-    let activeDb = db;
-    let activeDir = dir;
-    const runSpaceWrite = <T>(
-      context: DatabaseRequestContext,
-      work: (tx: DatabaseTransaction) => Promise<T>,
-    ): Promise<T> => {
+    const dirSession = this.directory === this.database ? dbSession : typeof this.directory.openSession === "function" ? this.directory.openSession() : undefined;
+    let activeDb = dbSession ?? this.database, activeDir = dirSession ?? this.directory;
+    const runSpaceWrite = <T>(context: DatabaseRequestContext, work: (tx: DatabaseTransaction) => Promise<T>): Promise<T> => {
       let attempt = 0;
       return retryBeforeCommit(async () => {
         attempt += 1;
-        if (attempt === 1 || typeof this.database.openSession !== "function") {
-          return activeDb.transaction(context, work);
-        }
-        activeDb = this.database;
-        if (dirSession === dbSession) activeDir = this.directory;
+        if (attempt === 1 || typeof this.database.openSession !== "function") return activeDb.transaction(context, work);
+        activeDb = this.database; if (dirSession === dbSession) activeDir = this.directory;
         const session = this.database.openSession();
-        try { return await session.transaction(context, work); }
-        finally { await session.close(); }
+        try { return await session.transaction(context, work); } finally { await session.close(); }
       }, { lockTimeout: true });
     };
     try {
-      // A `machine:` condition is checked against the Machine's name inside the
-      // Space transactions below; read it now, outside them. Programmatic
-      // launches (handoffs, Norn routines) pass `launchConditions.machine`
-      // without spelling `machine:` in `body`, and `parseLaunchConditions`
-      // normalizes bare or uppercase UUIDs to `machine:<lowercase-uuid>`.
       const programmaticMachine = input.sourceMessageId === undefined && input.launchConditions
-        ? parseLaunchConditions(formatAutoLaunchMention(input.launchConditions), "@auto".length).tags.machine
-        : undefined;
-      if (/\bmachine:/u.test(input.body) ||
-          (programmaticMachine !== undefined && programmaticMachine !== key.machineId)) {
+        ? parseLaunchConditions(formatAutoLaunchMention(input.launchConditions), "@auto".length).tags.machine : undefined;
+      if (/\bmachine:/u.test(input.body) || (programmaticMachine !== undefined && programmaticMachine !== key.machineId)) {
         await this.machineName(key.ownerUserId, key.machineId, activeDir);
       }
-      // Bind the exact authored name once. Stage and commit still re-read the
-      // source and check their fences, even if another Instance reports models.
       const written = input.launchConditions?.model;
-      const verifiedModelName = written && input.preferredModel && (nativeModel === "replay" ||
-        (nativeModel?.model === input.preferredModel && routingModelOptionNamed(nativeModel, written)))
-        ? written : undefined;
-      const intent = await runSpaceWrite({ requestId: input.commandId, operation: "registration.launch.stage",
-        placement: this.placement }, async tx => {
+      const verifiedModelName = written && input.preferredModel && (nativeModel === "replay" || (nativeModel?.model === input.preferredModel && routingModelOptionNamed(nativeModel, written))) ? written : undefined;
+      const intent = await runSpaceWrite({ requestId: input.commandId, operation: "registration.launch.stage", placement: this.placement }, async (tx) => {
         const source = await this.source(tx, input, activeDir, verifiedModelName);
-      await tx.query({ name: "registration_launch_command_lock_v1", text: `SELECT pg_advisory_xact_lock(
-        hashtextextended(jsonb_build_array('registration-launch',$1::text,$2::text)::text,0))`,
-      values: [input.actorUserId,input.commandId], maxRows: 1 });
-      const prior = await tx.query({ name: "registration_launch_existing_v1", text: `SELECT * FROM data.registration_launch_intents
-        WHERE actor_user_id=$1 AND command_id=$2 FOR UPDATE`, values: [input.actorUserId,input.commandId], maxRows: 1 });
-      if (prior[0]) {
-        if (prior[0].request_digest !== requestDigest) throw new RegistrationAccessError("idempotency_mismatch", 409);
-        if (prior[0].state === "aborted") throw new RegistrationAccessError("registration_launch_aborted", 409);
-        return prior[0];
-      }
-      // After the command lock, so a retry of this exact launch still replays.
-      // The burst lock is held through the insert so two identical taps cannot
-      // both pass the check.
-      if (bareSummonBurst) {
-        await tx.query({ name: "registration_launch_burst_lock_v1", text: `SELECT pg_advisory_xact_lock(
-          hashtextextended(jsonb_build_array('registration-launch-burst',$1::text,$2::text,$3::text,$4::text)::text,0))`,
-          values: [input.channelId, input.actorUserId, key.harness, bodyHash], maxRows: 1 });
-        const burst = await tx.query({ name: "registration_launch_burst_v1", text: `SELECT 1 FROM data.registration_launch_intents
-          WHERE channel_id=$1 AND actor_user_id=$2 AND harness=$3 AND source_body_hash=$4
-            AND state<>'aborted' AND created_at>=clock_timestamp()-make_interval(secs => $5)
-          LIMIT 1`,
-          values: [input.channelId, input.actorUserId, key.harness, bodyHash, BARE_SUMMON_BURST_SECONDS], maxRows: 1 });
-        if (burst[0]) throw new RegistrationAccessError("registration_launch_burst_collapsed", 409);
-      }
-      const rows = await tx.query({ name: "registration_launch_configuration_v1", text: `SELECT display_name,configuration_json
-        FROM data.space_agent_registrations WHERE ${REGISTRATION_KEY_SQL} FOR UPDATE`,
-      values: registrationKeyValues(key), maxRows: 1 });
-      if (!rows[0]) throw new RegistrationAccessError("registration_not_found", 404);
-      const configuration = parseSpaceAgentConfiguration(rows[0].configuration_json);
-      // A `repo:` workspace is the repository to work in, not a registered
-      // directory; GitHub decides whether it can be cloned.
-      if (input.workspaceReference !== undefined && !registrationRepository(input.workspaceReference) &&
-          !configuration.workspaceReferences.includes(input.workspaceReference)) {
-        throw new RegistrationAccessError("registration_workspace_not_configured", 403);
-      }
-      const resources = parseRegistrationResourceLimits({
-        workspaces: input.workspaceReference === undefined ? [] : [input.workspaceReference], models: requirements.model ? [input.modelResource ?? requirements.model] : [],
-        capabilities: requirements.requiredCapabilities });
-      const decision = await requireRegistrationAdmission(tx, { key, actorUserId: input.actorUserId,
-        channelId: input.channelId, requested: resources });
-      const authorizationDigest = await digestCanonicalCloneCborV1({ key, actorUserId: input.actorUserId,
-        channelId: input.channelId, sourceMessageId: input.sourceMessageId ?? null, selectionIndex: input.selectionIndex,
-        sourceRevision: source?.sourceRevision ?? null, sourceBodyHash: bodyHash, resources, fence: decision.fence });
-      const identities = ["run","instance","launch","execution","control"].map(kind => `${kind}:${crypto.randomUUID()}`);
-      // A caller that reserved its key passes the ids; otherwise this staging
-      // command reserves one.
-      if (input.runId === undefined) {
-        const reserved = await reserveNaturalKey(tx, { creationKey: `registration-launch:${input.actorUserId}:${input.commandId}`,
-          channelId: input.channelId, scope: "instance", at: new Date().toISOString() });
-        identities[0] = reserved.runId;
-        identities[1] = reserved.instanceId ?? reserved.runId;
-      } else {
-        identities[0] = text(input.runId, 200);
-        if (input.instanceId !== undefined) identities[1] = text(input.instanceId, 200);
-      }
-      const { body: _body, handoffContext: _context, handoffPackage: _package, ...persistedRequest } = input;
-      try {
-        const created = await tx.query({ name: "registration_launch_stage_v2", text: `INSERT INTO data.registration_launch_intents
-          (actor_user_id,command_id,request_digest,space_id,owner_user_id,machine_id,harness,channel_id,source_message_id,
-           selection_index,source_body_hash,source_revision,run_id,instance_id,launch_id,execution_key,control_id,
-           authorization_digest,grant_revision,grant_execution_revision,policy_revision,policy_execution_revision,
-           resources_json,configuration_json,display_name,state,launch_request_json)
-          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23::jsonb,$24::jsonb,$25,'preparing',$26::jsonb) RETURNING *`,
-        values: [input.actorUserId,input.commandId,requestDigest,...registrationKeyValues(key),input.channelId,input.sourceMessageId ?? null,
-          input.selectionIndex,bodyHash,source?.sourceRevision ?? null,...identities,authorizationDigest,
-          decision.fence.grantRevision,decision.fence.grantExecutionRevision,decision.fence.policyRevision,decision.fence.policyExecutionRevision,
-          JSON.stringify(resources),JSON.stringify(configuration),rows[0].display_name,JSON.stringify(persistedRequest)], maxRows: 1 });
-        return created[0]!;
-      } catch (error) {
-        // A lost race against the revision-scoped unique claim is a domain
-        // conflict, not a Hub fault (XMATRIX-HUB-FG).
-        if (error && typeof error === "object" && "code" in error && (error as { code?: unknown }).code === "23505") {
-          throw new RegistrationAccessError("registration_launch_changed", 409);
+        await tx.query({ name: "registration_launch_command_lock_v1",
+          text: `SELECT pg_advisory_xact_lock(hashtextextended(jsonb_build_array('registration-launch',$1::text,$2::text)::text,0))`,
+          values: [input.actorUserId, input.commandId], maxRows: 1 });
+        const [prior] = await tx.query({ name: "registration_launch_existing_v1",
+          text: `SELECT * FROM data.registration_launch_intents WHERE actor_user_id=$1 AND command_id=$2 FOR UPDATE`,
+          values: [input.actorUserId, input.commandId], maxRows: 1 });
+        if (prior) {
+          if (prior.request_digest !== requestDigest) throw new RegistrationAccessError("idempotency_mismatch", 409);
+          if (prior.state === "aborted") throw new RegistrationAccessError("registration_launch_aborted", 409);
+          return prior;
         }
-        throw error;
-      }
-    });
-      if (intent.state === "committed") return this.result(intent, true);
-      // This call is outside the Space transaction, including when the directory
-      // and Space happen to share a serialized request session.
-      const capacity = new PostgresRegistrationExecutionRepository(activeDir, {
-        onRetry: () => {
-          activeDir = this.directory;
-          if (dirSession === dbSession) activeDb = this.database;
-        },
+        if (bareSummonBurst) {
+          await tx.query({ name: "registration_launch_burst_lock_v1",
+            text: `SELECT pg_advisory_xact_lock(hashtextextended(jsonb_build_array('registration-launch-burst',$1::text,$2::text,$3::text,$4::text)::text,0))`,
+            values: [input.channelId, input.actorUserId, key.harness, bodyHash], maxRows: 1 });
+          const burst = await tx.query({ name: "registration_launch_burst_v1",
+            text: `SELECT 1 FROM data.registration_launch_intents WHERE channel_id=$1 AND actor_user_id=$2 AND harness=$3 AND source_body_hash=$4
+              AND state<>'aborted' AND created_at>=clock_timestamp()-make_interval(secs => $5) LIMIT 1`,
+            values: [input.channelId, input.actorUserId, key.harness, bodyHash, BARE_SUMMON_BURST_SECONDS], maxRows: 1 });
+          if (burst[0]) throw new RegistrationAccessError("registration_launch_burst_collapsed", 409);
+        }
+        const [regRow] = await tx.query({ name: "registration_launch_configuration_v1",
+          text: `SELECT display_name,configuration_json FROM data.space_agent_registrations WHERE ${REGISTRATION_KEY_SQL} FOR UPDATE`,
+          values: registrationKeyValues(key), maxRows: 1 });
+        if (!regRow) throw new RegistrationAccessError("registration_not_found", 404);
+        const configuration = parseSpaceAgentConfiguration(regRow.configuration_json);
+        if (input.workspaceReference !== undefined && !registrationRepository(input.workspaceReference) && !configuration.workspaceReferences.includes(input.workspaceReference)) {
+          throw new RegistrationAccessError("registration_workspace_not_configured", 403);
+        }
+        const resources = parseRegistrationResourceLimits({
+          workspaces: input.workspaceReference === undefined ? [] : [input.workspaceReference],
+          models: requirements.model ? [input.modelResource ?? requirements.model] : [], capabilities: requirements.requiredCapabilities });
+        const decision = await requireRegistrationAdmission(tx, { key, actorUserId: input.actorUserId, channelId: input.channelId, requested: resources });
+        const authorizationDigest = await digestCanonicalCloneCborV1({ key, actorUserId: input.actorUserId, channelId: input.channelId,
+          sourceMessageId: input.sourceMessageId ?? null, selectionIndex: input.selectionIndex, sourceRevision: source?.sourceRevision ?? null,
+          sourceBodyHash: bodyHash, resources, fence: decision.fence });
+        const identities = ["run", "instance", "launch", "execution", "control"].map((k) => `${k}:${crypto.randomUUID()}`);
+        if (input.runId === undefined) {
+          const reserved = await reserveNaturalKey(tx, { creationKey: `registration-launch:${input.actorUserId}:${input.commandId}`,
+            channelId: input.channelId, scope: "instance", at: new Date().toISOString() });
+          identities[0] = reserved.runId; identities[1] = reserved.instanceId ?? reserved.runId;
+        } else {
+          identities[0] = text(input.runId, 200);
+          if (input.instanceId !== undefined) identities[1] = text(input.instanceId, 200);
+        }
+        const { body: _body, handoffContext: _context, handoffPackage: _package, ...persistedRequest } = input;
+        try {
+          const [created] = await tx.query({ name: "registration_launch_stage_v2",
+            text: `INSERT INTO data.registration_launch_intents
+              (actor_user_id,command_id,request_digest,space_id,owner_user_id,machine_id,harness,channel_id,source_message_id,
+               selection_index,source_body_hash,source_revision,run_id,instance_id,launch_id,execution_key,control_id,
+               authorization_digest,grant_revision,grant_execution_revision,policy_revision,policy_execution_revision,
+               resources_json,configuration_json,display_name,state,launch_request_json)
+              VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23::jsonb,$24::jsonb,$25,'preparing',$26::jsonb) RETURNING *`,
+            values: [input.actorUserId, input.commandId, requestDigest, ...registrationKeyValues(key), input.channelId, input.sourceMessageId ?? null,
+              input.selectionIndex, bodyHash, source?.sourceRevision ?? null, ...identities, authorizationDigest,
+              decision.fence.grantRevision, decision.fence.grantExecutionRevision, decision.fence.policyRevision, decision.fence.policyExecutionRevision,
+              JSON.stringify(resources), JSON.stringify(configuration), regRow.display_name, JSON.stringify(persistedRequest)], maxRows: 1 });
+          return created!;
+        } catch (error) {
+          if (error && typeof error === "object" && "code" in error && (error as { code?: unknown }).code === "23505") {
+            throw new RegistrationAccessError("registration_launch_changed", 409);
+          }
+          throw error;
+        }
       });
+      if (intent.state === "committed") return this.result(intent, true);
+      const capacity = new PostgresRegistrationExecutionRepository(activeDir, {
+        onRetry: () => { activeDir = this.directory; if (dirSession === dbSession) activeDb = this.database; } });
       let allocation: Awaited<ReturnType<PostgresRegistrationExecutionRepository["reserve"]>> | undefined;
       try {
         allocation = await capacity.reserve({ requestId: input.commandId, key, runId: String(intent.run_id),
           sourceCommandId: input.commandId, actorUserId: input.actorUserId, authorizationDigest: String(intent.authorization_digest), requirements });
         const launch = await this.launchSettings(input, allocation.environmentVersion, activeDir);
         const launchPreset = agentPresetById(input.key.harness) ?? agentPresetForLauncher(launch?.runtime);
-        // An `ask` launch needs a daemon that relays this backend's permission requests.
-        const askCapability = launch?.access === "ask"
-          ? registrationAccessAskCapability(launch.backend ?? launchPreset?.backend)
-          : null;
+        const askCapability = launch?.access === "ask" ? registrationAccessAskCapability(launch.backend ?? launchPreset?.backend) : null;
         const workspace = await this.workspace(input, askCapability, activeDir);
         return await this.commit(runSpaceWrite, () => activeDir, input, intent, allocation, workspace, launch, verifiedModelName);
       } catch (error) {
-        // Driver/transport/COMMIT-unknown errors retain preparation for exact retry.
-        // Only a definite domain rejection can abort, and only while no Run exists.
         if ((error instanceof RegistrationAccessError || error instanceof MessageAuthorityError) && error.status < 500) {
-          const aborted = await runSpaceWrite({ requestId: input.commandId, operation: "registration.launch.abort", placement: this.placement },
-            tx => tx.query({ name: "registration_launch_abort_v1", text: `UPDATE data.registration_launch_intents p
+          const aborted = await runSpaceWrite({ requestId: input.commandId, operation: "registration.launch.abort", placement: this.placement }, (tx) =>
+            tx.query({ name: "registration_launch_abort_v1", text: `UPDATE data.registration_launch_intents p
               SET state='aborted',allocation_id=$3,updated_at=clock_timestamp() WHERE actor_user_id=$1 AND command_id=$2
                 AND state='preparing' AND NOT EXISTS (SELECT 1 FROM data.runs r WHERE r.run_id=p.run_id) RETURNING run_id`,
-            values: [input.actorUserId,input.commandId,allocation?.allocationId ?? null], maxRows: 1 }));
-          if (aborted.length) await new PostgresRegistrationExecutionRepository(activeDir).abortPreparation({ requestId: input.commandId, key, runId: String(intent.run_id),
-            sourceCommandId: input.commandId, actorUserId: input.actorUserId });
+              values: [input.actorUserId, input.commandId, allocation?.allocationId ?? null], maxRows: 1 }));
+          if (aborted.length) await new PostgresRegistrationExecutionRepository(activeDir).abortPreparation({
+            requestId: input.commandId, key, runId: String(intent.run_id), sourceCommandId: input.commandId, actorUserId: input.actorUserId });
         }
         throw error;
       }
     } finally {
-      await Promise.allSettled([
-        dbSession?.close(),
-        dirSession && dirSession !== dbSession ? dirSession.close() : undefined,
-      ]);
+      await Promise.allSettled([dbSession?.close(), dirSession && dirSession !== dbSession ? dirSession.close() : undefined]);
     }
   }
 
   private result(row: QueryResultRow, reused: boolean) {
-    return { runId: String(row.run_id), instanceId: String(row.instance_id), launchId: String(row.launch_id),
-      agentName: String(row.display_name), reused };
+    return { runId: String(row.run_id), instanceId: String(row.instance_id), launchId: String(row.launch_id), agentName: String(row.display_name), reused };
   }
 
-  /** The harnesses the one Machine a tag names runs in this Space; undefined
-   * when no Machine or more than one goes by it. Only read to word a refusal. */
   private async machineAgents(tag: string): Promise<MachineAgents | undefined> {
     const registrations = await this.readSpace("registration-machine-agents", "registration.launch.machine-agents", {
-      name: "registration_launch_machine_agents_v1", text: `SELECT r.owner_user_id,r.machine_id,r.harness
-        FROM data.space_agent_registrations r
+      name: "registration_launch_machine_agents_v1", text: `SELECT r.owner_user_id,r.machine_id,r.harness FROM data.space_agent_registrations r
         JOIN data.space_agent_registration_access a ON a.space_id=r.space_id AND a.owner_user_id=r.owner_user_id
           AND a.machine_id=r.machine_id AND a.harness=r.harness
-        WHERE r.space_id=$1 AND a.grant_state='active' AND a.policy_state='enabled'
-        ORDER BY r.harness LIMIT 501`, values: [this.placement.spaceId], maxRows: 501 });
-    const machines = [...new Map(registrations.map(row => [`${row.owner_user_id}\n${row.machine_id}`,
-      { ownerUserId: String(row.owner_user_id), machineId: String(row.machine_id) }])).values()];
+        WHERE r.space_id=$1 AND a.grant_state='active' AND a.policy_state='enabled' ORDER BY r.harness LIMIT 501`,
+      values: [this.placement.spaceId], maxRows: 501 });
+    const machines = [...new Map(registrations.map((r) => [`${r.owner_user_id}\n${r.machine_id}`, { ownerUserId: String(r.owner_user_id), machineId: String(r.machine_id) }])).values()];
     if (!machines.length || machines.length > 100) return undefined;
     const names = await this.readDir("registration-machine-agents", "registration.launch.machine-agents-names", {
       name: "registration_launch_machine_agents_names_v1", text: `SELECT owner_user_id,machine_id,name FROM data.machines
         WHERE (owner_user_id,machine_id) IN (SELECT * FROM unnest($1::text[],$2::text[])) AND retired_at IS NULL`,
-      values: [machines.map(machine => machine.ownerUserId), machines.map(machine => machine.machineId)], maxRows: 100 });
-    const named = names.filter(row => machineTagSelects(tag, String(row.machine_id), String(row.name ?? "")));
+      values: [machines.map((m) => m.ownerUserId), machines.map((m) => m.machineId)], maxRows: 100 });
+    const named = names.filter((r) => machineTagSelects(tag, String(r.machine_id), String(r.name ?? "")));
     if (named.length !== 1 || !named[0]!.name) return undefined;
     const [{ owner_user_id: owner, machine_id: machineId, name }] = named as [QueryResultRow];
-    const harnesses = [...new Set(registrations.filter(row => row.owner_user_id === owner && row.machine_id === machineId)
-      .map(row => String(row.harness)))];
-    return { machineName: String(name), harnesses };
+    return { machineName: String(name), harnesses: [...new Set(registrations.filter((r) => r.owner_user_id === owner && r.machine_id === machineId).map((r) => String(r.harness)))] };
   }
 
-  /** A machine tag may name the Machine instead of spelling its id; never its hostname. */
   private async machineKnownAs(ownerUserId: string, machineId: string, tag: string, directory: AuthorityDatabase = this.directory): Promise<boolean> {
-    if (tag === machineId) return true;
-    return machineTagSelects(tag, machineId, await this.machineName(ownerUserId, machineId, directory));
+    return tag === machineId || machineTagSelects(tag, machineId, await this.machineName(ownerUserId, machineId, directory));
   }
 
   private readonly machineNames = new Map<string, Promise<string>>();
@@ -549,20 +415,17 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
     let name = this.machineNames.get(key);
     if (!name) {
       name = this.readDir(`registration-machine-name:${machineId}`, "registration.launch.machine-name", {
-        name: "registration_launch_machine_name_v3",
-        text: "SELECT name FROM data.machines WHERE owner_user_id=$1 AND machine_id=$2",
-        values: [ownerUserId, machineId], maxRows: 1 }, directory).then(rows => String(rows[0]?.name ?? ""));
+        name: "registration_launch_machine_name_v3", text: "SELECT name FROM data.machines WHERE owner_user_id=$1 AND machine_id=$2",
+        values: [ownerUserId, machineId], maxRows: 1 }, directory).then((rows) => String(rows[0]?.name ?? ""));
       name.catch(() => this.machineNames.delete(key));
       this.machineNames.set(key, name);
     }
     return name;
   }
 
-  /** Undefined when no message carries the invocation. */
   private async source(tx: DatabaseTransaction, input: LaunchRequest, directory: AuthorityDatabase, verifiedModelName?: string) {
     if (input.sourceMessageId === undefined) {
-      if (input.launchConditions) await this.validateConditions(input,
-        parseLaunchConditions(formatAutoLaunchMention(input.launchConditions), "@auto".length), directory, verifiedModelName);
+      if (input.launchConditions) await this.validateConditions(input, parseLaunchConditions(formatAutoLaunchMention(input.launchConditions), "@auto".length), directory, verifiedModelName);
       return undefined;
     }
     const source = await readMessageInvocationSelections(tx, { deriveFromText: true, spaceId: input.key.spaceId, channelId: input.channelId,
@@ -570,69 +433,50 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
     await assertQuotaRetryAdmission(tx, { channelId: input.channelId, actorUserId: input.actorUserId, admission: input.quotaRetry,
       sourceMessageId: input.sourceMessageId, selectionIndex: input.selectionIndex });
     if (!input.quotaRetry) {
-      // Serialize against the revision-scoped unique claim so two different
-      // command ids cannot both pass the check and then race on INSERT
-      // (XMATRIX-HUB-FG).
-      await tx.query({ name: "registration_launch_source_lock_v1", text: `SELECT pg_advisory_xact_lock(
-        hashtextextended(jsonb_build_array('registration-launch-source',$1::text,$2::text,$3::int,$4::text)::text,0))`,
-        values: [input.channelId, input.sourceMessageId, input.selectionIndex,
-          source?.sourceRevision === undefined || source?.sourceRevision === null ? "" : String(source.sourceRevision)],
-        maxRows: 1 });
-      // Recovery reads happen before routing, outside this transaction. If a
-      // different command admitted this same publication while routing ran,
-      // do not cancel its quota choice or allocate another attempt.
-      const existing = await tx.query({ name: "registration_launch_source_claim_v2", text: `SELECT 1
-        FROM data.registration_launch_intents WHERE channel_id=$1 AND source_message_id=$2 AND selection_index=$3
+      await tx.query({ name: "registration_launch_source_lock_v1",
+        text: `SELECT pg_advisory_xact_lock(hashtextextended(jsonb_build_array('registration-launch-source',$1::text,$2::text,$3::int,$4::text)::text,0))`,
+        values: [input.channelId, input.sourceMessageId, input.selectionIndex, source?.sourceRevision == null ? "" : String(source.sourceRevision)], maxRows: 1 });
+      const existing = await tx.query({ name: "registration_launch_source_claim_v2",
+        text: `SELECT 1 FROM data.registration_launch_intents WHERE channel_id=$1 AND source_message_id=$2 AND selection_index=$3
           AND actor_user_id=$4 AND command_id<>$5 AND source_revision IS NOT DISTINCT FROM $6 AND state<>'aborted' LIMIT 1`,
-      values:[input.channelId,input.sourceMessageId,input.selectionIndex,input.actorUserId,input.commandId,source?.sourceRevision ?? null],maxRows:1 });
-      if (existing.length) throw new RegistrationAccessError("registration_launch_changed",409);
-      await tx.query({ name: "quota_retry_superseded_by_launch_v1", text: `UPDATE data.agent_quota_retries
-      SET state='cancelled',next_check_at=NULL,updated_at=clock_timestamp()
-      WHERE channel_id=$1 AND source_message_id=$2 AND selection_index=$3 AND kind='launch'
-        AND state IN ('offered','waiting','dispatching')`,
-      values:[input.channelId,input.sourceMessageId,input.selectionIndex],maxRows:0 });
+        values: [input.channelId, input.sourceMessageId, input.selectionIndex, input.actorUserId, input.commandId, source?.sourceRevision ?? null], maxRows: 1 });
+      if (existing.length) throw new RegistrationAccessError("registration_launch_changed", 409);
+      await tx.query({ name: "quota_retry_superseded_by_launch_v1",
+        text: `UPDATE data.agent_quota_retries SET state='cancelled',next_check_at=NULL,updated_at=clock_timestamp()
+          WHERE channel_id=$1 AND source_message_id=$2 AND selection_index=$3 AND kind='launch' AND state IN ('offered','waiting','dispatching')`,
+        values: [input.channelId, input.sourceMessageId, input.selectionIndex], maxRows: 0 });
     }
     const selection = source?.selections[input.selectionIndex];
     if (!source || !selection || (selection.target.kind === "capability" ? selection.target.harness !== input.key.harness
-      : selection.target.kind === "registration" ? selection.target.key.spaceId !== input.key.spaceId ||
-        !sameAgentRegistration(selection.target.key, input.key) : false)) {
+      : selection.target.kind === "registration" ? selection.target.key.spaceId !== input.key.spaceId || !sameAgentRegistration(selection.target.key, input.key) : false)) {
       throw new RegistrationAccessError("registration_invocation_target_mismatch", 403);
     }
-    const options = selectionLaunchConditions(input.body, selection);
-    await this.validateConditions(input, options, directory, verifiedModelName);
+    await this.validateConditions(input, selectionLaunchConditions(input.body, selection), directory, verifiedModelName);
     return source;
   }
 
-  private async validateConditions(input: LaunchRequest, options: { tags: AutoLaunchTags; error?: string },
-    directory: AuthorityDatabase, verifiedModelName?: string) {
+  private async validateConditions(input: LaunchRequest, options: { tags: AutoLaunchTags; error?: string }, directory: AuthorityDatabase, verifiedModelName?: string) {
     const tags = options.tags;
     const machineOk = !tags.machine || await this.machineKnownAs(input.key.ownerUserId, input.key.machineId, tags.machine, directory);
-    // A written model rides on the runtime default only as the catalog model it named.
-    const writtenModelPreferred = tags.model !== undefined && tags.model === verifiedModelName;
-    if (options.error || (input.useRuntimeDefaultModel && tags.model && !writtenModelPreferred) || (tags.repo && input.workspaceReference !== `repo:${repoSummonReference(tags.repo)}`) ||
-        (tags.pwd && input.workspaceReference === undefined) ||
-        (tags.machine && !machineOk) ||
-        (tags.harness && canonicalRegistrationHarness(tags.harness) !== input.key.harness) ||
-        (tags.model && tags.model !== input.requirements.model && tags.model !== input.modelResource && !writtenModelPreferred) ||
-        (tags.effort && tags.effort !== input.requirements.effort) ||
-        !sameHarnessParameterValues(launchHarnessParameters(tags), input.requirements.parameters ?? {})) {
-      throw new RegistrationAccessError("invalid_registration_launch", 400);
-    }
+    const ok = validateLaunchConditionsMatch(
+      Boolean(options.error), input.useRuntimeDefaultModel === true, Boolean(tags.model), tags.model !== undefined && tags.model === verifiedModelName,
+      Boolean(tags.repo), tags.repo ? `repo:${repoSummonReference(tags.repo)}` : "", input.workspaceReference,
+      Boolean(tags.pwd), Boolean(tags.machine), machineOk, Boolean(tags.harness),
+      tags.harness ? canonicalRegistrationHarness(tags.harness) : "", input.key.harness,
+      tags.model ?? "", input.requirements.model, input.modelResource ?? "",
+      Boolean(tags.effort), tags.effort ?? "", input.requirements.effort ?? "",
+      sameHarnessParameterValues(launchHarnessParameters(tags), input.requirements.parameters ?? {}),
+    );
+    if (!ok) throw new RegistrationAccessError("invalid_registration_launch", 400);
   }
 
-  /** The environment revision admitted by the reservation is the one whose
-   * launch settings start the Run; a later edit waits for the next launch. */
-  private async launchSettings(input: LaunchRequest, environmentVersion: number,
-    directory: AuthorityDatabase = this.directory) {
-    return directory.transaction({ requestId: input.commandId, operation: "registration.launch.settings",
-      statement: "single_read" }, async tx => {
-      const rows = await tx.query({ name: "registration_launch_settings_v1", text: `SELECT declaration_json,version
-        FROM control.agent_registration_environments WHERE owner_user_id=$1 AND machine_id=$2 AND harness=$3`,
-      values: [input.key.ownerUserId,input.key.machineId,input.key.harness], maxRows: 1 });
-      if (!rows[0] || Number(rows[0].version) !== environmentVersion) {
-        throw new RegistrationAccessError("registration_environment_changed", 409);
-      }
-      const environment = parseStoredAgentRegistrationEnvironment(rows[0].declaration_json);
+  private async launchSettings(input: LaunchRequest, environmentVersion: number, directory: AuthorityDatabase = this.directory) {
+    return directory.transaction({ requestId: input.commandId, operation: "registration.launch.settings", statement: "single_read" }, async (tx) => {
+      const [row] = await tx.query({ name: "registration_launch_settings_v1",
+        text: `SELECT declaration_json,version FROM control.agent_registration_environments WHERE owner_user_id=$1 AND machine_id=$2 AND harness=$3`,
+        values: [input.key.ownerUserId, input.key.machineId, input.key.harness], maxRows: 1 });
+      if (!row || Number(row.version) !== environmentVersion) throw new RegistrationAccessError("registration_environment_changed", 409);
+      const environment = parseStoredAgentRegistrationEnvironment(row.declaration_json);
       if (input.modelResource && (environment.modelAliases?.[input.modelResource] ?? input.modelResource) !== input.requirements.model) {
         throw new RegistrationAccessError("registration_model_unavailable", 409);
       }
@@ -640,22 +484,13 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
     });
   }
 
-  // v3 daemons take launch settings from the Hub registration. A v2 daemon
-  // still requires a local installation record, so it cannot be routed here.
-  // A daemon in the reconnect grace routes too, and the route says until when
-  // the launch waits for it (`reconnect_wait_until`).
-  private async workspace(input: LaunchRequest, askCapability: string | null,
-    directory: AuthorityDatabase = this.directory) {
+  private async workspace(input: LaunchRequest, askCapability: string | null, directory: AuthorityDatabase = this.directory) {
     const required = input.requiredHostCapabilities ?? [];
-    // An effort on the runtime default model needs a daemon that carries it there.
     const defaultModelEffort = input.useRuntimeDefaultModel === true && Boolean(input.requirements.effort);
     const tx = singleReadStatements(directory, { requestId: input.commandId, operation: "registration.launch.workspace" });
     const reference = input.workspaceReference;
-    // A route that exists but cannot show the required host abilities is a
-    // capability refusal, not a missing daemon.
     const refuse = async (code: string, query: () => Promise<readonly QueryResultRow[]>, key: Parameters<typeof registrationRouteRefusal>[2]) =>
-      required.length && (await query()).length ? new RegistrationAccessError("registration_capability_unavailable", 409)
-        : registrationRouteRefusal(tx, code, key);
+      required.length && (await query()).length ? new RegistrationAccessError("registration_capability_unavailable", 409) : registrationRouteRefusal(tx, code, key);
     const launchCapabilityPredicates = (alias: string) => `
         AND ${alias}capabilities_json ? 'registration_launch_v3'
         AND (NOT $4::boolean OR ${alias}capabilities_json ? 'registration_optional_model_v1')
@@ -666,181 +501,134 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
         AND ${HOST_CAPABILITY_ROUTE_SQL("$5", alias)}`;
     if (reference === undefined || reference.startsWith("repo:")) {
       const repo = reference?.slice(5);
-      if (repo !== undefined && (!repo || repoSummonReference(repo) !== repo)) {
-        throw new RegistrationAccessError("invalid_registration_repository", 400);
-      }
-      // A daemon runs a registered launch with no workspace reference only
-      // once it declares the managed-directory capability.
+      if (repo !== undefined && (!repo || repoSummonReference(repo) !== repo)) throw new RegistrationAccessError("invalid_registration_repository", 400);
       const repoRoutes = (capabilities: readonly string[]) => tx.query({ name: "registration_launch_repo_route_v10",
         text: `SELECT hostname,${RECONNECT_WAIT_UNTIL_SQL("daemon.")} AS reconnect_wait_until,
           capabilities_json ? 'managed_repo_launch_v1' AS managed_repo FROM data.machine_daemons daemon
         WHERE owner_user_id=$1 AND machine_id=$2 AND (status='online' OR ${RECONNECTING_DAEMON_SQL("daemon.")})
-          AND ($3::text IS NULL OR capabilities_json ? $3)${launchCapabilityPredicates("")} LIMIT 2`,
-        values: [input.key.ownerUserId,input.key.machineId,reference === undefined ? "registration_managed_v1" : null,
-          input.useRuntimeDefaultModel === true, capabilities, Object.keys(input.requirements.parameters ?? {}).length > 0,
-          defaultModelEffort, input.preferredModel !== undefined, askCapability], maxRows: 2 });
+          AND ($3::boolean OR capabilities_json ? 'registration_managed_v1')${launchCapabilityPredicates("daemon.")}
+        ORDER BY (status='online') DESC, hostname LIMIT 2`,
+        values: [input.key.ownerUserId, input.key.machineId, repo !== undefined, input.useRuntimeDefaultModel === true,
+          capabilities, Object.keys(input.requirements.parameters ?? {}).length > 0, defaultModelEffort, input.preferredModel !== undefined, askCapability], maxRows: 2 });
       const routes = await repoRoutes(required);
-      const unrouted = reference === undefined ? "registration_managed_route_unavailable" : "registration_repo_route_unavailable";
-      if (!routes.length) throw await refuse(unrouted, () => repoRoutes([]), input.key);
-      if (routes.length !== 1) throw new RegistrationAccessError(unrouted, 409);
-      const managedKey = `registration-${(await digestCanonicalCloneCborV1([input.key,input.commandId])).slice(0,48)}`;
-      // A daemon that starts repository summons in a managed directory has
-      // the Run check the repository out itself, so the launch can take a
-      // standby slot and no checkout stands before its first turn.
-      const checkoutRepo = repo && routes[0]!.managed_repo === true ? repo : undefined;
-      // The flag marks an unregistered cwd.
-      return { hostname: routes[0]!.hostname, reconnect_wait_until: routes[0]!.reconnect_wait_until,
+      if (!routes[0]) throw await refuse(repo ? "registration_repo_route_unavailable" : "registration_managed_route_unavailable", () => repoRoutes([]), input.key);
+      const managedKey = (await digestCanonicalCloneCborV1({ kind: "registration-managed-workspace", spaceId: input.key.spaceId, ownerUserId: input.key.ownerUserId,
+        machineId: input.key.machineId, harness: input.key.harness, channelId: input.channelId })).slice(0, 32);
+      const checkoutRepo = repo && routes[0].managed_repo === true ? repo : undefined;
+      return { hostname: routes[0].hostname, reconnect_wait_until: routes[0].reconnect_wait_until,
         canonical_cwd: `.xmatrix-management/${managedKey}`, managed_key: managedKey,
-        ...(checkoutRepo ? { checkout_repo: checkoutRepo } : repo ? { remote_repo: repo } : {}), metadata_json: { displayName: repo ?? "xMatrix", managedWorkspaceKey: managedKey,
-          syntheticManagedWorkspace: true, ...(checkoutRepo ? { checkoutRepo } : repo ? { remoteRepo: repo } : {}) } };
+        ...(checkoutRepo ? { checkout_repo: checkoutRepo } : repo ? { remote_repo: repo } : {}),
+        metadata_json: { displayName: repo ?? "xMatrix", managedWorkspaceKey: managedKey, syntheticManagedWorkspace: true,
+          ...(checkoutRepo ? { checkoutRepo } : repo ? { remoteRepo: repo } : {}) } };
     }
     const workspaceRoutes = (capabilities: readonly string[]) => tx.query({ name: "registration_launch_workspace_v9",
       text: `SELECT w.canonical_cwd,w.metadata_json,d.hostname,${RECONNECT_WAIT_UNTIL_SQL("d.")} AS reconnect_wait_until
       FROM data.workspaces w JOIN data.machine_daemons d ON d.owner_user_id=w.owner_user_id AND d.machine_id=w.machine_id
       WHERE w.workspace_id=$1 AND w.owner_user_id=$2 AND w.machine_id=$3 AND (d.status='online' OR ${RECONNECTING_DAEMON_SQL("d.")})${launchCapabilityPredicates("d.")} LIMIT 1`,
-      values: [input.workspaceReference,input.key.ownerUserId,input.key.machineId,input.useRuntimeDefaultModel === true,
-        capabilities, Object.keys(input.requirements.parameters ?? {}).length > 0, defaultModelEffort,
-        input.preferredModel !== undefined, askCapability], maxRows: 1 });
+      values: [input.workspaceReference, input.key.ownerUserId, input.key.machineId, input.useRuntimeDefaultModel === true,
+        capabilities, Object.keys(input.requirements.parameters ?? {}).length > 0, defaultModelEffort, input.preferredModel !== undefined, askCapability], maxRows: 1 });
     const rows = await workspaceRoutes(required);
-    if (!rows[0]) throw await refuse("registration_workspace_or_daemon_unavailable", () => workspaceRoutes([]),
-      { ...input.key, workspaceId: reference });
+    if (!rows[0]) throw await refuse("registration_workspace_or_daemon_unavailable", () => workspaceRoutes([]), { ...input.key, workspaceId: reference });
     return rows[0];
   }
 
   private async commit(
     runTransaction: <T>(context: DatabaseRequestContext, work: (tx: DatabaseTransaction) => Promise<T>) => Promise<T>,
-    getDirectory: () => AuthorityDatabase,
-    input: LaunchRequest,
-    staged: QueryResultRow,
+    getDirectory: () => AuthorityDatabase, input: LaunchRequest, staged: QueryResultRow,
     allocation: { allocationId: string; environmentVersion: number; runtimeModel?: string }, workspace: QueryResultRow,
     launch: AgentRegistrationLaunch | undefined, verifiedModelName?: string) {
-    return runTransaction({ requestId: input.commandId, operation: "registration.launch.commit", placement: this.placement }, async tx => {
+    return runTransaction({ requestId: input.commandId, operation: "registration.launch.commit", placement: this.placement }, async (tx) => {
       const source = await this.source(tx, input, getDirectory(), verifiedModelName);
-      // Workspace values are checked against the selected registered reference,
-      // never resolved from a caller-supplied path or repository name.
       const tags = source ? selectionLaunchConditions(input.body, source.selections[input.selectionIndex]!).tags : {} as AutoLaunchTags;
-      if (tags.pwd && tags.pwd !== workspace.canonical_cwd) {
-        throw new RegistrationAccessError("registration_workspace_constraint_mismatch", 403);
-      }
-      const rows = await tx.query({ name: "registration_launch_commit_lock_v1", text: `SELECT * FROM data.registration_launch_intents
-        WHERE actor_user_id=$1 AND command_id=$2 FOR UPDATE`, values: [input.actorUserId,input.commandId], maxRows: 1 });
-      const row = rows[0];
-      if (!row || row.run_id !== staged.run_id || row.request_digest !== staged.request_digest || row.state === "aborted" ||
-        (source && (Number(row.source_revision) !== source.sourceRevision || row.source_body_hash !== source.sourceBodyHash))) {
-        throw new RegistrationAccessError("registration_launch_changed", 409);
-      }
-      if (row.state === "committed") return this.result(row, true);
-      const resources = parseRegistrationResourceLimits(row.resources_json);
+      if (tags.pwd && tags.pwd !== workspace.canonical_cwd) throw new RegistrationAccessError("registration_workspace_constraint_mismatch", 403);
+      const [row] = await tx.query({ name: "registration_launch_commit_lock_v1",
+        text: `SELECT * FROM data.registration_launch_intents WHERE actor_user_id=$1 AND command_id=$2 FOR UPDATE`,
+        values: [input.actorUserId, input.commandId], maxRows: 1 });
+      const fence = evaluateCommitIntentFence(Boolean(row), row?.run_id === staged.run_id, row?.request_digest === staged.request_digest,
+        String(row?.state ?? ""), Boolean(source), Boolean(source && row && Number(row.source_revision) === source.sourceRevision),
+        Boolean(source && row && row.source_body_hash === source.sourceBodyHash));
+      if (fence.action === "changed") throw new RegistrationAccessError("registration_launch_changed", 409);
+      if (fence.action === "reused") return this.result(row!, true);
+      const resources = parseRegistrationResourceLimits(row!.resources_json);
       await requireRegistrationAdmission(tx, { key: input.key, actorUserId: input.actorUserId, channelId: input.channelId,
-        requested: resources, fence: { key: input.key, grantRevision: Number(row.grant_revision), grantExecutionRevision: Number(row.grant_execution_revision),
-          policyRevision: Number(row.policy_revision), policyExecutionRevision: Number(row.policy_execution_revision) } });
-      await tx.query({ name: "registration_launch_channel_lock_v1", text: `SELECT pg_advisory_xact_lock(hashtextextended('runtime-instance:'||$1,0))`,
-      values: [input.channelId], maxRows: 1 });
-      // A natural Instance id carries its ordinal; the counter skips the
-      // historical >=8e15 addresses, which are not a spawn counter.
-      const ordinal = await instanceOrdinalFor(tx, input.channelId, String(row.instance_id));
-      const binding: RegistrationLaunchBinding = { schemaVersion: 1, key: input.key, runId: String(row.run_id), instanceId: String(row.instance_id),
-        allocationId: allocation.allocationId, authorizationDigest: String(row.authorization_digest), environmentVersion: allocation.environmentVersion,
+        requested: resources, fence: { key: input.key, grantRevision: Number(row!.grant_revision), grantExecutionRevision: Number(row!.grant_execution_revision),
+          policyRevision: Number(row!.policy_revision), policyExecutionRevision: Number(row!.policy_execution_revision) } });
+      await tx.query({ name: "registration_launch_channel_lock_v1", text: `SELECT pg_advisory_xact_lock(hashtextextended('runtime-instance:'||$1,0))`, values: [input.channelId], maxRows: 1 });
+      const ordinal = await instanceOrdinalFor(tx, input.channelId, String(row!.instance_id));
+      const binding: RegistrationLaunchBinding = { schemaVersion: 1, key: input.key, runId: String(row!.run_id), instanceId: String(row!.instance_id),
+        allocationId: allocation.allocationId, authorizationDigest: String(row!.authorization_digest), environmentVersion: allocation.environmentVersion,
         runtimeModel: allocation.runtimeModel, resources };
-      const at = new Date().toISOString(), configuration = parseSpaceAgentConfiguration(row.configuration_json);
+      const at = new Date().toISOString(), configuration = parseSpaceAgentConfiguration(row!.configuration_json);
       const initialMessageId = input.sourceMessageId ?? input.initialMessageId;
-      const expectedInputVersion = input.sourceMessageId !== undefined && row.source_revision !== null && row.source_revision !== undefined
-        ? Number(row.source_revision) : undefined;
+      const expectedInputVersion = input.sourceMessageId !== undefined && row!.source_revision != null ? Number(row!.source_revision) : undefined;
       const messageSource = initialMessageId === undefined ? undefined : await initialMessageSource(tx, {
         spaceId: input.key.spaceId, channelId: input.channelId, messageId: initialMessageId, actorUserId: input.actorUserId,
-        ...(expectedInputVersion !== undefined ? { expectedInputVersion, expectedBodyHash: String(row.source_body_hash) } : {}),
-      });
-      if (input.sourceMessageId !== undefined && (!messageSource || messageSource.bodyHash !== row.source_body_hash)) {
+        ...(expectedInputVersion !== undefined ? { expectedInputVersion, expectedBodyHash: String(row!.source_body_hash) } : {}) });
+      if (input.sourceMessageId !== undefined && (!messageSource || messageSource.bodyHash !== row!.source_body_hash)) {
         throw new RegistrationAccessError("registration_source_changed", 409);
       }
-      const resumeSessionKey = `resume:${input.key.ownerUserId}:${input.channelId}:${row.instance_id}`;
-      const spaceRules = await spaceRulesSpawnFields(tx, input.key.spaceId);
-      const connectedApps = await connectedAppsSpawnFields(tx, input.key.spaceId);
+      const resumeSessionKey = `resume:${input.key.ownerUserId}:${input.channelId}:${row!.instance_id}`;
+      const spaceRules = await spaceRulesSpawnFields(tx, input.key.spaceId), connectedApps = await connectedAppsSpawnFields(tx, input.key.spaceId);
       const checkoutRepo = "checkout_repo" in workspace && workspace.checkout_repo ? workspace.checkout_repo : undefined;
       const payload = withInitialMessageSource(compact({
-        type: "machine_spawn_agent", requestId: row.control_id, spaceId: input.key.spaceId,
-        channelId: input.channelId, runId: row.run_id, instanceId: row.instance_id, launchId: row.launch_id,
-        executionKey: row.execution_key, registration: registrationLaunchBindingForDaemon(binding), identityId: row.instance_id, resumeSessionKey,
+        type: "machine_spawn_agent", requestId: row!.control_id, spaceId: input.key.spaceId, channelId: input.channelId,
+        runId: row!.run_id, instanceId: row!.instance_id, launchId: row!.launch_id, executionKey: row!.execution_key,
+        registration: registrationLaunchBindingForDaemon(binding), identityId: row!.instance_id, resumeSessionKey,
         handoffContext: input.handoffContext, handoffPackage: input.handoffPackage,
-        ...registrationLaunchSpawnFields(launch, input.key.harness),
-        agentName: row.display_name, prompt: input.body,
-        managementSpaceId: workspace.managed_key && !workspace.remote_repo ? workspace.managed_key : undefined,
-        sourceMessageId: initialMessageId,
-        context: compact({
-          requestedModel: !input.useRuntimeDefaultModel ? allocation.runtimeModel : undefined,
+        ...registrationLaunchSpawnFields(launch, input.key.harness), agentName: row!.display_name, prompt: input.body,
+        managementSpaceId: workspace.managed_key && !workspace.remote_repo ? workspace.managed_key : undefined, sourceMessageId: initialMessageId,
+        context: compact({ requestedModel: !input.useRuntimeDefaultModel ? allocation.runtimeModel : undefined,
           preferredModel: input.useRuntimeDefaultModel && input.preferredModel ? input.preferredModel : undefined,
-          requestedEffort: input.requirements.effort || undefined,
-          requestedParameters: input.requirements.parameters,
-          checkoutRepo,
-        }),
+          requestedEffort: input.requirements.effort || undefined, requestedParameters: input.requirements.parameters, checkoutRepo }),
         ...registrationInstructionsSpawnFields(configuration), ...spaceRules, ...connectedApps,
-        remoteRepo: workspace.remote_repo || undefined,
-        runWorktree: workspace.remote_repo ? true : undefined,
-        workspace: compact({
-          managedKey: workspace.managed_key || undefined,
-          metadata: workspace.managed_key ? workspace.metadata_json : undefined,
-          ownerUserId: input.key.ownerUserId, machineId: input.key.machineId,
-          hostId: workspace.hostname ?? "", hostname: workspace.hostname ?? undefined,
+        remoteRepo: workspace.remote_repo || undefined, runWorktree: workspace.remote_repo ? true : undefined,
+        workspace: compact({ managedKey: workspace.managed_key || undefined, metadata: workspace.managed_key ? workspace.metadata_json : undefined,
+          ownerUserId: input.key.ownerUserId, machineId: input.key.machineId, hostId: workspace.hostname ?? "", hostname: workspace.hostname ?? undefined,
           canonicalCwd: workspace.canonical_cwd, displayName: String(workspace.metadata_json?.displayName ?? "Workspace"),
-          visibility: "private", createdAt: at, updatedAt: at, lastSeenAt: at,
-        }),
+          visibility: "private", createdAt: at, updatedAt: at, lastSeenAt: at }),
       }), messageSource);
       const metadata = compact({
-        ...input.runMetadata, machineId: input.key.machineId, hostId: workspace.hostname ?? "",
-        hostname: workspace.hostname ?? undefined, executionKey: row.execution_key, resumeSessionKey,
-        spawnControlId: row.control_id,
-        machineReconnect: workspace.reconnect_wait_until ? { controlId: row.control_id, waitUntil: new Date(workspace.reconnect_wait_until).toISOString() } : undefined,
-        managedWorkspaceKey: workspace.managed_key || undefined,
-        sourceMessageId: initialMessageId,
-        summonedByUserId: input.actorUserId, identityKind: "instance",
-        requestedRuntimeModel: allocation.runtimeModel ?? null, modelResource: resources.models[0] ?? null,
-        agentName: row.display_name, useRuntimeDefaultModel: input.useRuntimeDefaultModel === true,
+        ...input.runMetadata, machineId: input.key.machineId, hostId: workspace.hostname ?? "", hostname: workspace.hostname ?? undefined,
+        executionKey: row!.execution_key, resumeSessionKey, spawnControlId: row!.control_id,
+        machineReconnect: workspace.reconnect_wait_until ? { controlId: row!.control_id, waitUntil: new Date(workspace.reconnect_wait_until).toISOString() } : undefined,
+        managedWorkspaceKey: workspace.managed_key || undefined, sourceMessageId: initialMessageId, summonedByUserId: input.actorUserId,
+        identityKind: "instance", requestedRuntimeModel: allocation.runtimeModel ?? null, modelResource: resources.models[0] ?? null,
+        agentName: row!.display_name, useRuntimeDefaultModel: input.useRuntimeDefaultModel === true,
         preferredRuntimeModel: input.useRuntimeDefaultModel && input.preferredModel ? input.preferredModel : undefined,
-        remoteRepo: workspace.remote_repo || undefined, runWorktree: workspace.remote_repo ? true : undefined,
-        checkoutRepo,
-        routingDecision: input.parameterEvidence ? {
-          source: jevDecided(input.parameterEvidence) ? "jev" : "deterministic",
-          parameters: input.parameterEvidence, rows: [], machine: boundMachine(input.key.machineId, input.machineName),
-        } : undefined,
+        remoteRepo: workspace.remote_repo || undefined, runWorktree: workspace.remote_repo ? true : undefined, checkoutRepo,
+        routingDecision: input.parameterEvidence ? { source: jevDecided(input.parameterEvidence) ? "jev" : "deterministic",
+          parameters: input.parameterEvidence, rows: [], machine: boundMachine(input.key.machineId, input.machineName) } : undefined,
       });
       await tx.query({ name: "registration_launch_run_v1", text: `INSERT INTO data.runs
-        (run_id,owner_user_id,channel_id,workspace_machine_id,workspace_canonical_cwd,
-         status,version,metadata_json,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,'starting',1,$6::jsonb,$7,$7)`,
-      values: [row.run_id,input.key.ownerUserId,input.channelId,input.key.machineId,workspace.canonical_cwd,JSON.stringify(hostnameMetadata(metadata)),at], maxRows: 0 });
+        (run_id,owner_user_id,channel_id,workspace_machine_id,workspace_canonical_cwd,status,version,metadata_json,created_at,updated_at)
+        VALUES ($1,$2,$3,$4,$5,'starting',1,$6::jsonb,$7,$7)`,
+        values: [row!.run_id, input.key.ownerUserId, input.channelId, input.key.machineId, workspace.canonical_cwd, JSON.stringify(hostnameMetadata(metadata)), at], maxRows: 0 });
       await tx.query({ name: "registration_launch_run_binding_v1", text: `INSERT INTO data.run_agent_registrations
         (run_id,space_id,owner_user_id,machine_id,harness,actor_user_id,allocation_id,authorization_digest,
          grant_revision,grant_execution_revision,policy_revision,policy_execution_revision,requested_json)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb)`,
-      values: [row.run_id,...registrationKeyValues(input.key),input.actorUserId,allocation.allocationId,row.authorization_digest,
-        row.grant_revision,row.grant_execution_revision,row.policy_revision,row.policy_execution_revision,JSON.stringify(resources)], maxRows: 0 });
+        values: [row!.run_id, ...registrationKeyValues(input.key), input.actorUserId, allocation.allocationId, row!.authorization_digest,
+          row!.grant_revision, row!.grant_execution_revision, row!.policy_revision, row!.policy_execution_revision, JSON.stringify(resources)], maxRows: 0 });
       await tx.query({ name: "registration_launch_instance_v1", text: `INSERT INTO data.instances
-        (instance_id,run_id,channel_id,channel_instance_id,status,version,created_at,updated_at)
-        VALUES ($1,$2,$3,$4,'offline',1,$5,$5)`, values: [row.instance_id,row.run_id,input.channelId,ordinal,at], maxRows: 0 });
-      // Delivery reads the source only from this column and drops the copy in
-      // the payload, so a Launch without it starts a turn tied to no message.
+        (instance_id,run_id,channel_id,channel_instance_id,status,version,created_at,updated_at) VALUES ($1,$2,$3,$4,'offline',1,$5,$5)`,
+        values: [row!.instance_id, row!.run_id, input.channelId, ordinal, at], maxRows: 0 });
       await tx.query({ name: "registration_launch_delivery_v2", text: `INSERT INTO data.agent_launches
-        (launch_id,space_id,channel_id,trigger_id,launch_kind,owner_user_id,run_id,instance_id,
-         execution_key,control_id,machine_id,hostname,state,spawn_payload_json,next_attempt_at,created_at,updated_at,prepared_at,
-         initial_source_json)
+        (launch_id,space_id,channel_id,trigger_id,launch_kind,owner_user_id,run_id,instance_id,execution_key,control_id,machine_id,hostname,state,
+         spawn_payload_json,next_attempt_at,created_at,updated_at,prepared_at,initial_source_json)
         VALUES ($1,$2,$3,$4,'registration',$5,$6,$7,$8,$9,$10,$11,'prepared',$12::jsonb,$13,$13,$13,$13,$14::jsonb)`,
-      values: [row.launch_id,input.key.spaceId,input.channelId,input.sourceMessageId ?? input.presentationMessageId ?? input.commandId,input.key.ownerUserId,row.run_id,row.instance_id,
-        row.execution_key,row.control_id,input.key.machineId,workspace.hostname,JSON.stringify(payload),at,
-        messageSource ? JSON.stringify(messageSource) : null], maxRows: 0 });
-      await tx.query({ name: "registration_launch_committed_v1", text: `UPDATE data.registration_launch_intents SET
-        state='committed',updated_at=clock_timestamp() WHERE actor_user_id=$1 AND command_id=$2`, values: [input.actorUserId,input.commandId], maxRows: 0 });
-      await commitRuntime(tx, input.key.spaceId, { commandId: input.commandId, kind: "registration_launch", entityId: row.run_id,
-        runId: row.run_id, instanceId: row.instance_id, launchId: row.launch_id, status: "starting" }, at);
-      return this.result(row, false);
+        values: [row!.launch_id, input.key.spaceId, input.channelId, input.sourceMessageId ?? input.presentationMessageId ?? input.commandId,
+          input.key.ownerUserId, row!.run_id, row!.instance_id, row!.execution_key, row!.control_id, input.key.machineId, workspace.hostname,
+          JSON.stringify(payload), at, messageSource ? JSON.stringify(messageSource) : null], maxRows: 0 });
+      await tx.query({ name: "registration_launch_committed_v1", text: `UPDATE data.registration_launch_intents SET state='committed',updated_at=clock_timestamp()
+        WHERE actor_user_id=$1 AND command_id=$2`, values: [input.actorUserId, input.commandId], maxRows: 0 });
+      await commitRuntime(tx, input.key.spaceId, { commandId: input.commandId, kind: "registration_launch", entityId: row!.run_id,
+        runId: row!.run_id, instanceId: row!.instance_id, launchId: row!.launch_id, status: "starting" }, at);
+      return this.result(row!, false);
     });
   }
 
-  /** Recover before any new decision or configuration lookup. Source and authority
-   * are rechecked by prepare; the committed request remains immutable. */
-  async recoverFromMessage(input: {
-    commandId: string; actorUserId: string; channelId: string; sourceMessageId: string;
-    selectionIndex: number; body: string;
-  }) {
-    const rows = await this.withSpaceSingleReads(input.commandId, "registration.launch.recover", async tx => {
+  async recoverFromMessage(input: { commandId: string; actorUserId: string; channelId: string; sourceMessageId: string; selectionIndex: number; body: string }) {
+    const [row] = await this.withSpaceSingleReads(input.commandId, "registration.launch.recover", async (tx) => {
       const source = await readMessageInvocationSelections(tx, { deriveFromText: true, spaceId: this.placement.spaceId,
         channelId: input.channelId, messageId: input.sourceMessageId, actorUserId: input.actorUserId, body: input.body, lock: "none" });
       if (!source?.selections[input.selectionIndex]) throw new RegistrationAccessError("registration_invocation_target_mismatch", 403);
@@ -850,288 +638,143 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
         UNION ALL
         SELECT command_id,launch_request_json,source_body_hash,source_revision,channel_id,source_message_id,selection_index,state
           FROM data.registration_launch_intents WHERE actor_user_id=$1 AND channel_id=$3 AND source_message_id=$4
-            AND selection_index=$5 AND source_revision=$6 AND state<>'aborted' AND command_id<>$2
-            AND launch_request_json->'quotaRetry'->>'id' IS NOT NULL
+            AND selection_index=$5 AND source_revision=$6 AND state<>'aborted' AND command_id<>$2 AND launch_request_json->'quotaRetry'->>'id' IS NOT NULL
         ) attempt ORDER BY (state='aborted'),(command_id=$2) DESC LIMIT 1`,
-      values: [input.actorUserId,input.commandId,input.channelId,input.sourceMessageId,input.selectionIndex,source.sourceRevision], maxRows: 1 });
-      if (found[0] && Number(found[0].source_revision) !== source.sourceRevision) {
-        throw new RegistrationAccessError("registration_source_changed", 409);
-      }
+        values: [input.actorUserId, input.commandId, input.channelId, input.sourceMessageId, input.selectionIndex, source.sourceRevision], maxRows: 1 });
+      if (found[0] && Number(found[0].source_revision) !== source.sourceRevision) throw new RegistrationAccessError("registration_source_changed", 409);
       return found;
     });
-    if (!rows[0]) return undefined;
-    const row = rows[0];
-    if (row.channel_id !== input.channelId || row.source_message_id !== input.sourceMessageId ||
-        Number(row.selection_index) !== input.selectionIndex || row.source_body_hash !== await digestCanonicalCloneCborV1(input.body)) {
-      throw new RegistrationAccessError("idempotency_mismatch", 409);
-    }
-    if (row.state === "aborted") throw new RegistrationAccessError("registration_launch_aborted", 409);
-    if (!row.launch_request_json || typeof row.launch_request_json !== "object" || Array.isArray(row.launch_request_json)) {
-      throw new RegistrationAccessError("registration_launch_recovery_unavailable", 409);
-    }
-    // Dispatch callers can carry services and transient picker state. Only
-    // these source fields may overlay the immutable persisted launch request.
+    if (!row) return undefined;
+    const dec = evaluateRecoverIntentRow(row.channel_id === input.channelId, row.source_message_id === input.sourceMessageId,
+      Number(row.selection_index) === input.selectionIndex, row.source_body_hash === await digestCanonicalCloneCborV1(input.body),
+      String(row.state), Boolean(row.launch_request_json && typeof row.launch_request_json === "object" && !Array.isArray(row.launch_request_json)));
+    if (dec.action === "idempotency_mismatch") throw new RegistrationAccessError("idempotency_mismatch", 409);
+    if (dec.action === "aborted") throw new RegistrationAccessError("registration_launch_aborted", 409);
+    if (dec.action === "unavailable") throw new RegistrationAccessError("registration_launch_recovery_unavailable", 409);
     return this.prepare({ ...row.launch_request_json, commandId: String(row.command_id), actorUserId: input.actorUserId,
-      channelId: input.channelId, sourceMessageId: input.sourceMessageId,
-      selectionIndex: input.selectionIndex, body: input.body }, "replay");
+      channelId: input.channelId, sourceMessageId: input.sourceMessageId, selectionIndex: input.selectionIndex, body: input.body }, "replay");
   }
 
-  /** Consume stored invocation intent. Capability selections pick among currently
-   * authorized locations; explicit registration selections keep their tuple. */
   async dispatchFromMessage(input: {
-    quotaRetry?: AgentQuotaRetryAdmission;
-    onlySelectionIndex?: number;
-    /** Newly added summon texts from an edit: skips earlier occurrences of each
-     * summon text that already existed before the edit so only the newly added
-     * summons launch. */
-    allowedSummonTexts?: readonly string[];
+    quotaRetry?: AgentQuotaRetryAdmission; onlySelectionIndex?: number; allowedSummonTexts?: readonly string[];
     commandId: string; actorUserId: string; channelId: string; sourceMessageId: string; body: string;
-    /** "Start" on a mention its send did not launch: only that summon is
-     * prepared, as if its send had asked to launch. */
-    forceMention?: string;
-    /** Instance IDs already attempted for reuse on this message (skipped on fallback). */
-    excludeReuseInstanceIds?: ReadonlySet<string>;
+    forceMention?: string; excludeReuseInstanceIds?: ReadonlySet<string>;
   }, choose?: RegistrationLaunchChooser) {
-    const actorUserId = text(input.actorUserId), channelId = text(input.channelId),
-      sourceMessageId = text(input.sourceMessageId), commandId = text(input.commandId, 200);
-    const { source, writesPage, hasPriorIntents } = await this.withSpaceSingleReads(commandId, "registration.launch.read-source", async tx => {
+    const actorUserId = text(input.actorUserId), channelId = text(input.channelId), sourceMessageId = text(input.sourceMessageId), commandId = text(input.commandId, 200);
+    const { source, writesPage, hasPriorIntents } = await this.withSpaceSingleReads(commandId, "registration.launch.read-source", async (tx) => {
       const src = await readMessageInvocationSelections(tx, { deriveFromText: true, spaceId: this.placement.spaceId,
         channelId, messageId: sourceMessageId, actorUserId, body: input.body, lock: "none" });
       const page = src?.selections.length ? (await tx.query({ name: "registration_launch_writes_page_v1",
         text: `SELECT 1 FROM data.page_co_writing WHERE space_id=$1 AND conversation_id=$2 AND ended_at IS NULL
-          UNION ALL SELECT 1 FROM data.page_links WHERE space_id=$1 AND conversation_id=$2
-            AND anchor_json IS NOT NULL AND resolved_at IS NULL LIMIT 1`,
+          UNION ALL SELECT 1 FROM data.page_links WHERE space_id=$1 AND conversation_id=$2 AND anchor_json IS NOT NULL AND resolved_at IS NULL LIMIT 1`,
         values: [this.placement.spaceId, channelId], maxRows: 1 })).length > 0 : false;
-      const commandIds = src?.selections.length
-        ? [...new Set(src.selections.flatMap((_, selectionIndex) => [`${commandId}:${selectionIndex}`, text(`${commandId}:${selectionIndex}`, 200)]))] : [];
+      const commandIds = src?.selections.length ? [...new Set(src.selections.flatMap((_, idx) => [`${commandId}:${idx}`, text(`${commandId}:${idx}`, 200)]))] : [];
       const prior = commandIds.length ? (await tx.query({ name: "registration_launch_prior_intents_v1",
-        text: `SELECT 1 FROM (
-          (SELECT 1 FROM data.registration_launch_intents WHERE actor_user_id=$1 AND command_id=ANY($4::text[]) LIMIT 1)
-          UNION ALL
-          (SELECT 1 FROM data.registration_launch_intents WHERE actor_user_id=$1 AND channel_id=$2 AND source_message_id=$3 LIMIT 1)
-        ) prior LIMIT 1`, values: [actorUserId, channelId, sourceMessageId, commandIds], maxRows: 1 })).length > 0 : false;
+        text: `SELECT 1 FROM ((SELECT 1 FROM data.registration_launch_intents WHERE actor_user_id=$1 AND command_id=ANY($4::text[]) LIMIT 1)
+          UNION ALL (SELECT 1 FROM data.registration_launch_intents WHERE actor_user_id=$1 AND channel_id=$2 AND source_message_id=$3 LIMIT 1)) prior LIMIT 1`,
+        values: [actorUserId, channelId, sourceMessageId, commandIds], maxRows: 1 })).length > 0 : false;
       return { source: src, writesPage: page, hasPriorIntents: prior };
     });
-    if (!source?.selections.length) {
-      return { selectionCount: 0, prepared: [], reused: [], rejected: [] };
-    }
-    const prepared: Array<{
-      runId: string;
-      instanceId: string;
-      launchId: string;
-      reused: boolean;
-      resolvedConditions?: {
-        readonly selectionIndex: number;
-        readonly agent: string;
-        readonly machine?: string;
-        readonly model?: string;
-        readonly effort?: string;
-        readonly repo?: string;
-        readonly pwd?: string;
-      };
-    }> = [];
+    if (!source?.selections.length) return { selectionCount: 0, prepared: [], reused: [], rejected: [] };
+    const prepared: Array<{ runId: string; instanceId: string; launchId: string; reused: boolean;
+      resolvedConditions?: { readonly selectionIndex: number; readonly agent: string; readonly machine?: string; readonly model?: string; readonly effort?: string; readonly repo?: string; readonly pwd?: string } }> = [];
     const reused: ReusableMessageSelection[] = [];
     const reusedInstanceIds = new Set<string>(input.excludeReuseInstanceIds);
     const rejected: Array<{ selectionIndex: number; code: string; sourceMention: string; tooOld?: HarnessTooOld;
       offline?: OfflineMachine[]; machineAgents?: MachineAgents; quotaExhausted?: QuotaExhausted;
       quotaTargets?: QuotaRetryRegistration[]; quotaRefusedThrough?: string }> = [];
-    // The summon as written, address through its last condition: the text the
-    // web parses from the message and binds this launch or refusal to.
-    const summonText = (selection: { start: number; end: number; text: string }) =>
-      input.body.slice(selection.start, selectionLaunchConditions(input.body, selection).end);
-    // A refusal keeps what its error says is too old or offline, so the reply can name it,
-    // and for a named machine that does not run the Agent, what that machine does run.
-    const refused = async (selectionIndex: number, selection: { start: number; end: number; text: string }, code: string,
-      error: unknown) => {
+    const summonText = (sel: { start: number; end: number; text: string }) => input.body.slice(sel.start, selectionLaunchConditions(input.body, sel).end);
+    const refused = async (selectionIndex: number, sel: { start: number; end: number; text: string }, code: string, error: unknown) => {
       const regErr = error instanceof RegistrationAccessError ? error : undefined;
-      const machine = code === "registration_machine_unavailable"
-        ? selectionLaunchConditions(input.body, selection).tags.machine : undefined;
+      const machine = code === "registration_machine_unavailable" ? selectionLaunchConditions(input.body, sel).tags.machine : undefined;
       const machineAgents = machine ? await this.machineAgents(machine).catch(() => undefined) : undefined;
       const named = regErr?.quotaTargets?.[0]?.model?.model;
-      rejected.push(compact({
-        selectionIndex, code, sourceMention: summonText(selection),
-        tooOld: regErr?.tooOld, offline: regErr?.offline?.length ? regErr.offline : undefined, machineAgents,
+      rejected.push(compact({ selectionIndex, code, sourceMention: summonText(sel), tooOld: regErr?.tooOld,
+        offline: regErr?.offline?.length ? regErr.offline : undefined, machineAgents,
         quotaExhausted: named && regErr?.quotaResetsAt ? { model: named, resetsAt: regErr.quotaResetsAt } : undefined,
-        quotaTargets: regErr?.quotaTargets, quotaRefusedThrough: regErr?.quotaRefusedThrough,
-      }));
+        quotaTargets: regErr?.quotaTargets, quotaRefusedThrough: regErr?.quotaRefusedThrough }));
     };
-    const skipLeadingCounts = new Map<string, number>();
-    if (input.allowedSummonTexts !== undefined) {
-      const allowedCounts = new Map<string, number>();
-      for (const text of input.allowedSummonTexts) {
-        const key = text.trim().toLowerCase();
-        if (key) allowedCounts.set(key, (allowedCounts.get(key) ?? 0) + 1);
-      }
-      const selectedCounts = new Map<string, number>();
-      for (const selection of source.selections) {
-        const key = summonText(selection).trim().toLowerCase();
-        if (key) selectedCounts.set(key, (selectedCounts.get(key) ?? 0) + 1);
-      }
-      for (const [key, count] of selectedCounts) {
-        const excess = count - (allowedCounts.get(key) ?? 0);
-        if (excess > 0) skipLeadingCounts.set(key, excess);
-      }
-    }
+    const skipLeadingCounts: Record<string, number> = input.allowedSummonTexts !== undefined
+      ? JSON.parse(computeAllowedSummonSkipCountsJson([...input.allowedSummonTexts], source.selections.map(summonText)))
+      : {};
     for (const [selectionIndex, selection] of source.selections.entries()) {
       if (input.allowedSummonTexts !== undefined) {
         const key = summonText(selection).trim().toLowerCase();
-        const skip = skipLeadingCounts.get(key) ?? 0;
-        if (skip > 0) {
-          skipLeadingCounts.set(key, skip - 1);
-          continue;
-        }
+        if ((skipLeadingCounts[key] ?? 0) > 0) { skipLeadingCounts[key] = skipLeadingCounts[key]! - 1; continue; }
       }
       if (input.onlySelectionIndex !== undefined && input.onlySelectionIndex !== selectionIndex) continue;
       if (input.forceMention !== undefined && summonText(selection) !== input.forceMention) continue;
       try {
-        const recovered = hasPriorIntents
-          ? await this.recoverFromMessage({ ...input, commandId: `${commandId}:${selectionIndex}`, selectionIndex })
-          : undefined;
+        const recovered = hasPriorIntents ? await this.recoverFromMessage({ ...input, commandId: `${commandId}:${selectionIndex}`, selectionIndex }) : undefined;
         if (recovered) { prepared.push(recovered); continue; }
         const options = selectionLaunchConditions(input.body, selection);
         if (options.error) throw new RegistrationAccessError("invalid_registration_launch", 400);
-        // A summon starts only when its send asked to launch, or its author
-        // pressed Start on its card; otherwise it stays a mention. Text never
-        // asks: `launch:force` in a body is read and ignored.
-        if (!source.launch && input.forceMention === undefined) {
-          rejected.push({ selectionIndex, code: "launch_not_requested", sourceMention: summonText(selection) });
-          continue;
-        }
-        // A conversation without a requested repository/directory can start in
-        // a daemon-owned cwd, even before the owner registers any workspaces.
-        const managedWorkspace = !options.tags.repo && !options.tags.pwd;
-        // Writing a page needs no checkout: its Agent starts at once in that cwd, and no repository is read.
-        // A comment that wants code says so with `repo:`/`pwd:`.
-        const managedOnly = writesPage && managedWorkspace;
-        // The repository list comes from GitHub, so it is read only when the choice can offer it.
-        const repositoryCatalog = managedOnly ? undefined
-          : repositoryCatalogRead(() => summonRepositoryCatalog(this.repositoryReader, actorUserId, options.tags.repo));
-        const target = selection.target.kind === "registration"
-          ? parseSpaceAgentRegistrationKey(selection.target.key)
+        if (!source.launch && input.forceMention === undefined) { rejected.push({ selectionIndex, code: "launch_not_requested", sourceMention: summonText(selection) }); continue; }
+        const managedWorkspace = !options.tags.repo && !options.tags.pwd, managedOnly = writesPage && managedWorkspace;
+        const repositoryCatalog = managedOnly ? undefined : repositoryCatalogRead(() => summonRepositoryCatalog(this.repositoryReader, actorUserId, options.tags.repo));
+        const target = selection.target.kind === "registration" ? parseSpaceAgentRegistrationKey(selection.target.key)
           : selection.target.kind === "capability" ? { harness: selection.target.harness }
-          // `@auto` reaches every registration its conditions allow.
           : { ...(options.tags.harness ? { harness: canonicalRegistrationHarness(options.tags.harness) } : {}),
             ...(options.tags.machine?.startsWith("machine:") ? { machineId: options.tags.machine } : {}) };
-        // `reuse:idle` / `reuse:any` (and `@auto?` / `@<harness>?` sugar): reuse an
-        // eligible matching instance already present in this Channel before spawning a new one.
         const reusePolicy = launchReusePolicy(options.tags);
         if (reusePolicy) {
-          const reuseMatch = await this.findReusableInstance({
-            commandId: `${commandId}:reuse:${selectionIndex}`.slice(0, 200),
-            channelId,
-            actorUserId,
-            policy: reusePolicy,
-            target,
-            tags: options.tags,
-            excludeInstanceIds: reusedInstanceIds,
-          });
-          if (reuseMatch) {
-            reusedInstanceIds.add(reuseMatch.instanceId);
-            reused.push({
-              selectionIndex,
-              sourceMention: summonText(selection),
-              ...reuseMatch,
-            });
-            continue;
-          }
+          const reuseMatch = await this.findReusableInstance({ commandId: `${commandId}:reuse:${selectionIndex}`.slice(0, 200),
+            channelId, actorUserId, policy: reusePolicy, target, tags: options.tags, excludeInstanceIds: reusedInstanceIds });
+          if (reuseMatch) { reusedInstanceIds.add(reuseMatch.instanceId); reused.push({ selectionIndex, sourceMention: summonText(selection), ...reuseMatch }); continue; }
         }
         const listed = await this.candidatesFor({ ...target, managedWorkspace, checkoutAtRun: managedWorkspace }, repositoryCatalog);
         const automaticHarness = selection.target.kind === "auto" && !options.tags.harness;
         const nornRetry = automaticHarness ? parseNornRetrySourceMessageId(sourceMessageId) : undefined;
-        const priorFailures = nornRetry && listed.offered.length > 1
-          ? await this.nornPriorAttemptFailures({
-            requestId: `${commandId}:${selectionIndex}`,
-            channelId,
-            requestRef: nornRetry.requestRef,
-            sourceMessageId,
-          })
-          : undefined;
+        const priorFailures = nornRetry?.matched && listed.offered.length > 1
+          ? await this.nornPriorAttemptFailures({ requestId: `${commandId}:${selectionIndex}`, channelId, requestRef: nornRetry.request_ref, sourceMessageId }) : undefined;
         const candidates = priorFailures?.size
-          ? listed.offered.map(candidate => {
-            const failedAt = priorFailures.get(`${candidate.key.ownerUserId}\0${candidate.key.machineId}\0${candidate.key.harness}`);
-            return failedAt ? { ...candidate, priorAttemptFailedAt: failedAt } : candidate;
-          })
+          ? listed.offered.map((c) => { const failedAt = priorFailures.get(candidateTriple(c.key.ownerUserId, c.key.machineId, c.key.harness)); return failedAt ? { ...c, priorAttemptFailedAt: failedAt } : c; })
           : listed.offered;
         if (!candidates.length) {
-          const refusal = listed.offlineOnly ? daemonOfflineRefusal(listed.blocked)
-            : launchRefusal("registration_not_found", options.tags.machine, listed.blocked);
+          const refusal = listed.offlineOnly ? daemonOfflineRefusal(listed.blocked) : launchRefusal("registration_not_found", options.tags.machine, listed.blocked);
           throw RegistrationAccessError.refusal(refusal, refusal.code === "registration_daemon_offline" ? 409 : 404);
         }
-        if (!choose) {
-          rejected.push({ selectionIndex, code: "registration_selection_unconfigured", sourceMention: summonText(selection) });
-          continue;
-        }
+        if (!choose) { rejected.push({ selectionIndex, code: "registration_selection_unconfigured", sourceMention: summonText(selection) }); continue; }
         let selected: Awaited<ReturnType<RegistrationLaunchChooser>>;
         try {
           selected = await choose({ message: input.body, sourceSequence: source.sourceSequence, candidates, managedWorkspace,
-            ...(managedOnly ? { managedOnly } : {}), blocked: listed.blocked,
-            tags: options.tags, automaticHarness,
+            ...(managedOnly ? { managedOnly } : {}), blocked: listed.blocked, tags: options.tags, automaticHarness,
             summon: { text: summonText(selection), start: selection.start, end: options.end } });
-        }
-        catch (error) {
-          // A model or its input read failed before any launch allocation. Do not
-          // store provider text or substitute a server-selected configuration.
-          const code = error instanceof RegistrationAccessError &&
-            REGISTRATION_PREPARATION_REJECTION_CODES.includes(error.code)
-            ? error.code : "registration_selection_failed";
-          await refused(selectionIndex, selection, code, error);
-          continue;
+        } catch (error) {
+          const code = error instanceof RegistrationAccessError && REGISTRATION_PREPARATION_REJECTION_CODES.includes(error.code) ? error.code : "registration_selection_failed";
+          await refused(selectionIndex, selection, code, error); continue;
         }
         const candidate = matchCandidate(candidates, selected.key);
-        if (!candidate || (selected.workspaceReference === undefined
-            ? !managedWorkspace : !candidate.workspaceReferences.includes(selected.workspaceReference))) {
+        if (!candidate || (selected.workspaceReference === undefined ? !managedWorkspace : !candidate.workspaceReferences.includes(selected.workspaceReference))) {
           throw new RegistrationAccessError("registration_selection_invalid", 409);
         }
         const nativeModel = requireSelectedModel(candidate, selected);
         validateSelectedHarnessParameters(candidate, selected, options.tags);
         const preparedLaunch = await this.prepare({
-          ...compact({
-            commandId: `${commandId}:${selectionIndex}`, actorUserId, channelId, quotaRetry: input.quotaRetry,
-            sourceMessageId, selectionIndex, body: input.body, key: candidate.key,
-            workspaceReference: selected.workspaceReference,
-            runMetadata: { sourceMention: summonText(selection) },
-            launchConditions: Object.keys(options.tags).length ? options.tags : undefined,
-            machineName: candidate.machineName || undefined,
-          }),
+          ...compact({ commandId: `${commandId}:${selectionIndex}`, actorUserId, channelId, quotaRetry: input.quotaRetry,
+            sourceMessageId, selectionIndex, body: input.body, key: candidate.key, workspaceReference: selected.workspaceReference,
+            runMetadata: { sourceMention: summonText(selection) }, launchConditions: Object.keys(options.tags).length ? options.tags : undefined,
+            machineName: candidate.machineName || undefined }),
           ...selectedParameters(selected, candidate.key.harness),
         }, nativeModel);
         const catalog = candidate.modelCatalog ?? [];
         const writtenModel = nativeModel ? routingModelWrittenName(nativeModel, catalog) : selected.model || undefined;
-        const resolvedModel = routingLaunchBackfillModel(compact({
-          hasExplicitTag: Boolean(options.tags.model), useRuntimeDefault: selected.useRuntimeDefaultModel === true,
-          writtenModel, supportsNativeModel: candidate.supportsNativeModel === true, catalog,
-          parameterModel: candidate.parameterModel || undefined,
-        }));
-        const resolvedWorkspace = selected.workspaceReference
-          ? candidate.workspaces.find(item => item.reference === selected.workspaceReference && item.machineId === selected.key.machineId)
-          : undefined;
-        const resolvedMachine = !options.tags.machine ? (candidate.machineName || candidate.key.machineId) : undefined;
-        const resolvedEffort = !options.tags.effort ? (selected.effort || undefined) : undefined;
-        const resolvedRepo = !options.tags.repo && !options.tags.pwd ? (resolvedWorkspace?.repo || undefined) : undefined;
-        const resolvedPwd = !options.tags.repo && !options.tags.pwd && !resolvedRepo ? (resolvedWorkspace?.canonicalCwd || undefined) : undefined;
-        const hasInferred = Boolean((!options.tags.harness && candidate.key.harness) || resolvedMachine || resolvedModel || resolvedEffort || resolvedRepo || resolvedPwd);
-        prepared.push(hasInferred ? {
-          ...preparedLaunch,
-          resolvedConditions: compact({
-            selectionIndex, agent: candidate.key.harness, machine: resolvedMachine, model: resolvedModel,
-            effort: resolvedEffort, repo: resolvedRepo, pwd: resolvedPwd,
-          }),
-        } : preparedLaunch);
+        const resolvedModel = routingLaunchBackfillModel(compact({ hasExplicitTag: Boolean(options.tags.model), useRuntimeDefault: selected.useRuntimeDefaultModel === true,
+          writtenModel, supportsNativeModel: candidate.supportsNativeModel === true, catalog, parameterModel: candidate.parameterModel || undefined }));
+        const resolvedWorkspace = selected.workspaceReference ? candidate.workspaces.find((w) => w.reference === selected.workspaceReference && w.machineId === selected.key.machineId) : undefined;
+        const inferredJson = buildDispatchedInferredConditionsJson(selectionIndex, Boolean(options.tags.harness), Boolean(options.tags.machine),
+          Boolean(options.tags.effort), Boolean(options.tags.repo), Boolean(options.tags.pwd), candidate.key.harness, candidate.key.machineId,
+          candidate.machineName, resolvedModel, selected.effort, resolvedWorkspace?.repo, resolvedWorkspace?.canonicalCwd);
+        prepared.push(inferredJson ? { ...preparedLaunch, resolvedConditions: JSON.parse(inferredJson) } : preparedLaunch);
       } catch (error) {
-        // The message stays. No second Instance, and no refusal card: the tap
-        // already has the Instance started by the first of the burst.
         if (error instanceof RegistrationAccessError && error.code === "registration_launch_burst_collapsed") continue;
-        if ((error instanceof RegistrationAccessError || error instanceof MessageAuthorityError) && error.status < 500) {
-          await refused(selectionIndex, selection, error.code, error);
-          continue;
-        }
+        if ((error instanceof RegistrationAccessError || error instanceof MessageAuthorityError) && error.status < 500) { await refused(selectionIndex, selection, error.code, error); continue; }
         throw error;
       }
     }
     return { selectionCount: source.selections.length, prepared, reused, rejected };
   }
 
-  /** Finds an eligible live or resting Agent Instance in `channelId` matching `policy`, `target`, and `tags`. */
   async findReusableInstance(input: {
     commandId: string; channelId: string; actorUserId: string; policy: LaunchReusePolicy;
     target?: ReusableInstanceTarget; tags?: AutoLaunchTags; excludeInstanceIds?: ReadonlySet<string>;
@@ -1139,66 +782,43 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
     const channelId = text(input.channelId), actorUserId = text(input.actorUserId), commandId = text(input.commandId, 200);
     const rawRows = await this.readSpace(commandId, "registration.launch.reuse-candidates", {
       name: "registration_launch_reusable_instances_v3", text: REUSABLE_CHANNEL_INSTANCES_SQL,
-      values: [channelId, this.placement.spaceId, actorUserId], maxRows: 64,
-    });
-    const rows = rawRows.map(r => parseReusableInstanceRow(r as Record<string, unknown>)).filter((r): r is NonNullable<typeof r> => r !== null);
+      values: [channelId, this.placement.spaceId, actorUserId], maxRows: 64 });
+    const rows = rawRows.map((r) => parseReusableInstanceRow(r as Record<string, unknown>)).filter((r): r is NonNullable<typeof r> => r !== null);
     if (!rows.length) return undefined;
-
     let machineMatchSet: Set<string> | undefined;
     if (input.tags?.machine) {
       machineMatchSet = new Set<string>();
-      const uniqueMachines = new Map(rows.filter(r => r.machineId).map(r => [`${r.ownerUserId}\n${r.machineId}`, { ownerUserId: r.ownerUserId, machineId: r.machineId! }] as const));
-      for (const [k, entry] of uniqueMachines) {
+      for (const [k, entry] of new Map(rows.filter((r) => r.machineId).map((r) => [`${r.ownerUserId}\n${r.machineId}`, { ownerUserId: r.ownerUserId, machineId: r.machineId! }] as const))) {
         if (await this.machineKnownAs(entry.ownerUserId, entry.machineId, input.tags.machine)) machineMatchSet.add(k);
       }
     }
-
     let onlineRestingMachines: Set<string> | undefined;
-    const restingEntries = [...new Map(rows.filter(r => r.isRestingEligible && !r.isLiveEligible && r.machineId)
-      .map(r => [`${r.ownerUserId}\n${r.machineId}`, { ownerUserId: r.ownerUserId, machineId: r.machineId! }] as const)).values()];
+    const restingEntries = [...new Map(rows.filter((r) => r.isRestingEligible && !r.isLiveEligible && r.machineId)
+      .map((r) => [`${r.ownerUserId}\n${r.machineId}`, { ownerUserId: r.ownerUserId, machineId: r.machineId! }] as const)).values()];
     if (restingEntries.length) {
       const onlineRows = await this.readDir(`${commandId}:reuse-daemons`.slice(0, 200), "registration.launch.reuse-daemons", {
         name: "registration_launch_reusable_resting_daemons_v1",
         text: `SELECT DISTINCT d.owner_user_id, d.machine_id FROM data.machine_daemons d
           JOIN unnest($1::text[], $2::text[]) AS k(owner_user_id, machine_id) ON d.owner_user_id = k.owner_user_id AND d.machine_id = k.machine_id
           WHERE d.status = 'online'`,
-        values: [restingEntries.map(e => e.ownerUserId), restingEntries.map(e => e.machineId)], maxRows: restingEntries.length,
-      });
-      onlineRestingMachines = new Set(onlineRows.map(r => `${String(r.owner_user_id)}\n${String(r.machine_id)}`));
-    } else if (rows.some(r => r.isRestingEligible && !r.isLiveEligible)) {
-      onlineRestingMachines = new Set<string>();
-    }
-
+        values: [restingEntries.map((e) => e.ownerUserId), restingEntries.map((e) => e.machineId)], maxRows: restingEntries.length });
+      onlineRestingMachines = new Set(onlineRows.map((r) => `${String(r.owner_user_id)}\n${String(r.machine_id)}`));
+    } else if (rows.some((r) => r.isRestingEligible && !r.isLiveEligible)) onlineRestingMachines = new Set<string>();
     return selectReusableChannelInstance(rows, compact({
-      policy: input.policy, spaceId: this.placement.spaceId,
-      target: input.target, tags: input.tags, excludeInstanceIds: input.excludeInstanceIds,
-      machineMatches: machineMatchSet ? (owner: string, machine: string) => machineMatchSet!.has(`${owner}\n${machine}`) : undefined,
-      restingMachineOnline: onlineRestingMachines ? (owner: string, machine: string) => onlineRestingMachines!.has(`${owner}\n${machine}`) : undefined,
+      policy: input.policy, spaceId: this.placement.spaceId, target: input.target, tags: input.tags, excludeInstanceIds: input.excludeInstanceIds,
+      machineMatches: machineMatchSet ? (o: string, m: string) => machineMatchSet!.has(`${o}\n${m}`) : undefined,
+      restingMachineOnline: onlineRestingMachines ? (o: string, m: string) => onlineRestingMachines!.has(`${o}\n${m}`) : undefined,
     }));
   }
 
-  /** Any launch input: Jev chooses among every authorized registration in the
-   * Space. No message is required, and a private managed directory is offered
-   * when the input needs no repository. */
   async dispatchInput(input: {
-    /** The predecessor's stable Agent registration cannot receive its own work. */
-    excludeSourceInstanceId?: string;
-    /** Environments that cannot take this work (each just failed to start it). */
-    excludeRegistrations?: readonly SpaceAgentRegistrationKey[];
+    excludeSourceInstanceId?: string; excludeRegistrations?: readonly SpaceAgentRegistrationKey[];
     commandId: string; actorUserId: string; channelId: string; body: string; runMetadata?: Record<string, unknown>;
-    runId?: string; instanceId?: string;
-    initialMessageId?: string; presentationMessageId?: string;
-    /** Constraints the caller's own text states. */
-    tags?: AutoLaunchTags;
-    /** Capabilities the work needs; those a daemon can prove gate where it runs. */
-    requiredCapabilities?: readonly string[];
-    /** A handoff predecessor's conversation for the successor's spawn. */
-    handoffContext?: Record<string, unknown>;
-    /** Opaque P2P E2EE workspace package offer for the successor's spawn. */
-    handoffPackage?: Record<string, unknown>;
+    runId?: string; instanceId?: string; initialMessageId?: string; presentationMessageId?: string;
+    tags?: AutoLaunchTags; requiredCapabilities?: readonly string[];
+    handoffContext?: Record<string, unknown>; handoffPackage?: Record<string, unknown>;
   }, choose: RegistrationLaunchChooser) {
-    if (Object.hasOwn(input, "oneshot") || Object.keys(input.tags ?? {}).some(key =>
-        !AUTO_LAUNCH_FIELDS.includes(key as typeof AUTO_LAUNCH_FIELDS[number]))) {
+    if (Object.hasOwn(input, "oneshot") || Object.keys(input.tags ?? {}).some((k) => !AUTO_LAUNCH_FIELDS.includes(k as typeof AUTO_LAUNCH_FIELDS[number]))) {
       throw new RegistrationAccessError("invalid_registration_launch", 400);
     }
     const actorUserId = text(input.actorUserId), channelId = text(input.channelId), commandId = text(input.commandId, 200);
@@ -1208,60 +828,38 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
     if (prior) {
       if (prior.state === "aborted") throw new RegistrationAccessError("registration_launch_aborted", 409);
       const request = prior.request;
-      if (excluded && sameAgentRegistration(parseSpaceAgentRegistrationKey(request.key), excluded)) {
-        throw new RegistrationAccessError("handoff_same_agent", 409);
-      }
-      if (await digestCanonicalCloneCborV1(request.launchConditions ?? {}) !==
-          await digestCanonicalCloneCborV1(input.tags ?? {})) {
+      if (excluded && sameAgentRegistration(parseSpaceAgentRegistrationKey(request.key), excluded)) throw new RegistrationAccessError("handoff_same_agent", 409);
+      if (await digestCanonicalCloneCborV1(request.launchConditions ?? {}) !== await digestCanonicalCloneCborV1(input.tags ?? {})) {
         throw new RegistrationAccessError("idempotency_mismatch", 409);
       }
       return this.withHost(commandId, await this.prepare({ ...request, body: input.body }, "replay"));
     }
     const { candidates, listed, requiredHostCapabilities } = await this.inputCandidates(input, actorUserId, excluded);
-    // A caller may constrain the directory or repository it states.
     const tags: AutoLaunchTags = { ...input.tags };
-    const selected = await choose({ message: input.body, tags, candidates, blocked: listed.blocked, managedWorkspace: true,
-      automaticHarness: !tags.harness });
+    const selected = await choose({ message: input.body, tags, candidates, blocked: listed.blocked, managedWorkspace: true, automaticHarness: !tags.harness });
     const candidate = matchCandidate(candidates, selected.key);
-    if (!candidate || (selected.workspaceReference !== undefined &&
-        !candidate.workspaceReferences.includes(selected.workspaceReference)) ||
+    if (!candidate || (selected.workspaceReference !== undefined && !candidate.workspaceReferences.includes(selected.workspaceReference)) ||
         (input.tags?.pwd || input.tags?.repo) && selected.workspaceReference === undefined) {
       throw new RegistrationAccessError("registration_selection_invalid", 409);
     }
     const nativeModel = requireSelectedModel(candidate, selected);
     validateSelectedHarnessParameters(candidate, selected, tags);
-    const request = {
-      ...compact({
-        commandId, actorUserId, channelId, selectionIndex: 0, body: input.body, key: candidate.key,
-        launchConditions: Object.keys(tags).length ? tags : undefined,
-        workspaceReference: selected.workspaceReference,
+    return this.withHost(commandId, await this.prepare({
+      ...compact({ commandId, actorUserId, channelId, selectionIndex: 0, body: input.body, key: candidate.key,
+        launchConditions: Object.keys(tags).length ? tags : undefined, workspaceReference: selected.workspaceReference,
         requiredHostCapabilities: requiredHostCapabilities.length ? requiredHostCapabilities : undefined,
         runMetadata: input.runMetadata, runId: input.runId, instanceId: input.instanceId,
         initialMessageId: input.initialMessageId !== undefined ? text(input.initialMessageId) : undefined,
         presentationMessageId: input.presentationMessageId !== undefined ? text(input.presentationMessageId) : undefined,
-        machineName: candidate.machineName || undefined,
-        handoffContext: input.handoffContext, handoffPackage: input.handoffPackage,
-      }),
+        machineName: candidate.machineName || undefined, handoffContext: input.handoffContext, handoffPackage: input.handoffPackage }),
       ...selectedParameters(selected, candidate.key.harness),
-    };
-    return this.withHost(commandId, await this.prepare(request, nativeModel));
+    }, nativeModel));
   }
 
-  /**
-   * Whether `dispatchInput` would find a registration for this input, without
-   * allocating anything: the same candidates and every deterministic
-   * eligibility check the chooser makes before it asks Jev. A handoff asks this
-   * before it stops its source, so a successor nobody can run leaves the source
-   * running. An input whose command already prepared a launch answers with that
-   * launch's conditions, which its replay must repeat.
-   */
-  async precheckInput(input: {
-    excludeSourceInstanceId?: string;
-    excludeRegistrations?: readonly SpaceAgentRegistrationKey[];
-    commandId: string; actorUserId: string; channelId: string; body: string;
-    tags?: AutoLaunchTags; requiredCapabilities?: readonly string[];
-  }, choose: RegistrationLaunchChooser): Promise<{ preparedConditions?: AutoLaunchTags }> {
-    if (Object.keys(input.tags ?? {}).some(key => !AUTO_LAUNCH_FIELDS.includes(key as typeof AUTO_LAUNCH_FIELDS[number]))) {
+  async precheckInput(input: { excludeSourceInstanceId?: string; excludeRegistrations?: readonly SpaceAgentRegistrationKey[];
+    commandId: string; actorUserId: string; channelId: string; body: string; tags?: AutoLaunchTags; requiredCapabilities?: readonly string[] },
+    choose: RegistrationLaunchChooser): Promise<{ preparedConditions?: AutoLaunchTags }> {
+    if (Object.keys(input.tags ?? {}).some((k) => !AUTO_LAUNCH_FIELDS.includes(k as typeof AUTO_LAUNCH_FIELDS[number]))) {
       throw new RegistrationAccessError("invalid_registration_launch", 400);
     }
     const actorUserId = text(input.actorUserId), channelId = text(input.channelId), commandId = text(input.commandId, 200);
@@ -1271,248 +869,163 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
     const excluded = await this.inputExcludedSource(input, commandId, channelId, actorUserId);
     const { candidates, listed } = await this.inputCandidates(input, actorUserId, excluded);
     const tags: AutoLaunchTags = { ...input.tags };
-    await choose({ message: input.body, tags, candidates, blocked: listed.blocked, managedWorkspace: true,
-      automaticHarness: !tags.harness, eligibilityOnly: true });
+    await choose({ message: input.body, tags, candidates, blocked: listed.blocked, managedWorkspace: true, automaticHarness: !tags.harness, eligibilityOnly: true });
     return {};
   }
 
   private async inputExcludedSource(input: { excludeSourceInstanceId?: string; tags?: AutoLaunchTags },
     commandId: string, channelId: string, actorUserId: string): Promise<SpaceAgentRegistrationKey | undefined> {
     if (input.excludeSourceInstanceId === undefined) return undefined;
-    const row = (await this.readSpace(commandId, "registration.launch.exclude-source", {
+    const [row] = await this.readSpace(commandId, "registration.launch.exclude-source", {
       name: "registration_launch_excluded_source_v1", text: `SELECT b.space_id,b.owner_user_id,b.machine_id,b.harness
         FROM data.instances i JOIN data.run_agent_registrations b ON b.run_id=i.run_id
         WHERE i.instance_id=$1 AND i.channel_id=$2 AND b.space_id=$3 AND b.owner_user_id=$4`,
-      values: [text(input.excludeSourceInstanceId), channelId, this.placement.spaceId, actorUserId], maxRows: 1 }))[0];
+      values: [text(input.excludeSourceInstanceId), channelId, this.placement.spaceId, actorUserId], maxRows: 1 });
     if (!row) throw new RegistrationAccessError("instance_not_found", 404);
     const sourceKey = parseSpaceAgentRegistrationKey({ spaceId: row.space_id, ownerUserId: row.owner_user_id, machineId: row.machine_id, harness: row.harness });
     return input.tags?.model || input.tags?.effort || input.tags?.parameters ? undefined : sourceKey;
   }
 
   private async inputPrior(commandId: string, actorUserId: string) {
-    const prior = (await this.readSpace(commandId, "registration.launch.input-read", {
+    const [prior] = await this.readSpace(commandId, "registration.launch.input-read", {
       name: "registration_launch_input_existing_v1",
       text: "SELECT launch_request_json,state FROM data.registration_launch_intents WHERE actor_user_id=$1 AND command_id=$2",
-      values: [actorUserId, commandId], maxRows: 1 }))[0];
+      values: [actorUserId, commandId], maxRows: 1 });
     if (!prior) return undefined;
-    const request = prior.launch_request_json;
-    if (prior.state === "aborted") return { state: "aborted" as const, request };
-    if (!request || typeof request !== "object" || Array.isArray(request) || request.sourceMessageId !== undefined) {
+    if (prior.state === "aborted") return { state: "aborted" as const, request: prior.launch_request_json };
+    if (!prior.launch_request_json || typeof prior.launch_request_json !== "object" || Array.isArray(prior.launch_request_json) || prior.launch_request_json.sourceMessageId !== undefined) {
       throw new RegistrationAccessError("registration_launch_recovery_unavailable", 409);
     }
-    return { state: String(prior.state), request };
+    return { state: String(prior.state), request: prior.launch_request_json };
   }
 
-  private async nornPriorAttemptFailures(input: {
-    requestId: string; channelId: string; requestRef: string; sourceMessageId: string;
-  }): Promise<Map<string, string>> {
+  private async nornPriorAttemptFailures(input: { requestId: string; channelId: string; requestRef: string; sourceMessageId: string }): Promise<Map<string, string>> {
     const rows = await this.readSpace(`${input.requestId}:norn-prior`.slice(0, 200), "registration.launch.norn-prior-attempts", {
       name: "registration_launch_norn_prior_attempts_v1",
       text: `SELECT r.owner_user_id,r.machine_id,r.harness,max(launch.created_at) AS failed_at
         FROM data.agent_launches launch JOIN data.run_agent_registrations r ON r.run_id=launch.run_id
-        WHERE launch.space_id=$1 AND launch.channel_id=$2 AND starts_with(launch.trigger_id,$3)
-          AND launch.trigger_id<>$4 AND r.space_id=$1
+        WHERE launch.space_id=$1 AND launch.channel_id=$2 AND starts_with(launch.trigger_id,$3) AND launch.trigger_id<>$4 AND r.space_id=$1
         GROUP BY r.owner_user_id,r.machine_id,r.harness LIMIT 20`,
       values: [this.placement.spaceId, input.channelId, `norn:${input.requestRef}:`, input.sourceMessageId], maxRows: 20 });
-    return new Map(rows.filter(r => r.failed_at != null)
-      .map(r => [candidateTriple(r.owner_user_id, r.machine_id, r.harness), new Date(r.failed_at as string | Date).toISOString()]));
+    return new Map(rows.filter((r) => r.failed_at != null).map((r) => [candidateTriple(r.owner_user_id, r.machine_id, r.harness), new Date(r.failed_at as string | Date).toISOString()]));
   }
 
-  private async inputCandidates(input: { excludeRegistrations?: readonly SpaceAgentRegistrationKey[];
-    tags?: AutoLaunchTags; requiredCapabilities?: readonly string[] }, actorUserId: string,
-    excluded: SpaceAgentRegistrationKey | undefined) {
-    // The repository list comes from GitHub, so it is read only when the choice can offer it.
-    const repositoryCatalog = repositoryCatalogRead(() =>
-      summonRepositoryCatalog(this.repositoryReader, actorUserId, input.tags?.repo));
-    const requiredHostCapabilities = hostObservedRequirements(input.requiredCapabilities ?? []);
-    const checkoutAtRun = !input.tags?.repo && !input.tags?.pwd;
-    const listed = await this.candidatesFor({ managedWorkspace: true, checkoutAtRun, requiredHostCapabilities },
-      repositoryCatalog);
+  private async inputCandidates(input: { excludeRegistrations?: readonly SpaceAgentRegistrationKey[]; tags?: AutoLaunchTags; requiredCapabilities?: readonly string[] },
+    actorUserId: string, excluded: SpaceAgentRegistrationKey | undefined) {
+    const repositoryCatalog = repositoryCatalogRead(() => summonRepositoryCatalog(this.repositoryReader, actorUserId, input.tags?.repo));
+    const requiredHostCapabilities = hostObservedRequirements(input.requiredCapabilities ?? []), checkoutAtRun = !input.tags?.repo && !input.tags?.pwd;
+    const listed = await this.candidatesFor({ managedWorkspace: true, checkoutAtRun, requiredHostCapabilities }, repositoryCatalog);
     const candidates = listed.offered
-      .filter(candidate => !excluded || !sameAgentRegistration(candidate.key, excluded))
-      .filter(candidate => !input.excludeRegistrations?.some(failed => sameAgentRegistration(candidate.key, failed)));
+      .filter((c) => !excluded || !sameAgentRegistration(c.key, excluded))
+      .filter((c) => !input.excludeRegistrations?.some((f) => sameAgentRegistration(c.key, f)));
     if (!candidates.length) {
-      // Say which requirement left nothing, rather than that nothing exists.
       if (requiredHostCapabilities.length && (await this.candidatesFor({ managedWorkspace: true, checkoutAtRun }, repositoryCatalog)).offered.length) {
         throw new RegistrationAccessError("registration_capability_unavailable", 409);
       }
-      const refusal = listed.offlineOnly ? daemonOfflineRefusal(listed.blocked)
-        : launchRefusal("registration_not_found", input.tags?.machine, listed.blocked);
+      const refusal = listed.offlineOnly ? daemonOfflineRefusal(listed.blocked) : launchRefusal("registration_not_found", input.tags?.machine, listed.blocked);
       throw RegistrationAccessError.refusal(refusal, refusal.code === "registration_daemon_offline" ? 409 : 404);
     }
     return { candidates, listed, requiredHostCapabilities };
   }
 
-  /**
-   * Where a Run that failed to start came from, when that start may be retried
-   * once on another Agent: an `@auto` summon, or xMatrix's summon for a first
-   * message that named nobody, dispatched from its message. An Agent the author
-   * named, an any-input launch and such a retry itself (an any-input launch)
-   * have none. `readBody` reads the message as its author may.
-   */
   async startupFallbackOrigin(input: { commandId: string; channelId: string; runId: string;
     readBody: (actorUserId: string, sourceSequence: number) => Promise<string | undefined> }): Promise<{
-      actorUserId: string; sourceMessageId: string; body: string; sourceMention: string; tags: AutoLaunchTags;
-      failed: SpaceAgentRegistrationKey } | undefined> {
+      actorUserId: string; sourceMessageId: string; body: string; sourceMention: string; tags: AutoLaunchTags; failed: SpaceAgentRegistrationKey } | undefined> {
     const commandId = text(input.commandId, 200), channelId = text(input.channelId), runId = text(input.runId);
-    const row = (await this.readSpace(commandId, "registration.launch.fallback-origin", {
+    const [row] = await this.readSpace(commandId, "registration.launch.fallback-origin", {
       name: "registration_launch_fallback_origin_v1", text: `SELECT
-        intent.actor_user_id,intent.source_message_id,intent.selection_index,intent.owner_user_id,intent.machine_id,
-        intent.harness,message.timeline_sequence
+        intent.actor_user_id,intent.source_message_id,intent.selection_index,intent.owner_user_id,intent.machine_id,intent.harness,message.timeline_sequence
         FROM data.registration_launch_intents intent JOIN data.messages message ON message.space_id=intent.space_id
           AND message.channel_id=intent.channel_id AND message.message_id=intent.source_message_id
-        WHERE intent.run_id=$1 AND intent.channel_id=$2 AND intent.space_id=$3 AND intent.state='committed'
-          AND intent.command_id LIKE 'registration-launch%'`,
-      values: [runId, channelId, this.placement.spaceId], maxRows: 1 }))[0];
+        WHERE intent.run_id=$1 AND intent.channel_id=$2 AND intent.space_id=$3 AND intent.state='committed' AND intent.command_id LIKE 'registration-launch%'`,
+      values: [runId, channelId, this.placement.spaceId], maxRows: 1 });
     if (!row) return undefined;
     const actorUserId = String(row.actor_user_id), sourceMessageId = String(row.source_message_id);
     const body = await input.readBody(actorUserId, Number(row.timeline_sequence));
     if (body === undefined) return undefined;
     let source: Awaited<ReturnType<typeof readMessageInvocationSelections>>;
     try {
-      source = await this.withSpaceSingleReads(commandId, "registration.launch.fallback-source", tx =>
-        readMessageInvocationSelections(tx, { deriveFromText: true, spaceId: this.placement.spaceId,
-          channelId, messageId: sourceMessageId, actorUserId, body, lock: "none" }));
-    } catch (error) {
-      if (error instanceof MessageAuthorityError && error.status < 500) return undefined;
-      throw error;
-    }
+      source = await this.withSpaceSingleReads(commandId, "registration.launch.fallback-source", (tx) =>
+        readMessageInvocationSelections(tx, { deriveFromText: true, spaceId: this.placement.spaceId, channelId, messageId: sourceMessageId, actorUserId, body, lock: "none" }));
+    } catch (error) { if (error instanceof MessageAuthorityError && error.status < 500) return undefined; throw error; }
     const selection = source?.selections[Number(row.selection_index)];
     if (!selection || selection.target.kind !== "auto" && !sourceMessageId.startsWith(firstMessageSummonId(""))) return undefined;
     const options = selectionLaunchConditions(body, selection);
     if (options.error) return undefined;
-    // The author already asked for work; their other conditions still bind the retry.
     const { launch: _launch, ...tags } = options.tags;
     return { actorUserId, sourceMessageId, body, sourceMention: body.slice(selection.start, options.end), tags,
-      failed: parseSpaceAgentRegistrationKey({ spaceId: this.placement.spaceId, ownerUserId: row.owner_user_id,
-        machineId: row.machine_id, harness: row.harness }) };
+      failed: parseSpaceAgentRegistrationKey({ spaceId: this.placement.spaceId, ownerUserId: row.owner_user_id, machineId: row.machine_id, harness: row.harness }) };
   }
 
-  /**
-   * A handoff's successor that failed to start: the same handoff, for the
-   * next Agent. The source has already stopped, so a successor that cannot
-   * take the work must not be the end of it. Read from the failed launch
-   * itself: its prompt and the predecessor's conversation from its spawn
-   * payload, its conditions from the request it was prepared with. `failed`
-   * is every environment this handoff has tried, so a retry of a retry never
-   * returns to one; undefined after HANDOFF_FALLBACK_ATTEMPTS of them, for a
-   * handoff to a harness its author named, and for a Run no handoff started.
-   */
   async handoffFallbackOrigin(input: { commandId: string; channelId: string; runId: string }): Promise<{
     actorUserId: string; body: string; tags: AutoLaunchTags; sourceInstanceId: string; presentationMessageId?: string;
-    sourceMention?: string; handoffContext?: Record<string, unknown>; handoffPackage?: Record<string, unknown>;
-    failed: SpaceAgentRegistrationKey[] } | undefined> {
+    sourceMention?: string; handoffContext?: Record<string, unknown>; handoffPackage?: Record<string, unknown>; failed: SpaceAgentRegistrationKey[] } | undefined> {
     const commandId = text(input.commandId, 200), channelId = text(input.channelId), runId = text(input.runId);
-    const row = (await this.readSpace(commandId, "registration.launch.handoff-fallback-origin", {
+    const [row] = await this.readSpace(commandId, "registration.launch.handoff-fallback-origin", {
       name: "registration_launch_handoff_fallback_origin_v2", text: `SELECT
         intent.actor_user_id,intent.owner_user_id,intent.machine_id,intent.harness,intent.launch_request_json,
-        launch.spawn_payload_json->>'prompt' AS prompt,launch.spawn_payload_json->'handoffContext' AS handoff_context,
-        launch.spawn_payload_json->'handoffPackage' AS handoff_package
+        launch.spawn_payload_json->>'prompt' AS prompt,launch.spawn_payload_json->'handoffContext' AS handoff_context,launch.spawn_payload_json->'handoffPackage' AS handoff_package
         FROM data.registration_launch_intents intent JOIN data.agent_launches launch ON launch.run_id=intent.run_id
         WHERE intent.run_id=$1 AND intent.channel_id=$2 AND intent.space_id=$3 AND intent.state='committed'
           AND intent.launch_request_json->'runMetadata'->>'handoffSourceInstanceId' IS NOT NULL`,
-      values: [runId, channelId, this.placement.spaceId], maxRows: 1 }))[0];
+      values: [runId, channelId, this.placement.spaceId], maxRows: 1 });
     const request = row?.launch_request_json;
     if (!row || !request || typeof request !== "object" || Array.isArray(request) || typeof row.prompt !== "string") return undefined;
-    const metadata = request.runMetadata && typeof request.runMetadata === "object" ? request.runMetadata as Record<string, unknown> : {};
-    const tried = (Array.isArray(metadata.handoffFallbackFailed) ? metadata.handoffFallbackFailed : []).flatMap(key => {
-      try { return [parseSpaceAgentRegistrationKey(key)]; } catch { return []; }
-    });
-    const failed = [...tried, parseSpaceAgentRegistrationKey({ spaceId: this.placement.spaceId, ownerUserId: row.owner_user_id,
-      machineId: row.machine_id, harness: row.harness })];
+    const meta = request.runMetadata && typeof request.runMetadata === "object" ? request.runMetadata as Record<string, unknown> : {};
+    const tried = (Array.isArray(meta.handoffFallbackFailed) ? meta.handoffFallbackFailed : []).flatMap((k) => { try { return [parseSpaceAgentRegistrationKey(k)]; } catch { return []; } });
+    const failed = [...tried, parseSpaceAgentRegistrationKey({ spaceId: this.placement.spaceId, ownerUserId: row.owner_user_id, machineId: row.machine_id, harness: row.harness })];
     const { launch: _launch, ...tags } = (request.launchConditions ?? {}) as AutoLaunchTags;
     if (tags.harness || failed.length > HANDOFF_FALLBACK_ATTEMPTS) return undefined;
     const rec = (v: unknown) => v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : undefined;
-    return compact({
-      actorUserId: String(row.actor_user_id), body: row.prompt, tags, failed,
-      sourceInstanceId: String(metadata.handoffSourceInstanceId),
+    return compact({ actorUserId: String(row.actor_user_id), body: row.prompt, tags, failed, sourceInstanceId: String(meta.handoffSourceInstanceId),
       presentationMessageId: typeof request.presentationMessageId === "string" ? request.presentationMessageId : undefined,
-      sourceMention: typeof metadata.sourceMention === "string" ? metadata.sourceMention : undefined,
-      handoffContext: rec(row.handoff_context), handoffPackage: rec(row.handoff_package),
-    });
+      sourceMention: typeof meta.sourceMention === "string" ? meta.sourceMention : undefined,
+      handoffContext: rec(row.handoff_context), handoffPackage: rec(row.handoff_package) });
   }
 
-  /** A message that summons nobody: the harness Jev reads its author wants
-   * started, or Jev's `start_intent_declined`. Nothing is prepared here; the
-   * caller summons that harness with an ordinary `@<harness>` message. */
-  async readHarnessToStart(input: { actorUserId: string; body: string; onHarness?: (harness: string) => Promise<void> },
-    choose: RegistrationLaunchChooser): Promise<string> {
-    const repositoryCatalog = repositoryCatalogRead(() =>
-      summonRepositoryCatalog(this.repositoryReader, text(input.actorUserId), undefined));
+  async readHarnessToStart(input: { actorUserId: string; body: string; onHarness?: (harness: string) => Promise<void> }, choose: RegistrationLaunchChooser): Promise<string> {
+    const repositoryCatalog = repositoryCatalogRead(() => summonRepositoryCatalog(this.repositoryReader, text(input.actorUserId), undefined));
     const listed = await this.candidatesFor({ managedWorkspace: true, checkoutAtRun: true }, repositoryCatalog);
-    const candidates = listed.offered;
-    if (!candidates.length) {
-      const refusal = launchRefusal("registration_not_found", undefined, listed.blocked);
-      throw RegistrationAccessError.refusal(refusal, 404);
-    }
-    const selected = await choose({ message: input.body, tags: {}, candidates, managedWorkspace: true, askToStart: true,
-      automaticHarness: true, ...(input.onHarness ? { onHarness: input.onHarness } : {}) });
+    if (!listed.offered.length) throw RegistrationAccessError.refusal(launchRefusal("registration_not_found", undefined, listed.blocked), 404);
+    const selected = await choose({ message: input.body, tags: {}, candidates: listed.offered, managedWorkspace: true, askToStart: true, automaticHarness: true, ...(input.onHarness ? { onHarness: input.onHarness } : {}) });
     return selected.key.harness;
   }
 
-  /** Read-only launch preview for the composer: evaluates the exact same
-   * authorized candidate set and Jev chooser without allocating a Run or
-   * writing durable decision evidence. */
   async previewLaunch(input: {
     actorUserId: string; body: string; tags?: AutoLaunchTags; askToStart?: boolean; sourceSequence?: number; preferFastReply?: true;
     preferredCollaborator?: ChannelStandbyCollaboratorHint;
   }, choose: RegistrationLaunchChooser): Promise<SpaceLaunchPreviewSelection> {
     const tags = input.tags ?? {};
-    const repositoryCatalog = repositoryCatalogRead(() =>
-      summonRepositoryCatalog(this.repositoryReader, text(input.actorUserId), tags.repo));
-    const listed = await this.candidatesFor({
-      ...(tags.harness ? { harness: canonicalRegistrationHarness(tags.harness) } : {}),
-      managedWorkspace: true,
-      checkoutAtRun: !tags.repo && !tags.pwd,
-      ...(input.preferFastReply ? { preferFastReply: true } : {}),
-    }, repositoryCatalog);
+    const repositoryCatalog = repositoryCatalogRead(() => summonRepositoryCatalog(this.repositoryReader, text(input.actorUserId), tags.repo));
+    const listed = await this.candidatesFor({ ...(tags.harness ? { harness: canonicalRegistrationHarness(tags.harness) } : {}),
+      managedWorkspace: true, checkoutAtRun: !tags.repo && !tags.pwd, ...(input.preferFastReply ? { preferFastReply: true } : {}) }, repositoryCatalog);
     const candidates = listed.offered;
     if (!candidates.length) {
       if (listed.offlineOnly) throw RegistrationAccessError.refusal(daemonOfflineRefusal(listed.blocked), 409);
-      const refusal = launchRefusal(tags.harness ? "registration_harness_unavailable" : "registration_not_found",
-        tags.machine, listed.blocked);
-      throw RegistrationAccessError.refusal(refusal, 404);
+      throw RegistrationAccessError.refusal(launchRefusal(tags.harness ? "registration_harness_unavailable" : "registration_not_found", tags.machine, listed.blocked), 404);
     }
-    const selected = await choose({
-      message: input.body,
-      ...(input.sourceSequence !== undefined ? { sourceSequence: input.sourceSequence } : {}),
-      tags,
-      candidates,
-      blocked: listed.blocked,
-      managedWorkspace: true,
-      automaticHarness: !tags.harness,
-      ...(input.askToStart ? { askToStart: true as const } : {}),
-      ...(input.preferFastReply ? { preferFastReply: true } : {}),
-      ...(input.preferredCollaborator ? { preferredCollaborator: input.preferredCollaborator } : {}),
-    });
+    const selected = await choose({ message: input.body, ...(input.sourceSequence !== undefined ? { sourceSequence: input.sourceSequence } : {}),
+      tags, candidates, blocked: listed.blocked, managedWorkspace: true, automaticHarness: !tags.harness,
+      ...(input.askToStart ? { askToStart: true as const } : {}), ...(input.preferFastReply ? { preferFastReply: true } : {}),
+      ...(input.preferredCollaborator ? { preferredCollaborator: input.preferredCollaborator } : {}) });
     const matched = matchCandidate(candidates, selected.key);
     if (!matched) throw new RegistrationAccessError("registration_selection_invalid", 409);
-    const nativeModel = requireSelectedModel(matched, selected);
-    const machine = boundMachine(matched.key.machineId, matched.machineName);
+    const nativeModel = requireSelectedModel(matched, selected), machine = boundMachine(matched.key.machineId, matched.machineName);
     const catalog = matched.modelCatalog ?? [];
     const writtenModel = nativeModel ? routingModelWrittenName(nativeModel, catalog) : selected.model || undefined;
-    const defaultModel = !writtenModel ? routingLaunchBackfillModel(compact({
-      hasExplicitTag: false, useRuntimeDefault: selected.useRuntimeDefaultModel === true,
-      supportsNativeModel: true, catalog, parameterModel: matched.parameterModel || undefined,
-    })) : undefined;
-    const workspace = selected.workspaceReference
-      ? matched.workspaces.find(item => item.reference === selected.workspaceReference && item.machineId === selected.key.machineId)
-      : undefined;
-    return compact({
-      harness: selected.key.harness, machineId: machine.id, machineName: machine.name,
-      model: writtenModel, defaultModel: !writtenModel ? defaultModel : undefined,
-      useRuntimeDefaultModel: selected.useRuntimeDefaultModel ? (true as const) : undefined,
-      effort: selected.effort || undefined, repo: workspace?.repo || undefined,
-      pwd: !workspace?.repo ? (workspace?.canonicalCwd || undefined) : undefined,
-      parameters: selected.parameters,
-      source: (selected.parameterEvidence && jevDecided(selected.parameterEvidence) ? "jev" : "deterministic") as "jev" | "deterministic",
-    });
+    const defaultModel = !writtenModel ? routingLaunchBackfillModel(compact({ hasExplicitTag: false, useRuntimeDefault: selected.useRuntimeDefaultModel === true,
+      supportsNativeModel: true, catalog, parameterModel: matched.parameterModel || undefined })) : undefined;
+    const workspace = selected.workspaceReference ? matched.workspaces.find((w) => w.reference === selected.workspaceReference && w.machineId === selected.key.machineId) : undefined;
+    return compact({ harness: selected.key.harness, machineId: machine.id, machineName: machine.name, model: writtenModel,
+      defaultModel: !writtenModel ? defaultModel : undefined, useRuntimeDefaultModel: selected.useRuntimeDefaultModel ? (true as const) : undefined,
+      effort: selected.effort || undefined, repo: workspace?.repo || undefined, pwd: !workspace?.repo ? (workspace?.canonicalCwd || undefined) : undefined,
+      parameters: selected.parameters, source: (selected.parameterEvidence && jevDecided(selected.parameterEvidence) ? "jev" : "deterministic") as "jev" | "deterministic" });
   }
 
   private async withHost<T extends { launchId: string }>(commandId: string, launch: T): Promise<T & { hostId: string }> {
-    const rows = await this.readSpace(commandId, "registration.launch.host", {
+    const [row] = await this.readSpace(commandId, "registration.launch.host", {
       name: "registration_launch_host_v1", text: "SELECT hostname FROM data.agent_launches WHERE launch_id=$1", values: [launch.launchId], maxRows: 1 });
-    return { ...launch, hostId: String(rows[0]?.hostname ?? "") };
+    return { ...launch, hostId: String(row?.hostname ?? "") };
   }
 
   async textTaskCandidates(harnesses: readonly string[]): Promise<RegistrationLaunchCandidate[]> {
@@ -1527,25 +1040,21 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
     machineId?: string; managedWorkspace?: boolean; checkoutAtRun?: boolean; textTask?: boolean; preferFastReply?: true;
     onlineOnly?: true; requiredHostCapabilities?: readonly string[] }, catalog?: RepositoryCatalogRead): Promise<{
       offered: RegistrationLaunchCandidate[]; blocked: LaunchMachineBlock[]; offlineOnly: boolean }> {
-    const deferred = target.checkoutAtRun === true && target.managedWorkspace === true;
-    const eager = deferred ? undefined : catalog?.();
+    const deferred = target.checkoutAtRun === true && target.managedWorkspace === true, eager = deferred ? undefined : catalog?.();
     const rows = await this.readSpace(`registration-candidates:${target.harness ?? "auto"}`, "registration.launch.candidates", {
       name: "registration_launch_candidates_v5", text: `SELECT r.owner_user_id,r.machine_id,r.harness,r.display_name,r.configuration_json,
         a.grant_limits,a.policy_limits,p.description AS profile_description FROM data.space_agent_registrations r
         JOIN data.space_members m ON m.space_id=r.space_id AND m.user_id=r.owner_user_id
-        JOIN data.space_agent_registration_access a ON a.space_id=r.space_id AND a.owner_user_id=r.owner_user_id
-          AND a.machine_id=r.machine_id AND a.harness=r.harness
+        JOIN data.space_agent_registration_access a ON a.space_id=r.space_id AND a.owner_user_id=r.owner_user_id AND a.machine_id=r.machine_id AND a.harness=r.harness
         LEFT JOIN data.space_harness_profiles p ON p.space_id=r.space_id AND p.harness=r.harness
         WHERE r.space_id=$1 AND ($2::text IS NULL OR r.harness=$2) AND a.grant_state='active' AND a.policy_state='enabled'
           AND ($3::text IS NULL OR r.owner_user_id=$3) AND ($4::text IS NULL OR r.machine_id=$4)
-          AND ($5::text[] IS NULL OR r.harness=ANY($5::text[]))
-        ORDER BY r.owner_user_id,r.machine_id,r.harness LIMIT 101`,
-      values: [this.placement.spaceId, target.harness ?? null, target.ownerUserId ?? null, target.machineId ?? null,
-        target.harnesses ? [...target.harnesses] : null], maxRows: 101 });
+          AND ($5::text[] IS NULL OR r.harness=ANY($5::text[])) ORDER BY r.owner_user_id,r.machine_id,r.harness LIMIT 101`,
+      values: [this.placement.spaceId, target.harness ?? null, target.ownerUserId ?? null, target.machineId ?? null, target.harnesses ? [...target.harnesses] : null], maxRows: 101 });
     if (rows.length > 100) throw new RegistrationAccessError("registration_candidates_limit", 409);
     if (deferred && catalog) {
       const listed = await this.candidatesFromRows(target, rows, undefined);
-      if (!listed.routeDropped && listed.offered.every(c => c.supportsRepoCheckout === true)) return listed;
+      if (!listed.routeDropped && listed.offered.every((c) => c.supportsRepoCheckout === true)) return listed;
       return this.candidatesFromRows(target, rows, await catalog());
     }
     return this.candidatesFromRows(target, rows, await eager);
@@ -1554,84 +1063,53 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
   private async candidatesFromRows(target: { harness?: string; machineId?: string; managedWorkspace?: boolean;
     textTask?: boolean; preferFastReply?: true; onlineOnly?: true; requiredHostCapabilities?: readonly string[] }, rows: readonly QueryResultRow[],
     repositoryCatalog: RegistrationRepositoryCatalog | undefined): Promise<{
-      offered: RegistrationLaunchCandidate[]; blocked: LaunchMachineBlock[]; offlineOnly: boolean;
-      /** An environment no daemon route served: with the repository list it might have been offered. */
-      routeDropped: boolean }> {
-    const candidates = rows.flatMap(row => {
+      offered: RegistrationLaunchCandidate[]; blocked: LaunchMachineBlock[]; offlineOnly: boolean; routeDropped: boolean }> {
+    const candidates = rows.flatMap((row) => {
       const configuration = parseSpaceAgentConfiguration(row.configuration_json);
       if (configuration.routing?.enabled === false) return [];
       const grant = parseRegistrationResourceLimits(row.grant_limits), policy = parseRegistrationResourceLimits(row.policy_limits);
       const models = registrationAllowedModels(configuration, grant, policy);
       if (!models && !target.textTask) return [];
-      const directories = configuration.workspaceReferences.filter(value =>
-        (!this.repositoryReader || !value.startsWith("repo:")) && grant.workspaces.includes(value) && policy.workspaces.includes(value));
-      const workspaceReferences = [...new Set([...directories,
-        ...(repositoryCatalog?.repositories ?? []).map(repo => `repo:${repo}`)])];
+      const directories = configuration.workspaceReferences.filter((v) => (!this.repositoryReader || !v.startsWith("repo:")) && grant.workspaces.includes(v) && policy.workspaces.includes(v));
+      const workspaceReferences = [...new Set([...directories, ...(repositoryCatalog?.repositories ?? []).map((repo) => `repo:${repo}`)])];
       if (!workspaceReferences.length && !target.managedWorkspace) return [];
-      return [{ key: parseSpaceAgentRegistrationKey({ spaceId: this.placement.spaceId, ownerUserId: row.owner_user_id,
-        machineId: row.machine_id, harness: row.harness }),
+      return [{ key: parseSpaceAgentRegistrationKey({ spaceId: this.placement.spaceId, ownerUserId: row.owner_user_id, machineId: row.machine_id, harness: row.harness }),
         ...(typeof row.display_name === "string" && row.display_name.trim() ? { displayName: row.display_name.trim() } : {}),
-        // The Space's profile of the harness is the one description routing reads.
-        description: typeof row.profile_description === "string" ? row.profile_description : "",
-        models: models ?? [], workspaceReferences }];
+        description: typeof row.profile_description === "string" ? row.profile_description : "", models: models ?? [], workspaceReferences }];
     });
     if (!candidates.length) return { offered: [], blocked: [], routeDropped: false, offlineOnly: false };
-    const modelReads = singleReadStatements(this.database, { requestId: `registration-models:${target.harness ?? "auto"}`,
-      operation: "registration.launch.model-catalog", placement: this.placement });
-    const directoryReads = singleReadStatements(this.directory, {
-      requestId: `registration-workspaces:${target.harness ?? "auto"}`, operation: "registration.launch.workspace-catalog" });
-    const candidateTuples = candidates.map(candidate => ({
-      owner: candidate.key.ownerUserId, machine: candidate.key.machineId, harness: candidate.key.harness,
-    }));
-    const machineRefs = new Map<string, { owner: string; machine: string; refs: Set<string> }>();
-    for (const candidate of candidates) {
-      const id = `${candidate.key.ownerUserId}\0${candidate.key.machineId}`;
-      const existing = machineRefs.get(id) ?? { owner: candidate.key.ownerUserId, machine: candidate.key.machineId, refs: new Set<string>() };
-      for (const ref of candidate.workspaceReferences) existing.refs.add(ref);
-      machineRefs.set(id, existing);
-    }
-    const uniqueMachines = [...machineRefs.values()].map(({ owner, machine }) => ({ owner, machine }));
-    const workspaceRequests = [...machineRefs.values()]
-      .filter(entry => entry.refs.size > 0)
-      .map(({ owner, machine, refs }) => ({ owner, machine, refs: [...refs] }));
+    const modelReads = singleReadStatements(this.database, { requestId: `registration-models:${target.harness ?? "auto"}`, operation: "registration.launch.model-catalog", placement: this.placement });
+    const directoryReads = singleReadStatements(this.directory, { requestId: `registration-workspaces:${target.harness ?? "auto"}`, operation: "registration.launch.workspace-catalog" });
+    const candidateTuples = candidates.map((c) => ({ owner: c.key.ownerUserId, machine: c.key.machineId, harness: c.key.harness }));
+    const { uniqueMachines, workspaceRequests } = JSON.parse(buildMachineWorkspaceBatchJson(
+      JSON.stringify(candidates.map((c) => ({ owner: c.key.ownerUserId, machine: c.key.machineId, refs: c.workspaceReferences }))),
+    )) as { uniqueMachines: Array<{ owner: string; machine: string }>; workspaceRequests: Array<{ owner: string; machine: string; refs: string[] }> };
     const [observed, latencies, allWorkspaces, allDaemons, allFacts, replies] = await Promise.all([
       modelReads.query({
         name: "registration_launch_model_catalog_v11", text: `WITH requested AS MATERIALIZED (
-            SELECT owner,machine,harness
-            FROM jsonb_to_recordset($1::jsonb) AS requested(owner text,machine text,harness text)
-          ),
-          ${recentModelCatalogCtes("$2", "recent_instances", "observed_at")},
+            SELECT owner,machine,harness FROM jsonb_to_recordset($1::jsonb) AS requested(owner text,machine text,harness text)
+          ), ${recentModelCatalogCtes("$2", "recent_instances", "observed_at")},
           startup_failures AS (
-            SELECT binding.owner_user_id,binding.machine_id,binding.harness,
-              max(run.finished_at) AS startup_failed_at
-            FROM data.runs run
-            JOIN data.run_agent_registrations binding ON binding.run_id=run.run_id
-            WHERE binding.space_id=$2
-              AND run.status IN ('failed','exited') AND run.finished_at IS NOT NULL
+            SELECT binding.owner_user_id,binding.machine_id,binding.harness,max(run.finished_at) AS startup_failed_at
+            FROM data.runs run JOIN data.run_agent_registrations binding ON binding.run_id=run.run_id
+            WHERE binding.space_id=$2 AND run.status IN ('failed','exited') AND run.finished_at IS NOT NULL
               AND run.finished_at>=statement_timestamp()-interval '${STARTUP_FAILURE_WINDOW_MINUTES} minutes'
               AND run.metadata_json->'stopRequest' IS NULL AND run.metadata_json->'executionCancellation' IS NULL
-              AND (run.metadata_json->'spawnResult'->>'ok'='false'
-                OR run.metadata_json->'invocationProgress'->>'phase'=ANY($3::text[]))
+              AND (run.metadata_json->'spawnResult'->>'ok'='false' OR run.metadata_json->'invocationProgress'->>'phase'=ANY($3::text[]))
             GROUP BY binding.owner_user_id,binding.machine_id,binding.harness
           ),
           signed_out_signals AS (
             SELECT binding.owner_user_id,binding.machine_id,binding.harness,
-              max(COALESCE(
-                CASE WHEN pg_input_is_valid(run.metadata_json->>'turnSignedOutAt','timestamp with time zone')
-                  THEN (run.metadata_json->>'turnSignedOutAt')::timestamptz END,
-                run.finished_at)) AS signed_out_at
-            FROM data.runs run
-            JOIN data.run_agent_registrations binding ON binding.run_id=run.run_id
-            WHERE binding.space_id=$2
-              AND run.metadata_json->'stopRequest' IS NULL AND run.metadata_json->'executionCancellation' IS NULL
-              AND (run.metadata_json->'invocationProgress'->'operationFailure'->>'code'='harness_signed_out'
-                OR run.metadata_json ? 'turnSignedOutAt')
+              max(COALESCE(CASE WHEN pg_input_is_valid(run.metadata_json->>'turnSignedOutAt','timestamp with time zone')
+                THEN (run.metadata_json->>'turnSignedOutAt')::timestamptz END, run.finished_at)) AS signed_out_at
+            FROM data.runs run JOIN data.run_agent_registrations binding ON binding.run_id=run.run_id
+            WHERE binding.space_id=$2 AND run.metadata_json->'stopRequest' IS NULL AND run.metadata_json->'executionCancellation' IS NULL
+              AND (run.metadata_json->'invocationProgress'->'operationFailure'->>'code'='harness_signed_out' OR run.metadata_json ? 'turnSignedOutAt')
             GROUP BY binding.owner_user_id,binding.machine_id,binding.harness
           )
           SELECT requested.owner,requested.machine,requested.harness,silent.unanswered_at,
-            mi.presentation_json->'models' AS models,lm.observed_at,
-            pi.presentation_json->'parameters' AS parameters,lp.parameter_model,lp.parameters_observed_at,
-            startup.startup_failed_at,signed_out.signed_out_at,replied.replied_at
+            mi.presentation_json->'models' AS models,lm.observed_at,pi.presentation_json->'parameters' AS parameters,
+            lp.parameter_model,lp.parameters_observed_at,startup.startup_failed_at,signed_out.signed_out_at,replied.replied_at
           FROM requested
           LEFT JOIN latest_models lm ON lm.owner_user_id=requested.owner AND lm.machine_id=requested.machine AND lm.harness=requested.harness
           LEFT JOIN data.instances mi ON mi.instance_id=lm.instance_id
@@ -1639,389 +1117,246 @@ export class PostgresRegistrationLaunchRepository extends RegistrationPreparatio
           LEFT JOIN data.instances pi ON pi.instance_id=lp.instance_id
           LEFT JOIN startup_failures startup ON startup.owner_user_id=requested.owner AND startup.machine_id=requested.machine AND startup.harness=requested.harness
           LEFT JOIN signed_out_signals signed_out ON signed_out.owner_user_id=requested.owner AND signed_out.machine_id=requested.machine AND signed_out.harness=requested.harness
-          LEFT JOIN LATERAL (SELECT launch.first_reply_at AS replied_at
-            FROM data.agent_launches launch
+          LEFT JOIN LATERAL (SELECT launch.first_reply_at AS replied_at FROM data.agent_launches launch
             JOIN data.run_agent_registrations r ON r.run_id=launch.run_id
             WHERE launch.space_id=$2 AND launch.owner_user_id=requested.owner AND launch.machine_id=requested.machine
               AND launch.spawn_payload_json->'registration'->'key'->>'harness'=requested.harness
               AND launch.state='connected' AND launch.first_reply_at IS NOT NULL
               AND r.space_id=$2 AND r.owner_user_id=requested.owner AND r.machine_id=requested.machine AND r.harness=requested.harness
             ORDER BY launch.first_reply_at DESC LIMIT 1) replied ON TRUE
-          -- Its latest summons whose first turn has ended, newest first. Silent: the turn completed and the Run
-          -- never replied, in the conversation or to a program's request, however long it took.
           LEFT JOIN LATERAL (SELECT CASE WHEN count(*)=${SILENT_SUMMONS} AND bool_and(recent.silent)
               AND max(recent.connected_at)>=statement_timestamp()-interval '${SILENT_SUMMON_WINDOW_HOURS} hours' THEN max(recent.connected_at) END AS unanswered_at
-            FROM (SELECT launch.connected_at,launch.first_reply_at IS NULL AS silent
-              FROM data.agent_launches launch
+            FROM (SELECT launch.connected_at,launch.first_reply_at IS NULL AS silent FROM data.agent_launches launch
               JOIN data.run_agent_registrations r ON r.run_id=launch.run_id
-              JOIN LATERAL (SELECT 1 AS ended
-                FROM data.agent_message_executions execution
+              JOIN LATERAL (SELECT 1 AS ended FROM data.agent_message_executions execution
                 WHERE execution.run_id=launch.run_id AND execution.source_message_id=launch.trigger_id
                   AND execution.state='completed' AND execution.finished_at_millis IS NOT NULL
                 ORDER BY execution.started_at_millis LIMIT 1) turn ON TRUE
               WHERE launch.space_id=$2 AND launch.owner_user_id=requested.owner AND launch.machine_id=requested.machine
                 AND launch.spawn_payload_json->'registration'->'key'->>'harness'=requested.harness
-                AND launch.connected_at IS NOT NULL
-                AND launch.connected_at>=statement_timestamp()-interval '${SILENT_SUMMON_HISTORY_DAYS} days'
+                AND launch.connected_at IS NOT NULL AND launch.connected_at>=statement_timestamp()-interval '${SILENT_SUMMON_HISTORY_DAYS} days'
                 AND r.space_id=$2 AND r.owner_user_id=requested.owner AND r.machine_id=requested.machine AND r.harness=requested.harness
               ORDER BY launch.connected_at DESC LIMIT ${SILENT_SUMMONS}) recent) silent ON TRUE`,
         values: [JSON.stringify(candidateTuples), this.placement.spaceId, [...RUN_PHASES_BEFORE_READY]], maxRows: 100 }),
-      // How long a machine takes to start a harness is that machine's own, in
-      // whichever Space it ran: the clock starts once the command is durable,
-      // so it reads the daemon, the spawn and the connection, not Jev.
       modelReads.query({ name: "registration_launch_startup_latency_v1", text: `SELECT req.owner,req.machine,req.harness,startup.p50_ms
           FROM jsonb_to_recordset($1::jsonb) AS req(owner text,machine text,harness text)
           JOIN LATERAL (SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY recent.ms) AS p50_ms,count(*) AS samples
             FROM (SELECT extract(epoch FROM launch.connected_at-COALESCE(launch.command_durable_at,launch.prepared_at,launch.created_at))*1000 AS ms
-              FROM data.agent_launches launch
-              WHERE launch.owner_user_id=req.owner AND launch.machine_id=req.machine
-                AND launch.spawn_payload_json->'registration'->'key'->>'harness'=req.harness
-                AND launch.connected_at IS NOT NULL
+              FROM data.agent_launches launch WHERE launch.owner_user_id=req.owner AND launch.machine_id=req.machine
+                AND launch.spawn_payload_json->'registration'->'key'->>'harness'=req.harness AND launch.connected_at IS NOT NULL
                 AND launch.created_at>=statement_timestamp()-interval '${STARTUP_LATENCY_WINDOW_DAYS} days'
-              ORDER BY launch.created_at DESC LIMIT ${STARTUP_LATENCY_SAMPLES}) recent
-            WHERE recent.ms>=0) startup ON startup.samples>=${STARTUP_LATENCY_MIN_SAMPLES}`,
-          values: [JSON.stringify(candidateTuples)], maxRows: Math.max(1, candidateTuples.length) }),
-      workspaceRequests.length ? directoryReads.query({
-        name: "registration_launch_workspace_catalog_batch_v1",
+              ORDER BY launch.created_at DESC LIMIT ${STARTUP_LATENCY_SAMPLES}) recent WHERE recent.ms>=0) startup ON startup.samples>=${STARTUP_LATENCY_MIN_SAMPLES}`,
+        values: [JSON.stringify(candidateTuples)], maxRows: Math.max(1, candidateTuples.length) }),
+      workspaceRequests.length ? directoryReads.query({ name: "registration_launch_workspace_catalog_batch_v1",
         text: `SELECT req.owner,req.machine,w.workspace_id,w.canonical_cwd,w.metadata_json
           FROM jsonb_to_recordset($1::jsonb) AS req(owner text,machine text,refs text[])
           JOIN LATERAL (SELECT workspace_id,canonical_cwd,metadata_json FROM data.workspaces
-            WHERE owner_user_id=req.owner AND machine_id=req.machine AND workspace_id=ANY(req.refs)
-            ORDER BY workspace_id LIMIT 101) w ON TRUE`,
+            WHERE owner_user_id=req.owner AND machine_id=req.machine AND workspace_id=ANY(req.refs) ORDER BY workspace_id LIMIT 101) w ON TRUE`,
         values: [JSON.stringify(workspaceRequests)], maxRows: Math.max(101, workspaceRequests.length * 101) }) : Promise.resolve([]),
       directoryReads.query({
         name: target.textTask ? "registration_text_task_daemon_facts_batch_v1" : "registration_launch_daemon_facts_batch_v1",
-        text: `SELECT req.owner,req.machine,${target.textTask ? "d.daemon_id,d.owner_email," : ""}d.hostname,d.capabilities_json,d.metadata_json,
-          d.connection_epoch,d.status,
+        text: `SELECT req.owner,req.machine,${target.textTask ? "d.daemon_id,d.owner_email," : ""}d.hostname,d.capabilities_json,d.metadata_json,d.connection_epoch,d.status,
           d.status='offline' AND d.updated_at>=statement_timestamp()-interval '${MACHINE_RECONNECT_GRACE_SECONDS} seconds' AS reconnecting,
-          ${machineUnansweredAtSql("req.owner", "req.machine")} AS machine_unanswered_at,
-          m.name AS machine_name,m.auto_assign
+          ${machineUnansweredAtSql("req.owner", "req.machine")} AS machine_unanswered_at, m.name AS machine_name,m.auto_assign
           FROM jsonb_to_recordset($1::jsonb) AS req(owner text,machine text)
           LEFT JOIN data.machines m ON m.owner_user_id=req.owner AND m.machine_id=req.machine
           JOIN LATERAL (SELECT ${target.textTask ? "daemon_id,owner_email," : ""}hostname,capabilities_json,metadata_json,connection_epoch,status,updated_at
-            FROM data.machine_daemons WHERE owner_user_id=req.owner AND machine_id=req.machine
-            ORDER BY (status='online') DESC, hostname LIMIT 8) d ON TRUE`,
+            FROM data.machine_daemons WHERE owner_user_id=req.owner AND machine_id=req.machine ORDER BY (status='online') DESC, hostname LIMIT 8) d ON TRUE`,
         values: [JSON.stringify(uniqueMachines)], maxRows: Math.max(8, uniqueMachines.length * 8) }),
       directoryReads.query({
         name: target.textTask ? "registration_text_task_observations_batch_v1" : "registration_launch_observations_batch_v1",
         text: `SELECT req.owner,req.machine,req.harness,e.declaration_json,statement_timestamp() AS evaluated_at,
-          (SELECT count(*)::int FROM control.registration_execution_allocations a
-            WHERE a.owner_user_id=req.owner AND a.machine_id=req.machine AND a.state<>'released') AS machine_allocations,
-          (SELECT count(*)::int FROM control.registration_execution_allocations a
-            WHERE a.owner_user_id=req.owner AND a.machine_id=req.machine AND a.harness=req.harness AND a.state<>'released') AS registration_allocations,
-          ${target.textTask ? `${textTaskFailedAtSql("req.owner", "req.machine", "req.harness")} AS text_task_failed_at,` : ""}
-          ${registrationQuotaColumns("q")}
+          (SELECT count(*)::int FROM control.registration_execution_allocations a WHERE a.owner_user_id=req.owner AND a.machine_id=req.machine AND a.state<>'released') AS machine_allocations,
+          (SELECT count(*)::int FROM control.registration_execution_allocations a WHERE a.owner_user_id=req.owner AND a.machine_id=req.machine AND a.harness=req.harness AND a.state<>'released') AS registration_allocations,
+          ${target.textTask ? `${textTaskFailedAtSql("req.owner", "req.machine", "req.harness")} AS text_task_failed_at,` : ""} ${registrationQuotaColumns("q")}
           FROM jsonb_to_recordset($1::jsonb) AS req(owner text,machine text,harness text)
-          JOIN control.agent_registration_environments e
-            ON e.owner_user_id=req.owner AND e.machine_id=req.machine AND e.harness=req.harness
+          JOIN control.agent_registration_environments e ON e.owner_user_id=req.owner AND e.machine_id=req.machine AND e.harness=req.harness
           ${currentRegistrationQuotaJoin("q")}`,
         values: [JSON.stringify(candidateTuples)], maxRows: Math.max(1, candidateTuples.length) }),
-      // Bound the indexed lookup before filtering by Space, so sparse or
-      // silent histories cannot cause an unbounded scan on the first ask.
       target.preferFastReply ? modelReads.query({
         name: "registration_launch_first_reply_latency_v1",
         text: `SELECT req.owner,req.machine,req.harness,r.model,r.effort,r.p50_ms
           FROM jsonb_to_recordset($1::jsonb) AS req(owner text,machine text,harness text)
-          JOIN LATERAL (SELECT recent.model,recent.effort,
-              percentile_disc(0.5) WITHIN GROUP (ORDER BY recent.ms) AS p50_ms
-            FROM (SELECT launch.space_id,launch.launch_kind,
-                COALESCE(launch.spawn_payload_json->'context'->>'preferredModel',
-                  launch.spawn_payload_json->'context'->>'requestedModel','') AS model,
-                COALESCE(launch.spawn_payload_json->'context'->>'requestedEffort','') AS effort,
-                extract(epoch FROM launch.first_reply_at-launch.command_durable_at)*1000 AS ms
-              FROM data.agent_launches launch
-              WHERE launch.owner_user_id=req.owner AND launch.machine_id=req.machine
-                AND launch.spawn_payload_json->'registration'->'key'->>'harness'=req.harness
-                AND launch.connected_at IS NOT NULL
-                AND launch.created_at>=statement_timestamp()-interval '${STARTUP_LATENCY_WINDOW_DAYS} days'
-              ORDER BY launch.created_at DESC LIMIT ${FIRST_REPLY_WINDOW}) recent
+          JOIN LATERAL (SELECT recent.model,recent.effort,percentile_disc(0.5) WITHIN GROUP (ORDER BY recent.ms) AS p50_ms
+            FROM (SELECT launch.space_id,launch.launch_kind,COALESCE(launch.spawn_payload_json->'context'->>'preferredModel',launch.spawn_payload_json->'context'->>'requestedModel','') AS model,
+                COALESCE(launch.spawn_payload_json->'context'->>'requestedEffort','') AS effort, extract(epoch FROM launch.first_reply_at-launch.command_durable_at)*1000 AS ms
+              FROM data.agent_launches launch WHERE launch.owner_user_id=req.owner AND launch.machine_id=req.machine
+                AND launch.spawn_payload_json->'registration'->'key'->>'harness'=req.harness AND launch.connected_at IS NOT NULL
+                AND launch.created_at>=statement_timestamp()-interval '${STARTUP_LATENCY_WINDOW_DAYS} days' ORDER BY launch.created_at DESC LIMIT ${FIRST_REPLY_WINDOW}) recent
             WHERE recent.space_id=$2 AND recent.launch_kind='registration' AND recent.ms>0
             GROUP BY recent.model,recent.effort HAVING count(*)>=${FIRST_REPLY_MIN_SAMPLES}) r ON TRUE`,
         values: [JSON.stringify(candidateTuples), this.placement.spaceId],
         maxRows: Math.max(1, candidateTuples.length * Math.floor(FIRST_REPLY_WINDOW / FIRST_REPLY_MIN_SAMPLES)) }) : [],
     ]);
     const replyLatencies = new Map<string, NonNullable<RegistrationLaunchCandidate["firstReplyLatencies"]>>();
-    for (const [k, list] of groupRows(replies, row => candidateTriple(row.owner, row.machine, row.harness))) {
-      replyLatencies.set(k, list.map(row => ({ model: String(row.model), effort: String(row.effort), ms: Number(row.p50_ms) })));
+    for (const [k, list] of groupRows(replies, (r) => candidateTriple(r.owner, r.machine, r.harness))) {
+      replyLatencies.set(k, list.map((r) => ({ model: String(r.model), effort: String(r.effort), ms: Number(r.p50_ms) })));
     }
-    const startupLatency = new Map(latencies.map(row => [candidateTriple(row.owner, row.machine, row.harness), Math.round(Number(row.p50_ms))]));
-    const workspacesByMachine = groupRows(allWorkspaces, row => machinePair(row.owner, row.machine));
-    const daemonsByMachine = groupRows(allDaemons, row => machinePair(row.owner, row.machine));
-    const factsByCandidate = new Map(allFacts.map(row => [candidateTriple(row.owner, row.machine, row.harness), row]));
-    const observedByCandidate = new Map(observed.map(row => [candidateTriple(row.owner, row.machine, row.harness), row]));
-    // Resolve only references explicitly granted to this registration. Directory
-    // metadata is factual context, never a source of new launch permissions.
-    const offered: RegistrationLaunchCandidate[] = [];
-    const blocked: LaunchMachineBlock[] = [];
-    /** Offered through a daemon in the reconnect grace. */
-    const waiting = new Set<RegistrationLaunchCandidate>();
+    const startupLatency = new Map(latencies.map((r) => [candidateTriple(r.owner, r.machine, r.harness), Math.round(Number(r.p50_ms))]));
+    const workspacesByMachine = groupRows(allWorkspaces, (r) => machinePair(r.owner, r.machine));
+    const daemonsByMachine = groupRows(allDaemons, (r) => machinePair(r.owner, r.machine));
+    const factsByCandidate = new Map(allFacts.map((r) => [candidateTriple(r.owner, r.machine, r.harness), r]));
+    const observedByCandidate = new Map(observed.map((r) => [candidateTriple(r.owner, r.machine, r.harness), r]));
+    const offered: RegistrationLaunchCandidate[] = [], blocked: LaunchMachineBlock[] = [], waiting = new Set<RegistrationLaunchCandidate>();
     let droppedOther = false, routeDropped = false;
     for (const candidate of candidates) {
-      const machineKey = `${candidate.key.ownerUserId}\0${candidate.key.machineId}`;
-      const refSet = new Set(candidate.workspaceReferences);
-      const workspaces = (workspacesByMachine.get(machineKey) ?? []).filter(row => refSet.has(String(row.workspace_id)));
+      const machineKey = `${candidate.key.ownerUserId}\0${candidate.key.machineId}`, refSet = new Set(candidate.workspaceReferences);
+      const workspaces = (workspacesByMachine.get(machineKey) ?? []).filter((r) => refSet.has(String(r.workspace_id)));
       if (workspaces.length > 100) throw new RegistrationAccessError("registration_workspaces_limit", 409);
-      const daemons = daemonsByMachine.get(machineKey) ?? [];
-      const online = daemons.filter(row => row.status === "online");
-      const reconnecting = online.length || target.textTask || target.onlineOnly
-        ? []
-        : daemons.filter(row => row.reconnecting === true);
-      const offline = () => {
-        const machineName = typeof daemons[0]?.machine_name === "string" ? daemons[0].machine_name : "";
-        blocked.push({ machineId: candidate.key.machineId, ...(machineName ? { machineName } : {}), reason: "daemon_offline" });
-      };
+      const daemons = daemonsByMachine.get(machineKey) ?? [], online = daemons.filter((r) => r.status === "online");
+      const reconnecting = online.length || target.textTask || target.onlineOnly ? [] : daemons.filter((r) => r.reconnecting === true);
+      const offline = () => { const mn = typeof daemons[0]?.machine_name === "string" ? daemons[0].machine_name : ""; blocked.push({ machineId: candidate.key.machineId, ...(mn ? { machineName: mn } : {}), reason: "daemon_offline" }); };
       if (daemons.length > 0 && !online.length && !reconnecting.length) { offline(); continue; }
       const drop = () => { if (reconnecting.length) offline(); else droppedOther = true; };
-      const candidateKey = `${machineKey}\0${candidate.key.harness}`;
-      const fact = factsByCandidate.get(candidateKey);
+      const candidateKey = `${machineKey}\0${candidate.key.harness}`, fact = factsByCandidate.get(candidateKey);
       const evaluatedAt = new Date(fact?.evaluated_at ?? Date.now()).toISOString();
       const environment = fact ? parseStoredAgentRegistrationEnvironment(fact.declaration_json) : undefined;
       if (!environment?.enabled || environment.availableUntil && Date.parse(environment.availableUntil) <= Date.parse(evaluatedAt) ||
-          (!refusedAgentHarness(candidate.key.harness) && (refusedAgentHarness(environment.launch?.runtime) || refusedAgentHarness(environment.launch?.backend)))) {
-        drop(); continue;
-      }
+          (!refusedAgentHarness(candidate.key.harness) && (refusedAgentHarness(environment.launch?.runtime) || refusedAgentHarness(environment.launch?.backend)))) { drop(); continue; }
       const catalogModels = !environment.models.length && candidate.models.length ? candidate.models : undefined;
-      const models = candidate.models.filter(model => environment.models.includes(model));
+      const models = candidate.models.filter((m) => environment.models.includes(m));
       if (!target.textTask && candidate.models.length && !models.length && !catalogModels) { drop(); continue; }
       const route = target.textTask
-        ? (online.length === 1 && daemonCapable(online[0]!, MACHINE_TEXT_TASK_CAPABILITY)
-          ? { daemon: online[0]!, workspaceReferences: [] as string[] } : undefined)
-        : routableRegistrationLaunch((online.length ? online : reconnecting)
-          .filter(row => daemonCapable(row, "registration_launch_v3")), { runtimeDefaultOnly: !models.length,
-          workspaceReferences: candidate.workspaceReferences, managedWorkspace: target.managedWorkspace === true,
-          registeredWorkspaceIds: new Set(workspaces.map(row => String(row.workspace_id))) });
+        ? (online.length === 1 && daemonCapable(online[0]!, MACHINE_TEXT_TASK_CAPABILITY) ? { daemon: online[0]!, workspaceReferences: [] as string[] } : undefined)
+        : routableRegistrationLaunch((online.length ? online : reconnecting).filter((r) => daemonCapable(r, "registration_launch_v3")),
+          { runtimeDefaultOnly: !models.length, workspaceReferences: candidate.workspaceReferences, managedWorkspace: target.managedWorkspace === true, registeredWorkspaceIds: new Set(workspaces.map((r) => String(r.workspace_id))) });
       if (!route) { routeDropped = true; drop(); continue; }
       const { daemon, workspaceReferences } = route;
       if (!target.textTask && catalogModels && !daemonCapable(daemon, "registration_native_model_v1")) { drop(); continue; }
       if (!target.textTask && environment.launch?.access === "ask") {
         const askPreset = agentPresetById(candidate.key.harness) ?? agentPresetForLauncher(environment.launch.runtime);
-        const askCapability = registrationAccessAskCapability(environment.launch.backend ?? askPreset?.backend);
-        if (!daemonCapable(daemon, askCapability)) { drop(); continue; }
+        if (!daemonCapable(daemon, registrationAccessAskCapability(environment.launch.backend ?? askPreset?.backend))) { drop(); continue; }
       }
       const tooOld = harnessTooOldOn(daemon, candidate.key.harness);
-      if (tooOld) {
-        blocked.push({ machineId: candidate.key.machineId, ...(tooOld.machineName ? { machineName: tooOld.machineName } : {}),
-          reason: "harness_outdated", tooOld });
-        continue;
-      }
+      if (tooOld) { blocked.push({ machineId: candidate.key.machineId, ...(tooOld.machineName ? { machineName: tooOld.machineName } : {}), reason: "harness_outdated", tooOld }); continue; }
       const machineResources = currentMachineResources(daemon, Date.parse(evaluatedAt));
-      if (target.requiredHostCapabilities?.some(capability =>
-          !machineResources?.hostCapabilities?.includes(capability))) { drop(); continue; }
-      const directories = workspaces.filter(row => workspaceReferences.includes(String(row.workspace_id)));
-
-      const observation = observedByCandidate.get(candidateKey);
-      const harnessInventory = daemonHarnessInventory(daemon);
+      if (target.requiredHostCapabilities?.some((cap) => !machineResources?.hostCapabilities?.includes(cap))) { drop(); continue; }
+      const directories = workspaces.filter((r) => workspaceReferences.includes(String(r.workspace_id)));
+      const observation = observedByCandidate.get(candidateKey), harnessInventory = daemonHarnessInventory(daemon);
       const signedInAt = (daemon.metadata_json as Record<string, unknown> | undefined)?.opencodeSignedInAt;
-      const currentSession = observation?.models != null &&
-        !beforeOpenCodeSignIn(candidate.key.harness, observation.observed_at, signedInAt);
-      const modelCatalog = currentSession
-        ? routingModelCatalogObservation(observation.models, observation.observed_at, Date.now())?.value
-        : daemonCapable(daemon, "registration_native_model_v1")
-          ? inventoryModelCatalog(candidate.key.harness, environment, harnessInventory, signedInAt) : undefined;
+      const currentSession = observation?.models != null && !beforeOpenCodeSignIn(candidate.key.harness, observation.observed_at, signedInAt);
+      const modelCatalog = currentSession ? routingModelCatalogObservation(observation.models, observation.observed_at, Date.now())?.value
+        : daemonCapable(daemon, "registration_native_model_v1") ? inventoryModelCatalog(candidate.key.harness, environment, harnessInventory, signedInAt) : undefined;
       const parameterObservation = daemonCapable(daemon, "machine_routing_parameters_v1")
-        ? harnessParameterObservation(observation?.parameters, observation?.parameters_observed_at,
-            observation?.parameter_model, models.map(model => environment.modelAliases?.[model] ?? model), Date.now()) : undefined;
-      const observedDefaultModel = parameterObservation?.parameterModel
-        ?? (typeof observation?.parameter_model === "string" && observation.parameter_model.trim()
-          ? observation.parameter_model.trim() : undefined);
+        ? harnessParameterObservation(observation?.parameters, observation?.parameters_observed_at, observation?.parameter_model, models.map((m) => environment.modelAliases?.[m] ?? m), Date.now()) : undefined;
+      const observedDefaultModel = parameterObservation?.parameterModel ?? (typeof observation?.parameter_model === "string" && observation.parameter_model.trim() ? observation.parameter_model.trim() : undefined);
       const defaultRow = routingDefaultCatalogRow(modelCatalog, observedDefaultModel);
-      const accountQuota = registrationQuotaReading(fact);
-      const quota = accountQuota ?? (defaultRow ? registrationQuotaReading(fact, defaultRow) : undefined);
+      const accountQuota = registrationQuotaReading(fact), quota = accountQuota ?? (defaultRow ? registrationQuotaReading(fact, defaultRow) : undefined);
       const quotaUsage = registrationQuotaUsage(fact);
-      const quotaWindows = accountQuota
-        ? currentRoutingQuotaWindows(fact?.windows_json, Date.now())
-        : quota && defaultRow
-          ? registrationQuotaWindows(fact, Date.now()).filter(window => routingQuotaScopeConstrains(window.scope, defaultRow))
-          : [];
-      const harnessEntry = harnessInventory?.items.find(item => item.id === candidate.key.harness);
-      const uninstalled = harnessEntry?.installed === false;
+      const quotaWindows = accountQuota ? currentRoutingQuotaWindows(fact?.windows_json, Date.now())
+        : quota && defaultRow ? registrationQuotaWindows(fact, Date.now()).filter((w) => routingQuotaScopeConstrains(w.scope, defaultRow)) : [];
+      const harnessEntry = harnessInventory?.items.find((item) => item.id === candidate.key.harness);
       const inventoryObservedMs = harnessInventory && harnessEntry ? harnessItemObservedAt(harnessInventory, harnessEntry) : Number.NaN;
       const signedOutAtMs = observation?.signed_out_at ? Date.parse(String(observation.signed_out_at)) : Number.NaN;
       const repliedAtMs = observation?.replied_at ? Date.parse(String(observation.replied_at)) : Number.NaN;
-      const signedOut = harnessEntry?.login === "signed_out"
-        ? !(Number.isFinite(repliedAtMs) && Number.isFinite(inventoryObservedMs) && repliedAtMs > inventoryObservedMs)
-        : harnessEntry?.login === "signed_in" && Number.isFinite(inventoryObservedMs)
-          && (!Number.isFinite(signedOutAtMs) || inventoryObservedMs >= signedOutAtMs)
-          ? false
-          : Number.isFinite(signedOutAtMs) && !(Number.isFinite(repliedAtMs) && repliedAtMs > signedOutAtMs);
+      const signedOut = evaluateCandidateSignedOut(harnessEntry?.login ?? "", Number.isFinite(inventoryObservedMs), inventoryObservedMs || 0,
+        Number.isFinite(signedOutAtMs), signedOutAtMs || 0, Number.isFinite(repliedAtMs), repliedAtMs || 0);
       const factObservedMs = fact?.observed_at ? Date.parse(String(fact.observed_at)) : Number.NaN;
-      const accountBillingRefusal = isRegistrationBillingRefusalRow(fact, Date.now()) &&
-        !(Number.isFinite(repliedAtMs) && Number.isFinite(factObservedMs) && repliedAtMs > factObservedMs);
-      const textTaskFailedAt = optIso(fact?.text_task_failed_at);
+      const accountBillingRefusal = evaluateAccountBillingRefusal(isRegistrationBillingRefusalRow(fact, Date.now()),
+        Number.isFinite(repliedAtMs), repliedAtMs || 0, Number.isFinite(factObservedMs), factObservedMs || 0);
+      const validRepoRefs = workspaceReferences.filter((r) => r.startsWith("repo:") && repoSummonReference(r.slice(5)) === r.slice(5)).map((r) => r.slice(5));
       offered.push(compact({
         ...candidate, workspaceReferences, models, modelCatalog, ...parameterObservation,
-        parameterModel: parameterObservation?.parameterModel ?? observedDefaultModel,
-        catalogModels, startupFailedAt: optIso(observation?.startup_failed_at),
-        unansweredAt: optIso(observation?.unanswered_at), machineUnansweredAt: optIso(daemon.machine_unanswered_at),
-        textTaskFailedAt,
+        parameterModel: parameterObservation?.parameterModel ?? observedDefaultModel, catalogModels,
+        startupFailedAt: optIso(observation?.startup_failed_at), unansweredAt: optIso(observation?.unanswered_at),
+        machineUnansweredAt: optIso(daemon.machine_unanswered_at), textTaskFailedAt: optIso(fact?.text_task_failed_at),
         daemon: target.textTask ? { id: String(daemon.daemon_id), email: String(daemon.owner_email), hostId: String(daemon.hostname ?? "") } : undefined,
-        uninstalled: uninstalled || undefined, signedOut: signedOut || undefined,
-        accountBillingRefusal: accountBillingRefusal || undefined,
-        firstReplyLatencies: replyLatencies.get(candidateKey), startupLatencyMs: startupLatency.get(candidateKey),
-        modelAliases: environment.modelAliases,
+        uninstalled: harnessEntry?.installed === false || undefined, signedOut: signedOut || undefined, accountBillingRefusal: accountBillingRefusal || undefined,
+        firstReplyLatencies: replyLatencies.get(candidateKey), startupLatencyMs: startupLatency.get(candidateKey), modelAliases: environment.modelAliases,
         supportsNativeModel: daemonCapable(daemon, "registration_native_model_v1") || undefined,
         supportsRepoCheckout: daemonCapable(daemon, "run_repo_checkout_v1") || undefined,
-        machineName: String(daemon.machine_name || ""),
-        autoAssign: daemon.auto_assign === false && !target.machineId ? (false as const) : undefined,
-        observations: fact ? {
-          evaluatedAt, machineResources,
-          outstandingMachineAllocations: Number(fact.machine_allocations),
+        machineName: String(daemon.machine_name || ""), autoAssign: daemon.auto_assign === false && !target.machineId ? (false as const) : undefined,
+        observations: fact ? { evaluatedAt, machineResources, outstandingMachineAllocations: Number(fact.machine_allocations),
           outstandingRegistrationAllocations: Number(fact.registration_allocations),
-          quota: compact({
-            ...(quota ? { ...quota, assumed: false, source: String(fact.source), windows: quotaWindows.length ? quotaWindows : undefined }
-              : { remainingPercent: 100, assumed: true }),
-            usage: quotaUsage,
-          }),
-        } : undefined,
+          quota: compact({ ...(quota ? { ...quota, assumed: false, source: String(fact.source), windows: quotaWindows.length ? quotaWindows : undefined } : { remainingPercent: 100, assumed: true }), usage: quotaUsage }) } : undefined,
         supportsRequestedParameters: daemonCapable(daemon, "machine_routing_parameters_v1"),
         supportsRequestedEffort: daemonCapable(daemon, "machine_routing_effort_v1"),
         supportsDefaultModelEffort: daemonCapable(daemon, "machine_routing_effort_v1") && daemonCapable(daemon, "registration_default_effort_v1"),
-        workspaces: [...workspaceReferences.flatMap(reference => {
-          const repo = reference.startsWith("repo:") ? reference.slice(5) : undefined;
-          return repo && repoSummonReference(repo) === repo ? [{ reference, repo,
-            description: repositoryCatalog?.descriptions?.[repo] || "Authorized registered repository",
-            machineId: candidate.key.machineId }] : [];
-        }), ...directories.map(row => ({ reference: row.workspace_id, canonicalCwd: row.canonical_cwd,
-          machineId: candidate.key.machineId,
-          description: typeof row.metadata_json?.displayName === "string"
-            ? row.metadata_json.displayName.slice(0, 500) : "Registered workspace" }))],
+        workspaces: JSON.parse(projectCandidateWorkspacesJson(workspaceReferences, validRepoRefs, JSON.stringify(repositoryCatalog?.descriptions ?? {}), JSON.stringify(directories), candidate.key.machineId)) as RegistrationLaunchCandidate["workspaces"],
       }));
       if (!online.length) waiting.add(offered.at(-1)!);
     }
-    // A machine that is online starts the work now; one still reconnecting
-    // is offered only when no other can take it.
-    const ready = offered.filter(candidate => !waiting.has(candidate));
-    if (ready.length && ready.length < offered.length) {
-      for (const candidate of offered) if (waiting.has(candidate)) blocked.push({ machineId: candidate.key.machineId,
-        ...(candidate.machineName ? { machineName: candidate.machineName } : {}), reason: "daemon_offline" });
+    const part = planReconnectingPartition(offered.length, waiting.size, blocked.length, droppedOther, blocked.every((b) => b.reason === "daemon_offline"));
+    if (part.filter_to_ready) {
+      const ready = offered.filter((c) => !waiting.has(c));
+      for (const c of offered) if (waiting.has(c)) blocked.push({ machineId: c.key.machineId, ...(c.machineName ? { machineName: c.machineName } : {}), reason: "daemon_offline" });
       offered.splice(0, offered.length, ...ready);
     }
-    return { offered, blocked, routeDropped, offlineOnly: offered.length === 0 && blocked.length > 0 && !droppedOther &&
-      blocked.every(block => block.reason === "daemon_offline") };
+    return { offered, blocked, routeDropped, offlineOnly: part.offline_only };
   }
-
 }
 
-function daemonCapable(row: QueryResultRow, capability: string): boolean {
-  return Array.isArray(row.capabilities_json) && row.capabilities_json.includes(capability);
-}
+const daemonCapable = (row: QueryResultRow, capability: string) => Array.isArray(row.capabilities_json) && row.capabilities_json.includes(capability);
+const daemonHarnessInventory = (row: QueryResultRow) => parseHarnessInventory(row.metadata_json && typeof row.metadata_json === "object" ? (row.metadata_json as Record<string, unknown>).harnesses : undefined);
 
-function daemonHarnessInventory(row: QueryResultRow) {
-  const metadata = row.metadata_json && typeof row.metadata_json === "object"
-    ? row.metadata_json as Record<string, unknown> : undefined;
-  return parseHarnessInventory(metadata?.harnesses);
-}
-
-/** The machine's own report of this harness when it is older than the oldest
- * version its preset can be launched as: what is too old, where, and the
- * preset's update for that machine's platform. */
 export function harnessTooOldOn(daemon: QueryResultRow, harness: string): HarnessTooOld | undefined {
-  const metadata = daemon.metadata_json && typeof daemon.metadata_json === "object" ? daemon.metadata_json as Record<string, unknown> : undefined;
-  const item = daemonHarnessInventory(daemon)?.items.find(entry => entry.id === harness && entry.installed);
-  const management = agentPresetById(harness)?.management;
-  const tooOld = harnessTooOld(management, item?.version);
+  const meta = daemon.metadata_json && typeof daemon.metadata_json === "object" ? daemon.metadata_json as Record<string, unknown> : undefined;
+  const item = daemonHarnessInventory(daemon)?.items.find((e) => e.id === harness && e.installed);
+  const management = agentPresetById(harness)?.management, tooOld = harnessTooOld(management, item?.version);
   if (!tooOld) return undefined;
   const machineName = typeof daemon.machine_name === "string" ? daemon.machine_name.trim() : "";
-  const platform = metadata?.platform === "windows" || metadata?.platform === "win32" ? "windows"
-    : ["macos", "darwin", "linux"].includes(String(metadata?.platform)) ? "unix" : undefined;
-  const update = platform ? management?.update[platform] : undefined;
+  const platform = resolveHarnessUpdatePlatform(String(meta?.platform ?? ""));
+  const update = platform ? management?.update[platform as "windows" | "unix"] : undefined;
   return { ...tooOld, ...(machineName ? { machineName } : {}), ...(update ? { update: harnessCommandLine(update) } : {}) };
 }
 
-/** The part of one registration a launch can actually be routed to, by the
- * rules workspace() applies at preparation, or undefined when none. Offering
- * anything more lets the chooser pick a machine that preparation then refuses
- * with *_route_unavailable. `daemons` are the machine's online daemons that
- * take Hub registration launch settings. */
 export function routableRegistrationLaunch(daemons: readonly QueryResultRow[], input: { runtimeDefaultOnly: boolean;
   workspaceReferences: string[]; registeredWorkspaceIds: ReadonlySet<string>; managedWorkspace: boolean }) {
-  // The query already binds owner + Machine. Conflicting daemon records cannot
-  // be disambiguated by a hostname or by choosing the first capable process.
-  if (daemons.length !== 1) return undefined;
-  // Only a daemon declaring registration_optional_model_v1 runs the runtime default.
-  const routable = daemons.filter(row => !input.runtimeDefaultOnly || daemonCapable(row, "registration_optional_model_v1"));
-  const daemon = routable[0];
-  if (!daemon) return undefined;
-  const workspaceReferences = input.workspaceReferences.filter(reference => reference.startsWith("repo:")
-    || input.registeredWorkspaceIds.has(reference));
-  if (!workspaceReferences.length && !(input.managedWorkspace && daemonCapable(daemon, "registration_managed_v1"))) {
-    return undefined;
-  }
-  return { daemon, workspaceReferences };
+  const daemon = daemons.length === 1 ? daemons[0] : undefined;
+  const plan = evaluateRoutableLaunchPlan(daemons.length, input.runtimeDefaultOnly, Boolean(daemon && daemonCapable(daemon, "registration_optional_model_v1")),
+    input.workspaceReferences, [...input.registeredWorkspaceIds], input.managedWorkspace, Boolean(daemon && daemonCapable(daemon, "registration_managed_v1")));
+  return plan.routable && daemon ? { daemon, workspaceReferences: plan.workspace_references } : undefined;
 }
 
-/** Replays the durable abort, including a reservation that committed just before
- * its response was lost. Completed cancellation never permits a late reserve. */
-export async function reconcileRegistrationPreparationCancellations(database: AuthorityDatabase, directory: AuthorityDatabase,
-  channelId: string): Promise<number> {
+export async function reconcileRegistrationPreparationCancellations(database: AuthorityDatabase, directory: AuthorityDatabase, channelId: string): Promise<number> {
   let discoveryFailure: unknown;
   try { await fenceInvalidPreparations(database, channelId); } catch (error) { discoveryFailure = error; }
-  const rows = await database.transaction({ requestId: `registration-aborts:${crypto.randomUUID()}`,
-    operation: "registration.launch.cancel-pending", statement: "single_read" }, tx => tx.query({ name: "registration_launch_cancel_pending_v2", text: `SELECT *
+  const rows = await database.transaction({ requestId: `registration-aborts:${crypto.randomUUID()}`, operation: "registration.launch.cancel-pending", statement: "single_read" },
+    (tx) => tx.query({ name: "registration_launch_cancel_pending_v2", text: `SELECT *
       FROM data.registration_launch_intents p WHERE channel_id=$1 AND state='aborted' AND cancellation_completed=FALSE
-        AND NOT EXISTS (SELECT 1 FROM data.runs r WHERE r.run_id=p.run_id)
+      AND NOT EXISTS (SELECT 1 FROM data.runs r WHERE r.run_id=p.run_id)
       ORDER BY updated_at,run_id LIMIT 10`, values: [channelId], maxRows: 10 }));
   const capacity = new PostgresRegistrationExecutionRepository(directory);
-  const results = await Promise.allSettled(rows.map(async row => {
-    await capacity.abortPreparation({ requestId: String(row.command_id), runId: String(row.run_id),
-      sourceCommandId: String(row.command_id), actorUserId: String(row.actor_user_id),
+  const results = await Promise.allSettled(rows.map(async (row) => {
+    await capacity.abortPreparation({ requestId: String(row.command_id), runId: String(row.run_id), sourceCommandId: String(row.command_id), actorUserId: String(row.actor_user_id),
       key: { spaceId: String(row.space_id), ownerUserId: String(row.owner_user_id), machineId: String(row.machine_id), harness: String(row.harness) } });
-    await retryTransactionBeforeCommit(database, { requestId: String(row.command_id), operation: "registration.launch.cancel-confirm" }, tx => tx.query({
-      name: "registration_launch_cancel_confirm_v1", text: `UPDATE data.registration_launch_intents SET cancellation_completed=TRUE
-        WHERE run_id=$1 AND state='aborted'`, values: [row.run_id], maxRows: 0 }));
+    await retryTransactionBeforeCommit(database, { requestId: String(row.command_id), operation: "registration.launch.cancel-confirm" }, (tx) =>
+      tx.query({ name: "registration_launch_cancel_confirm_v1", text: `UPDATE data.registration_launch_intents SET cancellation_completed=TRUE WHERE run_id=$1 AND state='aborted'`, values: [row.run_id], maxRows: 0 }));
   }));
-  const failed = results.find(result => result.status === "rejected");
+  const failed = results.find((r) => r.status === "rejected");
   if (failed?.status === "rejected") throw failed.reason;
   if (discoveryFailure) throw discoveryFailure;
   return rows.length;
 }
 
-/** How long a staged launch waits for its preparing request or an exact retry
- *  to commit. Preparation is one request of seconds; this bounds a lost one. */
 export const REGISTRATION_PREPARATION_RETRY_WINDOW_SECONDS = 600;
 
 async function fenceInvalidPreparations(database: AuthorityDatabase, channelId: string): Promise<void> {
-  await retryTransactionBeforeCommit(database, { requestId: `registration-prepare-check:${crypto.randomUUID()}`,
-    operation: "registration.launch.recheck" }, async tx => {
-    // Staging and commit lock the Channel (runtime_new_work) before an intent;
-    // so does this recheck. Claiming intents first deadlocked with a commit
-    // holding the Channel and waiting for the same intent.
+  await retryTransactionBeforeCommit(database, { requestId: `registration-prepare-check:${crypto.randomUUID()}`, operation: "registration.launch.recheck" }, async (tx) => {
     await lockChannelLifecycle(tx, { channelId, capability: "runtime_new_work" });
-    // Only the preparing request (or its exact retry) can commit. Once no
-    // retry can still arrive, the preparation is abandoned: without this it
-    // would hold its capacity reservation and recheck forever.
     const rows = await tx.query({ name: "registration_launch_recheck_claim_v3", text: `SELECT *,
         created_at<=clock_timestamp()-make_interval(secs => $2) AS abandoned FROM data.registration_launch_intents
-      WHERE channel_id=$1 AND state='preparing' AND next_check_at<=clock_timestamp() ORDER BY next_check_at,run_id LIMIT 10 FOR UPDATE SKIP LOCKED`,
-    values: [channelId, REGISTRATION_PREPARATION_RETRY_WINDOW_SECONDS], maxRows: 10 });
+      WHERE channel_id=$1 AND state='preparing' AND next_check_at<=clock_timestamp()
+      ORDER BY next_check_at,run_id LIMIT 10 FOR UPDATE SKIP LOCKED`, values: [channelId, REGISTRATION_PREPARATION_RETRY_WINDOW_SECONDS], maxRows: 10 });
     for (const row of rows) {
       const key = { spaceId: String(row.space_id), ownerUserId: String(row.owner_user_id), machineId: String(row.machine_id), harness: String(row.harness) };
       let invalid = row.abandoned === true;
       if (!invalid) try {
         await requireRegistrationAdmission(tx, { key, channelId: String(row.channel_id), actorUserId: String(row.actor_user_id),
-          requested: parseRegistrationResourceLimits(row.resources_json), fence: { key,
-            grantRevision: Number(row.grant_revision), grantExecutionRevision: Number(row.grant_execution_revision),
-            policyRevision: Number(row.policy_revision), policyExecutionRevision: Number(row.policy_execution_revision) } });
+          requested: parseRegistrationResourceLimits(row.resources_json), fence: { key, grantRevision: Number(row.grant_revision),
+            grantExecutionRevision: Number(row.grant_execution_revision), policyRevision: Number(row.policy_revision), policyExecutionRevision: Number(row.policy_execution_revision) } });
         if (row.source_message_id !== null) {
-          // The same authorship rule as the launch reader: an Agent Run's own
-          // summon or a collaborative Human editor's summon stays valid.
-          const source = await tx.query({ name: "registration_launch_recheck_source_v3", text: `SELECT author_kind,author_id,
-              body_hash,COALESCE(invocation_input_version,entity_version) AS input_version,agent_invocation_targets_json
-            FROM data.messages
-            WHERE space_id=$1 AND channel_id=$2 AND message_id=$3
-              AND body_hash=$4 AND COALESCE(invocation_input_version,entity_version)=$5
-              AND deleted_at IS NULL AND recalled_at IS NULL FOR SHARE`,
-          values: [key.spaceId,row.channel_id,row.source_message_id,row.source_body_hash,row.source_revision], maxRows: 1 });
-          const editedByActor = Boolean(
-            source[0]?.agent_invocation_targets_json &&
-            typeof source[0].agent_invocation_targets_json === "object" &&
-            source[0].agent_invocation_targets_json.editorUserId === String(row.actor_user_id) &&
-            source[0].agent_invocation_targets_json.bodyHash === source[0].body_hash &&
-            Number(source[0].agent_invocation_targets_json.entityVersion) === Number(source[0].input_version),
-          );
-          invalid = !source[0] || (!editedByActor && !await messageAuthoredForActor(tx, { spaceId: key.spaceId, channelId: String(row.channel_id),
-            messageId: String(row.source_message_id), authorKind: source[0].author_kind,
-            authorId: source[0].author_id, actorUserId: String(row.actor_user_id) }));
+          const [source] = await tx.query({ name: "registration_launch_recheck_source_v3", text: `SELECT author_kind,author_id,body_hash,
+              COALESCE(invocation_input_version,entity_version) AS input_version,agent_invocation_targets_json
+            FROM data.messages WHERE space_id=$1 AND channel_id=$2 AND message_id=$3 AND body_hash=$4
+              AND COALESCE(invocation_input_version,entity_version)=$5 AND deleted_at IS NULL AND recalled_at IS NULL FOR SHARE`,
+            values: [key.spaceId, row.channel_id, row.source_message_id, row.source_body_hash, row.source_revision], maxRows: 1 });
+          const editedByActor = Boolean(source && evaluateRecheckEditedByActor(
+            source.agent_invocation_targets_json ? JSON.stringify(source.agent_invocation_targets_json) : "",
+            String(row.actor_user_id), String(source.body_hash ?? ""), Number(source.input_version),
+          ));
+          invalid = !source || (!editedByActor && !await messageAuthoredForActor(tx, { spaceId: key.spaceId, channelId: String(row.channel_id),
+            messageId: String(row.source_message_id), authorKind: source.author_kind, authorId: source.author_id, actorUserId: String(row.actor_user_id) }));
         }
       } catch (error) {
         if (!(error instanceof RegistrationAccessError) || error.status >= 500) throw error;
@@ -2029,23 +1364,17 @@ async function fenceInvalidPreparations(database: AuthorityDatabase, channelId: 
       }
       await tx.query({ name: "registration_launch_recheck_settle_v1", text: `UPDATE data.registration_launch_intents p SET
         state=CASE WHEN $2 THEN 'aborted' ELSE state END,next_check_at=clock_timestamp()+interval '15 seconds',updated_at=clock_timestamp()
-        WHERE run_id=$1 AND state='preparing' AND NOT EXISTS (SELECT 1 FROM data.runs r WHERE r.run_id=p.run_id)`,
-      values: [row.run_id,invalid], maxRows: 0 });
+        WHERE run_id=$1 AND state='preparing' AND NOT EXISTS (SELECT 1 FROM data.runs r WHERE r.run_id=p.run_id)`, values: [row.run_id, invalid], maxRows: 0 });
     }
   });
 }
 
-/** The daemon reports resources when they change, so the last observation of
- * its live connection is current; one from an earlier connection is not. */
-/** A daemon row passes when it shows, on its live connection, every host
- * ability in the text[] parameter; an empty requirement always passes. */
 const HOST_CAPABILITY_ROUTE_SQL = (parameter: string, alias = "") => `(cardinality(${parameter}::text[]) = 0 OR (
   ${alias}metadata_json->'machineResources'->>'connectionEpoch' = ${alias}connection_epoch::text
   AND COALESCE(${alias}metadata_json->'machineResources'->'hostCapabilities','[]'::jsonb) ?& ${parameter}::text[]))`;
 
 function currentMachineResources(daemon: QueryResultRow, now: number) {
   const value = daemon.metadata_json?.machineResources;
-  if (!value || typeof value !== "object" ||
-      String((value as Record<string, unknown>).connectionEpoch) !== String(daemon.connection_epoch)) return undefined;
+  if (!value || typeof value !== "object" || String((value as Record<string, unknown>).connectionEpoch) !== String(daemon.connection_epoch)) return undefined;
   return machineResourceObservation(value, now);
 }
