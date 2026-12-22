@@ -1,4 +1,8 @@
-import { postgresJsonText, utf8ByteLength } from "@xmatrix/protocol";
+import {
+  classifyReadMessagePreview,
+  encodeStoredMessagePreview,
+} from "#mbt/db_core";
+import { encodeMbtSentinelJson, shieldLoneSurrogatesInString } from "@xmatrix/protocol";
 
 import { DatabaseContractError } from "./errors.js";
 
@@ -12,49 +16,68 @@ export interface MessagePreview {
   senderSnapshot: Record<string, unknown>;
 }
 
-const MAX_BODY_PREVIEW_CHARACTERS = 1_000;
-const MAX_STORED_PREVIEW_BYTES = 40 * 1024;
-
 function plainObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
-function sanitizeJsonValue(value: unknown): unknown {
-  if (typeof value === "string") return postgresJsonText(value);
-  if (Array.isArray(value)) return value.map(sanitizeJsonValue);
+function shieldObjectForMbt(value: unknown, state: { shielded: boolean }): unknown {
+  if (typeof value === "string") {
+    const res = shieldLoneSurrogatesInString(value);
+    if (res.shielded) state.shielded = true;
+    return res.text;
+  }
+  if (Array.isArray(value)) {
+    return value.map((entry) => shieldObjectForMbt(entry, state));
+  }
   if (plainObject(value)) {
-    const result: Record<string, unknown> = {};
+    const out: Record<string, unknown> = {};
     for (const [key, entry] of Object.entries(value)) {
-      if (entry !== undefined) result[postgresJsonText(key)] = sanitizeJsonValue(entry);
+      if (entry === undefined) continue;
+      const shieldedKey = shieldLoneSurrogatesInString(key);
+      if (shieldedKey.shielded) state.shielded = true;
+      out[shieldedKey.text] = shieldObjectForMbt(entry, state);
     }
-    return result;
+    return out;
   }
   return value;
 }
 
 /** A preview as it is stored: bounded JSON of exactly its two fields. */
 export function storedMessagePreview(value: MessagePreview): string {
-  if (!plainObject(value) || typeof value.bodyPreview !== "string" ||
-      value.bodyPreview.length > MAX_BODY_PREVIEW_CHARACTERS || !plainObject(value.senderSnapshot)) {
+  if (!plainObject(value) || typeof value.bodyPreview !== "string" || !plainObject(value.senderSnapshot)) {
     throw new DatabaseContractError("message preview is invalid");
   }
-  const stored = JSON.stringify({
-    bodyPreview: postgresJsonText(value.bodyPreview),
-    senderSnapshot: sanitizeJsonValue(value.senderSnapshot),
-  });
-  if (utf8ByteLength(stored) > MAX_STORED_PREVIEW_BYTES) {
-    throw new DatabaseContractError("message preview is too large");
+  const shieldState = { shielded: false };
+  const shieldedSnapshot = shieldObjectForMbt(value.senderSnapshot, shieldState);
+  const res = encodeStoredMessagePreview(
+    value.bodyPreview,
+    encodeMbtSentinelJson(shieldedSnapshot),
+    shieldState.shielded,
+  );
+  if (!res.ok) {
+    throw new DatabaseContractError(
+      res.error_kind === "too_large" ? "message preview is too large" : "message preview is invalid",
+    );
   }
-  return stored;
+  return res.stored_json;
 }
 
 /** A stored preview, or null for a message written before previews were kept. */
 export function readMessagePreview(value: unknown): MessagePreview | null {
-  if (value === null || value === undefined) return null;
-  if (!plainObject(value) || typeof value.bodyPreview !== "string" || !plainObject(value.senderSnapshot)) {
-    throw new DatabaseContractError("stored message preview is invalid");
+  const isNullish = value === null || value === undefined;
+  const isObj = plainObject(value);
+  const kind = classifyReadMessagePreview(
+    isNullish,
+    isObj,
+    isObj && typeof value.bodyPreview === "string",
+    isObj && plainObject(value.senderSnapshot),
+  );
+  if (kind === 0) return null;
+  if (kind === 1) {
+    const record = value as MessagePreview;
+    return { bodyPreview: record.bodyPreview, senderSnapshot: record.senderSnapshot };
   }
-  return { bodyPreview: value.bodyPreview, senderSnapshot: value.senderSnapshot };
+  throw new DatabaseContractError("stored message preview is invalid");
 }
 
 /**

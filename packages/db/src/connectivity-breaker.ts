@@ -1,3 +1,11 @@
+import {
+  connectivityBreakerAdmit,
+  connectivityBreakerFailure,
+  connectivityBreakerInitial,
+  connectivityBreakerReleaseProbe,
+  connectivityBreakerSuccess,
+} from "#mbt/db_core";
+
 import { isDatabaseConnectivityCode } from "./database-failure-classification.js";
 
 /**
@@ -14,20 +22,6 @@ import { isDatabaseConnectivityCode } from "./database-failure-classification.js
  * session that already holds a connection, and is lost on isolate eviction.
  */
 
-/** Consecutive connectivity failures that open a closed breaker. */
-export const CONNECTIVITY_FAILURE_THRESHOLD = 5;
-/** A failure streak older than this starts again at one. */
-export const CONNECTIVITY_FAILURE_WINDOW_MS = 10_000;
-/** The first open period; each failed probe doubles it up to the maximum. */
-export const CONNECTIVITY_BASE_COOLDOWN_MS = 5_000;
-export const CONNECTIVITY_MAX_COOLDOWN_MS = 30_000;
-/**
- * How long one half-open probe may stay unresolved before another session may
- * probe. It exceeds the longest connect (8 s) plus transaction (10 s) budget.
- */
-const PROBE_LEASE_MS = 20_000;
-/** Retry hint while a probe is already in flight. */
-const PROBE_IN_FLIGHT_RETRY_MS = 1_000;
 /** Shards tracked per isolate; the oldest entry is forgotten beyond this. */
 const MAX_TRACKED_SHARDS = 64;
 
@@ -68,16 +62,8 @@ export interface ConnectivityAdmission {
   readonly probe: boolean;
 }
 
-type BreakerState =
-  | { kind: "closed"; failures: number; streakStartedAt: number }
-  | { kind: "open"; until: number }
-  | { kind: "half_open"; probeDeadline: number };
-
 export class ConnectivityBreaker {
-  private state: BreakerState = { kind: "closed", failures: 0, streakStartedAt: 0 };
-  private opens = 0;
-  private failureCount = 0;
-  private lastFailure: { code: string; operation: string; queryName: string; at: number } | null = null;
+  private snap = connectivityBreakerInitial();
 
   constructor(
     readonly shardId: string,
@@ -86,64 +72,33 @@ export class ConnectivityBreaker {
 
   /** Admits a new connection attempt or throws `DatabaseCircuitOpenError`. */
   admit(): ConnectivityAdmission {
-    const now = this.now();
-    const state = this.state;
-    if (state.kind === "closed") return { probe: false };
-    if (state.kind === "open" && now < state.until) throw this.rejection(state.until - now);
-    if (state.kind === "half_open" && now < state.probeDeadline) {
-      throw this.rejection(PROBE_IN_FLIGHT_RETRY_MS);
-    }
-    this.state = { kind: "half_open", probeDeadline: now + PROBE_LEASE_MS };
-    return { probe: true };
+    const result = connectivityBreakerAdmit(this.snap, this.now());
+    this.snap = result.next_state;
+    if (result.admitted) return { probe: result.probe };
+    throw new DatabaseCircuitOpenError(this.shardId, result.retry_after_ms, {
+      state: result.rejection_state === "half_open" ? "half_open" : "open",
+      failureCode: result.failure_code,
+      failureOperation: result.failure_operation,
+      failureQuery: result.failure_query,
+      failureCount: result.failure_count,
+      failureAgeMs: result.failure_age_ms,
+      retryAfterMs: result.retry_after_ms,
+    });
   }
 
   /** A statement completed on this shard: the path works. */
   success(): void {
-    this.opens = 0;
-    this.failureCount = 0;
-    this.lastFailure = null;
-    this.state = { kind: "closed", failures: 0, streakStartedAt: 0 };
+    this.snap = connectivityBreakerSuccess();
   }
 
   /** A session met a connectivity failure (see `connectivityFailureCode`). */
   failure(code = "unknown", operation = "unknown", queryName = "unknown"): void {
-    const now = this.now();
-    const state = this.state;
-    if (state.kind === "open") return;
-    this.lastFailure = { code, operation, queryName, at: now };
-    if (state.kind === "half_open") {
-      this.failureCount += 1;
-      this.open(now);
-      return;
-    }
-    const fresh = state.failures === 0 || now - state.streakStartedAt > CONNECTIVITY_FAILURE_WINDOW_MS;
-    const failures = fresh ? 1 : state.failures + 1;
-    this.failureCount = failures;
-    const streakStartedAt = fresh ? now : state.streakStartedAt;
-    if (failures >= CONNECTIVITY_FAILURE_THRESHOLD) this.open(now);
-    else this.state = { kind: "closed", failures, streakStartedAt };
+    this.snap = connectivityBreakerFailure(this.snap, this.now(), code, operation, queryName);
   }
 
   /** A probe session ended without evidence either way; let the next one probe. */
   releaseProbe(): void {
-    if (this.state.kind === "half_open") this.state = { kind: "open", until: this.now() };
-  }
-
-  private open(now: number): void {
-    const cooldown = Math.min(CONNECTIVITY_BASE_COOLDOWN_MS * 2 ** this.opens, CONNECTIVITY_MAX_COOLDOWN_MS);
-    this.opens = Math.min(this.opens + 1, 8);
-    this.state = { kind: "open", until: now + cooldown };
-  }
-
-  private rejection(retryAfterMs: number): DatabaseCircuitOpenError {
-    const retry = Math.max(1, Math.ceil(retryAfterMs));
-    const last = this.lastFailure;
-    return new DatabaseCircuitOpenError(this.shardId, retry, {
-      state: this.state.kind === "half_open" ? "half_open" : "open",
-      failureCode: last?.code ?? "unknown", failureOperation: last?.operation ?? "unknown",
-      failureQuery: last?.queryName ?? "unknown", failureCount: this.failureCount,
-      failureAgeMs: last ? Math.max(0, this.now() - last.at) : 0, retryAfterMs: retry,
-    });
+    this.snap = connectivityBreakerReleaseProbe(this.snap, this.now());
   }
 }
 

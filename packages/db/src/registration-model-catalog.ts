@@ -1,6 +1,12 @@
 import {
-  harnessItemObservedAt, routingModelCatalogObservation,
-  type AgentRegistrationEnvironment, type HarnessInventory,
+  isBeforeOpenCodeSignIn,
+  isInventoryModelCatalogEligible,
+} from "#mbt/db_core";
+import {
+  harnessItemObservedAt,
+  routingModelCatalogObservation,
+  type AgentRegistrationEnvironment,
+  type HarnessInventory,
 } from "@xmatrix/protocol";
 
 /** Rank recent Instance reports identically for completion and launch.
@@ -50,23 +56,43 @@ export function recentModelCatalogCtes(spaceParam: string, recentAlias: string, 
 
 /** A session observed before the owner signed in belongs to a previous
  * account. An undated withdrawal still stands. */
-export function beforeOpenCodeSignIn(harness: string, observedAt: unknown, signedInAt: unknown) {
-  return harness === "opencode" && typeof observedAt === "string" && typeof signedInAt === "string"
-    && Date.parse(observedAt) < Date.parse(signedInAt);
+export function beforeOpenCodeSignIn(harness: string, observedAt: unknown, signedInAt: unknown): boolean {
+  const hasObserved = typeof observedAt === "string";
+  const hasSignedIn = typeof signedInAt === "string";
+  return isBeforeOpenCodeSignIn(
+    harness,
+    hasObserved,
+    hasObserved ? Date.parse(observedAt) : 0,
+    hasSignedIn,
+    hasSignedIn ? Date.parse(signedInAt) : 0,
+  );
 }
 
 /** Only the installation actually enumerated by the daemon. A custom launcher
  * or different arguments can point at a different provider configuration. */
 export function inventoryModelCatalog(harness: string, environment: AgentRegistrationEnvironment | null,
   inventory: HarnessInventory | undefined, signedInAt: unknown) {
-  if (harness !== "opencode" || !environment?.enabled || !inventory) return undefined;
-  const item = inventory.items.find(entry => entry.id === harness);
-  if (!item?.installed || !item.modelIds) return undefined;
-  const launch = environment.launch;
-  if (launch && ((launch.runtime !== harness && launch.runtime !== item.path) ||
-      launch.backend && launch.backend !== "acp" || launch.runtimeArgs.length ||
-      launch.acpArgs?.length && (launch.acpArgs.length !== 1 || launch.acpArgs[0] !== "acp"))) return undefined;
-  const observed = new Date(harnessItemObservedAt(inventory, item)).toISOString();
+  const item = inventory?.items.find((entry) => entry.id === harness);
+  const launch = environment?.launch;
+  if (
+    !isInventoryModelCatalogEligible(
+      harness,
+      Boolean(environment?.enabled),
+      Boolean(inventory),
+      Boolean(item?.installed),
+      Boolean(item?.modelIds),
+      Boolean(launch),
+      launch?.runtime ?? "",
+      item?.path ?? "",
+      launch?.backend ?? "",
+      launch?.runtimeArgs.length ?? 0,
+      launch?.acpArgs?.length ?? 0,
+      launch?.acpArgs?.[0] ?? "",
+    )
+  ) {
+    return undefined;
+  }
+  const observed = new Date(harnessItemObservedAt(inventory!, item!)).toISOString();
   if (beforeOpenCodeSignIn(harness, observed, signedInAt)) return undefined;
-  return routingModelCatalogObservation(item.modelIds.map(model => ({ model })), observed, Date.now())?.value;
+  return routingModelCatalogObservation(item!.modelIds!.map((model) => ({ model })), observed, Date.now())?.value;
 }

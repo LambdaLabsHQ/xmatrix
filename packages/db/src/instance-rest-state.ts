@@ -1,3 +1,4 @@
+import { computeRunEndRestState, isResumableChannelRun } from "#mbt/db_core";
 import { automationRunIdentity, runPhaseBeforeReady } from "@xmatrix/protocol";
 
 /**
@@ -13,10 +14,13 @@ export type InstanceRestState = "sleeping" | "interrupted" | "stopped" | "wake_f
  * to an Automation, a management surface or a deleted/handed-off Instance.
  */
 export function resumableChannelRun(metadata: Readonly<Record<string, unknown>>): boolean {
-  if (typeof metadata.resumeSessionKey !== "string" || !metadata.resumeSessionKey.trim()) return false;
-  if (metadata.instanceDeletion !== undefined || metadata.instanceHandoff !== undefined) return false;
-  if (typeof metadata.routedAs === "string" && metadata.routedAs.startsWith("management_")) return false;
-  return automationRunIdentity(metadata).automationId === undefined;
+  return isResumableChannelRun(
+    typeof metadata.resumeSessionKey === "string" ? metadata.resumeSessionKey : undefined,
+    metadata.instanceDeletion !== undefined,
+    metadata.instanceHandoff !== undefined,
+    typeof metadata.routedAs === "string" ? metadata.routedAs : undefined,
+    automationRunIdentity(metadata).automationId !== undefined,
+  );
 }
 
 /**
@@ -40,11 +44,15 @@ export function runEndRestState(input: {
   statusPhase?: unknown;
   wrapperStartupFailed?: boolean;
 }): InstanceRestState | null {
-  if (!resumableChannelRun(input.metadata)) return null;
-  if (input.previousRunStatus === "stopping" || input.metadata.stopRequest !== undefined ||
-      input.nextRunStatus === "stopped") return "stopped";
-  if (input.wrapperStartupFailed && input.nextRunStatus === "exited") return "wake_failed";
-  if (input.previousRunStatus !== "running" || input.nextRunStatus !== "exited") return null;
-  if (input.runId?.endsWith("#1") && typeof input.statusPhase === "string" && runPhaseBeforeReady(input.statusPhase)) return null;
-  return input.restReason === "sleeping" ? "sleeping" : "interrupted";
+  const result = computeRunEndRestState(
+    resumableChannelRun(input.metadata),
+    input.metadata.stopRequest !== undefined,
+    input.previousRunStatus,
+    input.nextRunStatus,
+    typeof input.restReason === "string" ? input.restReason : undefined,
+    input.runId,
+    typeof input.statusPhase === "string" && runPhaseBeforeReady(input.statusPhase),
+    Boolean(input.wrapperStartupFailed),
+  );
+  return (result as InstanceRestState | undefined) ?? null;
 }

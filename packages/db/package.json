@@ -6,6 +6,12 @@
   "type": "module",
   "main": "./src/index.ts",
   "types": "./src/index.ts",
+  "imports": {
+    "#mbt/db_core": {
+      "types": "./src/generated/db_core.d.ts",
+      "default": "./src/generated/db_core.js"
+    }
+  },
   "scripts": {
     "build": "tsc",
     "typecheck": "tsc --noEmit",
