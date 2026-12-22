@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import test from "node:test";
 import { parse } from "yaml";
 
+import { affectedPartitions } from "./ci-areas.mjs";
 import { cacheWarmTargets, hubWarmMatrix } from "./ci-cache-warm.mjs";
-import { readRepoFile } from "./script-test-fixture.mjs";
+import { readRepoFile, rootDir } from "./script-test-fixture.mjs";
 
 const findStep = (steps, field, value) => steps.find((step) => step[field] === value);
 const readYaml = (rel) => parse(readRepoFile(rel));
@@ -20,6 +23,9 @@ test("cacheWarmTargets selects only the fast-tier cache scopes affected by a mai
     [["packages/hub/src/index.ts"], ["hubFiles"]],
     [["apps/ios/xMatrix/App.swift", "apps/android/app/build.gradle.kts"], []],
     [["packages/cli-rs/crates/cli/src/main.rs"], ["rust"]],
+    [["packages/protocol/src/agent-inbox-instructions.json"], ["node", "web", "rust", "hubPackages", "hubFiles"]],
+    [["packages/protocol/src/wire-contracts.json"], ["node", "web", "rust", "hubPackages", "hubFiles"]],
+    [["apps/web/public/install.ps1"], ["node", "web", "rust"]],
     [["apps/web/src/components/dashboard/page.tsx"], ["node", "web"]],
     [["packages/protocol/src/channel-document.ts"], ["node", "web", "hubPackages", "hubFiles"]],
     [["pnpm-lock.yaml"], ["node", "web", "hubPackages", "hubFiles"]],
@@ -262,4 +268,41 @@ test("ci-cache-warm.yml shares cache actions and exact keys with ci.yml, stays r
   assert.equal(hubSaveTurbo.with["max-mb"], "32");
   assert.match(hubSaveTurbo.if, /inputs\.turbo-cache-hit != 'true'/u);
   assert.equal(hubSaveTurbo.with["before-fingerprint"], "${{ inputs.turbo-fingerprint }}");
+});
+
+test("every cross-package include_str! input compiled by packages/cli-rs triggers both rust-cli CI and warm-rust", () => {
+  const rustRoot = path.join(rootDir, "packages/cli-rs");
+  const crossPackageInputs = new Set();
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === "target" || entry.name === "node_modules") continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+        continue;
+      }
+      if (!entry.name.endsWith(".rs")) continue;
+      const src = fs.readFileSync(full, "utf8");
+      for (const match of src.matchAll(/include_(?:str|bytes)!\(\s*"([^"]+)"\s*\)/gu)) {
+        const resolved = path.resolve(path.dirname(full), match[1]);
+        const rel = path.relative(rootDir, resolved).replaceAll("\\", "/");
+        if (!rel.startsWith("packages/cli-rs/")) {
+          crossPackageInputs.add(rel);
+        }
+      }
+    }
+  };
+  walk(rustRoot);
+  assert.ok(crossPackageInputs.size > 0, "expected cross-package Rust include_str! inputs");
+  for (const rel of [...crossPackageInputs].sort()) {
+    assert.ok(
+      affectedPartitions([rel]).includes("rust-cli"),
+      `ci-areas.mjs must trigger rust-cli for Rust compile-time input ${rel}`,
+    );
+    assert.equal(
+      cacheWarmTargets([rel]).rust,
+      true,
+      `ci-cache-warm.mjs must warm rust kache for Rust compile-time input ${rel}`,
+    );
+  }
 });

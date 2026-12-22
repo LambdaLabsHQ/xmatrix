@@ -57,6 +57,19 @@ const rootSharedPaths = [
   "scripts/kache.toml",
   ".github/workflows/ci.yml"];
 
+export const RUST_CROSS_PACKAGE_INPUTS = Object.freeze([
+  "packages/protocol/src/agent-presets.json",
+  "packages/protocol/src/media-types.json",
+  "packages/protocol/src/message-interaction-grammar.json",
+  "packages/protocol/src/channel-control-contract.json",
+  "packages/protocol/src/agent-inbox-instructions.json",
+  "packages/protocol/src/client-compatibility-policy.json",
+  "packages/protocol/src/wire-contracts.json",
+  "packages/protocol/src/agent-command-catalogs",
+  "packages/protocol/test/message-interaction-vectors.json",
+  "apps/web/public/install.ps1",
+]);
+
 const githubWorkflowPaths = [".github/workflows"];
 const githubActionPaths = [".github/actions"];
 const ciAggregatePaths = [".github/scripts/check-ci-partitions.sh"];
@@ -208,7 +221,7 @@ export function affectedPartitions(changedFiles) {
     setupPnpmAction ||
     linuxCommonAction ||
     rustWorkflow ||
-    touches(files, "packages/cli-rs", "packages/protocol/src/agent-presets.json", "packages/protocol/src/media-types.json", "packages/protocol/src/message-interaction-grammar.json", "packages/protocol/src/channel-control-contract.json", "packages/protocol/src/agent-inbox-instructions.json", "packages/protocol/src/client-compatibility-policy.json", "packages/protocol/src/wire-contracts.json", "packages/protocol/src/agent-command-catalogs", "packages/protocol/test/message-interaction-vectors.json", "apps/web/public/install.sh", "apps/web/public/install.ps1",
+    touches(files, "packages/cli-rs", ...RUST_CROSS_PACKAGE_INPUTS, "apps/web/public/install.sh",
       "scripts/install-daemon-setup.test.mjs", "scripts/install-daemon-setup.windows.test.mjs", ...rustToolchainPaths);
   // The gate covers the repository as a whole, including extensionless hooks
   // and newly introduced languages; a changed-path suffix must not bypass it.
