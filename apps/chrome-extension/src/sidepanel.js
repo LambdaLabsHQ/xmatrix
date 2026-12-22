@@ -60,6 +60,20 @@ const PANEL_TAB = Number(new URLSearchParams(location.search).get("tab")) || nul
 
 // Tell background.js while this tab's side panel is open so the page's selection script knows
 // whether to show the inline thread/edge dock or switch to a lightweight quote-to-side-panel pill.
+/** Bounded dedup set preventing double `{ type: "open", pending }` delivery across port & storage. */
+const deliveredPendingIds = new Set();
+function claimPendingDelivery(pending) {
+  const id = pending?.clientMessageId;
+  if (typeof id !== "string" || !id) return true;
+  if (deliveredPendingIds.has(id)) return false;
+  deliveredPendingIds.add(id);
+  if (deliveredPendingIds.size > 64) {
+    const oldest = deliveredPendingIds.values().next().value;
+    if (oldest !== undefined) deliveredPendingIds.delete(oldest);
+  }
+  return true;
+}
+
 if (PANEL_TAB) {
   const connectPanelPort = () => {
     try {
@@ -68,6 +82,7 @@ if (PANEL_TAB) {
         if (message?.type === "approve-browser-read" && typeof message.requestId === "string") {
           void answerTabApprovalRead(message).catch(() => undefined);
         } else if (message?.type === "panel-pending-send" && typeof message.path === "string") {
+          if (message.pending && !claimPendingDelivery(message.pending)) return;
           shownPath = message.path;
           if (appReady) {
             postToApp({
@@ -135,8 +150,11 @@ async function showOpenPath() {
   if (!$("app").getAttribute("src")) return openApp();
   if (!appReady) return;
   const opened = await ask("takeOpenPath", { tabId: PANEL_TAB });
-  if (opened) postToApp({ type: "open", path: opened.path, ...(opened.channel ? { channel: opened.channel } : {}),
-    ...(opened.pending ? { pending: opened.pending } : {}) });
+  if (opened) {
+    if (opened.pending && !claimPendingDelivery(opened.pending)) return;
+    postToApp({ type: "open", path: opened.path, ...(opened.channel ? { channel: opened.channel } : {}),
+      ...(opened.pending ? { pending: opened.pending } : {}) });
+  }
 }
 
 function closeApp() {
@@ -146,7 +164,7 @@ function closeApp() {
 
 async function deliverPassages() {
   if (!appReady) return;
-  for (const passage of await ask("takePassages")) postToApp({ type: "passage", ...passage });
+  for (const passage of await ask("takePassages", { tabId: PANEL_TAB })) postToApp({ type: "passage", ...passage });
 }
 
 async function handleAppMessage(data) {
@@ -182,14 +200,18 @@ async function handleAppMessage(data) {
   } else if (data.type === "upgrade-required") {
     // The Hub no longer takes this build of the app: only a newer extension has a newer one.
     updateRequired = true;
+    void ask("reportUpgradeRequired").catch(() => undefined);
     await render();
   } else if (data.type === "ready") {
     appReady = true;
     if (pendingOnOpen) {
-      shownPath = pendingOnOpen.path;
-      postToApp({ type: "open", path: pendingOnOpen.path, ...(pendingOnOpen.channel ? { channel: pendingOnOpen.channel } : {}),
-        pending: pendingOnOpen.pending });
+      const queued = pendingOnOpen;
       pendingOnOpen = null;
+      if (!queued.pending || claimPendingDelivery(queued.pending)) {
+        shownPath = queued.path;
+        postToApp({ type: "open", path: queued.path, ...(queued.channel ? { channel: queued.channel } : {}),
+          pending: queued.pending });
+      }
     }
     await deliverPassages();
     await showOpenPath();
@@ -268,7 +290,13 @@ window.addEventListener("message", (event) => {
 });
 
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === "session" && changes.passages?.newValue?.length) deliverPassages().catch(() => undefined);
+  if (area === "session" && (changes[`passages:${PANEL_TAB}`]?.newValue?.length || changes.passages?.newValue?.length)) {
+    deliverPassages().catch(() => undefined);
+  }
+  if (area === "session" && changes.upgradeRequired?.newValue === true) {
+    updateRequired = true;
+    render().catch(() => undefined);
+  }
   if (area === "session" && changes[`openPath:${PANEL_TAB}`]?.newValue && !$("view-app").hidden) showOpenPath().catch(() => undefined);
   if (area === "local" && changes.recentThreads) showRecent().catch(() => undefined);
   if (area === "local" && changes.outboxFailures) refreshOutboxFailures().catch(() => undefined);
@@ -763,6 +791,13 @@ async function render() {
     ask("state"),
     ask("quickSelectState").catch(() => ({ granted: true, asked: true })),
   ]);
+  if (state.upgradeRequired) {
+    updateRequired = true;
+    hideSessionExpiredBar();
+    closeApp();
+    show("view-update");
+    return;
+  }
   const appLoadedBeforeSilent = Boolean($("app").getAttribute("src"));
   if (!state.signedIn && !state.signIn && !appLoadedBeforeSilent && !explicitSignOut && !silentSignInAttempted) {
     silentSignInAttempted = true;

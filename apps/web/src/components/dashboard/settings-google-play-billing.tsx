@@ -5,7 +5,7 @@ import { useCallback } from "react";
 import type { GooglePlayPurchase } from "@/lib/desktop/bridge";
 import { xmatrixApiRequest } from "@/lib/query/api-client";
 import { actionClass } from "@/components/ui/action-tone";
-import { StoreBillingFrame, useStoreCatalog, useStoreSection, useStorePurchaseRecovery } from "./store-billing";
+import { StoreBillingFrame, reconcileStoreRestoreItems, useStoreCatalog, useStoreSection, useStorePurchaseRecovery } from "./store-billing";
 
 type Catalog = { subscriptionId: string; products: { basePlanId: string; interval: "month" | "year" }[] };
 type Product = { subscriptionId: string; basePlanId: string; interval: "month" | "year"; displayPrice: string };
@@ -62,8 +62,7 @@ export function GooglePlaySpaceBillingSection({ userId, space }: { userId: strin
     if (busy || !subscriptionId) return;
     void run(async () => {
       const purchases = (await bridge!.googlePlayPurchases!({ subscriptionId })).filter((item) => item.state === "purchased");
-      for (const item of purchases) await reconcile(item);
-      return purchases.length ? "Purchases checked. The original Space binding is unchanged." : "No current Google Play subscription was found.";
+      return reconcileStoreRestoreItems(purchases, reconcile, "No current Google Play subscription was found.");
     }, "Couldn't restore the purchase");
   }
 

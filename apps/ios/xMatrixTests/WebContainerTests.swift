@@ -1011,9 +1011,13 @@ final class WebContainerTests: XCTestCase {
         XCTAssertTrue(AppConfiguration.hidesNativeMobileDock(for: URL(string: "https://xmatrix.sh/zh/login")))
         XCTAssertTrue(AppConfiguration.hidesNativeMobileDock(for: URL(string: "https://xmatrix.sh/reset-password")))
         XCTAssertTrue(AppConfiguration.hidesNativeMobileDock(for: URL(string: "https://xmatrix.sh/upgrade-required")))
+        XCTAssertTrue(AppConfiguration.hidesNativeMobileDock(for: URL(string: "https://xmatrix.sh/billing")))
+        XCTAssertTrue(AppConfiguration.hidesNativeMobileDock(for: URL(string: "https://xmatrix.sh/account/delete")))
         XCTAssertFalse(AppConfiguration.hidesNativeMobileDock(for: URL(string: "https://xmatrix.sh/app?view=messages")))
-        XCTAssertFalse(AppConfiguration.hidesNativeMobileDock(for: URL(string: "https://xmatrix.sh/app/space/channels/general--ch1")))
-        XCTAssertFalse(AppConfiguration.hidesNativeMobileDock(for: URL(string: "https://xmatrix.sh/app/space/pages?page=p1")))
+        XCTAssertFalse(AppConfiguration.hidesNativeMobileDock(for: URL(string: "https://xmatrix.sh/app/space/pages")))
+        XCTAssertTrue(AppConfiguration.hidesNativeMobileDock(for: URL(string: "https://xmatrix.sh/app/space/channels/general--ch1")))
+        XCTAssertTrue(AppConfiguration.hidesNativeMobileDock(for: URL(string: "https://xmatrix.sh/app/space/pages?page=p1")))
+        XCTAssertTrue(AppConfiguration.hidesNativeMobileDock(for: URL(string: "https://xmatrix.sh/app?channel=ch1")))
 
         let states = MainActorBox<[MobileTabState]>([])
         let observer = NotificationCenter.default.observeOnMainActor(
@@ -1319,7 +1323,9 @@ final class WebContainerTests: XCTestCase {
         coordinator.updateVoiceCallCue(.ended)
         coordinator.updateVoiceSessionState(VoiceSessionState())
         XCTAssertEqual(transitions.last, true)
-        try await Task.sleep(for: .milliseconds(850))
+        for _ in 0..<60 where transitions.last != false {
+            try await Task.sleep(for: .milliseconds(50))
+        }
         XCTAssertEqual(transitions.last, false)
     }
 

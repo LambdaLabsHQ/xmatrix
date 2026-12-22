@@ -26,8 +26,9 @@ public final class NativeBridge {
   private final WebAppActivity activity;
   final PlayBilling playBilling;
   private volatile boolean notificationChannelEnsured;
-  /** The page waiting for an in-place sign-in to return; one at a time. */
+  /** The page waiting for an in-place sign-in to return; one at a time, tagged by monotonic attempt ID. */
   private Consumer<String> pendingSignIn;
+  private long signInAttemptId;
 
   NativeBridge(WebAppActivity activity) {
     this.activity = activity;
@@ -38,7 +39,35 @@ public final class NativeBridge {
 
   void destroy() {
     pendingSignIn = null;
+    signInAttemptId += 1;
     playBilling.destroy();
+  }
+
+  String initialPowerStateScript() {
+    return activity.initialPowerStateScript();
+  }
+
+  void requestNotifications(Consumer<JSONObject> reply) {
+    activity.runOnUiThread(() -> activity.requestNotificationPermissionAsync(() -> {
+      try {
+        reply.accept(successObject(notificationSettings(true)));
+      } catch (Exception error) {
+        reply.accept(failureObject(error.getMessage()));
+      }
+    }));
+  }
+
+  void clearSession(Consumer<JSONObject> reply) {
+    activity.runOnUiThread(() -> {
+      signInClosed(signInAttemptId);
+      activity.clearWebViewSession(() -> {
+        try {
+          reply.accept(successObject(JSONObject.NULL));
+        } catch (Exception error) {
+          reply.accept(failureObject(error.getMessage()));
+        }
+      });
+    });
   }
 
   void requestStoreReview(Consumer<JSONObject> reply) {
@@ -95,11 +124,11 @@ public final class NativeBridge {
           value = StoreReviewPrompt.requestIfEligible(activity);
           break;
         case "pendingAppLink":
-          String appLink = activity.pendingAppLink();
+          JSONObject appLink = activity.pendingAppLinkEntry();
           value = appLink == null ? JSONObject.NULL : appLink;
           break;
         case "appLinkHandled":
-          activity.appLinkHandled(payload.optBoolean("opened", false));
+          activity.appLinkHandled(payload.optLong("id", -1L), payload.optBoolean("opened", false));
           value = JSONObject.NULL;
           break;
         case "openExternal":
@@ -128,7 +157,7 @@ public final class NativeBridge {
     PushMessaging.token(activity, token -> {
       try {
         reply.accept(success(token == null
-          ? JSONObject.NULL
+          ? new JSONObject().put("status", "unavailable")
           : new JSONObject().put("platform", "fcm").put("token", token)));
       } catch (Exception error) {
         reply.accept(failure(error.getMessage()));
@@ -144,6 +173,7 @@ public final class NativeBridge {
   void authorizeInBrowser(JSONObject payload, Consumer<String> reply) {
     Uri start = Uri.parse(payload.optString("url", ""));
     String redirectParam = payload.optString("redirectParam", "");
+    boolean ephemeral = payload.optBoolean("ephemeral", false);
     if (!AppConfiguration.isHubSignInStart(start) || !redirectParam.matches("[a-z_]{1,32}")) {
       reply.accept(failure("Not an xMatrix sign-in page"));
       return;
@@ -153,9 +183,14 @@ public final class NativeBridge {
       if (name.equals(redirectParam)) continue;
       for (String value : start.getQueryParameters(name)) page.appendQueryParameter(name, value);
     }
+    if (ephemeral && start.getQueryParameter("switch_account") == null) {
+      page.appendQueryParameter("switch_account", "1");
+    }
     Uri url = page.appendQueryParameter(redirectParam, AppConfiguration.SIGN_IN_CALLBACK).build();
     activity.runOnUiThread(() -> {
+      activity.cancelPendingSignInCloseCheck();
       if (pendingSignIn != null) pendingSignIn.accept(failure("AbortError: A newer sign-in replaced this one"));
+      signInAttemptId += 1;
       pendingSignIn = reply;
       try {
         new CustomTabsIntent.Builder().setShowTitle(true).build().launchUrl(activity, url);
@@ -170,6 +205,7 @@ public final class NativeBridge {
 
   /** The sign-in tab returned to the app; its address carries the code or the reason. */
   void signInReturned(Uri callback) {
+    activity.cancelPendingSignInCloseCheck();
     Consumer<String> reply = pendingSignIn;
     pendingSignIn = null;
     if (reply == null) return;
@@ -181,10 +217,15 @@ public final class NativeBridge {
   }
 
   /** The app is in front again without the sign-in returning: the tab was closed. */
-  void signInClosed() {
+  void signInClosed(long expectedAttemptId) {
+    if (expectedAttemptId != signInAttemptId) return;
     Consumer<String> reply = pendingSignIn;
     pendingSignIn = null;
     if (reply != null) reply.accept(failure("AbortError: The sign-in was closed"));
+  }
+
+  long currentSignInAttemptId() {
+    return signInAttemptId;
   }
 
   boolean signInPending() {
@@ -202,7 +243,8 @@ public final class NativeBridge {
 
   private JSONObject notificationSettings(boolean requested) throws Exception {
     boolean granted = hasNotificationPermission();
-    String permission = granted ? "granted" : requested ? "not-determined" : "not-determined";
+    boolean denied = !granted && (requested || activity.wasNotificationPermissionRequested());
+    String permission = granted ? "granted" : denied ? "denied" : "not-determined";
     return new JSONObject()
       .put("supported", true)
       .put("permission", permission)
@@ -222,12 +264,13 @@ public final class NativeBridge {
       return false;
     }
 
-    String url = payload.optString("url", "");
-    String channelId = payload.optString("channelId", "");
+    String url = payload.optString("url", "").trim();
+    String channelId = payload.optString("channelId", "").trim();
     Intent intent = new Intent(activity, WebAppActivity.class);
     intent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
     if (!url.isEmpty()) {
-      intent.setData(Uri.parse(url));
+      String resolved = url.startsWith("/") ? "https://" + AppConfiguration.WEB_HOST + url : url;
+      intent.setData(Uri.parse(resolved));
     } else if (!channelId.isEmpty()) {
       intent.setData(Uri.parse("xmatrix://channel/" + Uri.encode(channelId)));
     }

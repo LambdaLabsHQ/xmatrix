@@ -49,7 +49,7 @@ import { usePageRowDrag } from "./page-tree-drag";
 import { useMovePage } from "./use-move-page";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { refetchUnlessHumanPush } from "@/components/dashboard/workspace-resource-push";
-import { canPrefetchInBackground, isUnderThermalPressure } from "@/components/dashboard/mobile-dock-policy";
+import { canPrefetchInBackground, isUnderThermalPressure, subscribeNativeThermalState } from "@/components/dashboard/mobile-dock-policy";
 import {
   readCachedPageDocument,
   readCachedPageTree,
@@ -803,6 +803,12 @@ export function PageTreePanel({
       }
     }
   }, [documentSessionPool, queryClient, spaceId, token, tree.data, userId, viewMode]);
+
+  useEffect(() => subscribeNativeThermalState((state) => {
+    if (state.lowPowerMode || state.thermalState !== "nominal") {
+      clearHoverPrefetchTimer();
+    }
+  }), [clearHoverPrefetchTimer]);
 
   const prefetch = useCallback((pageId: string) => {
     clearHoverPrefetchTimer();
