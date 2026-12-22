@@ -1,10 +1,10 @@
+import { pemComputeMediaDragSelectionSpan, pemRectIntersectsDragSweep } from "#mbt/page_editor_models";
 import type { Node as DocNode } from "prosemirror-model";
 import { Plugin, PluginKey, TextSelection, type EditorState } from "prosemirror-state";
 import { Decoration, DecorationSet, type EditorView } from "prosemirror-view";
 
 const MEDIA_DRAG_THRESHOLD_PX = 6;
 const VIDEO_NATIVE_CONTROLS_BAND_PX = 48;
-const MEDIA_SWEEP_MIN_BAND_PX = 4;
 const DRAG_CLICK_SUPPRESS_MS = 400;
 
 const SELECTABLE_MEDIA_SELECTOR =
@@ -72,22 +72,16 @@ export function rectIntersectsDragSweep(
   rect: ClientRectLike,
   sweep: DragSweepPoints,
 ): boolean {
-  if (rect.right <= rect.left || rect.bottom <= rect.top) return false;
-  let minX = Math.min(sweep.startX, sweep.endX);
-  let maxX = Math.max(sweep.startX, sweep.endX);
-  let minY = Math.min(sweep.startY, sweep.endY);
-  let maxY = Math.max(sweep.startY, sweep.endY);
-  if (maxX - minX < MEDIA_SWEEP_MIN_BAND_PX) {
-    const midX = (minX + maxX) / 2;
-    minX = midX - MEDIA_SWEEP_MIN_BAND_PX / 2;
-    maxX = midX + MEDIA_SWEEP_MIN_BAND_PX / 2;
-  }
-  if (maxY - minY < MEDIA_SWEEP_MIN_BAND_PX) {
-    const midY = (minY + maxY) / 2;
-    minY = midY - MEDIA_SWEEP_MIN_BAND_PX / 2;
-    maxY = midY + MEDIA_SWEEP_MIN_BAND_PX / 2;
-  }
-  return rect.left <= maxX && rect.right >= minX && rect.top <= maxY && rect.bottom >= minY;
+  return pemRectIntersectsDragSweep(
+    rect.left,
+    rect.top,
+    rect.right,
+    rect.bottom,
+    sweep.startX,
+    sweep.startY,
+    sweep.endX,
+    sweep.endY,
+  );
 }
 
 function isMainImageTrigger(el: Element): boolean {
@@ -158,27 +152,20 @@ export function computeMediaDragSelectionSpan(input: {
   readonly mediaNodes: readonly MediaNodeBounds[];
   readonly sweep: DragSweepPoints;
 }): { readonly from: number; readonly to: number } | null {
-  let minPos = Number.POSITIVE_INFINITY;
-  let maxPos = -1;
-  let hitMedia = false;
-
-  for (const media of input.mediaNodes) {
-    if (!rectIntersectsDragSweep(media.rect, input.sweep)) continue;
-    hitMedia = true;
-    if (media.pos < minPos) minPos = media.pos;
-    if (media.endPos > maxPos) maxPos = media.endPos;
-  }
-
-  if (!hitMedia) return null;
-
-  if (input.anchorPos !== null && input.focusPos !== null) {
-    const lo = Math.min(input.anchorPos, input.focusPos);
-    const hi = Math.max(input.anchorPos, input.focusPos);
-    minPos = Math.min(minPos, lo);
-    maxPos = Math.max(maxPos, hi);
-  }
-
-  return maxPos > minPos ? { from: minPos, to: maxPos } : null;
+  const range = pemComputeMediaDragSelectionSpan(
+    input.anchorPos ?? undefined,
+    input.focusPos ?? undefined,
+    input.mediaNodes.map((media) => ({
+      pos: media.pos,
+      endPos: media.endPos,
+      left: media.rect.left,
+      top: media.rect.top,
+      right: media.rect.right,
+      bottom: media.rect.bottom,
+    })),
+    input.sweep,
+  );
+  return range ? { from: range.from, to: range.to } : null;
 }
 
 function docHasImageNode(doc: DocNode): boolean {
