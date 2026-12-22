@@ -34,7 +34,7 @@ import {
   type ChannelConnectorCommand,
 } from "./channel-connector-commands";
 
-import { LiquidGlassPill } from "@/components/ui/material-surfaces";
+import { actionClass } from "@/components/ui/action-tone";
 import { cn } from "@/lib/utils";
 
 import { DetailBlock } from "./workspace-admin-views";
@@ -49,10 +49,6 @@ const CONNECTOR_COMMAND_TIMEOUT_MS = 45_000;
 /* The only provider whose per-feature chips the rail can edit inline.
    Every subscription row (across all providers and kinds) can be unsubscribed. */
 const SUBSCRIBABLE_PROVIDER_ID = "github";
-
-/* The rail's actions are the same glass as its tags and the composer's
-   buttons, poured over the plank, not the board's action material. */
-const GLASS_ACTION_SM = "inline-flex h-7 items-center px-3 text-xs font-bold disabled:pointer-events-none disabled:opacity-50";
 
 function providerIcon(connection: SerializedAppConnectorConnection) {
   const connector = CONNECTOR_MANIFESTS_BY_ID.get(connection.providerId);
@@ -241,8 +237,7 @@ function SubscriptionRow({
               })}
             </div>
             <div className="flex items-center gap-3">
-              <LiquidGlassPill
-                as="button"
+              <button
                 type="button"
                 disabled={busy || !command}
                 title={command
@@ -253,10 +248,10 @@ function SubscriptionRow({
                   onRunCommand(command);
                   setDraft(null);
                 }}
-                className={GLASS_ACTION_SM}
+                className={actionClass({ variant: "primary", size: "sm" })}
               >
                 Save
-              </LiquidGlassPill>
+              </button>
               <button
                 type="button"
                 disabled={busy}

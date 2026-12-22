@@ -3,6 +3,7 @@
 import { memo, useCallback, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ChevronRight } from "lucide-react";
+import { PaperPopover } from "@/components/ui/material-surfaces";
 import { cn } from "@/lib/utils";
 import { formatMessageDateTime } from "./channel-history";
 import { Face } from "./face";
@@ -250,31 +251,35 @@ export const BlockAuthorGutter = memo(function BlockAuthorGutter({
       )}
       {popoverAnchor && typeof document !== "undefined" && createPortal(
         <div
-          role="tooltip"
-          data-testid="block-author-popover"
           style={{
             left: popoverAnchor.left,
             top: popoverAnchor.top,
             maxWidth: POPOVER_MAX_WIDTH,
           }}
           className={cn(
-            "pointer-events-none fixed z-[var(--z-popover,60)] rounded-[10px] border border-border/70 bg-popover/98 px-2.5 py-1.5 text-[11px] leading-[1.35] text-popover-foreground shadow-md",
+            "xmatrix-app pointer-events-none fixed z-[var(--z-popover,60)] bg-transparent! p-0!",
             popoverAnchor.above && "-translate-y-full",
           )}
         >
-          <div className="font-semibold text-foreground break-words">{allNames}</div>
-          {(fullTimeText || meta) && (
-            <div className="mt-0.5 text-muted-foreground tabular-nums">
-              {fullTimeText}
-              {fullTimeText && meta ? " · " : ""}
-              {meta}
-            </div>
-          )}
-          {proofSummary && (
-            <div className="mt-1 border-t border-border/50 pt-1 text-[10.5px] text-muted-foreground tabular-nums">
-              {proofSummary.fullLabel}
-            </div>
-          )}
+          <PaperPopover
+            role="tooltip"
+            data-testid="block-author-popover"
+            className="px-2.5 py-1.5 text-[11px] leading-[1.35]"
+          >
+            <div className="font-semibold text-foreground break-words">{allNames}</div>
+            {(fullTimeText || meta) && (
+              <div className="mt-0.5 text-muted-foreground tabular-nums">
+                {fullTimeText}
+                {fullTimeText && meta ? " · " : ""}
+                {meta}
+              </div>
+            )}
+            {proofSummary && (
+              <div className="mt-1 border-t border-border/50 pt-1 text-[10.5px] text-muted-foreground tabular-nums">
+                {proofSummary.fullLabel}
+              </div>
+            )}
+          </PaperPopover>
         </div>,
         document.body,
       )}
