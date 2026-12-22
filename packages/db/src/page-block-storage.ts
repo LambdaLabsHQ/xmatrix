@@ -15,6 +15,20 @@ import {
 } from "@xmatrix/protocol";
 import { canonicalPageMarkdown } from "@xmatrix/protocol/page-document";
 import type { DatabaseTransaction } from "./contracts.js";
+import { execQuery, queryOne, queryRows } from "./space-members.js";
+
+const ACTIVE_PAGE_BLOCK_LATERALS_SQL = (msgCols: string) => `JOIN LATERAL (
+    SELECT ${msgCols} FROM data.messages m
+    WHERE m.space_id = cb.space_id AND m.message_id = cb.block_id
+      AND m.container_kind = 'page' AND m.deleted_at IS NULL
+    LIMIT 1
+  ) m ON TRUE
+  JOIN LATERAL (
+    SELECT br.body FROM data.block_revisions br
+    WHERE br.space_id = cb.space_id AND br.block_id = cb.block_id AND br.revision = m.entity_version
+    LIMIT 1
+  ) br ON TRUE`;
+const ACTIVE_PAGE_BLOCK_SCOPE_SQL = "cb.container_kind = 'page' AND cb.home_container_id = cb.container_id AND cb.removed_at IS NULL";
 
 /**
  * Phase 3b Unified Block Storage engine for Pages (design page `bdc4bf6c` §3).
@@ -483,75 +497,50 @@ async function insertCreatedBlocks(
   const positions = input.created.map((b) => b.position);
   const slugs = input.created.map((b) => b.headingSlug);
 
-  await tx.query({
-    name: "page_blocks_insert_messages_v1",
-    text: `INSERT INTO data.messages (
-        space_id, channel_id, message_id, timeline_sequence, entity_version,
-        author_kind, author_id, message_kind, content_hash, payload_kind, payload_ref,
-        body_hash, preview_json, sent_at, created_at, updated_at, search_rank_sequence,
-        container_kind, block_kind, home_container_id
-      )
-      SELECT $1, $2, u.block_id, u.timeline_seq, 1,
-        $3, $4, 'xmatrix.page.block', u.content_hash, 'hot-inline', u.payload_ref,
-        u.content_hash, u.preview::jsonb, $5::timestamptz, $5::timestamptz, $5::timestamptz, u.rank_seq,
-        'page', u.block_kind, $2
-      FROM unnest(
-        $6::text[], $7::bigint[], $8::text[], $9::text[], $10::text[], $11::text[], $12::text[]
-      ) AS u(block_id, timeline_seq, content_hash, payload_ref, rank_seq, block_kind, preview)`,
-    values: [
-      input.spaceId, input.pageId, author.kind, author.id, input.now,
-      blockIds, timelineSeqs, contentHashes, payloadRefs, rankSeqs, blockKinds, previews,
-    ],
-    maxRows: 0,
-  });
+  await execQuery(tx, "page_blocks_insert_messages_v1", `INSERT INTO data.messages (
+      space_id, channel_id, message_id, timeline_sequence, entity_version,
+      author_kind, author_id, message_kind, content_hash, payload_kind, payload_ref,
+      body_hash, preview_json, sent_at, created_at, updated_at, search_rank_sequence,
+      container_kind, block_kind, home_container_id
+    )
+    SELECT $1, $2, u.block_id, u.timeline_seq, 1,
+      $3, $4, 'xmatrix.page.block', u.content_hash, 'hot-inline', u.payload_ref,
+      u.content_hash, u.preview::jsonb, $5::timestamptz, $5::timestamptz, $5::timestamptz, u.rank_seq,
+      'page', u.block_kind, $2
+    FROM unnest(
+      $6::text[], $7::bigint[], $8::text[], $9::text[], $10::text[], $11::text[], $12::text[]
+    ) AS u(block_id, timeline_seq, content_hash, payload_ref, rank_seq, block_kind, preview)`,
+    [input.spaceId, input.pageId, author.kind, author.id, input.now,
+      blockIds, timelineSeqs, contentHashes, payloadRefs, rankSeqs, blockKinds, previews]);
 
-  await tx.query({
-    name: "page_blocks_insert_revisions_v1",
-    text: `INSERT INTO data.block_revisions (
-        space_id, block_id, revision, kind, body, content_hash,
-        authors_json, source_container_id, created_at, updated_at
-      )
-      SELECT $1, u.block_id, 1, 'create', u.body, u.content_hash,
-        $3::jsonb, $2, $4::timestamptz, $4::timestamptz
-      FROM unnest($5::text[], $6::text[], $7::text[]) AS u(block_id, body, content_hash)`,
-    values: [
-      input.spaceId, input.pageId, authorsJson, input.now,
-      blockIds, bodies, contentHashes,
-    ],
-    maxRows: 0,
-  });
+  await execQuery(tx, "page_blocks_insert_revisions_v1", `INSERT INTO data.block_revisions (
+      space_id, block_id, revision, kind, body, content_hash,
+      authors_json, source_container_id, created_at, updated_at
+    )
+    SELECT $1, u.block_id, 1, 'create', u.body, u.content_hash,
+      $3::jsonb, $2, $4::timestamptz, $4::timestamptz
+    FROM unnest($5::text[], $6::text[], $7::text[]) AS u(block_id, body, content_hash)`,
+    [input.spaceId, input.pageId, authorsJson, input.now, blockIds, bodies, contentHashes]);
 
-  await tx.query({
-    name: "page_blocks_insert_placements_v1",
-    text: `INSERT INTO data.container_blocks (
-        space_id, container_id, block_id, container_kind, home_container_id,
-        position, parent_block_id, role, local_sequence, heading_slug,
-        placed_at, updated_at, removed_at
-      )
-      SELECT $1, $2, u.block_id, 'page', $2,
-        u.position, NULL, 'body', u.local_seq, u.heading_slug,
-        $3::timestamptz, $3::timestamptz, NULL
-      FROM unnest($4::text[], $5::text[], $6::bigint[], $7::text[])
-        AS u(block_id, position, local_seq, heading_slug)`,
-    values: [
-      input.spaceId, input.pageId, input.now,
-      blockIds, positions, localSeqs, slugs,
-    ],
-    maxRows: 0,
-  });
+  await execQuery(tx, "page_blocks_insert_placements_v1", `INSERT INTO data.container_blocks (
+      space_id, container_id, block_id, container_kind, home_container_id,
+      position, parent_block_id, role, local_sequence, heading_slug,
+      placed_at, updated_at, removed_at
+    )
+    SELECT $1, $2, u.block_id, 'page', $2,
+      u.position, NULL, 'body', u.local_seq, u.heading_slug,
+      $3::timestamptz, $3::timestamptz, NULL
+    FROM unnest($4::text[], $5::text[], $6::bigint[], $7::text[])
+      AS u(block_id, position, local_seq, heading_slug)`,
+    [input.spaceId, input.pageId, input.now, blockIds, positions, localSeqs, slugs]);
 }
 
 async function insertContainerRevisionManifest(
   tx: DatabaseTransaction,
   input: {
-    spaceId: string;
-    pageId: string;
-    revision: number;
-    kind: PageRevision["kind"] | "upgrade";
-    basedOnRevision: number | null;
-    authors: readonly PageAuthor[];
-    changedBlockIds: readonly string[];
-    orderedBlocks: ReadonlyArray<{ blockId: string; revision: number }>;
+    spaceId: string; pageId: string; revision: number; kind: PageRevision["kind"] | "upgrade";
+    basedOnRevision: number | null; authors: readonly PageAuthor[];
+    changedBlockIds: readonly string[]; orderedBlocks: ReadonlyArray<{ blockId: string; revision: number }>;
     now: string;
   },
 ): Promise<void> {
@@ -561,27 +550,13 @@ async function insertContainerRevisionManifest(
     order.push(item.blockId);
     blockRevisions[item.blockId] = item.revision;
   }
-  await tx.query({
-    name: "page_container_revision_insert_v1",
-    text: `INSERT INTO data.container_revisions (
-        space_id, container_id, revision, container_kind, kind, based_on_revision,
-        authors_json, changed_block_ids, block_revisions_json, order_checkpoint_json, created_at
-      )
-      VALUES ($1, $2, $3, 'page', $4, $5, $6::jsonb, $7::text[], $8::jsonb, $9::jsonb, $10::timestamptz)`,
-    values: [
-      input.spaceId,
-      input.pageId,
-      input.revision,
-      input.kind,
-      input.basedOnRevision,
-      JSON.stringify(input.authors),
-      input.changedBlockIds.slice(0, MAX_PAGE_BLOCKS),
-      JSON.stringify(blockRevisions),
-      JSON.stringify(order),
-      input.now,
-    ],
-    maxRows: 0,
-  });
+  await execQuery(tx, "page_container_revision_insert_v1", `INSERT INTO data.container_revisions (
+      space_id, container_id, revision, container_kind, kind, based_on_revision,
+      authors_json, changed_block_ids, block_revisions_json, order_checkpoint_json, created_at
+    ) VALUES ($1, $2, $3, 'page', $4, $5, $6::jsonb, $7::text[], $8::jsonb, $9::jsonb, $10::timestamptz)`,
+    [input.spaceId, input.pageId, input.revision, input.kind, input.basedOnRevision,
+      JSON.stringify(input.authors), input.changedBlockIds.slice(0, MAX_PAGE_BLOCKS),
+      JSON.stringify(blockRevisions), JSON.stringify(order), input.now]);
 }
 
 /** Seed a brand-new or freshly upgraded page's blocks and manifest at `revision`. */
@@ -656,43 +631,22 @@ interface StoredPageBlockRow extends QueryResultRow {
 
 /** Read a `storage_mode = 'blocks'` page's active ordered blocks. */
 export async function readActivePageBlocks(
-  tx: DatabaseTransaction,
-  spaceId: string,
-  pageId: string,
+  tx: DatabaseTransaction, spaceId: string, pageId: string,
 ): Promise<StoredPageBlock[]> {
-  const rows = await tx.query<StoredPageBlockRow>({
-    name: "page_blocks_active_read_v2",
-    text: `SELECT cb.block_id, cb.position, cb.local_sequence, cb.heading_slug,
+  const rows = await queryRows<StoredPageBlockRow>(tx, "page_blocks_active_read_v2",
+    `SELECT cb.block_id, cb.position, cb.local_sequence, cb.heading_slug,
         m.entity_version, m.block_kind, m.content_hash, br.body
       FROM data.container_blocks cb
-      JOIN LATERAL (
-        SELECT m.entity_version, m.block_kind, m.content_hash FROM data.messages m
-        WHERE m.space_id = cb.space_id AND m.message_id = cb.block_id
-          AND m.container_kind = 'page' AND m.deleted_at IS NULL
-        LIMIT 1
-      ) m ON TRUE
-      JOIN LATERAL (
-        SELECT br.body FROM data.block_revisions br
-        WHERE br.space_id = cb.space_id AND br.block_id = cb.block_id AND br.revision = m.entity_version
-        LIMIT 1
-      ) br ON TRUE
-      WHERE cb.space_id = $1 AND cb.container_id = $2
-        AND cb.container_kind = 'page' AND cb.home_container_id = cb.container_id
-        AND cb.removed_at IS NULL
+      ${ACTIVE_PAGE_BLOCK_LATERALS_SQL("m.entity_version, m.block_kind, m.content_hash")}
+      WHERE cb.space_id = $1 AND cb.container_id = $2 AND ${ACTIVE_PAGE_BLOCK_SCOPE_SQL}
       ORDER BY cb.position COLLATE "C" ASC, cb.block_id COLLATE "C" ASC
       LIMIT ${MAX_PAGE_BLOCKS + 1}`,
-    values: [spaceId, pageId],
-    maxRows: MAX_PAGE_BLOCKS + 1,
-  });
+    [spaceId, pageId], MAX_PAGE_BLOCKS + 1);
   return rows.map((row) => ({
-    blockId: row.block_id,
-    position: row.position,
-    localSequence: Number(row.local_sequence),
-    headingSlug: row.heading_slug,
-    entityVersion: Number(row.entity_version),
+    blockId: row.block_id, position: row.position, localSequence: Number(row.local_sequence),
+    headingSlug: row.heading_slug, entityVersion: Number(row.entity_version),
     blockKind: row.block_kind === "heading" || row.block_kind === "program" ? row.block_kind : "prose",
-    contentHash: row.content_hash,
-    body: row.body ?? "",
+    contentHash: row.content_hash, body: row.body ?? "",
   }));
 }
 
@@ -923,29 +877,14 @@ export async function assemblePageHeadBodies(
     const batch = pageIds.slice(start, start + PAGES_PER_ACTIVE_BLOCKS_BATCH);
     // Both lookups are unique by primary key. Keep them parameterized by block
     // even before ANALYZE sees a new space, when it may estimate one row in it.
-    const rows = await tx.query<QueryResultRow & { container_id: string; bodies: string[] }>({
-      name: "page_blocks_active_batch_read_v3",
-      text: `SELECT cb.container_id,
+    const rows = await queryRows<QueryResultRow & { container_id: string; bodies: string[] }>(tx,
+      "page_blocks_active_batch_read_v3", `SELECT cb.container_id,
           json_agg(COALESCE(br.body, '') ORDER BY cb.position COLLATE "C", cb.block_id COLLATE "C") AS bodies
         FROM data.container_blocks cb
-        JOIN LATERAL (
-          SELECT m.entity_version FROM data.messages m
-          WHERE m.space_id = cb.space_id AND m.message_id = cb.block_id
-            AND m.container_kind = 'page' AND m.deleted_at IS NULL
-          LIMIT 1
-        ) m ON TRUE
-        JOIN LATERAL (
-          SELECT br.body FROM data.block_revisions br
-          WHERE br.space_id = cb.space_id AND br.block_id = cb.block_id AND br.revision = m.entity_version
-          LIMIT 1
-        ) br ON TRUE
-        WHERE cb.space_id = $1 AND cb.container_id = ANY($2::text[])
-          AND cb.container_kind = 'page' AND cb.home_container_id = cb.container_id
-          AND cb.removed_at IS NULL
+        ${ACTIVE_PAGE_BLOCK_LATERALS_SQL("m.entity_version")}
+        WHERE cb.space_id = $1 AND cb.container_id = ANY($2::text[]) AND ${ACTIVE_PAGE_BLOCK_SCOPE_SQL}
         GROUP BY cb.container_id`,
-      values: [spaceId, [...batch]],
-      maxRows: batch.length,
-    });
+      [spaceId, [...batch]], batch.length);
     for (const row of rows) {
       out.set(row.container_id, reassemblePageMarkdownFromBlocks(row.bodies.map(body => ({ body }))));
     }
@@ -1037,29 +976,16 @@ function manifestPairs(manifest: ContainerRevisionManifestRow): Array<[string, s
  * (e.g. a pre-upgrade legacy revision `r1..rK` stored only in `page_revisions`).
  */
 export async function assemblePageRevisionBody(
-  tx: DatabaseTransaction,
-  spaceId: string,
-  pageId: string,
-  revision: number,
+  tx: DatabaseTransaction, spaceId: string, pageId: string, revision: number,
 ): Promise<string | null> {
-  const manifest = (await tx.query<ContainerRevisionManifestRow>({
-    name: "page_container_revision_read_v1",
-    text: `SELECT container_id, revision, order_checkpoint_json, block_revisions_json
+  const manifest = await queryOne<ContainerRevisionManifestRow>(tx, "page_container_revision_read_v1",
+    `SELECT container_id, revision, order_checkpoint_json, block_revisions_json
       FROM data.container_revisions
       WHERE space_id = $1 AND container_id = $2 AND revision = $3 AND container_kind = 'page'`,
-    values: [spaceId, pageId, revision],
-    maxRows: 1,
-  }))[0];
+    [spaceId, pageId, revision]);
   if (!manifest || !Array.isArray(manifest.order_checkpoint_json)) return null;
-  const pairs = manifestPairs(manifest);
-  if (pairs.length === 0) return "";
-  const byKey = await lookupBlockRevisionBodies(tx, spaceId, pairs);
-  const bodies: Array<{ body: string }> = [];
-  for (const [blockId, blockRev] of pairs) {
-    const body = byKey.get(`${blockId}:${blockRev}`);
-    if (body !== undefined) bodies.push({ body });
-  }
-  return reassemblePageMarkdownFromBlocks(bodies);
+  const bodies = await assembleBodiesFromManifests(tx, spaceId, [manifest]);
+  return bodies.get(`${manifest.container_id}:${Number(manifest.revision)}`) ?? "";
 }
 
 async function assembleBodiesFromManifests(
@@ -1189,20 +1115,8 @@ export async function queryBundlePagesEnvelopeInTx(
             m.entity_version AS block_rev,
             COALESCE(br.body, '') AS body
           FROM data.container_blocks cb
-          JOIN LATERAL (
-            SELECT m.entity_version FROM data.messages m
-            WHERE m.space_id = cb.space_id AND m.message_id = cb.block_id
-              AND m.container_kind = 'page' AND m.deleted_at IS NULL
-            LIMIT 1
-          ) m ON TRUE
-          JOIN LATERAL (
-            SELECT br.body FROM data.block_revisions br
-            WHERE br.space_id = cb.space_id AND br.block_id = cb.block_id AND br.revision = m.entity_version
-            LIMIT 1
-          ) br ON TRUE
-          WHERE cb.space_id = $1 AND cb.container_id = bhp.page_id
-            AND cb.container_kind = 'page' AND cb.home_container_id = cb.container_id
-            AND cb.removed_at IS NULL
+          ${ACTIVE_PAGE_BLOCK_LATERALS_SQL("m.entity_version")}
+          WHERE cb.space_id = $1 AND cb.container_id = bhp.page_id AND ${ACTIVE_PAGE_BLOCK_SCOPE_SQL}
           ORDER BY cb.position COLLATE "C" ASC, cb.block_id COLLATE "C" ASC
           LIMIT ${MAX_PAGE_BLOCKS}
         ) ab
@@ -1393,44 +1307,22 @@ export async function purgePageBlocks(
 
 /** Remove all block storage rows owned by a deleted page. */
 export async function removePageBlocks(
-  tx: DatabaseTransaction,
-  spaceId: string,
-  pageId: string,
+  tx: DatabaseTransaction, spaceId: string, pageId: string,
 ): Promise<void> {
-  await tx.query({
-    name: "page_remove_container_revisions_v1",
-    text: "DELETE FROM data.container_revisions WHERE space_id = $1 AND container_id = $2 AND container_kind = 'page'",
-    values: [spaceId, pageId],
-    maxRows: 0,
-  });
-  await tx.query({
-    name: "page_remove_container_block_events_v1",
-    text: "DELETE FROM data.container_block_events WHERE space_id = $1 AND container_id = $2",
-    values: [spaceId, pageId],
-    maxRows: 0,
-  });
-  await tx.query({
-    name: "page_remove_container_blocks_v2",
-    text: "DELETE FROM data.container_blocks WHERE space_id = $1 AND (container_id = $2 OR home_container_id = $2)",
-    values: [spaceId, pageId],
-    maxRows: 0,
-  });
-  await tx.query({
-    name: "page_remove_block_revisions_v1",
-    text: `DELETE FROM data.block_revisions br
-      USING data.messages m
-      WHERE br.space_id = $1 AND m.space_id = br.space_id AND m.message_id = br.block_id
-        AND m.channel_id = $2 AND m.container_kind = 'page'
-        AND (m.home_container_id IS NULL OR m.home_container_id = $2)`,
-    values: [spaceId, pageId],
-    maxRows: 0,
-  });
-  await tx.query({
-    name: "page_remove_page_messages_v1",
-    text: `DELETE FROM data.messages
-      WHERE space_id = $1 AND channel_id = $2 AND container_kind = 'page'
-        AND (home_container_id IS NULL OR home_container_id = $2)`,
-    values: [spaceId, pageId],
-    maxRows: 0,
-  });
+  await execQuery(tx, "page_remove_container_revisions_v1",
+    "DELETE FROM data.container_revisions WHERE space_id = $1 AND container_id = $2 AND container_kind = 'page'",
+    [spaceId, pageId]);
+  await execQuery(tx, "page_remove_container_block_events_v1",
+    "DELETE FROM data.container_block_events WHERE space_id = $1 AND container_id = $2", [spaceId, pageId]);
+  await execQuery(tx, "page_remove_container_blocks_v2",
+    "DELETE FROM data.container_blocks WHERE space_id = $1 AND (container_id = $2 OR home_container_id = $2)",
+    [spaceId, pageId]);
+  await execQuery(tx, "page_remove_block_revisions_v1", `DELETE FROM data.block_revisions br
+    USING data.messages m
+    WHERE br.space_id = $1 AND m.space_id = br.space_id AND m.message_id = br.block_id
+      AND m.channel_id = $2 AND m.container_kind = 'page'
+      AND (m.home_container_id IS NULL OR m.home_container_id = $2)`, [spaceId, pageId]);
+  await execQuery(tx, "page_remove_page_messages_v1", `DELETE FROM data.messages
+    WHERE space_id = $1 AND channel_id = $2 AND container_kind = 'page'
+      AND (home_container_id IS NULL OR home_container_id = $2)`, [spaceId, pageId]);
 }

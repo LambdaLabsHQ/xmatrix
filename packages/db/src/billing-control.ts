@@ -1,22 +1,39 @@
-import { DetailedControlError } from "./control-error.js";
+import { commitSpaceOutboxReplay } from "./control-command.js";
+import { DetailedControlError, defineControlError } from "./control-error.js";
 import type { QueryResultRow } from "pg";
 import { spaceBilling, type CreditAllowance } from "@xmatrix/billing";
 import { commandDigest as hash } from "./command-digest.js";
 
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
-import { writeOutbox } from "./outbox.js";
-import { advanceSpaceControlHead } from "./space-control-head.js";
 import { PostgresEntitySpaceDirectory } from "./entity-directory.js";
 import { WritableSpacePlacements, type SpacePlacement } from "./placement.js";
 import { commandFields } from "./command-fields.js";
-import { readSpaceCommandReplay, storeSpaceCommandReplay } from "./command-replay.js";
+import { COMMAND_REPLAY_TTL_MS, readSpaceCommandReplay } from "./command-replay.js";
+import { compact, optStr } from "./row-codec.js";
 import { singleReadStatements } from "./single-read-statements.js";
+import { execQuery, queryOne, queryRequired, queryRows } from "./space-members.js";
+import { storedIso } from "./stored-values.js";
 
 
-const IDEMPOTENCY_TTL_MS = 30 * 24 * 60 * 60 * 1_000;
 const CHECKOUT_TTL_MS = 60 * 60 * 1_000;
 const WEBHOOK_TTL_MS = 35 * 24 * 60 * 60 * 1_000;
 const PAST_DUE_GRACE_MS = 7 * 24 * 60 * 60 * 1_000;
+const BILLABLE_SEATS_SQL = `SELECT COUNT(*) AS count FROM data.space_members
+  WHERE space_id = $1 AND role IN ('owner','admin','member')`;
+const SUBSCRIPTION_COLUMNS = `(space_id,billing_owner_user_id,provider_customer_id,provider_subscription_id,
+  provider_price_id,plan,status,seat_quantity,current_period_end,cancel_at_period_end,
+  grace_until,provider_event_created_at,version,created_at,updated_at,billing_provider)`;
+const SUBSCRIPTION_CONFLICT_UPDATE = `ON CONFLICT (space_id) DO UPDATE SET
+  billing_owner_user_id = EXCLUDED.billing_owner_user_id,
+  billing_provider = EXCLUDED.billing_provider,
+  provider_customer_id = EXCLUDED.provider_customer_id,
+  provider_subscription_id = EXCLUDED.provider_subscription_id,
+  provider_price_id = EXCLUDED.provider_price_id,status = EXCLUDED.status,
+  seat_quantity = EXCLUDED.seat_quantity,current_period_end = EXCLUDED.current_period_end,
+  cancel_at_period_end = EXCLUDED.cancel_at_period_end,grace_until = EXCLUDED.grace_until,
+  provider_event_created_at = EXCLUDED.provider_event_created_at,
+  version = data.space_billing_subscriptions.version + 1,
+  updated_at = EXCLUDED.updated_at`;
 
 const STRIPE_SUBSCRIPTION_STATUSES = ["trialing", "active", "past_due", "incomplete", "incomplete_expired",
   "unpaid", "canceled", "paused"] as const;
@@ -53,9 +70,7 @@ export interface BillingSubscriptionFact {
 
 export type StripeSubscriptionFact = BillingSubscriptionFact & { billingProvider?: "stripe" };
 
-export class BillingControlError extends DetailedControlError {
-  override name = "BillingControlError";
-}
+export const BillingControlError = defineControlError("BillingControlError", DetailedControlError);
 
 const { text } = commandFields((field) =>
   new BillingControlError("invalid_billing_request", 400, `${field} is invalid`));
@@ -73,25 +88,23 @@ export async function commitBillingMutation(
   input: { spaceId: string; commandId: string; kind: string; requestDigest: string;
     result: Record<string, unknown>; aggregateId: string; now: string },
 ): Promise<void> {
-  const sequence = await advanceSpaceControlHead(tx, {
-    name: "billing_head_advance_v1", spaceId: input.spaceId, at: input.now,
-  });
-  if (sequence === undefined) throw new BillingControlError(
-    "space_control_head_missing", 500, "Space control head is unavailable",
-  );
-  await writeOutbox(tx, {
-    name: "billing_outbox_v1",
-    outboxId: `space-control:${input.spaceId}:${sequence}`,
+  await commitSpaceOutboxReplay(tx, {
+    headName: "billing_head_advance_v1",
+    outboxName: "billing_outbox_v1",
+    replayWriteName: "billing_idempotency_write_v1",
     spaceId: input.spaceId,
-    topic: "space-control",
     aggregateKind: "billing",
     aggregateId: input.aggregateId,
-    aggregateSequence: sequence,
-    payload: input.result,
+    commandId: input.commandId,
+    commandKind: input.kind,
+    requestDigest: input.requestDigest,
+    result: input.result,
     at: input.now,
+    ttlMs: COMMAND_REPLAY_TTL_MS,
+    onHeadMissing: () => new BillingControlError(
+      "space_control_head_missing", 500, "Space control head is unavailable",
+    ),
   });
-  await storeSpaceCommandReplay(tx, "billing_idempotency_write_v1", { ...input, commandKind: input.kind,
-    commitSequence: sequence, at: input.now, ttlMs: IDEMPOTENCY_TTL_MS });
 }
 
 /** The fields every request a Space's owner makes about its billing carries. */
@@ -101,20 +114,20 @@ function ownerRequest(input: { requestId: string; spaceId: string; actorUserId: 
 }
 
 async function lockBillingSpace(tx: DatabaseTransaction, spaceId: string) {
-  await tx.query({ name: "billing_space_mutex_v1", text: "SELECT space_id FROM data.spaces WHERE space_id=$1 FOR UPDATE",
-    values: [spaceId], maxRows: 1 });
+  await queryOne(tx, "billing_space_mutex_v1",
+    "SELECT space_id FROM data.spaces WHERE space_id=$1 FOR UPDATE", [spaceId]);
 }
 
 async function requireOwner(tx: DatabaseTransaction, spaceId: string, userId: string): Promise<void> {
-  const rows = await tx.query({
-    name: "billing_require_owner_v1",
-    text: `SELECT user_id FROM data.space_members
-      WHERE space_id = $1 AND user_id = $2 AND role = 'owner' LIMIT 1`,
-    values: [spaceId, userId], maxRows: 1,
-  });
-  if (!rows[0]) throw new BillingControlError(
-    "billing_owner_required", 403, "Space owner permission is required for billing",
-  );
+  await queryRequired(tx, "billing_require_owner_v1",
+    "SELECT user_id FROM data.space_members WHERE space_id = $1 AND user_id = $2 AND role = 'owner' LIMIT 1",
+    [spaceId, userId],
+    () => new BillingControlError("billing_owner_required", 403, "Space owner permission is required for billing"));
+}
+
+async function billableSeatCount(tx: DatabaseTransaction, name: string, spaceId: string): Promise<number> {
+  const row = await queryOne<QueryResultRow & { count: string | number }>(tx, name, BILLABLE_SEATS_SQL, [spaceId]);
+  return Number(row?.count ?? 0);
 }
 
 function subscriptionEntitled(row: QueryResultRow | undefined, now: number): boolean {
@@ -127,62 +140,44 @@ function subscriptionEntitled(row: QueryResultRow | undefined, now: number): boo
 async function summary(
   tx: DatabaseTransaction, spaceId: string, actorUserId: string,
 ): Promise<Record<string, unknown>> {
-  const [members, subscriptions, usage, seats, credits] = await Promise.all([
-    tx.query<QueryResultRow & { role: string }>({
-      name: "billing_summary_member_v1",
-      text: "SELECT role FROM data.space_members WHERE space_id = $1 AND user_id = $2 LIMIT 1",
-      values: [spaceId, actorUserId], maxRows: 1,
-    }),
-    tx.query<QueryResultRow>({
-      name: "billing_summary_subscription_v1",
-      text: "SELECT * FROM data.space_billing_subscriptions WHERE space_id = $1 LIMIT 1",
-      values: [spaceId], maxRows: 1,
-    }),
-    tx.query<QueryResultRow>({
-      name: "billing_summary_usage_v1",
-      text: "SELECT free_message_count FROM data.space_billing_usage WHERE space_id = $1 LIMIT 1",
-      values: [spaceId], maxRows: 1,
-    }),
-    tx.query<QueryResultRow & { count: string | number }>({
-      name: "billing_summary_seats_v1",
-      text: `SELECT COUNT(*) AS count FROM data.space_members
-        WHERE space_id = $1 AND role IN ('owner','admin','member')`,
-      values: [spaceId], maxRows: 1,
-    }),
-    spaceBilling.credits ? tx.query<QueryResultRow>({
-      name: "billing_summary_credits_v1",
-      text: `SELECT period_start::text AS period_start,included_used,pack_used,grace_used,pack_balance
-        FROM data.space_credit_state WHERE space_id = $1 LIMIT 1`,
-      values: [spaceId], maxRows: 1,
-    }) : Promise.resolve([]),
+  const [member, subscription, usage, used, credits] = await Promise.all([
+    queryOne<QueryResultRow & { role: string }>(tx, "billing_summary_member_v1",
+      "SELECT role FROM data.space_members WHERE space_id = $1 AND user_id = $2 LIMIT 1", [spaceId, actorUserId]),
+    queryOne(tx, "billing_summary_subscription_v1",
+      "SELECT * FROM data.space_billing_subscriptions WHERE space_id = $1 LIMIT 1", [spaceId]),
+    queryOne(tx, "billing_summary_usage_v1",
+      "SELECT free_message_count FROM data.space_billing_usage WHERE space_id = $1 LIMIT 1", [spaceId]),
+    billableSeatCount(tx, "billing_summary_seats_v1", spaceId),
+    spaceBilling.credits ? queryOne(tx, "billing_summary_credits_v1",
+      `SELECT period_start::text AS period_start,included_used,pack_used,grace_used,pack_balance
+        FROM data.space_credit_state WHERE space_id = $1 LIMIT 1`, [spaceId]) : Promise.resolve(undefined),
   ]);
-  const member = members[0];
   if (!member) throw new BillingControlError("forbidden", 403, "Space membership is required");
-  const subscription = subscriptions[0];
   const now = Date.now();
   const entitled = subscriptionEntitled(subscription, now);
-  const used = Number(seats[0]?.count ?? 0);
   const limit = entitled ? Number(subscription!.seat_quantity) : 3;
-  const acceptedMessages = Number(usage[0]?.free_message_count ?? 0);
+  const acceptedMessages = Number(usage?.free_message_count ?? 0);
   const graceReadOnly = subscription?.status === "past_due" && subscription.grace_until &&
     new Date(subscription.grace_until as Date | string).getTime() > now;
-  return {
+  return compact({
     plan: entitled ? "pro" : "free",
-    subscription: subscription ? {
+    subscription: subscription ? compact({
       billingProvider: subscription.billing_provider ?? "stripe",
-      status: subscription.status, seatQuantity: Number(subscription.seat_quantity),
+      status: subscription.status,
+      seatQuantity: Number(subscription.seat_quantity),
       currentPeriodEnd: subscription.current_period_end,
       cancelAtPeriodEnd: subscription.cancel_at_period_end === true,
-      ...(subscription.grace_until ? { graceUntil: subscription.grace_until } : {}),
+      graceUntil: subscription.grace_until || undefined,
       access: graceReadOnly ? "read_only" : "full",
-    } : null,
+    }) : null,
     seats: { used, limit },
-    ...(used > limit ? { seatAdjustmentRequired: true } : {}),
+    seatAdjustmentRequired: used > limit ? true : undefined,
     freeUsage: { acceptedMessages, limit: 500, remaining: Math.max(0, 500 - acceptedMessages) },
-    ...(entitled && spaceBilling.credits
-      ? { credits: creditSummary(spaceBilling.credits, Number(subscription!.seat_quantity), credits[0], now) } : {}),
+    credits: entitled && spaceBilling.credits
+      ? creditSummary(spaceBilling.credits, Number(subscription!.seat_quantity), credits, now)
+      : undefined,
     canManage: member.role === "owner",
-  };
+  });
 }
 
 /** One author's share of an allowance: an Agent, an app, a person, or a person's paid X calls. */
@@ -210,9 +205,7 @@ async function itemizedUsage(tx: DatabaseTransaction, spaceId: string, meter: "c
   creditsWaived: boolean): Promise<{ meter: "credit" | "free"; waived: boolean; since: string | null; items: UsageItem[] }> {
   const today = new Date();
   const periodStart = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 1)).toISOString().slice(0, 10);
-  const rows = await tx.query<QueryResultRow>({
-    name: "billing_itemized_usage_v2",
-    text: `WITH ledger AS (
+  const rows = await queryRows(tx, "billing_itemized_usage_v2", `WITH ledger AS (
         SELECT author_kind AS kind,owner_user_id,author_name AS name,
           SUM(units) FILTER (WHERE write_kind='message') AS messages,
           SUM(units) FILTER (WHERE write_kind='page_revision') AS page_revisions,
@@ -234,18 +227,20 @@ async function itemizedUsage(tx: DatabaseTransaction, spaceId: string, meter: "c
           ORDER BY (lower(r.display_name)=lower(items.name)) DESC,r.updated_at DESC LIMIT 1) AS harness
       FROM items LEFT JOIN data.space_members member
         ON member.space_id=$1 AND member.user_id=items.owner_user_id
-      ORDER BY items.units DESC,items.kind,items.name LIMIT 200`,
-    values: [spaceId, meter, periodStart], maxRows: 200,
-  });
+      ORDER BY items.units DESC,items.kind,items.name LIMIT 200`, [spaceId, meter, periodStart], 200);
   const since = rows.map((row) => row.since).filter((value) => value != null)
-    .map((value) => new Date(value as string | Date).toISOString()).sort()[0] ?? null;
+    .map((value) => storedIso(value)).sort()[0] ?? null;
   return {
     meter, waived: meter === "credit" && creditsWaived, since,
-    items: rows.map((row) => ({
-      kind: String(row.kind) as UsageItem["kind"], ownerUserId: String(row.owner_user_id ?? ""),
-      ownerName: String(row.owner_name ?? ""), name: String(row.name ?? ""),
-      ...(row.harness ? { harness: String(row.harness) } : {}),
-      messages: Number(row.messages ?? 0), pageRevisions: Number(row.page_revisions ?? 0), units: Number(row.units ?? 0),
+    items: rows.map((row) => compact({
+      kind: String(row.kind) as UsageItem["kind"],
+      ownerUserId: String(row.owner_user_id ?? ""),
+      ownerName: String(row.owner_name ?? ""),
+      name: String(row.name ?? ""),
+      harness: optStr(row.harness),
+      messages: Number(row.messages ?? 0),
+      pageRevisions: Number(row.page_revisions ?? 0),
+      units: Number(row.units ?? 0),
     })),
   };
 }
@@ -294,29 +289,27 @@ export class PostgresBillingRepository {
   private async publishCheckoutRoute(
     requestId: string, placement: SpacePlacement, intentId: string,
   ): Promise<void> {
-    const rows = await this.database.transaction({
+    const row = await this.database.transaction({
       requestId,
       operation: "billing-checkout.directory-source",
       statement: "single_read",
       placement: { spaceId: placement.spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch },
-    }, (tx) => tx.query<QueryResultRow & { route_version: string | number; updated_at: string }>({
-      name: "billing_checkout_route_source_v1",
-      text: `SELECT head.commit_sequence AS route_version,head.updated_at
+    }, (tx) => queryRequired<QueryResultRow & { route_version: string | number; updated_at: string }>(
+      tx, "billing_checkout_route_source_v1",
+      `SELECT head.commit_sequence AS route_version,head.updated_at
         FROM data.space_billing_checkout_intents checkout
         JOIN data.space_control_heads head ON head.space_id = checkout.space_id
         WHERE checkout.space_id = $1 AND checkout.checkout_intent_id = $2 LIMIT 1`,
-      values: [placement.spaceId, intentId], maxRows: 1,
-    }));
-    if (!rows[0]) throw new BillingControlError(
-      "entity_directory_source_incomplete", 503, "Billing directory source is incomplete", true,
-    );
+      [placement.spaceId, intentId],
+      () => new BillingControlError("entity_directory_source_incomplete", 503, "Billing directory source is incomplete", true),
+    ));
     await this.entityDirectory.publish({
       requestId, operation: "billing-checkout.directory-publish",
     }, {
       kind: "billing-checkout", entityId: intentId, spaceId: placement.spaceId,
       shardId: placement.shardId, placementEpoch: placement.placementEpoch,
-      entityVersion: 1, routeVersion: Number(rows[0].route_version), state: "active",
-      updatedAt: rows[0].updated_at,
+      entityVersion: 1, routeVersion: Number(row.route_version), state: "active",
+      updatedAt: row.updated_at,
     });
   }
 
@@ -348,23 +341,18 @@ export class PostgresBillingRepository {
     const { requestId, spaceId, actorUserId } = ownerRequest(input);
     return this.spaces.transaction(requestId, "billing.portal-reference", spaceId, async (tx) => {
       await requireOwner(tx, spaceId, actorUserId);
-      const rows = await tx.query<QueryResultRow>({
-        name: "billing_portal_reference_v1",
-        text: `SELECT billing_provider,provider_customer_id,provider_subscription_id
+      const row = await queryRequired(tx, "billing_portal_reference_v1",
+        `SELECT billing_provider,provider_customer_id,provider_subscription_id
           FROM data.space_billing_subscriptions WHERE space_id = $1 LIMIT 1`,
-        values: [spaceId], maxRows: 1,
-      });
-      if (!rows[0]) throw new BillingControlError(
-        "billing_subscription_not_found", 404, "This Space has no billing subscription",
-      );
-      if (rows[0].billing_provider === "apple") throw new BillingControlError(
+        [spaceId],
+        () => new BillingControlError("billing_subscription_not_found", 404, "This Space has no billing subscription"));
+      if (row.billing_provider === "apple") throw new BillingControlError(
         "apple_managed_subscription", 409, "Manage this subscription in the App Store");
-      if (rows[0].billing_provider === "google") throw new BillingControlError(
+      if (row.billing_provider === "google") throw new BillingControlError(
         "google_play_managed_subscription", 409, "Manage this subscription in Google Play");
-      if (rows[0].billing_provider === GRANT_PROVIDER) throw new BillingControlError(
+      if (row.billing_provider === GRANT_PROVIDER) throw new BillingControlError(
         "complimentary_subscription", 409, "This Space has complimentary Pro; it ends on its own and is never charged");
-      return { customerId: rows[0].provider_customer_id,
-        subscriptionId: rows[0].provider_subscription_id };
+      return { customerId: row.provider_customer_id, subscriptionId: row.provider_subscription_id };
     });
   }
 
@@ -372,10 +360,10 @@ export class PostgresBillingRepository {
     const { requestId, spaceId, actorUserId } = ownerRequest(input);
     return this.spaces.transaction(requestId, "billing.apple-reference", spaceId, async (tx) => {
       await requireOwner(tx, spaceId, actorUserId);
-      const rows = await tx.query<{ provider_subscription_id: string }>({ name: "billing_apple_reference_v1",
-        text: "SELECT provider_subscription_id FROM data.space_billing_subscriptions WHERE space_id=$1 AND billing_provider='apple' LIMIT 1",
-        values: [spaceId], maxRows: 1 });
-      const match = /^apple:(Production|Sandbox):([0-9]{1,100})$/.exec(rows[0]?.provider_subscription_id ?? "");
+      const row = await queryOne<{ provider_subscription_id: string }>(tx, "billing_apple_reference_v1",
+        "SELECT provider_subscription_id FROM data.space_billing_subscriptions WHERE space_id=$1 AND billing_provider='apple' LIMIT 1",
+        [spaceId]);
+      const match = /^apple:(Production|Sandbox):([0-9]{1,100})$/.exec(row?.provider_subscription_id ?? "");
       if (!match) throw new BillingControlError("apple_subscription_not_found", 404, "This Space has no App Store subscription");
       return { environment: match[1], originalTransactionId: match[2] };
     });
@@ -388,18 +376,14 @@ export class PostgresBillingRepository {
     const sessionId = text(input.sessionId, "sessionId");
     return this.spaces.transaction(requestId, "billing.checkout-reference", spaceId, async (tx) => {
       await requireOwner(tx, spaceId, actorUserId);
-      const rows = await tx.query<QueryResultRow>({
-        name: "billing_checkout_reference_v1",
-        text: `SELECT checkout_intent_id,billing_interval,seat_quantity,expires_at,
+      const row = await queryRequired(tx, "billing_checkout_reference_v1",
+        `SELECT checkout_intent_id,billing_interval,seat_quantity,expires_at,
             provider_checkout_session_id FROM data.space_billing_checkout_intents
           WHERE space_id = $1 AND billing_owner_user_id = $2
             AND provider_checkout_session_id = $3 AND status IN ('created','completed') LIMIT 1`,
-        values: [spaceId, actorUserId, sessionId], maxRows: 1,
-      });
-      if (!rows[0]) throw new BillingControlError(
-        "billing_checkout_not_found", 404, "Billing checkout session is unavailable",
-      );
-      return { intent: this.intentView(rows[0], spaceId) };
+        [spaceId, actorUserId, sessionId],
+        () => new BillingControlError("billing_checkout_not_found", 404, "Billing checkout session is unavailable"));
+      return { intent: this.intentView(row, spaceId) };
     });
   }
 
@@ -424,44 +408,31 @@ export class PostgresBillingRepository {
       await requireOwner(tx, spaceId, actorUserId);
       const prior = await replay(tx, spaceId, commandId, "billing-create-checkout-intent", requestDigest);
       if (prior) return prior;
-      const subscriptions = await tx.query<QueryResultRow>({
-        name: "billing_checkout_subscription_v1",
-        text: "SELECT billing_provider,status,grace_until,current_period_end FROM data.space_billing_subscriptions WHERE space_id = $1 FOR UPDATE",
-        values: [spaceId], maxRows: 1,
-      });
+      const subscription = await queryOne(tx, "billing_checkout_subscription_v1",
+        "SELECT billing_provider,status,grace_until,current_period_end FROM data.space_billing_subscriptions WHERE space_id = $1 FOR UPDATE",
+        [spaceId]);
       // Complimentary Pro never blocks buying Pro: the purchase replaces it.
-      const current = subscriptions[0]?.billing_provider === GRANT_PROVIDER ? undefined : subscriptions[0];
+      const current = subscription?.billing_provider === GRANT_PROVIDER ? undefined : subscription;
       if (subscriptionEntitled(current, Date.parse(now)) || (current && !["canceled", "incomplete_expired"].includes(String(current.status)))) throw new BillingControlError(
         "billing_subscription_active", 409, "This Space already has an active Pro subscription",
       );
-      const seats = await tx.query<QueryResultRow & { count: string | number }>({
-        name: "billing_checkout_seats_v1",
-        text: `SELECT COUNT(*) AS count FROM data.space_members
-          WHERE space_id = $1 AND role IN ('owner','admin','member')`,
-        values: [spaceId], maxRows: 1,
-      });
-      const used = Number(seats[0]?.count ?? 0);
+      const used = await billableSeatCount(tx, "billing_checkout_seats_v1", spaceId);
       if (input.seatQuantity < used || (STORE_PROVIDERS.includes(provider) && used !== 1)) throw new BillingControlError(
         "billing_seat_quantity_too_low", 409,
         "Choose at least as many seats as current billable members", false, { usedSeats: used },
       );
-      await tx.query({
-        name: "billing_checkout_expired_cleanup_v1",
-        text: `DELETE FROM data.space_billing_checkout_intents WHERE checkout_intent_id IN (
+      await queryRows(tx, "billing_checkout_expired_cleanup_v1",
+        `DELETE FROM data.space_billing_checkout_intents WHERE checkout_intent_id IN (
           SELECT checkout_intent_id FROM data.space_billing_checkout_intents
           WHERE expires_at <= $1 ORDER BY expires_at LIMIT 100)`,
-        values: [now], maxRows: 100,
-      });
-      const existing = await tx.query<QueryResultRow>({
-        name: "billing_checkout_active_v1",
-        text: `SELECT billing_provider,checkout_intent_id,billing_owner_user_id,billing_interval,provider_price_id,
+        [now], 100);
+      const row = await queryOne(tx, "billing_checkout_active_v1",
+        `SELECT billing_provider,checkout_intent_id,billing_owner_user_id,billing_interval,provider_price_id,
             seat_quantity,status,provider_checkout_session_id,expires_at
           FROM data.space_billing_checkout_intents
           WHERE space_id = $1 AND status IN ('pending','created') AND expires_at > $2
           ORDER BY created_at DESC LIMIT 1 FOR UPDATE`,
-        values: [spaceId, now], maxRows: 1,
-      });
-      const row = existing[0];
+        [spaceId, now]);
       let result: Record<string, unknown>;
       let intentId: string;
       if (row) {
@@ -478,16 +449,14 @@ export class PostgresBillingRepository {
       } else {
         intentId = crypto.randomUUID();
         const expiresAt = new Date(Date.parse(now) + CHECKOUT_TTL_MS).toISOString();
-        await tx.query({
-          name: "billing_checkout_insert_v1",
-          text: `INSERT INTO data.space_billing_checkout_intents
+        await execQuery(tx, "billing_checkout_insert_v1",
+          `INSERT INTO data.space_billing_checkout_intents
             (checkout_intent_id,space_id,billing_owner_user_id,plan,billing_interval,
              provider_price_id,seat_quantity,status,provider_checkout_session_id,
              created_at,expires_at,completed_at,updated_at,billing_provider)
             VALUES ($1,$2,$3,'pro',$4,$5,$6,'pending',NULL,$7,$8,NULL,$7,$9)`,
-          values: [intentId, spaceId, actorUserId, input.interval, priceId,
-            input.seatQuantity, now, expiresAt, provider], maxRows: 0,
-        });
+          [intentId, spaceId, actorUserId, input.interval, priceId,
+            input.seatQuantity, now, expiresAt, provider]);
         result = { intent: { id: intentId, spaceId, interval: input.interval,
           seatQuantity: input.seatQuantity, expiresAt } };
       }
@@ -513,13 +482,10 @@ export class PostgresBillingRepository {
     );
     const located = route ? null : await this.database.transaction(
       { requestId, operation: "billing.checkout.locate-legacy" },
-      (tx) => tx.query<QueryResultRow & { space_id: string }>({
-        name: "billing_checkout_locate_legacy_v1",
-        text: `SELECT space_id FROM data.space_billing_checkout_intents
-          WHERE checkout_intent_id = $1 LIMIT 1`, values: [intentId], maxRows: 1,
-      }),
+      (tx) => queryOne<QueryResultRow & { space_id: string }>(tx, "billing_checkout_locate_legacy_v1",
+        "SELECT space_id FROM data.space_billing_checkout_intents WHERE checkout_intent_id = $1 LIMIT 1", [intentId]),
     );
-    const spaceId = route?.spaceId ?? located?.[0]?.space_id;
+    const spaceId = route?.spaceId ?? located?.space_id;
     if (!spaceId) throw new BillingControlError(
       "billing_checkout_expired", 409, "Billing checkout session is no longer active",
     );
@@ -528,13 +494,9 @@ export class PostgresBillingRepository {
     return this.spaces.transaction(requestId, "billing.checkout.record", spaceId, async (tx) => {
       const prior = await replay(tx, spaceId, commandId, "billing-record-checkout-session", requestDigest);
       if (prior) return prior;
-      const rows = await tx.query<QueryResultRow>({
-        name: "billing_checkout_record_lock_v1",
-        text: `SELECT status,expires_at,provider_checkout_session_id
-          FROM data.space_billing_checkout_intents WHERE checkout_intent_id = $1 FOR UPDATE`,
-        values: [intentId], maxRows: 1,
-      });
-      const intent = rows[0];
+      const intent = await queryOne(tx, "billing_checkout_record_lock_v1",
+        `SELECT status,expires_at,provider_checkout_session_id
+          FROM data.space_billing_checkout_intents WHERE checkout_intent_id = $1 FOR UPDATE`, [intentId]);
       if (!intent || new Date(intent.expires_at as Date | string).getTime() <= Date.parse(now)) {
         throw new BillingControlError(
           "billing_checkout_expired", 409, "Billing checkout session is no longer active",
@@ -548,13 +510,10 @@ export class PostgresBillingRepository {
           "billing_checkout_conflict", 409,
           "Billing checkout session is already bound to another attempt",
         );
-        await tx.query({
-          name: "billing_checkout_record_v1",
-          text: `UPDATE data.space_billing_checkout_intents SET
+        await execQuery(tx, "billing_checkout_record_v1",
+          `UPDATE data.space_billing_checkout_intents SET
             provider_checkout_session_id = $2,status = 'created',updated_at = $3
-            WHERE checkout_intent_id = $1`,
-          values: [intentId, sessionId, now], maxRows: 0,
-        });
+            WHERE checkout_intent_id = $1`, [intentId, sessionId, now]);
         result = { recorded: true };
       }
       await commitBillingMutation(tx, { spaceId, commandId, kind: "billing-record-checkout-session",
@@ -575,13 +534,9 @@ export class PostgresBillingRepository {
       const prior = await replay(tx, spaceId, commandId, "billing-abandon-checkout-intent", requestDigest);
       if (prior) return prior;
       await requireOwner(tx, spaceId, actorUserId);
-      const rows = await tx.query<QueryResultRow>({
-        name: "billing_checkout_abandon_lock_v1",
-        text: `SELECT space_id,billing_owner_user_id,status
-          FROM data.space_billing_checkout_intents WHERE checkout_intent_id = $1 FOR UPDATE`,
-        values: [intentId], maxRows: 1,
-      });
-      const intent = rows[0];
+      const intent = await queryOne(tx, "billing_checkout_abandon_lock_v1",
+        `SELECT space_id,billing_owner_user_id,status
+          FROM data.space_billing_checkout_intents WHERE checkout_intent_id = $1 FOR UPDATE`, [intentId]);
       if (!intent || intent.space_id !== spaceId) throw new BillingControlError(
         "billing_checkout_expired", 409, "Billing checkout session is no longer active",
       );
@@ -589,12 +544,9 @@ export class PostgresBillingRepository {
         "billing_owner_required", 403, "Space owner permission is required for billing",
       );
       const active = intent.status === "pending" || intent.status === "created";
-      if (active) await tx.query({
-        name: "billing_checkout_abandon_v1",
-        text: `UPDATE data.space_billing_checkout_intents SET status = 'expired',
-          expires_at = $2,updated_at = $2 WHERE checkout_intent_id = $1`,
-        values: [intentId, now], maxRows: 0,
-      });
+      if (active) await execQuery(tx, "billing_checkout_abandon_v1",
+        `UPDATE data.space_billing_checkout_intents SET status = 'expired',
+          expires_at = $2,updated_at = $2 WHERE checkout_intent_id = $1`, [intentId, now]);
       const result = active ? { abandoned: true } : { abandoned: false, replayed: true };
       await commitBillingMutation(tx, { spaceId, commandId, kind: "billing-abandon-checkout-intent",
         requestDigest, result, aggregateId: intentId, now });
@@ -628,37 +580,32 @@ export class PostgresBillingRepository {
       throw new BillingControlError("invalid_billing_event", 400, "Billing provider event is invalid");
     }
     if (provider === "stripe") {
-      const spaces = await this.database.transaction(
+      const space = await this.database.transaction(
         { requestId, operation: "billing.provider-event.locate" },
-        (tx) => tx.query({
-          name: "billing_provider_event_space_v1",
-          text: "SELECT space_id FROM data.spaces WHERE space_id = $1 LIMIT 1",
-          values: [spaceId], maxRows: 1,
-        }),
+        (tx) => queryOne(tx, "billing_provider_event_space_v1",
+          "SELECT space_id FROM data.spaces WHERE space_id = $1 LIMIT 1", [spaceId]),
       );
-      if (!spaces[0]) return { ignoredMissingSpace: true };
+      if (!space) return { ignoredMissingSpace: true };
     }
     const requestDigest = await hash(input);
     const now = new Date().toISOString();
     return this.spaces.transaction(requestId, "billing.provider-event.apply", spaceId, async (tx) => {
       await lockBillingSpace(tx, spaceId);
-      const owners = await tx.query<QueryResultRow & { user_id: string; role: string }>({
-        name: "billing_provider_event_owner_v2",
-        text: `SELECT user_id, role FROM data.space_members
+      const owners = await queryRows<QueryResultRow & { user_id: string; role: string }>(
+        tx, "billing_provider_event_owner_v2",
+        `SELECT user_id, role FROM data.space_members
           WHERE space_id = $1 AND (user_id = $2 OR role = 'owner') LIMIT 2`,
-        values: [spaceId, ownerUserId], maxRows: 2,
-      });
+        [spaceId, ownerUserId], 2);
       const currentOwner = owners.find((row) => row.role === "owner");
       const matchesCurrentOwner = owners.some((row) => row.user_id === ownerUserId && row.role === "owner");
       let effectiveOwnerUserId = ownerUserId;
       if (!matchesCurrentOwner) {
-        const bound = await tx.query<{ provider_subscription_id: string }>({
-          name: "billing_provider_event_existing_sub_v1",
-          text: `SELECT provider_subscription_id FROM data.space_billing_subscriptions
+        const bound = await queryOne<{ provider_subscription_id: string }>(
+          tx, "billing_provider_event_existing_sub_v1",
+          `SELECT provider_subscription_id FROM data.space_billing_subscriptions
             WHERE space_id = $1 AND provider_subscription_id = $2 LIMIT 1`,
-          values: [spaceId, subscriptionId], maxRows: 1,
-        });
-        if (!bound[0]) throw new BillingControlError(
+          [spaceId, subscriptionId]);
+        if (!bound) throw new BillingControlError(
           "invalid_billing_event", 400,
           "Billing subscription metadata is not bound to the current Space owner",
         );
@@ -670,14 +617,11 @@ export class PostgresBillingRepository {
         tx, spaceId, commandId, "billing-apply-provider-event", requestDigest,
       );
       if (priorCommand) return priorCommand;
-      const receipts = await tx.query<QueryResultRow>({
-        name: "billing_provider_event_receipt_v1",
-        text: `SELECT payload_digest FROM data.space_billing_webhook_events
-          WHERE space_id = $1 AND provider_event_id = $2 LIMIT 1`,
-        values: [spaceId, providerEventId], maxRows: 1,
-      });
-      if (receipts[0]) {
-        if (receipts[0].payload_digest !== payloadDigest) throw new BillingControlError(
+      const receipt = await queryOne(tx, "billing_provider_event_receipt_v1",
+        `SELECT payload_digest FROM data.space_billing_webhook_events
+          WHERE space_id = $1 AND provider_event_id = $2 LIMIT 1`, [spaceId, providerEventId]);
+      if (receipt) {
+        if (receipt.payload_digest !== payloadDigest) throw new BillingControlError(
           "billing_event_replay_mismatch", 409,
           "Billing event id was replayed with different contents",
         );
@@ -686,19 +630,12 @@ export class PostgresBillingRepository {
           requestDigest, result, aggregateId: providerEventId, now });
         return result;
       }
-      await tx.query({
-        name: "billing_provider_event_cleanup_v1",
-        text: `DELETE FROM data.space_billing_webhook_events WHERE (space_id,provider_event_id) IN (
+      await queryRows(tx, "billing_provider_event_cleanup_v1",
+        `DELETE FROM data.space_billing_webhook_events WHERE (space_id,provider_event_id) IN (
           SELECT space_id,provider_event_id FROM data.space_billing_webhook_events
-          WHERE expires_at <= $1 ORDER BY expires_at LIMIT 100)`,
-        values: [now], maxRows: 100,
-      });
-      const existingRows = await tx.query<QueryResultRow>({
-        name: "billing_provider_event_subscription_lock_v1",
-        text: "SELECT * FROM data.space_billing_subscriptions WHERE space_id = $1 FOR UPDATE",
-        values: [spaceId], maxRows: 1,
-      });
-      const existing = existingRows[0];
+          WHERE expires_at <= $1 ORDER BY expires_at LIMIT 100)`, [now], 100);
+      const existing = await queryOne(tx, "billing_provider_event_subscription_lock_v1",
+        "SELECT * FROM data.space_billing_subscriptions WHERE space_id = $1 FOR UPDATE", [spaceId]);
       const incomingCanEntitle = ["active", "trialing", "past_due"].includes(subscription.status);
       if (existing && existing.provider_subscription_id !== subscriptionId &&
           existing.billing_provider !== GRANT_PROVIDER &&
@@ -713,14 +650,12 @@ export class PostgresBillingRepository {
       const stale = unrelatedTerminal || (existing && existing.billing_provider !== GRANT_PROVIDER &&
         new Date(existing.provider_event_created_at as Date | string).getTime() > Date.parse(eventCreatedAt));
       const expiresAt = new Date(Date.parse(now) + WEBHOOK_TTL_MS).toISOString();
-      await tx.query({
-        name: "billing_provider_event_receipt_insert_v1",
-        text: `INSERT INTO data.space_billing_webhook_events
+      await execQuery(tx, "billing_provider_event_receipt_insert_v1",
+        `INSERT INTO data.space_billing_webhook_events
           (space_id,provider_event_id,event_type,payload_digest,outcome,expires_at,processed_at)
           VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-        values: [spaceId, providerEventId, eventType, payloadDigest,
-          stale ? "ignored_stale" : "processed", expiresAt, now], maxRows: 0,
-      });
+        [spaceId, providerEventId, eventType, payloadDigest,
+          stale ? "ignored_stale" : "processed", expiresAt, now]);
       let result: Record<string, unknown>;
       if (stale) {
         result = { ignoredStale: true, ...(await summary(tx, spaceId, effectiveOwnerUserId)) };
@@ -728,39 +663,20 @@ export class PostgresBillingRepository {
         // Grace is anchored to the first past_due event; later past_due snapshots keep the same end.
         const priorGrace = existing && existing.provider_subscription_id === subscriptionId &&
           existing.status === "past_due" && existing.grace_until
-          ? new Date(existing.grace_until as Date | string).toISOString() : null;
+          ? storedIso(existing.grace_until) : null;
         const graceUntil = subscription.status !== "past_due" ? null
           : priorGrace ?? new Date(Date.parse(now) + PAST_DUE_GRACE_MS).toISOString();
-        await tx.query({
-          name: "billing_provider_event_subscription_upsert_v1",
-          text: `INSERT INTO data.space_billing_subscriptions
-            (space_id,billing_owner_user_id,provider_customer_id,provider_subscription_id,
-             provider_price_id,plan,status,seat_quantity,current_period_end,cancel_at_period_end,
-             grace_until,provider_event_created_at,version,created_at,updated_at,billing_provider)
+        await execQuery(tx, "billing_provider_event_subscription_upsert_v1",
+          `INSERT INTO data.space_billing_subscriptions ${SUBSCRIPTION_COLUMNS}
             VALUES ($1,$2,$3,$4,$5,'pro',$6,$7,$8,$9,$10,$11,1,$12,$12,$13)
-            ON CONFLICT (space_id) DO UPDATE SET
-              billing_owner_user_id = EXCLUDED.billing_owner_user_id,
-              billing_provider = EXCLUDED.billing_provider,
-              provider_customer_id = EXCLUDED.provider_customer_id,
-              provider_subscription_id = EXCLUDED.provider_subscription_id,
-              provider_price_id = EXCLUDED.provider_price_id,status = EXCLUDED.status,
-              seat_quantity = EXCLUDED.seat_quantity,current_period_end = EXCLUDED.current_period_end,
-              cancel_at_period_end = EXCLUDED.cancel_at_period_end,
-              grace_until = EXCLUDED.grace_until,
-              provider_event_created_at = EXCLUDED.provider_event_created_at,
-              version = data.space_billing_subscriptions.version + 1,
-              updated_at = EXCLUDED.updated_at`,
-          values: [spaceId, effectiveOwnerUserId, customerId, subscriptionId, priceId,
+            ${SUBSCRIPTION_CONFLICT_UPDATE}`,
+          [spaceId, effectiveOwnerUserId, customerId, subscriptionId, priceId,
             subscription.status, subscription.quantity, subscription.currentPeriodEnd,
-            subscription.cancelAtPeriodEnd, graceUntil, eventCreatedAt, now, provider], maxRows: 0,
-        });
-        if (subscription.checkoutIntentId) await tx.query({
-          name: "billing_provider_event_checkout_complete_v1",
-          text: `UPDATE data.space_billing_checkout_intents SET status = 'completed',
+            subscription.cancelAtPeriodEnd, graceUntil, eventCreatedAt, now, provider]);
+        if (subscription.checkoutIntentId) await execQuery(tx, "billing_provider_event_checkout_complete_v1",
+          `UPDATE data.space_billing_checkout_intents SET status = 'completed',
             completed_at = $3,updated_at = $3 WHERE checkout_intent_id = $1 AND space_id = $2`,
-          values: [text(subscription.checkoutIntentId, "subscription.checkoutIntentId"),
-            spaceId, now], maxRows: 0,
-        });
+          [text(subscription.checkoutIntentId, "subscription.checkoutIntentId"), spaceId, now]);
         result = { applied: true, ...(await summary(tx, spaceId, effectiveOwnerUserId)) };
       }
       await commitBillingMutation(tx, { spaceId, commandId, kind: "billing-apply-provider-event",
@@ -795,45 +711,21 @@ export class PostgresBillingRepository {
       if (prior) return prior as { seatQuantity: number; billing: Record<string, unknown> };
       if (Date.parse(periodEnd) <= Date.parse(now)) throw new BillingControlError(
         "billing_grant_expired", 409, "The complimentary period has ended");
-      const existing = (await tx.query<QueryResultRow>({
-        name: "billing_grant_subscription_lock_v1",
-        text: "SELECT * FROM data.space_billing_subscriptions WHERE space_id = $1 FOR UPDATE",
-        values: [spaceId], maxRows: 1,
-      }))[0];
+      const existing = await queryOne(tx, "billing_grant_subscription_lock_v1",
+        "SELECT * FROM data.space_billing_subscriptions WHERE space_id = $1 FOR UPDATE", [spaceId]);
       if (existing && existing.provider_subscription_id !== subscriptionId &&
           (subscriptionEntitled(existing, Date.parse(now)) ||
             (existing.billing_provider !== GRANT_PROVIDER && !["canceled", "incomplete_expired"].includes(String(existing.status))))) {
         throw new BillingControlError("billing_subscription_active", 409, "This Space already has an active Pro subscription");
       }
-      const seats = await tx.query<QueryResultRow & { count: string | number }>({
-        name: "billing_grant_seats_v1",
-        text: `SELECT COUNT(*) AS count FROM data.space_members
-          WHERE space_id = $1 AND role IN ('owner','admin','member')`,
-        values: [spaceId], maxRows: 1,
-      });
-      const seatQuantity = Math.max(1, Number(seats[0]?.count ?? 0));
+      const seatQuantity = Math.max(1, await billableSeatCount(tx, "billing_grant_seats_v1", spaceId));
       if (seatQuantity > BILLING_GRANT_MAX_SEATS) throw new BillingControlError(
         "billing_grant_too_many_seats", 409, `A grant covers at most ${BILLING_GRANT_MAX_SEATS} seats`);
-      await tx.query({
-        name: "billing_grant_subscription_upsert_v1",
-        text: `INSERT INTO data.space_billing_subscriptions
-          (space_id,billing_owner_user_id,provider_customer_id,provider_subscription_id,
-           provider_price_id,plan,status,seat_quantity,current_period_end,cancel_at_period_end,
-           grace_until,provider_event_created_at,version,created_at,updated_at,billing_provider)
+      await execQuery(tx, "billing_grant_subscription_upsert_v1",
+        `INSERT INTO data.space_billing_subscriptions ${SUBSCRIPTION_COLUMNS}
           VALUES ($1,$2,$2,$3,'grant','pro','active',$4,$5,true,NULL,$6,1,$6,$6,'grant')
-          ON CONFLICT (space_id) DO UPDATE SET
-            billing_owner_user_id = EXCLUDED.billing_owner_user_id,
-            billing_provider = EXCLUDED.billing_provider,
-            provider_customer_id = EXCLUDED.provider_customer_id,
-            provider_subscription_id = EXCLUDED.provider_subscription_id,
-            provider_price_id = EXCLUDED.provider_price_id,status = EXCLUDED.status,
-            seat_quantity = EXCLUDED.seat_quantity,current_period_end = EXCLUDED.current_period_end,
-            cancel_at_period_end = EXCLUDED.cancel_at_period_end,grace_until = NULL,
-            provider_event_created_at = EXCLUDED.provider_event_created_at,
-            version = data.space_billing_subscriptions.version + 1,
-            updated_at = EXCLUDED.updated_at`,
-        values: [spaceId, userId, subscriptionId, seatQuantity, periodEnd, now], maxRows: 0,
-      });
+          ${SUBSCRIPTION_CONFLICT_UPDATE}`,
+        [spaceId, userId, subscriptionId, seatQuantity, periodEnd, now]);
       const result = { seatQuantity, billing: await summary(tx, spaceId, userId) };
       await commitBillingMutation(tx, { spaceId, commandId, kind: "billing-apply-grant",
         requestDigest, result, aggregateId: subscriptionId, now });
@@ -842,9 +734,13 @@ export class PostgresBillingRepository {
   }
 
   private intentView(row: QueryResultRow, spaceId: string) {
-    return { id: row.checkout_intent_id, spaceId, interval: row.billing_interval,
-      seatQuantity: Number(row.seat_quantity), expiresAt: row.expires_at,
-      ...(row.provider_checkout_session_id
-        ? { providerCheckoutSessionId: row.provider_checkout_session_id } : {}) };
+    return compact({
+      id: row.checkout_intent_id,
+      spaceId,
+      interval: row.billing_interval,
+      seatQuantity: Number(row.seat_quantity),
+      expiresAt: row.expires_at,
+      providerCheckoutSessionId: row.provider_checkout_session_id || undefined,
+    });
   }
 }
