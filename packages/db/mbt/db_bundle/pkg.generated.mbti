@@ -2,12 +2,263 @@
 package "xmatrix/db_mbt/db_bundle"
 
 import {
+  "xmatrix/db_mbt/content_and_mutations",
   "xmatrix/db_mbt/control_models",
   "xmatrix/db_mbt/db_core",
   "xmatrix/db_mbt/page_message_control",
 }
 
 // Values
+pub fn content_and_mutations__append_app_metadata_lists_json(String, String, Bool) -> @content_and_mutations.JsonGateResult
+
+pub fn content_and_mutations__auto_handoff_successor_order_json(String) -> FixedArray[String]
+
+pub fn content_and_mutations__bound_page_heading_slug(String?) -> String?
+
+pub fn content_and_mutations__build_active_blocks_after_diff_json(String, String, Double) -> String
+
+pub fn content_and_mutations__build_active_pending_choice_json(String, String, String?, Bool, String?, String?, String?, String?) -> String?
+
+pub fn content_and_mutations__build_continuation_spawn_workspace_json(String, String, String, String, Bool, String?, String?, String) -> String
+
+pub fn content_and_mutations__build_expire_restricted_refs_targets_json(String, String, Double, Double, Bool) -> String
+
+pub fn content_and_mutations__build_flow_comment_move_batch_json(String) -> String
+
+pub fn content_and_mutations__build_message_live_routing_json(String, String, String, String, String, Bool) -> String
+
+pub fn content_and_mutations__build_page_block_preview_json(String) -> String
+
+pub fn content_and_mutations__build_page_container_manifest_json(String, FixedArray[String], Int32) -> String
+
+pub fn content_and_mutations__build_page_created_columns_json(String, Double, Double) -> String
+
+pub fn content_and_mutations__build_put_message_annotation_json(Bool, Double, String?, String, String, String, String, String, String, String) -> String
+
+pub fn content_and_mutations__build_replier_presentation_json(String, Bool, String) -> String
+
+pub fn content_and_mutations__build_resume_successor_metadata_json(String) -> String
+
+pub fn content_and_mutations__build_wake_refused_identity_json(Double, String?, String?, String?, String) -> String
+
+pub fn content_and_mutations__can_certify_message_ask(Bool, String, String, String, String, String, Bool, String, Bool, Bool, Bool) -> Bool
+
+pub fn content_and_mutations__check_app_space_role(String?, Bool, Bool) -> Bool
+
+pub fn content_and_mutations__check_existing_content_intent_match(String, String, String, String, String, String, String, String, String?, String?, Double, Double, String, String, String) -> @content_and_mutations.GateError
+
+pub fn content_and_mutations__check_held_owner_ref_json(Int32, String, String, String, String, String, Double) -> @content_and_mutations.JsonGateResult
+
+pub fn content_and_mutations__check_page_blocks_limits(Int32, Int32, FixedArray[String], Int32) -> String?
+
+pub fn content_and_mutations__check_private_record_access(String, Bool) -> @content_and_mutations.GateError
+
+pub fn content_and_mutations__check_recall_undo_author(Bool, String, String, String, String) -> @content_and_mutations.GateError
+
+pub fn content_and_mutations__check_sequence_reservation(String, String?, Double, Double, String?, String?, String) -> @content_and_mutations.GateError
+
+pub fn content_and_mutations__clamp_message_move_list_limit(Double, Bool) -> Int32
+
+pub fn content_and_mutations__clamp_norn_reschedule_delay_ms(Double) -> Int32
+
+pub fn content_and_mutations__clamp_norn_waiting_limit(Double) -> Int32
+
+pub fn content_and_mutations__classify_attachment_kind(String) -> String
+
+pub fn content_and_mutations__classify_switch_target_state(String, String?) -> String
+
+pub fn content_and_mutations__collect_github_installations_touched(String, FixedArray[String]) -> FixedArray[String]
+
+pub fn content_and_mutations__compute_billed_author_json(String, String, String, String?) -> @content_and_mutations.BilledAuthor
+
+pub fn content_and_mutations__compute_cutover_chunk_ranges(FixedArray[Int32], Int32, Int32) -> FixedArray[@content_and_mutations.CutoverChunkRange]
+
+pub fn content_and_mutations__compute_cutover_cursor_pos(String?, String) -> String
+
+pub fn content_and_mutations__compute_gc_not_before_ms(Double, Double, Double, Double) -> Double
+
+pub fn content_and_mutations__compute_next_app_results_expiry_ms(Double, Double, Double) -> Double
+
+pub fn content_and_mutations__decide_cutover_confirm(Bool, String, Bool, Double, Bool, Double, String, String, Double) -> @content_and_mutations.CutoverConfirmDecision
+
+pub fn content_and_mutations__decide_move_message_prechecks(String, String, String, FixedArray[String], Bool) -> @content_and_mutations.GateError
+
+pub fn content_and_mutations__decide_multipart_part_parallel(String?, String, Double, Double, Double, String, String, String, String) -> @content_and_mutations.MultipartPartDecision
+
+pub fn content_and_mutations__decide_multipart_part_sequential(String?, String, FixedArray[String], Double, String) -> @content_and_mutations.MultipartPartDecision
+
+pub fn content_and_mutations__decide_mutable_message_authorization(String, String, String, String, String, String, Bool, Bool) -> @content_and_mutations.MutableMessageAuthDecision
+
+pub fn content_and_mutations__decide_placement_target_ids(Bool, Bool, Bool) -> @content_and_mutations.GateError
+
+pub fn content_and_mutations__evaluate_agent_append_membership_json(String, String, String) -> @content_and_mutations.AgentAppendMembership
+
+pub fn content_and_mutations__extract_attachment_names_json(String) -> FixedArray[String]
+
+pub fn content_and_mutations__extract_attachment_presentation_residual_json(String) -> String?
+
+pub fn content_and_mutations__extract_github_installation_ids_json(String) -> FixedArray[String]
+
+pub fn content_and_mutations__extract_page_manifest_pairs_json(String, String) -> String
+
+pub fn content_and_mutations__finalize_page_block_diff_json(String, String, String, FixedArray[String], FixedArray[String]) -> String
+
+pub fn content_and_mutations__group_norn_open_question_cards_json(String) -> String
+
+pub fn content_and_mutations__is_billable_message_kind(String, String, String) -> Bool
+
+pub fn content_and_mutations__is_candidate_signed_out(String?, Bool, Bool, Double, Bool, Double) -> Bool
+
+pub fn content_and_mutations__map_document_block_row_json(String, String?, String, String) -> String
+
+pub fn content_and_mutations__map_document_comment_row_json(String, String, String) -> String
+
+pub fn content_and_mutations__map_page_block_kind(String, Bool) -> String
+
+pub fn content_and_mutations__map_stored_page_block_rows_json(String) -> String
+
+pub fn content_and_mutations__merge_successor_spawn_payload_json(String, String, String?) -> String
+
+pub fn content_and_mutations__normalize_app_space_feed_refs(FixedArray[String], Double) -> @content_and_mutations.SpaceFeedRefsPlan
+
+pub fn content_and_mutations__normalize_app_string_array_json(String, Bool, String, String) -> @content_and_mutations.JsonGateResult
+
+pub fn content_and_mutations__normalize_github_source_kind(String?) -> String
+
+pub fn content_and_mutations__normalize_norn_person_mention(String?) -> String?
+
+pub fn content_and_mutations__norn_delivery_message_id(String, Double) -> String
+
+pub fn content_and_mutations__parse_app_page_cursor(String?, Int32) -> FixedArray[String]?
+
+pub fn content_and_mutations__parse_claim_decision_object_key(String) -> @content_and_mutations.ClaimDecisionKeyParts
+
+pub fn content_and_mutations__parse_content_basic_scope(String) -> @content_and_mutations.ContentBasicScope
+
+pub fn content_and_mutations__parse_live_audience_row_json(Double, String, String) -> @content_and_mutations.JsonGateResult
+
+pub fn content_and_mutations__parse_pending_switch_receipt_json(String, String) -> String?
+
+pub fn content_and_mutations__plan_app_put_relation_json(String, String, String, String, String, Bool, String?, String, Double) -> @content_and_mutations.JsonGateResult
+
+pub fn content_and_mutations__plan_app_upsert_json(String, String, String, Bool) -> @content_and_mutations.JsonGateResult
+
+pub fn content_and_mutations__plan_page_block_matching_json(String, String) -> String
+
+pub fn content_and_mutations__plan_resume_model_selection_json(Bool, String?, String?, String?, String?, String?, Bool, String, Bool, String?, String?, String?, Bool) -> @content_and_mutations.JsonGateResult
+
+pub fn content_and_mutations__prepare_document_comment_payload_json(String, Bool) -> String
+
+pub fn content_and_mutations__prepare_norn_event_deliveries_enqueue_json(String) -> String
+
+pub fn content_and_mutations__prepare_norn_pass_write_json(String, FixedArray[String]) -> String
+
+pub fn content_and_mutations__project_app_connection_views_json(String) -> String
+
+pub fn content_and_mutations__project_app_connector_event_routes_json(String) -> String
+
+pub fn content_and_mutations__project_app_execution_view_json(String, String, String, String) -> String
+
+pub fn content_and_mutations__project_app_github_subscription_routes_json(String, String) -> String
+
+pub fn content_and_mutations__project_app_oauth_event_connections_json(String) -> String
+
+pub fn content_and_mutations__project_app_relation_json(String, String, String) -> String
+
+pub fn content_and_mutations__project_norn_channel_work_json(String) -> String
+
+pub fn content_and_mutations__project_norn_held_request_json(String, Bool) -> @content_and_mutations.JsonGateResult
+
+pub fn content_and_mutations__project_norn_holding_programs_json(String, String) -> String
+
+pub fn content_and_mutations__project_norn_open_requests_json(String) -> String
+
+pub fn content_and_mutations__project_norn_page_programs_json(String) -> String
+
+pub fn content_and_mutations__project_norn_person_requests_json(String) -> String
+
+pub fn content_and_mutations__project_norn_request_rows_json(String) -> String
+
+pub fn content_and_mutations__project_norn_retirable_page_programs_json(String) -> String
+
+pub fn content_and_mutations__project_norn_waiting_programs_json(String) -> String
+
+pub fn content_and_mutations__project_predecessor_row_json(String, String, String, String) -> @content_and_mutations.JsonGateResult
+
+pub fn content_and_mutations__project_remaining_attention_json(String, Double, String?, String?, Double, String?, FixedArray[String]) -> String?
+
+pub fn content_and_mutations__project_sender_identity_row_json(String, String, Bool) -> @content_and_mutations.JsonGateResult
+
+pub fn content_and_mutations__project_thread_root_row_json(String, Bool, String?, String?) -> @content_and_mutations.JsonGateResult
+
+pub fn content_and_mutations__resolve_primary_page_author_json(String) -> @content_and_mutations.PagePrimaryAuthor
+
+pub fn content_and_mutations__select_document_blocks_read_plan(Double, Bool, Bool, Bool, Bool, Bool, Bool) -> @content_and_mutations.DocumentBlocksReadPlan
+
+pub fn content_and_mutations__serialize_content_intent_json(String, String, String, String?) -> String
+
+pub fn content_and_mutations__serialize_content_ref_json(String, String) -> String
+
+pub fn content_and_mutations__validate_active_message_placement(String, String, String, String?) -> @content_and_mutations.GateError
+
+pub fn content_and_mutations__validate_app_connector_event_route_json(String, String) -> @content_and_mutations.ConnectorEventRoutePlan
+
+pub fn content_and_mutations__validate_app_execution_visibility(String?) -> @content_and_mutations.GateError
+
+pub fn content_and_mutations__validate_app_finalize_execution(Double, Double, String, String, String?) -> @content_and_mutations.GateError
+
+pub fn content_and_mutations__validate_app_github_catalog_invalidation(String, Double) -> @content_and_mutations.GateError
+
+pub fn content_and_mutations__validate_app_github_links_record(Double, String) -> @content_and_mutations.JsonGateResult
+
+pub fn content_and_mutations__validate_app_limit(Double, Int32) -> @content_and_mutations.GateError
+
+pub fn content_and_mutations__validate_app_oauth_event_route(String, Double) -> @content_and_mutations.GateError
+
+pub fn content_and_mutations__validate_app_retirement(String, String, Double, String?) -> @content_and_mutations.GateError
+
+pub fn content_and_mutations__validate_app_vercel_event_route(String, Double) -> @content_and_mutations.GateError
+
+pub fn content_and_mutations__validate_append_attention_targets_json(String, Int32) -> @content_and_mutations.JsonGateResult
+
+pub fn content_and_mutations__validate_append_sender_and_final_reply(String, String, String, String, Bool, String?) -> @content_and_mutations.GateError
+
+pub fn content_and_mutations__validate_commit_ref_intent_and_object(Bool, String, Double, Double, Double, Double, Bool, String, String, String, String, Double, Double) -> @content_and_mutations.GateError
+
+pub fn content_and_mutations__validate_commit_ref_preflight(Double, Double, String, String) -> @content_and_mutations.GateError
+
+pub fn content_and_mutations__validate_content_object_immutability(Bool, String, String, String, String, String, Double, Double, Double) -> @content_and_mutations.GateError
+
+pub fn content_and_mutations__validate_continuation_input_json(String) -> @content_and_mutations.JsonGateResult
+
+pub fn content_and_mutations__validate_create_content_intent_window(Double, Double, Double, String?, Bool) -> @content_and_mutations.GateError
+
+pub fn content_and_mutations__validate_cross_channel_agent_append(String, String, Bool, Bool, Bool, Bool, Bool) -> @content_and_mutations.CrossChannelAgentDecision
+
+pub fn content_and_mutations__validate_cutover_head_and_parity(Bool, String, Double, Double, Double, Double) -> @content_and_mutations.GateError
+
+pub fn content_and_mutations__validate_dingtalk_effect_append(String, String, String, Bool, Bool, Bool, Bool, Bool, Bool, String, String, String) -> @content_and_mutations.GateError
+
+pub fn content_and_mutations__validate_existing_ref_for_commit(Int32, String, String, String, String, String, String, String, String, String, String, Double, Double) -> @content_and_mutations.GateError
+
+pub fn content_and_mutations__validate_handoff_preconditions(Bool, String?) -> @content_and_mutations.GateError
+
+pub fn content_and_mutations__validate_http_append_receipt_json(String, String, String, String, String, Bool, String?, String?, String) -> @content_and_mutations.JsonGateResult
+
+pub fn content_and_mutations__validate_managed_workspace_route(String, String?) -> @content_and_mutations.GateError
+
+pub fn content_and_mutations__validate_multipart_begin(Double, Double, Double, Double) -> @content_and_mutations.GateError
+
+pub fn content_and_mutations__validate_reborn_bounded_text(String?, String) -> @content_and_mutations.GateError
+
+pub fn content_and_mutations__validate_retained_repo_pool_json(String) -> @content_and_mutations.JsonGateResult
+
+pub fn content_and_mutations__validate_sealed_attachment_descriptor_json(String, String, String, String, String, String, String) -> @content_and_mutations.GateError
+
+pub fn content_and_mutations__validate_supplied_message_placement(String, String, Double) -> @content_and_mutations.GateError
+
+pub fn content_and_mutations__validate_wake_effort_value(String) -> @content_and_mutations.GateError
+
 pub fn control_models__activation_may_claim_epoch(Bool, String?, Double, Double) -> Bool
 
 pub fn control_models__apply_channel_metadata_patch_json(String, String, String, String?, String) -> @control_models.ChannelMetadataPatchResult

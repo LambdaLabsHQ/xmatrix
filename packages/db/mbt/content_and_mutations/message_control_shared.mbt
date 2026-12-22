@@ -5,7 +5,6 @@ pub(all) struct BilledAuthor {
 }
 
 ///|
-#export_name("computeBilledAuthorJson")
 pub fn compute_billed_author_json(
   sender_kind : String,
   sender_id : String,
@@ -37,7 +36,6 @@ pub fn compute_billed_author_json(
 }
 
 ///|
-#export_name("isBillableMessageKind")
 pub fn is_billable_message_kind(
   sender_kind : String,
   message_kind : String,
@@ -49,7 +47,6 @@ pub fn is_billable_message_kind(
 }
 
 ///|
-#export_name("decidePlacementTargetIds")
 pub fn decide_placement_target_ids(
   has_after : Bool,
   has_under : Bool,
@@ -73,7 +70,6 @@ pub fn decide_placement_target_ids(
 }
 
 ///|
-#export_name("checkRecallUndoAuthor")
 pub fn check_recall_undo_author(
   is_recalled : Bool,
   author_kind : String,
@@ -101,7 +97,6 @@ pub(all) struct MutableMessageAuthDecision {
 }
 
 ///|
-#export_name("decideMutableMessageAuthorization")
 pub fn decide_mutable_message_authorization(
   access : String,
   principal_kind : String,
@@ -174,7 +169,6 @@ pub fn decide_mutable_message_authorization(
 }
 
 ///|
-#export_name("buildPutMessageAnnotationJson")
 pub fn build_put_message_annotation_json(
   has_previous : Bool,
   previous_version : Double,
@@ -204,7 +198,6 @@ pub fn build_put_message_annotation_json(
 }
 
 ///|
-#export_name("parseLiveAudienceRowJson")
 pub fn parse_live_audience_row_json(
   recipient_count : Double,
   recipient_user_ids_json : String,
@@ -239,7 +232,6 @@ pub fn parse_live_audience_row_json(
 }
 
 ///|
-#export_name("projectRemainingAttentionJson")
 pub fn project_remaining_attention_json(
   channel_id : String,
   unread_count : Double,
@@ -286,7 +278,6 @@ pub fn project_remaining_attention_json(
 }
 
 ///|
-#export_name("buildMessageLiveRoutingJson")
 pub fn build_message_live_routing_json(
   channel_id : String,
   audience_json : String,
@@ -382,7 +373,6 @@ pub fn build_message_live_routing_json(
 }
 
 ///|
-#export_name("extractAttachmentNamesJson")
 pub fn extract_attachment_names_json(value_json : String) -> FixedArray[String] {
   let arr = match parse_json_arr(value_json) {
     Some(a) => a
@@ -403,7 +393,6 @@ pub fn extract_attachment_names_json(value_json : String) -> FixedArray[String] 
 }
 
 ///|
-#export_name("validateActiveMessagePlacement")
 pub fn validate_active_message_placement(
   space_id : String,
   placement_space_id : String,
@@ -427,7 +416,6 @@ pub fn validate_active_message_placement(
 }
 
 ///|
-#export_name("validateSuppliedMessagePlacement")
 pub fn validate_supplied_message_placement(
   space_id : String,
   supplied_space_id : String,
@@ -448,7 +436,6 @@ pub fn validate_supplied_message_placement(
 }
 
 ///|
-#export_name("buildReplierPresentationJson")
 pub fn build_replier_presentation_json(
   snapshot_json : String,
   has_registration : Bool,

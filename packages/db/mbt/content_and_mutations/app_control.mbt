@@ -176,7 +176,6 @@ fn is_valid_app_remedy(s : String) -> Bool {
 }
 
 ///|
-#export_name("normalizeAppStringArrayJson")
 pub fn normalize_app_string_array_json(
   raw_json : String,
   has_value : Bool,
@@ -212,7 +211,6 @@ pub fn normalize_app_string_array_json(
 }
 
 ///|
-#export_name("appendAppMetadataListsJson")
 pub fn append_app_metadata_lists_json(
   metadata_json : String,
   append_json : String,
@@ -276,7 +274,6 @@ pub fn append_app_metadata_lists_json(
 }
 
 ///|
-#export_name("parseAppPageCursor")
 pub fn parse_app_page_cursor(
   raw : String?,
   arity : Int32,
@@ -308,7 +305,6 @@ pub fn parse_app_page_cursor(
 }
 
 ///|
-#export_name("checkAppSpaceRole")
 pub fn check_app_space_role(
   role : String?,
   write : Bool,
@@ -329,7 +325,6 @@ pub fn check_app_space_role(
 }
 
 ///|
-#export_name("normalizeGithubSourceKind")
 pub fn normalize_github_source_kind(kind : String?) -> String {
   match kind {
     Some("issue") => "issue"
@@ -339,7 +334,6 @@ pub fn normalize_github_source_kind(kind : String?) -> String {
 }
 
 ///|
-#export_name("validateAppLimit")
 pub fn validate_app_limit(limit : Double, max_limit : Int32) -> GateError {
   if !is_safe_int(limit) || limit < 1.0 || limit > max_limit.to_double() {
     gate_err("invalid_app_request", 400, "limit is invalid")
@@ -349,7 +343,6 @@ pub fn validate_app_limit(limit : Double, max_limit : Int32) -> GateError {
 }
 
 ///|
-#export_name("validateAppGithubCatalogInvalidation")
 pub fn validate_app_github_catalog_invalidation(
   installation_id : String,
   limit : Double,
@@ -365,7 +358,6 @@ pub fn validate_app_github_catalog_invalidation(
 }
 
 ///|
-#export_name("validateAppGithubLinksRecord")
 pub fn validate_app_github_links_record(
   github_user_id : Double,
   installation_ids_json : String,
@@ -419,7 +411,6 @@ pub fn validate_app_github_links_record(
 }
 
 ///|
-#export_name("extractGithubInstallationIdsJson")
 pub fn extract_github_installation_ids_json(metadata_json : String) -> FixedArray[String] {
   match parse_json_obj(metadata_json) {
     None => FixedArray::from_array([])
@@ -445,7 +436,6 @@ pub fn extract_github_installation_ids_json(metadata_json : String) -> FixedArra
 }
 
 ///|
-#export_name("collectGithubInstallationsTouched")
 pub fn collect_github_installations_touched(
   provider_id : String,
   metadata_jsons : FixedArray[String],
@@ -464,7 +454,6 @@ pub fn collect_github_installations_touched(
 }
 
 ///|
-#export_name("validateAppOauthEventRoute")
 pub fn validate_app_oauth_event_route(
   provider_id : String,
   limit : Double,
@@ -480,7 +469,6 @@ pub fn validate_app_oauth_event_route(
 }
 
 ///|
-#export_name("validateAppVercelEventRoute")
 pub fn validate_app_vercel_event_route(
   scope : String,
   limit : Double,
@@ -496,7 +484,6 @@ pub fn validate_app_vercel_event_route(
 }
 
 ///|
-#export_name("validateAppRetirement")
 pub fn validate_app_retirement(
   kind : String,
   installation_id : String,
@@ -535,7 +522,6 @@ pub(all) struct ConnectorEventRoutePlan {
 }
 
 ///|
-#export_name("validateAppConnectorEventRouteJson")
 pub fn validate_app_connector_event_route_json(
   connection_id : String,
   bindings_json : String,
@@ -668,7 +654,6 @@ pub(all) struct SpaceFeedRefsPlan {
 }
 
 ///|
-#export_name("normalizeAppSpaceFeedRefs")
 pub fn normalize_app_space_feed_refs(
   refs : FixedArray[String],
   limit : Double,
@@ -697,7 +682,6 @@ pub fn normalize_app_space_feed_refs(
 }
 
 ///|
-#export_name("planAppUpsertJson")
 pub fn plan_app_upsert_json(
   provider_json : String,
   body_json : String,
@@ -955,7 +939,6 @@ pub fn plan_app_upsert_json(
 }
 
 ///|
-#export_name("planAppPutRelationJson")
 pub fn plan_app_put_relation_json(
   connection_id : String,
   channel_id : String,
@@ -1036,7 +1019,6 @@ pub fn plan_app_put_relation_json(
 }
 
 ///|
-#export_name("validateAppFinalizeExecution")
 pub fn validate_app_finalize_execution(
   expected_version : Double,
   current_version : Double,
@@ -1079,7 +1061,6 @@ pub fn validate_app_finalize_execution(
 }
 
 ///|
-#export_name("validateAppExecutionVisibility")
 pub fn validate_app_execution_visibility(value : String?) -> GateError {
   match value {
     Some("public") | Some("private") => gate_ok()
@@ -1093,7 +1074,6 @@ pub fn validate_app_execution_visibility(value : String?) -> GateError {
 }
 
 ///|
-#export_name("projectAppExecutionViewJson")
 pub fn project_app_execution_view_json(
   row_json : String,
   id : String,
@@ -1174,7 +1154,6 @@ pub fn project_app_execution_view_json(
 }
 
 ///|
-#export_name("projectAppConnectionViewsJson")
 pub fn project_app_connection_views_json(input_json : String) -> String {
   let root = match parse_json_obj(input_json) {
     Some(m) => m
@@ -1268,7 +1247,6 @@ pub fn project_app_connection_views_json(input_json : String) -> String {
 }
 
 ///|
-#export_name("projectAppRelationJson")
 pub fn project_app_relation_json(
   row_json : String,
   created_at : String,
@@ -1291,7 +1269,6 @@ pub fn project_app_relation_json(
 }
 
 ///|
-#export_name("projectAppGithubSubscriptionRoutesJson")
 pub fn project_app_github_subscription_routes_json(
   rows_json : String,
   installation_id : String,
@@ -1324,7 +1301,6 @@ pub fn project_app_github_subscription_routes_json(
 }
 
 ///|
-#export_name("projectAppOauthEventConnectionsJson")
 pub fn project_app_oauth_event_connections_json(rows_json : String) -> String {
   let rows = parse_json_arr(rows_json).unwrap_or([])
   let out : Array[Json] = []
@@ -1350,7 +1326,6 @@ pub fn project_app_oauth_event_connections_json(rows_json : String) -> String {
 }
 
 ///|
-#export_name("projectAppConnectorEventRoutesJson")
 pub fn project_app_connector_event_routes_json(rows_json : String) -> String {
   let rows = parse_json_arr(rows_json).unwrap_or([])
   let out : Array[Json] = []

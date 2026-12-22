@@ -1,5 +1,4 @@
 ///|
-#export_name("mapPageBlockKind")
 pub fn map_page_block_kind(node_type : String, has_norn_kind : Bool) -> String {
   if node_type == "heading" {
     "heading"
@@ -11,7 +10,6 @@ pub fn map_page_block_kind(node_type : String, has_norn_kind : Bool) -> String {
 }
 
 ///|
-#export_name("boundPageHeadingSlug")
 pub fn bound_page_heading_slug(slug : String?) -> String? {
   match slug {
     None => None
@@ -27,7 +25,6 @@ pub fn bound_page_heading_slug(slug : String?) -> String? {
 }
 
 ///|
-#export_name("checkPageBlocksLimits")
 pub fn check_page_blocks_limits(
   block_count : Int32,
   max_blocks : Int32,
@@ -215,7 +212,6 @@ fn pair_gap_indices(
 }
 
 ///|
-#export_name("planPageBlockMatchingJson")
 pub fn plan_page_block_matching_json(
   existing_json : String,
   incoming_json : String,
@@ -318,7 +314,6 @@ pub fn plan_page_block_matching_json(
 }
 
 ///|
-#export_name("finalizePageBlockDiffJson")
 pub fn finalize_page_block_diff_json(
   existing_json : String,
   incoming_json : String,
@@ -433,7 +428,6 @@ pub fn finalize_page_block_diff_json(
 }
 
 ///|
-#export_name("buildActiveBlocksAfterDiffJson")
 pub fn build_active_blocks_after_diff_json(
   existing_json : String,
   plan_json : String,
@@ -539,7 +533,6 @@ pub(all) struct PagePrimaryAuthor {
 }
 
 ///|
-#export_name("resolvePrimaryPageAuthorJson")
 pub fn resolve_primary_page_author_json(authors_json : String) -> PagePrimaryAuthor {
   match parse_json_arr(authors_json) {
     Some(arr) =>
@@ -561,7 +554,6 @@ pub fn resolve_primary_page_author_json(authors_json : String) -> PagePrimaryAut
 }
 
 ///|
-#export_name("buildPageBlockPreviewJson")
 pub fn build_page_block_preview_json(body : String) -> String {
   let out : Map[String, Json] = Map([])
   out["bodyPreview"] = jstr(slice_str(body, 0, 500))
@@ -569,7 +561,6 @@ pub fn build_page_block_preview_json(body : String) -> String {
 }
 
 ///|
-#export_name("extractPageManifestPairsJson")
 pub fn extract_page_manifest_pairs_json(
   order_json : String,
   revisions_json : String,
@@ -597,7 +588,6 @@ pub fn extract_page_manifest_pairs_json(
 }
 
 ///|
-#export_name("mapStoredPageBlockRowsJson")
 pub fn map_stored_page_block_rows_json(rows_json : String) -> String {
   let rows = parse_json_arr(rows_json).unwrap_or([])
   let out : Array[Json] = []
@@ -630,7 +620,6 @@ pub fn map_stored_page_block_rows_json(rows_json : String) -> String {
 }
 
 ///|
-#export_name("buildPageCreatedColumnsJson")
 pub fn build_page_created_columns_json(
   created_json : String,
   next_timeline_seq : Double,
@@ -684,7 +673,6 @@ pub fn build_page_created_columns_json(
 }
 
 ///|
-#export_name("buildPageContainerManifestJson")
 pub fn build_page_container_manifest_json(
   ordered_blocks_json : String,
   changed_block_ids : FixedArray[String],

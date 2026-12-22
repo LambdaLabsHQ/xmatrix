@@ -5,7 +5,6 @@ pub(all) struct CutoverChunkRange {
 }
 
 ///|
-#export_name("computeCutoverChunkRanges")
 pub fn compute_cutover_chunk_ranges(
   item_byte_lengths : FixedArray[Int32],
   max_rows : Int32,
@@ -36,7 +35,6 @@ pub fn compute_cutover_chunk_ranges(
 }
 
 ///|
-#export_name("computeCutoverCursorPos")
 pub fn compute_cutover_cursor_pos(
   position : String?,
   timeline_sequence : String,
@@ -67,7 +65,6 @@ pub(all) struct DocumentBlocksReadPlan {
 }
 
 ///|
-#export_name("selectDocumentBlocksReadPlan")
 pub fn select_document_blocks_read_plan(
   limit : Double,
   has_endpoints : Bool,
@@ -145,7 +142,6 @@ pub(all) struct CutoverConfirmDecision {
 }
 
 ///|
-#export_name("decideCutoverConfirm")
 pub fn decide_cutover_confirm(
   has_row : Bool,
   storage_mode : String,
@@ -175,7 +171,6 @@ pub fn decide_cutover_confirm(
 }
 
 ///|
-#export_name("mapDocumentCommentRowJson")
 pub fn map_document_comment_row_json(
   row_json : String,
   created_at : String,
@@ -232,7 +227,6 @@ pub fn map_document_comment_row_json(
 }
 
 ///|
-#export_name("mapDocumentBlockRowJson")
 pub fn map_document_block_row_json(
   row_json : String,
   archived_at : String?,
@@ -274,7 +268,6 @@ pub fn map_document_block_row_json(
 }
 
 ///|
-#export_name("extractAttachmentPresentationResidualJson")
 pub fn extract_attachment_presentation_residual_json(att_json : String) -> String? {
   let att = match parse_json_obj(att_json) {
     Some(m) => m
@@ -296,7 +289,6 @@ pub fn extract_attachment_presentation_residual_json(att_json : String) -> Strin
 }
 
 ///|
-#export_name("prepareDocumentCommentPayloadJson")
 pub fn prepare_document_comment_payload_json(
   payload_json : String,
   native_doc : Bool,
@@ -317,7 +309,6 @@ pub fn prepare_document_comment_payload_json(
 }
 
 ///|
-#export_name("validateCutoverHeadAndParity")
 pub fn validate_cutover_head_and_parity(
   has_head : Bool,
   storage_mode : String,
@@ -347,7 +338,6 @@ pub fn validate_cutover_head_and_parity(
 }
 
 ///|
-#export_name("buildFlowCommentMoveBatchJson")
 pub fn build_flow_comment_move_batch_json(changes_json : String) -> String {
   let changes = parse_json_arr(changes_json).unwrap_or([])
   let comment_ids : Array[Json] = []

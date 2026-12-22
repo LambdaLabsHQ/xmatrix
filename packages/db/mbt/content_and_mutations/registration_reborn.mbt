@@ -30,7 +30,6 @@ fn validate_reborn_text(
 }
 
 ///|
-#export_name("validateRebornBoundedText")
 pub fn validate_reborn_bounded_text(
   value : String?,
   code : String,
@@ -47,7 +46,6 @@ pub fn validate_reborn_bounded_text(
 }
 
 ///|
-#export_name("validateRetainedRepoPoolJson")
 pub fn validate_retained_repo_pool_json(metadata_json : String) -> JsonGateResult {
   let metadata = match parse_json_obj(metadata_json) {
     Some(m) => m
@@ -88,7 +86,6 @@ pub fn validate_retained_repo_pool_json(metadata_json : String) -> JsonGateResul
 }
 
 ///|
-#export_name("validateContinuationInputJson")
 pub fn validate_continuation_input_json(raw_json : String) -> JsonGateResult {
   let raw = match parse_json_obj(raw_json) {
     Some(m) => m
@@ -158,7 +155,6 @@ pub fn validate_continuation_input_json(raw_json : String) -> JsonGateResult {
 }
 
 ///|
-#export_name("autoHandoffSuccessorOrderJson")
 pub fn auto_handoff_successor_order_json(candidates_json : String) -> FixedArray[String] {
   let candidates = parse_json_arr(candidates_json).unwrap_or([])
   let filtered : Array[(String, Double)] = []
@@ -192,7 +188,6 @@ pub fn auto_handoff_successor_order_json(candidates_json : String) -> FixedArray
 }
 
 ///|
-#export_name("validateHandoffPreconditions")
 pub fn validate_handoff_preconditions(
   same_harness : Bool,
   routed_as : String?,
@@ -215,7 +210,6 @@ pub fn validate_handoff_preconditions(
 }
 
 ///|
-#export_name("validateManagedWorkspaceRoute")
 pub fn validate_managed_workspace_route(
   managed_key : String,
   canonical_cwd : String?,
@@ -229,7 +223,6 @@ pub fn validate_managed_workspace_route(
 }
 
 ///|
-#export_name("planResumeModelSelectionJson")
 pub fn plan_resume_model_selection_json(
   use_runtime_default : Bool,
   requested_runtime_model : String?,
@@ -338,7 +331,6 @@ pub fn plan_resume_model_selection_json(
 }
 
 ///|
-#export_name("buildContinuationSpawnWorkspaceJson")
 pub fn build_continuation_spawn_workspace_json(
   source_json : String,
   owner_user_id : String,
@@ -410,7 +402,6 @@ pub fn build_continuation_spawn_workspace_json(
 }
 
 ///|
-#export_name("projectPredecessorRowJson")
 pub fn project_predecessor_row_json(
   row_json : String,
   placement_space_id : String,
@@ -547,7 +538,6 @@ pub fn project_predecessor_row_json(
 }
 
 ///|
-#export_name("classifySwitchTargetState")
 pub fn classify_switch_target_state(
   run_status : String,
   rest_state : String?,
@@ -564,7 +554,6 @@ pub fn classify_switch_target_state(
 }
 
 ///|
-#export_name("validateWakeEffortValue")
 pub fn validate_wake_effort_value(effort : String) -> GateError {
   let trimmed = trim_js(effort)
   if trimmed.length() == 0 || trimmed.length() > 80 || has_control_char(trimmed) {
@@ -575,7 +564,6 @@ pub fn validate_wake_effort_value(effort : String) -> GateError {
 }
 
 ///|
-#export_name("parsePendingSwitchReceiptJson")
 pub fn parse_pending_switch_receipt_json(
   entry_json : String,
   fallback_selected : String,
@@ -611,7 +599,6 @@ pub fn parse_pending_switch_receipt_json(
 }
 
 ///|
-#export_name("isCandidateSignedOut")
 pub fn is_candidate_signed_out(
   harness_login : String?,
   run_signed_out : Bool,
@@ -627,7 +614,6 @@ pub fn is_candidate_signed_out(
 }
 
 ///|
-#export_name("buildWakeRefusedIdentityJson")
 pub fn build_wake_refused_identity_json(
   ordinal : Double,
   display_name : String?,
@@ -654,7 +640,6 @@ pub fn build_wake_refused_identity_json(
 }
 
 ///|
-#export_name("buildActivePendingChoiceJson")
 pub fn build_active_pending_choice_json(
   kind : String,
   selected : String,
@@ -706,7 +691,6 @@ pub fn build_active_pending_choice_json(
 }
 
 ///|
-#export_name("buildResumeSuccessorMetadataJson")
 pub fn build_resume_successor_metadata_json(input_json : String) -> String {
   let root = parse_json_obj(input_json).unwrap_or(Map([]))
   let model = json_get_str(root, "model").unwrap_or("")
@@ -786,7 +770,6 @@ pub fn build_resume_successor_metadata_json(input_json : String) -> String {
 }
 
 ///|
-#export_name("mergeSuccessorSpawnPayloadJson")
 pub fn merge_successor_spawn_payload_json(
   current_payload_json : String,
   registration_binding_json : String,

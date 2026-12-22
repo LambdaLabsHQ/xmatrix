@@ -1,25 +1,21 @@
 ///|
-#export_name("nornDeliveryMessageId")
 pub fn norn_delivery_message_id(request_ref : String, epoch : Double) -> String {
   "norn:" + request_ref + ":" + epoch.to_int64().to_string()
 }
 
 ///|
-#export_name("clampNornRescheduleDelayMs")
 pub fn clamp_norn_reschedule_delay_ms(delay_ms : Double) -> Int32 {
   let v = if delay_ms == delay_ms { delay_ms.trunc().to_int() } else { 100 }
   if v < 100 { 100 } else if v > 300_000 { 300_000 } else { v }
 }
 
 ///|
-#export_name("clampNornWaitingLimit")
 pub fn clamp_norn_waiting_limit(limit : Double) -> Int32 {
   let v = if limit == limit { limit.trunc().to_int() } else { 200 }
   if v < 1 { 1 } else if v > 1000 { 1000 } else { v }
 }
 
 ///|
-#export_name("normalizeNornPersonMention")
 pub fn normalize_norn_person_mention(label : String?) -> String? {
   match label {
     None => None
@@ -69,7 +65,6 @@ fn norn_branch_meta_into(row : Map[String, Json], out : Map[String, Json]) -> Un
 }
 
 ///|
-#export_name("projectNornRequestRowsJson")
 pub fn project_norn_request_rows_json(rows_json : String) -> String {
   let rows = parse_json_arr(rows_json).unwrap_or([])
   let out : Array[Json] = []
@@ -104,7 +99,6 @@ pub fn project_norn_request_rows_json(rows_json : String) -> String {
 }
 
 ///|
-#export_name("prepareNornPassWriteJson")
 pub fn prepare_norn_pass_write_json(
   write_json : String,
   existing_request_ids : FixedArray[String],
@@ -194,7 +188,6 @@ fn project_norn_release_row(row : Map[String, Json]) -> Json {
 }
 
 ///|
-#export_name("projectNornChannelWorkJson")
 pub fn project_norn_channel_work_json(input_json : String) -> String {
   let root = parse_json_obj(input_json).unwrap_or(Map([]))
   let out : Map[String, Json] = Map([])
@@ -411,7 +404,6 @@ pub fn project_norn_channel_work_json(input_json : String) -> String {
 }
 
 ///|
-#export_name("projectNornHeldRequestJson")
 pub fn project_norn_held_request_json(
   row_json : String,
   has_row : Bool,
@@ -483,7 +475,6 @@ fn collapse_ws_slice_120(s : String) -> String {
 }
 
 ///|
-#export_name("groupNornOpenQuestionCardsJson")
 pub fn group_norn_open_question_cards_json(rows_json : String) -> String {
   let rows = parse_json_arr(rows_json).unwrap_or([])
   let by_asker : Map[String, Array[Json]] = Map([])
@@ -523,7 +514,6 @@ pub fn group_norn_open_question_cards_json(rows_json : String) -> String {
 }
 
 ///|
-#export_name("prepareNornEventDeliveriesEnqueueJson")
 pub fn prepare_norn_event_deliveries_enqueue_json(
   deliveries_json : String,
 ) -> String {
@@ -547,7 +537,6 @@ pub fn prepare_norn_event_deliveries_enqueue_json(
 }
 
 ///|
-#export_name("projectNornHoldingProgramsJson")
 pub fn project_norn_holding_programs_json(
   rows_json : String,
   source_prefix : String,
@@ -588,7 +577,6 @@ pub fn project_norn_holding_programs_json(
 }
 
 ///|
-#export_name("projectNornPageProgramsJson")
 pub fn project_norn_page_programs_json(rows_json : String) -> String {
   let rows = parse_json_arr(rows_json).unwrap_or([])
   let out : Array[Json] = []
@@ -613,7 +601,6 @@ pub fn project_norn_page_programs_json(rows_json : String) -> String {
 }
 
 ///|
-#export_name("projectNornWaitingProgramsJson")
 pub fn project_norn_waiting_programs_json(rows_json : String) -> String {
   let rows = parse_json_arr(rows_json).unwrap_or([])
   let out : Array[Json] = []
@@ -639,7 +626,6 @@ pub fn project_norn_waiting_programs_json(rows_json : String) -> String {
 }
 
 ///|
-#export_name("projectNornRetirablePageProgramsJson")
 pub fn project_norn_retirable_page_programs_json(rows_json : String) -> String {
   let rows = parse_json_arr(rows_json).unwrap_or([])
   let out : Array[Json] = []
@@ -667,7 +653,6 @@ pub fn project_norn_retirable_page_programs_json(rows_json : String) -> String {
 }
 
 ///|
-#export_name("projectNornPersonRequestsJson")
 pub fn project_norn_person_requests_json(rows_json : String) -> String {
   let rows = parse_json_arr(rows_json).unwrap_or([])
   let out : Array[Json] = []
@@ -693,7 +678,6 @@ pub fn project_norn_person_requests_json(rows_json : String) -> String {
 }
 
 ///|
-#export_name("projectNornOpenRequestsJson")
 pub fn project_norn_open_requests_json(rows_json : String) -> String {
   let rows = parse_json_arr(rows_json).unwrap_or([])
   let out : Array[Json] = []

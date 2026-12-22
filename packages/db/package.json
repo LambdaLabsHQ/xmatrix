@@ -8,8 +8,8 @@
   "types": "./src/index.ts",
   "imports": {
     "#mbt/content_and_mutations": {
-      "types": "./src/generated/content_and_mutations.d.ts",
-      "default": "./src/generated/content_and_mutations.js"
+      "types": "./src/generated/db_bundle.d.ts",
+      "default": "./src/generated/db_bundle.js"
     },
     "#mbt/control_models": {
       "types": "./src/generated/db_bundle.d.ts",

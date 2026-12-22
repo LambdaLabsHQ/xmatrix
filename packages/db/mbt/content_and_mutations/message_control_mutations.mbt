@@ -1,5 +1,4 @@
 ///|
-#export_name("validateAppendSenderAndFinalReply")
 pub fn validate_append_sender_and_final_reply(
   sender_kind : String,
   sender_id : String,
@@ -40,7 +39,6 @@ pub fn validate_append_sender_and_final_reply(
 }
 
 ///|
-#export_name("validateAppendAttentionTargetsJson")
 pub fn validate_append_attention_targets_json(
   targets_json : String,
   max_targets : Int32,
@@ -92,7 +90,6 @@ pub fn validate_append_attention_targets_json(
 }
 
 ///|
-#export_name("validateDingtalkEffectAppend")
 pub fn validate_dingtalk_effect_append(
   principal_kind : String,
   sender_kind : String,
@@ -125,7 +122,6 @@ pub fn validate_dingtalk_effect_append(
 }
 
 ///|
-#export_name("checkSequenceReservation")
 pub fn check_sequence_reservation(
   channel_id : String,
   res_channel_id : String?,
@@ -155,7 +151,6 @@ pub(all) struct AgentAppendMembership {
 }
 
 ///|
-#export_name("evaluateAgentAppendMembershipJson")
 pub fn evaluate_agent_append_membership_json(
   members_json : String,
   owner_user_id : String,
@@ -195,7 +190,6 @@ pub(all) struct CrossChannelAgentDecision {
 }
 
 ///|
-#export_name("validateCrossChannelAgentAppend")
 pub fn validate_cross_channel_agent_append(
   key_space_id : String,
   space_id : String,
@@ -236,7 +230,6 @@ pub fn validate_cross_channel_agent_append(
 }
 
 ///|
-#export_name("canCertifyMessageAsk")
 pub fn can_certify_message_ask(
   certify : Bool,
   sender_kind : String,
@@ -262,7 +255,6 @@ pub fn can_certify_message_ask(
 }
 
 ///|
-#export_name("projectSenderIdentityRowJson")
 pub fn project_sender_identity_row_json(
   kind : String,
   row_json : String,
@@ -309,7 +301,6 @@ pub fn project_sender_identity_row_json(
 }
 
 ///|
-#export_name("projectThreadRootRowJson")
 pub fn project_thread_root_row_json(
   row_json : String,
   has_row : Bool,
@@ -373,7 +364,6 @@ pub fn project_thread_root_row_json(
 }
 
 ///|
-#export_name("validateHttpAppendReceiptJson")
 pub fn validate_http_append_receipt_json(
   row_json : String,
   space_id : String,
@@ -492,7 +482,6 @@ pub fn validate_http_append_receipt_json(
 }
 
 ///|
-#export_name("decideMoveMessagePrechecks")
 pub fn decide_move_message_prechecks(
   message_id : String,
   target_id : String,
@@ -534,7 +523,6 @@ pub fn decide_move_message_prechecks(
 }
 
 ///|
-#export_name("clampMessageMoveListLimit")
 pub fn clamp_message_move_list_limit(limit : Double, has_limit : Bool) -> Int32 {
   let raw = if has_limit && limit == limit {
     limit.trunc().to_int()

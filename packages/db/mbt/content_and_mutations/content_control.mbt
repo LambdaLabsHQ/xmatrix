@@ -6,7 +6,6 @@ pub(all) struct ContentBasicScope {
 }
 
 ///|
-#export_name("parseContentBasicScope")
 pub fn parse_content_basic_scope(scope_id : String) -> ContentBasicScope {
   if str_starts_with(scope_id, "space:") && scope_id.length() > 6 {
     { ok: true, kind: "space", target_id: slice_str(scope_id, 6, scope_id.length()) }
@@ -18,7 +17,6 @@ pub fn parse_content_basic_scope(scope_id : String) -> ContentBasicScope {
 }
 
 ///|
-#export_name("validateCreateContentIntentWindow")
 pub fn validate_create_content_intent_window(
   expires_ms : Double,
   now_ms : Double,
@@ -44,7 +42,6 @@ pub fn validate_create_content_intent_window(
 }
 
 ///|
-#export_name("checkExistingContentIntentMatch")
 pub fn check_existing_content_intent_match(
   row_space_id : String,
   expected_space_id : String,
@@ -81,7 +78,6 @@ pub fn check_existing_content_intent_match(
 }
 
 ///|
-#export_name("serializeContentIntentJson")
 pub fn serialize_content_intent_json(
   row_json : String,
   created_at : String,
@@ -146,7 +142,6 @@ pub fn serialize_content_intent_json(
 }
 
 ///|
-#export_name("serializeContentRefJson")
 pub fn serialize_content_ref_json(row_json : String, created_at : String) -> String {
   let row = parse_json_obj(row_json).unwrap_or(Map([]))
   let out : Map[String, Json] = Map([])
@@ -164,7 +159,6 @@ pub fn serialize_content_ref_json(row_json : String, created_at : String) -> Str
 }
 
 ///|
-#export_name("checkHeldOwnerRefJson")
 pub fn check_held_owner_ref_json(
   row_count : Int32,
   row_json : String,
@@ -197,7 +191,6 @@ pub fn check_held_owner_ref_json(
 }
 
 ///|
-#export_name("checkPrivateRecordAccess")
 pub fn check_private_record_access(
   kind : String,
   is_intent : Bool,
@@ -237,7 +230,6 @@ pub fn check_private_record_access(
 }
 
 ///|
-#export_name("validateMultipartBegin")
 pub fn validate_multipart_begin(
   part_bytes : Double,
   min_part_bytes : Double,
@@ -269,7 +261,6 @@ pub(all) struct MultipartPartDecision {
 }
 
 ///|
-#export_name("decideMultipartPartParallel")
 pub fn decide_multipart_part_parallel(
   row_upload_id : String?,
   upload_id : String,
@@ -319,7 +310,6 @@ pub fn decide_multipart_part_parallel(
 }
 
 ///|
-#export_name("decideMultipartPartSequential")
 pub fn decide_multipart_part_sequential(
   row_upload_id : String?,
   upload_id : String,
@@ -356,7 +346,6 @@ pub fn decide_multipart_part_sequential(
 }
 
 ///|
-#export_name("validateCommitRefPreflight")
 pub fn validate_commit_ref_preflight(
   verified_ms : Double,
   now_ms : Double,
@@ -381,7 +370,6 @@ pub fn validate_commit_ref_preflight(
 }
 
 ///|
-#export_name("validateCommitRefIntentAndObject")
 pub fn validate_commit_ref_intent_and_object(
   has_intent : Bool,
   intent_status : String,
@@ -425,7 +413,6 @@ pub fn validate_commit_ref_intent_and_object(
 }
 
 ///|
-#export_name("validateContentObjectImmutability")
 pub fn validate_content_object_immutability(
   has_row : Bool,
   object_kind : String,
@@ -461,7 +448,6 @@ pub(all) struct ClaimDecisionKeyParts {
 }
 
 ///|
-#export_name("parseClaimDecisionObjectKey")
 pub fn parse_claim_decision_object_key(object_key : String) -> ClaimDecisionKeyParts {
   if !str_starts_with(object_key, "restricted/") {
     return { ok: false, encoded_scope: "", checksum: "" }
@@ -490,7 +476,6 @@ pub fn parse_claim_decision_object_key(object_key : String) -> ClaimDecisionKeyP
 }
 
 ///|
-#export_name("computeGcNotBeforeMs")
 pub fn compute_gc_not_before_ms(
   requested_ms : Double,
   now_ms : Double,
@@ -503,7 +488,6 @@ pub fn compute_gc_not_before_ms(
 }
 
 ///|
-#export_name("computeNextAppResultsExpiryMs")
 pub fn compute_next_app_results_expiry_ms(
   now_ms : Double,
   cutoff_ms : Double,
@@ -514,7 +498,6 @@ pub fn compute_next_app_results_expiry_ms(
 }
 
 ///|
-#export_name("classifyAttachmentKind")
 pub fn classify_attachment_kind(mime_type : String) -> String {
   if str_starts_with(mime_type, "image/") {
     "image"
@@ -528,7 +511,6 @@ pub fn classify_attachment_kind(mime_type : String) -> String {
 }
 
 ///|
-#export_name("validateSealedAttachmentDescriptorJson")
 pub fn validate_sealed_attachment_descriptor_json(
   existing_json : String,
   attachment_id : String,
@@ -564,7 +546,6 @@ pub fn validate_sealed_attachment_descriptor_json(
 }
 
 ///|
-#export_name("validateExistingRefForCommit")
 pub fn validate_existing_ref_for_commit(
   row_count : Int32,
   row_root_set_id : String,
@@ -600,7 +581,6 @@ pub fn validate_existing_ref_for_commit(
 }
 
 ///|
-#export_name("buildExpireRestrictedRefsTargetsJson")
 pub fn build_expire_restricted_refs_targets_json(
   rows_json : String,
   now_iso : String,
