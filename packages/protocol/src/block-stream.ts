@@ -1,6 +1,5 @@
+import { asRecord, bool, decodeRecord, lit, nonNegInt, oneOf, opt, posInt, str } from "./codec.js";
 import type { MessageSender } from "./authority.js";
-import { utf8ByteLength } from "./hex.js";
-import { isPlainRecord } from "./plain-record.js";
 import { WIRE_CONTRACTS } from "./wire-contracts.js";
 
 /**
@@ -127,229 +126,122 @@ export interface AgentInstanceBlockStreamResultMessage {
   readonly error?: string;
 }
 
-function boundedId(value: unknown, max: number): value is string {
-  return typeof value === "string" && value.trim().length > 0 && utf8ByteLength(value.trim()) <= max;
-}
-
-function nonNegativeSafeInt(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-}
+const idDecoder = (maxBytes: number) => str(undefined, { trim: true, maxBytes });
+const channelIdDec = idDecoder(BLOCK_STREAM_CHANNEL_ID_MAX_CHARS);
+const blockIdDec = idDecoder(BLOCK_STREAM_ID_MAX_CHARS);
+const reqIdDec = idDecoder(200);
+const bodyDec = str(undefined, { allowEmpty: true, maxBytes: BLOCK_STREAM_BODY_MAX_BYTES });
+const deltaDec = str(BLOCK_STREAM_DELTA_MAX_CHARS, { allowEmpty: true });
+const nonEmptyDeltaDec = str(BLOCK_STREAM_DELTA_MAX_CHARS);
+const modeDec = oneOf(BLOCK_STREAM_MODES);
+const statusDec = oneOf(BLOCK_STREAM_STATUSES);
 
 export function parseBlockStreamPlacement(value: unknown): BlockStreamPlacement | undefined | null {
   if (value === undefined) return undefined;
-  if (!isPlainRecord(value)) return null;
-  const afterMessageId = value.afterMessageId === undefined
-    ? undefined
-    : boundedId(value.afterMessageId, BLOCK_STREAM_ID_MAX_CHARS)
-      ? value.afterMessageId.trim()
-      : null;
-  const underMessageId = value.underMessageId === undefined
-    ? undefined
-    : boundedId(value.underMessageId, BLOCK_STREAM_ID_MAX_CHARS)
-      ? value.underMessageId.trim()
-      : null;
-  const replyToMessageId = value.replyToMessageId === undefined
-    ? undefined
-    : boundedId(value.replyToMessageId, BLOCK_STREAM_ID_MAX_CHARS)
-      ? value.replyToMessageId.trim()
-      : null;
-  if (afterMessageId === null || underMessageId === null || replyToMessageId === null) return null;
-  if (afterMessageId !== undefined && underMessageId !== undefined) return null;
-  if (afterMessageId === undefined && underMessageId === undefined && replyToMessageId === undefined) {
-    return undefined;
-  }
-  return {
-    ...(afterMessageId ? { afterMessageId } : {}),
-    ...(underMessageId ? { underMessageId } : {}),
-    ...(replyToMessageId ? { replyToMessageId } : {}),
-  };
+  const parsed = decodeRecord(value, {
+    afterMessageId: opt(blockIdDec),
+    underMessageId: opt(blockIdDec),
+    replyToMessageId: opt(blockIdDec),
+  });
+  if (!parsed || (parsed.afterMessageId !== undefined && parsed.underMessageId !== undefined)) return null;
+  return Object.keys(parsed).length > 0 ? parsed : undefined;
 }
 
 export function parseHumanChannelBlockStateMessage(
   value: unknown,
 ): HumanChannelBlockStateMessage | undefined {
-  if (!isPlainRecord(value) || value.type !== "channel_block_state") return undefined;
-  if (
-    !boundedId(value.channelId, BLOCK_STREAM_CHANNEL_ID_MAX_CHARS) ||
-    !boundedId(value.blockId, BLOCK_STREAM_ID_MAX_CHARS) ||
-    !nonNegativeSafeInt(value.entityVersion) ||
-    !nonNegativeSafeInt(value.liveRev)
-  ) {
-    return undefined;
-  }
-  if (
-    value.status !== "streaming" &&
-    value.status !== "persisted" &&
-    value.status !== "abandoned"
-  ) {
-    return undefined;
-  }
-  const hasBody = typeof value.body === "string";
-  const hasAppend = typeof value.append === "string";
-  if (hasBody && utf8ByteLength(value.body as string) > BLOCK_STREAM_BODY_MAX_BYTES) return undefined;
-  if (hasAppend && (value.append as string).length > BLOCK_STREAM_DELTA_MAX_CHARS) return undefined;
-  if (hasAppend && !nonNegativeSafeInt(value.baseLiveRev)) return undefined;
-  if (!hasBody && !hasAppend && value.status !== "abandoned") return undefined;
-  const placement = parseBlockStreamPlacement(value.placement);
+  const base = decodeRecord(value, {
+    type: lit("channel_block_state"),
+    channelId: channelIdDec,
+    blockId: blockIdDec,
+    entityVersion: nonNegInt,
+    liveRev: nonNegInt,
+    status: statusDec,
+    body: opt(bodyDec),
+    append: opt(deltaDec),
+    baseLiveRev: opt(nonNegInt),
+    since: opt((v) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.trunc(v) : undefined)),
+    from: opt((v) => {
+      const rec = asRecord(v);
+      return rec && typeof rec.kind === "string" ? (rec as unknown as MessageSender) : undefined;
+    }),
+  });
+  if (!base) return undefined;
+  const hasAppend = base.append !== undefined;
+  if (hasAppend && base.baseLiveRev === undefined) return undefined;
+  if (base.body === undefined && !hasAppend && base.status !== "abandoned") return undefined;
+  const placement = parseBlockStreamPlacement((value as Record<string, unknown>).placement);
   if (placement === null) return undefined;
-  const since = value.since === undefined
-    ? undefined
-    : typeof value.since === "number" && Number.isFinite(value.since) && value.since >= 0
-      ? Math.trunc(value.since)
-      : null;
-  if (since === null) return undefined;
-  const from = value.from === undefined
-    ? undefined
-    : isPlainRecord(value.from) && typeof value.from.kind === "string"
-      ? (value.from as unknown as MessageSender)
-      : null;
-  if (from === null) return undefined;
+  const { baseLiveRev, append, ...rest } = base;
   return {
-    type: "channel_block_state",
-    channelId: value.channelId.trim(),
-    blockId: value.blockId.trim(),
-    entityVersion: value.entityVersion,
-    liveRev: value.liveRev,
-    status: value.status,
-    ...(hasBody ? { body: value.body as string } : {}),
-    ...(hasAppend ? { baseLiveRev: value.baseLiveRev as number, append: value.append as string } : {}),
-    ...(from ? { from } : {}),
+    ...rest,
+    ...(hasAppend ? { baseLiveRev: baseLiveRev!, append: append! } : {}),
     ...(placement ? { placement } : {}),
-    ...(since !== undefined ? { since } : {}),
   };
-}
-
-function parseStreamScope(
-  value: unknown,
-  expectedType: string,
-): { readonly raw: Record<string, unknown>; readonly channelId: string; readonly blockId: string } | undefined {
-  if (!isPlainRecord(value) || value.type !== expectedType) return undefined;
-  if (
-    !boundedId(value.channelId, BLOCK_STREAM_CHANNEL_ID_MAX_CHARS) ||
-    !boundedId(value.blockId, BLOCK_STREAM_ID_MAX_CHARS)
-  ) {
-    return undefined;
-  }
-  return { raw: value, channelId: value.channelId.trim(), blockId: value.blockId.trim() };
 }
 
 export function parseAgentBlockStreamOpen(
   value: unknown,
 ): AgentInstanceBlockStreamOpenMessage | undefined {
-  const scope = parseStreamScope(value, "block_stream_open");
-  if (!scope) return undefined;
-  const raw = scope.raw;
-  if (raw.mode !== "create" && raw.mode !== "replace" && raw.mode !== "append") {
-    return undefined;
-  }
-  const placement = parseBlockStreamPlacement(raw.placement);
-  if (placement === null) return undefined;
-  if (raw.requestId !== undefined && !boundedId(raw.requestId, 200)) return undefined;
-  if (
-    raw.initialText !== undefined &&
-    (typeof raw.initialText !== "string" || utf8ByteLength(raw.initialText) > BLOCK_STREAM_BODY_MAX_BYTES)
-  ) {
-    return undefined;
-  }
-  if (
-    raw.baseBody !== undefined &&
-    (typeof raw.baseBody !== "string" || utf8ByteLength(raw.baseBody) > BLOCK_STREAM_BODY_MAX_BYTES)
-  ) {
-    return undefined;
-  }
-  if (
-    raw.expectedEntityVersion !== undefined &&
-    (!nonNegativeSafeInt(raw.expectedEntityVersion) || raw.expectedEntityVersion < 1)
-  ) {
-    return undefined;
-  }
-  return {
-    type: "block_stream_open",
-    ...(typeof raw.requestId === "string" ? { requestId: raw.requestId.trim() } : {}),
-    channelId: scope.channelId,
-    blockId: scope.blockId,
-    mode: raw.mode,
-    ...(placement ? { placement } : {}),
-    ...(typeof raw.initialText === "string" ? { initialText: raw.initialText } : {}),
-    ...(typeof raw.baseBody === "string" ? { baseBody: raw.baseBody } : {}),
-    ...(typeof raw.expectedEntityVersion === "number" ? { expectedEntityVersion: raw.expectedEntityVersion } : {}),
-  };
+  const base = decodeRecord(value, {
+    type: lit("block_stream_open"),
+    requestId: opt(reqIdDec),
+    channelId: channelIdDec,
+    blockId: blockIdDec,
+    mode: modeDec,
+    initialText: opt(bodyDec),
+    baseBody: opt(bodyDec),
+    expectedEntityVersion: opt(posInt),
+  });
+  if (!base) return undefined;
+  const placement = parseBlockStreamPlacement((value as Record<string, unknown>).placement);
+  return placement === null ? undefined : { ...base, ...(placement ? { placement } : {}) };
 }
 
 export function parseAgentBlockStreamDelta(
   value: unknown,
 ): AgentInstanceBlockStreamDeltaMessage | undefined {
-  const scope = parseStreamScope(value, "block_stream_delta");
-  if (!scope) return undefined;
-  const raw = scope.raw;
-  if (
-    !nonNegativeSafeInt(raw.seq) ||
-    raw.seq < 1 ||
-    typeof raw.append !== "string" ||
-    raw.append.length === 0 ||
-    raw.append.length > BLOCK_STREAM_DELTA_MAX_CHARS
-  ) {
-    return undefined;
-  }
-  return {
-    type: "block_stream_delta",
-    channelId: scope.channelId,
-    blockId: scope.blockId,
-    seq: raw.seq,
-    append: raw.append,
-  };
+  return decodeRecord(value, {
+    type: lit("block_stream_delta"),
+    channelId: channelIdDec,
+    blockId: blockIdDec,
+    seq: posInt,
+    append: nonEmptyDeltaDec,
+  });
 }
 
 export function parseAgentBlockStreamClose(
   value: unknown,
 ): AgentInstanceBlockStreamCloseMessage | undefined {
-  const scope = parseStreamScope(value, "block_stream_close");
-  if (!scope) return undefined;
-  const raw = scope.raw;
-  if (!boundedId(raw.requestId, 200)) return undefined;
-  if (
-    raw.finalBody !== undefined &&
-    (typeof raw.finalBody !== "string" || utf8ByteLength(raw.finalBody) > BLOCK_STREAM_BODY_MAX_BYTES)
-  ) {
-    return undefined;
-  }
-  if (raw.finalReplyExecutionId !== undefined && !boundedId(raw.finalReplyExecutionId, 200)) return undefined;
-  if (raw.launch !== undefined && typeof raw.launch !== "boolean") return undefined;
-  if (raw.wait !== undefined && typeof raw.wait !== "boolean") return undefined;
-  if (raw.readThroughSequence !== undefined && !nonNegativeSafeInt(raw.readThroughSequence)) return undefined;
-  if (raw.metadata !== undefined && !isPlainRecord(raw.metadata)) return undefined;
-  return {
-    type: "block_stream_close",
-    requestId: raw.requestId.trim(),
-    channelId: scope.channelId,
-    blockId: scope.blockId,
-    ...(typeof raw.finalBody === "string" ? { finalBody: raw.finalBody } : {}),
-    ...(typeof raw.finalReplyExecutionId === "string"
-      ? { finalReplyExecutionId: raw.finalReplyExecutionId.trim() }
-      : {}),
-    ...(raw.launch !== undefined ? { launch: raw.launch } : {}),
-    ...(raw.wait !== undefined ? { wait: raw.wait } : {}),
-    ...(raw.readThroughSequence !== undefined ? { readThroughSequence: raw.readThroughSequence } : {}),
-    ...(raw.attachments !== undefined ? { attachments: raw.attachments } : {}),
-    ...(isPlainRecord(raw.metadata) ? { metadata: raw.metadata } : {}),
-  };
+  const base = decodeRecord(value, {
+    type: lit("block_stream_close"),
+    requestId: reqIdDec,
+    channelId: channelIdDec,
+    blockId: blockIdDec,
+    finalBody: opt(bodyDec),
+    finalReplyExecutionId: opt(reqIdDec),
+    launch: opt(bool),
+    wait: opt(bool),
+    readThroughSequence: opt(nonNegInt),
+    metadata: opt(asRecord),
+  });
+  if (!base) return undefined;
+  const attachments = (value as Record<string, unknown>).attachments;
+  return attachments !== undefined ? { ...base, attachments } : base;
 }
 
 export function parseAgentBlockStreamAbort(
   value: unknown,
 ): AgentInstanceBlockStreamAbortMessage | undefined {
-  const scope = parseStreamScope(value, "block_stream_abort");
-  if (!scope) return undefined;
-  const raw = scope.raw;
-  if (raw.requestId !== undefined && !boundedId(raw.requestId, 200)) return undefined;
-  if (raw.reason !== undefined && (typeof raw.reason !== "string" || raw.reason.length > BLOCK_STREAM_REASON_MAX_CHARS)) {
-    return undefined;
-  }
-  return {
-    type: "block_stream_abort",
-    ...(typeof raw.requestId === "string" ? { requestId: raw.requestId.trim() } : {}),
-    channelId: scope.channelId,
-    blockId: scope.blockId,
-    ...(typeof raw.reason === "string" && raw.reason.trim() ? { reason: raw.reason.trim() } : {}),
-  };
+  const base = decodeRecord(value, {
+    type: lit("block_stream_abort"),
+    requestId: opt(reqIdDec),
+    channelId: channelIdDec,
+    blockId: blockIdDec,
+    reason: opt(str(BLOCK_STREAM_REASON_MAX_CHARS, { allowEmpty: true })),
+  });
+  if (!base) return undefined;
+  const reason = base.reason?.trim();
+  const { reason: _r, ...rest } = base;
+  return reason ? { ...rest, reason } : rest;
 }
