@@ -17,6 +17,15 @@ const open = new Map<SignInServiceId, { window: BrowserWindow; result: Promise<S
 
 const profile = (id: SignInServiceId) => session.fromPartition(`persist:sign-in-${id}`);
 
+/** Closes open connector sign-in windows and clears all persistent connector sign-in partitions. */
+export async function clearAllSignInServiceSessions(): Promise<void> {
+  for (const [, entry] of Array.from(open.entries())) {
+    if (!entry.window.isDestroyed()) entry.window.close();
+  }
+  const ids = Object.keys(SIGN_IN_SERVICES) as SignInServiceId[];
+  await Promise.allSettled(ids.map((id) => profile(id).clearStorageData()));
+}
+
 function openInBrowser(url: string): void {
   const plan = planWindowOpen(url);
   if (plan.kind === "external") void shell.openExternal(plan.url);
