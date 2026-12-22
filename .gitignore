@@ -75,6 +75,8 @@ apps/web/src/lib/relay-v2/.xmatrix-*/
 
 # moonbit build output
 packages/core-mbt/mbt/_build/
+**/mbt/_build/
+**/mbt/.mooncakes/
 
 # local scratch build dirs
 packages/cli-rs/target-*/
