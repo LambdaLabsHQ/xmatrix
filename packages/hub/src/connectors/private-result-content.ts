@@ -1,5 +1,5 @@
 import { sha256Hex } from "@xmatrix/protocol";
-import { relayRuntimeLocationHint } from "../relay-authority-locator";
+import { getLocatedDurableObjectStub } from "../relay-authority-locator";
 import { relayContentRepository } from "../relay-r2-upload-private-api";
 import { retryRestrictedRecordStep, writeRestrictedRecord } from "../restricted-record-content";
 import { ProviderRequestError } from "./http";
@@ -14,11 +14,7 @@ export async function writeConnectorPrivateResult(env: Env, input: {
   if (!env.RELAY_PAYLOAD_BUCKET || !env.RELAY_SUMMON_DECISION_CLOCK) {
     throw new ProviderRequestError(503, "Private result storage is unavailable");
   }
-  const id = env.RELAY_SUMMON_DECISION_CLOCK.idFromName(input.spaceId);
-  const locationHint = relayRuntimeLocationHint(env.XMATRIX_RUNTIME_LOCATION_HINT);
-  const clock = (locationHint
-    ? env.RELAY_SUMMON_DECISION_CLOCK.get(id, { locationHint })
-    : env.RELAY_SUMMON_DECISION_CLOCK.get(id)) as unknown as {
+  const clock = getLocatedDurableObjectStub(env.RELAY_SUMMON_DECISION_CLOCK, input.spaceId, env) as unknown as {
     arm(spaceId: string): Promise<void>;
   };
   try {

@@ -2,7 +2,7 @@ import { APP_CONNECTOR_PROVIDER_MANIFESTS } from "@xmatrix/protocol";
 import { PostgresContentRepository } from "@xmatrix/db";
 import { createPostgresAuthorityFleet, type PostgresAuthorityFleetDependencies } from "../postgres-authority-fleet";
 import { POSTGRES_AUTHORITY_TIMEOUTS } from "../postgres-authority-http";
-import { relayRuntimeLocationHint } from "../relay-authority-locator";
+import { getLocatedDurableObjectStub } from "../relay-authority-locator";
 import type { Env } from "../types";
 
 /*
@@ -45,10 +45,7 @@ export async function expireRetainedAppResults(content: Retention, spaceId: stri
 }
 
 function summonClockStub(env: Env, spaceId: string) {
-  const namespace = env.RELAY_SUMMON_DECISION_CLOCK!;
-  const id = namespace.idFromName(spaceId);
-  const locationHint = relayRuntimeLocationHint(env.XMATRIX_RUNTIME_LOCATION_HINT);
-  return (locationHint ? namespace.get(id, { locationHint }) : namespace.get(id)) as unknown as {
+  return getLocatedDurableObjectStub(env.RELAY_SUMMON_DECISION_CLOCK!, spaceId, env) as unknown as {
     arm(spaceId: string): Promise<void>;
   };
 }

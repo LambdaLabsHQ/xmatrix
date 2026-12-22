@@ -3,9 +3,13 @@ import { AppControlError, PostgresAppRepository } from "@xmatrix/db";
 
 import { SubscribedSourcesIndex } from "./github-subscribed-sources";
 import { createPostgresAuthorityFleet, type PostgresAuthorityFleetEnv } from "./postgres-authority-fleet";
+import { getLocatedDurableObjectStub } from "./relay-authority-locator";
 import type { Env } from "./types";
 
-type IndexEnv = { GITHUB_SUBSCRIPTION_INDEX?: DurableObjectNamespace<GitHubSubscriptionIndex> };
+type IndexEnv = {
+  GITHUB_SUBSCRIPTION_INDEX?: DurableObjectNamespace<GitHubSubscriptionIndex>;
+  XMATRIX_RUNTIME_LOCATION_HINT?: string;
+};
 
 /**
  * One GitHub App installation's subscribed sources: the repositories and
@@ -46,7 +50,7 @@ export async function githubDeliveryMayRoute(env: IndexEnv, installationId: stri
   const namespace = env.GITHUB_SUBSCRIPTION_INDEX;
   if (!namespace) return true;
   try {
-    return await namespace.get(namespace.idFromName(installationId)).mayRoute(installationId, sourceRefs, feature);
+    return await getLocatedDurableObjectStub(namespace, installationId, env).mayRoute(installationId, sourceRefs, feature);
   } catch (error) {
     console.warn("GitHub subscription index unavailable; reading routes", {
       errorCode: error instanceof Error ? error.name : "unknown",
@@ -65,7 +69,7 @@ export async function forgetGitHubSubscriptions(env: IndexEnv, installationIds: 
   const namespace = env.GITHUB_SUBSCRIPTION_INDEX;
   if (!namespace || !installationIds?.length) return;
   try {
-    await Promise.all(installationIds.map((id) => namespace.get(namespace.idFromName(id)).forget()));
+    await Promise.all(installationIds.map((id) => getLocatedDurableObjectStub(namespace, id, env).forget()));
   } catch {
     throw new AppControlError("github_subscription_index_unavailable", 503,
       "GitHub subscriptions are briefly unavailable; try again", true);

@@ -9,7 +9,7 @@ import type {
   ChannelBlockSessionPrincipal,
 } from "./channel-block-session";
 import { channelBlockSessionId, channelDocumentSessionId } from "./page-session-id";
-import { relayRuntimeLocationHint } from "./relay-authority-locator";
+import { getLocatedDurableObjectStub } from "./relay-authority-locator";
 import { captureServerErrorDiagnostic } from "./server-error-diagnostic";
 import type { Env } from "./types";
 
@@ -29,11 +29,12 @@ export function channelDocumentSessionStub(
   if (!env.RELAY_PAGE_SESSION) return null;
   // XMATRIX-HUB-J9/K6/G0: Pin ChannelDocumentDoHost beside PostgreSQL via
   // locationHint and include the hint in the DO name to migrate existing remote sessions.
-  const locationHint = relayRuntimeLocationHint(env.XMATRIX_RUNTIME_LOCATION_HINT);
-  const baseName = channelDocumentSessionId(channelId, windowScopeHash);
-  const objectName = locationHint ? `${baseName}@${locationHint}` : baseName;
-  const id = env.RELAY_PAGE_SESSION.idFromName(objectName);
-  return locationHint ? env.RELAY_PAGE_SESSION.get(id, { locationHint }) : env.RELAY_PAGE_SESSION.get(id);
+  return getLocatedDurableObjectStub(
+    env.RELAY_PAGE_SESSION,
+    channelDocumentSessionId(channelId, windowScopeHash),
+    env,
+    { includeHintInName: true },
+  );
 }
 
 /**
@@ -97,9 +98,7 @@ export function channelBlockSessionStub(
 ): DurableObjectStub | null {
   const namespace = env.RELAY_PAGE_SESSION;
   if (!namespace) return null;
-  const locationHint = relayRuntimeLocationHint(env.XMATRIX_RUNTIME_LOCATION_HINT);
-  const id = namespace.idFromName(channelBlockSessionId(channelId, blockId));
-  return locationHint ? namespace.get(id, { locationHint }) : namespace.get(id);
+  return getLocatedDurableObjectStub(namespace, channelBlockSessionId(channelId, blockId), env);
 }
 
 function channelBlockJsonRequest(path: string, payload: Record<string, unknown>): Request {
