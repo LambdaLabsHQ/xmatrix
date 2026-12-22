@@ -67,7 +67,7 @@ struct WebContainerView: UIViewRepresentable {
         private(set) var activeTab: MobileTabView = .messages
         private var lastTabState = MobileTabState()
         /// True once Web has explicitly reported `setMobileTabState` for the current navigation.
-        private var webReportedTabStateForNavigation = false
+        fileprivate var webReportedTabStateForNavigation = false
         private(set) var voiceSessionState = VoiceSessionState()
         private var voicePlayer: AVAudioPlayer?
         private var endingPlayback: Task<Void, Never>?
