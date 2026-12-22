@@ -1485,8 +1485,12 @@ export class PostgresMachineControlRepository {
             Object.keys(payload).some((key) => !parsedCommand.allowedKeys.includes(key))) {
           throw new Error("Invalid command envelope");
         }
-      } catch {
-        throw new MachineControlError(parsedCommand.invalidCode, 400, parsedCommand.invalidMessage);
+      } catch (error) {
+        const reason = error instanceof Error ? error.message.trim() : "";
+        const message = reason && reason !== parsedCommand.invalidMessage
+          ? `${parsedCommand.invalidMessage}: ${reason}`
+          : parsedCommand.invalidMessage;
+        throw new MachineControlError(parsedCommand.invalidCode, 400, message);
       }
       await requireOnlineDaemonCapability(tx, ownerUserId, machineId, parsedCommand.queryName,
         parsedCommand.capability, parsedCommand.unavailableCode, parsedCommand.unavailableMessage);

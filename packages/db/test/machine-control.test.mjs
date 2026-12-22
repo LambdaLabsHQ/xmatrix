@@ -127,7 +127,12 @@ test("Command issuance matrix validates capability, epoch, expiry, and payload s
     {
       type: "text_task", controlId: "about-1", capQuery: "machine_text_task_daemon_v1",
       unavailableCode: null, invalidCode: "invalid_text_task", payload: textPayload,
-      invalidPatches: [{ extra: "disallowed" }, { model: "bad model with spaces" }, { effort: "" }],
+      invalidPatches: [
+        { extra: "disallowed" },
+        { model: "bad model with spaces" },
+        { effort: "" },
+        { input: "x".repeat(256 * 1024 + 1) },
+      ],
     },
   ]) {
     const make = (capable) => lockedDaemonDb({
@@ -153,6 +158,20 @@ test("Command issuance matrix validates capability, epoch, expiry, and payload s
       await assertControlError(() => runCmd(make(true), req({ ...spec.payload, ...patch })), { code: spec.invalidCode });
     }
   }
+  await assertControlError(
+    () => runCmd(
+      lockedDaemonDb({ machine_text_task_daemon_v1: [{}] }),
+      baseCmd({
+        commandId: "issue-text-task-oversized",
+        action: "issue",
+        controlId: "about-1",
+        commandType: "text_task",
+        principal: userPrincipal(),
+        payload: { ...textPayload, input: "x".repeat(256 * 1024 + 1) },
+      }),
+    ),
+    { code: "invalid_text_task", message: /Text task input is too long/u },
+  );
 });
 
 test("Quota and sleep completions validate every protocol check and record eligible pool readings", async () => {

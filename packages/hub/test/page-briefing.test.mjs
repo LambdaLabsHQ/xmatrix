@@ -49,6 +49,36 @@ test("page briefing request IDs, budget-bounded input, structured answer parsing
   assert.ok(Math.abs(bytes(part("p-a")) - bytes(part("p-c"))) < 2_000 && bytes(part("p-a")) > 90_000);
   assert.ok(bytes(pageBriefingInput([change("p-w", ["W"], "", Array.from({ length: 60_000 }, () => "这是一行很长的中文改动内容").join("\n"))], [], STRETCH)) <= TEXT_TASK_INPUT_MAX_BYTES);
 
+  // XMATRIX-HUB-KC regression: 200 changed pages with multi-byte nested CJK paths + 32 KiB workspace standing
+  // + large diffs must stay within TEXT_TASK_INPUT_MAX_BYTES (even after postgresJsonText sanitization).
+  const manyChanges = Array.from({ length: 200 }, (_, i) => change(
+    `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`,
+    ["公司根页", "运营与基础设施与产品线进展", `第${i}个长标题页面记录与决策\ud83d`],
+    "",
+    Array.from({ length: 60 }, (_, lineNo) => `第${i}页改动行 ${lineNo}: 这是用于验证总字节预算的中文内容\u0000\ud83d`).join("\n"),
+  ));
+  const fullStanding = Array.from({ length: 200 }, (_, i) => ({
+    path: ["公司根页", "运营与基础设施", `页面${i}`],
+    summary: `摘要${i}：${"当前状态与关键数字指标记录".repeat(8)}\ud83d`,
+  }));
+  const denseInput = pageBriefingInput(manyChanges, fullStanding, STRETCH);
+  assert.ok(bytes(denseInput) <= TEXT_TASK_INPUT_MAX_BYTES);
+  assert.ok(bytes(protocol.postgresJsonText(denseInput)) <= TEXT_TASK_INPUT_MAX_BYTES);
+  assert.doesNotThrow(() => protocol.parseTextTaskRequest({
+    requestId: id,
+    presetId: "codex",
+    instruction: PAGE_BRIEFING_INSTRUCTION,
+    input: protocol.postgresJsonText(denseInput),
+  }));
+  // Extreme path/page count where headings alone would exceed budget still stays bounded.
+  const extremeHeadings = Array.from({ length: 600 }, (_, i) => change(
+    `10000000-0000-4000-8000-${String(i).padStart(12, "0")}`,
+    ["根页", "超长嵌套分类标题".repeat(30), `子页${i}`],
+    "",
+    `+ line ${i}`,
+  ));
+  assert.ok(bytes(pageBriefingInput(extremeHeadings, fullStanding, STRETCH)) <= TEXT_TASK_INPUT_MAX_BYTES);
+
   const answer = {
     lead: "交付很多。",
     items: [{ topic: "xMatrix", tone: "risk", figures: ["周活 2→1"], body: "正文。", pages: ["page:p-1", "p-2", "p-2"] }],
