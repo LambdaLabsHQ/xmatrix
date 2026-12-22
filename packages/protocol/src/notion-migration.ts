@@ -13,6 +13,7 @@ import {
   safeNotionPageTitle as mbtSafeNotionPageTitle,
   stripNotionIdSuffix as mbtStripNotionIdSuffix,
 } from "#mbt/notion";
+import { tailNotionSpliceAssetRewrites } from "#mbt/protocol_tail";
 import { deterministicUuid } from "./hex.js";
 
 /**
@@ -317,21 +318,20 @@ export function rewriteNotionMarkdownLinks(
       rewrittenLinks: core.rewrittenLinks,
     };
   }
-  let out = "";
-  let cursor = 0;
-  let rewrittenLinks = core.rewrittenLinks;
+  const starts: number[] = [];
+  const ends: number[] = [];
+  const replacements: string[] = [];
   for (const occ of core.assetOccurrences) {
     const mapped = context.resolveAsset(occ.resolvedPath, occ.label);
     if (!mapped) continue;
-    rewrittenLinks += 1;
-    out += core.markdown.slice(cursor, occ.start);
-    out += mapped.inlineImage ? `![${occ.cleanLabel}](${mapped.url})` : `[${occ.cleanLabel}](${mapped.url})`;
-    cursor = occ.end;
+    starts.push(occ.start);
+    ends.push(occ.end);
+    replacements.push(mapped.inlineImage ? `![${occ.cleanLabel}](${mapped.url})` : `[${occ.cleanLabel}](${mapped.url})`);
   }
   return {
-    markdown: cursor === 0 ? core.markdown : out + core.markdown.slice(cursor),
+    markdown: tailNotionSpliceAssetRewrites(core.markdown, starts, ends, replacements),
     referencedAssets: core.referencedAssets,
-    rewrittenLinks,
+    rewrittenLinks: core.rewrittenLinks + replacements.length,
   };
 }
 

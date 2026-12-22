@@ -124,7 +124,7 @@ export async function withPageFixture(prefix, fn, { observer } = {}) {
       await client.query(`INSERT INTO data.space_agent_registration_access (space_id,owner_user_id,machine_id,harness,grant_state,grant_revision,grant_limits,policy_state,policy_revision,policy_limits,updated_at)
         VALUES ($1,$2,$3,'claude','active',1,$4::jsonb,'enabled',1,$4::jsonb,now())`, [ids.space, ids.member, ids.machine, limits]);
       await client.query(`INSERT INTO data.run_agent_registrations (run_id,space_id,owner_user_id,machine_id,harness,actor_user_id,allocation_id,authorization_digest,grant_revision,grant_execution_revision,policy_revision,policy_execution_revision,requested_json)
-        VALUES ($1,$2,$3,$4,'claude',$3,'allocation',repeat('a',64),1,1,1,1,$5::jsonb)`, [ids.run, ids.space, ids.member, ids.machine, limits]);
+        VALUES ($1,$2,$3,$4,'claude',$3,$6,repeat('a',64),1,1,1,1,$5::jsonb)`, [ids.run, ids.space, ids.member, ids.machine, limits, `allocation:${id}`]);
 
       const authority = observer
         ? createAuthorityDatabase({ connectionString, shardId: "shard-0", observer })
