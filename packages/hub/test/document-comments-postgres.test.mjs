@@ -117,7 +117,10 @@ integration(
       };
       const countRows = () => f.run(`SELECT count(*) AS n FROM data.messages WHERE channel_id=$1`, [fenceChannel]);
       const n = await countRows();
-      await native("", { ...nativeBase, quote: "wrong!" }, 409);
+      const staleQuote = await native("", { ...nativeBase, quote: "wrong!" }, 201);
+      assert.equal(staleQuote.passage?.kind, "detached");
+      assert.equal(staleQuote.quote, "wrong!");
+      await native(staleQuote.id, { action: "delete", source: "annotation", version: staleQuote.version });
       const legacyCreate = { targetMessageId: "f5", quote: "suffix", body: "Older client" };
       const createKey = randomUUID();
       const oldClient = await native.inline("", legacyCreate, 201, createKey);
@@ -330,35 +333,36 @@ integration(
       const ownerCrossActor = await messageMutationActor(env, ownerAuth, crossChannel);
       const outsiderCrossActor = await messageMutationActor(env, outsiderAuth, crossChannel);
       const tokenStart = c1Body.indexOf(`page:${secretPage.page.pageId}`);
+      const crossRequest = {
+        body: "Review secret alignment",
+        windowToken: crossWin.view.windowToken,
+        sourceSpans: [
+          {
+            source: { kind: "flow", channelId: crossChannel },
+            expectedRevision: crossWin.view.contentRevision,
+            startBlockId: "xc-1",
+            startCharOffset: 0,
+            endBlockId: "xc-1",
+            endCharOffset: 9,
+            quote: "FlowAlpha",
+          },
+          {
+            source: { kind: "page", spaceId, pageId: secretPage.page.pageId },
+            expectedRevision: secretPage.page.headRevision,
+            startCharOffset: initialPrefix.length,
+            endCharOffset: initialPrefix.length + "ConfidentialBravo".length,
+            quote: "ConfidentialBravo",
+            placement: { blockId: "xc-1", tokenStart },
+          },
+        ],
+      };
       const createdCross = await commentsStore.createCrossSourceDocumentComment(env, {
         channelId: crossChannel,
         authUser: ownerAuth,
         actor: ownerCrossActor,
         authorLabel: "Owner",
         window: crossWin,
-        request: {
-          body: "Review secret alignment",
-          windowToken: crossWin.view.windowToken,
-          sourceSpans: [
-            {
-              source: { kind: "flow", channelId: crossChannel },
-              expectedRevision: crossWin.view.contentRevision,
-              startBlockId: "xc-1",
-              startCharOffset: 0,
-              endBlockId: "xc-1",
-              endCharOffset: 9,
-              quote: "FlowAlpha",
-            },
-            {
-              source: { kind: "page", spaceId, pageId: secretPage.page.pageId },
-              expectedRevision: secretPage.page.headRevision,
-              startCharOffset: initialPrefix.length,
-              endCharOffset: initialPrefix.length + "ConfidentialBravo".length,
-              quote: "ConfidentialBravo",
-              placement: { blockId: "xc-1", tokenStart },
-            },
-          ],
-        },
+        request: crossRequest,
       });
       assert.equal(createdCross.crossSource, true);
       assert.equal(createdCross.sourceSpans?.length, 2);
@@ -504,29 +508,7 @@ integration(
         actor: ownerCrossActor,
         authorLabel: "Owner",
         window: staleCrossWin,
-        request: {
-          body: "Still submits on stale cross-source selection",
-          windowToken: crossWin.view.windowToken,
-          sourceSpans: [
-            {
-              source: { kind: "flow", channelId: crossChannel },
-              expectedRevision: crossWin.view.contentRevision,
-              startBlockId: "xc-1",
-              startCharOffset: 0,
-              endBlockId: "xc-1",
-              endCharOffset: 9,
-              quote: "FlowAlpha",
-            },
-            {
-              source: { kind: "page", spaceId, pageId: secretPage.page.pageId },
-              expectedRevision: secretPage.page.headRevision,
-              startCharOffset: initialPrefix.length,
-              endCharOffset: initialPrefix.length + "ConfidentialBravo".length,
-              quote: "ConfidentialBravo",
-              placement: { blockId: "xc-1", tokenStart },
-            },
-          ],
-        },
+        request: { ...crossRequest, body: "Still submits on stale cross-source selection" },
       });
       assert.equal(staleCross.crossSource, true);
       assert.equal(staleCross.sourceSpans?.every((span) => span.passage?.kind === "detached"), true);
