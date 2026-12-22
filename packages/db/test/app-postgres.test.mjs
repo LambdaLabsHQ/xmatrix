@@ -440,7 +440,7 @@ integration("OAuth bindings: Vercel, Slack workspace claims/uninstall/Space dele
     assert.deepEqual([(await sRoutes(later)).length, await sRoutes("2026-10-01T00:00:00.000Z"), await sRoutes(undefined)], [1, [], []]);
 
     // Exclusivity, contested claims, overflow, and verified uninstall/revoke.
-    await b.credentials.put(slackIn(b.space, "T2"));
+    await b.credentials.put(slackIn(b.space, "T5"));
     assert.deepEqual([await readSlack(a.apps, { providerId: "linear" }), await readSlack(a.apps, { appClientId: "retired-app" })], [[], []]);
     await b.sql(`UPDATE data.app_connector_connections SET metadata_json='{"installationId":"T1"}' WHERE space_id=$1`, [b.space]);
     assert.deepEqual(await readSlack(a.apps), expected);

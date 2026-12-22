@@ -351,6 +351,7 @@ describe("machine harness, cli, log, worktree, and quota-lease postgres", { conc
       assert.match(silentStored.result_json.error, /never answered/u);
 
       // 3 deliveries cap for spawn + terminal report + unanswered mark cleared on next answer
+      await client.query("DELETE FROM data.machine_daemon_commands WHERE command_id IN ($1,$2)", [retried, silent]);
       const lapsedSpawn = (id, attempts, launch = true) => client.query(`INSERT INTO data.machine_daemon_commands
         (command_id,owner_user_id,machine_id,hostname,command_type,payload_json,status,attempts,lease_until,
          version,created_at,updated_at,lease_owner,lease_generation,available_at)
