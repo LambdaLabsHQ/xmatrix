@@ -390,30 +390,47 @@ export class ChannelDocumentSession {
     );
     const gate = gateAt(this.head.contentRevision);
     if (gate.blockReadOnly) { this.sendFailure(client, options.opId, "rejected", "document_readonly", "This document section is read-only."); return; }
-    const committedById = new Map(this.head.sections.map((s) => [s.blockId, s]));
-    const edits: ChannelDocumentSectionChange[] = [];
-    for (const sec of sections) {
-      if (options.blockId && sec.blockId !== options.blockId) continue;
-      const prev = committedById.get(sec.blockId);
-      if (!prev) continue;
-      const editor = this.projectionOf(prev);
-      if (sec.body !== editor) {
-        const projection = automatic ? resolveBlockFlushPlan(reason, editor, sec.body) : undefined;
-        if (projection && projection.action !== "commit") continue;
-        const nextBody = projection?.body ?? sec.body;
-        if (nextBody !== editor) {
-          const changes = sec.identity && new LiveDocumentEdits(this.identities.get(sec.blockId), sec.identity);
-          edits.push({ blockId: sec.blockId, previousBody: prev.body, nextBody, ...(nextBody === sec.body && changes?.edits.length ? { liveEdits: changes } : {}) });
+    const collectEdits = (snapshotSections: ReturnType<ChannelDocumentSession["readAllSections"]>["sections"]) => {
+      const committedById = new Map(this.head!.sections.map((s) => [s.blockId, s]));
+      const collected: ChannelDocumentSectionChange[] = [];
+      for (const sec of snapshotSections) {
+        if (options.blockId && sec.blockId !== options.blockId) continue;
+        const prev = committedById.get(sec.blockId);
+        if (!prev) continue;
+        const editor = this.projectionOf(prev);
+        if (sec.body !== editor) {
+          const projection = automatic ? resolveBlockFlushPlan(reason, editor, sec.body) : undefined;
+          if (projection && projection.action !== "commit") continue;
+          const nextBody = projection?.body ?? sec.body;
+          if (nextBody !== editor) {
+            const changes = sec.identity && new LiveDocumentEdits(this.identities.get(sec.blockId), sec.identity);
+            collected.push({ blockId: sec.blockId, previousBody: prev.body, nextBody, ...(nextBody === sec.body && changes?.edits.length ? { liveEdits: changes } : {}) });
+          }
         }
       }
-    }
+      return collected;
+    };
+    let latestSections = sections;
+    let edits = collectEdits(latestSections);
     const planAt = (revision: number) => {
       const g = gateAt(revision);
       return documentFlushPlan({ stale: g.stale, mode: options.mode, edits: edits.length > 0, tail: g.hasTail, sameTail: g.sameTail, coveredEdit: g.coveredEdit });
     };
-    const verdict = planFlushVerdictMbt(
+    const rawVerdict = planFlushVerdictMbt(
       planAt(this.head.contentRevision), gate.stale, client.canAppend, client.canEdit, edits.every((e) => Boolean(this.editableByBlockId.get(e.blockId))),
     );
+    // Scoped live-editor block edits already reside in the shared CRDT Y.Doc.
+    // Never reject them with revision_conflict just because another block advanced the channel revision.
+    const scopedStaleEdit = rawVerdict.action === "reject"
+      && gate.stale
+      && options.mode === "edit"
+      && Boolean(options.blockId)
+      && client.canEdit;
+    const verdict = scopedStaleEdit && edits.length === 0
+      ? { action: "covered", errorCode: "", errorMessage: "", wantTailAppend: false, writeEdits: false }
+      : scopedStaleEdit && edits.length > 0 && edits.every((e) => Boolean(this.editableByBlockId.get(e.blockId)))
+        ? { action: "commit", errorCode: "", errorMessage: "", wantTailAppend: false, writeEdits: true }
+        : rawVerdict;
     if (verdict.action === "reject") { this.sendFailure(client, options.opId, "rejected", verdict.errorCode, verdict.errorMessage); return; }
     if (verdict.action === "covered") {
       if (options.opId) {
@@ -430,7 +447,7 @@ export class ChannelDocumentSession {
       options.launch !== undefined, options.launch === true,
     );
     try {
-      const input: ChannelDocumentCommitInput = {
+      const baseInput: ChannelDocumentCommitInput = {
         principal: client.principal, opId, expectedContentRevision: this.head.contentRevision,
         windowToken: this.head.windowToken, edits: verdict.writeEdits ? edits : [],
         ...(verdict.wantTailAppend ? { tailAppendText: tailBody } : {}),
@@ -438,17 +455,55 @@ export class ChannelDocumentSession {
         ...(options.wait !== undefined ? { wait: options.wait } : {}),
         ...(options.invocationSelections !== undefined ? { invocationSelections: options.invocationSelections } : {}),
       };
-      const committed = await this.ports.commitChanges(input).catch(async (error: unknown) => {
-        if (!(error instanceof DocumentFlushRejected) || !this.head) throw error;
-        const fresh = options.mode === "append" && options.opId && error.staleWindow ? await this.ports.loadHead(client.principal).catch(() => null) : null;
-        if (!fresh || !canReanchorStaleAppendMbt(
-          options.mode ?? "", Boolean(options.opId), error.staleWindow, input.expectedContentRevision,
-          fresh.contentRevision, this.head.sections.map((s) => s.blockId), fresh.sections.map((s) => s.blockId),
-        )) throw error;
-        await this.applyExternalSync({ head: fresh, authorLabel: "external" });
-        if (!this.head || this.clients.get(client.id) !== client || this.head.contentRevision !== fresh.contentRevision || planAt(fresh.contentRevision) !== "append") throw error;
-        return this.ports.commitChanges({ ...input, expectedContentRevision: fresh.contentRevision, windowToken: fresh.windowToken });
-      });
+      const commitWithAutoMerge = async (): Promise<ChannelDocumentCommitOutcome> => {
+        let attemptInput = baseInput;
+        for (let attempt = 0; ; attempt += 1) {
+          try {
+            return await this.ports.commitChanges(attemptInput);
+          } catch (error: unknown) {
+            if (!(error instanceof DocumentFlushRejected) || !error.staleWindow || !this.head) throw error;
+            if (options.mode === "append") {
+              if (attempt > 0) throw error;
+              const fresh = options.opId ? await this.ports.loadHead(client.principal).catch(() => null) : null;
+              if (!fresh || !canReanchorStaleAppendMbt(
+                options.mode ?? "", Boolean(options.opId), error.staleWindow, attemptInput.expectedContentRevision,
+                fresh.contentRevision, this.head.sections.map((s) => s.blockId), fresh.sections.map((s) => s.blockId),
+              )) throw error;
+              await this.applyExternalSync({ head: fresh, authorLabel: "external" });
+              if (!this.head || this.clients.get(client.id) !== client || this.head.contentRevision !== fresh.contentRevision || planAt(fresh.contentRevision) !== "append") throw error;
+              attemptInput = { ...attemptInput, expectedContentRevision: fresh.contentRevision, windowToken: fresh.windowToken };
+              continue;
+            }
+            if (!verdict.writeEdits || verdict.wantTailAppend || attempt >= 2) throw error;
+            const fresh = await this.ports.loadHead(client.principal).catch(() => null);
+            if (!fresh || fresh.contentRevision <= attemptInput.expectedContentRevision) throw error;
+            const synced = await this.applyExternalSync({ head: fresh, authorLabel: "external" });
+            if (synced.reset || !this.head || !this.doc || this.clients.get(client.id) !== client) throw error;
+            latestSections = this.readAllSections().sections;
+            edits = collectEdits(latestSections);
+            if (edits.length === 0) {
+              return {
+                contentRevision: this.head.contentRevision,
+                windowToken: this.head.windowToken,
+                blocks: this.head.blocks,
+                sections: this.head.sections,
+                updatedBlocks: [],
+                removedBlockIds: [],
+                evictBlockIds: [],
+                editedAt: new Date().toISOString(),
+              };
+            }
+            if (!edits.every((e) => Boolean(this.editableByBlockId.get(e.blockId)))) throw error;
+            attemptInput = {
+              ...attemptInput,
+              expectedContentRevision: this.head.contentRevision,
+              windowToken: this.head.windowToken,
+              edits,
+            };
+          }
+        }
+      };
+      const committed = await commitWithAutoMerge();
 
       if (!this.head || !this.doc) return;
       if (verdict.wantTailAppend || committed.removedBlockIds.length) this.tail = { since: committed.contentRevision };
@@ -458,7 +513,7 @@ export class ChannelDocumentSession {
       if (verdict.wantTailAppend || committed.removedBlockIds.length > 0) {
         this.currentWindowScopeHash = await computeChannelDocumentWindowScopeHash(committed.sections.map((s) => s.blockId));
       }
-      for (const sec of sections) if (sec.identity && edits.some((e) => e.blockId === sec.blockId)) this.identities.set(sec.blockId, sec.identity);
+      for (const sec of latestSections) if (sec.identity && edits.some((e) => e.blockId === sec.blockId)) this.identities.set(sec.blockId, sec.identity);
       this.editableByBlockId = new Map(committed.sections.map((s) => [s.blockId, s.editable]));
 
       if (committed.removedBlockIds.length > 0) {

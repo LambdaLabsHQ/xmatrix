@@ -543,6 +543,58 @@ test("ChannelDocumentSession hydrates sections, refuses readonly edits, appends 
     assert.equal(readShardFragment(findSectionDoc(sess.yDoc, "a")), result === "committed" ? "unsaved" : "original");
     assert.equal(readShardFragment(findSectionDoc(sess.yDoc, "b")), "append");
   }
+
+  // 6) Scoped block edits auto-merge instead of returning revision_conflict on stale revisions or PG conflicts.
+  {
+    const sec = (blockId, body, entityVersion = 1) => ({ blockId, editable: true, entityVersion, body });
+    const snap = (contentRevision, sections) => ({
+      contentRevision,
+      hasOlder: false,
+      sections,
+      windowToken: { contentRevision, firstBlockId: sections[0].blockId, lastBlockId: sections.at(-1).blockId, totalChars: 16 },
+      blocks: sections.map(({ body: _b, ...blk }) => ({ ...blk, start: 0, end: 5, hasAttachments: false })),
+    });
+    let current = snap(10, [sec("b1", "Alpha\n\nBeta", 1), sec("b2", "Peer", 1)]);
+    const freshAfterPeer = snap(11, [sec("b1", "Alpha\n\nBeta peer", 2), sec("b2", "Peer", 1)]);
+    const replies = [];
+    const writes = [];
+    let loadCalls = 0;
+    const sess = new ChannelDocumentSession({
+      channelId: "ch-automerge",
+      windowScopeHash: await computeChannelDocumentWindowScopeHash(["b1", "b2"]),
+      loadHead: async () => (++loadCalls === 1 ? current : freshAfterPeer),
+      commitChanges: async (input) => {
+        writes.push(input);
+        if (writes.length === 1) {
+          current = freshAfterPeer;
+          throw new DocumentFlushRejected("revision_conflict", "stale revision");
+        }
+        const saved = input.edits[0];
+        current = snap(current.contentRevision + 1, [sec("b1", saved.nextBody, 3), sec("b2", "Peer", 1)]);
+        return { ...current, updatedBlocks: [current.sections[0]], removedBlockIds: [], evictBlockIds: [], editedAt: new Date().toISOString() };
+      },
+      send: (_, data) => { const n = decodeNotice(data); if (n) replies.push(n); },
+      broadcast() {},
+      close() {},
+    });
+    t.after(() => sess.destroy());
+    const user = { id: "u", principal: { kind: "user", id: "u1", label: "Alice" }, canEdit: true, canAppend: true };
+    await sess.connect(user);
+    await editSection(sess, user.id, [["b1", "Alpha local\n\nBeta"]]);
+    // Stale expectedContentRevision (8 < 10) on scoped block edit + PG revision_conflict auto-merges with freshAfterPeer.
+    await sess.receive(user.id, encodeFlush({ mode: "edit", blockId: "b1", reason: "pause", opId: "op-merge", expectedContentRevision: 8 }));
+    assert.equal(writes.length, 2);
+    assert.equal(writes[1].expectedContentRevision, 11);
+    assert.equal(writes[1].edits[0].nextBody, "Alpha local\n\nBeta peer");
+    assert.equal(replies.at(-1)?.type, "committed");
+    assert.equal(replies.at(-1)?.opId, "op-merge");
+
+    // Already-converged scoped block edit with stale expectedContentRevision resolves as committed (covered) without 409.
+    await sess.receive(user.id, encodeFlush({ mode: "edit", blockId: "b1", reason: "pause", opId: "op-covered", expectedContentRevision: 8 }));
+    assert.equal(writes.length, 2);
+    assert.equal(replies.at(-1)?.type, "committed");
+    assert.equal(replies.at(-1)?.opId, "op-covered");
+  }
 });
 
 test("ChannelDocumentDoHost access outages/revocation and buildChannelDocumentHistory + agentRun routes", async () => {

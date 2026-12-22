@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Background CRDT auto-merge for slow-network Flow edits
+
+Slow-network disconnects, concurrent block edits, and revision advances in Flow now converge and sync automatically in the background instead of prompting users to manually retry, compare drafts, or overwrite versions. The document session merges stale edit commits via `applyExternalSync`, keeps the live Y.Doc open across reconnects when new blocks arrive, re-flushes pending section edits after reconnect, and drains recoverable local edits automatically with exponential backoff while surfacing alerts only for terminal permission, size, or interrupted-upload errors.
+
+Ship Hub and beta Web. Verify concurrent Flow edits under stale revisions, reconnect re-flush after block appends, and background auto-merge recovery in Hub and Web suites. No migration is needed. Recover with a CI-validated revert.
+
 ## Unreleased — Keep evaluation-trace payloads off the Memory-context critical path and memoize rich Memory diff AST/HAST conversions
 
 Channel `/open` Wave-1 Memory-context reads now probe `block_evaluation_traces` with a zero-payload `EXISTS` check instead of aggregating up to 200 full `turns_json` trace rows inline, preventing heavy trace payloads from stalling Wave-2 `editsAndPages` while still skipping the trace session on channels without traces. On Hub, `/api/channels/open` and `/api/channels/tails` also overlap signed-token verification with request-body JSON reading. On Web, Memory edit cards memoize clipped/compacted rich diff ASTs and read-only HAST trees by document identity so revisiting a Flow skips repeated JSON-to-MoonBit round-trips on Frame 0.
