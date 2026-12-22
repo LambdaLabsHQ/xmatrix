@@ -1586,15 +1586,6 @@ html[data-overlay-scrollbars] ::-webkit-scrollbar {
     padding-top: var(--app-band) !important;
   }
 
-  .xmatrix-app:is(.xmatrix-desktop-macos, :where(html[data-desktop-platform="darwin"]) *) :is(.app-rail, .app-sidebar, .app-topbar, .app-panel-header) {
-    -webkit-app-region: drag;
-  }
-
-  .xmatrix-app:is(.xmatrix-desktop-macos, :where(html[data-desktop-platform="darwin"]) *) .app-sidebar > :not(.app-sidebar-space-header),
-  .xmatrix-app:is(.xmatrix-desktop-macos, :where(html[data-desktop-platform="darwin"]) *) :is(.app-topbar, .app-panel-header) > * {
-    -webkit-app-region: no-drag;
-  }
-
   .xmatrix-app .app-global-bar {
     position: fixed;
     right: var(--app-global-search-inset);
@@ -1639,11 +1630,21 @@ html[data-overlay-scrollbars] ::-webkit-scrollbar {
     -webkit-app-region: drag;
   }
 
+  /* Electron consumes hover and clicks on drag regions. Keep both shells'
+     window grips and the controls cut out of them together. */
+  .xmatrix-app:is(.xmatrix-desktop-macos, :where(html[data-desktop-platform="darwin"]) *) :is(.app-rail, .app-sidebar, .app-topbar, .app-panel-header),
   .xmatrix-app:is(.xmatrix-desktop-windows, :where(html[data-desktop-platform="win32"]) *) .app-rail {
     -webkit-app-region: drag;
   }
 
-  .xmatrix-app:is(.xmatrix-desktop-windows, :where(html[data-desktop-platform="win32"]) *) :is(button, a, input, textarea, select, [role="button"], [contenteditable="true"]),
+  .xmatrix-app:is(
+    .xmatrix-desktop-macos,
+    .xmatrix-desktop-windows,
+    :where(html[data-desktop-platform="darwin"], html[data-desktop-platform="win32"]) *
+  ) :is(button, a, input, textarea, select, [role="button"], [contenteditable="true"]),
+  .xmatrix-app:is(.xmatrix-desktop-macos, :where(html[data-desktop-platform="darwin"]) *) :is(.app-message-timeline, .app-details, .app-channel-bottom-dock),
+  .xmatrix-app:is(.xmatrix-desktop-macos, :where(html[data-desktop-platform="darwin"]) *) .app-sidebar > :not(.app-sidebar-space-header),
+  .xmatrix-app:is(.xmatrix-desktop-macos, :where(html[data-desktop-platform="darwin"]) *) :is(.app-topbar, .app-panel-header) > *,
   html[data-desktop-platform="win32"] body > :not(.xmatrix-app),
   html[data-desktop-platform="win32"] body > :not(.xmatrix-app) * {
     -webkit-app-region: no-drag;
