@@ -387,27 +387,38 @@ function browserTestStages() {
 // `@xmatrix/billing`, and `@xmatrix/billing-official` once before the parallel
 // lanes start so `protocol:test`, `chrome-extension:test`, `billing:test`, and
 // `check:reachability` share one built `dist` without concurrent write races.
-// `@xmatrix/db:build` is NOT in this serial barrier: only `@xmatrix/db#test:unit`
-// reads `packages/db/dist`, and `turbo.json` already declares `dependsOn:
-// ["^build", "build"]` on `@xmatrix/db#test:unit` so `@xmatrix/db:build` runs
-// in parallel with protocol/Chrome/MoonBit/script test lanes.
-const nodeBuildStage = {
-  stageId: "node-build",
-  label: "Build protocol and billing for executable evidence",
-  command: pnpm,
-  args: [
+// `node-checks` also builds `@xmatrix/db` in the same serial invocation. Only
+// `@xmatrix/db#test:unit` reads `packages/db/dist`, but its `tsc` build is a
+// single-threaded task that stretches from ~6s to ~21s when left to compete
+// with the eight parallel test lanes on a 4-CPU hosted runner, becoming the
+// node-checks tail. Building it beside the uncached protocol `tsc` in the
+// barrier keeps that work off the test lanes' critical path; on a cache hit
+// Turbo only replays the result.
+function nodeBuildArgs(filters) {
+  return [
     "exec",
     "turbo",
     "run",
     "build",
-    "--filter=@xmatrix/protocol",
-    "--filter=@xmatrix/billing-official",
+    ...filters.map((filter) => `--filter=${filter}`),
     "--output-logs=new-only",
     ...turboCacheArgs(),
-  ],
+  ];
+}
+const nodeBuildStage = {
+  stageId: "node-build",
+  label: "Build protocol and billing for executable evidence",
+  command: pnpm,
+  args: nodeBuildArgs(["@xmatrix/protocol", "@xmatrix/billing-official"]),
+};
+const nodeChecksBuildStage = {
+  stageId: "node-checks-build",
+  label: "Build protocol, billing, and database for executable evidence",
+  command: pnpm,
+  args: nodeBuildArgs(["@xmatrix/protocol", "@xmatrix/billing-official", "@xmatrix/db"]),
 };
 const nodeSetupStages = [
-  nodeBuildStage,
+  nodeChecksBuildStage,
 ];
 const nodeTestLanes = [
   {
