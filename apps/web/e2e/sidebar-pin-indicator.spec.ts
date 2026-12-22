@@ -118,13 +118,12 @@ test("unified desktop sidebar pins show a right-pointing left gutter tack, hover
   const animationName = await newMark.locator("svg").evaluate((el) => getComputedStyle(el).animationName);
   expect(animationName).toContain("app-channel-pin-in");
 
-  // 4. Unpinning clears the pinned state cleanly without replaying the pin-in animation.
-  await unpinnedRow.hover();
-  const newlyPinnedAction = unpinnedRow.locator('[data-channel-row-action="true"][data-pin-state="pinned"]');
-  await expect(unpinnedRow.locator('[data-channel-row-trailing-actions="true"]')).toHaveCSS("opacity", "1");
-  await newlyPinnedAction.click();
-  await expect(unpinnedRow).not.toHaveAttribute("data-pinned", "true");
-  await expect(unpinnedRow.locator('[data-channel-pin-mark="true"]')).toHaveCount(0);
+  // 4. Unpinning another row mid-animation must leave the new tack free to settle.
+  await pinnedRow.hover();
+  await pinnedRightAction.click();
+  await expect(pinnedRow).not.toHaveAttribute("data-pinned", "true");
+  await expect(pinnedMark).toHaveCount(0);
+  await expect(newMark.locator("svg")).toHaveCSS("animation-name", "none");
 });
 
 test("an empty Flow keeps keyboard access to the sidebar pin action with reduced motion", async ({ page }) => {
