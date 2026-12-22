@@ -95,12 +95,13 @@ export function registerConnectorApprovalRoutes(app: Hono<{ Bindings: Env }>) {
       let receipt = "Action is no longer available";
       try {
         if (action) {
-          receipt = await runConnectorAction(request.providerId, { env: c.env, channelId: scope.channelId,
+          const outcome = await runConnectorAction(request.providerId, { env: c.env, channelId: scope.channelId,
             actorUserId: request.requestedBy, messageId: `${payload.messageId}:approved`,
             commandMessageId: payload.messageId, body: "",
             senderKind: payload.senderKind, senderId: payload.senderId }, request.actionId, action, payload.statement,
           { requestId: request.requestId, prepared: payload.prepared });
-          status = /: completed;/u.test(receipt) ? "completed" : /: blocked;/u.test(receipt) ? "blocked" : "failed";
+          status = outcome.status;
+          receipt = outcome.receipt;
         }
       } catch { status = "failed"; receipt = "Action did not finish; do not retry an uncertain provider write"; }
       await repository.settle(request.requestId, status);

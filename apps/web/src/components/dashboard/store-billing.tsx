@@ -99,8 +99,9 @@ export function useStorePurchaseRecovery(enabled: boolean, recover: (disposed: (
 
 /** Whether this person may buy a one-seat store subscription for this Space now. */
 export function canPurchaseFromStore(billing: Billing | undefined): boolean {
-  return Boolean(billing?.canManage && billing.seats.used === 1 && billing.plan !== "pro" &&
-    (!billing.subscription || ["canceled", "incomplete_expired"].includes(billing.subscription.status)));
+  const isGrant = billing?.subscription?.billingProvider === "grant";
+  return Boolean(billing?.canManage && billing.seats.used === 1 && (billing.plan !== "pro" || isGrant) &&
+    (!billing.subscription || isGrant || ["canceled", "incomplete_expired"].includes(billing.subscription.status)));
 }
 
 /**

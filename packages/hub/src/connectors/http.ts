@@ -12,7 +12,8 @@ const MAX_RESPONSE_BYTES = 256 * 1024;
 export class ProviderRequestError extends Error {
   constructor(readonly status: number, message: string,
     readonly failureKind: "http_status" | "response_too_large" | "proxy_contract" | "provider_status" | "message_contract" | "unclassified" = "unclassified",
-    readonly retryAfterMs?: number) {
+    readonly retryAfterMs?: number,
+    readonly providerErrorCode?: string) {
     super(message);
     this.name = "ProviderRequestError";
   }
@@ -108,11 +109,17 @@ export async function providerJson(url: URL | string, init: RequestInit & { json
         : typeof (value as { message?: unknown } | undefined)?.message === "string" ? (value as { message: string }).message : "")
       .find(Boolean) ?? response.statusText;
     const retryAfterMs = parseRetryAfterHeaderMs(response.headers.get("retry-after"));
+    const providerErrorCode = typeof payload.error === "string"
+      ? payload.error
+      : typeof (payload.error as { code?: unknown } | undefined)?.code === "string"
+        ? String((payload.error as { code: string }).code)
+        : undefined;
     throw new ProviderRequestError(
       response.status,
       `Provider returned ${response.status}${reason ? `: ${String(reason).slice(0, 200)}` : ""}`,
       "http_status",
       retryAfterMs,
+      providerErrorCode,
     );
   }
   return rawText ? { text: textBody } : payload;

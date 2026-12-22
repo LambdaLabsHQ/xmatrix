@@ -354,14 +354,23 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
    * each page, its text before the stretch and at the stretch's end. A briefing for them is written from this.
    * The stretch lies within the year the Overview's widest briefing covers.
    */
-  async briefingChanges(input: { requestId: string; spaceId: string; principal: PagePrincipal; from: string; to: string }):
+  async briefingChanges(input: {
+    requestId: string; spaceId: string; principal: PagePrincipal; from: string; to: string;
+    /** Optional requester-readable page ID allowlist: intersects with `principal`'s tree so a wider-access Machine never leaks restricted `<workspace>` context. */
+    allowedPageIds?: readonly string[];
+  }):
     Promise<{ changes: PageBriefingChange[]; standing: PageBriefingStanding[] }> {
     const spaceId = bounded(input.spaceId, "spaceId");
     if (input.principal.kind !== "user") throw new PageControlError("page_overview_human_only", 403);
     const stretch = briefingStretch(input);
+    const allowedSet = input.allowedPageIds ? new Set(input.allowedPageIds) : null;
     return this.readInSpace(bounded(input.requestId, "requestId"), "page.briefing.changes", spaceId, async (tx) => {
       const actor = await pageActor(tx, spaceId, input.principal, false);
-      const tree = new Map((await this.accessibleTree(tx, spaceId, actor)).map((row) => [row.page_id, row]));
+      const accessible = await this.accessibleTree(tx, spaceId, actor);
+      const tree = new Map(
+        (allowedSet ? accessible.filter((row) => allowedSet.has(row.page_id)) : accessible)
+          .map((row) => [row.page_id, row]),
+      );
       if (tree.size === 0) return { changes: [], standing: [] };
       const spans = await briefingSpanRows(tx, spaceId, [...tree.keys()], stretch);
       if (spans.length === 0) return { changes: [], standing: [] };
