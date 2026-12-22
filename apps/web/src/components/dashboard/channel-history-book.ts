@@ -314,7 +314,6 @@ export function createHistoryBook(limits: HistoryBookLimits, now: () => number =
       (channelId ? windows.get(channelId)?.messages : undefined) ?? NO_MESSAGES,
     document,
     localChange: edits.get,
-    listLocalChanges: edits.listChanges,
     async recoverChanges() {
       for (const channelId of await edits.recover()) {
         for (const row of windows.get(channelId)?.messages ?? []) {
@@ -581,12 +580,6 @@ export function createHistoryBook(limits: HistoryBookLimits, now: () => number =
     discardChange(change: LocalFlowChange) {
       const { channelId, messageId } = change;
       if (edits.get(channelId, messageId) !== change || change.status !== "failed") return;
-      edits.forget(channelId, messageId);
-      changed(channelId);
-    },
-    acknowledgeConvergedChange(change: LocalFlowChange) {
-      const { channelId, messageId } = change;
-      if (edits.get(channelId, messageId) !== change) return;
       edits.forget(channelId, messageId);
       changed(channelId);
     },

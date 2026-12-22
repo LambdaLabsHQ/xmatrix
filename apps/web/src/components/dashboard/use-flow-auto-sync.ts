@@ -2,7 +2,6 @@
 
 import { useEffect, useRef } from "react";
 import type { ChannelMessage } from "@xmatrix/protocol";
-import type { HistoryBook } from "./channel-history-book";
 import { isAutoMergeableFlowFailure, rebaseFlowBody, type LocalFlowChange } from "./flow-edit-memory";
 
 const AUTO_SYNC_BACKOFF_MS = [1500, 3000, 6000, 12000, 20000, 30000] as const;
@@ -55,15 +54,43 @@ export function planFlowAutoSyncBatch(
  * manual "Retry / Save my version / Compare" prompts on slow networks.
  */
 export function useFlowAutoSync(input: {
-  readonly historyBook: HistoryBook;
   readonly historyCacheRevision: number;
   readonly token: string | null;
   readonly selectedChannelId: string | null;
+  readonly getPendingChanges: (channelId: string) => readonly LocalFlowChange[];
+  readonly getMessages: (channelId: string) => readonly ChannelMessage[];
+  readonly getLocalChange: (channelId: string, messageId: string) => LocalFlowChange | undefined;
+  readonly acknowledgeConverged: (change: LocalFlowChange) => void;
   readonly syncEdit: (change: LocalFlowChange, mergedBody: string, baseBody: string) => Promise<void>;
 }): void {
-  const { historyBook, historyCacheRevision, token, selectedChannelId, syncEdit } = input;
-  const latestRef = useRef({ historyBook, token, selectedChannelId, syncEdit });
-  latestRef.current = { historyBook, token, selectedChannelId, syncEdit };
+  const {
+    historyCacheRevision,
+    token,
+    selectedChannelId,
+    getPendingChanges,
+    getMessages,
+    getLocalChange,
+    acknowledgeConverged,
+    syncEdit,
+  } = input;
+  const latestRef = useRef({
+    token,
+    selectedChannelId,
+    getPendingChanges,
+    getMessages,
+    getLocalChange,
+    acknowledgeConverged,
+    syncEdit,
+  });
+  latestRef.current = {
+    token,
+    selectedChannelId,
+    getPendingChanges,
+    getMessages,
+    getLocalChange,
+    acknowledgeConverged,
+    syncEdit,
+  };
   const inFlightRef = useRef<Set<string>>(new Set());
   const attemptsRef = useRef<Map<string, number>>(new Map());
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -85,20 +112,27 @@ export function useFlowAutoSync(input: {
     };
 
     const runPass = () => {
-      const { historyBook: book, token: activeToken, selectedChannelId: activeChannelId, syncEdit: commit } = latestRef.current;
+      const {
+        token: activeToken,
+        selectedChannelId: activeChannelId,
+        getPendingChanges: readPending,
+        getMessages: readMessages,
+        acknowledgeConverged: acknowledge,
+        syncEdit: commit,
+      } = latestRef.current;
       if (!activeToken || !activeChannelId) return;
       if (typeof navigator !== "undefined" && navigator.onLine === false) return;
-      const pending = book.listLocalChanges(activeChannelId);
+      const pending = readPending(activeChannelId);
       const activeKeys = new Set(pending.map((c) => `${c.channelId}\u0000${c.messageId}`));
       for (const key of attemptsRef.current.keys()) {
         if (!activeKeys.has(key)) attemptsRef.current.delete(key);
       }
-      const steps = planFlowAutoSyncBatch(pending, (cid) => book.messages(cid), inFlightRef.current);
+      const steps = planFlowAutoSyncBatch(pending, readMessages, inFlightRef.current);
       if (steps.length === 0) return;
 
       for (const step of steps) {
         if (step.action === "acknowledge") {
-          book.acknowledgeConvergedChange(step.change);
+          acknowledge(step.change);
           continue;
         }
         const key = `${step.change.channelId}\u0000${step.change.messageId}`;
@@ -109,7 +143,7 @@ export function useFlowAutoSync(input: {
           .catch(() => undefined)
           .finally(() => {
             inFlightRef.current.delete(key);
-            const current = latestRef.current.historyBook.localChange(step.change.channelId, step.change.messageId);
+            const current = latestRef.current.getLocalChange(step.change.channelId, step.change.messageId);
             if (!current) {
               attemptsRef.current.delete(key);
               return;
@@ -123,9 +157,11 @@ export function useFlowAutoSync(input: {
       }
     };
 
-    const recoverable = historyBook
-      .listLocalChanges(selectedChannelId ?? undefined)
-      .filter((change) => change.status === "failed" && !change.recalledAt && isAutoMergeableFlowFailure(change.failure));
+    const recoverable = selectedChannelId
+      ? latestRef.current
+          .getPendingChanges(selectedChannelId)
+          .filter((change) => change.status === "failed" && !change.recalledAt && isAutoMergeableFlowFailure(change.failure))
+      : [];
     if (recoverable.length > 0 && token && selectedChannelId) {
       const minAttempt = recoverable.reduce((min, change) => {
         const key = `${change.channelId}\u0000${change.messageId}`;
@@ -156,5 +192,5 @@ export function useFlowAutoSync(input: {
         document.removeEventListener("visibilitychange", onReconnectSignal);
       }
     };
-  }, [historyBook, historyCacheRevision, selectedChannelId, token]);
+  }, [historyCacheRevision, selectedChannelId, token]);
 }

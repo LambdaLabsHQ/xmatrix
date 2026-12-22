@@ -2935,10 +2935,17 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
   }
 
   useFlowAutoSync({
-    historyBook: s.historyBook,
     historyCacheRevision: s.historyCacheRevision,
     token: s.token ?? null,
     selectedChannelId: s.selectedChannel?.id ?? null,
+    getPendingChanges: (channelId) =>
+      s.historyBook
+        .messages(channelId)
+        .map((row) => s.historyBook.localChange(channelId, row.messageId))
+        .filter((change): change is NonNullable<typeof change> => Boolean(change)),
+    getMessages: (channelId) => s.historyBook.messages(channelId),
+    getLocalChange: (channelId, messageId) => s.historyBook.localChange(channelId, messageId),
+    acknowledgeConverged: (change) => s.historyBook.discardChange(change),
     syncEdit: async (change, mergedBody, baseBody) => {
       const target = timeline.find((item) => item.channelId === change.channelId && item.messageId === change.messageId);
       if (!target) return;

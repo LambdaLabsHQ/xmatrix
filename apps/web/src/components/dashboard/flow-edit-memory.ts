@@ -136,14 +136,6 @@ export function createFlowEditMemory(account?: string | null, storage: StorageLi
       for (const change of changes.values()) if (change.channelId === channelId) return true;
       return false;
     },
-    listChanges: (channelId?: string): readonly LocalFlowChange[] => {
-      if (!changes.size) return [];
-      const out: LocalFlowChange[] = [];
-      for (const change of changes.values()) {
-        if (!channelId || change.channelId === channelId) out.push(change);
-      }
-      return out;
-    },
     publish(change: FlowChange) {
       const id = blockKey(change.channelId, change.messageId);
       const current = Object.freeze({ ...change, op: crypto.randomUUID(), status: "saving" as const, failure: undefined });
