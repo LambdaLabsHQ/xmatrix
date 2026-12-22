@@ -1,0 +1,167 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "xmatrix/protocol_mbt/runtime_contracts"
+
+// Values
+pub fn admin_audit_limit(Bool, Double) -> Int32
+
+pub fn admin_handle_backfill_limit(Bool, Double) -> Int32
+
+pub fn admin_overview_activity_days(Bool, Double) -> Int32
+
+pub fn admin_overview_row_limit(Bool, Double) -> Int32
+
+pub fn admin_overview_user_limit(Bool, Double) -> Int32
+
+pub fn admin_user_delete_hub_route(String) -> String
+
+pub fn admin_user_delete_web_route(String) -> String
+
+pub fn admin_user_deletion_hub_route(String) -> String
+
+pub fn admin_user_deletion_web_route(String) -> String
+
+pub fn admin_user_detail_hub_route(String) -> String
+
+pub fn admin_user_detail_web_route(String) -> String
+
+pub fn agent_access_grant_json(String, String) -> String
+
+pub fn agent_access_modes_json(String) -> FixedArray[String]
+
+pub fn agent_avatar_url_from_metadata_json(String, String?) -> String?
+
+pub fn agent_harness_spec_json(String?, String?) -> String?
+
+pub fn agent_instance_command_completion_schema_json() -> String
+
+pub fn agent_instance_contract_constants() -> AgentInstanceContractConstants
+
+pub fn agent_launch_executable(String) -> String
+
+pub fn agent_preset_index_by_id(String?) -> Int32
+
+pub fn agent_preset_index_for_launcher(String?) -> Int32
+
+pub fn agent_usage_limit_from_error(String?) -> UsageLimitResult
+
+pub fn bound_agent_turn_failure_detail(String?) -> String
+
+pub fn client_error_report_json(String, String?) -> String?
+
+pub fn format_agent_turn_failure_notice_body(String, String, FixedArray[String]) -> String
+
+pub fn init_agent_presets_json(String) -> Int32
+
+pub fn is_account_billing_refusal_error(String?) -> Bool
+
+pub fn is_active_run_status_json(String) -> Bool
+
+pub fn is_addressable_agent_instance_json(String) -> Bool
+
+pub fn is_agent_instance_offline_reason_json(String) -> Bool
+
+pub fn is_agent_instance_rest_json(String) -> Bool
+
+pub fn is_agent_status_json(String) -> Bool
+
+pub fn is_agent_turn_failure_lifecycle(String?, String?, String?) -> Bool
+
+pub fn is_agent_usage_limit_lifecycle(String?, String?, String?) -> Bool
+
+pub fn is_channel_resident_instance_json(String) -> Bool
+
+pub fn is_code_identifier_list_json(String) -> Bool
+
+pub fn is_harness_credential_refusal_error(String?) -> Bool
+
+pub fn is_live_agent_status_json(String) -> Bool
+
+pub fn is_run_status_json(String) -> Bool
+
+pub fn is_scoped_billing_refusal_error(String?) -> Bool
+
+pub fn is_space_secret_access_json(String) -> Bool
+
+pub fn is_terminal_run_status_json(String) -> Bool
+
+pub fn machine_daemon_contract_constants() -> MachineDaemonContractConstants
+
+pub fn mention_command_completion_schema_json() -> String
+
+pub fn normalize_agent_preset_runtime(String?) -> String?
+
+pub fn parse_browser_read_answer_json(String) -> String?
+
+pub fn parse_human_channel_catalog_changed_message_json(String) -> String?
+
+pub fn parse_human_trace_access_server_message_json(String) -> String?
+
+pub fn parse_human_workspace_resource_changed_message_json(String) -> String?
+
+pub fn parse_secret_access_request_card_json(String) -> String?
+
+pub fn parse_secret_request_card_json(String) -> String?
+
+pub fn parse_trace_access_grant_json(String) -> String?
+
+pub fn redact_app_shell_location(String) -> String
+
+pub fn refused_agent_harness_id(String?) -> String?
+
+pub fn refused_agent_harness_message(String?) -> String?
+
+pub fn registration_access_ask_capability(String?) -> String
+
+pub fn resolve_machine_spawn_harness_json(String) -> String?
+
+pub fn scrub_diagnostic_text(String) -> String
+
+pub fn server_error_report_json(String) -> String
+
+// Errors
+
+// Types and methods
+pub(all) struct AgentInstanceContractConstants {
+  connect_join_channel_capability : String
+  join_edit_catchup_capability : String
+  inbox_frame_capability : String
+  inbox_document_comment_capability : String
+  inbox_ack_capability : String
+  live_output_states : FixedArray[String]
+}
+
+pub(all) struct AgentPresetRecord {
+  id : String
+  runtime : String
+  agent_type : String
+  avatar_url : String
+  backend : String
+  default_args : Array[String]
+  has_acp_args : Bool
+  acp_args : Array[String]
+  launcher_names : Array[String]
+  classic_config_dirs : Array[String]
+  install_hint : String
+  full_args : Array[String]
+  full_env : Map[String, String]
+  full_session : Map[String, String]
+}
+
+pub(all) struct MachineDaemonContractConstants {
+  spawn_inline_auth_capability : String
+  spawn_inline_launch_context_capability : String
+  sleep_capability : String
+  cli_release_capability : String
+  cli_update_check_capability : String
+  cli_update_check_coalesce_ms : Int32
+}
+
+pub(all) struct UsageLimitResult {
+  matched : Bool
+  has_resets_at : Bool
+  resets_at : String
+}
+
+// Type aliases
+
+// Traits

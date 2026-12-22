@@ -62,6 +62,14 @@
       "types": "./src/generated/channel_doc.d.ts",
       "default": "./src/generated/channel_doc.js"
     },
+    "#mbt/page_presence_contracts": {
+      "types": "./src/generated/page_presence_contracts.d.ts",
+      "default": "./src/generated/page_presence_contracts.js"
+    },
+    "#mbt/runtime_contracts": {
+      "types": "./src/generated/runtime_contracts.d.ts",
+      "default": "./src/generated/runtime_contracts.js"
+    },
     "#mbt/collab_routing": {
       "types": "./src/generated/collab_routing.d.ts",
       "default": "./src/generated/collab_routing.js"
