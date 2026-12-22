@@ -68,6 +68,10 @@ authorizing account can access; choose visibility and Space accordingly.
 | `ads_campaigns` | `<account>/<ads account ID> [with_deleted=true] [limit=1-50]` | Lists campaigns, daily/total budgets, schedules, and statuses for one X Ads account |
 | `ads_stats` | `<account>/<ads account ID> [entity=CAMPAIGN\|LINE_ITEM\|ACCOUNT] [ids=…] [days=1-7] [start=ISO] [end=ISO] [granularity=TOTAL\|HOUR\|DAY] [placement=ALL_ON_TWITTER\|PUBLISHER_NETWORK] [metrics=…]` | Reads synchronous X Ads v12 performance stats (spend, impressions, CPM, clicks, link clicks, CTR/CPC, engagements, video funnel) over up to 7 days; omits `ids` to auto-discover up to 20 listed campaigns |
 | `ads_funding` | `<account>/<ads account ID> [with_deleted=true] [limit=1-50]` | Lists funding instruments, credit limits, and funded amounts for one X Ads account (note: Premium Business promotional coupon credit balances may not be exposed separately by v12 `funding_instruments`) |
+| `api_schema` | `* [keyword]` | Lists allowlisted X Ads API v12 read/write routes and usage notes |
+| `api_read` | `<account>:/12/<path>[?k=v] [select=…]` | Executes an allowlisted X Ads API v12 `GET` route for the explicitly selected X account with optional `select=` projection |
+| `api_plan` | `<account>:METHOD:/12/<path>[?k=v] [intent="…"]\n{JSON}` | Snapshots an existing X Ads resource (when applicable) without writing and returns a before→after diff and SHA-256 digest for `api_write` |
+| `api_write` | `<account>:METHOD:/12/<path>[?k=v] digest=<sha256> intent="…"\n{JSON}` | Executes an allowlisted X Ads API v12 `POST`, `PUT`, or `DELETE` write (campaigns, line items, targeting, promoted tweets/accounts, unified cards, dark/nullcast posts, draft/scheduled posts, media library, custom audiences, web event tags, batch mutations up to 20 ops, and async stats jobs) after verifying the snapshot digest, frozen X account generation, and write approval |
 | `upload_media` | `<account ID or @handle> <message ID>/<attachment ID>` | Uploads one current-Channel PNG/JPEG/WebP image (<= 5 MiB), GIF (<= 15 MiB), or MP4/MOV video (<= 64 MiB) under its own write approval |
 | `upload_video` | `<account ID or @handle> <message ID>/<attachment ID>` | Uploads one current-Channel MP4 or MOV attachment under its own write approval |
 | `media_status` | `<account ID or @handle> <media receipt>` | Reads processing status once for the scoped upload receipt (static images return `succeeded` immediately) |
@@ -92,8 +96,20 @@ daily and total budget in millionths of the currency, and schedule when
 available. Spend covers the selected interval only.
 
 All endpoints above (`/2/users/me`, `/2/tweets`, `/2/media/upload`,
-`/2/articles`, and read-only `ads-api.x.com/12/*` endpoints) support OAuth 1.0a
-User Context. After X approves Standard Ads API access for your Developer App,
+`/2/articles`, and allowlisted `ads-api.x.com/12/*` read and write endpoints)
+support OAuth 1.0a User Context. On the X Ads v12 REPL gateway (`api_read`,
+`api_plan`, `api_write`), standard query-parameter writes (`campaigns`,
+`line_items`, `targeting_criteria`, `promoted_tweets`, `tweet`, `media_library`,
+etc.) accept flat JSON parameter objects and serialize them into signed OAuth
+1.0a query parameters automatically (arrays join with commas), while unified
+Cards (`POST`/`PUT /12/accounts/{account_id}/cards`), Batch endpoints
+(`POST /12/batch/accounts/{account_id}/{entity}`, up to 20 operations), and
+Custom Audience user updates send `Content-Type: application/json`. Billing
+instruments (`funding_instruments`), account access (`authenticated_user_access`),
+and account features remain strictly read-only. Every Ads write enforces current
+Channel write authorization, freezes the approved X account generation, and
+verifies the `api_plan` snapshot digest before dispatch. After X approves
+Standard Ads API access for your Developer App,
 [regenerate the account's Access Token and Access Token Secret](https://docs.x.com/x-ads-api/getting-started/step-by-step-guide)
 in the X Developer Console. This invalidates the old token immediately. In
 **Apps → X → Update keys** for the same account, leave both API Key fields
