@@ -17,18 +17,19 @@
  * (`noEmit: true`) and runs write-port closure on the exact same `ts.Program`
  * with optional fail-closed incremental caching (`XMATRIX_HUB_TYPECHECK_CACHE_DIR`).
  */
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   appendFileSync,
-  existsSync,
   mkdirSync,
   readFileSync,
+  renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import os from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
-import { argv, env as processEnv, exit } from "node:process";
+import { basename, dirname, join, relative, resolve } from "node:path";
+import { argv, env as processEnv, exit, pid } from "node:process";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
@@ -332,6 +333,42 @@ export function resolveHubTypecheckCacheMode(env = processEnv) {
   );
 }
 
+function readFileOrNull(filePath, encoding) {
+  try {
+    return encoding ? readFileSync(filePath, encoding) : readFileSync(filePath);
+  } catch (error) {
+    if (error && typeof error === "object" && (error.code === "ENOENT" || error.code === "ENOTDIR")) {
+      return null;
+    }
+    throw error;
+  }
+}
+
+function isExistingFile(filePath) {
+  try {
+    return statSync(filePath).isFile();
+  } catch (error) {
+    if (error && typeof error === "object" && (error.code === "ENOENT" || error.code === "ENOTDIR")) {
+      return false;
+    }
+    throw error;
+  }
+}
+
+function writeCacheFileAtomically(filePath, content) {
+  const tempPath = join(
+    dirname(filePath),
+    `.${basename(filePath)}.${pid}.${randomBytes(6).toString("hex")}.tmp`,
+  );
+  try {
+    writeFileSync(tempPath, content, { encoding: "utf8", flag: "wx" });
+    renameSync(tempPath, filePath);
+  } catch (error) {
+    rmSync(tempPath, { force: true });
+    throw error;
+  }
+}
+
 export function computeHubTypecheckConfigFingerprint({ rootDir = HUB_REPO_ROOT } = {}) {
   const hash = createHash("sha256");
   hash.update(`schema:${CACHE_SCHEMA_VERSION}\n`);
@@ -346,21 +383,23 @@ export function computeHubTypecheckConfigFingerprint({ rootDir = HUB_REPO_ROOT }
   for (const filePath of inputs) {
     const rel = relative(rootDir, filePath).replaceAll("\\", "/");
     hash.update(`file:${rel}\0`);
-    hash.update(existsSync(filePath) ? readFileSync(filePath) : "<missing>");
+    hash.update(readFileOrNull(filePath) ?? "<missing>");
     hash.update("\0");
   }
   return hash.digest("hex");
 }
 
 export function fingerprintHubTypecheckCache(cacheDir) {
-  if (!cacheDir || !existsSync(cacheDir)) return "empty";
-  const entries = CACHE_FILENAMES
-    .map((name) => ({ name, filePath: join(cacheDir, name) }))
-    .filter(({ filePath }) => existsSync(filePath));
+  if (!cacheDir) return "empty";
+  const entries = [];
+  for (const name of CACHE_FILENAMES) {
+    const content = readFileOrNull(join(cacheDir, name));
+    if (content !== null) entries.push({ name, content });
+  }
   if (entries.length === 0) return "empty";
   const digest = createHash("sha256");
-  for (const { name, filePath } of entries) {
-    digest.update(name).update("\0").update(readFileSync(filePath)).update("\0");
+  for (const { name, content } of entries) {
+    digest.update(name).update("\0").update(content).update("\0");
   }
   return digest.digest("hex");
 }
@@ -426,31 +465,34 @@ export function checkHubTypecheckAndWritePorts({
     if (cacheMode === "write-only") {
       clearHubTypecheckCache(resolvedCacheDir);
       cacheStatus = "write-only";
-    } else if (!existsSync(metaPath) || !existsSync(buildInfoPath)) {
-      clearHubTypecheckCache(resolvedCacheDir);
-      cacheStatus = "miss";
     } else {
-      try {
-        const meta = JSON.parse(readFileSync(metaPath, "utf8"));
-        if (meta?.schemaVersion !== CACHE_SCHEMA_VERSION) {
-          invalidationReason = "schema-mismatch";
-        } else if (meta?.tsVersion !== ts.version) {
-          invalidationReason = "ts-version-mismatch";
-        } else if (meta?.hubDir !== hubDir) {
-          invalidationReason = "hub-dir-mismatch";
-        } else if (meta?.cacheDir !== resolvedCacheDir) {
-          invalidationReason = "cache-dir-mismatch";
-        } else if (meta?.configFingerprint !== configFingerprint) {
-          invalidationReason = "config-fingerprint-mismatch";
-        } else {
-          cacheStatus = "warm";
-        }
-      } catch {
-        invalidationReason = "corrupt-meta";
-      }
-      if (invalidationReason) {
+      const rawMeta = isExistingFile(buildInfoPath) ? readFileOrNull(metaPath, "utf8") : null;
+      if (rawMeta === null) {
         clearHubTypecheckCache(resolvedCacheDir);
-        cacheStatus = "invalidated";
+        cacheStatus = "miss";
+      } else {
+        try {
+          const meta = JSON.parse(rawMeta);
+          if (meta?.schemaVersion !== CACHE_SCHEMA_VERSION) {
+            invalidationReason = "schema-mismatch";
+          } else if (meta?.tsVersion !== ts.version) {
+            invalidationReason = "ts-version-mismatch";
+          } else if (meta?.hubDir !== hubDir) {
+            invalidationReason = "hub-dir-mismatch";
+          } else if (meta?.cacheDir !== resolvedCacheDir) {
+            invalidationReason = "cache-dir-mismatch";
+          } else if (meta?.configFingerprint !== configFingerprint) {
+            invalidationReason = "config-fingerprint-mismatch";
+          } else {
+            cacheStatus = "warm";
+          }
+        } catch {
+          invalidationReason = "corrupt-meta";
+        }
+        if (invalidationReason) {
+          clearHubTypecheckCache(resolvedCacheDir);
+          cacheStatus = "invalidated";
+        }
       }
     }
   }
@@ -513,8 +555,8 @@ export function checkHubTypecheckAndWritePorts({
       cacheDir: resolvedCacheDir,
       configFingerprint,
     })}\n`;
-    if (!existsSync(metaPath) || readFileSync(metaPath, "utf8") !== nextMeta) {
-      writeFileSync(metaPath, nextMeta, "utf8");
+    if (readFileOrNull(metaPath, "utf8") !== nextMeta) {
+      writeCacheFileAtomically(metaPath, nextMeta);
     }
   }
 
