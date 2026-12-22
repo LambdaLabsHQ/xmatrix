@@ -1,4 +1,12 @@
 import {
+  buildEncodedHumanPresenceIndex,
+  buildHumanMemberPresenceForChannel as mbtBuildHumanMemberPresenceForChannel,
+  filterOnlineHumanUserIds,
+  visibleHumanUserIds as mbtVisibleHumanUserIds,
+  type MbtHumanMemberPresence,
+  type MbtLiveHumanSession,
+} from "#mbt/domain_policies";
+import {
   decodeChannelSnapshot,
   encodeChannelSnapshot,
   emptyChannelPresence,
@@ -59,50 +67,37 @@ export function liveHumanSessionSnapshots(
   }));
 }
 
-function groupSessionsByUserId(
-  sessions: readonly LiveHumanSessionSnapshot[],
-): Map<string, LiveHumanSessionSnapshot[]> {
-  const sessionsByUserId = new Map<string, LiveHumanSessionSnapshot[]>();
-  for (const session of sessions) {
-    const userId = session.userId.startsWith("user:")
-      ? session.userId.slice("user:".length)
-      : session.userId;
-    const list = sessionsByUserId.get(userId) || [];
-    list.push(session);
-    sessionsByUserId.set(userId, list);
-  }
-  return sessionsByUserId;
+function toMbtSessions(sessions: readonly LiveHumanSessionSnapshot[]): MbtLiveHumanSession[] {
+  return sessions.map((s) => ({
+    userId: s.userId,
+    email: s.email,
+    name: s.name,
+    avatarUrl: s.avatarUrl,
+    lastSeenAt: s.lastSeenAt,
+    focusedChannelId: s.focusedChannelId ?? undefined,
+    deviceClient: s.deviceClient,
+    deviceLabel: s.deviceLabel,
+    platform: s.platform,
+  }));
 }
 
-function buildHumanPresenceBase(
-  userId: string,
-  userSessions: readonly LiveHumanSessionSnapshot[],
-): Omit<HumanPresence, "focused"> {
-  const latest = [...userSessions].sort((left, right) =>
-    right.lastSeenAt.localeCompare(left.lastSeenAt)
-  )[0];
-  // Room-era listing only surfaced labeled device instances (client without
-  // label is still online at the member level, but not a named instance row).
-  const devices = userSessions
-    .filter((session) => Boolean(session.deviceLabel?.trim()))
-    .map((session, index) => ({
-      id: `human:${userId}:${session.deviceClient || "device"}:${index}`,
-      status: "online" as const,
-      label: session.deviceLabel!.trim(),
-      hostName: session.deviceClient || session.platform || "web",
-      connectedAt: session.lastSeenAt,
-      lastSeenAt: session.lastSeenAt,
-      ...(session.platform ? { platform: session.platform } : {}),
-    }));
-  // Runtime presence reports liveness only. Human identity and offline
-  // membership come from the product directory, so omit offline rows.
-  const label = latest?.name || latest?.email;
+function toHumanPresence(entry: MbtHumanMemberPresence): HumanPresence {
+  const devices = entry.devices.map((d) => ({
+    id: d.id,
+    status: "online" as const,
+    label: d.label,
+    hostName: d.hostName,
+    connectedAt: d.connectedAt,
+    lastSeenAt: d.lastSeenAt,
+    ...(d.platform !== undefined ? { platform: d.platform } : {}),
+  }));
   return {
     status: "online",
-    ...(label ? { label } : {}),
-    ...(latest?.email ? { email: latest.email } : {}),
-    ...(latest?.avatarUrl ? { avatarUrl: latest.avatarUrl } : {}),
-    ...(latest?.lastSeenAt ? { lastSeenAt: latest.lastSeenAt } : {}),
+    focused: entry.focused,
+    ...(entry.label !== undefined ? { label: entry.label } : {}),
+    ...(entry.email !== undefined ? { email: entry.email } : {}),
+    ...(entry.avatarUrl !== undefined ? { avatarUrl: entry.avatarUrl } : {}),
+    ...(entry.lastSeenAt !== undefined ? { lastSeenAt: entry.lastSeenAt } : {}),
     devices,
   };
 }
@@ -112,15 +107,14 @@ export function buildHumanMemberPresenceForChannel(
   sessions: readonly LiveHumanSessionSnapshot[],
   channelId: string,
 ): ReadonlyMap<string, HumanPresence> {
-  const sessionsByUserId = groupSessionsByUserId(sessions);
+  const entries = mbtBuildHumanMemberPresenceForChannel(
+    visibleHumanMemberIds,
+    toMbtSessions(sessions),
+    channelId,
+  );
   const presence = new Map<string, HumanPresence>();
-  for (const userId of visibleHumanUserIds(visibleHumanMemberIds)) {
-    const userSessions = sessionsByUserId.get(userId);
-    if (!userSessions || userSessions.length === 0) continue;
-    presence.set(`user:${userId}`, {
-      ...buildHumanPresenceBase(userId, userSessions),
-      focused: userSessions.some((session) => session.focusedChannelId === channelId),
-    });
+  for (const entry of entries) {
+    presence.set(entry.memberId, toHumanPresence(entry));
   }
   return presence;
 }
@@ -154,7 +148,7 @@ export function createChannelHumanPresenceOverlayer(
   sessions: readonly LiveHumanSessionSnapshot[],
   openChannelHumanMemberIdsBySpace: OpenChannelHumanMemberIdsBySpace,
 ): (channel: unknown) => unknown {
-  const sessionsByUserId = groupSessionsByUserId(sessions);
+  const indexed = buildEncodedHumanPresenceIndex(toMbtSessions(sessions));
   const encodedByUserId = new Map<
     string,
     {
@@ -164,45 +158,33 @@ export function createChannelHumanPresenceOverlayer(
       unfocusedEntry: ChannelMemberPresence;
     }
   >();
-  for (const [userId, userSessions] of sessionsByUserId) {
-    const { devices, ...base } = buildHumanPresenceBase(userId, userSessions);
+  const onlineUserIds: string[] = [];
+  for (const entry of indexed) {
+    const { devices, focused: _f, ...base } = toHumanPresence(entry);
     const instances = devices.map((device) => ({ ...device }));
-    const focusedChannelIds = new Set<string>();
-    for (const session of userSessions) {
-      if (session.focusedChannelId) focusedChannelIds.add(session.focusedChannelId);
-    }
-    encodedByUserId.set(userId, {
-      memberId: `user:${userId}`,
-      focusedChannelIds,
+    onlineUserIds.push(entry.userId);
+    encodedByUserId.set(entry.userId, {
+      memberId: entry.memberId,
+      focusedChannelIds: new Set(entry.focusedChannelIds),
       focusedEntry: { ...base, focused: true, kind: "user", instances },
       unfocusedEntry: { ...base, focused: false, kind: "user", instances },
     });
   }
   const openOnlineUsersBySpace = new Map<string, string[]>();
-  const onlineUsersForIds = (memberIds: readonly string[]): string[] => {
-    if (encodedByUserId.size === 0 || memberIds.length === 0) return [];
-    const seen = new Set<string>();
-    const online: string[] = [];
-    for (const memberId of memberIds) {
-      if (!memberId.startsWith("user:")) continue;
-      const userId = memberId.slice("user:".length);
-      if (!userId || seen.has(userId) || !encodedByUserId.has(userId)) continue;
-      seen.add(userId);
-      online.push(userId);
-    }
-    return online;
-  };
   const onlineUsersForChannel = (channel: SerializedChannel): string[] => {
     if (encodedByUserId.size === 0) return [];
     if (channel.mode === "open") {
       let cached = openOnlineUsersBySpace.get(channel.spaceId);
       if (!cached) {
-        cached = onlineUsersForIds(openChannelHumanMemberIdsBySpace[channel.spaceId] || []);
+        cached = filterOnlineHumanUserIds(
+          openChannelHumanMemberIdsBySpace[channel.spaceId] || [],
+          onlineUserIds,
+        );
         openOnlineUsersBySpace.set(channel.spaceId, cached);
       }
       return cached;
     }
-    return onlineUsersForIds(channel.visibleHumanMemberIds || []);
+    return filterOnlineHumanUserIds(channel.visibleHumanMemberIds || [], onlineUserIds);
   };
 
   return (candidate: unknown): unknown => {
@@ -230,13 +212,7 @@ export function createChannelHumanPresenceOverlayer(
 }
 
 export function visibleHumanUserIds(visibleHumanMemberIds: readonly string[]): string[] {
-  const userIds = new Set<string>();
-  for (const memberId of visibleHumanMemberIds) {
-    if (!memberId.startsWith("user:")) continue;
-    const userId = memberId.slice("user:".length);
-    if (userId) userIds.add(userId);
-  }
-  return Array.from(userIds);
+  return mbtVisibleHumanUserIds(visibleHumanMemberIds);
 }
 
 export function humanMemberIdsForChannel(
