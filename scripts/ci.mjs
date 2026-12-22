@@ -95,6 +95,38 @@ const scriptCachePlan = selected.includes("node-checks")
       scope: "node-scripts",
       files: scriptTests,
       extraFiles: ["scripts/ci.mjs", "scripts/ci-node-tests.mjs"],
+      // CLI modules whose direct contract tests run against synthetic tmpdirs
+      // or explicitly hashed static repo fixtures (all test entries remain
+      // fail-closed on untracked repo I/O and whole-repo scans).
+      ignoreOpaqueFiles: [
+        "scripts/check-duplicates.mjs",
+        "scripts/chrome-store.mjs",
+        "scripts/ci-areas.mjs",
+        "scripts/ci-budget.mjs",
+        "scripts/ci-ledger.mjs",
+        "scripts/ci-port-lease.mjs",
+        "scripts/cloudflare-workers-api.mjs",
+        "scripts/deny-scan.mjs",
+        "scripts/deploy-config.mjs",
+        "scripts/desktop-updater-manifest.mjs",
+        "scripts/harness-matrix.mjs",
+        "scripts/host-task-slots.mjs",
+        "scripts/hub-canary-deploy.mjs",
+        "scripts/hub-release-handoff.mjs",
+        "scripts/kache-env.mjs",
+        "scripts/publish-github-release.mjs",
+        "scripts/r2-release-store.mjs",
+        "scripts/release-asset-handoff.mjs",
+        "scripts/release-notes.mjs",
+        "scripts/release-train.mjs",
+        "scripts/server-beta-deploy.mjs",
+        "scripts/turbo-cache.mjs",
+        "scripts/verify-production-deployment-receipt.mjs",
+        "scripts/version.mjs",
+        "scripts/web-build-cache.mjs",
+        "scripts/web-release-handoff.mjs",
+        "scripts/wrangler-secret-policy.mjs",
+      ],
     })
   : null;
 if (scriptCachePlan?.enabled) {
