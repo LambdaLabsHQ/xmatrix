@@ -1,6 +1,5 @@
-import { defaultMessagePosition } from "@xmatrix/protocol";
+import { resolveMessageRowScalars } from "#mbt/db_core";
 import type { QueryResultRow } from "pg";
-import { compact, optStr } from "./row-codec.js";
 
 /** Canonical column list for `data.messages` history/catch-up reads aliased as `m`. */
 export const MESSAGE_ROW_SELECT_COLUMNS_ALIASED = `m.message_id, m.channel_id, m.timeline_sequence, m.position, m.parent_message_id,
@@ -53,16 +52,21 @@ export interface MessageRow extends QueryResultRow {
  */
 export function serializeMessageRow(row: MessageRow,
   iso: (value: Date | string | null) => string | null): Record<string, unknown> {
-  const sequence = Number(row.timeline_sequence);
-  const position = optStr(row.position)
-    ?? (Number.isSafeInteger(sequence) && sequence >= 1 ? defaultMessagePosition(sequence) : undefined);
-  return compact({
+  const scalars = resolveMessageRowScalars(
+    Number(row.timeline_sequence),
+    typeof row.position === "string" ? row.position : undefined,
+    typeof row.parent_message_id === "string" ? row.parent_message_id : undefined,
+    Number(row.entity_version),
+    row.record_encoded_bytes !== null,
+    row.record_encoded_bytes === null ? 0 : Number(row.record_encoded_bytes),
+  );
+  return {
     messageId: row.message_id,
     channelId: row.channel_id,
-    sequence,
-    position,
-    parentMessageId: optStr(row.parent_message_id),
-    entityVersion: Number(row.entity_version),
+    sequence: scalars.sequence,
+    ...(scalars.position ? { position: scalars.position } : {}),
+    ...(scalars.parent_message_id ? { parentMessageId: scalars.parent_message_id } : {}),
+    entityVersion: scalars.entity_version,
     senderKind: row.author_kind,
     senderId: row.author_id,
     messageKind: row.message_kind,
@@ -74,7 +78,7 @@ export function serializeMessageRow(row: MessageRow,
     attachments: row.attachments_json,
     sentAt: iso(row.sent_at),
     editedAt: iso(row.edited_at),
-    movedAt: row.moved_at ? iso(row.moved_at) : undefined,
+    ...(row.moved_at ? { movedAt: iso(row.moved_at) } : {}),
     recalledAt: iso(row.recalled_at),
     deletedAt: iso(row.deleted_at),
     updatedAt: iso(row.updated_at),
@@ -86,6 +90,6 @@ export function serializeMessageRow(row: MessageRow,
     bodyHash: row.body_hash,
     senderSnapshotDigest: row.sender_snapshot_digest,
     recordDigest: row.record_digest,
-    recordEncodedBytes: row.record_encoded_bytes === null ? null : Number(row.record_encoded_bytes),
-  });
+    recordEncodedBytes: scalars.has_record_encoded_bytes ? scalars.record_encoded_bytes : null,
+  };
 }
