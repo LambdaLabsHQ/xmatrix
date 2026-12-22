@@ -1,8 +1,8 @@
 import { issueAgentInstruction } from "../agent-inbox";
 import { ControlError } from "@xmatrix/db";
-import { appResultRetentionNotice, CONNECTOR_RECEIPT_FIXES_KEY, connectorReceiptBody, connectorReceiptMessageId, plainRecord, utf8ByteLength } from "@xmatrix/protocol";
+import { appResultRetentionNotice, CONNECTOR_RECEIPT_FIXES_KEY, connectorReceiptBody, connectorReceiptMessageId, plainRecord, PRIVATE_CONNECTOR_RESULT, utf8ByteLength } from "@xmatrix/protocol";
 import { recordCommandResult } from "../command-result";
-import type { AppConnectorProviderManifest, AppConnectorRemedy, ConnectorResultVisibility } from "@xmatrix/protocol";
+import type { AppConnectorProviderManifest, AppConnectorRemedy, ConnectorReceiptEntry, ConnectorResultVisibility } from "@xmatrix/protocol";
 import { dispatchProductMessageAppend } from "../product-message-append";
 import { appCommand, appRepository, CONNECTED_APPS_NEED_MEMBER, usableAppConnections } from "../apps";
 import { getChannel } from "../space-reads";
@@ -103,15 +103,22 @@ export function commandResult(name: string, actionId: string, outcome: CommandOu
   return `${name} ${actionId}: ${outcome.status}; ${outcome.summary}${/[.!?。`]$/u.test(outcome.summary.trimEnd()) ? "" : "."}`;
 }
 
-/** Records one execution, runs it, and finalizes it with its receipt. A read
- * keeps its command and result visibility so the person can run it again. */
-export async function withExecution(
+/** Structured execution result so callers never reverse-parse Markdown receipts. */
+export interface ExecutionOutcome {
+  status: CommandOutcome["status"];
+  summary: string;
+  receipt: string;
+  entry: ConnectorReceiptEntry;
+}
+
+/** Records one execution, runs it, and finalizes it with its structured outcome + receipt. */
+export async function withExecutionOutcome(
   manifest: AppConnectorProviderManifest,
   input: ConnectorCommandInput,
   scope: CommandScope,
   action: { id: string; label: string; key: string; retry?: ConnectorResultVisibility },
   run: () => Promise<CommandOutcome>,
-): Promise<string> {
+): Promise<ExecutionOutcome> {
   const retryCommand = action.retry && input.body.trim() && utf8ByteLength(input.body.trim()) <= 4_000 ? input.body.trim() : undefined;
   const executionId = `app-execution:${input.messageId}${action.key}:${manifest.id}:${action.id}`.slice(0, 240);
   const agent = input.senderKind === "agent" && input.senderId
@@ -136,7 +143,25 @@ export async function withExecution(
   if (outcome.status !== "completed" && outcome.remedy) {
     input.fixes?.push({ providerId: manifest.id, actionId: action.id, executionId, remedy: outcome.remedy });
   }
-  return commandResult(manifest.name, action.id, outcome);
+  const receipt = commandResult(manifest.name, action.id, outcome);
+  const isPrivate = outcome.summary === PRIVATE_CONNECTOR_RESULT;
+  return {
+    status: outcome.status,
+    summary: outcome.summary,
+    receipt,
+    entry: {
+      subject: action.label || `${manifest.name} ${action.id}`,
+      status: outcome.status,
+      detail: isPrivate ? "" : outcome.summary,
+      private: isPrivate,
+    },
+  };
+}
+
+/** Records one execution, runs it, and finalizes it with its receipt. A read
+ * keeps its command and result visibility so the person can run it again. */
+export async function withExecution(...args: Parameters<typeof withExecutionOutcome>): Promise<string> {
+  return (await withExecutionOutcome(...args)).receipt;
 }
 
 /* Connector receipts belong to the invocation message that asked for them
@@ -147,7 +172,7 @@ export async function withExecution(
    at the calling Instance. Standalone receipts without a source command message
    (`commandMessageId === null`) keep their fallback row. */
 export async function publishCommandStatus(manifest: AppConnectorProviderManifest, input: ConnectorCommandInput,
-  lines: readonly string[], options: { resumeRequester?: boolean; privateResultOwnerUserId?: string } = {}): Promise<void> {
+  lines: readonly string[], options: { resumeRequester?: boolean; privateResultOwnerUserId?: string; entries?: readonly ConnectorReceiptEntry[] } = {}): Promise<void> {
   if (lines.length === 0) return;
   const retention = appResultRetentionNotice(manifest.id);
   const receiptId = connectorReceiptMessageId(input.messageId, manifest.id);
@@ -166,6 +191,7 @@ export async function publishCommandStatus(manifest: AppConnectorProviderManifes
           appId: manifest.id,
           appName: manifest.name,
           body,
+          ...(options.entries?.length ? { entries: [...options.entries] } : {}),
           ...(options.privateResultOwnerUserId ? { privateOwnerUserId: options.privateResultOwnerUserId } : {}),
           ...(input.fixes?.length ? { fixes: input.fixes } : {}),
         },

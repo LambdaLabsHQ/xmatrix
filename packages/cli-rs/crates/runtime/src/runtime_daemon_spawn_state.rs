@@ -289,21 +289,9 @@ fn append_daemon_registry_audit(event: &str) {
         let _ = std::fs::remove_file(&rotated);
         let _ = std::fs::rename(&path, rotated);
     }
-    let mut options = OpenOptions::new();
-    options.create(true).append(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
-    }
-    let Ok(mut file) = options.open(&path) else {
+    let Ok(mut file) = xmatrix_cli_core::config::open_private_append_file(&path) else {
         return;
     };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
-    }
     let _ = writeln!(file, "{} {event}", unix_millis_now());
 }
 

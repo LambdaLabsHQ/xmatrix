@@ -228,7 +228,7 @@ run(@codex, "Ask @grok launch:force \`\`\` to help", ~about="PR 12")->wait`);
   }
   assert.doesNotMatch(body.slice(answerFrom), /xmatrix (?:reply|refuse|broke|delegate|ask|choose|confirm)\b/u);
   // Agents working for one another keep the conversation to their answers; where a person takes part, the holder says what it does.
-  assert.match(body, /posts your answer in this conversation under your name[^\n]*\nSay nothing else in the conversation\./u);
+  assert.match(body, /records your answer on this request card[^\n]*\nSay nothing else in the conversation\./u);
   assert.match(body, /It ends your Run, so do it last:/u);
   const followed = nornDelivery(state.ledger.requests[request.requestId], request.requestRef, { kept: true, withPerson: true, handedOn: true }).body;
   assert.match(followed, /A person takes part in this program and reads this conversation/u);

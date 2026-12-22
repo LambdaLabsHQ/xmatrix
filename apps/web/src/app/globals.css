@@ -188,7 +188,7 @@
     opacity: 1;
   }
 
-  .xmatrix-app > :not(.app-ambient):not(.app-sidebar):not(.app-mobile-nav-backdrop) {
+  .xmatrix-app > :not(.app-ambient):not(.app-sidebar) {
     position: relative;
     z-index: 1;
   }
@@ -313,7 +313,7 @@
     margin-top: 0.375rem;
   }
 
-  .xmatrix-app :is(.app-search, .app-composer-box:not(.app-composer-box-paper), .bg-popover:not(.app-glass-select-list)) {
+  .xmatrix-app :is(.app-search, .app-composer-box, .bg-popover:not(.app-glass-select-list)) {
     position: relative;
     isolation: isolate;
     overflow: hidden;
@@ -384,7 +384,7 @@
      controls' 8px, never the islands' 24px (user 2026-10-09: 单边框 panel 圆角太大). */
   .xmatrix-app :is(.rounded-lg.border, .rounded-md.border, section.border):not(
     .message-image-attachment
-  ):not(.composer-image-attachment):not(.message-video-attachment):not(.app-segmented-track):not(.app-tool-surface):not(.app-details) {
+  ):not(.message-video-attachment):not(.app-segmented-track):not(.app-tool-surface):not(.app-details) {
     border-radius: 8px;
   }
 
@@ -615,7 +615,7 @@
     box-shadow: var(--app-light-glass-shadow);
   }
 
-  :root:not(.dark) .xmatrix-app :is(.rounded-lg.border, .rounded-md.border, section.border):not(.message-image-attachment):not(.composer-image-attachment) {
+  :root:not(.dark) .xmatrix-app :is(.rounded-lg.border, .rounded-md.border, section.border):not(.message-image-attachment) {
     overflow: hidden;
     border-color: var(--app-light-border);
     background: var(--app-light-glass);
@@ -688,8 +688,11 @@ html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar, .app-mobile-chat-pane
 
 .xmatrix-app::before,
 .xmatrix-app .app-ambient::before,
-.xmatrix-app .app-ambient::after {
+.xmatrix-app .app-ambient::after,
+.xmatrix-app :is(.app-rail, .app-topbar, .app-panel-header, .app-message-timeline, .app-details)::before,
+.xmatrix-app :is(.app-rail, .app-topbar, .app-panel-header, .app-message-timeline, .app-details)::after {
   content: none !important;
+  display: none !important;
 }
 
 /* The `:not()` list is the whitelist for "may carry a texture". Wood is a
@@ -858,12 +861,8 @@ html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar, .app-mobile-chat-pane
   .app-search,
   .app-composer-box,
   .bg-popover,
-  .app-member-row,
-  .app-agent-work-card,
   .app-agent-work-action-menu,
   .message-image-attachment,
-  .composer-image-attachment,
-  .app-mobile-members-sheet,
   .app-agent-instance-window
 ) {
   border-color: transparent !important;
@@ -892,7 +891,6 @@ html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar, .app-mobile-chat-pane
 }
 
 .xmatrix-app .app-message-timeline :is(.shadow-sm, .shadow-md, .shadow-lg, .shadow-xl, .shadow-2xl, .shadow-inner):not(
-  .app-agent-work-card,
   .bg-popover
 ) {
   box-shadow: none !important;
@@ -1028,16 +1026,16 @@ html[data-app-theme] .xmatrix-app .app-search-panel .app-search-panel-input.app-
   }
 }
 
-.xmatrix-app .app-composer-box:not(.app-agent-work-card),
-.xmatrix-app .app-composer-box:not(.app-agent-work-card).app-liquid-glass-surface,
-.xmatrix-app .app-composer-box:not(.app-agent-work-card).app-liquid-glass-fill {
+.xmatrix-app .app-composer-box,
+.xmatrix-app .app-composer-box.app-liquid-glass-surface,
+.xmatrix-app .app-composer-box.app-liquid-glass-fill {
   border-radius: var(--app-composer-radius) !important;
   overflow: hidden;
 }
 
-.xmatrix-app .app-composer-box-mentions-open:not(.app-agent-work-card),
-.xmatrix-app .app-composer-box-mentions-open:not(.app-agent-work-card).app-liquid-glass-surface,
-.xmatrix-app .app-composer-box-mentions-open:not(.app-agent-work-card).app-liquid-glass-fill {
+.xmatrix-app .app-composer-box-mentions-open,
+.xmatrix-app .app-composer-box-mentions-open.app-liquid-glass-surface,
+.xmatrix-app .app-composer-box-mentions-open.app-liquid-glass-fill {
   /* Completion is part of this same surface, so the pill itself grows upward
      into the panel and clips every child to one shared outer radius. */
   overflow: hidden;
@@ -1057,14 +1055,14 @@ html[data-app-theme] .xmatrix-app .app-search-panel .app-search-panel-input.app-
   flex: none;
 }
 
-.xmatrix-app .app-composer-box:not(.app-agent-work-card)::before,
-.xmatrix-app .app-composer-box:not(.app-agent-work-card)::after {
+.xmatrix-app .app-composer-box::before,
+.xmatrix-app .app-composer-box::after {
   border-radius: inherit !important;
 }
 
-:root:not(.dark) .xmatrix-app .app-composer-box:not(.app-agent-work-card),
-:root:not(.dark) .xmatrix-app .app-composer-box:not(.app-agent-work-card).app-liquid-glass-surface,
-:root:not(.dark) .xmatrix-app .app-composer-box:not(.app-agent-work-card).app-liquid-glass-fill {
+:root:not(.dark) .xmatrix-app .app-composer-box,
+:root:not(.dark) .xmatrix-app .app-composer-box.app-liquid-glass-surface,
+:root:not(.dark) .xmatrix-app .app-composer-box.app-liquid-glass-fill {
   border-color: transparent !important;
   background: oklch(1 0 0 / 0.55) !important;
   background-color: oklch(1 0 0 / 0.55) !important;
@@ -1691,8 +1689,9 @@ html[data-app-theme="wood"] .xmatrix-app .app-rail button.bg-primary {
     -webkit-app-region: drag;
   }
 
+  .xmatrix-app:is(.xmatrix-desktop-macos, :where(html[data-desktop-platform="darwin"]) *) :is(.app-message-timeline, .app-details, .app-channel-bottom-dock),
   .xmatrix-app:is(.xmatrix-desktop-macos, :where(html[data-desktop-platform="darwin"]) *) .app-sidebar > :not(.app-sidebar-space-header),
-.xmatrix-app:is(.xmatrix-desktop-macos, :where(html[data-desktop-platform="darwin"]) *) :is(.app-topbar, .app-panel-header) > * {
+  .xmatrix-app:is(.xmatrix-desktop-macos, :where(html[data-desktop-platform="darwin"]) *) :is(.app-topbar, .app-panel-header) > * {
     -webkit-app-region: no-drag;
   }
 }
@@ -1784,7 +1783,13 @@ html[data-app-theme="wood"] .xmatrix-app .app-rail button.bg-primary {
     -webkit-app-region: drag;
   }
 
-  .xmatrix-app:is(.xmatrix-desktop-windows, :where(html[data-desktop-platform="win32"]) *) :is(
+  /* Both shells drag the rail. Electron consumes hover and clicks unless
+     each control is explicitly cut out of the window drag region. */
+  .xmatrix-app:is(
+    .xmatrix-desktop-macos,
+    .xmatrix-desktop-windows,
+    :where(html[data-desktop-platform="darwin"], html[data-desktop-platform="win32"]) *
+  ) :is(
     button,
     a,
     input,
@@ -1940,7 +1945,7 @@ html[data-app-theme="wood"] .xmatrix-app .app-rail button.bg-primary {
    opaque with the theme's popover tone, adds a hairline ring in the foreground
    ink, and casts a real drop shadow. The open space switcher is excluded: it
    merges into its shell on purpose (next rules). */
-html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app .bg-popover.bg-popover:not(.app-glass-select-list):not(.message-image-attachment):not(.composer-image-attachment):not(.app-agent-work-kill):not(.message-collapse-button):not(.app-member-row):not(.app-agent-work-card):not(.bg-primary):not(.inline-flex):not(:is(.app-tool-detail, .app-tool-list, .app-paper-card) .app-shared-chip:not(.app-material-wood-panel *)) {
+html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app .bg-popover.bg-popover:not(.app-glass-select-list):not(.message-image-attachment):not(.message-collapse-button):not(.bg-primary):not(.inline-flex):not(:is(.app-tool-detail, .app-tool-list, .app-paper-card) .app-shared-chip:not(.app-material-wood-panel *)) {
   --app-liquid-surface-bg: color-mix(in oklch, var(--popover) 94%, transparent);
   box-shadow:
     var(--app-glass-edge),
@@ -2883,7 +2888,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app .app-count
    Controls ride the bottom edge so a wrapped draft grows the capsule into a
    panel without moving them. */
 
-html[data-app-theme] .xmatrix-app.xmatrix-app .app-composer-box:not(.app-agent-work-card):not(.app-composer-box-paper) {
+html[data-app-theme] .xmatrix-app.xmatrix-app .app-composer-box {
   min-height: 3.25rem !important;
   /* The completion panel morphs out of this exact surface. Keep one fixed
      radius token for both its resting input and expanded panel geometry. */
@@ -2895,7 +2900,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app .app-composer-box:not(.app-agent-w
    take up the avatar column, and the textarea's inset makes up the rest. */
 
 @media (min-width: 768px) {
-  html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app .app-composer-box:not(.app-agent-work-card).app-material-liquid-pill {
+  html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app .app-composer-box.app-material-liquid-pill {
     background: var(--app-liquid-surface-bg) !important;
     background-color: var(--app-liquid-surface-bg) !important;
     box-shadow: var(--app-glass-edge) !important;
@@ -2904,7 +2909,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app .app-composer-box:not(.app-agent-w
 
 @media (max-width: 767px) {
 
-  html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app-shell .app-composer-box:not(.app-agent-work-card) {
+  html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app-shell .app-composer-box {
     --app-composer-pad: 0.25rem;
     --app-composer-icon-w: 2rem;
     --app-composer-row-r: 1.125rem;
@@ -2912,7 +2917,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app .app-composer-box:not(.app-agent-w
     border-radius: var(--app-composer-radius) !important;
   }
 
-  html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-composer-box:not(.app-agent-work-card).app-material-liquid-pill {
+  html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app.xmatrix-app-shell .app-composer-box.app-material-liquid-pill {
     background: var(--app-liquid-surface-bg) !important;
     background-color: var(--app-liquid-surface-bg) !important;
     contain: paint;
@@ -2930,7 +2935,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app .app-composer-box:not(.app-agent-w
      that does not report it yet; a home-button phone reports 0, so the floor
      applies. */
 
-  html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app-native-dock.xmatrix-app-shell .app-composer-box:not(.app-agent-work-card) {
+  html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app-native-dock.xmatrix-app-shell .app-composer-box {
     --app-composer-pad: 0.375rem;
     --app-composer-icon-w: 2.5rem;
     --app-composer-icon-glyph: 1.25rem;
@@ -3514,7 +3519,7 @@ html[data-app-theme="wood"] .xmatrix-app :is(.app-sidebar.app-sidebar, .app-mobi
    share the same paper ground so board glass never leaks onto paper. */
 html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app :is(.app-tool-detail, .app-tool-list, .app-paper-card, .app-message-timeline, .app-page-overview) :is(.app-action-secondary, .app-action-danger, [data-slot="button"]:not([data-variant="ghost"]):not([data-variant="default"]), button:is(.rounded, .rounded-md, .rounded-lg).border:not(.app-glass-select-trigger)):not(.app-material-wood-panel *, .app-admin-view *),
 html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app :is(.app-tool-detail, .app-tool-list, .app-paper-card, .app-message-timeline, .app-page-overview) label.border:has(> input:not([type="file"]):not([type="checkbox"]):not([type="radio"])):not(.app-material-wood-panel *, .app-admin-view *),
-html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app :is(.app-tool-detail, .app-tool-list, .app-paper-card, .app-message-timeline, .app-page-overview) :is(input:is([data-slot="input"], .border):not([type="file"]):not([type="checkbox"]):not([type="radio"]), textarea:is([data-slot="textarea"], .border), .app-glass-select-trigger, .app-glass-select-list):not(.border-0, .app-search-panel-input, .composer-textarea, .app-material-wood-panel *, .app-admin-view *) {
+html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app :is(.app-tool-detail, .app-tool-list, .app-paper-card, .app-message-timeline, .app-page-overview) :is(input:is([data-slot="input"], .border):not([type="file"]):not([type="checkbox"]):not([type="radio"]), textarea:is([data-slot="textarea"], .border), .app-glass-select-trigger, .app-glass-select-list):not(.border-0, .app-search-panel-input, .app-material-wood-panel *, .app-admin-view *) {
   background: transparent !important;
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
@@ -3524,7 +3529,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app :is(.app-tool-detail, 
 }
 
 html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app :is(.app-tool-detail, .app-tool-list, .app-paper-card, .app-message-timeline, .app-page-overview) label.border:has(> input:not([type="file"]):not([type="checkbox"]):not([type="radio"])):not(.app-material-wood-panel *, .app-admin-view *):focus-within,
-html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app :is(.app-tool-detail, .app-tool-list, .app-paper-card, .app-message-timeline, .app-page-overview) :is(input:is([data-slot="input"], .border):not([type="file"]):not([type="checkbox"]):not([type="radio"]), textarea:is([data-slot="textarea"], .border), .app-glass-select-trigger):not(.border-0, .app-search-panel-input, .composer-textarea, .app-material-wood-panel *, .app-admin-view *):focus {
+html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app :is(.app-tool-detail, .app-tool-list, .app-paper-card, .app-message-timeline, .app-page-overview) :is(input:is([data-slot="input"], .border):not([type="file"]):not([type="checkbox"]):not([type="radio"]), textarea:is([data-slot="textarea"], .border), .app-glass-select-trigger):not(.border-0, .app-search-panel-input, .app-material-wood-panel *, .app-admin-view *):focus {
   box-shadow: 0 0 0 1px oklch(0.35 0.07 60 / 0.45), 0 0 0 4px oklch(0.35 0.07 60 / 0.08) !important;
   outline: none !important;
 }
@@ -3600,7 +3605,7 @@ html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app :is(.app-tool-detail, 
 /* Paper all through (Daniel 2026-11-01: 纸面风格, no shadow): the card is a piece of the paper, so its
    controls take the paper's flat ink and hairline, and on it even the paper's faint lift is dropped. */
 html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app .app-settings-card:is(.app-tool-detail, .app-tool-list, .app-paper-card) :is(.app-action-secondary, .app-action-danger, [data-slot="button"]:not([data-variant="ghost"]):not([data-variant="default"]), button:is(.rounded, .rounded-md, .rounded-lg).border:not(.app-glass-select-trigger)):not(.app-material-wood-panel *, .app-admin-view *),
-html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app .app-settings-card:is(.app-tool-detail, .app-tool-list, .app-paper-card) :is(input:is([data-slot="input"], .border):not([type="file"]):not([type="checkbox"]):not([type="radio"]), textarea:is([data-slot="textarea"], .border), .app-glass-select-trigger, .app-glass-select-list):not(.border-0, .app-search-panel-input, .composer-textarea, .app-material-wood-panel *, .app-admin-view *) {
+html[data-app-theme] .xmatrix-app.xmatrix-app.xmatrix-app .app-settings-card:is(.app-tool-detail, .app-tool-list, .app-paper-card) :is(input:is([data-slot="input"], .border):not([type="file"]):not([type="checkbox"]):not([type="radio"]), textarea:is([data-slot="textarea"], .border), .app-glass-select-trigger, .app-glass-select-list):not(.border-0, .app-search-panel-input, .app-material-wood-panel *, .app-admin-view *) {
   box-shadow: 0 0 0 1px oklch(0.35 0.07 60 / 0.16) !important;
 }
 

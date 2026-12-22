@@ -31,6 +31,7 @@ import {
   type UnifiedDocumentRef,
 } from "@xmatrix/protocol";
 import { publishDocumentCommentsChanged } from "./channel-live-judgment";
+import { captureServerErrorDiagnostic } from "./server-error-diagnostic";
 import type { AuthUser } from "./auth";
 import type { messageMutationActor } from "./agent-run-channel-delegation";
 import {
@@ -56,7 +57,7 @@ import {
 import { documentEnds, MAX_DOCUMENT_WINDOW_CHUNKS, projectHistoryPayloadWindow, readLegacySelectionHistory, readSelectionHistory } from "./channel-document-window";
 import { sessionCall, sessionPrincipal } from "./page-session-client";
 import { guardRunningNornBlocks, nornBlocks } from "./norn-host";
-import { runningPageNornPrograms } from "./norn-page-programs";
+import { loadSpaceLibraryCatalog, runningPageNornPrograms } from "./norn-page-programs";
 import { pageRepositoryOptions } from "./page-blocks-flag";
 import {
   postgresCachedMessageRoute,
@@ -400,6 +401,7 @@ async function runUnifiedTransactionCore(
       // Pre-load Flow snapshot if a Flow source participates, plus any running Norn sets for Page sources.
       let loadedFlow: LoadedFlowSnapshot | undefined;
       const nornRunningByPage = new Map<string, readonly { readonly name: string }[]>();
+      const nornSpaceLibrariesByPage = new Map<string, Readonly<Record<string, string>>>();
       for (const key of orderedSourceKeys) {
         const group = groupsByKey.get(key)!;
         if (group.source.kind === "flow") {
@@ -412,6 +414,13 @@ async function runUnifiedTransactionCore(
             pageId: group.source.pageId,
           });
           nornRunningByPage.set(group.source.pageId, running);
+          if (running.length > 0) {
+            const catalog = await loadSpaceLibraryCatalog(env, {
+              spaceId,
+              principal: pagePrincipal,
+            }).catch(() => undefined);
+            if (catalog) nornSpaceLibrariesByPage.set(group.source.pageId, catalog.libraries);
+          }
         }
       }
 
@@ -902,7 +911,9 @@ async function runUnifiedTransactionCore(
 
               const runningPrograms = nornRunningByPage.get(pageSource.pageId);
               if (runningPrograms && runningPrograms.length > 0 && nornBlocks(head.body).length > 0) {
-                const violations = guardRunningNornBlocks(head.body, nextPageBody, runningPrograms);
+                const violations = guardRunningNornBlocks(head.body, nextPageBody, runningPrograms, {
+                  extraLibraries: nornSpaceLibrariesByPage.get(pageSource.pageId),
+                });
                 if (violations.length > 0) {
                   throw new DocumentTransactionHttpError(
                     "document_readonly",
@@ -1058,11 +1069,23 @@ async function runUnifiedTransactionCore(
 
       for (const committedPage of effects.committedPages) {
         if (env.RELAY_PAGE_SESSION) {
-          sideEffects.push(
-            sessionCall(env, committedPage.spaceId, committedPage.pageId, "/internal/reload", {
-              principal: sessionPrincipal(authUser, hostChannelId),
-            }).catch(() => undefined),
-          );
+          sideEffects.push((async () => {
+            const payload = { principal: sessionPrincipal(authUser, hostChannelId) };
+            let lastError: unknown;
+            for (let attempt = 0; attempt < 2; attempt += 1) {
+              try {
+                const res = await sessionCall(env, committedPage.spaceId, committedPage.pageId, "/internal/reload", payload);
+                if (res.ok) return;
+                lastError = new Error(`page session reload returned ${res.status}`);
+              } catch (error) {
+                lastError = error;
+              }
+            }
+            captureServerErrorDiagnostic("document.transaction.page_reload", lastError, {
+              spaceId: committedPage.spaceId,
+              pageId: committedPage.pageId,
+            });
+          })());
         }
       }
 

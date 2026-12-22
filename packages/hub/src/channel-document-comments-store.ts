@@ -1,5 +1,6 @@
 import { flowDocumentInTx, saveFlowDocumentInTx } from "@xmatrix/db";
 import {
+  canReadAllPagesInTx,
   listChannelDocumentCommentsInTx, readSpaceCommandReplay, storeSpaceCommandReplay,
   requireDocumentMutationInTx,
   deleteSourceCommentInTx,
@@ -581,6 +582,17 @@ export async function updateCrossSourceDocumentComment(
       const publish = await db.transaction(
         { requestId, operation: "document.comment.delete", placement },
         async tx => {
+          const locked = await readChannelDocumentCommentInTx(tx, {
+            spaceId, channelId, commentId, forUpdate: true,
+          });
+          if (!locked?.native) {
+            throw new DocumentTransactionHttpError("comment_not_found", 404, "Document comment not found");
+          }
+          if (locked.restrictedPageIds.length > 0 && !await canReadAllPagesInTx(
+            tx, spaceId, runPrincipalOf(authUser), locked.restrictedPageIds,
+          )) {
+            throw new DocumentTransactionHttpError("comment_not_found", 404, "Document comment not found");
+          }
           const removed = await deleteSourceCommentInTx(tx, {
             spaceId, channelId, principal: actor.principal, commentId, version: update.version,
           });
@@ -612,7 +624,21 @@ export async function updateCrossSourceDocumentComment(
         await requireDocumentMutationInTx(tx, spaceId, channelId, actor.principal);
         const command = await commentCommand(tx, spaceId, channelId, actor, input.command);
         if (command?.stored) return { updated: command.stored, reused: true as const, replyId: command.replyId, publish: undefined };
-        if (update.action === "crystallize" && existing.status !== "open") {
+        const locked = await readChannelDocumentCommentInTx(tx, {
+          spaceId, channelId, commentId: existing.commentId, forUpdate: true,
+        });
+        if (!locked?.native) {
+          throw new DocumentTransactionHttpError("comment_not_found", 404, "Document comment not found");
+        }
+        if (locked.restrictedPageIds.length > 0 && !await canReadAllPagesInTx(
+          tx, spaceId, runPrincipalOf(authUser), locked.restrictedPageIds,
+        )) {
+          throw new DocumentTransactionHttpError("comment_not_found", 404, "Document comment not found");
+        }
+        if (locked.version !== existing.version) {
+          throw new DocumentTransactionHttpError("annotation_version_conflict", 409, "Discussion changed");
+        }
+        if (update.action === "crystallize" && locked.status !== "open") {
           throw new DocumentTransactionHttpError("annotation_version_conflict", 409, "Discussion is no longer open");
         }
         const publish = await files.bind(tx, nextPayload);
@@ -620,16 +646,16 @@ export async function updateCrossSourceDocumentComment(
           native: true,
           spaceId,
           channelId,
-          commentId: existing.commentId,
-          anchorBlockId: existing.anchorBlockId,
-          endBlockId: existing.endBlockId,
-          crossSource: existing.crossSource,
-          sourceSpans: existing.sourceSpans,
-          restrictedPageIds: existing.restrictedPageIds,
+          commentId: locked.commentId,
+          anchorBlockId: locked.anchorBlockId,
+          endBlockId: locked.endBlockId,
+          crossSource: locked.crossSource,
+          sourceSpans: locked.sourceSpans,
+          restrictedPageIds: locked.restrictedPageIds,
           payload: nextPayload,
-          authorUserId: existing.authorUserId,
-          authorLabel: existing.authorLabel,
-          expectedVersion: existing.version,
+          authorUserId: locked.authorUserId,
+          authorLabel: locked.authorLabel,
+          expectedVersion: locked.version,
           now,
         });
         const replyId = input.note || update.action === "reply" ? nextPayload.replies.at(-1)?.id : undefined;

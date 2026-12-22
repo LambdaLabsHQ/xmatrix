@@ -144,6 +144,8 @@ public final class AppConfigurationTest {
   public void aConnectReturnsToThePageThatFinishesItWithOnlyWhatTheHubSends() {
     assertEquals("https://xmatrix.sh/connect/oauth?state=s%2Bt&code=a+b&teamId=T1",
       AppConfiguration.entryLink("xmatrix.sh", "xmatrix", "connect", "/oauth", "code=a+b&other=x&teamId=T1&state=s%2Bt"));
+    assertEquals("https://xmatrix.sh/connect/oauth?state=s&flow=notion-import&error=access_denied",
+      AppConfiguration.entryLink("xmatrix.sh", "xmatrix", "connect", "/oauth", "state=s&flow=notion-import&error=access_denied"));
     assertEquals("https://beta.xmatrix.sh/connect/oauth?state=s",
       AppConfiguration.entryLink("beta.xmatrix.sh", "xmatrix", "connect", "/oauth", "state=s"));
   }

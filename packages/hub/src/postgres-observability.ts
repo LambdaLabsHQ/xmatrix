@@ -1,9 +1,10 @@
 import { analyticsPointDuration as safeDuration, sampledAnalyticsPoint } from "./analytics-sampling";
-import type {
-  DatabaseObservation,
-  DatabaseObserver,
-  DatabaseSessionObservation,
-  DatabaseSessionObserver,
+import {
+  DATABASE_EVIDENCE_CODES,
+  type DatabaseObservation,
+  type DatabaseObserver,
+  type DatabaseSessionObservation,
+  type DatabaseSessionObserver,
 } from "@xmatrix/db";
 
 import type { Env } from "./types";
@@ -31,7 +32,7 @@ const QUERY_NAME = /^[a-z][a-z0-9_]{0,95}$/u;
 const OPERATION_NAME = /^[a-z][a-z0-9_.:-]{0,119}$/u;
 /** Leading segments of code-defined operation names; anything else is "other". */
 const OPERATION_FAMILIES = new Set([
-  "account-deletion", "admin", "agent", "agent-profile", "app", "assistant-memory", "auth", "automation", "billing",
+  "account-deletion", "admin", "agent", "agent_inbox", "agent-profile", "app", "assistant-memory", "auth", "automation", "billing",
   "billing-checkout", "block_evaluation_trace", "channel", "channel-catalog", "channel-purge", "content", "cross-space-read", "decision", "document",
   "governance", "human-profile", "launch", "machine",
   "machine-control", "machine-lifecycle", "machine-request",
@@ -45,22 +46,7 @@ const OPERATION_FAMILIES = new Set([
 const OUTCOMES = new Set(["ok", "error", "row_limit"]);
 const SHARD_ID = /^[a-z0-9][a-z0-9_.:-]{0,79}$/u;
 const POSTGRES_SQLSTATE = /^[0-9A-Z]{5}$/u;
-const TRANSIENT_ERROR_CODES = new Set([
-  "ECONNREFUSED",
-  "ECONNRESET",
-  "ENETUNREACH",
-  "ENOTFOUND",
-  "ETIMEDOUT",
-  "QUERY_READ_TIMEOUT",
-  "DATABASE_ERROR",
-  "DATABASE_ROW_LIMIT_EXCEEDED",
-  "BINDING_UNAVAILABLE",
-  "CONNECTION_TERMINATED",
-  "CONNECTION_UNUSABLE",
-  "CONNECT_TIMEOUT",
-  "DATABASE_CONTRACT_ERROR",
-  "DATABASE_CIRCUIT_OPEN",
-]);
+const TRANSIENT_ERROR_CODES = DATABASE_EVIDENCE_CODES;
 const AGENT_LAUNCH_STAGES = new Set([
   "message_commit_to_interpret", "launch_resolve", "launch_context", "launch_decision", "launch_prepare", "directory_publish",
   "command_issue", "reverse_wake", "daemon_claim", "daemon_admit", "daemon_spawn",

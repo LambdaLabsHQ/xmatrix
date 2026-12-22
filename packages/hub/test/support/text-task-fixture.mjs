@@ -45,6 +45,7 @@ export function textTaskImports(database, { targets, commands, issue = () => {},
     if (name === "./postgres-error-classification") return { retryablePostgresFailure };
     if (name === "./postgres-authority-http") return { POSTGRES_AUTHORITY_TIMEOUTS: {} };
     if (name === "./postgres-message-database-policy") return { POSTGRES_MESSAGE_CONNECT_TIMEOUT_MS: 1000 };
+    if (name === "./page-session-client") return { pageSessionStub: () => null };
     assert.fail(`unexpected import: ${name}`);
   };
 }

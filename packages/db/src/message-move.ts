@@ -168,41 +168,6 @@ export async function lockChannelMoves(transaction: DatabaseTransaction, spaceId
   });
 }
 
-/** Updates a message's position (and optionally parent) and mirrors it to `channel_document_blocks`. */
-export async function updateMovedMessageRow(
-  transaction: DatabaseTransaction, name: string,
-  input: {
-    spaceId: string; channelId: string; messageId: string; position: string | null;
-    parentMessageId?: string | null; includeParent?: boolean; now: string;
-  },
-): Promise<MessageRow> {
-  const withParent = input.includeParent === true;
-  const nowParam = withParent ? "$6" : "$5";
-  const [row] = await transaction.query<MessageRow>({
-    name,
-    text: `WITH updated AS (
-      UPDATE data.messages
-        SET position = $4,${withParent ? " parent_message_id = $5," : ""} moved_at = ${nowParam}, updated_at = ${nowParam},
-            invocation_input_version = COALESCE(invocation_input_version, entity_version), entity_version = entity_version + 1
-        WHERE space_id = $1 AND channel_id = $2 AND message_id = $3 RETURNING *
-    ), doc_block AS (
-      UPDATE data.channel_document_blocks
-        SET position = COALESCE(updated.position, lpad(updated.timeline_sequence::text, 19, '0')),
-            entity_version = updated.entity_version,
-            updated_at = GREATEST(data.channel_document_blocks.updated_at, updated.updated_at)
-        FROM updated
-        WHERE data.channel_document_blocks.space_id = updated.space_id
-          AND data.channel_document_blocks.channel_id = updated.channel_id
-          AND data.channel_document_blocks.block_id = updated.message_id
-    ) SELECT * FROM updated`,
-    values: withParent
-      ? [input.spaceId, input.channelId, input.messageId, input.position, input.parentMessageId ?? null, input.now]
-      : [input.spaceId, input.channelId, input.messageId, input.position, input.now],
-    maxRows: 1,
-  });
-  return row!;
-}
-
 export function parseContentRevision(rawRevision: string | number | null | undefined): number | undefined {
   const parsedRevision = rawRevision == null ? Number.NaN : Number(rawRevision);
   return Number.isSafeInteger(parsedRevision) && parsedRevision >= 0 ? parsedRevision : undefined;

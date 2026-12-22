@@ -271,7 +271,7 @@ test("DingTalk inbound candidate normalization and dormant drain enforce bounds,
   const r = mkDrain(); r.state.failAppend = true; await r.run();
   r.state.failAppend = false; await r.run();
   assert.deepEqual([r.states, r.stored.size, new Set(r.calls.filter((v) => typeof v === "object").map((v) => v.eventId)).size], [["retry", "done"], 1, 1]);
-  const rev = mkDrain(); rev.state.revokedAfterAppend = true; await rev.run(); assert.deepEqual([rev.states, rev.stored.size], [["obsolete"], 1]);
+  const rev = mkDrain(); rev.state.revokedAfterAppend = true; await rev.run(); assert.deepEqual([rev.states, rev.stored.size], [["done"], 1]);
 
   // Native verification timeout, abort, error handling, batch/deadline bounds, and late current/effect cancellation.
   const t1 = mkDrain(); let rel1, sig1;

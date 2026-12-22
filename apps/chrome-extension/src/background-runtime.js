@@ -68,7 +68,15 @@ export function initBackgroundRuntime({
   now = () => Date.now(),
 } = {}) {
   const manifest = chrome.runtime.getManifest();
-  const deps = { fetch: (...args) => fetchFn(...args), hubUrl: hubUrl(manifest), version: manifest.version };
+  const deps = {
+    fetch: (...args) => fetchFn(...args),
+    hubUrl: hubUrl(manifest),
+    version: manifest.version_name || manifest.version,
+  };
+
+  async function markUpgradeRequired() {
+    await chrome.storage.session.set({ upgradeRequired: true }).catch(() => undefined);
+  }
 
   let pendingWrite = Promise.resolve();
   const store = {
@@ -83,6 +91,17 @@ export function initBackgroundRuntime({
         if (expected && !sameSession(await store.get(), expected)) return false;
         if (session) await chrome.storage.local.set({ session });
         else await chrome.storage.local.remove("session");
+        return true;
+      });
+      pendingWrite = write.catch(() => undefined);
+      return write;
+    },
+    setIfEmptyAndNotSignedOut(session) {
+      const write = pendingWrite.then(async () => {
+        const { signedOutExplicitly = false, session: current } =
+          await chrome.storage.local.get(["signedOutExplicitly", "session"]);
+        if (signedOutExplicitly === true || current) return false;
+        await chrome.storage.local.set({ session });
         return true;
       });
       pendingWrite = write.catch(() => undefined);
@@ -128,27 +147,37 @@ export function initBackgroundRuntime({
       return { signedIn: true, session: existing };
     }
     if (await isExplicitlySignedOut()) return { signedIn: false, loginUrl: null };
-    if (silentSignInPromise) return silentSignInPromise;
-    silentSignInPromise = (async () => {
-      try {
-        const result = await tryExtensionCookieSignIn(deps, { silent: true });
-        if (result.signedIn && result.session) {
-          if (expectedUserId && result.session.user?.id !== expectedUserId) {
-            return { signedIn: false, loginUrl: null };
+    if (!silentSignInPromise) {
+      silentSignInPromise = (async () => {
+        try {
+          return await tryExtensionCookieSignIn(deps, { silent: true });
+        } catch (error) {
+          if (error instanceof HubError && error.status === 426) {
+            await markUpgradeRequired();
           }
-          if (await isExplicitlySignedOut() || await store.get()) return { signedIn: false, loginUrl: null };
-          await store.set(result.session);
-          await chrome.storage.session.remove("signIn").catch(() => undefined);
-          return { signedIn: true, session: result.session };
+          return { signedIn: false, loginUrl: null };
         }
-        return { signedIn: false, loginUrl: result.loginUrl ?? null };
-      } catch {
-        return { signedIn: false, loginUrl: null };
+      })().finally(() => {
+        silentSignInPromise = null;
+      });
+    }
+    const result = await silentSignInPromise;
+    if (!result?.signedIn || !result.session) {
+      return { signedIn: false, loginUrl: result?.loginUrl ?? null };
+    }
+    if (expectedUserId && result.session.user?.id !== expectedUserId) {
+      return { signedIn: false, loginUrl: null };
+    }
+    const persisted = await store.setIfEmptyAndNotSignedOut(result.session);
+    if (!persisted) {
+      const current = await store.get();
+      if (current && (!expectedUserId || current.user?.id === expectedUserId)) {
+        return { signedIn: true, session: current };
       }
-    })().finally(() => {
-      silentSignInPromise = null;
-    });
-    return silentSignInPromise;
+      return { signedIn: false, loginUrl: null };
+    }
+    await chrome.storage.session.remove("signIn").catch(() => undefined);
+    return { signedIn: true, session: result.session };
   }
 
   async function openSignInWindow(url) {
@@ -266,20 +295,42 @@ export function initBackgroundRuntime({
     return serializeKey(key, () => chrome.storage.session.remove(key).catch(() => undefined));
   }
 
-  async function queuePassage(passage) {
+  const PASSAGE_TTL_MS = 60_000;
+
+  function passagesKey(tabId) {
+    return Number.isInteger(tabId) ? `passages:${tabId}` : "passages";
+  }
+
+  async function queuePassage(passage, tabId = null) {
     if (!passage) return;
-    return serializeKey("passages", async () => {
-      const { passages = [] } = await chrome.storage.session.get("passages");
-      await chrome.storage.session.set({ passages: [...passages.slice(-4), passage] });
+    const key = passagesKey(tabId);
+    return serializeKey(key, async () => {
+      const stored = await chrome.storage.session.get(key);
+      const existing = Array.isArray(stored?.[key]) ? stored[key] : [];
+      const current = now();
+      const fresh = existing.filter((item) => !item?._queuedAt || current - item._queuedAt < PASSAGE_TTL_MS);
+      await chrome.storage.session.set({ [key]: [...fresh.slice(-4), { ...passage, _queuedAt: current }] });
     });
   }
 
-  async function takePassages() {
-    return serializeKey("passages", async () => {
-      const { passages = [] } = await chrome.storage.session.get("passages");
-      if (passages.length > 0) await chrome.storage.session.remove("passages");
-      return passages;
-    });
+  async function takePassages(tabId = null) {
+    const keys = Number.isInteger(tabId) ? [passagesKey(tabId), "passages"] : ["passages"];
+    const collected = [];
+    const current = now();
+    for (const key of keys) {
+      const items = await serializeKey(key, async () => {
+        const stored = await chrome.storage.session.get(key);
+        const list = Array.isArray(stored?.[key]) ? stored[key] : [];
+        if (list.length > 0) await chrome.storage.session.remove(key).catch(() => undefined);
+        return list;
+      });
+      for (const item of items) {
+        if (item?._queuedAt && current - item._queuedAt >= PASSAGE_TTL_MS) continue;
+        const { _queuedAt: _dropped, ...clean } = item;
+        collected.push(clean);
+      }
+    }
+    return collected;
   }
 
   function enablePanel(tabId) {
@@ -384,6 +435,8 @@ export function initBackgroundRuntime({
       if (openPanels.get(binding.tabId) === binding) {
         openPanels.delete(binding.tabId);
         clearPanelReleaseTimer(binding);
+        void clearOpenPath(binding.tabId);
+        void chrome.storage.session.remove(passagesKey(binding.tabId)).catch(() => undefined);
         notifyTabPanelState(binding.tabId, false).catch(() => undefined);
       }
     });
@@ -584,8 +637,10 @@ export function initBackgroundRuntime({
 
   const outbox = createOutbox({
     storage: chrome.storage.local,
+    sessionStorage: chrome.storage.session,
     alarms: chrome.alarms,
     deliver: deliverOutboxEntry,
+    onUpgradeRequired: () => { void markUpgradeRequired(); },
     now,
     setTimer: setTimeoutFn,
     clearTimer: clearTimeoutFn,
@@ -594,9 +649,30 @@ export function initBackgroundRuntime({
   async function endSession() {
     const session = await store.get();
     await chrome.storage.local.set({ signedOutExplicitly: true }).catch(() => undefined);
-    await chrome.storage.session.remove("signIn").catch(() => undefined);
+    await chrome.storage.local.remove(["lastSpace", "recentThreads"]).catch(() => undefined);
+    await clearAllTabThreads(chrome).catch(() => undefined);
+    boundThreadTabs?.clear();
+    pendingAskHtmlByTab.clear();
     await outbox.clearAll().catch(() => undefined);
+    const allSession = await chrome.storage.session.get(null).catch(() => ({}));
+    const sessionKeysToDrop = Object.keys(allSession ?? {}).filter((key) => (
+      key === "signIn"
+      || key === "passages"
+      || key.startsWith("passages:")
+      || key.startsWith("openPath:")
+      || key.startsWith("ask:")
+      || key.startsWith("playBucketHint:")
+    ));
+    if (sessionKeysToDrop.length > 0) {
+      await chrome.storage.session.remove(sessionKeysToDrop).catch(() => undefined);
+    }
     await store.set(null);
+    const openTabs = await chrome.tabs.query({}).catch(() => []);
+    await Promise.allSettled(openTabs.map((tab) => (
+      Number.isInteger(tab?.id)
+        ? notifyTabPanelState(tab.id, openPanels.has(tab.id))
+        : Promise.resolve()
+    )));
     if (session) await signOut(deps, session).catch(() => undefined);
   }
 
@@ -614,7 +690,10 @@ export function initBackgroundRuntime({
     }
     const session = stored ? { token: stored.token, user: stored.user ?? null } : null;
     if (!session?.user) throw Object.assign(new Error("Sign in to xMatrix in the side panel first."), { code: "signed_out" });
-    const { lastSpace } = await chrome.storage.local.get("lastSpace");
+    const [{ lastSpace }, { upgradeRequired = false }] = await Promise.all([
+      chrome.storage.local.get("lastSpace"),
+      chrome.storage.session.get("upgradeRequired").catch(() => ({})),
+    ]);
     const [thread, outboxFailures] = await Promise.all([
       tabPageThread(chrome, tab.id),
       outbox.listFailures().catch(() => []),
@@ -643,6 +722,7 @@ export function initBackgroundRuntime({
       outboxFailures,
       panelOpen: openPanels.has(tab.id),
       tabId: tab.id,
+      ...(upgradeRequired === true ? { upgradeRequired: true } : {}),
     };
   }
 
@@ -704,8 +784,8 @@ export function initBackgroundRuntime({
         at: now(),
         pending: { clientMessageId, body: text, metadata },
       };
-      await setOpenPath(tab.id, openPathPayload);
       const panelBinding = openPanels.get(tab.id);
+      let deliveredOverPort = false;
       if (panelBinding?.port) {
         try {
           panelBinding.port.postMessage({
@@ -714,9 +794,15 @@ export function initBackgroundRuntime({
             channel: openPathPayload.channel,
             pending: openPathPayload.pending,
           });
+          deliveredOverPort = true;
         } catch {
-          // Port disconnected mid-send; openPath in storage.session remains the fallback.
+          // Port disconnected mid-send; fall back to storage.session openPath.
         }
+      }
+      if (deliveredOverPort) {
+        await clearOpenPath(tab.id);
+      } else {
+        await setOpenPath(tab.id, openPathPayload);
       }
       void rememberRecent({ spaceId: space.id, channelId: channel.id, title: passage.label, href: passage.href });
     };
@@ -904,12 +990,16 @@ export function initBackgroundRuntime({
   const panelHandlers = {
     async state() {
       const session = await store.get();
-      const { signIn } = await chrome.storage.session.get("signIn");
+      const { signIn, upgradeRequired = false } = await chrome.storage.session.get(["signIn", "upgradeRequired"]);
       const activeSignIn = signIn && now() <= signIn.expiresAt
         ? (signIn.error ? { error: signIn.error } : {})
         : null;
       if (signIn && !activeSignIn) await chrome.storage.session.remove("signIn").catch(() => undefined);
-      return { signedIn: Boolean(session), signIn: activeSignIn };
+      return { signedIn: Boolean(session), signIn: activeSignIn, upgradeRequired: upgradeRequired === true };
+    },
+    async reportUpgradeRequired() {
+      await markUpgradeRequired();
+      return { ok: true };
     },
     async trySilentSignIn() {
       const result = await trySilentSignIn();
@@ -952,7 +1042,7 @@ export function initBackgroundRuntime({
       if (!session || !account || (session.user?.id && session.user.id !== account.id)) return;
       await store.set({ ...session, user: account }, session);
     },
-    takePassages,
+    takePassages: ({ tabId = null } = {}) => takePassages(tabId),
     async rememberPageThread({ tabId, path, title, href, recordRecent = true }) {
       const match = typeof path === "string" && path.match(/^\/app\/([A-Za-z0-9_-]{1,128})\/channels\/([A-Za-z0-9_-]{1,128})$/u);
       if (!match || !Number.isInteger(tabId)) return;
@@ -1083,7 +1173,7 @@ export function initBackgroundRuntime({
         return { path: openPath.path, channel: openPath.channel ?? null, pending: openPath.pending ?? null };
       });
     },
-    queuePassage: ({ passage }) => queuePassage(pagePassage(passage ?? {})),
+    queuePassage: ({ passage, tabId = null }) => queuePassage(pagePassage(passage ?? {}), tabId),
     quickSelect: () => chrome.permissions.contains({ origins: WEB_ORIGINS }),
     showPage: ({ href, preferredTabId }) => showWebPage(chrome, href, {
       preferredTabId: Number.isInteger(preferredTabId) ? preferredTabId : null,
@@ -1321,8 +1411,9 @@ export function initBackgroundRuntime({
         hasThread: Boolean(existingThread),
       });
     } catch {
+      void clearPendingAsk(tab.id);
       openPanel(tab);
-      void queuePassage(pagePassage({ text: info.selectionText ?? "", title: tab.title, url: info.pageUrl ?? tab.url, target: "new" }));
+      void queuePassage(pagePassage({ text: info.selectionText ?? "", title: tab.title, url: info.pageUrl ?? tab.url, target: "new" }), tab.id);
     }
   });
 
@@ -1344,7 +1435,7 @@ export function initBackgroundRuntime({
     chrome.storage.session.get("signIn").then(({ signIn }) => {
       if (signIn?.tabId === tabId) return chrome.storage.session.remove("signIn");
     }).catch(() => undefined);
-    chrome.storage.session.remove([`ask:${tabId}`, `playBucketHint:${tabId}`]).catch(() => undefined);
+    chrome.storage.session.remove([`ask:${tabId}`, `playBucketHint:${tabId}`, passagesKey(tabId)]).catch(() => undefined);
   });
 
   chrome.tabs.onReplaced.addListener((addedTabId, removedTabId) => {

@@ -1,5 +1,5 @@
 import { readBoundedStream, stripHtmlTags } from "@xmatrix/protocol";
-import { appStoreConnect, appleApp, BUNDLE_ID, paginateAppleCollection, type AppleCollection,
+import { appStoreConnect, appleApp, BUNDLE_ID, freezeAppleAppInput, paginateAppleCollection, type AppleCollection,
   type ApplePaginationOptions, type ApplePreviewCollection, type AppleResource, type AppStoreConnectApi } from "./app-store-connect-api";
 import { cell } from "./actions/google-report";
 import { record, text } from "./event-format";
@@ -151,11 +151,24 @@ export const appOnly = (statement: ConnectorActionStatement) => BUNDLE_ID.test(s
 
 /** An action about one app: the API key finds it, the web session does the rest, and rotated cookies are saved at the end. */
 export function appWebAction(effect: "read" | "write", parse: ConnectorAction["parse"],
-  run: (session: WebSession, app: AppleResource, input: Record<string, string>, api: AppStoreConnectApi) => Promise<ConnectorActionResult>): ConnectorAction {
+  run: (session: WebSession, app: AppleResource, input: Record<string, string>, api: AppStoreConnectApi) => Promise<ConnectorActionResult>,
+  prepare?: (app: AppleResource, input: Record<string, string>, api: AppStoreConnectApi) => Promise<Record<string, string>>): ConnectorAction {
+  const effectivePrepare = prepare ?? (effect === "write"
+    ? async (app: AppleResource, input: Record<string, string>): Promise<Record<string, string>> => freezeAppleAppInput(app, input)
+    : undefined);
   return {
     effect, requires: ["webSession", "keyId", "privateKey"], parse,
+    ...(effectivePrepare ? {
+      async prepare({ credentials }, input) {
+        const api = appStoreConnect(credentials), app = await appleApp(api, input.app!);
+        return effectivePrepare(app, input, api);
+      },
+    } : {}),
     async execute(context, input) {
       const api = appStoreConnect(context.credentials), app = await appleApp(api, input.app!);
+      if (input.frozenAppId && app.id !== input.frozenAppId) {
+        throw new ProviderRequestError(409, `Target app ${input.app} resolved to a different Apple ID (${app.id}) than approved (${input.frozenAppId}); submit a fresh approval request`);
+      }
       const session = webSession(context);
       try { return await run(session, app, input, api); } finally { await session.settle(); }
     },

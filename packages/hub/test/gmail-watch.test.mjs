@@ -91,3 +91,20 @@ test("notification authorization distinguishes revoked refresh grants from retry
   await fetched([{body:{emailAddress:"other@example.com"}}],()=>
     assert.rejects(verifyGmailWatchMailbox("fixture-access","me@example.com"),error=>error.status===401));
 });
+
+test("nativeGmailGet retries once on transient TimeoutError and propagates repeated timeouts (XMATRIX-HUB-DP)", async () => {
+  const { nativeGmailGet } = await import("../src/connectors/gmail-watch-client.ts");
+  const timeout = () => new DOMException("The operation was aborted due to timeout", "TimeoutError");
+  const recovered = await fetched([{ error: timeout() }, { body: { historyId: "200" } }], () =>
+    nativeGmailGet("fixture-access", "/history", { startHistoryId: "100" }));
+  assert.equal(recovered.calls.length, 2);
+  assert.deepEqual(recovered.result, { historyId: "200" });
+
+  const failedCalls = [];
+  await assert.rejects(
+    fetched([{ error: timeout() }, { error: timeout() }], () =>
+      nativeGmailGet("fixture-access", "/history", { startHistoryId: "100" }), { calls: failedCalls }),
+    (error) => error instanceof Error && error.name === "TimeoutError",
+  );
+  assert.equal(failedCalls.length, 2, "must stop after one bounded retry");
+});

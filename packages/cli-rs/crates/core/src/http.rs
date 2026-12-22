@@ -55,6 +55,14 @@ pub(crate) fn process_client_component() -> ClientComponent {
     }
 }
 
+pub(crate) fn client_platform_name(os: &str) -> &str {
+    match os {
+        "macos" => "darwin",
+        "windows" => "win32",
+        other => other,
+    }
+}
+
 pub(crate) fn client_identity_headers(component: ClientComponent) -> HeaderMap {
     let mut headers = HeaderMap::new();
     headers.insert(
@@ -72,7 +80,8 @@ pub(crate) fn client_identity_headers(component: ClientComponent) -> HeaderMap {
     );
     headers.insert(
         HeaderName::from_static(CLIENT_PLATFORM_HEADER),
-        HeaderValue::from_static(std::env::consts::OS),
+        HeaderValue::from_str(client_platform_name(std::env::consts::OS))
+            .expect("platform name is a valid header value"),
     );
     headers
 }
@@ -330,7 +339,7 @@ pub(crate) async fn websocket_request(
     );
     headers.insert(
         CLIENT_PLATFORM_HEADER,
-        std::env::consts::OS
+        client_platform_name(std::env::consts::OS)
             .parse()
             .map_err(|error| CliError::Relay(format!("Invalid client platform header: {error}")))?,
     );
@@ -1580,5 +1589,27 @@ mod capability_rediscovery_decision_tests {
             !refusal.should_rediscover_capability(),
             "a working registry key must not turn a malformed presentation into success"
         );
+    }
+
+    #[test]
+    fn client_compatibility_constants_match_protocol_policy_json() {
+        let policy: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../protocol/src/client-compatibility-policy.json"
+        ))
+        .expect("checked-in client-compatibility-policy.json");
+        assert_eq!(
+            policy["protocolVersion"].as_u64(),
+            Some(u64::from(CLIENT_COMPATIBILITY_PROTOCOL_VERSION)),
+            "Rust CLI protocolVersion must stay synced with client-compatibility-policy.json"
+        );
+        assert_eq!(CLIENT_UPGRADE_REQUIRED_CLOSE_CODE, 4003);
+        assert_eq!(client_platform_name("macos"), "darwin");
+        assert_eq!(client_platform_name("windows"), "win32");
+        assert_eq!(client_platform_name("linux"), "linux");
+        let platforms = policy["minimumPlatformVersions"]
+            .as_object()
+            .expect("minimumPlatformVersions object");
+        assert!(platforms.contains_key(client_platform_name("macos")));
+        assert!(platforms.contains_key(client_platform_name("windows")));
     }
 }

@@ -1,6 +1,7 @@
 import { anchorPosition, sharedPosition } from "../document/document-relative-passage";
 export { anchorPosition, sharedPosition };
-import { documentNativeKeyProps } from "../document/document-native-input";
+import { sealDocumentCommand } from "../document/document-transaction";
+import { createTcbInputGuardPlugin, createTcbTokenPinPlugin, sealKeymapCommands } from "../dashboard/tcb-editor-input-bridge";
 import type { PageLinkAnchor } from "@xmatrix/protocol";
 import {
   pageDocBlockAt, pageDocBlocks, pageSchema, markdownToPageDocSources, pageDocToMarkdown, sourceRangeOfPassage,
@@ -10,10 +11,8 @@ import type { Node as DocNode } from "prosemirror-model";
 import { splitListItem } from "prosemirror-schema-list";
 import { type EditorState, Plugin, PluginKey, TextSelection, type Transaction } from "prosemirror-state";
 import { Decoration, DecorationSet, type EditorView } from "prosemirror-view";
-import {
-  defaultDeleteFilter, defaultProtectedNodes, redo,
-  undo, ySyncPluginKey, yUndoPlugin,
-} from "y-prosemirror";
+import { createSharedYjsUndoManager } from "../document/yjs-undo-manager";
+import { redo, undo, ySyncPluginKey, yUndoPlugin } from "y-prosemirror";
 import type { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 import {
@@ -99,11 +98,7 @@ export interface PageWrites {
  */
 export function pageUndo(fragment: Y.XmlFragment, session: PageWrites, awareness: Awareness,
   onChanges?: (changes: PageSessionChanges | null) => void): Plugin[] {
-  const undoManager = new Y.UndoManager(fragment, {
-    trackedOrigins: new Set<unknown>([ySyncPluginKey]),
-    deleteFilter: (item) => defaultDeleteFilter(item, defaultProtectedNodes),
-    captureTransaction: (tr) => tr.meta.get("addToHistory") !== false,
-  });
+  const undoManager = createSharedYjsUndoManager(fragment);
   const opened = () => undoManager.addTrackedOrigin(session);
   // This person's write is theirs; another's is named by the presence of the client that wrote it.
   const writerOf = (origin: unknown, insertions: PageChangeItems): PageChangeWriter | null => {
@@ -151,13 +146,13 @@ export function pageUndo(fragment: Y.XmlFragment, session: PageWrites, awareness
 }
 
 function editorKeymap(): Plugin {
-  return keymap(buildSharedFormattingBindings({
+  return keymap(sealKeymapCommands(buildSharedFormattingBindings({
     "Mod-z": undo,
     "Shift-Mod-z": redo,
     "Mod-y": redo,
     "Mod-Enter": hardBreakCommand,
     Enter: splitListItem(nodes.list_item),
-  }));
+  })));
 }
 
 interface PlaceholderPluginState {
@@ -185,7 +180,7 @@ function nameFirstLine(state: EditorState): Transaction | null {
   ) {
     return null;
   }
-  return state.tr.setNodeMarkup(0, nodes.heading, { level: 1 });
+  return sealDocumentCommand(state.tr.setNodeMarkup(0, nodes.heading, { level: 1 }));
 }
 
 const PAGE_PLACEHOLDER = "Write the current state of this area…";
@@ -277,7 +272,7 @@ function untitled(view: EditorView): HTMLElement {
     if (!view.editable) return;
     event.preventDefault();
     const tr = view.state.tr.insert(0, nodes.heading.create({ level: 1 }));
-    view.dispatch(tr.setSelection(TextSelection.create(tr.doc, 1)).scrollIntoView());
+    view.dispatch(sealDocumentCommand(tr.setSelection(TextSelection.create(tr.doc, 1)).scrollIntoView()));
     view.focus();
   });
   return title;
@@ -583,7 +578,7 @@ export function editorPlugins(input: {
   onChanges?: (changes: PageSessionChanges | null) => void;
   placeholder: () => string | undefined;
   onBlockChange?: (blockId: string) => void;
-  isImeBusy?: (view: EditorView) => boolean;
+  isImeBusy?: (view?: EditorView | null) => boolean;
   handleKeyDown: (view: EditorView, event: KeyboardEvent) => boolean;
   openConversation: (conversationId: string) => void;
   /** Told whether the page holds a `norn run` block, and again when that changes. */
@@ -614,10 +609,11 @@ export function editorPlugins(input: {
       openCommentIds: input.openCommentIds,
     }),
     ...pageUndo(input.fragment, input.session, input.awareness, input.onChanges),
-    new Plugin({ props: documentNativeKeyProps({ onKeyDown: input.handleKeyDown, isBusy: input.isImeBusy }) }),
+    createTcbInputGuardPlugin({ onKeyDown: input.handleKeyDown, isBusy: input.isImeBusy }),
+    createTcbTokenPinPlugin(),
     ...buildSharedMarkdownPlugins({
       references: input.references,
-      preMarkdownPlugins: [pageTriggers()],
+      preMarkdownPlugins: [pageTriggers(input.isImeBusy ? () => Boolean(input.isImeBusy?.()) : undefined)],
       postMarkdownPlugins: [
         syntaxPlugin(),
         pageMediaPaste({ upload: input.uploadMedia, local: input.localMedia, onFailure: input.onMediaFailure }),

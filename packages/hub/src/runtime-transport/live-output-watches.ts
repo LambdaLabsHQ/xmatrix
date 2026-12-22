@@ -1,4 +1,9 @@
-import { attentionLiveFrameTargetMode, attentionResolvePhaseSince, blockStreamMergeAction } from "@xmatrix/core-mbt";
+import {
+  attentionLiveFrameTargetMode,
+  attentionResolvePhaseSince,
+  blockStreamMergeAction,
+  liveDraftIsExpired,
+} from "@xmatrix/core-mbt";
 import {
   createAgentAttentionStream,
   HUMAN_WORKING_PRESENCE_TTL_MS,
@@ -564,7 +569,7 @@ export class ChannelLiveOutput {
     if (!channelDrafts) return [];
     const active: LiveBlockDraftRecord[] = [];
     for (const [key, held] of channelDrafts) {
-      if (held.expiresAt <= now) {
+      if (liveDraftIsExpired(now, held.record.updatedAt, held.expiresAt, LIVE_BLOCK_DRAFT_TTL_MS)) {
         channelDrafts.delete(key);
         continue;
       }

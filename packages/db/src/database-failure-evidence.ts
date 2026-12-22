@@ -1,13 +1,11 @@
 import { CONNECTIVITY_MAX_COOLDOWN_MS, DatabaseCircuitOpenError } from "./connectivity-breaker.js";
+import {
+  DATABASE_DRIVER_TERMINATION_REASONS,
+  DATABASE_EVIDENCE_CODES,
+} from "./database-failure-classification.js";
 import { parsePostgresLockWait, type PostgresLockWait } from "./postgres-lock-wait.js";
 
-// These messages collapse to CONNECTION_TERMINATED in the client. Preserve
-// their distinction at capture time without retaining arbitrary driver text.
-const DRIVER_REASONS = {
-  pg_connection_terminated: "Connection terminated",
-  pg_connection_terminated_unexpectedly: "Connection terminated unexpectedly",
-  hyperdrive_egress_severed: "Egress connection severed outside of Hyperdrive",
-} as const;
+const DRIVER_REASONS = DATABASE_DRIVER_TERMINATION_REASONS;
 
 /** Metadata-only failures. Never retain SQL, parameters, caller IDs or driver messages. */
 export interface DatabaseFailureEvidence {
@@ -33,9 +31,7 @@ const FIELDS = ["operation", "shardId", "statement", "phase", "queryName", "code
 const OPTIONAL_FIELDS = new Set(["session", "lockWait", "queryWait", "driverReason", "retryAfterMs"]);
 const SESSION_FIELDS = ["wallMs", "queueMs", "checkoutMs", "beginMs", "sqlMs", "sqlMaxMs",
   "commitMs", "roundTrips", "queries"] as const;
-const CODES = new Set(["QUERY_READ_TIMEOUT", "CONNECTION_TERMINATED", "CONNECTION_UNUSABLE", "CONNECT_TIMEOUT",
-  "ECONNRESET", "EHOSTUNREACH", "ENETDOWN", "ENETUNREACH", "EPIPE", "ETIMEDOUT", "DATABASE_CIRCUIT_OPEN",
-  "DATABASE_CONTRACT_ERROR", "DATABASE_ERROR"]);
+const CODES = DATABASE_EVIDENCE_CODES;
 
 /** The connector reads this exact bounded projection, never arbitrary event extras. */
 export function parseDatabaseFailureEvidence(value: unknown): readonly DatabaseFailureEvidence[] {

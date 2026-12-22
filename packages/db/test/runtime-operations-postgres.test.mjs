@@ -18,8 +18,8 @@ import { PostgresRuntimeRepository, continuationInvocationsSelectSql } from "../
 import { commitRuntime } from "../dist/runtime-control-shared.js";
 import { acknowledgeMachineExecution, messageExecutionsSelectSql, serializeMessageExecutionRows } from "../dist/runtime-message-executions.js";
 import { seedSpaceGraph, withDropSchema, withIsolatedDb } from "./pg-seed.fixture.mjs";
+import { applyTestMigrations } from "./postgres-migration.fixture.mjs";
 import {
-  applyTestMigrations,
   connectionString as url,
   integration,
   isolatedPostgres,

@@ -20,6 +20,8 @@ import { CompletionOptionButton } from "@/components/dashboard/completion-option
 import { ErrorSlip } from "@/components/ui/error-notice";
 import { browserPageMetadata, discussionHead, type AuthUser, type SerializedChannel } from "@xmatrix/protocol";
 import type { EmbedPendingMessage, EmbedStagedQuote, EmbedStartConversation } from "@/lib/extension-embed";
+import { appUrl } from "@/lib/site-url";
+import { safeExtensionAppTabPath, safeExternalWebHref } from "./ask-message";
 
 const EMBED_PROTOCOL = "xmatrix-embed/1";
 const CHANNEL_PATH_RE = /^\/app\/([A-Za-z0-9_-]{1,128})\/channels\/([A-Za-z0-9_-]{1,128})$/u;
@@ -68,6 +70,7 @@ export function InlineThreadCard({
   onThreadBound,
   onThreadCleared,
   onPendingSendsChange,
+  onUpgradeRequired,
 }: {
   visible?: boolean;
   softHide?: boolean;
@@ -101,6 +104,7 @@ export function InlineThreadCard({
   onThreadBound?: (thread: InlineThreadTarget) => void;
   onThreadCleared?: (unsentDraft?: string, error?: string) => void;
   onPendingSendsChange?: (count: number) => void;
+  onUpgradeRequired?: () => void;
 }) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const composing = useCallback(() => earlyInput.dataset.composing === "true", [earlyInput]);
@@ -144,6 +148,7 @@ export function InlineThreadCard({
     onThreadBound,
     onThreadCleared,
     onPendingSendsChange,
+    onUpgradeRequired,
   });
   latestRef.current = {
     thread,
@@ -164,6 +169,7 @@ export function InlineThreadCard({
     onThreadBound,
     onThreadCleared,
     onPendingSendsChange,
+    onUpgradeRequired,
   };
 
   const channelPath = thread?.spaceId && thread?.channelId
@@ -291,6 +297,9 @@ export function InlineThreadCard({
           postToApp({ type: "host-tab", tabId: currentTabId });
         }
         pushInitialState();
+      } else if (data.type === "upgrade-required") {
+        void rpc("reportUpgradeRequired").catch(() => undefined);
+        latestRef.current.onUpgradeRequired?.();
       } else if (data.type === "minimize") {
         minimize();
       } else if (data.type === "engaged") {
@@ -382,9 +391,18 @@ export function InlineThreadCard({
           ...(typeof data.agentName === "string" && data.agentName ? { agentName: data.agentName } : {}),
         }).catch(() => undefined);
       } else if (data.type === "show-page" && typeof data.href === "string") {
-        void rpc("showPage", { href: data.href, preferredTabId: currentTabId }).catch(() => undefined);
+        const safeHref = safeExternalWebHref(data.href);
+        if (safeHref) {
+          void rpc("showPage", { href: safeHref, preferredTabId: currentTabId }).catch(() => undefined);
+        }
       } else if (data.type === "open-tab" && typeof data.href === "string") {
-        window.open(data.href, "_blank", "noopener,noreferrer");
+        const safePath = safeExtensionAppTabPath(data.href);
+        if (safePath) {
+          const target = new URL(safePath, appUrl);
+          if (target.origin === appUrl.origin) {
+            window.open(target.href, "_blank", "noopener,noreferrer");
+          }
+        }
       }
     };
 

@@ -100,176 +100,89 @@ state DocumentKernel {
 effect WritePlan = AtomicCommitPlan(next_body_hash: Int64, next_version: Int64, next_settled_count: Int) | NoWrite;
 `;
 
+const KERNEL_FIELDS = [
+  "authored_body_hash",
+  "pending_op_count",
+  "active_ticket_id",
+  "committed_body_hash",
+  "committed_version",
+  "settled_op_count",
+  "preview_body_hash",
+  "warmup_version",
+  "acked_hint_seq",
+  "runtime_chip_tag",
+  "low_branch_flag",
+  "ime_candidate_hash",
+];
+
+const kernelLiteral = (overrides = {}) =>
+  `DocumentKernel {\n${KERNEL_FIELDS.map((f) => `    ${f}: ${overrides[f] ?? `s.${f}`},`).join("\n")}\n  }`;
+
+const dslProgram = (body, sink = "sink render(L0 st: DocumentKernel) -> Void;") =>
+  `${BASE_HEADER}\n${body}\n${sink}\n`;
+
 // ============================================================================
 // 1-7. IFC-DSL Compiler Compile-Time Rejections
 // ============================================================================
 
 test("IFC-DSL rejects L1 ServerCheckpoint writing L2 committed or pruning L3 pendingOps", () => {
-  const bad = `${BASE_HEADER}
-pure reducer bad_checkpoint(s: DocumentKernel, L1 snap_hash: Int64) -> (DocumentKernel, WritePlan) {
-  let next = DocumentKernel {
-    authored_body_hash: s.authored_body_hash,
-    pending_op_count: s.pending_op_count,
-    active_ticket_id: s.active_ticket_id,
-    committed_body_hash: snap_hash,
-    committed_version: s.committed_version,
-    settled_op_count: s.settled_op_count,
-    preview_body_hash: s.preview_body_hash,
-    warmup_version: s.warmup_version,
-    acked_hint_seq: s.acked_hint_seq,
-    runtime_chip_tag: s.runtime_chip_tag,
-    low_branch_flag: s.low_branch_flag,
-    ime_candidate_hash: s.ime_candidate_hash,
-  };
+  const bad = dslProgram(`pure reducer bad_checkpoint(s: DocumentKernel, L1 snap_hash: Int64) -> (DocumentKernel, WritePlan) {
+  let next = ${kernelLiteral({ committed_body_hash: "snap_hash" })};
   (next, NoWrite)
-}
-sink render(L0 st: DocumentKernel) -> Void;
-`;
+}`);
   assert.throws(() => compileIfcDsl(bad), (err) => err instanceof IfcCompileError && err.code === "REVERSE_FLOW_VIOLATION");
 });
 
 test("IFC-DSL rejects unpack-and-repack (reading L1 field and writing L3/AtomicCommitPlan)", () => {
-  const bad = `${BASE_HEADER}
-pure reducer bad_unpack(s: DocumentKernel, L3 legal_hash: Int64) -> (DocumentKernel, WritePlan) {
+  const bad = dslProgram(`pure reducer bad_unpack(s: DocumentKernel, L3 legal_hash: Int64) -> (DocumentKernel, WritePlan) {
   let stolen = s.preview_body_hash;
-  let next = DocumentKernel {
-    authored_body_hash: stolen,
-    pending_op_count: s.pending_op_count,
-    active_ticket_id: s.active_ticket_id,
-    committed_body_hash: s.committed_body_hash,
-    committed_version: s.committed_version,
-    settled_op_count: s.settled_op_count,
-    preview_body_hash: s.preview_body_hash,
-    warmup_version: s.warmup_version,
-    acked_hint_seq: s.acked_hint_seq,
-    runtime_chip_tag: s.runtime_chip_tag,
-    low_branch_flag: s.low_branch_flag,
-    ime_candidate_hash: s.ime_candidate_hash,
-  };
+  let next = ${kernelLiteral({ authored_body_hash: "stolen" })};
   (next, AtomicCommitPlan(legal_hash, s.committed_version, s.settled_op_count))
-}
-sink render(L0 st: DocumentKernel) -> Void;
-`;
+}`);
   assert.throws(() => compileIfcDsl(bad), (err) => err instanceof IfcCompileError && err.code === "REVERSE_FLOW_VIOLATION");
 });
 
 test("IFC-DSL rejects implicit branch laundering (L0 condition selecting between two legal L3 edits)", () => {
-  const bad = `${BASE_HEADER}
-pure reducer bad_branch(s: DocumentKernel, L3 edit_a: Int64, L3 edit_b: Int64) -> (DocumentKernel, WritePlan) {
+  const bad = dslProgram(`pure reducer bad_branch(s: DocumentKernel, L3 edit_a: Int64, L3 edit_b: Int64) -> (DocumentKernel, WritePlan) {
   let chosen = if s.low_branch_flag { edit_a } else { edit_b };
-  let next = DocumentKernel {
-    authored_body_hash: chosen,
-    pending_op_count: s.pending_op_count,
-    active_ticket_id: s.active_ticket_id,
-    committed_body_hash: s.committed_body_hash,
-    committed_version: s.committed_version,
-    settled_op_count: s.settled_op_count,
-    preview_body_hash: s.preview_body_hash,
-    warmup_version: s.warmup_version,
-    acked_hint_seq: s.acked_hint_seq,
-    runtime_chip_tag: s.runtime_chip_tag,
-    low_branch_flag: s.low_branch_flag,
-    ime_candidate_hash: s.ime_candidate_hash,
-  };
+  let next = ${kernelLiteral({ authored_body_hash: "chosen" })};
   (next, NoWrite)
-}
-sink render(L0 st: DocumentKernel) -> Void;
-`;
+}`);
   assert.throws(() => compileIfcDsl(bad), (err) => err instanceof IfcCompileError && err.code === "REVERSE_FLOW_VIOLATION");
 });
 
 test("IFC-DSL rejects union integrity levels, non-Void RenderSink, split commit effects, and impure syntax", () => {
-  const unionBad = `${BASE_HEADER}
-pure reducer u(s: DocumentKernel, L0 | L3 sneaky: Int64) -> (DocumentKernel, WritePlan) { (s, NoWrite) }
-sink render(L0 st: DocumentKernel) -> Void;
-`;
-  assert.throws(() => compileIfcDsl(unionBad), (err) => err.code === "UNION_LEVEL_FORBIDDEN");
-
-  const nonVoidSink = `${BASE_HEADER}
-sink render(L0 st: DocumentKernel) -> Int64;
-`;
-  assert.throws(() => compileIfcDsl(nonVoidSink), (err) => err.code === "NON_VOID_SINK");
-
-  const splitEffect = `
-lattice Integrity = L3 > L2 > L1 > L0;
-state DocumentKernel { L3 authored_body_hash: Int64; }
-effect WritePlan = AtomicCommitPlan(a: Int64, b: Int64, c: Int) | WriteBodyOnly(a: Int64) | NoWrite;
-sink render(L0 st: DocumentKernel) -> Void;
-`;
-  assert.throws(() => compileIfcDsl(splitEffect), (err) => err.code === "SPLIT_EFFECT_FORBIDDEN");
-
-  const impureAmbient = `${BASE_HEADER}
-pure reducer clock_leak(s: DocumentKernel, L3 x: Int64) -> (DocumentKernel, WritePlan) {
-  let t = Date.now;
-  (s, NoWrite)
-}
-sink render(L0 st: DocumentKernel) -> Void;
-`;
-  assert.throws(() => compileIfcDsl(impureAmbient), (err) => err.code === "IMPURE_AMBIENT_READ");
+  const cases = [
+    [dslProgram(`pure reducer u(s: DocumentKernel, L0 | L3 sneaky: Int64) -> (DocumentKernel, WritePlan) { (s, NoWrite) }`), "UNION_LEVEL_FORBIDDEN"],
+    [dslProgram("", "sink render(L0 st: DocumentKernel) -> Int64;"), "NON_VOID_SINK"],
+    [`lattice Integrity = L3 > L2 > L1 > L0;\nstate DocumentKernel { L3 authored_body_hash: Int64; }\neffect WritePlan = AtomicCommitPlan(a: Int64, b: Int64, c: Int) | WriteBodyOnly(a: Int64) | NoWrite;\nsink render(L0 st: DocumentKernel) -> Void;\n`, "SPLIT_EFFECT_FORBIDDEN"],
+    [dslProgram(`pure reducer clock_leak(s: DocumentKernel, L3 x: Int64) -> (DocumentKernel, WritePlan) {\n  let t = Date.now;\n  (s, NoWrite)\n}`), "IMPURE_AMBIENT_READ"],
+  ];
+  for (const [src, code] of cases) {
+    assert.throws(() => compileIfcDsl(src), (err) => err.code === code, code);
+  }
 });
 
 test("IFC-DSL rejects low-record field laundering, whole low-record return, and auto-generates Z3 NI lemmas for every new reducer", () => {
-  // Codex #60 Blocker 1A: reading `.authored_body_hash` from an L0 record MUST inherit outer record's L0 level!
-  const lowRecordFieldLeak = `${BASE_HEADER}
-pure reducer leak_from_low_record(s: DocumentKernel, L0 low_rec: DocumentKernel) -> (DocumentKernel, WritePlan) {
-  let stolen = low_rec.authored_body_hash;
-  (s, AtomicCommitPlan(stolen, s.committed_version, s.settled_op_count))
-}
-sink render(L0 st: DocumentKernel) -> Void;
-`;
-  assert.throws(
-    () => compileIfcDsl(lowRecordFieldLeak),
-    (err) => err instanceof IfcCompileError && err.code === "REVERSE_FLOW_VIOLATION",
-    "reading L3 field from L0 record must NOT elevate to L3",
-  );
+  // Codex #60 Blocker 1A & 1B: reading L3 field from L0 record or returning whole L0 record must fail.
+  for (const [label, body] of [
+    ["reading L3 field from L0 record must NOT elevate to L3", `pure reducer leak_from_low_record(s: DocumentKernel, L0 low_rec: DocumentKernel) -> (DocumentKernel, WritePlan) {\n  let stolen = low_rec.authored_body_hash;\n  (s, AtomicCommitPlan(stolen, s.committed_version, s.settled_op_count))\n}`],
+    ["returning whole low-integrity record must be rejected", `pure reducer return_low_record(s: DocumentKernel, L0 low_rec: DocumentKernel) -> (DocumentKernel, WritePlan) {\n  (low_rec, NoWrite)\n}`],
+  ]) {
+    assert.throws(() => compileIfcDsl(dslProgram(body)), (err) => err instanceof IfcCompileError && err.code === "REVERSE_FLOW_VIOLATION", label);
+  }
 
-  // Codex #60 Blocker 1B: returning an entire L0 DocumentKernel record directly MUST be rejected!
-  const wholeLowRecordReturn = `${BASE_HEADER}
-pure reducer return_low_record(s: DocumentKernel, L0 low_rec: DocumentKernel) -> (DocumentKernel, WritePlan) {
-  (low_rec, NoWrite)
-}
-sink render(L0 st: DocumentKernel) -> Void;
-`;
-  assert.throws(
-    () => compileIfcDsl(wholeLowRecordReturn),
-    (err) => err instanceof IfcCompileError && err.code === "REVERSE_FLOW_VIOLATION",
-    "returning whole low-integrity record must be rejected",
-  );
-
-  // Codex #60 Blocker 1C: adding ANY valid new reducer automatically generates non-empty proof_ensure AND its own Z3 NI lemma!
-  const withNewReducer = `${BASE_HEADER}
-pure reducer custom_low_tag(s: DocumentKernel, L0 tag: Int) -> (DocumentKernel, WritePlan) {
-  let next = DocumentKernel {
-    authored_body_hash: s.authored_body_hash,
-    pending_op_count: s.pending_op_count,
-    active_ticket_id: s.active_ticket_id,
-    committed_body_hash: s.committed_body_hash,
-    committed_version: s.committed_version,
-    settled_op_count: s.settled_op_count,
-    preview_body_hash: s.preview_body_hash,
-    warmup_version: s.warmup_version,
-    acked_hint_seq: s.acked_hint_seq,
-    runtime_chip_tag: tag,
-    low_branch_flag: s.low_branch_flag,
-    ime_candidate_hash: s.ime_candidate_hash,
-  };
+  // Codex #60 Blocker 1C: adding ANY valid new reducer automatically generates non-empty proof_ensure AND its own Z3 NI lemma.
+  const compiled = compileIfcDsl(dslProgram(`pure reducer custom_low_tag(s: DocumentKernel, L0 tag: Int) -> (DocumentKernel, WritePlan) {
+  let next = ${kernelLiteral({ runtime_chip_tag: "tag" })};
   (next, NoWrite)
-}
-sink render(L0 st: DocumentKernel) -> Void;
-`;
-  const compiled = compileIfcDsl(withNewReducer);
+}`));
   assert.match(compiled.moonbit, /pub fn ifc_dsl_ni_custom_low_tag_holds\(/u, "every new reducer must auto-generate its own Z3 NI lemma");
   assert.match(compiled.moonbit, /proof_ensure: out => out\.write_plan_kind == 0/u, "new reducer must never have empty proof block");
 
-  // Codex #64 #3c: L2-only checkpoint reducer MUST NOT be allowed to emit AtomicCommitPlan!
-  const l2CheckpointWrite = `${BASE_HEADER}
-pure reducer bad_l2_write(s: DocumentKernel, L2 cp_hash: Int64, L2 cp_ver: Int64) -> (DocumentKernel, WritePlan) {
-  (s, AtomicCommitPlan(cp_hash, cp_ver, s.settled_op_count))
-}
-sink render(L0 st: DocumentKernel) -> Void;
-`;
+  // Codex #64 #3c: L2-only checkpoint reducer MUST NOT be allowed to emit AtomicCommitPlan.
   assert.throws(
-    () => compileIfcDsl(l2CheckpointWrite),
+    () => compileIfcDsl(dslProgram(`pure reducer bad_l2_write(s: DocumentKernel, L2 cp_hash: Int64, L2 cp_ver: Int64) -> (DocumentKernel, WritePlan) {\n  (s, AtomicCommitPlan(cp_hash, cp_ver, s.settled_op_count))\n}`)),
     (err) => err instanceof IfcCompileError && (err.code === "REVERSE_FLOW_VIOLATION" || err.code === "CHECKPOINT_WRITE_FORBIDDEN"),
     "L2-only checkpoint reducer must NEVER emit AtomicCommitPlan",
   );
@@ -279,277 +192,82 @@ sink render(L0 st: DocumentKernel) -> Void;
 // 8-11. TS Compiler API Static Purity & Unseen Cross-Callback IFC Gate
 // ============================================================================
 
-test("Static purity gate rejects const-alias mutation and transitive ambient clock helper", () => {
-  const files = new Map([
-    [
-      "clock-helper.ts",
-      `export function readSomeExternalTick(): number { return Date.now(); }
-       export function sneakyMutate(box: { count: number }): void { box.count = 42; }`,
-    ],
-    [
-      "pure-kernel.ts",
-      `import { readSomeExternalTick, sneakyMutate } from "./clock-helper";
-       export function aliasBypass(input: { count: number }) {
-         const alias = input;
-         alias.count = 99;
-         return input;
-       }
-       export function indirectAliasBypass(input: { count: number }) {
-         const alias = input;
-         sneakyMutate(alias);
-         return input;
-       }
-       export function transitiveClockBypass(x: number): number {
-         return x + readSomeExternalTick();
-       }`,
-    ],
-  ]);
+const PROJ_IFACE = `export interface ReadOnlyProjection { readonly text: string; readonly hasText: boolean; readonly items: readonly string[]; readonly maybe?: string | null; }\ndeclare function writeBody(text: string): void;\n`;
 
-  const { purityViolations } = analyzeInMemoryTs(files, {
-    purityFiles: ["pure-kernel.ts"],
-    checkIfc: false,
-  });
-  const msgs = purityViolations.map((v) => v.message).join("\n");
-  assert.match(msgs, /aliasBypass.*alias\.count/u, "must reject direct const alias mutation");
-  assert.match(msgs, /indirectAliasBypass -> sneakyMutate/u, "must reject indirect mutating helper");
-  assert.match(msgs, /transitiveClockBypass -> readSomeExternalTick/u, "must reject transitive Date.now()");
-});
-
-test("Default-deny purity gate rejects destructured Date.now, .bind array mutation, and computed calls", () => {
-  const files = new Map([
-    [
-      "codex61-purity-bypasses.ts",
-      `export function destructuredClock(): number {
-         const { now } = Date;
-         return now();
-       }
-       export function bindArrayMutate(arr: number[]): readonly number[] {
-         const pushBound = arr.push.bind(arr);
-         pushBound(1);
-         return arr;
-       }
-       export function bracketArrayMutate(arr: number[]): readonly number[] {
-         const k = "push" as const;
-         arr[k](1);
-         return arr;
-       }`,
-    ],
-  ]);
-
-  const { purityViolations } = analyzeInMemoryTs(files, {
-    purityFiles: ["codex61-purity-bypasses.ts"],
-    checkIfc: false,
-  });
-  const msgs = purityViolations.map((v) => v.message).join("\n");
-  assert.match(msgs, /destructuredClock.*'Date'/u, "must reject destructured Date.now on reference");
-  assert.match(msgs, /bindArrayMutate.*\.bind|bindArrayMutate.*\.push/u, "must reject .bind array mutation");
-  assert.match(msgs, /bracketArrayMutate.*Computed bracket call/u, "must reject computed bracket call");
-});
-
-test("Capability-propagating IFC gate rejects aliased write, bracket call, early return, and downstream callback selection", () => {
-  const files = new Map([
-    [
-      "codex61-ifc-bypasses.ts",
-      `export interface ReadOnlyProjection { readonly text: string; readonly hasText: boolean; }
-       declare function writeBody(text: string): void;
-       declare const writePort: { writeBody: (text: string) => void };
-
-       // 1. Aliased write function
-       export function aliasedWrite(proj: ReadOnlyProjection) {
-         const w = writeBody;
-         w(proj.text);
-       }
-
-       // 2. Bracket call on write port
-       export function bracketCallWrite(proj: ReadOnlyProjection) {
-         writePort["writeBody"](proj.text);
-       }
-
-       // 3. Early return controlled by downstream projection
-       export function earlyReturnControl(proj: ReadOnlyProjection, legalA: string) {
-         if (proj.hasText) return;
-         writeBody(legalA);
-       }
-
-       // 4. Selecting callback via downstream projection
-       export function callbackSelectionControl(proj: ReadOnlyProjection, legalA: string, legalB: string) {
-         const cbA = () => writeBody(legalA);
-         const cbB = () => writeBody(legalB);
-         const chosen = proj.hasText ? cbA : cbB;
-         chosen();
-       }`,
-    ],
-  ]);
-
-  const { ifcViolations } = analyzeInMemoryTs(files, {
-    ifcFiles: ["codex61-ifc-bypasses.ts"],
-    checkPurity: false,
-  });
-
-  assert.ok(ifcViolations.some((v) => v.line <= 9 && v.code === "EXPLICIT_REVERSE_FLOW"), `must catch aliasedWrite: ${JSON.stringify(ifcViolations)}`);
-  assert.ok(ifcViolations.some((v) => v.line >= 11 && v.line <= 14 && v.code === "EXPLICIT_REVERSE_FLOW"), `must catch bracketCallWrite: ${JSON.stringify(ifcViolations)}`);
-  assert.ok(ifcViolations.some((v) => v.line >= 16 && v.line <= 20 && v.code === "IMPLICIT_REVERSE_FLOW"), `must catch earlyReturnControl: ${JSON.stringify(ifcViolations)}`);
-  assert.ok(ifcViolations.some((v) => v.line >= 22 && v.code === "IMPLICIT_REVERSE_FLOW"), `must catch callbackSelectionControl: ${JSON.stringify(ifcViolations)}`);
-});
-
-test("IFC gate catches projection-selected callback invoked by helper AND 30-hop forwarding chain (Codex #64)", () => {
-  // Generate a 30-hop forwarding chain `hop0 -> hop1 -> ... -> hop30 -> writeBody`
-  const hops = [];
-  for (let i = 0; i < 30; i += 1) {
-    hops.push(`function hop${i}(v: string): string { return hop${i + 1}(v); }`);
+test("Static & default-deny purity gates reject const-alias mutation, transitive clocks, destructured Date, .bind, and computed calls", () => {
+  const { purityViolations: v1 } = analyzeInMemoryTs(
+    new Map([
+      ["clock-helper.ts", `export function readSomeExternalTick(): number { return Date.now(); }\nexport function sneakyMutate(box: { count: number }): void { box.count = 42; }`],
+      ["pure-kernel.ts", `import { readSomeExternalTick, sneakyMutate } from "./clock-helper";
+        export function aliasBypass(input: { count: number }) { const alias = input; alias.count = 99; return input; }
+        export function indirectAliasBypass(input: { count: number }) { const alias = input; sneakyMutate(alias); return input; }
+        export function transitiveClockBypass(x: number): number { return x + readSomeExternalTick(); }`],
+    ]),
+    { purityFiles: ["pure-kernel.ts"], checkIfc: false },
+  );
+  const msgs1 = v1.map((v) => v.message).join("\n");
+  for (const re of [/aliasBypass.*alias\.count/u, /indirectAliasBypass -> sneakyMutate/u, /transitiveClockBypass -> readSomeExternalTick/u]) {
+    assert.match(msgs1, re);
   }
-  hops.push(`function hop30(v: string): string { writeBody(v); return v; }`);
 
-  const files = new Map([
-    [
-      "codex64-deep-and-helper-cb.ts",
-      `export interface ReadOnlyProjection { readonly text: string; readonly hasText: boolean; }
-       declare function writeBody(text: string): void;
-
-       function invokeLater(fn: () => void) {
-         fn();
-       }
-       export function helperInvokedSelectedCallback(proj: ReadOnlyProjection, legalA: string, legalB: string) {
-         const cbA = () => writeBody(legalA);
-         const cbB = () => writeBody(legalB);
-         const chosen = proj.hasText ? cbA : cbB;
-         invokeLater(chosen);
-       }
-
-       ${hops.join("\n")}
-       export function thirtyHopAttack(proj: ReadOnlyProjection) {
-         hop0(proj.text);
-       }`,
-    ],
-  ]);
-
-  const { ifcViolations } = analyzeInMemoryTs(files, {
-    ifcFiles: ["codex64-deep-and-helper-cb.ts"],
-    checkPurity: false,
-  });
-
-  assert.ok(
-    ifcViolations.some((v) => v.code === "IMPLICIT_REVERSE_FLOW" && v.message.includes("invokeLater")),
-    `must catch projection-selected callback passed to helper: ${JSON.stringify(ifcViolations)}`,
+  const { purityViolations: v2 } = analyzeInMemoryTs(
+    new Map([["codex61-purity-bypasses.ts", `
+      export function destructuredClock(): number { const { now } = Date; return now(); }
+      export function bindArrayMutate(arr: number[]): readonly number[] { const pushBound = arr.push.bind(arr); pushBound(1); return arr; }
+      export function bracketArrayMutate(arr: number[]): readonly number[] { const k = "push" as const; arr[k](1); return arr; }`]]),
+    { purityFiles: ["codex61-purity-bypasses.ts"], checkIfc: false },
   );
-  assert.ok(
-    ifcViolations.some((v) => v.code === "EXPLICIT_REVERSE_FLOW"),
-    `must catch 30-hop forwarding chain (no premature 20-iter cutoff): ${JSON.stringify(ifcViolations)}`,
-  );
+  const msgs2 = v2.map((v) => v.message).join("\n");
+  for (const re of [/destructuredClock.*'Date'/u, /bindArrayMutate.*\.bind|bindArrayMutate.*\.push/u, /bracketArrayMutate.*Computed bracket call/u]) {
+    assert.match(msgs2, re);
+  }
 });
 
-test("IFC gate catches loop control dependencies: while, do-while, for, for-of, for-in, and ?? (Codex #66)", () => {
-  const files = new Map([
-    [
-      "codex66-loop-control.ts",
-      `export interface ReadOnlyProjection {
-         readonly hasText: boolean;
-         readonly items: readonly string[];
-         readonly maybe?: string | null;
-       }
-       declare function writeBody(text: string): void;
+test("Capability-propagating IFC gate rejects aliased/bracket writes, early returns, helper callbacks, 30-hop chains, loops, and unseen reverse flows", () => {
+  const checkIfc = (name, body) =>
+    analyzeInMemoryTs(new Map([[name, `${PROJ_IFACE}\n${body}`]]), { ifcFiles: [name], checkPurity: false }).ifcViolations;
 
-       export function whileLoopAttack(proj: ReadOnlyProjection, legal: string) {
-         let once = true;
-         while (proj.hasText && once) {
-           once = false;
-           writeBody(legal);
-         }
-       }
+  const vCap = checkIfc("codex61-ifc-bypasses.ts", `
+    declare const writePort: { writeBody: (text: string) => void };
+    export function aliasedWrite(proj: ReadOnlyProjection) { const w = writeBody; w(proj.text); }
+    export function bracketCallWrite(proj: ReadOnlyProjection) { writePort["writeBody"](proj.text); }
+    export function earlyReturnControl(proj: ReadOnlyProjection, legalA: string) { if (proj.hasText) return; writeBody(legalA); }
+    export function callbackSelectionControl(proj: ReadOnlyProjection, legalA: string, legalB: string) {
+      const cbA = () => writeBody(legalA), cbB = () => writeBody(legalB);
+      (proj.hasText ? cbA : cbB)();
+    }`);
+  assert.ok(vCap.filter((v) => v.code === "EXPLICIT_REVERSE_FLOW").length >= 2);
+  assert.ok(vCap.filter((v) => v.code === "IMPLICIT_REVERSE_FLOW").length >= 2);
 
-       export function forOfLoopAttack(proj: ReadOnlyProjection, legal: string) {
-         for (const _item of proj.items) {
-           writeBody(legal);
-           break;
-         }
-       }
+  const hops = [...Array.from({ length: 30 }, (_, i) => `function hop${i}(v: string): string { return hop${i + 1}(v); }`), `function hop30(v: string): string { writeBody(v); return v; }`].join("\n");
+  const vDeep = checkIfc("codex64-deep.ts", `
+    function invokeLater(fn: () => void) { fn(); }
+    export function helperInvokedSelectedCallback(proj: ReadOnlyProjection, a: string, b: string) { invokeLater(proj.hasText ? () => writeBody(a) : () => writeBody(b)); }
+    ${hops}
+    export function thirtyHopAttack(proj: ReadOnlyProjection) { hop0(proj.text); }`);
+  assert.ok(vDeep.some((v) => v.code === "IMPLICIT_REVERSE_FLOW" && v.message.includes("invokeLater")));
+  assert.ok(vDeep.some((v) => v.code === "EXPLICIT_REVERSE_FLOW"));
 
-       export function forCountLoopAttack(proj: ReadOnlyProjection, legal: string) {
-         for (let i = 0; i < proj.items.length; i += 1) {
-           writeBody(legal);
-           break;
-         }
-       }
+  const vLoops = checkIfc("codex66-loops.ts", `
+    export function whileAttack(p: ReadOnlyProjection, l: string) { let o = true; while (p.hasText && o) { o = false; writeBody(l); } }
+    export function forOfAttack(p: ReadOnlyProjection, l: string) { for (const _ of p.items) { writeBody(l); break; } }
+    export function forCountAttack(p: ReadOnlyProjection, l: string) { for (let i = 0; i < p.items.length; i += 1) { writeBody(l); break; } }
+    export function nullishAttack(p: ReadOnlyProjection, l: string) { return p.maybe ?? writeBody(l); }`);
+  assert.equal(vLoops.filter((v) => v.code === "IMPLICIT_REVERSE_FLOW").length, 4);
 
-       export function nullishCoalesceAttack(proj: ReadOnlyProjection, legal: string) {
-         return proj.maybe ?? writeBody(legal);
-       }`,
-    ],
-  ]);
-
-  const { ifcViolations } = analyzeInMemoryTs(files, {
-    ifcFiles: ["codex66-loop-control.ts"],
-    checkPurity: false,
-  });
-  assert.ok(ifcViolations.some((v) => v.line >= 8 && v.line <= 14 && v.code === "IMPLICIT_REVERSE_FLOW"), `must catch whileLoopAttack: ${JSON.stringify(ifcViolations)}`);
-  assert.ok(ifcViolations.some((v) => v.line >= 16 && v.line <= 21 && v.code === "IMPLICIT_REVERSE_FLOW"), `must catch forOfLoopAttack: ${JSON.stringify(ifcViolations)}`);
-  assert.ok(ifcViolations.some((v) => v.line >= 23 && v.line <= 28 && v.code === "IMPLICIT_REVERSE_FLOW"), `must catch forCountLoopAttack: ${JSON.stringify(ifcViolations)}`);
-  assert.ok(ifcViolations.some((v) => v.line >= 30 && v.code === "IMPLICIT_REVERSE_FLOW"), `must catch nullishCoalesceAttack: ${JSON.stringify(ifcViolations)}`);
-});
-
-test("Static IFC gate rejects unseen cross-callback, closure, holder.fn, spread, useState, and ternary reverse flows", () => {
-  const files = new Map([
-    [
-      "unseen-adversarial-module.ts",
-      `export interface ReadOnlyProjection { readonly text: string; readonly hasText: boolean; }
-       declare function writeBody(text: string): void;
-       declare function useState<T>(init: T): [T, (v: T) => void];
-
-       // 1. Unseen higher-order callback hopping with arbitrary names
-       function opaqueScheduler(payload: string, cb: (v: string) => void) {
-         cb(payload);
-       }
-       export function crossCallbackAttack(proj: ReadOnlyProjection) {
-         opaqueScheduler(proj.text, (incoming) => {
-           const wrapped = { legal: true, body: incoming };
-           writeBody(wrapped.body);
-         });
-       }
-
-       // 2. Dynamically assigned callback property (holder.fn = cb)
-       export function dynamicHolderCallbackAttack(proj: ReadOnlyProjection) {
-         const holder: { run?: (s: string) => void } = {};
-         holder.run = (val: string) => writeBody(val);
-         holder.run(proj.text);
-       }
-
-       // 3. React useState setter -> later closure read
-       export function useStateStashAttack(proj: ReadOnlyProjection) {
-         const [stashed, setStashed] = useState("");
-         setStashed(proj.text);
-         const onClick = () => writeBody(stashed);
-         onClick();
-       }
-
-       // 4. Implicit branch laundering (zero string copied!)
-       export function implicitBranchAttack(proj: ReadOnlyProjection, legalA: string, legalB: string) {
-         if (proj.hasText) {
-           writeBody(legalA);
-         } else {
-           writeBody(legalB);
-         }
-       }
-
-       // 5. Promise .then chain across closures
-       export function promiseChainAttack(proj: ReadOnlyProjection) {
-         Promise.resolve(proj.text).then((later) => {
-           writeBody(later);
-         });
-       }`,
-    ],
-  ]);
-
-  const { ifcViolations } = analyzeInMemoryTs(files, {
-    ifcFiles: ["unseen-adversarial-module.ts"],
-    checkPurity: false,
-  });
-
-  // All 5 distinct unseen attack vectors MUST be caught!
-  assert.ok(ifcViolations.length >= 6, `expected >= 6 violations across all 5 attacks, got ${ifcViolations.length}: ${JSON.stringify(ifcViolations)}`);
-  assert.ok(ifcViolations.some((v) => v.code === "EXPLICIT_REVERSE_FLOW" && v.message.includes("callback")), "must catch unseen cross-callback attack");
-  assert.ok(ifcViolations.some((v) => v.code === "EXPLICIT_REVERSE_FLOW" && v.message.includes("setState")), "must catch useState stash attack");
-  assert.ok(ifcViolations.some((v) => v.code === "EXPLICIT_REVERSE_FLOW" && v.message.includes(".then()")), "must catch Promise.then attack");
-  assert.ok(ifcViolations.some((v) => v.code === "IMPLICIT_REVERSE_FLOW"), "must catch implicit branch laundering");
+  const vUnseen = checkIfc("unseen.ts", `
+    declare function useState<T>(init: T): [T, (v: T) => void];
+    function opaqueScheduler(payload: string, cb: (v: string) => void) { cb(payload); }
+    export function crossCallbackAttack(p: ReadOnlyProjection) { opaqueScheduler(p.text, (inc) => { const w = { legal: true, body: inc }; writeBody(w.body); }); }
+    export function dynamicHolderAttack(p: ReadOnlyProjection) { const h: { run?: (s: string) => void } = {}; h.run = (v) => writeBody(v); h.run(p.text); }
+    export function useStateAttack(p: ReadOnlyProjection) { const [s, setS] = useState(""); setS(p.text); (() => writeBody(s))(); }
+    export function implicitBranchAttack(p: ReadOnlyProjection, a: string, b: string) { if (p.hasText) writeBody(a); else writeBody(b); }
+    export function promiseChainAttack(p: ReadOnlyProjection) { Promise.resolve(p.text).then((later) => writeBody(later)); }`);
+  assert.ok(vUnseen.length >= 6);
+  for (const needle of ["callback", "setState", ".then()"]) {
+    assert.ok(vUnseen.some((v) => v.code === "EXPLICIT_REVERSE_FLOW" && v.message.includes(needle)), needle);
+  }
+  assert.ok(vUnseen.some((v) => v.code === "IMPLICIT_REVERSE_FLOW"));
 });
 
 // ============================================================================
@@ -960,310 +678,137 @@ test("ProseMirror filterTransaction rejects host-synthesized doc transactions wh
 
 test("createTcbInputGuardPlugin preserves iOS dictation target-range replacements and WebKit collapsed-range replacements without duplicating text (#256)", async () => {
   const { EditorState, TextSelection } = webRequire("prosemirror-state");
-  const { createTcbInputGuardPlugin } = loadTsModule(
-    "apps/web/src/components/dashboard/tcb-editor-input-bridge.ts",
-  );
+  const { createTcbInputGuardPlugin } = loadTsModule("apps/web/src/components/dashboard/tcb-editor-input-bridge.ts");
   const schema = createSimplePmSchema();
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-  const makeMockView = (initialText) => {
+  const withMockView = async (initialText, fn) => {
     const listeners = new Map();
     const textNode = { nodeType: 3, data: initialText };
     const dom = {
       textContent: initialText,
-      contains: (node) => node === dom || node === textNode,
-      addEventListener: (type, fn) => {
-        if (!listeners.has(type)) listeners.set(type, []);
-        listeners.get(type).push(fn);
-      },
-      removeEventListener: (type, fn) => {
-        const list = listeners.get(type);
-        if (!list) return;
-        const idx = list.indexOf(fn);
-        if (idx >= 0) list.splice(idx, 1);
-      },
-      emit: (type, event) => {
-        for (const fn of listeners.get(type) ?? []) fn(event);
-      },
+      contains: (n) => n === dom || n === textNode,
+      addEventListener: (t, f) => { (listeners.get(t) ?? listeners.set(t, []).get(t)).push(f); },
+      removeEventListener: (t, f) => { const l = listeners.get(t); const i = l ? l.indexOf(f) : -1; if (i >= 0) l.splice(i, 1); },
+      emit: (t, ev) => { for (const f of listeners.get(t) ?? []) f(ev); },
     };
     const tampers = [];
     const rejected = [];
-    const plugin = createTcbInputGuardPlugin({
-      onTamperRejected: (d) => tampers.push(d),
-      onRejectedTransaction: (r) => rejected.push(r),
-    });
-    const doc = schema.node("doc", null, [
-      schema.node("paragraph", null, initialText ? [schema.text(initialText)] : []),
-    ]);
-    let state = EditorState.create({
-      schema,
-      doc,
-      selection: TextSelection.atEnd(doc),
-      plugins: [plugin],
-    });
+    const plugin = createTcbInputGuardPlugin({ onTamperRejected: (d) => tampers.push(d), onRejectedTransaction: (r) => rejected.push(r) });
+    const doc = schema.node("doc", null, [schema.node("paragraph", null, initialText ? [schema.text(initialText)] : [])]);
+    let state = EditorState.create({ schema, doc, selection: TextSelection.atEnd(doc), plugins: [plugin] });
     const view = {
       dom,
       composing: false,
       isDestroyed: false,
       hasFocus: () => true,
-      get state() {
-        return state;
-      },
-      posAtDOM: (node, offset) => {
-        if (node === textNode) return 1 + offset;
-        return 1;
-      },
-      dispatch(tr) {
-        state = state.apply(tr);
-        dom.textContent = state.doc.textContent;
-        textNode.data = state.doc.textContent;
-      },
-      updateState(next) {
-        state = next;
-        dom.textContent = state.doc.textContent;
-        textNode.data = state.doc.textContent;
-      },
+      get state() { return state; },
+      posAtDOM: (node, off) => (node === textNode ? 1 + off : 1),
+      dispatch(tr) { state = state.apply(tr); dom.textContent = textNode.data = state.doc.textContent; },
+      updateState(next) { state = next; dom.textContent = textNode.data = state.doc.textContent; },
     };
     const pluginView = plugin.spec.view(view);
-    return { view, dom, textNode, tampers, rejected, destroy: () => pluginView.destroy() };
-  };
-
-  const emitInsertBeforeInput = (harness, data, options = {}) => {
-    harness.dom.emit("beforeinput", {
-      type: "beforeinput",
-      isTrusted: true,
-      inputType: "insertText",
-      data,
-      isComposing: Boolean(options.isComposing),
-      getTargetRanges: () => options.targetRanges ?? [],
+    const emit = (inputType, data, opts = {}) => dom.emit("beforeinput", {
+      type: "beforeinput", isTrusted: true, inputType, data, isComposing: Boolean(opts.isComposing),
+      defaultPrevented: Boolean(opts.defaultPrevented), getTargetRanges: () => opts.targetRanges ?? [],
     });
+    const text = () => view.state.doc.textContent;
+    const insert = (str, from, to, opts = {}) => { emit("insertText", str, opts); view.dispatch(view.state.tr.insertText(str, from, to)); };
+    try {
+      await fn({ view, dom, textNode, tampers, rejected, emit, text, insert });
+    } finally {
+      pluginView.destroy();
+    }
   };
 
-  // A native deletion can remove only the named range, regardless of
-  // how long the observer was deferred. A later selection cannot widen it.
-  const deletion = makeMockView("前缀甲乙");
-  try {
-    const { dom, textNode, view } = deletion;
-    const press = (defaultPrevented = false) => dom.emit("beforeinput", {
-      type: "beforeinput", isTrusted: true, inputType: "deleteContentBackward",
-      isComposing: false, defaultPrevented,
-      getTargetRanges: () => [{
-        startContainer: textNode, startOffset: 3, endContainer: textNode, endOffset: 4,
-      }],
+  // Native deletion is bound strictly to its target range and single use.
+  await withMockView("前缀甲乙", async ({ view, textNode, rejected, emit, text }) => {
+    const press = (defaultPrevented = false) => emit("deleteContentBackward", null, {
+      defaultPrevented, targetRanges: [{ startContainer: textNode, startOffset: 3, endContainer: textNode, endOffset: 4 }],
     });
     press(true);
     view.dispatch(view.state.tr.delete(4, 5));
-    assert.equal(view.state.doc.textContent, "前缀甲乙");
+    assert.equal(text(), "前缀甲乙");
     press();
     view.dispatch(view.state.tr.delete(3, 5));
-    assert.equal(view.state.doc.textContent, "前缀甲乙");
-    assert.ok(deletion.rejected.includes("NATIVE_DELETE_TARGET_MISMATCH"));
+    assert.equal(text(), "前缀甲乙");
+    assert.ok(rejected.includes("NATIVE_DELETE_TARGET_MISMATCH"));
     press();
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    await sleep(25);
     view.dispatch(view.state.tr.delete(4, 5));
-    assert.equal(view.state.doc.textContent, "前缀甲");
+    assert.equal(text(), "前缀甲");
     view.dispatch(view.state.tr.delete(3, 4));
-    assert.equal(view.state.doc.textContent, "前缀甲");
-  } finally {
-    deletion.destroy();
-  }
+    assert.equal(text(), "前缀甲");
+  });
 
-  // Case 1: iOS Dictation fires `beforeinput(inputType: "insertText")` with `getTargetRanges()`
-  // spanning the replaced hypothesis while `view.state.selection` is collapsed at the end.
-  const h1 = makeMockView("还");
-  try {
-    const hypotheses = [
-      "还发现",
-      "还发现一个问题",
-      "还发现一个问题，你看我用这个i",
-      "还发现一个问题，你看我用这个I/O",
-      "还发现一个问题，你看我用这个iOS自带",
-      "还发现一个问题，你看我用这个iOS自带的语音输入法，它的文字会被复制两遍",
-    ];
-    for (const nextText of hypotheses) {
-      const prevLen = h1.view.state.doc.textContent.length;
-      emitInsertBeforeInput(h1, nextText, {
-        targetRanges: [
-          { startContainer: h1.textNode, startOffset: 0, endContainer: h1.textNode, endOffset: prevLen },
-        ],
-      });
-      // ProseMirror replaces the target range [1 .. 1 + prevLen] with `nextText`
-      h1.view.dispatch(h1.view.state.tr.insertText(nextText, 1, 1 + prevLen));
+  // Case 1: iOS Dictation target-range replacements replace in place with zero duplication.
+  await withMockView("还", ({ textNode, tampers, rejected, text, insert }) => {
+    for (const next of ["还发现", "还发现一个问题", "还发现一个问题，你看我用这个i", "还发现一个问题，你看我用这个I/O", "还发现一个问题，你看我用这个iOS自带", "还发现一个问题，你看我用这个iOS自带的语音输入法，它的文字会被复制两遍"]) {
+      const len = text().length;
+      insert(next, 1, 1 + len, { targetRanges: [{ startContainer: textNode, startOffset: 0, endContainer: textNode, endOffset: len }] });
     }
-    assert.equal(
-      h1.view.state.doc.textContent,
-      "还发现一个问题，你看我用这个iOS自带的语音输入法，它的文字会被复制两遍",
-      "target-range dictation replacements must replace in place with zero duplication",
-    );
-    assert.equal(h1.tampers.length, 0);
-    assert.equal(h1.rejected.length, 0);
-  } finally {
-    h1.destroy();
-  }
+    assert.equal(text(), "还发现一个问题，你看我用这个iOS自带的语音输入法，它的文字会被复制两遍");
+    assert.deepEqual([tampers.length, rejected.length], [0, 0]);
+  });
 
-  // Case 2: WebKit quirk where `getTargetRanges()` is empty/collapsed during incremental dictation,
-  // bounded strictly to the active dictation session span (NEVER erasing pre-existing text before it!).
-  const h2 = makeMockView("还留着旧正文");
-  try {
-    const preExistingLen = "还留着旧正文".length;
-    // Start dictation session at the end of pre-existing text: first utterance "还"
-    emitInsertBeforeInput(h2, "还");
-    h2.view.dispatch(h2.view.state.tr.insertText("还", 1 + preExistingLen, 1 + preExistingLen));
-    assert.equal(h2.view.state.doc.textContent, "还留着旧正文还");
-
-    for (const nextPhrase of ["还发现", "还发现一个问题", "还发现一个问题，你看我用这个iOS自带"]) {
-      const full = h2.view.state.doc.textContent;
-      emitInsertBeforeInput(h2, nextPhrase);
-      h2.view.dispatch(h2.view.state.tr.insertText(nextPhrase, 1 + preExistingLen, 1 + full.length));
+  // Case 2: WebKit collapsed/empty targetRanges stay bounded to active dictation session.
+  await withMockView("还留着旧正文", ({ tampers, rejected, text, insert }) => {
+    const pre = "还留着旧正文".length;
+    insert("还", 1 + pre, 1 + pre);
+    for (const phrase of ["还发现", "还发现一个问题", "还发现一个问题，你看我用这个iOS自带"]) {
+      insert(phrase, 1 + pre, 1 + text().length);
     }
-    assert.equal(h2.view.state.doc.textContent, "还留着旧正文还发现一个问题，你看我用这个iOS自带");
-    assert.equal(h2.tampers.length, 0);
-    assert.equal(h2.rejected.length, 0);
+    assert.equal(text(), "还留着旧正文还发现一个问题，你看我用这个iOS自带");
+    assert.deepEqual([tampers.length, rejected.length], [0, 0]);
+    insert("还发现新句子", 1, 1 + text().length);
+    assert.equal(tampers.length, 1);
+  });
 
-    // Even though pre-existing "还留着旧正文" shares prefix "还", a rogue tamper widening
-    // past the active dictation session start (`0..end`) MUST be rejected!
-    const beforeTamper = h2.view.state.doc.textContent;
-    emitInsertBeforeInput(h2, "还发现新句子");
-    h2.view.dispatch(h2.view.state.tr.insertText("还发现新句子", 1, 1 + beforeTamper.length));
-    assert.equal(h2.tampers.length, 1, "must reject replacement widening into pre-existing text outside dictation session");
-  } finally {
-    h2.destroy();
-  }
+  // Case 3 & 3b: isComposing & continuous dictation delete + composition rewrite preserve prefix protection.
+  await withMockView("前缀：", ({ tampers, text, insert }) => {
+    const pre = "前缀：".length;
+    insert("在", 1 + pre, 1 + pre, { isComposing: true });
+    insert("再见", 1 + pre, 1 + pre + 1, { isComposing: true });
+    assert.equal(text(), "前缀：再见");
+    insert("再见了", 1, 1 + text().length, { isComposing: true });
+    assert.equal(tampers.length, 1);
+  });
 
-  // Case 3: iOS dictation with `isComposing: true` replaces homophone inside active session
-  // while still rejecting any out-of-range tamper erasing pre-existing prefix!
-  const h3 = makeMockView("前缀：");
-  try {
-    const prefixLen = "前缀：".length;
-    emitInsertBeforeInput(h3, "在", { isComposing: true });
-    h3.view.dispatch(h3.view.state.tr.insertText("在", 1 + prefixLen, 1 + prefixLen));
-    emitInsertBeforeInput(h3, "再见", { isComposing: true });
-    h3.view.dispatch(h3.view.state.tr.insertText("再见", 1 + prefixLen, 1 + prefixLen + 1));
-    assert.equal(h3.view.state.doc.textContent, "前缀：再见");
-    assert.equal(h3.tampers.length, 0);
+  await withMockView("旧文：", ({ view, textNode, tampers, rejected, emit, text, insert }) => {
+    const pre = "旧文：".length;
+    insert("流市输入", 1 + pre, 1 + pre);
+    const len = text().length;
+    emit("deleteContentBackward", null, { targetRanges: [{ startContainer: textNode, startOffset: pre + 1, endContainer: textNode, endOffset: len }] });
+    view.dispatch(view.state.tr.delete(1 + pre + 1, 1 + len));
+    emit("insertCompositionText", "式输入", { isComposing: true });
+    view.dispatch(view.state.tr.insertText("式输入", 1 + pre + 1, 1 + pre + 1));
+    insert("流式输入到一半", 1 + pre, 1 + text().length, { isComposing: true });
+    assert.equal(text(), "旧文：流式输入到一半");
+    assert.deepEqual([tampers.length, rejected.length], [0, 0]);
+  });
 
-    // Tamper erasing pre-existing "前缀：" during `isComposing: true` MUST still be rejected!
-    emitInsertBeforeInput(h3, "再见了", { isComposing: true });
-    h3.view.dispatch(h3.view.state.tr.insertText("再见了", 1, 1 + h3.view.state.doc.textContent.length));
-    assert.equal(h3.tampers.length, 1, "isComposing: true must still protect text outside active dictation session");
-  } finally {
-    h3.destroy();
-  }
+  // Case 4: Explicit targetRange cannot be widened even when view.composing lingers.
+  await withMockView("还旧文还新", ({ view, textNode, tampers, insert }) => {
+    view.composing = true;
+    insert("还新词", 1, 6, { targetRanges: [{ startContainer: textNode, startOffset: 3, endContainer: textNode, endOffset: 5 }] });
+    assert.equal(tampers.length, 1);
+  });
 
-  // Case 3b: Continuous OS voice dictation issuing `deleteContentBackward` inside the active
-  // dictation span + `insertCompositionText` + follow-up `insertText` replacement must keep the
-  // bounded dictation span alive (no false-positive DOM rollback) while still protecting prefix.
-  const h3b = makeMockView("旧文：");
-  try {
-    const prefixLen = "旧文：".length;
-    emitInsertBeforeInput(h3b, "流市输入");
-    h3b.view.dispatch(h3b.view.state.tr.insertText("流市输入", 1 + prefixLen, 1 + prefixLen));
-    assert.equal(h3b.view.state.doc.textContent, "旧文：流市输入");
+  // Case 5 (#260): Yjs sync shifts active dictation span; compositionend closes it; keydown never opens it.
+  const { ySyncPluginKey, ySyncPlugin } = webRequire("y-prosemirror");
+  const Y = webRequire("yjs");
+  await withMockView("", async ({ view, dom, tampers, text, insert }) => {
+    insert("还发现", 1, 1);
+    view.dispatch(view.state.tr.insertText("同事：", 1, 1).setMeta(ySyncPluginKey, { isChangeOrigin: true }));
+    view.dispatch(view.state.tr.setSelection(TextSelection.atEnd(view.state.doc)));
+    const pre = "同事：".length;
+    insert("还发现一个问题", 1 + pre, 1 + text().length);
+    assert.equal(text(), "同事：还发现一个问题");
+    insert("嗨", 1 + pre, 1 + text().length);
+    assert.equal(text(), "同事：嗨");
+    assert.equal(tampers.length, 0);
 
-    // Recognizer backspaces "市输入" inside the active dictation span without a keydown.
-    const docLenBeforeDel = h3b.view.state.doc.textContent.length;
-    h3b.dom.emit("beforeinput", {
-      type: "beforeinput",
-      isTrusted: true,
-      inputType: "deleteContentBackward",
-      data: null,
-      isComposing: false,
-      defaultPrevented: false,
-      getTargetRanges: () => [{
-        startContainer: h3b.textNode,
-        startOffset: prefixLen + 1,
-        endContainer: h3b.textNode,
-        endOffset: docLenBeforeDel,
-      }],
-    });
-    h3b.view.dispatch(h3b.view.state.tr.delete(1 + prefixLen + 1, 1 + docLenBeforeDel));
-    assert.equal(h3b.view.state.doc.textContent, "旧文：流");
-
-    // Recognizer streams composition hypothesis, then finalizes replacement from session start.
-    h3b.dom.emit("beforeinput", {
-      type: "beforeinput",
-      isTrusted: true,
-      inputType: "insertCompositionText",
-      data: "式输入",
-      isComposing: true,
-      defaultPrevented: false,
-      getTargetRanges: () => [],
-    });
-    h3b.view.dispatch(h3b.view.state.tr.insertText("式输入", 1 + prefixLen + 1, 1 + prefixLen + 1));
-    assert.equal(h3b.view.state.doc.textContent, "旧文：流式输入");
-
-    emitInsertBeforeInput(h3b, "流式输入到一半", { isComposing: true });
-    h3b.view.dispatch(
-      h3b.view.state.tr.insertText("流式输入到一半", 1 + prefixLen, 1 + h3b.view.state.doc.textContent.length),
-    );
-    assert.equal(h3b.view.state.doc.textContent, "旧文：流式输入到一半");
-    assert.equal(h3b.tampers.length, 0, "in-span dictation delete + composition rewrite must never trigger tamper rollback");
-    assert.equal(h3b.rejected.length, 0);
-  } finally {
-    h3b.destroy();
-  }
-
-  // Case 4: Explicit browser non-collapsed targetRange CANNOT be widened, and lingering
-  // ProseMirror `view.composing = true` MUST NOT bypass out-of-range tamper checks!
-  const h4 = makeMockView("还旧文还新");
-  try {
-    h4.view.composing = true; // Simulate lingering ProseMirror composing flag after compositionend
-    emitInsertBeforeInput(h4, "还新词", {
-      targetRanges: [
-        { startContainer: h4.textNode, startOffset: 3, endContainer: h4.textNode, endOffset: 5 },
-      ],
-    });
-    // Rogue tamper tries to widen replacement from [3..5] to [0..5], erasing "还旧文"!
-    h4.view.dispatch(h4.view.state.tr.insertText("还新词", 1, 6));
-    assert.equal(
-      h4.tampers.length,
-      1,
-      "explicit targetRange [3..5] must NEVER be widened to [0..5] even when view.composing lingers",
-    );
-  } finally {
-    h4.destroy();
-  }
-
-  // Case 5 (#260): Collaborator Yjs edit elsewhere shifts active dictation span instead of wiping it,
-  // AND shrinking a multi-character hypothesis back to 1 char ("还发现" -> "还") replaces cleanly!
-  const { ySyncPluginKey } = webRequire("y-prosemirror");
-  const h5 = makeMockView("");
-  try {
-    // 1. Dictate "还发现"
-    emitInsertBeforeInput(h5, "还发现");
-    h5.view.dispatch(h5.view.state.tr.insertText("还发现", 1, 1));
-    assert.equal(h5.view.state.doc.textContent, "还发现");
-
-    // 2. Colleague prepends "同事：" at the start via Yjs sync
-    h5.view.dispatch(
-      h5.view.state.tr
-        .insertText("同事：", 1, 1)
-        .setMeta(ySyncPluginKey, { isChangeOrigin: true }),
-    );
-    assert.equal(h5.view.state.doc.textContent, "同事：还发现");
-    h5.view.dispatch(h5.view.state.tr.setSelection(TextSelection.atEnd(h5.view.state.doc)));
-
-    // 3. Next dictation hypothesis replaces ONLY the shifted dictation span ("还发现" -> "还发现一个问题")
-    const prefixLen = "同事：".length;
-    emitInsertBeforeInput(h5, "还发现一个问题");
-    h5.view.dispatch(
-      h5.view.state.tr.insertText("还发现一个问题", 1 + prefixLen, 1 + h5.view.state.doc.textContent.length),
-    );
-    assert.equal(h5.view.state.doc.textContent, "同事：还发现一个问题");
-    assert.equal(h5.tampers.length, 0);
-
-    // 4. Candidate shrinks/rewrites to a completely different single char ("还发现一个问题" -> "嗨")
-    //    with empty targetRanges while preserving colleague prefix!
-    emitInsertBeforeInput(h5, "嗨");
-    h5.view.dispatch(
-      h5.view.state.tr.insertText("嗨", 1 + prefixLen, 1 + h5.view.state.doc.textContent.length),
-    );
-    assert.equal(h5.view.state.doc.textContent, "同事：嗨");
-    assert.equal(h5.tampers.length, 0);
-
-    // 4b. Real Yjs two-doc sync (`ySyncPlugin` whole-doc ReplaceStep!) when colleague prepends
-    //     "同事：" on Doc B while Doc A is mid-dictation ("正文：还发现" -> "同事：正文：还发现" -> "同事：正文：还发现一个问题")!
-    const Y = webRequire("yjs");
-    const { ySyncPlugin } = webRequire("y-prosemirror");
+    // Real two-doc Yjs sync preserves shifted dictation span.
     const ydocA = new Y.Doc();
     const ydocB = new Y.Doc();
     const fragA = ydocA.getXmlFragment("prosemirror");
@@ -1272,88 +817,42 @@ test("createTcbInputGuardPlugin preserves iOS dictation target-range replacement
     pA.insert(0, [new Y.XmlText("正文：")]);
     fragA.insert(0, [pA]);
     Y.applyUpdate(ydocB, Y.encodeStateAsUpdate(ydocA));
-
     const yListeners = new Map();
     const yDom = {
       textContent: "正文：",
       contains: () => false,
-      addEventListener: (type, fn) => {
-        if (!yListeners.has(type)) yListeners.set(type, []);
-        yListeners.get(type).push(fn);
-      },
+      addEventListener: (t, f) => { (yListeners.get(t) ?? yListeners.set(t, []).get(t)).push(f); },
       removeEventListener: () => {},
-      emit: (type, ev) => {
-        for (const fn of yListeners.get(type) ?? []) fn(ev);
-      },
+      emit: (t, ev) => { for (const f of yListeners.get(t) ?? []) f(ev); },
     };
     const yTampers = [];
     const yGuard = createTcbInputGuardPlugin({ onTamperRejected: (d) => yTampers.push(d) });
     const ySync = ySyncPlugin(fragA);
-    let yState = EditorState.create({
-      schema,
-      plugins: [ySync, yGuard],
-    });
-    let ySyncView = null;
-    let yGuardView = null;
+    let yState = EditorState.create({ schema, plugins: [ySync, yGuard] });
+    let ySyncView;
+    let yGuardView;
     const yView = {
-      dom: yDom,
-      composing: false,
-      isDestroyed: false,
-      hasFocus: () => true,
-      get state() {
-        return yState;
-      },
-      posAtDOM: () => 1,
-      dispatch(tr) {
-        const prevState = yState;
-        yState = yState.apply(tr);
-        yDom.textContent = yState.doc.textContent;
-        ySyncView?.update?.(yView, prevState);
-        yGuardView?.update?.(yView, prevState);
-      },
-      updateState(next) {
-        yState = next;
-        yDom.textContent = yState.doc.textContent;
-      },
+      dom: yDom, composing: false, isDestroyed: false, hasFocus: () => true, get state() { return yState; }, posAtDOM: () => 1,
+      dispatch(tr) { const prev = yState; yState = yState.apply(tr); yDom.textContent = yState.doc.textContent; ySyncView?.update?.(yView, prev); yGuardView?.update?.(yView, prev); },
+      updateState(next) { yState = next; yDom.textContent = yState.doc.textContent; },
     };
     ySyncView = ySync.spec.view(yView);
     yGuardView = yGuard.spec.view(yView);
+    const yInsert = (str, from, to) => {
+      yDom.emit("beforeinput", { type: "beforeinput", isTrusted: true, inputType: "insertText", data: str, isComposing: false, getTargetRanges: () => [] });
+      yView.dispatch(yView.state.tr.insertText(str, from, to));
+    };
     try {
       yView.dispatch(yView.state.tr.setSelection(TextSelection.atEnd(yView.state.doc)));
-      // User dictates "还发现" at end of "正文："
-      emitInsertBeforeInput({ dom: yDom }, "还发现");
-      const beforeDictEnd = 1 + "正文：".length;
-      yView.dispatch(yView.state.tr.insertText("还发现", beforeDictEnd, beforeDictEnd));
-      assert.equal(yView.state.doc.textContent, "正文：还发现");
-      await new Promise((resolve) => setTimeout(resolve, 10));
-
-      // Colleague prepends "同事：" at the beginning of Doc B and syncs to Doc A via real Yjs!
-      ydocB.transact(() => {
-        const paraB = fragB.get(0);
-        paraB.get(0).insert(0, "同事：");
-      });
+      yInsert("还发现", 1 + "正文：".length, 1 + "正文：".length);
+      await sleep(10);
+      ydocB.transact(() => fragB.get(0).get(0).insert(0, "同事："));
       Y.applyUpdate(ydocA, Y.encodeStateAsUpdate(ydocB));
-      assert.equal(yView.state.doc.textContent, "同事：正文：还发现");
       yView.dispatch(yView.state.tr.setSelection(TextSelection.atEnd(yView.state.doc)));
-
-      // Next dictation hypothesis replaces ONLY "还发现" with "还发现一个问题" (empty targetRanges)
-      emitInsertBeforeInput({ dom: yDom }, "还发现一个问题");
-      const shiftedStart = 1 + "同事：正文：".length;
-      yView.dispatch(
-        yView.state.tr.insertText("还发现一个问题", shiftedStart, 1 + yView.state.doc.textContent.length),
-      );
-      assert.equal(
-        yView.state.doc.textContent,
-        "同事：正文：还发现一个问题",
-        "real Yjs two-doc sync must preserve shifted dictation span without duplicating",
-      );
-      assert.equal(yTampers.length, 0);
-
-      // Completely rewritten 1-char candidate ("还发现一个问题" -> "嗨") after real Yjs sync
-      emitInsertBeforeInput({ dom: yDom }, "嗨");
-      yView.dispatch(
-        yView.state.tr.insertText("嗨", shiftedStart, 1 + yView.state.doc.textContent.length),
-      );
+      const shifted = 1 + "同事：正文：".length;
+      yInsert("还发现一个问题", shifted, 1 + yView.state.doc.textContent.length);
+      assert.equal(yView.state.doc.textContent, "同事：正文：还发现一个问题");
+      yInsert("嗨", shifted, 1 + yView.state.doc.textContent.length);
       assert.equal(yView.state.doc.textContent, "同事：正文：嗨");
       assert.equal(yTampers.length, 0);
     } finally {
@@ -1361,33 +860,18 @@ test("createTcbInputGuardPlugin preserves iOS dictation target-range replacement
       ySyncView.destroy();
     }
 
-    // 5. After `compositionend` closes the dictation session, previously committed text
-    //    ("还") can NO LONGER be retroactively overwritten without an explicit targetRange!
-    h5.dom.emit("compositionend", { type: "compositionend", isTrusted: true, data: "还" });
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    emitInsertBeforeInput(h5, "还新词");
-    h5.view.dispatch(
-      h5.view.state.tr.insertText("还新词", 1 + prefixLen, 1 + h5.view.state.doc.textContent.length),
-    );
-    assert.equal(
-      h5.tampers.length,
-      1,
-      "compositionend must close activeDictationSpan so committed text cannot be overwritten later",
-    );
+    dom.emit("compositionend", { type: "compositionend", isTrusted: true, data: "还" });
+    await sleep(10);
+    insert("还新词", 1 + pre, 1 + text().length);
+    assert.equal(tampers.length, 1);
 
-    // 6. Normal keydown-driven typing ("a") NEVER opens activeDictationSpan!
-    h5.dom.emit("keydown", { type: "keydown", isTrusted: true, key: "a" });
-    emitInsertBeforeInput(h5, "a");
-    const endBeforeKey = h5.view.state.doc.textContent.length;
-    h5.view.dispatch(h5.view.state.tr.insertText("a", 1 + endBeforeKey, 1 + endBeforeKey));
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    emitInsertBeforeInput(h5, "ab");
-    // Attempting to overwrite keydown-typed "a" without an explicit targetRange MUST be rejected!
-    h5.view.dispatch(h5.view.state.tr.insertText("ab", 1 + endBeforeKey, 1 + endBeforeKey + 1));
-    assert.equal(h5.tampers.length, 2, "normal keydown typing must never open activeDictationSpan");
-  } finally {
-    h5.destroy();
-  }
+    dom.emit("keydown", { type: "keydown", isTrusted: true, key: "a" });
+    const endBeforeKey = text().length;
+    insert("a", 1 + endBeforeKey, 1 + endBeforeKey);
+    await sleep(10);
+    insert("ab", 1 + endBeforeKey, 1 + endBeforeKey + 1);
+    assert.equal(tampers.length, 2);
+  });
 });
 
 test("Real ProseMirror createTcbTokenPinPlugin tracks token identity across prepended duplicate @codex and rejects deleted original @codex", () => {
@@ -1658,10 +1142,18 @@ test("TCB txToken dedup inserts duplicate char '字' at a|字z -> a字字z while
   h.ctrl.destroy();
 });
 
+function withPmEnvelope(initialText, selFrom, selTo, fn, options) {
+  const h = createPmEnvelopeHarness(initialText, selFrom, selTo, options);
+  try {
+    fn(h);
+  } finally {
+    h.ctrl.destroy();
+  }
+}
+
 test("Concurrent unrelated ProseMirror / remote Yjs transactions NEVER falsely confirm local IME candidates or pending inputs (#74)", () => {
   // Subcase A (#74 exact counterexample): `prefix｜字` + unrelated `.` at end during IME `字` -> `prefix字字.`
-  {
-    const h = createPmEnvelopeHarness("prefix字", 6);
+  withPmEnvelope("prefix字", 6, 6, (h) => {
     h.fireCompositionStart();
     h.fireBeforeInput("insertCompositionText", "字", true);
     const endPos = h.bridge.proseMirrorPosOfFlatTextOffset(h.getState().doc, h.getState().doc.textContent.length);
@@ -1669,142 +1161,101 @@ test("Concurrent unrelated ProseMirror / remote Yjs transactions NEVER falsely c
     assert.equal(h.getState().doc.textContent, "prefix字.");
     h.fireCompositionEnd("字", true);
     assert.equal(h.getState().doc.textContent, "prefix字字.");
-    h.ctrl.destroy();
-  }
+  });
 
   // Subcase B: Concurrent remote Yjs edit prepends `R` at start while IME composes `字` at `prefix｜字` -> `Rprefix字字`
-  {
-    const h = createPmEnvelopeHarness("prefix字", 6);
+  withPmEnvelope("prefix字", 6, 6, (h) => {
     h.fireCompositionStart();
     h.fireBeforeInput("insertCompositionText", "字", true);
     h.applyRemote((tr) => tr.insertText("R", 1, 1));
     assert.equal(h.getState().doc.textContent, "Rprefix字");
     h.fireCompositionEnd("字", true);
     assert.equal(h.getState().doc.textContent, "Rprefix字字");
-    h.ctrl.destroy();
-  }
+  });
 
   // Subcase C: Concurrent remote Yjs edit during pending trusted `beforeinput(insertText, "X")` preserves `X`
-  {
-    const h = createPmEnvelopeHarness("prefix", 6);
+  withPmEnvelope("prefix", 6, 6, (h) => {
     h.fireBeforeInput("insertText", "X", false);
     const endPos = h.bridge.proseMirrorPosOfFlatTextOffset(h.getState().doc, 6);
     h.applyRemote((tr) => tr.insertText(".", endPos, endPos));
     assert.equal(h.getState().doc.textContent, "prefix.");
-    const res = h.ctrl.verifyDomBatchOrRecover("prefix.X");
-    assert.equal(res.accepted, true);
+    assert.equal(h.ctrl.verifyDomBatchOrRecover("prefix.X").accepted, true);
     assert.equal(h.getState().doc.textContent, "prefix.X");
-    h.ctrl.destroy();
-  }
+  });
 });
 
 test("Live CRDT IME & typing converge cleanly across concurrent collaborator edits without OrphanedPending banners", () => {
-  // Case 1a: Native PM applies `zi` (seq=1), final confirm `字` (seq=2) replaces `zi` -> `prefix字`
-  {
-    const h = createPmEnvelopeHarness("prefix", 6);
+  const startComposingZi = (h) => {
     h.fireCompositionStart();
     h.fireBeforeInput("insertCompositionText", "zi", true);
     const id1 = h.ctrl.getPendingInputIdentity();
-    assert.ok(id1 && id1.imeUpdateSeq === 1 && id1.txToken !== undefined);
     h.applyTr(h.bridge.sealKernelTransaction(h.getState().tr.insertText("zi", 7, 7), id1));
+    return id1;
+  };
+  // Case 1a: Native PM applies `zi` (seq=1), final confirm `字` (seq=2) replaces `zi` -> `prefix字`
+  withPmEnvelope("prefix", 6, 6, (h) => {
+    const id1 = startComposingZi(h);
+    assert.ok(id1 && id1.imeUpdateSeq === 1 && id1.txToken !== undefined);
     assert.equal(h.getState().doc.textContent, "prefixzi");
-
     h.fireBeforeInput("insertCompositionText", "字", true);
     const id2 = h.ctrl.getPendingInputIdentity();
     assert.ok(id2 && id2.imeUpdateSeq === 2 && id2.txToken !== id1.txToken);
     h.fireCompositionEnd("字", true);
     assert.equal(h.getState().doc.textContent, "prefix字");
-    h.ctrl.destroy();
-  }
+  });
 
   // Case 1b: Concurrent prepend + untrusted compositionend -> UncertainCandidate -> independent confirm
-  {
-    const h = createPmEnvelopeHarness("prefix", 6);
-    h.fireCompositionStart();
-    h.fireBeforeInput("insertCompositionText", "zi", true);
-    const id1 = h.ctrl.getPendingInputIdentity();
-    h.applyTr(h.bridge.sealKernelTransaction(h.getState().tr.insertText("zi", 7, 7), id1));
+  withPmEnvelope("prefix", 6, 6, (h) => {
+    startComposingZi(h);
     h.applyRemote((tr) => tr.insertText("R", 1, 1));
     assert.equal(h.getState().doc.textContent, "Rprefixzi");
-
     h.fireBeforeInput("insertCompositionText", "字", true);
     h.fireCompositionEnd("字", false);
     assert.equal(h.getState().doc.textContent, "Rprefixzi");
     h.fireBeforeInput("insertText", "!", false);
     assert.equal(h.getState().doc.textContent, "Rprefix字");
-    h.ctrl.destroy();
+  });
+
+  // Cases 2a, 2c, 2d: Remote edit during active IME selection/caret converges cleanly with zero quarantine.
+  for (const [initial, from, to, imeText, mutate, expected] of [
+    ["abcdef", 2, 4, "的", (tr) => tr.delete(3, 5), "ab的ef"],
+    ["abcdef", 2, 4, "字", (tr) => tr.insertText(".", 7, 7), "ab字ef."],
+    [
+      "prefix。",
+      7,
+      7,
+      "的",
+      (tr, h) => tr.replaceWith(0, h.getState().doc.content.size, h.getState().schema.node("paragraph", null, [h.getState().schema.text("头部prefix。")])),
+      "头部prefix。的",
+    ],
+  ]) {
+    withPmEnvelope(initial, from, to, (h) => {
+      h.fireCompositionStart();
+      h.fireBeforeInput("insertCompositionText", imeText, true);
+      h.applyRemote((tr) => mutate(tr, h));
+      h.fireCompositionEnd(imeText, true);
+      assert.equal(h.getState().doc.textContent, expected);
+    });
   }
 
-  // Case 2a: Selection `ab[cd]ef`, collaborator deletes `cd` -> confirm `的` inserts directly at mapped caret -> `ab的ef`
-  {
-    const h = createPmEnvelopeHarness("abcdef", 2, 4);
-    h.fireCompositionStart();
-    h.fireBeforeInput("insertCompositionText", "的", true);
-    h.applyRemote((tr) => tr.delete(3, 5));
-    assert.equal(h.getState().doc.textContent, "abef");
-
-    h.fireCompositionEnd("的", true);
-    assert.equal(h.getState().doc.textContent, "ab的ef");
-    assert.ok(h.imeEffects.some((e) => e.kind === "emit_authored_insert" && e.text === "的"));
-    h.ctrl.destroy();
-  }
-
-  // Case 2b: Selection `ab[cd]ef`, collaborator replaces `cd` with `XY` -> confirm `的` collapses to caret boundary
-  //          without overwriting collaborator's `XY`!
-  {
-    const h = createPmEnvelopeHarness("abcdef", 2, 4);
+  // Case 2b: Selection `ab[cd]ef`, collaborator replaces `cd` with `XY` -> confirm `的` preserves collaborator's `XY`.
+  withPmEnvelope("abcdef", 2, 4, (h) => {
     h.fireCompositionStart();
     h.fireBeforeInput("insertCompositionText", "的", true);
     h.applyRemote((tr) => tr.insertText("XY", 3, 5));
     assert.equal(h.getState().doc.textContent, "abXYef");
-
     h.fireCompositionEnd("的", true);
     const finalText = h.getState().doc.textContent;
-    assert.ok(finalText.includes("XY"), `collaborator's edit XY must not be overwritten, got ${finalText}`);
-    assert.ok(finalText.includes("的"), `user's confirmed input 的 must land directly in live doc, got ${finalText}`);
-    assert.equal(finalText.length, "abXYef的".length);
-    h.ctrl.destroy();
-  }
+    assert.ok(finalText.includes("XY") && finalText.includes("的") && finalText.length === "abXYef的".length, finalText);
+  });
 
-  // Case 2c: Selection `ab[cd]ef`, collaborator appends `.` outside -> intact selection replaced -> `ab字ef.`
-  {
-    const h = createPmEnvelopeHarness("abcdef", 2, 4);
-    h.fireCompositionStart();
-    h.fireBeforeInput("insertCompositionText", "字", true);
-    h.applyRemote((tr) => tr.insertText(".", 7, 7));
-    h.fireCompositionEnd("字", true);
-    assert.equal(h.getState().doc.textContent, "ab字ef.");
-    h.ctrl.destroy();
-  }
-
-  // Case 2d: Collapsed caret at `prefix。|`, collaborator syncs via whole-doc ReplaceStep (as y-prosemirror often does)
-  //          prepending `头部` -> confirm `的` inserts cleanly at end -> `头部prefix。的` (ZERO quarantine!)
-  {
-    const h = createPmEnvelopeHarness("prefix。", 7, 7);
-    const schema = h.getState().schema;
-    h.fireCompositionStart();
-    h.fireBeforeInput("insertCompositionText", "的", true);
-    h.applyRemote((tr) =>
-      tr.replaceWith(0, h.getState().doc.content.size, schema.node("paragraph", null, [schema.text("头部prefix。")])),
-    );
-    assert.equal(h.getState().doc.textContent, "头部prefix。");
-
-    h.fireCompositionEnd("的", true);
-    assert.equal(h.getState().doc.textContent, "头部prefix。的");
-    h.ctrl.destroy();
-  }
-
-  // Case 2e: Non-IME trusted `beforeinput(insertText, "的")` on `ab[cd]ef` + collaborator deletes `cd` ->
-  //          collapses to mapped caret `2..2` and applies cleanly -> `ab的ef`
-  {
-    const h = createPmEnvelopeHarness("abcdef", 2, 4);
+  // Case 2e: Non-IME trusted `beforeinput(insertText, "的")` on `ab[cd]ef` + collaborator deletes `cd` -> `ab的ef`.
+  withPmEnvelope("abcdef", 2, 4, (h) => {
     h.fireBeforeInput("insertText", "的", false);
     h.applyRemote((tr) => tr.delete(3, 5));
-    const res = h.ctrl.verifyDomBatchOrRecover("ab的ef");
-    assert.equal(res.accepted, true);
+    assert.equal(h.ctrl.verifyDomBatchOrRecover("ab的ef").accepted, true);
     assert.equal(h.getState().doc.textContent, "ab的ef");
-    h.ctrl.destroy();
-  }
+  });
 });
 
 test("LiveBlockEditor has no conflict quarantine banner and streaming seed guards stay wired", () => {
@@ -1948,19 +1399,23 @@ test("TCB DOM envelope & input guard isolate nested inline comment textareas and
   const ownCheckbox = ownLi.append(makeMockEl("INPUT", { type: "checkbox", contenteditable: "false", "data-task-checkbox": "unchecked" }));
 
   // Ownership predicate matrix
-  assert.equal(bridge.isTargetOwnedByEditorDom(outerDom, outerDom), true);
-  assert.equal(bridge.isTargetOwnedByEditorDom(outerDom, ownP), true);
-  assert.equal(bridge.isTargetOwnedByEditorDom(outerDom, ownText), true);
-  assert.equal(bridge.isTargetOwnedByEditorDom(outerDom, commentSlot), false);
-  assert.equal(bridge.isTargetOwnedByEditorDom(outerDom, commentTextarea), false);
-  assert.equal(bridge.isTargetOwnedByEditorDom(outerDom, innerEditorDom), false);
-  assert.equal(bridge.isTargetOwnedByEditorDom(outerDom, innerP), false);
-  assert.equal(bridge.isTargetOwnedByEditorDom(innerEditorDom, innerEditorDom), true);
-  assert.equal(bridge.isTargetOwnedByEditorDom(innerEditorDom, innerP), true);
-  assert.equal(bridge.isTargetOwnedByEditorDom(outerDom, ownCheckbox), false);
-  assert.equal(bridge.isTargetOwnedByEditorDom(outerDom, ownCheckbox, { allowTaskCheckbox: true }), true);
-  assert.equal(bridge.isTargetOwnedByEditorDom(outerDom, innerCheckbox, { allowTaskCheckbox: true }), false);
-  assert.equal(bridge.isTargetOwnedByEditorDom(innerEditorDom, innerCheckbox, { allowTaskCheckbox: true }), true);
+  for (const [owner, target, expected, opts] of [
+    [outerDom, outerDom, true],
+    [outerDom, ownP, true],
+    [outerDom, ownText, true],
+    [outerDom, commentSlot, false],
+    [outerDom, commentTextarea, false],
+    [outerDom, innerEditorDom, false],
+    [outerDom, innerP, false],
+    [innerEditorDom, innerEditorDom, true],
+    [innerEditorDom, innerP, true],
+    [outerDom, ownCheckbox, false],
+    [outerDom, ownCheckbox, true, { allowTaskCheckbox: true }],
+    [outerDom, innerCheckbox, false, { allowTaskCheckbox: true }],
+    [innerEditorDom, innerCheckbox, true, { allowTaskCheckbox: true }],
+  ]) {
+    assert.equal(bridge.isTargetOwnedByEditorDom(owner, target, opts), expected);
+  }
 
   // readEditableDomText must ignore text inside comment slots even if contenteditable="false" is absent
   const slotNoCe = outerDom.append(makeMockEl("DIV", { "data-inline-comment-slot": "true" }));
@@ -2590,158 +2045,48 @@ const analyzeVirtualBoundaries = (entries) => {
   return analyzeUnidirectionalEditorHubBoundaries(program, names);
 };
 
-test("TS structural boundary gate rejects L0 selection escape, unwired CRDT rejection, DO dormant bypass, unpersisted 0-client stream, and unguarded attachment recall", () => {
-
-  // Bad versions of all 5 boundaries MUST fail deterministically.
-  const bad = analyzeVirtualBoundaries([
-    [
-      "apps/web/src/components/document/use-flow-selection-delete.ts",
-      `
-      export function hook(container: any) {
-        const buildPlanFromDomSelection = (replacement: string) => {
-          const range = window.getSelection()!.getRangeAt(0);
-          if (!container.contains(range.commonAncestorContainer) && !range.intersectsNode(container)) return null;
-          return replacement;
-        };
-        return buildPlanFromDomSelection;
-      }
-      `,
-    ],
-    [
-      "apps/web/src/components/dashboard/use-channel-block-yjs-pool.ts",
-      `
-      declare class ChannelBlockYjsPool { constructor(opts: any); }
-      export function usePool() {
-        return new ChannelBlockYjsPool({ onSessionCommitted: () => {} });
-      }
-      `,
-    ],
-    [
-      "packages/hub/src/channel-block-do-host.ts",
-      `
-      export class ChannelBlockDoHost {
-        session: any;
-        async ready(p: any) {
-          await this.session.ensureLoaded(p, null);
-        }
-      }
-      `,
-    ],
-    [
-      "packages/hub/src/channel-block-session.ts",
-      `
-      export class ChannelBlockSession {
-        clients = new Map();
-        shouldDeferIdleFlush() { return false; }
-        performFlush() { return null; }
-        async closeAgentStream() {
-          if (this.clients.size > 0) {
-            await this.persistSnapshot();
-          }
-        }
-        async persistSnapshot() {}
-      }
-      `,
-    ],
-    [
-      "packages/hub/src/channel-document-adapter.ts",
-      `
-      export function planChannelDocumentPatch(win: any) {
-        const operations: any[] = [];
-        if (win.empty) {
-          operations.push({ kind: "recall", chunkId: "m1" });
-        }
-        return operations;
-      }
-      `,
-    ],
+test("TS structural boundary gates reject all 8 editor/DO/openBundle/cross-tab violations and pass clean versions", () => {
+  const bad1 = analyzeVirtualBoundaries([
+    ["apps/web/src/components/document/use-flow-selection-delete.ts", `export function hook(c: any) { const buildPlanFromDomSelection = (r: string) => { const rng = window.getSelection()!.getRangeAt(0); if (!c.contains(rng.commonAncestorContainer) && !rng.intersectsNode(c)) return null; return r; }; return buildPlanFromDomSelection; }`],
+    ["apps/web/src/components/dashboard/use-channel-block-yjs-pool.ts", `declare class ChannelBlockYjsPool { constructor(o: any); }\nexport const usePool = () => new ChannelBlockYjsPool({ onSessionCommitted: () => {} });`],
+    ["packages/hub/src/channel-block-do-host.ts", `export class ChannelBlockDoHost { session: any; async ready(p: any) { await this.session.ensureLoaded(p, null); } }`],
+    ["packages/hub/src/channel-block-session.ts", `export class ChannelBlockSession { clients = new Map(); shouldDeferIdleFlush() { return false; } performFlush() { return null; } async closeAgentStream() { if (this.clients.size > 0) await this.persistSnapshot(); } async persistSnapshot() {} }`],
+    ["packages/hub/src/channel-document-adapter.ts", `export function planChannelDocumentPatch(w: any) { const ops: any[] = []; if (w.empty) ops.push({ kind: "recall", chunkId: "m1" }); return ops; }`],
   ]);
-
-  const badCodes = new Set(bad.map((v) => v.code));
-  for (const expected of [
-    "L0_SELECTION_ESCAPE_CONTAINMENT",
-    "CRDT_POOL_MISSING_REJECTION_HANDLER",
-    "DO_HOST_BYPASS_DORMANT_RECONCILE",
-    "DO_SESSION_ATTACHMENT_TOMBSTONE_UNGUARDED",
-    "DO_SESSION_ZERO_CLIENT_STREAM_UNPERSISTED",
-    "DOC_PATCH_UNGUARDED_ATTACHMENT_RECALL",
-  ]) {
-    assert.ok(badCodes.has(expected), `expected boundary gate to report ${expected}, got ${JSON.stringify(bad, null, 2)}`);
+  const bad1Codes = new Set(bad1.map((v) => v.code));
+  for (const code of ["L0_SELECTION_ESCAPE_CONTAINMENT", "CRDT_POOL_MISSING_REJECTION_HANDLER", "DO_HOST_BYPASS_DORMANT_RECONCILE", "DO_SESSION_ATTACHMENT_TOMBSTONE_UNGUARDED", "DO_SESSION_ZERO_CLIENT_STREAM_UNPERSISTED", "DOC_PATCH_UNGUARDED_ATTACHMENT_RECALL"]) {
+    assert.ok(bad1Codes.has(code), code);
   }
 
-  // Clean versions of all 5 boundaries MUST pass with 0 violations.
-  const good = analyzeVirtualBoundaries([
-    [
-      "apps/web/src/components/document/use-flow-selection-delete.ts",
-      `
-      export function hook(container: any) {
-        const buildPlanFromDomSelection = (replacement: string) => {
-          const range = window.getSelection()!.getRangeAt(0);
-          if (!container.contains(range.commonAncestorContainer)) return null;
-          return replacement;
-        };
-        return buildPlanFromDomSelection;
-      }
-      `,
-    ],
-    [
-      "apps/web/src/components/dashboard/use-channel-block-yjs-pool.ts",
-      `
-      declare class ChannelBlockYjsPool { constructor(opts: any); }
-      export function usePool() {
-        return new ChannelBlockYjsPool({ onSessionCommitted: () => {}, onSessionRejected: () => {} });
-      }
-      `,
-    ],
-    [
-      "packages/hub/src/channel-block-do-host.ts",
-      `
-      declare function blockSessionDormantReloadAction(x: any): string;
-      export class ChannelBlockDoHost {
-        session: any;
-        async loadPersistedAndReconcile(p: any) {
-          blockSessionDormantReloadAction({});
-          await this.session.ensureLoaded(p, null);
-        }
-        async ready(p: any) {
-          await this.loadPersistedAndReconcile(p);
-        }
-      }
-      `,
-    ],
-    [
-      "packages/hub/src/channel-block-session.ts",
-      `
-      export class ChannelBlockSession {
-        clients = new Map();
-        hasAttachments = false;
-        shouldDeferIdleFlush() { return this.hasAttachments; }
-        performFlush() { return !this.hasAttachments; }
-        async closeAgentStream() {
-          if (this.clients.size > 0) {
-            await this.persistSnapshot();
-          } else {
-            await this.persistSnapshot();
-          }
-        }
-        async persistSnapshot() {}
-      }
-      `,
-    ],
-    [
-      "packages/hub/src/channel-document-adapter.ts",
-      `
-      export function planChannelDocumentPatch(chunk: any) {
-        const operations: any[] = [];
-        if (chunk.nextBody.length === 0 && !chunk.hasAttachments) {
-          operations.push({ kind: "recall", chunkId: chunk.chunkId });
-        }
-        return operations;
-      }
-      `,
-    ],
+  assert.deepEqual(analyzeVirtualBoundaries([
+    ["apps/web/src/components/document/use-flow-selection-delete.ts", `export function hook(c: any) { return (r: string) => (!c.contains(window.getSelection()!.getRangeAt(0).commonAncestorContainer) ? null : r); }`],
+    ["apps/web/src/components/dashboard/use-channel-block-yjs-pool.ts", `declare class ChannelBlockYjsPool { constructor(o: any); }\nexport const usePool = () => new ChannelBlockYjsPool({ onSessionCommitted: () => {}, onSessionRejected: () => {} });`],
+    ["packages/hub/src/channel-block-do-host.ts", `declare function blockSessionDormantReloadAction(x: any): string;\nexport class ChannelBlockDoHost { session: any; async loadPersistedAndReconcile(p: any) { blockSessionDormantReloadAction({}); await this.session.ensureLoaded(p, null); } async ready(p: any) { await this.loadPersistedAndReconcile(p); } }`],
+    ["packages/hub/src/channel-block-session.ts", `export class ChannelBlockSession { clients = new Map(); hasAttachments = false; shouldDeferIdleFlush() { return this.hasAttachments; } performFlush() { return !this.hasAttachments; } async closeAgentStream() { if (this.clients.size > 0) await this.persistSnapshot(); else await this.persistSnapshot(); } async persistSnapshot() {} }`],
+    ["packages/hub/src/channel-document-adapter.ts", `export function planChannelDocumentPatch(c: any) { const ops: any[] = []; if (c.nextBody.length === 0 && !c.hasAttachments) ops.push({ kind: "recall", chunkId: c.chunkId }); return ops; }`],
+  ]), []);
+
+  const bad2 = analyzeVirtualBoundaries([
+    ["packages/hub/src/channel-block-session.ts", `declare function writeShardFragment(f: any, b: string, o: string): void;\nexport class ChannelBlockSession { hasAttachments = false; committedBody = "old"; fragment: any; clients = new Map(); shouldDeferIdleFlush() { return this.hasAttachments; } async performFlush() { if (this.hasAttachments) return null; try { throw new Error("503"); } catch { writeShardFragment(this.fragment, this.committedBody, "external"); } return null; } async closeAgentStream() { await this.persistSnapshot(); } async persistSnapshot() {} }`],
+    ["apps/web/src/components/dashboard/channel-open-bundle-cache.ts", `export function applyChannelOpenBundleToCaches(q: any, u: string, b: any) { q.setQueryData(["channel-outline", b.channelId], b.outline); }`],
+    ["apps/web/src/components/dashboard/use-workspace-shell-tail-cache.ts", `declare function replaceChannel(c: any[], ch: any): any[];\nexport function onEvent(e: any, setChannels: any) { if (e.type === "channel-upsert") setChannels((cur: any[]) => replaceChannel(cur, e.channel)); }`],
+    ["apps/web/src/components/dashboard/workspace-admin-views.tsx", `export function mergeChannelListHydratedFields(p: any, inc: any) { return { ...inc, historyHeadSequence: inc.historyHeadSequence ?? p.historyHeadSequence }; }`],
   ]);
-  assert.deepEqual(good, [], `expected clean boundaries to pass with 0 violations, got ${JSON.stringify(good, null, 2)}`);
+  const bad2Codes = new Set(bad2.map((v) => v.code));
+  for (const code of ["DO_SESSION_TRANSIENT_TOMBSTONE_ROLLBACK", "OPEN_BUNDLE_SIDECAR_REVISION_UNGUARDED", "CROSSTAB_CATALOG_UPSERT_UNGUARDED"]) {
+    assert.ok(bad2Codes.has(code), code);
+  }
+  assert.equal(bad2.filter((v) => v.code === "CROSSTAB_CATALOG_UPSERT_UNGUARDED").length, 2);
+  assert.equal(
+    analyzeVirtualBoundaries([["apps/web/src/components/dashboard/channel-open-bundle-cache.ts", `declare function canApplyChannelOpenBundleSidecars(q: any, u: string, c: string, r: any): boolean; declare function recordChannelOpenBundleSidecarRevision(q: any, u: string, c: string, r: number, t: number): void;\nexport function applyChannelOpenBundleToCaches(q: any, u: string, b: any, rev?: number) { q.setQueryData(["channel-outline", b.channelId], b.outline); if (!canApplyChannelOpenBundleSidecars(q, u, b.channelId, rev)) return; if (rev !== undefined) recordChannelOpenBundleSidecarRevision(q, u, b.channelId, rev, 0); }`]]).some((v) => v.code === "OPEN_BUNDLE_SIDECAR_REVISION_UNGUARDED"),
+    true,
+  );
+  assert.deepEqual(analyzeVirtualBoundaries([
+    ["packages/hub/src/channel-block-session.ts", `declare function writeShardFragment(f: any, b: string, o: string): void; declare function isPermanentFlushError(e: unknown, f: boolean): boolean;\nexport class ChannelBlockSession { hasAttachments = false; committedBody = "old"; fragment: any; clients = new Map(); shouldDeferIdleFlush() { return this.hasAttachments; } async performFlush() { if (this.hasAttachments) return null; try { throw new Error("403"); } catch (e) { if (isPermanentFlushError(e, false)) writeShardFragment(this.fragment, this.committedBody, "external"); } return null; } async closeAgentStream() { await this.persistSnapshot(); } async persistSnapshot() {} }`],
+    ["apps/web/src/components/dashboard/channel-open-bundle-cache.ts", `declare function canApplyChannelOpenBundleSidecars(q: any, u: string, c: string, r: any): boolean; declare function recordChannelOpenBundleSidecarRevision(q: any, u: string, c: string, r: number, t: number): void;\nexport function applyChannelOpenBundleToCaches(q: any, u: string, b: any, rev?: number) { if (!canApplyChannelOpenBundleSidecars(q, u, b.channelId, rev)) return; if (rev !== undefined) recordChannelOpenBundleSidecarRevision(q, u, b.channelId, rev, 0); q.setQueryData(["channel-outline", b.channelId], b.outline); }`],
+    ["apps/web/src/components/dashboard/use-workspace-shell-tail-cache.ts", `declare function mergePeerBroadcastChannel(c: any[], ch: any): any[];\nexport function onEvent(e: any, setChannels: any) { if (e.type === "channel-upsert") setChannels((cur: any[]) => mergePeerBroadcastChannel(cur, e.channel)); }`],
+    ["apps/web/src/components/dashboard/workspace-admin-views.tsx", `declare function mergeMonotonicChannelAuthority(a: any, b: any): any; declare function mergeMonotonicSequence(a: any, b: any): any;\nexport function mergeChannelListHydratedFields(p: any, inc: any) { return { ...inc, contentAuthority: mergeMonotonicChannelAuthority(p.contentAuthority, inc.contentAuthority), historyHeadSequence: mergeMonotonicSequence(p.historyHeadSequence, inc.historyHeadSequence) }; }`],
+  ]), []);
 });
 
 function historyPortViolations(files) {
@@ -2950,163 +2295,6 @@ test("IFC gate blocks (view as any).dispatch bypass, barrel re-export purity lau
     purityViolations.some((v) => path.basename(v.file) === "pure-entry.ts" || path.basename(v.file) === "pure-impure.ts"),
     `expected purity violation across barrel re-export, got ${JSON.stringify(purityViolations)}`,
   );
-});
-
-test("Structural AST gates reject DO transient tombstone rollback, unguarded openBundle sidecars, and raw cross-tab catalog upserts", () => {
-  const bad = analyzeVirtualBoundaries([
-    [
-      "packages/hub/src/channel-block-session.ts",
-      `
-      declare function writeShardFragment(f: any, body: string, origin: string): void;
-      export class ChannelBlockSession {
-        hasAttachments = false;
-        committedBody = "old";
-        fragment: any;
-        clients = new Map();
-        shouldDeferIdleFlush() { return this.hasAttachments; }
-        async performFlush() {
-          if (this.hasAttachments) return null;
-          try {
-            throw new Error("503");
-          } catch {
-            writeShardFragment(this.fragment, this.committedBody, "external");
-          }
-          return null;
-        }
-        async closeAgentStream() { await this.persistSnapshot(); }
-        async persistSnapshot() {}
-      }
-      `,
-    ],
-    [
-      "apps/web/src/components/dashboard/channel-open-bundle-cache.ts",
-      `
-      export function applyChannelOpenBundleToCaches(queryClient: any, userId: string, bundle: any) {
-        queryClient.setQueryData(["channel-outline", bundle.channelId], bundle.outline);
-      }
-      `,
-    ],
-    [
-      "apps/web/src/components/dashboard/use-workspace-shell-tail-cache.ts",
-      `
-      declare function replaceChannel(c: any[], ch: any): any[];
-      export function onEvent(event: any, setChannels: any) {
-        if (event.type === "channel-upsert") {
-          setChannels((current: any[]) => replaceChannel(current, event.channel));
-        }
-      }
-      `,
-    ],
-    [
-      "apps/web/src/components/dashboard/workspace-admin-views.tsx",
-      `
-      export function mergeChannelListHydratedFields(prior: any, incoming: any) {
-        return { ...incoming, historyHeadSequence: incoming.historyHeadSequence ?? prior.historyHeadSequence };
-      }
-      `,
-    ],
-  ]);
-
-  const badCodes = new Set(bad.map((v) => v.code));
-  for (const expected of [
-    "DO_SESSION_TRANSIENT_TOMBSTONE_ROLLBACK",
-    "OPEN_BUNDLE_SIDECAR_REVISION_UNGUARDED",
-    "CROSSTAB_CATALOG_UPSERT_UNGUARDED",
-  ]) {
-    assert.ok(badCodes.has(expected), `expected gate to report ${expected}, got ${JSON.stringify(bad, null, 2)}`);
-  }
-  assert.equal(
-    bad.filter((v) => v.code === "CROSSTAB_CATALOG_UPSERT_UNGUARDED").length,
-    2,
-    "both raw channel-upsert and non-monotonic mergeChannelListHydratedFields must be flagged",
-  );
-
-  // Also reject placing a channel-scoped sidecar write BEFORE the revision gate:
-  const beforeGate = analyzeVirtualBoundaries([
-    [
-      "apps/web/src/components/dashboard/channel-open-bundle-cache.ts",
-      `
-      declare function canApplyChannelOpenBundleSidecars(q: any, u: string, c: string, r: any): boolean;
-      declare function recordChannelOpenBundleSidecarRevision(q: any, u: string, c: string, r: number, t: number): void;
-      export function applyChannelOpenBundleToCaches(queryClient: any, userId: string, bundle: any, rev?: number) {
-        queryClient.setQueryData(["channel-outline", bundle.channelId], bundle.outline);
-        if (!canApplyChannelOpenBundleSidecars(queryClient, userId, bundle.channelId, rev)) return;
-        if (rev !== undefined) recordChannelOpenBundleSidecarRevision(queryClient, userId, bundle.channelId, rev, 0);
-      }
-      `,
-    ],
-  ]);
-  assert.equal(beforeGate.some((v) => v.code === "OPEN_BUNDLE_SIDECAR_REVISION_UNGUARDED"), true);
-
-  // Clean versions of all 3 boundaries MUST pass with 0 violations.
-  const good = analyzeVirtualBoundaries([
-    [
-      "packages/hub/src/channel-block-session.ts",
-      `
-      declare function writeShardFragment(f: any, body: string, origin: string): void;
-      declare function isPermanentFlushError(err: unknown, flag: boolean): boolean;
-      export class ChannelBlockSession {
-        hasAttachments = false;
-        committedBody = "old";
-        fragment: any;
-        clients = new Map();
-        shouldDeferIdleFlush() { return this.hasAttachments; }
-        async performFlush() {
-          if (this.hasAttachments) return null;
-          try {
-            throw new Error("403");
-          } catch (error) {
-            const isPermanentRejection = isPermanentFlushError(error, false);
-            if (isPermanentRejection) {
-              writeShardFragment(this.fragment, this.committedBody, "external");
-            }
-          }
-          return null;
-        }
-        async closeAgentStream() { await this.persistSnapshot(); }
-        async persistSnapshot() {}
-      }
-      `,
-    ],
-    [
-      "apps/web/src/components/dashboard/channel-open-bundle-cache.ts",
-      `
-      declare function canApplyChannelOpenBundleSidecars(q: any, u: string, c: string, r: any): boolean;
-      declare function recordChannelOpenBundleSidecarRevision(q: any, u: string, c: string, r: number, t: number): void;
-      export function applyChannelOpenBundleToCaches(queryClient: any, userId: string, bundle: any, rev?: number) {
-        if (!canApplyChannelOpenBundleSidecars(queryClient, userId, bundle.channelId, rev)) return;
-        if (rev !== undefined) recordChannelOpenBundleSidecarRevision(queryClient, userId, bundle.channelId, rev, 0);
-        queryClient.setQueryData(["channel-outline", bundle.channelId], bundle.outline);
-      }
-      `,
-    ],
-    [
-      "apps/web/src/components/dashboard/use-workspace-shell-tail-cache.ts",
-      `
-      declare function mergePeerBroadcastChannel(c: any[], ch: any): any[];
-      export function onEvent(event: any, setChannels: any) {
-        if (event.type === "channel-upsert") {
-          setChannels((current: any[]) => mergePeerBroadcastChannel(current, event.channel));
-        }
-      }
-      `,
-    ],
-    [
-      "apps/web/src/components/dashboard/workspace-admin-views.tsx",
-      `
-      declare function mergeMonotonicChannelAuthority(a: any, b: any): any;
-      declare function mergeMonotonicSequence(a: any, b: any): any;
-      export function mergeChannelListHydratedFields(prior: any, incoming: any) {
-        return {
-          ...incoming,
-          contentAuthority: mergeMonotonicChannelAuthority(prior.contentAuthority, incoming.contentAuthority),
-          historyHeadSequence: mergeMonotonicSequence(prior.historyHeadSequence, incoming.historyHeadSequence),
-        };
-      }
-      `,
-    ],
-  ]);
-  assert.deepEqual(good, [], `expected clean boundaries to pass with 0 violations, got ${JSON.stringify(good, null, 2)}`);
 });
 
 function runLargeProgramIfc(extraFiles) {

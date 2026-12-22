@@ -48,16 +48,20 @@ test("unclassified socket failures retain bounded origin names in the Sentry env
 test("unclassified runtime database failures retain phase and mapped origin once (XMATRIX-HUB-A6)", async (t) => {
   const envelopes = captureErrorReports(t);
   t.mock.method(console, "warn", () => {});
-  const driverError = Object.assign(new Error("PRIVATE_SENTINEL SQL and credentials", {
-    cause: new Error("PRIVATE_SENTINEL cause"),
-  }), { code: "22023", detail: "PRIVATE_SENTINEL detail" });
-  driverError.stack = [
-    "DatabaseError: PRIVATE_SENTINEL",
-    "PRIVATE_SENTINEL multiline SQL",
-    "    at openTransaction (index.js:101:7)",
-    "    at async PgAuthorityDatabaseSession.open (app:///index.js:202:9)",
-    "    at privateFrame (https://user:PRIVATE_SENTINEL@example.test/index.js:1:2)",
-  ].join("\n");
+  const makeDriverError = (message, code) => {
+    const err = Object.assign(new Error(message, {
+      cause: new Error("PRIVATE_SENTINEL cause"),
+    }), { code, detail: "PRIVATE_SENTINEL detail" });
+    err.stack = [
+      "DatabaseError: PRIVATE_SENTINEL",
+      "PRIVATE_SENTINEL multiline SQL",
+      "    at openTransaction (index.js:101:7)",
+      "    at async PgAuthorityDatabaseSession.open (app:///index.js:202:9)",
+      "    at privateFrame (https://user:PRIVATE_SENTINEL@example.test/index.js:1:2)",
+    ].join("\n");
+    return err;
+  };
+  let driverError = makeDriverError("PRIVATE_SENTINEL SQL and credentials", "22023");
   const calls = [];
   const database = createDiagnosticDatabase({ connectionString: "postgres://PRIVATE_SENTINEL", shardId: "shard-0",
     clientFactory: () => ({ connect: async () => {}, end: async () => {}, async query(input) {
@@ -104,8 +108,7 @@ test("unclassified runtime database failures retain phase and mapped origin once
     ["Server connection attempt failed: connection_refused", "hyperdrive_connection_refused"],
     ["Internal error. PRIVATE_SENTINEL", "unclassified"],
   ]) {
-    driverError.message = message;
-    driverError.code = "58000";
+    driverError = makeDriverError(message, "58000");
     await sockets.answerOperation({ send() {} }, "request", "Request failed",
       () => database.transaction({ requestId: "PRIVATE_SENTINEL", operation: "machine.report" }, async () => {}));
     await sendErrorReports();

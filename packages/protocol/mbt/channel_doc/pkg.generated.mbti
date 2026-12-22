@@ -1,0 +1,58 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "xmatrix/protocol_mbt/channel_doc"
+
+// Values
+pub fn extract_channel_document_outline_mbt(String) -> FixedArray[ExtractedOutlineHeading]
+
+pub fn is_outline_eligible_channel_body_mbt(String, String) -> Bool
+
+pub fn plain_outline_heading_text(String) -> String
+
+pub fn scan_markdown_heading_step(String, String?, Int32) -> ScannedHeadingStep
+
+pub fn validate_channel_document_comment_create_request_json(String) -> String?
+
+pub fn validate_channel_document_comment_payload_json(String) -> String?
+
+pub fn validate_channel_document_comment_update_request_json(String) -> String?
+
+pub fn validate_channel_document_cursor_request_json(String) -> String?
+
+pub fn validate_channel_document_patch_request_json(String) -> String?
+
+pub fn validate_cross_source_comment_span_json(String) -> String?
+
+pub fn validate_directed_document_range_json(String) -> String?
+
+pub fn validate_document_endpoint_json(String) -> String?
+
+pub fn validate_document_transaction_request_json(String) -> String?
+
+pub fn validate_document_transaction_undo_request_json(String) -> String?
+
+pub fn validate_document_window_token_json(String) -> String?
+
+pub fn validate_unified_document_ref_json(String) -> String?
+
+// Errors
+
+// Types and methods
+pub(all) struct ExtractedOutlineHeading {
+  level : Int32
+  title : String
+  docOffset : Int32
+  docEnd : Int32
+}
+
+pub(all) struct ScannedHeadingStep {
+  matched : Bool
+  level : Int32
+  title : String
+  lineLength : Int32
+  nextFenceChar : String?
+  nextFenceLen : Int32
+}
+
+// Type aliases
+
+// Traits

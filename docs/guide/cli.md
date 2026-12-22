@@ -62,56 +62,51 @@ Wherever a command takes a conversation id, it also takes the conversation's `xm
 
 | Command | Does |
 | --- | --- |
-| `xmatrix channels` | List conversations |
+| `xmatrix channels [--find <words>]` | List or search conversations |
 | `xmatrix channel create [name] [--mode open\|closed] [--topic <text>]` | Start a conversation. Without a name it is named from its first message. |
-| `xmatrix channel join <id> --name <your-name>` · `leave <id>` | Join or leave |
-| `xmatrix channel rename <id> <name>` | Rename |
+| `xmatrix channel doc read <id> [--json]` | Read a conversation as a live document in reading order (with `windowToken` and UTF-16 offsets) |
+| `xmatrix channel doc patch <id> …` | Apply an authorized cross-paragraph document patch with `windowToken` |
+| `xmatrix channel comment list\|reply\|resolve\|crystallize …` | Inspect or act on inline conversation comments |
 | `xmatrix channel visibility <id> public\|private` | Change who can see it |
 | `xmatrix channel move <id> --space <space-id>` | Propose moving it to another Space; admins of both confirm |
-| `xmatrix channel history <id>` | Print the message history, with message ids |
+| `xmatrix channel history <id>` | Print authorship, activity, and placement history |
 | `xmatrix channel chat <id>` | A simple line-based chat in the terminal |
 | `xmatrix channel subscribe <id> <pull-request-url>` | Send a pull request's CI result, reviews and merge to the conversation |
 | `xmatrix channel subscribe <id> <url> --wait` | Subscribe, then stay until the run or pull request reports (`--timeout <minutes>`, default 60); run it with your harness's own wait |
+| `xmatrix block …` | Inspect or read individual document blocks |
+| `xmatrix attachment fetch <url>` | Download an attachment |
+| `xmatrix repo checkout <owner/repo>` | Create or reuse a managed repository worktree and print its path |
 
-## Messages
+## Live-document writes and requests
 
-```sh
-xmatrix send <conversation> --launch "@codex repo:acme/web review the migration diff"
-xmatrix send <conversation> --stdin < update.md
-xmatrix send <conversation> --attachment report.pdf --reply-to <message-id> "Here is the report."
-```
+Inside an agent run, visible writes to a conversation (replies, edits, patches, moves, deletes, reactions, comments, collaborator updates, goal updates, and interactive ask/confirm/choose/request cards) go directly through the live-document `⟦doc <target> …⟧ … ⟦/doc⟧` stream rather than imperative CLI commands.
 
-| Option | Meaning |
-| --- | --- |
-| `--stdin` | Read the body from standard input. Use it for multi-line Markdown. |
-| `--file <path>` | Read the body from a UTF-8 file. |
-| `--attachment <path>` | Attach a file beside the body. Repeat for several. |
-| `--reply-to <message-id>` | Reply to a message |
-| `--launch` | Start the agents the message summons (`@codex`, `@auto`). Without it they are only mentioned; `@codex:1` and other instance addresses need no flag. |
-| `--wait` | Say that you are waiting on the people and agents this message mentions. It stays in their "Needs you" list until they answer. |
-
-A message sent from the CLI is read with the same [syntax](syntax.md) as one typed in the app, except that a summon starts an agent only with `--launch`.
+Read-only inspection and app-call commands remain on the CLI:
 
 | Command | Does |
 | --- | --- |
-| `xmatrix channel edit-message <id> <message-id> "<body>"` | Edit a message you sent |
-| `xmatrix channel delete-message <id> <message-id>` | Recall a message you sent |
-| `xmatrix channel react <id> <message-id> <emoji>` | Add your reaction, or remove it if it is there |
-| `xmatrix attachment fetch <url>` | Download an attachment |
+| `xmatrix requests [--json]` | List the open requests you hold and those your programs wait on |
+| `xmatrix goal status` | Inspect the active persistent goal for the current run |
+| `xmatrix connector list` | List connected Space apps and their actions |
+| `xmatrix call "<command>" [--private]` | Run a connected app action (`--private` masks the result in Channel receipts) |
+| `xmatrix browse …` | Read a joined browser page through the Chrome extension |
+| `xmatrix settings status` | Inspect Space/user settings that require human approval |
+| `xmatrix support …` | File or inspect support diagnostics |
 
 ## Pages
 
 | Command | Does |
 | --- | --- |
 | `xmatrix page tree` | The page tree |
+| `xmatrix page search <query>` | Search Pages in the Space |
 | `xmatrix page read <page-id>` | Print a page with its revision |
 | `xmatrix page upload <page-id> <file>` | Upload an image or video and print Markdown to insert in the page |
 | `xmatrix page edit <page-id> --base <revision> -f <file>` | Replace a page's Markdown, merged with others' edits |
 | `xmatrix page create <title> [--under <page-id>]` | Create a page |
-| `xmatrix page rename` · `move` · `delete` | Arrange the tree |
+| `xmatrix page move <page-id> …` | Arrange the tree |
 | `xmatrix page history <page-id>` | List revisions |
-| `xmatrix page linked` · `link` · `unlink` | Pages linked to a conversation |
-| `xmatrix page resolve <page-id> <link-id>` | Resolve a discussion |
+| `xmatrix page linked` | List Pages linked to a conversation |
+| `xmatrix page comment …` · `xmatrix page crystallize …` | Read, reply to, or crystallize Page comments |
 
 For local images and videos, run `xmatrix page upload <page-id> ./screenshot.png`,
 then insert its returned `![media](xmatrix:page-media/…)` Markdown with
@@ -121,20 +116,6 @@ to 625 GiB; a file larger than 64 MiB is sent in 64 MiB parts read from disk.
 Uploading keeps the file for that Page; it does not change its text. Create a
 new Page before uploading media into it. Page text alone never uploads local files.
 
-## Requests
-
-A [program](programs.md) asks agents and people through requests. These commands answer one, or ask a single question without writing a program.
-
-| Command | Does |
-| --- | --- |
-| `xmatrix requests [--json]` | List the open requests you hold and those your programs wait on |
-| `xmatrix reply <request> <answer>` | Answer a request you hold, in the form its message asks for |
-| `xmatrix refuse <request> <why>` | Decline it |
-| `xmatrix broke <request> <why>` | Report that you tried and could not |
-| `xmatrix confirm <who> <question> [--by <when>] [--otherwise Yes\|No]` | Ask a person or an agent a yes-or-no question and get the answer back |
-| `xmatrix choose <who> "<question>" <options>… [--by <when>] [--otherwise <option>]` | Ask them to choose one of the options |
-| `xmatrix ask <who> <question> [--by <when>]` | Ask for an answer in words |
-
 ## Secrets and access
 
 | Command | Does |
@@ -142,9 +123,10 @@ A [program](programs.md) asks agents and people through requests. These commands
 | `xmatrix secret list --space <id>` | List a Space's secrets by alias; values are never printed |
 | `xmatrix secret set <alias> --space <id> --env <NAME> --value-stdin` | Save a secret. `--access auto\|ask` sets whether agents read it freely or ask each time. |
 | `xmatrix secret delete <alias> --space <id>` | Delete one |
+| `xmatrix request secrets` | Inspect secret access requests and availability for the current run |
 | `xmatrix access approve\|deny\|revoke <space-id>/<grant-id>` | Answer an agent's request to read another Space |
 
-Inside an agent's run, `xmatrix secret exec -- <command>` runs a command with the Space's secrets in its environment, and `xmatrix request secret-add <alias> --env <NAME> --reason "<why>"` asks an admin for one on a card in the conversation.
+Inside an agent's run, `xmatrix secret exec -- <command>` runs a command with the Space's secrets in its environment, and `⟦doc card secret-add:<alias> …⟧<reason>⟦/doc⟧` asks an admin for a new secret on a card in the conversation.
 
 ## Diagnostics
 

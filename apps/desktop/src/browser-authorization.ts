@@ -40,6 +40,11 @@ export function isRedirectParam(value: unknown): value is string {
 
 let current: { server: Server; abort: (error: Error) => void } | null = null;
 
+/** Cancels any active loopback browser sign-in listener and rejects its caller with AbortError. */
+export function cancelBrowserAuthorization(): void {
+  current?.abort(abortError("The sign-in was cancelled"));
+}
+
 /**
  * Opens the sign-in page in the browser and answers the loopback URL it
  * returns to. A newer sign-in replaces one still waiting, which is then

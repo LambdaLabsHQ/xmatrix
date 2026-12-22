@@ -51,9 +51,21 @@ export async function verifyGmailPollMailbox(accessToken: string, address: strin
   if(user.email_verified!==true || typeof user.email!=="string" || user.email.toLowerCase()!==address.toLowerCase())
     throw new ProviderRequestError(403,"Authorize the selected Gmail mailbox");
 }
+const GMAIL_POLL_GET_TIMEOUT_MS = 9_000;
+
 export async function gmailInboxFingerprint(accessToken: string) {
-  const label=await providerJson("https://gmail.googleapis.com/gmail/v1/users/me/labels/INBOX",{
-    headers:{authorization:`Bearer ${accessToken}`},describeError:()=>"Gmail inbox counts could not be checked"});
+  const init = {
+    headers: { authorization: `Bearer ${accessToken}` },
+    timeoutMs: GMAIL_POLL_GET_TIMEOUT_MS,
+    describeError: () => "Gmail inbox counts could not be checked",
+  };
+  let label: Record<string, unknown>;
+  try {
+    label = await providerJson("https://gmail.googleapis.com/gmail/v1/users/me/labels/INBOX", init);
+  } catch (error) {
+    if (!(error instanceof Error && error.name === "TimeoutError")) throw error;
+    label = await providerJson("https://gmail.googleapis.com/gmail/v1/users/me/labels/INBOX", init);
+  }
   const counts=[label.messagesTotal,label.messagesUnread,label.threadsTotal,label.threadsUnread];
   if(label.id!=="INBOX" || counts.some(value=>!Number.isSafeInteger(value) || Number(value)<0))
     throw new ProviderRequestError(502,"Gmail did not return valid inbox counts");

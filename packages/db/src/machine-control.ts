@@ -1324,9 +1324,15 @@ export class PostgresMachineControlRepository {
     const projectsReachability = input.action === "connect" || input.action === "confirm-online" ||
       input.action === "unregister" || input.action === "failed-deliver" || input.action === "enroll";
     if (input.current && !projectsReachability) return input.current;
-    const capabilities = Array.isArray(input.input.capabilities) ? input.input.capabilities : [];
-    const body: Record<string, unknown> = input.input.metadata && typeof input.input.metadata === "object" &&
-      !Array.isArray(input.input.metadata) ? { ...input.input.metadata as Record<string, unknown> } : {};
+    // Reachability-only transitions (`unregister`, `failed-deliver`, `confirm-online`) lock the daemon
+    // row without `metadata_json` (`DAEMON_RECORD_ACTIONS`). Ignoring caller-supplied metadata and
+    // capabilities keeps the SQL update from replacing stored `harnesses`, `machineResources`,
+    // `opencodeSignedInAt`, or `cliUpdate` with stale handshake metadata.
+    const updatesMetadata = !input.current || input.action === "enroll" || input.action === "connect";
+    const capabilities = updatesMetadata && Array.isArray(input.input.capabilities) ? input.input.capabilities : [];
+    const body: Record<string, unknown> = updatesMetadata && input.input.metadata &&
+      typeof input.input.metadata === "object" && !Array.isArray(input.input.metadata)
+      ? { ...input.input.metadata as Record<string, unknown> } : {};
     // Connect metadata carries the daemon's cached inventory; keep only its validated shape,
     // and preserve a stored inventory of the same or newer capture (which may include folded
     // per-harness action updates) and resource snapshot when a fresh connect omits or replays them.

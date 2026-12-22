@@ -1,5 +1,4 @@
 import { ControlError } from "./control-error.js";
-import { runControlCommand } from "./control-command.js";
 import type { QueryResultRow } from "pg";
 import {
   isLiveAgentStatus, isSpaceSecretAccess, SECRET_ENV_NAME_PATTERN, utf8ByteLength,
@@ -8,21 +7,31 @@ import {
 
 import type { AuthorityDatabase, DatabaseQuery, DatabaseTransaction } from "./contracts.js";
 import { requireRunRegistrationAccess } from "./agent-registration-run.js";
-import { requireChannelCapability } from "./channel-capability-policy.js";
+import { channelCapabilityPredicate, requireChannelCapability } from "./channel-capability-policy.js";
 import { activeSpaceFence, inActiveSpace, readInActiveSpace } from "./active-space.js";
 import { PostgresChannelSpaceDirectory } from "./placement.js";
 import { PostgresPublicShareRouteDirectory } from "./public-share-routes.js";
-import { compact, optStr } from "./row-codec.js";
 import { decryptSpaceSecretValue, encryptSpaceSecretValue, secretHmac } from "./secret-value-control.js";
-import { execQuery, queryOne, queryRequired, queryRows, spaceMemberRole } from "./space-members.js";
-import { storedIso } from "./stored-values.js";
+import { retryTransactionBeforeCommit } from "./transaction-recovery.js";
 
 const SECRET_READ_PAGE_ROWS = 128;
 const MAX_CATALOG_RESPONSE_BYTES = 2 * 1024 * 1024;
 const MAX_SECRET_READ_BYTES = 8 * 1024 * 1024;
 const MAX_VALUE_BYTES = 64 * 1024;
 const SECRET_REF = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,159}$/u;
-const RUN_READABLE_SQL = "(s.access='auto' OR a.run_id IS NOT NULL)";
+/**
+ * A Run's explicit approval remains in force only while its approver still holds
+ * authority (Space owner/admin, or the Run's member-creator for the initial
+ * self-created value version 1) and the secret has not been rotated since approval.
+ * (Secret value rotation bumps `updated_at` and `value_version` via `space_secret_update_v1`.)
+ */
+const RUN_APPROVAL_ACTIVE_SQL = `(a.run_id IS NOT NULL
+  AND a.approved_at >= s.updated_at
+  AND EXISTS (SELECT 1 FROM data.space_members approver
+    WHERE approver.space_id=a.space_id AND approver.user_id=a.approved_by_user_id
+      AND (approver.role IN ('owner','admin')
+        OR (approver.role='member' AND a.approved_by_user_id=s.created_by_user_id AND s.value_version=1))))`;
+const RUN_READABLE_SQL = `(s.access='auto' OR ${RUN_APPROVAL_ACTIVE_SQL})`;
 const SECRET_METADATA_COLUMNS = `s.space_id,s.secret_ref,s.env_name,s.description,s.access,
   s.created_by_user_id,s.created_at,s.updated_at`;
 
@@ -45,12 +54,15 @@ export interface SpaceAdmissionPolicy {
 export interface AdmissionWork { program: string; digest: string }
 
 function admissionPolicy(row: QueryResultRow): SpaceAdmissionPolicy {
-  return compact({
-    pageId: String(row.page_id), pagePublicId: optStr(row.page_public_id),
-    libraryName: String(row.library_name), sourceText: String(row.source_text),
-    sourceSha256: String(row.source_sha256), adoptedByUserId: String(row.adopted_by_user_id),
-    adoptedAt: storedIso(row.adopted_at),
-  });
+  return {
+    pageId: String(row.page_id),
+    ...(typeof row.page_public_id === "string" && row.page_public_id ? { pagePublicId: row.page_public_id } : {}),
+    libraryName: String(row.library_name),
+    sourceText: String(row.source_text),
+    sourceSha256: String(row.source_sha256),
+    adoptedByUserId: String(row.adopted_by_user_id),
+    adoptedAt: new Date(row.adopted_at as string).toISOString(),
+  };
 }
 
 /**
@@ -74,20 +86,27 @@ const ADMISSION_POLICY_IN_FORCE_SQL = `SELECT p.page_id,p.library_name,p.source_
  */
 const ADMISSION_WORK_SQL = `SELECT DISTINCT p.page_id,p.page_name,encode(sha256(convert_to(p.source,'UTF8')),'hex') AS digest
   FROM data.norn_requests r JOIN data.norn_programs p ON p.space_id=r.space_id AND p.program_id=r.program_id
-  WHERE r.space_id=$1 AND r.channel_id=$2 AND r.settled_at IS NULL AND r.delegator_user_id IS NULL
+  WHERE r.space_id=$1 AND r.channel_id=$2 AND r.settled_at IS NULL
+    AND r.holder_user_id IS NULL AND r.delegator_user_id IS NULL
     AND (r.instance_id IS NULL OR r.instance_id=$4)
     AND p.state='running' AND p.stop_reason IS NULL AND p.page_id IS NOT NULL AND p.page_name IS NOT NULL
     AND (EXISTS (SELECT 1 FROM data.agent_message_executions working WHERE working.run_id=$3
         AND working.channel_id=r.channel_id AND working.source_message_id=r.delivery_message_id
         AND working.state IN ('accepted','running'))
+      OR EXISTS (SELECT 1 FROM data.agent_message_executions cut WHERE cut.run_id=$3
+        AND cut.channel_id=r.channel_id AND cut.source_message_id=r.delivery_message_id
+        AND cut.state='interrupted'
+        AND NOT EXISTS (SELECT 1 FROM data.agent_message_executions later WHERE later.instance_id=cut.instance_id
+          AND later.started_at_millis>cut.started_at_millis AND later.state IN ('completed','failed','unknown')))
       OR (NOT EXISTS (SELECT 1 FROM data.agent_message_executions any_execution WHERE any_execution.run_id=$3)
         AND EXISTS (SELECT 1 FROM data.agent_launches launch WHERE launch.run_id=$3
-          AND launch.channel_id=r.channel_id AND launch.trigger_id=r.delivery_message_id)))
+          AND launch.channel_id=r.channel_id AND launch.trigger_id=r.delivery_message_id
+          AND launch.state NOT IN ('failed','cancelled'))))
   LIMIT 2`;
 
 async function admissionWork(tx: DatabaseTransaction, spaceId: string, run: RunSecretCaller): Promise<AdmissionWork | undefined> {
-  const rows = await queryRows(tx, "space_secret_admission_work_v1", ADMISSION_WORK_SQL,
-    [spaceId, run.channelId, run.runId, run.instanceId], 2);
+  const rows = await tx.query({ name: "space_secret_admission_work_v2", text: ADMISSION_WORK_SQL,
+    values: [spaceId, run.channelId, run.runId, run.instanceId], maxRows: 2 });
   // Work for two programs at once names neither.
   return rows.length === 1 ? { program: `${String(rows[0]!.page_id)}/${String(rows[0]!.page_name)}`, digest: String(rows[0]!.digest) }
     : undefined;
@@ -139,43 +158,26 @@ function descriptionOf(value: unknown): string | null {
 }
 
 function entry(row: QueryResultRow): SpaceSecretEntry {
-  return compact({
-    secretRef: String(row.secret_ref), envName: String(row.env_name), description: optStr(row.description),
+  return { secretRef: String(row.secret_ref), envName: String(row.env_name),
+    ...(row.description ? { description: String(row.description) } : {}),
     access: String(row.access) as SpaceSecretAccess, createdByUserId: String(row.created_by_user_id),
-    createdAt: storedIso(row.created_at), updatedAt: storedIso(row.updated_at),
-  });
+    createdAt: new Date(row.created_at as string).toISOString(),
+    updatedAt: new Date(row.updated_at as string).toISOString() };
 }
 
-const role = (tx: DatabaseTransaction, spaceId: string, userId: string) =>
-  spaceMemberRole(tx, "space_secret_member_role_v1", spaceId, userId);
-
-async function recordSecretAudit(tx: DatabaseTransaction, name: string, spaceId: string,
-  userId: string, action: string, grantId: string, refs: readonly string[] = []): Promise<void> {
-  await execQuery(tx, name, `INSERT INTO data.secret_grant_audit
-      (command_id,grant_id,owner_user_id,action,machine_id,space_id,secret_refs_json,created_at)
-      VALUES ($1,$2,$3,$4,NULL,$5,$6::jsonb,clock_timestamp())`,
-    [crypto.randomUUID(), grantId.slice(0, 300), userId, action, spaceId, JSON.stringify(refs)]);
-}
-
-async function requireSecretExists(tx: DatabaseTransaction, spaceId: string, ref: string, onMissing: () => Error) {
-  await queryRequired(tx, "space_secret_approve_read_v1",
-    "SELECT 1 FROM data.space_secrets WHERE space_id=$1 AND secret_ref=$2", [spaceId, ref], onMissing);
+async function role(tx: DatabaseTransaction, spaceId: string, userId: string): Promise<string | null> {
+  const rows = await tx.query({ name: "space_secret_member_role_v1", text: `SELECT role FROM data.space_members
+    WHERE space_id=$1 AND user_id=$2 LIMIT 1`, values: [spaceId, userId], maxRows: 1 });
+  return rows[0] ? String(rows[0].role) : null;
 }
 
 const SECRET_READERS = ["owner", "admin", "member", "viewer"];
 const SECRET_ADMINS = ["owner", "admin"];
 
-async function requireRole(tx: DatabaseTransaction, spaceId: string, userId: string, roles: string[], action: string): Promise<string> {
-  const memberRole = await role(tx, spaceId, userId);
-  if (!memberRole || !roles.includes(memberRole)) {
+async function requireRole(tx: DatabaseTransaction, spaceId: string, userId: string, roles: string[], action: string) {
+  if (!roles.includes((await role(tx, spaceId, userId)) ?? "")) {
     throw new SpaceSecretError("forbidden", 403, `Only a Space ${roles === SECRET_ADMINS ? "admin" : "member"} ${action}`);
   }
-  return memberRole;
-}
-
-async function policyInForce(tx: DatabaseTransaction, spaceId: string): Promise<SpaceAdmissionPolicy | undefined> {
-  const row = await queryOne(tx, "space_secret_admission_policy_in_force_v1", ADMISSION_POLICY_IN_FORCE_SQL, [spaceId]);
-  return row ? admissionPolicy(row) : undefined;
 }
 
 /**
@@ -191,11 +193,12 @@ async function liveRunSpace(tx: DatabaseTransaction, run: RunSecretCaller, use: 
   await requireChannelCapability(tx, { channelId: run.channelId, principal: { kind: "user", id: run.ownerUserId },
     capability: use === "write" ? "secret_new_work" : "secret_run_read",
     error: (failure) => new SpaceSecretError(failure.code, failure.status, failure.message) });
-  const live = await queryOne(tx, `space_secret_live_run_${use}_v2`, `SELECT r.owner_user_id,r.channel_id,
+  const rows = await tx.query({ name: `space_secret_live_run_${use}_v2`, text: `SELECT r.owner_user_id,r.channel_id,
     r.status AS run_status,r.metadata_json->>'executionKey' AS execution_key,i.channel_id AS instance_channel_id,
     i.status AS instance_status FROM data.runs r JOIN data.instances i ON i.run_id=r.run_id
     WHERE r.run_id=$1 AND i.instance_id=$2 LIMIT 1${use === "write" ? " FOR SHARE OF r,i" : ""}`,
-    [run.runId, run.instanceId]);
+  values: [run.runId, run.instanceId], maxRows: 1 });
+  const live = rows[0];
   if (!live || live.owner_user_id !== run.ownerUserId || live.channel_id !== run.channelId ||
       live.instance_channel_id !== run.channelId || !["starting", "running"].includes(String(live.run_status)) ||
       !isLiveAgentStatus(live.instance_status) || live.execution_key !== run.executionKey) {
@@ -255,7 +258,10 @@ export class PostgresSpaceSecretRepository {
   /** A Space's secrets, for its members; values are never listed. */
   async list(input: { spaceId: string; userId: string }) {
     return this.readInSpace(input.spaceId, "space-secret.list", async (tx) => {
-      const memberRole = await requireRole(tx, input.spaceId, input.userId, SECRET_READERS, "sees its secrets");
+      const memberRole = await role(tx, input.spaceId, input.userId);
+      if (!memberRole || !SECRET_READERS.includes(memberRole)) {
+        throw new SpaceSecretError("forbidden", 403, "Only a Space member sees its secrets");
+      }
       const rows = await secretRows(tx, (after) => ({ name: "space_secret_list_v2",
         text: `SELECT ${SECRET_METADATA_COLUMNS} FROM data.space_secrets s
           WHERE s.space_id=$1 AND ($2::text IS NULL OR s.secret_ref>$2) ORDER BY s.secret_ref LIMIT $3`,
@@ -278,11 +284,11 @@ export class PostgresSpaceSecretRepository {
     const ref = secretRefOf(input.secretRef);
     return this.inSpace(input.spaceId, "space-secret.delete", async (tx) => {
       await requireRole(tx, input.spaceId, input.userId, SECRET_ADMINS, "deletes its secrets");
-      await execQuery(tx, "space_secret_delete_approvals_v1",
-        "DELETE FROM data.run_secret_approvals WHERE space_id=$1 AND secret_ref=$2", [input.spaceId, ref]);
-      const deleted = await queryOne(tx, "space_secret_delete_v1",
-        "DELETE FROM data.space_secrets WHERE space_id=$1 AND secret_ref=$2 RETURNING secret_ref", [input.spaceId, ref]);
-      return { deleted: Boolean(deleted), secretRef: ref };
+      await tx.query({ name: "space_secret_delete_approvals_v1", text: `DELETE FROM data.run_secret_approvals
+        WHERE space_id=$1 AND secret_ref=$2`, values: [input.spaceId, ref], maxRows: 0 });
+      const deleted = await tx.query({ name: "space_secret_delete_v1", text: `DELETE FROM data.space_secrets
+        WHERE space_id=$1 AND secret_ref=$2 RETURNING secret_ref`, values: [input.spaceId, ref], maxRows: 1 });
+      return { deleted: deleted.length === 1, secretRef: ref };
     });
   }
 
@@ -312,8 +318,10 @@ export class PostgresSpaceSecretRepository {
         if (!row) throw new SpaceSecretError("secret_not_found", 404, `Secret ${ref} is not saved in this Space`);
         values.set(ref, await decryptSpaceSecretValue(this.material, row));
       }
-      await recordSecretAudit(tx, "space_secret_connection_fill_audit_v1", input.spaceId, input.userId,
-        "connection_fill", `connection:${input.spaceId}:${providerId}`, refs);
+      await tx.query({ name: "space_secret_connection_fill_audit_v1", text: `INSERT INTO
+        data.secret_grant_audit (command_id,grant_id,owner_user_id,action,machine_id,space_id,secret_refs_json,created_at)
+        VALUES ($1,$2,$3,'connection_fill',NULL,$4,$5::jsonb,clock_timestamp())`, values: [crypto.randomUUID(),
+        `connection:${input.spaceId}:${providerId}`.slice(0, 300), input.userId, input.spaceId, JSON.stringify(refs)], maxRows: 0 });
       return values;
     });
   }
@@ -353,8 +361,11 @@ export class PostgresSpaceSecretRepository {
       const secrets = [];
       for (const row of readable) secrets.push({ secretRef: String(row.secret_ref), envName: String(row.env_name),
         value: await decryptSpaceSecretValue(this.material, row) });
-      if (secrets.length) await recordSecretAudit(tx, "space_secret_run_read_audit_v2", spaceId, run.ownerUserId,
-        "space_read", `run:${run.runId}`, secrets.map((secret) => secret.secretRef));
+      if (secrets.length) await tx.query({ name: "space_secret_run_read_audit_v2", text: `INSERT INTO
+        data.secret_grant_audit (command_id,grant_id,owner_user_id,action,machine_id,space_id,secret_refs_json,created_at)
+        VALUES ($1,$2,$3,'space_read',NULL,$4,$5::jsonb,clock_timestamp())`, values: [crypto.randomUUID(),
+        `run:${run.runId}`.slice(0, 300), run.ownerUserId, spaceId,
+        JSON.stringify(secrets.map((secret) => secret.secretRef))], maxRows: 0 });
       return { secrets };
     });
   }
@@ -380,14 +391,16 @@ export class PostgresSpaceSecretRepository {
     return this.inSpace(run.spaceId, "space-secret.run-ask", async (tx) => {
       const spaceId = await liveRunSpace(tx, run, "write");
       await requireRole(tx, spaceId, run.ownerUserId, SECRET_ADMINS, "changes how its secrets are read");
-      const row = await queryRequired(tx, "space_secret_run_ask_v1", `UPDATE data.space_secrets
+      const rows = await tx.query({ name: "space_secret_run_ask_v1", text: `UPDATE data.space_secrets
         SET access='ask',updated_by_user_id=$3,version=version+(access<>'ask')::int,
           updated_at=CASE WHEN access<>'ask' THEN GREATEST(clock_timestamp(),created_at) ELSE updated_at END
-        WHERE space_id=$1 AND secret_ref=$2 RETURNING *`, [spaceId, ref, run.ownerUserId],
-        () => new SpaceSecretError("secret_not_found", 404, `Secret ${ref} is not saved in this Space`));
-      await recordSecretAudit(tx, "space_secret_run_ask_audit_v1", spaceId, run.ownerUserId,
-        "space_ask", `run:${run.runId}`, [ref]);
-      return { secret: entry(row) };
+        WHERE space_id=$1 AND secret_ref=$2 RETURNING *`, values: [spaceId, ref, run.ownerUserId], maxRows: 1 });
+      if (!rows[0]) throw new SpaceSecretError("secret_not_found", 404, `Secret ${ref} is not saved in this Space`);
+      await tx.query({ name: "space_secret_run_ask_audit_v1", text: `INSERT INTO
+        data.secret_grant_audit (command_id,grant_id,owner_user_id,action,machine_id,space_id,secret_refs_json,created_at)
+        VALUES ($1,$2,$3,'space_ask',NULL,$4,$5::jsonb,clock_timestamp())`, values: [crypto.randomUUID(),
+        `run:${run.runId}`.slice(0, 300), run.ownerUserId, spaceId, JSON.stringify([ref])], maxRows: 0 });
+      return { secret: entry(rows[0]) };
     });
   }
 
@@ -402,8 +415,9 @@ export class PostgresSpaceSecretRepository {
       await requireRunInChannel(tx, input.runId, input.channelId);
       await requireRole(tx, spaceId, input.userId, SECRET_ADMINS, "approves its secrets");
       if (input.value !== undefined) await this.write(tx, spaceId, input.userId, { ...input, secretRef: ref }, "upsert");
-      await requireSecretExists(tx, spaceId, ref,
-        () => new SpaceSecretError("secret_value_required", 400, "Type the value: this Space has no such secret yet"));
+      const saved = await tx.query({ name: "space_secret_approve_read_v1", text: `SELECT 1 FROM data.space_secrets
+        WHERE space_id=$1 AND secret_ref=$2`, values: [spaceId, ref], maxRows: 1 });
+      if (!saved[0]) throw new SpaceSecretError("secret_value_required", 400, "Type the value: this Space has no such secret yet");
       await approveRun(tx, spaceId, input.runId, ref, input.userId);
       return requestStatus(tx, spaceId, input, ref);
     });
@@ -418,9 +432,9 @@ export class PostgresSpaceSecretRepository {
     return this.inChannelSpace(input.channelId, "space-secret.make-automatic", "write", async (tx, spaceId) => {
       await requireRunInChannel(tx, input.runId, input.channelId);
       await requireRole(tx, spaceId, input.userId, SECRET_ADMINS, "changes how its secrets are read");
-      await execQuery(tx, "space_secret_make_automatic_v1", `UPDATE data.space_secrets
+      await tx.query({ name: "space_secret_make_automatic_v1", text: `UPDATE data.space_secrets
         SET access='auto', updated_at=clock_timestamp()
-        WHERE space_id=$1 AND secret_ref=ANY($2::text[]) AND access<>'auto'`, [spaceId, refs]);
+        WHERE space_id=$1 AND secret_ref=ANY($2::text[]) AND access<>'auto'`, values: [spaceId, refs], maxRows: 0 });
       return accessStatus(tx, spaceId, input, refs);
     });
   }
@@ -442,17 +456,21 @@ export class PostgresSpaceSecretRepository {
   /** The Space's adopted admission policy, for a member; its text only for one who may adopt. */
   async admissionPolicy(input: { spaceId: string; userId: string }): Promise<{ policy?: SpaceAdmissionPolicy; canAdopt: boolean }> {
     return this.readInSpace(input.spaceId, "space-secret.admission-policy", async (tx) => {
-      const memberRole = await requireRole(tx, input.spaceId, input.userId, SECRET_READERS, "sees its admission policy");
+      const memberRole = await role(tx, input.spaceId, input.userId);
+      if (!memberRole || !SECRET_READERS.includes(memberRole)) {
+        throw new SpaceSecretError("forbidden", 403, "Only a Space member sees its admission policy");
+      }
       const canAdopt = SECRET_ADMINS.includes(memberRole);
-      const row = await queryOne(tx, "space_secret_admission_policy_read_v2", `SELECT sap.page_id,
+      const rows = await tx.query({ name: "space_secret_admission_policy_read_v2", text: `SELECT sap.page_id,
         p.page_id AS existing_page_id, p.public_id AS page_public_id, sap.library_name, sap.source_text, sap.source_sha256,
         sap.adopted_by_user_id, sap.adopted_at
         FROM data.space_admission_policies sap
         LEFT JOIN data.pages p ON p.space_id=sap.space_id AND p.page_id=sap.page_id
-        WHERE sap.space_id=$1`, [input.spaceId]);
-      if (!row) return { canAdopt };
-      const policy = admissionPolicy(row);
-      const needsPublicId = Boolean(row.existing_page_id) && !policy.pagePublicId;
+        WHERE sap.space_id=$1`,
+      values: [input.spaceId], maxRows: 1 });
+      if (!rows[0]) return { canAdopt };
+      const policy = admissionPolicy(rows[0]);
+      const needsPublicId = Boolean(rows[0].existing_page_id) && !policy.pagePublicId;
       return { policy: canAdopt ? policy : { ...policy, sourceText: "" }, canAdopt, needsPublicId };
     }).then(async (res) => {
       if (!("needsPublicId" in res) || !res.needsPublicId || !res.policy || typeof this.database?.transaction !== "function") {
@@ -466,11 +484,15 @@ export class PostgresSpaceSecretRepository {
           { kind: "page", spaceId: input.spaceId, targetId: res.policy.pageId },
         );
         const persisted = await this.inSpace(input.spaceId, "space-secret.admission-policy.persist-public-id", async (tx) => {
-          const updated = await queryOne<QueryResultRow & { public_id: string | null }>(tx,
-            "space_secret_admission_page_public_id_v1",
-            "UPDATE data.pages SET public_id = COALESCE(public_id, $3) WHERE space_id = $1 AND page_id = $2 RETURNING public_id",
-            [input.spaceId, res.policy!.pageId, minted]);
-          return updated?.public_id ?? minted;
+          const updated = await tx.query<QueryResultRow & { public_id: string | null }>({
+            name: "space_secret_admission_page_public_id_v1",
+            text: `UPDATE data.pages SET public_id = COALESCE(public_id, $3)
+              WHERE space_id = $1 AND page_id = $2
+              RETURNING public_id`,
+            values: [input.spaceId, res.policy!.pageId, minted],
+            maxRows: 1,
+          });
+          return updated[0]?.public_id ?? minted;
         });
         return { policy: { ...res.policy, pagePublicId: persisted }, canAdopt: res.canAdopt };
       } catch {
@@ -495,19 +517,19 @@ export class PostgresSpaceSecretRepository {
     }
     return this.inSpace(input.spaceId, "space-secret.admission-policy-adopt", async (tx) => {
       await requireRole(tx, input.spaceId, input.userId, SECRET_ADMINS, "adopts its admission policy");
-      await queryRequired(tx, "space_secret_admission_page_v1",
-        "SELECT 1 FROM data.pages WHERE space_id=$1 AND page_id=$2 LIMIT 1", [input.spaceId, input.pageId],
-        () => new SpaceSecretError("page_not_found", 404, "That Page is not in this Space"));
-      const row = (await queryOne(tx, "space_secret_admission_policy_adopt_v1", `INSERT INTO
+      const page = await tx.query({ name: "space_secret_admission_page_v1", text: `SELECT 1 FROM data.pages
+        WHERE space_id=$1 AND page_id=$2 LIMIT 1`, values: [input.spaceId, input.pageId], maxRows: 1 });
+      if (!page[0]) throw new SpaceSecretError("page_not_found", 404, "That Page is not in this Space");
+      const rows = await tx.query({ name: "space_secret_admission_policy_adopt_v1", text: `INSERT INTO
         data.space_admission_policies (space_id,page_id,library_name,source_text,source_sha256,adopted_by_user_id,adopted_at)
         VALUES ($1,$2,$3,$4,$5,$6,clock_timestamp())
         ON CONFLICT (space_id) DO UPDATE SET page_id=EXCLUDED.page_id,library_name=EXCLUDED.library_name,
           source_text=EXCLUDED.source_text,source_sha256=EXCLUDED.source_sha256,
           adopted_by_user_id=EXCLUDED.adopted_by_user_id,adopted_at=EXCLUDED.adopted_at
         RETURNING page_id,library_name,source_text,source_sha256,adopted_by_user_id,adopted_at`,
-        [input.spaceId, input.pageId, input.libraryName, input.sourceText, input.sourceSha256, input.userId]))!;
+      values: [input.spaceId, input.pageId, input.libraryName, input.sourceText, input.sourceSha256, input.userId], maxRows: 1 });
       await admissionAudit(tx, input.spaceId, input.userId, "policy_adopt", `policy:${input.sourceSha256}`);
-      return { policy: admissionPolicy(row) };
+      return { policy: admissionPolicy(rows[0]!) };
     });
   }
 
@@ -515,10 +537,10 @@ export class PostgresSpaceSecretRepository {
   async withdrawAdmissionPolicy(input: { spaceId: string; userId: string }): Promise<{ withdrawn: boolean }> {
     return this.inSpace(input.spaceId, "space-secret.admission-policy-withdraw", async (tx) => {
       await requireRole(tx, input.spaceId, input.userId, SECRET_ADMINS, "withdraws its admission policy");
-      const row = await queryOne(tx, "space_secret_admission_policy_withdraw_v1",
-        "DELETE FROM data.space_admission_policies WHERE space_id=$1 RETURNING source_sha256", [input.spaceId]);
-      if (row) await admissionAudit(tx, input.spaceId, input.userId, "policy_withdraw", `policy:${String(row.source_sha256)}`);
-      return { withdrawn: Boolean(row) };
+      const rows = await tx.query({ name: "space_secret_admission_policy_withdraw_v1", text: `DELETE FROM
+        data.space_admission_policies WHERE space_id=$1 RETURNING source_sha256`, values: [input.spaceId], maxRows: 1 });
+      if (rows[0]) await admissionAudit(tx, input.spaceId, input.userId, "policy_withdraw", `policy:${String(rows[0].source_sha256)}`);
+      return { withdrawn: Boolean(rows[0]) };
     });
   }
 
@@ -530,8 +552,11 @@ export class PostgresSpaceSecretRepository {
   async runAdmission(run: RunSecretCaller): Promise<{ policy?: SpaceAdmissionPolicy; work?: AdmissionWork }> {
     return this.readInSpace(run.spaceId, "space-secret.run-admission", async (tx) => {
       const spaceId = await liveRunSpace(tx, run, "read");
-      const policy = await policyInForce(tx, spaceId);
-      return policy ? compact({ policy, work: await admissionWork(tx, spaceId, run) }) : {};
+      const rows = await tx.query({ name: "space_secret_admission_policy_in_force_v1", text: ADMISSION_POLICY_IN_FORCE_SQL,
+        values: [spaceId], maxRows: 1 });
+      if (!rows[0]) return {};
+      const work = await admissionWork(tx, spaceId, run);
+      return { policy: admissionPolicy(rows[0]), ...(work ? { work } : {}) };
     });
   }
 
@@ -546,15 +571,20 @@ export class PostgresSpaceSecretRepository {
     const ref = secretRefOf(input.secretRef);
     return this.inSpace(run.spaceId, "space-secret.run-admit", async (tx) => {
       const spaceId = await liveRunSpace(tx, run, "read");
-      const policy = await policyInForce(tx, spaceId);
+      const rows = await tx.query({ name: "space_secret_admission_policy_in_force_v1", text: ADMISSION_POLICY_IN_FORCE_SQL,
+        values: [spaceId], maxRows: 1 });
+      const policy = rows[0] ? admissionPolicy(rows[0]) : undefined;
       const work = await admissionWork(tx, spaceId, run);
       if (!policy || policy.sourceSha256 !== input.sourceSha256 || work?.program !== input.work?.program ||
           work?.digest !== input.work?.digest) return { readable: false };
-      await requireSecretExists(tx, spaceId, ref,
-        () => new SpaceSecretError("secret_not_found", 404, `Secret ${ref} is not saved in this Space`));
+      const saved = await tx.query({ name: "space_secret_approve_read_v1", text: `SELECT 1 FROM data.space_secrets
+        WHERE space_id=$1 AND secret_ref=$2`, values: [spaceId, ref], maxRows: 1 });
+      if (!saved[0]) throw new SpaceSecretError("secret_not_found", 404, `Secret ${ref} is not saved in this Space`);
       await approveRun(tx, spaceId, run.runId, ref, policy.adoptedByUserId);
-      await recordSecretAudit(tx, "space_secret_admission_approve_audit_v1", spaceId, policy.adoptedByUserId,
-        "policy_approve", `run:${run.runId}`, [ref]);
+      await tx.query({ name: "space_secret_admission_approve_audit_v1", text: `INSERT INTO
+        data.secret_grant_audit (command_id,grant_id,owner_user_id,action,machine_id,space_id,secret_refs_json,created_at)
+        VALUES ($1,$2,$3,'policy_approve',NULL,$4,$5::jsonb,clock_timestamp())`, values: [crypto.randomUUID(),
+        `run:${run.runId}`.slice(0, 300), policy.adoptedByUserId, spaceId, JSON.stringify([ref])], maxRows: 0 });
       return { readable: true };
     });
   }
@@ -576,10 +606,12 @@ export class PostgresSpaceSecretRepository {
     const resolved = await new PostgresChannelSpaceDirectory(this.database).resolveWithPlacement(context, channelId);
     if (!resolved) throw new SpaceSecretError("run_not_found", 404, "That Agent Run is not in this Channel");
     const placement = activeSpaceFence(resolved.placement, SpaceSecretError);
-    return runControlCommand(this.database, {
-      context: { ...context, placement },
-      singleRead: use === "read",
-    }, (tx) => callback(tx, placement.spaceId));
+    if (use === "read") {
+      return this.database.transaction({ ...context, placement, statement: "single_read" },
+        (tx) => callback(tx, placement.spaceId));
+    }
+    return retryTransactionBeforeCommit(this.database, { ...context, placement },
+      (tx) => callback(tx, placement.spaceId));
   }
 
   private async write(tx: DatabaseTransaction, spaceId: string, userId: string, input: SpaceSecretChange,
@@ -594,10 +626,10 @@ export class PostgresSpaceSecretRepository {
       throw new SpaceSecretError("invalid_request", 400, "access must be auto or ask");
     }
     // One writer per alias, so the version a value is bound to is the one stored.
-    await queryOne(tx, "space_secret_write_lock_v1",
-      "SELECT pg_advisory_xact_lock(hashtextextended('space-secret:'||$1||':'||$2,0))", [spaceId, ref]);
-    const current = await queryOne(tx, "space_secret_write_read_v1",
-      "SELECT * FROM data.space_secrets WHERE space_id=$1 AND secret_ref=$2", [spaceId, ref]);
+    await tx.query({ name: "space_secret_write_lock_v1", text: "SELECT pg_advisory_xact_lock(hashtextextended('space-secret:'||$1||':'||$2,0))",
+      values: [spaceId, ref], maxRows: 1 });
+    const current = (await tx.query({ name: "space_secret_write_read_v1", text: `SELECT * FROM data.space_secrets
+      WHERE space_id=$1 AND secret_ref=$2`, values: [spaceId, ref], maxRows: 1 }))[0];
     if (current && mode === "create") throw new SpaceSecretError("secret_already_exists", 409,
       "This Space already has a secret with this alias: an Agent Run makes it ask first with `--access ask` alone; a Space admin changes its value or opens it up");
     if (!current && value === undefined) throw new SpaceSecretError("secret_value_required", 400, "A new secret needs its value");
@@ -609,56 +641,71 @@ export class PostgresSpaceSecretRepository {
       envelope: JSON.stringify(await encryptSpaceSecretValue(this.material, spaceId, ref, valueVersion, value)),
       digest: await secretHmac(this.material, `space-secret-value-v1\0${spaceId}\0${ref}\0${value}`),
     };
-    const written = current
-      ? await queryOne(tx, "space_secret_update_v1", `UPDATE data.space_secrets
-        SET env_name=$3,description=$4,access=$5,encrypted_value_json=COALESCE($6::jsonb,encrypted_value_json),
-          value_version=$7,value_digest=COALESCE($8,value_digest),updated_by_user_id=$9,version=version+1,
-          updated_at=GREATEST(clock_timestamp(),created_at) WHERE space_id=$1 AND secret_ref=$2 RETURNING *`,
-        [spaceId, ref, envName, description, access, sealed?.envelope ?? null, valueVersion, sealed?.digest ?? null, userId])
-      : await queryOne(tx, "space_secret_insert_v1", `INSERT INTO data.space_secrets
-        (space_id,secret_ref,env_name,description,access,encrypted_value_json,value_version,
-          value_digest,created_by_user_id,updated_by_user_id,version,created_at,updated_at)
-        VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9,$9,1,clock_timestamp(),clock_timestamp()) RETURNING *`,
-        [spaceId, ref, envName, description, access, sealed!.envelope, valueVersion, sealed!.digest, userId]);
-    return entry(written!);
+    const rows = current ? await tx.query({ name: "space_secret_update_v1", text: `UPDATE data.space_secrets
+      SET env_name=$3,description=$4,access=$5,encrypted_value_json=COALESCE($6::jsonb,encrypted_value_json),
+        value_version=$7,value_digest=COALESCE($8,value_digest),updated_by_user_id=$9,version=version+1,
+        updated_at=GREATEST(clock_timestamp(),created_at) WHERE space_id=$1 AND secret_ref=$2 RETURNING *`,
+    values: [spaceId, ref, envName, description, access, sealed?.envelope ?? null, valueVersion,
+      sealed?.digest ?? null, userId], maxRows: 1 }) : await tx.query({ name: "space_secret_insert_v1", text: `INSERT INTO
+      data.space_secrets (space_id,secret_ref,env_name,description,access,encrypted_value_json,value_version,
+        value_digest,created_by_user_id,updated_by_user_id,version,created_at,updated_at)
+      VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9,$9,1,clock_timestamp(),clock_timestamp()) RETURNING *`,
+    values: [spaceId, ref, envName, description, access, sealed!.envelope, valueVersion, sealed!.digest, userId],
+    maxRows: 1 });
+    return entry(rows[0]!);
   }
 }
 
-const admissionAudit = (tx: DatabaseTransaction, spaceId: string, userId: string, action: string, grantId: string) =>
-  recordSecretAudit(tx, "space_secret_admission_audit_v1", spaceId, userId, action, grantId);
+async function admissionAudit(tx: DatabaseTransaction, spaceId: string, userId: string, action: string, grantId: string) {
+  await tx.query({ name: "space_secret_admission_audit_v1", text: `INSERT INTO
+    data.secret_grant_audit (command_id,grant_id,owner_user_id,action,machine_id,space_id,secret_refs_json,created_at)
+    VALUES ($1,$2,$3,$4,NULL,$5,'[]'::jsonb,clock_timestamp())`, values: [crypto.randomUUID(), grantId, userId, action, spaceId],
+  maxRows: 0 });
+}
 
-/** The card names a Run and its Channel; they must agree. */
+/** The card names a live Run and its Channel; they must agree. */
 async function requireRunInChannel(tx: DatabaseTransaction, runId: string, channelId: string) {
-  await queryRequired(tx, "space_secret_run_channel_v1",
-    "SELECT 1 FROM data.runs WHERE run_id=$1 AND channel_id=$2 LIMIT 1", [runId, channelId],
-    () => new SpaceSecretError("run_not_found", 404, "That Agent Run is not in this Channel"));
+  const rows = await tx.query({ name: "space_secret_run_channel_v2", text: `SELECT 1 FROM data.runs
+    WHERE run_id=$1 AND channel_id=$2 AND status IN ('starting','running') LIMIT 1`, values: [runId, channelId], maxRows: 1 });
+  if (!rows[0]) throw new SpaceSecretError("run_not_found", 404, "That live Agent Run is not in this Channel");
 }
 
 async function approveRun(tx: DatabaseTransaction, spaceId: string, runId: string, ref: string, userId: string) {
-  await execQuery(tx, "space_secret_approve_run_v1", `INSERT INTO data.run_secret_approvals
+  await tx.query({ name: "space_secret_approve_run_v2", text: `INSERT INTO data.run_secret_approvals
     (run_id,secret_ref,space_id,approved_by_user_id,approved_at) VALUES ($1,$2,$3,$4,clock_timestamp())
-    ON CONFLICT (run_id,secret_ref) DO NOTHING`, [runId, ref, spaceId, userId]);
+    ON CONFLICT (run_id,secret_ref) DO UPDATE SET
+      approved_by_user_id=EXCLUDED.approved_by_user_id,
+      approved_at=EXCLUDED.approved_at`, values: [runId, ref, spaceId, userId], maxRows: 0 });
 }
 
 interface CardReader { runId: string; channelId: string; userId: string }
 
 /**
  * Read the Run, current membership and only the requested metadata together.
- * A valid Run always yields a row, even for a missing alias. The membership
- * predicate keeps metadata out of that row for anyone outside the Space.
+ * A valid Run always yields a row, even for a missing alias. Both Space
+ * membership and closed-Channel read capability are enforced so non-members
+ * of a closed Channel cannot probe secret request status as an existence oracle.
  */
 async function cardRows(tx: DatabaseTransaction, spaceId: string, reader: CardReader, refs: string[]) {
   const limit = Math.max(1, refs.length);
-  const rows = await queryRows(tx, "space_secret_card_status_v1", `SELECT m.role,
+  const channelReadPredicate = channelCapabilityPredicate({
+    capability: "message_content_read",
+    channelAlias: "c",
+    principalKindSql: "'user'",
+    principalIdSql: "$4::text",
+  });
+  const rows = await tx.query({ name: "space_secret_card_status_v2", text: `SELECT m.role,
+      (${channelReadPredicate}) AS channel_readable,
       ${SECRET_METADATA_COLUMNS},${RUN_READABLE_SQL} AS readable
     FROM data.runs r JOIN data.channels c ON c.channel_id=r.channel_id AND c.space_id=$1
     LEFT JOIN data.space_members m ON m.space_id=c.space_id AND m.user_id=$4 AND m.role=ANY($5::text[])
     LEFT JOIN data.space_secrets s ON s.space_id=m.space_id AND s.secret_ref=ANY($6::text[])
     LEFT JOIN data.run_secret_approvals a ON a.run_id=r.run_id AND a.space_id=s.space_id AND a.secret_ref=s.secret_ref
     WHERE r.run_id=$2 AND r.channel_id=$3 ORDER BY s.secret_ref LIMIT $7`,
-    [spaceId, reader.runId, reader.channelId, reader.userId, SECRET_READERS, refs, limit], limit);
+    values: [spaceId, reader.runId, reader.channelId, reader.userId, SECRET_READERS, refs, limit], maxRows: limit });
   if (!rows[0]) throw new SpaceSecretError("run_not_found", 404, "That Agent Run is not in this Channel");
   if (!rows[0].role) throw new SpaceSecretError("forbidden", 403, "Only a Space member sees its secret requests");
+  if (rows[0].channel_readable !== true) throw new SpaceSecretError("run_not_found", 404, "That Agent Run is not in this Channel");
   return { rows: rows.filter(row => row.secret_ref != null), canApprove: SECRET_ADMINS.includes(String(rows[0].role)) };
 }
 
@@ -670,5 +717,5 @@ async function accessStatus(tx: DatabaseTransaction, spaceId: string, reader: Ca
 
 async function requestStatus(tx: DatabaseTransaction, spaceId: string, reader: CardReader, ref: string) {
   const { rows: [row], canApprove } = await cardRows(tx, spaceId, reader, [ref]);
-  return compact({ saved: !!row, readable: row?.readable === true, secret: row ? entry(row) : undefined, canApprove });
+  return { saved: !!row, readable: row?.readable === true, ...(row ? { secret: entry(row) } : {}), canApprove };
 }

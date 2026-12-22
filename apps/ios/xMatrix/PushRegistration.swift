@@ -5,11 +5,14 @@ import UserNotifications
 @MainActor
 final class PushRegistration {
     static let shared = PushRegistration()
+    private static let tokenTimeoutSeconds: UInt64 = 10
 
     private var token: String?
     private var waiters: [CheckedContinuation<String?, Never>] = []
+    private var timeoutTask: Task<Void, Never>?
+    var onTokenRotated: (@MainActor (String) -> Void)?
 
-    /// The device token as hexadecimal, or nil when Apple would not give one.
+    /// The device token as hexadecimal, or nil when Apple would not give one within 10s.
     func deviceToken() async -> String? {
         if let token {
             return token
@@ -18,13 +21,24 @@ final class PushRegistration {
             waiters.append(continuation)
             if waiters.count == 1 {
                 UIApplication.shared.registerForRemoteNotifications()
+                timeoutTask?.cancel()
+                timeoutTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: Self.tokenTimeoutSeconds * 1_000_000_000)
+                    guard let self, !Task.isCancelled else { return }
+                    self.settle(nil)
+                }
             }
         }
     }
 
     func registered(_ deviceToken: Data) {
-        token = deviceToken.map { String(format: "%02x", $0) }.joined()
-        settle(token)
+        let next = deviceToken.map { String(format: "%02x", $0) }.joined()
+        let rotated = token != nil && token != next
+        token = next
+        settle(next)
+        if rotated {
+            onTokenRotated?(next)
+        }
     }
 
     func failed() {
@@ -32,6 +46,8 @@ final class PushRegistration {
     }
 
     private func settle(_ value: String?) {
+        timeoutTask?.cancel()
+        timeoutTask = nil
         let waiting = waiters
         waiters = []
         for continuation in waiting {
@@ -41,35 +57,34 @@ final class PushRegistration {
 }
 
 /// A tap on a notification can be what starts the app, before there is a page
-/// to open its conversation in. The tap is kept until the page is ready.
+/// to open its conversation in. Taps are queued FIFO until the page is ready.
 @MainActor
 final class NotificationTaps {
     static let shared = NotificationTaps()
 
-    private var pending: [AnyHashable: Any]?
+    private var pending: [[AnyHashable: Any]] = []
     private var open: (([AnyHashable: Any]) -> Void)?
 
     func tapped(_ userInfo: [AnyHashable: Any]) {
         if let open {
             open(userInfo)
         } else {
-            pending = userInfo
+            pending.append(userInfo)
         }
     }
 
-    /// Consumes a queued launch-time notification tap before the initial page loads,
+    /// Consumes the oldest queued launch-time notification tap before the initial page loads,
     /// so cold-launching from a push notification opens directly at its destination.
     func takePending() -> [AnyHashable: Any]? {
-        guard let waiting = pending else { return nil }
-        pending = nil
-        return waiting
+        guard !pending.isEmpty else { return nil }
+        return pending.removeFirst()
     }
 
-    /// Names where taps go from now on, and hands over one that came first.
+    /// Names where taps go from now on, and hands over any that came first in FIFO order.
     func deliver(to open: @escaping ([AnyHashable: Any]) -> Void) {
         self.open = open
-        if let waiting = pending {
-            pending = nil
+        while !pending.isEmpty {
+            let waiting = pending.removeFirst()
             open(waiting)
         }
     }

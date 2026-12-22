@@ -408,10 +408,24 @@ pub fn write_json_atomically(
     Ok(())
 }
 
-/// Opens or truncates `path` for writing with owner-only (`0600` on Unix) permissions.
-pub fn create_private_file(path: &Path) -> std::io::Result<std::fs::File> {
+/// Ensures `path` exists with owner-only (`0700` on Unix) permissions.
+pub fn ensure_private_dir(path: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+fn open_private_file_with(
+    path: &Path,
+    configure: impl FnOnce(&mut std::fs::OpenOptions),
+    strict_chmod: bool,
+) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
-    options.create(true).truncate(true).write(true);
+    configure(&mut options);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
@@ -421,9 +435,24 @@ pub fn create_private_file(path: &Path) -> std::io::Result<std::fs::File> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
-        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        let res = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+        if strict_chmod {
+            res?;
+        }
     }
+    #[cfg(not(unix))]
+    let _ = strict_chmod;
     Ok(file)
+}
+
+/// Opens `path` for appending with owner-only (`0600` on Unix) permissions.
+pub fn open_private_append_file(path: &Path) -> std::io::Result<std::fs::File> {
+    open_private_file_with(path, |o| { o.create(true).append(true); }, false)
+}
+
+/// Opens or truncates `path` for writing with owner-only (`0600` on Unix) permissions.
+pub fn create_private_file(path: &Path) -> std::io::Result<std::fs::File> {
+    open_private_file_with(path, |o| { o.create(true).truncate(true).write(true); }, true)
 }
 
 /// Writes `bytes` to `path` with owner-only (`0600` on Unix) permissions.
@@ -432,11 +461,29 @@ pub fn write_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     create_private_file(path)?.write_all(bytes)
 }
 
-/// Atomically writes `bytes` to `path` via a sibling private temp file (`0600` on Unix).
+/// Crash-safe, owner-private (`0600` on Unix) atomic file write:
+/// creates parent directory, stages into a unique sibling temp file (`create_new`),
+/// fsyncs the temp file, and atomically replaces `path` (cleaning up on failure).
 pub fn write_private_file_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
     let temporary = unique_temporary_path(path);
-    let result =
-        write_private_file(&temporary, bytes).and_then(|()| replace_file_atomically(&temporary, path));
+    let write_res = (|| -> std::io::Result<()> {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&temporary)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    let result = write_res.and_then(|()| replace_file_atomically(&temporary, path));
     if result.is_err() {
         let _ = std::fs::remove_file(&temporary);
     } else {
@@ -837,38 +884,15 @@ async fn remove_legacy_session() -> Result<()> {
 }
 
 async fn write_private_json_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| CliError::Auth("Invalid xMatrix config file path".into()))?;
-    tokio::fs::create_dir_all(parent).await?;
-    let temporary = unique_temporary_path(path);
-
-    if let Err(err) = tokio::fs::write(&temporary, bytes).await {
-        return Err(CliError::Io(err));
+    if path.parent().is_none() {
+        return Err(CliError::Auth("Invalid xMatrix config file path".into()));
     }
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let perms = std::fs::Permissions::from_mode(0o600);
-        if let Err(err) = std::fs::set_permissions(&temporary, perms) {
-            let _ = tokio::fs::remove_file(&temporary).await;
-            return Err(CliError::Io(err));
-        }
-    }
-
-    if let Err(err) = replace_file_atomically(&temporary, path) {
-        let _ = tokio::fs::remove_file(&temporary).await;
-        return Err(CliError::Io(err));
-    }
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-    }
-
-    Ok(())
+    let destination = path.to_path_buf();
+    let owned = bytes.to_vec();
+    tokio::task::spawn_blocking(move || write_private_file_atomically(&destination, &owned))
+        .await
+        .map_err(|err| CliError::Io(std::io::Error::other(err.to_string())))?
+        .map_err(CliError::Io)
 }
 
 fn valid_machine_id(value: Option<&str>) -> Option<&str> {

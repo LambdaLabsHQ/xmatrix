@@ -76,8 +76,10 @@ export function flowChangesTabStorage(): Pick<Storage, "getItem" | "setItem" | "
   try { return typeof window === "undefined" ? null : window.sessionStorage; } catch { return null; }
 }
 
-export function clearFlowChanges(account?: string | null) {
+export async function clearFlowChanges(account?: string | null): Promise<void> {
   if (!account) return;
   try { flowChangesTabStorage()?.removeItem(flowChangesStorageKey(account)); } catch { /* storage disabled */ }
-  if (typeof indexedDB !== "undefined") void flowEditOutbox(account).clear().catch(() => undefined);
+  if (typeof indexedDB !== "undefined") {
+    await flowEditOutbox(account).clear().catch(() => undefined);
+  }
 }

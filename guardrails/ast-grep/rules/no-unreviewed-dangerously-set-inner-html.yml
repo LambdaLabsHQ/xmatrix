@@ -1,0 +1,25 @@
+id: no-unreviewed-dangerously-set-inner-html
+language: Tsx
+severity: error
+message: "`dangerouslySetInnerHTML` is restricted to explicitly audited SVG/KaTeX/JSON-LD/syntax-highlighting renderers."
+files:
+  - apps/web/src/**/*.tsx
+ignores:
+  - apps/web/src/web/handler.tsx
+  - apps/web/src/components/document/mermaid-diagram.tsx
+  - apps/web/src/components/document/math-formula.tsx
+  - apps/web/src/components/docs/guide-document.tsx
+  - apps/web/src/components/alternatives/alternative-page.tsx
+  - apps/web/src/components/dashboard/norn-traced-code-block.tsx
+  - apps/web/src/components/dashboard/connector-evaluation-cell.tsx
+  - apps/web/src/components/dashboard/two-factor-settings.tsx
+  - apps/web/src/components/dashboard/page-doc-react-renderer.tsx
+  - apps/web/src/components/dashboard/resting-live-block-surface.tsx
+  - apps/web/src/components/landing/home.tsx
+  - "apps/web/src/app/(en)/p/*/*/public-page-view.tsx"
+  - apps/web/src/app/(en)/login/page.tsx
+  - "**/*.test.*"
+  - "**/*.spec.*"
+rule:
+  kind: jsx_attribute
+  regex: "^dangerouslySetInnerHTML="

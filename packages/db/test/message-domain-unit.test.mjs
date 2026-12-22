@@ -412,10 +412,11 @@ test("static audit: every data.messages reader and unified block storage table i
     "runtime-initial-input.ts", "runtime-lifecycle-control.ts", "runtime-message-executions.ts", "runtime-reborn.ts",
   ];
   const containerKindFiltered = [
-    "account-message-profile-erasure.ts", "block-placement-control.ts", "channel-deletion.ts", "content-control.ts",
+    "account-message-profile-erasure.ts", "block-placement-control.ts", "content-control.ts",
     "message-agent-targets.ts", "message-comment-reanchor.ts", "page-block-storage.ts", "space-control.ts",
+    "table-lifecycle-registry.ts",
   ];
-  const spaceLifecycle = ["space-deletion.ts"];
+  const spaceLifecycle = ["channel-deletion.ts"];
   const readers = files.filter((n) => /\bdata\.messages\b/u.test(stripComments(source(n))));
   const classified = new Set([...channelScoped, ...containerKindFiltered, ...spaceLifecycle]);
   assert.equal(classified.size, channelScoped.length + containerKindFiltered.length + spaceLifecycle.length);
@@ -424,13 +425,13 @@ test("static audit: every data.messages reader and unified block storage table i
   assert.deepEqual(readers.filter((f) => !classified.has(f) && !/\bcontainer_kind\b/u.test(source(f))), []);
 
   const allowedTables = [
-    ["data.block_revisions", new Set(["block-placement-control.ts", "block-revision-control.ts", "message-control.ts", "page-block-storage.ts"])],
-    ["data.container_blocks", new Set(["block-placement-control.ts", "channel-deletion.ts", "page-block-storage.ts"])],
-    ["data.container_revisions", new Set(["page-block-storage.ts"])],
-    ["data.container_block_events", new Set(["block-placement-control.ts", "channel-deletion.ts", "page-block-storage.ts"])],
+    ["data.block_revisions", new Set(["account-message-profile-erasure.ts", "block-placement-control.ts", "block-revision-control.ts", "channel-deletion.ts", "message-control.ts", "page-block-storage.ts", "space-control.ts"])],
+    ["data.container_blocks", new Set(["block-placement-control.ts", "channel-deletion.ts", "page-block-storage.ts", "space-control.ts"])],
+    ["data.container_revisions", new Set(["channel-deletion.ts", "page-block-storage.ts", "space-control.ts"])],
+    ["data.container_block_events", new Set(["block-placement-control.ts", "channel-deletion.ts", "page-block-storage.ts", "page-control.ts", "space-control.ts"])],
   ];
   for (const file of files) {
-    if (file === "space-deletion.ts" || file === "block-store.ts") continue;
+    if (file === "space-deletion.ts" || file === "table-lifecycle-registry.ts" || file === "block-store.ts") continue;
     const text = source(file);
     for (const [table, allowed] of allowedTables) {
       if (!allowed.has(file)) assert.equal(text.includes(table), false, `${table} must not be queried by ${file}`);
@@ -463,8 +464,8 @@ test("reanchorDocumentCommentAnnotationsInTx, listTargetInlineCommentCandidates,
         docUpdates.push({ id: q.values[2], payload: JSON.parse(q.values[3]) });
         return [{ version: 2, updated_at: "2026-12-15T20:50:00Z" }];
       }
-      if (q.name === "message_doc_comment_annotations_json_lock_v1") {
-        assert.match(q.text, /container_kind\s*=\s*'channel'/);
+      if (q.name === "message_doc_comment_annotations_json_lock_v2") {
+        assert.match(q.text, /COALESCE\(container_kind,\s*'channel'\)\s*=\s*'channel'|container_kind\s*=\s*'channel'/);
         return [{
           annotations_json: [
             { id: "ann-open", namespace: CHANNEL_DOCUMENT_COMMENT_NAMESPACE, version: 1, payload: { charStart: openStart, charEnd: openEnd } },
@@ -473,9 +474,12 @@ test("reanchorDocumentCommentAnnotationsInTx, listTargetInlineCommentCandidates,
           ],
         }];
       }
-      if (q.name === "message_doc_comment_annotations_json_sync_v1") {
-        assert.match(q.text, /container_kind\s*=\s*'channel'/);
+      if (q.name === "message_doc_comment_annotations_json_sync_v2") {
+        assert.match(q.text, /COALESCE\(container_kind,\s*'channel'\)\s*=\s*'channel'|container_kind\s*=\s*'channel'/);
         syncedJson = JSON.parse(q.values[3]);
+        return [];
+      }
+      if (q.name === "message_doc_comment_reanchor_revision_v1") {
         return [];
       }
       throw new Error(`Unexpected query: ${q.name}`);

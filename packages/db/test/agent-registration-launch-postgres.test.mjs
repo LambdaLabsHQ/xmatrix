@@ -3,7 +3,6 @@ import { readFile } from "node:fs/promises";
 import { Client } from "pg";
 import { digestCanonicalCloneCborV1 } from "@xmatrix/protocol";
 import {
-  applyTestMigrations,
   beginTestSchema,
   connectionString as url,
   connectorDatabase,
@@ -12,6 +11,7 @@ import {
   isolatedPostgres,
   seedTestSpacePlacement,
 } from "./postgres-database.fixture.mjs";
+import { applyTestMigrations } from "./postgres-migration.fixture.mjs";
 import { withDropSchema } from "./pg-seed.fixture.mjs";
 import { spaceSecretFixture } from "./space-secret-postgres.fixture.mjs";
 import { recoveringDatabase } from "./response-fault-postgres.fixture.mjs";

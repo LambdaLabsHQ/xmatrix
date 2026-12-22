@@ -30,6 +30,11 @@ final class TrustedWebBridge {
       BridgeScript.source(BuildConfig.VERSION_NAME),
       AppConfiguration.trustedBridgeOriginRules()
     );
+    WebViewCompat.addDocumentStartJavaScript(
+      webView,
+      bridge.initialPowerStateScript(),
+      AppConfiguration.trustedBridgeOriginRules()
+    );
     return true;
   }
 
@@ -59,6 +64,16 @@ final class TrustedWebBridge {
         // Answered when the sign-in tab returns to the app, or is closed.
         String id = request.id;
         bridge.authorizeInBrowser(request.payload, response -> replyProxy.postMessage(BridgeProtocol.reply(id, response)));
+        return;
+      }
+      if ("requestNotifications".equals(request.method)) {
+        String id = request.id;
+        bridge.requestNotifications(response -> view.post(() -> replyProxy.postMessage(BridgeProtocol.reply(id, response))));
+        return;
+      }
+      if ("clearSession".equals(request.method)) {
+        String id = request.id;
+        bridge.clearSession(response -> view.post(() -> replyProxy.postMessage(BridgeProtocol.reply(id, response))));
         return;
       }
       if ("requestStoreReview".equals(request.method)) {

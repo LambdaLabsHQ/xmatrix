@@ -4,6 +4,8 @@ import type { AuthUser } from "./auth";
 import {
   ChannelDocumentSession,
   type ChannelDocumentLoadedHead,
+  type ChannelDocumentPersistedState,
+  type ChannelDocumentSessionClient,
   type ChannelDocumentSessionPrincipal,
 } from "./channel-document-session";
 import {
@@ -12,13 +14,21 @@ import {
   readSelectionHistory,
 } from "./channel-document-window";
 import { executeDocumentSessionChanges, type DocumentWriteActor } from "./document-transactions";
+import { concatByteChunks, DOC_UPDATE_CHUNK_SIZE_BYTES, splitBytesIntoChunks } from "./page-block-shards";
 import { channelDocumentSessionAccess, postgresMessageFailure } from "./postgres-message-authority";
-import { channelDocumentSessionId } from "./page-session-id";
-import { relayRuntimeLocationHint } from "./relay-authority-locator";
 import type { Env } from "./types";
+export {
+  CHANNEL_DOC_LIVE_SCOPE,
+  channelDocumentSessionStub,
+  notifyLiveChannelDocumentSessionExternalSync,
+} from "./channel-block-session-sync";
 
 const CHANNEL_DOC_TICKET_TTL_MS = 60_000;
 const CHANNEL_DOC_MAX_CONNECTIONS = 64;
+const CHANNEL_DOC_STATE_KEY = "channelDocState";
+const CHANNEL_DOC_CHUNK_PREFIX = "channelDocChunk:";
+const CHANNEL_DOC_INLINE_UPDATE_LIMIT_BYTES = 64 * 1024;
+const CHANNEL_DOC_STORAGE_BATCH_LIMIT = 128;
 
 interface ChannelDocumentSocketAttachment {
   readonly kind: "channel-doc";
@@ -45,23 +55,6 @@ export function isChannelDocumentSocket(socket: WebSocket): boolean {
   return att?.kind === "channel-doc";
 }
 
-export function channelDocumentSessionStub(
-  env: Env,
-  channelId: string,
-  windowScopeHash: string,
-): DurableObjectStub | null {
-  if (!env.RELAY_PAGE_SESSION) return null;
-  // XMATRIX-HUB-J9/K6/G0: ChannelDocumentDoHost stores no durable DO state
-  // (it hydrates from PostgreSQL on connect) and runs multi-statement
-  // document.transaction writes, so pin it beside PostgreSQL via locationHint
-  // and include the hint in the DO name to migrate existing remote sessions.
-  const locationHint = relayRuntimeLocationHint(env.XMATRIX_RUNTIME_LOCATION_HINT);
-  const baseName = channelDocumentSessionId(channelId, windowScopeHash);
-  const objectName = locationHint ? `${baseName}@${locationHint}` : baseName;
-  const id = env.RELAY_PAGE_SESSION.idFromName(objectName);
-  return locationHint ? env.RELAY_PAGE_SESSION.get(id, { locationHint }) : env.RELAY_PAGE_SESSION.get(id);
-}
-
 function sectionsFromWindow(
   window: ReturnType<typeof projectHistoryPayloadWindow>,
 ) {
@@ -77,11 +70,149 @@ export class ChannelDocumentDoHost {
   private readonly tickets = new Map<string, ChannelDocumentTicket>();
   private identity: { readonly channelId: string; readonly windowScopeHash: string } | null = null;
   private session: ChannelDocumentSession | null = null;
+  private persistedChunkCount = 0;
+  private persistedChunkGen: string | undefined;
+  private rehydrated: Promise<void> | null = null;
 
   constructor(
     private readonly ctx: DurableObjectState,
     private readonly env: Env,
   ) {}
+
+  private async deleteChannelDocChunks(
+    storage: DurableObjectStorage,
+    gen: string | undefined,
+    count: number,
+  ): Promise<void> {
+    if (!gen || count <= 0) return;
+    const prefix = `${CHANNEL_DOC_CHUNK_PREFIX}${gen}:`;
+    const keys = Array.from({ length: count }, (_, idx) => `${prefix}${idx}`);
+    for (let i = 0; i < keys.length; i += CHANNEL_DOC_STORAGE_BATCH_LIMIT) {
+      await storage.delete(keys.slice(i, i + CHANNEL_DOC_STORAGE_BATCH_LIMIT));
+    }
+  }
+
+  private async loadWindowHeadFromPg(
+    channelId: string,
+    userId: string,
+  ): Promise<ChannelDocumentLoadedHead> {
+    const history = await readSelectionHistory(this.env, {
+      channelId,
+      principal: { kind: "user", id: userId },
+      order: "position",
+      limit: MAX_DOCUMENT_WINDOW_CHUNKS,
+    });
+    const window = projectHistoryPayloadWindow(channelId, history);
+    return {
+      contentRevision: window.view.contentRevision ?? 0,
+      hasOlder: window.view.hasOlder,
+      windowToken: window.view.windowToken!,
+      blocks: window.view.blocks ?? [],
+      sections: sectionsFromWindow(window),
+    };
+  }
+
+  private async persistSessionState(): Promise<void> {
+    const storage = this.ctx.storage;
+    if (!storage) return;
+    const snapshot = this.session?.snapshotPersistedState();
+    if (!snapshot || (this.session?.clientCount ?? 0) === 0) {
+      await this.clearPersistedState();
+      return;
+    }
+    let nextChunkCount = 0;
+    let nextChunkGen: string | undefined;
+    let stateToStore: ChannelDocumentPersistedState = snapshot;
+    if (snapshot.update.byteLength > CHANNEL_DOC_INLINE_UPDATE_LIMIT_BYTES) {
+      const chunks = splitBytesIntoChunks(snapshot.update, DOC_UPDATE_CHUNK_SIZE_BYTES);
+      nextChunkGen = crypto.randomUUID();
+      nextChunkCount = chunks.length;
+      const prefix = `${CHANNEL_DOC_CHUNK_PREFIX}${nextChunkGen}:`;
+      for (let i = 0; i < chunks.length; i += CHANNEL_DOC_STORAGE_BATCH_LIMIT) {
+        const batch: Record<string, Uint8Array> = {};
+        for (let j = i; j < Math.min(i + CHANNEL_DOC_STORAGE_BATCH_LIMIT, chunks.length); j += 1) {
+          batch[`${prefix}${j}`] = chunks[j]!;
+        }
+        await storage.put(batch);
+      }
+      stateToStore = {
+        ...snapshot,
+        update: new Uint8Array(0),
+        updateChunkCount: nextChunkCount,
+        updateChunkGen: nextChunkGen,
+      };
+    }
+    await storage.put(CHANNEL_DOC_STATE_KEY, stateToStore);
+    if (this.persistedChunkGen !== nextChunkGen) {
+      await this.deleteChannelDocChunks(storage, this.persistedChunkGen, this.persistedChunkCount);
+    }
+    this.persistedChunkCount = nextChunkCount;
+    this.persistedChunkGen = nextChunkGen;
+  }
+
+  private async clearPersistedState(): Promise<void> {
+    const storage = this.ctx.storage;
+    if (!storage) return;
+    await storage.delete(CHANNEL_DOC_STATE_KEY);
+    await this.deleteChannelDocChunks(storage, this.persistedChunkGen, this.persistedChunkCount);
+    this.persistedChunkCount = 0;
+    this.persistedChunkGen = undefined;
+  }
+
+  /**
+   * Restores `ChannelDocumentSession` and re-attaches hibernated WebSockets
+   * on DO wake instead of unconditionally closing them with `4009 lineage_reset`.
+   */
+  private async ensureRehydrated(): Promise<ChannelDocumentSession | null> {
+    if (this.session) return this.session;
+    const storage = this.ctx.storage;
+    if (!storage) return null;
+    if (!this.rehydrated) {
+      this.rehydrated = (async () => {
+        const persisted = await storage.get<ChannelDocumentPersistedState>(CHANNEL_DOC_STATE_KEY);
+        if (!persisted) return;
+        let update = persisted.update;
+        if ((persisted.updateChunkCount ?? 0) > 0 && persisted.updateChunkGen) {
+          const prefix = `${CHANNEL_DOC_CHUNK_PREFIX}${persisted.updateChunkGen}:`;
+          const keys = Array.from({ length: persisted.updateChunkCount! }, (_, idx) => `${prefix}${idx}`);
+          const chunks: Uint8Array[] = [];
+          for (let i = 0; i < keys.length; i += CHANNEL_DOC_STORAGE_BATCH_LIMIT) {
+            const slice = keys.slice(i, i + CHANNEL_DOC_STORAGE_BATCH_LIMIT);
+            const loaded = await storage.get<Uint8Array>(slice);
+            for (const key of slice) {
+              const chunk = loaded.get(key);
+              if (!(chunk instanceof Uint8Array)) return;
+              chunks.push(chunk);
+            }
+          }
+          update = concatByteChunks(chunks);
+          this.persistedChunkCount = persisted.updateChunkCount!;
+          this.persistedChunkGen = persisted.updateChunkGen;
+        }
+        const survivingClients: ChannelDocumentSessionClient[] = [];
+        this.forEachSocket((_socket, att) => {
+          if (att.channelId === persisted.channelId) {
+            survivingClients.push({
+              id: att.connectionId,
+              principal: att.principal,
+              canEdit: att.canEdit,
+              canAppend: att.canAppend,
+            });
+          }
+        });
+        if (survivingClients.length === 0) {
+          await this.clearPersistedState();
+          return;
+        }
+        const session = this.bind(persisted.channelId, persisted.windowScopeHash);
+        session.restorePersistedState({ ...persisted, update }, survivingClients);
+      })().finally(() => {
+        this.rehydrated = null;
+      });
+    }
+    await this.rehydrated;
+    return this.session;
+  }
 
   private async accessStatus(att: ChannelDocumentSocketAttachment | ChannelDocumentTicket): Promise<200 | 403 | 503> {
     try {
@@ -104,10 +235,7 @@ export class ChannelDocumentDoHost {
   }
 
   private bind(channelId: string, windowScopeHash: string): ChannelDocumentSession {
-    if (
-      this.identity
-      && (this.identity.channelId !== channelId || this.identity.windowScopeHash !== windowScopeHash)
-    ) {
+    if (this.identity && this.identity.channelId !== channelId) {
       throw new Error("channel document session identity mismatch");
     }
     this.identity = { channelId, windowScopeHash };
@@ -133,22 +261,7 @@ export class ChannelDocumentDoHost {
     return new ChannelDocumentSession({
       channelId,
       windowScopeHash,
-      loadHead: async (principal) => {
-        const history = await readSelectionHistory(this.env, {
-          channelId,
-          principal: { kind: "user", id: principal.id },
-          order: "position",
-          limit: MAX_DOCUMENT_WINDOW_CHUNKS,
-        });
-        const window = projectHistoryPayloadWindow(channelId, history);
-        return {
-          contentRevision: window.view.contentRevision ?? 0,
-          hasOlder: window.view.hasOlder,
-          windowToken: window.view.windowToken!,
-          blocks: window.view.blocks ?? [],
-          sections: sectionsFromWindow(window),
-        };
-      },
+      loadHead: (principal) => this.loadWindowHeadFromPg(channelId, principal.id),
       commitChanges: async (input) => {
         const authUser: AuthUser = {
           id: input.principal.id,
@@ -270,15 +383,34 @@ export class ChannelDocumentDoHost {
 
     if (request.method === "POST" && url.pathname === "/internal/channel-doc/external-sync") {
       const body = (await request.json().catch(() => null)) as
-        | { readonly head?: ChannelDocumentLoadedHead; readonly authorLabel?: string }
+        | { readonly head?: ChannelDocumentLoadedHead; readonly authorLabel?: string; readonly reload?: boolean; readonly channelId?: string }
         | null;
-      if (!body?.head || !this.session) {
+      const activeSockets = this.ctx.getWebSockets().filter(isChannelDocumentSocket);
+      if (!this.session && activeSockets.length === 0) {
+        return Response.json({ applied: false, inactive: true });
+      }
+      const session = await this.ensureRehydrated();
+      if (!session) {
         return Response.json({ applied: false });
       }
-      const outcome = await this.session.applyExternalSync({
-        head: body.head,
-        authorLabel: body.authorLabel || "external",
+      let head = body?.head;
+      if (!head && body?.reload === true) {
+        let firstAtt: ChannelDocumentSocketAttachment | null = null;
+        this.forEachSocket((_ws, att) => {
+          if (!firstAtt) firstAtt = att;
+        });
+        const reader = firstAtt as ChannelDocumentSocketAttachment | null;
+        if (!reader) return Response.json({ applied: false });
+        head = await this.loadWindowHeadFromPg(reader.channelId, reader.principal.id);
+      }
+      if (!head) {
+        return Response.json({ applied: false });
+      }
+      const outcome = await session.applyExternalSync({
+        head,
+        authorLabel: body?.authorLabel || "external",
       });
+      await this.persistSessionState();
       return Response.json(outcome);
     }
 
@@ -321,6 +453,7 @@ export class ChannelDocumentDoHost {
         },
         ticket.head,
       );
+      await this.persistSessionState();
       const protocol = request.headers.get("sec-websocket-protocol")?.split(",")[0]?.trim();
       return new Response(null, {
         status: 101,
@@ -333,6 +466,7 @@ export class ChannelDocumentDoHost {
   }
 
   async revalidate(): Promise<void> {
+    await this.ensureRehydrated();
     const checks: Promise<void>[] = [];
     this.forEachSocket((socket, att) => {
       if (!this.session?.hasClient(att.connectionId)) {
@@ -347,7 +481,7 @@ export class ChannelDocumentDoHost {
   async onSocketMessage(socket: WebSocket, message: string | ArrayBuffer): Promise<void> {
     const att = socket.deserializeAttachment() as ChannelDocumentSocketAttachment | null;
     if (!att || att.kind !== "channel-doc") return;
-    const session = this.session;
+    const session = await this.ensureRehydrated();
     if (!session?.hasClient(att.connectionId)) {
       socket.close(4009, "lineage_reset");
       return;
@@ -359,12 +493,17 @@ export class ChannelDocumentDoHost {
       await session.receive(att.connectionId, new Uint8Array(message));
     } catch {
       socket.close(1003, "Invalid channel document session frame");
+      return;
     }
+    await this.persistSessionState().catch(() => undefined);
   }
 
   async onSocketClose(socket: WebSocket): Promise<void> {
     const att = socket.deserializeAttachment() as ChannelDocumentSocketAttachment | null;
-    if (!att || att.kind !== "channel-doc" || !this.session) return;
-    await this.session.disconnect(att.connectionId);
+    if (!att || att.kind !== "channel-doc") return;
+    const session = await this.ensureRehydrated();
+    if (!session) return;
+    await session.disconnect(att.connectionId);
+    await this.persistSessionState().catch(() => undefined);
   }
 }

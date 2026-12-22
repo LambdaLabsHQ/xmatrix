@@ -1,0 +1,150 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "xmatrix/protocol_mbt/notion"
+
+// Values
+pub fn clean_notion_export_markdown(String) -> String
+
+pub fn csv_to_markdown_table(String, FixedArray[MbtKeyValue], Int32) -> MbtCsvTableResult
+
+pub fn extract_notion_id_from_url(String) -> String?
+
+pub fn format_notion_property_value_json(String, FixedArray[MbtKeyValue]) -> String
+
+pub fn normalize_notion_id(String) -> String?
+
+pub fn normalize_notion_posix_path(String) -> String
+
+pub fn notion_blocks_to_markdown_json(String, String, FixedArray[MbtKeyValue]) -> MbtBlocksRenderResult
+
+pub fn notion_database_to_markdown_json(String, String, FixedArray[MbtKeyValue]) -> String
+
+pub fn notion_migrated_page_seed(String, String) -> String
+
+pub fn notion_migration_space_seed(String, String) -> String
+
+pub fn notion_object_title_json(String) -> String
+
+pub fn notion_page_properties_to_markdown_json(String, FixedArray[MbtKeyValue]) -> String
+
+pub fn notion_rich_text_plain_json(String) -> String
+
+pub fn notion_rich_text_to_markdown_json(String, FixedArray[MbtKeyValue]) -> String
+
+pub fn parse_csv_rows(String) -> FixedArray[FixedArray[String]]
+
+pub fn parse_notion_export_entries(FixedArray[MbtExportFileEntry], String) -> MbtParsedNotionExport
+
+pub fn plan_notion_migration_tree_sync(FixedArray[MbtMigrationTreeNodeInput], Int32, Int32, Int32, Int32, String?, String?) -> MbtMigrationTreePlan
+
+pub fn rewrite_notion_markdown_links_core(String, String, FixedArray[MbtKeyValue], FixedArray[MbtKeyValue], FixedArray[MbtKeyValue]) -> MbtLinkRewriteResult
+
+pub fn safe_notion_page_title(String?, String) -> String
+
+pub fn strip_notion_id_suffix(String) -> MbtNotionIdSuffix
+
+// Errors
+
+// Types and methods
+pub(all) struct MbtApiMediaRef {
+  placeholder : String
+  kind : String
+  sourceType : String
+  url : String
+  caption : String
+  filename : String
+}
+
+pub(all) struct MbtAssetLinkOccurrence {
+  start : Int32
+  end : Int32
+  resolvedPath : String
+  label : String
+  cleanLabel : String
+}
+
+pub(all) struct MbtBlocksRenderResult {
+  markdown : String
+  discoveredChildren : FixedArray[MbtDiscoveredChild]
+  mediaRefs : FixedArray[MbtApiMediaRef]
+}
+
+pub(all) struct MbtCsvTableResult {
+  markdown : String
+  rowCount : Int32
+  truncated : Bool
+}
+
+pub(all) struct MbtDiscoveredChild {
+  id : String
+  kind : String
+  title : String
+  parentId : String
+}
+
+pub(all) struct MbtExportFileEntry {
+  path : String
+  text : String?
+}
+
+pub(all) struct MbtKeyValue {
+  key : String
+  value : String
+}
+
+pub(all) struct MbtLinkRewriteResult {
+  markdown : String
+  referencedAssets : FixedArray[String]
+  rewrittenLinks : Int32
+  assetOccurrences : FixedArray[MbtAssetLinkOccurrence]
+}
+
+pub(all) struct MbtMigrationTreeNodeInput {
+  sourceKey : String
+  parentSourceKey : String?
+  title : String
+  sourceKind : String?
+}
+
+pub(all) struct MbtMigrationTreePlan {
+  nodes : FixedArray[MbtPlannedMigrationNode]
+  cyclesBroken : Int32
+  depthClampedCount : Int32
+  remainingBudget : Int32
+  exceedsPageLimit : Bool
+}
+
+pub(all) struct MbtNotionIdSuffix {
+  title : String
+  notionId : String?
+}
+
+pub(all) struct MbtParsedExportPage {
+  sourceKey : String
+  notionId : String?
+  parentSourceKey : String?
+  exportPath : String
+  title : String
+  rawBody : String
+  sourceKind : String
+  aliasPaths : FixedArray[String]
+}
+
+pub(all) struct MbtParsedNotionExport {
+  workspaceName : String
+  pages : FixedArray[MbtParsedExportPage]
+  assetPaths : FixedArray[String]
+}
+
+pub(all) struct MbtPlannedMigrationNode {
+  sourceKey : String
+  parentSourceKey : String?
+  title : String
+  sourceKind : String?
+  effectiveParentSourceKey : String?
+  depth : Int32
+  clampedFromDepth : Int32?
+}
+
+// Type aliases
+
+// Traits

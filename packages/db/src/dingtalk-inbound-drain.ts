@@ -64,7 +64,8 @@ export async function drainDingTalkInbound(input: { app: DingTalkAppIdentity; re
           feature: "message.received",summary: "DingTalk text message",body: captured.candidate.text };
         // Stable IDs survive a crash between effects. Only an owning-boundary capability may dispatch them.
         await input.effects.append({ job,event },fence);
-        return await current() ? "done" : "obsolete";
+        // Once append succeeded, the effect is durably applied; never misclassify it as obsolete on post-append expiry.
+        return "done";
       })()]);
     } catch { /* Private payload/provider errors never enter logs or a completed receipt. */ }
     finally {

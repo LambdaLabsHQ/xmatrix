@@ -228,6 +228,7 @@ export class MachineDaemonRuntimeTransport {
   readonly controller: MachineDaemonConnectionController;
   private readonly sockets: RuntimeSocketState<MachineDaemonRuntimeSession, MachineDaemonServerMessage>;
   private readonly backend: MachineDaemonSocketBackend;
+  private readonly pendingEvictionTasks = new Set<Promise<void>>();
 
   constructor(
     backend: MachineDaemonSocketBackend,
@@ -236,9 +237,11 @@ export class MachineDaemonRuntimeTransport {
      * A route may have changed between reachable and unreachable. Presence
      * only: callers re-read {@link isRouteReachable}; nothing here is authority.
      */
-    private readonly onRouteReachabilityChange?: (identity: MachineDaemonRouteIdentity) => void,
+    private readonly onRouteReachabilityChange?: (identity: MachineDaemonRouteIdentity) => void | Promise<void>,
     /** Whether this cell may hold a socket of the machine owner a daemon authenticated as. */
     private readonly admit?: RuntimeSocketAdmit,
+    /** Registers background eviction/catalog-heal tasks with `ctx.waitUntil` so hibernation never truncates them. */
+    private readonly keepAlive?: (task: Promise<unknown>) => void,
   ) {
     this.backend = backend;
 
@@ -249,7 +252,7 @@ export class MachineDaemonRuntimeTransport {
         try {
           await this.backend.disconnected(session, details);
         } finally {
-          this.routeReachabilityChanged(session.principal);
+          await this.routeReachabilityChanged(session.principal);
         }
       },
     );
@@ -303,7 +306,7 @@ export class MachineDaemonRuntimeTransport {
     const now = Date.now();
     if (session.catalogHealNotBefore && Date.parse(session.catalogHealNotBefore) > now) return;
     session.catalogHealNotBefore = new Date(now + MACHINE_DAEMON_CATALOG_HEAL_INTERVAL_MS).toISOString();
-    void confirm(session).then(() => {
+    const healTask = confirm(session).then(() => {
       if (this.sockets.get(ws) === session) return;
       return this.backend.disconnected(session, {
         code: MACHINE_DAEMON_ROUTE_CLOSE.failedDeliver.code,
@@ -319,6 +322,8 @@ export class MachineDaemonRuntimeTransport {
         error: error instanceof Error ? error.message : String(error),
       });
     });
+    this.keepAlive?.(healTask);
+    void healTask;
   }
 
   /**
@@ -384,17 +389,37 @@ export class MachineDaemonRuntimeTransport {
     return routes;
   }
 
-  private routeReachabilityChanged(identity: MachineDaemonRouteIdentity): void {
-    if (!this.onRouteReachabilityChange) return;
+  /** Awaits any in-flight silence/delivery eviction offline persistence & reprojection tasks. */
+  async drainPendingEvictions(): Promise<void> {
+    if (this.pendingEvictionTasks.size === 0) return;
+    await Promise.allSettled(this.pendingEvictionTasks);
+  }
+
+  private trackEvictionTask(task: Promise<void>): void {
+    const settled = task.catch(() => undefined).finally(() => {
+      this.pendingEvictionTasks.delete(settled);
+    });
+    this.pendingEvictionTasks.add(settled);
+    this.keepAlive?.(settled);
+  }
+
+  private routeReachabilityChanged(identity: MachineDaemonRouteIdentity): Promise<void> {
+    if (!this.onRouteReachabilityChange) return Promise.resolve();
     try {
-      this.onRouteReachabilityChange({
+      const result = this.onRouteReachabilityChange({
         ownerUserId: identity.ownerUserId,
         machineId: identity.machineId,
         hostId: identity.hostId,
       });
+      return result
+        ? Promise.resolve(result).catch((error: unknown) => {
+            console.error("Machine Daemon reachability fanout failed", error);
+          })
+        : Promise.resolve();
     } catch (error) {
       // Presence fanout must never fail the daemon frame or close that caused it.
       console.error("Machine Daemon reachability fanout failed", error);
+      return Promise.resolve();
     }
   }
   accept(ws: WebSocket): void { this.controller.socket.accept(ws); }
@@ -752,7 +777,7 @@ export class MachineDaemonRuntimeTransport {
           : {}),
       };
       this.sockets.establish(ws, session, authentication.connected);
-      this.routeReachabilityChanged(session.principal);
+      this.trackEvictionTask(this.routeReachabilityChanged(session.principal));
       if (!session.activationPhase) {
         // A normal authenticated connection owns the route immediately. A
         // recovering candidate stays invisible until StableGranted.
@@ -936,12 +961,15 @@ export class MachineDaemonRuntimeTransport {
       session &&
       shouldPersistMachineDaemonOfflineAfterEvict(close, this.remainingRouteOwners(session.principal))
     ) {
-      void this.backend.disconnected(session, {
-        code: close.code,
-        reason: close.reason,
-        wasClean: false,
-      });
-      this.routeReachabilityChanged(session.principal);
+      const task = Promise.allSettled([
+        Promise.resolve(this.backend.disconnected(session, {
+          code: close.code,
+          reason: close.reason,
+          wasClean: false,
+        })),
+        this.routeReachabilityChanged(session.principal),
+      ]).then(() => undefined);
+      this.trackEvictionTask(task);
     }
   }
 

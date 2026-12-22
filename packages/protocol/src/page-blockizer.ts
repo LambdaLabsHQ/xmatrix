@@ -231,16 +231,21 @@ export interface PageSectionProseSize {
 }
 
 /**
- * Depth-2 (`##`) section prose sizes (Norn fences excluded).
- * H1 (`#`) spans to EOF via `pageSection`, so counting it would make any >15K
- * page trip `sectionHardGrowth` on tiny `##` edits; whole-page budget is
- * `PAGE_WRITE_BUDGET.pageHard` instead.
+ * Section prose sizes (Norn fences excluded).
+ * Checks depth-2 (`##`) sections when present; for pages that skip `##` and
+ * structure directly under shallower non-H1 headings (for example `#` + `###`),
+ * checks the shallowest non-H1 heading depth so non-H2 pages cannot bypass
+ * `PAGE_WRITE_BUDGET.sectionHard`. H1 (`#`) is still governed by `pageHard`.
  */
 export function pageSectionProseSizes(markdown: string): PageSectionProseSize[] {
   const normalized = markdown.replace(/\r\n?/gu, "\n");
+  const blocks = pageBlocks(normalized);
+  const nonH1Depths = blocks.filter((block) => block.depth >= 2).map((block) => block.depth);
+  if (nonH1Depths.length === 0) return [];
+  const targetDepth = nonH1Depths.includes(2) ? 2 : Math.min(...nonH1Depths);
   const out: PageSectionProseSize[] = [];
-  for (const block of pageBlocks(normalized)) {
-    if (block.depth !== 2) continue;
+  for (const block of blocks) {
+    if (block.depth !== targetDepth) continue;
     const section = pageSection(normalized, block.id);
     if (!section) continue;
     out.push({

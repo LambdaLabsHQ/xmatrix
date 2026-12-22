@@ -111,13 +111,13 @@ test("every data.channels and data.container_blocks reader is shared-policy back
     "dingtalk-effect-targets.ts", "app-action-policy-control.ts", "agent-registration-run.ts",
     "agent-registration-revocation.ts", "channel-transfer.ts", "page-migration.ts",
     "runtime-lifecycle-control.ts", "runtime-message-executions.ts", "space-deletion.ts",
-    "channel-deletion.ts", "public-share-routes.ts", "message-maintenance-sql.ts",
+    "channel-deletion.ts", "public-share-routes.ts", "message-maintenance-sql.ts", "table-lifecycle-registry.ts",
   ]);
   const tsFiles = readdirSync(new URL("../src/", import.meta.url)).filter((f) => f.endsWith(".ts")).sort();
   assert.deepEqual(tsFiles.filter((f) => /data\.channels/u.test(src(f)) && !permittedChannelReaders.has(f)), []);
 
   const stripComments = (text) => text.replace(/\/\*[\s\S]*?\*\//gu, "").replace(/\/\/[^\n]*/gu, "");
-  const joint = ["block-placement-control.ts"], homeOnly = ["page-block-storage.ts"], lifecycle = ["channel-deletion.ts", "space-deletion.ts"];
+  const joint = ["block-placement-control.ts"], homeOnly = ["page-block-storage.ts"], lifecycle = ["channel-deletion.ts", "space-deletion.ts", "space-control.ts", "table-lifecycle-registry.ts"];
   const permittedBlocks = new Set([...joint, ...homeOnly, ...lifecycle]);
   assert.deepEqual(tsFiles.filter((f) => /\bdata\.container_blocks\b/u.test(stripComments(src(f))) && !permittedBlocks.has(f)), []);
   for (const file of joint) {

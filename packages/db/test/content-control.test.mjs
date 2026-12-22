@@ -44,12 +44,12 @@ test("content intents authorize, publish routes, route across shards, read via e
     expiresAt: futureIso(), principal: { kind: "user", id: "user-1" },
   });
   assert.equal(res.objectKey, `objects/${"1".repeat(64)}`);
-  for (const n of ["content_intent_insert_v1", "content_commit_batch_v1", "entity_space_route_publish_many_v1"]) {
+  for (const n of ["content_intent_insert_v1", "content_commit_batch_v1", "entity_space_route_publish_v1"]) {
     assert.equal(db.calls.some((c) => c.name === n), true, n);
   }
   assert.equal(db.calls.some((c) => c.name === "content_entity_route_source_v1"), false);
-  const published = JSON.parse(db.calls.find((c) => c.name === "entity_space_route_publish_many_v1").values[0]);
-  assert.equal(published[0].updated_at, "2026-08-30T00:00:00.000Z");
+  const published = db.calls.find((c) => c.name === "entity_space_route_publish_v1").values;
+  assert.equal(published.at(-1), "2026-08-30T00:00:00.000Z");
 
   assert.throws(() => new PostgresContentRepository({ cacheMode: "cached" }, "shard-0"),
     (e) => e instanceof ContentControlError && e.code === "cached_authority_forbidden");
@@ -72,7 +72,7 @@ test("content intents authorize, publish routes, route across shards, read via e
     expiresAt: futureIso(), principal: { kind: "user", id: "user-1" },
   });
   assert.equal(routedWrite.objectKey, `objects/${"2".repeat(64)}`);
-  assert.ok(writeDir.calls.some((c) => c.name === "space_placement_resolve_v1") && writeDir.calls.some((c) => c.name === "entity_space_route_publish_many_v1"));
+  assert.ok(writeDir.calls.some((c) => c.name === "space_placement_resolve_v1") && writeDir.calls.some((c) => c.name === "entity_space_route_publish_v1"));
   assert.ok(shard1.calls.some((c) => c.name === "content_intent_insert_v1") && !shard1.calls.some((c) => c.name === "content_entity_route_source_v1"));
   assert.equal(shard0.calls.some((c) => c.name === "content_intent_insert_v1"), false);
 

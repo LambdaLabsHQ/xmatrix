@@ -30,9 +30,11 @@ test("scanLiveDocumentBoundaries rejects reintroduced unanchored Hub notices and
     write("packages/db/src/norn-programs.ts", "INSERT INTO data.agent_inbox");
     write("packages/hub/src/runtime-transport/human-port.ts", "isNonDocumentRuntimeRecord(x);");
     write("packages/hub/src/channel-document-adapter.ts", "isDocumentBlockRecord(x);");
-    write("packages/db/src/channel-deletion.ts", "const t = [\"data.agent_inbox\"];");
-    write("packages/db/src/space-control.ts", "const s = [\"channel_move_agent_inbox_v1\"];");
-    write("packages/db/src/space-deletion.ts", "const t = [\"data.agent_inbox\"];");
+    write("packages/db/src/table-lifecycle-registry.ts", "const t = [\"data.agent_inbox\"]; const s = [\"channel_move_agent_inbox_v1\"];");
+    write("packages/db/src/channel-deletion.ts", "import { CHANNEL_PURGE_STEPS } from \"./table-lifecycle-registry.js\";");
+    write("packages/db/src/space-control.ts", "import { CHANNEL_MOVE_FACT_STEPS } from \"./table-lifecycle-registry.js\";");
+    write("packages/db/src/space-deletion.ts", "import { SPACE_PURGE_STEPS } from \"./table-lifecycle-registry.js\";");
+    write("packages/db/src/page-control.ts", "import { PAGE_REMOVE_DIRECT_TABLES } from \"./table-lifecycle-registry.js\";");
     write("packages/db/scripts/space-shard-move.mjs", "const t = [\"agent_inbox\"];");
     write("packages/hub/src/document-work-dispatch.ts", "planDocumentWorkDelivery(x); decideTargetedDeliveryOutcome(y);");
     write("packages/hub/src/document-comment-delivery.ts", "createDocumentWorkDispatcher(x); persistDocumentCommentInboxWakes(y); pushToPeople(z);");

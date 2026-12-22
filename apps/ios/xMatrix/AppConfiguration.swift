@@ -74,7 +74,7 @@ enum AppConfiguration {
     }
 
     /// What a connect's return carries (the Web's `/connect/oauth` reads the same).
-    static let connectReturnKeys = ["state", "code", "configurationId", "teamId", "next"]
+    static let connectReturnKeys = ["state", "code", "configurationId", "teamId", "next", "flow", "error"]
 
     static func isTrustedNavigation(_ url: URL) -> Bool {
         web.isTrustedNavigation(url)
@@ -84,20 +84,32 @@ enum AppConfiguration {
         web.isTrustedAppPage(url)
     }
 
-    /// Unauthenticated or gate pages where the workspace tab bar has no
-    /// destination to switch to. Every workspace page keeps the dock visible.
+    /// Unauthenticated, gate, or pushed-detail pages where the workspace tab bar
+    /// must stay hidden prior to Web hydration (`mobileDockResolve`).
     static func hidesNativeMobileDock(for url: URL?) -> Bool {
-        guard let path = url?.path.lowercased(), !path.isEmpty else {
+        guard let url else {
             return false
         }
-        let segments = path.split(separator: "/").map(String.init)
-        guard let first = segments.first else {
-            return false
+        let path = url.path.lowercased()
+        if !path.isEmpty {
+            let segments = path.split(separator: "/").map(String.init)
+            if let first = segments.first {
+                if ["login", "reset-password", "upgrade-required", "oauth", "connect", "billing", "account"].contains(first) {
+                    return true
+                }
+                if segments.count >= 2, ["login", "reset-password", "upgrade-required", "billing", "account"].contains(segments[1]) {
+                    return true
+                }
+            }
+            if let channelsIdx = segments.firstIndex(of: "channels"), channelsIdx + 1 < segments.count {
+                return true
+            }
+            if let pagesIdx = segments.firstIndex(of: "pages"), pagesIdx + 1 < segments.count {
+                return true
+            }
         }
-        if ["login", "reset-password", "upgrade-required", "oauth", "connect"].contains(first) {
-            return true
-        }
-        if segments.count >= 2, ["login", "reset-password", "upgrade-required"].contains(segments[1]) {
+        if let queryItems = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+           queryItems.contains(where: { ($0.name == "channel" || $0.name == "page") && !($0.value?.isEmpty ?? true) }) {
             return true
         }
         return false

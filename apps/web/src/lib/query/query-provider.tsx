@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, type ReactNode } from "react";
 
 import { boundIdleFlowLayout } from "./flow-layout-retention";
 import { subscribeResume } from "@/lib/connectivity/connectivity";
+import { purgeAllClientDeviceData, purgeSyncClientUserStorage } from "@/lib/client-persistence-registry";
 import { shouldRetryXMatrixQuery, xmatrixRetryDelayMs } from "./api-client";
 
 function createClient(): QueryClient {
@@ -64,7 +65,14 @@ export function queryMountKey(
 export function XMatrixQueryProvider(props: { userId: string | null; children: ReactNode }) {
   const mountKeyRef = useRef<number | undefined>(undefined);
   const previousUserIdRef = useRef<string | null | undefined>(undefined);
-  const mountKey = queryMountKey(mountKeyRef.current, previousUserIdRef.current, props.userId);
+  const previousUserId = previousUserIdRef.current;
+  const mountKey = queryMountKey(mountKeyRef.current, previousUserId, props.userId);
+  if (previousUserId != null && previousUserId !== props.userId) {
+    // Synchronously wipe startup mirrors & user localStorage BEFORE remounting the next
+    // account's tree so pre-auth cold-boot hooks can never paint the prior account's data.
+    purgeSyncClientUserStorage(previousUserId);
+    void purgeAllClientDeviceData(previousUserId, { broadcast: false });
+  }
   mountKeyRef.current = mountKey;
   previousUserIdRef.current = props.userId;
   // An observer retains its creating client. Keep both lifetimes together.

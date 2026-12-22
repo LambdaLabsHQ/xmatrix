@@ -1,0 +1,25 @@
+id: no-unreviewed-inner-html
+language: TypeScript
+severity: error
+message: "Direct `.innerHTML` / `.outerHTML` assignment or `document.write()` is restricted to explicitly audited renderers."
+files:
+  - apps/web/src/**/*.{ts,tsx}
+  - apps/desktop/src/**/*.{ts,tsx}
+  - apps/chrome-extension/src/**/*.{js,ts}
+ignores:
+  - apps/web/src/components/document/mermaid-renderer.ts
+  - apps/web/src/components/document/math-renderer.ts
+  - apps/web/src/components/pages/page-editor-setup.ts
+  - apps/web/src/components/pages/page-code-highlight.ts
+  - apps/web/src/components/pages/page-reference-chips.ts
+  - apps/web/src/components/dashboard/live-block-node-views.ts
+  - apps/web/src/components/dashboard/code-highlight.ts
+  - apps/web/src/components/dashboard/resting-live-block-surface.tsx
+  - apps/chrome-extension/snapshot/**
+  - "**/*.test.*"
+  - "**/*.spec.*"
+rule:
+  any:
+    - pattern: $EL.innerHTML = $VAL
+    - pattern: $EL.outerHTML = $VAL
+    - pattern: document.write($$$)

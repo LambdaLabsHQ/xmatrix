@@ -1,0 +1,6 @@
+id: no-unlocated-durable-object-get
+valid:
+  - 'const stub = getLocatedDurableObjectStub(env.RELAY_PAGE_SESSION, key, env);'
+invalid:
+  - 'const id = env.RELAY_PAGE_SESSION.idFromName(key);'
+  - 'const stub = namespace.get(namespace.idFromName(spaceId));'

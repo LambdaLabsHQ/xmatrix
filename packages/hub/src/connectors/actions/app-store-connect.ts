@@ -1,4 +1,4 @@
-import { appStoreConnect, appleApp, appleResource, BUNDLE_ID, relatedId, type AppleResource, type AppStoreConnectApi } from "../app-store-connect-api";
+import { appStoreConnect, appleApp, appleResource, BUNDLE_ID, freezeAppleAppInput, relatedId, type AppleResource, type AppStoreConnectApi } from "../app-store-connect-api";
 import { record, text } from "../event-format";
 import { ProviderRequestError } from "../http";
 import type { ConnectorAction, ConnectorActionStatement } from "../provider";
@@ -160,17 +160,26 @@ interface AppStep { api: AppStoreConnectApi; app: AppleResource; input: Record<s
 export function appAction(effect: ConnectorAction["effect"], parse: ConnectorAction["parse"],
   step: (context: AppStep) => Promise<string>,
   prepare?: (context: AppStep) => Promise<Record<string, string>>): ConnectorAction {
+  const effectivePrepare = prepare ?? (effect === "write"
+    ? async ({ app, input }: AppStep): Promise<Record<string, string>> => freezeAppleAppInput(app, input, {
+      ...(input.version ? { version: input.version } : {}),
+      ...(input.platform ? { platform: input.platform } : {}),
+    })
+    : undefined);
   return { effect, requires: ["keyId", "privateKey"], parse,
-    ...(prepare ? {
+    ...(effectivePrepare ? {
       async prepare({ credentials }, input) {
         const api = appStoreConnect(credentials);
         const app = await appleApp(api, input.app!);
-        return prepare({ api, app, input });
+        return effectivePrepare({ api, app, input });
       },
     } : {}),
     async execute({ credentials }, input) {
       const api = appStoreConnect(credentials);
       const app = await appleApp(api, input.app!);
+      if (input.frozenAppId && app.id !== input.frozenAppId) {
+        throw new ProviderRequestError(409, `Target app ${input.app} resolved to a different Apple ID (${app.id}) than approved (${input.frozenAppId}); submit a fresh approval request`);
+      }
       const summary = await step({ api, app, input });
       return { summary, ...(/^\d{1,20}$/u.test(app.id) ? { url: `https://appstoreconnect.apple.com/apps/${app.id}/distribution` } : {}) };
     } };
@@ -178,8 +187,46 @@ export function appAction(effect: ConnectorAction["effect"], parse: ConnectorAct
 
 /** An action on one named version of an app, which must exist. */
 export function versionAction(effect: ConnectorAction["effect"], parse: ConnectorAction["parse"],
-  step: (context: AppStep & Awaited<ReturnType<typeof namedVersion>>) => Promise<string>): ConnectorAction {
-  return appAction(effect, parse, async context => step({ ...context, ...await namedVersion(context.api, context.app.id, context.input) }));
+  step: (context: AppStep & Awaited<ReturnType<typeof namedVersion>>) => Promise<string>,
+  prepare?: (context: AppStep & Awaited<ReturnType<typeof namedVersion>>) => Promise<Record<string, string>>): ConnectorAction {
+  const versionPrepare = prepare ?? (effect === "write"
+    ? async ({ app, version, buildNumber, input }: AppStep & Awaited<ReturnType<typeof namedVersion>>): Promise<Record<string, string>> => {
+      const state = versionState(version);
+      const attachedBuild = buildNumber(version);
+      return {
+        ...input,
+        frozenAppId: app.id,
+        frozenVersionId: version.id,
+        frozenVersionState: state,
+        ...(attachedBuild ? { frozenBuildNumber: attachedBuild } : {}),
+        preview: JSON.stringify({
+          app: `${cell(app.attributes.name) || input.app} (${text(app.attributes.bundleId) || input.app})`,
+          appleAppId: app.id,
+          version: `${cell(version.attributes.platform)} ${cell(version.attributes.versionString)} (${version.id})`,
+          state,
+          ...(attachedBuild ? { build: attachedBuild } : {}),
+        }),
+      };
+    }
+    : undefined);
+  return appAction(
+    effect,
+    parse,
+    async (context) => {
+      const resolved = await namedVersion(context.api, context.app.id, context.input);
+      if (context.input.frozenVersionId && resolved.version.id !== context.input.frozenVersionId) {
+        throw new ProviderRequestError(409, `Target version ${context.input.version} resolved to a different Apple version ID than approved; submit a fresh approval request`);
+      }
+      const currentState = versionState(resolved.version);
+      if (context.input.frozenVersionState && currentState !== context.input.frozenVersionState) {
+        throw new ProviderRequestError(409, `Version ${context.input.version} changed state from ${context.input.frozenVersionState} to ${currentState} since approval; submit a fresh approval request`);
+      }
+      return step({ ...context, ...resolved });
+    },
+    versionPrepare
+      ? async (context) => versionPrepare({ ...context, ...await namedVersion(context.api, context.app.id, context.input) })
+      : undefined,
+  );
 }
 
 const day = (value: unknown) => text(value).slice(0, 10);
@@ -214,10 +261,10 @@ export const APP_STORE_CONNECT_READ_ACTIONS: Record<string, ConnectorAction> = {
     async execute({ credentials }, input) {
       const { rows, incomplete, cursor } = await appStoreConnect(credentials).listPreview("/v1/apps",
         { "fields[apps]": "name,bundleId,sku,primaryLocale", sort: "name", limit: "200" },
-        input.cursor ? { cursor: input.cursor } : undefined);
-      const lines = rows.slice(0, 250).map(app => [cell(app.attributes.bundleId), cell(app.attributes.name), cell(app.attributes.sku),
+        { pages: 1, ...(input.cursor ? { cursor: input.cursor } : {}) });
+      const lines = rows.map(app => [cell(app.attributes.bundleId), cell(app.attributes.name), cell(app.attributes.sku),
         cell(app.attributes.primaryLocale)].join("\t"));
-      const more = incomplete || rows.length > 250
+      const more = incomplete
         ? `\nApple returned more apps; this list is incomplete.${cursor ? ` Continue with cursor:${cursor}` : ""}` : "";
       return { summary: "App Store Connect apps:\n" + quoteRetrievedText(table("bundle id\tname\tsku\tprimary locale", lines, "(no apps for this API key)")) + more };
     },

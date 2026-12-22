@@ -2,32 +2,38 @@ import { parseWorktreeActionRequest, parseWorktreeActionResult, WORKTREE_ACTION_
   type WorktreeActionStatus } from "@xmatrix/protocol";
 import type { QueryResultRow } from "pg";
 import type { AuthorityDatabase } from "./contracts.js";
-import { actionTimes, readMachineCommandRow, statusColumns, unsettledActionStatus } from "./machine-harness-actions.js";
-import { compact } from "./row-codec.js";
+import { actionTimes, statusColumns, unsettledActionStatus } from "./machine-harness-actions.js";
 
 function worktreeActionStatus(row: QueryResultRow): WorktreeActionStatus {
   const issued = parseWorktreeActionRequest(row.payload_json);
   const times = actionTimes(row);
-  const base = compact({ controlId: String(row.command_id), action: issued.action, requestedAt: times.requestedAt });
+  const base = { controlId: String(row.command_id), action: issued.action,
+    ...(times.requestedAt ? { requestedAt: times.requestedAt } : {}) };
   if (row.status !== "completed") {
     return { ...base, ...unsettledActionStatus(row, "list the worktrees again to see what changed") };
   }
   const result = parseWorktreeActionResult((row.result_json as Record<string, unknown>)?.result, issued);
-  return compact({
-    ...base, ...times, status: result.status, result,
-    error: result.status === "failed" ? result.error ?? "The daemon could not run the action" : undefined,
-  });
+  return { ...base, ...times, status: result.status, result,
+    ...(result.status === "failed" ? { error: result.error ?? "The daemon could not run the action" } : {}) };
 }
 
 /** The owner's view of one worktree action; anything else reads as missing. */
 export async function readWorktreeActionStatus(database: AuthorityDatabase, input: {
   requestId: string; ownerUserId: string; controlId: string;
 }): Promise<WorktreeActionStatus | { controlId: string; status: "missing" }> {
-  const row = await readMachineCommandRow(database, {
-    ...input, operation: "machine-control.worktree-action-status",
-    queryName: "machine_worktree_action_status_v1", commandType: "worktree_action", settleMs: WORKTREE_ACTION_SETTLE_MS,
-  });
-  return row ? worktreeActionStatus(row) : { controlId: input.controlId, status: "missing" };
+  return database.transaction({
+    requestId: input.requestId,
+    operation: "machine-control.worktree-action-status",
+    statement: "single_read",
+  }, async (tx) => {
+      const rows = await tx.query<QueryResultRow>({ name: "machine_worktree_action_status_v1", text: `SELECT
+        command_id,${statusColumns(3)}
+        FROM data.machine_daemon_commands WHERE command_id=$1 AND owner_user_id=$2
+          AND command_type='worktree_action' LIMIT 1`,
+      values: [input.controlId, input.ownerUserId, WORKTREE_ACTION_SETTLE_MS], maxRows: 1 });
+      const row = rows[0];
+      return row ? worktreeActionStatus(row) : { controlId: input.controlId, status: "missing" };
+    });
 }
 
 /**
@@ -38,8 +44,11 @@ export async function readWorktreeActionStatus(database: AuthorityDatabase, inpu
 export async function readLatestWorktreeListing(database: AuthorityDatabase, input: {
   requestId: string; ownerUserId: string; machineId: string;
 }): Promise<WorktreeActionStatus | undefined> {
-  return database.transaction({ requestId: input.requestId, operation: "machine-control.worktree-action-latest" },
-    async (tx) => {
+  return database.transaction({
+    requestId: input.requestId,
+    operation: "machine-control.worktree-action-latest",
+    statement: "single_read",
+  }, async (tx) => {
       const rows = await tx.query<QueryResultRow>({ name: "machine_worktree_action_latest_v1", text: `SELECT
         command_id,${statusColumns(3)}
         FROM data.machine_daemon_commands WHERE owner_user_id=$1 AND machine_id=$2

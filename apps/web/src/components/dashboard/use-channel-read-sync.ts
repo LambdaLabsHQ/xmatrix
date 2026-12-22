@@ -103,10 +103,8 @@ export function useChannelReadSync({
     } else {
       setChannels((current) => updateChannelReadState(current, channelId, nextReadState));
     }
-    if (routineOpenTailRead) return;
-    // The sidebar badge is rendered from the paged catalog, which no
-    // realtime read update reaches. Without this the channel stays lit
-    // after it has been read, until the catalog happens to refetch.
+    // Always keep the paged catalog read cursor synchronized (including routineOpenTailRead)
+    // so sidebar unread badges never diverge from realtimeChannels.
     const currentUserId = userIdRef.current;
     if (currentUserId) {
       applyChannelReadStateToCatalog({

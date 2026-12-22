@@ -262,12 +262,12 @@ test("faces, governance, space-secrets, channel-sharing, page/migration reads, a
   const run = { runId: "channel-home:1#1", ownerUserId: "user-1", spaceId: "space-home", channelId: "channel-home", instanceId: "channel-home:1", executionKey: "exec-1" };
   const secretCounts = { list: 0, runList: 0, policy: 0, admission: 0 };
   const secretReadH = harness(({ text }) => {
+    if (text.includes("LEFT JOIN data.run_secret_approvals a")) { if (++secretCounts.runList === 1) throw originLostError(); return { rows: placedRows([]), rowCount: 0 }; }
     const access = answerLockFreeRegisteredRun(text, run);
     if (access) return access;
     if (text.includes("SELECT role FROM data.space_members")) return { rows: placedRows([{ role: "owner" }]), rowCount: 1 };
     if (text.includes("FROM data.space_secrets s") && text.includes("ORDER BY s.secret_ref LIMIT $3")) { if (++secretCounts.list === 1) throw originLostError(); return { rows: placedRows([]), rowCount: 0 }; }
     if (text.includes("FROM data.runs r JOIN data.instances i")) return { rows: placedRows([{ owner_user_id: run.ownerUserId, channel_id: run.channelId, run_status: "running", execution_key: run.executionKey, instance_channel_id: run.channelId, instance_status: "online" }]), rowCount: 1 };
-    if (text.includes("LEFT JOIN data.run_secret_approvals a")) { if (++secretCounts.runList === 1) throw originLostError(); return { rows: placedRows([]), rowCount: 0 }; }
     if (text.includes("FROM data.space_admission_policies sap")) { if (++secretCounts.policy === 1) throw originLostError(); return { rows: placedRows([]), rowCount: 0 }; }
     if (text.includes("FROM data.space_admission_policies p JOIN data.space_members m")) { if (++secretCounts.admission === 1) throw originLostError(); return { rows: placedRows([]), rowCount: 0 }; }
     return undefined;
@@ -290,7 +290,7 @@ test("faces, governance, space-secrets, channel-sharing, page/migration reads, a
     if (text.includes("SELECT 1 FROM data.space_secrets")) { if (++approveAttempts === 1) throw originLostError(); return { rows: [{ 1: 1 }], rowCount: 1 }; }
     if (text.includes("INSERT INTO data.run_secret_approvals")) return { rows: [], rowCount: 1 };
     if (text.includes("SELECT m.role,") && text.includes("AS readable")) {
-      return { rows: [{ role: "owner", space_id: "space-home", secret_ref: "api-token", env_name: "API_TOKEN", description: null, access: "ask", created_by_user_id: "user-1", created_at: NOW, updated_at: NOW, readable: true }], rowCount: 1 };
+      return { rows: [{ role: "owner", channel_readable: true, space_id: "space-home", secret_ref: "api-token", env_name: "API_TOKEN", description: null, access: "ask", created_by_user_id: "user-1", created_at: NOW, updated_at: NOW, readable: true }], rowCount: 1 };
     }
     return undefined;
   });
@@ -361,7 +361,7 @@ test("lock-free name, tree, norn, workspace, and terminal-instance reads do not 
     norn_message_programs_view_v2: [{ program_id: "program-1", channel_id: "channel-1", page_name: "stability", source: "source", state: "running", stop_reason: null, ledger_json: {} }],
     norn_request_view_v3: [{ channel_id: "channel-1", holder: "grok", delivery_message_id: "norn:rabcdefgh23:0", delegated_by_reader: false, request_json: {} }],
     norn_deleted_conversations_v1: [{ channel_id: "gone" }],
-    norn_page_programs_v2: [{ page_name: "stability", program_id: "program-1", channel_id: "channel-1", source: "source", state: "running", runs: 1, ledger_json: {} }],
+    norn_page_programs_v3: [{ page_name: "stability", program_id: "program-1", channel_id: "channel-1", source: "source", state: "running", runs: 1, ledger_json: {} }],
     norn_waiting_programs_v1: [],
     channel_space_directory_resolve_v2: [{ channel_id: "channel-1", space_id: "space-1", shard_id: "shard-0", placement_epoch: 1, entity_version: 4 }],
     machine_lifecycle_channel_v3: [{ channel_id: "channel-1", space_id: "space-1" }],
@@ -640,7 +640,7 @@ test("Norn program channelWork/advance wire recovery and listRetirableCompletedP
       });
     },
   }, { requestId: "req-g2", shardId: "shard-0", limit: 10, graceMs: 86_400_000 });
-  assert.equal(captured[0].name, "norn_retirable_completed_page_v3");
+  assert.equal(captured[0].name, "norn_retirable_completed_page_v4");
   assert.doesNotMatch(captured[0].text, /\bpg\.governance\b/u);
   assert.match(captured[0].text, /LEFT JOIN data\.spaces s ON s\.space_id=p\.space_id/u);
   assert.match(captured[0].text, /s\.metadata_json->>'governancePageId'/u);

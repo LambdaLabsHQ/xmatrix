@@ -493,8 +493,8 @@ function channelMutationDatabase(overrides = {}) {
     channel_mutation_head_advance_v1: [{ commit_sequence: 2 }],
     channel_move_target_head_advance_v1: [{ commit_sequence: 2 }],
     channel_mutation_recipients_v1: [{ user_id: "u" }],
-    channel_space_directory_source_v2: (q) => [{
-      channel_id: "c", space_id: q.values?.[0]?.includes?.("target") ? "target" : "s", version: 2, updated_at: AT,
+    channel_space_directory_source_v3: (q) => [{
+      channel_id: "c", space_id: q.values?.[0]?.includes?.("target") ? "target" : "s", version: 2, updated_at: AT, public_id: null, published_at: null,
     }],
     channel_space_directory_placement_fence_v1: (q) => (q.values[0] ?? ["s"]).map((spaceId) => ({ ...placementRow, space_id: spaceId })),
     ...overrides,
@@ -508,7 +508,7 @@ const mutation = (kind, extra = {}) => ({
 
 test("Cross-Space Channel moves reassign Space-scoped facts, report blockers, reject stale trees, and enforce isolation/retries", async (t) => {
   const moveDb = channelMutationDatabase({
-    channel_space_directory_source_v2: [{ channel_id: "c", space_id: "target", version: 2, updated_at: AT }],
+    channel_space_directory_source_v3: [{ channel_id: "c", space_id: "target", version: 2, updated_at: AT, public_id: null, published_at: null }],
   });
   await spaceRepo(moveDb).mutateChannel(mutation("channel_configure", { spaceId: "target" }), transferTestRef);
   for (const name of [
@@ -747,10 +747,10 @@ function secretDb({ secrets = [], approvals = [], roles = { "owner-1": "member",
           placement_target_shard_id: null, placement_plan_class: "default",
           shard_id: "shard-0", placement_epoch: 1, entity_version: 1,
         }];
-      case "space_secret_run_channel_v1": return [{}];
-      case "space_secret_card_status_v1":
+      case "space_secret_run_channel_v2": return [{}];
+      case "space_secret_card_status_v2":
         return secrets.filter((r) => query.values[5].includes(r.secret_ref))
-          .map((r) => ({ ...r, role: roles[query.values[3]], readable: true }));
+          .map((r) => ({ ...r, role: roles[query.values[3]], channel_readable: true, readable: true }));
       default: return [];
     }
   }, { checkContext: (ctx) => contexts.push(ctx) });
@@ -820,7 +820,7 @@ test("Space secrets enforce Agent runCreate, admin put/remove/approve, and membe
   const { secret: agentSecret } = await secretRepo(createDb).runCreate(SECRET_RUN, { secretRef: "agent-key", value: "agent-known-value" });
   assert.equal(agentSecret.access, "ask");
   assert.equal(createDb.calls.some((c) => c.values?.includes("agent-known-value")), false);
-  assert.deepEqual(findQuery(createDb, "space_secret_approve_run_v1").values.slice(0, 3), ["run-1", "agent-key", "space-1"]);
+  assert.deepEqual(findQuery(createDb, "space_secret_approve_run_v2").values.slice(0, 3), ["run-1", "agent-key", "space-1"]);
 
   const existingDb = secretDb({ secrets: [await secretRow("agent-key", "auto", "kept")] });
   await assertControlError(secretRepo(existingDb).runCreate(SECRET_RUN, { secretRef: "agent-key", value: "other" }),
@@ -842,7 +842,7 @@ test("Space secrets enforce Agent runCreate, admin put/remove/approve, and membe
 
   const approveDb = secretDb({ secrets: rows });
   await secretRepo(approveDb).approve({ userId: "admin-1", runId: "run-1", channelId: "channel-1", secretRef: "github", envName: "OTHER_NAME" });
-  assert.equal(hasQuery(approveDb, "space_secret_approve_run_v1"), true);
+  assert.equal(hasQuery(approveDb, "space_secret_approve_run_v2"), true);
   assert.equal(approveDb.calls.some((c) => /space_secret_(insert|update)_v1/u.test(c.name)), false);
   assert.equal(approveDb.contexts.find((c) => c.placement).placement.spaceId, "space-1");
   await assertControlError(secretRepo(secretDb()).approve({ userId: "admin-1", runId: "run-1", channelId: "channel-1", secretRef: "absent" }),

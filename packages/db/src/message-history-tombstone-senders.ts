@@ -1,7 +1,5 @@
 import type { QueryResultRow } from "pg";
 import type { DatabaseTransaction } from "./contracts.js";
-import { agentInstanceRegistrationJoinSql } from "./message-control-shared.js";
-import { compact, optStr, optTrimmed } from "./row-codec.js";
 
 /**
  * A recall or delete erases the whole payload bundle, and the sender snapshot
@@ -26,7 +24,10 @@ export async function hydrateTombstoneSenders(
     .filter((row) => row.author_kind === kind).map((row) => row.author_id))];
   const userIds = ids("user");
   const instanceIds = ids("agent");
-  const found = await transaction.query<QueryResultRow>({
+  const found = await transaction.query<QueryResultRow & {
+    author_kind: string; author_id: string; label: string | null; avatar_url: string | null;
+    agent_name: string | null; channel_instance_id: string | number | null;
+  }>({
     name: "message_history_tombstone_senders_v2",
     text: `SELECT 'user' AS author_kind, m.user_id AS author_id, m.display_name AS label,
           profile.image AS avatar_url, NULL::text AS agent_name, NULL::bigint AS channel_instance_id
@@ -37,20 +38,27 @@ export async function hydrateTombstoneSenders(
           registration.display_name||':'||instance.channel_instance_id::text,
           NULL::text, registration.display_name, instance.channel_instance_id
         FROM data.instances instance
-        ${agentInstanceRegistrationJoinSql("instance", "binding", "registration")}
+        JOIN data.run_agent_registrations binding ON binding.run_id=instance.run_id
+        JOIN data.space_agent_registrations registration ON registration.space_id=binding.space_id
+          AND registration.owner_user_id=binding.owner_user_id AND registration.machine_id=binding.machine_id
+          AND registration.harness=binding.harness
         WHERE binding.space_id=$1 AND instance.instance_id=ANY($3::text[])`,
     values: [spaceId, userIds, instanceIds],
     maxRows: userIds.length + instanceIds.length,
   });
   const byAuthor = new Map(found.flatMap((row) => {
-    const label = optTrimmed(row.label);
+    const label = typeof row.label === "string" && row.label.trim() ? row.label : undefined;
     if (!label) return [];
-    const sender = row.author_kind === "agent"
-      ? {
-          label, name: row.agent_name ?? label, agentName: row.agent_name,
-          instanceId: row.author_id, channelInstanceId: String(row.channel_instance_id), instanceLabel: label,
-        }
-      : compact({ label, name: row.agent_name ?? label, userId: row.author_id, avatarUrl: optStr(row.avatar_url) });
+    const sender: Record<string, unknown> = { label, name: row.agent_name ?? label };
+    if (row.author_kind === "agent") {
+      sender.agentName = row.agent_name;
+      sender.instanceId = row.author_id;
+      sender.channelInstanceId = String(row.channel_instance_id);
+      sender.instanceLabel = label;
+    } else {
+      sender.userId = row.author_id;
+      if (typeof row.avatar_url === "string" && row.avatar_url) sender.avatarUrl = row.avatar_url;
+    }
     return [[`${row.author_kind}:${row.author_id}`, sender] as const];
   }));
   for (const row of tombstones) {

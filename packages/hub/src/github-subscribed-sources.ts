@@ -2,6 +2,8 @@
 const INDEX_TTL_MS = 10 * 60_000;
 /** An installation with more subscribed sources than this is not indexed: its deliveries always read routes. */
 const MAX_INDEXED_SOURCES = 2_000;
+/** Byte ceiling kept well under Cloudflare DO's 128 KiB per-key storage limit. */
+const MAX_INDEXED_BYTES = 96 * 1024;
 
 const sourceKey = (kind: string, ref: string, feature: string) => `${kind}\u0000${ref}\u0000${feature}`;
 
@@ -47,8 +49,11 @@ export class SubscribedSourcesIndex {
     if (this.held && now - this.held.loadedAt < INDEX_TTL_MS) return this.held.keys;
     const generation = this.generation;
     const rows = await this.read(installationId, MAX_INDEXED_SOURCES + 1);
-    const keys = rows.length > MAX_INDEXED_SOURCES ? null
+    const rawKeys = rows.length > MAX_INDEXED_SOURCES ? null
       : rows.map((row) => sourceKey(row.sourceKind, row.sourceRef, row.feature));
+    const keys = rawKeys !== null && new TextEncoder().encode(JSON.stringify(rawKeys)).byteLength > MAX_INDEXED_BYTES
+      ? null
+      : rawKeys;
     if (generation === this.generation) {
       this.held = { loadedAt: now, keys };
       await this.storage.put("index", this.held);

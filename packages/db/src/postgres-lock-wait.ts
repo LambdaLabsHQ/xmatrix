@@ -101,8 +101,10 @@ async function sample(selector: number | string, config: ClientConfig,
   sampling = true;
   let client: DiagnosticClient | undefined;
   try {
+    // PgBouncer transaction pooling (PlanetScale :6432) rejects startup `statement_timeout` (08P01);
+    // bound the diagnostic read with driver connection/query deadlines without libpq startup params.
     client = factory({ ...config, application_name: "xmatrix-lock-diagnostic",
-      connectionTimeoutMillis: 250, query_timeout: 250, statement_timeout: 250 });
+      connectionTimeoutMillis: 250, query_timeout: 250 });
     // A direct pg Client also emits connection errors; diagnostic transport
     // failures must not become an uncaught event on the command's request.
     client.on?.("error", () => {});

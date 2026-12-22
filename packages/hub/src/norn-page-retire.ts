@@ -17,6 +17,7 @@ import type { Env } from "./types";
 /** Grace window so just-finished one-shots keep their completion fence visible. */
 export const NORN_PAGE_RETIRE_GRACE_MS = 24 * 60 * 60 * 1000;
 const RETIRE_PER_SHARD = 20;
+const MAX_RETIRE_PAGES_PER_SHARD = 10;
 
 function sourceMatchesLiveBlock(candidate: RetirableCompletedPageNorn, body: string): boolean {
   const block = nornBlocks(body).find((entry) => entry.name === candidate.pageName);
@@ -43,25 +44,38 @@ export async function retireCompletedPageNornPrograms(env: Env): Promise<void> {
     lockTimeoutMs: 2_000,
   }).physicalShards) {
     try {
-      const candidates = await listRetirableCompletedPageNorns(shard.database, {
-        requestId: crypto.randomUUID(),
-        shardId: shard.shardId,
-        limit: RETIRE_PER_SHARD,
-        graceMs: NORN_PAGE_RETIRE_GRACE_MS,
-      });
-      const byPage = new Map<string, RetirableCompletedPageNorn[]>();
-      for (const candidate of candidates) {
-        const key = `${candidate.spaceId}:${candidate.pageId}`;
-        const list = byPage.get(key) ?? [];
-        list.push(candidate);
-        byPage.set(key, list);
-      }
-      for (const group of byPage.values()) {
-        try {
-          await retirePageGroup(env, shard.database, group);
-        } catch (error) {
-          errors.push(error);
+      let after: { updatedAt: string; spaceId: string; pageId: string; pageName: string } | undefined;
+      for (let page = 0; page < MAX_RETIRE_PAGES_PER_SHARD; page++) {
+        const candidates = await listRetirableCompletedPageNorns(shard.database, {
+          requestId: crypto.randomUUID(),
+          shardId: shard.shardId,
+          limit: RETIRE_PER_SHARD,
+          graceMs: NORN_PAGE_RETIRE_GRACE_MS,
+          ...(after ? { after } : {}),
+        });
+        if (candidates.length === 0) break;
+        const last = candidates[candidates.length - 1]!;
+        after = {
+          updatedAt: last.updatedAt,
+          spaceId: last.spaceId,
+          pageId: last.pageId,
+          pageName: last.pageName,
+        };
+        const byPage = new Map<string, RetirableCompletedPageNorn[]>();
+        for (const candidate of candidates) {
+          const key = `${candidate.spaceId}:${candidate.pageId}`;
+          const list = byPage.get(key) ?? [];
+          list.push(candidate);
+          byPage.set(key, list);
         }
+        for (const group of byPage.values()) {
+          try {
+            await retirePageGroup(env, shard.database, group);
+          } catch (error) {
+            errors.push(error);
+          }
+        }
+        if (candidates.length < RETIRE_PER_SHARD) break;
       }
     } catch (error) {
       errors.push(error);
@@ -82,27 +96,51 @@ async function retirePageGroup(
   const first = group[0];
   if (!first) return;
   const pages = new PostgresPageRepository(database, pageRepositoryOptions(env));
-  const principal = { kind: "user" as const, id: first.authorityUserId };
-  let page: Awaited<ReturnType<PostgresPageRepository["read"]>>["page"];
-  try {
-    ({ page } = await pages.read({
-      requestId: crypto.randomUUID(),
-      spaceId: first.spaceId,
-      pageId: first.pageId,
-      principal,
-    }));
-  } catch (error) {
-    // Authority left / page gone: watermark so the due queue does not stick.
-    if (error instanceof PageControlError && (error.status === 403 || error.status === 404)) {
+  // Try each distinct candidate authority so one departed user never cancels retirement of other authors' blocks.
+  const distinctAuthorities = [...new Set(group.map((c) => c.authorityUserId))];
+  let page: Awaited<ReturnType<PostgresPageRepository["read"]>>["page"] | undefined;
+  let actingAuthorityUserId = first.authorityUserId;
+  const departedAuthorities = new Set<string>();
+  for (const authorityUserId of distinctAuthorities) {
+    try {
+      ({ page } = await pages.read({
+        requestId: crypto.randomUUID(),
+        spaceId: first.spaceId,
+        pageId: first.pageId,
+        principal: { kind: "user", id: authorityUserId },
+      }));
+      actingAuthorityUserId = authorityUserId;
+      break;
+    } catch (error) {
+      if (error instanceof PageControlError && error.status === 404) {
+        // Page itself is gone: watermark the whole group.
+        await markNornProgramsRetiredFromPage(database, {
+          requestId: crypto.randomUUID(),
+          spaceId: first.spaceId,
+          programIds: group.map((c) => c.programId),
+        });
+        return;
+      }
+      if (error instanceof PageControlError && error.status === 403) {
+        departedAuthorities.add(authorityUserId);
+        continue;
+      }
+      throw error;
+    }
+  }
+  if (departedAuthorities.size > 0) {
+    const departedIds = group.filter((c) => departedAuthorities.has(c.authorityUserId)).map((c) => c.programId);
+    if (departedIds.length > 0) {
       await markNornProgramsRetiredFromPage(database, {
         requestId: crypto.randomUUID(),
         spaceId: first.spaceId,
-        programIds: group.map((c) => c.programId),
+        programIds: departedIds,
       });
-      return;
     }
-    throw error;
   }
+  if (!page) return;
+  const activeGroup = group.filter((c) => !departedAuthorities.has(c.authorityUserId));
+  if (activeGroup.length === 0) return;
 
   const nowMs = Date.now();
   const present = new Set(listPageNornRunNames(page.body));
@@ -110,7 +148,7 @@ async function retirePageGroup(
   const conversationIds: string[] = [];
   const markDone: string[] = [];
 
-  for (const candidate of group) {
+  for (const candidate of activeGroup) {
     if (!present.has(candidate.pageName)) {
       markDone.push(candidate.programId);
       continue;
@@ -133,7 +171,7 @@ async function retirePageGroup(
       // Superseded source still listed somehow — drop from due queue.
       markDone.push(candidate.programId);
     }
-    // defer_human: leave watermark unset so Dream/human can act; will rescan.
+    // defer_human: leave watermark unset so Dream/human can act; cursor paging advances past it.
   }
 
   if (retireNames.size > 0) {
@@ -142,7 +180,7 @@ async function retirePageGroup(
       const resp = await sessionCall(env, first.spaceId, first.pageId, "/internal/edit", {
         principal: {
           kind: "user",
-          id: first.authorityUserId,
+          id: actingAuthorityUserId,
           label: "Norn auto-retire",
           system: true,
           authorId: "system:norn-auto-retire",
