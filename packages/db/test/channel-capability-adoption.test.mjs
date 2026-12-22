@@ -104,6 +104,8 @@ const exactOrLifecycleOwnerAuthorities = [
   // `content-control.ts`) joins `data.channels` only to derive `visibilityScopeId`
   // for redaction tombstones of expired app-authored messages in one Space.
   "message-maintenance-sql.ts",
+  // Single declarative PG table lifecycle registry consumed by Space/Channel/Page cleanup.
+  "table-lifecycle-registry.ts",
 ];
 
 test("every PostgreSQL Channel reader is shared-policy backed or an explicit exact boundary", () => {
@@ -127,6 +129,7 @@ const containerBlocksLifecycleOnlyAuthorities = [
   "channel-deletion.ts",
   "space-control.ts",
   "space-deletion.ts",
+  "table-lifecycle-registry.ts",
 ];
 
 test("every PostgreSQL data.container_blocks reader enforces joint or home-scoped access", () => {

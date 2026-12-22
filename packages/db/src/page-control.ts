@@ -21,6 +21,7 @@ import {
   type SpaceDreamSnapshotPage,
 } from "./space-dream-control.js";
 import { bindPageComment, createPageCommentInTx, listPageCommentsInTx, replyPageCommentInTx, updatePageCommentInTx } from "./page-comments.js";
+import { PAGE_REMOVE_DIRECT_TABLES } from "./table-lifecycle-registry.js";
 
 import {
   BRIEFING_ATTEMPTS,
@@ -1644,8 +1645,7 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
         text: "SELECT 1 FROM data.pages WHERE space_id=$1 AND parent_page_id=$2 LIMIT 1",
         values: [spaceId, pageId], maxRows: 1 });
       if (child.length) throw new PageControlError("page_has_children", 409, "Move or remove its child pages first");
-      for (const table of ["data.page_links", "data.page_unlinks", "data.page_cursor_trail", "data.page_comments", "data.page_access", "data.page_guests", "data.page_reads",
-        "data.page_co_writing", "data.page_result_marks", "data.page_results", "data.page_revisions"]) {
+      for (const table of PAGE_REMOVE_DIRECT_TABLES) {
         await tx.query({ name: `page_remove_${table.slice(5)}_v1`,
           text: `DELETE FROM ${table} WHERE space_id=$1 AND page_id=$2`, values: [spaceId, pageId], maxRows: 0 });
       }

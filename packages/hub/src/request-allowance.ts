@@ -12,6 +12,8 @@
  * was likewise refused zero times.
  */
 
+import { getLocatedDurableObjectStub, type DurableNamespaceLike } from "./relay-authority-locator";
+
 /** Which allowance a request is counted against; see request-rate-limit.ts. */
 export type AllowanceClass = "credential" | "anonymous" | "human_connect" | "jev_evaluate"
   | "search_rerank";
@@ -92,10 +94,12 @@ export async function takeAllowance(
 ): Promise<number> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const locationHint = options?.locationHint;
-    const objectName = locationHint ? `${rateClass}:${key}@${locationHint}` : `${rateClass}:${key}`;
-    const id = namespace.idFromName(objectName) as never;
-    const stub = (locationHint ? namespace.get(id, { locationHint }) : namespace.get(id)) as RequestAllowanceStub;
+    const stub = getLocatedDurableObjectStub(
+      namespace as unknown as DurableNamespaceLike<unknown, RequestAllowanceStub>,
+      `${rateClass}:${key}`,
+      options?.locationHint,
+      { includeHintInName: true },
+    );
     const unanswered = new Promise<number>((resolve) => {
       timer = setTimeout(() => resolve(0), ALLOWANCE_ANSWER_TIMEOUT_MS);
     });

@@ -4,6 +4,7 @@ import type { Env } from "../types";
 import { connectorActionRequestRepository } from "./credentials";
 import { executeDurableXUpload, publishDurableXUploadReceipt } from "./connector-commands";
 import { XUploadExecutor } from "./x-upload-executor";
+import { getLocatedDurableObjectStub } from "../relay-authority-locator";
 import { runAsDeliveryInvocation } from "../runtime-transport/runtime-principal-delivery";
 
 export class RelayXUploadExecutor extends DurableObject<Env> {
@@ -26,9 +27,12 @@ export class RelayXUploadExecutor extends DurableObject<Env> {
 }
 
 /** Await this durable handoff before acknowledging an admitted video upload. */
-export async function enqueueXUpload(env: Pick<Env, "RELAY_X_UPLOAD_EXECUTOR">, ref: XUploadReference): Promise<void> {
+export async function enqueueXUpload(
+  env: Pick<Env, "RELAY_X_UPLOAD_EXECUTOR" | "XMATRIX_RUNTIME_LOCATION_HINT">,
+  ref: XUploadReference,
+): Promise<void> {
   const namespace = env.RELAY_X_UPLOAD_EXECUTOR;
   if (!namespace) throw new Error("X video upload execution is unavailable");
-  const stub = namespace.get(namespace.idFromName(JSON.stringify([ref.spaceId, ref.requestId])));
+  const stub = getLocatedDurableObjectStub(namespace, JSON.stringify([ref.spaceId, ref.requestId]), env);
   await stub.enqueue(ref);
 }

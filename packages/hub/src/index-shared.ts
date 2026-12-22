@@ -20,7 +20,7 @@ import type {
 } from "@xmatrix/protocol";
 import { appOrigins, browserAuthBaseUrl, hubAuthOrigins } from "./deployment-origins";
 import type { Env } from "./types";
-import { relayRuntimeSingleCell } from "./relay-authority-locator";
+import { getLocatedDurableObjectStub, relayRuntimeSingleCell } from "./relay-authority-locator";
 import {
   LIVE_RUN_PRINCIPAL_FIELDS,
   liveRunIsAdmitted,
@@ -912,6 +912,5 @@ export function internalClientHeaders(request: Request, headers?: HeadersInit): 
 }
 
 export function getDeviceAuthBroker(env: Env) {
-  const id = env.DEVICE_AUTH.idFromName("default");
-  return env.DEVICE_AUTH.get(id);
+  return getLocatedDurableObjectStub(env.DEVICE_AUTH, "default", env);
 }
