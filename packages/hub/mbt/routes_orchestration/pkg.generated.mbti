@@ -1,0 +1,179 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "xmatrix/hub_mbt/routes_orchestration"
+
+// Values
+pub fn apply_page_range_edits_json(String) -> String
+
+pub fn build_auto_summon_tags_json(String) -> String
+
+pub fn build_birthplace_delete_stop_actions_json(String, String) -> String
+
+pub fn build_birthplace_live_instances_json(String, String) -> String
+
+pub fn build_collaborator_machines_json(String) -> String
+
+pub fn build_dropped_wake_model_note_json(String, String, Double) -> String
+
+pub fn build_flow_receipt_and_inverses_json(String) -> String
+
+pub fn build_github_check_run_payload_json(String, String, String, String, String, String) -> String
+
+pub fn build_github_install_url_plan_json(String, String, String, String) -> String
+
+pub fn build_handoff_birthplace_update_mode_json(String) -> String
+
+pub fn build_launch_command_key(String, Bool, Int32) -> String
+
+pub fn build_placement_evidence_ranking_json(String, Int32) -> String
+
+pub fn build_reconfigure_effects_json(String) -> String
+
+pub fn build_reuse_result_entry_json(String) -> String
+
+pub fn build_space_launch_repo_cache_key_url(String, String, String, String, Int32) -> String?
+
+pub fn classify_auto_summon_preview_error(String, Int32, Bool, Bool) -> String
+
+pub fn classify_github_file_auth_error(String) -> String
+
+pub fn compare_joint_ranking_tie_break(Double, Double, Double, Double, Double, Double, Double, Double, Double, Int32, Double, Double, Double, Double, Double, Double, Double, Double, Double, Int32) -> Double
+
+pub fn compute_environment_headroom(Bool, Double, Bool, Double, Bool, Double, Bool, Double, Double, Double) -> HeadroomResult
+
+pub fn compute_model_pairs_json(String, String) -> String
+
+pub fn document_actor_snapshot_json(String) -> String
+
+pub fn evaluate_github_commit_check_suites_json(String, String, String) -> String
+
+pub fn evaluate_github_commit_check_verdict_json(String, String, String) -> String
+
+pub fn extract_first_message_body_json(String, String, Int32) -> String?
+
+pub fn extract_pem_key_spec_json(String) -> String
+
+pub fn extract_reuse_envelope_json(String, String, String) -> String?
+
+pub fn extract_waiting_instances_page_json(String, String, Int32) -> String
+
+pub fn fit_routing_state_to_input_budget_json(String, String, Int32) -> String?
+
+pub fn format_unified_patch_response_json(String, String) -> String
+
+pub fn github_auth_has_capability(FixedArray[String], FixedArray[String], FixedArray[String], String) -> Bool
+
+pub fn github_connection_has_installation(String, String) -> Bool
+
+pub fn github_connection_installation_ids(String) -> FixedArray[String]
+
+pub fn github_connector_terminal_failure_json(String, Bool, Bool, String, String) -> String
+
+pub fn github_installation_capabilities(String) -> FixedArray[String]
+
+pub fn is_github_rate_limited(String, Bool, String) -> Bool
+
+pub fn merge_github_installation_repos_json(String) -> String
+
+pub fn needs_hashed_message_command_id(String, String) -> Bool
+
+pub fn normalize_authority_failure_json(String, Int32, String, String) -> String
+
+pub fn normalize_github_comment_json(String) -> String
+
+pub fn normalize_github_created_issue_json(String, String, String, String) -> String
+
+pub fn normalize_github_file_response_json(String, String, String, Bool, String, String, Bool, String, Int32) -> String
+
+pub fn normalize_github_import_open_issues_json(String) -> String
+
+pub fn normalize_github_installation_account_json(String) -> String?
+
+pub fn normalize_github_installation_repos_page_json(String) -> String
+
+pub fn normalize_github_issue_snapshot_json(String, String, String, String, String) -> String
+
+pub fn normalize_github_merge_json(String, String, String) -> String
+
+pub fn normalize_github_pull_request_for_review_json(Int32, String, String, String, String, Bool) -> String
+
+pub fn normalize_github_review_json(String) -> String
+
+pub fn normalize_github_updated_issue_json(String, String, String) -> String
+
+pub fn normalize_github_workflow_run_json(String) -> String
+
+pub fn normalize_github_workflow_runs_list_json(String) -> String
+
+pub fn normalize_interrupt_outcome_json(String, String, String) -> String
+
+pub fn normalize_switch_control_outcome_json(String, String, String, String) -> String
+
+pub fn normalize_undo_transaction_spans_json(String) -> String
+
+pub fn partition_automatic_text_task_indices_json(String) -> String
+
+pub fn plan_addressed_resting_wake_rejections_json(String, String) -> String
+
+pub fn plan_collaborator_handoff_json(String, Int32, String, String, String, String, String, String) -> String
+
+pub fn plan_collaborator_spawn_json(String, String, Int32) -> String
+
+pub fn plan_direct_collaborator_action_json(String, String, Bool, Bool, Bool) -> String
+
+pub fn plan_dispatch_rejections_json(String, String, Bool, String) -> String
+
+pub fn plan_document_transaction_prep_json(String) -> String
+
+pub fn plan_first_responder_options_json(String, String) -> String
+
+pub fn plan_flow_changed_chunks_json(String, String, String) -> String
+
+pub fn plan_flow_post_commit_raw_messages_json(String) -> String
+
+pub fn plan_github_administered_accounts_json(String, String) -> String
+
+pub fn plan_github_connector_action_json(String) -> String
+
+pub fn plan_launch_candidate_narrowing_json(String) -> String
+
+pub fn plan_launch_workspaces_and_waves_json(String) -> String
+
+pub fn plan_reuse_fallback_step_json(String, String) -> String
+
+pub fn plan_self_scope_diff_inputs_json(String, String, String) -> String
+
+pub fn plan_stop_all_birthplace_syncs_json(String, String) -> String
+
+pub fn project_github_repositories_json(String, String, String) -> String
+
+pub fn select_collaborator_stop_target_json(String, Int32, Bool, String, String, String) -> String
+
+pub fn select_github_import_markdown_paths(String, String) -> FixedArray[String]
+
+pub fn select_machine_wake_prompt_json(String, String, String) -> String?
+
+pub fn select_quota_recovery_model_json(String, String, String) -> String?
+
+pub fn status_for_anchor_error(String) -> Int32
+
+pub fn strip_collaborator_ordinal_suffix(String) -> String
+
+pub fn uses_runtime_defaults_json(String, String) -> Bool
+
+pub fn validate_flow_span_offsets_json(String) -> String
+
+pub fn weigh_joint_ranking_json(String) -> String
+
+pub fn wrap_pkcs1_rsa_private_key_in_pkcs8(Bytes) -> Bytes
+
+// Errors
+
+// Types and methods
+pub(all) struct HeadroomResult {
+  has_value : Bool
+  value : Double
+}
+
+// Type aliases
+
+// Traits
