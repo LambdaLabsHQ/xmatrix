@@ -95,6 +95,7 @@ export interface HumanMemoryContextSeedLinkRow {
   readonly source: PageLink["source"];
   readonly created_at: Date | string;
   readonly last_seen_at: Date | string;
+  readonly last_edited_at?: Date | string | null;
   readonly anchor_json: PageLinkAnchor | null;
   readonly resolved_at: Date | string | null;
 }
@@ -113,6 +114,8 @@ export interface HumanMemoryContextSeed {
   readonly hasEvaluationTraces?: boolean;
   readonly crossSpaceReadNotices?: CrossSpaceReadNoticeSeed[];
   readonly hasPendingActionRequests?: boolean;
+  readonly contentRevision?: number | null;
+  readonly hasPageEdits?: boolean;
 }
 
 export interface RawOpenBundleTreeRow extends QueryResultRow {
@@ -330,6 +333,13 @@ export async function readHumanMemoryContextSeedInTx(
           WHERE space_id = $1 AND channel_id = $2
         ) ELSE false END AS has_evaluation_traces,
         CASE WHEN (SELECT ok FROM auth_channel) THEN COALESCE((
+          SELECT content_revision FROM data.channel_content_counters
+          WHERE space_id = $1 AND channel_id = $2
+        ), 0) ELSE NULL END AS content_revision,
+        CASE WHEN (SELECT ok FROM auth_channel) THEN EXISTS (
+          SELECT 1 FROM links_cte WHERE source = 'edit' OR last_edited_at IS NOT NULL
+        ) ELSE false END AS has_page_edits,
+        CASE WHEN (SELECT ok FROM auth_channel) THEN COALESCE((
           SELECT json_agg(row_to_json(csn)) FROM (
             SELECT grant_id, grant_space_id
             FROM data.cross_space_read_notices
@@ -354,17 +364,19 @@ export async function readHumanMemoryContextSeedInTx(
     trail_rows_json: PageCursorTrailRow[] | null;
     tree_rows_json: RawOpenBundleTreeRow[] | null;
     has_evaluation_traces?: boolean;
+    content_revision?: string | number | null;
+    has_page_edits?: boolean;
     cross_space_notices_json?: Array<{ grant_id?: unknown; grant_space_id?: unknown }> | null;
     has_pending_action_requests?: boolean;
   }>({
     name: includeActionRequestProbe
-      ? "page_conversation_memory_context_seed_v8"
+      ? "page_conversation_memory_context_seed_v10"
       : includeChannelSidecars
-        ? "page_conversation_memory_context_seed_v7"
+        ? "page_conversation_memory_context_seed_v9"
         : "page_conversation_memory_context_seed_v6",
     text: `WITH RECURSIVE ${HUMAN_OPEN_BUNDLE_GATE_HEAD_CTES_SQL},
       links_cte AS MATERIALIZED (
-        SELECT link_id, conversation_id, page_id, block_id, source, created_at, last_seen_at, anchor_json, resolved_at
+        SELECT link_id, conversation_id, page_id, block_id, source, created_at, last_seen_at, last_edited_at, anchor_json, resolved_at
         FROM data.page_links
         WHERE (SELECT ok FROM auth_channel) AND space_id = $1 AND conversation_id = $2
         ORDER BY last_seen_at DESC, link_id
@@ -415,10 +427,14 @@ export async function readHumanMemoryContextSeedInTx(
       .filter((entry) => typeof entry?.grant_id === "string" && typeof entry?.grant_space_id === "string")
       .map((entry) => ({ grantId: String(entry.grant_id), grantSpaceId: String(entry.grant_space_id) }))
     : [];
+  const parsedRev = row?.content_revision == null ? null : Number(row.content_revision);
+  const contentRevision = parsedRev !== null && Number.isSafeInteger(parsedRev) && parsedRev >= 0 ? parsedRev : null;
   return {
     ...base,
     hasEvaluationTraces: row?.has_evaluation_traces === true,
     crossSpaceReadNotices,
+    contentRevision,
+    hasPageEdits: row?.has_page_edits === true,
     ...(includeActionRequestProbe ? { hasPendingActionRequests: row?.has_pending_action_requests === true } : {}),
   };
 }
@@ -560,6 +576,8 @@ export async function executeHumanMemoryContextInTx<Row extends BundleBatchPageR
   hasEvaluationTraces?: boolean;
   crossSpaceReadNotices?: CrossSpaceReadNoticeSeed[];
   hasPendingActionRequests?: boolean;
+  contentRevision?: number | null;
+  hasPageEdits?: boolean;
 }> {
   const trailLimit = clampCursorTrailLimit(input.trailLimit);
   const seed = await readHumanMemoryContextSeedInTx(input.tx, {
@@ -578,6 +596,8 @@ export async function executeHumanMemoryContextInTx<Row extends BundleBatchPageR
         memberRole: seed.role,
         hasEvaluationTraces: seed.hasEvaluationTraces === true,
         crossSpaceReadNotices: seed.crossSpaceReadNotices ?? [],
+        contentRevision: seed.contentRevision ?? null,
+        hasPageEdits: seed.hasPageEdits === true,
         ...(seed.hasPendingActionRequests !== undefined ? { hasPendingActionRequests: seed.hasPendingActionRequests } : {}),
       }
     : {};

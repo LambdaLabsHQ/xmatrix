@@ -111,7 +111,7 @@ function makeFoldMockDb(rowsByChannel, pageEditsByChannel = new Map(), emptyMemo
       const desc = shouldExpand ? filtered.slice().reverse().slice(0, expandCap + 1) : baseDesc;
       return desc.map((r) => ({ ...r, history_head_sequence: headSeq, fold_expanded: shouldExpand }));
     }
-    if (q.name === "message_history_batch_tails_v5") {
+    if (q.name === "message_history_batch_tails_v6") {
       const [requestedIds, perChannelLimit, expandLimit, perChannelMaxBytes, totalMaxBytes] = q.values.slice(3, 8);
       batchQueries.push({ channelIds: [...requestedIds], limit: perChannelLimit, expandLimit, perChannelMaxBytes, totalMaxBytes });
       return [{
@@ -476,39 +476,58 @@ test("extractBundleWindowTargets filtering/caps, finishChannelOpenBundle single-
 
   // Combined Wave-1 memoryContext + sidecar probes on primary shard avoid extra DB checkouts
   const combinedSidecarCalls = [];
-  const prCombined = startChannelOpenParallelReads(
-    { RELAY_POSTGRES_SHARD_ID: "shard-0" },
-    { channelId: "ch-combined", actorUserId: "u1" },
-    {
-      route: Promise.resolve({ placement: ACTIVE_PLACEMENT, fromCache: true }),
-      pageRepo: {
-        readConversationMemoryContext: async (args) => {
-          combinedSidecarCalls.push(args);
-          return {
-            spaceId: "sp-1",
-            entries: [],
-            links: [],
-            memberRole: "owner",
-            hasEvaluationTraces: false,
-            crossSpaceReadNotices: [],
-            hasPendingActionRequests: false,
-          };
+  const runWave1NoEditsProbe = async ({ channelId, contentRevision, hasEvaluationTraces, messageId }) => {
+    let wave2Calls = 0;
+    const pr = startChannelOpenParallelReads(
+      { RELAY_POSTGRES_SHARD_ID: "shard-0" },
+      { channelId, actorUserId: "u1" },
+      {
+        route: Promise.resolve({ placement: ACTIVE_PLACEMENT, fromCache: true }),
+        pageRepo: {
+          readConversationMemoryContext: async (args) => {
+            combinedSidecarCalls.push(args);
+            return {
+              spaceId: "sp-1", entries: [], links: [], memberRole: "owner",
+              hasEvaluationTraces, crossSpaceReadNotices: [], hasPendingActionRequests: false,
+              contentRevision, hasPageEdits: false,
+            };
+          },
         },
       },
-    },
-  );
-  assert.equal(combinedSidecarCalls.length, 0);
-  const [tracesRes, grantsRes, actionsRes] = await Promise.all([
-    prCombined.evaluationTraces,
-    prCombined.pendingCrossSpaceReads,
-    prCombined.connectorActionRequests,
-  ]);
+    );
+    const sidecars = await Promise.all([pr.evaluationTraces, pr.pendingCrossSpaceReads, pr.connectorActionRequests]);
+    const bundle = await finishChannelOpenBundle(
+      { RELAY_POSTGRES_SHARD_ID: "shard-0" },
+      {
+        channelId, actorUserId: "u1", historyContentRevision: 7, parallelReads: pr,
+        historyMessages: [{ messageId, from: { kind: "agent", identityId: "codex" }, body: "Done" }],
+      },
+      {
+        pageRepo: {
+          readOpenBundleEditsAndPages: async (args) => {
+            wave2Calls += 1;
+            assert.deepEqual(args.agentMessageIds, [messageId]);
+            return { pageDocuments: {}, pageRevisions: {}, summaries: [], pageEdits: undefined };
+          },
+        },
+      },
+    );
+    return { sidecars, bundle, wave2Calls };
+  };
+
+  // Matching historyContentRevision + hasPageEdits=false skips Wave-2 editsAndPages completely
+  const matched = await runWave1NoEditsProbe({ channelId: "ch-combined", contentRevision: 7, hasEvaluationTraces: false, messageId: "a1" });
   assert.equal(combinedSidecarCalls.length, 1);
   assert.equal(combinedSidecarCalls[0].includeChannelSidecars, true);
   assert.equal(combinedSidecarCalls[0].includePrimaryActionRequestProbe, true);
-  assert.deepEqual(tracesRes, []);
-  assert.deepEqual(grantsRes, []);
-  assert.deepEqual(actionsRes, []);
+  assert.deepEqual(matched.sidecars, [[], [], []]);
+  assert.equal(matched.wave2Calls, 0);
+  assert.deepEqual(matched.bundle?.pageEdits, { messageIds: ["a1"], spaceId: "sp-1", edits: [] });
+
+  // Lagging contentRevision fails closed to Wave-2; hasEvaluationTraces=true omits traces from /open
+  const lagged = await runWave1NoEditsProbe({ channelId: "ch-lag", contentRevision: 6, hasEvaluationTraces: true, messageId: "a2" });
+  assert.equal(lagged.sidecars[0], undefined);
+  assert.equal(lagged.wave2Calls, 1);
 
   // Private results timings, partial corruption, all-corrupt skip, and reauth revocation
   const encodePayload = async (detail) => {

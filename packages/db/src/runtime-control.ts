@@ -869,16 +869,27 @@ export class PostgresRuntimeRepository {
         authorized: boolean; launches: QueryResultRow[]; outcomes: QueryResultRow[]; continuations: QueryResultRow[];
         executions: QueryResultRow[]; targets: QueryResultRow[]; launch_choices: QueryResultRow[]; asks: QueryResultRow[]; stops: QueryResultRow[];
       }>({
-        name: "runtime_agent_launches_envelope_v1",
+        name: "runtime_agent_launches_envelope_v2",
         text: `WITH launch_input AS (SELECT $1::text AS space_id, $2::text AS channel_id, 'user'::text AS principal_kind, $3::text AS principal_id),
           ${channelCapabilityCte({ capability: "runtime_history_read", inputCte: "launch_input" })},
           launches_cte AS (
-            SELECT (to_jsonb(launch) - 'spawn_payload_json' - 'initial_source_json') || jsonb_build_object(
+            SELECT jsonb_strip_nulls(jsonb_build_object(
+              'launch_id', launch.launch_id, 'channel_id', launch.channel_id, 'trigger_id', launch.trigger_id,
+              'launch_kind', launch.launch_kind, 'run_id', launch.run_id, 'instance_id', launch.instance_id,
+              'control_id', launch.control_id, 'state', launch.state, 'attempt', launch.attempt,
+              'retryable', launch.retryable, 'daemon_offline', launch.daemon_offline,
+              'error_stage', launch.error_stage, 'error_code', launch.error_code, 'error_message', launch.error_message,
+              'created_at', launch.created_at, 'updated_at', launch.updated_at,
+              'trigger_committed_at', launch.trigger_committed_at, 'interpret_started_at', launch.interpret_started_at,
+              'prepared_at', launch.prepared_at, 'command_durable_at', launch.command_durable_at,
+              'wake_requested_at', launch.wake_requested_at, 'admitted_at', launch.admitted_at,
+              'spawned_at', launch.spawned_at, 'connected_at', launch.connected_at,
+              'last_reconciled_at', launch.last_reconciled_at, 'first_reply_at', launch.first_reply_at,
               'cursor_created_at', to_char(launch.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
               'target_name', COALESCE(registration.display_name,run.metadata_json->>'agentName','Agent'),
               'target_runtime', binding.harness, 'run_status', run.status, 'run_updated_at', run.updated_at,
               'run_finished_at', run.finished_at, 'run_metadata_json', ${slimRunMetadataSql("run")}, 'instance_status', instance.status
-            ) AS row_json, launch.created_at AS sort_at, launch.launch_id AS sort_id
+            )) AS row_json, launch.created_at AS sort_at, launch.launch_id AS sort_id
             FROM data.agent_launches launch ${runRegistrationJoinSql("launch.run_id")}
             JOIN data.runs run ON run.run_id=launch.run_id AND run.channel_id=launch.channel_id
             LEFT JOIN data.instances instance ON instance.instance_id=launch.instance_id AND instance.run_id=launch.run_id
