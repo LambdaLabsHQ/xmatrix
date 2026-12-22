@@ -31,6 +31,7 @@ test("check-unused-imports flags comment-only/unused imports while counting JSX,
     ]),
     [],
   );
+  assert.deepEqual(names("no-imports.ts", ["export const answer = 42;"]), []);
 });
 
 test("check-css-duplicate-rules flags identical rules in the same at-rule context while preserving line numbers", () => {
@@ -77,14 +78,21 @@ test("check-module-boundaries catches cross-layer imports, src reach-ins, and cy
     await writeFixtureFiles(repo, {
       "packages/core-mbt/src/a.ts": 'import { x } from "@xmatrix/protocol";\nexport const a = x;\n',
       "apps/web/src/bad.ts": 'import { Pool } from "pg";\nimport { foo } from "../../../packages/hub/src/foo.js";\nexport { Pool, foo };\n',
+      "apps/web/src/dynamic-bad.ts": 'export async function load() { return import("@xmatrix/db"); }\nexport type T = import("@xmatrix/hub").Env;\n',
       "packages/hub/src/foo.ts": "export const foo = 1;\n",
       "packages/protocol/src/c1.ts": 'import { c2 } from "./c2.js";\nexport const c1 = c2;\n',
       "packages/protocol/src/c2.ts": 'import { c1 } from "./c1.js";\nexport const c2 = c1;\n',
+      "packages/protocol/src/type-only-a.ts": 'import type { TypeB } from "./type-only-b.js";\nexport interface TypeA { b?: TypeB }\n',
+      "packages/protocol/src/type-only-b.ts": 'import type { TypeA } from "./type-only-a.js";\nexport interface TypeB { a?: TypeA }\n',
     });
-    const rules = new Set(checkModuleBoundaries(repo).violations.map((v) => v.rule));
+    const violations = checkModuleBoundaries(repo).violations;
+    const rules = new Set(violations.map((v) => v.rule));
     for (const rule of ["core-mbt-pure-leaf", "web-no-server-authority", "no-cross-package-src-reach-in", "no-circular-in-core-and-protocol"]) {
       assert.ok(rules.has(rule));
     }
+    assert.ok(violations.some((v) => v.file === "apps/web/src/dynamic-bad.ts" && v.specifier === "@xmatrix/db"));
+    assert.ok(violations.some((v) => v.file === "apps/web/src/dynamic-bad.ts" && v.specifier === "@xmatrix/hub"));
+    assert.ok(!violations.some((v) => v.file.includes("type-only-")));
   });
   await withTempDir("xmatrix-mod-bounds-", async (repo) => {
     await writeFixtureFiles(repo, {
@@ -149,6 +157,7 @@ test("check-db-sql-schema detects dropped tables, misspelled tables, and unknown
       ].join("\n"),
       "packages/db/migrations/0002_expand_add_col.sql": "ALTER TABLE data.messages ADD COLUMN edited_at TIMESTAMPTZ;\n",
       "packages/db/migrations/0003_contract_drop_legacy.sql": "DROP TABLE data.legacy_old;\n",
+      "packages/db/src/no-sql.ts": "export const plain = 'SELECT 1';\n",
       "packages/db/src/queries.ts": [
         'export const q1 = "SELECT id FROM data.legacy_old WHERE id = $1";',
         'export const q2 = "SELECT id FROM data.mesages WHERE id = $1";',
@@ -214,6 +223,8 @@ test("check-problem-surface rejects raw code leaks and allows folded Details unb
     }
   `;
   assert.deepEqual(checkProblemSurfaceSource("apps/web/src/components/dashboard/channel-details-agents.tsx", good), []);
+  assert.deepEqual(checkProblemSurfaceSource("apps/web/src/components/dashboard/clean.tsx", "export const Clean = () => <span>ok</span>;"), []);
+  assert.deepEqual(checkProblemSurfaceSource("packages/protocol/src/clean.ts", "export const ok = true;"), []);
 });
 
 test("check-hub-db-write-ports blocks unauthorized write escapes and allows single-writer owners and reads", async () => {
