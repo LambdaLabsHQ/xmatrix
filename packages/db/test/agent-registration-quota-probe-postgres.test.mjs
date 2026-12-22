@@ -364,7 +364,7 @@ integration("quota probe recent-command throttle stays bounded by its partial in
     await client.query("ANALYZE data.machine_daemons; ANALYZE control.agent_registration_environments;");
 
     const rawDb = createAuthorityDatabase({ connectionString: isolated.url.toString(), shardId: "shard-0" });
-    const spy = captureQuery(rawDb, "registration_quota_probe_daemons_v10");
+    const spy = captureQuery(rawDb, "registration_quota_probe_daemons_v11");
     assert.equal((await registrationQuotaProbeTargets(spy.database, { requestId: "qp-plan-unthrottled", registrations, probedWithinMs: 60_000 })).length, 20);
     assert.ok(spy.captured);
     for (const generic of [false, true]) {
