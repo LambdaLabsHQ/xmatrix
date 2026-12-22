@@ -2641,6 +2641,20 @@ export function adminDayNumberMbt(date: string): AdminDayNumberResult;
 
 export function adminActivityUtcWindowMbt(now_ms: number, days: number): AdminActivityWindowResult;
 
+export function summarizeReviewText(raw: string, fallback: string): string;
+
+export function githubPullRequestEventByAuthor(event: string, payloadJson: string): boolean;
+
+export function githubPullRequestRunningCiStartedAt(event: string, payloadJson: string): string | undefined;
+
+export function githubPullRequestRunningCiSha(event: string, payloadJson: string): string | undefined;
+
+export function githubSettledCheckSuiteSha(event: string, payloadJson: string): string | undefined;
+
+export function githubPullRequestClosed(event: string, action: string): boolean;
+
+export function githubWebhookIssueNumbersJson(event: string, payloadJson: string): string;
+
 export function compileXArticleMarkdown(input: MbtCompileXArticleInput): MbtCompileXArticleResult;
 
 export function buildAgentLaunchStagePoint(stage: string, outcome: string, durationMs: number, shardId: string | undefined, errorCode: string | undefined, version: string, evidenceCodes: readonly string[]): MbtPostgresObservabilityPoint | undefined;
