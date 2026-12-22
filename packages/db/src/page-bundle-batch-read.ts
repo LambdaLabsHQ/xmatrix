@@ -167,8 +167,7 @@ const HUMAN_OPEN_BUNDLE_GATE_HEAD_CTES_SQL = `member AS (
         ) AS ok
       )`;
 
-function buildAccessibleTreeChainCtesSql(limitParam: string): string {
-  return `chain AS (
+const HUMAN_OPEN_BUNDLE_TREE_CHAIN_CTES_SQL = `chain AS (
         SELECT page.page_id, page.parent_page_id FROM data.pages page
         WHERE (SELECT ok FROM auth_channel) AND page.space_id = $1
           AND page.page_id IN (SELECT page_id FROM target_ids)
@@ -202,9 +201,8 @@ function buildAccessibleTreeChainCtesSql(limitParam: string): string {
           AND r.space_id = p.space_id AND r.page_id = p.page_id AND r.revision = p.head_revision
         WHERE p.space_id = $1
         ORDER BY p.parent_page_id NULLS FIRST, p.position, p.page_id
-        LIMIT ${limitParam}
+        LIMIT $6
       )`;
-}
 
 const HUMAN_OPEN_BUNDLE_GATE_TAIL_CTES_SQL = `edited AS MATERIALIZED (
         SELECT DISTINCT page_id FROM (
@@ -218,7 +216,7 @@ const HUMAN_OPEN_BUNDLE_GATE_TAIL_CTES_SQL = `edited AS MATERIALIZED (
         UNION
         SELECT unnest($5::text[]) AS page_id WHERE (SELECT ok FROM auth_channel)
       ),
-      ${buildAccessibleTreeChainCtesSql("$6")}`;
+      ${HUMAN_OPEN_BUNDLE_TREE_CHAIN_CTES_SQL}`;
 
 function buildMessageEditsMatchedCtesSql(options: {
   readonly messageIdsParam: string;
@@ -388,7 +386,7 @@ export async function readHumanMemoryContextSeedInTx(
         UNION
         SELECT page_id FROM trail_rows_cte
       ),
-      ${buildAccessibleTreeChainCtesSql("$6")}
+      ${HUMAN_OPEN_BUNDLE_TREE_CHAIN_CTES_SQL}
       SELECT
         (SELECT role FROM member) AS role,
         (SELECT ok FROM auth_channel) AS channel_authorized,
