@@ -1,3 +1,4 @@
+import { asRecord, isOneOf } from "./codec.js";
 import {
   compatAdmitClient,
   compatCompareCore,
@@ -63,7 +64,7 @@ type PlatformMinimumVersionRule = {
 };
 
 const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u;
-const COMPONENTS = new Set<ClientCompatibilityComponent>(["app", "cli", "daemon"]);
+const COMPONENTS = ["app", "cli", "daemon"] as const;
 const policy = policyJson as {
   schemaVersion: number;
   protocolVersion: number;
@@ -131,21 +132,23 @@ export function compareClientVersions(left: string, right: string): number | und
   return 0;
 }
 
+const isComponent = isOneOf(COMPONENTS);
+
 export function parseClientCompatibilityIdentity(value: unknown): ClientCompatibilityIdentity | undefined {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const input = value as Record<string, unknown>;
+  const input = asRecord(value);
+  if (!input) return undefined;
   const component = typeof input.component === "string" ? input.component.trim() : "";
   const version = typeof input.version === "string" ? input.version.trim() : "";
   const protocolVersion = Number(input.protocolVersion);
   const platform = typeof input.platform === "string" ? input.platform.trim().slice(0, 64) : "";
   if (
-    !COMPONENTS.has(component as ClientCompatibilityComponent) ||
+    !isComponent(component) ||
     !parseClientVersion(version) ||
     !Number.isSafeInteger(protocolVersion) ||
     protocolVersion < 1
   ) return undefined;
   return {
-    component: component as ClientCompatibilityComponent,
+    component,
     version,
     protocolVersion,
     ...(platform ? { platform } : {}),
@@ -255,9 +258,11 @@ function incompatibleDecision(
   reason: Exclude<ClientCompatibilityReason, "compatible">,
 ): ClientCompatibilityDecision {
   const identity = parseClientCompatibilityIdentity(value);
-  const component = identity?.component ?? componentFromValue(value);
-  const currentVersion = identity?.version ?? versionFromValue(value);
-  const platform = identity?.platform ?? platformFromValue(value);
+  const raw = asRecord(value);
+  const trimmed = (v: unknown) => typeof v === "string" && v.trim() ? v.trim().slice(0, 64) : null;
+  const component = identity?.component ?? (raw && isComponent(raw.component) ? raw.component : null);
+  const currentVersion = identity?.version ?? trimmed(raw?.version);
+  const platform = identity?.platform ?? trimmed(raw?.platform);
   const minimumVersion = component
     ? minimumClientVersionFor({ component, version: currentVersion, platform })
     : null;
@@ -279,24 +284,4 @@ function incompatibleDecision(
     ...(component === "cli" || component === "daemon" ? { updateCommand: "xmatrix update" as const } : {}),
     error: `${subject} is no longer compatible. Update to version${requirement} before reconnecting.`,
   };
-}
-
-function componentFromValue(value: unknown): ClientCompatibilityComponent | null {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  const component = (value as Record<string, unknown>).component;
-  return typeof component === "string" && COMPONENTS.has(component as ClientCompatibilityComponent)
-    ? component as ClientCompatibilityComponent
-    : null;
-}
-
-function versionFromValue(value: unknown): string | null {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  const version = (value as Record<string, unknown>).version;
-  return typeof version === "string" && version.trim() ? version.trim().slice(0, 64) : null;
-}
-
-function platformFromValue(value: unknown): string | null {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  const platform = (value as Record<string, unknown>).platform;
-  return typeof platform === "string" && platform.trim() ? platform.trim().slice(0, 64) : null;
 }

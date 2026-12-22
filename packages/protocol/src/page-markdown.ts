@@ -1258,61 +1258,37 @@ export function gitHubFileReferences(markdown: string): string[] {
   return [...references];
 }
 
+const SHA256_EXT_PATTERN = /^([0-9a-f]{64})\.([a-z0-9]{2,5})$/u;
+const SHA256_HEX = /^[0-9a-f]{64}$/u;
+
+function extractSchemeRefs<T>(
+  markdown: string,
+  pattern: RegExp,
+  parseEntry: (file: string) => T | null,
+): string[] {
+  return [...new Set([...markdown.matchAll(pattern)].map((match) => match[1]!))]
+    .filter((file) => parseEntry(file) !== null);
+}
+
 /**
  * The link scheme of an image or video pasted into a page:
- * `xmatrix:page-media/<sha-256>.<extension>`, written as a markdown image. The
- * bytes are the Space's own private content; the page holds only the
- * reference, which the Hub serves to whoever can read the page.
+ * `xmatrix:page-media/<sha-256>.<extension>`, written as a markdown image.
  */
 export const PAGE_MEDIA_SCHEME = "xmatrix:page-media/";
+export const PAGE_FILE_SCHEME = "xmatrix:page-file/";
+export const PAGE_MEDIA_OWNER_KIND = "page_media";
+export const CHANNEL_MEDIA_SCHEME = "xmatrix:channel-media/";
+export const CHANNEL_FILE_SCHEME = "xmatrix:channel-file/";
+export const CHANNEL_MEDIA_OWNER_KIND = "channel_media";
 
 export interface PageMedia {
-  /** `<sha-256>.<extension>`, what the reference ends with. */
   file: string;
   contentHash: string;
   mimeType: string;
   video: boolean;
 }
 
-const PAGE_MEDIA_FILE = /^([0-9a-f]{64})\.([a-z0-9]{2,5})$/u;
-const PAGE_MEDIA_REFERENCE = /xmatrix:page-media\/([0-9a-f]{64}\.[a-z0-9]{2,5})/gu;
-
-/** The media a `<sha-256>.<extension>` file name names; null when the type is not shown in pages. */
-export function pageMediaFile(file: string): PageMedia | null {
-  const match = PAGE_MEDIA_FILE.exec(file);
-  const extension = match?.[2];
-  if (!match || !extension || !Object.hasOwn(PAGE_MEDIA_TYPES, extension)) return null;
-  const mimeType = PAGE_MEDIA_TYPES[extension]!;
-  return { file, contentHash: match[1]!, mimeType, video: mimeType.startsWith("video/") };
-}
-
-/** The media a page reference (`xmatrix:page-media/…`) names; null for any other source. */
-export function parsePageMedia(src: string): PageMedia | null {
-  return src.startsWith(PAGE_MEDIA_SCHEME) ? pageMediaFile(src.slice(PAGE_MEDIA_SCHEME.length)) : null;
-}
-
-/** The reference for content of a type pages show; null for any other type. */
-export function pageMediaReference(contentHash: string, mimeType: string): string | null {
-  const extension = extensionForMediaType(mimeType);
-  return extension && Object.hasOwn(PAGE_MEDIA_TYPES, extension) && /^[0-9a-f]{64}$/u.test(contentHash)
-    ? `${PAGE_MEDIA_SCHEME}${contentHash}.${extension}` : null;
-}
-
-/** Each media file (`<sha-256>.<extension>`) the page's text references. */
-export function pageMediaReferences(markdown: string): string[] {
-  return [...new Set([...markdown.matchAll(PAGE_MEDIA_REFERENCE)].map((match) => match[1]!))]
-    .filter((file) => pageMediaFile(file) !== null);
-}
-
-/**
- * The link scheme of a non-inline file attachment held in the Space's private
- * storage (`xmatrix:page-file/<sha-256>.<extension>`). Always served with
- * `Content-Disposition: attachment` and never rendered as inline markup.
- */
-export const PAGE_FILE_SCHEME = "xmatrix:page-file/";
-
 export interface PageFileAttachment {
-  /** `<sha-256>.<extension>`, what the reference ends with. */
   file: string;
   contentHash: string;
   mimeType: string;
@@ -1342,95 +1318,65 @@ export const PAGE_FILE_TYPES: Readonly<Record<string, string>> = Object.freeze({
   bin: "application/octet-stream",
 });
 
-const PAGE_FILE_PATTERN = /^([0-9a-f]{64})\.([a-z0-9]{2,5})$/u;
-const PAGE_FILE_REFERENCE = /xmatrix:page-file\/([0-9a-f]{64}\.[a-z0-9]{2,5})/gu;
+const PAGE_MEDIA_REF_RE = /xmatrix:page-media\/([0-9a-f]{64}\.[a-z0-9]{2,5})/gu;
+const PAGE_FILE_REF_RE = /xmatrix:page-file\/([0-9a-f]{64}\.[a-z0-9]{2,5})/gu;
+const CHANNEL_MEDIA_REF_RE = /xmatrix:channel-media\/([0-9a-f]{64}\.[a-z0-9]{2,5})/gu;
+const CHANNEL_FILE_REF_RE = /xmatrix:channel-file\/([0-9a-f]{64}\.[a-z0-9]{2,5})/gu;
 
-/** The downloadable file a `<sha-256>.<extension>` name refers to; null when unsupported. */
+export function pageMediaFile(file: string): PageMedia | null {
+  const match = SHA256_EXT_PATTERN.exec(file);
+  const ext = match?.[2];
+  if (!match || !ext || !Object.hasOwn(PAGE_MEDIA_TYPES, ext)) return null;
+  const mimeType = PAGE_MEDIA_TYPES[ext]!;
+  return { file, contentHash: match[1]!, mimeType, video: mimeType.startsWith("video/") };
+}
+
 export function pageFileEntry(file: string): PageFileAttachment | null {
-  const match = PAGE_FILE_PATTERN.exec(file);
-  const extension = match?.[2];
-  if (!match || !extension || !Object.hasOwn(PAGE_FILE_TYPES, extension)) return null;
-  return { file, contentHash: match[1]!, mimeType: PAGE_FILE_TYPES[extension]! };
+  const match = SHA256_EXT_PATTERN.exec(file);
+  const ext = match?.[2];
+  if (!match || !ext || !Object.hasOwn(PAGE_FILE_TYPES, ext)) return null;
+  return { file, contentHash: match[1]!, mimeType: PAGE_FILE_TYPES[ext]! };
 }
 
-/** The downloadable file a page reference (`xmatrix:page-file/…`) names; null otherwise. */
-export function parsePageFile(src: string): PageFileAttachment | null {
-  return src.startsWith(PAGE_FILE_SCHEME) ? pageFileEntry(src.slice(PAGE_FILE_SCHEME.length)) : null;
-}
+const parseWithScheme = <T>(src: string, scheme: string, parse: (file: string) => T | null): T | null =>
+  src.startsWith(scheme) ? parse(src.slice(scheme.length)) : null;
 
-/** The `xmatrix:page-file/` reference for a file attachment; falls back to `.bin` for unknown safe binary extensions. */
-export function pageFileReference(contentHash: string, mimeType: string, filename = ""): string | null {
-  if (!/^[0-9a-f]{64}$/u.test(contentHash)) return null;
+const mediaRefForScheme = (scheme: string, contentHash: string, mimeType: string): string | null => {
+  const ext = extensionForMediaType(mimeType);
+  return ext && Object.hasOwn(PAGE_MEDIA_TYPES, ext) && SHA256_HEX.test(contentHash)
+    ? `${scheme}${contentHash}.${ext}` : null;
+};
+
+const fileRefForScheme = (scheme: string, contentHash: string, mimeType: string, filename = ""): string | null => {
+  if (!SHA256_HEX.test(contentHash)) return null;
   const extFromName = /\.([a-z0-9]{2,5})$/iu.exec(filename.trim())?.[1]?.toLowerCase();
-  if (extFromName && Object.hasOwn(PAGE_FILE_TYPES, extFromName)) {
-    return `${PAGE_FILE_SCHEME}${contentHash}.${extFromName}`;
-  }
+  if (extFromName && Object.hasOwn(PAGE_FILE_TYPES, extFromName)) return `${scheme}${contentHash}.${extFromName}`;
   const extFromMime = extensionForMediaType(mimeType);
-  if (extFromMime && Object.hasOwn(PAGE_FILE_TYPES, extFromMime)) {
-    return `${PAGE_FILE_SCHEME}${contentHash}.${extFromMime}`;
-  }
+  if (extFromMime && Object.hasOwn(PAGE_FILE_TYPES, extFromMime)) return `${scheme}${contentHash}.${extFromMime}`;
   const bare = mimeType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
   for (const [ext, type] of Object.entries(PAGE_FILE_TYPES)) {
-    if (type === bare) return `${PAGE_FILE_SCHEME}${contentHash}.${ext}`;
+    if (type === bare) return `${scheme}${contentHash}.${ext}`;
   }
-  return `${PAGE_FILE_SCHEME}${contentHash}.bin`;
-}
+  return `${scheme}${contentHash}.bin`;
+};
 
-/** Each downloadable file (`<sha-256>.<extension>`) the page's text references. */
-export function pageFileReferences(markdown: string): string[] {
-  return [...new Set([...markdown.matchAll(PAGE_FILE_REFERENCE)].map((match) => match[1]!))]
-    .filter((file) => pageFileEntry(file) !== null);
-}
+export const parsePageMedia = (src: string) => parseWithScheme(src, PAGE_MEDIA_SCHEME, pageMediaFile);
+export const pageMediaReference = (contentHash: string, mimeType: string) => mediaRefForScheme(PAGE_MEDIA_SCHEME, contentHash, mimeType);
+export const pageMediaReferences = (markdown: string) => extractSchemeRefs(markdown, PAGE_MEDIA_REF_RE, pageMediaFile);
+export const pageMediaRefId = (pageId: string, contentHash: string) => `page-media:${pageId}:${contentHash}`;
 
-/**
- * The content reference that keeps a pasted file as the page's media: one per
- * page and file, so pasting the same file again reuses it.
- */
-export const PAGE_MEDIA_OWNER_KIND = "page_media";
+export const parsePageFile = (src: string) => parseWithScheme(src, PAGE_FILE_SCHEME, pageFileEntry);
+export const pageFileReference = (contentHash: string, mimeType: string, filename = "") => fileRefForScheme(PAGE_FILE_SCHEME, contentHash, mimeType, filename);
+export const pageFileReferences = (markdown: string) => extractSchemeRefs(markdown, PAGE_FILE_REF_RE, pageFileEntry);
 
-export function pageMediaRefId(pageId: string, contentHash: string): string {
-  return `page-media:${pageId}:${contentHash}`;
-}
+export const parseChannelMedia = (src: string) => parseWithScheme(src, CHANNEL_MEDIA_SCHEME, pageMediaFile);
+export const channelMediaReference = (contentHash: string, mimeType: string) => mediaRefForScheme(CHANNEL_MEDIA_SCHEME, contentHash, mimeType);
+export const channelMediaReferences = (markdown: string) => extractSchemeRefs(markdown, CHANNEL_MEDIA_REF_RE, pageMediaFile);
+export const channelMediaRefId = (channelId: string, contentHash: string) => `channel-media:${channelId}:${contentHash}`;
 
-/** Content-addressed inline media and file attachment schemes for Channel/Flow documents. */
-export const CHANNEL_MEDIA_SCHEME = "xmatrix:channel-media/";
-export const CHANNEL_FILE_SCHEME = "xmatrix:channel-file/";
-export const CHANNEL_MEDIA_OWNER_KIND = "channel_media";
-
-const CHANNEL_MEDIA_REFERENCE = /xmatrix:channel-media\/([0-9a-f]{64}\.[a-z0-9]{2,5})/gu;
-const CHANNEL_FILE_REFERENCE = /xmatrix:channel-file\/([0-9a-f]{64}\.[a-z0-9]{2,5})/gu;
-
-export function channelMediaRefId(channelId: string, contentHash: string): string {
-  return `channel-media:${channelId}:${contentHash}`;
-}
-
-export function parseChannelMedia(src: string): PageMedia | null {
-  return src.startsWith(CHANNEL_MEDIA_SCHEME) ? pageMediaFile(src.slice(CHANNEL_MEDIA_SCHEME.length)) : null;
-}
-
-export function channelMediaReference(contentHash: string, mimeType: string): string | null {
-  const pageRef = pageMediaReference(contentHash, mimeType);
-  return pageRef ? `${CHANNEL_MEDIA_SCHEME}${pageRef.slice(PAGE_MEDIA_SCHEME.length)}` : null;
-}
-
-export function channelMediaReferences(markdown: string): string[] {
-  return [...new Set([...markdown.matchAll(CHANNEL_MEDIA_REFERENCE)].map((match) => match[1]!))]
-    .filter((file) => pageMediaFile(file) !== null);
-}
-
-export function parseChannelFile(src: string): PageFileAttachment | null {
-  return src.startsWith(CHANNEL_FILE_SCHEME) ? pageFileEntry(src.slice(CHANNEL_FILE_SCHEME.length)) : null;
-}
-
-export function channelFileReference(contentHash: string, mimeType: string, filename = ""): string | null {
-  const pageRef = pageFileReference(contentHash, mimeType, filename);
-  return pageRef ? `${CHANNEL_FILE_SCHEME}${pageRef.slice(PAGE_FILE_SCHEME.length)}` : null;
-}
-
-export function channelFileReferences(markdown: string): string[] {
-  return [...new Set([...markdown.matchAll(CHANNEL_FILE_REFERENCE)].map((match) => match[1]!))]
-    .filter((file) => pageFileEntry(file) !== null);
-}
+export const parseChannelFile = (src: string) => parseWithScheme(src, CHANNEL_FILE_SCHEME, pageFileEntry);
+export const channelFileReference = (contentHash: string, mimeType: string, filename = "") => fileRefForScheme(CHANNEL_FILE_SCHEME, contentHash, mimeType, filename);
+export const channelFileReferences = (markdown: string) => extractSchemeRefs(markdown, CHANNEL_FILE_REF_RE, pageFileEntry);
 
 const DUPLICATED_PAGE_MIN_BASE_CHARS = 2_048;
 const DUPLICATED_PAGE_MIN_LINE_CHARS = 20;

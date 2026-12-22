@@ -1,5 +1,14 @@
-import { isPlainRecord as isRecord } from "../plain-record.js";
-import { utf8ByteLength } from "../hex.js";
+import {
+  anyStr,
+  asRecord,
+  decodeRecord,
+  isoTimestamp,
+  lit,
+  oneOf,
+  opt,
+  posInt,
+  str,
+} from "../codec.js";
 import { BROWSER_PAGE_METADATA_KEY, browserPageOf, type BrowserPage } from "../browser-page.js";
 import type { AgentRegistrationKey } from "../agent-registration.js";
 import type { WorkingPresenceInput, WorkingPresenceRecord } from "../working-presence.js";
@@ -329,19 +338,21 @@ const MAX_BROWSER_READ_PAGES = 8;
 
 /** Bounds an answer from the person's browser: a web page's title, address and at most 200,000 characters of text. */
 export function parseBrowserReadAnswer(value: unknown): BrowserReadAnswer | null {
-  if (!value || typeof value !== "object") return null;
-  const record = value as Record<string, unknown>;
+  const record = asRecord(value);
+  if (!record) return null;
   if (typeof record.refusal === "string") return record.refusal.length <= 500 ? { refusal: record.refusal } : null;
-  const { title, href, text } = record;
-  if (typeof title !== "string" || title.length > 300 || typeof text !== "string" || text.length > 200_000 ||
-    typeof href !== "string" || href.length > 2_000 || !/^https?:\/\//u.test(href)) return null;
-  // The same bounds a message's page has; a malformed entry is dropped, not the whole read.
+  const parsed = decodeRecord(record, {
+    title: anyStr(300),
+    href: str(2_000, { pattern: /^https?:\/\//u }),
+    text: anyStr(200_000),
+  });
+  if (!parsed) return null;
   const pages = Array.isArray(record.pages)
     ? record.pages.slice(0, MAX_BROWSER_READ_PAGES)
       .map((page) => browserPageOf({ [BROWSER_PAGE_METADATA_KEY]: page }))
       .filter((page): page is BrowserPage => page !== null)
     : [];
-  return { title, href, text, ...(pages.length > 0 ? { pages } : {}) };
+  return { ...parsed, ...(pages.length > 0 ? { pages } : {}) };
 }
 
 export type HumanServerMessage =
@@ -449,122 +460,79 @@ export type HumanServerMessage =
     }
   | HumanChannelOpenBundleMessage;
 
+const TRACE_EVENT_TYPES = oneOf(["trace_access_requested", "trace_access_updated"] as const);
+const TRACE_DURATIONS = oneOf(["permanent", "channel", "once"] as const);
+const TRACE_STATUSES = oneOf(["pending", "approved", "denied", "revoked", "expired"] as const);
+const WORKSPACE_RESOURCE_DEC = oneOf(WORKSPACE_RESOURCE_KINDS);
+const traceBytes = (maxBytes: number) => str(undefined, { maxBytes });
+
 /** Strictly decode Authority-authored trace access invalidations on the Human socket. */
 export function parseHumanTraceAccessServerMessage(
   value: unknown,
 ): HumanTraceAccessServerMessage | undefined {
-  if (!isRecord(value) ||
-      (value.type !== "trace_access_requested" && value.type !== "trace_access_updated") ||
-      !hasExactKeys(value, ["type", "grant"])) {
-    return undefined;
-  }
-  const grant = parseTraceAccessGrant(value.grant);
-  if (!grant) return undefined;
-  const statusAllowed = value.type === "trace_access_requested"
-    ? grant.status === "pending"
-    : grant.status === "approved" || grant.status === "denied" ||
-      grant.status === "revoked" || grant.status === "expired";
-  return statusAllowed ? { type: value.type, grant } : undefined;
+  const parsed = decodeRecord(value, { type: TRACE_EVENT_TYPES, grant: parseTraceAccessGrant }, { exact: true });
+  if (!parsed) return undefined;
+  const ok = parsed.type === "trace_access_requested"
+    ? parsed.grant.status === "pending"
+    : parsed.grant.status !== "pending";
+  return ok ? parsed : undefined;
 }
 
 export function parseHumanChannelCatalogChangedMessage(
   value: unknown,
 ): HumanChannelCatalogChangedMessage | undefined {
-  if (!isRecord(value) ||
-      value.type !== "space_channel_catalog_changed" ||
-      !hasExactKeys(value, ["type", "spaceId", "revision"]) ||
-      typeof value.spaceId !== "string" || value.spaceId.length === 0 ||
-      value.spaceId.length > 200 ||
-      !Number.isSafeInteger(value.revision) || (value.revision as number) < 1) {
-    return undefined;
-  }
-  return {
-    type: "space_channel_catalog_changed",
-    spaceId: value.spaceId,
-    revision: value.revision as number,
-  };
+  return decodeRecord(
+    value,
+    { type: lit("space_channel_catalog_changed"), spaceId: str(200), revision: posInt },
+    { exact: true },
+  );
 }
-
-const ANNOUNCED_WORKSPACE_RESOURCES: ReadonlySet<string> = new Set(WORKSPACE_RESOURCE_KINDS);
 
 export function parseHumanWorkspaceResourceChangedMessage(
   value: unknown,
 ): HumanWorkspaceResourceChangedMessage | undefined {
-  if (!isRecord(value) ||
-      value.type !== "workspace_resource_changed" ||
-      !hasOnlyKeys(value, ["type", "spaceId", "resource", "channelId", "revision"]) ||
-      typeof value.spaceId !== "string" || value.spaceId.length === 0 ||
-      value.spaceId.length > 200 ||
-      typeof value.resource !== "string" || !ANNOUNCED_WORKSPACE_RESOURCES.has(value.resource) ||
-      !Number.isSafeInteger(value.revision) || (value.revision as number) < 1) {
-    return undefined;
-  }
-  if ("channelId" in value && (
-    typeof value.channelId !== "string" || value.channelId.length === 0 ||
-    value.channelId.length > 200
-  )) return undefined;
-  return {
-    type: "workspace_resource_changed",
-    spaceId: value.spaceId,
-    resource: value.resource as WorkspaceResourceKind,
-    revision: value.revision as number,
-    ...("channelId" in value ? { channelId: value.channelId as string } : {}),
-  };
+  return decodeRecord(
+    value,
+    {
+      type: lit("workspace_resource_changed"),
+      spaceId: str(200),
+      resource: WORKSPACE_RESOURCE_DEC,
+      channelId: opt(str(200)),
+      revision: posInt,
+    },
+    { exact: true },
+  );
 }
 
 /** Strict decoder shared by Human WebSocket and trace-access REST responses. */
 export function parseTraceAccessGrant(value: unknown): TraceAccessGrant | undefined {
-  if (!isRecord(value)) return undefined;
-  const grant = value;
-  if (!hasOnlyKeys(grant, [
-    "id", "ownerUserId", "ownerLabel", "viewerUserId", "viewerLabel",
-    "agentId", "agentName", "instanceId", "channelId", "duration", "status",
-    "reason", "requestedAt", "decidedAt", "expiresAt", "version",
-  ])) return undefined;
-  if (!boundedTraceString(grant.id, 200) ||
-      !boundedTraceString(grant.ownerUserId, 200) ||
-      !boundedTraceString(grant.viewerUserId, 200) ||
-      grant.ownerUserId === grant.viewerUserId ||
-      !boundedTraceString(grant.agentId, 200) ||
-      rfc3339TimestampEpochNanoseconds(grant.requestedAt) === undefined ||
-      !Number.isSafeInteger(grant.version) || Number(grant.version) < 1) {
-    return undefined;
-  }
-  for (const [field, limit] of [
-    // The legacy RelayRoom writer bounded these display strings by JavaScript
-    // code units. The compatibility wire keeps a deterministic UTF-8 ceiling
-    // at the corresponding worst case so multilingual persisted values do not
-    // become undecodable during migration. New Authority writers are byte-bounded
-    // more tightly.
-    ["ownerLabel", 800], ["viewerLabel", 800], ["agentName", 800],
-    ["instanceId", 200], ["channelId", 180], ["reason", 2_000],
-  ] as const) {
-    if (field in grant && !boundedTraceString(grant[field], limit)) return undefined;
-  }
-  for (const field of ["decidedAt", "expiresAt"] as const) {
-    if (field in grant && rfc3339TimestampEpochNanoseconds(grant[field]) === undefined) return undefined;
-  }
-  if (grant.duration !== "permanent" && grant.duration !== "channel" &&
-      grant.duration !== "once") return undefined;
-  if (grant.status !== "pending" && grant.status !== "approved" &&
-      grant.status !== "denied" && grant.status !== "revoked" &&
-      grant.status !== "expired") return undefined;
-
-  // Historical rows can be incomplete even while retaining their original
-  // pending/approved status. Decode them as audit facts; every authorization
-  // path separately requires the complete duration-specific scope and TTL.
-  // A historical permanent grant may carry a restrictive expiry. Authority and
-  // every client treat that bound exactly like any other grant expiry; dropping
-  // it would broaden authority.
+  const grant = decodeRecord(value, {
+    id: traceBytes(200),
+    ownerUserId: traceBytes(200),
+    ownerLabel: opt(traceBytes(800)),
+    viewerUserId: traceBytes(200),
+    viewerLabel: opt(traceBytes(800)),
+    agentId: traceBytes(200),
+    agentName: opt(traceBytes(800)),
+    instanceId: opt(traceBytes(200)),
+    channelId: opt(traceBytes(180)),
+    duration: TRACE_DURATIONS,
+    status: TRACE_STATUSES,
+    reason: opt(traceBytes(2_000)),
+    requestedAt: isoTimestamp,
+    decidedAt: opt(isoTimestamp),
+    expiresAt: opt(isoTimestamp),
+    version: posInt,
+  }, { exact: true });
+  if (!grant || grant.ownerUserId === grant.viewerUserId) return undefined;
   if (grant.status === "pending") {
-    if ("decidedAt" in grant) return undefined;
-  } else if (grant.status !== "expired" && !("decidedAt" in grant)) {
+    if (grant.decidedAt !== undefined) return undefined;
+  } else if (grant.status !== "expired" && grant.decidedAt === undefined) {
     return undefined;
   }
-
   const requestedAt = rfc3339TimestampEpochNanoseconds(grant.requestedAt)!;
-  const expiresAt = "expiresAt" in grant ? rfc3339TimestampEpochNanoseconds(grant.expiresAt)! : undefined;
-  const decidedAt = "decidedAt" in grant ? rfc3339TimestampEpochNanoseconds(grant.decidedAt)! : undefined;
+  const expiresAt = grant.expiresAt !== undefined ? rfc3339TimestampEpochNanoseconds(grant.expiresAt)! : undefined;
+  const decidedAt = grant.decidedAt !== undefined ? rfc3339TimestampEpochNanoseconds(grant.decidedAt)! : undefined;
   if (expiresAt !== undefined &&
       (expiresAt < requestedAt || (expiresAt === requestedAt && grant.status !== "expired"))) {
     return undefined;
@@ -574,19 +542,5 @@ export function parseTraceAccessGrant(value: unknown): TraceAccessGrant | undefi
       decidedAt !== undefined && decidedAt >= expiresAt) {
     return undefined;
   }
-  return grant as unknown as TraceAccessGrant;
-}
-
-function hasExactKeys(value: Record<string, unknown>, expected: readonly string[]): boolean {
-  return Object.keys(value).length === expected.length && hasOnlyKeys(value, expected);
-}
-
-function hasOnlyKeys(value: Record<string, unknown>, allowed: readonly string[]): boolean {
-  const keys = new Set(allowed);
-  return Object.keys(value).every((key) => keys.has(key));
-}
-
-function boundedTraceString(value: unknown, maxBytes: number): value is string {
-  return typeof value === "string" && value.length > 0 &&
-    utf8ByteLength(value) <= maxBytes;
+  return grant;
 }

@@ -2,6 +2,7 @@ import {
   nornSplitAnswerTokens,
   nornStripTrailingRecommended,
 } from "@xmatrix/core-mbt";
+import { asRecord, filterArr, oneOf } from "./codec.js";
 import type { NornRequestResolution, NornRequestResolutionStatus } from "./norn-request-resolution.js";
 
 /**
@@ -110,36 +111,33 @@ const MAX_DESC_LEN = 600;
 const MAX_PREVIEW_LEN = 4000;
 const MAX_PRESENTATION_JSON_BYTES = 16 * 1024;
 
-const VALID_RESOLUTION_STATUSES: ReadonlySet<string> = new Set<NornRequestResolutionStatus>([
+const resolutionStatusDec = oneOf<readonly NornRequestResolutionStatus[]>([
   "answered", "refused", "broke", "no_reply", "cancelled", "revoked", "delegated", "given_back",
 ]);
+const actorKindDec = oneOf(["person", "agent", "system"] as const);
+const selectionModeDec = oneOf(["single", "multiple"] as const);
 
 function trimBounded(value: unknown, maxLen: number): string | undefined {
   if (typeof value !== "string") return undefined;
   const trimmed = value.trim();
-  if (!trimmed) return undefined;
-  return trimmed.length > maxLen ? trimmed.slice(0, maxLen) : trimmed;
+  return trimmed ? (trimmed.length > maxLen ? trimmed.slice(0, maxLen) : trimmed) : undefined;
 }
 
-function normalizeRichOption(raw: unknown): NornRequestOption | null {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-  const rec = raw as Record<string, unknown>;
+function normalizeRichOption(raw: unknown): NornRequestOption | undefined {
+  const rec = asRecord(raw);
+  if (!rec) return undefined;
   const label = trimBounded(rec.label, MAX_LABEL_LEN) ?? trimBounded(rec.value, MAX_LABEL_LEN);
   const value = trimBounded(rec.value, MAX_LABEL_LEN) ?? label;
-  if (!label || !value) return null;
+  if (!label || !value) return undefined;
   const description = trimBounded(rec.description, MAX_DESC_LEN);
-  const preview = typeof rec.preview === "string" && rec.preview.trim()
-    ? rec.preview.trim().slice(0, MAX_PREVIEW_LEN)
-    : undefined;
-  const recommended = rec.recommended === true ? true : undefined;
-  const takesWords = rec.takesWords === true || value.includes("(") ? true : undefined;
+  const preview = trimBounded(rec.preview, MAX_PREVIEW_LEN);
   return {
     value,
     label,
     ...(description ? { description } : {}),
     ...(preview ? { preview } : {}),
-    ...(recommended ? { recommended } : {}),
-    ...(takesWords ? { takesWords } : {}),
+    ...(rec.recommended === true ? { recommended: true } : {}),
+    ...(rec.takesWords === true || value.includes("(") ? { takesWords: true } : {}),
   };
 }
 
@@ -199,26 +197,26 @@ export function parseNornRequestOptionShorthand(raw: string): NornRequestOption 
   };
 }
 
-function normalizeFormQuestion(raw: unknown, index: number): NornRequestFormQuestion | null {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-  const rec = raw as Record<string, unknown>;
-  const label = trimBounded(rec.label, MAX_DESC_LEN);
-  if (!label) return null;
-  const id = trimBounded(rec.id, 80) ?? `q${index + 1}`;
+function normalizeFormQuestion(raw: unknown, index: number): NornRequestFormQuestion | undefined {
+  const rec = asRecord(raw);
+  const label = rec ? trimBounded(rec.label, MAX_DESC_LEN) : undefined;
+  if (!rec || !label) return undefined;
   const header = trimBounded(rec.header, MAX_HEADER_LEN);
-  const selectionMode: NornRequestSelectionMode = rec.selectionMode === "multiple" ? "multiple" : "single";
-  const options = Array.isArray(rec.options)
-    ? rec.options.slice(0, MAX_OPTIONS).map(normalizeRichOption).filter((item): item is NornRequestOption => item !== null)
-    : [];
-  const allowOther = rec.allowOther === true || options.length === 0;
-  return { id, label, ...(header ? { header } : {}), selectionMode, allowOther, options };
+  const options = filterArr(normalizeRichOption, MAX_OPTIONS)(rec.options) ?? [];
+  return {
+    id: trimBounded(rec.id, 80) ?? `q${index + 1}`,
+    label,
+    ...(header ? { header } : {}),
+    selectionMode: rec.selectionMode === "multiple" ? "multiple" : "single",
+    allowOther: rec.allowOther === true || options.length === 0,
+    options,
+  };
 }
 
 function normalizeHarnessBridge(raw: unknown): NornRequestHarnessBridge | undefined {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
-  const rec = raw as Record<string, unknown>;
-  const requestKey = trimBounded(rec.requestKey, 200);
-  if (!requestKey) return undefined;
+  const rec = asRecord(raw);
+  const requestKey = rec ? trimBounded(rec.requestKey, 200) : undefined;
+  if (!rec || !requestKey) return undefined;
   const harness = trimBounded(rec.harness, 80);
   const source = trimBounded(rec.source, 80);
   const cardMessageId = trimBounded(rec.cardMessageId, 240);
@@ -233,28 +231,20 @@ function normalizeHarnessBridge(raw: unknown): NornRequestHarnessBridge | undefi
 }
 
 export function normalizeNornCardPresentation(raw: unknown): NornRequestCardPresentation | undefined {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
-  const rec = raw as Record<string, unknown>;
+  const rec = asRecord(raw);
+  if (!rec) return undefined;
   const header = trimBounded(rec.header, MAX_HEADER_LEN);
-  const selectionMode: NornRequestSelectionMode | undefined =
-    rec.selectionMode === "multiple" ? "multiple" : rec.selectionMode === "single" ? "single" : undefined;
+  const selectionMode = selectionModeDec(rec.selectionMode);
   const allowOther = typeof rec.allowOther === "boolean" ? rec.allowOther : undefined;
-  const richOptions = Array.isArray(rec.richOptions)
-    ? rec.richOptions.slice(0, MAX_OPTIONS).map(normalizeRichOption).filter((item): item is NornRequestOption => item !== null)
-    : undefined;
+  const richOptions = filterArr(normalizeRichOption, MAX_OPTIONS)(rec.richOptions);
   const questions = Array.isArray(rec.questions)
-    ? rec.questions.slice(0, 8).map(normalizeFormQuestion).filter((item): item is NornRequestFormQuestion => item !== null)
+    ? rec.questions.slice(0, 8).map(normalizeFormQuestion).filter((item): item is NornRequestFormQuestion => Boolean(item))
     : undefined;
   const harnessBridge = normalizeHarnessBridge(rec.harnessBridge);
-  const suggestions = Array.isArray(rec.suggestions)
-    ? rec.suggestions.slice(0, MAX_SUGGESTIONS)
-        .map((item) => trimBounded(item, MAX_LABEL_LEN))
-        .filter((item): item is string => Boolean(item))
-    : undefined;
-  const hasAny = Boolean(
-    header || selectionMode || allowOther !== undefined || richOptions?.length || questions?.length || harnessBridge || suggestions?.length,
-  );
-  if (!hasAny) return undefined;
+  const suggestions = filterArr((item) => trimBounded(item, MAX_LABEL_LEN), MAX_SUGGESTIONS)(rec.suggestions);
+  if (!(header || selectionMode || allowOther !== undefined || richOptions?.length || questions?.length || harnessBridge || suggestions?.length)) {
+    return undefined;
+  }
   return {
     ...(header ? { header } : {}),
     ...(selectionMode ? { selectionMode } : {}),
@@ -295,81 +285,53 @@ export function parseNornCardPresentation(source: string): NornRequestCardPresen
 }
 
 export function parseNornRequestResolution(raw: unknown): NornRequestResolution | undefined {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
-  const rec = raw as Record<string, unknown>;
-  if (typeof rec.status !== "string" || !VALID_RESOLUTION_STATUSES.has(rec.status)) return undefined;
-  const actorKind = rec.actorKind === "person" || rec.actorKind === "agent" || rec.actorKind === "system"
-    ? rec.actorKind
-    : undefined;
+  const rec = asRecord(raw);
+  if (!rec) return undefined;
+  const status = resolutionStatusDec(rec.status);
+  const actorKind = actorKindDec(rec.actorKind);
   const actorLabel = trimBounded(rec.actorLabel, 160);
-  if (!actorKind || !actorLabel) return undefined;
-  const actorId = trimBounded(rec.actorId, 200);
-  const selectedValues = Array.isArray(rec.selectedValues)
-    ? rec.selectedValues
-        .slice(0, MAX_OPTIONS)
-        .map((v) => trimBounded(v, MAX_LABEL_LEN))
-        .filter((v): v is string => Boolean(v))
-    : undefined;
-  const text = trimBounded(rec.text, 4000);
-  const delegatedBy = trimBounded(rec.delegatedBy, 160);
-  const delegatedTo = trimBounded(rec.delegatedTo, 160);
-  const answerMessageId = trimBounded(rec.answerMessageId, 240);
-  const otherwise = trimBounded(rec.otherwise, MAX_LABEL_LEN);
-  const revised = rec.revised === true ? true : undefined;
-  const previousText = trimBounded(rec.previousText, 4000);
-  const formAnswers = rec.formAnswers && typeof rec.formAnswers === "object" && !Array.isArray(rec.formAnswers)
+  if (!status || !actorKind || !actorLabel) return undefined;
+  const labelList = filterArr((v) => trimBounded(v, MAX_LABEL_LEN), MAX_OPTIONS);
+  const selectedValues = labelList(rec.selectedValues);
+  const rawForm = asRecord(rec.formAnswers);
+  const formAnswers = rawForm
     ? Object.fromEntries(
-        Object.entries(rec.formAnswers as Record<string, unknown>)
-          .slice(0, 12)
-          .map(([k, v]) => [
-            k,
-            Array.isArray(v)
-              ? v.slice(0, MAX_OPTIONS).map((item) => trimBounded(item, MAX_LABEL_LEN)).filter((item): item is string => Boolean(item))
-              : [],
-          ])
-          .filter(([, values]) => values.length > 0),
+        Object.entries(rawForm).slice(0, 12)
+          .map(([k, v]) => [k, labelList(v) ?? []] as const)
+          .filter(([, vals]) => vals.length > 0),
       )
     : undefined;
-  const at = trimBounded(rec.at, 64);
+  const optFields: [keyof NornRequestResolution, number][] = [
+    ["actorId", 200], ["text", 4000], ["delegatedBy", 160], ["delegatedTo", 160],
+    ["answerMessageId", 240], ["otherwise", MAX_LABEL_LEN], ["previousText", 4000], ["at", 64],
+  ];
+  const extras: Record<string, unknown> = {};
+  for (const [k, max] of optFields) {
+    const val = trimBounded(rec[k], max);
+    if (val) extras[k] = val;
+  }
   return {
-    status: rec.status as NornRequestResolutionStatus,
+    status,
     actorKind,
     actorLabel,
-    ...(actorId ? { actorId } : {}),
+    ...extras,
     ...(selectedValues?.length ? { selectedValues } : {}),
-    ...(text ? { text } : {}),
-    ...(delegatedBy ? { delegatedBy } : {}),
-    ...(delegatedTo ? { delegatedTo } : {}),
-    ...(answerMessageId ? { answerMessageId } : {}),
-    ...(otherwise ? { otherwise } : {}),
-    ...(revised ? { revised: true } : {}),
-    ...(previousText ? { previousText } : {}),
+    ...(rec.revised === true ? { revised: true } : {}),
     ...(formAnswers && Object.keys(formAnswers).length > 0 ? { formAnswers } : {}),
-    ...(at ? { at } : {}),
   };
 }
 
 export function parseNornRequestCardMetadata(metadata: Record<string, unknown> | undefined): NornRequestCardMetadata | null {
-  const value = metadata?.nornRequest;
-  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  const record = value as Record<string, unknown>;
+  const record = asRecord(metadata?.nornRequest);
+  if (!record) return null;
   const text = (field: unknown) => (typeof field === "string" && field.trim() ? field : undefined);
-  const ref = text(record.ref);
-  const verb = text(record.verb);
-  const holder = text(record.holder);
-  const asked = text(record.text);
+  const ref = text(record.ref), verb = text(record.verb), holder = text(record.holder), asked = text(record.text);
   const holderUserId = text(record.holderUserId) ?? null;
   const holderInstanceId = text(record.holderInstanceId) ?? null;
-  const holderKind: NornRequestHolderKind = record.holderKind === "agent"
-    ? "agent"
-    : record.holderKind === "person"
-      ? "person"
-      : holderUserId
-        ? "person"
-        : "agent";
-  if (!ref || !verb || !holder || !asked) return null;
-  if (holderKind === "person" && !holderUserId) return null;
-  const presentation = normalizeNornCardPresentation(record);
+  const holderKind: NornRequestHolderKind = record.holderKind === "agent" || record.holderKind === "person"
+    ? record.holderKind
+    : holderUserId ? "person" : "agent";
+  if (!ref || !verb || !holder || !asked || (holderKind === "person" && !holderUserId)) return null;
   return {
     ref,
     verb,
@@ -380,20 +342,12 @@ export function parseNornRequestCardMetadata(metadata: Record<string, unknown> |
     text: asked,
     about: text(record.about) ?? null,
     context: text(record.context) ?? null,
-    options: Array.isArray(record.options)
-      ? record.options.filter((option): option is string => typeof option === "string")
-      : [],
+    options: Array.isArray(record.options) ? record.options.filter((o): o is string => typeof o === "string") : [],
     by: text(record.by) ?? null,
     asker: text(record.asker) ?? null,
     otherwise: text(record.otherwise) ?? null,
     delegatedBy: text(record.delegatedBy) ?? null,
-    ...(presentation?.header ? { header: presentation.header } : {}),
-    ...(presentation?.selectionMode ? { selectionMode: presentation.selectionMode } : {}),
-    ...(presentation?.allowOther !== undefined ? { allowOther: presentation.allowOther } : {}),
-    ...(presentation?.richOptions?.length ? { richOptions: presentation.richOptions } : {}),
-    ...(presentation?.questions?.length ? { questions: presentation.questions } : {}),
-    ...(presentation?.harnessBridge ? { harnessBridge: presentation.harnessBridge } : {}),
-    ...(presentation?.suggestions?.length ? { suggestions: presentation.suggestions } : {}),
+    ...normalizeNornCardPresentation(record),
   };
 }
 

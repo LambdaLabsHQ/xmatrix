@@ -179,6 +179,7 @@ function tokenizeAttributes(
 } {
   const attrs: Partial<Record<CollaboratorDeclarationField, string>> = {};
   const parameters: Record<string, string> = {};
+  const fail = (message: string) => ({ attrs, error: { line: lineNumber, text: rawLine, message } });
   let index = 0;
   const len = rest.length;
   const isSep = (ch: string) => /\s/u.test(ch);
@@ -189,72 +190,22 @@ function tokenizeAttributes(
 
     const keyStart = index;
     while (index < len && /[A-Za-z0-9_.-]/u.test(rest[index]!)) index += 1;
-    const sep = rest[index];
-    if (index === keyStart || sep !== ":") {
-      return {
-        attrs,
-        error: {
-          line: lineNumber,
-          text: rawLine,
-          message: `Expected key:value attribute near "${rest.slice(keyStart, Math.min(len, keyStart + 24))}"`,
-        },
-      };
+    if (index === keyStart || rest[index] !== ":") {
+      return fail(`Expected key:value attribute near "${rest.slice(keyStart, Math.min(len, keyStart + 24))}"`);
     }
     const rawKey = rest.slice(keyStart, index);
     const key = rawKey.toLowerCase();
     const paramId = key === "fast" ? "fast" : key.startsWith("param.") ? rawKey.slice(6) : undefined;
     if (paramId !== undefined) {
-      if (!isHarnessParameterId(paramId)) {
-        return {
-          attrs,
-          error: {
-            line: lineNumber,
-            text: rawLine,
-            message: `Invalid collaborator parameter "${rawKey}"`,
-          },
-        };
-      }
-      if (Object.hasOwn(parameters, paramId)) {
-        return {
-          attrs,
-          error: {
-            line: lineNumber,
-            text: rawLine,
-            message: `Duplicate attribute "${rawKey}" on line ${lineNumber}`,
-          },
-        };
-      }
+      if (!isHarnessParameterId(paramId)) return fail(`Invalid collaborator parameter "${rawKey}"`);
+      if (Object.hasOwn(parameters, paramId)) return fail(`Duplicate attribute "${rawKey}" on line ${lineNumber}`);
     } else if (!ALLOWED_FIELD_SET.has(key)) {
-      return {
-        attrs,
-        error: {
-          line: lineNumber,
-          text: rawLine,
-          message: `Unknown collaborator attribute "${key}" (allowed: ${COLLABORATOR_DECLARATION_FIELDS.join(", ")}, fast, param.<id>)`,
-        },
-      };
+      return fail(`Unknown collaborator attribute "${key}" (allowed: ${COLLABORATOR_DECLARATION_FIELDS.join(", ")}, fast, param.<id>)`);
     } else if (attrs[key as CollaboratorDeclarationField] !== undefined) {
-      return {
-        attrs,
-        error: {
-          line: lineNumber,
-          text: rawLine,
-          message: `Duplicate attribute "${key}" on line ${lineNumber}`,
-        },
-      };
+      return fail(`Duplicate attribute "${key}" on line ${lineNumber}`);
     }
-    index += 1; // skip ':' or '='
-
-    if (index >= len || isSep(rest[index]!)) {
-      return {
-        attrs,
-        error: {
-          line: lineNumber,
-          text: rawLine,
-          message: `Missing value for "${rawKey}:"`,
-        },
-      };
-    }
+    index += 1;
+    if (index >= len || isSep(rest[index]!)) return fail(`Missing value for "${rawKey}:"`);
 
     let value = "";
     const quote = rest[index];
@@ -266,41 +217,20 @@ function tokenizeAttributes(
         if (ch === "\\" && index + 1 < len && (rest[index + 1] === quote || rest[index + 1] === "\\")) {
           value += rest[index + 1]!;
           index += 2;
-          continue;
-        }
-        if (quote === "\"" && ch === "\"" && rest[index + 1] === "\"") {
+        } else if (quote === "\"" && ch === "\"" && rest[index + 1] === "\"") {
           value += "\"";
           index += 2;
-          continue;
-        }
-        if (ch === quote) {
+        } else if (ch === quote) {
           index += 1;
           closed = true;
           break;
+        } else {
+          value += ch;
+          index += 1;
         }
-        value += ch;
-        index += 1;
       }
-      if (!closed) {
-        return {
-          attrs,
-          error: {
-            line: lineNumber,
-            text: rawLine,
-            message: `Unclosed quote in "${rawKey}:"`,
-          },
-        };
-      }
-      if (index < len && !isSep(rest[index]!)) {
-        return {
-          attrs,
-          error: {
-            line: lineNumber,
-            text: rawLine,
-            message: `Expected whitespace after closing quote for "${rawKey}:"`,
-          },
-        };
-      }
+      if (!closed) return fail(`Unclosed quote in "${rawKey}:"`);
+      if (index < len && !isSep(rest[index]!)) return fail(`Expected whitespace after closing quote for "${rawKey}:"`);
     } else {
       const valStart = index;
       while (index < len && !isSep(rest[index]!)) index += 1;
@@ -308,40 +238,31 @@ function tokenizeAttributes(
     }
 
     const trimmedValue = value.trim();
-    if (!trimmedValue) {
-      return {
-        attrs,
-        error: {
-          line: lineNumber,
-          text: rawLine,
-          message: `Empty value for "${rawKey}:"`,
-        },
-      };
-    }
-    if (paramId !== undefined) {
-      parameters[paramId] = trimmedValue;
-    } else {
-      attrs[key as CollaboratorDeclarationField] = trimmedValue;
-    }
+    if (!trimmedValue) return fail(`Empty value for "${rawKey}:"`);
+    if (paramId !== undefined) parameters[paramId] = trimmedValue;
+    else attrs[key as CollaboratorDeclarationField] = trimmedValue;
   }
 
-  return {
-    attrs,
-    ...(Object.keys(parameters).length > 0 ? { parameters } : {}),
-  };
+  return { attrs, ...(Object.keys(parameters).length > 0 ? { parameters } : {}) };
 }
+
+const RETIRED_CHAT_CONTROL_PATTERNS: readonly (readonly [RetiredChatControlKind, RegExp])[] = [
+  ["stop", /^\/stop\b|(?:^|\s)[@＠][^\s:]+:[1-9]\d*:stop\b/iu],
+  ["kill", /^\/kill\b/iu],
+  ["reborn", /(?:^|\s)[@＠][^\s:]+:[1-9]\d*:reborn\b/iu],
+  ["handoff", /(?:^|\s)[@＠][^\s:]+:[1-9]\d*:handoff:/iu],
+  ["interrupt", /^\/interrupt\b|(?:^|\s)[@＠][^\s:]+:[1-9]\d*:interrupt\b/iu],
+  ["model", /(?:^|\s)\/model\b/iu],
+  ["effort", /(?:^|\s)\/effort\b/iu],
+  ["reasoning", /(?:^|\s)\/reasoning\b/iu],
+  ["goal", /(?:^|\s)\/goal\b/iu],
+];
 
 function detectRetiredChatControlKind(line: string): RetiredChatControlKind {
   const trimmed = line.trim();
-  if (/^\/stop\b/iu.test(trimmed) || /(?:^|\s)[@＠][^\s:]+:[1-9]\d*:stop\b/iu.test(trimmed)) return "stop";
-  if (/^\/kill\b/iu.test(trimmed)) return "kill";
-  if (/(?:^|\s)[@＠][^\s:]+:[1-9]\d*:reborn\b/iu.test(trimmed)) return "reborn";
-  if (/(?:^|\s)[@＠][^\s:]+:[1-9]\d*:handoff:/iu.test(trimmed)) return "handoff";
-  if (/^\/interrupt\b/iu.test(trimmed) || /(?:^|\s)[@＠][^\s:]+:[1-9]\d*:interrupt\b/iu.test(trimmed)) return "interrupt";
-  if (/(?:^|\s)\/model\b/iu.test(trimmed)) return "model";
-  if (/(?:^|\s)\/effort\b/iu.test(trimmed)) return "effort";
-  if (/(?:^|\s)\/reasoning\b/iu.test(trimmed)) return "reasoning";
-  if (/(?:^|\s)\/goal\b/iu.test(trimmed)) return "goal";
+  for (const [kind, pattern] of RETIRED_CHAT_CONTROL_PATTERNS) {
+    if (pattern.test(trimmed)) return kind;
+  }
   return "none";
 }
 
@@ -819,24 +740,31 @@ function buildMachineNameMap(machines?: readonly CollaboratorMachineInfo[]): Map
   return map;
 }
 
+function projectResidentFacts(
+  entries: Iterable<{ readonly label: string; readonly instance: SerializedAgentInstance }>,
+  machines?: readonly CollaboratorMachineInfo[],
+): CollaboratorFact[] {
+  const machineNames = buildMachineNameMap(machines);
+  const facts: CollaboratorFact[] = [];
+  for (const { label, instance } of entries) {
+    if (!isChannelResidentInstance(instance)) continue;
+    const ordinal = parsePositiveOrdinal(instance.channelInstanceId);
+    if (ordinal !== undefined) facts.push(factFromInstance(label, instance, ordinal, machineNames));
+  }
+  return facts.sort((left, right) => (left.ordinal ?? 0) - (right.ordinal ?? 0));
+}
+
 /** Projects live/resting Channel Agent Instances from wire `memberPresence` map (Hub). */
 export function collaboratorFactsFromPresence(
   memberPresence: Readonly<Record<string, ChannelMemberPresence>> | undefined,
   machines?: readonly CollaboratorMachineInfo[],
 ): CollaboratorFact[] {
   if (!memberPresence) return [];
-  const machineNames = buildMachineNameMap(machines);
-  const facts: CollaboratorFact[] = [];
-  for (const member of Object.values(memberPresence)) {
-    if (member.kind !== "agent") continue;
-    for (const instance of member.instances ?? []) {
-      if (!isChannelResidentInstance(instance)) continue;
-      const ordinal = parsePositiveOrdinal(instance.channelInstanceId);
-      if (ordinal === undefined) continue;
-      facts.push(factFromInstance(member.label || instance.label || "agent", instance, ordinal, machineNames));
-    }
-  }
-  return facts.sort((left, right) => (left.ordinal ?? 0) - (right.ordinal ?? 0));
+  return projectResidentFacts(
+    Object.values(memberPresence).flatMap((m) =>
+      m.kind === "agent" ? (m.instances ?? []).map((instance) => ({ label: m.label || instance.label || "agent", instance })) : []),
+    machines,
+  );
 }
 
 /** Projects live/resting Channel Agent Instances from Web `AgentInstancePresence[]`. */
@@ -845,15 +773,10 @@ export function collaboratorFactsFromInstances(
   machines?: readonly CollaboratorMachineInfo[],
 ): CollaboratorFact[] {
   if (!instances?.length) return [];
-  const machineNames = buildMachineNameMap(machines);
-  const facts: CollaboratorFact[] = [];
-  for (const instance of instances) {
-    if (!isChannelResidentInstance(instance)) continue;
-    const ordinal = parsePositiveOrdinal(instance.channelInstanceId);
-    if (ordinal === undefined) continue;
-    facts.push(factFromInstance(instance.agentName || instance.label || "agent", instance, ordinal, machineNames));
-  }
-  return facts.sort((left, right) => (left.ordinal ?? 0) - (right.ordinal ?? 0));
+  return projectResidentFacts(
+    instances.map((instance) => ({ label: instance.agentName || instance.label || "agent", instance })),
+    machines,
+  );
 }
 
 function parsePositiveOrdinal(raw: string | undefined): number | undefined {
@@ -1200,75 +1123,40 @@ export function diffBirthplaceSummonDelta(
     const nextTags: AutoLaunchTags = nextSpan?.parsed.tags ?? {};
     const prevHarness = prevSpan.harness ?? prevTags.harness;
     const nextHarness = nextSpan ? (nextSpan.harness ?? nextTags.harness) : undefined;
+    const changedCI = (prev: string | undefined, next: string | undefined, live: string | undefined) =>
+      !summonRemoved && Boolean(next) && !sameCaseInsensitive(prev, next) && !sameCaseInsensitive(live, next);
+    const changedExact = (prev: string | undefined, next: string | undefined, live: string | undefined) =>
+      !summonRemoved && Boolean(next) && !sameExact(prev, next) && !sameExact(live, next);
 
-    const harnessChanged =
-      !summonRemoved &&
-      Boolean(nextHarness) &&
-      !sameCaseInsensitive(prevHarness, nextHarness) &&
-      !sameCaseInsensitive(inst.agent, nextHarness);
-    const machineChanged =
-      !summonRemoved &&
-      Boolean(nextTags.machine) &&
-      !sameCaseInsensitive(prevTags.machine, nextTags.machine) &&
-      !sameCaseInsensitive(inst.machine, nextTags.machine);
-    const repoChanged =
-      !summonRemoved &&
-      Boolean(nextTags.repo) &&
-      !sameExact(prevTags.repo, nextTags.repo) &&
-      !sameExact(inst.repo, nextTags.repo);
-    const pwdChanged =
-      !summonRemoved &&
-      Boolean(nextTags.pwd) &&
-      !sameExact(prevTags.pwd, nextTags.pwd) &&
-      !sameExact(inst.pwd, nextTags.pwd);
-
+    const identityChanged =
+      changedCI(prevHarness, nextHarness, inst.agent)
+      || changedCI(prevTags.machine, nextTags.machine, inst.machine)
+      || changedExact(prevTags.repo, nextTags.repo, inst.repo)
+      || changedExact(prevTags.pwd, nextTags.pwd, inst.pwd);
     const modelCleared = !summonRemoved && Boolean(prevTags.model && !nextTags.model);
     const effortCleared = !summonRemoved && Boolean(prevTags.effort && !nextTags.effort);
     const goalCleared = !summonRemoved && Boolean(prevTags.goal && !nextTags.goal);
-    const modelChanged =
-      modelCleared ||
-      (!summonRemoved &&
-        Boolean(nextTags.model) &&
-        !sameCaseInsensitive(prevTags.model, nextTags.model) &&
-        !sameCaseInsensitive(inst.model, nextTags.model));
-    const effortChanged =
-      effortCleared ||
-      (!summonRemoved &&
-        Boolean(nextTags.effort) &&
-        !sameCaseInsensitive(prevTags.effort, nextTags.effort) &&
-        !sameCaseInsensitive(inst.effort, nextTags.effort));
-    const goalChanged =
-      goalCleared ||
-      (!summonRemoved &&
-        Boolean(nextTags.goal) &&
-        !sameExact(prevTags.goal, nextTags.goal) &&
-        !sameExact(inst.goal, nextTags.goal));
+    const modelChanged = modelCleared || changedCI(prevTags.model, nextTags.model, inst.model);
+    const effortChanged = effortCleared || changedCI(prevTags.effort, nextTags.effort, inst.effort);
+    const goalChanged = goalCleared || changedExact(prevTags.goal, nextTags.goal, inst.goal);
 
     const decision = collaboratorBirthplaceEditDispatch({
       isHumanAuthor: true,
       isLiveBornInstance: true,
       summonRemoved,
-      identityChanged: harnessChanged || machineChanged || repoChanged || pwdChanged,
+      identityChanged,
       configChanged: modelChanged || effortChanged || goalChanged,
       isNewlyAddedSummon: false,
     });
 
     if (decision.reconcileAction === "stop") {
-      stops.push({
-        kind: "stop",
-        target,
-        ordinal: inst.ordinal,
-        instanceId: inst.instanceId,
-      });
+      stops.push({ kind: "stop", target, ordinal: inst.ordinal, instanceId: inst.instanceId });
       continue;
     }
-
     if (!nextSpan) continue;
-
     if (!isBoundMatch && !decision.allowNewLaunch && prevSpan.text.trim().toLowerCase() !== nextSpan.text.trim().toLowerCase()) {
       modifiedSummonTexts.push(nextSpan.text.trim());
     }
-
     if (decision.reconcileAction === "handoff") {
       const nextParams = nextTags.parameters ? launchHarnessParameters(nextTags) : undefined;
       handoffs.push({
@@ -1301,91 +1189,52 @@ export function diffBirthplaceSummonDelta(
     }
   }
 
-  return {
-    actions: [...stops, ...handoffs, ...reconfigures],
-    modifiedSummonTexts,
-  };
+  return { actions: [...stops, ...handoffs, ...reconfigures], modifiedSummonTexts };
 }
 
 const CONDITION_SUMMON_PREFIX_FIELDS: ReadonlySet<string> = new Set([
-  "repo",
-  "pwd",
-  "machine",
-  "model",
-  "effort",
-  "harness",
-  "fast",
-  "param",
-  "goal",
-  "reuse",
+  "repo", "pwd", "machine", "model", "effort", "harness", "fast", "param", "goal", "reuse",
 ]);
+const PARAM_FIELD_RE = /^param\.[A-Za-z0-9_-]*$/u;
+const isAsciiLetter = (c: number) => (c >= 0x41 && c <= 0x5a) || (c >= 0x61 && c <= 0x7a);
+const isFieldNameChar = (c: number) => isAsciiLetter(c) || (c >= 0x30 && c <= 0x39) || c === 0x5f || c === 0x2d || c === 0x2e;
+const isHspace = (c: number) => c === 0x20 || c === 0x09;
+const isWsOrEol = (c: number) => c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d || c === 0x3000;
+const isConditionSummonPrefixField = (field: string) => CONDITION_SUMMON_PREFIX_FIELDS.has(field) || PARAM_FIELD_RE.test(field);
+const isLaunchFieldPrefixWord = (word: string) => {
+  const lower = word.toLowerCase();
+  return lower.startsWith("param.") || "param".startsWith(lower) || "fast".startsWith(lower)
+    || AUTO_LAUNCH_FIELDS.some((key) => key !== "parameters" && key.startsWith(lower));
+};
 
-function isAsciiLetter(code: number): boolean {
-  return (code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a);
-}
-
-function isFieldNameChar(code: number): boolean {
-  return isAsciiLetter(code)
-    || (code >= 0x30 && code <= 0x39)
-    || code === 0x5f
-    || code === 0x2d
-    || code === 0x2e;
-}
-
-function isHorizontalAsciiSpace(code: number): boolean {
-  return code === 0x20 || code === 0x09;
-}
-
-function isWhitespaceOrLineEnd(code: number): boolean {
-  return code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d || code === 0x3000;
-}
-
-/**
- * Scans an incomplete launch field (`field:` with no value, or `field:"...`
- * with an unclosed quote on the same line) starting immediately at `fieldStart`.
- * Returns the end offset of the incomplete field token, or `-1` if none.
- */
 function scanIncompleteFieldTokenEnd(markdown: string, fieldStart: number): number {
   const len = markdown.length;
   if (fieldStart >= len || !isAsciiLetter(markdown.charCodeAt(fieldStart))) return -1;
   let i = fieldStart + 1;
   while (i < len && isFieldNameChar(markdown.charCodeAt(i))) i += 1;
-  if (i >= len || markdown.charCodeAt(i) !== 0x3a) return -1; // ':'
-  const field = markdown.slice(fieldStart, i).toLowerCase();
-  if (!isConditionSummonPrefixField(field)) return -1;
-  const afterColon = i + 1;
-  if (afterColon >= len || isWhitespaceOrLineEnd(markdown.charCodeAt(afterColon))) {
-    return afterColon;
+  if (i >= len || markdown.charCodeAt(i) !== 0x3a || !isConditionSummonPrefixField(markdown.slice(fieldStart, i).toLowerCase())) {
+    return -1;
   }
-  if (markdown.charCodeAt(afterColon) === 0x22) { // '"'
-    let q = afterColon + 1;
-    while (q < len) {
+  const afterColon = i + 1;
+  if (afterColon >= len || isWsOrEol(markdown.charCodeAt(afterColon))) return afterColon;
+  if (markdown.charCodeAt(afterColon) === 0x22) {
+    for (let q = afterColon + 1; q < len; q += 1) {
       const ch = markdown.charCodeAt(q);
       if (ch === 0x0a || ch === 0x0d) return q;
       if (ch === 0x22) {
-        if (q + 1 < len && markdown.charCodeAt(q + 1) === 0x22) {
-          q += 2;
-          continue;
-        }
-        return -1; // Closed quote — complete value, not incomplete.
+        if (q + 1 < len && markdown.charCodeAt(q + 1) === 0x22) q += 1;
+        else return -1;
       }
-      q += 1;
     }
-    return len; // Unclosed quote reaching EOF.
+    return len;
   }
   return -1;
 }
 
-/**
- * Length (from `afterOffset`) of an immediate incomplete launch field on the
- * same line (e.g. `@antigravity model: 帮我看` or `@antigravity pwd:"/work`),
- * or `0` when none follows. Strictly O(n), works anywhere in a block (not just EOF).
- */
 function scanImmediateIncompleteFieldLength(markdown: string, afterOffset: number): number {
-  const len = markdown.length;
   let i = afterOffset;
-  while (i < len && isHorizontalAsciiSpace(markdown.charCodeAt(i))) i += 1;
-  if (i === afterOffset || i >= len) return 0;
+  while (i < markdown.length && isHspace(markdown.charCodeAt(i))) i += 1;
+  if (i === afterOffset || i >= markdown.length) return 0;
   const end = scanIncompleteFieldTokenEnd(markdown, i);
   return end > i ? end - afterOffset : 0;
 }
@@ -1399,9 +1248,7 @@ function scanIncompleteConditionSummons(
   const found: Array<{ readonly start: number; readonly end: number }> = [];
   for (let i = 0; i < markdown.length; i += 1) {
     const ch = markdown.charCodeAt(i);
-    if (ch !== 0x40 && ch !== 0xff20) continue; // '@' or '＠'
-    if (!isMentionOpenBoundary(markdown, i)) continue;
-    if (!isOperationalMentionStart(i, excluded)) continue;
+    if ((ch !== 0x40 && ch !== 0xff20) || !isMentionOpenBoundary(markdown, i) || !isOperationalMentionStart(i, excluded)) continue;
     const end = scanIncompleteFieldTokenEnd(markdown, i + 1);
     if (end > i + 1) {
       found.push({ start: i, end });
@@ -1409,30 +1256,6 @@ function scanIncompleteConditionSummons(
     }
   }
   return found;
-}
-
-function isConditionSummonPrefixField(field: string): boolean {
-  if (CONDITION_SUMMON_PREFIX_FIELDS.has(field)) return true;
-  if (!field.startsWith("param.")) return false;
-  for (let i = 6; i < field.length; i += 1) {
-    const c = field.charCodeAt(i);
-    const ok =
-      (c >= 0x41 && c <= 0x5a) ||
-      (c >= 0x61 && c <= 0x7a) ||
-      (c >= 0x30 && c <= 0x39) ||
-      c === 0x5f ||
-      c === 0x2d;
-    if (!ok) return false;
-  }
-  return true;
-}
-
-function isLaunchFieldPrefixWord(word: string): boolean {
-  const lower = word.toLowerCase();
-  if (lower.startsWith("param.") || "param".startsWith(lower) || "fast".startsWith(lower)) {
-    return true;
-  }
-  return AUTO_LAUNCH_FIELDS.some((key) => key !== "parameters" && key.startsWith(lower));
 }
 
 function hasTrailingIncompleteFieldWord(markdown: string, mentionEnd: number): boolean {
@@ -1446,19 +1269,12 @@ function hasUnclosedOrMalformedCollaboratorFence(markdown: string): boolean {
   const lines = markdown.split(/\r?\n/u);
   const { spans, hasUnclosed } = scanCollaboratorFencesWithState(lines);
   if (hasUnclosed) return true;
-  if (spans.some(
-    (span) => parseCollaboratorDeclaration(lines.slice(span.startLine + 1, span.endLine).join("\n")).errors.length > 0,
-  )) return true;
+  if (spans.some((span) => parseCollaboratorDeclaration(lines.slice(span.startLine + 1, span.endLine).join("\n")).errors.length > 0)) {
+    return true;
+  }
   return scanFencesWithState(lines, NORN_FENCE_INFO_RE).hasUnclosed;
 }
 
-/**
- * Pure predicate identifying half-typed or malformed agent collaboration
- * declarations (`@antigravity machine:srv model:`, `@antigravity machine:srv m`,
- * `@model:`, `@codex:1:handoff:@`, unclosed/invalid ` ```collaborators ` or
- * unclosed ` ```norn ` blocks) that must never be auto-committed on pause or
- * idle timers.
- */
 export function hasIncompleteAgentDeclaration(
   markdown: string,
   excludedRanges?: readonly NonOperationalMentionRange[],
@@ -1473,41 +1289,21 @@ export function hasIncompleteAgentDeclaration(
   const excluded = hasAt ? (excludedRanges ?? nonOperationalMentionRanges(markdown)) : undefined;
   if (scanIncompleteConditionSummons(markdown, excluded).length > 0) return true;
   if (hasTrailingHandoffIncomplete(trimmedEnd)) {
-    const handoffs = parseHandoffInstanceMentions(
-      trimmedEnd,
-      trimmedEnd.length === markdown.length ? excluded : undefined,
-    );
-    const completeAtEnd = handoffs.some((item) => item.end === trimmedEnd.length && !item.error);
-    if (!completeAtEnd) return true;
+    const handoffs = parseHandoffInstanceMentions(trimmedEnd, trimmedEnd.length === markdown.length ? excluded : undefined);
+    if (!handoffs.some((item) => item.end === trimmedEnd.length && !item.error)) return true;
   }
 
-  const autoMentions = parseAutoLaunchMentions(markdown, excluded);
-  for (const mention of autoMentions) {
-    if (
-      mention.error
-      || scanImmediateIncompleteFieldLength(markdown, mention.end) > 0
-      || hasTrailingIncompleteFieldWord(markdown, mention.end)
-    ) return true;
-  }
+  const hasBrokenMention = (mentions: readonly { readonly end: number; readonly error?: unknown }[]) =>
+    mentions.some((m) =>
+      Boolean(m.error) || scanImmediateIncompleteFieldLength(markdown, m.end) > 0 || hasTrailingIncompleteFieldWord(markdown, m.end));
 
-  const boundDeclarations = parseBoundCollaboratorDeclarations(markdown, excluded);
-  for (const decl of boundDeclarations) {
-    if (
-      decl.parsed.error
-      || scanImmediateIncompleteFieldLength(markdown, decl.end) > 0
-      || hasTrailingIncompleteFieldWord(markdown, decl.end)
-    ) return true;
+  if (
+    hasBrokenMention(parseAutoLaunchMentions(markdown, excluded))
+    || hasBrokenMention(parseBoundCollaboratorDeclarations(markdown, excluded).map((d) => ({ end: d.end, error: d.parsed.error })))
+    || hasBrokenMention(parseHandoffInstanceMentions(markdown, excluded))
+  ) {
+    return true;
   }
-
-  const handoffMentions = parseHandoffInstanceMentions(markdown, excluded);
-  for (const handoff of handoffMentions) {
-    if (
-      handoff.error
-      || scanImmediateIncompleteFieldLength(markdown, handoff.end) > 0
-      || hasTrailingIncompleteFieldWord(markdown, handoff.end)
-    ) return true;
-  }
-
   return hasIncompleteConnectorCommand(markdown);
 }
 
@@ -1558,34 +1354,25 @@ export function writtenBlockCommands(
     const len = markdown.length;
     while (cursor < len) {
       let i = cursor;
-      while (i < len && isHorizontalAsciiSpace(markdown.charCodeAt(i))) i += 1;
+      while (i < len && isHspace(markdown.charCodeAt(i))) i += 1;
       if (i === cursor || i >= len) break;
       let keyEnd = i;
       while (keyEnd < len && isFieldNameChar(markdown.charCodeAt(keyEnd))) keyEnd += 1;
       if (keyEnd === i || keyEnd >= len || markdown.charCodeAt(keyEnd) !== 0x3a) break;
-      const key = markdown.slice(i, keyEnd).toLowerCase();
-      if (!isLaunchFieldPrefixWord(key)) break;
+      if (!isLaunchFieldPrefixWord(markdown.slice(i, keyEnd).toLowerCase())) break;
       let valEnd = keyEnd + 1;
       if (valEnd < len && markdown.charCodeAt(valEnd) === 0x22) {
         valEnd += 1;
         while (valEnd < len && markdown.charCodeAt(valEnd) !== 0x0a && markdown.charCodeAt(valEnd) !== 0x0d) {
           if (markdown.charCodeAt(valEnd) === 0x22) {
-            if (valEnd + 1 < len && markdown.charCodeAt(valEnd + 1) === 0x22) {
-              valEnd += 2;
-              continue;
-            }
+            if (valEnd + 1 < len && markdown.charCodeAt(valEnd + 1) === 0x22) valEnd += 2;
+            else { valEnd += 1; break; }
+          } else {
             valEnd += 1;
-            break;
           }
-          valEnd += 1;
         }
       } else {
-        while (
-          valEnd < len
-          && !isHorizontalAsciiSpace(markdown.charCodeAt(valEnd))
-          && markdown.charCodeAt(valEnd) !== 0x0a
-          && markdown.charCodeAt(valEnd) !== 0x0d
-        ) {
+        while (valEnd < len && !isHspace(markdown.charCodeAt(valEnd)) && markdown.charCodeAt(valEnd) !== 0x0a && markdown.charCodeAt(valEnd) !== 0x0d) {
           valEnd += 1;
         }
       }
@@ -1676,28 +1463,26 @@ export function writtenBlockCommands(
   return commands.sort((left, right) => left.start - right.start);
 }
 
-/**
- * The commands of `currentMarkdown` that have not landed yet: those whose
- * normalized text the landed `baselineMarkdown` does not hold (counted, so a
- * second copy of a landed summon is still pending). The editor draws these in
- * their editing state; every other command keeps its landed look.
- */
+function unmatchedCommands(
+  source: readonly WrittenBlockCommand[],
+  baseline: readonly WrittenBlockCommand[],
+): WrittenBlockCommand[] {
+  const counts = new Map<string, number>();
+  for (const command of baseline) counts.set(command.key, (counts.get(command.key) ?? 0) + 1);
+  return source.filter((command) => {
+    const remaining = counts.get(command.key) ?? 0;
+    if (remaining === 0) return true;
+    counts.set(command.key, remaining - 1);
+    return false;
+  });
+}
+
 export function pendingBlockCommands(
   baselineMarkdown: string,
   currentMarkdown: string,
 ): WrittenBlockCommand[] {
   const current = writtenBlockCommands(currentMarkdown);
-  if (current.length === 0) return current;
-  const landed = new Map<string, number>();
-  for (const command of writtenBlockCommands(baselineMarkdown)) {
-    landed.set(command.key, (landed.get(command.key) ?? 0) + 1);
-  }
-  return current.filter((command) => {
-    const remaining = landed.get(command.key) ?? 0;
-    if (remaining === 0) return true;
-    landed.set(command.key, remaining - 1);
-    return false;
-  });
+  return current.length === 0 ? current : unmatchedCommands(current, writtenBlockCommands(baselineMarkdown));
 }
 
 /**
@@ -1755,27 +1540,8 @@ export function diffBlockCommands(
   const landed = writtenBlockCommands(landedMarkdown);
   const hasIncomplete = hasIncompleteAgentDeclaration(currentMarkdown, currentExcluded);
 
-  const unmatchedCurrent = new Map<string, number>();
-  for (const command of current) {
-    unmatchedCurrent.set(command.key, (unmatchedCurrent.get(command.key) ?? 0) + 1);
-  }
-  const replaced: WrittenBlockCommand[] = [];
-  for (const command of landed) {
-    const remaining = unmatchedCurrent.get(command.key) ?? 0;
-    if (remaining > 0) unmatchedCurrent.set(command.key, remaining - 1);
-    else replaced.push(command);
-  }
-
-  const landedCounts = new Map<string, number>();
-  for (const command of landed) {
-    landedCounts.set(command.key, (landedCounts.get(command.key) ?? 0) + 1);
-  }
-  const pending: WrittenBlockCommand[] = [];
-  for (const command of current) {
-    const remaining = landedCounts.get(command.key) ?? 0;
-    if (remaining === 0) pending.push(command);
-    else landedCounts.set(command.key, remaining - 1);
-  }
+  const replaced = unmatchedCommands(landed, current);
+  const pending = unmatchedCommands(current, landed);
 
   const remainingReplaced = [...replaced];
   let out = "";

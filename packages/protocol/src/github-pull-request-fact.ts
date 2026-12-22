@@ -1,3 +1,4 @@
+import { asRecord, decodeRecord, filterArr, oneOf, posInt, str } from "./codec.js";
 import { boundedGitHubFactMessageId, isoFactTimestamp, nonEmptyFactString } from "./github-fact-common.js";
 
 /**
@@ -104,50 +105,38 @@ export type GitHubPullRequestFact =
     ));
 
 const GITHUB_URL = /^https:\/\/github\.com\//u;
-/** A check may link to another CI service's page. */
 const HTTPS_URL = /^https:\/\//u;
 const HEX_SHA = /^[0-9a-f]{7,40}$/iu;
 
-const VALID_BLOCK_STATES = new Set<GitHubPullRequestBlockState>([
+const blockStateDec = oneOf<readonly GitHubPullRequestBlockState[]>([
   "open", "ci_running", "ci_failed", "ci_passed", "merged", "closed", "released",
 ]);
-const VALID_REVIEW_STATES = new Set<GitHubPullRequestReviewState>([
+const reviewStateDec = oneOf<readonly GitHubPullRequestReviewState[]>([
   "pending_review", "approved", "changes_requested",
 ]);
+const pendingReviewKindDec = oneOf<readonly GitHubPullRequestPendingReviewKind[]>(["changes_requested", "review_comment"]);
+const ciStateDec = oneOf(["running", "passed", "failed"] as const);
+const settledCiStateDec = oneOf(["passed", "failed"] as const);
 const MAX_PENDING_REVIEWS = 20;
 
-function string(value: unknown): string | undefined {
-  return typeof value === "string" ? value : undefined;
-}
+const string = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
+const safeInt = (value: unknown): number | undefined =>
+  typeof value === "number" && Number.isSafeInteger(value) ? value : undefined;
 
-function positiveInt(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
-}
-
-function parsePendingReviews(raw: unknown): GitHubPullRequestPendingReview[] {
-  if (!Array.isArray(raw)) return [];
-  const items: GitHubPullRequestPendingReview[] = [];
-  for (const entry of raw) {
-    if (items.length >= MAX_PENDING_REVIEWS) break;
-    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
-    const item = entry as Record<string, unknown>;
-    const id = nonEmptyFactString(item.id);
-    const kind = item.kind === "changes_requested" || item.kind === "review_comment" ? item.kind : undefined;
-    const actor = nonEmptyFactString(item.actor);
-    const summary = nonEmptyFactString(item.summary);
-    if (!id || !kind || !actor || !summary) continue;
+const parsePendingReviews = (raw: unknown): GitHubPullRequestPendingReview[] =>
+  filterArr((entry): GitHubPullRequestPendingReview | undefined => {
+    const item = asRecord(entry);
+    const p = decodeRecord(item, { id: nonEmptyFactString, kind: pendingReviewKindDec, actor: nonEmptyFactString, summary: nonEmptyFactString });
+    if (!p || !item) return undefined;
     const path = nonEmptyFactString(item.path);
-    const line = positiveInt(item.line);
+    const line = posInt(item.line);
     const url = nonEmptyFactString(item.url);
-    const reviewId = positiveInt(item.reviewId);
-    const commentId = positiveInt(item.commentId);
+    const reviewId = posInt(item.reviewId);
+    const commentId = posInt(item.commentId);
     const threadId = nonEmptyFactString(item.threadId);
     const createdAt = nonEmptyFactString(item.createdAt);
-    items.push({
-      id,
-      kind,
-      actor,
-      summary,
+    return {
+      ...p,
       ...(path ? { path } : {}),
       ...(line !== undefined ? { line } : {}),
       ...(url && GITHUB_URL.test(url) ? { url } : {}),
@@ -155,36 +144,29 @@ function parsePendingReviews(raw: unknown): GitHubPullRequestPendingReview[] {
       ...(commentId !== undefined ? { commentId } : {}),
       ...(threadId ? { threadId } : {}),
       ...(createdAt ? { createdAt } : {}),
-    });
-  }
-  return items;
-}
+    };
+  }, MAX_PENDING_REVIEWS)(raw) ?? [];
 
-function parseChecks(raw: unknown): GitHubPullRequestFactCheck[] {
-  return (Array.isArray(raw) ? raw : []).flatMap((entry): GitHubPullRequestFactCheck[] => {
-    const check = entry && typeof entry === "object" ? entry as Record<string, unknown> : {};
-    const name = nonEmptyFactString(check.name);
+const parseChecks = (raw: unknown): GitHubPullRequestFactCheck[] =>
+  filterArr((entry): GitHubPullRequestFactCheck | undefined => {
+    const check = asRecord(entry);
+    const name = check ? nonEmptyFactString(check.name) : undefined;
+    if (!check || !name) return undefined;
     const checkUrl = nonEmptyFactString(check.url);
-    if (!name) return [];
-    return [{ name, ...(checkUrl && HTTPS_URL.test(checkUrl) ? { url: checkUrl } : {}) }];
-  });
-}
+    return { name, ...(checkUrl && HTTPS_URL.test(checkUrl) ? { url: checkUrl } : {}) };
+  })(raw) ?? [];
 
 function parseLatestCi(raw: unknown): GitHubPullRequestLatestCi | undefined {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
-  const entry = raw as Record<string, unknown>;
-  const sha = nonEmptyFactString(entry.sha);
-  const state = entry.state;
-  if (!sha || (state !== "running" && state !== "passed" && state !== "failed")) return undefined;
+  const entry = asRecord(raw);
+  const p = decodeRecord(entry, { sha: nonEmptyFactString, state: ciStateDec });
+  if (!p || !entry) return undefined;
   const failed = parseChecks(entry.failed);
-  const more = typeof entry.more === "number" && Number.isSafeInteger(entry.more) && entry.more > 0
-    ? entry.more : 0;
+  const more = posInt(entry.more) ?? 0;
   const startedAt = isoFactTimestamp(entry.startedAt);
   const settledAt = nonEmptyFactString(entry.settledAt);
   return {
-    sha,
-    state,
-    ...(failed.length > 0 ? { failed } : {}),
+    ...p,
+    ...(failed.length ? { failed } : {}),
     ...(more > 0 ? { more } : {}),
     ...(startedAt ? { startedAt } : {}),
     ...(settledAt ? { settledAt } : {}),
@@ -269,39 +251,26 @@ export function formatGitHubPullRequestStatusBody(fact: GitHubPullRequestStatusF
 
 /** The fact a message's metadata carries, or undefined when it carries none or a malformed one. */
 export function githubPullRequestFactOf(metadata: unknown): GitHubPullRequestFact | undefined {
-  if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return undefined;
-  const value = (metadata as Record<string, unknown>)[GITHUB_PULL_REQUEST_FACT_METADATA_KEY];
-  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const fact = value as Record<string, unknown>;
-  const repository = string(fact.repository);
-  const url = string(fact.url);
-  const number = fact.number;
-  if (!repository || !url || !GITHUB_URL.test(url) || typeof number !== "number" || !Number.isSafeInteger(number)) {
-    return undefined;
-  }
-  const ref = { repository, number, url };
+  const fact = asRecord(asRecord(metadata)?.[GITHUB_PULL_REQUEST_FACT_METADATA_KEY]);
+  const ref = decodeRecord(fact, { repository: str(), number: safeInt, url: str(undefined, { pattern: GITHUB_URL }) });
+  if (!fact || !ref) return undefined;
   if (fact.event === "status") {
-    const state = fact.state;
-    if (typeof state !== "string" || !VALID_BLOCK_STATES.has(state as GitHubPullRequestBlockState)) {
-      return undefined;
-    }
+    const state = blockStateDec(fact.state);
+    if (!state) return undefined;
     const title = nonEmptyFactString(fact.title);
-    const reviewState = typeof fact.reviewState === "string" &&
-      VALID_REVIEW_STATES.has(fact.reviewState as GitHubPullRequestReviewState)
-      ? fact.reviewState as GitHubPullRequestReviewState : undefined;
+    const reviewState = reviewStateDec(fact.reviewState);
     const latestCi = parseLatestCi(fact.latestCi);
     const mergeCommitSha = nonEmptyFactString(fact.mergeCommitSha);
     const releaseLabel = nonEmptyFactString(fact.releaseLabel);
     const lastAlertedCiSha = nonEmptyFactString(fact.lastAlertedCiSha);
-    const lastCiState = fact.lastCiState === "passed" || fact.lastCiState === "failed"
-      ? fact.lastCiState : undefined;
+    const lastCiState = settledCiStateDec(fact.lastCiState);
     const actor = nonEmptyFactString(fact.actor);
     const pendingReviews = parsePendingReviews(fact.pendingReviews);
-    const resolvedReviewCount = positiveInt(fact.resolvedReviewCount);
+    const resolvedReviewCount = posInt(fact.resolvedReviewCount);
     return {
       ...ref,
       event: "status",
-      state: state as GitHubPullRequestBlockState,
+      state,
       ...(title ? { title } : {}),
       ...(reviewState ? { reviewState } : {}),
       ...(latestCi ? { latestCi } : {}),
@@ -310,7 +279,7 @@ export function githubPullRequestFactOf(metadata: unknown): GitHubPullRequestFac
       ...(lastAlertedCiSha && HEX_SHA.test(lastAlertedCiSha) ? { lastAlertedCiSha } : {}),
       ...(lastCiState ? { lastCiState } : {}),
       ...(actor ? { actor } : {}),
-      ...(pendingReviews.length > 0 ? { pendingReviews } : {}),
+      ...(pendingReviews.length ? { pendingReviews } : {}),
       ...(resolvedReviewCount !== undefined ? { resolvedReviewCount } : {}),
     };
   }
@@ -320,24 +289,17 @@ export function githubPullRequestFactOf(metadata: unknown): GitHubPullRequestFac
     return { ...ref, event: "subscribed", ...(title ? { title } : {}) };
   }
   if (fact.event === "ci_passed") return { ...ref, event: "ci_passed", sha };
-  if (fact.event === "ci_failed") {
-    const failed = parseChecks(fact.failed);
-    const more = typeof fact.more === "number" && Number.isSafeInteger(fact.more) && fact.more > 0 ? fact.more : 0;
-    return { ...ref, event: "ci_failed", sha, failed, more };
-  }
+  if (fact.event === "ci_failed") return { ...ref, event: "ci_failed", sha, failed: parseChecks(fact.failed), more: posInt(fact.more) ?? 0 };
   const actor = string(fact.actor);
   if (fact.event === "merged" || fact.event === "closed") {
     return { ...ref, event: fact.event, title: string(fact.title) ?? "", ...(actor ? { actor } : {}) };
   }
   const words = string(fact.words) ?? "";
-  if (fact.event === "reviewed" && actor) {
-    return { ...ref, event: "reviewed", actor, verdict: string(fact.verdict) || "reviewed", words };
-  }
+  if (fact.event === "reviewed" && actor) return { ...ref, event: "reviewed", actor, verdict: string(fact.verdict) || "reviewed", words };
   if (fact.event === "commented" && actor) {
     const path = string(fact.path);
     const commentUrl = string(fact.commentUrl);
-    return { ...ref, event: "commented", actor, words, ...(path ? { path } : {}),
-      ...(commentUrl && GITHUB_URL.test(commentUrl) ? { commentUrl } : {}) };
+    return { ...ref, event: "commented", actor, words, ...(path ? { path } : {}), ...(commentUrl && GITHUB_URL.test(commentUrl) ? { commentUrl } : {}) };
   }
   return undefined;
 }
