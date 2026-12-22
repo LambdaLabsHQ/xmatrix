@@ -4,7 +4,10 @@ import {
   COMMAND_REPLAY_TTL_MS,
   readScopedCommandReplay,
   storeScopedCommandReplay,
+  storeSpaceCommandReplay,
 } from "./command-replay.js";
+import { writeOutbox } from "./outbox.js";
+import { advanceSpaceControlHead } from "./space-control-head.js";
 import { singleReadStatements } from "./single-read-statements.js";
 import { retryTransactionBeforeCommit, writeWithCommitCheck } from "./transaction-recovery.js";
 
@@ -138,6 +141,66 @@ export async function runScopedReplayCommand<T extends Record<string, unknown>>(
 }
 
 /**
+ * Advances a Space's control head, appends its outbox event, and stores the
+ * idempotent replay atomically inside `tx`.
+ */
+export async function commitSpaceOutboxReplay(
+  tx: DatabaseTransaction,
+  input: {
+    headName?: string;
+    commitSequence?: number;
+    outboxName: string;
+    outboxTopic?: string;
+    outboxIdPrefix?: string;
+    replayWriteName: string;
+    spaceId: string;
+    aggregateKind: string;
+    aggregateId: string;
+    commandId: string;
+    commandKind: string;
+    requestDigest: string;
+    result: Record<string, unknown>;
+    payload?: unknown;
+    at: string;
+    ttlMs?: number;
+    onHeadMissing?: () => Error;
+  },
+): Promise<number> {
+  const sequence = input.commitSequence ?? await advanceSpaceControlHead(tx, {
+    name: input.headName!,
+    spaceId: input.spaceId,
+    at: input.at,
+  });
+  if (sequence === undefined) {
+    throw input.onHeadMissing?.() ?? new Error("Space control head is unavailable");
+  }
+  const topic = input.outboxTopic ?? "space-control";
+  const prefix = input.outboxIdPrefix ?? topic;
+  await writeOutbox(tx, {
+    name: input.outboxName,
+    outboxId: `${prefix}:${input.spaceId}:${sequence}`,
+    spaceId: input.spaceId,
+    topic,
+    aggregateKind: input.aggregateKind,
+    aggregateId: input.aggregateId,
+    aggregateSequence: sequence,
+    payload: input.payload ?? input.result,
+    at: input.at,
+  });
+  await storeSpaceCommandReplay(tx, input.replayWriteName, {
+    spaceId: input.spaceId,
+    commandId: input.commandId,
+    commandKind: input.commandKind,
+    requestDigest: input.requestDigest,
+    result: input.result,
+    commitSequence: sequence,
+    at: input.at,
+    ttlMs: input.ttlMs ?? COMMAND_REPLAY_TTL_MS,
+  });
+  return sequence;
+}
+
+/**
  * Shared SQL CTE fragment that advances `data.channel_content_counters` and
  * updates `data.channel_documents` atomically in a single statement.
  */
@@ -159,7 +222,7 @@ export function advanceChannelContentRevisionCte(
     SELECT ${spaceParam}, ${channelParam}, content_revision, ${atParam} FROM rev
     ON CONFLICT (space_id, channel_id) DO UPDATE SET
       content_revision = GREATEST(data.channel_documents.content_revision, EXCLUDED.content_revision),
-      updated_at = EXCLUDED.updated_at
+      updated_at = GREATEST(data.channel_documents.updated_at, EXCLUDED.updated_at)
     RETURNING content_revision
   )`;
 }

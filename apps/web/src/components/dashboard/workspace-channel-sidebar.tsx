@@ -1,5 +1,6 @@
 "use client";
 
+import * as wvm from "#mbt/workspace_view_models";
 import { coldStartListPaintPolicy } from "@xmatrix/core-mbt";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { ErrorSlip } from "@/components/ui/error-notice";
@@ -330,21 +331,12 @@ export const ChannelSidebar = memo(function ChannelSidebar({
   }, [catalogPaging]);
   // An open project's intake: what its participants started, for its
   // maintainers to find (open-project-governance.md §3).
-  const maintainer = useMemo(() => {
-    const role = spaces.find((space) => space.id === currentSpaceId)?.members
-      ?.find((member) => member.userId === currentUserId)?.role;
-    return role === "owner" || role === "admin";
-  }, [currentSpaceId, currentUserId, spaces]);
-  const intakeCatalogPage = useCatalogPage(catalogPaging, INTAKE_QUERY);
-  // After the conversations themselves: intake never delays the first list.
-  const conversationsLoaded = rootCatalogPage.loaded;
-  useEffect(() => {
-    if (maintainer && conversationsLoaded) void catalogPaging.load(INTAKE_QUERY);
-  }, [catalogPaging, maintainer, conversationsLoaded]);
-  const intakeChannels = useMemo(
-    () => (maintainer ? intakeCatalogPage.rows.map((row) => row.channel) : []),
-    [maintainer, intakeCatalogPage.rows],
+  const currentSpaceMemberRole = useMemo(
+    () => spaces.find((space) => space.id === currentSpaceId)?.members
+      ?.find((member) => member.userId === currentUserId)?.role,
+    [currentSpaceId, currentUserId, spaces],
   );
+  const intakeCatalogPage = useCatalogPage(catalogPaging, INTAKE_QUERY);
   const liveChannels = useMemo(
     () => rankCatalogChannels(rootCatalogPage.rows.map((row) => row.channel)
       .filter((channel) => !currentSpaceId || channel.spaceId === currentSpaceId), pinState.pinnedChannelIds),
@@ -355,12 +347,6 @@ export const ChannelSidebar = memo(function ChannelSidebar({
     currentSpaceId, rootCatalogPage.loaded && pinsReady, liveChannels, fallbackChannels,
   );
   const visibleChannels = paintedChannels.rows;
-  // A skeleton replaces the list only while it has never had rows to paint.
-  // A refresh of rows already on screen keeps them.
-  const showChannelSkeleton = useEmptySurfaceSkeleton(
-    !paintedChannels.confirmed && visibleChannels.length === 0
-      && (loading || rootCatalogPage.loading || !pinsReady),
-  );
   const listRef = useRef<HTMLDivElement | null>(null);
   const [listScrollRoot, setListScrollRootElement] = useState<HTMLDivElement | null>(null);
   const setListScrollRoot = useCallback((node: HTMLDivElement | null) => {
@@ -392,6 +378,33 @@ export const ChannelSidebar = memo(function ChannelSidebar({
       lastPinnedBoundaryChannelId: boundaryId,
     };
   }, [channelPinLookup.pinnedChannelIds, unifiedDesktop, visibleChannels]);
+  const sidebarVm = wvm.wvmDeriveSidebarViewState({
+    memberRole: currentSpaceMemberRole,
+    loading,
+    rootCatalogLoading: rootCatalogPage.loading,
+    rootCatalogLoaded: rootCatalogPage.loaded,
+    pinsReady,
+    paintedConfirmed: paintedChannels.confirmed,
+    visibleChannelCount: visibleChannels.length,
+    rootCatalogError: rootCatalogPage.error ?? undefined,
+    error: error ?? undefined,
+    spacesError: spacesError ?? undefined,
+    unifiedDesktop,
+    orderedUnifiedCount: orderedUnifiedFlows.length,
+    desktopInitialRows: DESKTOP_INITIAL_ROWS,
+  });
+  // After the conversations themselves: intake never delays the first list.
+  const conversationsLoaded = rootCatalogPage.loaded;
+  useEffect(() => {
+    if (sidebarVm.isMaintainer && conversationsLoaded) void catalogPaging.load(INTAKE_QUERY);
+  }, [catalogPaging, sidebarVm.isMaintainer, conversationsLoaded]);
+  const intakeChannels = useMemo(
+    () => (sidebarVm.isMaintainer ? intakeCatalogPage.rows.map((row) => row.channel) : []),
+    [sidebarVm.isMaintainer, intakeCatalogPage.rows],
+  );
+  // A skeleton replaces the list only while it has never had rows to paint.
+  // A refresh of rows already on screen keeps them.
+  const showChannelSkeleton = useEmptySurfaceSkeleton(sidebarVm.showSkeletonActive);
   const displayedChannels = unifiedDesktop ? orderedUnifiedFlows : visibleChannels;
 
   useEffect(() => {
@@ -473,13 +486,21 @@ export const ChannelSidebar = memo(function ChannelSidebar({
     event.preventDefault();
     event.stopPropagation();
     const rect = event.currentTarget.getBoundingClientRect();
-    const pointerEvent = "clientX" in event && event.clientX > 0;
-    const x = pointerEvent ? event.clientX : rect.left + 24;
-    const y = pointerEvent ? event.clientY : rect.top + rect.height + 4;
+    const isPointerEvent = "clientX" in event;
+    const pos = wvm.wvmClampChannelContextMenuPoint({
+      isPointerEvent,
+      clientX: isPointerEvent ? event.clientX : 0,
+      clientY: isPointerEvent ? event.clientY : 0,
+      rectLeft: rect.left,
+      rectTop: rect.top,
+      rectHeight: rect.height,
+      viewportWidth: window.innerWidth,
+      viewportHeight: window.innerHeight,
+    });
     setChannelContextMenu({
       channel,
-      x: Math.min(Math.max(8, x), Math.max(8, window.innerWidth - 232)),
-      y: Math.min(Math.max(8, y), Math.max(8, window.innerHeight - 112)),
+      x: pos.x,
+      y: pos.y,
       state: "idle",
     });
   }, []);
@@ -588,17 +609,17 @@ export const ChannelSidebar = memo(function ChannelSidebar({
       {showChannelSkeleton && (
         <ChannelListSkeleton unifiedDesktop={unifiedDesktop} rows={unifiedDesktop ? 4 : undefined} />
       )}
-      {!rootCatalogPage.loading && (rootCatalogPage.error || (error && error !== spacesError)) && (
+      {sidebarVm.showFlowError && (
         <div className="px-3 py-2" data-testid="sidebar-flow-error">
           <ErrorSlip
             density="compact"
-            message={rootCatalogPage.error || error}
-            onRetry={rootCatalogPage.error ? () => void catalogPaging.load(CONVERSATION_QUERY, { force: true }) : undefined}
-            onDismiss={!rootCatalogPage.error ? onDismissError : undefined}
+            message={sidebarVm.flowErrorMessage ?? null}
+            onRetry={sidebarVm.canRetryFlowError ? () => void catalogPaging.load(CONVERSATION_QUERY, { force: true }) : undefined}
+            onDismiss={sidebarVm.canDismissFlowError ? onDismissError : undefined}
           />
         </div>
       )}
-      {paintedChannels.confirmed && !rootCatalogPage.error && visibleChannels.length === 0 && (
+      {sidebarVm.showEmptyFlows && (
         <div className="px-[38px] py-2 text-sm text-sidebar-foreground/60">No active flows</div>
       )}
       {intakeChannels.length > 0 && (
@@ -646,7 +667,7 @@ export const ChannelSidebar = memo(function ChannelSidebar({
               data={orderedUnifiedFlows}
               computeItemKey={(_index, channel) => channel.id}
               fixedItemHeight={UNIFIED_FLOW_ROW_HEIGHT_PX}
-              initialItemCount={Math.min(orderedUnifiedFlows.length, DESKTOP_INITIAL_ROWS)}
+              initialItemCount={sidebarVm.virtuosoInitialItemCount}
               {...CONVERSATION_LIST_WINDOW}
               itemContent={(_index, channel) => renderChannelRow(channel)}
             />
@@ -713,66 +734,63 @@ export const ChannelSidebar = memo(function ChannelSidebar({
           </div>
         </div>
       )}
-      {channelContextMenu && createPortal(
-        <div
-          className="xmatrix-app fixed z-[var(--z-popover)] bg-transparent! p-0!"
-          style={{ left: channelContextMenu.x, top: channelContextMenu.y }}
-          onPointerDown={(event) => event.stopPropagation()}
-        >
-          <PaperPopover
-            className="w-56 p-1!"
-            role="menu"
-            aria-label={`Channel actions for ${channelTitle(channelContextMenu.channel)}`}
+      {channelContextMenu && (() => {
+        const menuVm = wvm.wvmBuildChannelContextMenuModel(
+          channelTitle(channelContextMenu.channel),
+          channelWaitsOnReader(channelContextMenu.channel),
+          channelContextMenu.state,
+        );
+        return createPortal(
+          <div
+            className="xmatrix-app fixed z-[var(--z-popover)] bg-transparent! p-0!"
+            style={{ left: channelContextMenu.x, top: channelContextMenu.y }}
+            onPointerDown={(event) => event.stopPropagation()}
           >
-          {channelWaitsOnReader(channelContextMenu.channel) && (
-            <button
-              type="button"
-              role="menuitem"
-              className="flex h-8 w-full items-center gap-2 rounded px-2 text-left text-sm font-semibold hover:bg-muted"
-              onClick={() => {
-                onMarkDone(channelContextMenu.channel.id);
-                setChannelContextMenu(null);
-              }}
-            >
-              <CheckCheck className="size-4" />
-              <span>Done</span>
-            </button>
-          )}
-          <button
-            type="button"
-            role="menuitem"
-            className={cn(
-              "flex h-8 w-full items-center gap-2 rounded px-2 text-left text-sm font-semibold hover:bg-muted",
-              channelContextMenu.state === "failed" && "text-destructive"
-            )}
-            onClick={() => void copyChannelContextMenuLink()}
-          >
-            {channelContextMenu.state === "copied" ? <Check className="size-4" /> : <Copy className="size-4" />}
-            <span>
-              {channelContextMenu.state === "copied"
-                ? "Copied"
-                : channelContextMenu.state === "failed"
-                  ? "Copy failed"
-                  : "Copy channel link"}
-            </span>
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            className="flex h-8 w-full items-center gap-2 rounded px-2 text-left text-sm font-semibold hover:bg-muted"
-            onClick={() => {
-              openSupportHandoff({ channelId: channelContextMenu.channel.id,
-                channelName: `#${channelTitle(channelContextMenu.channel)}` });
-              setChannelContextMenu(null);
-            }}
-          >
-            <Bug className="size-4" />
-            <span>Report to xMatrix…</span>
-          </button>
-          </PaperPopover>
-        </div>,
-        document.body
-      )}
+            <PaperPopover className="w-56 p-1!" role="menu" aria-label={menuVm.ariaLabel}>
+              {menuVm.showDone && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="flex h-8 w-full items-center gap-2 rounded px-2 text-left text-sm font-semibold hover:bg-muted"
+                  onClick={() => {
+                    onMarkDone(channelContextMenu.channel.id);
+                    setChannelContextMenu(null);
+                  }}
+                >
+                  <CheckCheck className="size-4" />
+                  <span>Done</span>
+                </button>
+              )}
+              <button
+                type="button"
+                role="menuitem"
+                className={cn(
+                  "flex h-8 w-full items-center gap-2 rounded px-2 text-left text-sm font-semibold hover:bg-muted",
+                  menuVm.copyDestructive && "text-destructive"
+                )}
+                onClick={() => void copyChannelContextMenuLink()}
+              >
+                {menuVm.copyIcon === "check" ? <Check className="size-4" /> : <Copy className="size-4" />}
+                <span>{menuVm.copyLabel}</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="flex h-8 w-full items-center gap-2 rounded px-2 text-left text-sm font-semibold hover:bg-muted"
+                onClick={() => {
+                  openSupportHandoff({ channelId: channelContextMenu.channel.id,
+                    channelName: menuVm.supportChannelName });
+                  setChannelContextMenu(null);
+                }}
+              >
+                <Bug className="size-4" />
+                <span>Report to xMatrix…</span>
+              </button>
+            </PaperPopover>
+          </div>,
+          document.body
+        );
+      })()}
     </>
   );
 });
@@ -830,7 +848,7 @@ function UnifiedSidebarBody({
                 onClick={create.onCreate}
                 disabled={create.disabled}
                 aria-label={create.label}
-                title={createShortcut ? `${create.label} (${createShortcut})` : create.label}
+                title={wvm.wvmBuildCreateButtonTitle(create.label, createShortcut ?? undefined)}
                 className={cn(
                   "app-list-create inline-flex size-7 -mr-1.5 items-center justify-center rounded-md border-0! p-0! shadow-none! backdrop-blur-none! transition-colors before:content-none! after:content-none! hover:bg-foreground/[0.06]! disabled:pointer-events-none disabled:opacity-40",
                   create.active ? "app-list-create-active bg-[var(--app-panel-paper)]!" : "bg-transparent!",
@@ -880,10 +898,6 @@ export function SidebarSpaceHeader({
   onManageSpaces: () => void;
 }) {
   const currentSpace = spaces.find((space) => space.id === currentSpaceId) || null;
-  // Cold start knows which Space it is in before the Space record arrives. The
-  // product name is not that Space's name, so wait rather than label the header
-  // with it — "xMatrix" reads as a workspace the user does not have.
-  const currentSpacePending = Boolean(currentSpaceId) && !currentSpace;
   const [open, setOpen] = useState(false);
   /* Closing keeps the panel's glass until its rows have collapsed back into
      the header, so they never show bare over the list. The collapse ends on
@@ -897,17 +911,27 @@ export function SidebarSpaceHeader({
   const [editingName, setEditingName] = useState(false);
   const [draftName, setDraftName] = useState("");
   const menuRef = useRef<HTMLDivElement | null>(null);
-  const renamingCurrentSpace = Boolean(currentSpace && renamingSpaceId === currentSpace.id);
-  const normalizedNameCounts = spaces.reduce<Record<string, number>>((counts, space) => {
-    const key = space.name.trim().toLowerCase();
-    counts[key] = (counts[key] || 0) + 1;
-    return counts;
-  }, {});
   /* Desktop only: a Space can be opened in its own window, so two Spaces can be
      worked in side by side. The gesture is the browser's own — modifier-click or
      middle-click a row — because a nested action button inside the row's own
      button element is not valid markup. */
   const openSpaceInOwnWindow = getDesktopBridge()?.openWindow;
+  const switcherVm = wvm.wvmBuildSpaceSwitcherViewModel(
+    spaces.map((space) => ({
+      id: space.id,
+      name: space.name,
+      memberCount: space.members.length,
+      roleLabel: spaceRoleFor(space, currentUserId),
+      ownerLabel: spaceOwnerLabel(space),
+      disambiguatorId: spaceDisambiguatorId(space.id),
+    })),
+    currentSpaceId ?? undefined,
+    renamingSpaceId ?? undefined,
+    Boolean(openSpaceInOwnWindow),
+    typeof navigator !== "undefined" && /Mac/.test(navigator.platform),
+  );
+  const currentSpacePending = switcherVm.currentSpacePending;
+  const renamingCurrentSpace = switcherVm.renamingCurrentSpace;
 
   useEffect(() => {
     if (!editingName && currentSpace) {
@@ -936,27 +960,24 @@ export function SidebarSpaceHeader({
   }, [open]);
 
   function submitRename() {
-    if (!currentSpace || renamingCurrentSpace) return;
-    const nextName = draftName.trim();
-    if (!nextName || nextName === currentSpace.name) {
-      setEditingName(false);
-      setDraftName(currentSpace.name);
+    const check = wvm.wvmValidateSpaceRename(
+      Boolean(currentSpace),
+      currentSpace?.name ?? "",
+      draftName,
+      renamingCurrentSpace,
+    );
+    if (!check.shouldSubmit) {
+      if (check.resetToCurrentName && currentSpace) {
+        setEditingName(false);
+        setDraftName(currentSpace.name);
+      }
       return;
     }
-    onRenameSpace(currentSpace.id, nextName);
+    if (currentSpace) onRenameSpace(currentSpace.id, check.trimmedName);
     setEditingName(false);
   }
 
-  function renderSpaceRow(space: SerializedSpace) {
-    const selected = space.id === currentSpaceId;
-    const duplicateName = normalizedNameCounts[space.name.trim().toLowerCase()] > 1;
-    const memberLabel = `${space.members.length} member${space.members.length === 1 ? "" : "s"}`;
-    const disambiguator = duplicateName ? ` · ${spaceDisambiguatorId(space.id)}` : "";
-    const detail = `${memberLabel} · ${spaceRoleFor(space, currentUserId)} · owner ${spaceOwnerLabel(space)}`;
-    const windowHint = openSpaceInOwnWindow
-      ? ` · ${/Mac/.test(navigator.platform) ? "⌘" : "Ctrl"}-click opens it in a new window`
-      : "";
-
+  function renderSpaceRow(space: SerializedSpace, rowVm: wvm.WvmSpaceSwitcherRowModel) {
     const openInOwnWindow = () => {
       setOpen(false);
       void openSpaceInOwnWindow?.(`${spaceAppPath(space.id, spaces)}/channels`);
@@ -971,11 +992,11 @@ export function SidebarSpaceHeader({
         key={space.id}
         type="button"
         role="option"
-        aria-selected={selected}
+        aria-selected={rowVm.selected}
         className="app-space-switcher-option group/space-opt flex min-h-[44px] w-full min-w-0 items-center gap-3 rounded-[14px] bg-transparent! px-[10px] py-0 text-left transition-colors duration-120 hover:bg-[var(--app-glass-fill-active)]! hover:[box-shadow:none]! hover:backdrop-blur-none! focus-visible:bg-[var(--app-glass-fill-active)]! focus-visible:[box-shadow:none]! focus-visible:backdrop-blur-none!"
-        title={`${space.name} · ${detail}${windowHint}`}
+        title={rowVm.tooltipTitle}
         onClick={(event: ReactMouseEvent<HTMLElement>) => {
-          if (openSpaceInOwnWindow && (event.metaKey || event.ctrlKey)) {
+          if (wvm.wvmPlanSpaceRowClickAction(Boolean(openSpaceInOwnWindow), event.metaKey, event.ctrlKey) === "open_window") {
             event.preventDefault();
             openInOwnWindow();
             return;
@@ -991,8 +1012,8 @@ export function SidebarSpaceHeader({
       >
         <SpaceAvatar space={space} />
         <span className="app-space-switcher-option-name min-w-0 flex-1 truncate text-[14.5px] font-semibold group-aria-selected/space-opt:font-[750]">{space.name}</span>
-        <span className="app-space-switcher-option-meta shrink-0 text-[12.5px] font-medium text-[var(--app-panel-ink-muted)]">{memberLabel}{disambiguator}</span>
-        <span className="flex w-4 shrink-0 justify-end">{selected && <Check className="size-4" />}</span>
+        <span className="app-space-switcher-option-meta shrink-0 text-[12.5px] font-medium text-[var(--app-panel-ink-muted)]">{rowVm.metaLabel}</span>
+        <span className="flex w-4 shrink-0 justify-end">{rowVm.selected && <Check className="size-4" />}</span>
       </button>
     );
   }
@@ -1072,14 +1093,14 @@ export function SidebarSpaceHeader({
             aria-haspopup="listbox"
             aria-expanded={open}
             aria-busy={currentSpacePending || undefined}
-            aria-label={currentSpacePending ? "Loading workspace" : undefined}
+            aria-label={switcherVm.triggerAriaLabel}
             className={cn(
               "app-space-switcher-trigger group/trigger relative! z-[2]! flex min-h-[58px]! md:min-h-[38px]! w-full min-w-0 items-center gap-3 md:gap-1.5! rounded-[26px]! md:rounded-[10px]! border-transparent! bg-transparent! px-3! md:px-2! py-2! md:py-1! text-left text-sidebar-foreground! [box-shadow:none]! backdrop-blur-none! transition-colors hover:bg-foreground/[0.045]!",
               !open && "md:w-auto! md:max-w-full!",
             )}
             onClick={() => setOpen((current) => !current)}
           >
-            {!currentSpace && !currentSpacePending && (
+            {switcherVm.showDefaultBuildingIcon && (
               <span className="app-space-switcher-icon flex size-[34px]! shrink-0 items-center justify-center rounded-[14px]! bg-transparent! shadow-none!">
                 <Building className="size-5 text-sidebar-foreground/70" />
               </span>
@@ -1088,7 +1109,7 @@ export function SidebarSpaceHeader({
               <span aria-hidden className="app-space-switcher-name-pending my-[0.15em]! block! h-[20px]! w-[8.5rem]! max-w-[70%]! rounded-[6px]! border-0! bg-[color-mix(in_oklch,var(--sidebar-foreground)_16%,transparent)]! bg-none! shadow-none! filter-none! backdrop-blur-none! animate-[app-space-switcher-name-pending-pulse_1.4s_ease-in-out_infinite] motion-reduce:animate-none" />
             ) : (
               <span className="app-space-switcher-name min-w-0 truncate text-[20px]! leading-[1.05]! font-black text-sidebar-foreground! md:text-[17.5px]! md:font-[780]! md:tracking-[-0.02em]">
-                {currentSpace?.name || "xMatrix"}
+                {switcherVm.headerDisplayName}
               </span>
             )}
             <ChevronDown className={cn("app-space-switcher-chevron ml-0.5 size-3.5 shrink-0 text-[var(--app-panel-ink-muted)] transition-[color,transform] duration-200 ease group-hover/trigger:text-[var(--app-panel-ink)] group-focus-visible/trigger:text-[var(--app-panel-ink)]", open && "rotate-180")} />
@@ -1103,7 +1124,7 @@ export function SidebarSpaceHeader({
           >
             <div className="app-space-switcher-body min-h-0 overflow-hidden">
               <div className={cn("app-space-switcher-menu px-[2px] motion-reduce:animate-none! motion-reduce:transition-none!", open && "animate-[app-space-switcher-rows-in_360ms_cubic-bezier(0.16,1,0.3,1)]")} role="listbox">
-                {spaces.map((space) => renderSpaceRow(space))}
+                {spaces.map((space, idx) => renderSpaceRow(space, switcherVm.rows[idx]!))}
                 {spaces.length === 0 && (
                   <div className="app-space-switcher-empty p-[10px] text-[13px] text-[var(--app-panel-ink-muted)]">No workspaces</div>
                 )}
@@ -1164,22 +1185,27 @@ export function channelListSections(
   channels: readonly ChannelSnapshot[],
   pinnedChannelIds: ReadonlySet<string>,
 ) {
-  const needsYou: ChannelSnapshot[] = [];
-  const pinned: ChannelSnapshot[] = [];
-  const recent: ChannelSnapshot[] = [];
-  for (const channel of channels) {
-    if (channelWaitsOnReader(channel)) needsYou.push(channel);
-    else (pinnedChannelIds.has(channel.id) ? pinned : recent).push(channel);
-  }
-  const sections: Array<{
-    label: string; count?: number; channels: ChannelSnapshot[];
-    mark: ListSectionMark;
-  }> = [
-    { label: NEEDS_YOU_SECTION_LABEL, count: needsYou.length, channels: needsYou, mark: { icon: Bell, tone: "attention" } },
-    { label: "Pinned", channels: pinned, mark: { icon: Pin, tone: "primary" } },
-    { ...RECENT_SECTION, channels: recent },
-  ];
-  return sections.filter((section) => section.channels.length > 0);
+  const buckets = wvm.wvmPartitionChannelListSections(
+    channels.map((channel) => ({
+      id: channel.id,
+      waitsOnReader: channelWaitsOnReader(channel),
+      pinned: pinnedChannelIds.has(channel.id),
+    })),
+    NEEDS_YOU_SECTION_LABEL,
+    RECENT_SECTION.label,
+  );
+  return buckets.map((bucket): {
+    label: string; count?: number; channels: ChannelSnapshot[]; mark: ListSectionMark;
+  } => ({
+    label: bucket.label,
+    ...(bucket.hasCount ? { count: bucket.count } : {}),
+    channels: bucket.channelIndices.map((idx) => channels[idx]!),
+    mark: bucket.kind === "needs_you"
+      ? { icon: Bell, tone: "attention" }
+      : bucket.kind === "pinned"
+        ? { icon: Pin, tone: "primary" }
+        : RECENT_SECTION.mark,
+  }));
 }
 
 /** A conversation list as its sections: each one's heading, then its rows. */
@@ -1260,11 +1286,11 @@ function VirtualChannelSections({ scrollRoot, scrollToChannelRef, channels, pinn
   });
   if (sectionPaint.renderMode === "none") return null;
   if (sectionPaint.renderMode === "direct_first_screen") {
-    let remaining = 24;
-    return sections.map((section) => {
-      if (remaining <= 0) return null;
-      const slice = section.channels.slice(0, remaining);
-      remaining -= slice.length;
+    const sliceCounts = wvm.wvmSliceDirectSectionCounts(sections.map((s) => s.channels.length), DESKTOP_INITIAL_ROWS);
+    return sections.map((section, idx) => {
+      const take = sliceCounts[idx] ?? 0;
+      if (take <= 0) return null;
+      const slice = section.channels.slice(0, take);
       return (
         <Fragment key={section.label}>
           <ListSectionHeading label={section.label} count={section.count} mark={section.mark}
@@ -1309,8 +1335,16 @@ function VirtualChannelSections({ scrollRoot, scrollToChannelRef, channels, pinn
 /** When the row last moved: the time the list ranks it by, not only its last message's. */
 export function channelActivityAt(channel: ChannelSnapshot): string | undefined {
   const sentAt = channel.lastMessage?.sentAt;
-  if (!sentAt) return channel.updatedAt;
-  return Date.parse(channel.updatedAt) > Date.parse(sentAt) ? channel.updatedAt : sentAt;
+  const updatedMs = channel.updatedAt ? Date.parse(channel.updatedAt) : Number.NaN;
+  const sentMs = sentAt ? Date.parse(sentAt) : Number.NaN;
+  return wvm.wvmChannelActivityAt({
+    updatedAt: channel.updatedAt ?? undefined,
+    hasUpdatedAtMs: !Number.isNaN(updatedMs),
+    updatedAtMs: Number.isNaN(updatedMs) ? 0 : updatedMs,
+    lastMessageSentAt: sentAt ?? undefined,
+    hasLastSentAtMs: !Number.isNaN(sentMs),
+    lastSentAtMs: Number.isNaN(sentMs) ? 0 : sentMs,
+  });
 }
 
 /* The startup paint is the same screen the signed-in shell renders, only
@@ -1423,21 +1457,24 @@ export function StartupShell({
         ? <ChannelListSkeleton />
         : null
   );
-  const hidesDesktopSidebar = SPLIT_TOOL_VIEWS.includes(view);
-  const isToolLayout = view !== "messages" && view !== "pages";
+  const startupLayout = wvm.wvmPlanStartupShellLayout({
+    view,
+    viewLabel: viewLabels[view],
+    hidesDesktopSidebar: SPLIT_TOOL_VIEWS.includes(view),
+    desktopFrameClass: desktopFrameClass ?? undefined,
+  });
   const dockView = dockTabOf(view);
-  const mobileTitle = view === "messages" ? "Workspace" : viewLabels[view];
 
   return (
     <div
       className={cn(
         "xmatrix-app xmatrix-app-shell relative isolate m-0 flex h-dvh w-screen max-w-[100dvw] justify-start overflow-hidden bg-background text-foreground",
         desktopFrameClass,
-        isToolLayout && "app-tool-layout",
+        startupLayout.isToolLayout && "app-tool-layout",
       )}
       aria-busy="true"
     >
-      {desktopFrameClass === "xmatrix-desktop-windows" && (
+      {startupLayout.showWindowsCaptionBand && (
         <div className="app-windows-caption-band" aria-hidden="true" />
       )}
       <div className="app-ambient pointer-events-none absolute inset-0" />
@@ -1456,10 +1493,10 @@ export function StartupShell({
         <aside
           className={cn(
             "app-sidebar hidden w-[var(--app-desktop-sidebar-width)] flex-col bg-sidebar text-sidebar-foreground",
-            !hidesDesktopSidebar && "md:flex",
+            !startupLayout.hidesDesktopSidebar && "md:flex",
           )}
         >
-          {view === "pages" ? (
+          {startupLayout.surfaceMode === "pages" ? (
             <div className="flex min-h-0 flex-1 flex-col" data-testid="page-tree">
               <div className="app-band-header flex items-center px-5 pt-3 pb-2">
                 <span className="text-xs font-black uppercase tracking-wide text-muted-foreground">Memory</span>
@@ -1500,11 +1537,11 @@ export function StartupShell({
           <header className="app-topbar flex h-12 shrink-0 items-center gap-2 bg-background px-3 text-foreground sm:grid sm:grid-cols-[minmax(0,1fr)_minmax(0,36rem)_minmax(0,1fr)]">
             <div className="relative min-w-0 flex-1 md:hidden">
               <div className="app-mobile-title min-w-0">
-                <p className="truncate text-sm font-black">{mobileTitle}</p>
+                <p className="truncate text-sm font-black">{startupLayout.mobileTitle}</p>
               </div>
             </div>
           </header>
-          {view === "messages" ? (
+          {startupLayout.surfaceMode === "messages" ? (
             <>
               <div className="app-mobile-chat-pane app-mobile-channel-list-pane relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden md:hidden">
                 <div className="app-material-scroll-viewport flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
@@ -1568,7 +1605,7 @@ export function StartupShell({
               </div>
             </>
           ) : (
-            <ToolSurfaceSkeleton view={view} status={<StartupStatus />} />
+            <ToolSurfaceSkeleton view={view as Exclude<AppView, "messages" | "pages">} status={<StartupStatus />} />
           )}
         </main>
       </div>
@@ -1629,14 +1666,19 @@ function ChannelRowSecondLine({
   badgeTitle: string;
   trailing?: ReactNode;
 }) {
-  const attentionCount = channel.attention?.unreadAttentionCount ?? 0;
-  const effectiveBadgeCount = attentionCount > 0 ? attentionCount : hasMention ? Math.max(1, badgeCount) : 0;
+  const secondLineVm = wvm.wvmBuildChannelSecondLineModel(
+    channel.attention?.unreadAttentionCount ?? 0,
+    hasMention,
+    badgeCount,
+    humanMembers.length,
+    avatarItems.length,
+  );
   return (
     <span className={CHANNEL_ROW_PREVIEW_LINE_CLASS_NAME}>
       <span className={CHANNEL_ROW_PREVIEW_CLASS_NAME}>
         <ChannelRowPreview channel={rowPreviewChannel(channel)} />
       </span>
-      {(humanMembers.length > 0 || avatarItems.length > 0) && (
+      {secondLineVm.showPresenceAvatars && (
         <ChannelPresenceAvatars
           channel={channel}
           events={events}
@@ -1646,7 +1688,7 @@ function ChannelRowSecondLine({
         />
       )}
       {hasMention && <MentionMark />}
-      {effectiveBadgeCount > 0 && <CountPill count={effectiveBadgeCount} title={badgeTitle} className="shrink-0" />}
+      {secondLineVm.showBadge && <CountPill count={secondLineVm.effectiveBadgeCount} title={badgeTitle} className="shrink-0" />}
       {trailing}
     </span>
   );
@@ -1680,12 +1722,16 @@ export const MobileChannelChatRow = memo(function MobileChannelChatRow({
 }) {
   const paneActive = useAnimationActivity();
   const displayChannel = useChannelAsTimelineShows(useRealtimeChannel(catalogChannel, catalogChannel.id, undefined, paneActive)!);
-  const badgeCount = displayChannel === catalogChannel || readCountsBaselineReady === undefined
-    ? listedBadgeCount
-    : Math.max(
-      rowUnreadCount(displayChannel, catalogChannel, listedBadgeCount, readCount, readCountsBaselineReady),
-      displayChannel.attention?.unreadAttentionCount || 0,
-    );
+  const badgeCount = wvm.wvmResolveMobileRowBadgeCount(
+    displayChannel === catalogChannel,
+    readCountsBaselineReady !== undefined,
+    listedBadgeCount,
+    displayChannel === catalogChannel || readCountsBaselineReady === undefined
+      ? listedBadgeCount
+      : rowUnreadCount(displayChannel, catalogChannel, listedBadgeCount, readCount, readCountsBaselineReady),
+    displayChannel.attention?.unreadAttentionCount || 0,
+  );
+  const mobileRowVm = wvm.wvmBuildMobileRowModel(channelTitle(displayChannel), hasMention);
   const rowRef = useRef<HTMLDivElement | null>(null);
   const longPressTimerRef = useRef<number | null>(null);
   const longPressPointerRef = useRef<{ pointerId: number; x: number; y: number } | null>(null);
@@ -1742,10 +1788,11 @@ export const MobileChannelChatRow = memo(function MobileChannelChatRow({
     const pointer = longPressPointerRef.current;
     if (!pointer || pointer.pointerId !== event.pointerId) return;
     clearLongPress();
-    if (
-      Math.abs(event.clientX - pointer.x) > MOBILE_CHANNEL_ACTION_MOVE_TOLERANCE_PX ||
-      Math.abs(event.clientY - pointer.y) > MOBILE_CHANNEL_ACTION_MOVE_TOLERANCE_PX
-    ) {
+    if (wvm.wvmMobilePointerExceededTolerance(
+      event.clientX - pointer.x,
+      event.clientY - pointer.y,
+      MOBILE_CHANNEL_ACTION_MOVE_TOLERANCE_PX,
+    )) {
       return;
     }
     if ((event.target as HTMLElement | null)?.closest?.("[data-mobile-channel-action='true']")) return;
@@ -1756,7 +1803,7 @@ export const MobileChannelChatRow = memo(function MobileChannelChatRow({
   };
 
   const startLongPress = (event: ReactPointerEvent<HTMLElement>) => {
-    if (!event.isPrimary || (event.pointerType === "mouse" && event.button !== 0)) return;
+    if (!wvm.wvmShouldStartLongPress(event.isPrimary, event.pointerType, event.button)) return;
     clearLongPress();
     stopNativeSelectionSuppression(rowRef.current);
     // Suppression is per gesture: a stale flag would eat the next real tap.
@@ -1812,7 +1859,7 @@ export const MobileChannelChatRow = memo(function MobileChannelChatRow({
       data-mobile-channel-row-id={displayChannel.id}
       data-pinned={pinned ? "true" : undefined}
       data-unread-mention={hasMention ? "true" : undefined}
-      aria-label={`Open #${channelTitle(displayChannel)}`}
+      aria-label={mobileRowVm.ariaLabel}
       onClick={(event) => {
         if (suppressNextClickRef.current) {
           suppressNextClickRef.current = false;
@@ -1823,15 +1870,18 @@ export const MobileChannelChatRow = memo(function MobileChannelChatRow({
         onOpen(displayChannel);
       }}
       onKeyDown={(event) => {
-        if ((event.target as HTMLElement).closest("[data-mobile-channel-action='true']")) return;
-        if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+        const action = wvm.wvmClassifyMobileRowKeydown(
+          event.key,
+          event.shiftKey,
+          Boolean((event.target as HTMLElement).closest("[data-mobile-channel-action='true']")),
+        );
+        if (action === "open_actions") {
           event.preventDefault();
           openActions();
-          return;
+        } else if (action === "open") {
+          event.preventDefault();
+          onOpen(displayChannel);
         }
-        if (event.key !== "Enter" && event.key !== " ") return;
-        event.preventDefault();
-        onOpen(displayChannel);
       }}
       onPointerDown={(event) => {
         if ((event.target as HTMLElement).closest("[data-mobile-channel-action='true']")) return;
@@ -1840,10 +1890,11 @@ export const MobileChannelChatRow = memo(function MobileChannelChatRow({
       onPointerMove={(event) => {
         const pointer = longPressPointerRef.current;
         if (!pointer || pointer.pointerId !== event.pointerId) return;
-        if (
-          Math.abs(event.clientX - pointer.x) > MOBILE_CHANNEL_ACTION_MOVE_TOLERANCE_PX ||
-          Math.abs(event.clientY - pointer.y) > MOBILE_CHANNEL_ACTION_MOVE_TOLERANCE_PX
-        ) {
+        if (wvm.wvmMobilePointerExceededTolerance(
+          event.clientX - pointer.x,
+          event.clientY - pointer.y,
+          MOBILE_CHANNEL_ACTION_MOVE_TOLERANCE_PX,
+        )) {
           stopNativeSelectionSuppression(rowRef.current);
           clearLongPress();
         }
@@ -1888,7 +1939,7 @@ export const MobileChannelChatRow = memo(function MobileChannelChatRow({
         avatarItems={agentAvatarItems}
         hasMention={hasMention}
         badgeCount={badgeCount}
-        badgeTitle={hasMention ? "Unread mention" : "Unread messages"}
+        badgeTitle={mobileRowVm.badgeTitle}
       />
     </div>
   );
@@ -1934,31 +1985,36 @@ export function MobileChannelInlineActions({
     }
   };
 
+  const inlineActionsVm = wvm.wvmBuildMobileInlineActionsModel(
+    channelTitle(channel),
+    pinned,
+    Boolean(onMarkDone),
+    copyState,
+  );
   return (
     <div ref={ref}>
       <MobileInlineActions
-        label={`Channel actions for ${channelTitle(channel)}`}
+        label={inlineActionsVm.ariaLabel}
         className="app-mobile-channel-inline-actions max-md:mx-[var(--mobile-horizontal-padding,0.75rem)] max-md:mt-1 max-md:mb-2"
-        actions={[
-          ...(onMarkDone ? [{ key: "done", icon: CheckCheck, label: "Done", onSelect: onMarkDone }] : []),
-          {
-            key: "pin",
-            icon: pinned ? PinOff : Pin,
-            label: pinned ? "Unpin channel" : "Pin channel",
-            onSelect: onTogglePinned,
-          },
-          {
-            key: "copy-link",
-            icon: copyState === "copied" ? Check : Copy,
-            label: copyState === "copied"
-              ? "Link copied"
-              : copyState === "failed"
-                ? "Copy failed — try again"
-                : "Copy channel link",
-            destructive: copyState === "failed",
-            onSelect: () => void copyLink(),
-          },
-        ]}
+        actions={inlineActionsVm.items.map((item) => ({
+          key: item.key,
+          icon: item.icon === "check_check"
+            ? CheckCheck
+            : item.icon === "pin_off"
+              ? PinOff
+              : item.icon === "pin"
+                ? Pin
+                : item.icon === "check"
+                  ? Check
+                  : Copy,
+          label: item.label,
+          ...(item.destructive ? { destructive: true } : {}),
+          onSelect: item.key === "done"
+            ? onMarkDone!
+            : item.key === "pin"
+              ? onTogglePinned
+              : () => void copyLink(),
+        }))}
       />
     </div>
   );
@@ -2026,7 +2082,7 @@ export function MobileChannelChatList({
   );
   const conversations = paintedConversations.rows;
   const showChannelSkeleton = useEmptySurfaceSkeleton(
-    !paintedConversations.confirmed && conversations.length === 0 && (page.loading || !pinsReady),
+    wvm.wvmShouldShowMobileChannelSkeleton(paintedConversations.confirmed, conversations.length, page.loading, pinsReady),
   );
   const closeChannelActions = useCallback(() => setActionChannelId(null), []);
   const openConversation = useStableCallback((channel: ChannelSnapshot) => {
@@ -2067,6 +2123,17 @@ export function MobileChannelChatList({
     ],
   );
   const displayedConversations = mobileFlowPartition.visibleChannels;
+  const mobileListVm = wvm.wvmDeriveMobileChannelListState({
+    paintedConfirmed: paintedConversations.confirmed,
+    conversationCount: conversations.length,
+    pageLoading: page.loading,
+    pinsReady,
+    hasPageError: Boolean(page.error),
+    showChannelSkeleton,
+    foldedCount: mobileFlowPartition.foldedCount,
+    earlierFlowsOpen,
+    mobileRecentVisibleLimit: MOBILE_FLOW_RECENT_VISIBLE,
+  });
 
   return (
     <>
@@ -2076,7 +2143,7 @@ export function MobileChannelChatList({
             {showChannelSkeleton && (
               <ChannelListSkeleton />
             )}
-            {!showChannelSkeleton && !page.error && overviewSection}
+            {mobileListVm.showOverview && overviewSection}
             {page.error && (
               <div className="px-[var(--mobile-content-inset,1.25rem)] pt-6 pb-2" data-testid="mobile-flow-error">
                 <ErrorSlip
@@ -2085,7 +2152,7 @@ export function MobileChannelChatList({
                 />
               </div>
             )}
-            {paintedConversations.confirmed && !page.error && conversations.length === 0 && (
+            {mobileListVm.showEmpty && (
               <div className="app-mobile-list-empty app-mobile-channel-empty px-3 py-6 text-center text-[13px] max-md:text-muted-foreground max-md:text-[0.6875rem]! max-md:leading-[1.2]! max-md:py-10! max-md:[&_p]:m-0 max-md:[&_p]:text-foreground max-md:[&_p]:text-[0.9375rem] max-md:[&_p]:font-[850] max-md:[&_p]:leading-[1.25] max-md:[&_span]:mt-0.5 max-md:[&_span]:block max-md:[&_span]:text-[0.8125rem] max-md:[&_span]:leading-[1.35]">
                 {/* The + beside the dock starts one; the empty list only says so. */}
                 <p>No flows yet</p>
@@ -2140,7 +2207,7 @@ export function MobileChannelChatList({
                 );
               }}
             />
-            {mobileFlowPartition.foldedCount > 0 && (
+            {mobileListVm.showEarlierToggle && (
               <div className="px-[var(--mobile-horizontal-padding,0.75rem)] pt-1 pb-2">
                 <button
                   type="button"
@@ -2148,12 +2215,12 @@ export function MobileChannelChatList({
                   onClick={() => setEarlierFlowsOpen(true)}
                   className="flex min-h-[44px] w-full items-center justify-between rounded-xl px-3 py-2 text-sm font-medium text-muted-foreground transition-colors active:bg-foreground/[0.06]"
                 >
-                  <span>Earlier flows ({mobileFlowPartition.foldedCount})</span>
+                  <span>{mobileListVm.earlierToggleLabel}</span>
                   <ChevronDown className="size-4 opacity-70" aria-hidden="true" />
                 </button>
               </div>
             )}
-            {earlierFlowsOpen && conversations.length > MOBILE_FLOW_RECENT_VISIBLE && (
+            {mobileListVm.showEarlierCollapse && (
               <div className="px-[var(--mobile-horizontal-padding,0.75rem)] pt-1 pb-2">
                 <button
                   type="button"
@@ -2240,24 +2307,33 @@ export const ChannelNavItem = memo(function ChannelNavItem({
   const agentAvatarItems = channelOnlineAgentAvatarItems(channel);
   const waitsOnReader = channelWaitsOnReader(channel);
   const agentWorking = channelHasActiveWorkingAgent(channel);
-  const pinActionLabel = isPinnedRoot
-    ? `Unpin #${channelTitle(channel)}`
-    : `Pin #${channelTitle(channel)}`;
+  const title = channelTitle(channel);
+  const navVm = wvm.wvmBuildChannelNavItemModel({
+    channelTitle: title,
+    active,
+    unifiedDesktop,
+    linkedPeer,
+    hasUnreadMention,
+    isPinnedRoot,
+    pinnedSectionEnd,
+    waitsOnReader,
+    agentWorking,
+  });
 
   return (
     <div
       data-channel-row-id={channel.id}
       data-pinned={isPinnedRoot ? "true" : undefined}
-      data-pinned-boundary={unifiedDesktop && pinnedSectionEnd ? "true" : undefined}
+      data-pinned-boundary={navVm.pinnedBoundaryAttr ? "true" : undefined}
       data-unread-mention={hasUnreadMention ? "true" : undefined}
-      data-linked-peer={unifiedDesktop && linkedPeer ? "true" : undefined}
-      data-waiting={unifiedDesktop && waitsOnReader ? "true" : undefined}
+      data-linked-peer={navVm.linkedPeerAttr ? "true" : undefined}
+      data-waiting={navVm.waitingAttr ? "true" : undefined}
       className={cn(
         SIDEBAR_CHANNEL_HIGHLIGHT_ROW_CLASS_NAME,
         CHANNEL_CHAT_ROW_CLASS_NAME,
         unifiedDesktop && UNIFIED_FLOW_ROW_CLASS_NAME,
         unifiedDesktop && active && "[--app-row-title-weight:670]",
-        !active && isPinnedRoot && "bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_7%,transparent)]",
+        navVm.showPinnedBg && "bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_7%,transparent)]",
         active && "app-channel-row-active text-sidebar-accent-foreground",
       )}
       style={unifiedDesktop ? undefined : { paddingLeft: `${channelRowIndentPx(0)}px` }}
@@ -2272,13 +2348,13 @@ export const ChannelNavItem = memo(function ChannelNavItem({
           conversation list does, so the list answers "where is something
           happening" without opening each channel. */}
       <span className={cn(CHANNEL_ROW_TITLE_LINE_CLASS_NAME, unifiedDesktop && "relative")}>
-        {unifiedDesktop && waitsOnReader && (
+        {navVm.showWaitingDot && (
           <span
             className="pointer-events-none absolute top-1/2 -left-[15.5px] size-[5.5px] -translate-y-1/2 rounded-full bg-[oklch(0.53_0.135_65)] shadow-[0_0_0_2.5px_oklch(0.54_0.13_66/0.14)]"
             aria-hidden="true"
           />
         )}
-        {unifiedDesktop && isPinnedRoot && !waitsOnReader && (
+        {navVm.showPinnedMark && (
           <Pin
             data-channel-pin-mark="true"
             className="pointer-events-none absolute top-1/2 -left-[18px] size-[11px] -translate-y-1/2 rotate-45 fill-current text-[var(--m-ink-attention,oklch(0.46_0.11_64))]"
@@ -2293,24 +2369,24 @@ export const ChannelNavItem = memo(function ChannelNavItem({
           }}
           className={cn(CHANNEL_ROW_TITLE_CLASS_NAME, "text-left")}
         >
-          {!unifiedDesktop && <span className={CHANNEL_ROW_HASH_CLASS_NAME} aria-hidden="true">#</span>}
-          <span className={cn(CHANNEL_ROW_NAME_CLASS_NAME, unifiedDesktop && linkedPeer && "font-[610]! text-[oklch(0.37_0.10_62)]!")}>{channelTitle(channel)}</span>
+          {navVm.showHash && <span className={CHANNEL_ROW_HASH_CLASS_NAME} aria-hidden="true">#</span>}
+          <span className={cn(CHANNEL_ROW_NAME_CLASS_NAME, navVm.linkedPeerAttr && "font-[610]! text-[oklch(0.37_0.10_62)]!")}>{title}</span>
         </button>
-        {unifiedDesktop && linkedPeer && (
+        {navVm.showLinkedArrow && (
           <ArrowUpRight className="size-3 shrink-0 self-center text-[var(--m-ink-attention,oklch(0.44_0.12_64))]" aria-label="Linked to open memory" />
         )}
         {unifiedDesktop ? (
           <span
             className={cn(
               "shrink-0 self-center [font-family:var(--font-heading-family)] text-[11.3px]! leading-[16px]! font-[560]! whitespace-nowrap tabular-nums text-[var(--app-panel-ink-faint,var(--muted-foreground))]!",
-              waitsOnReader && "font-[660]! text-[var(--m-ink-attention,oklch(0.44_0.12_64))]!",
+              navVm.showNeedsYouText && "font-[660]! text-[var(--m-ink-attention,oklch(0.44_0.12_64))]!",
             )}
           >
-            {waitsOnReader ? (
+            {navVm.showNeedsYouText ? (
               "Needs you"
             ) : (
               <>
-                {agentWorking && (
+                {navVm.showAgentWorkingDot && (
                   <span
                     className="mr-1 inline-block size-[5px] rounded-full bg-[var(--app-panel-ink-muted,var(--muted-foreground))] align-middle opacity-72"
                     aria-hidden="true"
@@ -2331,15 +2407,11 @@ export const ChannelNavItem = memo(function ChannelNavItem({
         avatarItems={agentAvatarItems}
         hasMention={hasUnreadMention}
         badgeCount={unreadCount}
-        badgeTitle={
-          hasUnreadMention
-            ? `Unread mention in #${channelTitle(channel)}`
-            : `Unread messages in #${channelTitle(channel)}`
-        }
+        badgeTitle={navVm.badgeTitle}
         trailing={<>{onMarkDone && <button
           type="button"
           data-channel-row-action="true"
-          aria-label={`Done with #${channelTitle(channel)}`}
+          aria-label={navVm.doneAriaLabel}
           title="Done"
           onClick={(event) => {
             event.stopPropagation();
@@ -2357,8 +2429,8 @@ export const ChannelNavItem = memo(function ChannelNavItem({
           <button
             type="button"
             data-channel-row-action="true"
-            aria-label={pinActionLabel}
-            title={pinActionLabel}
+            aria-label={navVm.pinActionLabel}
+            title={navVm.pinActionLabel}
             onClick={(event) => {
               event.stopPropagation();
               onTogglePinned(channel);
@@ -2387,8 +2459,8 @@ export const ChannelNavItem = memo(function ChannelNavItem({
           <button
             type="button"
             data-channel-row-action="true"
-            aria-label={pinActionLabel}
-            title={pinActionLabel}
+            aria-label={navVm.pinActionLabel}
+            title={navVm.pinActionLabel}
             onClick={(event) => {
               event.stopPropagation();
               onTogglePinned(channel);
