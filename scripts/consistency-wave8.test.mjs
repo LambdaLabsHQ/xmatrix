@@ -4,21 +4,12 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { walkFiles } from "./check-declarative-control-invariants.mjs";
 import { affectedPartitions } from "./ci-areas.mjs";
 import { compileIfcDsl } from "./compile-ifc-dsl.mjs";
 import { PRODUCTION_HUB_SPACE_ALLOWLIST_SECRETS } from "./wrangler-secret-policy.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-
-function walkMarkdown(dir, out = []) {
-  if (!fs.existsSync(dir)) return out;
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) walkMarkdown(full, out);
-    else if (entry.name.endsWith(".md")) out.push(full);
-  }
-  return out;
-}
 
 test("Wave 8 D8-F01: every root check:* and *:check script runs in CI", () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8"));
@@ -132,9 +123,10 @@ test("Wave 8 D8-F13: every backticked action in docs/guide/connectors.md Other a
 });
 
 test("Wave 8 D8-F09/F11: published guides, skills, and live marked prompts contain zero retired CLI commands", () => {
+  const isMarkdown = (name) => name.endsWith(".md");
   const files = [
-    ...walkMarkdown(path.join(repoRoot, "docs/guide")),
-    ...walkMarkdown(path.join(repoRoot, "apps/web/public/skills/xmatrix")),
+    ...walkFiles(path.join(repoRoot, "docs/guide"), isMarkdown),
+    ...walkFiles(path.join(repoRoot, "apps/web/public/skills/xmatrix"), isMarkdown),
     path.join(repoRoot, "packages/cli-rs/crates/core/prompts/bootstrap.md"),
     path.join(repoRoot, "packages/cli-rs/crates/core/prompts/question-marker.md"),
     path.join(repoRoot, "packages/cli-rs/crates/core/prompts/channel-contract-marked.md"),
