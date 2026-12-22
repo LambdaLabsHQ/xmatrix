@@ -6,6 +6,12 @@ Slow-network disconnects, concurrent block edits, and revision advances in Flow 
 
 Ship Hub and beta Web. Verify concurrent Flow edits under stale revisions, reconnect re-flush after block appends, and background auto-merge recovery in Hub and Web suites. No migration is needed. Recover with a CI-validated revert.
 
+## Unreleased — Collapse Wave-1 Memory context read into a single PostgreSQL round-trip
+
+Human `page.conversation.memory_context` reads during Flow `/open` now fetch conversation links, recent cursor trail rows, ancestor-chain access tree rows, and zero-payload sidecar probes in one `WITH RECURSIVE` `singleRead` statement instead of three sequential PostgreSQL round-trips, falling back to full trail pagination only if restricted pages hide older accessible entries beyond the trail limit.
+
+Ship Hub. Verify single-query Memory context reads and restricted-page filtering in Postgres page-control tests. No migration is needed. Recover with a CI-validated revert.
+
 ## Unreleased — Keep evaluation-trace payloads off the Memory-context critical path and memoize rich Memory diff AST/HAST conversions
 
 Channel `/open` Wave-1 Memory-context reads now probe `block_evaluation_traces` with a zero-payload `EXISTS` check instead of aggregating up to 200 full `turns_json` trace rows inline, preventing heavy trace payloads from stalling Wave-2 `editsAndPages` while still skipping the trace session on channels without traces. On Hub, `/api/channels/open` and `/api/channels/tails` also overlap signed-token verification with request-body JSON reading. On Web, Memory edit cards memoize clipped/compacted rich diff ASTs and read-only HAST trees by document identity so revisiting a Flow skips repeated JSON-to-MoonBit round-trips on Frame 0.

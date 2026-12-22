@@ -18,6 +18,12 @@ import { channelCapabilityPredicate } from "./channel-capability-policy.js";
 import type { DatabaseTransaction } from "./contracts.js";
 import type { DatabasePlacementContext } from "./context.js";
 import { queryBundlePagesEnvelopeInTx } from "./page-block-storage.js";
+import {
+  clampCursorTrailLimit,
+  formatCursorTrailRows,
+  PAGE_CURSOR_TRAIL_SELECT_COLUMNS,
+  type PageCursorTrailRow,
+} from "./page-cursor-trail.js";
 
 export interface BundleBatchPageRow {
   readonly page_id: string;
@@ -102,7 +108,8 @@ export interface HumanMemoryContextSeed {
   readonly role: string | null;
   readonly channelAuthorized: boolean;
   readonly links: HumanMemoryContextSeedLinkRow[];
-  readonly trailPageIds: string[];
+  readonly trailRows: PageCursorTrailRow[];
+  readonly treeRows: RawOpenBundleTreeRow[];
   readonly hasEvaluationTraces?: boolean;
   readonly crossSpaceReadNotices?: CrossSpaceReadNoticeSeed[];
   readonly hasPendingActionRequests?: boolean;
@@ -160,19 +167,7 @@ const HUMAN_OPEN_BUNDLE_GATE_HEAD_CTES_SQL = `member AS (
         ) AS ok
       )`;
 
-const HUMAN_OPEN_BUNDLE_GATE_TAIL_CTES_SQL = `edited AS MATERIALIZED (
-        SELECT DISTINCT page_id FROM (
-          SELECT page_id, source, last_edited_at FROM data.page_links
-          WHERE (SELECT ok FROM auth_channel) AND space_id = $1 AND conversation_id = $2
-          ORDER BY last_seen_at DESC, link_id LIMIT $4
-        ) links WHERE (source = 'edit' OR last_edited_at IS NOT NULL) ORDER BY page_id
-      ),
-      target_ids AS MATERIALIZED (
-        SELECT page_id FROM edited
-        UNION
-        SELECT unnest($5::text[]) AS page_id WHERE (SELECT ok FROM auth_channel)
-      ),
-      chain AS (
+const HUMAN_OPEN_BUNDLE_TREE_CHAIN_CTES_SQL = `chain AS (
         SELECT page.page_id, page.parent_page_id FROM data.pages page
         WHERE (SELECT ok FROM auth_channel) AND page.space_id = $1
           AND page.page_id IN (SELECT page_id FROM target_ids)
@@ -208,6 +203,20 @@ const HUMAN_OPEN_BUNDLE_GATE_TAIL_CTES_SQL = `edited AS MATERIALIZED (
         ORDER BY p.parent_page_id NULLS FIRST, p.position, p.page_id
         LIMIT $6
       )`;
+
+const HUMAN_OPEN_BUNDLE_GATE_TAIL_CTES_SQL = `edited AS MATERIALIZED (
+        SELECT DISTINCT page_id FROM (
+          SELECT page_id, source, last_edited_at FROM data.page_links
+          WHERE (SELECT ok FROM auth_channel) AND space_id = $1 AND conversation_id = $2
+          ORDER BY last_seen_at DESC, link_id LIMIT $4
+        ) links WHERE (source = 'edit' OR last_edited_at IS NOT NULL) ORDER BY page_id
+      ),
+      target_ids AS MATERIALIZED (
+        SELECT page_id FROM edited
+        UNION
+        SELECT unnest($5::text[]) AS page_id WHERE (SELECT ok FROM auth_channel)
+      ),
+      ${HUMAN_OPEN_BUNDLE_TREE_CHAIN_CTES_SQL}`;
 
 function buildMessageEditsMatchedCtesSql(options: {
   readonly messageIdsParam: string;
@@ -295,10 +304,9 @@ const OPEN_BUNDLE_CROSS_SPACE_NOTICE_LIMIT = 50;
 
 /**
  * Combines `pageActor` (`space_members`), `requireChannelCapability`,
- * `linkRows`, `listConversationCursorTrailCandidatePageIdsInTx`, and optionally
- * Wave-1 channel sidecars (`block_evaluation_traces` and
- * `cross_space_read_notices`) into ONE single PostgreSQL round-trip for human
- * Wave-1 `ChannelOpenBundle` reads.
+ * `linkRows`, recent cursor trail rows, ancestor-chain `accessibleTree` rows,
+ * and optional Wave-1 channel sidecar probes into ONE single PostgreSQL
+ * round-trip for human Wave-1 `ChannelOpenBundle` reads.
  */
 export async function readHumanMemoryContextSeedInTx(
   tx: DatabaseTransaction,
@@ -307,7 +315,8 @@ export async function readHumanMemoryContextSeedInTx(
     readonly conversationId: string;
     readonly userId: string;
     readonly maxLinks: number;
-    readonly maxTrailCandidatePages: number;
+    readonly trailLimit: number;
+    readonly maxPages: number;
     readonly includeChannelSidecars?: boolean;
     readonly includePrimaryActionRequestProbe?: boolean;
   },
@@ -342,47 +351,63 @@ export async function readHumanMemoryContextSeedInTx(
     role: string | null;
     channel_authorized: boolean;
     links_json: HumanMemoryContextSeedLinkRow[] | null;
-    trail_page_ids: string[] | null;
+    trail_rows_json: PageCursorTrailRow[] | null;
+    tree_rows_json: RawOpenBundleTreeRow[] | null;
     has_evaluation_traces?: boolean;
     cross_space_notices_json?: Array<{ grant_id?: unknown; grant_space_id?: unknown }> | null;
     has_pending_action_requests?: boolean;
   }>({
     name: includeActionRequestProbe
-      ? "page_conversation_memory_context_seed_v5"
+      ? "page_conversation_memory_context_seed_v8"
       : includeChannelSidecars
-        ? "page_conversation_memory_context_seed_v4"
-        : "page_conversation_memory_context_seed_v1",
-    text: `WITH ${HUMAN_OPEN_BUNDLE_GATE_HEAD_CTES_SQL}
+        ? "page_conversation_memory_context_seed_v7"
+        : "page_conversation_memory_context_seed_v6",
+    text: `WITH RECURSIVE ${HUMAN_OPEN_BUNDLE_GATE_HEAD_CTES_SQL},
+      links_cte AS MATERIALIZED (
+        SELECT link_id, conversation_id, page_id, block_id, source, created_at, last_seen_at, anchor_json, resolved_at
+        FROM data.page_links
+        WHERE (SELECT ok FROM auth_channel) AND space_id = $1 AND conversation_id = $2
+        ORDER BY last_seen_at DESC, link_id
+        LIMIT $4
+      ),
+      trail_rows_cte AS MATERIALIZED (
+        SELECT ${PAGE_CURSOR_TRAIL_SELECT_COLUMNS}
+        FROM data.page_cursor_trail t
+        WHERE (SELECT ok FROM auth_channel) AND t.space_id = $1 AND t.conversation_id = $2
+          AND NOT EXISTS (
+            SELECT 1 FROM data.page_unlinks u
+            WHERE u.space_id = t.space_id AND u.conversation_id = t.conversation_id AND u.page_id = t.page_id
+          )
+        ORDER BY t.created_at DESC, t.event_id DESC
+        LIMIT $5
+      ),
+      target_ids AS MATERIALIZED (
+        SELECT page_id FROM links_cte
+        UNION
+        SELECT page_id FROM trail_rows_cte
+      ),
+      ${HUMAN_OPEN_BUNDLE_TREE_CHAIN_CTES_SQL}
       SELECT
         (SELECT role FROM member) AS role,
         (SELECT ok FROM auth_channel) AS channel_authorized,
         CASE WHEN (SELECT ok FROM auth_channel) THEN COALESCE((
-          SELECT json_agg(row_to_json(l)) FROM (
-            SELECT link_id, conversation_id, page_id, block_id, source, created_at, last_seen_at, anchor_json, resolved_at
-            FROM data.page_links
-            WHERE space_id = $1 AND conversation_id = $2
-            ORDER BY last_seen_at DESC, link_id
-            LIMIT $4
-          ) l
+          SELECT json_agg(row_to_json(links_cte)) FROM links_cte
         ), '[]'::json) ELSE '[]'::json END AS links_json,
-        CASE WHEN (SELECT ok FROM auth_channel) THEN ARRAY(
-          SELECT DISTINCT t.page_id
-          FROM data.page_cursor_trail t
-          WHERE t.space_id = $1 AND t.conversation_id = $2
-            AND NOT EXISTS (
-              SELECT 1 FROM data.page_unlinks u
-              WHERE u.space_id = t.space_id AND u.conversation_id = t.conversation_id AND u.page_id = t.page_id
-            )
-          LIMIT $5
-        ) ELSE ARRAY[]::text[] END AS trail_page_ids${sidecarSelectSql}`,
-    values: [input.spaceId, input.conversationId, input.userId, input.maxLinks, input.maxTrailCandidatePages],
+        CASE WHEN (SELECT ok FROM auth_channel) THEN COALESCE((
+          SELECT json_agg(row_to_json(trail_rows_cte)) FROM trail_rows_cte
+        ), '[]'::json) ELSE '[]'::json END AS trail_rows_json,
+        CASE WHEN (SELECT ok FROM auth_channel) THEN COALESCE((
+          SELECT json_agg(row_to_json(tr)) FROM tree_rows tr
+        ), '[]'::json) ELSE '[]'::json END AS tree_rows_json${sidecarSelectSql}`,
+    values: [input.spaceId, input.conversationId, input.userId, input.maxLinks, input.trailLimit, input.maxPages],
     maxRows: 1,
   });
   const base: HumanMemoryContextSeed = {
     role: row?.role ?? null,
     channelAuthorized: row?.channel_authorized === true,
     links: Array.isArray(row?.links_json) ? row.links_json : [],
-    trailPageIds: Array.isArray(row?.trail_page_ids) ? row.trail_page_ids : [],
+    trailRows: Array.isArray(row?.trail_rows_json) ? row.trail_rows_json : [],
+    treeRows: Array.isArray(row?.tree_rows_json) ? row.tree_rows_json : [],
   };
   if (!includeChannelSidecars) return base;
   const crossSpaceReadNotices: CrossSpaceReadNoticeSeed[] = Array.isArray(row?.cross_space_notices_json)
@@ -512,35 +537,38 @@ export async function readHumanOpenBundleGateAndEditsInTx(
   };
 }
 
-export async function executeHumanMemoryContextInTx<Row extends BundleBatchPageRow, LinkOut, TrailEntry>(input: {
+export async function executeHumanMemoryContextInTx<Row extends BundleBatchPageRow, LinkOut>(input: {
   readonly tx: DatabaseTransaction;
   readonly spaceId: string;
   readonly conversationId: string;
   readonly userId: string;
   readonly maxLinks: number;
-  readonly maxTrailCandidatePages: number;
+  readonly maxPages: number;
+  readonly trailLimit?: number;
   readonly includeChannelSidecars?: boolean;
   readonly includePrimaryActionRequestProbe?: boolean;
   readonly onRole: (role: string | null, channelAuthorized: boolean) => void;
-  readonly loadTree: (candidateIds: readonly string[]) => Promise<Row[]>;
+  readonly resolveTree: (candidateIds: readonly string[], treeRows: ReadonlyArray<RawOpenBundleTreeRow>) => Promise<Row[]>;
   readonly pageMetaOf: (row: Row) => { title: string; headRevision: number };
-  readonly loadTrail: (accessiblePages: ReadonlyMap<string, { title: string; headRevision: number }>) => Promise<TrailEntry[]>;
+  readonly loadFullTrailFallback: () => Promise<import("@xmatrix/protocol").PageCursorTrailEntry[]>;
   readonly mapLink: (row: HumanMemoryContextSeedLinkRow) => LinkOut;
 }): Promise<{
   spaceId: string;
-  entries: TrailEntry[];
+  entries: import("@xmatrix/protocol").PageCursorTrailEntry[];
   links: LinkOut[];
   memberRole?: string | null;
   hasEvaluationTraces?: boolean;
   crossSpaceReadNotices?: CrossSpaceReadNoticeSeed[];
   hasPendingActionRequests?: boolean;
 }> {
+  const trailLimit = clampCursorTrailLimit(input.trailLimit);
   const seed = await readHumanMemoryContextSeedInTx(input.tx, {
     spaceId: input.spaceId,
     conversationId: input.conversationId,
     userId: input.userId,
     maxLinks: input.maxLinks,
-    maxTrailCandidatePages: input.maxTrailCandidatePages,
+    trailLimit,
+    maxPages: input.maxPages,
     includeChannelSidecars: input.includeChannelSidecars,
     includePrimaryActionRequestProbe: input.includePrimaryActionRequestProbe,
   });
@@ -553,19 +581,22 @@ export async function executeHumanMemoryContextInTx<Row extends BundleBatchPageR
         ...(seed.hasPendingActionRequests !== undefined ? { hasPendingActionRequests: seed.hasPendingActionRequests } : {}),
       }
     : {};
-  const candidateIds = [...new Set([...seed.trailPageIds, ...seed.links.map((row) => row.page_id)])];
+  const candidateIds = [...new Set([...seed.trailRows.map((row) => row.page_id), ...seed.links.map((row) => row.page_id)])];
   if (candidateIds.length === 0) return { spaceId: input.spaceId, entries: [], links: [], ...sidecars };
-  const tree = await input.loadTree(candidateIds);
+  const tree = await input.resolveTree(candidateIds, seed.treeRows);
   const candidateSet = new Set(candidateIds);
   const accessiblePages = new Map<string, { title: string; headRevision: number }>();
   for (const row of tree) {
     if (!candidateSet.has(row.page_id)) continue;
     accessiblePages.set(row.page_id, input.pageMetaOf(row));
   }
-  const entries = seed.trailPageIds.some((id) => accessiblePages.has(id))
-    ? await input.loadTrail(accessiblePages)
-    : [];
   const links = seed.links.filter((row) => accessiblePages.has(row.page_id)).map(input.mapLink);
+  const accessibleTrailRows = seed.trailRows.filter((row) => accessiblePages.has(row.page_id));
+  const mayHaveHiddenOlderAccessibleTrail =
+    seed.trailRows.length >= trailLimit && accessibleTrailRows.length < seed.trailRows.length;
+  const entries = mayHaveHiddenOlderAccessibleTrail
+    ? await input.loadFullTrailFallback()
+    : formatCursorTrailRows(accessibleTrailRows, accessiblePages);
   return { spaceId: input.spaceId, entries, links, ...sidecars };
 }
 
