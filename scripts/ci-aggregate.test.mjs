@@ -231,4 +231,8 @@ test("hosted turbo cache scopes are not prefixes of each other", () => {
   );
   assert.match(webJob, /runner\.environment == 'github-hosted' && matrix\.compile/u);
   assert.doesNotMatch(webJob, /matrix\.primary && 'web'/u);
+  assert.match(
+    webJob,
+    /if \[\[ "\$\{\{ matrix\.partitions \}\}" == "web" \]\]; then[\s\S]*node scripts\/ci\.mjs web-unit[\s\S]*node scripts\/ci\.mjs web-check[\s\S]*node scripts\/ci\.mjs web-build/u,
+  );
 });
