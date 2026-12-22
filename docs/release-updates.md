@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Allow submitting inline comments after selected text changes
+
+Inline comments in Flow, Memory Pages, and cross-source selections always submit instead of blocking when the selected text or document revision changes while composing. Live endpoints follow edits in place, and deleted or concurrently rewritten selections save as detached comments with their original quote without jumping to another occurrence.
+
+Ship Hub and beta Web. Verify commenting on a Flow paragraph, a Memory Page, and a cross-source selection after modifying or deleting the selected text before submitting. No migration is needed. Recover with a CI-validated revert.
+
 ## Unreleased — Eliminate forced synchronous layout reflows on cached Flow switches
 
 Fast Flow switch staging now notifies the preview render before clearing departing sidebar row classes, caches the timeline scroll root dimensions passively via `ResizeObserver`, avoids unconditional `scrollHeight` reads during opening renders, and memoizes opening edit scopes per message array.

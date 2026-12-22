@@ -71,8 +71,8 @@ function assertMsgCheck(check: { ok: boolean; error_code?: string; error_status:
 }
 
 export class PostgresMessageRepository extends PostgresMessageMutationRepository {
-  async lockDocumentRevisionInTx(transaction: DatabaseTransaction, spaceId: string, channelId: string, expectedRevision: number): Promise<void> {
-    if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) {
+  async lockDocumentRevisionInTx(transaction: DatabaseTransaction, spaceId: string, channelId: string, expectedRevision?: number): Promise<void> {
+    if (expectedRevision !== undefined && (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0)) {
       throw new MessageAuthorityError("invalid_command", 400, "expectedContentRevision is invalid");
     }
     const [revRow] = await transaction.query<QueryResultRow & { content_revision: string | number }>({
@@ -81,6 +81,7 @@ export class PostgresMessageRepository extends PostgresMessageMutationRepository
         cc AS MATERIALIZED (SELECT content_revision FROM data.channel_content_counters WHERE space_id = $1 AND channel_id = $2 FOR UPDATE)
       SELECT (SELECT COUNT(*) FROM ch) AS ch_count, COALESCE((SELECT content_revision FROM cc), 0) AS content_revision`,
       values: [spaceId, channelId], maxRows: 1 });
+    if (expectedRevision === undefined) return;
     const currentRevision = Number(revRow?.content_revision ?? 0);
     if (currentRevision !== expectedRevision) {
       throw new MessageAuthorityError("revision_conflict", 409, "Document revision changed since you read it", false, "revision_conflict", { currentRevision, expectedRevision });

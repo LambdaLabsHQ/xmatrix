@@ -120,24 +120,37 @@ async function lockPageCommentInTx(
 }
 
 export async function bindPageComment(body: string | null, anchor: PageLinkAnchor, selection: PageLinkAnchor, document: DocumentCrdt): Promise<PageLinkAnchor> {
-  const conflict = () => new PageControlError("revision_conflict", 409, "The selected passage changed. Review your selection.");
-  if (body === null) throw conflict();
+  const detached = (): PageLinkAnchor => ({ quote: anchor.quote, from: {}, to: {}, passage: { kind: "detached" } });
+  if (body === null) return detached();
   const source = document.source;
   if (selection.passage) {
     const { passage } = selection;
-    if (passage.kind !== "tree" || selection.basis !== await passageBasis(source.doc)) throw conflict();
-    const { from, to } = passage;
-    const range = sourceRangeOfPassage(source, from, to);
-    if (!range || source.doc.textBetween(from, to, " ", " ").trim().slice(0, 1000) !== anchor.quote) throw conflict();
-    return { ...anchor, passage: document.bind({ kind: "tree", from, to }), range };
+    if (passage.kind === "detached") return detached();
+    if (passage.kind === "tree" && selection.basis === await passageBasis(source.doc)) {
+      const { from, to } = passage;
+      if (from >= 0 && to > from && to <= source.doc.content.size) {
+        const range = sourceRangeOfPassage(source, from, to);
+        if (range) return { ...anchor, passage: document.bind({ kind: "tree", from, to }), range };
+      }
+      return detached();
+    }
+    if (anchor.range && anchor.range.end <= body.length) {
+      const fallback = passageOfSourceRange(source, anchor.range);
+      if (body.slice(anchor.range.start, anchor.range.end).trim().slice(0, 1000) === anchor.quote
+        || (fallback && source.doc.textBetween(fallback.from, fallback.to, " ", " ").trim().slice(0, 1000) === anchor.quote)) {
+        return fallback ? { ...anchor, passage: document.bind(fallback) } : anchor;
+      }
+    }
+    return detached();
   }
-  // Older editors emitted canonical offsets. Accept those only when the
-  // locked source at that exact position confirms the selected words.
+  // Older editors emitted canonical offsets. Bind them when the locked source
+  // at that exact position confirms the selected words; otherwise keep detached
+  // without blocking submission or jumping to another occurrence.
   if (!anchor.range) return anchor;
+  if (anchor.range.end > body.length) return detached();
   const passage = passageOfSourceRange(source, anchor.range);
-  if (anchor.range.end > body.length) throw conflict();
   if (body.slice(anchor.range.start, anchor.range.end).trim().slice(0, 1000) !== anchor.quote
-    && (!passage || source.doc.textBetween(passage.from, passage.to, " ", " ").trim().slice(0, 1000) !== anchor.quote)) throw conflict();
+    && (!passage || source.doc.textBetween(passage.from, passage.to, " ", " ").trim().slice(0, 1000) !== anchor.quote)) return detached();
   return passage ? { ...anchor, passage: document.bind(passage) } : anchor;
 }
 
