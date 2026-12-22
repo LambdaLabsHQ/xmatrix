@@ -177,3 +177,17 @@ export function pageJsonToHast(
   }
   return unshieldLoneSurrogatesInValue(JSON.parse(res.hastJson) as SelectionHastNode);
 }
+
+const readonlyPageHastCache = new WeakMap<AnyPageJsonNode, SelectionHastNode>();
+
+/**
+ * Memoized read-only `pageJsonToHast` for pure renderers (Memory diff cards,
+ * overview previews) that never mutate the returned HAST tree in place.
+ */
+export function pageJsonToReadonlyHast(doc: AnyPageJsonNode): SelectionHastNode {
+  const cached = readonlyPageHastCache.get(doc);
+  if (cached) return cached;
+  const hast = pageJsonToHast(doc, new Set(), { count: 0 });
+  readonlyPageHastCache.set(doc, hast);
+  return hast;
+}

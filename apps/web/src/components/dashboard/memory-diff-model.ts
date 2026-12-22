@@ -28,6 +28,11 @@ const DEFAULT_TAIL_CONTEXT = 28;
 const DEFAULT_BRIDGE_SIDE = 18;
 const DEFAULT_MIN_SAVED_CHARS = 26;
 
+const defaultCompactRichDiffCache = new WeakMap<
+  PageDiffJsonNode,
+  { readonly doc: PageDiffJsonNode; readonly elidedChars: number }
+>();
+
 /**
  * Compacts long unchanged stretches inside edited rich-text diff blocks while preserving all
  * inline formatting (`strong`, `em`, `code`, `link`, `strike`) and never slicing through inline
@@ -37,6 +42,16 @@ export function compactRichDiffDoc(
   doc: PageDiffJsonNode,
   options: CompactRichDiffOptions = {},
 ): { readonly doc: PageDiffJsonNode; readonly elidedChars: number } {
+  const useDefaultCache =
+    options.minLineChars === undefined
+    && options.leadContext === undefined
+    && options.tailContext === undefined
+    && options.bridgeSide === undefined
+    && options.minSavedChars === undefined;
+  if (useDefaultCache) {
+    const cached = defaultCompactRichDiffCache.get(doc);
+    if (cached) return cached;
+  }
   const res = mdmCompactRichDiffDocJson(
     encodeMbtSentinelJson(doc),
     options.minLineChars ?? DEFAULT_MIN_LINE_CHARS,
@@ -45,22 +60,31 @@ export function compactRichDiffDoc(
     options.bridgeSide ?? DEFAULT_BRIDGE_SIDE,
     options.minSavedChars ?? DEFAULT_MIN_SAVED_CHARS,
   );
-  if (res.elidedChars === 0) {
-    return { doc, elidedChars: 0 };
-  }
-  return {
-    doc: unshieldLoneSurrogatesInValue(JSON.parse(res.docJson) as PageDiffJsonNode),
-    elidedChars: res.elidedChars,
-  };
+  const out = res.elidedChars === 0
+    ? { doc, elidedChars: 0 }
+    : {
+      doc: unshieldLoneSurrogatesInValue(JSON.parse(res.docJson) as PageDiffJsonNode),
+      elidedChars: res.elidedChars,
+    };
+  if (useDefaultCache) defaultCompactRichDiffCache.set(doc, out);
+  return out;
 }
+
+const defaultClipRichDiffCache = new WeakMap<PageDiffJsonNode, PageDiffJsonNode>();
 
 /**
  * Produces a single-paragraph rich inline preview clipped to the first change (preserving bold,
  * inline code, links, `<ins>`, and `<del>`) for folded `PageEditCard` rows.
  */
 export function clipRichDiffPreviewDoc(doc: PageDiffJsonNode, leadChars = 28): PageDiffJsonNode {
+  if (leadChars === 28) {
+    const cached = defaultClipRichDiffCache.get(doc);
+    if (cached) return cached;
+  }
   const raw = mdmClipRichDiffPreviewDocJson(encodeMbtSentinelJson(doc), leadChars);
-  return unshieldLoneSurrogatesInValue(JSON.parse(raw) as PageDiffJsonNode);
+  const clipped = unshieldLoneSurrogatesInValue(JSON.parse(raw) as PageDiffJsonNode);
+  if (leadChars === 28) defaultClipRichDiffCache.set(doc, clipped);
+  return clipped;
 }
 
 export function shouldFoldRemovedRichDiff(entry: Pick<PageRichDiffEntry, "kind" | "plainText">): boolean {

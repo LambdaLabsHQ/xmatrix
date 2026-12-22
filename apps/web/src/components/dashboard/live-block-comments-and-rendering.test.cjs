@@ -42,7 +42,7 @@ const { createCommentSource } = require("./live-block-comment-source.ts");
 const { liveBlockCommentDecorationList } = require("./live-block-comments.tsx");
 const { editableMarkdownOf, markdownCursorOffsetsOf } = require("./live-block-editor-helpers.ts");
 const { MessageReferenceCatalogProvider } = require("./message-reference-catalog");
-const { PAGE_DOC_COLLABORATIVE_CURSOR_TAG, pageJsonToHast } = require("./page-doc-hast.ts");
+const { PAGE_DOC_COLLABORATIVE_CURSOR_TAG, pageJsonToHast, pageJsonToReadonlyHast } = require("./page-doc-hast.ts");
 const {
   PAGE_DOC_COLLABORATIVE_CURSOR_TAG: RENDERER_CURSOR_TAG,
   renderPageHastToReact,
@@ -404,23 +404,21 @@ test("page-doc-hast and page-doc-react-renderer preserve GFM AST parity, diff ma
   assert.equal(hast.children[7].properties.dataMarkdown, "");
 
   // Diff marks + diff_elided + dataChange
-  const diffHast = pageJsonToHast(
-    {
-      type: "doc",
-      content: [{
-        type: "paragraph",
-        attrs: { change: "edited" },
-        content: [
-          { type: "text", text: "Topic: ", marks: [{ type: "strong" }] },
-          { type: "diff_elided", attrs: { chars: 42 } },
-          { type: "text", text: "old", marks: [{ type: "deleted" }, { type: "code" }] },
-          { type: "text", text: "new", marks: [{ type: "inserted" }, { type: "code" }] },
-        ],
-      }],
-    },
-    new Set(),
-    { count: 0 },
-  );
+  const diffDoc = {
+    type: "doc",
+    content: [{
+      type: "paragraph",
+      attrs: { change: "edited" },
+      content: [
+        { type: "text", text: "Topic: ", marks: [{ type: "strong" }] },
+        { type: "diff_elided", attrs: { chars: 42 } },
+        { type: "text", text: "old", marks: [{ type: "deleted" }, { type: "code" }] },
+        { type: "text", text: "new", marks: [{ type: "inserted" }, { type: "code" }] },
+      ],
+    }],
+  };
+  const diffHast = pageJsonToReadonlyHast(diffDoc);
+  assert.equal(pageJsonToReadonlyHast(diffDoc), diffHast, "pageJsonToReadonlyHast memoizes by doc reference");
   assert.equal(diffHast.children[0].properties.dataChange, "edited");
   assert.deepEqual(diffHast.children[0].children.map((c) => c.tagName), ["strong", "xmatrix-diff-elided", "del", "ins"]);
 
