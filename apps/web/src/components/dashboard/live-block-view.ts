@@ -75,6 +75,12 @@ class LiveBlockDOMParser extends ProseMirrorDOMParser {
 
 const liveBlockDOMParser = new LiveBlockDOMParser(pageSchema, ProseMirrorDOMParser.fromSchema(pageSchema).rules);
 
+// Blurring an empty tail can remount it while the reader tabs through a Flow row.
+// A pointer click on a channel may still hand focus to the newly opened editor.
+function hasFlowRowKeyboardFocus(element: Element | null) {
+  return element?.matches("[data-channel-row-id] button:focus-visible") ?? false;
+}
+
 export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlockSession) {
   const {
     pendingUploadsRef, committedAttachmentsByPlaceRef, setInlineImageIds, removeInlineImageBySrcRef,
@@ -845,7 +851,8 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
   const focused = view.dom.ownerDocument.activeElement;
   const mountFocus = viewPlanMountFocus(
     propsRef.current.autoFocus !== false, propsRef.current.mode,
-    focused instanceof HTMLElement && focused !== view.dom && (focused.isContentEditable || focused.matches("input, textarea, select")),
+    focused instanceof HTMLElement && focused !== view.dom
+      && (focused.isContentEditable || focused.matches("input, textarea, select") || hasFlowRowKeyboardFocus(focused)),
     isPersistentEdit(), Boolean(propsRef.current.commentAnchors?.length), Boolean(propsRef.current.focusRequest),
   );
   if (mountFocus.should_set_editor_view) setEditorView(view);
@@ -916,7 +923,11 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
       focusRaf = 0;
       if (session.dismissed || view.isDestroyed || propsRef.current.autoFocus === false) return;
       const active = document.activeElement;
-      if (!active || active === document.body || active === document.documentElement || (propsRef.current.mode === "insert" && active instanceof HTMLButtonElement)) { focusEditorView(); recommitFocusedSelection(view.dom); }
+      if (!active || active === document.body || active === document.documentElement
+        || (propsRef.current.mode === "insert" && active instanceof HTMLButtonElement && !hasFlowRowKeyboardFocus(active))) {
+        focusEditorView();
+        recommitFocusedSelection(view.dom);
+      }
     });
   }
   if (propsRef.current.completion?.enabled) {

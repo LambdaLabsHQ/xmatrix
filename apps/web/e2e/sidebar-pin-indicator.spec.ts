@@ -60,6 +60,7 @@ test("unified desktop sidebar pins show a right-pointing left gutter tack, hover
   //    and trailing hover actions occupy 0px width so avatars align flush right.
   await expect(pinnedRow).toHaveAttribute("data-pinned", "true");
   await expect(pinnedRow).not.toHaveAttribute("data-just-pinned", "true");
+  await expect(pinnedRow).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   await expect(pinnedRow.getByText("Pinned", { exact: true })).toHaveCount(0);
 
   const pinnedMark = pinnedRow.locator('[data-channel-pin-mark="true"]');
@@ -124,4 +125,24 @@ test("unified desktop sidebar pins show a right-pointing left gutter tack, hover
   await newlyPinnedAction.click();
   await expect(unpinnedRow).not.toHaveAttribute("data-pinned", "true");
   await expect(unpinnedRow.locator('[data-channel-pin-mark="true"]')).toHaveCount(0);
+});
+
+test("an empty Flow keeps keyboard access to the sidebar pin action with reduced motion", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const target = { ...E2E_CHANNEL, id: "pin-target", name: "Keyboard target" };
+  await installWorkspaceStubs(page, { spaces: [E2E_SPACE], channels: [E2E_CHANNEL, target] });
+  await page.goto(`/app/${E2E_SPACE.id}/channels/${E2E_CHANNEL.id}`, { waitUntil: "domcontentloaded" });
+  await expect(page.getByRole("textbox", { name: "Write in document" })).toBeFocused();
+
+  const row = page.locator(`[data-channel-row-id="${target.id}"]`);
+  await row.getByRole("button", { name: target.name, exact: true }).focus();
+  // The empty editor remounts after blur. It must not take focus back from the row.
+  await expect(row.locator("[data-channel-row-trailing-actions]")).toHaveCSS("opacity", "1");
+  await page.keyboard.press("Tab");
+  await expect(row.getByRole("button", { name: `Pin #${target.name}` })).toBeFocused();
+  await page.keyboard.press("Enter");
+  const mark = row.locator("[data-channel-pin-mark] svg");
+  await expect(mark).toBeVisible();
+  await expect(mark).toHaveCSS("animation-name", "none");
+  await expect(row).toHaveCSS("animation-name", "none");
 });
