@@ -97,8 +97,8 @@ runs:
       shell: bash
       run: node scripts/check-hub-db-write-ports.mjs --check-dirty --dir "$HOME/.cache/xmatrix/hub-typecheck" --before "${{ inputs.hub-typecheck-fingerprint }}" --github-output
     - name: Save Hub typecheck incremental cache
-      if: runner.environment == 'github-hosted' && inputs.save-hub-typecheck-cache == 'true' && inputs.hub-typecheck-cache-hit != 'true' && steps.hub-typecheck-dirty.outputs.fingerprint != 'empty' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || inputs.hub-typecheck-fingerprint == '' || steps.hub-typecheck-dirty.outputs.dirty == 'true' || !startsWith(inputs.hub-typecheck-matched-key, format('hub-typecheck-cache-{0}-{1}-', runner.os, hashFiles('tsconfig.base.json', 'packages/hub/tsconfig.json', 'packages/hub/package.json', 'pnpm-lock.yaml', 'scripts/check-hub-db-write-ports.mjs'))))
+      if: runner.environment == 'github-hosted' && inputs.save-hub-typecheck-cache == 'true' && inputs.hub-typecheck-cache-hit != 'true' && steps.hub-typecheck-dirty.outputs.fingerprint != 'empty' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || inputs.hub-typecheck-fingerprint == '' || steps.hub-typecheck-dirty.outputs.dirty == 'true' || !startsWith(inputs.hub-typecheck-matched-key, format('hub-typecheck-cache-{0}-{1}-', runner.os, hashFiles('tsconfig.base.json', 'packages/hub/tsconfig.json', 'pnpm-lock.yaml', 'scripts/check-hub-db-write-ports.mjs', 'scripts/generated/scripts_bundle.js'))))
       uses: actions/cache/save@v6
       with:
         path: ~/.cache/xmatrix/hub-typecheck
-        key: hub-typecheck-cache-${{ runner.os }}-${{ hashFiles('tsconfig.base.json', 'packages/hub/tsconfig.json', 'packages/hub/package.json', 'pnpm-lock.yaml', 'scripts/check-hub-db-write-ports.mjs') }}-${{ github.sha }}
+        key: hub-typecheck-cache-${{ runner.os }}-${{ hashFiles('tsconfig.base.json', 'packages/hub/tsconfig.json', 'pnpm-lock.yaml', 'scripts/check-hub-db-write-ports.mjs', 'scripts/generated/scripts_bundle.js') }}-${{ github.sha }}

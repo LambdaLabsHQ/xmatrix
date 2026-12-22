@@ -23,10 +23,11 @@ import {
 } from "./generated/scripts_bundle.js";
 
 const HUB_REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const CACHE_SCHEMA_VERSION = 1;
+const CACHE_SCHEMA_VERSION = 2;
 const META_FILENAME = "meta.json";
 const TSBUILDINFO_FILENAME = "tsconfig.tsbuildinfo";
 const CACHE_FILENAMES = [META_FILENAME, TSBUILDINFO_FILENAME];
+const HUB_PACKAGE_NON_CONFIG_KEYS = new Set(["imports", "scripts"]);
 
 const policies = JSON.parse(hwpGetWritePortPoliciesJson());
 export const MESSAGE_REPO_WRITE_PORTS = new Map(policies.message);
@@ -182,6 +183,27 @@ function writeCacheFileAtomically(filePath, content) {
   }
 }
 
+function stringifyCanonicalPackageJson(raw, ignoredKeys) {
+  try {
+    const parsed = JSON.parse(raw.toString("utf8"));
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      const replacer = (key, val) => {
+        if (!val || typeof val !== "object" || Array.isArray(val)) return val;
+        return Object.fromEntries(
+          Object.keys(val)
+            .filter((k) => key !== "" || !ignoredKeys.has(k))
+            .sort()
+            .map((k) => [k, val[k]]),
+        );
+      };
+      return `canonical:${JSON.stringify(parsed, replacer)}`;
+    }
+  } catch {
+    // fail closed to raw bytes on malformed JSON
+  }
+  return null;
+}
+
 export function computeHubTypecheckConfigFingerprint({ rootDir = HUB_REPO_ROOT } = {}) {
   const hash = createHash("sha256");
   hash.update(`schema:${CACHE_SCHEMA_VERSION}\nts:${ts.version}\n`);
@@ -189,13 +211,19 @@ export function computeHubTypecheckConfigFingerprint({ rootDir = HUB_REPO_ROOT }
     join(rootDir, "tsconfig.base.json"),
     join(rootDir, "pnpm-lock.yaml"),
     join(rootDir, "packages", "hub", "tsconfig.json"),
-    join(rootDir, "packages", "hub", "package.json"),
     join(rootDir, "scripts", "check-hub-db-write-ports.mjs"),
+    join(rootDir, "scripts", "generated", "scripts_bundle.js"),
   ]) {
     hash.update(`file:${relative(rootDir, filePath).replaceAll("\\", "/")}\0`);
     hash.update(readFileOrNull(filePath) ?? "<missing>");
     hash.update("\0");
   }
+  const hubPkgPath = join(rootDir, "packages", "hub", "package.json");
+  hash.update("pkg:packages/hub/package.json\0");
+  const pkgRaw = readFileOrNull(hubPkgPath);
+  const canonical = pkgRaw === null ? "<missing>" : stringifyCanonicalPackageJson(pkgRaw, HUB_PACKAGE_NON_CONFIG_KEYS);
+  hash.update(canonical ?? Buffer.concat([Buffer.from("raw:"), pkgRaw]));
+  hash.update("\0");
   return hash.digest("hex");
 }
 

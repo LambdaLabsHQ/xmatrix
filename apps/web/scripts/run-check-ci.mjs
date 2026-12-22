@@ -27,7 +27,7 @@ import { fileURLToPath } from "node:url";
 const SCRIPT_FILE = fileURLToPath(import.meta.url);
 const DEFAULT_WEB_DIR = path.resolve(path.dirname(SCRIPT_FILE), "..");
 const DEFAULT_REPO_ROOT = path.resolve(DEFAULT_WEB_DIR, "../..");
-const CACHE_SCHEMA_VERSION = 5;
+const CACHE_SCHEMA_VERSION = 6;
 const ABI_CACHE_FORMAT = "abi-v2";
 const META_FILENAME = "meta.json";
 const TSBUILDINFO_FILENAME = "tsconfig.tsbuildinfo";
@@ -42,10 +42,9 @@ const HUB_BOUNDARY_FILES = [
   "packages/hub/src/channel-block-session.ts",
   "packages/hub/src/channel-document-adapter.ts",
 ];
-const IFC_BASE_DECL_DIRS = [
-  "packages/core-mbt/dist",
-];
 const IFC_PROTOCOL_DECL_DIR = "packages/protocol/dist";
+const IFC_CORE_MBT_DECL_DIR = "packages/core-mbt/dist";
+const WEB_PACKAGE_NON_CONFIG_KEYS = new Set(["imports", "scripts"]);
 const OWNER_AND_RECEIPT_BASENAMES = new Set([
   "channel-history-book.ts",
   "channel-block-stream-store.ts",
@@ -102,6 +101,107 @@ function hashFileEntries(hash, repoRoot, filePaths) {
   }
 }
 
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function canonicalizeJsonValue(value) {
+  if (Array.isArray(value)) return value.map(canonicalizeJsonValue);
+  if (!isPlainObject(value)) return value;
+  const out = {};
+  for (const key of Object.keys(value).sort()) {
+    out[key] = canonicalizeJsonValue(value[key]);
+  }
+  return out;
+}
+
+function isPureGeneratedImportTarget(target) {
+  if (typeof target === "string") {
+    return target.startsWith("./src/generated/") && !target.split(/[\\/]/u).includes("..");
+  }
+  if (!isPlainObject(target)) return false;
+  const values = Object.values(target);
+  return values.length > 0 && values.every((val) => isPureGeneratedImportTarget(val));
+}
+
+function readWebPackageImports(webDir) {
+  const pkgPath = path.join(webDir, "package.json");
+  if (!existsSync(pkgPath)) return { ok: true, imports: {} };
+  try {
+    const parsed = JSON.parse(readFileSync(pkgPath, "utf8"));
+    if (!isPlainObject(parsed)) return { ok: false, imports: null };
+    if (parsed.imports === undefined) return { ok: true, imports: {} };
+    if (!isPlainObject(parsed.imports)) return { ok: false, imports: null };
+    return { ok: true, imports: parsed.imports };
+  } catch {
+    return { ok: false, imports: null };
+  }
+}
+
+function hashWebPackageImportsExact(webDir) {
+  const pkgPath = path.join(webDir, "package.json");
+  if (!existsSync(pkgPath)) return "missing";
+  const raw = readFileSync(pkgPath);
+  try {
+    const parsed = JSON.parse(raw.toString("utf8"));
+    if (!isPlainObject(parsed)) return `raw:${sha256Text(raw)}`;
+    if (parsed.imports === undefined) return "none";
+    return `json:${sha256Text(JSON.stringify(canonicalizeJsonValue(parsed.imports)))}`;
+  } catch {
+    return `raw:${sha256Text(raw)}`;
+  }
+}
+
+function hashPackageJsonTransformed(hash, prefix, repoRoot, filePath, transformParsed) {
+  const rel = path.relative(repoRoot, filePath).replaceAll("\\", "/");
+  hash.update(`${prefix}:${rel}\0`);
+  if (!existsSync(filePath)) {
+    hash.update("<missing>\0");
+    return;
+  }
+  const raw = readFileSync(filePath);
+  try {
+    const parsed = JSON.parse(raw.toString("utf8"));
+    if (isPlainObject(parsed)) {
+      hash.update(`${transformParsed(parsed)}\0`);
+      return;
+    }
+  } catch {
+    // fail closed to raw file contents on malformed JSON
+  }
+  hash.update("raw:");
+  hash.update(raw);
+  hash.update("\0");
+}
+
+function hashCanonicalPackageJson(hash, repoRoot, filePath, ignoredKeys = WEB_PACKAGE_NON_CONFIG_KEYS) {
+  hashPackageJsonTransformed(hash, "pkg", repoRoot, filePath, (parsed) => {
+    const filtered = {};
+    for (const key of Object.keys(parsed).sort()) {
+      if (ignoredKeys.has(key)) continue;
+      filtered[key] = canonicalizeJsonValue(parsed[key]);
+    }
+    return `canonical:${JSON.stringify(filtered)}`;
+  });
+}
+
+function hashNonGeneratedWebPackageImports(hash, repoRoot, filePath) {
+  hashPackageJsonTransformed(hash, "pkg-imports", repoRoot, filePath, (parsed) => {
+    if (parsed.imports === undefined) return "non-generated:{}";
+    if (!isPlainObject(parsed.imports)) {
+      return `non-object:${JSON.stringify(canonicalizeJsonValue(parsed.imports))}`;
+    }
+    const nonGenerated = {};
+    for (const key of Object.keys(parsed.imports).sort()) {
+      const val = parsed.imports[key];
+      if (!isPureGeneratedImportTarget(val)) {
+        nonGenerated[key] = canonicalizeJsonValue(val);
+      }
+    }
+    return `non-generated:${JSON.stringify(nonGenerated)}`;
+  });
+}
+
 /** @testonly */
 export function computeWebCheckConfigFingerprint({
   repoRoot = DEFAULT_REPO_ROOT,
@@ -114,10 +214,10 @@ export function computeWebCheckConfigFingerprint({
     path.join(repoRoot, "pnpm-lock.yaml"),
     path.join(webDir, "tsconfig.json"),
     path.join(webDir, "eslint.config.mjs"),
-    path.join(webDir, "package.json"),
     ...listCustomRuleFiles(webDir),
   ];
   hashFileEntries(hash, repoRoot, inputs);
+  hashCanonicalPackageJson(hash, repoRoot, path.join(webDir, "package.json"));
   return hash.digest("hex");
 }
 
@@ -198,14 +298,11 @@ export function computeIfcBaseFingerprint({
     path.join(webDir, "tsconfig.json"),
     path.join(repoRoot, "scripts", "check-unidirectional-ifc.mjs"),
     path.join(repoRoot, "scripts", "check-history-book-ports.mjs"),
+    path.join(repoRoot, "scripts", "generated", "scripts_bundle.js"),
     ...HUB_BOUNDARY_FILES.map((rel) => path.join(repoRoot, rel)),
   ];
-  const declFiles = [];
-  for (const relDir of IFC_BASE_DECL_DIRS) {
-    walkDeclarationFiles(path.join(repoRoot, relDir), declFiles);
-  }
-  declFiles.sort();
-  hashFileEntries(hash, repoRoot, [...inputs, ...declFiles]);
+  hashFileEntries(hash, repoRoot, inputs);
+  hashNonGeneratedWebPackageImports(hash, repoRoot, path.join(webDir, "package.json"));
   return hash.digest("hex");
 }
 
@@ -234,6 +331,17 @@ export function collectIfcProtocolDtsHashes({
 }
 
 /** @testonly */
+export function collectIfcCoreMbtDtsHashes({
+  repoRoot = DEFAULT_REPO_ROOT,
+} = {}) {
+  const declFiles = [];
+  walkDeclarationFiles(path.join(repoRoot, IFC_CORE_MBT_DECL_DIR), declFiles);
+  declFiles.sort();
+  const { hashes, fingerprint } = collectHashedFileSnapshot(repoRoot, "ifc-core-mbt-schema", declFiles);
+  return { hashes, coreMbtFingerprint: fingerprint };
+}
+
+/** @testonly */
 export function collectIfcWebSourceHashes({
   repoRoot = DEFAULT_REPO_ROOT,
   webDir = DEFAULT_WEB_DIR,
@@ -256,8 +364,11 @@ export function computeIfcInputFingerprint({
 } = {}) {
   const baseFingerprint = computeIfcBaseFingerprint({ repoRoot, webDir });
   const { protocolFingerprint } = collectIfcProtocolDtsHashes({ repoRoot });
+  const { coreMbtFingerprint } = collectIfcCoreMbtDtsHashes({ repoRoot });
   const { webFingerprint } = collectIfcWebSourceHashes({ repoRoot, webDir });
-  return sha256Text(`${CACHE_SCHEMA_VERSION}\0${baseFingerprint}\0${protocolFingerprint}\0${webFingerprint}`);
+  return sha256Text(
+    `${CACHE_SCHEMA_VERSION}\0${baseFingerprint}\0${protocolFingerprint}\0${coreMbtFingerprint}\0${webFingerprint}`,
+  );
 }
 
 function resolveLocalWebSpecifier(spec, fromFile, webDir) {
@@ -373,9 +484,29 @@ function resolveRelativeDtsSpecifier(spec, fromFile) {
   return null;
 }
 
-function collectAstImportUsageBySpecifier(ts, sf) {
+function isNonReferencePropertyOrLabelIdentifier(ts, node, parent) {
+  if (!parent) return false;
+  return (
+    (ts.isPropertyAccessExpression(parent) && parent.name === node)
+    || (ts.isQualifiedName(parent) && parent.right === node)
+    || (ts.isPropertyAssignment(parent) && parent.name === node)
+    || (ts.isPropertySignature(parent) && parent.name === node)
+    || (ts.isPropertyDeclaration(parent) && parent.name === node)
+    || (ts.isMethodDeclaration(parent) && parent.name === node)
+    || (ts.isMethodSignature(parent) && parent.name === node)
+    || (ts.isGetAccessorDeclaration(parent) && parent.name === node)
+    || (ts.isSetAccessorDeclaration(parent) && parent.name === node)
+    || (ts.isEnumMember(parent) && parent.name === node)
+    || (ts.isLabeledStatement(parent) && parent.label === node)
+    || (ts.isBreakOrContinueStatement(parent) && parent.label === node)
+    || (ts.isJsxAttribute(parent) && parent.name === node)
+  );
+}
+
+function collectAstImportUsageBySpecifier(ts, sf, { trackStaticNamespaceAccess = false } = {}) {
   // Returns Map<specifierText, Set<string> | null> (null = opaque/namespace/star/default/dynamic)
   const usage = new Map();
+  const namespaceImports = trackStaticNamespaceAccess ? new Map() : null;
   const markOpaque = (spec) => {
     if (spec) usage.set(spec, null);
   };
@@ -404,7 +535,22 @@ function collectAstImportUsageBySpecifier(ts, sf) {
         if (clause.name) addName(spec, "default");
         if (clause.namedBindings) {
           if (ts.isNamespaceImport(clause.namedBindings)) {
-            markOpaque(spec);
+            if (namespaceImports) {
+              const nsName = clause.namedBindings.name.text;
+              if (namespaceImports.has(nsName)) {
+                namespaceImports.get(nsName).opaque = true;
+                markOpaque(spec);
+              } else {
+                namespaceImports.set(nsName, {
+                  spec,
+                  declNode: clause.namedBindings.name,
+                  props: new Set(),
+                  opaque: false,
+                });
+              }
+            } else {
+              markOpaque(spec);
+            }
           } else if (ts.isNamedImports(clause.namedBindings)) {
             for (const el of clause.namedBindings.elements) {
               addName(spec, (el.propertyName ?? el.name).text);
@@ -452,6 +598,31 @@ function collectAstImportUsageBySpecifier(ts, sf) {
     ts.forEachChild(node, visit);
   }
   visit(sf);
+  if (namespaceImports && namespaceImports.size > 0) {
+    const visitNamespaceRefs = (node, parent) => {
+      if (ts.isIdentifier(node)) {
+        const entry = namespaceImports.get(node.text);
+        if (entry && !entry.opaque && node !== entry.declNode) {
+          if (parent && ts.isPropertyAccessExpression(parent) && parent.expression === node) {
+            entry.props.add(parent.name.text);
+          } else if (parent && ts.isQualifiedName(parent) && parent.left === node) {
+            entry.props.add(parent.right.text);
+          } else if (!isNonReferencePropertyOrLabelIdentifier(ts, node, parent)) {
+            entry.opaque = true;
+          }
+        }
+      }
+      ts.forEachChild(node, (child) => visitNamespaceRefs(child, node));
+    };
+    visitNamespaceRefs(sf, null);
+    for (const entry of namespaceImports.values()) {
+      if (entry.opaque || entry.props.size === 0) {
+        markOpaque(entry.spec);
+      } else {
+        for (const prop of entry.props) addName(entry.spec, prop);
+      }
+    }
+  }
   return usage;
 }
 
@@ -712,43 +883,33 @@ function expandDepsThroughBarrels(resolvedTargetRels, usageByTargetRel, barrelMa
   };
 }
 
-function computeProtocolBarrelState(ts, repoRoot) {
+function buildWorkspaceDtsGraphState(ts, repoRoot) {
   const normalizedRepoRoot = path.resolve(repoRoot);
-  const protoDistDir = path.join(normalizedRepoRoot, IFC_PROTOCOL_DECL_DIR);
-  const indexPath = path.join(protoDistDir, "index.d.ts");
-  if (!existsSync(indexPath)) return null;
-  const declFiles = [];
-  walkDeclarationFiles(protoDistDir, declFiles);
-  declFiles.sort();
-  const sfByRel = new Map();
   const toRel = (abs) => path.relative(normalizedRepoRoot, abs).replaceAll("\\", "/");
-  for (const abs of declFiles) {
-    const rel = toRel(abs);
-    sfByRel.set(rel, ts.createSourceFile(abs, readFileSync(abs, "utf8"), ts.ScriptTarget.Latest, true));
-  }
-  const externalPkgEntryBySpec = new Map();
-  const coreMbtDistDir = path.join(normalizedRepoRoot, "packages/core-mbt/dist");
-  const coreMbtIndexPath = path.join(coreMbtDistDir, "index.d.ts");
-  if (existsSync(coreMbtIndexPath)) {
-    const coreDeclFiles = [];
-    walkDeclarationFiles(coreMbtDistDir, coreDeclFiles);
-    coreDeclFiles.sort();
-    for (const abs of coreDeclFiles) {
+  const sfByRel = new Map();
+  const loadDeclDir = (relDir) => {
+    const distDir = path.join(normalizedRepoRoot, relDir);
+    const indexPath = path.join(distDir, "index.d.ts");
+    if (!existsSync(indexPath)) return null;
+    const declFiles = [];
+    walkDeclarationFiles(distDir, declFiles);
+    declFiles.sort();
+    for (const abs of declFiles) {
       const rel = toRel(abs);
       sfByRel.set(rel, ts.createSourceFile(abs, readFileSync(abs, "utf8"), ts.ScriptTarget.Latest, true));
     }
-    externalPkgEntryBySpec.set("@xmatrix/core-mbt", toRel(coreMbtIndexPath));
-  }
+    return toRel(indexPath);
+  };
+  const protoIndexRel = loadDeclDir(IFC_PROTOCOL_DECL_DIR);
+  const coreIndexRel = loadDeclDir(IFC_CORE_MBT_DECL_DIR);
+  const externalPkgEntryBySpec = new Map();
+  if (coreIndexRel) externalPkgEntryBySpec.set("@xmatrix/core-mbt", coreIndexRel);
   const resolveSpec = (spec, fromSf) => {
     if (externalPkgEntryBySpec.has(spec)) return externalPkgEntryBySpec.get(spec);
     const abs = resolveRelativeDtsSpecifier(spec, fromSf.fileName);
     return abs ? toRel(abs) : null;
   };
-  const indexRel = toRel(indexPath);
   const barrelMaps = buildDtsBarrelMaps(ts, sfByRel, (_rel, sf) => !isSourceFileGlobalScope(ts, sf), resolveSpec);
-  const indexBarrel = barrelMaps.get(indexRel);
-  if (!indexBarrel) return null;
-  // Build internal `.d.ts` import graph within `packages/protocol/dist` so transitive types are covered.
   const internalDeps = new Map();
   for (const [rel, sf] of sfByRel.entries()) {
     const deps = new Set();
@@ -759,9 +920,10 @@ function computeProtocolBarrelState(ts, repoRoot) {
     }
     internalDeps.set(rel, deps);
   }
-  const subpathToDtsRel = new Map();
-  const pkgJsonPath = path.join(normalizedRepoRoot, "packages/protocol/package.json");
-  if (existsSync(pkgJsonPath)) {
+  const readSubpathExports = (pkgRelPath, pkgPrefix) => {
+    const map = new Map();
+    const pkgJsonPath = path.join(normalizedRepoRoot, pkgRelPath);
+    if (!existsSync(pkgJsonPath)) return map;
     try {
       const pkg = JSON.parse(readFileSync(pkgJsonPath, "utf8"));
       for (const [expKey, expVal] of Object.entries(pkg?.exports ?? {})) {
@@ -770,15 +932,128 @@ function computeProtocolBarrelState(ts, repoRoot) {
         if (typeof typesRel !== "string") continue;
         const abs = path.resolve(path.dirname(pkgJsonPath), typesRel);
         const rel = toRel(abs);
-        if (sfByRel.has(rel)) {
-          subpathToDtsRel.set(`@xmatrix/protocol/${expKey.slice(2)}`, rel);
-        }
+        if (sfByRel.has(rel)) map.set(`${pkgPrefix}/${expKey.slice(2)}`, rel);
       }
     } catch {
       // ignore invalid package.json -> fail closed on subpath imports
     }
+    return map;
+  };
+  return {
+    normalizedRepoRoot,
+    protoIndexRel,
+    protoIndexBarrel: protoIndexRel ? (barrelMaps.get(protoIndexRel) ?? null) : null,
+    coreIndexRel,
+    coreIndexBarrel: coreIndexRel ? (barrelMaps.get(coreIndexRel) ?? null) : null,
+    barrelMaps,
+    internalDeps,
+    sfByRel,
+    protoSubpathToDtsRel: readSubpathExports("packages/protocol/package.json", "@xmatrix/protocol"),
+    coreSubpathToDtsRel: readSubpathExports("packages/core-mbt/package.json", "@xmatrix/core-mbt"),
+    resolveSpec,
+  };
+}
+
+function finalizeWatchedWorkspaceDts(ts, state, dirPrefix, seedDts, seedSymbolRefs, bindings) {
+  const closure = new Set(seedDts);
+  const queue = [...seedDts];
+  while (queue.length > 0) {
+    const cur = queue.pop();
+    for (const dep of state.internalDeps.get(cur) ?? []) {
+      if (dep.startsWith(dirPrefix) && !closure.has(dep)) {
+        closure.add(dep);
+        queue.push(dep);
+      }
+    }
   }
-  return { indexRel, indexBarrel, barrelMaps, internalDeps, sfByRel, subpathToDtsRel, resolveSpec };
+  const printer = ts.createPrinter({ removeComments: true });
+  const starExportResolver = createStarExportResolver(
+    ts,
+    state.barrelMaps,
+    state.sfByRel,
+    state.resolveSpec,
+    (_rel, sf) => isSourceFileGlobalScope(ts, sf),
+  );
+  const symbolAbiCache = new Map();
+  const getSymbolAbi = (fileRel) => {
+    if (symbolAbiCache.has(fileRel)) return symbolAbiCache.get(fileRel);
+    const sf = state.sfByRel.get(fileRel);
+    if (!sf) {
+      symbolAbiCache.set(fileRel, null);
+      return null;
+    }
+    const resolveSpecFn = (spec) => {
+      const resolved = state.resolveSpec(spec, sf);
+      if (resolved) return resolved;
+      if (!spec.startsWith(".")) return `ext:${spec}`;
+      return null;
+    };
+    const abi = extractDtsSymbolAbi(ts, sf, sf.text, resolveSpecFn, state.barrelMaps, printer, starExportResolver);
+    symbolAbiCache.set(fileRel, abi);
+    return abi;
+  };
+
+  const symbolHashes = {};
+  const visitedRefs = new Set();
+  const refQueue = [...seedSymbolRefs].sort();
+  const enqueueRef = (ref) => {
+    if (!visitedRefs.has(ref)) {
+      visitedRefs.add(ref);
+      refQueue.push(ref);
+    }
+  };
+  for (const ref of refQueue) visitedRefs.add(ref);
+
+  const markWildcard = (fileRel, sf) => {
+    symbolHashes[`${fileRel}#*`] = sha256Text(sf.text);
+    for (const dep of state.internalDeps.get(fileRel) ?? []) {
+      if (dep.startsWith(dirPrefix)) enqueueRef(`${dep}#*`);
+    }
+  };
+
+  while (refQueue.length > 0) {
+    const ref = refQueue.pop();
+    const hashIdx = ref.indexOf("#");
+    const fileRel = hashIdx >= 0 ? ref.slice(0, hashIdx) : ref;
+    const symName = hashIdx >= 0 ? ref.slice(hashIdx + 1) : "*";
+    if (!fileRel.startsWith(dirPrefix)) continue;
+    const sf = state.sfByRel.get(fileRel);
+    if (!sf) {
+      symbolHashes[`${fileRel}#*`] = "missing";
+      continue;
+    }
+    if (symName === "*") {
+      markWildcard(fileRel, sf);
+      continue;
+    }
+    const abi = getSymbolAbi(fileRel);
+    if (!abi || !(symName in abi.exportHashes)) {
+      markWildcard(fileRel, sf);
+      continue;
+    }
+    const deps = abi.exportDeps?.[symName] ?? [];
+    symbolHashes[ref] = sha256Text(`${abi.exportHashes[symName]}\0${deps.join(",")}`);
+    for (const depRef of deps) {
+      if (originFileFromSymbolRef(depRef).startsWith(dirPrefix)) {
+        enqueueRef(depRef);
+      }
+    }
+  }
+
+  return {
+    files: [...closure].filter((rel) => rel.startsWith(dirPrefix)).sort(),
+    bindingHash: bindings.length > 0 ? sha256Text([...new Set(bindings)].sort().join("\n")) : "none",
+    symbolHashes,
+  };
+}
+
+function recordSubpathUsage(subpathRel, usedNames, seedDts, seedSymbolRefs) {
+  seedDts.add(subpathRel);
+  if (usedNames && usedNames.size > 0) {
+    for (const name of [...usedNames].sort()) seedSymbolRefs.add(`${subpathRel}#${name}`);
+  } else {
+    seedSymbolRefs.add(`${subpathRel}#*`);
+  }
 }
 
 function createStarExportResolver(ts, barrelMaps, sfByRel, resolveSpec, isExcluded) {
@@ -818,145 +1093,133 @@ function flatObjectEqual(a, b) {
   return true;
 }
 
-/** @testonly */
-export function computeWatchedProtocolDts(ts, repoRoot, watchedRelFiles) {
-  const state = computeProtocolBarrelState(ts, repoRoot);
-  if (!state) return "*";
-  const normalizedRepoRoot = path.resolve(repoRoot);
+function collectWatchedImports(ts, repoRoot, watchedRelFiles, markers) {
+  const entries = [];
+  for (const rel of watchedRelFiles) {
+    const abs = path.join(repoRoot, rel);
+    if (!existsSync(abs)) return null;
+    const text = readFileSync(abs, "utf8");
+    if (!markers.some((m) => text.includes(m))) continue;
+    const sf = ts.createSourceFile(abs, text, ts.ScriptTarget.Latest, true);
+    entries.push(collectAstImportUsageBySpecifier(ts, sf));
+  }
+  return entries;
+}
+
+function recordBarrelOrigins(origins, seedDts, seedSymbolRefs, bindings, bindingLabel) {
+  const sortedOriginRefs = [...origins].sort();
+  const sortedOrigins = [...new Set(sortedOriginRefs.map(originFileFromSymbolRef))].sort();
+  for (const orig of sortedOrigins) seedDts.add(orig);
+  for (const ref of sortedOriginRefs) seedSymbolRefs.add(ref);
+  bindings.push(`${bindingLabel}=${sortedOrigins.join(",")}`);
+}
+
+function runWatchedWorkspaceDtsCollection(ts, repoRoot, watchedRelFiles, { dirPrefix, markers, isReady, handleSpecifier }) {
+  const state = buildWorkspaceDtsGraphState(ts, repoRoot);
+  if (!isReady(state)) return "*";
+  const usages = collectWatchedImports(ts, state.normalizedRepoRoot, watchedRelFiles, markers);
+  if (!usages) return "*";
   const seedDts = new Set();
   const seedSymbolRefs = new Set();
   const bindings = [];
-  for (const rel of watchedRelFiles) {
-    const abs = path.join(normalizedRepoRoot, rel);
-    if (!existsSync(abs)) return "*";
-    const text = readFileSync(abs, "utf8");
-    if (!text.includes("@xmatrix/protocol")) continue;
-    const sf = ts.createSourceFile(abs, text, ts.ScriptTarget.Latest, true);
-    const usage = collectAstImportUsageBySpecifier(ts, sf);
+  for (const usage of usages) {
     for (const [spec, usedNames] of usage.entries()) {
-      if (spec !== "@xmatrix/protocol" && !spec.startsWith("@xmatrix/protocol/")) continue;
+      if (!handleSpecifier(state, spec, usedNames, seedDts, seedSymbolRefs, bindings)) return "*";
+    }
+  }
+  return finalizeWatchedWorkspaceDts(ts, state, dirPrefix, seedDts, seedSymbolRefs, bindings);
+}
+
+/** @testonly */
+export function computeWatchedProtocolDts(ts, repoRoot, watchedRelFiles) {
+  return runWatchedWorkspaceDtsCollection(ts, repoRoot, watchedRelFiles, {
+    dirPrefix: `${IFC_PROTOCOL_DECL_DIR}/`,
+    markers: ["@xmatrix/protocol"],
+    isReady: (state) => Boolean(state.protoIndexBarrel),
+    handleSpecifier: (state, spec, usedNames, seedDts, seedSymbolRefs, bindings) => {
+      if (spec !== "@xmatrix/protocol" && !spec.startsWith("@xmatrix/protocol/")) return true;
       if (spec === "@xmatrix/protocol") {
-        if (usedNames === null) return "*"; // opaque import -> fail closed
+        if (usedNames === null) return false;
         for (const name of [...usedNames].sort()) {
-          const origins = state.indexBarrel.get(name);
-          if (!origins || origins.size === 0) return "*";
-          const sortedOriginRefs = [...origins].sort();
-          const sortedOrigins = [...new Set(sortedOriginRefs.map(originFileFromSymbolRef))].sort();
-          for (const orig of sortedOrigins) seedDts.add(orig);
-          for (const ref of sortedOriginRefs) seedSymbolRefs.add(ref);
-          bindings.push(`${name}=${sortedOrigins.join(",")}`);
+          const origins = state.protoIndexBarrel.get(name);
+          if (!origins || origins.size === 0) return false;
+          recordBarrelOrigins(origins, seedDts, seedSymbolRefs, bindings, name);
         }
-      } else {
-        const subpathRel = state.subpathToDtsRel.get(spec);
-        if (!subpathRel) return "*";
-        seedDts.add(subpathRel);
-        if (usedNames && usedNames.size > 0) {
-          for (const name of [...usedNames].sort()) seedSymbolRefs.add(`${subpathRel}#${name}`);
-        } else {
-          seedSymbolRefs.add(`${subpathRel}#*`);
+        return true;
+      }
+      const subpathRel = state.protoSubpathToDtsRel.get(spec);
+      if (!subpathRel) return false;
+      recordSubpathUsage(subpathRel, usedNames, seedDts, seedSymbolRefs);
+      bindings.push(`subpath:${spec}=${subpathRel}`);
+      return true;
+    },
+  });
+}
+
+/** @testonly */
+export function computeWatchedCoreMbtDts(ts, repoRoot, watchedRelFiles) {
+  const corePrefix = `${IFC_CORE_MBT_DECL_DIR}/`;
+  return runWatchedWorkspaceDtsCollection(ts, repoRoot, watchedRelFiles, {
+    dirPrefix: corePrefix,
+    markers: ["@xmatrix/core-mbt", "@xmatrix/protocol"],
+    isReady: (state) => Boolean(state.coreIndexRel),
+    handleSpecifier: (state, spec, usedNames, seedDts, seedSymbolRefs, bindings) => {
+      if (spec === "@xmatrix/core-mbt") {
+        if (usedNames === null) return false;
+        for (const name of [...usedNames].sort()) {
+          if (state.coreIndexBarrel) {
+            const origins = state.coreIndexBarrel.get(name);
+            if (!origins || origins.size === 0) return false;
+            recordBarrelOrigins(origins, seedDts, seedSymbolRefs, bindings, `core:${name}`);
+          } else {
+            seedDts.add(state.coreIndexRel);
+            seedSymbolRefs.add(`${state.coreIndexRel}#${name}`);
+            bindings.push(`core:${name}=${state.coreIndexRel}`);
+          }
         }
-        bindings.push(`subpath:${spec}=${subpathRel}`);
+        return true;
       }
-    }
-  }
-  // Expand transitive internal dependencies within packages/protocol/dist.
-  const closure = new Set(seedDts);
-  const queue = [...seedDts];
-  while (queue.length > 0) {
-    const cur = queue.pop();
-    for (const dep of state.internalDeps.get(cur) ?? []) {
-      if (!closure.has(dep)) {
-        closure.add(dep);
-        queue.push(dep);
+      if (spec.startsWith("@xmatrix/core-mbt/")) {
+        const subpathRel = state.coreSubpathToDtsRel.get(spec);
+        if (!subpathRel) return false;
+        recordSubpathUsage(subpathRel, usedNames, seedDts, seedSymbolRefs);
+        bindings.push(`core-subpath:${spec}=${subpathRel}`);
+        return true;
       }
-    }
-  }
-
-  // Compute comment-stripped per-symbol hashes for watched protocol exports so
-  // JSDoc-only edits or unrelated new/edited exports in a watched `.d.ts` file
-  // do not needlessly invalidate the IFC pass cache.
-  const protocolPrefix = `${IFC_PROTOCOL_DECL_DIR}/`;
-  const printer = ts.createPrinter({ removeComments: true });
-  const starExportResolver = createStarExportResolver(
-    ts,
-    state.barrelMaps,
-    state.sfByRel,
-    state.resolveSpec,
-    (_rel, sf) => isSourceFileGlobalScope(ts, sf),
-  );
-  const symbolAbiCache = new Map();
-  const getProtocolSymbolAbi = (fileRel) => {
-    if (symbolAbiCache.has(fileRel)) return symbolAbiCache.get(fileRel);
-    const sf = state.sfByRel.get(fileRel);
-    if (!sf) {
-      symbolAbiCache.set(fileRel, null);
-      return null;
-    }
-    const resolveSpecFn = (spec) => {
-      const resolved = state.resolveSpec(spec, sf);
-      if (resolved) return resolved;
-      // External packages (e.g. prosemirror-model, yjs) are already pinned by
-      // `pnpm-lock.yaml` in `baseFingerprint`; non-relative imports stay deterministic.
-      if (!spec.startsWith(".")) return `ext:${spec}`;
-      return null;
-    };
-    const abi = extractDtsSymbolAbi(ts, sf, sf.text, resolveSpecFn, state.barrelMaps, printer, starExportResolver);
-    symbolAbiCache.set(fileRel, abi);
-    return abi;
-  };
-
-  const symbolHashes = {};
-  const visitedRefs = new Set();
-  const refQueue = [...seedSymbolRefs].sort();
-  const enqueueRef = (ref) => {
-    if (!visitedRefs.has(ref)) {
-      visitedRefs.add(ref);
-      refQueue.push(ref);
-    }
-  };
-  for (const ref of refQueue) visitedRefs.add(ref);
-
-  const markWildcard = (fileRel, sf) => {
-    symbolHashes[`${fileRel}#*`] = sha256Text(sf.text);
-    for (const dep of state.internalDeps.get(fileRel) ?? []) {
-      if (dep.startsWith(protocolPrefix)) enqueueRef(`${dep}#*`);
-    }
-  };
-
-  while (refQueue.length > 0) {
-    const ref = refQueue.pop();
-    const hashIdx = ref.indexOf("#");
-    const fileRel = hashIdx >= 0 ? ref.slice(0, hashIdx) : ref;
-    const symName = hashIdx >= 0 ? ref.slice(hashIdx + 1) : "*";
-    if (!fileRel.startsWith(protocolPrefix)) continue;
-    const sf = state.sfByRel.get(fileRel);
-    if (!sf) {
-      symbolHashes[`${fileRel}#*`] = "missing";
-      continue;
-    }
-    if (symName === "*") {
-      markWildcard(fileRel, sf);
-      continue;
-    }
-    const abi = getProtocolSymbolAbi(fileRel);
-    if (!abi || !(symName in abi.exportHashes)) {
-      markWildcard(fileRel, sf);
-      continue;
-    }
-    const deps = abi.exportDeps?.[symName] ?? [];
-    symbolHashes[ref] = sha256Text(`${abi.exportHashes[symName]}\0${deps.join(",")}`);
-    for (const depRef of deps) {
-      if (originFileFromSymbolRef(depRef).startsWith(protocolPrefix)) {
-        enqueueRef(depRef);
+      if (spec === "@xmatrix/protocol" && state.protoIndexRel) {
+        if (usedNames === null || !state.protoIndexBarrel) return false;
+        for (const name of [...usedNames].sort()) {
+          const origins = state.protoIndexBarrel.get(name);
+          if (!origins || origins.size === 0) return false;
+          const coreRefs = [...origins].filter((ref) => originFileFromSymbolRef(ref).startsWith(corePrefix));
+          if (coreRefs.length === 0) continue;
+          recordBarrelOrigins(coreRefs, seedDts, seedSymbolRefs, bindings, `via-proto:${name}`);
+        }
+        return true;
       }
-    }
-  }
-
-  return {
-    files: [...closure].filter((rel) => rel.startsWith(protocolPrefix)).sort(),
-    bindingHash: bindings.length > 0 ? sha256Text([...new Set(bindings)].sort().join("\n")) : "none",
-    symbolHashes,
-  };
+      if (spec.startsWith("@xmatrix/protocol/") && state.protoIndexRel) {
+        const subpathRel = state.protoSubpathToDtsRel.get(spec);
+        if (!subpathRel) return false;
+        const visited = new Set([subpathRel]);
+        const stack = [subpathRel];
+        while (stack.length > 0) {
+          const cur = stack.pop();
+          for (const dep of state.internalDeps.get(cur) ?? []) {
+            if (visited.has(dep)) continue;
+            visited.add(dep);
+            if (dep.startsWith(corePrefix)) {
+              seedDts.add(dep);
+              seedSymbolRefs.add(`${dep}#*`);
+              bindings.push(`via-proto-subpath:${spec}=${dep}`);
+            } else {
+              stack.push(dep);
+            }
+          }
+        }
+      }
+      return true;
+    },
+  });
 }
 
 /** @testonly */
@@ -967,6 +1230,7 @@ export async function evaluateIfcPassCache(cacheState, {
   inputFingerprint,
   webFileHashes,
   protocolDtsHashes,
+  coreMbtDtsHashes,
 } = {}) {
   if (!cacheState?.enabled || !cacheState.reused || !cacheState.ifcPassPath || !existsSync(cacheState.ifcPassPath)) {
     return null;
@@ -1033,64 +1297,91 @@ export async function evaluateIfcPassCache(cacheState, {
       changedOrAdded.push(rel);
     }
   }
-  // Check protocol `.d.ts` changes fail-closed against `watchedProtocolDts`.
+  const diffDtsSnapshots = (currentHashes, cachedHashes) => {
+    const changed = [];
+    if (cachedHashes) {
+      for (const rel of Object.keys(cachedHashes)) {
+        if (!(rel in currentHashes)) return null;
+      }
+      for (const [rel, hash] of Object.entries(currentHashes)) {
+        if (!(rel in cachedHashes)) return null;
+        if (cachedHashes[rel] !== hash) changed.push(rel);
+      }
+    } else if (Object.keys(currentHashes).length > 0) {
+      return null;
+    }
+    return changed;
+  };
+  // Check protocol and core-mbt `.d.ts` changes fail-closed against watched symbols.
   const currentProtoHashes = protocolDtsHashes ?? collectIfcProtocolDtsHashes({ repoRoot: normalizedRepoRoot }).hashes;
   const cachedProtoHashes = parsed.protocolDtsHashes && typeof parsed.protocolDtsHashes === "object"
     ? parsed.protocolDtsHashes
     : null;
-  const changedProtoDts = [];
-  if (cachedProtoHashes) {
-    for (const rel of Object.keys(cachedProtoHashes)) {
-      if (!(rel in currentProtoHashes)) return null; // removed protocol .d.ts -> fail closed
-    }
-    for (const [rel, hash] of Object.entries(currentProtoHashes)) {
-      if (!(rel in cachedProtoHashes)) return null; // added protocol .d.ts -> fail closed
-      if (cachedProtoHashes[rel] !== hash) changedProtoDts.push(rel);
-    }
-  } else if (Object.keys(currentProtoHashes).length > 0) {
-    return null;
-  }
-  if (changedOrAdded.length === 0 && changedProtoDts.length === 0) {
+  const changedProtoDts = diffDtsSnapshots(currentProtoHashes, cachedProtoHashes);
+  if (changedProtoDts === null) return null;
+
+  const currentCoreMbtHashes = coreMbtDtsHashes ?? collectIfcCoreMbtDtsHashes({ repoRoot: normalizedRepoRoot }).hashes;
+  const cachedCoreMbtHashes = parsed.coreMbtDtsHashes && typeof parsed.coreMbtDtsHashes === "object"
+    ? parsed.coreMbtDtsHashes
+    : null;
+  const changedCoreMbtDts = diffDtsSnapshots(currentCoreMbtHashes, cachedCoreMbtHashes);
+  if (changedCoreMbtDts === null) return null;
+
+  if (changedOrAdded.length === 0 && changedProtoDts.length === 0 && changedCoreMbtDts.length === 0) {
     return { ...parsed, hitKind: "exact" };
   }
   const matchers = await loadIfcFastMatchers();
-  if (changedProtoDts.length > 0) {
-    const watchedProto = parsed.watchedProtocolDts;
+  const verifyScopedDtsChanges = (changedList, cachedWatched, computeNext) => {
+    if (changedList.length === 0) return true;
     if (
-      !watchedProto
-      || watchedProto === "*"
-      || !Array.isArray(watchedProto.files)
-      || typeof watchedProto.bindingHash !== "string"
+      !cachedWatched
+      || cachedWatched === "*"
+      || !Array.isArray(cachedWatched.files)
+      || typeof cachedWatched.bindingHash !== "string"
     ) {
-      return null;
+      return false;
     }
-    const watchedProtoSet = new Set(watchedProto.files);
-    const cachedSymbolHashes = watchedProto.symbolHashes && typeof watchedProto.symbolHashes === "object"
-      ? watchedProto.symbolHashes
+    const watchedDtsSet = new Set(cachedWatched.files);
+    const cachedSymbolHashes = cachedWatched.symbolHashes && typeof cachedWatched.symbolHashes === "object"
+      ? cachedWatched.symbolHashes
       : null;
-    let touchedWatchedProto = false;
-    for (const rel of changedProtoDts) {
+    let touchedWatched = false;
+    for (const rel of changedList) {
       const text = readFileSync(path.join(normalizedRepoRoot, rel), "utf8");
       for (const re of matchers.textRegexes) {
-        if (re.test(text)) return null;
+        if (re.test(text)) return false;
       }
-      if (watchedProtoSet.has(rel)) {
-        if (!cachedSymbolHashes || `${rel}#*` in cachedSymbolHashes) return null;
-        touchedWatchedProto = true;
+      if (watchedDtsSet.has(rel)) {
+        if (!cachedSymbolHashes || `${rel}#*` in cachedSymbolHashes) return false;
+        touchedWatched = true;
       }
     }
-    const nextWatchedProto = computeWatchedProtocolDts(matchers.ts, normalizedRepoRoot, [...watchedSet]);
+    const nextWatched = computeNext();
     if (
-      nextWatchedProto === "*"
-      || nextWatchedProto.bindingHash !== watchedProto.bindingHash
-      || !arraysEqual(nextWatchedProto.files, watchedProto.files)
+      nextWatched === "*"
+      || nextWatched.bindingHash !== cachedWatched.bindingHash
+      || !arraysEqual(nextWatched.files, cachedWatched.files)
     ) {
-      return null;
+      return false;
     }
-    if (touchedWatchedProto && !flatObjectEqual(nextWatchedProto.symbolHashes, cachedSymbolHashes)) {
-      return null;
+    if (touchedWatched && !flatObjectEqual(nextWatched.symbolHashes, cachedSymbolHashes)) {
+      return false;
     }
+    return true;
+  };
+  if (
+    !verifyScopedDtsChanges(changedProtoDts, parsed.watchedProtocolDts, () =>
+      computeWatchedProtocolDts(matchers.ts, normalizedRepoRoot, [...watchedSet]))
+  ) {
+    return null;
   }
+  if (
+    !verifyScopedDtsChanges(changedCoreMbtDts, parsed.watchedCoreMbtDts, () =>
+      computeWatchedCoreMbtDts(matchers.ts, normalizedRepoRoot, [...watchedSet]))
+  ) {
+    return null;
+  }
+  let webPkgImports = null;
   for (const rel of changedOrAdded) {
     const base = path.basename(rel);
     if (matchers.boundaryBasenames.has(base) || OWNER_AND_RECEIPT_BASENAMES.has(base)) {
@@ -1109,6 +1400,13 @@ export async function evaluateIfcPassCache(cacheState, {
     for (const imp of pre.importedFiles ?? []) {
       const spec = imp.fileName;
       if (!spec || NON_TS_ASSET_SPEC_RE.test(spec)) continue;
+      if (spec.startsWith("#")) {
+        if (!webPkgImports) webPkgImports = readWebPackageImports(normalizedWebDir);
+        if (!webPkgImports.ok || !isPureGeneratedImportTarget(webPkgImports.imports[spec])) {
+          return null;
+        }
+        continue;
+      }
       if (!spec.startsWith(".") && !spec.startsWith("@/")) continue;
       const resolved = resolveLocalWebSpecifier(spec, abs, normalizedWebDir);
       if (resolved === undefined) return null; // unresolved local import -> fail-closed
@@ -1133,7 +1431,7 @@ export async function evaluateIfcPassCache(cacheState, {
   return {
     ...parsed,
     hitKind: "scoped",
-    changedCount: changedOrAdded.length + changedProtoDts.length,
+    changedCount: changedOrAdded.length + changedProtoDts.length + changedCoreMbtDts.length,
   };
 }
 
@@ -1279,7 +1577,7 @@ function collectSourceFileDeps(ts, program, sf, options, host, resolutionCache, 
   const unresolved = new Set();
   const usageByTargetRel = new Map();
   const astUsage = !skipSymbolAst && !sf.fileName.endsWith(".json")
-    ? collectAstImportUsageBySpecifier(ts, sf)
+    ? collectAstImportUsageBySpecifier(ts, sf, { trackStaticNamespaceAccess: true })
     : null;
   for (const imp of sf.imports ?? []) {
     const spec = imp.text;
@@ -1879,6 +2177,72 @@ export async function runIncrementalTypecheck({
     configPath,
   );
   const options = parsed.options;
+  const optionsHash = hashCompilerOptions(options);
+  const { cache, reason: cacheMissReason } = loadAbiTypecheckCache(normalizedBuildInfoPath, {
+    tsVersion: ts.version,
+    webDir: normalizedWebDir,
+    optionsHash,
+  });
+  const toRel = (abs) => path.relative(normalizedWebDir, abs).replaceAll("\\", "/");
+  const isNodeModuleRel = (rel) => rel.includes("node_modules/");
+  const currentRootFiles = parsed.fileNames.map((fileName) => toRel(path.resolve(fileName))).sort();
+  const pkgImportsHash = hashWebPackageImportsExact(normalizedWebDir);
+
+  const collectExternalDeclFiles = (dirs) => {
+    const out = [];
+    for (const relDir of dirs) {
+      walkDeclarationFiles(path.resolve(normalizedWebDir, relDir), out);
+    }
+    return [...new Set(out.map((abs) => toRel(path.resolve(abs))))].sort();
+  };
+
+  // Fail-closed 0-change pre-program fast-path: when root file list, `package.json#imports`,
+  // external `.d.ts` directory listings, and SHA-256 content hashes of every cached program
+  // file are identical (with no non-asset unresolved imports), skip `ts.createProgram`.
+  if (
+    cache
+    && parsed.errors.length === 0
+    && Array.isArray(cache.rootFiles)
+    && cache.pkgImportsHash === pkgImportsHash
+    && Array.isArray(cache.externalDeclDirs)
+    && Array.isArray(cache.externalDeclFiles)
+    && typeof cache.checkableTotal === "number"
+    && arraysEqual(currentRootFiles, cache.rootFiles)
+    && arraysEqual(collectExternalDeclFiles(cache.externalDeclDirs), cache.externalDeclFiles)
+  ) {
+    let allIdentical = true;
+    for (const [rel, prev] of Object.entries(cache.files)) {
+      if (
+        prev?.unresolved?.some(
+          (spec) => !NON_TS_ASSET_SPEC_RE.test(spec) && (spec.startsWith(".") || spec.startsWith("@/") || spec.startsWith("#")),
+        )
+      ) {
+        allIdentical = false;
+        break;
+      }
+      const abs = path.resolve(normalizedWebDir, rel);
+      if (!existsSync(abs) || sha256File(abs) !== prev?.version) {
+        allIdentical = false;
+        break;
+      }
+    }
+    if (allIdentical) {
+      return {
+        ok: true,
+        diagnostics: [],
+        formatted: "",
+        stats: {
+          mode: "incremental",
+          fullReason: null,
+          checkedCount: 0,
+          totalCount: cache.checkableTotal,
+          abiChangedCount: 0,
+          fastPath: true,
+        },
+      };
+    }
+  }
+
   const host = ts.createCompilerHost(options);
   host.writeFile = () => {};
   const resolutionCache = ts.createModuleResolutionCache(
@@ -1902,15 +2266,6 @@ export async function runIncrementalTypecheck({
     };
   }
 
-  const optionsHash = hashCompilerOptions(options);
-  const { cache, reason: cacheMissReason } = loadAbiTypecheckCache(normalizedBuildInfoPath, {
-    tsVersion: ts.version,
-    webDir: normalizedWebDir,
-    optionsHash,
-  });
-
-  const toRel = (abs) => path.relative(normalizedWebDir, abs).replaceAll("\\", "/");
-  const isNodeModuleRel = (rel) => rel.includes("node_modules/");
   const printer = ts.createPrinter({ removeComments: true });
   const sfByRel = new Map();
   const isDefaultLibByRel = new Map();
@@ -2305,8 +2660,28 @@ export async function runIncrementalTypecheck({
     };
   }
 
-  // Skip rewriting tsbuildinfo when no files changed, were added, or were removed.
-  if (fullReason || changedFiles.size > 0 || removedAnyFile || !cache) {
+  // Skip rewriting tsbuildinfo when no files changed, were added, or were removed
+  // and the fast-path metadata is already present and up to date.
+  const externalDeclDirCandidates = new Set();
+  if (existsSync(path.join(normalizedWebDir, "src", "generated"))) {
+    externalDeclDirCandidates.add("src/generated");
+  }
+  for (const [rel, meta] of currentMeta.entries()) {
+    if (!meta.isDts || meta.isNm || meta.isDefaultLib || !rel.startsWith("../")) continue;
+    externalDeclDirCandidates.add(path.posix.dirname(rel));
+  }
+  const externalDeclDirs = [...externalDeclDirCandidates]
+    .sort()
+    .filter((dir, _idx, arr) => !arr.some((other) => other !== dir && dir.startsWith(`${other}/`)));
+  const externalDeclFiles = collectExternalDeclFiles(externalDeclDirs);
+  const metaNeedsWrite = !cache
+    || !arraysEqual(cache.rootFiles, currentRootFiles)
+    || cache.pkgImportsHash !== pkgImportsHash
+    || !arraysEqual(cache.externalDeclDirs, externalDeclDirs)
+    || !arraysEqual(cache.externalDeclFiles, externalDeclFiles)
+    || cache.checkableTotal !== checkableTotal;
+
+  if (fullReason || changedFiles.size > 0 || removedAnyFile || metaNeedsWrite) {
     const nextFiles = {};
     for (const [rel, meta] of currentMeta.entries()) {
       const prev = fullReason ? null : cache.files[rel];
@@ -2347,6 +2722,11 @@ export async function runIncrementalTypecheck({
         tsVersion: ts.version,
         webDir: normalizedWebDir,
         optionsHash,
+        rootFiles: currentRootFiles,
+        pkgImportsHash,
+        externalDeclDirs,
+        externalDeclFiles,
+        checkableTotal,
         files: nextFiles,
       })}\n`,
     );
@@ -2453,7 +2833,9 @@ async function main(argv = process.argv.slice(2)) {
     if (result.stats) {
       const detail = result.stats.mode === "full"
         ? `full (${result.stats.fullReason}), ${result.stats.checkedCount}/${result.stats.totalCount} files`
-        : `incremental ${result.stats.checkedCount}/${result.stats.totalCount} files (${result.stats.abiChangedCount} abi-changed)`;
+        : result.stats.fastPath
+          ? `incremental 0/${result.stats.totalCount} files (fast-path)`
+          : `incremental ${result.stats.checkedCount}/${result.stats.totalCount} files (${result.stats.abiChangedCount} abi-changed)`;
       process.stdout.write(`[web-check:tsc] ${detail}\n`);
     }
     if (result.formatted) {
@@ -2494,12 +2876,15 @@ async function main(argv = process.argv.slice(2)) {
   const ifcProtocolSnapshot = cacheState.enabled
     ? collectIfcProtocolDtsHashes({ repoRoot: DEFAULT_REPO_ROOT })
     : null;
+  const ifcCoreMbtSnapshot = cacheState.enabled
+    ? collectIfcCoreMbtDtsHashes({ repoRoot: DEFAULT_REPO_ROOT })
+    : null;
   const ifcWebSnapshot = cacheState.enabled
     ? collectIfcWebSourceHashes({ repoRoot: DEFAULT_REPO_ROOT, webDir: DEFAULT_WEB_DIR })
     : null;
-  const ifcInputFingerprint = cacheState.enabled && ifcBaseFingerprint && ifcProtocolSnapshot && ifcWebSnapshot
+  const ifcInputFingerprint = cacheState.enabled && ifcBaseFingerprint && ifcProtocolSnapshot && ifcCoreMbtSnapshot && ifcWebSnapshot
     ? sha256Text(
-        `${CACHE_SCHEMA_VERSION}\0${ifcBaseFingerprint}\0${ifcProtocolSnapshot.protocolFingerprint}\0${ifcWebSnapshot.webFingerprint}`,
+        `${CACHE_SCHEMA_VERSION}\0${ifcBaseFingerprint}\0${ifcProtocolSnapshot.protocolFingerprint}\0${ifcCoreMbtSnapshot.coreMbtFingerprint}\0${ifcWebSnapshot.webFingerprint}`,
       )
     : null;
   const ifcDepsTmpPath = cacheState.enabled ? path.join(cacheState.cacheDir, IFC_DEPS_TMP_FILENAME) : null;
@@ -2513,6 +2898,7 @@ async function main(argv = process.argv.slice(2)) {
         inputFingerprint: ifcInputFingerprint,
         webFileHashes: ifcWebSnapshot.hashes,
         protocolDtsHashes: ifcProtocolSnapshot.hashes,
+        coreMbtDtsHashes: ifcCoreMbtSnapshot.hashes,
       })
     : null;
 
@@ -2551,11 +2937,12 @@ async function main(argv = process.argv.slice(2)) {
   const failed = results.some(result => result.code !== 0);
   if (!failed && cacheState.enabled) {
     const ifcResult = results.find(result => result.name === "ifc");
-    if (ifcResult && !ifcResult.cached && ifcInputFingerprint && ifcBaseFingerprint && ifcProtocolSnapshot && ifcWebSnapshot) {
+    if (ifcResult && !ifcResult.cached && ifcInputFingerprint && ifcBaseFingerprint && ifcProtocolSnapshot && ifcCoreMbtSnapshot && ifcWebSnapshot) {
       const summaryLine = ifcResult.stdout.trim().split("\n").pop() || "OK: Unidirectional IFC + Purity gate passed.";
       const extra = {
         baseFingerprint: ifcBaseFingerprint,
         protocolDtsHashes: ifcProtocolSnapshot.hashes,
+        coreMbtDtsHashes: ifcCoreMbtSnapshot.hashes,
         allWebHashes: ifcWebSnapshot.hashes,
       };
       if (ifcDepsTmpPath && existsSync(ifcDepsTmpPath)) {
@@ -2578,13 +2965,17 @@ async function main(argv = process.argv.slice(2)) {
             if (parsedDeps?.importRootExports && typeof parsedDeps.importRootExports === "object") {
               extra.importRootExports = parsedDeps.importRootExports;
             }
-            if (Object.keys(ifcProtocolSnapshot.hashes).length > 0) {
+            const hasProto = Object.keys(ifcProtocolSnapshot.hashes).length > 0;
+            const hasCoreMbt = Object.keys(ifcCoreMbtSnapshot.hashes).length > 0;
+            if (hasProto || hasCoreMbt) {
               const { default: ts } = await import("typescript");
-              extra.watchedProtocolDts = computeWatchedProtocolDts(
-                ts,
-                DEFAULT_REPO_ROOT,
-                Object.keys(watchedHashes),
-              );
+              const watchedList = Object.keys(watchedHashes);
+              if (hasProto) {
+                extra.watchedProtocolDts = computeWatchedProtocolDts(ts, DEFAULT_REPO_ROOT, watchedList);
+              }
+              if (hasCoreMbt) {
+                extra.watchedCoreMbtDts = computeWatchedCoreMbtDts(ts, DEFAULT_REPO_ROOT, watchedList);
+              }
             }
           }
         } catch {

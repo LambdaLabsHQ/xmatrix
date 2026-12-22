@@ -8,10 +8,12 @@ import { fileURLToPath } from "node:url";
 
 import {
   buildCheckToolInvocations,
+  collectIfcCoreMbtDtsHashes,
   collectIfcProtocolDtsHashes,
   collectIfcWebSourceHashes,
   computeIfcBaseFingerprint,
   computeIfcInputFingerprint,
+  computeWatchedCoreMbtDts,
   computeWatchedProtocolDts,
   computeWebCheckConfigFingerprint,
   evaluateIfcPassCache,
@@ -606,6 +608,7 @@ test("runIncrementalTypecheck expands pure .d.ts barrels per imported symbol wit
   const useAPath = path.join(srcDir, "use-a.ts");
   const useBPath = path.join(srcDir, "use-b.ts");
   const useStarPath = path.join(srcDir, "use-star.ts");
+  const useOpaqueStarPath = path.join(srcDir, "use-opaque-star.ts");
   fs.writeFileSync(
     bridgePath,
     'import type { Alpha } from "@xmatrix/protocol";\ndeclare global { interface Window { __alpha?: Alpha } var window: Window; }\nexport function readAlpha(): Alpha | undefined { return window.__alpha; }\n',
@@ -613,18 +616,20 @@ test("runIncrementalTypecheck expands pure .d.ts barrels per imported symbol wit
   fs.writeFileSync(useAPath, 'import type { Alpha } from "@xmatrix/protocol";\nexport const aVal: Alpha = { a: "ok" };\n');
   fs.writeFileSync(useBPath, 'import type { Beta } from "@xmatrix/protocol";\nexport const bVal: Beta = { b: 1 };\n');
   fs.writeFileSync(useStarPath, 'import type * as Proto from "@xmatrix/protocol";\nexport const starVal: Proto.Alpha = { a: "ok" };\n');
+  fs.writeFileSync(useOpaqueStarPath, 'import * as Proto from "@xmatrix/protocol";\nexport type AllProto = typeof Proto;\n');
 
   let res = await runIncrementalTypecheck({ webDir, tsBuildInfoPath });
   assert.equal(res.ok, true, res.formatted);
   assert.equal(res.stats.mode, "full");
 
-  // 1. Changing b.d.ts must NOT trigger abi-global on bridge.ts or re-check use-a.ts;
-  //    only use-b.ts and namespace-importing use-star.ts should be checked.
+  // 1. Changing b.d.ts must NOT trigger abi-global on bridge.ts or re-check use-a.ts or
+  //    static namespace consumer use-star.ts (only accesses Proto.Alpha); only use-b.ts
+  //    and opaque namespace consumer use-opaque-star.ts should be checked.
   fs.writeFileSync(bDts, "export interface Beta { b: number; extra?: string }\n");
   res = await runIncrementalTypecheck({ webDir, tsBuildInfoPath });
   assert.equal(res.ok, true, res.formatted);
   assert.equal(res.stats.mode, "incremental", "unrelated barrel leaf edit must not fall back to full");
-  assert.equal(res.stats.checkedCount, 2, "must check only use-b.ts and opaque use-star.ts");
+  assert.equal(res.stats.checkedCount, 2, "must check only use-b.ts and opaque use-opaque-star.ts");
 
   // 2. Breaking Beta in b.d.ts must still report TS2322 on use-b.ts.
   fs.writeFileSync(bDts, "export interface Beta { b: string }\n");
@@ -677,17 +682,46 @@ test("computeWatchedProtocolDts resolves @xmatrix/core-mbt re-exports in protoco
   assert.equal(typeof watchedProto.symbolHashes?.["packages/protocol/dist/used.d.ts#UsedPayload"], "string");
 });
 
-test("evaluateIfcPassCache hits on JSDoc-only or unrelated export edits inside watched protocol .d.ts and misses on watched symbol edits", async (t) => {
-  const { root, webDir, cacheDir } = makeFixtureRepo(t);
-  const { default: ts } = await import("typescript");
-  const srcDir = path.join(webDir, "src", "components", "dashboard");
-  const scriptsDir = path.join(root, "scripts");
-  const protoDist = path.join(root, "packages", "protocol", "dist");
+function makeIfcDtsFixture(t, { withCoreMbt = false } = {}) {
+  const fixture = makeFixtureRepo(t);
+  const srcDir = path.join(fixture.webDir, "src", "components", "dashboard");
+  const scriptsDir = path.join(fixture.root, "scripts");
+  const protoDist = path.join(fixture.root, "packages", "protocol", "dist");
+  const coreDist = path.join(fixture.root, "packages", "core-mbt", "dist");
   fs.mkdirSync(srcDir, { recursive: true });
   fs.mkdirSync(scriptsDir, { recursive: true });
   fs.mkdirSync(protoDist, { recursive: true });
+  if (withCoreMbt) fs.mkdirSync(coreDist, { recursive: true });
   fs.writeFileSync(path.join(scriptsDir, "check-unidirectional-ifc.mjs"), "// v1\n");
   fs.writeFileSync(path.join(scriptsDir, "check-history-book-ports.mjs"), "// v1\n");
+  return { ...fixture, srcDir, scriptsDir, protoDist, coreDist };
+}
+
+function seedScopedIfcCache({ root, webDir, cacheDir, watchedRel, extraFields = {} }) {
+  const state = prepareWebCheckCache({ cacheDir, mode: "read-write", repoRoot: root, webDir });
+  const baseFp = computeIfcBaseFingerprint({ repoRoot: root, webDir });
+  const snapWeb = collectIfcWebSourceHashes({ repoRoot: root, webDir });
+  const snapProto = collectIfcProtocolDtsHashes({ repoRoot: root });
+  const snapCore = collectIfcCoreMbtDtsHashes({ repoRoot: root });
+  writeIfcPassCache(state, computeIfcInputFingerprint({ repoRoot: root, webDir }), "OK: gate passed", {
+    baseFingerprint: baseFp,
+    protocolDtsHashes: snapProto.hashes,
+    coreMbtDtsHashes: snapCore.hashes,
+    allWebHashes: snapWeb.hashes,
+    watchedHashes: { [watchedRel]: snapWeb.hashes[watchedRel] },
+    importRoots: [watchedRel],
+    ...extraFields,
+  });
+  writeWebCheckCacheMeta(state);
+  return {
+    warm: prepareWebCheckCache({ cacheDir, mode: "read-write", repoRoot: root, webDir }),
+    ctx: { root, webDir, baseFp },
+  };
+}
+
+test("evaluateIfcPassCache hits on JSDoc-only or unrelated export edits inside watched protocol .d.ts and misses on watched symbol edits", async (t) => {
+  const { root, webDir, cacheDir, srcDir, protoDist } = makeIfcDtsFixture(t);
+  const { default: ts } = await import("typescript");
 
   const protoDoc = path.join(protoDist, "doc.d.ts");
   const protoIndex = path.join(protoDist, "index.d.ts");
@@ -700,23 +734,15 @@ test("evaluateIfcPassCache hits on JSDoc-only or unrelated export edits inside w
   const watchedFile = path.join(srcDir, "consumer.ts");
   fs.writeFileSync(watchedFile, 'import type { WatchedType } from "@xmatrix/protocol";\nexport const w: WatchedType = { id: "1" };\n');
 
-  const state = prepareWebCheckCache({ cacheDir, mode: "read-write", repoRoot: root, webDir });
-  const baseFp = computeIfcBaseFingerprint({ repoRoot: root, webDir });
-  const snapWeb = collectIfcWebSourceHashes({ repoRoot: root, webDir });
-  const snapProto = collectIfcProtocolDtsHashes({ repoRoot: root });
   const watchedRel = "apps/web/src/components/dashboard/consumer.ts";
   const watchedProto = computeWatchedProtocolDts(ts, root, [watchedRel]);
-  writeIfcPassCache(state, computeIfcInputFingerprint({ repoRoot: root, webDir }), "OK: gate passed", {
-    baseFingerprint: baseFp,
-    protocolDtsHashes: snapProto.hashes,
-    allWebHashes: snapWeb.hashes,
-    watchedHashes: { [watchedRel]: snapWeb.hashes[watchedRel] },
-    importRoots: [watchedRel],
-    watchedProtocolDts: watchedProto,
+  const { warm, ctx } = seedScopedIfcCache({
+    root,
+    webDir,
+    cacheDir,
+    watchedRel,
+    extraFields: { watchedProtocolDts: watchedProto },
   });
-  writeWebCheckCacheMeta(state);
-  const warm = prepareWebCheckCache({ cacheDir, mode: "read-write", repoRoot: root, webDir });
-  const ctx = { root, webDir, baseFp };
 
   // 1. JSDoc-only edit inside watched doc.d.ts hits scoped cache.
   fs.writeFileSync(
@@ -782,6 +808,7 @@ test("runIncrementalTypecheck slices .d.ts ABI per exported symbol, ignores JSDo
   const leafRoutePath = path.join(srcDir, "leaf-route.ts");
   const leafMergedPath = path.join(srcDir, "leaf-merged.ts");
   const leafStarPath = path.join(srcDir, "leaf-star.ts");
+  const leafOpaqueStarPath = path.join(srcDir, "leaf-opaque-star.ts");
   const midBase = [
     'import type { RenamedAlpha, DocBeta } from "@xmatrix/protocol";',
     "export function useAlpha(x: RenamedAlpha): string { return x.a; }",
@@ -793,6 +820,7 @@ test("runIncrementalTypecheck slices .d.ts ABI per exported symbol, ignores JSDo
   fs.writeFileSync(leafRoutePath, 'import type { DocRoute } from "@xmatrix/protocol";\nexport const route: DocRoute = "/api/v1";\n');
   fs.writeFileSync(leafMergedPath, 'import type { MergedBox } from "@xmatrix/protocol";\nexport const mb: MergedBox = { first: 1, second: "s" };\n');
   fs.writeFileSync(leafStarPath, 'import * as Mid from "./mid";\nexport const starB: number = Mid.useBeta({ b: 2 });\n');
+  fs.writeFileSync(leafOpaqueStarPath, 'import * as Mid from "./mid";\nexport const opaqueKeys: string[] = Object.keys(Mid);\n');
 
   let res = await runIncrementalTypecheck({ webDir, tsBuildInfoPath });
   assert.equal(res.ok, true, res.formatted);
@@ -806,13 +834,14 @@ test("runIncrementalTypecheck slices .d.ts ABI per exported symbol, ignores JSDo
   assert.equal(res.stats.checkedCount, 0, "JSDoc-only .d.ts edit must check 0 downstream files");
   assert.equal(res.stats.abiChangedCount, 0);
 
-  // 2. Editing DocAlpha propagates ONLY through mid.ts#useAlpha -> leaf-a.ts (plus namespace importer leaf-star.ts),
-  //    NOT leaf-b.ts, leaf-route.ts, or leaf-merged.ts.
+  // 2. Editing DocAlpha propagates ONLY through mid.ts#useAlpha -> leaf-a.ts (plus opaque
+  //    leaf-opaque-star.ts), NOT static namespace consumer leaf-star.ts (uses only Mid.useBeta),
+  //    leaf-b.ts, leaf-route.ts, or leaf-merged.ts.
   writeDocDts({ jsdoc: "/** Updated JSDoc comment with zero type change */", alphaFields: "a: string; tag?: string;" });
   res = await runIncrementalTypecheck({ webDir, tsBuildInfoPath });
   assert.equal(res.ok, true, res.formatted);
   assert.equal(res.stats.mode, "incremental");
-  assert.equal(res.stats.checkedCount, 3, "must check only mid.ts, leaf-a.ts, and namespace leaf-star.ts");
+  assert.equal(res.stats.checkedCount, 3, "must check only mid.ts, leaf-a.ts, and opaque leaf-opaque-star.ts");
 
   // 3. Breaking DocAlpha catches TS2322 in leaf-a.ts across the renamed barrel alias.
   writeDocDts({ alphaFields: "a: number;" });
@@ -832,12 +861,27 @@ test("runIncrementalTypecheck slices .d.ts ABI per exported symbol, ignores JSDo
   assert.equal(res.ok, false);
   assert.match(res.formatted, /leaf-merged\.ts.*TS2322/u);
 
-  // 6. Adding an export to mid.ts re-checks mid.ts and namespace importer leaf-star.ts, skipping named importers leaf-a/leaf-b.
+  // 6. Adding an export to mid.ts re-checks mid.ts and opaque leaf-opaque-star.ts, skipping static
+  //    namespace leaf-star.ts and named importers leaf-a/leaf-b; breaking Mid.useBeta still fails leaf-star.ts.
   writeDocDts({ alphaFields: "a: string; tag?: string;" });
   fs.writeFileSync(midPath, `${[...midBase, "export const addedValue = 42;"].join("\n")}\n`);
   res = await runIncrementalTypecheck({ webDir, tsBuildInfoPath });
   assert.equal(res.ok, true, res.formatted);
-  assert.equal(res.stats.checkedCount, 2, "adding export must check only mid.ts and namespace leaf-star.ts");
+  assert.equal(res.stats.checkedCount, 2, "adding export must check only mid.ts and opaque leaf-opaque-star.ts");
+
+  fs.writeFileSync(
+    midPath,
+    `${[
+      'import type { RenamedAlpha, DocBeta } from "@xmatrix/protocol";',
+      "export function useAlpha(x: RenamedAlpha): string { return x.a; }",
+      "export function useBeta(y: DocBeta): string { return String(y.b); }",
+      "export const addedValue = 42;",
+    ].join("\n")}\n`,
+  );
+  res = await runIncrementalTypecheck({ webDir, tsBuildInfoPath });
+  assert.equal(res.ok, false);
+  assert.match(res.formatted, /leaf-star\.ts.*TS2322/u, "breaking statically accessed Mid.useBeta must fail leaf-star.ts");
+  fs.writeFileSync(midPath, `${[...midBase, "export const addedValue = 42;"].join("\n")}\n`);
 
   // 7. A non-barrel .d.ts with `export * from "./sub.js"` and `app:///` in a JSDoc comment still slices per symbol.
   const subDts = path.join(protoDist, "sub.d.ts");
@@ -867,4 +911,199 @@ test("runIncrementalTypecheck slices .d.ts ABI per exported symbol, ignores JSDo
   res = await runIncrementalTypecheck({ webDir, tsBuildInfoPath });
   assert.equal(res.ok, false);
   assert.match(res.formatted, /use-sub-one\.ts.*TS2322/u);
+});
+
+test("canonical package.json fingerprinting ignores generated #imports and scripts while failing closed on config or non-generated imports", async (t) => {
+  const { root, webDir, cacheDir } = makeFixtureRepo(t);
+  const pkgPath = path.join(webDir, "package.json");
+  const scriptsGenDir = path.join(root, "scripts", "generated");
+  fs.mkdirSync(scriptsGenDir, { recursive: true });
+  fs.writeFileSync(path.join(scriptsGenDir, "scripts_bundle.js"), "// v1\n");
+
+  const configFp1 = computeWebCheckConfigFingerprint({ repoRoot: root, webDir });
+  const ifcBaseFp1 = computeIfcBaseFingerprint({ repoRoot: root, webDir });
+
+  // Adding pure ./src/generated/ #mbt/* imports and editing scripts preserves both fingerprints.
+  fs.writeFileSync(
+    pkgPath,
+    `${JSON.stringify({
+      name: "@xmatrix/web",
+      imports: {
+        "#mbt/site_content_models": {
+          types: "./src/generated/web_bundle.d.ts",
+          default: "./src/generated/web_bundle.js",
+        },
+      },
+      scripts: { lint: "eslint src", extra: "node scripts/extra.mjs" },
+    }, null, 2)}\n`,
+  );
+  assert.equal(computeWebCheckConfigFingerprint({ repoRoot: root, webDir }), configFp1);
+  assert.equal(computeIfcBaseFingerprint({ repoRoot: root, webDir }), ifcBaseFp1);
+
+  // Adding a non-generated #import target invalidates IFC base fingerprint fail-closed.
+  fs.writeFileSync(
+    pkgPath,
+    `${JSON.stringify({
+      name: "@xmatrix/web",
+      imports: {
+        "#mbt/site_content_models": {
+          types: "./src/generated/web_bundle.d.ts",
+          default: "./src/generated/web_bundle.js",
+        },
+        "#impure": "./src/lib/impure.ts",
+      },
+    }, null, 2)}\n`,
+  );
+  assert.equal(computeWebCheckConfigFingerprint({ repoRoot: root, webDir }), configFp1);
+  assert.notEqual(computeIfcBaseFingerprint({ repoRoot: root, webDir }), ifcBaseFp1);
+
+  // Traversal inside ./src/generated/../lib/ also fails closed for IFC.
+  fs.writeFileSync(
+    pkgPath,
+    `${JSON.stringify({
+      name: "@xmatrix/web",
+      imports: { "#escape": "./src/generated/../lib/impure.ts" },
+    }, null, 2)}\n`,
+  );
+  assert.notEqual(computeIfcBaseFingerprint({ repoRoot: root, webDir }), ifcBaseFp1);
+
+  // Editing package.json config fields (`type`, `dependencies`, or malformed JSON) fails closed.
+  fs.writeFileSync(pkgPath, `${JSON.stringify({ name: "@xmatrix/web", type: "module" })}\n`);
+  assert.notEqual(computeWebCheckConfigFingerprint({ repoRoot: root, webDir }), configFp1);
+
+  fs.writeFileSync(pkgPath, "{invalid-json");
+  assert.notEqual(computeWebCheckConfigFingerprint({ repoRoot: root, webDir }), configFp1);
+  assert.notEqual(computeIfcBaseFingerprint({ repoRoot: root, webDir }), ifcBaseFp1);
+
+  // Editing scripts/generated/scripts_bundle.js invalidates IFC base fingerprint fail-closed.
+  fs.writeFileSync(pkgPath, '{"name":"@xmatrix/web"}\n');
+  const ifcBeforeBundle = computeIfcBaseFingerprint({ repoRoot: root, webDir });
+  fs.writeFileSync(path.join(scriptsGenDir, "scripts_bundle.js"), "// v2\n");
+  assert.notEqual(computeIfcBaseFingerprint({ repoRoot: root, webDir }), ifcBeforeBundle);
+
+  // Importing a generated #mbt/* specifier in a changed non-watched file hits scoped IFC cache,
+  // while importing an unknown/non-generated # specifier misses fail-closed.
+  const srcDir = path.join(webDir, "src", "components", "dashboard");
+  fs.mkdirSync(srcDir, { recursive: true });
+  const watchedFile = path.join(srcDir, "watched.ts");
+  const leafFile = path.join(srcDir, "leaf.ts");
+  fs.writeFileSync(watchedFile, "export const w = 1;\n");
+  fs.writeFileSync(leafFile, "export const l = 1;\n");
+  fs.writeFileSync(
+    pkgPath,
+    `${JSON.stringify({
+      name: "@xmatrix/web",
+      imports: {
+        "#mbt/site_content_models": {
+          types: "./src/generated/web_bundle.d.ts",
+          default: "./src/generated/web_bundle.js",
+        },
+      },
+    })}\n`,
+  );
+  const state = prepareWebCheckCache({ cacheDir, mode: "read-write", repoRoot: root, webDir });
+  const baseFp = computeIfcBaseFingerprint({ repoRoot: root, webDir });
+  const snap = collectIfcWebSourceHashes({ repoRoot: root, webDir });
+  writeIfcPassCache(state, computeIfcInputFingerprint({ repoRoot: root, webDir }), "OK: gate passed", {
+    baseFingerprint: baseFp,
+    allWebHashes: snap.hashes,
+    watchedHashes: { "apps/web/src/components/dashboard/watched.ts": snap.hashes["apps/web/src/components/dashboard/watched.ts"] },
+  });
+  writeWebCheckCacheMeta(state);
+  const warm = prepareWebCheckCache({ cacheDir, mode: "read-write", repoRoot: root, webDir });
+
+  fs.writeFileSync(leafFile, 'import { fn } from "#mbt/site_content_models";\nexport const l = fn;\n');
+  assert.equal((await evalCurrentIfcCache(warm, { root, webDir, baseFp }))?.hitKind, "scoped");
+
+  fs.writeFileSync(leafFile, 'import { fn } from "#unknown/spec";\nexport const l = fn;\n');
+  assert.equal(await evalCurrentIfcCache(warm, { root, webDir, baseFp }), null);
+});
+
+test("runIncrementalTypecheck uses 0-change pre-program fast-path and bypasses it on any file or package.json#imports change", async (t) => {
+  const { webDir, srcDir, tsBuildInfoPath, protoDist } = makeProtocolTsFixtureRepo(t);
+  const aPath = path.join(srcDir, "a.ts");
+  const protoA = path.join(protoDist, "index.d.ts");
+  fs.writeFileSync(protoA, "export type ProtoVal = number;\n");
+  fs.writeFileSync(aPath, 'import type { ProtoVal } from "@xmatrix/protocol";\nexport const v: ProtoVal = 1;\n');
+
+  const cold = await runIncrementalTypecheck({ webDir, tsBuildInfoPath });
+  assert.equal(cold.ok, true, cold.formatted);
+  assert.equal(cold.stats.mode, "full");
+
+  // Unchanged second run hits pre-program fast-path.
+  const fast = await runIncrementalTypecheck({ webDir, tsBuildInfoPath });
+  assert.equal(fast.ok, true, fast.formatted);
+  assert.equal(fast.stats.mode, "incremental");
+  assert.equal(fast.stats.checkedCount, 0);
+  assert.equal(fast.stats.fastPath, true);
+
+  // Adding a new TS file bypasses fast-path and catches errors in it.
+  const badPath = path.join(srcDir, "bad.ts");
+  fs.writeFileSync(badPath, 'export const broken: number = "oops";\n');
+  const addedErr = await runIncrementalTypecheck({ webDir, tsBuildInfoPath });
+  assert.equal(addedErr.ok, false);
+  assert.match(addedErr.formatted, /bad\.ts.*TS2322/u);
+  fs.rmSync(badPath);
+
+  // Editing package.json#imports bypasses fast-path cleanly.
+  const pkgPath = path.join(webDir, "package.json");
+  fs.writeFileSync(
+    pkgPath,
+    JSON.stringify({ name: "@xmatrix/web", imports: { "#mbt/new": "./src/generated/web_bundle.js" } }),
+  );
+  const afterImports = await runIncrementalTypecheck({ webDir, tsBuildInfoPath });
+  assert.equal(afterImports.ok, true, afterImports.formatted);
+  assert.equal(afterImports.stats.fastPath, undefined);
+
+  // Next unchanged run hits fast-path again.
+  const fastAgain = await runIncrementalTypecheck({ webDir, tsBuildInfoPath });
+  assert.equal(fastAgain.ok, true, fastAgain.formatted);
+  assert.equal(fastAgain.stats.fastPath, true);
+});
+
+test("evaluateIfcPassCache scopes packages/core-mbt/dist changes per watched symbol fail-closed", async (t) => {
+  const { root, webDir, cacheDir, srcDir, coreDist, protoDist } = makeIfcDtsFixture(t, { withCoreMbt: true });
+  const { default: ts } = await import("typescript");
+
+  const coreUsed = path.join(coreDist, "used.d.ts");
+  const coreUnused = path.join(coreDist, "unused.d.ts");
+  const coreIndex = path.join(coreDist, "index.d.ts");
+  fs.writeFileSync(coreUsed, "/** JSDoc */\nexport declare function usedCore(): number;\nexport declare function otherCore(): string;\n");
+  fs.writeFileSync(coreUnused, "export declare function dormantCore(): boolean;\n");
+  fs.writeFileSync(coreIndex, 'export * from "./used.js";\nexport * from "./unused.js";\n');
+  fs.writeFileSync(path.join(protoDist, "index.d.ts"), 'export { usedCore } from "@xmatrix/core-mbt";\n');
+
+  const watchedFile = path.join(srcDir, "consumer.ts");
+  const watchedRel = "apps/web/src/components/dashboard/consumer.ts";
+  fs.writeFileSync(watchedFile, 'import { usedCore } from "@xmatrix/protocol";\nexport const n: number = usedCore();\n');
+
+  const watchedProto = computeWatchedProtocolDts(ts, root, [watchedRel]);
+  const watchedCore = computeWatchedCoreMbtDts(ts, root, [watchedRel]);
+  assert.deepEqual(watchedCore.files, ["packages/core-mbt/dist/used.d.ts"]);
+  assert.equal(typeof watchedCore.symbolHashes?.["packages/core-mbt/dist/used.d.ts#usedCore"], "string");
+
+  const { warm, ctx } = seedScopedIfcCache({
+    root,
+    webDir,
+    cacheDir,
+    watchedRel,
+    extraFields: { watchedProtocolDts: watchedProto, watchedCoreMbtDts: watchedCore },
+  });
+
+  // 1. Editing an unrelated core-mbt `.d.ts` file hits scoped IFC cache.
+  fs.writeFileSync(coreUnused, "export declare function dormantCore(): number;\n");
+  assert.equal((await evalCurrentIfcCache(warm, ctx))?.hitKind, "scoped");
+
+  // 2. Editing JSDoc or an unwatched export inside watched core-mbt `.d.ts` hits scoped cache.
+  fs.writeFileSync(coreUsed, "/** Updated JSDoc */\nexport declare function usedCore(): number;\nexport declare function otherCore(): number;\n");
+  assert.equal((await evalCurrentIfcCache(warm, ctx))?.hitKind, "scoped");
+
+  // 3. Editing the watched core-mbt export misses fail-closed.
+  fs.writeFileSync(coreUsed, "export declare function usedCore(): string;\nexport declare function otherCore(): string;\n");
+  assert.equal(await evalCurrentIfcCache(warm, ctx), null);
+
+  // 4. Adding an IFC marker inside an unwatched core-mbt `.d.ts` misses fail-closed.
+  fs.writeFileSync(coreUsed, "/** JSDoc */\nexport declare function usedCore(): number;\nexport declare function otherCore(): string;\n");
+  fs.writeFileSync(coreUnused, "export type Leak = HistorySnapshot;\n");
+  assert.equal(await evalCurrentIfcCache(warm, ctx), null);
 });
