@@ -92,24 +92,19 @@ test("notification authorization distinguishes revoked refresh grants from retry
     assert.rejects(verifyGmailWatchMailbox("fixture-access","me@example.com"),error=>error.status===401));
 });
 
-test("nativeGmailGet retries once on transient TimeoutError and propagates repeated timeouts (XMATRIX-HUB-DP)", async (t) => {
+test("nativeGmailGet retries once on transient TimeoutError and propagates repeated timeouts (XMATRIX-HUB-DP)", async () => {
   const { nativeGmailGet } = await import("../src/connectors/gmail-watch-client.ts");
-  let calls = 0;
-  t.mock.method(globalThis, "fetch", async () => {
-    calls += 1;
-    if (calls === 1) throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
-    return Response.json({ historyId: "200" });
-  });
-  const recovered = await nativeGmailGet("fixture-access", "/history", { startHistoryId: "100" });
-  assert.equal(calls, 2);
-  assert.deepEqual(recovered, { historyId: "200" });
+  const timeout = () => new DOMException("The operation was aborted due to timeout", "TimeoutError");
+  const recovered = await fetched([{ error: timeout() }, { body: { historyId: "200" } }], () =>
+    nativeGmailGet("fixture-access", "/history", { startHistoryId: "100" }));
+  assert.equal(recovered.calls.length, 2);
+  assert.deepEqual(recovered.result, { historyId: "200" });
 
-  let failCalls = 0;
-  t.mock.method(globalThis, "fetch", async () => {
-    failCalls += 1;
-    throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
-  });
-  await assert.rejects(nativeGmailGet("fixture-access", "/history", { startHistoryId: "100" }),
-    (error) => error instanceof Error && error.name === "TimeoutError");
-  assert.equal(failCalls, 2, "must stop after one bounded retry");
+  const failedCalls = [];
+  await assert.rejects(
+    fetched([{ error: timeout() }, { error: timeout() }], () =>
+      nativeGmailGet("fixture-access", "/history", { startHistoryId: "100" }), { calls: failedCalls }),
+    (error) => error instanceof Error && error.name === "TimeoutError",
+  );
+  assert.equal(failedCalls.length, 2, "must stop after one bounded retry");
 });
