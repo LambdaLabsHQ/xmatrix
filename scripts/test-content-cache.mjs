@@ -1249,33 +1249,23 @@ function createTestHasher(rawRootDir) {
   const PURE_GEN_TEXT_DECODER_ARG_RE = /^new\s+TextDecoder\s*\(\s*(?:"\s*"|\s*)(?:,\s*\{\s*ignoreBOM\s*:\s*(?:true|false)\s*\}\s*)?\)$/u;
   const PURE_GEN_UINT8_ARRAY_RE = /^new\s+Uint8Array\s*\(\s*(?:\[\s*(?:-?\d+(?:\s*,\s*-?\d+)*)?\s*\])?\s*\)$/u;
 
-  function isPureGeneratedConstInit(rhsStripped) {
-    const trimmed = rhsStripped?.trim() ?? "";
-    if (!trimmed) return false;
-    if (/(?:(?<![=!<>])=(?![=>])|\+\+|--|\bfunction\b|=>|\bawait\b|\byield\b)/u.test(trimmed)) {
-      return false;
-    }
-    // Strip `new <Ident>(` constructor calls; no other call expressions are allowed
-    // at module evaluation time so initialization stays strictly side-effect-free.
-    const withoutNew = trimmed.replace(/\bnew\s+[A-Za-z_$][A-Za-z0-9_$]*\s*\(/gu, "(");
-    if (/(?<![A-Za-z0-9_$])[A-Za-z_$][A-Za-z0-9_$]*\s*\(/u.test(withoutNew)) {
-      return false;
-    }
-    return true;
-  }
+  const PURE_GEN_IMPURE_INIT_RE = /(?:(?<![=!<>])=(?![=>])|\+\+|--|\bfunction\b|=>|\bawait\b|\byield\b)/u;
 
-  function isPureGeneratedCallInit(rhsStripped) {
+  function classifyPureGeneratedValueInit(rhsStripped) {
     const trimmed = rhsStripped?.trim() ?? "";
-    if (!trimmed) return false;
-    if (/(?:(?<![=!<>])=(?![=>])|\+\+|--|\bfunction\b|=>|\bawait\b|\byield\b)/u.test(trimmed)) {
-      return false;
+    if (!trimmed || PURE_GEN_IMPURE_INIT_RE.test(trimmed)) return null;
+    // Strip `new <Ident>(` constructor calls; no other call expressions are allowed
+    // for side-effect-free constant initializers.
+    const withoutNew = trimmed.replace(/\bnew\s+[A-Za-z_$][A-Za-z0-9_$]*\s*\(/gu, "(");
+    if (!/(?<![A-Za-z0-9_$])[A-Za-z_$][A-Za-z0-9_$]*\s*\(/u.test(withoutNew)) {
+      return "const";
     }
     // Reject member method calls (e.g. `foo.bar()`) in eager top-level initializers;
     // only direct calls to verified local functions and `new <LocalCtor>(...)` are permitted.
-    if (/\.[A-Za-z_$][A-Za-z0-9_$]*\s*\(/u.test(trimmed)) {
-      return false;
+    if (!/\.[A-Za-z_$][A-Za-z0-9_$]*\s*\(/u.test(trimmed)) {
+      return "eager-call";
     }
-    return true;
+    return null;
   }
 
   function isPureGeneratedFunctionVarInit(rhsStripped) {
@@ -1477,7 +1467,7 @@ function createTestHasher(rawRootDir) {
             const semiIdx = scanTopLevelStatementEnd(stripped, cur + cb[0].length);
             if (semiIdx === -1) break;
             const rhs = stripped.slice(cur + cb[0].length, semiIdx).trim();
-            if (/(?:(?<![=!<>])=(?![=>])|\+\+|--|\bfunction\b|=>|\bawait\b|\byield\b)/u.test(rhs)) {
+            if (PURE_GEN_IMPURE_INIT_RE.test(rhs)) {
               break;
             }
             if (!mapVarName) mapVarName = bindName;
@@ -1549,12 +1539,14 @@ function createTestHasher(rawRootDir) {
           recordDecl("scratch-view", name, pos, semiIdx + 1, { rhsText, rhsStripped });
         } else if (isPureGeneratedFunctionVarInit(rhsStripped)) {
           recordDecl("function-var", name, pos, semiIdx + 1, { rhsText, rhsStripped });
-        } else if (isPureGeneratedConstInit(rhsStripped)) {
-          recordDecl("var", name, pos, semiIdx + 1, { rhsText, rhsStripped, eagerInit: false });
-        } else if (isPureGeneratedCallInit(rhsStripped)) {
-          recordDecl("var", name, pos, semiIdx + 1, { rhsText, rhsStripped, eagerInit: true });
         } else {
-          return failClosed();
+          const initKind = classifyPureGeneratedValueInit(rhsStripped);
+          if (!initKind) return failClosed();
+          recordDecl("var", name, pos, semiIdx + 1, {
+            rhsText,
+            rhsStripped,
+            eagerInit: initKind === "eager-call",
+          });
         }
         pos = semiIdx + 1;
         continue;
