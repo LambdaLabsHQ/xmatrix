@@ -1288,3 +1288,56 @@ test "memory_organizer_trace_and_frame_edge_branches" {
   assert_eq(@domain_policies.normalize_channel_message_fields({ ..nf_base, sequence: 0.0 }) is None, true)
   assert_eq(@domain_policies.normalize_channel_message_fields(nf_base).unwrap().hasEntityVersion, false)
 }
+
+///|
+test "github PR event payload extraction and review summaries" {
+  assert_eq(
+    @domain_policies.github_webhook_issue_numbers_json(
+      "pull_request",
+      "{\"pull_request\":{\"number\":7}}",
+    ),
+    "[7]",
+  )
+  assert_eq(
+    @domain_policies.github_webhook_issue_numbers_json(
+      "check_suite",
+      "{\"check_suite\":{\"pull_requests\":[{\"number\":7},{\"number\":8},{\"number\":7},{\"number\":\"x\"}]}}",
+    ),
+    "[7,8]",
+  )
+  assert_eq(
+    @domain_policies.github_webhook_issue_numbers_json("check_suite", "{\"check_suite\":{}}"),
+    "[]",
+  )
+  assert_true(@domain_policies.github_pull_request_closed("pull_request", "closed"))
+  assert_false(@domain_policies.github_pull_request_closed("pull_request", "opened"))
+  assert_eq(
+    @domain_policies.github_settled_check_suite_sha(
+      "check_suite",
+      "{\"action\":\"completed\",\"check_suite\":{\"head_sha\":\" abc \"}}",
+    ),
+    Some("abc"),
+  )
+  assert_eq(
+    @domain_policies.github_pull_request_running_ci_sha(
+      "pull_request",
+      "{\"action\":\"synchronize\",\"pull_request\":{\"head\":{\"sha\":\"def\"}}}",
+    ),
+    Some("def"),
+  )
+  assert_eq(
+    @domain_policies.github_pull_request_running_ci_started_at(
+      "check_suite",
+      "{\"action\":\"requested\",\"check_suite\":{\"created_at\":\"t1\",\"updated_at\":\"t2\"}}",
+    ),
+    Some("t1"),
+  )
+  assert_true(
+    @domain_policies.github_pull_request_event_by_author(
+      "issue_comment",
+      "{\"issue\":{\"user\":{\"login\":\"Opener\"}},\"sender\":{\"login\":\"opener\"}}",
+    ),
+  )
+  assert_eq(@domain_policies.summarize_review_text("## **Handle** empty.\nmore", "fallback"), "Handle empty.")
+  assert_eq(@domain_policies.summarize_review_text("   \n", "fallback"), "fallback")
+}

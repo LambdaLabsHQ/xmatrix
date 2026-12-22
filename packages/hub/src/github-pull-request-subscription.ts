@@ -4,6 +4,15 @@ import {
   normalizeChannelActivity, type GitHubPullRequestFact,
 } from "@xmatrix/protocol";
 import { databaseFailureEvidence, databaseFailureExtras } from "@xmatrix/db";
+import {
+  githubPullRequestClosed as mbtGithubPullRequestClosed,
+  githubPullRequestEventByAuthor as mbtGithubPullRequestEventByAuthor,
+  githubPullRequestRunningCiSha as mbtGithubPullRequestRunningCiSha,
+  githubPullRequestRunningCiStartedAt as mbtGithubPullRequestRunningCiStartedAt,
+  githubSettledCheckSuiteSha as mbtGithubSettledCheckSuiteSha,
+  githubWebhookIssueNumbersJson,
+  summarizeReviewText as mbtSummarizeReviewText,
+} from "#mbt/domain_policies";
 import { reportError } from "@xmatrix/protocol/error-reporting";
 import { upsertChannelGitHubFact } from "./channel-messages";
 import { dispatchProductMessageAppend } from "./product-message-append";
@@ -34,26 +43,11 @@ import type { Env } from "./types";
 
 export const PULL_REQUEST_SUBSCRIPTION_FEATURES: GitHubRepositoryFeature[] = ["pulls", "comments", "reviews", "checks"];
 
-/** At most this many pull requests one check suite reports are followed. */
-const MAX_EVENT_ISSUES = 5;
-
 export { githubIssueSourceRef };
-
-function issueNumber(value: unknown): number | undefined {
-  const number = Number(record(value).number);
-  return Number.isSafeInteger(number) && number > 0 ? number : undefined;
-}
 
 /** The issues and pull requests a webhook event is about. */
 export function githubWebhookIssueNumbers(event: string, payload: Record<string, unknown>): number[] {
-  if (event === "check_suite") {
-    const pulls = record(payload.check_suite).pull_requests;
-    const numbers = (Array.isArray(pulls) ? pulls : []).map(issueNumber)
-      .filter((number): number is number => number !== undefined);
-    return [...new Set(numbers)].slice(0, MAX_EVENT_ISSUES);
-  }
-  const number = issueNumber(event.startsWith("pull_request") ? payload.pull_request : payload.issue);
-  return number === undefined ? [] : [number];
+  return JSON.parse(githubWebhookIssueNumbersJson(event, JSON.stringify(payload))) as number[];
 }
 
 /**
@@ -72,24 +66,17 @@ export function githubIssueSubscriptionCurrent(event: string, payload: Record<st
 
 /** Whether this event closed the pull request, which ends its subscription. */
 export function githubPullRequestClosed(event: string, payload: Record<string, unknown>): boolean {
-  return event === "pull_request" && payload.action === "closed";
+  return mbtGithubPullRequestClosed(event, text(payload.action));
 }
 
 /** The check suite's commit, when the event is a suite that just finished. */
 export function githubSettledCheckSuiteSha(event: string, payload: Record<string, unknown>): string | undefined {
-  if (event !== "check_suite" || payload.action !== "completed") return undefined;
-  return text(record(payload.check_suite).head_sha) || undefined;
+  return mbtGithubSettledCheckSuiteSha(event, JSON.stringify(payload)) ?? undefined;
 }
 
 /** The head commit SHA when CI starts running on a pull request (check_suite requested/rerequested or PR synchronize). */
 export function githubPullRequestRunningCiSha(event: string, payload: Record<string, unknown>): string | undefined {
-  if (event === "check_suite" && (payload.action === "requested" || payload.action === "rerequested")) {
-    return text(record(payload.check_suite).head_sha) || undefined;
-  }
-  if (event === "pull_request" && payload.action === "synchronize") {
-    return text(record(record(payload.pull_request).head).sha) || undefined;
-  }
-  return undefined;
+  return mbtGithubPullRequestRunningCiSha(event, JSON.stringify(payload)) ?? undefined;
 }
 
 /** ISO-8601 UTC start time reported by GitHub when CI begins running on a pull request. */
@@ -97,13 +84,7 @@ export function githubPullRequestRunningCiStartedAt(
   event: string,
   payload: Record<string, unknown>,
 ): string | undefined {
-  if (event === "check_suite" && (payload.action === "requested" || payload.action === "rerequested")) {
-    return text(record(payload.check_suite).created_at) || text(record(payload.check_suite).updated_at) || undefined;
-  }
-  if (event === "pull_request" && payload.action === "synchronize") {
-    return text(record(payload.pull_request).updated_at) || undefined;
-  }
-  return undefined;
+  return mbtGithubPullRequestRunningCiStartedAt(event, JSON.stringify(payload)) ?? undefined;
 }
 
 function positiveSafeInt(value: unknown): number | undefined {
@@ -112,14 +93,7 @@ function positiveSafeInt(value: unknown): number | undefined {
 }
 
 function summarizeReviewText(raw: string, fallback: string): string {
-  const firstLine = raw
-    .split(/\r?\n/u)
-    .map((line) => line.replace(/^(?:#{1,6}\s+|>\s*|[-*+]\s+)/u, "").replace(/[`*_~]+/gu, "").trim())
-    .find((line) => line.length > 0);
-  if (!firstLine) return fallback;
-  const chars = [...firstLine];
-  if (chars.length <= 120) return firstLine;
-  return `${chars.slice(0, 119).join("").trimEnd()}…`;
+  return mbtSummarizeReviewText(raw, fallback);
 }
 
 function commentLineNumber(comment: Record<string, unknown>): number | undefined {
@@ -247,10 +221,7 @@ function login(value: unknown): string {
 
 /** Whether the webhook actor is the PR opener themselves. */
 export function githubPullRequestEventByAuthor(event: string, payload: Record<string, unknown>): boolean {
-  const subject = record(event.startsWith("pull_request") ? payload.pull_request : payload.issue);
-  const author = login(subject.user);
-  const sender = login(payload.sender);
-  return author !== "" && sender === author;
+  return mbtGithubPullRequestEventByAuthor(event, JSON.stringify(payload));
 }
 
 /**
