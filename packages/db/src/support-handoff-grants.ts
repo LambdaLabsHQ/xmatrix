@@ -3,24 +3,9 @@ import type { SupportHandoff, SupportHandoffPart, SupportHandoffStatus } from "@
 
 import type { DatabaseTransaction } from "./contracts.js";
 import { storedIso as iso } from "./stored-values.js";
+import { compact, optIso } from "./row-codec.js";
 
-/**
- * The support-handoff rows of data.cross_space_read_grants (grantee 'space'),
- * shared by the Run read path (cross-space-read-control.ts) and the handoff
- * routes (support-handoff-control.ts).
- */
-
-/**
- * Support reading a Channel is told to its people in one note an hour: the
- * hour's first read posts it, and every later read in that hour updates it.
- */
 export const ACCESS_NOTE_INTERVAL_MS = 60 * 60_000;
-
-/**
- * The note in the person's Channel for the hour that began at `notedAt`:
- * `reads` reads so far in that hour, the latest at `latestAt`. Its first read
- * (reads 1) posts it; every later read in the hour updates the same note.
- */
 export interface SupportAccessNote { channelId: string; notedAt: string; reads: number; latestAt: string }
 
 const minute = (iso: string) => iso.slice(0, 16).replace("T", " ");
@@ -39,17 +24,16 @@ export const SUPPORT_COLUMNS = `grant_id,space_id,channel_id,owner_user_id,sourc
 export function supportHandoff(row: QueryResultRow, now = Date.now()): SupportHandoff {
   const expiresAt = iso(row.expires_at);
   const stored = String(row.status);
-  // Expiry is a fact of time: an approved handoff past its window reads as expired.
   const status: SupportHandoffStatus = stored === "approved" && Date.parse(expiresAt) <= now ? "expired"
     : stored === "approved" || stored === "revoked" ? stored : "expired";
-  return {
+  return compact({
     id: String(row.grant_id), spaceId: String(row.space_id), channelId: String(row.channel_id),
     supportSpaceId: String(row.source_space_id), supportChannelId: String(row.source_channel_id),
     ownerUserId: String(row.owner_user_id), line: String(row.reason ?? ""),
     parts: (Array.isArray(row.parts) ? row.parts : []).map(String) as SupportHandoffPart[],
     status, readCount: Number(row.read_count), requestedAt: iso(row.requested_at), expiresAt,
-    ...(row.last_read_at ? { lastReadAt: iso(row.last_read_at) } : {}),
-  };
+    lastReadAt: optIso(row.last_read_at),
+  });
 }
 
 export interface SupportGrantUse {

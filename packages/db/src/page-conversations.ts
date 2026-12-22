@@ -6,6 +6,8 @@ import type { ChannelHeadMessage } from "./channel-catalog.js";
 import { loadPageLiveAgents } from "./channel-agent-presence.js";
 import { messagePreviewColumnsSql, readMessagePreview } from "./message-preview.js";
 import { PageControlError } from "./page-control.js";
+import { nullIso } from "./row-codec.js";
+import { storedIso as iso } from "./stored-values.js";
 
 /** Conversations described in one read: the most a page's margin and awareness can show. */
 export const MAX_PAGE_CONVERSATIONS = 100;
@@ -30,20 +32,18 @@ interface ConversationRow extends QueryResultRow {
   legacy_body: string | null;
 }
 
-function iso(value: string | Date): string {
-  return (value instanceof Date ? value : new Date(value)).toISOString();
-}
-
 /**
  * The conversations linked to a page as one reader sees them beside it
- * (docs/design/pages-live-document.md §4.4): each one's name, newest message,
- * the reader's read position and the Agents live in it. Only conversations
- * the reader may read are described; the others are left out, as links
- * grant nothing. Read inside the request session that found the reader, so a
- * page's links come with them in one (`PostgresPageRepository.links`).
+ * (docs/design/pages-live-document.md §4.4). Only conversations the reader
+ * may read are described; the others are left out, as links grant nothing.
  */
-export async function describePageConversations(tx: DatabaseTransaction, spaceId: string, userId: string,
-  ids: readonly string[], { includeAgents = true }: { includeAgents?: boolean } = {}): Promise<PageConversationRecord[]> {
+export async function describePageConversations(
+  tx: DatabaseTransaction,
+  spaceId: string,
+  userId: string,
+  ids: readonly string[],
+  { includeAgents = true }: { includeAgents?: boolean } = {},
+): Promise<PageConversationRecord[]> {
   const conversationIds = [...new Set(ids)];
   if (conversationIds.length > MAX_PAGE_CONVERSATIONS ||
       conversationIds.some((id) => typeof id !== "string" || !id || id.length > 300)) {
@@ -72,27 +72,26 @@ export async function describePageConversations(tx: DatabaseTransaction, spaceId
     maxRows: MAX_PAGE_CONVERSATIONS,
   });
   const agentsByChannel = includeAgents
-    ? await loadPageLiveAgents(tx, spaceId, rows.map((row) => row.channel_id)) : undefined;
-  return rows.map((row): PageConversationRecord => {
-    return {
-      conversationId: row.channel_id,
-      name: row.name,
-      activityAt: iso(row.sent_at && Date.parse(iso(row.sent_at)) > Date.parse(iso(row.activity_at))
-        ? row.sent_at : row.activity_at),
-      headSequence: Number(row.timeline_sequence ?? 0),
-      readSequence: Number(row.read_sequence ?? 0),
-      agents: agentsByChannel?.get(row.channel_id)?.map(({ connectedAt: _connectedAt, ...agent }) => agent) ?? [],
-      head: row.message_id ? {
-        messageId: row.message_id,
-        sequence: Number(row.timeline_sequence),
-        authorKind: row.author_kind ?? "user",
-        authorId: row.author_id ?? "",
-        sentAt: iso(row.sent_at!),
-        recalledAt: row.recalled_at === null ? null : iso(row.recalled_at),
-        preview: readMessagePreview(row.preview_json),
-        payloadBundleBase64: row.payload_bundle_base64,
-        legacyBody: row.legacy_body,
-      } : null,
-    };
-  });
+    ? await loadPageLiveAgents(tx, spaceId, rows.map((row) => row.channel_id))
+    : undefined;
+  return rows.map((row): PageConversationRecord => ({
+    conversationId: row.channel_id,
+    name: row.name,
+    activityAt: iso(row.sent_at && Date.parse(iso(row.sent_at)) > Date.parse(iso(row.activity_at))
+      ? row.sent_at : row.activity_at),
+    headSequence: Number(row.timeline_sequence ?? 0),
+    readSequence: Number(row.read_sequence ?? 0),
+    agents: agentsByChannel?.get(row.channel_id)?.map(({ connectedAt: _connectedAt, ...agent }) => agent) ?? [],
+    head: row.message_id ? {
+      messageId: row.message_id,
+      sequence: Number(row.timeline_sequence),
+      authorKind: row.author_kind ?? "user",
+      authorId: row.author_id ?? "",
+      sentAt: iso(row.sent_at!),
+      recalledAt: nullIso(row.recalled_at),
+      preview: readMessagePreview(row.preview_json),
+      payloadBundleBase64: row.payload_bundle_base64,
+      legacyBody: row.legacy_body,
+    } : null,
+  }));
 }
