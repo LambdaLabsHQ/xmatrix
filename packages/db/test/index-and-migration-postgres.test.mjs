@@ -92,8 +92,8 @@ describe("index and migration postgres", { concurrency: 2 }, () => {
           1, 1, 1, 1, '{}'::jsonb, '{}'::jsonb, 'claude', 'committed', now(), now() - (g || ' seconds')::interval, now() - (g || ' seconds')::interval
         FROM generate_series(1, 8000) g;
         INSERT INTO data.registration_launch_intents (actor_user_id, command_id, space_id, channel_id, owner_user_id, machine_id, harness, source_message_id, selection_index, source_revision, source_body_hash, run_id, instance_id, launch_id, execution_key, control_id, request_digest, authorization_digest, grant_revision, grant_execution_revision, policy_revision, policy_execution_revision, resources_json, configuration_json, display_name, state, next_check_at, created_at, updated_at)
-        VALUES ('actor-hot', 'cmd-aborted-msg', 'sp-1', 'ch-aborted', 'actor-hot', 'mach-1', 'claude', 'msg-aborted', 0, 1, repeat('a', 64), 'ch-aborted:1#1', 'ch-aborted:1', 'launch-aborted-msg', 'exec-aborted-msg', 'ctrl-aborted-msg', repeat('b', 64), repeat('c', 64), 1, 1, 1, 1, '{}'::jsonb, '{}'::jsonb, 'claude', 'aborted', now(), now(), now());
-        VACUUM ANALYZE data.registration_launch_intents`);
+        VALUES ('actor-hot', 'cmd-aborted-msg', 'sp-1', 'ch-aborted', 'actor-hot', 'mach-1', 'claude', 'msg-aborted', 0, 1, repeat('a', 64), 'ch-aborted:1#1', 'ch-aborted:1', 'launch-aborted-msg', 'exec-aborted-msg', 'ctrl-aborted-msg', repeat('b', 64), repeat('c', 64), 1, 1, 1, 1, '{}'::jsonb, '{}'::jsonb, 'claude', 'aborted', now(), now(), now())`);
+      await f1.client.query("VACUUM ANALYZE data.registration_launch_intents");
       const priorSql = `SELECT 1 FROM (
         (SELECT 1 FROM data.registration_launch_intents WHERE actor_user_id=$1 AND command_id=ANY($4::text[]) LIMIT 1)
         UNION ALL
@@ -121,8 +121,8 @@ describe("index and migration postgres", { concurrency: 2 }, () => {
           CASE WHEN g <= 2 THEN 'sleeping' WHEN g % 3 = 0 THEN 'stopped' ELSE 'sleeping' END,
           CASE WHEN g <= 2 THEN 'machine_offline' WHEN g % 500 = 0 THEN 'registration_disabled' ELSE NULL END, 1, now() - (g || ' seconds')::interval, now() - (g || ' seconds')::interval FROM generate_series(1, 6000) g;
         INSERT INTO data.run_agent_registrations (run_id, space_id, owner_user_id, machine_id, harness, allocation_id, actor_user_id, authorization_digest, grant_revision, grant_execution_revision, policy_revision, policy_execution_revision, requested_json, created_at)
-        SELECT 'ch-' || (g % 200) || ':' || g || '#1', 'sp-1', 'owner-1', CASE WHEN g = 1 THEN 'mach-target' ELSE 'mach-other' END, 'claude', 'alloc-' || g, 'owner-1', repeat('a', 64), 1, 1, 1, 1, '{}'::jsonb, now() FROM generate_series(1, 6000) g;
-        VACUUM ANALYZE data.instances, data.run_agent_registrations, data.runs`);
+        SELECT 'ch-' || (g % 200) || ':' || g || '#1', 'sp-1', 'owner-1', CASE WHEN g = 1 THEN 'mach-target' ELSE 'mach-other' END, 'claude', 'alloc-' || g, 'owner-1', repeat('a', 64), 1, 1, 1, 1, '{}'::jsonb, now() FROM generate_series(1, 6000) g`);
+      await f2.client.query("VACUUM ANALYZE data.instances, data.run_agent_registrations, data.runs");
       const waitSql = `SELECT i.channel_id,i.instance_id,NULLIF(r.metadata_json->>'wakeAwaitingMessageId','') AS awaiting_message_id
         FROM data.instances i JOIN data.run_agent_registrations b ON b.run_id=i.run_id LEFT JOIN data.runs r ON r.run_id=i.run_id
         WHERE i.rest_state IN ('sleeping','interrupted') AND i.rest_reason=$3 AND b.owner_user_id=$1 AND b.machine_id=$2 LIMIT 200`;
@@ -233,8 +233,8 @@ describe("index and migration postgres", { concurrency: 2 }, () => {
         INSERT INTO data.registration_stop_intents (run_id, space_id, owner_user_id, machine_id, harness, instance_id, channel_id, execution_key, allocation_id, reason_code, control_id, state, created_at, completed_at)
         SELECT (CASE WHEN g <= 150 THEN 'ch-1' ELSE 'ch-' || ((g % 199) + 2) END) || ':' || g || '#1', 'sp-1', 'u-1', 'mach-1', 'claude',
           (CASE WHEN g <= 150 THEN 'ch-1' ELSE 'ch-' || ((g % 199) + 2) END) || ':' || g, CASE WHEN g <= 150 THEN 'ch-1' ELSE 'ch-' || ((g % 199) + 2) END,
-          'exec-' || g, 'alloc-' || g, 'registration_run_terminal', 'stop-' || g, 'completed', now(), now() FROM generate_series(2, 5000) g;
-        VACUUM ANALYZE data.channels, data.runs, data.run_agent_registrations, data.instances, data.agent_launches, data.registration_stop_intents`);
+          'exec-' || g, 'alloc-' || g, 'registration_run_terminal', 'stop-' || g, 'completed', now(), now() FROM generate_series(2, 5000) g`);
+      await f4.client.query("VACUUM ANALYZE data.channels, data.runs, data.run_agent_registrations, data.instances, data.agent_launches, data.registration_stop_intents");
       const stopDueSql = `SELECT MIN(u.updated_at) AS stop_due FROM (
           SELECT run.run_id, run.channel_id, run.owner_user_id, run.updated_at FROM data.runs run
           WHERE run.channel_id=$1 AND run.status IN ('exited','failed','stopped','cancelled') AND NOT EXISTS (SELECT 1 FROM data.registration_stop_intents s WHERE s.run_id=run.run_id) OFFSET 0
@@ -324,8 +324,8 @@ describe("index and migration postgres", { concurrency: 2 }, () => {
         FROM generate_series(1, 8000) g;
         INSERT INTO data.machine_daemon_commands (command_id, owner_user_id, machine_id, command_type, status, attempts, version, payload_json, available_at, expires_at, created_at, updated_at)
         VALUES ('harness:00000000-0000-4000-8000-000000000001', 'owner-ttw', 'machine-0', 'harness_action', 'pending', 0, 1, '{"type":"machine_harness_action","requestId":"harness:00000000-0000-4000-8000-000000000001","presetId":"codex","action":"update"}'::jsonb, now(), now() + interval '1 hour', now() - interval '5 minutes', now()),
-               ('harness:00000000-0000-4000-8000-000000000002', 'owner-ttw', 'machine-0', 'harness_action', 'completed', 1, 1, '{"type":"machine_harness_action","requestId":"harness:00000000-0000-4000-8000-000000000002","presetId":"claude","action":"release"}'::jsonb, now(), now() + interval '1 hour', now() - interval '2 minutes', now());
-        VACUUM ANALYZE data.channels, data.messages, data.content_objects, data.content_refs, data.message_attention, data.message_annotations, data.app_connector_executions, data.runs, data.instances, data.run_agent_registrations, data.registration_access_changes, data.machine_daemon_commands`);
+               ('harness:00000000-0000-4000-8000-000000000002', 'owner-ttw', 'machine-0', 'harness_action', 'completed', 1, 1, '{"type":"machine_harness_action","requestId":"harness:00000000-0000-4000-8000-000000000002","presetId":"claude","action":"release"}'::jsonb, now(), now() + interval '1 hour', now() - interval '2 minutes', now())`);
+      await f5.client.query("VACUUM ANALYZE data.channels, data.messages, data.content_objects, data.content_refs, data.message_attention, data.message_annotations, data.app_connector_executions, data.runs, data.instances, data.run_agent_registrations, data.registration_access_changes, data.machine_daemon_commands");
 
       // Functional checks: outlineCandidates, page_conversations_v1, completeChanges, readRecentHarnessActions, textTaskWatermark.
       const candidates = await new PostgresMessageRepository(db).outlineCandidates({ requestId: "req-out", spaceId: "sp-hot", channelId: "ch-outline", principal: { kind: "user", id: "u-owner" }, limit: 2 });
