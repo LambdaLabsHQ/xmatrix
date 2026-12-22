@@ -88743,7 +88743,7 @@ function _M0FP37xmatrix8web__mbt23workspace__view__models41wvm__can__render__fas
   if (input.hasPageEdits || (input.hasMemoryEmbeds || input.hasLinkedMemory)) {
     return false;
   }
-  if (input.hasBlockingMessageFlags || input.hasAttachmentsOrThread) {
+  if (input.hasBlockingMessageFlags || (input.hasAttachmentsOrThread || input.hasAttachedTraces)) {
     return false;
   }
   return true;

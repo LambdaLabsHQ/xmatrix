@@ -348,6 +348,7 @@ test("NornRequestCard and AskCard cover rich options, AI attribution, multi-ques
   assert.doesNotMatch(render(NornRequestCard, { ...CTX, request: nornReq({ asker: null }), outcome: "@Daniel answered: No" }), /<button/u);
 
   const report = "已完成巡检 page:b44314ae-d6ad-4874-98dd-a86efada743a#cf。\n\n### 一、主账号\n- $41.27";
+  const longPrompt = "每日巡检两个 Cloudflare 账号的成本与账单变化，对比最近 28 天账单并核查高消耗 Worker 与 D1 查询，完成后原位改写结论并记录异常项。";
   const routineHtml = render(NornRequestCard, {
     ...CTX,
     request: nornReq({
@@ -357,15 +358,27 @@ test("NornRequestCard and AskCard cover rich options, AI attribution, multi-ques
       holderKind: "agent",
       holderUserId: null,
       asker: null,
-      text: "每日巡检两个 Cloudflare 账号的成本与账单变化，完成后原位改写结论。",
+      text: longPrompt,
     }),
     outcome: `@auto answered: ${report}`,
     resolution: { status: "answered", actorKind: "agent", actorLabel: "@auto", actorId: "ch-1:15", text: report, answerMessageId: "m-ans" },
+    activityFooter: React.createElement("div", { "data-testid": "routine-activity" }, "28 reads · GA, GSC"),
     render: (t) => t.replace(/page:[0-9a-f-]+#[^\s。；]+/gu, "[PAGE_CHIP]"),
     onJumpToMessage: NOOP,
   });
-  assertAll(routineHtml, [/@auto answered<\/span>/u, /\[PAGE_CHIP\]/u, /查看 AI 依据/u]);
-  assert.doesNotMatch(routineHtml, /@auto answered: 已完成|### 一、主账号/u);
+  assertAll(routineHtml, [
+    /data-norn-program-task="true"/u,
+    /data-testid="norn-program-prompt"/u,
+    /data-prompt-collapsible="true"/u,
+    /data-testid="norn-program-outcome"/u,
+    /@auto answered<\/span>/u,
+    /\[PAGE_CHIP\]/u,
+    /### 一、主账号/u,
+    /\$41\.27/u,
+    /data-testid="routine-activity"/u,
+    /查看 AI 依据/u,
+  ]);
+  assert.doesNotMatch(routineHtml, /@auto answered: 已完成/u);
 
   // Pending option feedback + outside-section live cursors + AskCard + Overview hosting
   const fbReq = nornReq({

@@ -268,11 +268,11 @@ pub fn extract_batch_tail_agent_message_ids(
       Some(f) => obj_get_str(f, "kind") == Some("agent")
       None => false
     }
-    if !is_agent {
-      continue
-    }
     match obj_get_str(entry, "messageId") {
-      Some(mid) => if mid.length() > 0 { ids.push(mid) }
+      Some(mid) =>
+        if mid.length() > 0 && (is_agent || mid.has_prefix("norn:")) {
+          ids.push(mid)
+        }
       None => ()
     }
   }

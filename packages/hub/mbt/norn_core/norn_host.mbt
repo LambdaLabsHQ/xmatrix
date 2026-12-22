@@ -986,9 +986,12 @@ pub fn norn_delivery_json(
     "The request is from a program. xMatrix records your answer on this request card under your name and gives it to the program.",
   )
   let with_person = j_get_bool(opts, "withPerson") == Some(true)
+  let is_freeform_report = answer.has_prefix("any text")
   lines.push(
     if with_person {
       "A person takes part in this program and reads this conversation: say here what you are doing, as you would on a task they gave you."
+    } else if is_freeform_report {
+      "Say nothing else in the conversation. People read your answer on this card, so put the verdict, key metrics or evidence, and concrete changes directly in `<answer>` — do not reply with a bare \"done, updated page\" stub."
     } else {
       "Say nothing else in the conversation."
     },
