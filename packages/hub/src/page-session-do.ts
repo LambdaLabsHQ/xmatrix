@@ -27,7 +27,12 @@ import { pageCoWriteDataPoint } from "./page-co-write-diagnostics";
 import { tellPageCoWriter } from "./page-co-write-instruction";
 import { runAsDeliveryInvocation } from "./runtime-transport/runtime-principal-delivery";
 import { parsePageOutputWrite } from "./page-output-receipts";
-import { parseUnifiedBlockDiffFrame, type PageEditCursorAnchor, type PageScheduleProblem } from "@xmatrix/protocol";
+import {
+  PAGE_SESSION_SUBPROTOCOL_PREFIX,
+  parseUnifiedBlockDiffFrame,
+  type PageEditCursorAnchor,
+  type PageScheduleProblem,
+} from "@xmatrix/protocol";
 import { fanoutEditedPageBlocks } from "./block-placement-fanout";
 import { deliverPageEditToLinkedAgents } from "./page-change-delivery";
 import { syncPageFacts } from "./norn-facts";
@@ -45,7 +50,7 @@ import { notifyWorkspaceResource } from "./workspace-resource-notification";
  * committed.
  */
 
-export const PAGE_SESSION_SUBPROTOCOL_PREFIX = "xmatrix-page-v2.";
+export { PAGE_SESSION_SUBPROTOCOL_PREFIX };
 /**
  * The editor's heartbeat: answered by the runtime itself (a WebSocket
  * auto-response) without waking this object. The ticket names it, so an

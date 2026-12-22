@@ -177,6 +177,7 @@ export {
 export type {
   AutoLaunchCondition, AutoLaunchField, AutoLaunchMention, AutoLaunchTags, LaunchReusePolicy,
 } from "./agent-auto-mention.js";
+export * from "./page-session-yjs.js";
 export * from "./operational-mention-context.js";
 export * from "./agent-stop-command.js";
 export * from "./agent-launch.js";

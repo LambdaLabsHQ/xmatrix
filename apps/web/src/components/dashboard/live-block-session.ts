@@ -100,6 +100,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
   const landedMarkdown = (): string =>
     propsRef.current.mode === "edit" || boundBlockId !== null || committedOnce ? baselineMarkdown : "";
   let preHttpCommitServerBody = baselineMarkdown;
+  let inFlightFlushMd: string | null = null;
   let hasLocalHttpCommit = false;
   let hasReceivedPostCommitSync = false;
   let hasUserDocChange = Boolean(propsRef.current.initialDirty);
@@ -1042,7 +1043,7 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
         });
         if (sent) {
           recordCommandLanding(flushMd);
-          landBaseline(flushMd);
+          inFlightFlushMd = flushMd;
           hasUserDocChange = holdsCommands;
           setCommitError(null);
           const { body, meta } = buildCommitPayload(flushMd, reason, attachments, landsInPlace);
@@ -1495,6 +1496,8 @@ function openLiveBlockSession(bindings: LiveBlockBindings) {
     set crdtFallback(value: typeof crdtFallback) { crdtFallback = value; },
     get baselineMarkdown() { return baselineMarkdown; },
     set baselineMarkdown(value: typeof baselineMarkdown) { baselineMarkdown = value; },
+    get inFlightFlushMd() { return inFlightFlushMd; },
+    set inFlightFlushMd(value: typeof inFlightFlushMd) { inFlightFlushMd = value; },
     get hasLocalHttpCommit() { return hasLocalHttpCommit; },
     set hasLocalHttpCommit(value: typeof hasLocalHttpCommit) { hasLocalHttpCommit = value; },
     get preHttpCommitServerBody() { return preHttpCommitServerBody; },

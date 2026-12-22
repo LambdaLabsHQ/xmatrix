@@ -50,7 +50,7 @@
     "lib/connectivity/shared-worker-socket-transport.ts": 1,
     "lib/faces/face-directory.ts": 4,
     "lib/github-connect-return.ts": 8,
-    "lib/relay-v2/product-tail-cache-store.ts": 4,
+    "lib/relay-v2/product-tail-cache-store.ts": 2,
     "lib/user-space-local-state.ts": 2
   }
 }

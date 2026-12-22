@@ -625,6 +625,8 @@ export function WorkspaceShellView({ model }: { model: WorkspaceShellModel }) {
     viewerReads: model.viewerReadsOf,
     setSelectedChannelId,
     onRouteChannelMissing: revokeProvisionalChannel,
+    onSpaceCatalogDenied: model.purgeRevokedSpace,
+    onSpaceCatalogSettled: model.reconcileSettledSpaceCatalog,
   });
   const currentSpaceCatalog = channelCatalogPaging.forSpace(currentSpaceId);
   const startupRootPage = useConversationCatalogStatus(currentSpaceCatalog);

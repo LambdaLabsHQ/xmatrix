@@ -2,8 +2,14 @@ import { blockSessionCrdtReconnectAction } from "@xmatrix/core-mbt";
 import {
   DEFAULT_HUB_URL,
   PAGE_DOCUMENT_FRAGMENT,
+  PAGE_MESSAGE_AWARENESS,
+  PAGE_MESSAGE_NOTICE,
+  PAGE_MESSAGE_SYNC,
+  PAGE_SESSION_LINEAGE_RESET_CLOSE_CODE,
+  PAGE_SESSION_SUBPROTOCOL_PREFIX,
   WEB_PROXY_ROUTES,
   normalizeHubUrl,
+  parsePageSessionNotice,
 } from "@xmatrix/protocol";
 import * as decoding from "lib0/decoding";
 import * as awarenessProtocol from "y-protocols/awareness";
@@ -15,12 +21,7 @@ import { hubPage, type PageSessionNotice } from "./page-client";
 import { createInboundSyncDeferBuffer, encodePageAwareness, encodePageSync, readPageSyncReply } from "./page-sync-codec";
 
 /** The page session protocol this editor speaks: the page as a document. */
-const PAGE_SESSION_PROTOCOL = "xmatrix-page-v2.";
-
-const MESSAGE_SYNC = 0;
-const MESSAGE_AWARENESS = 1;
-const MESSAGE_NOTICE = 2;
-const PAGE_SESSION_LINEAGE_RESET_CLOSE_CODE = 4009;
+const PAGE_SESSION_PROTOCOL = PAGE_SESSION_SUBPROTOCOL_PREFIX;
 
 function hubSocketUrl(socketPath: string): string {
   const url = new URL(socketPath, normalizeHubUrl(process.env.NEXT_PUBLIC_XMATRIX_HUB_URL || DEFAULT_HUB_URL));
@@ -64,7 +65,9 @@ export class PageLiveSession {
   private parked: boolean;
   private accessRevoked = false;
   private lineageReset = false;
+  private awaitingEpochCheck = false;
   private docEpoch: string | null = null;
+  private hasUncommittedLocalEdits = false;
   private isComposingGate: (() => boolean) | null = null;
   private composingDeferredUpdates: Uint8Array[] = [];
   private readonly inboundDefer = createInboundSyncDeferBuffer();
@@ -145,6 +148,7 @@ export class PageLiveSession {
         this.reached = true;
         this.connected = true;
         const startVerifiedSync = () => {
+          this.awaitingEpochCheck = false;
           this.activeFrameReceiver = (data) => this.receiveVerified(data);
           socket.send(encodePageSync((encoder) => syncProtocol.writeSyncStep1(encoder, this.doc)));
           if (!this.parked) {
@@ -154,23 +158,25 @@ export class PageLiveSession {
         if (!this.hasSyncedOnce) {
           startVerifiedSync();
         } else {
-          // Reconnecting with an existing local Y.Doc lineage: attach ONLY the epoch-handshake
-          // receiver until Hub's `session` notice passes Z3 `blockSessionCrdtReconnectAction`.
-          // Neither SyncStep1 nor inbound MESSAGE_SYNC can execute before epoch verification.
+          // Reconnecting with an existing local Y.Doc lineage: block BOTH inbound sync
+          // and outbound local updates until Hub's `session` notice passes Z3
+          // `blockSessionCrdtReconnectAction`.
+          this.awaitingEpochCheck = true;
           const bufferedSyncFrames: Uint8Array[] = [];
           this.activeFrameReceiver = (data) => {
             const decoder = decoding.createDecoder(data);
             const type = decoding.readVarUint(decoder);
-            if (type === MESSAGE_SYNC) {
+            if (type === PAGE_MESSAGE_SYNC) {
               bufferedSyncFrames.push(data);
               return;
             }
-            if (type === MESSAGE_AWARENESS) {
+            if (type === PAGE_MESSAGE_AWARENESS) {
               awarenessProtocol.applyAwarenessUpdate(this.awareness, decoding.readVarUint8Array(decoder), this);
               return;
             }
-            if (type === MESSAGE_NOTICE) {
-              const notice = JSON.parse(decoding.readVarString(decoder)) as PageSessionNotice;
+            if (type === PAGE_MESSAGE_NOTICE) {
+              const notice = parsePageSessionNotice(decoding.readVarString(decoder));
+              if (!notice) return;
               if (notice.type === "session-reset") {
                 this.triggerLineageReset(notice.reason, notice.docEpoch);
                 return;
@@ -209,6 +215,7 @@ export class PageLiveSession {
       },
       onDown: () => {
         this.activeFrameReceiver = null;
+        this.awaitingEpochCheck = false;
         this.connected = false;
         this.synced = false;
         awarenessProtocol.removeAwarenessStates(
@@ -225,6 +232,9 @@ export class PageLiveSession {
         }
         // Access revoked (4003) or the page removed (4004): there is nothing to reconnect to.
         if (event.code !== 4003 && event.code !== 4004) return "reconnect";
+        this.awaitingEpochCheck = false;
+        this.synced = false;
+        this.hasSyncedOnce = false;
         this.accessRevoked = true;
         this.emit({ type: "access", canRead: false });
         return "stop";
@@ -250,6 +260,21 @@ export class PageLiveSession {
 
   get isParked(): boolean {
     return this.parked;
+  }
+
+  /** Active server CRDT lineage epoch confirmed on this session, or null before handshake. */
+  get currentDocEpoch(): string | null {
+    return this.docEpoch;
+  }
+
+  /** True while local Y.Doc edits have not yet been confirmed by an authoritative Hub commit. */
+  get hasPendingLocalEdits(): boolean {
+    return this.hasUncommittedLocalEdits;
+  }
+
+  /** True only when outbound Yjs sync/update bytes are safe to transmit on the verified epoch. */
+  private canTransmitSync(): boolean {
+    return this.connected && !this.awaitingEpochCheck && !this.lineageReset && !this.accessRevoked;
   }
 
   /** True while this session is healthy and eligible to stay parked in `DocumentSessionPool`. */
@@ -342,6 +367,8 @@ export class PageLiveSession {
   private triggerLineageReset(reason?: string, docEpoch?: string): void {
     if (this.lineageReset) return;
     this.lineageReset = true;
+    this.awaitingEpochCheck = false;
+    this.synced = false;
     this.inboundDefer.clear();
     this.connection.stop();
     this.emit({
@@ -423,7 +450,12 @@ export class PageLiveSession {
   }
 
   private sendLocalDocUpdate(update: Uint8Array): void {
-    this.send(encodePageSync((encoder) => syncProtocol.writeUpdate(encoder, update)));
+    this.hasUncommittedLocalEdits = true;
+    // Block outbound Yjs updates during reconnect epoch verification so old-lineage bytes
+    // can never contaminate a reset Hub Y.Doc; SyncStep1 reconciles once the epoch is verified.
+    if (this.canTransmitSync()) {
+      this.send(encodePageSync((encoder) => syncProtocol.writeUpdate(encoder, update)));
+    }
     // This person's own edit, for the page's "Saving… / Saved" line.
     this.emit({ type: "local-edit" });
     if (this.pageId === null && Date.now() >= this.retryAt) void this.make().catch(() => undefined);
@@ -432,10 +464,15 @@ export class PageLiveSession {
   private applyNonSessionNotice(notice: PageSessionNotice): void {
     if (notice.type === "committed") {
       this.headRevision = notice.headRevision;
+      this.hasUncommittedLocalEdits = false;
     }
     if (notice.type === "access") {
       if (typeof notice.canEdit === "boolean") this.canEdit = notice.canEdit;
-      if (notice.canRead === false) this.accessRevoked = true;
+      if (notice.canRead === false) {
+        this.synced = false;
+        this.hasSyncedOnce = false;
+        this.accessRevoked = true;
+      }
     }
     this.emit(notice);
   }
@@ -443,7 +480,7 @@ export class PageLiveSession {
   private receiveVerified(data: Uint8Array): void {
     const decoder = decoding.createDecoder(data);
     const type = decoding.readVarUint(decoder);
-    if (type === MESSAGE_SYNC) {
+    if (type === PAGE_MESSAGE_SYNC) {
       if (this.inboundDefer.deferSyncFrameIfNeeded(decoder, data, this.synced)) return;
       const { kind, reply } = readPageSyncReply(decoder, this.doc, this);
       if (kind === syncProtocol.messageYjsSyncStep2 && !this.synced) {
@@ -454,16 +491,17 @@ export class PageLiveSession {
         this.connection.markHealthy();
         this.emit({ type: "synced" });
       }
-      if (reply) this.send(reply);
+      if (reply && this.canTransmitSync()) this.send(reply);
       // Its answer to the session's first sync message carries what was written here since the page was made.
       if (kind === syncProtocol.messageYjsSyncStep1) this.madeHandoffPending = false;
       if (this.leaving && kind === syncProtocol.messageYjsSyncStep1) this.close();
-    } else if (type === MESSAGE_AWARENESS) {
+    } else if (type === PAGE_MESSAGE_AWARENESS) {
       const update = decoding.readVarUint8Array(decoder);
       if (this.inboundDefer.deferAwarenessIfNeeded(update, this.synced)) return;
       awarenessProtocol.applyAwarenessUpdate(this.awareness, update, this);
-    } else if (type === MESSAGE_NOTICE) {
-      const notice = JSON.parse(decoding.readVarString(decoder)) as PageSessionNotice;
+    } else if (type === PAGE_MESSAGE_NOTICE) {
+      const notice = parsePageSessionNotice(decoding.readVarString(decoder));
+      if (!notice) return;
       if (notice.type === "session-reset") {
         this.triggerLineageReset(notice.reason, notice.docEpoch);
         return;
