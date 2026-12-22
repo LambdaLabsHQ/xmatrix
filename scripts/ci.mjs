@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import process from "node:process";
@@ -491,41 +492,40 @@ function staticCheck(name) {
   return { command: pnpm, args: ["run", name] };
 }
 
+const require = createRequire(import.meta.url);
+function resolveDirectNodeBin(pkgJsonSpecifier, relativeBin, fallbackArgs) {
+  try {
+    const pkgPath = require.resolve(pkgJsonSpecifier);
+    const binPath = path.resolve(path.dirname(pkgPath), relativeBin);
+    if (existsSync(binPath)) {
+      return { command: process.execPath, args: [binPath, ...fallbackArgs.slice(2)] };
+    }
+  } catch {
+    // Fall back to pnpm exec when running partitions (e.g. android) without node_modules.
+  }
+  return { command: pnpm, args: fallbackArgs };
+}
+
 const nodeStaticStages = [
   {
     // Runs on the static runner so multi-threaded type-aware oxlint never
     // starves CPU-timing-sensitive protocol/db unit tests in `node-checks`.
     label: "Check Oxlint (--type-aware --deny-warnings)",
-    command: pnpm,
-    args: ["exec", "oxlint", "--config", ".oxlintrc.json", "--type-aware", "--deny-warnings", "."],
+    ...resolveDirectNodeBin("oxlint/package.json", "bin/oxlint", [
+      "exec",
+      "oxlint",
+      "--config",
+      ".oxlintrc.json",
+      "--type-aware",
+      "--deny-warnings",
+      ".",
+    ]),
     parallelGroup: nodeStaticParallelGroup,
     parallelLane: "oxlint",
   },
   {
-    label: "Check pinned Apple API types and operation catalog",
-    command: process.execPath,
-    args: ["scripts/app-store-connect-openapi.mjs", "--check"],
-    parallelGroup: nodeStaticParallelGroup,
-    parallelLane: "apple-api-check",
-  },
-  {
-    label: "Check pinned Google Play API operation catalog",
-    command: process.execPath,
-    args: ["scripts/google-play-discovery.mjs", "--check"],
-    parallelGroup: nodeStaticParallelGroup,
-    parallelLane: "google-play-api-check",
-  },
-  {
-    label: "Check synchronized versions",
-    command: process.execPath,
-    args: ["scripts/version.mjs", "check"],
-    parallelGroup: nodeStaticParallelGroup,
-    parallelLane: "version-check",
-  },
-  {
     label: "Check dependency reachability",
     ...staticCheck("check:reachability"),
-    env: { KNIP_OXC_RAW_TRANSFER: "0" },
     parallelGroup: nodeStaticParallelGroup,
     parallelLane: "reachability-check",
   },
@@ -533,85 +533,106 @@ const nodeStaticStages = [
     label: "Check unused imports",
     ...staticCheck("check:unused-imports"),
     parallelGroup: nodeStaticParallelGroup,
-    parallelLane: "unused-imports-check",
-  },
-  {
-    label: "Check duplicate CSS rules",
-    ...staticCheck("check:css-duplicate-rules"),
-    parallelGroup: nodeStaticParallelGroup,
-    parallelLane: "css-duplicate-rules-check",
-  },
-  {
-    label: "Check source line limit (≤5000)",
-    ...staticCheck("check:line-limit"),
-    parallelGroup: nodeStaticParallelGroup,
-    parallelLane: "line-limit-check",
-  },
-  {
-    label: "Check lifecycle shape budget",
-    ...staticCheck("check:lifecycle"),
-    parallelGroup: nodeStaticParallelGroup,
-    parallelLane: "lifecycle-check",
-  },
-  {
-    label: "Check declarative control invariants",
-    ...staticCheck("check:declarative-controls"),
-    parallelGroup: nodeStaticParallelGroup,
-    parallelLane: "declarative-controls-check",
-  },
-  {
-    label: "Check formal verification hygiene",
-    ...staticCheck("check:formal-hygiene"),
-    parallelGroup: nodeStaticParallelGroup,
-    parallelLane: "formal-hygiene-check",
-  },
-  {
-    label: "Check unidirectional IFC-DSL zero-drift",
-    ...staticCheck("check:ifc-dsl"),
-    parallelGroup: nodeStaticParallelGroup,
-    parallelLane: "ifc-dsl-check",
-  },
-  {
-    label: "Check Live Document de-messaging boundaries",
-    ...staticCheck("check:live-doc"),
-    parallelGroup: nodeStaticParallelGroup,
-    parallelLane: "live-doc-check",
+    parallelLane: "static-guards-a",
   },
   {
     label: "Check problem-surface bare-code boundaries",
     ...staticCheck("check:problem-surface"),
     parallelGroup: nodeStaticParallelGroup,
-    parallelLane: "problem-surface-check",
-  },
-  {
-    label: "Check pinned Agent command catalogs",
-    ...staticCheck("catalogs:check"),
-    parallelGroup: nodeStaticParallelGroup,
-    parallelLane: "agent-catalogs-check",
+    parallelLane: "static-guards-a",
   },
   {
     label: "Check structural AST guardrails (ast-grep)",
     ...staticCheck("check:ast-grep"),
     parallelGroup: nodeStaticParallelGroup,
-    parallelLane: "ast-grep-check",
+    parallelLane: "static-guards-a",
+  },
+  {
+    label: "Check declarative control invariants",
+    ...staticCheck("check:declarative-controls"),
+    parallelGroup: nodeStaticParallelGroup,
+    parallelLane: "static-guards-a",
   },
   {
     label: "Check module boundaries & acyclicity",
     ...staticCheck("check:module-boundaries"),
     parallelGroup: nodeStaticParallelGroup,
-    parallelLane: "module-boundaries-check",
-  },
-  {
-    label: "Check PostgreSQL migration DDL safety (squawk)",
-    ...staticCheck("check:sql-migrations"),
-    parallelGroup: nodeStaticParallelGroup,
-    parallelLane: "sql-migrations-check",
+    parallelLane: "static-guards-b",
   },
   {
     label: "Check offline PostgreSQL SQL schema integrity",
     ...staticCheck("check:db-sql-schema"),
     parallelGroup: nodeStaticParallelGroup,
-    parallelLane: "db-sql-schema-check",
+    parallelLane: "static-guards-b",
+  },
+  {
+    label: "Check synchronized versions",
+    command: process.execPath,
+    args: ["scripts/version.mjs", "check"],
+    parallelGroup: nodeStaticParallelGroup,
+    parallelLane: "static-guards-b",
+  },
+  {
+    label: "Check pinned Agent command catalogs",
+    ...staticCheck("catalogs:check"),
+    parallelGroup: nodeStaticParallelGroup,
+    parallelLane: "static-guards-b",
+  },
+  {
+    label: "Check unidirectional IFC-DSL zero-drift",
+    ...staticCheck("check:ifc-dsl"),
+    parallelGroup: nodeStaticParallelGroup,
+    parallelLane: "static-guards-b",
+  },
+  {
+    label: "Check pinned Google Play API operation catalog",
+    command: process.execPath,
+    args: ["scripts/google-play-discovery.mjs", "--check"],
+    parallelGroup: nodeStaticParallelGroup,
+    parallelLane: "static-guards-b",
+  },
+  {
+    label: "Check duplicate CSS rules",
+    ...staticCheck("check:css-duplicate-rules"),
+    parallelGroup: nodeStaticParallelGroup,
+    parallelLane: "static-guards-b",
+  },
+  {
+    label: "Check pinned Apple API types and operation catalog",
+    command: process.execPath,
+    args: ["scripts/app-store-connect-openapi.mjs", "--check"],
+    parallelGroup: nodeStaticParallelGroup,
+    parallelLane: "static-guards-b",
+  },
+  {
+    label: "Check PostgreSQL migration DDL safety (squawk)",
+    ...staticCheck("check:sql-migrations"),
+    parallelGroup: nodeStaticParallelGroup,
+    parallelLane: "static-guards-b",
+  },
+  {
+    label: "Check source line limit (≤5000)",
+    ...staticCheck("check:line-limit"),
+    parallelGroup: nodeStaticParallelGroup,
+    parallelLane: "static-guards-b",
+  },
+  {
+    label: "Check lifecycle shape budget",
+    ...staticCheck("check:lifecycle"),
+    parallelGroup: nodeStaticParallelGroup,
+    parallelLane: "static-guards-b",
+  },
+  {
+    label: "Check Live Document de-messaging boundaries",
+    ...staticCheck("check:live-doc"),
+    parallelGroup: nodeStaticParallelGroup,
+    parallelLane: "static-guards-b",
+  },
+  {
+    label: "Check formal verification hygiene",
+    ...staticCheck("check:formal-hygiene"),
+    parallelGroup: nodeStaticParallelGroup,
+    parallelLane: "static-guards-b",
   },
 ];
 

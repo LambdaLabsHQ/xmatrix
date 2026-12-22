@@ -62,6 +62,12 @@ const SENSITIVE_IDENTIFIERS = new Set([
 const SENSITIVE_CODE_OWNERS = new Set(["rejection", "preview"]);
 const FORBIDDEN_JSX_ATTRS = new Set(["title", "aria-label"]);
 const SKIPPED = /(?:\.test\.|\.spec\.|\.d\.ts$)/u;
+// Sound pre-screen: every AST rule below requires at least one of these
+// tokens (or a template literal containing `Cause (`). Skipping files with
+// zero matches avoids parsing ~97% of clean files without weakening any rule.
+const WEB_CANDIDATE_RE =
+  /Cause\s*\(|rawErrorCodeForTransport|rawFailureReasonForTransport|detailsErrorCodeText|restReason|wakeFailureReason|errorCode|failureCode|stopFailureCode|failureReason|\b(?:rejection|preview)\b/u;
+const PROTOCOL_CANDIDATE_RE = /Cause\s*\(/u;
 
 function unwrapParens(node) {
   let cur = node;
@@ -117,6 +123,9 @@ export function checkProblemSurfaceSource(relPath, text) {
   const isWeb = normalized.startsWith("apps/web/src/");
   const isProtocol = normalized.startsWith("packages/protocol/src/");
   if (!isWeb && !isProtocol) return [];
+  if (isWeb ? !WEB_CANDIDATE_RE.test(text) : !PROTOCOL_CANDIDATE_RE.test(text)) {
+    return [];
+  }
 
   const kind = normalized.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
   const sf = ts.createSourceFile(normalized, text, ts.ScriptTarget.Latest, true, kind);

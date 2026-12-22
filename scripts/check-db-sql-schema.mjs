@@ -27,6 +27,10 @@ import { walkFiles } from "./check-declarative-control-invariants.mjs";
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const CONSTRAINT_KW = /^(?:CONSTRAINT|PRIMARY|UNIQUE|CHECK|FOREIGN|EXCLUDE)\b/iu;
 const SKIP_DIRS = new Set(["vendor", "dist", "test", "tests", "node_modules"]);
+// Sound pre-screen: every checked SQL statement references a schema-qualified
+// `control.*` or `data.*` object, so files containing neither prefix cannot
+// produce any table/column reference.
+const SCHEMA_QUALIFIED_CANDIDATE_RE = /(?:control|data)\./iu;
 
 function stripSqlComments(sql) {
   return sql.replace(/--[^\n]*/gu, "").replace(/\/\*[\s\S]*?\*\//gu, "");
@@ -216,8 +220,10 @@ export function checkDbSqlSchema({
   };
 
   for (const full of files) {
+    const sourceText = readFileSync(full, "utf8");
+    if (!SCHEMA_QUALIFIED_CANDIDATE_RE.test(sourceText)) continue;
     const rel = relative(rootDir, full).replaceAll("\\", "/");
-    const sf = ts.createSourceFile(full, readFileSync(full, "utf8"), ts.ScriptTarget.Latest, true);
+    const sf = ts.createSourceFile(full, sourceText, ts.ScriptTarget.Latest, true);
 
     function visit(node) {
       let text = null;
