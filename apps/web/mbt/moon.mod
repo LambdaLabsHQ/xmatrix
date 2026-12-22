@@ -1,0 +1,7 @@
+name = "xmatrix/web_mbt"
+
+version = "0.1.0"
+
+license = "FSL-1.1-ALv2"
+
+preferred_target = "js"

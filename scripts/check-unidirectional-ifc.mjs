@@ -244,7 +244,10 @@ function isSymbolDeclaredInUserCode(sym) {
 function isSymbolFromPurePackage(sym) {
   return symbolHasDeclarationMatching(
     sym,
-    (sf) => sf.fileName.includes("packages/core-mbt/") || sf.fileName.includes("@xmatrix/core-mbt"),
+    (sf) =>
+      sf.fileName.includes("packages/core-mbt/")
+      || sf.fileName.includes("@xmatrix/core-mbt")
+      || sf.fileName.includes("apps/web/src/generated/"),
   );
 }
 

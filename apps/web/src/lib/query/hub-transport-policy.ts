@@ -1,3 +1,9 @@
+import {
+  decideHubHopError as mbtDecideHubHopError,
+  decideHubHopResponse as mbtDecideHubHopResponse,
+  decideHubRenewalOutcome as mbtDecideHubRenewalOutcome,
+  planHubTransportAttempt as mbtPlanHubTransportAttempt,
+} from "#mbt/lib_core";
 import type { hubTransport } from "@xmatrix/protocol/hub-transport";
 
 export type HubTransportKind = ReturnType<typeof hubTransport>;
@@ -46,22 +52,27 @@ export function planHubTransportAttempt(input: {
   readonly edgeAvailable: boolean;
   readonly tokenExpired: boolean;
 }): HubTransportPlan {
-  if (!input.hasWindow) return { mode: "web", reason: "ssr" };
-  if (!input.isStringInput) return { mode: "web", reason: "non_string_input" };
-  if (input.hasNonStringBody) return { mode: "web", reason: "streaming_body" };
-  if (!input.hasApiPath) return { mode: "web", reason: "unmapped_path" };
-  if (!input.transport || input.transport === "stream" || (input.transport === "direct" && input.method !== "GET")) {
-    return { mode: "web", reason: "non_bearer_transport" };
+  const plan = mbtPlanHubTransportAttempt({
+    hasWindow: input.hasWindow,
+    isStringInput: input.isStringInput,
+    hasNonStringBody: input.hasNonStringBody,
+    hasApiPath: input.hasApiPath,
+    methodName: input.method,
+    transport: input.transport ?? "",
+    hasToken: input.hasToken,
+    admitted: input.admitted,
+    isExtension: input.isExtension,
+    edgeAvailable: input.edgeAvailable,
+    tokenExpired: input.tokenExpired,
+  });
+  if (plan.mode === "web") {
+    return { mode: "web", reason: plan.reason as HubTransportIneligibleReason };
   }
-  if (!input.hasToken) return { mode: "web", reason: "missing_token" };
-  if (!input.admitted) return { mode: "web", reason: "unadmitted" };
-
-  const useEdge = !input.isExtension && input.transport !== "direct" && input.edgeAvailable;
   return {
     mode: "hub",
-    transport: input.transport,
-    preRenew: !input.isExtension && input.tokenExpired,
-    hops: useEdge ? (["edge", "direct"] as const) : (["direct"] as const),
+    transport: plan.transport as HubBearerTransport,
+    preRenew: plan.preRenew,
+    hops: plan.hops.length === 2 ? (["edge", "direct"] as const) : (["direct"] as const),
   };
 }
 
@@ -70,9 +81,7 @@ export function planHubTransportAttempt(input: {
  * Aborted renewals always terminate immediately with zero extra network hops.
  */
 export function decideHubRenewalOutcome(result: HubRenewalResult): "proceed" | "fallback_web_and_notify" | "abort" {
-  if (result === "aborted") return "abort";
-  if (result === "renewed") return "proceed";
-  return "fallback_web_and_notify";
+  return mbtDecideHubRenewalOutcome(result) as "proceed" | "fallback_web_and_notify" | "abort";
 }
 
 /**
@@ -83,8 +92,7 @@ export function decideHubHopError(input: {
   readonly transport: HubBearerTransport;
   readonly aborted: boolean;
 }): "rethrow" | "next_hop" {
-  if (input.aborted || input.transport === "command") return "rethrow";
-  return "next_hop";
+  return mbtDecideHubHopError(input.transport, input.aborted) as "rethrow" | "next_hop";
 }
 
 /**
@@ -98,17 +106,15 @@ export function decideHubHopResponse(input: {
   readonly isExtension: boolean;
   readonly renewedAfter401: boolean;
 }): HubHopResponseDecision {
-  if (input.status === 401 && !input.renewedAfter401) {
-    return { outcome: "retry_after_401_renewal" };
+  const decision = mbtDecideHubHopResponse(
+    input.hop,
+    input.status,
+    input.hasEdgeProxyMarker,
+    input.isExtension,
+    input.renewedAfter401,
+  );
+  if (decision.outcome === "fallback_web_and_notify") {
+    return { outcome: "fallback_web_and_notify", status: decision.status === 426 ? 426 : 401 };
   }
-  if (input.status === 401 || input.status === 426) {
-    // The packaged proxy has no browser cookies. It would send the same
-    // refusal back to the same Hub with the very same bearer.
-    if (input.isExtension) return { outcome: "return_response" };
-    return { outcome: "fallback_web_and_notify", status: input.status };
-  }
-  if (input.hop === "edge" && !input.hasEdgeProxyMarker && (input.status === 404 || input.status === 405)) {
-    return { outcome: "disable_edge_and_next_hop" };
-  }
-  return { outcome: "return_response" };
+  return { outcome: decision.outcome as "return_response" | "retry_after_401_renewal" | "disable_edge_and_next_hop" };
 }
