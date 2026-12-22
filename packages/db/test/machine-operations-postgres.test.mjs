@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import { describe } from "node:test";
 import { Client } from "pg";
 
@@ -35,12 +34,13 @@ import {
   postgresDatabase,
   postgresDiagnosticClients,
 } from "./postgres-database.fixture.mjs";
+import { readMigrationSql } from "./postgres-migration.fixture.mjs";
 import { activePlacementRow, planNodes } from "./recording-database.fixture.mjs";
 import { parseLifecycleOptions, runLifecycleMaintenance } from "../scripts/postgres-lifecycle-maintenance.mjs";
 
 const HOUR = 3_600_000;
 const DAY = 86_400_000;
-const readMigration = (name) => readFile(new URL(`../migrations/${name}.sql`, import.meta.url), "utf8");
+const readMigration = (name) => readMigrationSql(`${name}.sql`);
 
 async function withIso(prefix, opts, fn) {
   const fixture = await isolatedPostgres(prefix, opts);

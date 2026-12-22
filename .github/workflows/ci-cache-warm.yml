@@ -85,7 +85,20 @@ jobs:
             printf 'node=true\nweb=true\nrust=true\nhub_typecheck=true\nhub_packages=true\nhub_files=true\nhub_matrix=%s\n' "$ALL_HUB_MATRIX" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          git diff --name-only -z "$BEFORE_SHA" "$HEAD_SHA" | node scripts/ci-cache-warm.mjs >> "$GITHUB_OUTPUT"
+          SUP_FILE=""
+          LATEST_BETA=$(git ls-remote origin refs/heads/beta | awk '{print $1}' || true)
+          if [ -n "$LATEST_BETA" ] && [ "$LATEST_BETA" != "$HEAD_SHA" ]; then
+            if git fetch --no-tags --filter=blob:none origin "$LATEST_BETA" 2>/dev/null \
+              && git merge-base --is-ancestor "$HEAD_SHA" "$LATEST_BETA" 2>/dev/null; then
+              SUP_FILE="${RUNNER_TEMP:-/tmp}/ci-cache-warm-superseded.bin"
+              git diff --name-only -z "$HEAD_SHA" "$LATEST_BETA" > "$SUP_FILE"
+            fi
+          fi
+          if [ -n "$SUP_FILE" ]; then
+            git diff --name-only -z "$BEFORE_SHA" "$HEAD_SHA" | node scripts/ci-cache-warm.mjs --superseded-file "$SUP_FILE" >> "$GITHUB_OUTPUT"
+          else
+            git diff --name-only -z "$BEFORE_SHA" "$HEAD_SHA" | node scripts/ci-cache-warm.mjs >> "$GITHUB_OUTPUT"
+          fi
 
   warm-node:
     needs: detect
