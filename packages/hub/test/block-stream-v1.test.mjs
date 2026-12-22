@@ -431,7 +431,7 @@ test("PostgresAgentInstancePort & AgentInstanceRuntimeTransport: fast-lane previ
 
 test("PostgresAgentInstancePort block_stream_close attaches Run writeProof to editCommand.principal", async () => {
   const closePayloads = [];
-  const port = createAgentStreamTestPort({
+  const port = createAgentStreamPort({
     blockStream: {
       open: async (req) => ({
         ok: true,
@@ -451,7 +451,7 @@ test("PostgresAgentInstancePort block_stream_close attaches Run writeProof to ed
       abort: async () => ({ ok: true }),
     },
   });
-  const session = createAgentStreamTestSession("codex");
+  const session = agentSession("codex");
   await port.execute(session, {
     type: "block_stream_open",
     channelId: "ch-1",
@@ -495,60 +495,64 @@ test("ChannelBlockSession treats ProseMirror-canonicalized non-canonical Markdow
 
   // 1) Clean non-canonical block: Agent replace stream MUST commit without false edit_conflict_unmerged.
   const h1 = createStreamSession({ initialBody: nonCanonicalInitial, initialVersion: 1 });
-  await h1.session.ensureLoaded({ id: "user-1", label: "Daniel" });
-  const opened1 = h1.session.openAgentStream({
-    ownerId: "chan-stream:non-canonical-1",
-    authorLabel: "antigravity:2",
-    mode: "replace",
-    initialText: updatedAgentBody,
-  });
-  assert.equal(opened1.ok, true);
-  let committed1 = "";
-  const closed1 = await h1.session.closeAgentStream({
-    ownerId: "chan-stream:non-canonical-1",
-    finalBody: updatedAgentBody,
-    commitStream: async ({ convergedBody }) => {
-      committed1 = convergedBody;
-      return { entityVersion: 2, body: convergedBody };
-    },
-  });
-  assert.equal(closed1.ok, true);
-  assert.equal(committed1, updatedAgentBody);
-  assert.equal(h1.session.hasPendingEdits, false);
+  try {
+    await h1.session.ensureLoaded({ id: "user-1", label: "Daniel" });
+    const opened1 = h1.session.openAgentStream({
+      ownerId: "chan-stream:non-canonical-1",
+      authorLabel: "antigravity:2",
+      mode: "replace",
+      initialText: updatedAgentBody,
+    });
+    assert.equal(opened1.ok, true);
+    let committed1 = "";
+    const closed1 = await h1.session.closeAgentStream({
+      ownerId: "chan-stream:non-canonical-1",
+      finalBody: updatedAgentBody,
+      commitStream: async ({ convergedBody }) => {
+        committed1 = convergedBody;
+        return { entityVersion: 2, body: convergedBody };
+      },
+    });
+    assert.equal(closed1.ok, true);
+    assert.equal(committed1, updatedAgentBody);
+    assert.equal(h1.session.hasPendingEdits, false);
 
-  // 2) Abort stream + idle flush + applyExternalEdit + submitExternalEdit on clean non-canonical block stay clean.
-  h1.session.openAgentStream({
-    ownerId: "chan-stream:non-canonical-abort",
-    authorLabel: "antigravity:2",
-    mode: "replace",
-    initialText: "aborted draft",
-  });
-  const aborted = h1.session.abortAgentStream({ ownerId: "chan-stream:non-canonical-abort" });
-  assert.equal(aborted.ok, true);
-  assert.equal(h1.session.hasPendingEdits, false);
-  const noopFlush = await h1.session.flush({
-    principal: { id: "user-1", label: "Daniel" },
-    reason: "blur",
-  });
-  assert.equal(noopFlush, null);
-  assert.equal(h1.session.hasPendingEdits, false);
+    // 2) Abort stream + idle flush + applyExternalEdit + submitExternalEdit on clean non-canonical block stay clean.
+    h1.session.openAgentStream({
+      ownerId: "chan-stream:non-canonical-abort",
+      authorLabel: "antigravity:2",
+      mode: "replace",
+      initialText: "aborted draft",
+    });
+    const aborted = h1.session.abortAgentStream({ ownerId: "chan-stream:non-canonical-abort" });
+    assert.equal(aborted.ok, true);
+    assert.equal(h1.session.hasPendingEdits, false);
+    const noopFlush = await h1.session.flush({
+      principal: { id: "user-1", label: "Daniel" },
+      reason: "blur",
+    });
+    assert.equal(noopFlush, null);
+    assert.equal(h1.session.hasPendingEdits, false);
 
-  const extApplied = await h1.session.applyExternalEdit({
-    entityVersion: 3,
-    body: "### Phase 3\n- Item A",
-    authorLabel: "antigravity:2",
-  });
-  assert.equal(extApplied.applied, true);
-  assert.equal(extApplied.body, "### Phase 3\n- Item A");
-  assert.equal(h1.session.hasPendingEdits, false);
+    const extApplied = await h1.session.applyExternalEdit({
+      entityVersion: 3,
+      body: "### Phase 3\n- Item A",
+      authorLabel: "antigravity:2",
+    });
+    assert.equal(extApplied.applied, true);
+    assert.equal(extApplied.body, "### Phase 3\n- Item A");
+    assert.equal(h1.session.hasPendingEdits, false);
 
-  const extSubmitted = await h1.session.submitExternalEdit({
-    incomingBody: "### Phase 4\n- Item B",
-    authorLabel: "antigravity:2",
-    commitExternal: async (convergedBody) => ({ entityVersion: 4, body: convergedBody }),
-  });
-  assert.equal(extSubmitted.body, "### Phase 4\n- Item B");
-  assert.equal(h1.session.hasPendingEdits, false);
+    const extSubmitted = await h1.session.submitExternalEdit({
+      incomingBody: "### Phase 4\n- Item B",
+      authorLabel: "antigravity:2",
+      commitExternal: async (convergedBody) => ({ entityVersion: 4, body: convergedBody }),
+    });
+    assert.equal(extSubmitted.body, "### Phase 4\n- Item B");
+    assert.equal(h1.session.hasPendingEdits, false);
+  } finally {
+    h1.destroy();
+  }
 
   // 3) Real non-overlapping Human edit on non-canonical block merges cleanly via canonical fallback,
   //    while a true overlapping Human edit on the SAME line still fails closed with edit_conflict_unmerged.
@@ -556,71 +560,68 @@ test("ChannelBlockSession treats ProseMirror-canonicalized non-canonical Markdow
     initialBody: "### Heading\n- First item\n- Second item\n\nFooter line",
     initialVersion: 1,
   });
-  await h2.session.ensureLoaded({ id: "user-1", label: "Daniel" });
-  h2.attachReplica();
-  h2.session.openAgentStream({
-    ownerId: "chan-stream:canonical-merge",
-    authorLabel: "antigravity:2",
-    mode: "replace",
-    baseBody: "### Heading\n- First item\n- Second item\n\nFooter line",
-    initialText: "### Heading (updated)\n- First item\n- Second item\n\nFooter line",
-  });
-  // Human edits the final paragraph ("Footer line") while Agent rewrites the heading.
-  const replicaFrag = h2.replicaDoc.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT);
-  const footerNode = replicaFrag.get(replicaFrag.length - 1);
-  h2.replicaDoc.transact(() => {
-    footerNode.get(0).insert(11, " [human]");
-  }, "human");
-  const syncEnc = encoding.createEncoder();
-  encoding.writeVarUint(syncEnc, CHANNEL_BLOCK_YJS_MSG_SYNC);
-  syncProtocol.writeUpdate(syncEnc, Y.encodeStateAsUpdate(h2.replicaDoc));
-  await h2.session.receive("viewer-1", encoding.toUint8Array(syncEnc));
-  assert.equal(h2.session.hasPendingEdits, true);
+  try {
+    await h2.attachReplica();
+    h2.session.openAgentStream({
+      ownerId: "chan-stream:canonical-merge",
+      authorLabel: "antigravity:2",
+      mode: "replace",
+      baseBody: "### Heading\n- First item\n- Second item\n\nFooter line",
+      initialText: "### Heading (updated)\n- First item\n- Second item\n\nFooter line",
+    });
+    // Human edits the final paragraph ("Footer line") while Agent rewrites the heading.
+    await h2.session.receive(
+      h2.replica.id,
+      h2.replica.mutate((_d, f) => f.get(f.length - 1).get(0).insert(11, " [human]")),
+    );
+    assert.equal(h2.session.hasPendingEdits, true);
 
-  let mergedBody = "";
-  const closed2 = await h2.session.closeAgentStream({
-    ownerId: "chan-stream:canonical-merge",
-    finalBody: "### Heading (updated)\n- First item\n- Second item\n\nFooter line",
-    commitStream: async ({ convergedBody }) => {
-      mergedBody = convergedBody;
-      return { entityVersion: 2, body: convergedBody };
-    },
-  });
-  assert.equal(closed2.ok, true);
-  assert.match(mergedBody, /### Heading \(updated\)/u);
-  assert.match(mergedBody, /Footer line \[human\]/u);
+    let mergedBody = "";
+    const closed2 = await h2.session.closeAgentStream({
+      ownerId: "chan-stream:canonical-merge",
+      finalBody: "### Heading (updated)\n- First item\n- Second item\n\nFooter line",
+      commitStream: async ({ convergedBody }) => {
+        mergedBody = convergedBody;
+        return { entityVersion: 2, body: convergedBody };
+      },
+    });
+    assert.equal(closed2.ok, true);
+    assert.match(mergedBody, /### Heading \(updated\)/u);
+    assert.match(mergedBody, /Footer line \[human\]/u);
+  } finally {
+    h2.destroy();
+  }
 
   // Overlapping Human + Agent edit rewriting the exact same heading word still fails closed with edit_conflict_unmerged.
   const h3 = createStreamSession({
     initialBody: "### Heading\n- First item",
     initialVersion: 1,
   });
-  await h3.session.ensureLoaded({ id: "user-1", label: "Daniel" });
-  h3.attachReplica();
-  h3.session.openAgentStream({
-    ownerId: "chan-stream:canonical-conflict",
-    authorLabel: "antigravity:2",
-    mode: "replace",
-    baseBody: "### Heading\n- First item",
-    initialText: "### AgentTitle\n- First item",
-  });
-  const h3Heading = h3.replicaDoc.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT).get(0);
-  h3.replicaDoc.transact(() => {
-    const textNode = h3Heading.get(0);
-    textNode.delete(0, textNode.length);
-    textNode.insert(0, "HumanTitle");
-  }, "human");
-  const h3Enc = encoding.createEncoder();
-  encoding.writeVarUint(h3Enc, CHANNEL_BLOCK_YJS_MSG_SYNC);
-  syncProtocol.writeUpdate(h3Enc, Y.encodeStateAsUpdate(h3.replicaDoc));
-  await h3.session.receive("viewer-1", encoding.toUint8Array(h3Enc));
-  const closed3 = await h3.session.closeAgentStream({
-    ownerId: "chan-stream:canonical-conflict",
-    finalBody: "### AgentTitle\n- First item",
-    commitStream: async ({ convergedBody }) => ({ entityVersion: 2, body: convergedBody }),
-  });
-  assert.equal(closed3.ok, false);
-  assert.equal(closed3.code, "edit_conflict_unmerged");
-  h2.replicaDoc.destroy();
-  h3.replicaDoc.destroy();
+  try {
+    await h3.attachReplica();
+    h3.session.openAgentStream({
+      ownerId: "chan-stream:canonical-conflict",
+      authorLabel: "antigravity:2",
+      mode: "replace",
+      baseBody: "### Heading\n- First item",
+      initialText: "### AgentTitle\n- First item",
+    });
+    await h3.session.receive(
+      h3.replica.id,
+      h3.replica.mutate((_d, f) => {
+        const textNode = f.get(0).get(0);
+        textNode.delete(0, textNode.length);
+        textNode.insert(0, "HumanTitle");
+      }),
+    );
+    const closed3 = await h3.session.closeAgentStream({
+      ownerId: "chan-stream:canonical-conflict",
+      finalBody: "### AgentTitle\n- First item",
+      commitStream: async ({ convergedBody }) => ({ entityVersion: 2, body: convergedBody }),
+    });
+    assert.equal(closed3.ok, false);
+    assert.equal(closed3.code, "edit_conflict_unmerged");
+  } finally {
+    h3.destroy();
+  }
 });

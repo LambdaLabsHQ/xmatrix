@@ -191,7 +191,7 @@ test("document patch delivery pushes every edit to existing Agents, launches new
           if (onResponse) await onResponse({ owner: "u-daniel", instances: true }, Response.json({ agent: { wokenInstanceIds: ["inst-live-1"] } }));
         },
       },
-      "./channel-block-session-sync": { closeLiveChannelBlockSession: async () => undefined, submitLiveChannelBlockExternalEdit: async () => ({ handled: false }), syncLiveChannelBlockEdit: async () => undefined, syncLiveChannelBlockMeta: async () => undefined },
+      "./channel-block-session-sync": { closeLiveChannelBlockSession: async () => undefined, notifyLiveChannelDocumentSessionExternalSync: async () => undefined, submitLiveChannelBlockExternalEdit: async () => ({ handled: false }), syncLiveChannelBlockEdit: async () => undefined, syncLiveChannelBlockMeta: async () => undefined },
       "./block-placements-flag": { mayBlockPlacementsBeEnabled: () => false },
       "./block-placement-fanout": { fanoutBlockUpdatedToNonHomeContainers: async () => undefined },
       "./channel-about-schedule": { scheduleChannelAbout: async () => undefined },
