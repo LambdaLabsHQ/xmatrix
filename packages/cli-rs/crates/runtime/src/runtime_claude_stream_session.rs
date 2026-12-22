@@ -1,7 +1,7 @@
 // The streaming session state: the live model, the turn in flight, and the
 // interrupter that can cut it short.
 
-use crate::MutexExt;
+use crate::{JsonExt, MutexExt};
 use colored::Colorize;
 /// How long the persistent Claude process may emit nothing on stdout while a
 /// turn is in flight before the watchdog treats it as hung and forces recovery.
@@ -159,16 +159,11 @@ impl ClaudeSessionControls {
     }
 
     pub(crate) fn observe_initialize(&self, frame: &Value) -> bool {
-        if frame.pointer("/response/subtype").and_then(Value::as_str) != Some("success") {
+        if frame.str_at("/response/subtype") != Some("success") {
             return false;
         }
         let expected = self.parameter_request.lock_unpoisoned();
-        if expected.is_none()
-            || frame
-                .pointer("/response/request_id")
-                .and_then(Value::as_str)
-                != expected.as_deref()
-        {
+        if expected.is_none() || frame.str_at("/response/request_id") != expected.as_deref() {
             return false;
         }
         let value = frame.pointer("/response/response").unwrap_or(&Value::Null);
@@ -179,7 +174,7 @@ impl ClaudeSessionControls {
 
     /// Keep the Claude Code release a `system/init` frame states.
     pub(crate) fn observe_cli_version(&self, init: &Value) {
-        if let Some(version) = init.get("claude_code_version").and_then(Value::as_str) {
+        if let Some(version) = init.str_field("claude_code_version") {
             *self.cli_version.lock_unpoisoned() = Some(version.to_string());
         }
     }
@@ -200,11 +195,15 @@ impl ClaudeSessionControls {
 
     /// Records the latest observed model; returns whether it changed.
     pub(crate) fn set_current(&self, model: &str) -> bool {
-        let mut guard = self.current.lock_unpoisoned();
-        if guard.as_deref() == Some(model) {
+        Self::update_slot(&self.current, model)
+    }
+
+    fn update_slot(slot: &Mutex<Option<String>>, next: &str) -> bool {
+        let mut guard = slot.lock_unpoisoned();
+        if guard.as_deref() == Some(next) {
             return false;
         }
-        *guard = Some(model.to_string());
+        *guard = Some(next.to_string());
         true
     }
 
@@ -242,12 +241,7 @@ impl ClaudeSessionControls {
     /// only rewritten when it did. Never sticky: only a switch pins a level
     /// for the next spawn.
     pub(crate) fn set_current_effort(&self, effort: &str) -> bool {
-        let mut guard = self.current_effort.lock_unpoisoned();
-        if guard.as_deref() == Some(effort) {
-            return false;
-        }
-        *guard = Some(effort.to_string());
-        true
+        Self::update_slot(&self.current_effort, effort)
     }
 
     fn register_control(
@@ -530,10 +524,8 @@ impl crate::ActiveTurnInterrupter for ClaudeStreamInterrupter {
 pub(crate) fn steer_replay_key(content_blocks: &[Value]) -> String {
     content_blocks
         .iter()
-        .filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
-        .filter_map(|block| block.get("text").and_then(Value::as_str))
-        .map(str::trim)
-        .find(|text| !text.is_empty())
+        .filter(|block| block.str_field("type") == Some("text"))
+        .find_map(|block| block.trimmed_str("text"))
         .unwrap_or_default()
         .to_owned()
 }
@@ -821,18 +813,11 @@ impl ClaudeStreamSession {
     /// its build predates the native `/goal` command (< 2.1.139), in which
     /// case the message keeps today's verbatim-passthrough behavior.
     pub(crate) fn goal_mapping_enabled(&self) -> bool {
-        self.goal_supported
-            .lock()
-            .map(|guard| *guard)
-            .unwrap_or_else(|poison| *poison.into_inner())
-            != Some(false)
+        *self.goal_supported.lock_unpoisoned() != Some(false)
     }
 
     pub(crate) fn current_session_id(&self) -> Option<String> {
-        self.last_session_id
-            .lock()
-            .ok()
-            .and_then(|guard| guard.clone())
+        self.last_session_id.lock_unpoisoned().clone()
     }
 
     pub(crate) fn interrupter(&self) -> ClaudeStreamInterrupter {
@@ -855,12 +840,7 @@ impl ClaudeStreamSession {
     /// The live-session id (crash recovery) was produced in this very cwd, so it
     /// is trusted without a lookup.
     fn resume_id_for_spawn(&self) -> error::Result<Option<String>> {
-        if let Some(id) = self
-            .last_session_id
-            .lock()
-            .ok()
-            .and_then(|guard| guard.clone())
-        {
+        if let Some(id) = self.current_session_id() {
             return Ok(Some(id));
         }
         if self.resume_requested
@@ -933,10 +913,7 @@ impl ClaudeStreamSession {
         let selected = self.controls.selected_parameters.lock_unpoisoned().clone();
         // A standby slot already asked this process for its catalog.
         let initialized = proc.initialized.is_some_and(|frame| {
-            let id = frame
-                .pointer("/response/request_id")
-                .and_then(Value::as_str)
-                .map(str::to_string);
+            let id = frame.str_at("/response/request_id").map(str::to_string);
             *self.controls.parameter_request.lock_unpoisoned() = id;
             self.controls.observe_initialize(&frame)
         });

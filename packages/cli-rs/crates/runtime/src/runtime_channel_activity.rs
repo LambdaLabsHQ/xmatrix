@@ -6,6 +6,7 @@
 //! ACP `plan`) is not reported: newer models keep track of multi-step work
 //! without a written checklist, so a plan is no fact every Run has.
 
+use crate::JsonExt;
 use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
@@ -207,19 +208,16 @@ pub(crate) fn observe_codex_activity(
     if method != Some("item/completed") {
         return;
     }
-    let Some(item) = params.get("item") else {
+    let Some(item) = params
+        .get("item")
+        .filter(|item| item.str_field("type") == Some("commandExecution"))
+    else {
         return;
     };
-    if item.get("type").and_then(Value::as_str) != Some("commandExecution") {
-        return;
-    }
     let Some(command) = codex_command_text(item) else {
         return;
     };
-    let output = item
-        .get("aggregatedOutput")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
+    let output = item.str_field("aggregatedOutput").unwrap_or_default();
     for activity in reporter.observe_command_output(&command, output) {
         publish_channel_activity(relay, channel_id, activity);
     }
@@ -291,12 +289,8 @@ pub(crate) struct AcpActivityObserver {
 
 impl AcpActivityObserver {
     pub(crate) fn observe_update(&mut self, update: &Value) -> Vec<ChannelActivity> {
-        let tool_call_id = update
-            .get("toolCallId")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|id| !id.is_empty());
-        let status = update.get("status").and_then(Value::as_str);
+        let tool_call_id = update.trimmed_str("toolCallId");
+        let status = update.str_field("status");
         let inline_command = update
             .get("rawInput")
             .or_else(|| update.get("args"))

@@ -1,5 +1,5 @@
 //! Common parameter grammar and validation for every execution adapter.
-use crate::protocol;
+use crate::{JsonExt, protocol};
 use serde_json::Value;
 
 pub(crate) fn parameter_id(id: &str) -> bool {
@@ -156,7 +156,7 @@ pub(crate) fn add_choice_metadata(
             .map(|value| {
                 let row = rows
                     .iter()
-                    .find(|row| row.get(value_key).and_then(Value::as_str) == Some(value));
+                    .find(|row| row.str_field(value_key) == Some(value));
                 protocol::HarnessParameterChoice {
                     value: value.clone(),
                     label: metadata_text(row.and_then(|row| row.get(label_key)), 160),
@@ -173,15 +173,12 @@ pub fn acp_parameters(options: &[Value]) -> Vec<protocol::HarnessParameter> {
     options
         .iter()
         .filter_map(|option| {
-            let kind = option
-                .get("type")
-                .and_then(Value::as_str)
-                .unwrap_or("select");
+            let kind = option.str_field("type").unwrap_or("select");
             if !matches!(kind, "select" | "boolean") {
                 return None;
             }
-            let id = option.get("id")?.as_str()?;
-            let category = option.get("category").and_then(Value::as_str);
+            let id = option.str_field("id")?;
+            let category = option.str_field("category");
             if category == Some("model") && !["model", "models"].contains(&id) {
                 return None;
             }
@@ -202,17 +199,12 @@ pub fn acp_parameters(options: &[Value]) -> Vec<protocol::HarnessParameter> {
             } else {
                 (
                     rows.iter()
-                        .filter_map(|v| v.get("value")?.as_str().map(str::to_string))
+                        .filter_map(|v| v.str_field("value").map(str::to_string))
                         .collect(),
                     current.and_then(Value::as_str).map(str::to_string),
                 )
             };
-            let mut parameter = choice(
-                id,
-                option.get("name").and_then(Value::as_str).unwrap_or(id),
-                values,
-                current,
-            )?;
+            let mut parameter = choice(id, option.str_field("name").unwrap_or(id), values, current)?;
             // Native select on/off ids are enums; never infer their execution shape.
             parameter.kind = Some(if kind == "boolean" {
                 protocol::HarnessParameterKind::Boolean
@@ -273,13 +265,13 @@ fn schema_choices(node: &Value, root: &Value, depth: usize) -> Option<Vec<Value>
     if depth > 8 {
         return None;
     }
-    if node.get("type").and_then(Value::as_str) == Some("null") {
+    if node.str_field("type") == Some("null") {
         return Some(Vec::new());
     }
-    if let Some(reference) = node.get("$ref").and_then(Value::as_str) {
+    if let Some(reference) = node.str_field("$ref") {
         return schema_choices(root.pointer(reference.strip_prefix('#')?)?, root, depth + 1);
     }
-    if let Some(values) = node.get("enum").and_then(Value::as_array) {
+    if let Some(values) = node.arr_field("enum") {
         if values
             .iter()
             .any(|v| !v.is_null() && scalar_choice_text(v).is_none())
@@ -294,9 +286,8 @@ fn schema_choices(node: &Value, root: &Value, depth: usize) -> Option<Vec<Value>
                 .collect(),
         );
     }
-    let kind = node.get("type");
-    if kind.and_then(Value::as_str) == Some("boolean")
-        || kind.and_then(Value::as_array).is_some_and(|types| {
+    if node.str_field("type") == Some("boolean")
+        || node.arr_field("type").is_some_and(|types| {
             types.iter().all(|t| t == "boolean" || t == "null")
                 && types.iter().any(|t| t == "boolean")
         })
@@ -304,7 +295,7 @@ fn schema_choices(node: &Value, root: &Value, depth: usize) -> Option<Vec<Value>
         return Some(vec![Value::Bool(true), Value::Bool(false)]);
     }
     for key in ["anyOf", "oneOf", "allOf"] {
-        if let Some(branches) = node.get(key).and_then(Value::as_array) {
+        if let Some(branches) = node.arr_field(key) {
             let mut result: Option<Vec<Value>> = None;
             for branch in branches {
                 let values = schema_choices(branch, root, depth + 1)?;
@@ -328,8 +319,7 @@ fn schema_choices(node: &Value, root: &Value, depth: usize) -> Option<Vec<Value>
 
 pub fn schema_parameters(schema: &Value) -> Vec<protocol::HarnessParameter> {
     schema
-        .get("properties")
-        .and_then(Value::as_object)
+        .obj_field("properties")
         .into_iter()
         .flatten()
         .take(60)
@@ -388,17 +378,14 @@ pub(crate) struct CodexParameterSchemas {
 }
 
 pub(crate) fn schema_has_method(schema: &Value, method: &str) -> bool {
-    schema
-        .get("oneOf")
-        .and_then(Value::as_array)
-        .is_some_and(|variants| {
-            variants.iter().any(|variant| {
-                variant
-                    .pointer("/properties/method/enum")
-                    .and_then(Value::as_array)
-                    .is_some_and(|values| values.iter().any(|value| value.as_str() == Some(method)))
-            })
+    schema.arr_field("oneOf").is_some_and(|variants| {
+        variants.iter().any(|variant| {
+            variant
+                .pointer("/properties/method/enum")
+                .and_then(Value::as_array)
+                .is_some_and(|values| values.iter().any(|value| value.as_str() == Some(method)))
         })
+    })
 }
 
 pub(crate) async fn discover_codex_parameters(cmd: &str) -> CodexParameterSchemas {

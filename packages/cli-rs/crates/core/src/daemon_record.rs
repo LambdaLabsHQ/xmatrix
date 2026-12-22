@@ -1,52 +1,30 @@
-//! One record of where the local daemon is, and one way to read or write it.
-//!
-//! The daemon rebinds ephemeral ports on every start, so "where is the daemon"
-//! is a fact that changes and must be recorded. Today it is recorded three
-//! times — `daemon-auth-broker.json`, `daemon-request-broker.json` and
-//! `daemon-control.json` — with three shapes and readers scattered across
-//! both crates. Nothing says which to believe when they disagree, and a Run
-//! that could not mint a token for hours traced back to two copies of the same
-//! logic where only one was wrong.
-//!
-//! Readers here report what went wrong. A locator that silently becomes "no
-//! locator" when its file is corrupt is indistinguishable from a daemon that
-//! has never started, and that ambiguity is what makes these failures expensive.
+//! Shared local daemon locator record (`daemon-record.json`).
 
 use std::path::PathBuf;
 
 use crate::config;
 use crate::error::{CliError, Result};
 
-/// Bounds the read. The record holds a handful of short fields.
 const MAX_RECORD_BYTES: u64 = 8 * 1024;
 pub(crate) const DAEMON_RECORD_SCHEMA_VERSION: u32 = 1;
 const DAEMON_RECORD_FILE: &str = "daemon-record.json";
+pub(crate) const MAX_SOCKET_PATH_BYTES: usize = 104;
 
 wire_struct! {
     #[derive(Default, PartialEq, Eq)]
     pub struct DaemonRecord {
         pub schema_version: u32,
-        /// The daemon process that owns this record and the singleton lock.
         pub pid: u32,
         pub generation?: String,
         pub auth_broker_url?: String,
         pub request_broker_url?: String,
         pub host_control_url?: String,
-        /// Preferred over the TCP locator when present. Absent means this daemon
-        /// predates socket support, not that the socket failed.
         pub auth_broker_socket?: String,
         pub request_broker_socket?: String,
         pub updated_at: String,
     }
 }
 
-/// The directory the record lives in.
-///
-/// `config::config_dir()` falls back to `PathBuf::from(".")` when no home
-/// directory can be resolved, which makes the path depend on the caller's
-/// working directory — and an Agent Run's working directory is its workspace,
-/// never the daemon's. A locator that resolves differently per process is worse
-/// than no locator, so this refuses instead.
 pub(crate) fn record_dir() -> Result<PathBuf> {
     let dir = config::config_dir();
     if dir.is_absolute() {
@@ -59,15 +37,6 @@ pub(crate) fn record_dir() -> Result<PathBuf> {
     )))
 }
 
-/// Longest socket path the platform will bind. macOS caps `sun_path` at 104
-/// bytes and Linux at 108; use the smaller so a path that works on one host is
-/// not silently unbindable on another.
-pub(crate) const MAX_SOCKET_PATH_BYTES: usize = 104;
-
-/// Where a daemon listener lives. A socket path is stable across restarts —
-/// unlike an ephemeral port — which is the whole reason to prefer it, and it
-/// sits in the Profile's own directory the way OpenSSH moved agent sockets into
-/// `~/.ssh` rather than leaving them in a shared namespace.
 pub fn socket_path(name: &str) -> Result<PathBuf> {
     if name.is_empty() || name.contains('/') || name.contains('\\') {
         return Err(CliError::Launch(format!(
@@ -77,8 +46,6 @@ pub fn socket_path(name: &str) -> Result<PathBuf> {
     let path = record_dir()?.join(format!("{name}.sock"));
     let length = path.as_os_str().as_encoded_bytes().len();
     if length > MAX_SOCKET_PATH_BYTES {
-        // Reported rather than truncated: a silently shortened path binds
-        // somewhere nobody is listening.
         return Err(CliError::Launch(format!(
             "Daemon socket path is {length} bytes, over the {MAX_SOCKET_PATH_BYTES}-byte limit: {}",
             path.display(),
@@ -91,8 +58,6 @@ pub(crate) fn record_path() -> Result<PathBuf> {
     Ok(record_dir()?.join(DAEMON_RECORD_FILE))
 }
 
-/// Read the record. `Ok(None)` means no daemon has written one; every other
-/// failure is returned rather than folded into "absent".
 pub fn read_record() -> Result<Option<DaemonRecord>> {
     let path = record_path()?;
     let Some(metadata) = crate::fs::metadata_if_exists(&path).map_err(CliError::Io)? else {
@@ -114,7 +79,7 @@ pub fn read_record() -> Result<Option<DaemonRecord>> {
     let record: DaemonRecord = serde_json::from_slice(&bytes).map_err(|error| {
         CliError::Launch(format!(
             "Daemon record at {} could not be read: {error}",
-            path.display(),
+            path.display()
         ))
     })?;
     if record.schema_version != DAEMON_RECORD_SCHEMA_VERSION {
@@ -133,16 +98,9 @@ pub(crate) fn write_record(record: &DaemonRecord) -> Result<()> {
     let bytes = serde_json::to_vec_pretty(record).map_err(|error| {
         CliError::Launch(format!("Daemon record could not be encoded: {error}"))
     })?;
-    config::write_private_file_atomically(&path, &bytes).map_err(CliError::Io)?;
-    Ok(())
+    config::write_private_file_atomically(&path, &bytes).map_err(CliError::Io)
 }
 
-/// Apply one locator to the shared record, preserving the others.
-///
-/// Each broker learns its own address at a different moment, so the record is
-/// built by whoever knows something rather than by one writer that would have
-/// to wait for all three. A record that cannot be read is replaced rather than
-/// merged into: a corrupt file must not pin a stale locator forever.
 pub fn update_record(apply: impl FnOnce(&mut DaemonRecord)) -> Result<DaemonRecord> {
     let mut record = read_record().unwrap_or(None).unwrap_or_default();
     record.schema_version = DAEMON_RECORD_SCHEMA_VERSION;

@@ -77,12 +77,9 @@ fn channel_history_bootstrap_target(
     join_replayed_history: bool,
     disabled: bool,
 ) -> Option<String> {
-    if disabled || resume_requested || join_replayed_history {
-        return None;
-    }
-    auto_join_channel_id
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
+    (!disabled && !resume_requested && !join_replayed_history)
+        .then(|| auto_join_channel_id.and_then(crate::non_empty_trimmed))
+        .flatten()
         .map(str::to_string)
 }
 
@@ -107,8 +104,10 @@ fn resolve_channel_history_bootstrap_target(
 }
 
 fn parse_inline_launch_context(raw: Option<&str>) -> Option<xmatrix_cli_channel::LaunchContext> {
-    let raw = raw.map(str::trim).filter(|value| !value.is_empty())?;
-    serde_json::from_str::<xmatrix_cli_channel::LaunchContext>(raw).ok()
+    serde_json::from_str::<xmatrix_cli_channel::LaunchContext>(
+        raw.and_then(crate::non_empty_trimmed)?,
+    )
+    .ok()
 }
 
 fn apply_launch_context(channel_id: &str, context: xmatrix_cli_channel::LaunchContext) {

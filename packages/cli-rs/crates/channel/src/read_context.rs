@@ -2,7 +2,6 @@ use super::*;
 use crate::hub::{ChannelsEnvelope, Hub, channel_path, with_query};
 use xmatrix_cli_core::channel_read_context::{OpenedChannelThread, render_channel_read_context};
 
-/// What one read of a Channel knows before its first transcript line.
 pub struct ChannelReadContext {
     pub text: String,
     pub threads: Vec<OpenedChannelThread>,
@@ -15,7 +14,6 @@ pub(crate) fn channel_family_route(channel_id: &str) -> String {
     )
 }
 
-/// Read the authorized directory afresh: history caches must not freeze Summary or thread links.
 pub async fn load_channel_read_context(
     hub_url: &str,
     token: &str,
@@ -33,7 +31,7 @@ fn render_context(
 ) -> error::Result<ChannelReadContext> {
     let channel = channels
         .iter()
-        .find(|channel| channel.id == channel_id)
+        .find(|ch| ch.id == channel_id)
         .ok_or_else(|| {
             CliError::Launch("Channel context is not in the authorized directory".into())
         })?;
@@ -41,11 +39,8 @@ fn render_context(
         .iter()
         .filter_map(|child| {
             let meta = child.metadata.as_ref()?;
-            (meta.get("kind")?.as_str()? == "thread"
-                && meta.get("threadRootChannelId")?.as_str()? == channel_id)
-                .then_some(())?;
-            let root = meta
-                .get("threadRootMessageId")?
+            (meta["kind"] == "thread" && meta["threadRootChannelId"] == channel_id).then_some(())?;
+            let root = meta["threadRootMessageId"]
                 .as_str()
                 .filter(|s| !s.is_empty())?;
             Some(OpenedChannelThread {
@@ -68,19 +63,19 @@ fn render_context(
     Ok(ChannelReadContext { text, threads })
 }
 
-/// What a newly launched Run reads before its first turn (`GET /api/channels/:id/launch-context`).
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LaunchContext {
-    pub text: Option<String>,
-    pub through_sequence: Option<u64>,
-    pub content_revision: Option<u64>,
-    pub snapshot_at: Option<String>,
-    pub snapshot_from_sequence: Option<u64>,
-    pub edited_versions: Option<std::collections::BTreeMap<String, u64>>,
-    pub started_for: Option<protocol::ChannelMessage>,
-    pub started_for_prompt: Option<String>,
-    pub co_write: Option<protocol::ChannelPageCoWrite>,
+wire_struct! {
+    #[derive(Default)]
+    pub struct LaunchContext {
+        pub text?: String,
+        pub through_sequence?: u64,
+        pub content_revision?: u64,
+        pub snapshot_at?: String,
+        pub snapshot_from_sequence?: u64,
+        pub edited_versions?: std::collections::BTreeMap<String, u64>,
+        pub started_for?: protocol::ChannelMessage,
+        pub started_for_prompt?: String,
+        pub co_write?: protocol::ChannelPageCoWrite,
+    }
 }
 
 pub async fn load_launch_context(

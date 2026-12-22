@@ -1,6 +1,7 @@
 //! Channel-scoped live output registry, WebSocket frame pacing, and trace dispatch.
 
 use super::*;
+use crate::JsonExt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PendingNonFinalContinuation {
@@ -38,7 +39,7 @@ pub(super) fn default_reply_placement_for_channel(channel_id: &str) -> Option<Dr
 }
 
 pub(crate) fn set_human_turn(channel_id: Option<&str>, is_human: bool) {
-    let Some(channel_id) = channel_id.map(str::trim).filter(|id| !id.is_empty()) else {
+    let Some(channel_id) = channel_id.and_then(crate::non_empty_trimmed) else {
         return;
     };
     let mut turns = locked(&HUMAN_TURNS);
@@ -59,7 +60,7 @@ fn update_channel_slot<T: Clone + 'static>(
     next: Option<T>,
     apply_live: impl FnOnce(&mut Reporter, Option<T>),
 ) {
-    let Some(channel_id) = channel_id.map(str::trim).filter(|id| !id.is_empty()) else {
+    let Some(channel_id) = channel_id.and_then(crate::non_empty_trimmed) else {
         return;
     };
     {
@@ -93,8 +94,7 @@ pub(crate) fn set_default_reply_anchor(channel_id: Option<&str>, anchor: Option<
 /// working-presence frames can anchor to it as the final `blockId` fallback.
 pub(crate) fn set_trigger_message(channel_id: Option<&str>, message_id: Option<&str>) {
     let message_id = message_id
-        .map(str::trim)
-        .filter(|id| !id.is_empty())
+        .and_then(crate::non_empty_trimmed)
         .map(str::to_owned);
     update_channel_slot(
         &TRIGGER_MESSAGES,
@@ -486,11 +486,10 @@ pub(crate) fn observe_trace(
     source: &str,
     payload: &Value,
 ) -> bool {
-    let field = |pointer: &str| payload.pointer(pointer).and_then(Value::as_str);
+    let field = |pointer: &str| payload.str_at(pointer);
     match phase {
         "assistant_delta"
-            if source != CLAUDE_SOURCE
-                && payload.get("liveStreamed") != Some(&Value::Bool(true)) =>
+            if source != CLAUDE_SOURCE && payload.bool_field("liveStreamed") != Some(true) =>
         {
             if let Some(delta) = field("/delta") {
                 text_with_message_id(relay, agent, channel_id, field("/messageId"), delta);
@@ -570,13 +569,12 @@ pub(crate) fn observe_trace(
             }
             _ => {}
         },
-        "turn_started" if payload.get("continued").and_then(Value::as_bool) != Some(true) => {
+        "turn_started" if payload.bool_field("continued") != Some(true) => {
             set_pending_non_final_continuation(channel_id, None);
             let prior_doc_at = take_continuation_prior_doc_at(channel_id);
-            let ends = report(relay, channel_id, |r| {
+            report_non_final(relay, agent, channel_id, |r| {
                 r.turn_started_with_prior_doc(prior_doc_at)
             });
-            crate::runtime_marked_reply::ended(relay, agent, channel_id, ends, false);
         }
         "turn_completed" | "turn_interrupted" | "turn_cancelled" | "turn_failed" => {
             let (ends, summary) = report(relay, channel_id, Reporter::turn_ended_with_summary);
@@ -586,13 +584,9 @@ pub(crate) fn observe_trace(
             // open: one a person stopped is not started again to be told.
             let completed = phase == "turn_completed";
             crate::runtime_marked_reply::ended(relay, agent, channel_id, ends, completed);
-            let background_work = payload
-                .get("backgroundWork")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+            let background_work = payload.bool_field("backgroundWork").unwrap_or(false);
             let defer_non_final = payload
-                .get("deferNonFinalContinuation")
-                .and_then(Value::as_bool)
+                .bool_field("deferNonFinalContinuation")
                 .unwrap_or(false);
             let can_recover_base = completed && !writes_a_page(channel_id) && !background_work;
             let recover_unmarked = can_recover_base

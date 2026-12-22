@@ -16,9 +16,9 @@ use crate::runtime_agent_goal_status::goal_status_represents_absence;
 use crate::runtime_claude_stream_session::ClaudeStreamSession;
 use crate::runtime_claude_stream_session::ClaudeTurnStatus;
 use crate::{
-    GoalCommand, ImageBlockShape, LocalImageFiles, PresencePatch, agent_instance_connection,
-    await_turn_with_live_sync, clean_run_effort, clean_run_model, config, error,
-    handle_active_turn_event, materialize_local_image_files, merge_llm_usage,
+    GoalCommand, ImageBlockShape, JsonExt, LocalImageFiles, PresencePatch,
+    agent_instance_connection, await_turn_with_live_sync, clean_run_effort, clean_run_model,
+    config, error, handle_active_turn_event, materialize_local_image_files, merge_llm_usage,
     prompt_content_blocks, protocol, resume_session_path, send_llm_trace_with_source,
     send_presence, trace_attachment_summaries,
 };
@@ -466,16 +466,11 @@ pub(crate) fn claude_transcript_cwd(path: &Path) -> Option<String> {
         .map_while(Result::ok)
         .take(200)
     {
-        if !line.contains("\"cwd\"") {
-            continue;
-        }
-        if let Ok(value) = serde_json::from_str::<Value>(&line)
-            && let Some(cwd) = value.get("cwd").and_then(Value::as_str)
+        if line.contains("\"cwd\"")
+            && let Ok(value) = serde_json::from_str::<Value>(&line)
+            && let Some(cwd) = value.trimmed_str("cwd")
         {
-            let cwd = cwd.trim();
-            if !cwd.is_empty() {
-                return Some(cwd.to_string());
-            }
+            return Some(cwd.to_string());
         }
     }
     None
@@ -714,32 +709,28 @@ pub(crate) fn claude_tool_permission(
     value: &Value,
     approves: bool,
 ) -> Option<ClaudeToolPermission> {
-    if value.get("type").and_then(Value::as_str) != Some("control_request")
-        || value.pointer("/request/subtype").and_then(Value::as_str) != Some("can_use_tool")
+    if value.str_field("type") != Some("control_request")
+        || value.str_at("/request/subtype") != Some("can_use_tool")
     {
         return None;
     }
-    let request_id = value.get("request_id").and_then(Value::as_str)?.to_string();
+    let request_id = value.str_field("request_id")?.to_string();
     let request = value.get("request")?;
     let input = request.get("input").cloned().unwrap_or(Value::Null);
-    if request.get("tool_name").and_then(Value::as_str) == Some("AskUserQuestion") {
-        let tool_use_id = request
-            .get("tool_use_id")
-            .and_then(Value::as_str)
-            .unwrap_or(&request_id)
-            .to_string();
+    let tool_use_id = request
+        .str_field("tool_use_id")
+        .unwrap_or(&request_id)
+        .to_string();
+    let tool = request.str_field("tool_name").unwrap_or("tool");
+    if tool == "AskUserQuestion" {
         return Some(ClaudeToolPermission::Ask {
             request_id,
             tool_use_id,
             input,
         });
     }
-    let tool = request
-        .get("tool_name")
-        .and_then(Value::as_str)
-        .unwrap_or("tool");
     let command = (tool == "Bash")
-        .then(|| input.get("command").and_then(Value::as_str))
+        .then(|| input.str_field("command"))
         .flatten();
     if approves || command.is_some_and(crate::runtime_harness_questions::is_plain_xmatrix_command) {
         return Some(ClaudeToolPermission::Allow(claude_permission_response(
@@ -753,18 +744,14 @@ pub(crate) fn claude_tool_permission(
             "{tool}: {}",
             ["file_path", "path", "url", "pattern", "query"]
                 .iter()
-                .find_map(|field| input.get(field).and_then(Value::as_str))
+                .find_map(|field| input.str_field(field))
                 .map(str::to_string)
                 .unwrap_or_else(|| input.to_string())
         ),
     };
     Some(ClaudeToolPermission::Permit {
-        tool_use_id: request
-            .get("tool_use_id")
-            .and_then(Value::as_str)
-            .unwrap_or(&request_id)
-            .to_string(),
         request_id,
+        tool_use_id,
         what,
         input,
     })
@@ -785,8 +772,8 @@ pub(crate) fn claude_permission_response(request_id: &str, decision: Result<Valu
 
 /// The request a `control_cancel_request` withdraws (Claude gave up waiting).
 pub(crate) fn claude_cancelled_control_request(value: &Value) -> Option<&str> {
-    (value.get("type").and_then(Value::as_str) == Some("control_cancel_request"))
-        .then(|| value.get("request_id").and_then(Value::as_str))
+    (value.str_field("type") == Some("control_cancel_request"))
+        .then(|| value.str_field("request_id"))
         .flatten()
 }
 
@@ -801,15 +788,11 @@ pub(crate) fn claude_cancelled_control_request(value: &Value) -> Option<&str> {
 ///   a dialog kind the host never declared, and the CLI cancels it itself.
 /// - Anything else gets the SDK's `Unsupported control request subtype` error.
 pub(crate) fn claude_inbound_control_response(value: &Value) -> Option<Value> {
-    if value.get("type").and_then(Value::as_str) != Some("control_request") {
+    if value.str_field("type") != Some("control_request") {
         return None;
     }
-    let request_id = value.get("request_id").and_then(Value::as_str)?;
-    let subtype = value
-        .get("request")
-        .and_then(|request| request.get("subtype"))
-        .and_then(Value::as_str)
-        .unwrap_or_default();
+    let request_id = value.str_field("request_id")?;
+    let subtype = value.str_at("/request/subtype").unwrap_or_default();
     let response = match subtype {
         "request_user_dialog" => return None,
         "elicitation" => serde_json::json!({
@@ -830,29 +813,22 @@ pub(crate) fn claude_inbound_control_response(value: &Value) -> Option<Value> {
 /// we submitted: Claude stamps `origin` (e.g. `{"kind":"task-notification"}`
 /// when a background task finished) only on those (2.1.280, observed).
 pub(crate) fn claude_result_is_cli_originated(result: &Value) -> bool {
-    result
-        .pointer("/origin/kind")
-        .and_then(Value::as_str)
-        .is_some_and(|kind| kind != "human")
+    result.str_at("/origin/kind").is_some_and(|k| k != "human")
 }
 
 /// Parses a stdout `control_response` line into its request id and outcome.
 pub(crate) fn claude_control_response_outcome(
     value: &Value,
 ) -> Option<(String, Result<(), String>)> {
-    if value.get("type").and_then(Value::as_str) != Some("control_response") {
+    if value.str_field("type") != Some("control_response") {
         return None;
     }
     let response = value.get("response")?;
-    let request_id = response
-        .get("request_id")
-        .and_then(Value::as_str)?
-        .to_string();
-    let outcome = match response.get("subtype").and_then(Value::as_str) {
+    let request_id = response.str_field("request_id")?.to_string();
+    let outcome = match response.str_field("subtype") {
         Some("success") => Ok(()),
         _ => Err(response
-            .get("error")
-            .and_then(Value::as_str)
+            .str_field("error")
             .unwrap_or("Claude rejected the control request")
             .to_string()),
     };

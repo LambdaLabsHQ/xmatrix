@@ -43,13 +43,15 @@ async fn telemetry_allowed(hub_url: &str) -> bool {
     }
 }
 
+fn invalid_input(message: impl Into<String>) -> CliError {
+    CliError::Io(std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        message.into(),
+    ))
+}
+
 fn parse_bool_input(raw: &str, message: impl Into<String>) -> error::Result<bool> {
-    config::parse_bool_setting(raw).ok_or_else(|| {
-        CliError::Io(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            message.into(),
-        ))
-    })
+    config::parse_bool_setting(raw).ok_or_else(|| invalid_input(message))
 }
 
 pub async fn cmd_config(
@@ -63,10 +65,9 @@ pub async fn cmd_config(
         return cmd_config_quota_access(hub_url, k, value.as_deref(), setting.as_deref()).await;
     }
     if setting.is_some() {
-        return Err(CliError::Io(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
+        return Err(invalid_input(
             "Too many values: only `config quotaAccess <harness> on|off` takes three.",
-        )));
+        ));
     }
     match (normalized_key, value.as_deref()) {
         (Some(k @ ("quotaProbes" | "quota-probes")), Some(raw)) => {
@@ -83,7 +84,6 @@ pub async fn cmd_config(
                     "Local provider quota probes disabled. Restart the daemon for running sessions to pick up the change, or set XMATRIX_DISABLE_QUOTA_PROBES=1."
                 }
             );
-            return Ok(());
         }
         (Some("telemetry"), Some(raw)) => {
             let enabled = parse_bool_input(
@@ -91,75 +91,55 @@ pub async fn cmd_config(
                 format!("Invalid value '{raw}' for telemetry. Use on/off or true/false."),
             )?;
             config::set_telemetry_enabled(enabled).await?;
-            // An explicit choice here is also the account's, so the apps follow it.
             let choice = if enabled {
                 telemetry_consent::DiagnosticsChoice::OptedIn
             } else {
                 telemetry_consent::DiagnosticsChoice::OptedOut
             };
             let recorded = match config::load_session_for_hub(hub_url).await {
-                Some(session) => {
-                    telemetry_consent::write_choice(&session.hub_url, &session.token, choice).await
-                }
+                Some(s) => telemetry_consent::write_choice(&s.hub_url, &s.token, choice).await,
                 None => false,
             };
-            if enabled {
-                println!(
+            println!(
+                "{}",
+                if enabled {
                     "Diagnostics turned on for this machine (still off while XMATRIX_TELEMETRY=0 is set)."
-                );
-            } else {
-                println!("Diagnostics turned off for this machine.");
-            }
+                } else {
+                    "Diagnostics turned off for this machine."
+                }
+            );
             if !recorded {
                 println!(
                     "  Not saved to your account (signed out or offline); the apps keep their own setting."
                 );
             }
-            return Ok(());
         }
         (Some("quotaProbes" | "quota-probes"), None) => {
             println!("{}", !config::quota_probes_disabled());
-            return Ok(());
         }
-        (Some("telemetry"), None) => {
-            println!("{}", telemetry_allowed(hub_url).await);
-            return Ok(());
-        }
+        (Some("telemetry"), None) => println!("{}", telemetry_allowed(hub_url).await),
         (None, _) => {
-            let session = config::load_session_for_hub(hub_url).await;
-            let mut output = match session {
+            let mut output = match config::load_session_for_hub(hub_url).await {
                 Some(s) => session_diagnostics(s)?,
                 None => serde_json::json!({}),
             };
             if let Some(map) = output.as_object_mut() {
                 map.insert(
                     "quotaProbes".into(),
-                    serde_json::Value::Bool(!config::quota_probes_disabled()),
+                    (!config::quota_probes_disabled()).into(),
                 );
-                map.insert(
-                    "telemetry".into(),
-                    serde_json::Value::Bool(telemetry_allowed(hub_url).await),
-                );
+                map.insert("telemetry".into(), telemetry_allowed(hub_url).await.into());
                 map.insert("quotaAccess".into(), quota_access_states());
             }
             println!("{}", serde_json::to_string_pretty(&output)?);
         }
-        (Some(k), _) => {
-            let session = config::load_session_for_hub(hub_url).await;
-            match session {
-                Some(s) => {
-                    let val = session_diagnostics(s)?;
-                    if let Some(v) = val.get(k) {
-                        println!("{v}");
-                    } else {
-                        println!("Key '{k}' not found");
-                    }
-                }
-                None => {
-                    println!("No config found. Run: xmatrix login");
-                }
-            }
-        }
+        (Some(k), _) => match config::load_session_for_hub(hub_url).await {
+            Some(s) => match session_diagnostics(s)?.get(k) {
+                Some(v) => println!("{v}"),
+                None => println!("Key '{k}' not found"),
+            },
+            None => println!("No config found. Run: xmatrix login"),
+        },
     }
     Ok(())
 }
@@ -192,9 +172,8 @@ async fn cmd_config_quota_access(
     };
     let Some(raw) = setting else {
         if quota_access::quota_access_provider(harness).is_none() {
-            return Err(CliError::Io(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                format!("'{harness}' needs no quota access grant."),
+            return Err(invalid_input(format!(
+                "'{harness}' needs no quota access grant."
             )));
         }
         println!("{}", quota_access::quota_access(harness).as_str());
@@ -725,13 +704,17 @@ fn verified_committed_target(
     artifact: &ArtifactIdentity,
 ) -> error::Result<PathBuf> {
     artifact.validate().map_err(continuity_error)?;
-    let target = std::fs::canonicalize(&artifact.executable_path)?;
     let root = std::fs::canonicalize(daemon_root)?;
-    if !target.starts_with(&root)
-        || target
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_none_or(|name| !name.eq_ignore_ascii_case("xmatrix.exe"))
+    let target = xmatrix_windows_continuity::canonicalize_under_root(
+        &root,
+        &artifact.executable_path,
+        "Committed Windows daemon escapes its exact managed root",
+    )
+    .map_err(|e| CliError::Launch(e.to_string()))?;
+    if target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_none_or(|n| !n.eq_ignore_ascii_case("xmatrix.exe"))
     {
         return Err(CliError::Launch(
             "Committed Windows daemon escapes its exact managed root".into(),

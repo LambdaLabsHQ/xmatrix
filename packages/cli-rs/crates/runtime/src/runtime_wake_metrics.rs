@@ -13,7 +13,7 @@
 //! Only counts, durations, timestamps and hashed keys are recorded: never
 //! message text, tool input, model output, session ids or credentials.
 
-use crate::MutexExt;
+use crate::{JsonExt, MutexExt};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -103,12 +103,11 @@ struct CodexTokens {
 
 impl CodexTokens {
     fn parse(value: &Value) -> Option<Self> {
-        let field = |name: &str| value.get(name).and_then(Value::as_u64);
         Some(Self {
-            input: field("inputTokens")?,
-            cached: field("cachedInputTokens").unwrap_or(0),
-            cache_write: field("cacheWriteInputTokens").unwrap_or(0),
-            output: field("outputTokens").unwrap_or(0),
+            input: value.u64_field("inputTokens")?,
+            cached: value.u64_field("cachedInputTokens").unwrap_or(0),
+            cache_write: value.u64_field("cacheWriteInputTokens").unwrap_or(0),
+            output: value.u64_field("outputTokens").unwrap_or(0),
         })
     }
 
@@ -190,15 +189,13 @@ impl WakeObserver {
     /// One Claude stream-json frame of the main agent (subagent frames are
     /// filtered out before this). Returns whether anything changed.
     pub(crate) fn observe_claude(&mut self, frame: &Value, now_millis: u64) -> bool {
-        let frame_type = frame.get("type").and_then(Value::as_str);
-        let subtype = frame.get("subtype").and_then(Value::as_str);
-        match frame_type {
-            Some("system") if subtype == Some("compact_boundary") => {
+        match (frame.str_field("type"), frame.str_field("subtype")) {
+            (Some("system"), Some("compact_boundary")) => {
                 self.metrics.compactions = Some(self.metrics.compactions.unwrap_or(0) + 1);
                 true
             }
-            Some("assistant" | "stream_event") => self.first_response(now_millis),
-            Some("result") if self.metrics.first_turn.is_none() => {
+            (Some("assistant" | "stream_event"), _) => self.first_response(now_millis),
+            (Some("result"), _) if self.metrics.first_turn.is_none() => {
                 // A turn Claude started by itself (a finished background task)
                 // is not the Run's first turn.
                 if crate::runtime_claude_turn::claude_result_is_cli_originated(frame) {
@@ -207,12 +204,11 @@ impl WakeObserver {
                 let Some(usage) = frame.get("usage") else {
                     return false;
                 };
-                let field = |name: &str| usage.get(name).and_then(Value::as_u64);
-                let Some(input) = field("input_tokens") else {
+                let Some(input) = usage.u64_field("input_tokens") else {
                     return false;
                 };
-                let cache_read = field("cache_read_input_tokens");
-                let cache_creation = field("cache_creation_input_tokens");
+                let cache_read = usage.u64_field("cache_read_input_tokens");
+                let cache_creation = usage.u64_field("cache_creation_input_tokens");
                 self.metrics.first_turn = Some(FirstTurnUsage {
                     input_tokens: input,
                     cache_read_input_tokens: cache_read,
@@ -220,7 +216,7 @@ impl WakeObserver {
                     total_input_tokens: input
                         .saturating_add(cache_read.unwrap_or(0))
                         .saturating_add(cache_creation.unwrap_or(0)),
-                    output_tokens: field("output_tokens"),
+                    output_tokens: usage.u64_field("output_tokens"),
                 });
                 true
             }
@@ -237,7 +233,7 @@ impl WakeObserver {
     /// anything changed.
     pub(crate) fn observe_provider(&mut self, message: &Value, now_millis: u64) -> bool {
         let params = message.get("params").unwrap_or(&Value::Null);
-        match message.get("method").and_then(Value::as_str) {
+        match message.str_field("method") {
             Some("session/update") => self.observe_acp_update(params, now_millis),
             Some(method) => self.observe_codex(method, params, now_millis),
             None => self.observe_acp_response(message),
@@ -246,10 +242,9 @@ impl WakeObserver {
 
     fn observe_codex(&mut self, method: &str, params: &Value, now_millis: u64) -> bool {
         let turn_id = params
-            .get("turnId")
-            .or_else(|| params.pointer("/turn/id"))
-            .and_then(Value::as_str);
-        let item_type = params.pointer("/item/type").and_then(Value::as_str);
+            .str_field("turnId")
+            .or_else(|| params.str_at("/turn/id"));
+        let item_type = params.str_at("/item/type");
         match method {
             "turn/started" => {
                 if self.codex_first_turn.is_none() {
@@ -341,22 +336,18 @@ impl WakeObserver {
     }
 
     fn observe_acp_update(&mut self, params: &Value, now_millis: u64) -> bool {
-        if !self.acp_prompt_sent {
-            return false;
-        }
-        match params
-            .pointer("/update/sessionUpdate")
-            .and_then(Value::as_str)
-        {
-            Some(
-                "agent_message_chunk"
-                | "agent_thought_chunk"
-                | "tool_call"
-                | "tool_call_update"
-                | "plan",
-            ) => self.first_response(now_millis),
-            _ => false,
-        }
+        self.acp_prompt_sent
+            && matches!(
+                params.str_at("/update/sessionUpdate"),
+                Some(
+                    "agent_message_chunk"
+                        | "agent_thought_chunk"
+                        | "tool_call"
+                        | "tool_call_update"
+                        | "plan"
+                )
+            )
+            && self.first_response(now_millis)
     }
 
     fn observe_acp_response(&mut self, message: &Value) -> bool {
@@ -550,8 +541,7 @@ pub(crate) fn append_ended_run(
     let key = short_hash(&format!("{}\n{}", run.registry_key, run.pid));
     let session = run
         .resume_session_key
-        .map(str::trim)
-        .filter(|session| !session.is_empty())
+        .and_then(crate::non_empty_trimmed)
         .map(short_hash);
     let existing = read_records(path);
     if existing.iter().any(|record| record.key == key) {

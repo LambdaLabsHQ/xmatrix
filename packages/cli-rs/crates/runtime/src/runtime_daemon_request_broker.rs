@@ -133,10 +133,7 @@ fn daemon_request_agent_context(
 fn daemon_request_unauthorized_detail(
     request: &DaemonLocalHttpRequest,
 ) -> (&'static str, Option<&'static str>) {
-    match daemon_request_capability(request)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
+    match daemon_request_capability(request).and_then(non_empty_trimmed) {
         None => ("unauthorized", None),
         Some(capability)
             if capability.starts_with("sha256:")
@@ -244,13 +241,9 @@ async fn handle_daemon_request_broker_request<
         (
             "POST",
             path @ ("/request/rebind-run" | "/request/repo-checkout" | "/request/handoff-run"),
-        ) => {
-            let Some(context) = daemon_request_agent_context(&broker, &request) else {
-                let (status, response) = unauthorized().into_response();
-                write_daemon_auth_broker_response(&mut stream, status, &response).await;
-                return;
-            };
-            match path {
+        ) => match daemon_request_agent_context(&broker, &request) {
+            None => unauthorized(),
+            Some(context) => match path {
                 "/request/rebind-run" => {
                     serve_parsed_route::<DaemonRunRebindPayload, _, _>(
                         request_body,
@@ -295,8 +288,8 @@ async fn handle_daemon_request_broker_request<
                         .await
                     }
                 }
-            }
-        }
+            },
+        },
         _ => Unknown,
     };
     let (status, response) = outcome.into_response();

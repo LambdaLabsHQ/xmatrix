@@ -18,6 +18,7 @@ pub async fn cmd_login(
     machine_name: Option<&str>,
     connect: Option<&str>,
 ) -> error::Result<()> {
+    use daemon_auth::DaemonSessionReloadOutcome as Reload;
     let response = match connect {
         Some(setup_intent) => auth::login_for_setup_intent(hub_url, setup_intent).await?,
         None => auth::login_with_browser(hub_url).await?,
@@ -30,7 +31,6 @@ pub async fn cmd_login(
         )));
     }
     let user = response.user.clone();
-
     let session = config::save_session(
         response.token,
         response.refresh_token,
@@ -42,19 +42,18 @@ pub async fn cmd_login(
     .await?;
 
     println!(
-        "{} Logged in as {} ({})",
+        "{} Logged in as {} ({})\n  Hub: {}",
         "✓".green().bold(),
         user.name.as_deref().unwrap_or(""),
-        user.email.dimmed()
+        user.email.dimmed(),
+        session.hub_url.dimmed(),
     );
-    println!("  Hub: {}", session.hub_url.dimmed());
     if telemetry_consent::telemetry_on_by_default(&session.hub_url, &session.token).await {
         println!(
             "  This beta sends diagnostics to help fix bugs. Turn off: {}",
             "xmatrix config telemetry off".bold()
         );
     }
-    // A setup command names a new machine after its hostname instead of asking.
     let hostname = connect.map(|_| auth::local_hostname());
     xmatrix_cli_core::machine_naming::ensure_machine_name(
         &session,
@@ -80,33 +79,29 @@ pub async fn cmd_login(
         return Ok(());
     }
     let initial_sync = daemon_auth::reload_saved_session_in_local_daemon().await?;
-    // A disabled supervisor still holds the singleton lock. Wake it before
-    // waiting for a session broker, which only exists after enrollment.
     let woke_disabled = rejoined
-        && initial_sync == daemon_auth::DaemonSessionReloadOutcome::Unavailable
+        && initial_sync == Reload::Unavailable
         && xmatrix_cli_core::daemon_control::wake_disabled_after_rejoin(
             &config::config_dir(),
             &session.hub_url,
         )
         .await?;
-    let unsupported_reload_err = || {
+    let unsupported_err = || {
         CliError::Auth(
             "Login was saved, but the running daemon is too old for live session reload; update and restart the daemon once"
                 .into(),
         )
     };
     match initial_sync {
-        daemon_auth::DaemonSessionReloadOutcome::Reloaded => {
+        Reload::Reloaded => {
             println!(
                 "{} Updated the running daemon without restarting agents",
                 "✓".green().bold()
             );
         }
-        daemon_auth::DaemonSessionReloadOutcome::AlreadyCurrent => {}
-        daemon_auth::DaemonSessionReloadOutcome::Unsupported => {
-            return Err(unsupported_reload_err());
-        }
-        daemon_auth::DaemonSessionReloadOutcome::Unavailable => {
+        Reload::AlreadyCurrent => {}
+        Reload::Unsupported => return Err(unsupported_err()),
+        Reload::Unavailable => {
             if !woke_disabled
                 && let Err(err) =
                     ensure_local_daemon_started(&session.hub_url, &session.token).await
@@ -116,21 +111,17 @@ pub async fn cmd_login(
                 )));
             }
             match wait_for_daemon_session_reload().await? {
-                daemon_auth::DaemonSessionReloadOutcome::Reloaded
-                | daemon_auth::DaemonSessionReloadOutcome::AlreadyCurrent => {}
-                daemon_auth::DaemonSessionReloadOutcome::Unavailable => {
+                Reload::Reloaded | Reload::AlreadyCurrent => {}
+                Reload::Unavailable => {
                     return Err(CliError::Auth(
                         "Login was saved. The local daemon has not confirmed the session. Run `xmatrix daemon status` to check its state. Running agents were left in place."
                             .into(),
                     ));
                 }
-                daemon_auth::DaemonSessionReloadOutcome::Unsupported => {
-                    return Err(unsupported_reload_err());
-                }
+                Reload::Unsupported => return Err(unsupported_err()),
             }
         }
     }
-    // A removed Machine's daemon stopped connecting; restart it now.
     if rejoined && !woke_disabled {
         restart_daemon_after_rejoin().await;
     }
@@ -318,24 +309,20 @@ pub async fn cmd_whoami(hub_url: &str) -> error::Result<()> {
     };
 
     println!(
-        "{}  {}",
+        "{}  {}\n{} {}\n{}    {}\n{}   {}\n{} {}\n{} {}",
         "User:".bold(),
-        user.name.as_deref().unwrap_or("(no name)")
-    );
-    println!("{} {}", "Email:".bold(), user.email);
-    println!("{}    {}", "ID:".bold(), user.id);
-    println!("{}   {}", "Hub:".bold(), session.hub_url);
-    println!(
-        "{} {}",
+        user.name.as_deref().unwrap_or("(no name)"),
+        "Email:".bold(),
+        user.email,
+        "ID:".bold(),
+        user.id,
+        "Hub:".bold(),
+        session.hub_url,
         "Environment:".bold(),
-        environment_label(&session.hub_url)
-    );
-    println!(
-        "{} {}",
+        environment_label(&session.hub_url),
         "Verified:".bold(),
-        if verified_remote { "yes" } else { "no" }
+        if verified_remote { "yes" } else { "no" },
     );
-
     Ok(())
 }
 
@@ -359,20 +346,20 @@ pub async fn cmd_status(hub_url: &str) -> error::Result<()> {
     let url = with_route(hub_url, HubRoutes::STATUS);
     let resp: serde_json::Value = http::request_json(&url, "GET", None, None).await?;
 
-    println!("{} Hub is reachable", "✓".green().bold());
-    println!("  Environment: {}", environment_label(hub_url));
-    println!("  Hub: {hub_url}");
+    println!(
+        "{} Hub is reachable\n  Environment: {}\n  Hub: {hub_url}",
+        "✓".green().bold(),
+        environment_label(hub_url)
+    );
     if let Some(status) = resp.get("status").and_then(|v| v.as_str()) {
         println!("  Status: {status}");
     }
     warn_if_cli_update_available(default_cli_release_api_url(), UpdateHintTarget::Cli).await;
-
     Ok(())
 }
 
 fn environment_label(hub_url: &str) -> &'static str {
-    let origin = config::normalized_hub_origin(hub_url);
-    if origin == protocol::DEFAULT_HUB_URL {
+    if config::normalized_hub_origin(hub_url) == protocol::DEFAULT_HUB_URL {
         "production"
     } else {
         "custom"
@@ -387,41 +374,34 @@ pub async fn cmd_list(hub_url: &str, token: &str, json_output: bool) -> error::R
 
     let url = with_route(hub_url, HubRoutes::AGENT_INSTANCES);
     let response: AgentsResponse = http::request_json(&url, "GET", Some(token), None).await?;
-    let current_channel = current_channel_id();
+    let current_channel = xmatrix_cli_core::run_env::var("XMATRIX_AUTO_JOIN_CHANNEL_ID")
+        .ok()
+        .and_then(|v| clean_opt(Some(&v)));
     let mut agents = response.instances;
-    if let Some(channel_id) = current_channel.as_deref() {
-        // Best-effort read of the current Channel's presence so resting peers
-        // (`sleeping`, `interrupted`, `waking`) appear alongside live ones.
-        if let Some(channel) = fetch_current_channel(hub_url, token, channel_id).await {
-            merge_addressable_channel_peers(&mut agents, &channel);
-        }
+    if let Some(channel_id) = current_channel.as_deref()
+        && let Some(channel) = fetch_current_channel(hub_url, token, channel_id).await
+    {
+        merge_addressable_channel_peers(&mut agents, &channel);
     }
 
     let now = time::OffsetDateTime::now_utc();
-    let views = agent_usage_views_in_channel(&agents, now, current_channel.as_deref());
-
     if json_output {
-        // Narrow, read-only view of the same authorized /api/agent-instances
-        // response (plus addressable resting peers in the current Channel).
-        // Metadata, email, and tokens are omitted.
+        let views = agent_usage_views_in_channel(&agents, now, current_channel.as_deref());
         let rendered = serde_json::to_string_pretty(&views)
             .map_err(|err| CliError::Launch(format!("Failed to serialize agent list: {err}")))?;
         xmatrix_cli_core::stdout::write_stdout_line(format_args!("{rendered}"))?;
         return Ok(());
     }
-
     if agents.is_empty() {
         xmatrix_cli_core::stdout::write_stdout_line(format_args!("No agents connected."))?;
         return Ok(());
     }
-
     let mut out = std::io::stdout().lock();
     for line in format_agent_list_lines(&agents, now, current_channel.as_deref()) {
         if !xmatrix_cli_core::stdout::write_line(&mut out, format_args!("{line}"))? {
             return Ok(());
         }
     }
-    // Who is live is not where work can start: that is per Machine.
     xmatrix_cli_core::stdout::write_line(
         &mut out,
         format_args!(
@@ -429,15 +409,7 @@ pub async fn cmd_list(hub_url: &str, token: &str, json_output: bool) -> error::R
             "Which harnesses each Machine runs, online and quota: xmatrix agent list".dimmed()
         ),
     )?;
-
     Ok(())
-}
-
-fn current_channel_id() -> Option<String> {
-    xmatrix_cli_core::run_env::var("XMATRIX_AUTO_JOIN_CHANNEL_ID")
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
 }
 
 async fn fetch_current_channel(
@@ -653,19 +625,18 @@ fn format_agent_list_lines(
         "QUOTA".bold(),
         "CHANNEL".bold()
     );
+    let push_rows = |lines: &mut Vec<String>, rows: &[&protocol::SerializedAgent]| {
+        lines.push(header.clone());
+        lines.extend(rows.iter().map(|a| format_agent_row(a, now)));
+    };
+    let mut lines = Vec::new();
     let Some(channel_id) = current_channel else {
-        let mut lines = Vec::with_capacity(ordered.len() + 1);
-        lines.push(header);
-        for agent in ordered {
-            lines.push(format_agent_row(agent, now));
-        }
+        push_rows(&mut lines, &ordered);
         return lines;
     };
-
     let (here, elsewhere): (Vec<_>, Vec<_>) = ordered
         .into_iter()
-        .partition(|agent| agent_channel_and_ordinal(agent).0.as_deref() == Some(channel_id));
-    let mut lines = Vec::new();
+        .partition(|a| agent_channel_and_ordinal(a).0.as_deref() == Some(channel_id));
     lines.push(
         format!("In this channel ({channel_id}):")
             .bold()
@@ -674,18 +645,12 @@ fn format_agent_list_lines(
     if here.is_empty() {
         lines.push("  (none)".dimmed().to_string());
     } else {
-        lines.push(header.clone());
-        for agent in here {
-            lines.push(format_agent_row(agent, now));
-        }
+        push_rows(&mut lines, &here);
     }
     if !elsewhere.is_empty() {
         lines.push(String::new());
         lines.push("Other channels:".bold().to_string());
-        lines.push(header);
-        for agent in elsewhere {
-            lines.push(format_agent_row(agent, now));
-        }
+        push_rows(&mut lines, &elsewhere);
     }
     lines
 }
@@ -829,7 +794,9 @@ fn provider_quota_view(
         .unwrap_or_default()
         .iter()
         .filter_map(|window| {
-            let used_percent = valid_used_percent(window.percent)?;
+            let used_percent = window
+                .percent
+                .filter(|v| v.is_finite() && (0.0..=100.0).contains(v))?;
             let reset = parse_reset_seconds(window.reset_at.as_deref());
             let expired = reset.is_some_and(|reset| reset <= now_seconds);
             if !expired && let Some(observed) = observed {
@@ -855,10 +822,7 @@ fn provider_quota_view(
             })
         })
         .collect();
-    if windows.is_empty() {
-        return None;
-    }
-    Some(ProviderQuotaView {
+    (!windows.is_empty()).then(|| ProviderQuotaView {
         quota_source: "provider_api",
         quota_observed_at: usage.quota_observed_at.clone(),
         stale: !any_fresh,
@@ -866,47 +830,32 @@ fn provider_quota_view(
     })
 }
 
-/// A window is a quota fact only when its reported usage is a finite 0..=100
-/// percentage; everything else is dropped before display or freshness checks.
-fn valid_used_percent(percent: Option<f64>) -> Option<f64> {
-    percent.filter(|value| value.is_finite() && (0.0..=100.0).contains(value))
-}
-
 fn parse_rfc3339_seconds(value: &str) -> Option<i64> {
     time::OffsetDateTime::parse(value, &time::format_description::well_known::Rfc3339)
         .ok()
-        .map(|parsed| parsed.unix_timestamp())
+        .map(time::OffsetDateTime::unix_timestamp)
 }
 
-/// `resetAt` is a provider Unix-seconds value, but accept milliseconds and ISO
-/// timestamps too so a differently-shaped adapter cannot hide exhaustion.
 fn parse_reset_seconds(value: Option<&str>) -> Option<i64> {
     let value = value?.trim();
     if value.is_empty() {
         return None;
     }
-    if let Ok(number) = value.parse::<i64>() {
-        return Some(normalize_epoch(number));
-    }
-    if let Ok(number) = value.parse::<f64>()
-        && number.is_finite()
-    {
-        return Some(normalize_epoch(number as i64));
-    }
-    parse_rfc3339_seconds(value)
+    let norm = |n: i64| if n > 1_000_000_000_000 { n / 1000 } else { n };
+    value
+        .parse::<i64>()
+        .ok()
+        .map(norm)
+        .or_else(|| {
+            value
+                .parse::<f64>()
+                .ok()
+                .filter(|n| n.is_finite())
+                .map(|n| norm(n as i64))
+        })
+        .or_else(|| parse_rfc3339_seconds(value))
 }
 
-fn normalize_epoch(value: i64) -> i64 {
-    if value > 1_000_000_000_000 {
-        value / 1000
-    } else {
-        value
-    }
-}
-
-/// Compact provider-quota summary for the `xmatrix list` table. Only
-/// provider-API windows are shown; a missing observation stays `-` and an
-/// expired one is marked so an old balance is not read as current.
 fn quota_summary(usage: Option<&protocol::LlmUsage>, now: time::OffsetDateTime) -> String {
     let Some(view) = provider_quota_view(usage, now) else {
         return "-".to_string();
@@ -914,21 +863,19 @@ fn quota_summary(usage: Option<&protocol::LlmUsage>, now: time::OffsetDateTime) 
     let windows = view
         .windows
         .iter()
-        .map(|window| {
-            let label = window
+        .map(|w| {
+            let label = w
                 .label
                 .as_deref()
-                .or(window.window.as_deref())
+                .or(w.window.as_deref())
                 .unwrap_or("quota");
-            let expiry = if window.expired {
-                " (reset passed)"
+            let expiry = if w.expired { " (reset passed)" } else { "" };
+            let pct = if w.used_percent.fract().abs() < f64::EPSILON {
+                format!("{}", w.used_percent as i64)
             } else {
-                ""
+                format!("{:.1}", w.used_percent)
             };
-            format!(
-                "{label} used {}%{expiry}",
-                format_percent(window.used_percent)
-            )
+            format!("{label} used {pct}%{expiry}")
         })
         .collect::<Vec<_>>()
         .join(", ");
@@ -936,14 +883,6 @@ fn quota_summary(usage: Option<&protocol::LlmUsage>, now: time::OffsetDateTime) 
         format!("{windows} (stale)")
     } else {
         windows
-    }
-}
-
-fn format_percent(value: f64) -> String {
-    if value.fract().abs() < f64::EPSILON {
-        format!("{}", value as i64)
-    } else {
-        format!("{value:.1}")
     }
 }
 

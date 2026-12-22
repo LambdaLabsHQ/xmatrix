@@ -456,8 +456,7 @@ async fn acquire_repo_pool_lease(
                 let source_session = intent
                     .handoff_source_resume_session_key
                     .as_deref()
-                    .map(str::trim)
-                    .filter(|v| !v.is_empty())
+                    .and_then(non_empty_trimmed)
                     .ok_or_else(|| {
                         CliError::Launch(
                             "handoff transfer is missing the predecessor resume session key".into(),
@@ -1366,8 +1365,7 @@ async fn renew_daemon_command_lease(
 }
 
 fn lease_response_confirmed(payload: &Value) -> bool {
-    payload.get("ok").and_then(Value::as_bool) == Some(true)
-        && payload.get("leaseUntil").and_then(Value::as_str).is_some()
+    payload.bool_field("ok") == Some(true) && payload.str_field("leaseUntil").is_some()
 }
 
 async fn renew_daemon_command_lease_http(
@@ -1645,12 +1643,7 @@ fn daemon_command_http_admission_payload(report: MachineDaemonReport) -> error::
 fn extract_hub_http_error_message(status: reqwest::StatusCode, body: &str) -> String {
     serde_json::from_str::<Value>(body)
         .ok()
-        .and_then(|value| {
-            value
-                .get("error")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        })
+        .and_then(|value| value.str_field("error").map(str::to_string))
         .unwrap_or_else(|| format!("Hub returned HTTP {status}"))
 }
 
@@ -1920,10 +1913,7 @@ async fn adopt_retained_repo_pool_authority(
     }
     let (Some(remote_repo), Some(session_key)) = (
         intent.remote_repo.as_deref(),
-        intent
-            .resume_session_key
-            .as_deref()
-            .filter(|k| !k.trim().is_empty()),
+        intent.resume_session_key.as_deref().and_then(non_empty_trimmed),
     ) else {
         return Ok(None);
     };
@@ -2029,7 +2019,7 @@ fn apply_authoritative_agent_execution_env(
     preset_id: Option<&str>,
     acp_args: &[String],
 ) -> error::Result<BTreeMap<String, String>> {
-    let backend = backend.map(str::trim).filter(|value| !value.is_empty());
+    let backend = backend.and_then(non_empty_trimmed);
     if let Some(reason) = backend
         .and_then(xmatrix_cli_agent::refused_agent_harness_reason)
         .or_else(|| preset_id.and_then(xmatrix_cli_agent::refused_agent_harness_reason))
@@ -2060,7 +2050,7 @@ fn apply_authoritative_agent_execution_env(
         ));
     }
 
-    if let Some(preset_id) = preset_id.map(str::trim).filter(|value| !value.is_empty()) {
+    if let Some(preset_id) = preset_id.and_then(non_empty_trimmed) {
         if preset_id.len() > 128
             || preset_id
                 .chars()
@@ -2313,12 +2303,12 @@ fn apply_standby_claude_model_effort_env(
     set_or_remove_env(
         command,
         "XMATRIX_STANDBY_CLAUDE_MODEL",
-        model.map(str::trim).filter(|v| !v.is_empty()),
+        model.and_then(non_empty_trimmed),
     );
     set_or_remove_env(
         command,
         "XMATRIX_STANDBY_CLAUDE_EFFORT",
-        effort.map(str::trim).filter(|v| !v.is_empty()),
+        effort.and_then(non_empty_trimmed),
     );
 }
 
@@ -2359,14 +2349,17 @@ fn apply_spawn_local_and_backend_env(
             command.env("XMATRIX_ACP", "1");
         }
         _ => {
-            if is_codex_tool(runtime) {
-                command.env("XMATRIX_CODEX_APP", "1");
-            }
-            if is_grok_tool(runtime) {
-                command.env("XMATRIX_GROK_APP", "1");
-            }
-            if daemon_spawn_uses_claude_print(runtime, runtime_args) {
-                command.env("XMATRIX_CLAUDE_PRINT", "1");
+            for (cond, key) in [
+                (is_codex_tool(runtime), "XMATRIX_CODEX_APP"),
+                (is_grok_tool(runtime), "XMATRIX_GROK_APP"),
+                (
+                    daemon_spawn_uses_claude_print(runtime, runtime_args),
+                    "XMATRIX_CLAUDE_PRINT",
+                ),
+            ] {
+                if cond {
+                    command.env(key, "1");
+                }
             }
         }
     }

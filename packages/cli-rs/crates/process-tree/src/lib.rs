@@ -128,7 +128,15 @@ mod platform {
     const TREE_EXIT_CODE: u32 = 1;
     const TERMINATION_WAIT: Duration = Duration::from_secs(3);
 
-    #[derive(Debug)]
+    fn win_ok(ret: i32) -> io::Result<()> {
+        if ret == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    }
+
+    #[derive(Debug, Default)]
     pub struct ProcessTreeGuard {
         job: Option<OwnedHandle>,
         root_process: Option<OwnedHandle>,
@@ -149,18 +157,15 @@ mod platform {
                 bInheritHandle: 0,
             };
             if name.is_some() {
-                let sddl = "D:P(A;;GA;;;OW)\0".encode_utf16().collect::<Vec<_>>();
-                if unsafe {
+                let sddl = wide_name("D:P(A;;GA;;;OW)");
+                win_ok(unsafe {
                     ConvertStringSecurityDescriptorToSecurityDescriptorW(
                         sddl.as_ptr(),
                         SDDL_REVISION_1,
                         &mut descriptor,
                         std::ptr::null_mut(),
                     )
-                } == 0
-                {
-                    return Err(io::Error::last_os_error());
-                }
+                })?;
                 security.lpSecurityDescriptor = descriptor;
             }
             let raw_job = unsafe {
@@ -170,7 +175,7 @@ mod platform {
                     } else {
                         std::ptr::null()
                     },
-                    name.map_or(std::ptr::null(), |value| value.as_ptr()),
+                    name.map_or(std::ptr::null(), |v| v.as_ptr()),
                 )
             };
             if !descriptor.is_null() {
@@ -179,8 +184,6 @@ mod platform {
             if raw_job.is_null() {
                 return Err(io::Error::last_os_error());
             }
-            // A named create that finds the name taken opens that other Job
-            // instead; never join a Job this process did not create.
             let already_exists =
                 name.is_some() && unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
             let job = unsafe { OwnedHandle::from_raw_handle(raw_job as RawHandle) };
@@ -189,20 +192,15 @@ mod platform {
             }
             let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
             info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            let configured = unsafe {
+            win_ok(unsafe {
                 SetInformationJobObject(
                     raw_job,
                     JobObjectExtendedLimitInformation,
                     (&raw const info).cast(),
                     size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
                 )
-            };
-            if configured == 0 {
-                return Err(io::Error::last_os_error());
-            }
-            if unsafe { AssignProcessToJobObject(raw_job, process) } == 0 {
-                return Err(io::Error::last_os_error());
-            }
+            })?;
+            win_ok(unsafe { AssignProcessToJobObject(raw_job, process) })?;
             let pid = unsafe { GetProcessId(process) };
             let root_process = (pid != 0)
                 .then(|| {
@@ -234,12 +232,7 @@ mod platform {
         }
 
         pub(crate) fn noop() -> Self {
-            Self {
-                job: None,
-                root_process: None,
-                detached_process: None,
-                terminate_on_drop: false,
-            }
+            Self::default()
         }
 
         pub(crate) fn track_detached_child(child: &std::process::Child) -> Self {
@@ -266,8 +259,6 @@ mod platform {
                         return Err(err);
                     }
                 }
-                // Wait (bounded) for the root Job process to actually exit so immediate
-                // post-terminate worktree cleanup does not hit Windows sharing violations (`D5-16`).
                 if let Some(root) = self.root_process.take() {
                     let _ = unsafe {
                         WaitForSingleObject(
@@ -282,8 +273,8 @@ mod platform {
                 return Ok(());
             };
             let handle = match process {
-                Ok(handle) => handle.try_clone()?,
-                Err(error) => return Err(io::Error::new(error.kind(), error.to_string())),
+                Ok(h) => h.try_clone()?,
+                Err(e) => return Err(io::Error::new(e.kind(), e.to_string())),
             };
             let stopped = terminate_owned_process_tree(handle);
             if stopped.is_ok() {
@@ -302,19 +293,16 @@ mod platform {
     }
 
     pub fn configure_tokio_process_tree(_command: &mut tokio::process::Command) {}
-
     pub fn configure_std_process_tree(_command: &mut std::process::Command) {}
 
     fn wide_name(name: &str) -> Vec<u16> {
-        let mut wide = std::ffi::OsStr::new(name).encode_wide().collect::<Vec<_>>();
-        wide.push(0);
-        wide
+        std::ffi::OsStr::new(name)
+            .encode_wide()
+            .chain([0])
+            .collect()
     }
 
     pub fn bind_current_process_lifetime() -> io::Result<()> {
-        // The Job is named after this wrapper's pid so a command started
-        // anywhere inside it can prove that membership from the pid alone
-        // (see `current_process_in_run_job`). The name is taken only if free.
         let mut job_name = super::run_job_name(std::process::id());
         let guard = match ProcessTreeGuard::bind_handle_named(
             unsafe { GetCurrentProcess() },
@@ -330,18 +318,10 @@ mod platform {
             other => other?,
         };
         unsafe { std::env::set_var("XMATRIX_RUN_JOB_NAME", &job_name) };
-        // The wrapper itself is a member of this kill-on-close job. Keep the
-        // handle open until process teardown; the OS then closes it atomically
-        // even for forced termination and kills every inherited descendant.
         std::mem::forget(guard);
         Ok(())
     }
 
-    /// Whether this process belongs to the kill-on-close Job of the Agent
-    /// wrapper `wrapper_pid`. Job membership is inherited by every descendant,
-    /// cannot be left, and survives both a stripped environment and an
-    /// intermediate process exiting, so it identifies an Agent's commands
-    /// where the parent-pid chain no longer can.
     pub fn current_process_in_run_job(wrapper_pid: u32) -> bool {
         let name = wide_name(&super::run_job_name(wrapper_pid));
         const JOB_OBJECT_QUERY: u32 = 0x0004;
@@ -351,14 +331,14 @@ mod platform {
         }
         let job = unsafe { OwnedHandle::from_raw_handle(raw_job as RawHandle) };
         let mut member = 0;
-        let queried = unsafe {
+        unsafe {
             IsProcessInJob(
                 GetCurrentProcess(),
                 job.as_raw_handle() as HANDLE,
                 &mut member,
-            )
-        };
-        queried != 0 && member != 0
+            ) != 0
+                && member != 0
+        }
     }
 
     fn process_handle(pid: u32, access: u32) -> io::Result<OwnedHandle> {
@@ -371,12 +351,11 @@ mod platform {
     }
 
     pub fn process_alive(pid: u32) -> bool {
-        let Ok(handle) =
-            process_handle(pid, PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE)
-        else {
-            return false;
-        };
-        unsafe { WaitForSingleObject(handle.as_raw_handle() as HANDLE, 0) == WAIT_TIMEOUT }
+        process_handle(pid, PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE).is_ok_and(
+            |handle| unsafe {
+                WaitForSingleObject(handle.as_raw_handle() as HANDLE, 0) == WAIT_TIMEOUT
+            },
+        )
     }
 
     fn visit_process_entries(mut visit: impl FnMut(&PROCESSENTRY32W)) -> io::Result<()> {
@@ -387,54 +366,47 @@ mod platform {
         let snapshot = unsafe { OwnedHandle::from_raw_handle(raw_snapshot as RawHandle) };
         let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
         entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
-        if unsafe { Process32FirstW(snapshot.as_raw_handle() as HANDLE, &mut entry) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
+        win_ok(unsafe { Process32FirstW(snapshot.as_raw_handle() as HANDLE, &mut entry) })?;
         loop {
             visit(&entry);
             if unsafe { Process32NextW(snapshot.as_raw_handle() as HANDLE, &mut entry) } == 0 {
                 let error = unsafe { GetLastError() };
-                if error != ERROR_NO_MORE_FILES {
-                    return Err(io::Error::from_raw_os_error(error as i32));
-                }
-                break;
+                return if error == ERROR_NO_MORE_FILES {
+                    Ok(())
+                } else {
+                    Err(io::Error::from_raw_os_error(error as i32))
+                };
             }
         }
-        Ok(())
     }
 
     fn snapshot_process_parents() -> io::Result<HashMap<u32, Vec<u32>>> {
         let mut parents: HashMap<u32, Vec<u32>> = HashMap::new();
-        visit_process_entries(|entry| {
+        visit_process_entries(|e| {
             parents
-                .entry(entry.th32ParentProcessID)
+                .entry(e.th32ParentProcessID)
                 .or_default()
-                .push(entry.th32ProcessID);
+                .push(e.th32ProcessID);
         })?;
         Ok(parents)
     }
 
     pub fn parent_process_ids() -> Option<HashMap<u32, u32>> {
         let mut parents = HashMap::new();
-        visit_process_entries(|entry| {
-            parents.insert(entry.th32ProcessID, entry.th32ParentProcessID);
+        visit_process_entries(|e| {
+            parents.insert(e.th32ProcessID, e.th32ParentProcessID);
         })
         .ok()?;
         Some(parents)
     }
 
-    /// Live descendant PIDs of `root_pid`, following parent-PID links across
-    /// all sessions and job boundaries.
     pub fn live_descendant_pids(root_pid: u32) -> HashSet<u32> {
-        let Ok(children) = snapshot_process_parents() else {
-            return HashSet::new();
-        };
-        super::collect_descendants(root_pid, &children)
+        snapshot_process_parents()
+            .map(|children| super::collect_descendants(root_pid, &children))
+            .unwrap_or_default()
     }
 
     fn process_times(handle: &OwnedHandle) -> io::Result<(u64, Option<u64>)> {
-        // The handle identifies an object even after its PID has been recycled.
-        // Sample its exit state before GetProcessTimes; live exit times are undefined.
         let exited = super::missing_fresh_child_exited(wait_for_process_exit(handle, 0))?;
         let (created, exit) = process_file_times(handle)?;
         if created == 0 {
@@ -443,13 +415,14 @@ mod platform {
         Ok((created, exited.then_some(exit)))
     }
 
-    /// Raw OS times for an owned process handle; callers decide whether zero is meaningful.
     pub fn process_file_times(handle: &OwnedHandle) -> io::Result<(u64, u64)> {
-        let mut created: FILETIME = unsafe { std::mem::zeroed() };
-        let mut exit: FILETIME = unsafe { std::mem::zeroed() };
-        let mut kernel: FILETIME = unsafe { std::mem::zeroed() };
-        let mut user: FILETIME = unsafe { std::mem::zeroed() };
-        if unsafe {
+        let (mut created, mut exit, mut kernel, mut user): (
+            FILETIME,
+            FILETIME,
+            FILETIME,
+            FILETIME,
+        ) = unsafe { std::mem::zeroed() };
+        win_ok(unsafe {
             GetProcessTimes(
                 handle.as_raw_handle() as HANDLE,
                 &mut created,
@@ -457,21 +430,14 @@ mod platform {
                 &mut kernel,
                 &mut user,
             )
-        } == 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        let ticks = |value: FILETIME| {
-            (u64::from(value.dwHighDateTime) << 32) | u64::from(value.dwLowDateTime)
-        };
+        })?;
+        let ticks = |v: FILETIME| (u64::from(v.dwHighDateTime) << 32) | u64::from(v.dwLowDateTime);
         Ok((ticks(created), ticks(exit)))
     }
 
     fn ensure_noncritical(handle: &OwnedHandle) -> io::Result<()> {
         let mut critical = 0;
-        if unsafe { IsProcessCritical(handle.as_raw_handle() as HANDLE, &mut critical) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
+        win_ok(unsafe { IsProcessCritical(handle.as_raw_handle() as HANDLE, &mut critical) })?;
         if critical != 0 {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -488,9 +454,6 @@ mod platform {
         )
     }
 
-    /// ParentProcessId is a historical numeric value, not ownership. Open and
-    /// retain each object, verify its creation falls within its parent's lifetime,
-    /// and re-read its parent after opening it. Never traverse a recycled edge.
     fn owned_tree_handles(root: OwnedHandle) -> io::Result<Vec<OwnedHandle>> {
         owned_tree_handles_with_snapshot(root, snapshot_process_parents)
     }
@@ -516,21 +479,14 @@ mod platform {
                 }
                 let child = match stop_handle(child_pid) {
                     Ok(child) => child,
-                    // It exited before we acquired an identity. No PID-only
-                    // recursion into its possible successors is permitted.
-                    Err(error) if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) => {
-                        continue;
-                    }
-                    // An older process we may not terminate can still name a
-                    // recycled PID of ours as its parent. Skip it only when its
-                    // birth proves it is not a descendant; otherwise fail closed.
-                    Err(error) if error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => {
+                    Err(e) if e.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) => continue,
+                    Err(e) if e.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => {
                         if !birth_proves_unrelated(child_pid, &handles[parent_index]) {
-                            return Err(error);
+                            return Err(e);
                         }
                         continue;
                     }
-                    Err(error) => return Err(error),
+                    Err(e) => return Err(e),
                 };
                 let (child_created, _) = process_times(&child)?;
                 let (parent_created, parent_exited) = process_times(&handles[parent_index])?;
@@ -541,20 +497,13 @@ mod platform {
                 ) {
                     continue;
                 }
-                let fresh = snapshot()?;
-                if !fresh
+                if !snapshot()?
                     .get(&parent_pid)
                     .is_some_and(|children| children.contains(&child_pid))
                 {
                     if super::missing_fresh_child_exited(wait_for_process_exit(&child, 0))? {
-                        // A short-lived child exited between OpenProcess and the
-                        // re-verification snapshot, so CreateToolhelp32Snapshot
-                        // no longer lists it. Skip it without recursing into its
-                        // PID so stopping the remaining live tree still succeeds.
                         continue;
                     }
-                    // A still-live opened object whose parent edge vanished in
-                    // the fresh snapshot may be a recycled PID; fail closed.
                     return Err(io::Error::other("process ancestry changed during stop"));
                 }
                 ensure_noncritical(&child)?;
@@ -603,11 +552,9 @@ mod platform {
     ) -> io::Result<()> {
         match wait_for_process_exit(handle, 0) {
             Ok(()) => return Ok(()),
-            Err(error) if error.kind() == io::ErrorKind::TimedOut => {}
-            Err(error) => return Err(error),
+            Err(e) if e.kind() == io::ErrorKind::TimedOut => {}
+            Err(e) => return Err(e),
         }
-        // This check uses the same object handle passed to TerminateProcess.
-        // Failed classification must never turn into permission to terminate.
         check(handle)?;
         if unsafe { TerminateProcess(handle.as_raw_handle() as HANDLE, TREE_EXIT_CODE) } == 0 {
             let error = io::Error::last_os_error();
@@ -619,34 +566,27 @@ mod platform {
     pub fn termination_target_is_gone(err: &io::Error) -> bool {
         matches!(
             err.raw_os_error(),
-            Some(code)
-                if code == ERROR_INVALID_PARAMETER as i32 || code == ERROR_INVALID_HANDLE as i32
+            Some(c) if c == ERROR_INVALID_PARAMETER as i32 || c == ERROR_INVALID_HANDLE as i32
         )
     }
 
-    /// Ends exactly one process. A wrapper is a member of its own
-    /// kill-on-close Job, so ending it takes its provider and every other
-    /// descendant with it — the Windows counterpart of a wrapper's own
-    /// teardown on Unix.
-    pub fn terminate_single_process(pid: u32) -> io::Result<()> {
+    fn with_stop_handle(
+        pid: u32,
+        action: impl FnOnce(OwnedHandle) -> io::Result<()>,
+    ) -> io::Result<()> {
         match stop_handle(pid) {
-            Ok(handle) => terminate_one(&handle),
+            Ok(handle) => action(handle),
             Err(err) if termination_target_is_gone(&err) => Ok(()),
             Err(err) => Err(err),
         }
     }
 
+    pub fn terminate_single_process(pid: u32) -> io::Result<()> {
+        with_stop_handle(pid, |h| terminate_one(&h))
+    }
+
     pub fn terminate_process_tree(pid: u32) -> io::Result<()> {
-        // Capture the root before reading descendants. If it is unavailable,
-        // its historical numeric PID cannot authorize killing another tree.
-        match stop_handle(pid) {
-            Ok(root) => terminate_owned_process_tree(root),
-            // The wrapper already exited. OpenProcess then fails with
-            // ERROR_INVALID_PARAMETER; treating that as success lets the daemon
-            // drop the registry slot instead of retrying the same dead PID.
-            Err(err) if termination_target_is_gone(&err) => Ok(()),
-            Err(err) => Err(err),
-        }
+        with_stop_handle(pid, terminate_owned_process_tree)
     }
 
     fn terminate_owned_process_tree(root: OwnedHandle) -> io::Result<()> {
@@ -654,14 +594,10 @@ mod platform {
         handles.reverse();
         let mut first_error = None;
         for handle in &handles {
-            if let Err(error) = terminate_one(handle) {
-                first_error.get_or_insert(error);
+            if let Err(err) = terminate_one(handle) {
+                first_error.get_or_insert(err);
             }
         }
-
-        // TerminateProcess is asynchronous. Retain the original handles until
-        // they signal; GetExitCodeProcess/PID lookup is not an exit barrier.
-        // Every target shares one bounded wait, not three seconds per process.
         let deadline = Instant::now() + TERMINATION_WAIT;
         for handle in handles {
             let remaining_ms = deadline
@@ -672,10 +608,7 @@ mod platform {
                 first_error.get_or_insert(err);
             }
         }
-        match first_error {
-            Some(error) => Err(error),
-            None => Ok(()),
-        }
+        first_error.map_or(Ok(()), Err)
     }
 
     #[cfg(test)]
@@ -849,42 +782,34 @@ mod platform {
     }
 
     impl ProcessTreeGuard {
+        fn new(pid: Option<u32>, terminate_on_drop: bool) -> Self {
+            Self {
+                process_group: pid.map(|p| p as libc::pid_t),
+                terminate_on_drop,
+            }
+        }
+
         pub fn bind_tokio_child(child: &Child) -> io::Result<Self> {
             let pid = child
                 .id()
                 .ok_or_else(|| io::Error::other("child process id is unavailable"))?;
-            Ok(Self {
-                process_group: Some(pid as libc::pid_t),
-                terminate_on_drop: true,
-            })
+            Ok(Self::new(Some(pid), true))
         }
 
         pub(crate) fn bind_std_child(child: &std::process::Child) -> io::Result<Self> {
-            Ok(Self {
-                process_group: Some(child.id() as libc::pid_t),
-                terminate_on_drop: true,
-            })
+            Ok(Self::new(Some(child.id()), true))
         }
 
         pub(crate) fn bind_process_id(pid: u32) -> Self {
-            Self {
-                process_group: Some(pid as libc::pid_t),
-                terminate_on_drop: true,
-            }
+            Self::new(Some(pid), true)
         }
 
         pub(crate) fn noop() -> Self {
-            Self {
-                process_group: None,
-                terminate_on_drop: false,
-            }
+            Self::new(None, false)
         }
 
         pub(crate) fn track_detached_child(child: &std::process::Child) -> Self {
-            Self {
-                process_group: Some(child.id() as libc::pid_t),
-                terminate_on_drop: false,
-            }
+            Self::new(Some(child.id()), false)
         }
 
         pub fn terminate(&mut self) -> io::Result<()> {
@@ -899,14 +824,6 @@ mod platform {
             let Some(process_group) = self.process_group.take() else {
                 return Ok(());
             };
-            // The daemon starts each Agent wrapper as a session leader, while
-            // provider adapters place their own children in separate process
-            // groups. Killing only the wrapper's group can therefore leave a
-            // Codex app-server (and its thread-writer lock) alive after Reborn.
-            // The bounded tree terminator follows descendants in the same
-            // session and, for a session leader, every process group that
-            // remains in its session, without crossing into a child that
-            // detached into its own session via setsid().
             if let Err(err) = terminate_process_tree_excluding(process_group as u32, excluded_root)
             {
                 self.process_group = Some(process_group);
@@ -1096,8 +1013,8 @@ mod platform {
         (targets, excluded_pids)
     }
 
-    fn kill_target(target: libc::pid_t) -> io::Result<()> {
-        let result = unsafe { libc::kill(target, libc::SIGKILL) };
+    pub(super) fn send_signal(target: libc::pid_t, signal: libc::c_int) -> io::Result<()> {
+        let result = unsafe { libc::kill(target, signal) };
         if result == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
             Ok(())
         } else {
@@ -1130,40 +1047,37 @@ mod platform {
             let own_group = unsafe { libc::getpgrp() };
             let excluded_groups: HashSet<libc::pid_t> = records
                 .iter()
-                .filter(|record| excluded_pids.contains(&record.pid))
-                .map(|record| record.process_group)
+                .filter(|r| excluded_pids.contains(&r.pid))
+                .map(|r| r.process_group)
                 .collect();
-            let mut groups = targets
+            let mut groups: Vec<_> = targets
                 .iter()
-                .map(|target| target.process_group)
-                .filter(|group| {
-                    *group > 0 && *group != own_group && !excluded_groups.contains(group)
-                })
-                .collect::<Vec<_>>();
+                .map(|t| t.process_group)
+                .filter(|g| *g > 0 && *g != own_group && !excluded_groups.contains(g))
+                .collect();
             groups.sort_unstable();
             groups.dedup();
             for group in groups {
-                if let Err(err) = kill_target(-group) {
+                if let Err(err) = send_signal(-group, libc::SIGKILL) {
                     first_error.get_or_insert(err);
                 }
             }
 
-            targets.sort_unstable_by_key(|target| std::cmp::Reverse(target.pid));
+            targets.sort_unstable_by_key(|t| std::cmp::Reverse(t.pid));
             for target in targets {
-                if target.pid == std::process::id() {
-                    continue;
-                }
-                if let Err(err) = kill_target(target.pid as libc::pid_t) {
+                if target.pid != std::process::id()
+                    && let Err(err) = send_signal(target.pid as libc::pid_t, libc::SIGKILL)
+                {
                     first_error.get_or_insert(err);
                 }
             }
 
             if Instant::now() >= deadline {
                 let records = process_records()?;
-                let survivors = process_tree_records(pid, &records, excluded_root)
+                let survivors: Vec<u32> = process_tree_records(pid, &records, excluded_root)
                     .into_iter()
-                    .map(|record| record.pid)
-                    .collect::<Vec<_>>();
+                    .map(|r| r.pid)
+                    .collect();
                 if survivors.is_empty() {
                     return Ok(());
                 }
@@ -1286,55 +1200,49 @@ pub fn hide_std_console_window(command: &mut std::process::Command) {
     let _ = command;
 }
 
-/// Sends SIGTERM to exactly one process, leaving its descendants alone. Used
-/// by `update-self`, which runs inside the target wrapper's own process tree:
-/// the wrapper must be asked to shut down gracefully (its own teardown handles
-/// the tree) rather than having the tree the caller occupies killed under it.
+/// Sends SIGTERM to a single process, leaving its descendants alone.
 #[cfg(unix)]
 pub fn terminate_single_process(pid: u32) -> io::Result<()> {
-    let result = unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
-    if result == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
+    platform::send_signal(pid as libc::pid_t, libc::SIGTERM)
+}
+
+fn guard_or_cleanup(
+    bound: io::Result<ProcessTreeGuard>,
+    exited: io::Result<bool>,
+    pid: Option<u32>,
+    kill: impl FnOnce(),
+) -> io::Result<ProcessTreeGuard> {
+    match bound {
+        Ok(guard) => Ok(guard),
+        Err(err) => {
+            if exited? {
+                return Ok(ProcessTreeGuard::noop());
+            }
+            if let Some(pid) = pid {
+                let _ = terminate_process_tree(pid);
+            }
+            kill();
+            Err(err)
+        }
     }
 }
 
 pub fn guard_tokio_child(child: &mut tokio::process::Child) -> io::Result<ProcessTreeGuard> {
-    match ProcessTreeGuard::bind_tokio_child(child) {
-        Ok(guard) => Ok(guard),
-        Err(err) => {
-            if child.try_wait()?.is_some() {
-                return Ok(ProcessTreeGuard::noop());
-            }
-            if let Some(pid) = child.id() {
-                let _ = terminate_process_tree(pid);
-            }
-            let _ = child.start_kill();
-            Err(err)
-        }
-    }
+    let bound = ProcessTreeGuard::bind_tokio_child(child);
+    let pid = child.id();
+    guard_or_cleanup(bound, child.try_wait().map(|s| s.is_some()), pid, || {
+        let _ = child.start_kill();
+    })
 }
 
 pub fn guard_std_child(child: &mut std::process::Child) -> io::Result<ProcessTreeGuard> {
-    match ProcessTreeGuard::bind_std_child(child) {
-        Ok(guard) => Ok(guard),
-        Err(err) => {
-            if child.try_wait()?.is_some() {
-                return Ok(ProcessTreeGuard::noop());
-            }
-            let _ = terminate_process_tree(child.id());
-            let _ = child.kill();
-            Err(err)
-        }
-    }
+    let bound = ProcessTreeGuard::bind_std_child(child);
+    let pid = Some(child.id());
+    guard_or_cleanup(bound, child.try_wait().map(|s| s.is_some()), pid, || {
+        let _ = child.kill();
+    })
 }
 
-/// Tracks a daemon-managed wrapper without tying its lifetime to the daemon
-/// process. The wrapper owns its own descendant guard; this handle exists only
-/// so explicit stop/reborn can still terminate the complete tree. Dropping it
-/// during daemon replacement deliberately leaves the wrapper running for the
-/// next daemon generation to rehydrate by PID.
 pub fn track_detached_std_child(child: &std::process::Child) -> ProcessTreeGuard {
     ProcessTreeGuard::track_detached_child(child)
 }
@@ -1369,16 +1277,11 @@ pub(crate) fn bind_portable_pty_child(
 pub fn guard_portable_pty_child(
     child: &mut dyn portable_pty::Child,
 ) -> io::Result<ProcessTreeGuard> {
-    match bind_portable_pty_child(child) {
-        Ok(guard) => Ok(guard),
-        Err(err) => {
-            if let Some(pid) = child.process_id() {
-                let _ = terminate_process_tree(pid);
-            }
-            let _ = child.kill();
-            Err(err)
-        }
-    }
+    let bound = bind_portable_pty_child(child);
+    let pid = child.process_id();
+    guard_or_cleanup(bound, Ok(false), pid, || {
+        let _ = child.kill();
+    })
 }
 
 #[cfg(test)]

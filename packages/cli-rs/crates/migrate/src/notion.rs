@@ -79,44 +79,45 @@ pub fn normalize_notion_id(raw: &str) -> Option<String> {
         .filter(|c| *c != '-')
         .map(|c| c.to_ascii_lowercase())
         .collect();
-    if hex.len() != 32 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    Some(format!(
-        "{}-{}-{}-{}-{}",
-        &hex[0..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..32]
-    ))
+    (hex.len() == 32 && hex.bytes().all(|b| b.is_ascii_hexdigit())).then(|| {
+        format!(
+            "{}-{}-{}-{}-{}",
+            &hex[0..8],
+            &hex[8..12],
+            &hex[12..16],
+            &hex[16..20],
+            &hex[20..32]
+        )
+    })
 }
 
 pub fn strip_notion_id_suffix(segment: &str) -> (String, Option<String>) {
     let trimmed = segment.trim();
     if let Some(pure) = normalize_notion_id(trimmed) {
-        return ("Untitled".to_string(), Some(pure));
+        return ("Untitled".into(), Some(pure));
     }
     if trimmed.len() > 33 {
         let split_at = trimmed.len() - 32;
-        if trimmed.is_char_boundary(split_at) {
-            let suffix = &trimmed[split_at..];
-            if let Some(id) = normalize_notion_id(suffix) {
-                let prefix = &trimmed[..split_at];
-                if prefix.ends_with([' ', '-', '_']) {
-                    let title = prefix.trim_end_matches([' ', '-', '_']).trim();
-                    let final_title = if title.is_empty() { "Untitled" } else { title };
-                    return (final_title.to_string(), Some(id));
-                }
-            }
+        if trimmed.is_char_boundary(split_at)
+            && let Some(id) = normalize_notion_id(&trimmed[split_at..])
+            && trimmed[..split_at].ends_with([' ', '-', '_'])
+        {
+            let title = trimmed[..split_at].trim_end_matches([' ', '-', '_']).trim();
+            return (
+                if title.is_empty() { "Untitled" } else { title }.into(),
+                Some(id),
+            );
         }
     }
-    let title = if trimmed.is_empty() {
-        "Untitled"
-    } else {
-        trimmed
-    };
-    (title.to_string(), None)
+    (
+        if trimmed.is_empty() {
+            "Untitled"
+        } else {
+            trimmed
+        }
+        .into(),
+        None,
+    )
 }
 
 fn is_ignored_export_path(path: &str) -> bool {
@@ -212,25 +213,39 @@ impl ExportAccumulator {
 
     fn read_dir_entries(&mut self, root: &Path, dir: &Path) -> Result<()> {
         for entry in fs::read_dir(dir)
-            .map_err(|err| CliError::Launch(format!("Failed to read {}: {err}", dir.display())))?
+            .map_err(|e| CliError::Launch(format!("Failed to read {}: {e}", dir.display())))?
         {
-            let path = entry
-                .map_err(|err| CliError::Launch(err.to_string()))?
-                .path();
+            let path = entry.map_err(|e| CliError::Launch(e.to_string()))?.path();
             if path.is_dir() {
                 self.read_dir_entries(root, &path)?;
                 continue;
             }
             let norm = normalize_posix(&path.strip_prefix(root).unwrap_or(&path).to_string_lossy());
-            if is_ignored_export_path(&norm) {
-                continue;
+            if !is_ignored_export_path(&norm) {
+                let buf = fs::read(&path).map_err(|e| {
+                    CliError::Launch(format!("Failed to read {}: {e}", path.display()))
+                })?;
+                self.push_entry(norm, buf, 0)?;
             }
-            let buf = fs::read(&path).map_err(|err| {
-                CliError::Launch(format!("Failed to read {}: {err}", path.display()))
-            })?;
-            self.push_entry(norm, buf, 0)?;
         }
         Ok(())
+    }
+}
+
+fn unique_source_key(
+    used_keys: &mut HashSet<String>,
+    notion_id: &Option<String>,
+    fallback: String,
+) -> String {
+    let base = notion_id
+        .as_ref()
+        .map(|id| format!("notion:{id}"))
+        .unwrap_or_else(|| fallback.clone());
+    if used_keys.insert(base.clone()) {
+        base
+    } else {
+        used_keys.insert(fallback.clone());
+        fallback
     }
 }
 
@@ -239,8 +254,8 @@ pub fn load_notion_export(export_path: &Path) -> Result<LoadedNotionExport> {
     if export_path.is_dir() {
         acc.read_dir_entries(export_path, export_path)?;
     } else if export_path.is_file() {
-        let bytes = fs::read(export_path).map_err(|err| {
-            CliError::Launch(format!("Failed to read {}: {err}", export_path.display()))
+        let bytes = fs::read(export_path).map_err(|e| {
+            CliError::Launch(format!("Failed to read {}: {e}", export_path.display()))
         })?;
         acc.extract_zip_bytes(&bytes, 0)?;
     } else {
@@ -255,7 +270,7 @@ pub fn load_notion_export(export_path: &Path) -> Result<LoadedNotionExport> {
         .and_then(|s| s.to_str())
         .map(|s| strip_notion_id_suffix(s).0)
         .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("untitled"))
-        .unwrap_or_else(|| "Notion Workspace".to_string());
+        .unwrap_or_else(|| "Notion Workspace".into());
 
     let mut items: Vec<(String, Vec<u8>)> = acc.raw_entries.into_values().collect();
     if let Some(sole) = strip_sole_wrapper_dir(&mut items, |_| true) {
@@ -264,77 +279,40 @@ pub fn load_notion_export(export_path: &Path) -> Result<LoadedNotionExport> {
             default_ws = candidate;
         }
     }
-    let warnings = acc.warnings;
 
-    let mut md_entries: Vec<(String, String)> = Vec::new();
-    let mut csv_entries: Vec<(String, String)> = Vec::new();
-    let mut binary_by_lower_path: HashMap<String, (String, Vec<u8>)> = HashMap::new();
-
+    let (mut md_entries, mut csv_map, mut binary_by_lower_path) = (
+        Vec::new(),
+        HashMap::<String, (String, String, Vec<String>, bool)>::new(),
+        HashMap::new(),
+    );
     for (path, bytes) in items {
         let lower = path.to_ascii_lowercase();
         if lower.ends_with(".md") || lower.ends_with(".markdown") {
             md_entries.push((path, String::from_utf8_lossy(&bytes).into_owned()));
         } else if lower.ends_with(".csv") {
-            csv_entries.push((path, String::from_utf8_lossy(&bytes).into_owned()));
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            let is_all = lower.ends_with("_all.csv");
+            let canonical = lower
+                .strip_suffix("_all.csv")
+                .map_or_else(|| lower.clone(), |base| format!("{base}.csv"));
+            csv_map
+                .entry(canonical)
+                .and_modify(|e| {
+                    e.2.push(lower.clone());
+                    if is_all && !e.3 {
+                        (e.0, e.1, e.3) = (path.clone(), text.clone(), true);
+                    }
+                })
+                .or_insert_with(|| (path, text, vec![lower], is_all));
         } else {
             binary_by_lower_path.insert(lower, (path, bytes));
         }
     }
 
-    // Deduplicate `<base>_all.csv` vs `<base>.csv` (prefer `_all.csv`).
-    struct CsvRec {
-        path: String,
-        text: String,
-        aliases: Vec<String>,
-        is_all: bool,
-    }
-    let mut csv_map: HashMap<String, CsvRec> = HashMap::new();
-    for (path, text) in csv_entries {
-        let lower = path.to_ascii_lowercase();
-        let is_all = lower.ends_with("_all.csv");
-        let canonical = if is_all {
-            format!("{}.csv", &lower[..lower.len() - "_all.csv".len()])
-        } else {
-            lower.clone()
-        };
-        csv_map
-            .entry(canonical)
-            .and_modify(|existing| {
-                existing.aliases.push(lower.clone());
-                if is_all && !existing.is_all {
-                    existing.path = path.clone();
-                    existing.text = text.clone();
-                    existing.is_all = true;
-                }
-            })
-            .or_insert_with(|| CsvRec {
-                path,
-                text,
-                aliases: vec![lower],
-                is_all,
-            });
-    }
-
     md_entries.sort_by(|a, b| a.0.cmp(&b.0));
-    let mut csv_list: Vec<CsvRec> = csv_map.into_values().collect();
-    csv_list.sort_by(|a, b| a.path.cmp(&b.path));
+    let mut csv_list: Vec<_> = csv_map.into_values().collect();
+    csv_list.sort_by(|a, b| a.0.cmp(&b.0));
 
-    fn unique_key(
-        used_keys: &mut HashSet<String>,
-        notion_id: &Option<String>,
-        fallback_key: String,
-    ) -> String {
-        let base = notion_id
-            .as_ref()
-            .map(|id| format!("notion:{id}"))
-            .unwrap_or_else(|| fallback_key.clone());
-        if used_keys.insert(base.clone()) {
-            base
-        } else {
-            used_keys.insert(fallback_key.clone());
-            fallback_key
-        }
-    }
     let join_folder = |dir: &str, base: &str| {
         if dir.is_empty() {
             base.to_string()
@@ -342,32 +320,15 @@ pub fn load_notion_export(export_path: &Path) -> Result<LoadedNotionExport> {
             format!("{dir}/{base}")
         }
     };
+    let (mut page_by_folder, mut used_keys, mut raw_pages) =
+        (HashMap::new(), HashSet::new(), Vec::new());
 
-    let mut page_by_folder: HashMap<String, (String, String)> = HashMap::new();
-    let mut used_keys: HashSet<String> = HashSet::new();
-
-    struct RawPage {
-        source_key: String,
-        notion_id: Option<String>,
-        dir_path: String,
-        folder_owned: String,
-        export_path: String,
-        title: String,
-        raw_body: String,
-        source_kind: String,
-        alias_paths: Vec<String>,
-    }
-
-    let mut raw_pages: Vec<RawPage> = Vec::new();
     for (path, text) in md_entries {
         let dir_path = dirname_posix(&path).to_string();
-        let file_name = path.rsplit('/').next().unwrap_or(&path);
-        let base_name = strip_doc_ext(file_name);
+        let base_name = strip_doc_ext(path.rsplit('/').next().unwrap_or(&path));
         let (file_title, notion_id) = strip_notion_id_suffix(base_name);
-        let cleaned = clean_notion_markdown(&text);
-        let (h1, rest) = strip_leading_h1(&cleaned);
-        let title = clamp_title(h1.as_deref().unwrap_or(&file_title));
-        let source_key = unique_key(
+        let (h1, rest) = strip_leading_h1(&clean_notion_markdown(&text));
+        let source_key = unique_source_key(
             &mut used_keys,
             &notion_id,
             format!("notion-path:{}", path.to_ascii_lowercase()),
@@ -375,152 +336,146 @@ pub fn load_notion_export(export_path: &Path) -> Result<LoadedNotionExport> {
         let folder_owned = join_folder(&dir_path, base_name);
         page_by_folder.insert(
             folder_owned.to_ascii_lowercase(),
-            (source_key.clone(), "page".to_string()),
+            (source_key.clone(), "page"),
         );
-        raw_pages.push(RawPage {
-            source_key,
-            notion_id,
+        raw_pages.push((
             dir_path,
             folder_owned,
-            export_path: path.clone(),
-            title,
-            raw_body: rest,
-            source_kind: "page".to_string(),
-            alias_paths: vec![path.to_ascii_lowercase()],
-        });
+            LoadedNotionExportPage {
+                source_key,
+                notion_id,
+                parent_source_key: None,
+                title: clamp_title(h1.as_deref().unwrap_or(&file_title)),
+                raw_body: rest,
+                source_kind: "page".into(),
+                alias_paths: vec![path.to_ascii_lowercase()],
+                export_path: path,
+            },
+        ));
     }
 
-    for entry in csv_list {
-        let dir_path = dirname_posix(&entry.path).to_string();
-        let file_name = entry.path.rsplit('/').next().unwrap_or(&entry.path);
-        let base_name = strip_doc_ext(file_name);
+    for (path, text, aliases, _) in csv_list {
+        let dir_path = dirname_posix(&path).to_string();
+        let base_name = strip_doc_ext(path.rsplit('/').next().unwrap_or(&path));
         let (db_title, notion_id) = strip_notion_id_suffix(base_name);
         let folder_owned = join_folder(&dir_path, base_name);
-        if let Some(existing) = raw_pages
+        if let Some((_, _, existing)) = raw_pages
             .iter_mut()
-            .find(|p| p.folder_owned.eq_ignore_ascii_case(&folder_owned))
+            .find(|(_, owned, _)| owned.eq_ignore_ascii_case(&folder_owned))
         {
-            existing.alias_paths.extend(entry.aliases);
-            let table = csv_to_markdown_table(&entry.text, &HashMap::new());
+            existing.alias_paths.extend(aliases);
+            let table = csv_to_markdown_table(&text, &HashMap::new());
             if !existing.raw_body.is_empty() {
                 existing.raw_body.push_str("\n\n");
             }
             existing.raw_body.push_str(&table);
             continue;
         }
-        let source_key = unique_key(
+        let source_key = unique_source_key(
             &mut used_keys,
             &notion_id,
-            format!("notion-path:{}", entry.path.to_ascii_lowercase()),
+            format!("notion-path:{}", path.to_ascii_lowercase()),
         );
         page_by_folder.insert(
             folder_owned.to_ascii_lowercase(),
-            (source_key.clone(), "database".to_string()),
+            (source_key.clone(), "database"),
         );
-        raw_pages.push(RawPage {
-            source_key,
-            notion_id,
+        raw_pages.push((
             dir_path,
             folder_owned,
-            export_path: entry.path,
-            title: clamp_title(&db_title),
-            raw_body: entry.text,
-            source_kind: "database".to_string(),
-            alias_paths: entry.aliases,
-        });
-    }
-
-    // Synthesize intermediate folder pages when needed.
-    struct FolderState {
-        page_by_folder: HashMap<String, (String, String)>,
-        folder_pages: Vec<LoadedNotionExportPage>,
-        used_keys: HashSet<String>,
-    }
-    impl FolderState {
-        fn ensure(&mut self, folder: &str) -> Option<String> {
-            if folder.is_empty() {
-                return None;
-            }
-            let lower = folder.to_ascii_lowercase();
-            if let Some((k, _)) = self.page_by_folder.get(&lower) {
-                return Some(k.clone());
-            }
-            let parent_key = self.ensure(dirname_posix(folder));
-            let seg = folder.rsplit('/').next().unwrap_or(folder);
-            let (title, notion_id) = strip_notion_id_suffix(seg);
-            let key = unique_key(
-                &mut self.used_keys,
-                &notion_id,
-                format!("notion-path:folder:{lower}"),
-            );
-            self.page_by_folder
-                .insert(lower, (key.clone(), "folder".to_string()));
-            self.folder_pages.push(LoadedNotionExportPage {
-                source_key: key.clone(),
+            LoadedNotionExportPage {
+                source_key,
                 notion_id,
-                parent_source_key: parent_key,
-                export_path: folder.to_string(),
-                title: clamp_title(&title),
-                raw_body: String::new(),
-                source_kind: "folder".to_string(),
-                alias_paths: Vec::new(),
-            });
-            Some(key)
+                parent_source_key: None,
+                export_path: path,
+                title: clamp_title(&db_title),
+                raw_body: text,
+                source_kind: "database".into(),
+                alias_paths: aliases,
+            },
+        ));
+    }
+
+    fn ensure_folder(
+        folder: &str,
+        page_by_folder: &mut HashMap<String, (String, &'static str)>,
+        folder_pages: &mut Vec<LoadedNotionExportPage>,
+        used_keys: &mut HashSet<String>,
+    ) -> Option<String> {
+        if folder.is_empty() {
+            return None;
         }
-    }
-    let mut folders = FolderState {
-        page_by_folder,
-        folder_pages: Vec::new(),
-        used_keys,
-    };
-
-    let mut pages: Vec<LoadedNotionExportPage> = Vec::new();
-    for page in raw_pages {
-        let parent_entry = (!page.dir_path.is_empty())
-            .then(|| {
-                folders
-                    .page_by_folder
-                    .get(&page.dir_path.to_ascii_lowercase())
-                    .cloned()
-            })
-            .flatten();
-        let (parent_source_key, parent_kind) = match parent_entry {
-            Some((k, kind)) => (Some(k), Some(kind)),
-            None => (folders.ensure(&page.dir_path), None),
-        };
-        let source_kind =
-            if page.source_kind == "page" && parent_kind.as_deref() == Some("database") {
-                "database_row".to_string()
-            } else {
-                page.source_kind
-            };
-        pages.push(LoadedNotionExportPage {
-            source_key: page.source_key,
-            notion_id: page.notion_id,
-            parent_source_key,
-            export_path: page.export_path,
-            title: page.title,
-            raw_body: page.raw_body,
-            source_kind,
-            alias_paths: page.alias_paths,
+        let lower = folder.to_ascii_lowercase();
+        if let Some((k, _)) = page_by_folder.get(&lower) {
+            return Some(k.clone());
+        }
+        let parent_key = ensure_folder(
+            dirname_posix(folder),
+            page_by_folder,
+            folder_pages,
+            used_keys,
+        );
+        let (title, notion_id) =
+            strip_notion_id_suffix(folder.rsplit('/').next().unwrap_or(folder));
+        let key = unique_source_key(used_keys, &notion_id, format!("notion-path:folder:{lower}"));
+        page_by_folder.insert(lower, (key.clone(), "folder"));
+        folder_pages.push(LoadedNotionExportPage {
+            source_key: key.clone(),
+            notion_id,
+            parent_source_key: parent_key,
+            export_path: folder.to_string(),
+            title: clamp_title(&title),
+            raw_body: String::new(),
+            source_kind: "folder".into(),
+            alias_paths: Vec::new(),
         });
+        Some(key)
     }
 
-    let mut combined = folders.folder_pages;
-    combined.extend(pages);
+    let mut folder_pages = Vec::new();
+    let mut pages = Vec::with_capacity(raw_pages.len());
+    for (dir_path, _, mut page) in raw_pages {
+        let parent_entry = (!dir_path.is_empty())
+            .then(|| page_by_folder.get(&dir_path.to_ascii_lowercase()).cloned())
+            .flatten();
+        let (parent_key, parent_kind) = match parent_entry {
+            Some((k, kind)) => (Some(k), Some(kind)),
+            None => (
+                ensure_folder(
+                    &dir_path,
+                    &mut page_by_folder,
+                    &mut folder_pages,
+                    &mut used_keys,
+                ),
+                None,
+            ),
+        };
+        page.parent_source_key = parent_key;
+        if page.source_kind == "page" && parent_kind == Some("database") {
+            page.source_kind = "database_row".into();
+        }
+        pages.push(page);
+    }
 
-    if combined.is_empty() {
+    folder_pages.extend(pages);
+    if folder_pages.is_empty() {
         return Err(CliError::Launch(
             "No Markdown or CSV pages were found in the Notion export".into(),
         ));
     }
-
-    let ordered = topological_sort_pages(combined);
     Ok(LoadedNotionExport {
         workspace_name: default_ws,
-        pages: ordered,
+        pages: topo_sort_parents_first(
+            folder_pages,
+            |p| p.source_key.as_str(),
+            |p| p.parent_source_key.as_deref(),
+            |mut p, parent| {
+                p.parent_source_key = parent.map(str::to_string);
+                p
+            },
+        ),
         binary_by_lower_path,
-        warnings,
+        warnings: acc.warnings,
     })
 }
 
@@ -595,18 +550,6 @@ fn topo_sort_parents_first<T, O>(
         }
     }
     out
-}
-
-fn topological_sort_pages(pages: Vec<LoadedNotionExportPage>) -> Vec<LoadedNotionExportPage> {
-    topo_sort_parents_first(
-        pages,
-        |p| p.source_key.as_str(),
-        |p| p.parent_source_key.as_deref(),
-        |mut p, parent| {
-            p.parent_source_key = parent.map(str::to_string);
-            p
-        },
-    )
 }
 
 fn clamp_title(raw: &str) -> String {

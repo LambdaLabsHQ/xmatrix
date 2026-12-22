@@ -26,9 +26,7 @@ type SessionRepoCheckoutGates =
 fn session_repo_checkout_gate(session_key: &str, canonical_repo: &str) -> Arc<AsyncMutex<()>> {
     static GATES: std::sync::OnceLock<SessionRepoCheckoutGates> = std::sync::OnceLock::new();
     let registry = GATES.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut gates = registry
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut gates = registry.lock_unpoisoned();
     gates.retain(|_, gate| gate.strong_count() > 0);
     let key = (session_key.to_string(), canonical_repo.to_string());
     if let Some(gate) = gates.get(&key).and_then(std::sync::Weak::upgrade) {
@@ -40,15 +38,11 @@ fn session_repo_checkout_gate(session_key: &str, canonical_repo: &str) -> Arc<As
 }
 
 fn set_checkout_stage(stage: &Mutex<&'static str>, next: &'static str) {
-    *stage
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = next;
+    *stage.lock_unpoisoned() = next;
 }
 
 fn current_checkout_stage(stage: &Mutex<&'static str>) -> &'static str {
-    *stage
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    *stage.lock_unpoisoned()
 }
 
 async fn serve_repo_checkout(

@@ -53,8 +53,9 @@ str_enum! {
 pub(crate) fn classify_git_failure(stderr: &str) -> GitRunError {
     use GitRunError as G;
     let s = stderr.to_ascii_lowercase();
+    let find = |table: &[(G, &str)]| table.iter().find(|&&(_, p)| s.contains(p)).map(|&(k, _)| k);
     // Filesystem limits precede lock contention (which also mentions "unable to create").
-    const PRE_LOCK: &[(G, &str)] = &[
+    if let Some(k) = find(&[
         (G::PathTooLong, "filename too long"),
         (G::PathTooLong, "file name too long"),
         (G::DiskFull, "no space left on device"),
@@ -62,14 +63,13 @@ pub(crate) fn classify_git_failure(stderr: &str) -> GitRunError {
         (G::Lock, "unable to create"),
         (G::Lock, "cannot lock ref"),
         (G::Lock, "index.lock"),
-    ];
-    if let Some(&(k, _)) = PRE_LOCK.iter().find(|&&(_, p)| s.contains(p)) {
+    ]) {
         return k;
     }
     if s.contains(".lock") && s.contains("file exists") {
         return G::Lock;
     }
-    const REMOTE: &[(G, &str)] = &[
+    if let Some(k) = find(&[
         (G::Auth, "authentication failed"),
         (G::Auth, "could not read username"),
         (G::Auth, "terminal prompts disabled"),
@@ -98,14 +98,13 @@ pub(crate) fn classify_git_failure(stderr: &str) -> GitRunError {
             G::MissingDeltaBase,
             "unresolved deltas left after unpacking",
         ),
-    ];
-    if let Some(&(k, _)) = REMOTE.iter().find(|&&(_, p)| s.contains(p)) {
+    ]) {
         return k;
     }
     if s.contains("pack has ") && s.contains(" unresolved delta") {
         return G::MissingDeltaBase;
     }
-    const LOCAL: &[(G, &str)] = &[
+    find(&[
         (G::PermissionDenied, "permission denied"),
         (G::PermissionDenied, "operation not permitted"),
         (G::PathExists, "already exists"),
@@ -116,11 +115,8 @@ pub(crate) fn classify_git_failure(stderr: &str) -> GitRunError {
         (G::RefUnresolved, "invalid reference"),
         (G::RefUnresolved, "unknown revision"),
         (G::RefUnresolved, "not a valid ref"),
-    ];
-    LOCAL
-        .iter()
-        .find(|&&(_, p)| s.contains(p))
-        .map_or(G::Failed, |&(k, _)| k)
+    ])
+    .unwrap_or(G::Failed)
 }
 
 #[derive(Debug, Clone)]
@@ -509,14 +505,12 @@ pub(crate) async fn command_output_with_progress(
         let before = stderr_buf.len();
         let _ = p.read_to_end(&mut stderr_buf).await;
         for frag in progress_fragments_from_bytes(&stderr_buf[before..], &mut pending) {
-            last_progress = Some(frag);
-            saw_progress = true;
+            (last_progress, saw_progress) = (Some(frag), true);
         }
     }
     if let Some(frag) = finalize_progress_fragment(&mut pending) {
         eprintln!("{} git fetch progress ({label}): {frag}", "↓".cyan());
-        last_progress = Some(frag);
-        saw_progress = true;
+        (last_progress, saw_progress) = (Some(frag), true);
     }
     if !status.success() {
         let err = String::from_utf8_lossy(&stderr_buf);
@@ -533,10 +527,10 @@ pub(crate) async fn command_output_with_progress(
         (true, None) => String::new(),
         (false, _) => " (no progress lines; already up to date?)".into(),
     };
-    let secs = started.elapsed().as_secs_f32();
     eprintln!(
-        "{} git fetch complete ({label}) in {secs:.1}s{suffix}",
-        "✓".green().bold()
+        "{} git fetch complete ({label}) in {:.1}s{suffix}",
+        "✓".green().bold(),
+        started.elapsed().as_secs_f32()
     );
     Ok(String::from_utf8_lossy(&stdout_buf).trim().to_string())
 }

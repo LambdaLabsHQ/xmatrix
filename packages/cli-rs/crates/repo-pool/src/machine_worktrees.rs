@@ -188,12 +188,8 @@ fn policy_path() -> PathBuf {
     xmatrix_cli_core::config::config_dir().join(POLICY_FILE)
 }
 
-fn read_policy_doc(path: &Path) -> Result<Option<serde_json::Value>, String> {
-    read_json_optional(path, "invalid worktree policy JSON")
-}
-
 fn read_foreign_auto_reclaim(path: &Path) -> Result<bool, String> {
-    match read_policy_doc(path)?
+    match read_json_optional::<serde_json::Value>(path, "invalid worktree policy JSON")?
         .as_ref()
         .and_then(|d| d.get(FOREIGN_AUTO_RECLAIM_KEY))
     {
@@ -207,7 +203,8 @@ fn read_foreign_auto_reclaim(path: &Path) -> Result<bool, String> {
 }
 
 fn write_foreign_auto_reclaim(path: &Path, enabled: bool) -> Result<(), String> {
-    let mut doc = read_policy_doc(path)?.unwrap_or_else(|| serde_json::json!({}));
+    let mut doc = read_json_optional::<serde_json::Value>(path, "invalid worktree policy JSON")?
+        .unwrap_or_else(|| serde_json::json!({}));
     doc.as_object_mut()
         .ok_or_else(|| format!("{} is not a JSON object", path.display()))?
         .insert(

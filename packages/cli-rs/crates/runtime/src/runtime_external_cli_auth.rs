@@ -132,27 +132,16 @@ async fn cmd_external_inner(
     } else {
         None
     };
-    let metadata_workspace_machine_id = daemon_workspace
-        .as_ref()
-        .map(|workspace| workspace.machine_id.clone())
-        .or_else(|| {
-            registered_workspace
-                .as_ref()
-                .map(|workspace| workspace.machine_id.clone())
-        });
-    let metadata_workspace_cwd = daemon_workspace
-        .as_ref()
-        .map(|workspace| workspace.canonical_cwd.clone())
-        .or_else(|| {
-            registered_workspace
-                .as_ref()
-                .map(|workspace| workspace.canonical_cwd.clone())
-        });
-    let metadata_workspace_name = daemon_workspace_name.or_else(|| {
-        registered_workspace
-            .as_ref()
-            .map(|workspace| workspace.display_name.clone())
-    });
+    let (metadata_workspace_machine_id, metadata_workspace_cwd) =
+        if let Some(ws) = daemon_workspace.as_ref() {
+            (Some(ws.machine_id.clone()), Some(ws.canonical_cwd.clone()))
+        } else if let Some(ws) = registered_workspace.as_ref() {
+            (Some(ws.machine_id.clone()), Some(ws.canonical_cwd.clone()))
+        } else {
+            (None, None)
+        };
+    let metadata_workspace_name = daemon_workspace_name
+        .or_else(|| registered_workspace.as_ref().map(|w| w.display_name.clone()));
 
     let mut metadata = serde_json::json!({
         "tool": tool,
@@ -1341,8 +1330,9 @@ async fn run_acp_app_external(config: AcpVendorConfig, run: ExternalRun<'_>) -> 
     let resume_session_key = non_empty_env("XMATRIX_RESUME_SESSION_KEY");
     let resume_requested = env_flag("XMATRIX_RESUME_REQUESTED");
     let runtime_state = AgentRuntimeStateTracker::for_current_run(config.trace_source.clone());
+    let initial_spawn_ctx = read_initial_spawn_context_from_env();
     let mut latest_goal: Option<protocol::AgentGoalStatus> =
-        read_initial_spawn_context_from_env().and_then(|ctx| ctx.goal);
+        initial_spawn_ctx.as_ref().and_then(|ctx| ctx.goal.clone());
 
     write_current_run_status(&format!("{run_phase_prefix}_app_starting"), false, None);
     let mut initial_runtime_turn = runtime_state.begin_initial_message_turn(
@@ -1442,10 +1432,11 @@ async fn run_acp_app_external(config: AcpVendorConfig, run: ExternalRun<'_>) -> 
             }
         }
     }
-    if let Some(model) =
-        read_initial_spawn_context_from_env().and_then(|context| context.requested_model)
+    if let Some(model) = initial_spawn_ctx
+        .as_ref()
+        .and_then(|ctx| ctx.requested_model.as_deref())
     {
-        let selected = app.set_model(&model).await?;
+        let selected = app.set_model(model).await?;
         if selected != model {
             return Err(CliError::Launch(
                 "Routed model was not accepted by this harness".into(),
@@ -1453,10 +1444,11 @@ async fn run_acp_app_external(config: AcpVendorConfig, run: ExternalRun<'_>) -> 
         }
         latest_model = Some(selected);
     }
-    if let Some(effort) =
-        read_initial_spawn_context_from_env().and_then(|context| context.requested_effort)
+    if let Some(effort) = initial_spawn_ctx
+        .as_ref()
+        .and_then(|ctx| ctx.requested_effort.as_deref())
     {
-        let selected = app.set_effort(&effort).await?;
+        let selected = app.set_effort(effort).await?;
         if selected != effort {
             return Err(CliError::Launch(
                 "Requested reasoning effort was not accepted by this harness".into(),
@@ -1522,9 +1514,7 @@ async fn run_acp_app_external(config: AcpVendorConfig, run: ExternalRun<'_>) -> 
     let mut materialized_inbound_images = Vec::new();
 
     run.sync();
-    if let Some(requested) =
-        read_initial_spawn_context_from_env().and_then(|context| context.requested_parameters)
-    {
+    if let Some(requested) = initial_spawn_ctx.and_then(|ctx| ctx.requested_parameters) {
         let effort_id = run.app.presentation.effort_config_id.as_deref();
         crate::runtime_run_loop_input::validate_startup_parameters(
             run.parameters(),
@@ -2696,12 +2686,21 @@ impl AcpRun<'_> {
             .expect("reactive wakeup initialized")
     }
 
+    async fn touch_reactive_wakeup(
+        &mut self,
+        received: (Instant, u64),
+        settle_deadline: Option<Instant>,
+    ) -> &mut AcpReactiveWakeup {
+        let wakeup = self.ensure_reactive_wakeup(received.0).await;
+        wakeup.watch.note_activity(received);
+        wakeup.settle_deadline = settle_deadline;
+        wakeup.safety_idle_deadline = None;
+        wakeup
+    }
+
     async fn handle_background_acp_message(&mut self, message: Value) {
         let received = (Instant::now(), unix_millis_now());
-        self.config
-            .presentation_adapter
-            .observe_acp(&message, &mut self.app.presentation);
-        self.app.sync_shared_goal_profile();
+        self.app.observe_message(&message);
         self.latest_usage = merge_llm_usage(
             self.latest_usage.take(),
             self.app.presentation.usage.clone(),
@@ -2726,43 +2725,35 @@ impl AcpRun<'_> {
             .await
         {
             Ok(AcpTurnServerRequest::ParkedQuestion { key, prompt }) => {
-                let wakeup = self.ensure_reactive_wakeup(received.0).await;
-                wakeup.watch.note_activity(received);
-                wakeup.settle_deadline = None;
-                wakeup.safety_idle_deadline = None;
-                wakeup.watch.park_question(key, prompt, received);
+                self.touch_reactive_wakeup(received, None)
+                    .await
+                    .watch
+                    .park_question(key, prompt, received);
                 return;
             }
             Ok(AcpTurnServerRequest::Handled) => return,
             Ok(AcpTurnServerRequest::NotHandled) | Err(_) => {}
         }
 
-        if message.get("method").and_then(Value::as_str) != Some("session/update") {
-            return;
-        }
-        let params = message.get("params").unwrap_or(&Value::Null);
         let Some(session_id) = self.app.session_id.clone() else {
             return;
         };
-        if params.get("sessionId").and_then(Value::as_str) != Some(session_id.as_str()) {
+        let Some(update) = acp_session_update_for(&message, &session_id) else {
             return;
-        }
-        let update = params.get("update").unwrap_or(&Value::Null);
-        let session_update = update.get("sessionUpdate").and_then(Value::as_str);
+        };
+        let session_update = update.str_field("sessionUpdate");
         match session_update {
-            Some("tool_call") | Some("tool_call_update") => {
+            Some("tool_call" | "tool_call_update") => {
                 self.app.observe_activity(
                     update,
                     Some(self.relay),
                     self.last_channel_id.as_deref(),
                 );
-                let status = update.get("status").and_then(Value::as_str);
-                let terminal = crate::runtime_waiting::acp_tool_is_terminal(status);
+                let terminal = crate::runtime_waiting::acp_tool_is_terminal(update.str_field("status"));
                 let completed_bg = if self.reactive_wakeup.is_none() {
                     if terminal {
                         let removed = update
-                            .get("toolCallId")
-                            .and_then(Value::as_str)
+                            .str_field("toolCallId")
                             .is_some_and(|id| self.app.background_tasks.remove(id));
                         if removed {
                             self.app.publish_background_tasks();
@@ -2811,11 +2802,7 @@ impl AcpRun<'_> {
                 if let Some(goal) = self.app.observe_goal_from_update(update) {
                     self.publish_observed_goal(goal);
                 }
-                let event = if session_update == Some("tool_call") {
-                    "tool_call"
-                } else {
-                    "tool_call_update"
-                };
+                let event = session_update.unwrap_or("tool_call_update");
                 self.send_background_trace(
                     &session_id,
                     &turn_id,
@@ -2832,11 +2819,7 @@ impl AcpRun<'_> {
                 }
             }
             Some("agent_message_chunk" | "agent_thought_chunk") => {
-                if let Some(delta) = update
-                    .get("content")
-                    .and_then(|content| content.get("text"))
-                    .and_then(Value::as_str)
-                {
+                if let Some(delta) = update.str_at("/content/text") {
                     let is_message = session_update == Some("agent_message_chunk");
                     if is_message
                         && self
@@ -2849,26 +2832,19 @@ impl AcpRun<'_> {
                     {
                         self.publish_observed_goal(goal);
                     }
-                    let turn_id = {
-                        let settle = self.app.reactive_wakeup_settle;
-                        let display_name = self.config.display_name.clone();
-                        let wakeup = self.ensure_reactive_wakeup(received.0).await;
-                        wakeup.watch.note_activity(received);
-                        if is_message {
-                            wakeup.saw_message_since_tool = true;
-                            wakeup.watch.output.push_str(delta);
-                        }
-                        if is_message
-                            && acp_account_refusal_detail(&display_name, &wakeup.watch.output)
-                                .is_some()
+                    let settle = self.app.reactive_wakeup_settle;
+                    let display_name = self.config.display_name.clone();
+                    let wakeup = self.touch_reactive_wakeup(received, None).await;
+                    if is_message {
+                        wakeup.saw_message_since_tool = true;
+                        wakeup.watch.output.push_str(delta);
+                        if acp_account_refusal_detail(&display_name, &wakeup.watch.output)
+                            .is_some()
                         {
                             wakeup.settle_deadline = Some(received.0 + settle);
-                        } else {
-                            wakeup.settle_deadline = None;
                         }
-                        wakeup.safety_idle_deadline = None;
-                        wakeup.turn_id.clone()
-                    };
+                    }
+                    let turn_id = wakeup.turn_id.clone();
                     let (phase, fields) = if is_message {
                         ("assistant_delta", serde_json::json!({ "delta": delta }))
                     } else {
@@ -2886,13 +2862,7 @@ impl AcpRun<'_> {
                 }
             }
             Some("plan") => {
-                let turn_id = {
-                    let wakeup = self.ensure_reactive_wakeup(received.0).await;
-                    wakeup.watch.note_activity(received);
-                    wakeup.settle_deadline = None;
-                    wakeup.safety_idle_deadline = None;
-                    wakeup.turn_id.clone()
-                };
+                let turn_id = self.touch_reactive_wakeup(received, None).await.turn_id.clone();
                 self.send_background_trace(
                     &session_id,
                     &turn_id,
@@ -2907,15 +2877,13 @@ impl AcpRun<'_> {
                 let detail = acp_error_message(update);
                 if !detail.is_empty() {
                     let settle = self.app.reactive_wakeup_settle;
-                    let turn_id = {
-                        let wakeup = self.ensure_reactive_wakeup(received.0).await;
-                        wakeup.watch.note_activity(received);
-                        wakeup.watch.last_error_notice = Some(detail.clone());
-                        if wakeup.watch.tool_waits.is_empty() {
-                            wakeup.settle_deadline = Some(received.0 + settle);
-                        }
-                        wakeup.turn_id.clone()
-                    };
+                    let wakeup = self.ensure_reactive_wakeup(received.0).await;
+                    wakeup.watch.note_activity(received);
+                    wakeup.watch.last_error_notice = Some(detail.clone());
+                    if wakeup.watch.tool_waits.is_empty() {
+                        wakeup.settle_deadline = Some(received.0 + settle);
+                    }
+                    let turn_id = wakeup.turn_id.clone();
                     self.send_background_trace(
                         &session_id,
                         &turn_id,
@@ -3489,15 +3457,14 @@ impl AcpInterrupter {
         }) {
             return Ok(false);
         }
-        let request = serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": "session/prompt",
-            "params": {
+        let request = jsonrpc_request(
+            id.clone(),
+            "session/prompt",
+            Some(serde_json::json!({
                 "sessionId": self.session_id,
                 "prompt": content_blocks,
-            },
-        });
+            })),
+        );
         if let Err(err) = write_acp_message(&self.write, &request).await {
             self.steered_prompts.close(Some(&Value::String(id)));
             return Err(err);
@@ -3617,13 +3584,10 @@ fn acp_result(id: Value, result: Value) -> Value {
 }
 
 fn acp_cancel_notification(session_id: &str) -> Value {
-    serde_json::json!({
-        "jsonrpc": "2.0",
-        "method": "session/cancel",
-        "params": {
-            "sessionId": session_id,
-        },
-    })
+    jsonrpc_notification(
+        "session/cancel",
+        Some(serde_json::json!({ "sessionId": session_id })),
+    )
 }
 
 async fn write_acp_message(write: &AppServerWrite, value: &Value) -> error::Result<()> {
@@ -3675,12 +3639,10 @@ async fn landed_quota_usage(
     usage
 }
 
-type AcpQuotaHook = fn(
-    bool,
-    Option<String>,
-) -> std::pin::Pin<
+type BoxedQuotaFuture = std::pin::Pin<
     Box<dyn std::future::Future<Output = Option<protocol::LlmUsage>> + Send>,
 >;
+type AcpQuotaHook = fn(bool, Option<String>) -> BoxedQuotaFuture;
 type AcpSlashOverlayHook = fn() -> Vec<String>;
 type AcpGoalTurnInputHook = fn(&GoalCommand, Option<&protocol::AgentGoalStatus>) -> String;
 type AcpGoalStatusFromUpdateHook = fn(&Value) -> Option<protocol::AgentGoalStatus>;
@@ -3921,9 +3883,7 @@ impl AcpVendorConfig {
     }
 }
 
-fn gated_quota_future<Fut>(
-    read: Fut,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<protocol::LlmUsage>> + Send>>
+fn gated_quota_future<Fut>(read: Fut) -> BoxedQuotaFuture
 where
     Fut: std::future::Future<Output = Option<protocol::LlmUsage>> + Send + 'static,
 {
@@ -3935,52 +3895,33 @@ where
     })
 }
 
-fn grok_billing_quota_hook(
-    force: bool,
-    _model: Option<String>,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<protocol::LlmUsage>> + Send>> {
-    gated_quota_future(read_grok_build_billing_usage(force))
-}
-
-fn opencode_quota_hook(
-    force: bool,
-    model: Option<String>,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<protocol::LlmUsage>> + Send>> {
-    // OpenCode before 2.2.0 has no official quota interface: its sign-in is
-    // read only under the owner's grant (`xmatrix config quotaAccess opencode`).
+fn granted_quota_hook(provider: &'static str, force: bool, model: Option<String>) -> BoxedQuotaFuture {
     Box::pin(async move {
-        xmatrix_cli_core::quota_access::read_granted_quota("opencode", force, model.as_deref())
+        xmatrix_cli_core::quota_access::read_granted_quota(provider, force, model.as_deref())
             .await
             .usage()
     })
 }
 
-fn deepseek_quota_hook(
-    force: bool,
-    model: Option<String>,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<protocol::LlmUsage>> + Send>> {
+fn grok_billing_quota_hook(force: bool, _model: Option<String>) -> BoxedQuotaFuture {
+    gated_quota_future(read_grok_build_billing_usage(force))
+}
+
+fn opencode_quota_hook(force: bool, model: Option<String>) -> BoxedQuotaFuture {
+    granted_quota_hook("opencode", force, model)
+}
+
+fn deepseek_quota_hook(force: bool, model: Option<String>) -> BoxedQuotaFuture {
     gated_quota_future(
         async move { read_deepseek_balance_for_model(force, model.as_deref()).await },
     )
 }
 
-fn cursor_quota_hook(
-    force: bool,
-    _model: Option<String>,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<protocol::LlmUsage>> + Send>> {
-    // Cursor has no official quota interface: its sign-in is read only under
-    // the owner's grant on this machine (`xmatrix config quotaAccess cursor`).
-    Box::pin(async move {
-        xmatrix_cli_core::quota_access::read_granted_quota("cursor", force, None)
-            .await
-            .usage()
-    })
+fn cursor_quota_hook(force: bool, _model: Option<String>) -> BoxedQuotaFuture {
+    granted_quota_hook("cursor", force, None)
 }
 
-fn antigravity_quota_hook(
-    force: bool,
-    _model: Option<String>,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<protocol::LlmUsage>> + Send>> {
+fn antigravity_quota_hook(force: bool, _model: Option<String>) -> BoxedQuotaFuture {
     gated_quota_future(read_antigravity_quota_usage(force))
 }
 
@@ -4328,25 +4269,29 @@ impl AcpSteeredPrompts {
         Some(inner.open.remove(pos))
     }
 
-    /// Mark mid-turn steering unsupported for this session and retain the
-    /// rejected event so it runs as the next turn once the active turn finishes.
-    fn reject_mid_turn(&self, entry: AcpSteeredPromptEntry) {
+    fn defer_entry(&self, entry: AcpSteeredPromptEntry, disable_session: bool) {
         let mut inner = self.0.lock_unpoisoned();
-        inner.disabled = true;
+        if disable_session {
+            inner.disabled = true;
+        } else {
+            inner.cancelling_busy = true;
+        }
         if let Some(event) = entry.fallback_event {
             inner.deferred.push(event);
         }
+    }
+
+    /// Mark mid-turn steering unsupported for this session and retain the
+    /// rejected event so it runs as the next turn once the active turn finishes.
+    fn reject_mid_turn(&self, entry: AcpSteeredPromptEntry) {
+        self.defer_entry(entry, true);
     }
 
     /// Pause mid-turn steering for the rest of this cancelling turn and retain
     /// the rejected event for the next turn without permanently disabling
     /// mid-turn steering for the session.
     fn defer_while_cancelling(&self, entry: AcpSteeredPromptEntry) {
-        let mut inner = self.0.lock_unpoisoned();
-        inner.cancelling_busy = true;
-        if let Some(event) = entry.fallback_event {
-            inner.deferred.push(event);
-        }
+        self.defer_entry(entry, false);
     }
 
     /// Preserve any still-open steered events if the active prompt ended with
@@ -4490,6 +4435,36 @@ struct AcpRequestError {
     code: Option<i64>,
     timed_out: bool,
     detail: String,
+}
+
+impl AcpRequestError {
+    fn plain(detail: String) -> Self {
+        Self {
+            code: None,
+            timed_out: false,
+            detail,
+        }
+    }
+
+    fn from_err(err: impl std::fmt::Display) -> Self {
+        Self::plain(err.to_string())
+    }
+
+    fn with_code(code: Option<i64>, detail: String) -> Self {
+        Self {
+            code,
+            timed_out: false,
+            detail,
+        }
+    }
+
+    fn timeout(detail: String) -> Self {
+        Self {
+            code: None,
+            timed_out: true,
+            detail,
+        }
+    }
 }
 
 const ACP_AUTH_REQUIRED_CODE: i64 = -32000;

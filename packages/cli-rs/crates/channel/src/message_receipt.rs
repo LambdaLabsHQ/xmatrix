@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use xmatrix_cli_core::error::{CliError, Result};
+use xmatrix_cli_core::wire_struct;
 
 use crate::hub::{Hub, emit_json_or};
 
@@ -10,7 +11,7 @@ pub(crate) fn validated_message_id(value: &str) -> Result<&str> {
         || value.len() > 160
         || !value
             .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"._:-".contains(&byte))
+            .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b))
     {
         return Err(CliError::Relay(
             "Message ID must contain 1–160 letters, digits, dots, colons, underscores or hyphens"
@@ -20,15 +21,24 @@ pub(crate) fn validated_message_id(value: &str) -> Result<&str> {
     Ok(value)
 }
 
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Sender {
-    kind: String,
-    id: String,
-    instance_id: Option<String>,
+wire_struct! {
+    struct Sender {
+        kind: String,
+        id: String,
+        instance_id~: Option<String>,
+    }
+
+    struct Receipt {
+        schema_version: u32,
+        channel_id: String,
+        message_id: String,
+        observed_at: String,
+        #[serde(flatten)]
+        outcome: Outcome,
+    }
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 enum Outcome {
     Committed {
@@ -39,17 +49,6 @@ enum Outcome {
     },
     NotFound,
     ReceiptUnavailable,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Receipt {
-    schema_version: u32,
-    channel_id: String,
-    message_id: String,
-    observed_at: String,
-    #[serde(flatten)]
-    outcome: Outcome,
 }
 
 impl Receipt {

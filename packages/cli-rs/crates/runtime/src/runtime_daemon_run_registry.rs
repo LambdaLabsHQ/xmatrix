@@ -1642,8 +1642,7 @@ impl DaemonRunProgressReporter {
     fn keep_history(&mut self, sample: serde_json::Value, now: Instant) {
         let minute = |value: &serde_json::Value| {
             value
-                .get("observedAt")
-                .and_then(serde_json::Value::as_str)
+                .str_field("observedAt")
                 .and_then(|at| at.get(..16))
                 .map(str::to_owned)
         };
@@ -1717,12 +1716,9 @@ fn machine_resource_signature(sample: &serde_json::Value) -> Vec<u64> {
         percent("diskAvailableBytes", "diskTotalBytes"),
         load,
         // Gaining or losing a host ability or initial network sample is material.
-        sample
-            .get("hostCapabilities")
-            .and_then(serde_json::Value::as_array)
-            .map_or(0, |capabilities| {
-                capabilities.iter().any(|value| value == "github") as u64
-            }),
+        sample.arr_field("hostCapabilities").map_or(0, |capabilities| {
+            capabilities.iter().any(|value| value == "github") as u64
+        }),
         sample.get("network").is_some() as u64,
     ]
 }
@@ -1783,7 +1779,8 @@ fn daemon_run_idle_view(
         resumable_session: managed
             .resume_session_key
             .as_deref()
-            .is_some_and(|key| !key.trim().is_empty()),
+            .and_then(non_empty_trimmed)
+            .is_some(),
         stop_in_progress: managed.stop_in_progress,
         marker: marker.map(|marker| {
             let (execution_in_flight, last_execution_millis) = marker_execution_activity(&marker);

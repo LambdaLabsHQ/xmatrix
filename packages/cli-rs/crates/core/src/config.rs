@@ -5,7 +5,6 @@ use crate::hex::sha256_hex;
 use crate::human_connection::derive_connection_url as derive_human_connection_url;
 use crate::protocol::{AuthUser, DEFAULT_HUB_URL, normalize_hub_url};
 
-/// A configured text value, with surrounding whitespace removed and blanks absent.
 pub fn non_empty_env(name: &str) -> Option<String> {
     crate::run_env::var(name)
         .ok()
@@ -13,17 +12,14 @@ pub fn non_empty_env(name: &str) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-/// Whether an optional flag value represents a truthy toggle (`1`, `true`, `yes`, `on`).
 pub fn env_flag_enabled(value: Option<&str>) -> bool {
     xmatrix_harness::quota::is_flag_enabled_value(value)
 }
 
-/// Whether environment variable `name` is set to a truthy toggle.
 pub fn env_flag(name: &str) -> bool {
     env_flag_enabled(crate::run_env::var(name).ok().as_deref())
 }
 
-/// The bounded opaque key used by management workspace producers and consumers.
 pub fn normalized_management_workspace_key(value: &str) -> Option<&str> {
     let value = value.trim();
     (!value.is_empty()
@@ -67,9 +63,7 @@ wire_struct! {
 pub struct MachineIdentity {
     pub machine_id: String,
     pub fingerprint: MachineFingerprint,
-    /// Minted ids this config directory used before; see `legacy_machine_ids`.
     pub legacy_machine_ids: Vec<String>,
-    /// For a WSL distribution, the Machine id of its Windows host.
     pub parent_machine_id: Option<String>,
 }
 
@@ -80,15 +74,10 @@ wire_struct! {
         pub machine_id?: String,
         pub machine_fingerprint?: MachineFingerprint,
         pub previous_machine_ids?[]: PreviousMachineId,
-        /// Last-resort host identity for a host that exposes none.
         pub machine_seed?: String,
-        /// Whether the local CLI/daemon may read provider credential stores to probe remaining quota.
         pub quota_probes?: bool,
-        /// Per-harness grants to read a harness's local sign-in to show its quota.
         #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty", default)]
         pub quota_access: std::collections::BTreeMap<String, xmatrix_harness::quota::SignInReadGrant>,
-        /// This machine's explicit choice about CLI network diagnostics; unset defers to the
-        /// account's choice and defaults (`telemetry_consent`).
         pub telemetry?: bool,
     }
 }
@@ -131,14 +120,16 @@ pub fn quota_probes_disabled() -> bool {
 }
 
 pub async fn set_quota_probes_enabled(enabled: bool) -> Result<()> {
-    let mut config = load_config().await;
-    config.quota_probes = Some(enabled);
-    write_config(&config).await
+    update_config(|c| c.quota_probes = Some(enabled)).await
 }
 
 pub async fn set_telemetry_enabled(enabled: bool) -> Result<()> {
+    update_config(|c| c.telemetry = Some(enabled)).await
+}
+
+async fn update_config(edit: impl FnOnce(&mut CliConfig)) -> Result<()> {
     let mut config = load_config().await;
-    config.telemetry = Some(enabled);
+    edit(&mut config);
     write_config(&config).await
 }
 
@@ -191,14 +182,7 @@ tokio::task_local! {
     static TASK_DAEMON_TASKS: DaemonTaskSet;
 }
 
-/// Every task a daemon runtime spawned, so the runtime can take them down with it.
-///
-/// `tokio::spawn` detaches. A daemon runtime that returned (restart,
-/// Hub shutdown) used to leave its broker accept loops, registry maintenance
-/// and report retries running: the replacement runtime found
-/// `auth-broker.sock` still served by the old one, fell back to a TCP port the
-/// daemon record never advertised, and two reconcilers fought over one
-/// registry file.
+/// Tracked daemon tasks cancelled together on runtime shutdown.
 #[derive(Clone, Default)]
 pub struct DaemonTaskSet {
     handles: std::sync::Arc<std::sync::Mutex<Vec<tokio::task::AbortHandle>>>,
@@ -217,35 +201,24 @@ impl DaemonTaskSet {
     }
 
     #[cfg(test)]
-    /// Tasks that are still running.
     pub(crate) fn live(&self) -> usize {
         self.handles
             .lock()
-            .map(|handles| {
-                handles
-                    .iter()
-                    .filter(|handle| !handle.is_finished())
-                    .count()
-            })
+            .map(|handles| handles.iter().filter(|h| !h.is_finished()).count())
             .unwrap_or(0)
     }
 
-    /// Cancel every tracked task and wait, briefly, for the runtime to drop
-    /// them: a dropped socket listener unlinks its path, which is what the
-    /// replacement runtime needs to find gone.
     pub async fn abort_all(&self) -> usize {
         let handles = self
             .handles
             .lock()
-            .map(|mut handles| std::mem::take(&mut *handles))
+            .map(|mut h| std::mem::take(&mut *h))
             .unwrap_or_default();
         for handle in &handles {
             handle.abort();
         }
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
-        while handles.iter().any(|handle| !handle.is_finished())
-            && tokio::time::Instant::now() < deadline
-        {
+        while handles.iter().any(|h| !h.is_finished()) && tokio::time::Instant::now() < deadline {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         handles.len()
@@ -275,15 +248,12 @@ where
     handle
 }
 
-/// The configured location for local Run logs and registry sidecars.
 pub fn daemon_run_log_dir() -> PathBuf {
     non_empty_env("XMATRIX_RUN_LOG_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| config_dir().join("runs"))
 }
 
-/// Enumerate sidecar filenames; each consumer still validates its own records.
-/// Best-effort callers treat an unreadable directory as an empty iterator.
 pub fn daemon_run_sidecar_paths(dir: &Path) -> impl Iterator<Item = PathBuf> {
     std::fs::read_dir(dir)
         .ok()
@@ -296,6 +266,66 @@ pub fn daemon_run_sidecar_paths(dir: &Path) -> impl Iterator<Item = PathBuf> {
                 .and_then(|name| name.to_str())
                 .is_some_and(|name| name.ends_with(".registry.json"))
         })
+}
+
+/// Reads persisted daemon run entries from `daemon-run-registry.json` and any
+/// `*.registry.json` sidecars, failing only when nothing was readable and an error occurred.
+pub fn read_persisted_daemon_runs<T: serde::de::DeserializeOwned>()
+-> std::result::Result<Vec<T>, String> {
+    let (mut runs, mut saw_readable, mut first_err) = (Vec::new(), false, None::<String>);
+    let registry = config_dir().join("daemon-run-registry.json");
+    match std::fs::read_to_string(&registry) {
+        Ok(raw) => match serde_json::from_str::<Vec<T>>(&raw) {
+            Ok(parsed) => {
+                saw_readable = true;
+                runs.extend(parsed);
+            }
+            Err(err) => {
+                first_err
+                    .get_or_insert_with(|| format!("daemon-run-registry.json unparseable: {err}"));
+            }
+        },
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => {
+            first_err.get_or_insert_with(|| format!("daemon-run-registry.json unreadable: {err}"));
+        }
+    }
+    match std::fs::read_dir(daemon_run_log_dir()) {
+        Ok(entries) => {
+            for path in entries.flatten().map(|e| e.path()).filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.ends_with(".registry.json"))
+            }) {
+                match std::fs::read_to_string(&path) {
+                    Ok(raw) => match serde_json::from_str::<T>(&raw) {
+                        Ok(run) => {
+                            saw_readable = true;
+                            runs.push(run);
+                        }
+                        Err(err) => {
+                            first_err.get_or_insert_with(|| {
+                                format!("sidecar {} unparseable: {err}", path.display())
+                            });
+                        }
+                    },
+                    Err(err) => {
+                        first_err.get_or_insert_with(|| {
+                            format!("sidecar {} unreadable: {err}", path.display())
+                        });
+                    }
+                }
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => {
+            first_err.get_or_insert_with(|| format!("run registry dir unreadable: {err}"));
+        }
+    }
+    if !saw_readable && let Some(detail) = first_err {
+        return Err(detail);
+    }
+    Ok(runs)
 }
 
 pub fn config_path() -> PathBuf {
@@ -328,16 +358,10 @@ pub fn session_path_for_hub(hub_url: &str) -> PathBuf {
     sessions_dir().join(file_name)
 }
 
-/// Atomically promotes a same-directory temporary file over its destination.
-///
-/// The temporary file must be on the same filesystem as the destination.
-/// Rust maps this to the platform's replace-existing rename operation; callers
-/// must not delete the durable destination first and create a crash window.
 pub fn replace_file_atomically(temporary: &Path, destination: &Path) -> std::io::Result<()> {
     std::fs::rename(temporary, destination)
 }
 
-/// Returns a collision-resistant temporary path beside `destination`.
 pub fn unique_temporary_path(destination: &Path) -> PathBuf {
     let mut file_name = destination.file_name().unwrap_or_default().to_os_string();
     file_name.push(format!(
@@ -348,8 +372,18 @@ pub fn unique_temporary_path(destination: &Path) -> PathBuf {
     destination.with_file_name(file_name)
 }
 
-/// Writes `value` as pretty JSON through a same-directory temporary file and a
-/// replace-existing rename, creating the parent directory first.
+pub(crate) fn stage_and_replace_atomically(
+    path: &Path,
+    stage: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let temporary = unique_temporary_path(path);
+    let result = stage(&temporary).and_then(|()| replace_file_atomically(&temporary, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result
+}
+
 pub fn write_json_atomically(
     path: &Path,
     value: &serde_json::Value,
@@ -360,17 +394,10 @@ pub fn write_json_atomically(
     }
     let mut bytes = serde_json::to_vec_pretty(value).map_err(|error| error.to_string())?;
     bytes.push(b'\n');
-    let temporary = unique_temporary_path(path);
-    let written =
-        std::fs::write(&temporary, &bytes).and_then(|()| replace_file_atomically(&temporary, path));
-    if let Err(error) = written {
-        let _ = std::fs::remove_file(&temporary);
-        return Err(format!("{}: {error}", path.display()));
-    }
-    Ok(())
+    stage_and_replace_atomically(path, |tmp| std::fs::write(tmp, &bytes))
+        .map_err(|error| format!("{}: {error}", path.display()))
 }
 
-/// Ensures `path` exists with owner-only (`0700` on Unix) permissions.
 pub fn ensure_private_dir(path: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(path)?;
     #[cfg(unix)]
@@ -407,7 +434,6 @@ fn open_private_file_with(
     Ok(file)
 }
 
-/// Opens `path` for appending with owner-only (`0600` on Unix) permissions.
 pub fn open_private_append_file(path: &Path) -> std::io::Result<std::fs::File> {
     open_private_file_with(
         path,
@@ -418,7 +444,6 @@ pub fn open_private_append_file(path: &Path) -> std::io::Result<std::fs::File> {
     )
 }
 
-/// Opens or truncates `path` for writing with owner-only (`0600` on Unix) permissions.
 pub fn create_private_file(path: &Path) -> std::io::Result<std::fs::File> {
     open_private_file_with(
         path,
@@ -429,56 +454,39 @@ pub fn create_private_file(path: &Path) -> std::io::Result<std::fs::File> {
     )
 }
 
-/// Writes `bytes` to `path` with owner-only (`0600` on Unix) permissions.
 pub fn write_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
     create_private_file(path)?.write_all(bytes)
 }
 
-/// Crash-safe, owner-private (`0600` on Unix) atomic file write:
-/// creates parent directory, stages into a unique sibling temp file (`create_new`),
-/// fsyncs the temp file, and atomically replaces `path` (cleaning up on failure).
 pub fn write_private_file_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let temporary = unique_temporary_path(path);
-    let write_res = (|| -> std::io::Result<()> {
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&temporary)?;
+    stage_and_replace_atomically(path, |temporary| {
+        let mut file = open_private_file_with(
+            temporary,
+            |o| {
+                o.write(true).create_new(true);
+            },
+            false,
+        )?;
         file.write_all(bytes)?;
-        file.sync_all()?;
-        Ok(())
-    })();
-    let result = write_res.and_then(|()| replace_file_atomically(&temporary, path));
-    if result.is_err() {
-        let _ = std::fs::remove_file(&temporary);
-    } else {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-        }
+        file.sync_all()
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
     }
-    result
+    Ok(())
 }
 
-/// Root of Claude Code's per-project transcript store (`<claude config>/projects`).
-/// Honors `CLAUDE_CONFIG_DIR`, else falls back to `~/.claude`. Claude resolves
-/// `--resume <id>` against the transcript directory for the *current* working
-/// directory, so this is how we verify a resume session belongs to a given cwd.
 pub fn claude_projects_dir() -> Option<PathBuf> {
-    if let Some(dir) = non_empty_env("CLAUDE_CONFIG_DIR") {
-        return Some(PathBuf::from(dir).join("projects"));
-    }
-    dirs::home_dir().map(|home| home.join(".claude").join("projects"))
+    non_empty_env("CLAUDE_CONFIG_DIR")
+        .map(|dir| PathBuf::from(dir).join("projects"))
+        .or_else(|| dirs::home_dir().map(|home| home.join(".claude").join("projects")))
 }
 
 pub(crate) async fn load_config() -> CliConfig {
@@ -590,18 +598,10 @@ pub async fn save_session(
 }
 
 pub async fn clear_session_for_hub(hub_url: &str) -> Result<()> {
-    let mut config = load_config().await;
-    config.session = None;
-    let session_remove = tokio::fs::remove_file(session_path_for_hub(hub_url)).await;
-    if let Err(e) = session_remove
-        && e.kind() != std::io::ErrorKind::NotFound
-    {
-        return Err(CliError::Io(e));
-    }
-    write_config(&config).await
+    ignore_missing(tokio::fs::remove_file(session_path_for_hub(hub_url)).await)?;
+    update_config(|c| c.session = None).await
 }
 
-/// Every session saved under a state root, one per Hub; unreadable files are skipped.
 pub async fn sessions_in_state_root(state_root: &Path) -> Vec<CliSession> {
     let mut sessions = Vec::new();
     let Ok(mut entries) = tokio::fs::read_dir(state_root.join("sessions")).await else {
@@ -623,54 +623,47 @@ pub async fn clear_all_sessions() -> Result<()> {
 
 pub async fn clear_all_sessions_in_state_root(state_root: &Path) -> Result<()> {
     let config_path = state_root.join("config.json");
-    let sanitized_config = match tokio::fs::read_to_string(&config_path).await {
-        Ok(raw) => {
-            let mut value: serde_json::Value =
-                serde_json::from_str(raw.trim_start_matches('\u{feff}'))?;
-            let Some(object) = value.as_object_mut() else {
-                return Err(CliError::Auth(format!(
-                    "Invalid xMatrix config at {}",
-                    config_path.display()
-                )));
-            };
-            object
-                .remove("session")
-                .map(|_| serde_json::to_vec_pretty(&value))
-                .transpose()?
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
-        Err(err) => return Err(CliError::Io(err)),
-    };
+    let sanitized =
+        match crate::fs::missing_file_as_none(tokio::fs::read_to_string(&config_path).await)? {
+            Some(raw) => {
+                let mut value: serde_json::Value = parse_json_bom(&raw)?;
+                let object = value.as_object_mut().ok_or_else(|| {
+                    CliError::Auth(format!(
+                        "Invalid xMatrix config at {}",
+                        config_path.display()
+                    ))
+                })?;
+                object
+                    .remove("session")
+                    .map(|_| serde_json::to_vec_pretty(&value))
+                    .transpose()?
+            }
+            None => None,
+        };
     ignore_missing(tokio::fs::remove_dir_all(state_root.join("sessions")).await)?;
     ignore_missing(tokio::fs::remove_file(state_root.join("session.json")).await)?;
-    if let Some(json) = sanitized_config {
+    if let Some(json) = sanitized {
         write_private_json_atomically(&config_path, &json).await?;
     }
     Ok(())
 }
 
 pub fn active_run_owner_user_id() -> Option<String> {
-    if let Some(owner_user_id) = non_empty_env("XMATRIX_OWNER_USER_ID") {
-        return Some(owner_user_id);
-    }
-    let raw = non_empty_env("XMATRIX_AGENT_REGISTRATION")?;
-    serde_json::from_str::<serde_json::Value>(&raw)
-        .ok()?
-        .get("ownerUserId")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
+    non_empty_env("XMATRIX_OWNER_USER_ID").or_else(|| {
+        serde_json::from_str::<serde_json::Value>(&non_empty_env("XMATRIX_AGENT_REGISTRATION")?)
+            .ok()?
+            .get("ownerUserId")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+    })
 }
 
-/// The Machine id of this host for the active Run's owner, or for the owner
-/// logged in to `hub_url`.
 pub async fn get_or_create_machine_id(hub_url: &str) -> Result<String> {
     Ok(get_or_create_machine_identity(hub_url).await?.machine_id)
 }
 
-/// The Machine identity of this host for the active Run's owner, or for the
-/// owner logged in to `hub_url`.
 pub async fn get_or_create_machine_identity(hub_url: &str) -> Result<MachineIdentity> {
     if let Some(owner_user_id) = active_run_owner_user_id() {
         return machine_identity_for_owner(&owner_user_id).await;
@@ -690,18 +683,14 @@ pub async fn get_or_create_machine_identity(hub_url: &str) -> Result<MachineIden
     machine_identity_for_owner(&session.user.id).await
 }
 
-/// A Machine is its host: the id is derived from the owner and the host
-/// fingerprint, so every install, profile and config directory of this host
-/// names the same Machine, and a host name change keeps it. Nothing is minted
-/// except a last-resort seed where the host exposes no identity at all.
 pub async fn machine_identity_for_owner(owner_user_id: &str) -> Result<MachineIdentity> {
     let mut config = load_config().await;
     let fingerprint = match current_machine_fingerprint() {
-        Some(fingerprint) => fingerprint,
+        Some(fp) => fp,
         None => {
-            let seed = match config.machine_seed.clone() {
-                Some(seed) if !seed.trim().is_empty() => seed,
-                _ => {
+            let seed = match config.machine_seed.clone().filter(|s| !s.trim().is_empty()) {
+                Some(seed) => seed,
+                None => {
                     let seed = format!(
                         "{}{}",
                         uuid::Uuid::new_v4().simple(),
@@ -713,7 +702,7 @@ pub async fn machine_identity_for_owner(owner_user_id: &str) -> Result<MachineId
                 }
             };
             MachineFingerprint {
-                source: "config-seed".to_string(),
+                source: "config-seed".into(),
                 value: stable_fingerprint_value("config-seed", &seed),
             }
         }
@@ -733,7 +722,6 @@ pub async fn machine_identity_for_owner(owner_user_id: &str) -> Result<MachineId
     })
 }
 
-/// `machine:` + SHA-256 of the owner and the host fingerprint.
 pub(crate) fn derive_machine_id(owner_user_id: &str, host_fingerprint: &str) -> String {
     let digest =
         sha256_hex(format!("xmatrix-machine-v1\0{owner_user_id}\0{host_fingerprint}").as_bytes());
@@ -742,53 +730,47 @@ pub(crate) fn derive_machine_id(owner_user_id: &str, host_fingerprint: &str) -> 
 
 fn is_derived_machine_id(value: &str) -> bool {
     value.strip_prefix(MACHINE_ID_PREFIX).is_some_and(|hex| {
-        hex.len() == 64
-            && hex
-                .bytes()
-                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
     })
 }
 
-/// Ids an earlier CLI minted in this config directory; the Hub adopts their
-/// records into the derived id once, and they are then forgotten.
 fn legacy_machine_ids(config: &CliConfig, machine_id: &str) -> Vec<String> {
     let mut ids = Vec::new();
-    let previous = config
+    let prev = config
         .previous_machine_ids
         .iter()
-        .map(|entry| entry.machine_id.as_str());
+        .map(|e| e.machine_id.as_str());
     for id in valid_machine_id(config.machine_id.as_deref())
         .into_iter()
-        .chain(previous)
+        .chain(prev)
+        .map(str::trim)
     {
-        let id = id.trim();
-        if id != machine_id && !is_derived_machine_id(id) && !ids.iter().any(|known| known == id) {
+        if id != machine_id && !is_derived_machine_id(id) && !ids.iter().any(|k| k == id) {
             ids.push(id.to_string());
         }
     }
     ids
 }
 
-/// Legacy ids still waiting for the Hub to adopt them into `machine_id`.
 pub(crate) async fn pending_legacy_machine_ids(machine_id: &str) -> Vec<String> {
     legacy_machine_ids(&load_config().await, machine_id)
 }
 
-/// Forgets legacy ids after the Hub reported them adopted.
 pub(crate) async fn forget_legacy_machine_ids(adopted: &[String]) -> Result<()> {
     if adopted.is_empty() {
         return Ok(());
     }
-    let mut config = load_config().await;
-    let is_adopted = |id: &str| adopted.iter().any(|value| value == id.trim());
-    if config.machine_id.as_deref().is_some_and(is_adopted) {
-        config.machine_id = None;
-        config.machine_fingerprint = None;
-    }
-    config
-        .previous_machine_ids
-        .retain(|entry| !is_adopted(&entry.machine_id));
-    write_config(&config).await
+    let is_adopted = |id: &str| adopted.iter().any(|v| v == id.trim());
+    update_config(|config| {
+        if config.machine_id.as_deref().is_some_and(is_adopted) {
+            config.machine_id = None;
+            config.machine_fingerprint = None;
+        }
+        config
+            .previous_machine_ids
+            .retain(|e| !is_adopted(&e.machine_id));
+    })
+    .await
 }
 
 pub(crate) async fn write_config(config: &CliConfig) -> Result<()> {

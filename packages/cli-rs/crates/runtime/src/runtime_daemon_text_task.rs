@@ -291,19 +291,12 @@ pub(crate) async fn execute(
     let base_argv = one_shot_argv(&args, &stateless);
     let overrides = optional_override_args(preset_id, &supported, model, effort);
     let formatted_prompt = prompt(instruction, input);
-    let result = if overrides.is_empty() {
-        run(
-            preset_id,
-            &program,
-            &base_argv,
-            &directory,
-            &formatted_prompt,
-        )
-        .await
-    } else {
+    let override_ok = if !overrides.is_empty() {
         let with_overrides = splice_before_stdin(&base_argv, &overrides);
         let override_refs: Vec<&str> = with_overrides.iter().map(String::as_str).collect();
-        match run(
+        // If an observed lightweight model/effort override fails (e.g. retired model or
+        // changed CLI acceptance), fall back once to the harness default.
+        run(
             preset_id,
             &program,
             &override_refs,
@@ -311,20 +304,21 @@ pub(crate) async fn execute(
             &formatted_prompt,
         )
         .await
-        {
-            Ok(text) => Ok(text),
-            // If an observed lightweight model/effort override fails (e.g. retired model or
-            // changed CLI acceptance), fall back once to the harness default.
-            Err(_) => {
-                run(
-                    preset_id,
-                    &program,
-                    &base_argv,
-                    &directory,
-                    &formatted_prompt,
-                )
-                .await
-            }
+        .ok()
+    } else {
+        None
+    };
+    let result = match override_ok {
+        Some(text) => Ok(text),
+        None => {
+            run(
+                preset_id,
+                &program,
+                &base_argv,
+                &directory,
+                &formatted_prompt,
+            )
+            .await
         }
     };
     let _ = tokio::fs::remove_dir_all(&directory).await;

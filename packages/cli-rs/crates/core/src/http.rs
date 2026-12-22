@@ -65,56 +65,48 @@ pub(crate) fn client_platform_name(os: &str) -> &str {
 
 pub(crate) fn client_identity_headers(component: ClientComponent) -> HeaderMap {
     let mut headers = HeaderMap::new();
-    headers.insert(
-        HeaderName::from_static(CLIENT_COMPONENT_HEADER),
-        HeaderValue::from_static(component.as_str()),
-    );
-    headers.insert(
-        HeaderName::from_static(CLIENT_VERSION_HEADER),
-        HeaderValue::from_static(crate::version::current()),
-    );
-    headers.insert(
-        HeaderName::from_static(CLIENT_PROTOCOL_HEADER),
-        HeaderValue::from_str(&CLIENT_COMPATIBILITY_PROTOCOL_VERSION.to_string())
-            .expect("numeric protocol version is a valid header value"),
-    );
-    headers.insert(
-        HeaderName::from_static(CLIENT_PLATFORM_HEADER),
-        HeaderValue::from_str(client_platform_name(std::env::consts::OS))
-            .expect("platform name is a valid header value"),
-    );
+    for (name, value) in [
+        (
+            CLIENT_COMPONENT_HEADER,
+            HeaderValue::from_static(component.as_str()),
+        ),
+        (
+            CLIENT_VERSION_HEADER,
+            HeaderValue::from_static(crate::version::current()),
+        ),
+        (
+            CLIENT_PROTOCOL_HEADER,
+            HeaderValue::from_str(&CLIENT_COMPATIBILITY_PROTOCOL_VERSION.to_string())
+                .expect("numeric protocol version is a valid header value"),
+        ),
+        (
+            CLIENT_PLATFORM_HEADER,
+            HeaderValue::from_str(client_platform_name(std::env::consts::OS))
+                .expect("platform name is a valid header value"),
+        ),
+    ] {
+        headers.insert(HeaderName::from_static(name), value);
+    }
     headers
 }
 
-/// Well inside the edge's own idle close, so a request is never written onto a
-/// socket the peer has already dropped — the shape that surfaces as
-/// `peer closed connection without sending TLS close_notify`.
 const POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(15);
 const TCP_KEEPALIVE: Duration = Duration::from_secs(30);
-/// Bounds only reaching the Hub. There is deliberately no whole-request
-/// timeout: long polls and streamed bodies outlive any fixed budget.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 static CLI_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
 static DAEMON_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
 
 tokio::task_local! {
-    /// The client requests inside [`on_fresh_connections`] are sent with.
     static FRESH_CONNECTION_CLIENT: reqwest::Client;
 }
 
 pub fn client() -> Result<reqwest::Client> {
-    if let Ok(client) = FRESH_CONNECTION_CLIENT.try_with(Clone::clone) {
-        return Ok(client);
-    }
-    client_for(process_client_component())
+    FRESH_CONNECTION_CLIENT
+        .try_with(Clone::clone)
+        .or_else(|_| client_for(process_client_component()))
 }
 
-/// Runs `operation` with every Hub request on a connection of its own.
-///
-/// A request on a pooled connection waits for as long as the peer keeps
-/// acknowledging it, and work that recovers from a lost connection must not
-/// depend on the connections that may have been lost with it.
 pub async fn on_fresh_connections<T>(operation: impl std::future::Future<Output = T>) -> Result<T> {
     let client = client_builder(process_client_component())
         .pool_max_idle_per_host(0)
@@ -131,14 +123,6 @@ fn client_builder(component: ClientComponent) -> reqwest::ClientBuilder {
         .connect_timeout(CONNECT_TIMEOUT)
 }
 
-/// One pooled client per component, built once per process.
-///
-/// A `reqwest::Client` owns its connection pool, so building one per request —
-/// which this did — means every call pays a fresh TLS handshake and no
-/// connection is ever reused. At the daemon's steady request rate that is a
-/// handshake storm against the Hub, and each handshake the edge drops
-/// (`tls handshake eof`) took down the daemon's whole session and forced a
-/// credential re-enrollment. Cloning is cheap: the client is internally shared.
 pub(crate) fn client_for(component: ClientComponent) -> Result<reqwest::Client> {
     let cell = match component {
         ClientComponent::Cli => &CLI_CLIENT,
@@ -147,30 +131,12 @@ pub(crate) fn client_for(component: ClientComponent) -> Result<reqwest::Client> 
     if let Some(client) = cell.get() {
         return Ok(client.clone());
     }
-    // Build outside `get_or_init` so a builder failure stays an error rather
-    // than a panic; a lost race just drops the extra client.
     let built = client_builder(component).build()?;
     Ok(cell.get_or_init(|| built).clone())
 }
 
-/// Header carrying a caller-generated idempotency key so transient gateway
-/// failures (502/503/504 without a Hub JSON verdict) can be safely replayed.
 pub const IDEMPOTENCY_KEY_HEADER: &str = "x-xmatrix-idempotency-key";
 
-/// Sends a request, replaying it only where a replay cannot duplicate an effect.
-///
-/// - A connect-phase failure — including a TLS handshake the peer drops — means
-///   the request never reached the Hub, so it is replayed once even for a POST.
-///   That single retry keeps one dropped handshake from being reported as a
-///   dead Hub session: the daemon used to tear down its connection and
-///   re-enroll, and in every such window the Hub queues agent launches.
-/// - Over its allowance (429) the Hub says how long to wait. Waiting once is the
-///   backoff a command loop needs; a second refusal is reported, not chased.
-/// - A transient failure (502/503/504) is replayed up to
-///   [`TRANSIENT_ATTEMPTS`] sends in all, honouring `Retry-After`, when the Hub
-///   said `retryable: true` — it says so only where a replay is safe — or, with
-///   no JSON verdict, when the request carries [`IDEMPOTENCY_KEY_HEADER`] or is
-///   a GET/HEAD carrying `Retry-After`.
 pub async fn send_with_retry(request: reqwest::RequestBuilder) -> Result<reqwest::Response> {
     let (client, request) = request.build_split();
     let mut request = request?;
@@ -235,20 +201,15 @@ pub async fn send_with_retry(request: reqwest::RequestBuilder) -> Result<reqwest
     }
 }
 
-/// Sends in all, the first included, for a request the Hub calls transient.
 const TRANSIENT_ATTEMPTS: u32 = 3;
-/// The longest a single transient replay waits, whatever `Retry-After` asks.
 const MAX_TRANSIENT_WAIT: Duration = Duration::from_secs(30);
-/// The wait before the first replay when the Hub names none; it doubles.
 const DEFAULT_TRANSIENT_WAIT: Duration = Duration::from_secs(1);
+const MAX_RATE_LIMIT_WAIT: Duration = Duration::from_secs(60);
 
-/// Statuses the Hub, or the edge in front of it, answers a passing outage with.
 fn transient_status(status: u16) -> bool {
     matches!(status, 502..=504)
 }
 
-/// How long to wait before replaying a transient failure; `None` when the
-/// reply must be reported. `sends` counts the sends already made.
 fn transient_retry_wait(
     status: u16,
     retry_after: Option<&str>,
@@ -262,12 +223,9 @@ fn transient_retry_wait(
     }
     let verdict = serde_json::from_slice::<serde_json::Value>(body)
         .ok()
-        .and_then(|value| value.get("retryable").and_then(serde_json::Value::as_bool));
+        .and_then(|v| v.get("retryable")?.as_bool());
     let retry_after = retry_after.and_then(parse_retry_after);
-    let replay = match verdict {
-        Some(retryable) => retryable,
-        None => has_idempotency_key || (safe_method && retry_after.is_some()),
-    };
+    let replay = verdict.unwrap_or(has_idempotency_key || (safe_method && retry_after.is_some()));
     replay.then(|| {
         retry_after
             .unwrap_or_else(|| DEFAULT_TRANSIENT_WAIT.saturating_mul(1u32 << (sends - 1).min(4)))
@@ -275,16 +233,12 @@ fn transient_retry_wait(
     })
 }
 
-/// `Retry-After` in delta-seconds, the form the Hub sends.
 fn parse_retry_after(value: &str) -> Option<Duration> {
     value.trim().parse::<u64>().ok().map(Duration::from_secs)
 }
 
-/// Reads a reply's body so it can be inspected, returning an equivalent reply
-/// for the caller to report.
 async fn buffered(response: reqwest::Response) -> Result<(reqwest::Response, Vec<u8>)> {
-    let status = response.status();
-    let headers = response.headers().clone();
+    let (status, headers) = (response.status(), response.headers().clone());
     let body = response.bytes().await?.to_vec();
     let mut rebuilt = tokio_tungstenite::tungstenite::http::Response::builder().status(status);
     if let Some(slot) = rebuilt.headers_mut() {
@@ -296,10 +250,6 @@ async fn buffered(response: reqwest::Response) -> Result<(reqwest::Response, Vec
     Ok((reqwest::Response::from(rebuilt), body))
 }
 
-/// The longest a single request waits out a rate limit before retrying.
-const MAX_RATE_LIMIT_WAIT: Duration = Duration::from_secs(60);
-
-/// How long a 429 asks the caller to wait, bounded; `None` for any other reply.
 fn rate_limit_wait(response: &reqwest::Response) -> Option<Duration> {
     if response.status() != reqwest::StatusCode::TOO_MANY_REQUESTS {
         return None;
@@ -307,9 +257,9 @@ fn rate_limit_wait(response: &reqwest::Response) -> Option<Duration> {
     let wait = response
         .headers()
         .get(reqwest::header::RETRY_AFTER)
-        .and_then(|value| value.to_str().ok())
+        .and_then(|v| v.to_str().ok())
         .and_then(parse_retry_after);
-    Some(wait.map_or(MAX_RATE_LIMIT_WAIT, |wait| wait.min(MAX_RATE_LIMIT_WAIT)))
+    Some(wait.map_or(MAX_RATE_LIMIT_WAIT, |w| w.min(MAX_RATE_LIMIT_WAIT)))
 }
 
 pub(crate) async fn websocket_request(
@@ -534,8 +484,6 @@ impl<T> JsonReply<T> {
     }
 }
 
-/// Like [`request_json`] without the daemon request broker hop, which the
-/// daemon itself never takes, returning refusals with their status.
 pub async fn request_json_direct<T: DeserializeOwned>(
     url: &str,
     method: &str,
@@ -543,42 +491,31 @@ pub async fn request_json_direct<T: DeserializeOwned>(
     body: Option<serde_json::Value>,
 ) -> Result<JsonReply<T>> {
     let client = client()?;
-
     let mut req = match method {
         "POST" => client.post(url),
         "PUT" => client.put(url),
         "PATCH" => client.patch(url),
         "DELETE" => client.delete(url),
         _ => client.get(url),
-    };
-
-    req = req.header(CONTENT_TYPE, "application/json");
-
+    }
+    .header(CONTENT_TYPE, "application/json");
     if let Some(t) = token {
         req = req.header(AUTHORIZATION, format!("Bearer {t}"));
     }
-
     if let Some(b) = body {
         req = req.json(&b);
     }
-
     let response = send_with_retry(req).await?;
     let status = response.status();
-
-    if status.is_redirection() || status.is_client_error() || status.is_server_error() {
-        let error = response_rejection_error(response).await;
+    if !status.is_success() {
         return Ok(JsonReply::Refused {
             status: status.as_u16(),
-            error,
+            error: response_rejection_error(response).await,
         });
     }
-
-    let payload = response.json::<T>().await?;
-    Ok(JsonReply::Accepted(payload))
+    Ok(JsonReply::Accepted(response.json::<T>().await?))
 }
 
-/// Keep on-disk v1 journals stable. Translate only at submission, including a
-/// retry from an older journal. Both paths retain the original operation ID.
 pub fn document_append_payload(mut input: serde_json::Value) -> serde_json::Value {
     if let Some(fields) = input.as_object_mut() {
         for (old, new) in [
@@ -596,8 +533,6 @@ pub fn document_append_payload(mut input: serde_json::Value) -> serde_json::Valu
     input
 }
 
-/// Explicit Agent sends use the daemon's private recovery journal when present.
-/// Older daemons ignore the optional flag and retain their existing behavior.
 pub async fn request_journaled_message<T: DeserializeOwned>(
     url: &str,
     token: &str,
@@ -605,78 +540,47 @@ pub async fn request_journaled_message<T: DeserializeOwned>(
     agent_send: bool,
 ) -> Result<T> {
     if agent_send && let Some((broker_url, capability)) = crate::access::daemon_request_broker() {
-        // A running v1 broker still expects the legacy envelope, including
-        // its path. The current daemon selects the document route itself
-        // after authorizing the Run and saving the journal.
         let broker_target = url
             .strip_suffix("/document/append")
             .map(|base| format!("{base}/messages"));
-        match request_json_via_daemon(
+        match request_daemon_json(
             &broker_url,
             &capability,
-            broker_target.as_deref().unwrap_or(url),
-            "POST",
-            Some(token),
-            Some(body.clone()),
-            true,
+            "/request/hub-json",
+            serde_json::json!({
+                "url": broker_target.as_deref().unwrap_or(url),
+                "method": "POST",
+                "token": token,
+                "body": body,
+                "journalSend": true,
+            }),
         )
         .await
         {
             Ok(value) => return Ok(value),
-            Err(err) if agent_send_may_use_run_token(&err) => {
-                // The Run token is already this Agent's Hub credential. A
-                // request-broker 401 (stale locator, hashed-key mismatch, or
-                // an unrelated process on the spawn-time port) must not block
-                // the send or fall through to the launching human.
-            }
+            Err(err) if agent_send_may_use_run_token(&err) => {}
             Err(err) => return Err(err),
         }
     }
-    if agent_send {
-        return request_json(
-            url,
-            "POST",
-            Some(token),
-            Some(document_append_payload(body)),
-        )
-        .await;
-    }
-    request_json(url, "POST", Some(token), Some(body)).await
+    let payload = if agent_send {
+        document_append_payload(body)
+    } else {
+        body
+    };
+    request_json(url, "POST", Some(token), Some(payload)).await
 }
 
 fn agent_send_may_use_run_token(err: &CliError) -> bool {
-    match err.http_message().or(match err {
-        CliError::Auth(message) => Some(message.as_str()),
+    let msg = err.http_message().or(match err {
+        CliError::Auth(m) => Some(m.as_str()),
         _ => None,
-    }) {
-        Some(message) => {
-            let message = message.to_ascii_lowercase();
-            message.contains("unauthorized")
-                || message.contains("capability not granted")
-                || message.contains("capability_not_granted")
-        }
-        _ => false,
-    }
-}
-
-async fn request_json_via_daemon<T: DeserializeOwned>(
-    broker_url: &str,
-    capability: &str,
-    url: &str,
-    method: &str,
-    token: Option<&str>,
-    body: Option<serde_json::Value>,
-    journal_send: bool,
-) -> Result<T> {
-    request_daemon_json(
-        broker_url,
-        capability,
-        "/request/hub-json",
-        serde_json::json!({
-            "url": url, "method": method, "token": token, "body": body, "journalSend": journal_send,
-        }),
-    )
-    .await
+    });
+    msg.is_some_and(|m| {
+        let m = m.to_ascii_lowercase();
+        m.contains("unauthorized")
+            || m.contains("capability not granted")
+            || m.contains("capability_not_granted")
+    })
 }
 
 pub async fn recover_message_send<T: DeserializeOwned>(
@@ -691,9 +595,7 @@ pub async fn recover_message_send<T: DeserializeOwned>(
         &broker_url,
         &capability,
         "/request/send-recovery",
-        serde_json::json!({
-            "hubUrl": hub_url, "channelId": channel_id, "messageId": message_id,
-        }),
+        serde_json::json!({ "hubUrl": hub_url, "channelId": channel_id, "messageId": message_id }),
     )
     .await
 }
@@ -704,44 +606,32 @@ async fn request_daemon_json<T: DeserializeOwned>(
     path: &str,
     body: serde_json::Value,
 ) -> Result<T> {
+    use crate::access::DaemonRequestCapabilityRediscovery as Rediscovery;
     match request_daemon_json_once(broker_url, capability, path, body.clone()).await {
         Ok(value) => Ok(value),
-        Err(first_error) if first_error.should_rediscover_capability() => {
-            match crate::access::rediscovered_daemon_request_capability(capability) {
-                crate::access::DaemonRequestCapabilityRediscovery::Replacement {
-                    url,
-                    capability: rediscovered_capability,
-                } => request_daemon_json_once(&url, &rediscovered_capability, path, body)
-                    .await
-                    .map_err(|second_error| {
-                        annotate_rediscovery_error(
-                            second_error.into_cli_error(),
-                            "registry rediscovery found a replacement verifier key but this daemon still refused it",
-                        )
-                    }),
-                crate::access::DaemonRequestCapabilityRediscovery::Ambiguous { distinct_count } => {
-                    Err(annotate_rediscovery_error(
-                        first_error.into_cli_error(),
-                        &format!(
-                            "registry rediscovery found {distinct_count} distinct verifier keys for this Run and declined to choose"
-                        ),
-                    ))
+        Err(first) if first.should_rediscover_capability() => {
+            let suffix = match crate::access::rediscovered_daemon_request_capability(capability) {
+                Rediscovery::Replacement { url, capability } => {
+                    return request_daemon_json_once(&url, &capability, path, body)
+                        .await
+                        .map_err(|second| {
+                            annotate_rediscovery_error(
+                                second.into_cli_error(),
+                                "registry rediscovery found a replacement verifier key but this daemon still refused it",
+                            )
+                        });
                 }
-                crate::access::DaemonRequestCapabilityRediscovery::Unreadable { detail } => {
-                    Err(annotate_rediscovery_error(
-                        first_error.into_cli_error(),
-                        &format!(
-                            "registry rediscovery could not read persisted Run state ({detail})"
-                        ),
-                    ))
+                Rediscovery::Ambiguous { distinct_count } => format!(
+                    "registry rediscovery found {distinct_count} distinct verifier keys for this Run and declined to choose"
+                ),
+                Rediscovery::Unreadable { detail } => {
+                    format!("registry rediscovery could not read persisted Run state ({detail})")
                 }
-                crate::access::DaemonRequestCapabilityRediscovery::None => {
-                    Err(annotate_rediscovery_error(
-                        first_error.into_cli_error(),
-                        "registry rediscovery found no replacement verifier key for this Run",
-                    ))
+                Rediscovery::None => {
+                    "registry rediscovery found no replacement verifier key for this Run".into()
                 }
-            }
+            };
+            Err(annotate_rediscovery_error(first.into_cli_error(), &suffix))
         }
         Err(err) => Err(err.into_cli_error()),
     }
@@ -749,10 +639,6 @@ async fn request_daemon_json<T: DeserializeOwned>(
 
 #[derive(Debug)]
 enum DaemonBrokerRequestError {
-    /// HTTP 401 from the request broker. `reason` is machine-readable when the
-    /// daemon is new enough (`capability_not_granted` / `capability_malformed`);
-    /// older daemons leave it empty. Unauthorized has always been a real 401
-    /// early-return — including on 0.16.279 — so status alone is enough.
     Unauthorized {
         message: String,
         reason: Option<String>,
@@ -762,14 +648,7 @@ enum DaemonBrokerRequestError {
 
 impl DaemonBrokerRequestError {
     fn should_rediscover_capability(&self) -> bool {
-        match self {
-            // Only opt out when the daemon explicitly said the caller presented
-            // junk. Missing reason (old daemon) and future unknown reasons retry
-            // — otherwise a newer daemon's new reason would leave an older
-            // client unable to rediscover.
-            Self::Unauthorized { reason, .. } => reason.as_deref() != Some("capability_malformed"),
-            Self::Other(_) => false,
-        }
+        matches!(self, Self::Unauthorized { reason, .. } if reason.as_deref() != Some("capability_malformed"))
     }
 
     fn into_cli_error(self) -> CliError {
@@ -802,16 +681,13 @@ async fn request_daemon_json_once<T: DeserializeOwned>(
             )))
         });
     }
-
-    let request = reqwest::Client::new()
+    let mut request = reqwest::Client::new()
         .post(format!("{broker_url}{path}"))
         .header("x-xmatrix-request-capability", capability)
         .json(&body);
-    let request = if path == "/request/send-recovery" {
-        request.timeout(Duration::from_secs(75))
-    } else {
-        request
-    };
+    if path == "/request/send-recovery" {
+        request = request.timeout(Duration::from_secs(75));
+    }
     let response = request.send().await.map_err(|err| {
         DaemonBrokerRequestError::Other(CliError::Auth(format!(
             "Local daemon Hub broker unavailable: {err}"
@@ -850,29 +726,20 @@ pub async fn put_bytes<T: DeserializeOwned>(
         .header(CONTENT_TYPE, content_type)
         .header("x-xmatrix-content-sha256", checksum_sha256)
         .body(body);
-    let response = send_with_retry(request).await?;
-    let status = response.status();
-    if status.is_redirection() || status.is_client_error() || status.is_server_error() {
-        return Err(response_rejection_error(response).await);
-    }
+    let response = require_success(send_with_retry(request).await?).await?;
     Ok(response.json::<T>().await?)
 }
 
-/// Accept only a successful status before callers consume a media body.
 pub(crate) async fn require_success(response: reqwest::Response) -> Result<reqwest::Response> {
-    let status = response.status();
-    if !status.is_success() {
-        let text = response.text().await.unwrap_or_default();
-        return Err(response_status_error(status, &text));
+    if !response.status().is_success() {
+        return Err(response_rejection_error(response).await);
     }
     Ok(response)
 }
 
-/// JSON endpoints read the refusal body into the error.
 async fn response_rejection_error(response: reqwest::Response) -> CliError {
     let status = response.status();
-    let text = response.text().await.unwrap_or_default();
-    response_status_error(status, &text)
+    response_status_error(status, &response.text().await.unwrap_or_default())
 }
 
 pub(crate) fn response_status_error(status: reqwest::StatusCode, body: &str) -> CliError {

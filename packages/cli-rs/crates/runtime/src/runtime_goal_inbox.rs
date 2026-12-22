@@ -77,13 +77,10 @@ impl GoalInboxRecord {
     /// for a `set` whose condition is missing or blank so a malformed line can
     /// never be mistaken for a clear.
     pub(crate) fn condition_for_set(&self) -> Option<&str> {
-        if !self.action.eq_ignore_ascii_case(GOAL_ACTION_SET) {
-            return None;
-        }
-        self.condition
-            .as_deref()
-            .map(str::trim)
-            .filter(|condition| !condition.is_empty())
+        self.action
+            .eq_ignore_ascii_case(GOAL_ACTION_SET)
+            .then(|| self.condition.as_deref().and_then(crate::non_empty_trimmed))
+            .flatten()
     }
 
     pub(crate) fn is_clear(&self) -> bool {
@@ -108,8 +105,8 @@ impl GoalInboxState {
     pub(crate) fn is_active(&self) -> bool {
         self.condition
             .as_deref()
-            .map(str::trim)
-            .is_some_and(|condition| !condition.is_empty())
+            .and_then(crate::non_empty_trimmed)
+            .is_some()
     }
 }
 
@@ -164,7 +161,7 @@ pub(crate) fn append_goal_command(path: &Path, record: &GoalInboxRecord) -> std:
     let mut line = serde_json::to_string(record)
         .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
     line.push('\n');
-    let mut file = private_append_file(path)?;
+    let mut file = xmatrix_cli_core::config::open_private_append_file(path)?;
     file.write_all(line.as_bytes())?;
     file.flush()
 }
@@ -181,10 +178,6 @@ pub(crate) fn write_goal_state(path: &Path, state: &GoalInboxState) -> std::io::
 pub(crate) fn read_goal_state(path: &Path) -> Option<GoalInboxState> {
     let raw = std::fs::read_to_string(path).ok()?;
     serde_json::from_str(&raw).ok()
-}
-
-fn private_append_file(path: &Path) -> std::io::Result<std::fs::File> {
-    xmatrix_cli_core::config::open_private_append_file(path)
 }
 
 /// How often the wrapper looks for a goal the model queued for itself. Steering
@@ -337,32 +330,32 @@ pub(crate) fn goal_is_clearable(goal: Option<&protocol::AgentGoalStatus>) -> boo
     if goal.active == Some(true) {
         return true;
     }
-    let status = goal
-        .status
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+    let status = goal.status.as_deref().and_then(crate::non_empty_trimmed);
     if status.is_some_and(|s| s.eq_ignore_ascii_case("paused")) {
         return true;
     }
     if goal.active == Some(false) {
         return false;
     }
-    let is_terminal_status = status.is_some_and(|s| {
-        s.eq_ignore_ascii_case("complete")
-            || s.eq_ignore_ascii_case("completed")
-            || s.eq_ignore_ascii_case("cleared")
-            || s.eq_ignore_ascii_case("cancelled")
-            || s.eq_ignore_ascii_case("canceled")
-            || s.eq_ignore_ascii_case("failed")
-            || s.eq_ignore_ascii_case("none")
+    let is_terminal = status.is_some_and(|s| {
+        [
+            "complete",
+            "completed",
+            "cleared",
+            "cancelled",
+            "canceled",
+            "failed",
+            "none",
+        ]
+        .iter()
+        .any(|t| s.eq_ignore_ascii_case(t))
     });
-    !is_terminal_status
+    !is_terminal
         && goal
             .objective
             .as_deref()
-            .map(str::trim)
-            .is_some_and(|obj| !obj.is_empty())
+            .and_then(crate::non_empty_trimmed)
+            .is_some()
 }
 
 fn goal_is_active_with_objective(
@@ -388,61 +381,44 @@ pub(crate) fn decide_local_goal_command(
     current_goal: Option<&protocol::AgentGoalStatus>,
     in_flight_or_last_goal_command: Option<&GoalCommand>,
 ) -> LocalGoalDispatchDecision {
-    match command {
-        GoalCommand::Clear => {
-            if matches!(in_flight_or_last_goal_command, Some(GoalCommand::Clear)) {
-                return LocalGoalDispatchDecision::SkipSelfEcho;
-            }
-            if !goal_is_clearable(current_goal) {
-                return LocalGoalDispatchDecision::SkipAlreadySatisfied;
-            }
-            LocalGoalDispatchDecision::Dispatch
-        }
+    let is_self_echo = in_flight_or_last_goal_command.is_some_and(|prev| match (command, prev) {
+        (GoalCommand::Clear, GoalCommand::Clear)
+        | (GoalCommand::Pause, GoalCommand::Pause)
+        | (GoalCommand::Resume, GoalCommand::Resume)
+        | (GoalCommand::Get, GoalCommand::Get) => true,
+        (
+            GoalCommand::Set { objective } | GoalCommand::Replace { objective },
+            GoalCommand::Set { objective: prev } | GoalCommand::Replace { objective: prev },
+        ) => objective.trim() == prev.trim(),
+        _ => false,
+    });
+    if is_self_echo {
+        return LocalGoalDispatchDecision::SkipSelfEcho;
+    }
+    let already_satisfied = match command {
+        GoalCommand::Clear => !goal_is_clearable(current_goal),
         GoalCommand::Set { objective } | GoalCommand::Replace { objective } => {
-            let wanted = objective.trim();
-            if matches!(
-                in_flight_or_last_goal_command,
-                Some(GoalCommand::Set { objective: prev } | GoalCommand::Replace { objective: prev })
-                    if prev.trim() == wanted
-            ) {
-                return LocalGoalDispatchDecision::SkipSelfEcho;
-            }
-            if goal_is_active_with_objective(current_goal, wanted) {
-                return LocalGoalDispatchDecision::SkipAlreadySatisfied;
-            }
-            LocalGoalDispatchDecision::Dispatch
+            goal_is_active_with_objective(current_goal, objective)
         }
-        GoalCommand::Pause => {
-            if matches!(in_flight_or_last_goal_command, Some(GoalCommand::Pause)) {
-                return LocalGoalDispatchDecision::SkipSelfEcho;
-            }
-            if current_goal.is_none_or(|g| g.active != Some(true)) {
-                return LocalGoalDispatchDecision::SkipAlreadySatisfied;
-            }
-            LocalGoalDispatchDecision::Dispatch
-        }
-        GoalCommand::Resume => {
-            if matches!(in_flight_or_last_goal_command, Some(GoalCommand::Resume)) {
-                return LocalGoalDispatchDecision::SkipSelfEcho;
-            }
-            if current_goal.is_some_and(|g| g.active == Some(true)) {
-                return LocalGoalDispatchDecision::SkipAlreadySatisfied;
-            }
-            LocalGoalDispatchDecision::Dispatch
-        }
-        GoalCommand::Get => {
-            if matches!(in_flight_or_last_goal_command, Some(GoalCommand::Get)) {
-                return LocalGoalDispatchDecision::SkipSelfEcho;
-            }
-            LocalGoalDispatchDecision::Dispatch
-        }
+        GoalCommand::Pause => current_goal.is_none_or(|g| g.active != Some(true)),
+        GoalCommand::Resume => current_goal.is_some_and(|g| g.active == Some(true)),
+        GoalCommand::Get => false,
+    };
+    if already_satisfied {
+        LocalGoalDispatchDecision::SkipAlreadySatisfied
+    } else {
+        LocalGoalDispatchDecision::Dispatch
     }
 }
 
-/// The inbox this nested command must write to, or an error naming why this
-/// process is not part of a managed agent run.
-fn require_goal_inbox() -> Result<PathBuf> {
-    goal_inbox_path_from_env().ok_or_else(|| {
+/// The inbox to write to (`prefer_bound` checks the wrapper's bound inbox before
+/// env), or an error naming why this process is not part of a managed agent run.
+fn require_goal_inbox(prefer_bound: bool) -> Result<PathBuf> {
+    (prefer_bound
+        .then(bound_goal_inbox_path)
+        .flatten()
+        .or_else(goal_inbox_path_from_env))
+    .ok_or_else(|| {
         CliError::Launch(
             "`xmatrix goal` only works inside a live agent run started by an xMatrix wrapper \
              (no goal inbox is bound to this shell). A goal belongs to one running instance, \
@@ -450,21 +426,6 @@ fn require_goal_inbox() -> Result<PathBuf> {
                 .to_string(),
         )
     })
-}
-
-/// Inbox used by marked `⟦doc goal set|clear⟧` controls executing inside the
-/// wrapper process itself, preferring the wrapper's bound inbox before env.
-fn require_marked_goal_inbox() -> Result<PathBuf> {
-    bound_goal_inbox_path()
-        .or_else(goal_inbox_path_from_env)
-        .ok_or_else(|| {
-            CliError::Launch(
-                "`xmatrix goal` only works inside a live agent run started by an xMatrix wrapper \
-                 (no goal inbox is bound to this shell). A goal belongs to one running instance, \
-                 so there is nothing to set from an ordinary terminal."
-                    .to_string(),
-            )
-        })
 }
 
 /// `xmatrix goal set|clear|status`.
@@ -484,14 +445,14 @@ pub(crate) fn enqueue_marked_goal_set(condition: &str) -> std::result::Result<St
             condition.chars().count()
         ));
     }
-    let path = require_marked_goal_inbox().map_err(|err| err.to_string())?;
+    let path = require_goal_inbox(true).map_err(|err| err.to_string())?;
     append_goal_command(&path, &GoalInboxRecord::set(condition, unix_millis_now()))
         .map_err(|err| err.to_string())?;
     Ok(format!("queued goal: {condition}"))
 }
 
 pub(crate) fn enqueue_marked_goal_clear() -> std::result::Result<String, String> {
-    let path = require_marked_goal_inbox().map_err(|err| err.to_string())?;
+    let path = require_goal_inbox(true).map_err(|err| err.to_string())?;
     append_goal_command(&path, &GoalInboxRecord::clear(unix_millis_now()))
         .map_err(|err| err.to_string())?;
     Ok("queued goal clear".into())
@@ -500,7 +461,7 @@ pub(crate) fn enqueue_marked_goal_clear() -> std::result::Result<String, String>
 pub(crate) fn cmd_goal(command: GoalCliCommand) -> Result<()> {
     match command {
         GoalCliCommand::Status { json } => {
-            let path = require_goal_inbox()?;
+            let path = require_goal_inbox(false)?;
             let state = read_goal_state(&goal_state_path(&path)).unwrap_or_default();
             if json {
                 println!("{}", serde_json::to_string_pretty(&state)?);
@@ -616,7 +577,7 @@ mod tests {
         // 3. Partial lines are held until newline.
         let partial = goal_inbox_path(&dir, "instance:summon:ghi");
         let mut w = GoalInboxWatcher::new(Some(partial.clone()));
-        let mut f = private_append_file(&partial).unwrap();
+        let mut f = xmatrix_cli_core::config::open_private_append_file(&partial).unwrap();
         f.write_all(br#"{"action":"set","condition":"half"#)
             .unwrap();
         f.flush().unwrap();

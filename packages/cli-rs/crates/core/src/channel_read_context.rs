@@ -1,39 +1,27 @@
 //! Read-only Channel context derived from the currently authorized catalog.
 use crate::protocol::ChannelSummarySource;
-use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OpenedChannelThread {
-    pub channel_id: String,
-    pub root_message_id: String,
-    pub name: Option<String>,
+wire_struct! {
+    #[derive(Default)]
+    pub struct OpenedChannelThread {
+        pub channel_id: String,
+        pub root_message_id: String,
+        pub name~: Option<String>,
+    }
 }
 
-/// The marker a transcript line carries when its message is a thread root.
-///
-/// The `Opened threads` block at the top of a read keys threads by an opaque
-/// root message id, and a reader working down the transcript never turns back
-/// to cross-reference it. A root message whose thread took the work would then
-/// read as if nobody picked it up, and a derived Summary written from that
-/// reading calls it unclaimed. Putting the thread on the message line itself
-/// makes the fact visible where the judgement is formed.
 pub fn thread_root_marker(threads: &[OpenedChannelThread], message_id: &str) -> Option<String> {
-    let markers = threads
+    let markers: Vec<_> = threads
         .iter()
-        .filter(|thread| thread.root_message_id == message_id)
-        .map(|thread| {
+        .filter(|t| t.root_message_id == message_id)
+        .map(|t| {
             format!(
                 "[thread={}: picked up; work continues in the thread]",
-                thread.channel_id
+                t.channel_id
             )
         })
-        .collect::<Vec<_>>();
-    if markers.is_empty() {
-        None
-    } else {
-        Some(markers.join(" "))
-    }
+        .collect();
+    (!markers.is_empty()).then(|| markers.join(" "))
 }
 
 pub fn render_channel_read_context(
@@ -41,11 +29,12 @@ pub fn render_channel_read_context(
     source: Option<&ChannelSummarySource>,
     threads: &[OpenedChannelThread],
 ) -> String {
-    // Escape markup delimiters so user-authored text cannot forge mirror record markers.
     let mut output = String::from(CHANNEL_CONTEXT_HEADING);
-    if let Some(summary) = summary.filter(|value| !value.trim().is_empty()) {
+    if let Some(summary) = summary.filter(|v| !v.trim().is_empty()) {
         let written = source.map(summary_source_label).unwrap_or_default();
-        output.push_str(&format!("\nSummary ({written}derived; may lag recent messages; where it contradicts the transcript or the thread list below, they win):\n"));
+        output.push_str(&format!(
+            "\nSummary ({written}derived; may lag recent messages; where it contradicts the transcript or the thread list below, they win):\n"
+        ));
         for line in summary.lines() {
             output.push_str(&format!("  {}\n", line.replace('<', "&lt;")));
         }
@@ -56,9 +45,6 @@ pub fn render_channel_read_context(
     output
 }
 
-/// The same block without its Summary, for a reader that is also given the
-/// whole transcript: the Summary is derived from that transcript and adds
-/// nothing to it. `None` when no thread is left to list.
 pub fn render_channel_threads_context(threads: &[OpenedChannelThread]) -> Option<String> {
     if threads.is_empty() {
         return None;
@@ -81,11 +67,10 @@ fn push_opened_threads(output: &mut String, threads: &[OpenedChannelThread]) {
     }
 }
 
-/// `by <agent> through #<sequence> at <time>; `: who wrote a summary and how far it reads.
 fn summary_source_label(source: &ChannelSummarySource) -> String {
     let through = source
         .through_sequence
-        .map(|sequence| format!(" through #{sequence}"))
+        .map(|s| format!(" through #{s}"))
         .unwrap_or_default();
     format!(
         "by {}{through} at {}; ",

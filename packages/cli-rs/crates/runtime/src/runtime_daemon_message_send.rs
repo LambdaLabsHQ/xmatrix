@@ -8,6 +8,7 @@ use xmatrix_cli_core::{
 use super::runtime_send_authorization::{AuthorizedSend, authorize_send, failure};
 use super::runtime_send_journal::SendLease;
 use super::{DaemonHubJsonRequest, DaemonLocalHttpRequest, DaemonRequestBroker};
+use crate::JsonExt;
 
 /// Called only after the broker's origin, method and capability checks.
 pub(super) async fn execute(
@@ -155,8 +156,8 @@ pub(super) async fn submit_reply(
         }
         http::JsonReply::Refused { error, .. } => return Err(error),
     };
-    if result.pointer("/message/messageId").and_then(Value::as_str) != Some(message_id.as_str())
-        || result.pointer("/message/channelId").and_then(Value::as_str) != Some(channel_id.as_str())
+    if result.str_at("/message/messageId") != Some(message_id.as_str())
+        || result.str_at("/message/channelId") != Some(channel_id.as_str())
     {
         return Err(failure(format!(
             "Send {message_id} returned mismatched publication evidence; its recovery record was retained"

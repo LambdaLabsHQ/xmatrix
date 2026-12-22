@@ -110,12 +110,7 @@ pub async fn grant_issue(
         (key): recipient.trim(), "delivery": "email", "resend": resend,
         "reference": reference.trim(), "reason": reason.trim(),
     });
-    post_and_print(hub, token, "/api/admin/billing-grants", body).await
-}
-
-/// POST an operator request and print the Hub's JSON answer.
-async fn post_and_print(hub: &str, token: &str, path: &str, body: serde_json::Value) -> Result<()> {
-    send_and_print(hub, token, "POST", path, Some(body)).await
+    send_and_print(hub, token, "POST", "/api/admin/billing-grants", Some(body)).await
 }
 
 /// The operator's internal addresses: list them, or add or remove one.
@@ -184,11 +179,12 @@ pub async fn campaign_send(
         ));
     }
     let body = serde_json::json!({ "userIds": users, "dryRun": dry_run });
-    post_and_print(
+    send_and_print(
         hub,
         token,
+        "POST",
         &format!("/api/admin/email-campaigns/{campaign}/send"),
-        body,
+        Some(body),
     )
     .await
 }

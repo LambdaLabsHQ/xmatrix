@@ -1,8 +1,8 @@
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
-use xmatrix_cli_core::http;
+use serde::Serialize;
 use xmatrix_cli_core::protocol::{HubRoutes, with_route};
+use xmatrix_cli_core::{http, wire_struct};
 
 use crate::hub::non_empty;
 
@@ -47,19 +47,15 @@ pub struct MarkedQuestionReceipt {
     pub sequence: Option<u64>,
 }
 
-#[derive(Deserialize)]
-struct QuestionResponse {
-    refusal: Option<String>,
-    error: Option<String>,
-    #[serde(default, rename = "messageId")]
-    message_id: Option<String>,
-    #[serde(default)]
-    sequence: Option<u64>,
+wire_struct! {
+    struct QuestionResponse {
+        refusal?: String,
+        error?: String,
+        message_id?: String,
+        sequence?: u64,
+    }
 }
 
-/// Open the same Run-scoped request as the CLI's interactive commands.
-/// This POST creates a new request each time. A lost response must be
-/// reconciled by reading open requests before the Agent tries again.
 pub async fn send_marked_question(
     hub_url: &str,
     token: &str,
@@ -83,21 +79,19 @@ pub async fn send_marked_question(
         .map_err(|e| e.to_string())?;
     let status = response.status();
     match response.json::<QuestionResponse>().await {
-        Ok(QuestionResponse {
-            refusal: Some(reason),
-            ..
-        })
-        | Ok(QuestionResponse {
-            error: Some(reason),
-            ..
-        }) => Err(reason),
+        Ok(
+            QuestionResponse {
+                refusal: Some(r), ..
+            }
+            | QuestionResponse { error: Some(r), .. },
+        ) => Err(r),
         Ok(QuestionResponse {
             message_id,
             sequence,
             ..
         }) if status.is_success() => Ok(MarkedQuestionReceipt {
             message_id: non_empty(message_id.as_deref()).map(str::to_string),
-            sequence: sequence.filter(|seq| *seq > 0),
+            sequence: sequence.filter(|&seq| seq > 0),
         }),
         _ => Err(format!(
             "the Hub did not acknowledge the question ({status})"

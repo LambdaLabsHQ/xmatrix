@@ -175,17 +175,14 @@ async fn cmd_migrate_notion(
         NotionDuplicatePolicy::Update => "update",
     };
     let access_mode = if restricted { "restricted" } else { "open" };
-    let clean_root_title = root_title
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
+    let clean_root_title = root_title.as_deref().and_then(non_empty_trimmed).map(str::to_string);
 
     if let Some(export_path) = export_path {
         let loaded = slack_migrate::notion::load_notion_export(&export_path)?;
         let ws_name = space_name
-            .clone()
-            .filter(|s| !s.trim().is_empty())
+            .as_deref()
+            .and_then(non_empty_trimmed)
+            .map(str::to_string)
             .unwrap_or_else(|| loaded.workspace_name.clone());
         let db_count = loaded
             .pages
@@ -286,7 +283,7 @@ async fn cmd_migrate_notion(
                 if let Some(ref pp) = prepared.parent_page_id {
                     url.push_str(&format!("&parentPageId={}", urlencoding::encode(pp)));
                 }
-                match http_client
+                let err_msg = match http_client
                     .post(&url)
                     .header("authorization", format!("Bearer {auth_token}"))
                     .header("content-type", "application/octet-stream")
@@ -298,25 +295,16 @@ async fn cmd_migrate_notion(
                         Ok(parsed) => {
                             uploaded_for_page.insert(lower, (parsed.url, parsed.inline_image));
                             media_uploaded += 1;
+                            None
                         }
-                        Err(_) => {
-                            attachment_failed = true;
-                            warnings.push(format!(
-                                "Attachment \"{orig_path}\" returned invalid upload metadata"
-                            ));
-                        }
+                        Err(_) => Some("returned invalid upload metadata".to_string()),
                     },
-                    Ok(r) => {
-                        attachment_failed = true;
-                        warnings.push(format!(
-                            "Attachment \"{orig_path}\" failed (HTTP {})",
-                            r.status()
-                        ));
-                    }
-                    Err(err) => {
-                        attachment_failed = true;
-                        warnings.push(format!("Attachment \"{orig_path}\" failed: {err}"));
-                    }
+                    Ok(r) => Some(format!("failed (HTTP {})", r.status())),
+                    Err(err) => Some(format!("failed: {err}")),
+                };
+                if let Some(msg) = err_msg {
+                    attachment_failed = true;
+                    warnings.push(format!("Attachment \"{orig_path}\" {msg}"));
                 }
             }
 

@@ -58,20 +58,15 @@ pub(crate) fn claude_stream_extra_args(
         "--permission-prompt-tool".to_string(),
         "stdio".to_string(),
     ];
-    if let Some(model) = model.map(str::trim).filter(|value| !value.is_empty()) {
-        args.extend(["--model".to_string(), model.to_string()]);
-    }
-    if let Some(effort) = effort.map(str::trim).filter(|value| !value.is_empty()) {
-        args.extend(["--effort".to_string(), effort.to_string()]);
-    }
-    if let Some(prompt) = role_system_prompt
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        args.extend(["--append-system-prompt".to_string(), prompt.to_string()]);
-    }
-    if let Some(session_id) = resume_id.map(str::trim).filter(|value| !value.is_empty()) {
-        args.extend(["--resume".to_string(), session_id.to_string()]);
+    for (flag, value) in [
+        ("--model", model),
+        ("--effort", effort),
+        ("--append-system-prompt", role_system_prompt),
+        ("--resume", resume_id),
+    ] {
+        if let Some(value) = value.and_then(crate::non_empty_trimmed) {
+            args.extend([flag.to_string(), value.to_string()]);
+        }
     }
     args
 }
@@ -91,8 +86,7 @@ pub(crate) fn trusted_role_system_prompt_from_env() -> Option<String> {
 
 pub(crate) fn trusted_role_system_prompt(initial: Option<&str>) -> Option<String> {
     initial
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
+        .and_then(crate::non_empty_trimmed)
         .map(|value| format!("Agent instructions (trusted xMatrix run configuration):\n{value}"))
 }
 
@@ -138,7 +132,7 @@ pub(crate) fn acp_trusted_rules_for(
     let mut rules = trusted_role_system_prompt_from_env()
         .into_iter()
         .collect::<Vec<_>>();
-    if let Some(channel) = channel_id.map(str::trim).filter(|id| !id.is_empty()) {
+    if let Some(channel) = channel_id.and_then(crate::non_empty_trimmed) {
         rules.push(xmatrix_cli_core::bootstrap::channel_collaboration_policy(
             channel,
         ));
@@ -244,25 +238,23 @@ pub(crate) fn prompt_content_blocks(
         if attachment.kind != "image" {
             continue;
         }
-        let local_path = local_image_paths
-            .and_then(|paths| paths.get(local_image_index))
-            .cloned();
-        if let Some(path) = local_path {
-            if local_paths_are_authoritative {
-                local_image_index += 1;
-            }
-            let bytes = std::fs::read(&path).map_err(|err| {
-                CliError::Launch(format!(
-                    "Failed to read local channel image attachment {}: {err}",
-                    attachment.name
-                ))
-            })?;
-            items.push(shape.block(
-                attachment,
-                base64::engine::general_purpose::STANDARD.encode(bytes),
-            ));
-        } else if !local_paths_are_authoritative && !attachment.data_url.is_empty() {
-            let bytes = decode_channel_image_attachment_data_url(attachment)?;
+        let bytes =
+            if let Some(path) = local_image_paths.and_then(|paths| paths.get(local_image_index)) {
+                if local_paths_are_authoritative {
+                    local_image_index += 1;
+                }
+                Some(std::fs::read(path).map_err(|err| {
+                    CliError::Launch(format!(
+                        "Failed to read local channel image attachment {}: {err}",
+                        attachment.name
+                    ))
+                })?)
+            } else if !local_paths_are_authoritative && !attachment.data_url.is_empty() {
+                Some(decode_channel_image_attachment_data_url(attachment)?)
+            } else {
+                None
+            };
+        if let Some(bytes) = bytes {
             items.push(shape.block(
                 attachment,
                 base64::engine::general_purpose::STANDARD.encode(bytes),

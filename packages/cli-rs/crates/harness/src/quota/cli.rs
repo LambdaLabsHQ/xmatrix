@@ -1,13 +1,6 @@
-//! Asking a harness's own CLI for its quota: finding the binary, gating on the
-//! release that first answers the question, and the in-memory cache key of
-//! the login a spawn of it would use.
-//!
-//! Readers built on this never open a provider credential file or keychain
-//! item: the CLI resolves its own sign-in and answers through its documented
-//! interface.
+//! Asking a harness's own CLI for its quota without opening provider credentials.
 
 use std::collections::{HashMap, HashSet};
-use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Mutex, OnceLock};
@@ -30,40 +23,23 @@ struct BinaryFingerprint {
     len: u64,
 }
 
-/// `--version` answers by binary path, dropped when the file changes (an
-/// upgrade in place).
 static VERSIONS: OnceLock<Mutex<HashMap<PathBuf, (BinaryFingerprint, CliVersion)>>> =
     OnceLock::new();
-/// Version refusals already logged, so a refusal is said once per binary
-/// and release rather than on every presence refresh.
 static LOGGED_REFUSALS: OnceLock<Mutex<HashSet<(String, Option<CliVersion>)>>> = OnceLock::new();
 
-fn binary_fingerprint(program: &Path) -> Option<BinaryFingerprint> {
-    let metadata = std::fs::metadata(program).ok()?;
-    Some(BinaryFingerprint {
-        modified: metadata.modified().ok(),
-        len: metadata.len(),
-    })
-}
-
-/// The first `major.minor.patch` in `raw` (`"2.1.331 (Claude Code)"`,
-/// `"opencode v2.4.1"`, `"agy 1.1.11"`).
 pub fn parse_cli_semver(raw: &str) -> Option<CliVersion> {
     raw.split(|ch: char| !(ch.is_ascii_digit() || ch == '.'))
         .find_map(|token| {
             let mut parts = token.split('.');
-            let major = parts.next()?.parse::<u64>().ok()?;
-            let minor = parts.next()?.parse::<u64>().ok()?;
-            let patch = parts.next()?.parse::<u64>().ok()?;
-            if parts.next().is_some() {
-                return None;
-            }
-            Some((major, minor, patch))
+            let (ma, mi, pa) = (
+                parts.next()?.parse().ok()?,
+                parts.next()?.parse().ok()?,
+                parts.next()?.parse().ok()?,
+            );
+            parts.next().is_none().then_some((ma, mi, pa))
         })
 }
 
-/// A quiet child of `program`: no stdin, piped stdout/stderr, killed when
-/// dropped, run from `cwd` when it exists, and never a console window.
 pub(crate) fn probe_command(program: &Path, cwd: Option<&Path>) -> tokio::process::Command {
     let mut command = tokio::process::Command::new(program);
     command
@@ -75,41 +51,32 @@ pub(crate) fn probe_command(program: &Path, cwd: Option<&Path>) -> tokio::proces
         command.current_dir(cwd);
     }
     #[cfg(windows)]
-    {
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
+    command.creation_flags(0x0800_0000);
     command
 }
 
-/// The release `program --version` reports, cached while the binary is
-/// unchanged.
 pub(crate) async fn cli_version(program: &Path, cwd: Option<&Path>) -> Option<CliVersion> {
     cli_version_with_env(program, cwd, &[]).await
 }
 
-/// The release `program --version` reports with additional environment
-/// variables (e.g. disabling CLI auto-update checks during version probing),
-/// cached while the binary is unchanged.
 pub(crate) async fn cli_version_with_env(
     program: &Path,
     cwd: Option<&Path>,
     extra_env: &[(&str, &str)],
 ) -> Option<CliVersion> {
     let versions = VERSIONS.get_or_init(|| Mutex::new(HashMap::new()));
-    let fingerprint = binary_fingerprint(program);
-    if let Some(fingerprint) = fingerprint.as_ref()
-        && let Some((_, version)) = versions
-            .lock()
-            .ok()?
-            .get(program)
-            .filter(|(seen, _)| seen == fingerprint)
+    let fingerprint = std::fs::metadata(program).ok().map(|m| BinaryFingerprint {
+        modified: m.modified().ok(),
+        len: m.len(),
+    });
+    if let Some(fp) = fingerprint.as_ref()
+        && let Some((_, v)) = versions.lock().ok()?.get(program).filter(|(s, _)| s == fp)
     {
-        return Some(*version);
+        return Some(*v);
     }
     let mut command = probe_command(program, cwd);
-    for (key, value) in extra_env {
-        command.env(key, value);
+    for (k, v) in extra_env {
+        command.env(k, v);
     }
     command.arg("--version").stderr(Stdio::null());
     let mut child = command.spawn().ok()?;
@@ -119,24 +86,20 @@ pub(crate) async fn cli_version_with_env(
         let mut limited = stdout.take((MAX_VERSION_STDOUT_BYTES + 1) as u64);
         let (read, status) = tokio::join!(limited.read_to_end(&mut bytes), child.wait());
         read.ok()?;
-        if !status.ok()?.success() || bytes.len() > MAX_VERSION_STDOUT_BYTES {
-            return None;
-        }
-        parse_cli_semver(&String::from_utf8(bytes).ok()?)
+        (status.ok()?.success() && bytes.len() <= MAX_VERSION_STDOUT_BYTES)
+            .then(|| parse_cli_semver(&String::from_utf8(bytes).ok()?))
+            .flatten()
     };
     let version = tokio::time::timeout(VERSION_TIMEOUT, read)
         .await
         .ok()
         .flatten()?;
-    if let (Some(fingerprint), Ok(mut versions)) = (fingerprint, versions.lock()) {
-        versions.insert(program.to_path_buf(), (fingerprint, version));
+    if let (Some(fp), Ok(mut versions)) = (fingerprint, versions.lock()) {
+        versions.insert(program.to_path_buf(), (fp, version));
     }
     Some(version)
 }
 
-/// Whether `program` is at least `min`. A refusal (an older or unreadable
-/// release) is logged once per binary and version, naming the release the
-/// reader needs.
 pub(crate) async fn cli_at_least(
     program: &Path,
     cwd: Option<&Path>,
@@ -147,8 +110,6 @@ pub(crate) async fn cli_at_least(
     version_at_least(&program.display().to_string(), version, min, tool)
 }
 
-/// Whether `version` of the `tool` at `source` is at least `min`; a refusal
-/// is logged once per source and version.
 pub(crate) fn version_at_least(
     source: &str,
     version: Option<CliVersion>,
@@ -165,7 +126,7 @@ pub(crate) fn version_at_least(
     if first {
         let found = version.map_or_else(
             || "an unknown release".to_string(),
-            |(major, minor, patch)| format!("{major}.{minor}.{patch}"),
+            |(ma, mi, pa)| format!("{ma}.{mi}.{pa}"),
         );
         eprintln!(
             "xmatrix: {tool} quota needs {tool} {}.{}.{} or later; {source} is {found}, so its quota is not read",
@@ -175,7 +136,7 @@ pub(crate) fn version_at_least(
     false
 }
 
-fn find_in_paths(path_var: &OsStr, name: &str) -> Option<PathBuf> {
+pub(crate) fn resolve_program(name: &str, fallbacks: &[PathBuf]) -> Option<PathBuf> {
     #[cfg(windows)]
     let candidates = [
         format!("{name}.exe"),
@@ -185,22 +146,13 @@ fn find_in_paths(path_var: &OsStr, name: &str) -> Option<PathBuf> {
     ];
     #[cfg(not(windows))]
     let candidates = [name.to_string()];
-    std::env::split_paths(path_var)
-        .filter(|dir| !dir.as_os_str().is_empty())
-        .find_map(|dir| {
-            candidates
-                .iter()
-                .map(|candidate| dir.join(candidate))
-                .find(|path| path.is_file())
-        })
-}
-
-/// `name` on `PATH`, then the first of `fallbacks` that exists (the
-/// installers' own locations, for a daemon started without them on `PATH`).
-pub(crate) fn resolve_program(name: &str, fallbacks: &[PathBuf]) -> Option<PathBuf> {
     std::env::var_os("PATH")
-        .and_then(|path| find_in_paths(&path, name))
-        .or_else(|| fallbacks.iter().find(|path| path.is_file()).cloned())
+        .and_then(|path| {
+            std::env::split_paths(&path)
+                .filter(|dir| !dir.as_os_str().is_empty())
+                .find_map(|dir| candidates.iter().map(|c| dir.join(c)).find(|p| p.is_file()))
+        })
+        .or_else(|| fallbacks.iter().find(|p| p.is_file()).cloned())
 }
 
 /// The in-memory cache key of the login a spawn would use: `tag`, the home it
@@ -255,16 +207,42 @@ pub(crate) async fn write_json_line(
     stdin.flush().await.ok()
 }
 
-/// Login cache key plus a stat-only credential fingerprint.
-pub(crate) fn login_cache_key_with_creds(
-    tag: &str,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LoginEnvMode {
+    Process,
+    DefaultLogin,
+}
+
+pub(crate) fn process_env(key: &str) -> Option<String> {
+    std::env::var(key).ok()
+}
+
+pub(crate) fn strip_login_overrides(
+    command: &mut tokio::process::Command,
+    mode: LoginEnvMode,
+    override_keys: &[&str],
+) {
+    if mode == LoginEnvMode::DefaultLogin {
+        for key in override_keys {
+            command.env_remove(key);
+        }
+    }
+}
+
+/// Login cache key for `mode` plus a stat-only credential fingerprint.
+pub(crate) fn mode_login_cache_key(
+    mode: LoginEnvMode,
     home: Option<&Path>,
     override_keys: &[&str],
     paths: &[&str],
     env: &dyn Fn(&str) -> Option<String>,
     cred_paths: &[PathBuf],
 ) -> String {
-    let base = login_cache_key(tag, home, override_keys, paths, env);
+    let (tag, keys, dirs) = match mode {
+        LoginEnvMode::DefaultLogin => ("default", &[][..], &[][..]),
+        LoginEnvMode::Process => ("process", override_keys, paths),
+    };
+    let base = login_cache_key(tag, home, keys, dirs, env);
     let cred_fp = credential_state_fingerprint(cred_paths);
     format!("{base}\u{0}{cred_fp}")
 }

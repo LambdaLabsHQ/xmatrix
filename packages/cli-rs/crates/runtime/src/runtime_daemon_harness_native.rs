@@ -14,6 +14,7 @@ use xmatrix_cli_core::machine_daemon_connection::{
     HarnessAction, HarnessActionResult, HarnessActionStatus,
 };
 
+use crate::JsonExt;
 use crate::runtime_daemon_harness_action::{result, with_tail};
 
 const METADATA_TIMEOUT: Duration = Duration::from_secs(30);
@@ -73,15 +74,13 @@ fn parse_codex_platform_dep(
     let doc: serde_json::Value = serde_json::from_slice(latest_body)
         .map_err(|_| "Could not parse @openai/codex metadata from npm registry".to_string())?;
     let version = doc
-        .get("version")
-        .and_then(serde_json::Value::as_str)
-        .filter(|value| crate::runtime_daemon_harness_inventory::valid_latest_version(value))
+        .str_field("version")
+        .filter(|v| crate::runtime_daemon_harness_inventory::valid_latest_version(v))
         .ok_or_else(|| "Missing valid version in @openai/codex metadata".to_string())?
         .to_string();
     let spec = doc
         .get("optionalDependencies")
-        .and_then(|deps| deps.get(dep_key))
-        .and_then(serde_json::Value::as_str)
+        .and_then(|deps| deps.str_field(dep_key))
         .ok_or_else(|| {
             format!("@openai/codex {version} does not publish a binary for {os}/{arch}")
         })?;
@@ -107,15 +106,13 @@ fn parse_npm_tarball_dist(meta_body: &[u8]) -> std::result::Result<(String, Vec<
         .get("dist")
         .ok_or_else(|| "Platform package metadata is missing dist".to_string())?;
     let tarball = dist
-        .get("tarball")
-        .and_then(serde_json::Value::as_str)
+        .str_field("tarball")
         .ok_or_else(|| "Platform package metadata is missing dist.tarball".to_string())?;
     if !tarball.starts_with(NPM_REGISTRY_PREFIX) {
         return Err(format!("Refusing tarball outside npm registry: {tarball}"));
     }
     let integrity = dist
-        .get("integrity")
-        .and_then(serde_json::Value::as_str)
+        .str_field("integrity")
         .ok_or_else(|| "Platform package metadata is missing dist.integrity".to_string())?;
     let encoded = integrity
         .strip_prefix("sha512-")

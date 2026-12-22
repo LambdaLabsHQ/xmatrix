@@ -19,17 +19,10 @@ async fn provider_subscription_quota_usage(
 
 fn extract_llm_model(value: &Value) -> Option<String> {
     match value {
-        Value::Object(map) => {
-            for key in ["model", "modelName", "model_name"] {
-                if let Some(model) = map.get(key).and_then(Value::as_str) {
-                    let model = model.trim();
-                    if !model.is_empty() {
-                        return Some(model.to_string());
-                    }
-                }
-            }
-            map.values().find_map(extract_llm_model)
-        }
+        Value::Object(map) => value
+            .first_trimmed_str(&["model", "modelName", "model_name"])
+            .map(str::to_string)
+            .or_else(|| map.values().find_map(extract_llm_model)),
         Value::Array(items) => items.iter().find_map(extract_llm_model),
         _ => None,
     }

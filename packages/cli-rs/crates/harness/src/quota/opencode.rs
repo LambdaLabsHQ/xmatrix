@@ -1,25 +1,4 @@
-//! OpenCode quota, asked of OpenCode itself.
-//!
-//! `opencode serve` answers `GET /api/experimental/usage/limits` with the
-//! OpenCode Go allowance (`go.rolling`, `go.weekly`, `go.monthly`: `percent`,
-//! `limited`, `resetsAt` in Unix milliseconds) and the OpenCode Console
-//! budgets (`budgets[]`: dollars `spent` of `limit`, `coverage`, `models`,
-//! `resetsAt`) of the Console workspace OpenCode is signed in to, and
-//! `data: null` when it is not signed in. OpenCode resolves its own sign-in:
-//! nothing here opens its `auth.json` or calls an OpenCode endpoint.
-//!
-//! The runtime's `opencode acp` keeps its server private, so a read starts
-//! `opencode serve` on a loopback port with a one-time password, asks it, and
-//! kills it. Go windows answer for `opencode-go/*` models and Console budgets
-//! for OpenCode Zen (`opencode/*`); a model OpenCode routes to any other
-//! provider draws on no OpenCode quota and reads nothing.
-//!
-//! OpenCode releases before 2.2.0 have no such route. There the only answer
-//! is the OpenCode Go usage endpoint, asked with the key OpenCode stored for
-//! its `opencode-go` provider, so that key is read only under the owner's
-//! per-machine [`SignInReadGrant`] (`super::grant`). Without one nothing is
-//! opened and the quota is unknown; on 2.2.0 and later the grant is never
-//! used and no credential is read.
+//! OpenCode quota via `opencode serve` (2.2.0+) or granted Go endpoint (earlier).
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -30,47 +9,34 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use super::cache::KeyedCache;
 use super::cli::{self, CliVersion};
 use super::grant::{GrantedRead, SignInReadGrant};
-use super::windows::percent_window;
+use super::windows::{percent_window, used_limit_window};
 use crate::fields::{first_f64, first_string};
 use crate::host::{home_dir_path, provider_client};
 use crate::usage::{LlmQuotaUsage, LlmUsage};
 
-/// First OpenCode release whose server has `/api/experimental/usage/limits`.
-/// Before it, OpenCode's quota is read only under a grant.
 pub const MIN_USAGE_LIMITS_CLI_VERSION: CliVersion = (2, 2, 0);
-/// OpenCode Go's usage endpoint, asked with OpenCode's stored Go key on a
-/// release before [`MIN_USAGE_LIMITS_CLI_VERSION`].
 const OPENCODE_GO_USAGE_URL: &str = "https://opencode.ai/zen/go/v1/usage";
-/// `opencode serve` listened within about a second (2.4.1); the daemon's probe
-/// gives one target 5 s.
 const OPENCODE_USAGE_TIMEOUT: Duration = Duration::from_millis(4_500);
 const USAGE_LIMITS_PATH: &str = "/api/experimental/usage/limits";
-/// The user `opencode serve` checks `OPENCODE_SERVER_PASSWORD` against.
 const SERVER_USER: &str = "opencode";
-/// The listening line comes first; bound what the reader waits through.
 const MAX_SERVE_STDOUT_BYTES: u64 = 64 * 1024;
 const FRESH_TTL: Duration = Duration::from_secs(180);
 const ERROR_TTL: Duration = Duration::from_secs(60);
 
-/// Which account an OpenCode model draws on, from its `provider/model` id.
 #[derive(Debug, PartialEq, Eq)]
 enum OpenCodeQuotaSource {
-    /// OpenCode Go (`opencode-go/*`): the Go allowance.
     Go,
-    /// OpenCode Zen (`opencode/*`): the Console budgets covering the model.
     Zen { model: String },
-    /// The model is not known yet: the Go allowance, if any.
     Unknown,
-    /// Another provider (an API key, a ChatGPT or Claude login): no OpenCode
-    /// quota applies.
     None,
 }
 
 fn opencode_quota_source(model: Option<&str>) -> OpenCodeQuotaSource {
-    let Some(model) = model.map(str::trim).filter(|model| !model.is_empty()) else {
-        return OpenCodeQuotaSource::Unknown;
-    };
-    let Some((provider, id)) = model.split_once('/') else {
+    let Some((provider, id)) = model
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .and_then(|m| m.split_once('/'))
+    else {
         return OpenCodeQuotaSource::Unknown;
     };
     match provider.to_ascii_lowercase().as_str() {
@@ -82,20 +48,20 @@ fn opencode_quota_source(model: Option<&str>) -> OpenCodeQuotaSource {
     }
 }
 
-/// The account quota behind the model OpenCode is running, asked of
-/// `opencode serve`. Never reads a credential: on a release before
-/// [`MIN_USAGE_LIMITS_CLI_VERSION`] it has no answer
-/// ([`read_opencode_usage_granted`] reads one under a grant).
 pub async fn read_opencode_usage_for_model(force: bool, model: Option<&str>) -> Option<LlmUsage> {
     let source = opencode_quota_source(model);
     if source == OpenCodeQuotaSource::None || super::quota_probes_disabled() {
         return None;
     }
-    let program = resolve_opencode_program()?;
-    official_usage(&program, home_dir_path().as_deref(), force, source).await
+    official_usage(
+        &resolve_opencode_program()?,
+        home_dir_path().as_deref(),
+        force,
+        source,
+    )
+    .await
 }
 
-/// The OpenCode Go allowance of the workspace OpenCode is signed in to.
 pub async fn read_opencode_go_usage(force: bool) -> Option<LlmUsage> {
     read_opencode_usage_for_model(force, None).await
 }
@@ -116,32 +82,21 @@ async fn official_usage(
     }
 }
 
-/// Whether reading OpenCode's quota needs the owner's grant at `version`:
-/// a known release before [`MIN_USAGE_LIMITS_CLI_VERSION`].
 pub fn needs_sign_in_grant(version: Option<CliVersion>) -> bool {
     version.is_some_and(|version| version < MIN_USAGE_LIMITS_CLI_VERSION)
 }
 
-/// The account quota behind the model OpenCode is running, under the
-/// owner's grant to read OpenCode's sign-in on this machine.
-///
-/// On OpenCode 2.2.0 and later this asks `opencode serve` and ignores the
-/// grant. On an earlier release it reads OpenCode's stored Go key only with a
-/// grant ([`GrantedRead::Closed`] without one), and uses it for one request
-/// to the Go usage endpoint and nothing else.
 pub async fn read_opencode_usage_granted(
     force: bool,
     model: Option<&str>,
     grant: Option<&SignInReadGrant>,
 ) -> GrantedRead {
-    let program = resolve_opencode_program();
-    let home = home_dir_path();
     read_opencode_usage_granted_with(
         force,
         model,
         grant,
-        program.as_deref(),
-        home.as_deref(),
+        resolve_opencode_program().as_deref(),
+        home_dir_path().as_deref(),
         &LocalOpenCodeSignIn {
             dirs: opencode_auth_dirs(),
         },
@@ -177,73 +132,56 @@ async fn read_opencode_usage_granted_with(
                 usage: official_usage(program, home, force, source).await,
                 bound: None,
             },
-            // An unreadable release is asked nothing and read nothing.
             None => nothing(),
         };
     }
     let Some(grant) = grant else {
         return GrantedRead::Closed;
     };
-    // The Go endpoint answers for the Go allowance only: a Zen model's
-    // Console budgets are not there, so no sign-in is read for one.
     if matches!(source, OpenCodeQuotaSource::Zen { .. }) {
         return nothing();
     }
     read_go_usage_under_grant(force, grant, sign_in, go_endpoint).await
 }
 
-/// The key OpenCode stored for its `opencode-go` provider, as it stands.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum GoSignIn {
     Key(String),
-    /// A token whose `expires` has passed. It is never refreshed on
-    /// OpenCode's behalf: that would rotate a credential OpenCode owns.
     Expired,
 }
 
-/// Where OpenCode keeps its Go sign-in. Every credential source this reader
-/// can open sits behind this one call, so a read that never makes it opened
-/// none of them.
 pub(crate) trait OpenCodeSignIn: Sync {
     fn go_sign_in(&self) -> Option<GoSignIn>;
 }
 
-/// OpenCode's own Go sign-in on this machine: `OPENCODE_API_KEY`, then the
-/// `opencode-go` entry of its `auth.json`.
 struct LocalOpenCodeSignIn {
     dirs: Vec<PathBuf>,
 }
 
 impl OpenCodeSignIn for LocalOpenCodeSignIn {
     fn go_sign_in(&self) -> Option<GoSignIn> {
-        if let Ok(key) = std::env::var("OPENCODE_API_KEY")
-            && !key.trim().is_empty()
-        {
-            return Some(GoSignIn::Key(key.trim().to_string()));
+        if let Some(key) = crate::host::env_non_empty("OPENCODE_API_KEY") {
+            return Some(GoSignIn::Key(key));
         }
         self.dirs.iter().find_map(|dir| {
-            let raw = std::fs::read_to_string(dir.join("auth.json")).ok()?;
-            let value: Value = serde_json::from_str(&raw).ok()?;
-            go_sign_in_from_auth(&value, now_unix_ms())
+            let value: Value =
+                serde_json::from_str(&std::fs::read_to_string(dir.join("auth.json")).ok()?).ok()?;
+            go_sign_in_from_auth(&value, super::now_unix_ms())
         })
     }
 }
 
-/// Candidate OpenCode data directories in precedence order: the XDG data
-/// root on Linux and Windows, Application Support on macOS.
 fn opencode_auth_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
         dirs.push(PathBuf::from(xdg).join("opencode"));
     }
     if let Some(home) = home_dir_path() {
-        dirs.push(home.join(".local").join("share").join("opencode"));
-        dirs.push(
-            home.join("Library")
-                .join("Application Support")
-                .join("opencode"),
-        );
-        dirs.push(home.join("AppData").join("Roaming").join("opencode"));
+        dirs.extend([
+            home.join(".local/share/opencode"),
+            home.join("Library/Application Support/opencode"),
+            home.join("AppData/Roaming/opencode"),
+        ]);
     }
     if let Some(appdata) = std::env::var_os("APPDATA") {
         dirs.push(PathBuf::from(appdata).join("opencode"));
@@ -251,12 +189,6 @@ fn opencode_auth_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-fn now_unix_ms() -> i64 {
-    (time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64
-}
-
-/// The `opencode-go` entry of an `auth.json`: an API key, or an access token
-/// unless its `expires` (Unix milliseconds) has passed.
 fn go_sign_in_from_auth(value: &Value, now_ms: i64) -> Option<GoSignIn> {
     let entry = value.as_object()?.get("opencode-go")?.as_object()?;
     let token = first_string(entry, &["key", "apiKey", "api_key", "access", "token"])?;
@@ -297,10 +229,7 @@ async fn read_go_usage_under_grant(
         grant,
         &token,
         |token| {
-            provider_client()
-                .get(endpoint)
-                .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
-                .header(reqwest::header::ACCEPT, "application/json")
+            super::bearer_json_get(endpoint, token)
                 .header(reqwest::header::USER_AGENT, "xmatrix/opencode")
         },
         opencode_go_usage_from_value,
@@ -321,8 +250,6 @@ fn opencode_go_windows(
     super::observed_provider_quotas(quotas)
 }
 
-/// The Go endpoint's `usage.rolling` / `weekly` / `monthly` meters as 5h, 1w
-/// and 1mo windows; a meter whose `status` is not `ok` is used up.
 pub(crate) fn opencode_go_usage_from_value(value: &Value) -> Option<LlmUsage> {
     let payload = value
         .get("usage")
@@ -361,18 +288,11 @@ fn opencode_limits_cache_key(home: Option<&Path>) -> String {
         .map(|dir| dir.join("auth.json"))
         .collect();
     if let Some(home) = home {
-        paths.push(
-            home.join(".local")
-                .join("share")
-                .join("opencode")
-                .join("auth.json"),
-        );
+        paths.push(home.join(".local/share/opencode/auth.json"));
     }
     cli::credential_state_fingerprint(&paths)
 }
 
-/// Drop cached OpenCode quota readings so a newly signed-in (or signed-out)
-/// account never inherits the previous one.
 pub(crate) fn invalidate_opencode_quota_cache() {
     OPENCODE_LIMITS.invalidate();
     super::cache::account_meter_cache(super::cache::AccountMeter::OpenCode).clear();
@@ -396,17 +316,13 @@ async fn read_opencode_usage_limits(
         .await
 }
 
-/// The `opencode` a spawn resolves: `PATH`, then the installer's
-/// `~/.opencode/bin`.
 fn resolve_opencode_program() -> Option<PathBuf> {
     let fallbacks: Vec<PathBuf> = home_dir_path()
-        .map(|home| vec![home.join(".opencode").join("bin").join("opencode")])
+        .map(|h| vec![h.join(".opencode/bin/opencode")])
         .unwrap_or_default();
     cli::resolve_program("opencode", &fallbacks)
 }
 
-/// A password for one short-lived loopback server, from the process's
-/// OS-seeded hasher keys.
 fn one_time_password() -> String {
     use std::hash::{BuildHasher, Hasher};
     (0..2)
@@ -431,8 +347,6 @@ fn opencode_serve_command(
     command
 }
 
-/// The loopback URL `opencode serve` says it listens on
-/// (`Server listening on http://127.0.0.1:46193`).
 fn opencode_listening_url(line: &str) -> Option<String> {
     let start = line.find("http://127.0.0.1:")?;
     let url: String = line[start..]
@@ -443,10 +357,6 @@ fn opencode_listening_url(line: &str) -> Option<String> {
     (!port.is_empty() && port.chars().all(|ch| ch.is_ascii_digit())).then_some(url)
 }
 
-/// Start `opencode serve` on a loopback port, ask it for the usage limits,
-/// and kill it, all within `timeout`. `Some(Value::Null)` is OpenCode saying
-/// it is not signed in; `None` is a failed read. A release older than
-/// [`MIN_USAGE_LIMITS_CLI_VERSION`] is never started.
 async fn ask_opencode_serve(
     program: &Path,
     home: Option<&Path>,
@@ -478,22 +388,18 @@ async fn ask_opencode_serve(
         if !response.status().is_success() {
             return None;
         }
-        let body: Value = response.json().await.ok()?;
-        body.get("data").cloned()
+        response.json::<Value>().await.ok()?.get("data").cloned()
     };
     let limits = tokio::time::timeout(timeout, exchange).await.ok().flatten();
     cli::kill_and_wait(&mut child).await;
     limits
 }
 
-/// Unix milliseconds as RFC 3339.
 fn reset_from_millis(value: Option<&Value>) -> Option<String> {
-    let millis = value?.as_f64().filter(|millis| millis.is_finite())?;
+    let millis = value?.as_f64().filter(|m| m.is_finite())?;
     super::rfc3339_from_unix_millis(millis as i64)
 }
 
-/// The Go allowance as 5h (`rolling`), 1w and 1mo windows; a window OpenCode
-/// marks `limited` is used up whatever its percent says.
 pub(crate) fn opencode_go_usage_from_limits(limits: &Value) -> Option<LlmUsage> {
     opencode_go_windows(limits.get("go")?, |meter, label| {
         let percent = meter.get("percent").and_then(Value::as_f64)?;
@@ -508,7 +414,6 @@ pub(crate) fn opencode_go_usage_from_limits(limits: &Value) -> Option<LlmUsage> 
     })
 }
 
-/// Whether a Console budget constrains the Zen model `model`.
 fn budget_covers(budget: &Value, model: &str) -> bool {
     match budget.get("coverage").and_then(Value::as_str) {
         Some("all") => true,
@@ -525,33 +430,25 @@ fn budget_covers(budget: &Value, model: &str) -> bool {
     }
 }
 
-/// The tightest Console budget covering the Zen model `model`, as one
-/// `budget` window of dollars spent against the limit.
 pub(crate) fn opencode_budget_usage_from_limits(limits: &Value, model: &str) -> Option<LlmUsage> {
-    let tightest = limits
+    let (budget, spent, limit) = limits
         .get("budgets")?
         .as_array()?
         .iter()
-        .filter(|budget| budget_covers(budget, model))
-        .filter_map(|budget| {
-            let limit = budget.get("limit").and_then(Value::as_f64)?;
-            let spent = budget.get("spent").and_then(Value::as_f64)?;
-            (limit > 0.0 && spent.is_finite()).then_some((budget, spent, limit))
+        .filter(|b| budget_covers(b, model))
+        .filter_map(|b| {
+            let limit = b.get("limit").and_then(Value::as_f64)?;
+            let spent = b.get("spent").and_then(Value::as_f64)?;
+            (limit > 0.0 && spent.is_finite()).then_some((b, spent, limit))
         })
-        .max_by(|(_, a_spent, a_limit), (_, b_spent, b_limit)| {
-            (a_spent / a_limit).total_cmp(&(b_spent / b_limit))
-        })?;
-    let (budget, spent, limit) = tightest;
-    super::observed_provider_quotas(vec![LlmQuotaUsage {
-        label: Some("budget".to_string()),
-        window: Some("opencode".to_string()),
-        used: Some(spent),
-        limit: Some(limit),
-        remaining: Some((limit - spent).max(0.0)),
-        percent: super::windows::normalized_quota_percent(None, Some(spent), Some(limit)),
-        reset_at: reset_from_millis(budget.get("resetsAt")),
-        scope: None,
-    }])
+        .max_by(|(_, a_s, a_l), (_, b_s, b_l)| (a_s / a_l).total_cmp(&(b_s / b_l)))?;
+    super::observed_provider_quotas(vec![used_limit_window(
+        "budget",
+        "opencode",
+        spent,
+        limit,
+        reset_from_millis(budget.get("resetsAt")),
+    )])
 }
 
 #[cfg(test)]

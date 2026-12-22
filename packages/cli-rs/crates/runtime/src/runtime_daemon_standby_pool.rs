@@ -99,28 +99,40 @@ struct StandbyShape {
 }
 
 impl StandbyShape {
+    fn has_env(&self, key: &str) -> bool {
+        self.env
+            .get(std::ffi::OsStr::new(key))
+            .is_some_and(Option::is_some)
+    }
+
+    fn env_str(&self, key: &str) -> Option<String> {
+        self.env
+            .get(std::ffi::OsStr::new(key))
+            .and_then(|v| v.as_deref())
+            .and_then(std::ffi::OsStr::to_str)
+            .and_then(non_empty_trimmed)
+            .map(str::to_string)
+    }
+
     /// The shape of `command`, when a slot could serve it: an ACP harness or
     /// Claude Code, starting fresh work. Only a launch into an xMatrix-managed
     /// directory asks: the slot's own managed directory becomes its Run's,
     /// which is what lets Claude Code, which takes its project directory
     /// when it starts, be started before its Run.
     fn of(command: &std::process::Command) -> Option<Self> {
-        let mut env = BTreeMap::new();
-        for (key, value) in command.get_envs() {
-            env.insert(key.to_os_string(), value.map(std::ffi::OsStr::to_os_string));
-        }
+        let mut env: BTreeMap<_, _> = command
+            .get_envs()
+            .map(|(k, v)| (k.to_os_string(), v.map(std::ffi::OsStr::to_os_string)))
+            .collect();
         let set = |key: &str| {
             env.get(std::ffi::OsStr::new(key))
                 .is_some_and(Option::is_some)
         };
-        if !(set("XMATRIX_ACP")
-            || set("XMATRIX_GROK_APP")
-            || set("XMATRIX_CLAUDE_PRINT")
-            || set("XMATRIX_CODEX_APP"))
+        if !["XMATRIX_ACP", "XMATRIX_GROK_APP", "XMATRIX_CLAUDE_PRINT", "XMATRIX_CODEX_APP"]
+            .into_iter()
+            .any(set)
+            || STANDBY_EXCLUDING_ENV.iter().any(|key| set(key))
         {
-            return None;
-        }
-        if STANDBY_EXCLUDING_ENV.iter().any(|key| set(key)) {
             return None;
         }
         for key in STANDBY_PER_RUN_ENV {
@@ -144,14 +156,9 @@ impl StandbyShape {
         {
             return id == preset.id.as_str();
         }
-        let has_env = |key: &str| {
-            self.env
-                .get(std::ffi::OsStr::new(key))
-                .is_some_and(Option::is_some)
-        };
-        if (preset.id == "codex" && has_env("XMATRIX_CODEX_APP"))
-            || (preset.id == "claude" && has_env("XMATRIX_CLAUDE_PRINT"))
-            || (preset.id == "grok" && has_env("XMATRIX_GROK_APP"))
+        if (preset.id == "codex" && self.has_env("XMATRIX_CODEX_APP"))
+            || (preset.id == "claude" && self.has_env("XMATRIX_CLAUDE_PRINT"))
+            || (preset.id == "grok" && self.has_env("XMATRIX_GROK_APP"))
         {
             return true;
         }
@@ -195,56 +202,47 @@ struct StandbySlotMeta {
 
 impl StandbySlotMeta {
     fn from_shape(shape: &StandbyShape) -> Self {
-        let env_str = |key: &str| {
-            shape
-                .env
-                .get(std::ffi::OsStr::new(key))
-                .and_then(|v| v.as_deref())
-                .and_then(std::ffi::OsStr::to_str)
-                .map(str::trim)
-                .filter(|v| !v.is_empty())
-                .map(str::to_string)
-        };
-        let space_id = env_str("XMATRIX_AGENT_REGISTRATION").and_then(|raw| {
+        let space_id = shape.env_str("XMATRIX_AGENT_REGISTRATION").and_then(|raw| {
             serde_json::from_str::<serde_json::Value>(&raw)
                 .ok()
                 .and_then(|v| {
-                    v.get("spaceId")
-                        .or_else(|| v.get("space_id"))
-                        .and_then(serde_json::Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
+                    v.first_trimmed_str(&["spaceId", "space_id"])
                         .map(str::to_string)
                 })
         });
-        let preset_id = env_str("XMATRIX_AGENT_PRESET_ID");
+        let preset_id = shape.env_str("XMATRIX_AGENT_PRESET_ID");
         let harness = preset_id
             .clone()
             .or_else(|| {
-                if env_str("XMATRIX_CODEX_APP").is_some() {
-                    Some("codex".to_string())
-                } else if env_str("XMATRIX_CLAUDE_PRINT").is_some() {
-                    Some("claude".to_string())
-                } else if env_str("XMATRIX_GROK_APP").is_some() {
-                    Some("grok".to_string())
-                } else {
-                    env_str("XMATRIX_SPAWN_RUNTIME")
-                }
+                [
+                    ("XMATRIX_CODEX_APP", "codex"),
+                    ("XMATRIX_CLAUDE_PRINT", "claude"),
+                    ("XMATRIX_GROK_APP", "grok"),
+                ]
+                .into_iter()
+                .find_map(|(k, v)| shape.env_str(k).map(|_| v.to_string()))
+                .or_else(|| shape.env_str("XMATRIX_SPAWN_RUNTIME"))
             })
             .unwrap_or_else(|| "agent".to_string());
-        let agent_name = env_str("XMATRIX_AGENT_NAME")
-            .or_else(|| env_str("XMATRIX_AGENT_NAME_OVERRIDE"))
+        let agent_name = shape
+            .env_str("XMATRIX_AGENT_NAME")
+            .or_else(|| shape.env_str("XMATRIX_AGENT_NAME_OVERRIDE"))
             .unwrap_or_else(|| harness.clone());
         Self {
             space_id,
             harness,
             agent_name,
             agent_preset_id: preset_id,
-            model: env_str("XMATRIX_STANDBY_CLAUDE_MODEL"),
-            effort: env_str("XMATRIX_STANDBY_CLAUDE_EFFORT"),
+            model: shape.env_str("XMATRIX_STANDBY_CLAUDE_MODEL"),
+            effort: shape.env_str("XMATRIX_STANDBY_CLAUDE_EFFORT"),
             started_at: unix_millis_now().to_string(),
         }
     }
+}
+
+fn kill_and_wait_child(child: &mut std::process::Child) {
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 struct StandbySlot {
@@ -263,8 +261,7 @@ struct StandbySlot {
 impl StandbySlot {
     fn stop_and_cleanup(mut self) {
         drop(self.stdin);
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        kill_and_wait_child(&mut self.child);
         let _ = std::fs::remove_dir_all(&self.cwd);
     }
 }
@@ -377,9 +374,8 @@ fn set_standby_status_relay(relay: Option<SharedMachineDaemonConnection>) {
 }
 
 fn standby_slot_is_ready(status_file_path: &Path) -> bool {
-    read_daemon_json_file::<serde_json::Value>(status_file_path).is_some_and(|v| {
-        v.get("phase").and_then(serde_json::Value::as_str) == Some(STANDBY_READY_PHASE)
-    })
+    read_daemon_json_file::<serde_json::Value>(status_file_path)
+        .is_some_and(|v| v.str_field("phase") == Some(STANDBY_READY_PHASE))
 }
 
 fn current_standby_slot_summaries()
@@ -520,8 +516,7 @@ fn prune_standby_slots(slots: &mut Vec<StandbySlot>) {
         let alive = matches!(slot.child.try_wait(), Ok(None));
         let fresh = now.duration_since(slot.started) < STANDBY_SLOT_IDLE_LIMIT;
         if alive && !fresh {
-            let _ = slot.child.kill();
-            let _ = slot.child.wait();
+            kill_and_wait_child(&mut slot.child);
         }
         if !(alive && fresh) {
             let _ = std::fs::remove_dir_all(&slot.cwd);
@@ -562,8 +557,7 @@ fn claim_standby_slot(
         .and_then(|()| slot.stdin.flush())
         .is_err()
     {
-        let _ = slot.child.kill();
-        let _ = slot.child.wait();
+        kill_and_wait_child(&mut slot.child);
         return None;
     }
     drop(slot.stdin);
@@ -584,8 +578,7 @@ fn claim_standby_slot(
             run_files,
         );
         let (Some(run_id), Some(execution_key), Some(instance_id), Some(files)) = ids else {
-            let _ = slot.child.kill();
-            let _ = slot.child.wait();
+            kill_and_wait_child(&mut slot.child);
             return None;
         };
         match runtime_windows_run_adoption::authorize_spawned_wrapper(
@@ -600,8 +593,7 @@ fn claim_standby_slot(
             Ok(evidence) => Some(evidence),
             Err(err) => {
                 daemon_warn!("standby slot not authorized: {err}");
-                let _ = slot.child.kill();
-                let _ = slot.child.wait();
+                kill_and_wait_child(&mut slot.child);
                 return None;
             }
         }
@@ -736,8 +728,7 @@ fn start_standby_slot(
     #[cfg(windows)]
     bootstrap.0.release_child_handles();
     let Some(stdin) = child.stdin.take() else {
-        let _ = child.kill();
-        let _ = child.wait();
+        kill_and_wait_child(&mut child);
         return Err(CliError::Launch("standby slot has no stdin".into()));
     };
     let mut pool = STANDBY_POOL.lock_unpoisoned();
@@ -747,8 +738,7 @@ fn start_standby_slot(
     if STANDBY_POOL_GENERATION.load(std::sync::atomic::Ordering::SeqCst) != generation {
         drop(pool);
         drop(stdin);
-        let _ = child.kill();
-        let _ = child.wait();
+        kill_and_wait_child(&mut child);
         let _ = std::fs::remove_dir_all(&cwd);
         return Ok(());
     }

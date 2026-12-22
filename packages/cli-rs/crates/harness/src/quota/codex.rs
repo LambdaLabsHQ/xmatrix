@@ -1,18 +1,4 @@
-//! Codex / ChatGPT account quota, read through Codex's own app-server method
-//! `account/rateLimits/read` (openai/codex#5302).
-//!
-//! Codex resolves and refreshes its own sign-in, so xMatrix never opens the
-//! Codex credential file or calls a ChatGPT backend endpoint itself. A running
-//! Codex session asks the app-server it already holds (the runtime sends
-//! [`ACCOUNT_RATE_LIMITS_METHOD`] and parses the result with
-//! [`codex_account_usage_from_response`]); a pre-launch probe briefly starts
-//! `codex app-server` for one config home, makes the same request, and stops it.
-//!
-//! The response is the account's quota. It shares the `primary`/`secondary`
-//! window shape with the per-thread `rateLimits` snapshots a session streams,
-//! but those snapshots are never parsed as account quota: only the answer to
-//! this request is, so one account yields one meter no matter how many Codex
-//! threads run on it.
+//! Codex / ChatGPT account quota via `codex app-server` (`account/rateLimits/read`).
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -32,59 +18,43 @@ use crate::usage::{
     LlmQuotaAccount, LlmQuotaCredits, LlmQuotaResetCredits, LlmQuotaUsage, LlmUsage, has_llm_usage,
 };
 
-/// The app-server request that answers the signed-in account's rate limits.
 pub const ACCOUNT_RATE_LIMITS_METHOD: &str = "account/rateLimits/read";
-
-/// The app-server request that redeems an earned rate-limit reset credit.
 pub const ACCOUNT_RATE_LIMIT_RESET_CREDIT_CONSUME_METHOD: &str =
     "account/rateLimitResetCredit/consume";
-
-/// The app-server request that answers the signed-in account's identity.
 pub const ACCOUNT_READ_METHOD: &str = "account/read";
 
-/// Bound on one account identity read via `codex app-server`.
 const ACCOUNT_READ_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// First Codex release whose app-server answers [`ACCOUNT_RATE_LIMITS_METHOD`].
 pub const MIN_ACCOUNT_RATE_LIMITS_VERSION: (u64, u64, u64) = (0, 48, 0);
-
-/// First Codex release that accepts request params on the method
-/// (`excludeResetCreditDetails`). Older releases reject any params object.
 const MIN_ACCOUNT_RATE_LIMITS_PARAMS_VERSION: (u64, u64, u64) = (0, 154, 0);
-
-/// Bound on one pre-launch probe: app-server start, handshake, and the
-/// provider read it makes on our behalf.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
-/// How long a probe app-server gets to exit on stdin EOF before it is killed.
 const PROBE_EXIT_GRACE: Duration = Duration::from_secs(2);
 const MAX_PROBE_LINE_BYTES: usize = 1024 * 1024;
-
 const INITIALIZE_ID: u64 = 1;
 const RATE_LIMITS_ID: u64 = 2;
 
 static CODEX_ACCOUNT_USAGE: KeyedProviderUsageCache =
     KeyedProviderUsageCache::new(Duration::from_secs(120), Duration::from_secs(60));
+static LOGGED_UNSUPPORTED_VERSION: AtomicBool = AtomicBool::new(false);
 
-/// Drop cached Codex account quota readings so a newly signed-in (or signed-out)
-/// account never inherits the previous one.
 pub(crate) fn invalidate_codex_quota_cache() {
     CODEX_ACCOUNT_USAGE.invalidate();
 }
 
-static LOGGED_UNSUPPORTED_VERSION: AtomicBool = AtomicBool::new(false);
-
-/// A Codex release as `(major, minor, patch)`.
 pub type CodexVersion = (u64, u64, u64);
 
-/// The Codex release that answered `initialize`, from its `userAgent`
-/// (`<client>/<codex version> (<os>) ...`). A source build reports `0.0.0`,
-/// which says nothing about its protocol, so it reads as unknown.
+/// Parse the Codex release from `initialize.userAgent` (`0.0.0` source builds read as unknown).
 pub fn codex_version_from_initialize(result: &Value) -> Option<CodexVersion> {
-    let agent = result.get("userAgent").and_then(Value::as_str)?;
-    let product = agent.split_whitespace().next()?;
-    let (_, version) = product.rsplit_once('/')?;
-    let core = version.split(['-', '+']).next()?;
-    let mut parts = core.split('.').map(|part| part.parse::<u64>().ok());
+    let (_, version) = result
+        .get("userAgent")
+        .and_then(Value::as_str)?
+        .split_whitespace()
+        .next()?
+        .rsplit_once('/')?;
+    let mut parts = version
+        .split(['-', '+'])
+        .next()?
+        .split('.')
+        .map(|p| p.parse::<u64>().ok());
     let parsed = (
         parts.next()??,
         parts.next()??,
@@ -93,9 +63,6 @@ pub fn codex_version_from_initialize(result: &Value) -> Option<CodexVersion> {
     (parsed != (0, 0, 0)).then_some(parsed)
 }
 
-/// Whether an app-server of `version` answers [`ACCOUNT_RATE_LIMITS_METHOD`].
-/// An unknown version is asked: a refusal is an ordinary failed read. A known
-/// older release is skipped with one log line per process.
 pub fn account_rate_limits_supported(version: Option<CodexVersion>) -> bool {
     let Some(version) = version else {
         return true;
@@ -104,44 +71,31 @@ pub fn account_rate_limits_supported(version: Option<CodexVersion>) -> bool {
         return true;
     }
     if !LOGGED_UNSUPPORTED_VERSION.swap(true, Ordering::Relaxed) {
-        let (major, minor, patch) = version;
-        let (min_major, min_minor, min_patch) = MIN_ACCOUNT_RATE_LIMITS_VERSION;
+        let ((ma, mi, pa), (mma, mmi, mpa)) = (version, MIN_ACCOUNT_RATE_LIMITS_VERSION);
         eprintln!(
-            "{} Codex {major}.{minor}.{patch} has no {ACCOUNT_RATE_LIMITS_METHOD}; Codex quota \
-             is not read until Codex is updated to {min_major}.{min_minor}.{min_patch} or newer",
+            "{} Codex {ma}.{mi}.{pa} has no {ACCOUNT_RATE_LIMITS_METHOD}; Codex quota \
+             is not read until Codex is updated to {mma}.{mmi}.{mpa} or newer",
             "⚠".yellow().bold(),
         );
     }
     false
 }
 
-/// Params for [`ACCOUNT_RATE_LIMITS_METHOD`]: ask for reset-credit details
-/// (`expiresAt`, etc.) where the release supports request params, and send none
-/// to older releases, which refuse any params object.
 pub fn account_rate_limits_params(version: Option<CodexVersion>) -> Value {
     match version {
-        Some(version) if version >= MIN_ACCOUNT_RATE_LIMITS_PARAMS_VERSION => {
+        Some(v) if v >= MIN_ACCOUNT_RATE_LIMITS_PARAMS_VERSION => {
             serde_json::json!({ "excludeResetCreditDetails": false })
         }
         _ => Value::Null,
     }
 }
 
-/// The account quota in an `account/rateLimits/read` result, stamped as
-/// observed now.
-///
-/// Shape (camelCase since the method shipped; snake_case window fields are
-/// accepted for the earliest releases): `{ rateLimits: { primary, secondary,
-/// credits, spendControlReached, rateLimitReachedType }, rateLimitsByLimitId:
-/// { codex: { ... } }, ordinaryUsageAllowed }`. The `codex` bucket is the
-/// Codex meter when the multi-bucket view is present; otherwise the
-/// single-bucket `rateLimits`. Only the result envelope is accepted, never a
-/// bare window snapshot.
+/// Parse an `account/rateLimits/read` result into account windows and verdict.
 pub fn codex_account_usage_from_response(response: &Value) -> Option<LlmUsage> {
     let root = response.as_object()?;
     let snapshot = root
         .get("rateLimitsByLimitId")
-        .and_then(|buckets| buckets.get("codex"))
+        .and_then(|b| b.get("codex"))
         .and_then(Value::as_object)
         .or_else(|| root.get("rateLimits").and_then(Value::as_object))?;
     let quota_usages: Vec<LlmQuotaUsage> = ["primary", "secondary"]
@@ -151,21 +105,16 @@ pub fn codex_account_usage_from_response(response: &Value) -> Option<LlmUsage> {
         .collect();
     let quota_account = codex_account(root, snapshot);
     if quota_usages.is_empty() {
-        // A plan change can leave both windows null. Malformed windows, a
-        // reset credit or an unusable credit balance never lift a refusal.
         if ["primary", "secondary"]
             .iter()
-            .any(|key| snapshot.get(*key).is_some_and(|v| !v.is_null()))
+            .any(|k| snapshot.get(*k).is_some_and(|v| !v.is_null()))
         {
             return None;
         }
         let account = quota_account.as_ref()?;
         let exhausted_unitless_credits = account.allowed == Some(false)
-            && account.credits.as_ref().is_some_and(|credits| {
-                !credits.unlimited
-                    && credits
-                        .balance
-                        .is_some_and(|amount| amount.is_finite() && amount <= 0.0)
+            && account.credits.as_ref().is_some_and(|c| {
+                !c.unlimited && c.balance.is_some_and(|a| a.is_finite() && a <= 0.0)
             });
         if account.allowed != Some(true) && !exhausted_unitless_credits {
             return None;
@@ -189,27 +138,20 @@ fn codex_window_quota(window: &Map<String, Value>) -> Option<LlmQuotaUsage> {
     Some(LlmQuotaUsage {
         label: Some(rate_limit_window_label(minutes)?),
         window: Some("Codex".to_string()),
-        used: None,
-        limit: None,
-        remaining: None,
         percent: normalized_quota_percent(Some(percent), None, None),
         reset_at: first_reset_at(window, &["resetsAt", "resets_at"]),
-        scope: None,
+        ..LlmQuotaUsage::default()
     })
 }
 
-/// Whether the account still serves requests. `ordinaryUsageAllowed` turns
-/// false once the plan windows are used up, while credits keep serving; the
-/// account refuses only when no credits are left, a spend limit is reached, or
-/// the backend names a workspace credit or usage limit as the block.
 fn codex_account(
     root: &Map<String, Value>,
     snapshot: &Map<String, Value>,
 ) -> Option<LlmQuotaAccount> {
     let flag = |map: &Map<String, Value>, key: &str| map.get(key).and_then(Value::as_bool);
     let credits_map = snapshot.get("credits").and_then(Value::as_object);
-    let unlimited = credits_map.and_then(|map| flag(map, "unlimited")) == Some(true);
-    let has_credits = credits_map.and_then(|map| flag(map, "hasCredits")) == Some(true);
+    let unlimited = credits_map.and_then(|m| flag(m, "unlimited")) == Some(true);
+    let has_credits = credits_map.and_then(|m| flag(m, "hasCredits")) == Some(true);
     let workspace_blocked = snapshot
         .get("rateLimitReachedType")
         .and_then(Value::as_str)
@@ -218,10 +160,10 @@ fn codex_account(
         && flag(snapshot, "spendControlReached") != Some(true)
         && !workspace_blocked;
     let allowed = flag(root, "ordinaryUsageAllowed")
-        .map(|allowed| allowed || credits_serve)
+        .map(|a| a || credits_serve)
         .or_else(|| credits_serve.then_some(true));
     let credits = (has_credits || unlimited).then(|| LlmQuotaCredits {
-        balance: credit_balance(credits_map.and_then(|map| map.get("balance"))),
+        balance: credit_balance(credits_map.and_then(|m| m.get("balance"))),
         currency: None,
         unlimited,
     });
@@ -242,35 +184,31 @@ fn codex_reset_credits(root: &Map<String, Value>) -> Option<LlmQuotaResetCredits
         .get("availableCount")
         .or_else(|| summary.get("available_count"))
         .and_then(Value::as_u64)
-        .filter(|count| *count > 0)?;
+        .filter(|&count| count > 0)?;
     let earliest_expires = summary
         .get("credits")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
         .filter_map(Value::as_object)
-        .filter(|credit| {
-            credit
-                .get("status")
+        .filter(|c| {
+            c.get("status")
                 .and_then(Value::as_str)
-                .is_none_or(|status| status == "available")
+                .is_none_or(|s| s == "available")
         })
-        .filter_map(|credit| {
-            credit
-                .get("expiresAt")
-                .or_else(|| credit.get("expires_at"))
-                .and_then(|value| {
-                    value
-                        .as_i64()
-                        .or_else(|| value.as_u64().and_then(|n| i64::try_from(n).ok()))
+        .filter_map(|c| {
+            c.get("expiresAt")
+                .or_else(|| c.get("expires_at"))
+                .and_then(|v| {
+                    v.as_i64()
+                        .or_else(|| v.as_u64().and_then(|n| i64::try_from(n).ok()))
                 })
-                .filter(|secs| *secs > 0)
+                .filter(|&secs| secs > 0)
         })
         .min();
-    let next_expires_at = earliest_expires.and_then(super::rfc3339_from_unix_secs);
     Some(LlmQuotaResetCredits {
         available_count,
-        next_expires_at,
+        next_expires_at: earliest_expires.and_then(super::rfc3339_from_unix_secs),
     })
 }
 
@@ -279,43 +217,38 @@ fn resolve_codex_program() -> Option<PathBuf> {
 }
 
 fn codex_credential_paths(home: Option<&Path>) -> Vec<PathBuf> {
-    let resolved_home = home
-        .map(Path::to_path_buf)
+    home.map(Path::to_path_buf)
         .or_else(|| {
             std::env::var_os("CODEX_HOME")
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from)
         })
-        .or_else(|| home_dir_path().map(|h| h.join(".codex")));
-    resolved_home
+        .or_else(|| home_dir_path().map(|h| h.join(".codex")))
         .map(|dir| vec![dir.join("auth.json")])
         .unwrap_or_default()
 }
 
-/// The cache slot for one Codex login: the exact config home, or the process
-/// `CODEX_HOME` (Codex's default home when unset), plus a stat-only fingerprint
-/// of its `auth.json`.
 fn codex_quota_cache_key(home: Option<&Path>) -> String {
     let base = match home {
-        Some(home) => {
-            let base = home.canonicalize().unwrap_or_else(|_| home.to_path_buf());
-            format!("home\u{0}{}", base.to_string_lossy())
-        }
+        Some(home) => format!(
+            "home\u{0}{}",
+            home.canonicalize()
+                .unwrap_or_else(|_| home.to_path_buf())
+                .to_string_lossy()
+        ),
         None => format!(
             "process\u{0}{}",
             std::env::var_os("CODEX_HOME")
-                .map(|value| value.to_string_lossy().into_owned())
+                .map(|v| v.to_string_lossy().into_owned())
                 .unwrap_or_default()
         ),
     };
-    let cred_fp = cli::credential_state_fingerprint(&codex_credential_paths(home));
-    format!("{base}\u{0}{cred_fp}")
+    format!(
+        "{base}\u{0}{}",
+        cli::credential_state_fingerprint(&codex_credential_paths(home))
+    )
 }
 
-/// The account quota of one Codex login, asked of a short-lived
-/// `codex app-server`. `home` binds the probe to that config home
-/// (`CODEX_HOME`), so a pre-launch read sees the account a spawn with that home
-/// would bill; `None` inherits the process environment.
 pub async fn read_codex_account_usage(home: Option<&Path>, force: bool) -> Option<LlmUsage> {
     read_codex_account_usage_unless(
         super::quota_probes_disabled(),
@@ -326,8 +259,6 @@ pub async fn read_codex_account_usage(home: Option<&Path>, force: bool) -> Optio
     .await
 }
 
-/// The disabled switch is decided before Codex is even looked up, so a
-/// disabled machine never starts a process.
 async fn read_codex_account_usage_unless(
     disabled: bool,
     resolve_program: impl FnOnce() -> Option<PathBuf>,
@@ -337,8 +268,7 @@ async fn read_codex_account_usage_unless(
     if disabled {
         return None;
     }
-    let program = resolve_program()?;
-    read_codex_account_usage_with_program(&program, home, force, PROBE_TIMEOUT).await
+    read_codex_account_usage_with_program(&resolve_program()?, home, force, PROBE_TIMEOUT).await
 }
 
 async fn read_codex_account_usage_with_program(
@@ -380,12 +310,10 @@ fn probe_command(program: &Path, home: Option<&Path>) -> tokio::process::Command
     command
 }
 
-/// The signed-in email in an `account/read` result, if Codex is signed in
-/// with a ChatGPT account. Never reads any credential file.
 pub fn codex_account_email_from_response(response: &Value) -> Option<String> {
     let email = response
         .get("account")
-        .and_then(|account| account.get("email"))
+        .and_then(|a| a.get("email"))
         .and_then(Value::as_str)?
         .trim();
     (!email.is_empty()).then(|| email.to_string())
@@ -399,8 +327,6 @@ fn rpc_request(id: u64, method: &str, params: Value) -> Value {
     req
 }
 
-/// Ask `codex app-server` for the signed-in account's email without refreshing
-/// tokens or opening any credential file.
 pub async fn read_codex_account_email(program: &Path, home: Option<&Path>) -> Option<String> {
     let response = probe_app_server_request(
         program,
@@ -419,9 +345,6 @@ pub async fn read_codex_account_email(program: &Path, home: Option<&Path>) -> Op
     codex_account_email_from_response(&response)
 }
 
-/// Start `codex app-server`, complete the `initialize` handshake, ask
-/// [`ACCOUNT_RATE_LIMITS_METHOD`], and stop the server. The result object, or
-/// `None` on an older release, a refusal, a timeout, or an exit.
 async fn probe_account_rate_limits(
     program: &Path,
     home: Option<&Path>,
@@ -445,7 +368,6 @@ async fn probe_account_rate_limits(
     .await
 }
 
-/// Result of redeeming an earned Codex rate-limit reset credit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CodexResetCreditOutcome {
     Reset,
@@ -454,7 +376,6 @@ pub enum CodexResetCreditOutcome {
     NoCredit,
 }
 
-/// Failure redeeming a Codex rate-limit reset credit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CodexResetCreditError {
     Unsupported(String),
@@ -464,22 +385,16 @@ pub enum CodexResetCreditError {
 const RESET_CREDIT_UNSUPPORTED_MESSAGE: &str =
     "Update Codex CLI on this machine to redeem reset credits.";
 
-/// Redeem one earned Codex rate-limit reset credit through `codex app-server`
-/// using `idempotency_key` so retries never consume a second credit.
 pub async fn consume_codex_reset_credit(
     home: Option<&Path>,
     idempotency_key: &str,
 ) -> Result<CodexResetCreditOutcome, CodexResetCreditError> {
-    let Some(program) = resolve_codex_program() else {
-        return Err(CodexResetCreditError::Failed(
-            "Codex CLI is not installed on this machine.".to_string(),
-        ));
-    };
+    let program = resolve_codex_program().ok_or_else(|| {
+        CodexResetCreditError::Failed("Codex CLI is not installed on this machine.".into())
+    })?;
     let outcome =
         consume_codex_reset_credit_with_program(&program, home, idempotency_key, PROBE_TIMEOUT)
             .await;
-    // Invalidate the cached reading after any consume attempt so the follow-up
-    // probe reads the account's live windows and remaining reset count.
     invalidate_codex_quota_cache();
     outcome
 }
@@ -493,15 +408,13 @@ async fn consume_codex_reset_credit_with_program(
     let key = idempotency_key.trim();
     if key.is_empty() {
         return Err(CodexResetCreditError::Failed(
-            "Reset credit request is missing an idempotency key.".to_string(),
+            "Reset credit request is missing an idempotency key.".into(),
         ));
     }
-    let response = app_server_rpc_request(program, home, timeout, |version| {
-        if let Some(version) = version
-            && version < MIN_ACCOUNT_RATE_LIMITS_PARAMS_VERSION
-        {
+    let result = app_server_rpc_request(program, home, timeout, |version| {
+        if version.is_some_and(|v| v < MIN_ACCOUNT_RATE_LIMITS_PARAMS_VERSION) {
             return Err(CodexResetCreditError::Unsupported(
-                RESET_CREDIT_UNSUPPORTED_MESSAGE.to_string(),
+                RESET_CREDIT_UNSUPPORTED_MESSAGE.into(),
             ));
         }
         Ok(rpc_request(
@@ -510,8 +423,7 @@ async fn consume_codex_reset_credit_with_program(
             serde_json::json!({ "idempotencyKey": key }),
         ))
     })
-    .await;
-    let result = response?;
+    .await?;
     match result.get("outcome").and_then(Value::as_str) {
         Some("reset") => Ok(CodexResetCreditOutcome::Reset),
         Some("alreadyRedeemed" | "already_redeemed") => {
@@ -538,13 +450,10 @@ async fn probe_app_server_request(
     })
     .await
     .inspect_err(|error| {
-        // RPC errors can include account details. Only log a fixed category.
         if method == ACCOUNT_RATE_LIMITS_METHOD {
             let category = match error {
                 CodexResetCreditError::Unsupported(_) => "unsupported method",
-                CodexResetCreditError::Failed(reason) if reason == PROBE_TIMEOUT_MESSAGE => {
-                    "timeout"
-                }
+                CodexResetCreditError::Failed(r) if r == PROBE_TIMEOUT_MESSAGE => "timeout",
                 CodexResetCreditError::Failed(_) => "RPC failed",
             };
             eprintln!("Codex {method}: {category}");
@@ -564,7 +473,7 @@ async fn app_server_rpc_request(
     let fail = |msg: &str| CodexResetCreditError::Failed(msg.into());
     let mut child = probe_command(program, home)
         .spawn()
-        .map_err(|error| fail(&format!("Could not start Codex app-server: {error}")))?;
+        .map_err(|e| fail(&format!("Could not start Codex app-server: {e}")))?;
     let mut stdin = child
         .stdin
         .take()
@@ -612,7 +521,6 @@ async fn app_server_rpc_request(
     result
 }
 
-/// The `result` of response `id`, skipping notifications and other messages.
 async fn read_rpc_response(
     lines: &mut tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
     id: u64,
@@ -620,7 +528,7 @@ async fn read_rpc_response(
     while let Some(line) = lines
         .next_line()
         .await
-        .map_err(|error| CodexResetCreditError::Failed(format!("Read error: {error}")))?
+        .map_err(|e| CodexResetCreditError::Failed(format!("Read error: {e}")))?
     {
         if line.len() > MAX_PROBE_LINE_BYTES {
             continue;
@@ -636,26 +544,25 @@ async fn read_rpc_response(
             return Ok(result.clone());
         }
         if let Some(error) = message.get("error") {
-            let code = error.get("code").and_then(Value::as_i64);
+            if error.get("code").and_then(Value::as_i64) == Some(-32601) {
+                return Err(CodexResetCreditError::Unsupported(
+                    RESET_CREDIT_UNSUPPORTED_MESSAGE.into(),
+                ));
+            }
             let detail = error
                 .get("message")
                 .and_then(Value::as_str)
                 .map(str::trim)
-                .filter(|msg| !msg.is_empty())
+                .filter(|m| !m.is_empty())
                 .unwrap_or("Codex rejected the request");
-            if code == Some(-32601) {
-                return Err(CodexResetCreditError::Unsupported(
-                    RESET_CREDIT_UNSUPPORTED_MESSAGE.to_string(),
-                ));
-            }
-            return Err(CodexResetCreditError::Failed(detail.to_string()));
+            return Err(CodexResetCreditError::Failed(detail.into()));
         }
         return Err(CodexResetCreditError::Failed(
-            "Codex returned an empty response.".to_string(),
+            "Codex returned an empty response.".into(),
         ));
     }
     Err(CodexResetCreditError::Failed(
-        "Codex app-server closed before answering.".to_string(),
+        "Codex app-server closed before answering.".into(),
     ))
 }
 

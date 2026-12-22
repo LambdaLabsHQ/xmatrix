@@ -12,6 +12,7 @@ use xmatrix_cli_agent::management::LatestRegistry;
 use xmatrix_cli_agent::{AgentPreset, agent_presets};
 use xmatrix_cli_core::machine_daemon_connection::MachineDaemonConnectionClient;
 
+use crate::JsonExt;
 use crate::runtime_daemon_harness_policy::{HarnessPolicy, effective_auto_update};
 
 #[cfg(windows)]
@@ -471,10 +472,9 @@ pub(crate) fn latest_version_url(kind: LatestRegistry, package: &str) -> Option<
 pub(crate) fn latest_version_from_body(kind: LatestRegistry, body: &[u8]) -> Option<String> {
     let value: serde_json::Value = serde_json::from_slice(body).ok()?;
     let version = match kind {
-        LatestRegistry::Npm => value.get("version"),
-        LatestRegistry::Pypi => value.get("info").and_then(|info| info.get("version")),
-    }?
-    .as_str()?;
+        LatestRegistry::Npm => value.str_field("version")?,
+        LatestRegistry::Pypi => value.str_at("/info/version")?,
+    };
     valid_latest_version(version).then(|| version.to_string())
 }
 
@@ -536,16 +536,12 @@ pub(crate) fn npm_platform_optional_dep_urls(body: &[u8], os: &str, arch: &str) 
         return Vec::new();
     };
     let Some(version) = value
-        .get("version")
-        .and_then(serde_json::Value::as_str)
-        .filter(|version| valid_latest_version(version))
+        .str_field("version")
+        .filter(|v| valid_latest_version(v))
     else {
         return Vec::new();
     };
-    let Some(optional) = value
-        .get("optionalDependencies")
-        .and_then(serde_json::Value::as_object)
-    else {
+    let Some(optional) = value.obj_field("optionalDependencies") else {
         return Vec::new();
     };
     let prefix = format!("{version}-");

@@ -1,9 +1,4 @@
-//! A body an Agent is shown — a Channel attachment, a file pasted into a
-//! page — downloaded once into the attachment cache, with a named copy whose
-//! extension a harness's file reader opens by type.
-//!
-//! Downloads have no size ceiling of their own: the body streams to disk and is
-//! held to the size (and hash, when named) the authority stated.
+//! Streaming attachment/page-media download cache with size & SHA-256 verification.
 
 use std::future::Future;
 use std::io::Write;
@@ -15,40 +10,31 @@ use crate::attachment_cache::{
     attachment_cache_dir, attachment_recently_refused, cached_attachment_path,
     remember_refused_attachment,
 };
-use crate::config::{replace_file_atomically, unique_temporary_path};
+use crate::config::{replace_file_atomically, stage_and_replace_atomically, unique_temporary_path};
 use crate::error::{CliError, Result};
 use crate::hex::lowercase_hex;
 use crate::http;
 
-/// Maximum concurrent Hub media downloads for one CLI history or page read.
 pub const MEDIA_FETCH_CONCURRENCY: usize = 8;
 
-/// Where the copy a harness's file tool opens is written.
 pub enum LocalCopy<'a> {
-    /// `<prefix>-<id, up to 12 characters>-<name>.<extension of its type>` in the attachment cache.
     Named {
         prefix: &'a str,
         id: &'a str,
         name: &'a str,
     },
-    /// This path.
     At(PathBuf),
 }
 
-/// One body to download: where it is cached, what it must be, and its copy.
 pub struct CachedMedia<'a> {
     pub stem: String,
-    /// The size the authority states; without one, the response's own length is trusted.
     pub expected_size: Option<u64>,
-    /// A body named by its SHA-256 is checked against it.
     pub content_hash: Option<&'a str>,
     pub mime_type: &'a str,
     pub copy: LocalCopy<'a>,
 }
 
 impl CachedMedia<'_> {
-    /// The named copy of the cached body, or of what `send` answers. A body the
-    /// Hub refused is not asked for again until the refusal expires.
     pub async fn fetch<F, S>(&self, send: S) -> Result<PathBuf>
     where
         S: FnOnce() -> F,
@@ -74,11 +60,10 @@ impl CachedMedia<'_> {
             let _ = remember_refused_attachment(&self.stem);
         }
         let response = http::require_success(response).await?;
-        if self.expected_size.is_some_and(|size| {
-            response
-                .content_length()
-                .is_some_and(|length| length != size)
-        }) {
+        if self
+            .expected_size
+            .is_some_and(|s| response.content_length().is_some_and(|l| l != s))
+        {
             return Err(CliError::Http(
                 "Media length does not match authority".into(),
             ));
@@ -86,7 +71,7 @@ impl CachedMedia<'_> {
         let mime_type = http::response_mime_type(&response)
             .map(str::to_string)
             .unwrap_or_else(|| self.mime_type.to_string());
-        let kind = |mime: &str| mime.split('/').next().unwrap_or("").to_ascii_lowercase();
+        let kind = |m: &str| m.split('/').next().unwrap_or("").to_ascii_lowercase();
         if !mime_type.eq_ignore_ascii_case(self.mime_type)
             && !self.mime_type.is_empty()
             && kind(&mime_type) != kind(self.mime_type)
@@ -100,27 +85,23 @@ impl CachedMedia<'_> {
         self.write_copy(&mime_type, &cached)
     }
 
-    /// Stream the body to a temporary file beside the cache entry, hashing as
-    /// it goes, and publish it only once its size and hash match.
     async fn stream_into_cache(
         &self,
         mut response: reqwest::Response,
         cached: &Path,
     ) -> Result<()> {
-        let dir = attachment_cache_dir();
-        std::fs::create_dir_all(&dir)?;
+        std::fs::create_dir_all(attachment_cache_dir())?;
         let temporary = unique_temporary_path(cached);
         let result = async {
             let mut file = std::io::BufWriter::new(std::fs::File::create(&temporary)?);
-            let mut hasher = Sha256::new();
-            let mut received: u64 = 0;
+            let (mut hasher, mut received) = (Sha256::new(), 0u64);
             while let Some(chunk) = response
                 .chunk()
                 .await
                 .map_err(|err| CliError::Http(format!("media body read failed: {err}")))?
             {
                 received += chunk.len() as u64;
-                if self.expected_size.is_some_and(|size| received > size) {
+                if self.expected_size.is_some_and(|s| received > s) {
                     return Err(CliError::Http(
                         "Media body length does not match authority".into(),
                     ));
@@ -129,14 +110,14 @@ impl CachedMedia<'_> {
                 file.write_all(&chunk)?;
             }
             file.flush()?;
-            if received == 0 || self.expected_size.is_some_and(|size| received != size) {
+            if received == 0 || self.expected_size.is_some_and(|s| received != s) {
                 return Err(CliError::Http(
                     "Media body length does not match authority".into(),
                 ));
             }
             if self
                 .content_hash
-                .is_some_and(|hash| lowercase_hex(&hasher.finalize()) != hash)
+                .is_some_and(|h| lowercase_hex(&hasher.finalize()) != h)
             {
                 return Err(CliError::Http(
                     "Media body does not match its content hash".into(),
@@ -156,53 +137,39 @@ impl CachedMedia<'_> {
         let path = match &self.copy {
             LocalCopy::At(path) => path.clone(),
             LocalCopy::Named { prefix, id, name } => {
-                let safe_name: String = Path::new(name)
+                let safe: String = Path::new(name)
                     .file_stem()
-                    .and_then(|value| value.to_str())
+                    .and_then(|v| v.to_str())
                     .unwrap_or("attachment")
                     .chars()
-                    .map(|ch| {
-                        if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.') {
-                            ch
+                    .map(|c| {
+                        if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                            c
                         } else {
                             '-'
                         }
                     })
                     .collect();
                 attachment_cache_dir().join(format!(
-                    "{prefix}-{}-{safe_name}.{}",
+                    "{prefix}-{}-{safe}.{}",
                     &id[..id.len().min(12)],
                     crate::media_types::media_extension(mime_type, name),
                 ))
             }
         };
-        if let Some(parent) = path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-        {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;
         }
         if path != cached {
-            let temporary = unique_temporary_path(&path);
-            if let Err(err) = std::fs::copy(cached, &temporary)
-                .and_then(|_| replace_file_atomically(&temporary, &path))
-            {
-                let _ = std::fs::remove_file(&temporary);
-                return Err(err.into());
-            }
+            stage_and_replace_atomically(&path, |tmp| std::fs::copy(cached, tmp).map(|_| ()))?;
         }
         Ok(path)
     }
 }
 
-/// A cached body is reused only when it is non-empty and, when the authority
-/// stated one, exactly its size.
 fn cached_body_is_whole(path: &Path, expected_size: Option<u64>) -> bool {
-    std::fs::metadata(path).is_ok_and(|metadata| {
-        metadata.is_file()
-            && metadata.len() > 0
-            && expected_size.is_none_or(|size| metadata.len() == size)
-    })
+    std::fs::metadata(path)
+        .is_ok_and(|m| m.is_file() && m.len() > 0 && expected_size.is_none_or(|s| m.len() == s))
 }
 
 #[cfg(test)]

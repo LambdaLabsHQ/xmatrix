@@ -10,6 +10,7 @@
 //! Any cache-layer failure falls back to a plain full walk — the cache must
 //! never break a read.
 
+use crate::JsonExt;
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::io;
@@ -175,14 +176,11 @@ fn evict_over_budget(dir: &Path) -> error::Result<()> {
 }
 
 fn message_sequence(message: &serde_json::Value) -> Option<u64> {
-    message.get("sequence").and_then(serde_json::Value::as_u64)
+    message.u64_field("sequence")
 }
 
 fn message_id(message: &serde_json::Value) -> Option<String> {
-    message
-        .get("messageId")
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_string)
+    message.str_field("messageId").map(str::to_string)
 }
 
 /// A page maps to crate messages only when every element carries the fields
@@ -395,39 +393,34 @@ pub(crate) async fn serve_daemon_channel_history(
     };
 
     match plan {
-        ReadPlan::ServeMerged => {
-            let entry = cache.expect("ServeMerged requires a cache entry");
-            let authority = authority.expect("ServeMerged requires authority");
-            let tail = first_page_cached.unwrap_or_default();
-            let (root, _) = split_root_entry(&first_page.messages);
-            let merged = extend_cache(&entry, authority, &tail, root);
-            let response = assembled_response(&merged);
-            persist_entry_locked(merged).await;
-            Ok(response)
-        }
-        ReadPlan::TailRead { stop_at_sequence } => {
-            let entry = cache.expect("TailRead requires a cache entry");
-            let authority = authority.expect("TailRead requires authority");
-            let walk = walk_history(
-                hub_url,
-                run_token,
-                channel_id,
-                Some(first_page),
-                Some(stop_at_sequence),
-            )
-            .await?;
-            let Some(tail) = to_cached_messages(&walk.messages) else {
-                return Ok(respond_with(walk.messages));
+        ReadPlan::ServeMerged | ReadPlan::TailRead { .. } => {
+            let entry = cache.expect("cached read plan requires a cache entry");
+            let authority = authority.expect("cached read plan requires authority");
+            let (tail, root, should_persist) = match plan {
+                ReadPlan::ServeMerged => {
+                    let (root, _) = split_root_entry(&first_page.messages);
+                    (first_page_cached.unwrap_or_default(), root, true)
+                }
+                ReadPlan::TailRead { stop_at_sequence } => {
+                    let walk = walk_history(
+                        hub_url,
+                        run_token,
+                        channel_id,
+                        Some(first_page),
+                        Some(stop_at_sequence),
+                    )
+                    .await?;
+                    let Some(tail) = to_cached_messages(&walk.messages) else {
+                        return Ok(respond_with(walk.messages));
+                    };
+                    let (root, _) = split_root_entry(&walk.messages);
+                    (tail, root, walk.authority == Some(authority))
+                }
+                ReadPlan::FullRead => unreachable!(),
             };
-            let (root, _) = split_root_entry(
-                &tail
-                    .iter()
-                    .map(|message| message.payload.clone())
-                    .collect::<Vec<_>>(),
-            );
             let merged = extend_cache(&entry, authority, &tail, root);
             let response = assembled_response(&merged);
-            if walk.authority == Some(authority) {
+            if should_persist {
                 persist_entry_locked(merged).await;
             }
             Ok(response)

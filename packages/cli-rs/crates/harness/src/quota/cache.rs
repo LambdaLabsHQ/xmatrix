@@ -277,6 +277,28 @@ impl ProviderUsageCache {
     ) -> Option<Value> {
         self.0.fetch_json("", vendor, request).await
     }
+
+    pub(crate) async fn read_json_with(
+        &self,
+        force: bool,
+        vendor: &str,
+        request: Option<reqwest::RequestBuilder>,
+        parse: impl FnOnce(&Value) -> Option<LlmUsage>,
+    ) -> Option<LlmUsage> {
+        if super::quota_probes_disabled() {
+            return None;
+        }
+        if let Some(cached) = self.hit_unless_forced(force) {
+            return cached;
+        }
+        let Some(request) = request else {
+            return self.unavailable();
+        };
+        let value = self.fetch_json(vendor, request).await?;
+        let usage = parse(&value);
+        self.store(usage.clone());
+        usage
+    }
 }
 
 #[cfg(test)]

@@ -75,39 +75,44 @@ pub fn notion_migrated_page_id(space_id: &str, source_key: &str) -> String {
     uuid::Uuid::from_bytes(digest).to_string()
 }
 
-/// A machine owner's harness environment: its launch and confirmed access.
 pub const AGENT_ENVIRONMENT_QUERY_ROUTE: &str = "/api/agent-environments/query";
 pub const AGENT_ENVIRONMENT_COMMAND_ROUTE: &str = "/api/agent-environments/commands";
+pub const CLIENT_COMPATIBILITY_PATH: &str = "/api/client-compatibility";
 
-/// A Space's Agents: its registration catalog, one registration's details, and
-/// the commands that change them.
-pub fn space_agent_registrations_route(space_id: &str) -> String {
-    format!(
-        "/api/spaces/{}/agent-registrations",
-        urlencoding::encode(space_id)
-    )
+macro_rules! space_routes {
+    ($($name:ident => $suffix:literal),+ $(,)?) => {
+        $(pub fn $name(space_id: &str) -> String {
+            crate::hub_client::space_path(space_id, $suffix)
+        })+
+    };
 }
 
-pub fn space_agent_registration_query_route(space_id: &str) -> String {
-    format!("{}/query", space_agent_registrations_route(space_id))
+macro_rules! channel_routes {
+    ($($name:ident => $suffix:literal),+ $(,)?) => {
+        $(pub fn $name(channel_id: &str) -> String {
+            crate::hub_client::channel_path(channel_id, $suffix)
+        })+
+    };
 }
 
-pub fn space_agent_registration_command_route(space_id: &str) -> String {
-    format!("{}/commands", space_agent_registrations_route(space_id))
+space_routes! {
+    space_agent_registrations_route => "/agent-registrations",
+    space_agent_registration_query_route => "/agent-registrations/query",
+    space_agent_registration_command_route => "/agent-registrations/commands",
+    space_harness_profile_command_route => "/agent-registrations/profiles",
+    space_secrets_route => "/secrets",
 }
 
-/// What the Space says each harness is for; routing reads it.
-pub fn space_harness_profile_command_route(space_id: &str) -> String {
-    format!("{}/profiles", space_agent_registrations_route(space_id))
+channel_routes! {
+    channel_pages_route => "/pages",
+    channel_annotations_route => "/annotations",
+    channel_worktree_route => "/worktree",
 }
 
-/// Cross-Space read grants (docs/cross-space-read-grants.md), addressed by the
-/// target Space that holds them.
 pub fn cross_space_read_grant_route(space_id: &str, grant_id: &str) -> String {
-    format!(
-        "/api/spaces/{}/cross-space-read-grants/{}",
-        urlencoding::encode(space_id),
-        urlencoding::encode(grant_id)
+    crate::hub_client::space_path(
+        space_id,
+        &format!("/cross-space-read-grants/{}", urlencoding::encode(grant_id)),
     )
 }
 
@@ -118,15 +123,6 @@ pub fn cross_space_read_grant_decision_route(space_id: &str, grant_id: &str) -> 
     )
 }
 
-/// The pages a conversation is linked to, whole, for the Run's mirror.
-pub fn channel_pages_route(channel_id: &str) -> String {
-    format!("/api/channels/{}/pages", urlencoding::encode(channel_id))
-}
-
-pub fn space_secrets_route(space_id: &str) -> String {
-    format!("/api/spaces/{}/secrets", urlencoding::encode(space_id))
-}
-
 pub fn space_secret_route(space_id: &str, secret_ref: &str) -> String {
     format!(
         "{}/{}",
@@ -135,30 +131,12 @@ pub fn space_secret_route(space_id: &str, secret_ref: &str) -> String {
     )
 }
 
-// memory-fabric: per-channel annotations
-pub fn channel_annotations_route(channel_id: &str) -> String {
-    format!(
-        "/api/channels/{}/annotations",
-        urlencoding::encode(channel_id)
-    )
-}
-
 pub fn channel_annotation_route(channel_id: &str, annotation_id: &str) -> String {
-    format!(
-        "/api/channels/{}/annotations/{}",
-        urlencoding::encode(channel_id),
-        urlencoding::encode(annotation_id)
+    crate::hub_client::channel_path(
+        channel_id,
+        &format!("/annotations/{}", urlencoding::encode(annotation_id)),
     )
 }
-
-pub fn channel_worktree_route(channel_id: &str) -> String {
-    format!("/api/channels/{}/worktree", urlencoding::encode(channel_id))
-}
-
-/// Hub-owned client compatibility policy. Mirrors
-/// `packages/protocol/src/client-compatibility.ts`; the values behind it stay
-/// on the Hub so an upgrade hint never has to be hard-coded into a release.
-pub const CLIENT_COMPATIBILITY_PATH: &str = "/api/client-compatibility";
 
 // ── Auth ──────────────────────────────────────────────────────────────────────
 
@@ -269,19 +247,13 @@ wire_struct! {
         pub freeform?: bool,
     }
 
-    /// One tag the runtime declares about itself. Clients render what they are
-    /// given; time-varying facts travel as numbers (`percent`, `reset_at`) so the
-    /// client can format them fresh instead of showing a stale rendered string.
     #[derive(Default, PartialEq)]
     pub struct AgentStatusChip {
         pub id: String,
         pub label: String,
-        /// Display value. Meter-only tags (quota windows, context) omit it.
         pub value?: String,
         pub source?: String,
-        /// 0-100 fill for meter tags.
         pub percent?: f64,
-        /// Instant this window resets; the client formats it relative to now.
         pub reset_at?: String,
     }
 
@@ -319,9 +291,6 @@ wire_struct! {
         pub input_modalities?: Vec<String>,
         pub supports_personality?: bool,
         pub upgrade?: String,
-        /// The `scope`s of the provider's scoped quota windows that constrain this
-        /// model (Claude's model family, `"Fable"`; Cursor's pool, `"Auto"` or
-        /// `"API"`). Kept apart from the names a person selects a model by.
         pub quota_scopes?: Vec<String>,
     }
 
@@ -342,8 +311,6 @@ wire_struct! {
         pub notice?: AgentRuntimeNotice,
     }
 
-    /// A host-reported execution symptom shared by every harness. Raw diagnostics
-    /// remain in the host trace instead of being copied into public presence.
     #[derive(PartialEq, Eq)]
     pub struct AgentRuntimeIssue {
         pub kind: AgentRuntimeIssueKind,
@@ -366,18 +333,10 @@ wire_struct! {
         pub since_millis: u64,
     }
 
-    /// What an Instance with work in hand is waiting on while its model produces
-    /// nothing (docs/design/agent-status.md). `kind` is `tool` (a tool call has run
-    /// past the threshold without returning) or `background` (the turn ended with
-    /// background tasks still running). `label` is what the harness says about the
-    /// call (its description, else its command, URL, query or tool name) or the
-    /// task count; `details` are the command under a described call, or each
-    /// background task's description.
     #[derive(PartialEq, Eq)]
     pub struct AgentRuntimeWaiting {
         pub kind: String,
         pub label?: String,
-        /// For background tasks, how many are still running; clients word it.
         pub count?: u32,
         pub details?[]: String,
         pub since_millis: u64,
@@ -412,12 +371,10 @@ wire_struct! {
     }
 }
 
-/// Optional observation data must not break older lifecycle/status readers.
 pub fn deserialize_optional_execution_snapshot<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> std::result::Result<Option<AgentRuntimeExecutionSnapshot>, D::Error> {
-    let value = serde_json::Value::deserialize(deserializer)?;
-    Ok(serde_json::from_value(value).ok())
+    deserialize_optional_validated(deserializer, |_| true)
 }
 
 wire_struct! {
@@ -426,8 +383,6 @@ wire_struct! {
         pub canonical_cwd: String,
     }
 
-    /// Shared registered/spawn location fields. Wire keys remain flattened; each
-    /// containing record retains its own defaults for runtime and channel arrays.
     pub struct WorkspaceLocation {
         pub owner_user_id: String,
         pub machine_id: String,
@@ -451,9 +406,6 @@ wire_struct! {
         pub metadata?: serde_json::Value,
     }
 
-    /// Daemon spawn location. Registered directories use machine_id +
-    /// canonical_cwd as their natural identity; managed_key names a daemon-local
-    /// managed directory. No opaque workspace id crosses the spawn boundary.
     pub struct DaemonSpawnWorkspace {
         pub managed_key?: String,
         #[serde(flatten)]
@@ -469,7 +421,6 @@ wire_struct! {
 
     pub struct MessageSender {
         pub identity_id?: String,
-        /// Serialized sender role: `user`, `agent`, or `app`.
         pub kind: String,
         pub label: String,
         pub user_id~: String,
@@ -477,8 +428,6 @@ wire_struct! {
         pub agent_name?: String,
         pub instance_id?: String,
         pub instance_label?: String,
-        /// The Channel an Agent Run belongs to, set only when it wrote outside it
-        /// (a cross-Channel link). `label` and `instance_label` are ordinals there.
         pub origin_channel_id?: String,
         pub goal?: AgentGoalStatus,
         pub model?: String,
@@ -488,35 +437,28 @@ wire_struct! {
     }
 }
 
-/// Where a relayed reply to a cross-Channel link was written. The Hub relays
-/// the reply into the link's Channel under the link owner's authority and
-/// records the answered Channel and message in metadata; an Agent answers back
-/// there with `--reply-to` the source message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CrossChannelReplySource {
     pub channel_id: String,
     pub message_id: Option<String>,
-    /// `user` or `agent`: who answered, since the relay's own author is the
-    /// link owner.
     pub replier_kind: Option<String>,
-    /// The exact Instance that wrote the reply, when an Agent answered.
     pub replier_instance_id: Option<String>,
 }
 
-/// The page a person was looking at in Chrome when they wrote the message in
-/// the xMatrix extension's side panel (`browserPage` metadata, protocol
-/// browser-page.ts): its title, possibly empty, and its web address.
 pub fn browser_page(metadata: Option<&serde_json::Value>) -> Option<(String, String)> {
     let page = metadata?.get("browserPage")?;
     let href = page.get("href")?.as_str()?.trim();
-    let lower = href.to_ascii_lowercase();
-    if href.len() > 2_000 || !(lower.starts_with("https://") || lower.starts_with("http://")) {
+    if href.len() > 2_000
+        || !(href.len() >= 7
+            && (href[..7].eq_ignore_ascii_case("http://")
+                || href.len() >= 8 && href[..8].eq_ignore_ascii_case("https://")))
+    {
         return None;
     }
     let title = page
         .get("title")
-        .and_then(|value| value.as_str())
-        .map(|value| value.split_whitespace().collect::<Vec<_>>().join(" "))
+        .and_then(serde_json::Value::as_str)
+        .map(|v| v.split_whitespace().collect::<Vec<_>>().join(" "))
         .unwrap_or_default();
     Some((title.chars().take(300).collect(), href.to_string()))
 }
@@ -524,20 +466,16 @@ pub fn browser_page(metadata: Option<&serde_json::Value>) -> Option<(String, Str
 pub fn cross_channel_reply_source(
     metadata: Option<&serde_json::Value>,
 ) -> Option<CrossChannelReplySource> {
-    let metadata = metadata?;
-    if metadata.get("xmatrixProvenance")?.as_str()? != "cross_channel_reply" {
+    let meta = metadata?;
+    if meta.get("xmatrixProvenance")?.as_str()? != "cross_channel_reply" {
         return None;
     }
-    let relayed = metadata.get("crossChannelReply")?;
+    let relayed = meta.get("crossChannelReply")?;
     let text = |key: &str| {
-        relayed
-            .get(key)
-            .and_then(|value| value.as_str())
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
+        crate::hub_client::non_empty(relayed.get(key).and_then(serde_json::Value::as_str))
             .map(str::to_string)
     };
-    let replier_kind = text("replierKind").filter(|kind| kind == "user" || kind == "agent");
+    let replier_kind = text("replierKind").filter(|k| k == "user" || k == "agent");
     let replier_instance_id =
         text("replierInstanceId").filter(|_| replier_kind.as_deref() == Some("agent"));
     Some(CrossChannelReplySource {
@@ -549,24 +487,20 @@ pub fn cross_channel_reply_source(
 }
 
 impl CrossChannelReplySource {
-    /// The header suffix naming where the reply was written and how to answer.
     pub fn header_context(&self) -> String {
+        let ch = &self.channel_id;
         match &self.message_id {
-            Some(message_id) => format!(
-                " replying in Channel {channel} to a cross-Channel request from this Channel (answer there in Channel {channel}, replying to messageId={message_id})",
-                channel = self.channel_id
+            Some(mid) => format!(
+                " replying in Channel {ch} to a cross-Channel request from this Channel (answer there in Channel {ch}, replying to messageId={mid})"
             ),
-            None => format!(
-                " replying in Channel {} to a cross-Channel request from this Channel",
-                self.channel_id
-            ),
+            None => {
+                format!(" replying in Channel {ch} to a cross-Channel request from this Channel")
+            }
         }
     }
 }
 
 wire_struct! {
-    /// Hub-written Channel instruction. The message body is the only retry input;
-    /// provider thread/turn identifiers remain private in the failure report.
     pub struct ChannelTurnRetry {
         pub version: u8,
         pub state: String,
@@ -578,21 +512,19 @@ wire_struct! {
     }
 }
 
-/// The metadata of an unedited Hub-written Channel instruction, whose body is
-/// the input it carries.
 fn hub_instruction_metadata(message: &ChannelMessage) -> Option<&serde_json::Value> {
-    let metadata = message.metadata.as_ref()?;
+    let meta = message.metadata.as_ref()?;
     (message.from.kind == "system"
-        && metadata["xmatrixProvenance"] == "system_fact"
-        && metadata["xmatrixSystemNotice"] == true
-        && (message.sequence.is_some_and(|sequence| sequence > 0)
+        && meta["xmatrixProvenance"] == "system_fact"
+        && meta["xmatrixSystemNotice"] == true
+        && (message.sequence.is_some_and(|s| s > 0)
             || (message.sequence.is_none() && is_inbox_instruction(&message.message_id)))
         && !message.body.is_empty()
         && message.body.len() <= 2_000
         && message.edited_at.is_none()
         && message.recalled_at.is_none()
         && message.deleted_at.is_none())
-    .then_some(metadata)
+    .then_some(meta)
 }
 
 fn instruction_instance_id(id: &str) -> bool {
@@ -600,7 +532,7 @@ fn instruction_instance_id(id: &str) -> bool {
         && id.len() <= 300
         && !id
             .bytes()
-            .any(|byte| byte.is_ascii_whitespace() || byte.is_ascii_control())
+            .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
 }
 
 fn instruction_token(id: &str) -> bool {
@@ -608,7 +540,7 @@ fn instruction_token(id: &str) -> bool {
         && id.len() <= 160
         && id
             .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 fn hub_instruction_payload<T: serde::de::DeserializeOwned>(
@@ -622,21 +554,17 @@ fn hub_instruction_payload<T: serde::de::DeserializeOwned>(
 }
 
 pub fn channel_turn_retry(message: &ChannelMessage) -> Option<ChannelTurnRetry> {
-    hub_instruction_payload(message, "xmatrixTurnRetry", |retry: &ChannelTurnRetry| {
-        retry.version == 1
-            && retry.state == "issued"
-            && instruction_instance_id(&retry.instance_id)
-            && [&retry.request_id, &retry.operation_id, &retry.attempt_token]
+    hub_instruction_payload(message, "xmatrixTurnRetry", |r: &ChannelTurnRetry| {
+        r.version == 1
+            && r.state == "issued"
+            && instruction_instance_id(&r.instance_id)
+            && [&r.request_id, &r.operation_id, &r.attempt_token]
                 .iter()
                 .all(|id| instruction_token(id))
     })
 }
 
 wire_struct! {
-    /// Hub-written instruction that the Agent in this conversation co-write a page
-    /// live (docs/design/pages-live-document.md §4.2): join the page's live session
-    /// as its co-writer while `active`, and leave it once not. It names no
-    /// Instance: the conversation is the co-writing, so its Agent answers it.
     #[derive(PartialEq, Eq)]
     pub struct ChannelPageCoWrite {
         pub version: u8,
@@ -647,21 +575,12 @@ wire_struct! {
 }
 
 pub fn channel_page_co_write(message: &ChannelMessage) -> Option<ChannelPageCoWrite> {
-    hub_instruction_payload(
-        message,
-        "xmatrixPageCoWrite",
-        |co_write: &ChannelPageCoWrite| {
-            co_write.version == 1
-                && instruction_token(&co_write.space_id)
-                && instruction_token(&co_write.page_id)
-        },
-    )
+    hub_instruction_payload(message, "xmatrixPageCoWrite", |c: &ChannelPageCoWrite| {
+        c.version == 1 && instruction_token(&c.space_id) && instruction_token(&c.page_id)
+    })
 }
 
 wire_struct! {
-    /// Hub-written instruction that one Instance continue the turn a live switch
-    /// cancelled. The body is the continuation input; only the named Instance,
-    /// still waiting on one of the named switches, runs it.
     pub struct ChannelSwitchContinuation {
         pub version: u8,
         pub instance_id: String,
@@ -679,13 +598,9 @@ pub fn channel_switch_continuation(message: &ChannelMessage) -> Option<ChannelSw
     )
 }
 
-/// Whether a switch continuation names one Instance and 1 to 16 switches in
-/// the shape the Hub writes them, whether it came as Channel metadata or as an
-/// `agent_switch_continuation` frame.
 pub fn switch_continuation_names_valid(instance_id: &str, request_ids: &[String]) -> bool {
     instruction_instance_id(instance_id)
-        && !request_ids.is_empty()
-        && request_ids.len() <= 16
+        && (1..=16).contains(&request_ids.len())
         && request_ids.iter().all(|id| instruction_token(id))
 }
 
@@ -694,16 +609,8 @@ wire_struct! {
         pub message_id: String,
         pub channel_id: String,
         pub sequence?: u64,
-        /// Effective Base-62 fractional sort key for document-order reads (`order=position`),
-        /// compared bytewise (`COLLATE "C"`), with `message_id` breaking ties.
         pub position?: String,
-        /// Structural parent block id set by `under:<messageId>` (or inherited by `after:<childId>`).
-        /// Capped at one nesting level; independent of `reply_to_message_id`, which records
-        /// conversational provenance rather than document hierarchy.
         pub parent_message_id?: String,
-        /// Write-time anchor block id specified when this block was inserted via `after:<messageId>`.
-        /// Recorded once at write time and never updated if later blocks are inserted between the
-        /// anchor and this block — do not treat it as the live immediate predecessor.
         pub after_message_id?: String,
         pub entity_version?: u64,
         pub body_hash?: String,
@@ -722,17 +629,13 @@ wire_struct! {
         pub moved_at?: String,
         pub moved_by?: MessageSender,
         pub recalled_at?: String,
-        /// A permanent-deletion tombstone, without payload or task-source evidence.
         pub deleted_at?: String,
         pub recalled_by?: MessageSender,
-        /// What the Hub recorded this message's commands came to (`/model`,
-        /// `/effort`, stop notes). Kept as the Hub wrote it: a reader prints it.
         pub command_result?: serde_json::Value,
         pub sent_at: String,
     }
 }
 
-/// Inline `[after=<id>]` / `[under=<id>]` tags shown on mid-channel inserted blocks.
 pub fn block_placement_tags(message: &ChannelMessage) -> String {
     let mut tags = String::new();
     if let Some(id) = message.after_message_id.as_deref() {
@@ -744,7 +647,6 @@ pub fn block_placement_tags(message: &ChannelMessage) -> String {
     tags
 }
 
-/// Whether the message's latest non-tombstone mutation was a block move (rather than a body edit).
 pub fn latest_mutation_is_move(message: &ChannelMessage) -> bool {
     match (message.moved_at.as_deref(), message.edited_at.as_deref()) {
         (Some(_), None) => true,
@@ -753,20 +655,12 @@ pub fn latest_mutation_is_move(message: &ChannelMessage) -> bool {
     }
 }
 
-/// Metadata provenance of an activity entry (docs/design/conversation-activity.md).
 pub(crate) const CHANNEL_ACTIVITY_PROVENANCE: &str = "activity";
-
-/// Maximum steps stored in one committed work activity entry.
 pub const WORK_ACTIVITY_MAX_STEPS: usize = 50;
-
-/// Maximum sanitized diff characters stored on one committed work step.
 pub const WORK_STEP_DIFF_MAX_CHARS: usize = 4_000;
-
-/// Maximum total sanitized diff characters across all steps in one work entry.
 pub const WORK_ACTIVITY_MAX_TOTAL_DIFF_CHARS: usize = 24_000;
 
 wire_struct! {
-    /// One sanitized tool step recorded in a committed work activity entry.
     #[derive(PartialEq, Eq)]
     pub struct WorkActivityStep {
         pub tool: String,
@@ -777,8 +671,6 @@ wire_struct! {
 }
 
 wire_enum! {
-    /// A fact a Run's runtime observed about its own work, reported with
-    /// `channel_activity` and kept in the timeline as a compact entry.
     #[derive(PartialEq, Eq)]
     pub enum ChannelActivity (tag = "kind") {
         PullRequest {
@@ -798,43 +690,20 @@ wire_enum! {
     }
 }
 
-/// The activity an activity entry carries, from its metadata.
 pub(crate) fn channel_activity_of(metadata: Option<&serde_json::Value>) -> Option<ChannelActivity> {
-    let metadata = metadata?;
-    if !is_channel_activity(Some(metadata)) {
-        return None;
-    }
-    serde_json::from_value(metadata.get("xmatrixActivity")?.clone()).ok()
-}
-
-fn is_channel_activity(metadata: Option<&serde_json::Value>) -> bool {
-    metadata
-        .and_then(|metadata| metadata.get("xmatrixProvenance"))
-        .and_then(serde_json::Value::as_str)
-        == Some(CHANNEL_ACTIVITY_PROVENANCE)
+    let m = metadata.filter(|m| m["xmatrixProvenance"] == CHANNEL_ACTIVITY_PROVENANCE)?;
+    serde_json::from_value(m.get("xmatrixActivity")?.clone()).ok()
 }
 
 fn activity_kind(metadata: Option<&serde_json::Value>) -> Option<&str> {
-    if !is_channel_activity(metadata) {
-        return None;
-    }
-    metadata?.get("xmatrixActivity")?.get("kind")?.as_str()
+    let m = metadata.filter(|m| m["xmatrixProvenance"] == CHANNEL_ACTIVITY_PROVENANCE)?;
+    m.get("xmatrixActivity")?.get("kind")?.as_str()
 }
 
-/// Whether a message is a committed runtime work summary (`kind: "work"`).
 pub fn is_work_activity(metadata: Option<&serde_json::Value>) -> bool {
     activity_kind(metadata) == Some("work")
 }
 
-/// A runtime plan entry stored before plans were retired.
-fn is_retired_plan(metadata: Option<&serde_json::Value>) -> bool {
-    activity_kind(metadata) == Some("plan")
-}
-
-/// How history prints an entry nobody needs to read in full
-/// (docs/design/conversation-activity.md §4.3): an activity entry as its line.
-/// Order and the message id stay on the entry, so it can still be quoted or
-/// replied to.
 pub fn folded_history_line(message: &ChannelMessage) -> Option<String> {
     if message.recalled_at.is_some() {
         return None;
@@ -842,8 +711,7 @@ pub fn folded_history_line(message: &ChannelMessage) -> Option<String> {
     if let Some(activity) = channel_activity_of(message.metadata.as_ref()) {
         return Some(format!("▸ {}", channel_activity_line(&activity)));
     }
-    // A retired runtime plan entry still folds, as the line the Hub stored.
-    is_retired_plan(message.metadata.as_ref()).then(|| {
+    (activity_kind(message.metadata.as_ref()) == Some("plan")).then(|| {
         format!(
             "▸ {}",
             message
@@ -855,7 +723,6 @@ pub fn folded_history_line(message: &ChannelMessage) -> Option<String> {
     })
 }
 
-/// One plain line for an activity entry, the same glyphs the web shows.
 pub(crate) fn channel_activity_line(activity: &ChannelActivity) -> String {
     match activity {
         ChannelActivity::PullRequest {
@@ -885,21 +752,16 @@ pub(crate) fn channel_activity_line(activity: &ChannelActivity) -> String {
 }
 
 fn format_work_duration(started_at: &str, ended_at: &str) -> String {
-    let format = &time::format_description::well_known::Rfc3339;
-    let elapsed_secs = time::OffsetDateTime::parse(started_at, format)
-        .ok()
-        .zip(time::OffsetDateTime::parse(ended_at, format).ok())
-        .map(|(start, end)| (end - start).whole_milliseconds().max(0))
+    let elapsed_secs = crate::instant::parse_rfc3339(started_at)
+        .zip(crate::instant::parse_rfc3339(ended_at))
+        .map(|(s, e)| (e - s).whole_milliseconds().max(0))
         .map_or(1, |ms| ((ms + 500) / 1000).max(1));
     if elapsed_secs < 60 {
-        return format!("{elapsed_secs}s");
-    }
-    let minutes = elapsed_secs / 60;
-    let seconds = elapsed_secs % 60;
-    if seconds == 0 {
-        format!("{minutes}m")
+        format!("{elapsed_secs}s")
+    } else if elapsed_secs % 60 == 0 {
+        format!("{}m", elapsed_secs / 60)
     } else {
-        format!("{minutes}m {seconds}s")
+        format!("{}m {}s", elapsed_secs / 60, elapsed_secs % 60)
     }
 }
 
@@ -982,7 +844,6 @@ wire_struct! {
         pub name?: String,
         pub topic?: String,
         pub summary?: String,
-        /// Who wrote `summary`, when, and how far into the conversation it reaches.
         pub summary_source?: ChannelSummarySource,
         pub mode: String,
         pub message_count?: u64,
@@ -1002,9 +863,6 @@ wire_struct! {
 
     pub struct ChannelSummaryAuthor {
         pub kind: String,
-        /// Only `run` authors carry one. Since the Hub writes summaries as a text
-        /// task (`kind: "task"`), the author has no Run; requiring this field made
-        /// every channel-list read fail once any listed channel had such a summary.
         pub run_id?: String,
         pub agent_name: String,
     }
@@ -1018,13 +876,9 @@ wire_struct! {
     }
 }
 
-// memory-fabric: annotation types
-// Generic "target × namespace × opaque payload" record on a channel.
-// Hub never parses payload.
-
 wire_struct! {
     pub struct AnnotationTarget {
-        pub kind: String, // "channel" | "message" | "message_range"
+        pub kind: String,
         pub message_id?: String,
         pub start_sequence?: i64,
         pub end_sequence?: i64,
@@ -1032,7 +886,6 @@ wire_struct! {
 
     pub struct SerializedAnnotation {
         pub id: String,
-        /// Absent on the PostgreSQL authority, which answers for one Channel.
         pub channel_id~: String,
         pub namespace: String,
         pub target: AnnotationTarget,
@@ -1095,42 +948,45 @@ pub fn coarse_client_platform() -> Option<String> {
     }
 }
 
-/// Coarse release track (`stable | beta | dev`) derived from canonical semver.
 pub fn infer_release_channel(version: &str) -> Option<String> {
     let trimmed = version.trim();
     if trimmed.is_empty() {
         return None;
     }
-    let without_build = trimmed.split('+').next().unwrap_or(trimmed);
-    let mut parts = without_build.splitn(2, '-');
-    let core = parts.next().unwrap_or("");
-    let prerelease = parts.next();
+    let (core, prerelease) = trimmed
+        .split('+')
+        .next()
+        .unwrap_or(trimmed)
+        .split_once('-')
+        .map_or(
+            (trimmed.split('+').next().unwrap_or(trimmed), None),
+            |(c, p)| (c, Some(p)),
+        );
     if core == "0.0.0" {
         return Some("dev".into());
     }
-    let core_nums: Vec<&str> = core.split('.').collect();
-    if core_nums.len() != 3
-        || core_nums
+    let parts: Vec<&str> = core.split('.').collect();
+    if parts.len() != 3
+        || parts
             .iter()
             .any(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()))
     {
         return None;
     }
-    match prerelease {
-        None => Some("stable".into()),
-        Some(tag) => {
-            let first = tag.split('.').next().unwrap_or("").to_ascii_lowercase();
-            if first == "beta"
-                || first.starts_with("beta")
-                || first == "rc"
-                || first.starts_with("rc")
-            {
-                Some("beta".into())
-            } else {
-                Some("dev".into())
+    Some(
+        match prerelease {
+            None => "stable",
+            Some(tag) => {
+                let first = tag.split('.').next().unwrap_or("").to_ascii_lowercase();
+                if first.starts_with("beta") || first.starts_with("rc") {
+                    "beta"
+                } else {
+                    "dev"
+                }
             }
         }
-    }
+        .into(),
+    )
 }
 
 wire_struct! {
@@ -1144,17 +1000,16 @@ wire_struct! {
     }
 }
 
-/// Advertised in `agent_instance_connected.hubCapabilities` when the Hub honors
-/// `agent_instance_connect.joinChannel` in the same round trip as connect.
 pub const AGENT_CONNECT_JOIN_CHANNEL_CAPABILITY: &str = "connect_join_channel_v1";
-/// Advertised in `agent_instance_connected.hubCapabilities` when the Hub catches
-/// up in-place edited blocks (`sequence <= afterSequence`) on `join_channel` and
-/// `replay_channel_history` using snapshot revision/timestamp/version watermarks.
 pub const AGENT_JOIN_EDIT_CATCHUP_CAPABILITY: &str = "join_edit_catchup_v1";
-/// Hub serves blockless continuous Channel document read/patch/cursor routes.
 pub const HUB_CAPABILITY_CHANNEL_DOCUMENT_V1: &str = "channel_document_v1";
-/// Hub supports character-exact `working_presence` spans (`charOffset`/`charEnd`).
 pub const HUB_CAPABILITY_WORKING_PRESENCE_CHAR_SPAN_V1: &str = "working_presence_char_span_v1";
+pub const AGENT_RUNTIME_LIVE_OUTPUT: &str = "live_output_v1";
+pub const AGENT_RUNTIME_TURN_INTERRUPT: &str = "turn_interrupt_v1";
+pub const AGENT_RUNTIME_QUEUED_CONTROL_SWITCH: &str = "queued_control_switch_v1";
+pub const BLOCK_STREAM_V1_CAPABILITY: &str = "block_stream_v1";
+pub const HISTORY_CONTENT_PROTOCOL_VERSION: u64 = 1;
+pub const AGENT_INBOX_FRAME_CAPABILITY: &str = "agent_inbox_frame";
 
 wire_struct! {
     #[derive(PartialEq, Eq)]
@@ -1171,6 +1026,7 @@ wire_struct! {
         pub edited_versions?: std::collections::BTreeMap<String, u64>,
         pub edit_catchup_cursor?: EditCatchupCursor,
     }
+
     #[derive(PartialEq, Eq)]
     pub(crate) struct AgentInstanceInlineJoinChannel {
         pub request_id?: String,
@@ -1199,22 +1055,6 @@ pub(crate) struct AgentInstanceConnectMessage {
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub join_channel: Option<AgentInstanceInlineJoinChannel>,
 }
-
-/// The runtime capability that says it reports what its Instance writes as it
-/// writes; only then does the Hub send `live_output_wanted`
-/// (`AGENT_RUNTIME_LIVE_OUTPUT` in protocol/connections/agent-instance.ts).
-pub const AGENT_RUNTIME_LIVE_OUTPUT: &str = "live_output_v1";
-/// (`AGENT_RUNTIME_TURN_INTERRUPT` in protocol/connections/agent-instance.ts).
-pub const AGENT_RUNTIME_TURN_INTERRUPT: &str = "turn_interrupt_v1";
-/// (`AGENT_RUNTIME_QUEUED_CONTROL_SWITCH` in protocol/connections/agent-instance.ts).
-pub const AGENT_RUNTIME_QUEUED_CONTROL_SWITCH: &str = "queued_control_switch_v1";
-/// Unified single-writer DO block streaming capability (`BLOCK_STREAM_V1_CAPABILITY` in protocol/block-stream.ts).
-pub const BLOCK_STREAM_V1_CAPABILITY: &str = "block_stream_v1";
-/// Wire schema version for daemon channel-history content authority caching (`wire-contracts.json`).
-pub const HISTORY_CONTENT_PROTOCOL_VERSION: u64 = 1;
-/// Runtime capability: consumes durable Agent Inbox wakes as typed frames
-/// (`AGENT_INBOX_FRAME_CAPABILITY` in protocol/connections/agent-instance.ts).
-pub const AGENT_INBOX_FRAME_CAPABILITY: &str = "agent_inbox_frame";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1284,12 +1124,12 @@ pub(crate) fn runtime_instruction(
     })
 }
 
-/// Maximum characters per `block_stream_delta` chunk (`BLOCK_STREAM_DELTA_MAX_CHARS` in protocol/block-stream.ts).
 pub const BLOCK_STREAM_DELTA_MAX_CHARS: usize = 8_000;
-/// Maximum UTF-8 bytes per `block_stream_open` / `block_stream_close` body (`BLOCK_STREAM_BODY_MAX_BYTES` in protocol/block-stream.ts).
 pub const BLOCK_STREAM_BODY_MAX_BYTES: usize = 64 * 1024;
+pub const LIVE_OUTPUT_APPEND_MAX_CHARS: usize = 4_000;
+pub const LIVE_OUTPUT_TOOL_DETAIL_MAX_CHARS: usize = 160;
+pub const LIVE_OUTPUT_TOOL_DIFF_MAX_CHARS: usize = 4_000;
 
-/// Single-writer DO block stream mode (`BlockStreamMode` in protocol/block-stream.ts).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum BlockStreamMode {
@@ -1298,22 +1138,6 @@ pub enum BlockStreamMode {
     Append,
 }
 
-wire_struct! {
-    /// Optional placement metadata for unpersisted new blocks (`BlockStreamPlacement` in protocol/block-stream.ts).
-    #[derive(PartialEq, Eq, Default)]
-    pub struct BlockStreamPlacement {
-        pub after_message_id?: String,
-        pub under_message_id?: String,
-        pub reply_to_message_id?: String,
-    }
-}
-/// A frame appends at most this many characters; longer text is split.
-pub const LIVE_OUTPUT_APPEND_MAX_CHARS: usize = 4_000;
-/// A tool detail carries at most this many sanitized single-line characters.
-pub const LIVE_OUTPUT_TOOL_DETAIL_MAX_CHARS: usize = 160;
-pub const LIVE_OUTPUT_TOOL_DIFF_MAX_CHARS: usize = 4_000;
-
-/// What an Instance is doing at this moment of its turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LiveOutputState {
@@ -1323,7 +1147,6 @@ pub enum LiveOutputState {
     Idle,
 }
 
-/// Structured wait target carried by `WorkingPresenceInput` when `verb == "waiting"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkingPresenceWaitingKind {
@@ -1334,61 +1157,47 @@ pub enum WorkingPresenceWaitingKind {
 }
 
 wire_struct! {
+    #[derive(PartialEq, Eq, Default)]
+    pub struct BlockStreamPlacement {
+        pub after_message_id?: String,
+        pub under_message_id?: String,
+        pub reply_to_message_id?: String,
+    }
+
     #[derive(PartialEq, Eq)]
     pub struct WorkingPresenceWaitingOn {
         pub kind: WorkingPresenceWaitingKind,
         pub id?: String,
     }
 
-    /// Unified working-cursor presence payload attached to `LiveOutputFrame`.
-    /// Hub binds `actor` from the authenticated Instance session.
     #[derive(PartialEq, Eq)]
     pub struct WorkingPresenceInput {
         pub block_id?: String,
         pub verb: String,
-        /// Already-sanitized single-line target/context (never raw command lines or unredacted paths).
         pub object?: String,
         pub waiting_on?: WorkingPresenceWaitingOn,
         pub since?: u64,
     }
 
-    /// What one Instance is writing now. Never stored and never a trace: it
-    /// reaches only the people watching the Channel. The connection numbers each
-    /// frame it writes (`seq`), so that is not part of what a runtime fills in.
     #[derive(PartialEq, Eq)]
     pub struct LiveOutputFrame {
         pub channel_id: String,
-        /// One run of text; a new id starts a new text.
         pub segment_id: String,
         pub state: LiveOutputState,
-        /// Text added to the segment since the previous frame.
         pub append?: String,
-        /// With `tool`: the tool's name only, never its input or output.
         pub tool_name?: String,
-        /// With `tool`: sanitized short target (file path, command summary, search query).
         pub tool_detail?: String,
-        /// With `tool`: sanitized unified diff for a file modification.
         pub tool_diff?: String,
-        /// Pre-allocated message id for the current work span; committed as a `work` activity entry when the span finishes.
         pub work_message_id?: String,
-        /// Channel block/message id this live work anchors to (e.g. a block being edited in place).
         pub anchor_message_id?: String,
-        /// Epoch milliseconds when the current live phase (`thinking`, `writing`, or current `tool`) began.
         pub phase_since?: u64,
-        /// Unified working-cursor presence (`{ blockId, verb, object, waitingOn, since }`).
         pub working_presence?: WorkingPresenceInput,
-        /// The segment is a reply that becomes a Channel message with this id.
         pub reply_message_id?: String,
         pub reply_to_message_id?: String,
-        /// Explicit `after:<id>` placement for a streaming reply, matching commit.
         pub reply_after_message_id?: String,
-        /// Explicit `under:<id>` placement for a streaming reply, matching commit.
         pub reply_under_message_id?: String,
-        /// Existing block id being updated in place (`edit:<id>` or coalesced progress).
         pub edit_message_id?: String,
-        /// With `edit_message_id`: `"replace"` or `"append"`.
         pub edit_mode?: String,
-        /// The reply was given up and no message will come.
         pub reply_abandoned?: bool,
     }
 }
@@ -1440,8 +1249,6 @@ wire_enum! {
             app_mentions?: Vec<ChannelAppMention>,
             metadata?: serde_json::Value,
         },
-        /// A fact this Run's runtime observed about its own work. The Hub writes
-        /// the entry and delivers it as context, never as work.
         ChannelActivity {
             request_id?: String,
             channel_id: String,
@@ -1453,7 +1260,6 @@ wire_enum! {
             channel_id: String,
             sequence?: u64,
         },
-        /// Acknowledges one durable Agent Inbox runtime wake consumed by this Instance.
         AgentInboxAck {
             request_id?: String,
             channel_id: String,
@@ -1483,18 +1289,14 @@ wire_enum! {
             request_id: String,
             model?: String,
             error?: String,
-            /// The switch cancelled a turn that was running; Hub decides its continuation.
             interrupted_turn?: bool,
-            /// The Instance was busy: selection was queued for the next turn boundary.
             queued?: bool,
         },
         AgentEffortSwitchResult {
             request_id: String,
             effort?: String,
             error?: String,
-            /// The switch cancelled a turn that was running; Hub decides its continuation.
             interrupted_turn?: bool,
-            /// The Instance was busy: selection was queued for the next turn boundary.
             queued?: bool,
         },
         AgentTurnInterruptResult {
@@ -1521,30 +1323,21 @@ wire_enum! {
             error_message?: String,
             attempt_token?: String,
         },
-        /// What a `/config` or `/fast` control did, as facts; Hub words the notice.
         AgentParameterControlResult {
             request_id?: String,
             channel_id: String,
-            /// The control message this answers.
             source_message_id: String,
             parameter?: String,
-            /// `query`, `select` or `toggle`.
             action: String,
-            /// The parameter's value as the session holds it after the control.
             current?: String,
-            /// A retained selection the provider has not confirmed yet.
             pending?: String,
             choices?[]: String,
-            /// The provider's own note on the parameter (cooldown, disabled).
             notice?: String,
-            /// The original error when the control failed.
             error?: String,
         },
-        /// The harness withdrew a question it asked on a card; Hub settles the card.
         HarnessQuestionClosed {
             request_id?: String,
             channel_id: String,
-            /// The request id the card was posted with, which names its message.
             card_request_id: String,
             reason?: String,
         },
@@ -1559,17 +1352,10 @@ wire_enum! {
             reason?: String,
             detail?: String,
             snapshot?: AgentLifecycleSnapshot,
-            /// RFC 3339 time a `usage_limited` provider account resets, when known.
             resets_at?: String,
-            /// What a `usage_limited` failure used up: `account`, the `scope` of
-            /// one scoped quota window (`"Fable"`), or `unresolved`.
             quota_scope?: String,
-            /// Why an `unresolved` quota scope could not be told.
             quota_scope_reason?: String,
-            /// The complete provider reading a `usage_limited` scope was told
-            /// from, when the read succeeded.
             usage?: Box<LlmUsage>,
-            /// Tasks still pending when `background_tasks_interrupted` was observed.
             pending_tasks?: u32,
             ts?: String,
         },
@@ -1603,13 +1389,9 @@ wire_enum! {
             availability: String,
             complete: bool,
             events: Vec<crate::agent_trace_store::AgentHostTraceEvent>,
-            /// Always serialized (null on the oldest page): its presence tells Hub
-            /// this host pages, so a `before` read is never answered with the
-            /// newest page by a host that ignored the cursor.
             next_cursor~: Option<String>,
         },
         LiveOutput {
-            /// Increases by one per frame written on a connection.
             seq: u64,
             #[serde(flatten)]
             frame: LiveOutputFrame,
@@ -1703,13 +1485,8 @@ wire_enum! {
         AgentInstanceConnected {
             agent: SerializedAgent,
             peers: Vec<SerializedAgent>,
-            /// Canonical xMatrix Hub release semver when known.
             hub_version?: String,
-            /// Coarse Hub release track (`stable | beta | dev`).
             hub_release_channel?: String,
-            /// Client frame types this Hub accepts beyond the original set. A Hub
-            /// closes the socket on a type it does not know, so a newer type is
-            /// sent only when listed here.
             hub_capabilities?: Vec<String>,
         },
         Presence {
@@ -1742,8 +1519,6 @@ wire_enum! {
         ShutdownRequested {
             reason?: String,
         },
-        /// Someone watches this Channel for the next `for_ms` milliseconds,
-        /// counted from when this frame arrives.
         LiveOutputWanted {
             channel_id: String,
             for_ms: u64,
@@ -1756,7 +1531,6 @@ wire_enum! {
             since?: String,
             before?: String,
             max_bytes?: u32,
-            /// A `since` read may wait up to this long for a newer event.
             wait_ms?: u32,
         },
         AgentTurnRetryDecision {
@@ -1769,19 +1543,12 @@ wire_enum! {
             input?: String,
             reason?: String,
         },
-        /// The Hub's instruction that one Instance continue the turn a live
-        /// switch cancelled, sent to that Instance alone: `prompt` is the input,
-        /// and only an Instance still waiting on one of `request_ids` runs it.
-        /// Sent only to a runtime advertising `switch_continuation_frame`.
         AgentSwitchContinuation {
             channel_id: String,
             instance_id: String,
             request_ids: Vec<String>,
             prompt: String,
         },
-        /// A durable Agent Inbox wake (for example a questionnaire card answer),
-        /// delivered to the targeted Instance instead of a Channel message. Sent
-        /// only to a runtime advertising `agent_inbox_frame`.
         AgentInboxWake {
             channel_id: String,
             inbox_id: String,
@@ -1806,11 +1573,8 @@ wire_enum! {
             request_id?: String,
             channel_id: String,
             agent: SerializedAgent,
-            /// Server-authored UTC RFC-3339 timestamp at join, used as a client-clock-independent edit catch-up cursor.
             server_time?: String,
-            /// Exact count of edit catch-up frames immediately following this `channel_joined` frame.
             pending_edit_catchup_count?: usize,
-            /// Continuation cursor when edit catch-up hit its per-batch page cap with more blocks remaining.
             edit_catchup_cursor?: EditCatchupCursor,
         },
         ChannelLeft {
@@ -1818,38 +1582,22 @@ wire_enum! {
             channel_id: String,
             agent: SerializedAgent,
         },
-        /// One committed message plus transport facts. The message is nested and
-        /// carried verbatim, so a delivery cannot describe a different message than
-        /// history does; only the fields around it are transport.
         ChannelMessageReceived {
             message: ChannelMessage,
             client_message_id?: String,
             ack_required~: Option<bool>,
             interrupt_requested~: Option<bool>,
-            /// With `interrupt_requested`: a runtime that can steer joins this
-            /// delivery to its active turn instead of cancelling it. Absent from an
-            /// older Hub, whose interrupts stay interrupts.
             steer_allowed?: bool,
-            /// Work or orientation. Absent means work: a hub that predates the
-            /// field must never have its deliveries silently dropped.
             delivery_intent?: String,
-            /// The message as this Instance reads it in a turn, rendered by the
-            /// Hub. Absent from an older Hub; the runtime then renders it itself.
             prompt?: String,
-            /// For edit catch-up wakes: the highest entityVersion whose edit requested
-            /// Agent notification when newer silent edits have since bumped `message.entity_version`.
             wake_entity_version?: u64,
         },
         ChannelHistoryReplay {
             message: ChannelMessage,
             ack_required~: Option<bool>,
             delivery_intent?: String,
-            /// As for live delivery: the Hub's rendering of the message for a turn.
             prompt?: String,
-            /// Hub's verdict on whether this catch-up cancels the running turn,
-            /// decided exactly as for live delivery. Absent from an older Hub.
             interrupt_requested?: bool,
-            /// As for live delivery: the interrupt may steer the active turn instead.
             steer_allowed?: bool,
         },
         ChannelMessageUpdated {

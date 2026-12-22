@@ -123,32 +123,30 @@ struct RunOutcome {
 /// Run one registry argv: bounded output, a hard deadline that ends the whole
 /// process tree, and nothing read from stdin.
 async fn ensure_managed_tool(command: &str) -> std::result::Result<std::path::PathBuf, String> {
-    let stem = xmatrix_cli_agent::launcher_stem(command);
-    let (label, res) = if stem.eq_ignore_ascii_case("npm") {
-        (
+    let stem = xmatrix_cli_agent::launcher_stem(command).to_ascii_lowercase();
+    let (label, res) = match stem.as_str() {
+        "npm" => (
             "Node.js",
             crate::runtime_daemon_harness_native::ensure_managed_npm().await,
-        )
-    } else if stem.eq_ignore_ascii_case("bun") {
-        (
+        ),
+        "bun" => (
             "Bun",
             crate::runtime_daemon_harness_native::ensure_managed_bun().await,
-        )
-    } else if stem.eq_ignore_ascii_case("uv") {
-        (
+        ),
+        "uv" => (
             "uv",
             crate::runtime_daemon_harness_native::ensure_managed_uv().await,
-        )
-    } else {
-        return Err(ResolveProgramError::ToolNotFound {
-            command: command.to_string(),
+        ),
+        _ => {
+            return Err(ResolveProgramError::ToolNotFound {
+                command: command.to_string(),
+            }
+            .to_string());
         }
-        .to_string());
     };
     res.map_err(|error| {
         format!(
-            "Required tool `{}` was not found on PATH and automatic {label} setup failed: {error}",
-            stem.to_ascii_lowercase()
+            "Required tool `{stem}` was not found on PATH and automatic {label} setup failed: {error}"
         )
     })
 }
@@ -584,28 +582,19 @@ async fn verify_launcher(
     } else {
         None
     };
-    match (&global_bin, dirs::home_dir()) {
-        (Some(bin), Some(home)) => {
-            match link_launcher(preset, bin, &home.join(".local").join("bin")) {
-                Ok(Some(link)) => {
-                    note = format!("Linked {} to {}.", link.display(), bin.display());
-                }
-                Ok(None) => {
-                    note.push_str(&format!(
-                        " npm installs global commands in {}.",
-                        bin.display()
-                    ));
-                }
-                Err(error) => note.push_str(&format!(" {error}")),
+    if let Some(bin) = global_bin {
+        match dirs::home_dir()
+            .map(|home| link_launcher(preset, &bin, &home.join(".local").join("bin")))
+        {
+            Some(Ok(Some(link))) => {
+                note = format!("Linked {} to {}.", link.display(), bin.display());
             }
-        }
-        (Some(bin), None) => {
-            note.push_str(&format!(
+            Some(Err(error)) => note.push_str(&format!(" {error}")),
+            _ => note.push_str(&format!(
                 " npm installs global commands in {}.",
                 bin.display()
-            ));
+            )),
         }
-        _ => {}
     }
     if resolve_launcher(preset).is_none() {
         outcome.status = HarnessActionStatus::Failed;
@@ -1047,56 +1036,50 @@ async fn run_update_with_fallback(
 /// The shared executor: unknown presets and missing platform recipes are
 /// `unsupported`; every completed action re-probes its preset.
 pub(crate) async fn execute(preset_id: &str, action: HarnessAction) -> HarnessActionResult {
-    if matches!(
-        action,
-        HarnessAction::LoginStart
-            | HarnessAction::LoginStartAccount
-            | HarnessAction::LoginFinish
-            | HarnessAction::LoginCancel
-            | HarnessAction::Logout
-    ) {
-        return crate::runtime_daemon_harness_login::execute(preset_id, action, None).await;
-    }
     let preset = registry_preset(preset_id);
-    if action == HarnessAction::Release {
+    match action {
+        HarnessAction::LoginStart
+        | HarnessAction::LoginStartAccount
+        | HarnessAction::LoginFinish
+        | HarnessAction::LoginCancel
+        | HarnessAction::Logout => {
+            return crate::runtime_daemon_harness_login::execute(preset_id, action, None).await;
+        }
         // Only the daemon knows which Runs are live; a local call assumes one may be.
-        return release(preset_id, true).await;
-    }
-    if action == HarnessAction::Check {
+        HarnessAction::Release => return release(preset_id, true).await,
         // Manual checks and scheduled reports use the same read-only probe.
         // Opening an ACP session may start interactive sign-in on its own.
-        let Some(preset) = preset else {
-            return result(preset_id, action, HarnessActionStatus::Unsupported);
-        };
-        let mut checked = result(preset_id, action, HarnessActionStatus::Succeeded);
-        checked.item = probed_item(preset).await;
-        return checked;
-    }
-    if matches!(
-        action,
-        HarnessAction::QuotaAccessOn | HarnessAction::QuotaAccessOff
-    ) {
-        return set_quota_access(preset_id, action, preset).await;
-    }
-    if action == HarnessAction::QuotaReset {
-        let key = uuid::Uuid::new_v4().to_string();
-        return execute_quota_reset(preset_id, &key).await;
-    }
-    if action == HarnessAction::Refresh {
-        for preset in agent_presets() {
-            read_latest_version(preset).await;
+        HarnessAction::Check => {
+            let Some(preset) = preset else {
+                return result(preset_id, action, HarnessActionStatus::Unsupported);
+            };
+            let mut checked = result(preset_id, action, HarnessActionStatus::Succeeded);
+            checked.item = probed_item(preset).await;
+            return checked;
         }
-        let inventory = inventory().await;
-        let mut result = result(preset_id, action, HarnessActionStatus::Succeeded);
-        result.item = preset.and_then(|preset| {
-            inventory["items"]
-                .as_array()?
-                .iter()
-                .find(|item| item["id"] == preset.id.as_str())
-                .cloned()
-        });
-        result.inventory = Some(inventory);
-        return result;
+        HarnessAction::QuotaAccessOn | HarnessAction::QuotaAccessOff => {
+            return set_quota_access(preset_id, action, preset).await;
+        }
+        HarnessAction::QuotaReset => {
+            return execute_quota_reset(preset_id, &uuid::Uuid::new_v4().to_string()).await;
+        }
+        HarnessAction::Refresh => {
+            for preset in agent_presets() {
+                read_latest_version(preset).await;
+            }
+            let inventory = inventory().await;
+            let mut outcome = result(preset_id, action, HarnessActionStatus::Succeeded);
+            outcome.item = preset.and_then(|preset| {
+                inventory["items"]
+                    .as_array()?
+                    .iter()
+                    .find(|item| item["id"] == preset.id.as_str())
+                    .cloned()
+            });
+            outcome.inventory = Some(inventory);
+            return outcome;
+        }
+        _ => {}
     }
     let Some((preset, management)) =
         preset.and_then(|preset| Some((preset, preset.management.as_ref()?)))

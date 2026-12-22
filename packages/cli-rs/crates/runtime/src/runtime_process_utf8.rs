@@ -1172,12 +1172,9 @@ mod daemon_update_recovery_tests {
 }
 
 fn daemon_spawn_cwd_from_values(headless: bool, spawn_cwd: Option<&str>) -> Option<PathBuf> {
-    if !headless {
-        return None;
-    }
-    spawn_cwd
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
+    headless
+        .then(|| spawn_cwd.and_then(non_empty_trimmed))
+        .flatten()
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
 }
@@ -1197,20 +1194,10 @@ fn headless_identity_runtime_mismatch_from_values(
     tool: &str,
     expected_runtime: Option<&str>,
 ) -> bool {
-    if !headless {
+    if !headless || identity_override.and_then(non_empty_trimmed).is_none() {
         return false;
     }
-    if identity_override
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .is_none()
-    {
-        return false;
-    }
-    let Some(expected_runtime) = expected_runtime
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    else {
+    let Some(expected_runtime) = expected_runtime.and_then(non_empty_trimmed) else {
         return false;
     };
     // A registration may name its runtime by absolute path; compare the

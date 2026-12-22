@@ -1,5 +1,5 @@
 //! Verified Claude stream bindings. Only native initialize facts are published.
-use crate::{harness_parameters::choice, protocol};
+use crate::{JsonExt, harness_parameters::choice, protocol};
 use serde_json::{Value, json};
 
 #[derive(Clone, Default)]
@@ -35,17 +35,15 @@ pub(crate) fn settings_request(
 /// grammar supplements model rows; option names are provider data.
 fn effort_workflow_modes(value: &Value) -> Vec<String> {
     let Some(hint) = value
-        .get("commands")
-        .and_then(Value::as_array)
+        .arr_field("commands")
         .filter(|commands| commands.len() <= 1000)
         .and_then(|commands| {
             commands.iter().find(|command| {
-                command.get("name").and_then(Value::as_str) == Some("effort")
-                    && command.get("builtin").and_then(Value::as_bool) == Some(true)
+                command.str_field("name") == Some("effort")
+                    && command.bool_field("builtin") == Some(true)
             })
         })
-        .and_then(|command| command.get("argumentHint"))
-        .and_then(Value::as_str)
+        .and_then(|command| command.str_field("argumentHint"))
         .filter(|hint| hint.len() <= 4096)
         .and_then(|hint| hint.strip_prefix('<')?.strip_suffix('>'))
     else {
@@ -88,33 +86,23 @@ fn claude_quota_scope(display_name: &str) -> Option<String> {
 
 pub(crate) fn initialize_facts(value: &Value, model: Option<&str>) -> Facts {
     let workflow_modes = effort_workflow_modes(value);
-    let rows = value.get("models").and_then(Value::as_array);
+    let rows = value.arr_field("models");
     let models = rows.filter(|rows| rows.len() <= 100).map(|rows| {
         let mut models: Vec<protocol::AgentModelInfo> = rows
             .iter()
             .filter_map(|row| {
-                let id = row.get("value")?.as_str()?;
+                let id = row.str_field("value")?;
                 choice("model", "Model", vec![id.into()], None)?;
+                let display_name = row.str_field("displayName");
                 Some(protocol::AgentModelInfo {
                     quota_scopes: (id != "default")
-                        .then(|| row.get("displayName").and_then(Value::as_str))
+                        .then_some(display_name)
                         .flatten()
                         .and_then(claude_quota_scope)
                         .map(|scope| vec![scope]),
                     id: id.into(),
-                    model: row
-                        .get("resolvedModel")
-                        .and_then(Value::as_str)
-                        .unwrap_or(id)
-                        .into(),
-                    display_name: Some(
-                        row.get("displayName")
-                            .and_then(Value::as_str)
-                            .unwrap_or(id)
-                            .chars()
-                            .take(160)
-                            .collect(),
-                    ),
+                    model: row.str_field("resolvedModel").unwrap_or(id).into(),
+                    display_name: Some(display_name.unwrap_or(id).chars().take(160).collect()),
                     hidden: None,
                     is_default: Some(id == "default"),
                     default_reasoning_effort: None,
@@ -123,8 +111,7 @@ pub(crate) fn initialize_facts(value: &Value, model: Option<&str>) -> Facts {
                     upgrade: None,
                     description: None,
                     supported_reasoning_efforts: row
-                        .get("supportedEffortLevels")
-                        .and_then(Value::as_array)
+                        .arr_field("supportedEffortLevels")
                         .and_then(|values| {
                             let mut options: Vec<_> = values
                                 .iter()
@@ -167,70 +154,52 @@ pub(crate) fn initialize_facts(value: &Value, model: Option<&str>) -> Facts {
     let selected = rows.and_then(|rows| {
         rows.iter().find(|row| match model {
             Some(model) => {
-                row.get("value").and_then(Value::as_str) == Some(model)
-                    || row.get("resolvedModel").and_then(Value::as_str) == Some(model)
+                row.str_field("value") == Some(model)
+                    || row.str_field("resolvedModel") == Some(model)
             }
-            None => row.get("value").and_then(Value::as_str) == Some("default"),
+            None => row.str_field("value") == Some("default"),
         })
     });
     let mut parameters = Vec::new();
-    if value
-        .get("fast_mode_state")
-        .and_then(Value::as_str)
-        .is_some()
-        && selected
-            .and_then(|row| row.get("supportsFastMode"))
-            .and_then(Value::as_bool)
-            == Some(true)
+    let fast_mode_state = value.str_field("fast_mode_state");
+    if let Some(state) = fast_mode_state
+        && selected.and_then(|row| row.bool_field("supportsFastMode")) == Some(true)
         && let Some(mut p) = choice(
             "fast",
             "Fast",
             vec!["on".into(), "off".into()],
-            value
-                .get("fast_mode_state")
-                .and_then(Value::as_str)
-                .map(|state| if state == "cooldown" { "on" } else { state }.to_string()),
+            Some(if state == "cooldown" { "on" } else { state }.to_string()),
         )
     {
-        p.notice = if value.get("fast_mode_state").and_then(Value::as_str) == Some("cooldown") {
+        p.notice = if state == "cooldown" {
             Some("cooldown".into())
         } else {
             crate::harness_parameters::metadata_text(value.get("fast_mode_disabled_reason"), 160)
         };
         parameters.push(p);
     }
-    if let Some(mut p) = value
-        .get("available_output_styles")
-        .and_then(Value::as_array)
-        .and_then(|styles| {
-            choice(
-                "outputStyle",
-                "Output style",
-                styles
-                    .iter()
-                    .filter_map(|v| v.as_str().map(str::to_string))
-                    .collect(),
-                value
-                    .get("output_style")
-                    .and_then(Value::as_str)
-                    .map(str::to_string),
-            )
-        })
-    {
+    if let Some(mut p) = value.arr_field("available_output_styles").and_then(|styles| {
+        choice(
+            "outputStyle",
+            "Output style",
+            styles
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect(),
+            value.str_field("output_style").map(str::to_string),
+        )
+    }) {
         p.kind = Some(protocol::HarnessParameterKind::Enum);
         parameters.push(p);
     }
     Facts {
         models,
         parameters,
-        fast_state: value
-            .get("fast_mode_state")
-            .and_then(Value::as_str)
+        fast_state: fast_mode_state
             .filter(|v| matches!(*v, "on" | "off" | "cooldown"))
             .map(str::to_string),
         fast_disabled_reason: value
-            .get("fast_mode_disabled_reason")
-            .and_then(Value::as_str)
+            .str_field("fast_mode_disabled_reason")
             .map(|v| v.chars().take(160).collect()),
     }
 }

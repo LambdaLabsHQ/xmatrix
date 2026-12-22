@@ -4,35 +4,18 @@ use crate::config;
 
 pub(crate) const DAEMON_REQUEST_URL_ENV: &str = "XMATRIX_DAEMON_REQUEST_URL";
 pub(crate) const DAEMON_REQUEST_CAPABILITY_ENV: &str = "XMATRIX_DAEMON_REQUEST_CAPABILITY";
-
-/// Largest broker locator this will read. The file holds one small record.
 const MAX_BROKER_STATE_BYTES: u64 = 4096;
 
 fn loopback_broker_url(value: &str) -> Option<String> {
     let url = value.trim().trim_end_matches('/').to_string();
     let parsed = Url::parse(&url).ok()?;
     (parsed.scheme() == "http"
-        && matches!(
-            parsed.host_str(),
-            Some("127.0.0.1") | Some("localhost") | Some("::1")
-        )
+        && matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "::1"))
         && parsed.path() == "/")
         .then_some(url)
 }
 
-/// The daemon binds an ephemeral port and records it here on every start, so
-/// this is the only locator that is current. The spawn-time environment value
-/// is a seed: it is correct until the daemon restarts and then names a port
-/// that is dead — or worse, one that some unrelated process has since taken.
-///
-/// Read the profile's own record first for exactly that reason. Preferring the
-/// environment and only falling back on a connection failure would hand this
-/// Run's capability to whoever now answers on the old port.
 fn daemon_request_broker_locator() -> Option<String> {
-    // The shared record is where every locator is moving. Prefer it, and say so
-    // when it is unreadable: a corrupt record that silently becomes "no record"
-    // is indistinguishable from a daemon that never started, and that ambiguity
-    // is what made the same failure expensive to diagnose.
     match crate::daemon_record::read_record() {
         Ok(Some(record)) => {
             if let Some(url) = record
@@ -79,19 +62,11 @@ pub fn inside_agent_run() -> bool {
     config::non_empty_env("XMATRIX_RUN_ID").is_some()
 }
 
-/// After `xmatrix update`, a live Run still presents its spawn-time capability
-/// while the replacement daemon only holds the one-way verifier key restored
-/// from the run registry. When those disagree, prefer the exact registry key
-/// for this Run/execution so send can re-authorize without re-spawning.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum DaemonRequestCapabilityRediscovery {
-    /// One persisted key differs from the spawn-time capability.
     Replacement { url: String, capability: String },
-    /// Registry and sidecar disagree about the same Run — do not pick one.
     Ambiguous { distinct_count: usize },
-    /// A registry/sidecar path existed but could not be read or parsed.
     Unreadable { detail: String },
-    /// No persisted key for this Run/execution.
     None,
 }
 
@@ -127,47 +102,31 @@ pub(crate) fn rediscovered_daemon_request_capability(
     }
 }
 
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PersistedRunRequestCapability {
-    #[serde(default)]
-    run_id: Option<String>,
-    #[serde(default)]
-    execution_key: Option<String>,
-    #[serde(default)]
-    request_capability: Option<String>,
+wire_struct! {
+    struct PersistedRunRequestCapability {
+        run_id?: String,
+        execution_key?: String,
+        request_capability?: String,
+    }
 }
 
-/// This Run's execution key: the spawn-time environment value, or — when the
-/// harness kept it from its tool shell — the one the daemon recorded for the
-/// Run whose request capability this process holds.
-///
-/// Some harnesses drop credential-shaped names from every command they run
-/// (DeepSeek Harness removes anything matching `KEY|PASSWORD|SECRET|TOKEN`), so
-/// `XMATRIX_EXECUTION_KEY` never arrives while `XMATRIX_RUN_ID` and the request
-/// capability do. The Run id alone selects nothing here: the caller must hold
-/// the capability the daemon issued to that same Run, which is the proof every
-/// brokered request already rests on.
 pub fn run_execution_key() -> Option<String> {
     if let Some(key) = config::non_empty_env("XMATRIX_EXECUTION_KEY") {
         return Some(key);
     }
     let run_id = config::non_empty_env("XMATRIX_RUN_ID")?;
     let capability = config::non_empty_env(DAEMON_REQUEST_CAPABILITY_ENV)?;
-    let runs = read_persisted_runs_for_request_capability().ok()?;
+    let runs = config::read_persisted_daemon_runs().ok()?;
     recorded_execution_key(&runs, &run_id, &capability)
 }
 
-/// The one execution key recorded for `run_id` beside `capability`. The
-/// registry keeps the capability as its `sha256:` verifier; an older record
-/// holds it raw. Records that disagree name no key.
 fn recorded_execution_key(
     runs: &[PersistedRunRequestCapability],
     run_id: &str,
     capability: &str,
 ) -> Option<String> {
     let verifier = format!("sha256:{}", crate::hex::sha256_hex(capability.as_bytes()));
-    let mut keys = runs
+    let mut keys: Vec<_> = runs
         .iter()
         .filter(|run| run.run_id.as_deref() == Some(run_id))
         .filter(|run| {
@@ -178,7 +137,7 @@ fn recorded_execution_key(
         })
         .filter_map(|run| run.execution_key.as_deref().map(str::trim))
         .filter(|key| !key.is_empty())
-        .collect::<Vec<_>>();
+        .collect();
     keys.sort_unstable();
     keys.dedup();
     match keys.as_slice() {
@@ -191,97 +150,22 @@ fn read_persisted_request_capabilities_for_run(
     run_id: &str,
     execution_key: &str,
 ) -> std::result::Result<Vec<String>, String> {
-    let runs = read_persisted_runs_for_request_capability()?;
-    let mut capabilities = Vec::new();
-    for run in runs {
-        if run.run_id.as_deref() != Some(run_id)
-            || run.execution_key.as_deref() != Some(execution_key)
-        {
-            continue;
-        }
-        if let Some(capability) = run
-            .request_capability
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            capabilities.push(capability.to_string());
-        }
-    }
-    Ok(capabilities)
+    let runs: Vec<PersistedRunRequestCapability> = config::read_persisted_daemon_runs()?;
+    Ok(runs
+        .into_iter()
+        .filter(|r| {
+            r.run_id.as_deref() == Some(run_id) && r.execution_key.as_deref() == Some(execution_key)
+        })
+        .filter_map(|r| {
+            r.request_capability
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_string)
+        })
+        .collect())
 }
 
-fn read_persisted_runs_for_request_capability()
--> std::result::Result<Vec<PersistedRunRequestCapability>, String> {
-    let mut runs = Vec::new();
-    let mut saw_readable_source = false;
-    let mut first_failure: Option<String> = None;
-
-    let registry = config::config_dir().join("daemon-run-registry.json");
-    match std::fs::read_to_string(&registry) {
-        Ok(raw) => match serde_json::from_str::<Vec<PersistedRunRequestCapability>>(&raw) {
-            Ok(parsed) => {
-                saw_readable_source = true;
-                runs.extend(parsed);
-            }
-            Err(err) => {
-                first_failure
-                    .get_or_insert_with(|| format!("daemon-run-registry.json unparseable: {err}"));
-            }
-        },
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(err) => {
-            first_failure
-                .get_or_insert_with(|| format!("daemon-run-registry.json unreadable: {err}"));
-        }
-    }
-
-    let dir = config::daemon_run_log_dir();
-    match std::fs::read_dir(&dir) {
-        Ok(entries) => {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                let is_sidecar = path
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(|name| name.ends_with(".registry.json"));
-                if !is_sidecar {
-                    continue;
-                }
-                match std::fs::read_to_string(&path) {
-                    Ok(raw) => match serde_json::from_str::<PersistedRunRequestCapability>(&raw) {
-                        Ok(run) => {
-                            saw_readable_source = true;
-                            runs.push(run);
-                        }
-                        Err(err) => {
-                            first_failure.get_or_insert_with(|| {
-                                format!("sidecar {} unparseable: {err}", path.display())
-                            });
-                        }
-                    },
-                    Err(err) => {
-                        first_failure.get_or_insert_with(|| {
-                            format!("sidecar {} unreadable: {err}", path.display())
-                        });
-                    }
-                }
-            }
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(err) => {
-            first_failure.get_or_insert_with(|| format!("run registry dir unreadable: {err}"));
-        }
-    }
-
-    if !saw_readable_source && let Some(detail) = first_failure {
-        return Err(detail);
-    }
-    Ok(runs)
-}
-
-/// The recorded locator wins whenever there is one; the spawn-time seed is only
-/// for a daemon that has never written its record.
 fn resolve_broker_url(recorded: Option<String>, seed: &str) -> Option<String> {
     recorded.or_else(|| loopback_broker_url(seed))
 }

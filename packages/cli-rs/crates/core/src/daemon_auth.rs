@@ -1,8 +1,6 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
-
 use crate::config;
 use crate::error::{CliError, Result};
 
@@ -13,13 +11,28 @@ pub const SESSION_RELOAD_PATH: &str = "/auth/session/reload";
 pub const ENVIRONMENT_SWITCH_STOP_PATH: &str = "/auth/environment-switch/stop";
 pub const SESSION_RELOAD_CAPABILITY_HEADER: &str = "x-xmatrix-session-reload-capability";
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DaemonAuthBrokerState {
-    pub url: String,
-    pub updated_at: String,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub session_reload_capability: Option<String>,
+wire_struct! {
+    pub struct DaemonAuthBrokerState {
+        pub url: String,
+        pub updated_at: String,
+        pub session_reload_capability?: String,
+    }
+
+    #[derive(Eq, PartialEq)]
+    pub struct DaemonSessionOwnerStatus {
+        pub user_id: String,
+        pub active_runs: usize,
+    }
+
+    struct SessionReloadResponse {
+        reloaded: bool,
+    }
+
+    struct ErrorResponse {
+        code?: String,
+        error?: String,
+        active_runs?: usize,
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -30,42 +43,22 @@ pub enum DaemonSessionReloadOutcome {
     Unsupported,
 }
 
-#[derive(Deserialize)]
-struct SessionReloadResponse {
-    reloaded: bool,
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DaemonSessionOwnerStatus {
-    pub user_id: String,
-    pub active_runs: usize,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ErrorResponse {
-    code: Option<String>,
-    error: Option<String>,
-    active_runs: Option<usize>,
-}
-
 pub(crate) fn broker_state_path() -> PathBuf {
     config::config_dir().join("daemon-auth-broker.json")
 }
 
 pub async fn reload_saved_session_in_local_daemon() -> Result<DaemonSessionReloadOutcome> {
-    let Some(state) = load_broker_state().await? else {
-        return Ok(DaemonSessionReloadOutcome::Unavailable);
-    };
-    reload_saved_session_from_broker_state(state).await
+    match load_broker_state().await? {
+        Some(state) => reload_saved_session_from_broker_state(state).await,
+        None => Ok(DaemonSessionReloadOutcome::Unavailable),
+    }
 }
 
 pub async fn local_daemon_session_owner() -> Result<Option<DaemonSessionOwnerStatus>> {
-    let Some(state) = load_broker_state().await? else {
-        return Ok(None);
-    };
-    local_daemon_session_owner_from_broker_state(state).await
+    match load_broker_state().await? {
+        Some(state) => local_daemon_session_owner_from_broker_state(state).await,
+        None => Ok(None),
+    }
 }
 
 async fn local_daemon_session_owner_from_broker_state(
@@ -74,11 +67,11 @@ async fn local_daemon_session_owner_from_broker_state(
     let Some((status, body)) = send_broker_control_request(state, SESSION_OWNER_PATH).await? else {
         return Ok(None);
     };
-    if !(200..300).contains(&status) {
-        return Ok(None);
-    }
-    let parsed = serde_json::from_str::<DaemonSessionOwnerStatus>(&body).ok();
-    Ok(parsed.filter(|owner| !owner.user_id.trim().is_empty()))
+    Ok((200..300)
+        .contains(&status)
+        .then(|| serde_json::from_str::<DaemonSessionOwnerStatus>(&body).ok())
+        .flatten()
+        .filter(|owner| !owner.user_id.trim().is_empty()))
 }
 
 pub(crate) async fn load_broker_state() -> Result<Option<DaemonAuthBrokerState>> {
@@ -87,20 +80,16 @@ pub(crate) async fn load_broker_state() -> Result<Option<DaemonAuthBrokerState>>
     else {
         return Ok(None);
     };
-    let state: DaemonAuthBrokerState = serde_json::from_str(&raw)
-        .map_err(|err| CliError::Auth(format!("Invalid local daemon auth broker state: {err}")))?;
-    Ok(Some(state))
+    serde_json::from_str(&raw)
+        .map(Some)
+        .map_err(|err| CliError::Auth(format!("Invalid local daemon auth broker state: {err}")))
 }
 
 async fn send_broker_control_request(
     state: DaemonAuthBrokerState,
     path: &str,
 ) -> Result<Option<(u16, String)>> {
-    let Some(capability) = state
-        .session_reload_capability
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
+    let Some(capability) = crate::hub_client::non_empty(state.session_reload_capability.as_deref())
     else {
         return Ok(Some((404, String::new())));
     };
@@ -140,25 +129,23 @@ async fn reload_saved_session_from_broker_state(
     }
     if !(200..300).contains(&status) {
         let payload = serde_json::from_str::<ErrorResponse>(&body).ok();
-        if status == 409
-            && payload.as_ref().and_then(|p| p.code.as_deref()) == Some(IDLE_OWNER_CHANGED)
-        {
-            return Err(CliError::DaemonOwnerChanged);
-        }
-        if status == 409
-            && payload.as_ref().and_then(|p| p.code.as_deref()) == Some(BUSY_OWNER_CHANGED)
-        {
-            return Err(CliError::DaemonOwnerBusy {
-                active_runs: payload.and_then(|p| p.active_runs).unwrap_or(0),
-            });
+        if status == 409 {
+            match payload.as_ref().and_then(|p| p.code.as_deref()) {
+                Some(IDLE_OWNER_CHANGED) => return Err(CliError::DaemonOwnerChanged),
+                Some(BUSY_OWNER_CHANGED) => {
+                    return Err(CliError::DaemonOwnerBusy {
+                        active_runs: payload.and_then(|p| p.active_runs).unwrap_or(0),
+                    });
+                }
+                _ => {}
+            }
         }
         return Err(CliError::Auth(
             payload
-                .and_then(|value| value.error)
+                .and_then(|v| v.error)
                 .unwrap_or_else(|| format!("Daemon session reload failed with status {status}")),
         ));
     }
-
     let payload: SessionReloadResponse = serde_json::from_str(&body)?;
     Ok(if payload.reloaded {
         DaemonSessionReloadOutcome::Reloaded

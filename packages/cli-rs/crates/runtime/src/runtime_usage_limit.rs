@@ -3,6 +3,7 @@
 // refusal's reset time against the raw reading; the host reports only what the
 // provider said in a structured event plus a fresh provider reading.
 
+use crate::JsonExt;
 use serde_json::Value;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -73,17 +74,16 @@ fn usage_limit_report(
 /// running the turn on overage when the account allows it, so this alone is
 /// not a failure; the caller pairs it with a failed result.
 pub(crate) fn claude_rate_limit_rejection(value: &Value) -> Option<UsageLimit> {
-    if value.get("type").and_then(Value::as_str) != Some("rate_limit_event") {
+    if value.str_field("type") != Some("rate_limit_event") {
         return None;
     }
     let info = value.get("rate_limit_info")?;
-    if info.get("status").and_then(Value::as_str) != Some("rejected") {
+    if info.str_field("status") != Some("rejected") {
         return None;
     }
     Some(UsageLimit {
         resets_at: info
-            .get("resetsAt")
-            .and_then(Value::as_i64)
+            .i64_field("resetsAt")
             .and_then(rfc3339_from_unix_seconds),
     })
 }

@@ -9,6 +9,7 @@ use std::{
 
 use futures_util::StreamExt;
 use serde::Deserialize;
+use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message;
@@ -16,6 +17,7 @@ use tokio_tungstenite::tungstenite::Message;
 use crate::backoff::Backoff;
 use crate::error::{CliError, Result};
 use crate::http::{self, CLIENT_COMPATIBILITY_PROTOCOL_VERSION, ClientComponent};
+use crate::instant::{now_utc_rfc3339_or_epoch as machine_report_at_rfc3339, parse_rfc3339};
 use crate::protocol::{HubRoutes, with_route};
 use crate::websocket::{
     self, DEFAULT_CONNECT_TIMEOUT as CONNECT_TIMEOUT,
@@ -26,36 +28,25 @@ use crate::websocket::{
     send_frame_with_timeout, upgrade_required_close_reason,
 };
 
+#[path = "machine_daemon_protocol.rs"]
+mod daemon_protocol;
+pub use daemon_protocol::*;
+
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(2);
-/// Silence that makes the cheap protocol ping inconclusive, so liveness has to
-/// be settled by a reply this repository actually guarantees.
 const HEARTBEAT_PROBE_AFTER: Duration = Duration::from_secs(4);
-/// How often the edge heartbeat is written however busy the socket is. The
-/// Relay Runtime auto-answers it without waking, and the platform records when
-/// it did: that timestamp is how the Hub tells a socket that vanished without a
-/// close from a live idle one, so it must keep moving even while other frames
-/// flow. Must equal the Hub's `MACHINE_DAEMON_EDGE_HEARTBEAT_MS`, which allows
-/// three misses before it closes the connection.
 const EDGE_HEARTBEAT_EVERY: Duration = Duration::from_secs(15);
-/// Tells the Hub this daemon writes the edge heartbeat, so its silence counts.
 pub const MACHINE_DAEMON_EDGE_HEARTBEAT_CAPABILITY: &str = "machine_daemon_edge_heartbeat_v1";
-/// A written probe gets the same response budget as connection admission.
-/// Four seconds mistook brief network/edge delays for a dead control socket.
 const HEARTBEAT_PROBE_TIMEOUT: Duration = CONNECT_TIMEOUT;
 const COMMAND_LEASE_RENEW_SOCKET_TIMEOUT: Duration = Duration::from_secs(10);
-/// Hub leases a pushed command for ten seconds when this daemon advertises
-/// `machine_command_admission_ack_v1`. Socket admission and its HTTP fallback
-/// both have to land inside that lease, so the socket may only take a third of
-/// it: waiting the full lease made every fallback arrive stale and dropped the
-/// stop or kill-all it carried.
 const COMMAND_ADMISSION_SOCKET_TIMEOUT: Duration = Duration::from_secs(3);
-/// Bound for a single socket write. A hung send used to stall the same select
-/// that runs heartbeats, so a half-open Hub link could sit silent for minutes.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const WRITE_QUEUE_CAPACITY: usize = 64;
-/// Bound queueing separately from waiting for the Hub's response. A probe may
-/// follow an in-flight write, but a backed-up writer cannot postpone recovery.
 const HEARTBEAT_QUEUE_TIMEOUT: Duration = Duration::from_secs(20);
+const HEARTBEAT_WRITE_RESERVE: usize = 1;
+const ENROLLMENT_TIMEOUT: Duration = Duration::from_secs(20);
+const DIAL_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(45);
+const MAX_PENDING_RUN_REPORTS: usize = 1024;
+const MACHINE_RETIRED_MARKER: &str = "This Machine was removed from its owner's xMatrix account.";
 
 struct MachineDaemonProbe {
     queued_at: Instant,
@@ -84,9 +75,11 @@ impl MachineDaemonProbe {
             match self.written.try_recv() {
                 Ok(sent_at) => self.sent_at = Some(sent_at),
                 Err(oneshot::error::TryRecvError::Empty) => {
-                    return (now.duration_since(self.queued_at) >= HEARTBEAT_QUEUE_TIMEOUT).then(|| {
-                        "Machine Daemon heartbeat could not be written before its queue deadline".into()
-                    });
+                    return (now.duration_since(self.queued_at) >= HEARTBEAT_QUEUE_TIMEOUT)
+                        .then(|| {
+                            "Machine Daemon heartbeat could not be written before its queue deadline"
+                                .into()
+                        });
                 }
                 Err(oneshot::error::TryRecvError::Closed) => {
                     return Some("Machine Daemon heartbeat writer closed".into());
@@ -94,60 +87,31 @@ impl MachineDaemonProbe {
             }
         }
         let waited = now.duration_since(self.sent_at?);
-        (waited >= HEARTBEAT_PROBE_TIMEOUT).then(|| format!(
-            "Machine Daemon heartbeat timed out; the Hub did not answer a liveness probe written {}s ago",
-            waited.as_secs()
-        ))
+        (waited >= HEARTBEAT_PROBE_TIMEOUT).then(|| {
+            format!(
+                "Machine Daemon heartbeat timed out; the Hub did not answer a liveness probe written {}s ago",
+                waited.as_secs()
+            )
+        })
     }
 }
 
-use crate::instant::now_utc_rfc3339_or_epoch as machine_report_at_rfc3339;
-
-/// A text frame comes from the Durable Object that holds this socket, or from
-/// its auto-response to the edge heartbeat, which the platform only gives a
-/// socket that object still holds. Protocol ping and pong are the edge alone.
-/// The Hub never leaves a held socket offline in its catalog: every offline it
-/// writes for a live route closes that socket, so a held socket is a session.
 fn frame_proves_hub_session(message: &Message) -> bool {
     !message.is_ping() && !message.is_pong()
 }
 
 fn machine_daemon_heartbeat_frame() -> Message {
-    // Cloudflare handles protocol ping/pong below the Durable Object and does
-    // not wake a hibernated Relay Runtime for this liveness traffic.
     Message::Ping(Default::default())
 }
 
-/// Application-level liveness probe: the edge heartbeat. It is written every
-/// [`EDGE_HEARTBEAT_EVERY`], and sooner once the cheap protocol ping has left
-/// this connection silent past [`HEARTBEAT_PROBE_AFTER`].
-///
-/// Whether Cloudflare surfaces a protocol pong back to this client is not
-/// established anywhere in this repository, so protocol-ping silence alone
-/// cannot separate a dead socket from a healthy idle one. This frame always gets
-/// a text answer: the Relay Runtime's auto-response, or on a Hub without one its
-/// daemon port's `pong`. Silence after it is real evidence, and on a current Hub
-/// it never wakes the Durable Object.
 fn machine_daemon_liveness_probe_frame() -> Message {
     Message::Text(crate::agent_instance_connection::EDGE_HEARTBEAT_FRAME.into())
 }
 
-/// Write-queue slots kept free for the heartbeat, so a burst of instructions
-/// cannot starve the liveness frame that keeps the connection honest.
-const HEARTBEAT_WRITE_RESERVE: usize = 1;
-
-/// Whether the connection may take its next instruction. Every instruction
-/// writes at most one frame, so while this holds its write cannot find the
-/// queue full. When it does not, instructions wait in their own queue until
-/// the writer drains: a backlog built up while offline is backpressure, not a
-/// reason to drop the connection and rebuild the same backlog (#3208).
 fn machine_daemon_accepts_instruction(out_tx: &mpsc::Sender<MachineDaemonWrite>) -> bool {
     out_tx.capacity() > HEARTBEAT_WRITE_RESERVE
 }
 
-/// Queue a heartbeat unless the queue is full. A full queue means frames are
-/// already on their way; a writer that is actually stuck is ended by
-/// `WRITE_TIMEOUT`, not here. Returns whether the frame was queued.
 fn enqueue_machine_daemon_heartbeat(
     out_tx: &mpsc::Sender<MachineDaemonWrite>,
     frame: MachineDaemonWrite,
@@ -204,29 +168,25 @@ where
     .await
 }
 
-async fn abort_machine_daemon_writer(writer: tokio::task::JoinHandle<()>) {
+async fn abort_writer(writer: tokio::task::JoinHandle<()>) {
     writer.abort();
     let _ = writer.await;
 }
 
 pub(crate) fn derive_connection_url(hub_url: &str) -> String {
-    crate::websocket::domain_connection_url(hub_url, "/ws/machine-daemons")
+    websocket::domain_connection_url(hub_url, "/ws/machine-daemons")
 }
 
 pub fn derive_connection_url_for_owner(hub_url: &str, owner_user_id: &str) -> String {
-    crate::websocket::with_runtime_owner(derive_connection_url(hub_url), owner_user_id)
+    websocket::with_runtime_owner(derive_connection_url(hub_url), owner_user_id)
 }
-
-#[path = "machine_daemon_protocol.rs"]
-mod daemon_protocol;
-pub use daemon_protocol::*;
 
 #[derive(Clone)]
 struct MachineDaemonIdentity {
     display_name: String,
     machine_id: String,
     hostname: String,
-    metadata: Arc<RwLock<Option<serde_json::Value>>>,
+    metadata: Arc<RwLock<Option<Value>>>,
     capabilities: Vec<String>,
     activation: Arc<RwLock<Option<MachineDaemonActivationConnect>>>,
 }
@@ -248,7 +208,6 @@ enum ConnectionInstruction {
         credential: String,
         connection_epoch: Option<u64>,
     },
-    /// The owner removed this Machine; Hub refused its credential refresh.
     Retired(String),
     RenewLease {
         request_id: String,
@@ -263,11 +222,6 @@ enum ConnectionInstruction {
     Close,
 }
 
-/// Independent, actor-owned Machine Daemon control connection.
-///
-/// All socket writes are serialized by one task. Callers compose with the
-/// connection through an MPSC queue and an atomic health bit; no shared socket
-/// mutex or Agent Instance connection object is exposed.
 pub struct MachineDaemonConnectionClient {
     instruction_tx: mpsc::UnboundedSender<ConnectionInstruction>,
     connected: Arc<AtomicBool>,
@@ -283,10 +237,6 @@ pub struct MachineDaemonConnectionClient {
 }
 
 fn mark_machine_daemon_transport_offline(connected: &AtomicBool) {
-    // Keep the last authenticated epoch while reconnecting. HTTP command pull
-    // is allowed to use it until Hub accepts a newer connection epoch, which
-    // atomically replaces the retained value. Explicit shutdown and protocol
-    // upgrade rejection still clear the epoch at their call sites.
     connected.store(false, Ordering::Release);
 }
 
@@ -298,7 +248,7 @@ impl MachineDaemonConnectionClient {
         display_name: String,
         machine_id: String,
         hostname: String,
-        metadata: Option<serde_json::Value>,
+        metadata: Option<Value>,
         capabilities: Vec<String>,
     ) -> Self {
         let (instruction_tx, _) = mpsc::unbounded_channel();
@@ -321,8 +271,8 @@ impl MachineDaemonConnectionClient {
                 metadata: Arc::new(RwLock::new(metadata)),
                 capabilities: capabilities
                     .into_iter()
-                    .map(|value| value.trim().to_string())
-                    .filter(|value| !value.is_empty())
+                    .map(|v| v.trim().to_string())
+                    .filter(|v| !v.is_empty())
                     .collect(),
                 activation: Arc::new(RwLock::new(None)),
             },
@@ -336,10 +286,10 @@ impl MachineDaemonConnectionClient {
     }
 
     pub async fn register(&mut self) -> Result<SerializedMachineDaemon> {
-        let dial = HubDial {
+        self.register_with(HubDial {
             connection_url: self.connection_url.clone(),
-        };
-        self.register_with(dial).await
+        })
+        .await
     }
 
     async fn register_with<Dial: MachineDaemonDial>(
@@ -368,10 +318,6 @@ impl MachineDaemonConnectionClient {
             machine_credential_tx,
             self.activation_receipt.clone(),
         ));
-
-        // Registration can be cancelled while the network is down. Own the
-        // task before the first await so dropping the client or replacing
-        // this attempt cannot leave a detached dial racing its successor.
         self.task.replace(task);
         match await_initial_ready(
             ready_rx,
@@ -397,26 +343,27 @@ impl MachineDaemonConnectionClient {
         }
     }
 
+    fn require_connected(&self) -> Result<()> {
+        if self.is_connected() {
+            Ok(())
+        } else {
+            Err(CliError::RelayTransient(
+                "Machine Daemon control connection is offline".into(),
+            ))
+        }
+    }
+
     pub fn bind_registry_causality(
         &self,
         report: MachineDaemonReport,
     ) -> Result<MachineDaemonReport> {
-        if !self.is_connected() {
-            return Err(CliError::RelayTransient(
-                "Machine Daemon control connection is offline".into(),
-            ));
-        }
+        self.require_connected()?;
         let epoch = self.connection_epoch().ok_or_else(|| {
             CliError::RelayTransient("Machine Daemon connection epoch is unavailable".into())
         })?;
         Ok(self.bind_registry_causality_at_epoch(report, epoch))
     }
 
-    /// Bind a polled command result to the exact lease epoch that authorized its
-    /// physical side effect. The socket may be offline by definition, so this
-    /// cannot use `connection_epoch()`. A newer reconnect is allowed to have
-    /// advanced the locally known epoch; Hub authority will fence a stale lease,
-    /// while the journal retains the causally stamped result for reconciliation.
     pub fn bind_claimed_command_registry_causality(
         &self,
         report: MachineDaemonReport,
@@ -452,23 +399,21 @@ impl MachineDaemonConnectionClient {
                 registry_sequence,
                 captured_at,
                 ..
-            } => {
-                if registry_connection_epoch.is_none()
-                    || registry_sequence.is_none()
-                    || captured_at.is_none()
-                {
-                    let sequence = self.registry_sequence.fetch_add(1, Ordering::AcqRel) + 1;
-                    *registry_connection_epoch = Some(epoch);
-                    *registry_sequence = Some(sequence);
-                    *captured_at = Some(machine_report_at_rfc3339());
-                }
+            } if registry_connection_epoch.is_none()
+                || registry_sequence.is_none()
+                || captured_at.is_none() =>
+            {
+                let sequence = self.registry_sequence.fetch_add(1, Ordering::AcqRel) + 1;
+                *registry_connection_epoch = Some(epoch);
+                *registry_sequence = Some(sequence);
+                *captured_at = Some(machine_report_at_rfc3339());
             }
             MachineDaemonReport::MachineSpawnResult {
                 ok: true,
                 registry_connection_epoch,
                 registry_sequence,
                 ..
-            } if (registry_connection_epoch.is_none() || registry_sequence.is_none()) => {
+            } if registry_connection_epoch.is_none() || registry_sequence.is_none() => {
                 let sequence = self.registry_sequence.fetch_add(1, Ordering::AcqRel) + 1;
                 *registry_connection_epoch = Some(epoch);
                 *registry_sequence = Some(sequence);
@@ -485,16 +430,14 @@ impl MachineDaemonConnectionClient {
             .map_err(|_| CliError::Relay("Machine Daemon control connection is closed".into()))
     }
 
-    /// Cache the latest observation for reconnect and send an additive partial snapshot.
-    /// An older or equal `capturedAt` never regresses a newer cached inventory.
-    pub fn report_harness_inventory(&self, inventory: serde_json::Value) -> Result<()> {
+    pub fn report_harness_inventory(&self, inventory: Value) -> Result<()> {
         {
             let mut slot = self
                 .identity
                 .metadata
                 .write()
                 .map_err(|_| CliError::Relay("Machine metadata lock is poisoned".into()))?;
-            let metadata = slot.get_or_insert_with(|| serde_json::json!({}));
+            let metadata = slot.get_or_insert_with(|| json!({}));
             if let (Some(existing), Some(incoming)) = (
                 metadata
                     .get("harnesses")
@@ -512,13 +455,9 @@ impl MachineDaemonConnectionClient {
         self.send_report(partial_run_snapshot(Some(inventory), None))
     }
 
-    /// Fold one freshly probed harness item into the cached inventory sent on reconnect.
-    /// Keeps `capturedAt` unchanged so only this item updates without claiming other presets
-    /// were re-probed.
-    pub fn record_harness_inventory_item(&self, item: serde_json::Value) -> Result<()> {
-        let Some(item_id) = item
-            .get("id")
-            .and_then(serde_json::Value::as_str)
+    pub fn record_harness_inventory_item(&self, item: Value) -> Result<()> {
+        let Some(item_id) = item["id"]
+            .as_str()
             .filter(|id| !id.is_empty())
             .map(str::to_string)
         else {
@@ -531,15 +470,13 @@ impl MachineDaemonConnectionClient {
             .map_err(|_| CliError::Relay("Machine metadata lock is poisoned".into()))?;
         let Some(items) = slot
             .as_mut()
-            .and_then(|metadata| metadata.get_mut("harnesses"))
-            .and_then(|harnesses| harnesses.get_mut("items"))
-            .and_then(serde_json::Value::as_array_mut)
+            .and_then(|m| m.get_mut("harnesses")?.get_mut("items")?.as_array_mut())
         else {
             return Ok(());
         };
         if let Some(existing) = items
             .iter_mut()
-            .find(|entry| entry.get("id").and_then(serde_json::Value::as_str) == Some(&item_id))
+            .find(|e| e["id"].as_str() == Some(&item_id))
         {
             *existing = item;
         } else {
@@ -548,76 +485,63 @@ impl MachineDaemonConnectionClient {
         Ok(())
     }
 
-    /// Tell the Hub what this daemon's CLI update is doing (`MachineCliUpdateStatus`),
-    /// stamped now. Offline, the status is dropped: a reconnect starts from fresh metadata.
-    pub fn report_cli_update(&self, mut status: serde_json::Value) -> Result<()> {
+    pub fn report_cli_update(&self, mut status: Value) -> Result<()> {
         if !self.is_connected() {
             return Ok(());
         }
-        status["at"] = serde_json::json!(machine_report_at_rfc3339());
+        status["at"] = json!(machine_report_at_rfc3339());
         self.send_report(partial_run_snapshot(None, Some(status)))
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn request_over_socket<T>(
         &self,
         timeout: Duration,
         closed_err: fn(String) -> CliError,
-        closed_msg: &str,
-        cancelled_msg: &str,
-        timeout_msg: String,
+        msgs: (&str, &str, String),
         map_reply_err: fn(String) -> CliError,
         build: impl FnOnce(oneshot::Sender<std::result::Result<T, String>>) -> ConnectionInstruction,
     ) -> Result<T> {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.instruction_tx
             .send(build(reply_tx))
-            .map_err(|_| closed_err(closed_msg.into()))?;
+            .map_err(|_| closed_err(msgs.0.into()))?;
         match tokio::time::timeout(timeout, reply_rx).await {
             Ok(Ok(Ok(value))) => Ok(value),
             Ok(Ok(Err(error))) => Err(map_reply_err(error)),
-            Ok(Err(_)) => Err(CliError::RelayTransient(cancelled_msg.into())),
-            Err(_) => Err(CliError::RelayTransient(timeout_msg)),
+            Ok(Err(_)) => Err(CliError::RelayTransient(msgs.1.into())),
+            Err(_) => Err(CliError::RelayTransient(msgs.2)),
         }
     }
 
-    /// Keep terminal recovery records until Hub confirms lifecycle and lease finalization.
-    /// Older Hubs omit this additive receipt: timeout must preserve the record.
     pub async fn confirm_run_report(&self, mut report: MachineDaemonReport) -> Result<()> {
-        // Legacy observations without a Run id cannot own an AI lease.
         if matches!(
             &report,
             MachineDaemonReport::MachineRunExited { run_id: None, .. }
         ) {
             return self.send_report(report);
         }
-        if !self.is_connected() {
-            return Err(CliError::RelayTransient(
-                "Machine Daemon control connection is offline".into(),
-            ));
-        }
+        self.require_connected()?;
         let request_id = uuid::Uuid::new_v4().to_string();
-        let run_id = match &mut report {
-            MachineDaemonReport::MachineRunExited {
-                request_id: id,
-                run_id: Some(run),
-                ..
-            } => {
-                *id = Some(request_id.clone());
-                run.clone()
-            }
-            _ => {
-                return Err(CliError::Relay(
-                    "Confirmed terminal report requires a Run id".into(),
-                ));
-            }
+        let MachineDaemonReport::MachineRunExited {
+            request_id: id,
+            run_id: Some(run_id),
+            ..
+        } = &mut report
+        else {
+            return Err(CliError::Relay(
+                "Confirmed terminal report requires a Run id".into(),
+            ));
         };
+        *id = Some(request_id.clone());
+        let run_id = run_id.clone();
         self.request_over_socket(
             Duration::from_secs(30),
             CliError::RelayTransient,
-            "Machine Daemon connection is closed",
-            "Disconnected before terminal Run finalization",
-            "Timed out awaiting terminal Run finalization".into(),
+            (
+                "Machine Daemon connection is closed",
+                "Disconnected before terminal Run finalization",
+                "Timed out awaiting terminal Run finalization".into(),
+            ),
             CliError::RelayTransient,
             |reply| ConnectionInstruction::ConfirmRunReport {
                 report,
@@ -629,31 +553,24 @@ impl MachineDaemonConnectionClient {
         .await
     }
 
-    /// Persistently admit a command and wait until Authority has extended its
-    /// short pre-admission lease. Callers must not execute the side effect
-    /// before this acknowledgement arrives.
     pub async fn admit_command(&self, report: MachineDaemonReport) -> Result<String> {
-        if !self.is_connected() {
-            return Err(CliError::RelayTransient(
-                "Machine Daemon control connection is offline".into(),
+        self.require_connected()?;
+        let MachineDaemonReport::MachineCommandAdmitted { request_id, .. } = &report else {
+            return Err(CliError::Relay(
+                "Invalid Machine Daemon admission report".into(),
             ));
-        }
-        let request_id = match &report {
-            MachineDaemonReport::MachineCommandAdmitted { request_id, .. } => request_id.clone(),
-            _ => {
-                return Err(CliError::Relay(
-                    "Invalid Machine Daemon admission report".into(),
-                ));
-            }
         };
+        let request_id = request_id.clone();
         self.request_over_socket(
             COMMAND_ADMISSION_SOCKET_TIMEOUT,
             CliError::Relay,
-            "Machine Daemon control connection is closed",
-            "Machine Daemon command admission was cancelled",
-            format!(
-                "command admission timed out after {}s",
-                COMMAND_ADMISSION_SOCKET_TIMEOUT.as_secs(),
+            (
+                "Machine Daemon control connection is closed",
+                "Machine Daemon command admission was cancelled",
+                format!(
+                    "command admission timed out after {}s",
+                    COMMAND_ADMISSION_SOCKET_TIMEOUT.as_secs()
+                ),
             ),
             CliError::RelayTransient,
             |reply| ConnectionInstruction::AdmitCommand {
@@ -665,10 +582,6 @@ impl MachineDaemonConnectionClient {
         .await
     }
 
-    /// Prove the exact spawn lease on the live control socket.
-    ///
-    /// HTTP `/api/daemon/command-lease/renew` is the fallback when this socket
-    /// cannot complete the same Authority renew.
     pub async fn renew_command_lease_over_socket(
         &self,
         control_id: &str,
@@ -679,13 +592,9 @@ impl MachineDaemonConnectionClient {
                 "Machine Daemon command lease belongs to a stale connection epoch".into(),
             ));
         }
-        if !self.is_connected() {
-            return Err(CliError::RelayTransient(
-                "Machine Daemon control connection is offline".into(),
-            ));
-        }
+        self.require_connected()?;
         let request_id = uuid::Uuid::new_v4().to_string();
-        let text = serde_json::json!({
+        let text = json!({
             "type": "machine_command_lease_renew",
             "requestId": request_id,
             "controlId": control_id,
@@ -695,13 +604,15 @@ impl MachineDaemonConnectionClient {
         self.request_over_socket(
             COMMAND_LEASE_RENEW_SOCKET_TIMEOUT,
             CliError::RelayTransient,
-            "Machine Daemon control connection is closed",
-            "Machine Daemon lease renewal was cancelled",
-            format!(
-                "command lease renewal timed out after {}s",
-                COMMAND_LEASE_RENEW_SOCKET_TIMEOUT.as_secs(),
+            (
+                "Machine Daemon control connection is closed",
+                "Machine Daemon lease renewal was cancelled",
+                format!(
+                    "command lease renewal timed out after {}s",
+                    COMMAND_LEASE_RENEW_SOCKET_TIMEOUT.as_secs()
+                ),
             ),
-            |error| map_socket_lease_renew_error(&error),
+            |e| map_socket_lease_renew_error(&e),
             |reply| ConnectionInstruction::RenewLease {
                 request_id,
                 text,
@@ -711,14 +622,7 @@ impl MachineDaemonConnectionClient {
         .await
     }
 
-    /// Mint the replacement Machine credential outside the socket actor, then
-    /// enqueue only the bounded WebSocket write. Credential enrollment is an
-    /// HTTP request and may stall on a transient proxy/TLS failure; awaiting it
-    /// inside the actor would also stall heartbeats and let Hub presence expire
-    /// even though the daemon process and control socket were still alive.
     pub async fn refresh_auth(&self, token: String) -> Result<()> {
-        // Bind before enrollment awaits the network: this socket can be
-        // replaced while the replacement credential is being minted.
         let connection_epoch = self.connection_epoch();
         *self
             .enrollment_token
@@ -754,9 +658,6 @@ impl MachineDaemonConnectionClient {
         self.connected.load(Ordering::Acquire)
     }
 
-    /// True while this daemon process owns the exact Hub-issued epoch. A
-    /// transient socket outage does not surrender the epoch: HTTP pull may use
-    /// it until Hub accepts a reconnect/replacement and changes the value.
     pub fn owns_connection_epoch(&self, epoch: u64) -> bool {
         epoch > 0 && self.connection_epoch.load(Ordering::Acquire) == epoch
     }
@@ -772,10 +673,7 @@ impl MachineDaemonConnectionClient {
     }
 
     pub fn activation_receipt(&self) -> Option<MachineDaemonActivationReceipt> {
-        self.activation_receipt
-            .read()
-            .ok()
-            .and_then(|receipt| receipt.clone())
+        self.activation_receipt.read().ok().and_then(|r| r.clone())
     }
 
     fn activation_connection_epoch(&self) -> Result<u64> {
@@ -786,17 +684,19 @@ impl MachineDaemonConnectionClient {
 
     async fn send_activation_request(
         &self,
-        mut message: serde_json::Value,
+        mut message: Value,
     ) -> Result<MachineDaemonActivationReceipt> {
         let request_id = uuid::Uuid::new_v4().to_string();
-        message["requestId"] = serde_json::Value::String(request_id.clone());
+        message["requestId"] = Value::String(request_id.clone());
         let text = message.to_string();
         self.request_over_socket(
             INITIAL_HANDSHAKE_TIMEOUT,
             CliError::Relay,
-            "Machine Daemon activation connection is closed",
-            "Machine Daemon activation request was cancelled",
-            "Machine Daemon activation request timed out".into(),
+            (
+                "Machine Daemon activation connection is closed",
+                "Machine Daemon activation request was cancelled",
+                "Machine Daemon activation request timed out".into(),
+            ),
             CliError::Relay,
             |reply| ConnectionInstruction::ActivationRequest {
                 request_id,
@@ -819,7 +719,7 @@ impl MachineDaemonConnectionClient {
         adopted_runs: Vec<MachineDaemonAdoptedRunEvidence>,
     ) -> Result<MachineDaemonActivationReceipt> {
         let connection_epoch = self.activation_connection_epoch()?;
-        self.send_activation_request(serde_json::json!({
+        self.send_activation_request(json!({
             "type": "machine_activation_prepare",
             "transactionId": transaction_id,
             "artifactSha256": artifact_sha256,
@@ -840,7 +740,7 @@ impl MachineDaemonConnectionClient {
         artifact_sha256: String,
     ) -> Result<MachineDaemonActivationReceipt> {
         let connection_epoch = self.activation_connection_epoch()?;
-        self.send_activation_request(serde_json::json!({
+        self.send_activation_request(json!({
             "type": "machine_activation_begin",
             "transactionId": transaction_id,
             "transactionNonce": transaction_nonce,
@@ -856,8 +756,8 @@ impl MachineDaemonConnectionClient {
         artifact_sha256: String,
         phase: &str,
     ) -> Result<MachineDaemonActivationReceipt> {
-        let connection_epoch = self.activation_connection_epoch()?;
-        self.advance_activation_at_epoch(transaction_id, artifact_sha256, connection_epoch, phase)
+        let epoch = self.activation_connection_epoch()?;
+        self.advance_activation_at_epoch(transaction_id, artifact_sha256, epoch, phase)
             .await
     }
 
@@ -869,7 +769,7 @@ impl MachineDaemonConnectionClient {
         phase: &str,
     ) -> Result<MachineDaemonActivationReceipt> {
         let receipt = self
-            .send_activation_request(serde_json::json!({
+            .send_activation_request(json!({
                 "type": "machine_activation_advance",
                 "transactionId": transaction_id,
                 "artifactSha256": artifact_sha256,
@@ -885,40 +785,31 @@ impl MachineDaemonConnectionClient {
         Ok(receipt)
     }
 
-    /// Returns the current short-lived Machine principal used by this actor.
-    ///
-    /// The Human enrollment token never leaves the connection actor. Machine
-    /// control-plane HTTP callers compose with the actor through this rotated
-    /// credential snapshot instead of borrowing Human session authority.
     pub fn machine_credential(&self) -> Result<String> {
-        self.machine_credential_rx
-            .borrow()
-            .clone()
-            .ok_or_else(|| {
-                CliError::Auth(
-                    "Machine Daemon credential is unavailable until the machine connection authenticates"
-                        .into(),
-                )
-            })
+        self.machine_credential_rx.borrow().clone().ok_or_else(|| {
+            CliError::Auth(
+                "Machine Daemon credential is unavailable until the machine connection authenticates"
+                    .into(),
+            )
+        })
     }
 
     pub async fn wait_for_machine_credential_change(&self, previous: &str) -> Result<String> {
-        let mut receiver = self.machine_credential_rx.clone();
-        let wait = async {
+        let mut rx = self.machine_credential_rx.clone();
+        tokio::time::timeout(INITIAL_HANDSHAKE_TIMEOUT, async {
             loop {
-                if let Some(current) = receiver.borrow().clone()
+                if let Some(current) = rx.borrow().clone()
                     && current != previous
                 {
                     return Ok(current);
                 }
-                receiver.changed().await.map_err(|_| {
+                rx.changed().await.map_err(|_| {
                     CliError::Auth("Machine Daemon credential rotation stopped".into())
                 })?;
             }
-        };
-        tokio::time::timeout(INITIAL_HANDSHAKE_TIMEOUT, wait)
-            .await
-            .map_err(|_| CliError::Auth("Timed out rotating Machine Daemon credential".into()))?
+        })
+        .await
+        .map_err(|_| CliError::Auth("Timed out rotating Machine Daemon credential".into()))?
     }
 
     pub fn disconnect(&self) {
@@ -930,8 +821,8 @@ impl MachineDaemonConnectionClient {
 }
 
 fn partial_run_snapshot(
-    harness_inventory: Option<serde_json::Value>,
-    cli_update: Option<serde_json::Value>,
+    harness_inventory: Option<Value>,
+    cli_update: Option<Value>,
 ) -> MachineDaemonReport {
     MachineDaemonReport::MachineRunSnapshot {
         request_id: None,
@@ -953,20 +844,8 @@ impl Drop for MachineDaemonConnectionClient {
     }
 }
 
-/// The Hub's answer to the name check and credential mint that open every
-/// connection attempt. Those requests carry no bound of their own, so a reply
-/// that never arrives would hold the reconnect loop for as long as the
-/// operating system keeps the socket.
-const ENROLLMENT_TIMEOUT: Duration = Duration::from_secs(20);
-/// One dial, connect frame and handshake reply. Each step is bounded on its
-/// own (15 s, 10 s, 15 s); this holds whatever a later change puts between
-/// them, so no attempt can outlive it.
-const DIAL_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(45);
-
 type MachineDaemonSocketError = tokio_tungstenite::tungstenite::Error;
 
-/// How the connection actor reaches the Hub. Production dials the network; a
-/// test supplies a scripted Hub so every reconnect path runs on paused time.
 trait MachineDaemonDial: Send + Sync + 'static {
     type Socket: futures_util::Stream<Item = std::result::Result<Message, MachineDaemonSocketError>>
         + futures_util::Sink<Message, Error = MachineDaemonSocketError>
@@ -983,7 +862,7 @@ trait MachineDaemonDial: Send + Sync + 'static {
     fn connect(
         &self,
     ) -> impl std::future::Future<
-        Output = std::result::Result<Self::Socket, crate::websocket::ConnectionFailure>,
+        Output = std::result::Result<Self::Socket, websocket::ConnectionFailure>,
     > + Send;
 }
 
@@ -992,15 +871,13 @@ struct HubDial {
 }
 
 impl MachineDaemonDial for HubDial {
-    type Socket = crate::websocket::ClientWebSocket;
+    type Socket = websocket::ClientWebSocket;
 
     async fn enroll(
         &self,
         enrollment_token: &str,
         identity: &MachineDaemonIdentity,
     ) -> Result<MachineDaemonCredentialResponse> {
-        // A reconnect usually follows a lost network path, and the pooled Hub
-        // connections were on that path too.
         http::on_fresh_connections(mint_machine_daemon_credential(
             &self.connection_url,
             enrollment_token,
@@ -1009,10 +886,8 @@ impl MachineDaemonDial for HubDial {
         .await?
     }
 
-    async fn connect(
-        &self,
-    ) -> std::result::Result<Self::Socket, crate::websocket::ConnectionFailure> {
-        crate::websocket::connect_domain(
+    async fn connect(&self) -> std::result::Result<Self::Socket, websocket::ConnectionFailure> {
+        websocket::connect_domain(
             &self.connection_url,
             ClientComponent::Daemon,
             CONNECT_TIMEOUT,
@@ -1023,15 +898,11 @@ impl MachineDaemonDial for HubDial {
 }
 
 enum AttemptFailureKind {
-    /// The network or the Hub may recover on its own.
     Transient,
-    /// The Hub answered and refused this daemon.
     Refused,
-    /// This CLI is too old for the Hub; another attempt repeats the refusal.
     UpgradeRequired,
 }
 
-/// Why one connection attempt did not produce a session.
 struct AttemptFailure {
     reason: String,
     kind: AttemptFailureKind,
@@ -1053,21 +924,20 @@ type OpenedMachineDaemonSession<Socket> = (
     Option<MachineDaemonActivationReceipt>,
 );
 
-/// Dials the Hub and authenticates one socket, each step under its own bound.
 async fn open_machine_daemon_session<Dial: MachineDaemonDial>(
     dial: &Dial,
     machine_credential: &str,
     identity: &MachineDaemonIdentity,
 ) -> std::result::Result<OpenedMachineDaemonSession<Dial::Socket>, AttemptFailure> {
-    let mut socket = dial.connect().await.map_err(|failure| AttemptFailure {
-        kind: if failure.upgrade_required {
+    let mut socket = dial.connect().await.map_err(|f| AttemptFailure {
+        kind: if f.upgrade_required {
             AttemptFailureKind::UpgradeRequired
-        } else if failure.transient {
+        } else if f.transient {
             AttemptFailureKind::Transient
         } else {
             AttemptFailureKind::Refused
         },
-        reason: failure.reason,
+        reason: f.reason,
     })?;
     let connect_message = machine_daemon_connect_message(machine_credential, identity);
     send_frame_with_timeout(
@@ -1104,13 +974,6 @@ async fn open_machine_daemon_session<Dial: MachineDaemonDial>(
     }
 }
 
-/// Reports a failed attempt and waits out the backoff. Returns true when the
-/// actor must stop: the first registration was refused, or this CLI is too old.
-///
-/// Before the first registration completes a transient failure is waited out
-/// instead of failing it; `register`'s ready timeout bounds that. Afterwards
-/// every failure is reported with its own reason, so the daemon host always
-/// shows what the connection is stuck on now rather than what broke it first.
 async fn after_failed_attempt(
     ready: &mut Option<oneshot::Sender<std::result::Result<SerializedMachineDaemon, String>>>,
     events: &mpsc::UnboundedSender<MachineDaemonConnectionEvent>,
@@ -1119,10 +982,10 @@ async fn after_failed_attempt(
 ) -> bool {
     if ready.is_some() {
         if matches!(failure.kind, AttemptFailureKind::Transient) {
-            crate::websocket::retry_initial_transient(&failure.reason, backoff).await;
+            websocket::retry_initial_transient(&failure.reason, backoff).await;
             return false;
         }
-        crate::websocket::fail_initial_ready(ready, &failure.reason);
+        websocket::fail_initial_ready(ready, &failure.reason);
         return true;
     }
     let reason = match failure.kind {
@@ -1143,6 +1006,164 @@ async fn after_failed_attempt(
     false
 }
 
+enum LoopAction {
+    Continue,
+    Disconnect(String),
+    Stop { clear_epoch: bool },
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_instruction(
+    instruction: Option<ConnectionInstruction>,
+    epoch: u64,
+    out_tx: &mpsc::Sender<MachineDaemonWrite>,
+    pending: &mut PendingReplies,
+    event_tx: &mpsc::UnboundedSender<MachineDaemonConnectionEvent>,
+    machine_credential_tx: &watch::Sender<Option<String>>,
+) -> LoopAction {
+    match instruction {
+        Some(ConnectionInstruction::ConfirmRunReport {
+            report,
+            request_id,
+            run_id,
+            reply,
+        }) => {
+            let Some(reply) = join_pending_run_report(&mut pending.run_reports, &run_id, reply)
+            else {
+                return LoopAction::Continue;
+            };
+            if pending.run_reports.len() >= MAX_PENDING_RUN_REPORTS {
+                let _ = reply.send(Err("Too many pending terminal Run reports".into()));
+                return LoopAction::Continue;
+            }
+            let text = match serde_json::to_string(&report) {
+                Ok(t) => t,
+                Err(err) => {
+                    let _ = reply.send(Err(err.to_string()));
+                    return LoopAction::Continue;
+                }
+            };
+            if let Err(err) = enqueue_machine_daemon_write(out_tx, Message::Text(text.into())) {
+                let _ = reply.send(Err(err.clone()));
+                return LoopAction::Disconnect(err);
+            }
+            pending.run_reports.insert(
+                run_id,
+                PendingRunReport {
+                    request_id,
+                    waiters: vec![reply],
+                    acked: false,
+                },
+            );
+            LoopAction::Continue
+        }
+        Some(ConnectionInstruction::Report(report)) => {
+            if matches!(
+                &report,
+                MachineDaemonReport::MachineRunSnapshot {
+                    registry_connection_epoch: Some(captured_epoch),
+                    ..
+                } if *captured_epoch != epoch
+            ) {
+                return LoopAction::Continue;
+            }
+            let text = match serde_json::to_string(&report) {
+                Ok(v) => v,
+                Err(err) => {
+                    let _ = event_tx.send(daemon_error_event(format!(
+                        "Machine Daemon report serialization failed: {err}"
+                    )));
+                    return LoopAction::Continue;
+                }
+            };
+            match enqueue_machine_daemon_write(out_tx, Message::Text(text.into())) {
+                Ok(()) => LoopAction::Continue,
+                Err(err) => LoopAction::Disconnect(err),
+            }
+        }
+        Some(ConnectionInstruction::AdmitCommand {
+            request_id,
+            report,
+            reply,
+        }) => {
+            let text = match serde_json::to_string(&report) {
+                Ok(v) => v,
+                Err(err) => {
+                    let _ = reply.send(Err(format!(
+                        "Machine Daemon admission serialization failed: {err}"
+                    )));
+                    return LoopAction::Continue;
+                }
+            };
+            match enqueue_machine_daemon_request(
+                out_tx,
+                request_id,
+                text,
+                reply,
+                &mut pending.admissions,
+            ) {
+                Ok(()) => LoopAction::Continue,
+                Err(err) => LoopAction::Disconnect(err),
+            }
+        }
+        Some(ConnectionInstruction::RenewLease {
+            request_id,
+            text,
+            reply,
+        }) => match enqueue_machine_daemon_request(
+            out_tx,
+            request_id,
+            text,
+            reply,
+            &mut pending.renews,
+        ) {
+            Ok(()) => LoopAction::Continue,
+            Err(err) => LoopAction::Disconnect(err),
+        },
+        Some(ConnectionInstruction::ActivationRequest {
+            request_id,
+            text,
+            reply,
+        }) => match enqueue_machine_daemon_request(
+            out_tx,
+            request_id,
+            text,
+            reply,
+            &mut pending.activations,
+        ) {
+            Ok(()) => LoopAction::Continue,
+            Err(err) => LoopAction::Disconnect(err),
+        },
+        Some(ConnectionInstruction::RefreshAuthCredential {
+            credential,
+            connection_epoch,
+        }) => {
+            if connection_epoch != Some(epoch) {
+                return LoopAction::Continue;
+            }
+            let msg = json!({
+                "type": "refresh_auth",
+                "requestId": uuid::Uuid::new_v4().to_string(),
+                "token": credential,
+            });
+            if let Err(err) =
+                enqueue_machine_daemon_write(out_tx, Message::Text(msg.to_string().into()))
+            {
+                return LoopAction::Disconnect(err);
+            }
+            let _ = machine_credential_tx.send(Some(credential));
+            LoopAction::Continue
+        }
+        Some(ConnectionInstruction::Retired(reason)) => {
+            let _ = event_tx.send(MachineDaemonConnectionEvent::ShutdownRequested {
+                reason: Some(reason),
+            });
+            LoopAction::Stop { clear_epoch: false }
+        }
+        Some(ConnectionInstruction::Close) | None => LoopAction::Stop { clear_epoch: true },
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_machine_daemon_connection<Dial: MachineDaemonDial>(
     dial: Dial,
@@ -1160,51 +1181,42 @@ async fn run_machine_daemon_connection<Dial: MachineDaemonDial>(
     let mut backoff = Backoff::new(RECONNECT_BASE, RECONNECT_MAX);
 
     loop {
-        let current_enrollment_token = match machine_daemon_enrollment_token(&enrollment_token) {
+        let token = match machine_daemon_enrollment_token(&enrollment_token) {
             Ok(token) => token,
             Err(error) => {
                 let reason = error.to_string();
-                if let Some(sender) = ready_tx.take() {
-                    let _ = sender.send(Err(reason));
-                } else {
+                if !websocket::fail_initial_ready(&mut ready_tx, &reason) {
                     let _ = event_tx.send(daemon_error_event(reason));
                 }
                 return;
             }
         };
-        let enrolled = tokio::time::timeout(
-            ENROLLMENT_TIMEOUT,
-            dial.enroll(&current_enrollment_token, &identity),
-        )
-        .await
-        .unwrap_or_else(|_| {
-            Err(CliError::RelayTransient(format!(
-                "the Hub did not answer within {}s",
-                ENROLLMENT_TIMEOUT.as_secs()
-            )))
-        });
+        let enrolled = tokio::time::timeout(ENROLLMENT_TIMEOUT, dial.enroll(&token, &identity))
+            .await
+            .unwrap_or_else(|_| {
+                Err(CliError::RelayTransient(format!(
+                    "the Hub did not answer within {}s",
+                    ENROLLMENT_TIMEOUT.as_secs()
+                )))
+            });
         let enrollment = match enrolled {
             Ok(value) => value,
             Err(error) => {
-                let upgrade_required = matches!(&error, CliError::UpgradeRequired(_));
-                let retired = machine_retired(&error);
                 let reason = format!("Machine Daemon credential enrollment failed: {error}");
                 if enrollment_retry_waits_out(&error, ready_tx.is_some()) {
-                    crate::websocket::retry_initial_transient(&reason, &mut backoff).await;
+                    websocket::retry_initial_transient(&reason, &mut backoff).await;
                     continue;
                 }
-                if crate::websocket::fail_initial_ready(&mut ready_tx, &reason) {
+                if websocket::fail_initial_ready(&mut ready_tx, &reason) {
                     return;
                 }
-                // A removed Machine stays removed until its owner logs in on
-                // it again: stop this profile instead of retrying.
-                if retired {
+                if machine_retired(&error) {
                     let _ = event_tx.send(MachineDaemonConnectionEvent::ShutdownRequested {
                         reason: Some(error.to_string()),
                     });
                     return;
                 }
-                if upgrade_required {
+                if matches!(&error, CliError::UpgradeRequired(_)) {
                     let _ = event_tx.send(daemon_error_event(reason));
                     return;
                 }
@@ -1215,14 +1227,7 @@ async fn run_machine_daemon_connection<Dial: MachineDaemonDial>(
         };
         let machine_credential = enrollment.credential;
         let _ = machine_credential_tx.send(Some(machine_credential.clone()));
-        // Enrollment is enough to start the daemon and its reconnect actor.
-        // Command claims remain fenced until the socket handshake supplies a
-        // live Hub epoch; credential issuance must not fabricate one.
-        let recovering = identity
-            .activation
-            .read()
-            .ok()
-            .is_some_and(|activation| activation.is_some());
+        let recovering = identity.activation.read().ok().is_some_and(|a| a.is_some());
         if !recovering
             && let Some(daemon) = enrollment.daemon
             && let Some(sender) = ready_tx.take()
@@ -1260,14 +1265,10 @@ async fn run_machine_daemon_connection<Dial: MachineDaemonDial>(
         if let Some(receipt) = receipt {
             let _ = event_tx.send(MachineDaemonConnectionEvent::ActivationReceipt(receipt));
         }
-        // The backoff starts over only once this session proves healthy; a Hub
-        // that admits the handshake and drops the socket keeps it growing.
         let connected_at = Instant::now();
         if let Some(sender) = ready_tx.take() {
             let _ = sender.send(Ok(daemon.clone()));
         }
-        // Enrollment starts local services. Only this authenticated socket
-        // can wake discovery, publish online status or replay pending results.
         let _ = event_tx.send(MachineDaemonConnectionEvent::Connected { daemon, epoch });
 
         let (out_tx, out_rx) = mpsc::channel(WRITE_QUEUE_CAPACITY);
@@ -1279,195 +1280,93 @@ async fn run_machine_daemon_connection<Dial: MachineDaemonDial>(
         });
         let mut heartbeat = tokio::time::interval(HEARTBEAT_INTERVAL);
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        // A half-open socket delivers neither a close frame nor a read error, so
-        // `read.next()` blocks forever and buffered writes keep succeeding. Only
-        // inbound traffic proves the Hub is still there. Writes run on a dedicated
-        // task so a hung send cannot stall that read/heartbeat select.
         let mut last_server_activity = Instant::now();
         let mut last_edge_heartbeat = Instant::now();
         let mut pending_probe: Option<MachineDaemonProbe> = None;
         let mut pending = PendingReplies::default();
+
         let disconnect_reason = loop {
             tokio::select! {
                 writer_error = fail_rx.recv() => {
                     break writer_error.unwrap_or_else(|| "Machine Daemon writer closed".into());
                 }
                 instruction = instruction_rx.recv(), if machine_daemon_accepts_instruction(&out_tx) => {
-                    match instruction {
-                        Some(ConnectionInstruction::ConfirmRunReport { report, request_id, run_id, reply }) => {
-                            let Some(reply) = join_pending_run_report(&mut pending.run_reports, &run_id, reply) else {
-                                continue;
-                            };
-                            if pending.run_reports.len() >= MAX_PENDING_RUN_REPORTS {
-                                let _ = reply.send(Err("Too many pending terminal Run reports".into()));
-                                continue;
-                            }
-                            let text = match serde_json::to_string(&report) {
-                                Ok(text) => text,
-                                Err(error) => { let _ = reply.send(Err(error.to_string())); continue; }
-                            };
-                            if let Err(error) = enqueue_machine_daemon_write(&out_tx, Message::Text(text.into())) {
-                                let _ = reply.send(Err(error.clone()));
-                                break error;
-                            }
-                            pending.run_reports.insert(run_id, PendingRunReport {
-                                request_id, waiters: vec![reply], acked: false,
-                            });
-                        }
-                        Some(ConnectionInstruction::Report(report)) => {
-                            // Instructions survive reconnect; observations do not. Never
-                            // restamp an old snapshot as current absence evidence. The
-                            // host takes a fresh full snapshot after Connected. Spawn
-                            // results retain their causal tuple for reconciliation.
-                            if matches!(&report, MachineDaemonReport::MachineRunSnapshot {
-                                registry_connection_epoch: Some(captured_epoch), ..
-                            } if *captured_epoch != epoch) {
-                                continue;
-                            }
-                            let text = match serde_json::to_string(&report) {
-                                Ok(value) => value,
-                                Err(error) => {
-                                    let _ = event_tx.send(daemon_error_event(format!(
-                                        "Machine Daemon report serialization failed: {error}"
-                                    )));
-                                    continue;
+                    let is_close = matches!(instruction, Some(ConnectionInstruction::Close) | None);
+                    match handle_instruction(
+                        instruction, epoch, &out_tx, &mut pending, &event_tx, &machine_credential_tx,
+                    ) {
+                        LoopAction::Continue => {}
+                        LoopAction::Disconnect(err) => break err,
+                        LoopAction::Stop { clear_epoch } => {
+                            if is_close {
+                                let unreg = json!({
+                                    "type": "unregister",
+                                    "requestId": uuid::Uuid::new_v4().to_string(),
+                                });
+                                let _ = enqueue_machine_daemon_write(&out_tx, Message::Text(unreg.to_string().into()));
+                                drop(out_tx);
+                                if tokio::time::timeout(WRITE_TIMEOUT, &mut writer).await.is_err() {
+                                    abort_writer(writer).await;
                                 }
-                            };
-                            if let Err(error) = enqueue_machine_daemon_write(&out_tx, Message::Text(text.into())) {
-                                break error;
+                                pending.fail_all("Machine Daemon control connection closed");
+                            } else {
+                                abort_writer(writer).await;
                             }
-                        }
-                        Some(ConnectionInstruction::AdmitCommand { request_id, report, reply }) => {
-                            let text = match serde_json::to_string(&report) {
-                                Ok(value) => value,
-                                Err(error) => {
-                                    let _ = reply.send(Err(format!(
-                                        "Machine Daemon admission serialization failed: {error}"
-                                    )));
-                                    continue;
-                                }
-                            };
-                            if let Err(error) = enqueue_machine_daemon_request(
-                                &out_tx, request_id, text, reply, &mut pending.admissions,
-                            ) {
-                                break error;
-                            }
-                        }
-                        Some(ConnectionInstruction::RenewLease { request_id, text, reply }) => {
-                            if let Err(error) = enqueue_machine_daemon_request(
-                                &out_tx, request_id, text, reply, &mut pending.renews,
-                            ) {
-                                break error;
-                            }
-                        }
-                        Some(ConnectionInstruction::ActivationRequest { request_id, text, reply }) => {
-                            if let Err(error) = enqueue_machine_daemon_request(
-                                &out_tx, request_id, text, reply, &mut pending.activations,
-                            ) {
-                                break error;
-                            }
-                        }
-                        Some(ConnectionInstruction::RefreshAuthCredential { credential, connection_epoch }) => {
-                            // Reconnect enrolled its own fresh credential. A refresh
-                            // queued before or during that reconnect belongs to no
-                            // current socket and must not roll its HTTP cache back.
-                            if connection_epoch != Some(epoch) {
-                                continue;
-                            }
-                            let message = serde_json::json!({
-                                "type": "refresh_auth",
-                                "requestId": uuid::Uuid::new_v4().to_string(),
-                                "token": credential.clone(),
-                            });
-                            if let Err(error) = enqueue_machine_daemon_write(
-                                &out_tx,
-                                Message::Text(message.to_string().into()),
-                            ) {
-                                break error;
-                            }
-                            let _ = machine_credential_tx.send(Some(credential));
-                        }
-                        Some(ConnectionInstruction::Retired(reason)) => {
-                            let _ = event_tx.send(MachineDaemonConnectionEvent::ShutdownRequested {
-                                reason: Some(reason),
-                            });
                             connected.store(false, Ordering::Release);
-                            abort_machine_daemon_writer(writer).await;
+                            if clear_epoch {
+                                connection_epoch.store(0, Ordering::Release);
+                            }
                             return;
                         }
-                        Some(ConnectionInstruction::Close) | None => {
-                            let unregister = serde_json::json!({
-                                "type": "unregister",
-                                "requestId": uuid::Uuid::new_v4().to_string(),
-                            });
-                            let _ = enqueue_machine_daemon_write(
-                                &out_tx,
-                                Message::Text(unregister.to_string().into()),
-                            );
-                            drop(out_tx);
-                            if tokio::time::timeout(WRITE_TIMEOUT, &mut writer).await.is_err() {
-                                abort_machine_daemon_writer(writer).await;
-                            }
+                    }
+                }
+                incoming = read.next() => match incoming {
+                    Some(Ok(message)) => {
+                        last_server_activity = Instant::now();
+                        if frame_proves_hub_session(&message) {
+                            pending_probe = None;
+                        }
+                        if let Message::Close(frame) = &message
+                            && let Some(reason) = upgrade_required_close_reason(
+                                frame.as_ref(),
+                                "This xMatrix daemon must be updated before reconnecting.",
+                            )
+                        {
                             connected.store(false, Ordering::Release);
                             connection_epoch.store(0, Ordering::Release);
-                            pending.fail_all("Machine Daemon control connection closed");
+                            let _ = event_tx.send(daemon_error_event(reason));
+                            abort_writer(writer).await;
                             return;
                         }
-                    }
-                }
-                incoming = read.next() => {
-                    match incoming {
-                        Some(Ok(message)) => {
-                            // Any frame proves the TCP path. Only a Hub frame
-                            // proves the Durable Object still has this session.
-                            // An edge pong must not cancel a probe that is
-                            // waiting on that session.
-                            last_server_activity = Instant::now();
-                            if frame_proves_hub_session(&message) {
-                                pending_probe = None;
+                        if message.is_close() {
+                            break "Machine Daemon connection closed by Hub".into();
+                        }
+                        if let Ok(text) = message.into_text() {
+                            if pending.resolve(text.as_ref(), &activation_receipt, &event_tx) {
+                                continue;
                             }
-                            if let Message::Close(frame) = &message
-                                && let Some(reason) = upgrade_required_close_reason(
-                                    frame.as_ref(),
-                                    "This xMatrix daemon must be updated before reconnecting.",
-                                )
-                            {
-                                connected.store(false, Ordering::Release);
-                                connection_epoch.store(0, Ordering::Release);
-                                let _ = event_tx.send(daemon_error_event(reason));
-                                abort_machine_daemon_writer(writer).await;
-                                return;
-                            }
-                            if message.is_close() {
-                                break "Machine Daemon connection closed by Hub".to_string();
-                            }
-                            if let Ok(text) = message.into_text() {
-                                if pending.resolve(text.as_ref(), &activation_receipt, &event_tx) {
-                                    continue;
+                            if let Some(event) = parse_machine_daemon_server_event(text.as_ref()) {
+                                if let MachineDaemonConnectionEvent::Error { message, .. } = &event
+                                    && frame_hub_restarting(text.as_ref())
+                                {
+                                    break format!("Machine Daemon Hub restarting: {message}");
                                 }
-                                if let Some(event) = parse_machine_daemon_server_event(text.as_ref()) {
-                                    if let MachineDaemonConnectionEvent::Error { message, .. } = &event
-                                        && frame_hub_restarting(text.as_ref())
-                                    {
-                                        break format!("Machine Daemon Hub restarting: {message}");
-                                    }
-                                    let shutdown = matches!(
-                                        event,
-                                        MachineDaemonConnectionEvent::ShutdownRequested { .. }
-                                    );
-                                    let _ = event_tx.send(event);
-                                    if shutdown {
-                                        connected.store(false, Ordering::Release);
-                                        abort_machine_daemon_writer(writer).await;
-                                        return;
-                                    }
+                                let shutdown = matches!(
+                                    event,
+                                    MachineDaemonConnectionEvent::ShutdownRequested { .. }
+                                );
+                                let _ = event_tx.send(event);
+                                if shutdown {
+                                    connected.store(false, Ordering::Release);
+                                    abort_writer(writer).await;
+                                    return;
                                 }
                             }
                         }
-                        Some(Err(error)) => break format!("Machine Daemon read failed: {error}"),
-                        None => break "Machine Daemon connection ended".to_string(),
                     }
-                }
+                    Some(Err(error)) => break format!("Machine Daemon read failed: {error}"),
+                    None => break "Machine Daemon connection ended".into(),
+                },
                 _ = heartbeat.tick() => {
                     if let Some(probe) = pending_probe.as_mut() {
                         if let Some(reason) = probe.failure(Instant::now()) {
@@ -1475,12 +1374,11 @@ async fn run_machine_daemon_connection<Dial: MachineDaemonDial>(
                         }
                         continue;
                     }
-                    let silence = last_server_activity.elapsed();
-                    let probe = silence >= HEARTBEAT_PROBE_AFTER
+                    let need_probe = last_server_activity.elapsed() >= HEARTBEAT_PROBE_AFTER
                         || last_edge_heartbeat.elapsed() >= EDGE_HEARTBEAT_EVERY;
-                    let (frame, queued_probe) = if probe {
-                        let (frame, queued) = MachineDaemonProbe::queued();
-                        (frame, Some(queued))
+                    let (frame, queued_probe) = if need_probe {
+                        let (f, q) = MachineDaemonProbe::queued();
+                        (f, Some(q))
                     } else {
                         (machine_daemon_heartbeat_frame().into(), None)
                     };
@@ -1491,14 +1389,14 @@ async fn run_machine_daemon_connection<Dial: MachineDaemonDial>(
                             }
                             pending_probe = queued_probe;
                         }
-                        Ok(_) => {}
+                        Ok(false) => {}
                         Err(error) => break format!("Machine Daemon heartbeat failed: {error}"),
                     }
                 }
             }
         };
 
-        abort_machine_daemon_writer(writer).await;
+        abort_writer(writer).await;
         mark_machine_daemon_transport_offline(&connected);
         pending.fail_all(&disconnect_reason);
         let _ = event_tx.send(MachineDaemonConnectionEvent::Disconnected {
@@ -1509,20 +1407,14 @@ async fn run_machine_daemon_connection<Dial: MachineDaemonDial>(
     }
 }
 
-/// Whether a failed credential enrollment is waited out and retried rather
-/// than failing the first registration: only an outage, never the Hub's
-/// refusal. Once registered, every non-terminal failure reconnects anyway.
 fn enrollment_retry_waits_out(error: &CliError, initial: bool) -> bool {
     initial && error.is_transient()
 }
 
-/// A first frame that was not `machine_daemon_connected`.
 #[derive(Debug)]
 struct HandshakeRefusal {
     message: String,
-    /// The Hub's failure code and diagnostic id, when its refusal carried them.
     cause: Option<String>,
-    /// The Hub's error frame said a later attempt may succeed.
     retryable: bool,
 }
 
@@ -1537,8 +1429,6 @@ impl From<String> for HandshakeRefusal {
 }
 
 impl HandshakeRefusal {
-    /// The refusal as a person reads it: the Hub's copy, then what identifies
-    /// the failure on the Hub.
     fn described(&self) -> String {
         match &self.cause {
             Some(cause) => format!("{} ({cause})", self.message),
@@ -1547,8 +1437,6 @@ impl HandshakeRefusal {
     }
 }
 
-/// `code=…, diagnosticId=…` from a Hub error frame's `failure`, naming whichever
-/// of the two it carries.
 fn hub_failure_cause(code: Option<&str>, diagnostic_id: Option<&str>) -> Option<String> {
     let parts: Vec<String> = [("code", code), ("diagnosticId", diagnostic_id)]
         .into_iter()
@@ -1560,7 +1448,7 @@ fn hub_failure_cause(code: Option<&str>, diagnostic_id: Option<&str>) -> Option<
 fn machine_daemon_enrollment_token(source: &Arc<RwLock<String>>) -> Result<String> {
     source
         .read()
-        .map(|token| token.clone())
+        .map(|t| t.clone())
         .map_err(|_| CliError::Relay("Machine Daemon auth state poisoned".into()))
 }
 
@@ -1570,38 +1458,30 @@ struct MachineDaemonCredentialResponse {
     credential: String,
     #[serde(default)]
     daemon: Option<SerializedMachineDaemon>,
-    /// Legacy Machine ids the Hub adopted (or had already adopted) into this Machine.
     #[serde(default, rename = "adoptedMachineIds")]
     adopted_machine_ids: Vec<String>,
 }
 
 fn machine_daemon_hub_url(connection_url: &str) -> Result<String> {
     let trimmed = connection_url.trim();
-    let (scheme, remainder) = if let Some(value) = trimmed.strip_prefix("wss://") {
-        ("https", value)
-    } else if let Some(value) = trimmed.strip_prefix("ws://") {
-        ("http", value)
-    } else {
+    if !trimmed.starts_with("wss://") && !trimmed.starts_with("ws://") {
         return Err(CliError::Relay(
             "Machine Daemon connection URL must use ws:// or wss://".into(),
         ));
-    };
-    let authority = remainder
-        .split(['/', '?', '#'])
-        .next()
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| CliError::Relay("Machine Daemon connection URL has no host".into()))?;
-    Ok(format!("{scheme}://{authority}"))
+    }
+    let (_, host) = websocket::connection_host(trimmed);
+    if host.is_empty() {
+        return Err(CliError::Relay(
+            "Machine Daemon connection URL has no host".into(),
+        ));
+    }
+    Ok(websocket::http_base_url(trimmed))
 }
-
-/// Hub's refusal for a Machine its owner removed; the daemon stops on it
-/// instead of retrying. Matches `MACHINE_RETIRED_MESSAGE` in packages/db.
-const MACHINE_RETIRED_MARKER: &str = "This Machine was removed from its owner's xMatrix account.";
 
 fn machine_retired(error: &CliError) -> bool {
     error
         .http_message()
-        .is_some_and(|message| message.contains(MACHINE_RETIRED_MARKER))
+        .is_some_and(|m| m.contains(MACHINE_RETIRED_MARKER))
 }
 
 async fn mint_machine_daemon_credential(
@@ -1613,13 +1493,10 @@ async fn mint_machine_daemon_credential(
     crate::machine_naming::require_machine_name(&hub_url, enrollment_token, &identity.machine_id)
         .await?;
     let url = with_route(&hub_url, HubRoutes::MACHINE_DAEMON_CREDENTIALS);
-    let body = serde_json::json!({
-        "machineId": identity.machine_id,
-        "hostname": identity.hostname,
-    });
+    let body = json!({ "machineId": identity.machine_id, "hostname": identity.hostname });
     let legacy = crate::config::pending_legacy_machine_ids(&identity.machine_id).await;
-    let post = |payload: serde_json::Value| {
-        crate::http::request_json::<MachineDaemonCredentialResponse>(
+    let post = |payload: Value| {
+        http::request_json::<MachineDaemonCredentialResponse>(
             &url,
             "POST",
             Some(enrollment_token),
@@ -1630,19 +1507,18 @@ async fn mint_machine_daemon_credential(
         post(body).await?
     } else {
         let mut adopting = body.clone();
-        adopting["legacyMachineIds"] = serde_json::json!(legacy);
+        adopting["legacyMachineIds"] = json!(legacy);
         match post(adopting).await {
             Ok(response) => {
-                if let Err(error) =
+                if let Err(err) =
                     crate::config::forget_legacy_machine_ids(&response.adopted_machine_ids).await
                 {
-                    eprintln!("Warning: could not forget adopted legacy Machine ids: {error}");
+                    eprintln!("Warning: could not forget adopted legacy Machine ids: {err}");
                 }
                 response
             }
             Err(error @ CliError::UpgradeRequired(_)) => return Err(error),
             Err(error) => {
-                // Adoption is retried at the next mint; the daemon still starts.
                 eprintln!("Warning: legacy Machine ids were not adopted: {error}");
                 post(body).await?
             }
@@ -1656,20 +1532,12 @@ async fn mint_machine_daemon_credential(
     Ok(response)
 }
 
-fn harness_inventory_captured_at(inventory: &serde_json::Value) -> Option<time::OffsetDateTime> {
-    inventory
-        .get("capturedAt")
-        .and_then(serde_json::Value::as_str)
-        .and_then(|value| {
-            time::OffsetDateTime::parse(value, &time::format_description::well_known::Rfc3339).ok()
-        })
+fn harness_inventory_captured_at(inventory: &Value) -> Option<time::OffsetDateTime> {
+    parse_rfc3339(inventory.get("capturedAt")?.as_str()?)
 }
 
-fn machine_daemon_connect_message(
-    token: &str,
-    identity: &MachineDaemonIdentity,
-) -> serde_json::Value {
-    let mut message = serde_json::json!({
+fn machine_daemon_connect_message(token: &str, identity: &MachineDaemonIdentity) -> Value {
+    let mut message = json!({
         "type": "machine_daemon_connect",
         "requestId": uuid::Uuid::new_v4().to_string(),
         "token": token,
@@ -1684,15 +1552,15 @@ fn machine_daemon_connect_message(
     if identity
         .capabilities
         .iter()
-        .any(|capability| capability == crate::hub_harness_registry::CAPABILITY)
+        .any(|c| c == crate::hub_harness_registry::CAPABILITY)
         && let Some(held) = crate::hub_harness_registry::held_sha256()
     {
-        message["harnessRegistrySha256"] = serde_json::json!(held);
+        message["harnessRegistrySha256"] = json!(held);
     }
     if let Ok(activation) = identity.activation.read()
         && let Some(activation) = activation.as_ref()
     {
-        message["activation"] = serde_json::json!(activation);
+        message["activation"] = json!(activation);
     }
     message
 }
@@ -1726,8 +1594,6 @@ fn parse_machine_daemon_connected(
             connection_epoch: u64,
             #[serde(default)]
             activation: Option<MachineDaemonActivationReceipt>,
-            /// The Hub's harness registry, sent when it differs from the
-            /// one this machine holds (`hub_harness_registry`).
             #[serde(default, rename = "harnessRegistry")]
             harness_registry: Option<String>,
         },
@@ -1758,14 +1624,14 @@ fn parse_machine_daemon_connected(
         }
         Ok(Handshake::Error { message, failure }) => Err(HandshakeRefusal {
             message,
-            cause: failure.as_ref().and_then(|failure| {
-                hub_failure_cause(failure.code.as_deref(), failure.diagnostic_id.as_deref())
-            }),
-            retryable: failure.is_some_and(|failure| failure.retryable),
+            cause: failure
+                .as_ref()
+                .and_then(|f| hub_failure_cause(f.code.as_deref(), f.diagnostic_id.as_deref())),
+            retryable: failure.is_some_and(|f| f.retryable),
         }),
         Ok(Handshake::ShutdownRequested { reason }) => Err(reason
-            .map(|value| format!("Machine Daemon shutdown requested: {value}"))
-            .unwrap_or_else(|| "Machine Daemon shutdown requested".to_string())
+            .map(|v| format!("Machine Daemon shutdown requested: {v}"))
+            .unwrap_or_else(|| "Machine Daemon shutdown requested".into())
             .into()),
         Err(error) => Err(format!("Invalid Machine Daemon handshake: {error}").into()),
     }
@@ -1773,12 +1639,16 @@ fn parse_machine_daemon_connected(
 
 fn map_socket_lease_renew_error(error: &str) -> CliError {
     let lower = error.to_ascii_lowercase();
-    if lower.contains("stale")
-        || lower.contains("not found")
-        || lower.contains("does not own")
-        || lower.contains("epoch")
-        || lower.contains("fence")
-        || lower.contains("upgrade required")
+    if [
+        "stale",
+        "not found",
+        "does not own",
+        "epoch",
+        "fence",
+        "upgrade required",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
     {
         CliError::Launch(error.to_string())
     } else {
@@ -1807,13 +1677,34 @@ impl PendingReplies {
         activation_receipt: &RwLock<Option<MachineDaemonActivationReceipt>>,
         event_tx: &mpsc::UnboundedSender<MachineDaemonConnectionEvent>,
     ) -> bool {
-        if resolve_pending_run_report(&mut self.run_reports, text)
-            || resolve_pending_command_admission(&mut self.admissions, text)
-            || resolve_pending_lease_renew(&mut self.renews, text)
+        let Some((value, request_id)) = parse_correlated_reply(text) else {
+            return false;
+        };
+        if resolve_pending_run_report_parsed(&mut self.run_reports, &value, &request_id)
+            || resolve_pending_lease_reply_parsed(
+                &mut self.admissions,
+                &value,
+                &request_id,
+                "machine_command_admission_acked",
+                "Machine Daemon admission omitted leaseUntil",
+                "Machine Daemon admission failed",
+                false,
+            )
+            || resolve_pending_lease_reply_parsed(
+                &mut self.renews,
+                &value,
+                &request_id,
+                "machine_command_lease_renewed",
+                "Machine Daemon lease renewal omitted leaseUntil",
+                "Machine Daemon lease renewal failed",
+                true,
+            )
         {
             return true;
         }
-        if let Some(receipt) = resolve_pending_activation(&mut self.activations, text) {
+        if let Some(receipt) =
+            resolve_pending_activation_parsed(&mut self.activations, value, &request_id)
+        {
             if let Ok(mut slot) = activation_receipt.write() {
                 *slot = Some(receipt.clone());
             }
@@ -1824,17 +1715,17 @@ impl PendingReplies {
     }
 }
 
-fn resolve_pending_activation(
+fn resolve_pending_activation_parsed(
     pending: &mut PendingMap<MachineDaemonActivationReceipt>,
-    text: &str,
+    value: Value,
+    request_id: &str,
 ) -> Option<MachineDaemonActivationReceipt> {
-    let (value, request_id) = parse_correlated_reply(text)?;
-    if !pending.contains_key(&request_id) {
+    if !pending.contains_key(request_id) {
         return None;
     }
     match value.get("type")?.as_str()? {
         "machine_activation_receipt" => {
-            let reply = pending.remove(&request_id)?;
+            let reply = pending.remove(request_id)?;
             match serde_json::from_value::<MachineDaemonActivationReceipt>(value) {
                 Ok(receipt) => {
                     let _ = reply.send(Ok(receipt.clone()));
@@ -1849,8 +1740,7 @@ fn resolve_pending_activation(
             }
         }
         "error" => {
-            let reply = pending.remove(&request_id)?;
-            let _ = reply.send(Err(reply_error_message(
+            let _ = pending.remove(request_id)?.send(Err(reply_error_message(
                 &value,
                 "Machine Daemon activation failed",
             )));
@@ -1862,47 +1752,46 @@ fn resolve_pending_activation(
 
 type PendingStringReplies = PendingMap<String>;
 
-fn resolve_pending_lease_reply(
+fn resolve_pending_lease_reply_parsed(
     pending: &mut PendingStringReplies,
-    text: &str,
+    value: &Value,
+    request_id: &str,
     expected_type: &str,
     missing_lease_msg: &str,
     fail_msg: &str,
     only_error_type: bool,
 ) -> bool {
-    let Some((value, request_id)) = parse_correlated_reply(text) else {
-        return false;
-    };
-    let kind = value.get("type").and_then(serde_json::Value::as_str);
+    let kind = value.get("type").and_then(Value::as_str);
     if kind == Some(expected_type) {
-        let Some(reply) = pending.remove(&request_id) else {
+        let Some(reply) = pending.remove(request_id) else {
             return false;
         };
-        let lease_until = value
-            .get("leaseUntil")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default()
-            .to_string();
-        let _ = if lease_until.is_empty() {
-            reply.send(Err(missing_lease_msg.into()))
+        let lease_until = value["leaseUntil"].as_str().unwrap_or_default().to_string();
+        let _ = reply.send(if lease_until.is_empty() {
+            Err(missing_lease_msg.into())
         } else {
-            reply.send(Ok(lease_until))
-        };
+            Ok(lease_until)
+        });
         return true;
     }
     if (!only_error_type || kind == Some("error"))
-        && let Some(reply) = pending.remove(&request_id)
+        && let Some(reply) = pending.remove(request_id)
     {
-        let _ = reply.send(Err(reply_error_message(&value, fail_msg)));
+        let _ = reply.send(Err(reply_error_message(value, fail_msg)));
         return true;
     }
     false
 }
 
+#[cfg(test)]
 fn resolve_pending_lease_renew(pending: &mut PendingStringReplies, text: &str) -> bool {
-    resolve_pending_lease_reply(
+    let Some((value, rid)) = parse_correlated_reply(text) else {
+        return false;
+    };
+    resolve_pending_lease_reply_parsed(
         pending,
-        text,
+        &value,
+        &rid,
         "machine_command_lease_renewed",
         "Machine Daemon lease renewal omitted leaseUntil",
         "Machine Daemon lease renewal failed",
@@ -1910,27 +1799,30 @@ fn resolve_pending_lease_renew(pending: &mut PendingStringReplies, text: &str) -
     )
 }
 
-/// Terminal reports in flight on this connection, one per Run. A caller that
-/// stops waiting (its 30 s bound) leaves the report in flight: sending another
-/// copy of the same exit would only lengthen the queue that delayed the first
-/// receipt, and a receipt that arrives late still settles the Run for the next
-/// caller instead of being dropped.
+#[cfg(test)]
+fn resolve_pending_command_admission(pending: &mut PendingStringReplies, text: &str) -> bool {
+    let Some((value, rid)) = parse_correlated_reply(text) else {
+        return false;
+    };
+    resolve_pending_lease_reply_parsed(
+        pending,
+        &value,
+        &rid,
+        "machine_command_admission_acked",
+        "Machine Daemon admission omitted leaseUntil",
+        "Machine Daemon admission failed",
+        false,
+    )
+}
+
 type PendingRunReports = HashMap<String, PendingRunReport>;
 
 struct PendingRunReport {
     request_id: String,
     waiters: Vec<oneshot::Sender<std::result::Result<(), String>>>,
-    /// Hub acknowledged the report after every waiter had given up.
     acked: bool,
 }
 
-/// Runs, each with at most one report in flight: bounded by the Hub's live
-/// Run capacity per Machine.
-const MAX_PENDING_RUN_REPORTS: usize = 1024;
-
-/// Joins `reply` to the report already in flight for `run_id`, or answers it
-/// from a receipt that arrived late. Returns `reply` when a new report must be
-/// sent.
 fn join_pending_run_report(
     pending: &mut PendingRunReports,
     run_id: &str,
@@ -1944,31 +1836,37 @@ fn join_pending_run_report(
         let _ = reply.send(Ok(()));
         return None;
     }
-    entry.waiters.retain(|waiter| !waiter.is_closed());
+    entry.waiters.retain(|w| !w.is_closed());
     entry.waiters.push(reply);
     None
 }
 
+#[cfg(test)]
 fn resolve_pending_run_report(pending: &mut PendingRunReports, text: &str) -> bool {
-    let Some((value, request_id)) = parse_correlated_reply(text) else {
+    let Some((value, rid)) = parse_correlated_reply(text) else {
         return false;
     };
+    resolve_pending_run_report_parsed(pending, &value, &rid)
+}
 
+fn resolve_pending_run_report_parsed(
+    pending: &mut PendingRunReports,
+    value: &Value,
+    request_id: &str,
+) -> bool {
     let Some(run_id) = pending
         .iter()
-        .find(|(_, entry)| entry.request_id == request_id && !entry.acked)
-        .map(|(run_id, _)| run_id.clone())
+        .find(|(_, e)| e.request_id == request_id && !e.acked)
+        .map(|(id, _)| id.clone())
     else {
         return false;
     };
-    let result = match value.get("type").and_then(serde_json::Value::as_str) {
-        Some("machine_run_report_acked")
-            if value.get("runId").and_then(serde_json::Value::as_str) == Some(run_id.as_str()) =>
-        {
+    let result = match value.get("type").and_then(Value::as_str) {
+        Some("machine_run_report_acked") if value["runId"].as_str() == Some(run_id.as_str()) => {
             Ok(())
         }
         Some("error") => Err(reply_error_message(
-            &value,
+            value,
             "Terminal Run finalization failed",
         )),
         _ => return false,
@@ -1976,10 +1874,8 @@ fn resolve_pending_run_report(pending: &mut PendingRunReports, text: &str) -> bo
     let Some(mut entry) = pending.remove(&run_id) else {
         return true;
     };
-    entry.waiters.retain(|waiter| !waiter.is_closed());
+    entry.waiters.retain(|w| !w.is_closed());
     if entry.waiters.is_empty() {
-        // Nobody is waiting: keep a receipt for the next caller; a failure
-        // simply lets that caller send the report again.
         if result.is_ok() {
             entry.acked = true;
             pending.insert(run_id, entry);
@@ -1992,17 +1888,6 @@ fn resolve_pending_run_report(pending: &mut PendingRunReports, text: &str) -> bo
     true
 }
 
-fn resolve_pending_command_admission(pending: &mut PendingStringReplies, text: &str) -> bool {
-    resolve_pending_lease_reply(
-        pending,
-        text,
-        "machine_command_admission_acked",
-        "Machine Daemon admission omitted leaseUntil",
-        "Machine Daemon admission failed",
-        false,
-    )
-}
-
 fn daemon_error_event(message: impl Into<String>) -> MachineDaemonConnectionEvent {
     MachineDaemonConnectionEvent::Error {
         message: message.into(),
@@ -2011,18 +1896,18 @@ fn daemon_error_event(message: impl Into<String>) -> MachineDaemonConnectionEven
     }
 }
 
-fn bounded_str_field(value: &serde_json::Value, name: &str, max: usize) -> Option<String> {
+fn bounded_str_field(value: &Value, name: &str, max: usize) -> Option<String> {
     value
-        .get(name)
-        .and_then(serde_json::Value::as_str)
-        .filter(|text| !text.is_empty() && text.len() <= max)
+        .get(name)?
+        .as_str()
+        .filter(|t| !t.is_empty() && t.len() <= max)
         .map(str::to_string)
 }
 
 fn parse_machine_daemon_server_event(text: &str) -> Option<MachineDaemonConnectionEvent> {
     use MachineDaemonConnectionEvent as Ev;
-    let value = serde_json::from_str::<serde_json::Value>(text).ok()?;
-    let str_at = |ptr: &str| value.pointer(ptr).and_then(serde_json::Value::as_str);
+    let value = serde_json::from_str::<Value>(text).ok()?;
+    let str_at = |ptr: &str| value.pointer(ptr).and_then(Value::as_str);
     match str_at("/type")? {
         "machine_spawn_agent"
         | "machine_stop_agent"
@@ -2037,7 +1922,7 @@ fn parse_machine_daemon_server_event(text: &str) -> Option<MachineDaemonConnecti
         | "machine_recover_reply"
         | "machine_worktree_cleanup" => Some(
             serde_json::from_value::<MachineDaemonCommand>(value).map_or_else(
-                |error| daemon_error_event(format!("Invalid Machine Daemon command: {error}")),
+                |e| daemon_error_event(format!("Invalid Machine Daemon command: {e}")),
                 Ev::Command,
             ),
         ),
@@ -2049,7 +1934,7 @@ fn parse_machine_daemon_server_event(text: &str) -> Option<MachineDaemonConnecti
         }
         "machine_warm_standby" => Some(
             serde_json::from_value::<MachineDaemonWarmStandby>(value).map_or_else(
-                |error| daemon_error_event(format!("Invalid warm standby hint: {error}")),
+                |e| daemon_error_event(format!("Invalid warm standby hint: {e}")),
                 |command| Ev::WarmStandby(Box::new(command)),
             ),
         ),
@@ -2083,25 +1968,20 @@ fn parse_machine_daemon_server_event(text: &str) -> Option<MachineDaemonConnecti
                 str_at("/failure/diagnosticId"),
                 str_at("/failure/code"),
             );
-            let retryable = value
-                .pointer("/failure/retryable")
-                .and_then(serde_json::Value::as_bool);
+            let retryable = value.pointer("/failure/retryable").and_then(Value::as_bool);
             let correlation = match (request_id, diagnostic_id) {
-                (None, None) => code.map(|code| format!("code={code}")),
-                (request_id, diagnostic_id) => Some(format!(
+                (None, None) => code.map(|c| format!("code={c}")),
+                (req, diag) => Some(format!(
                     "requestId={}, diagnosticId={}{}",
-                    request_id.unwrap_or("-"),
-                    diagnostic_id.unwrap_or("-"),
-                    code.map(|code| format!(", code={code}"))
-                        .unwrap_or_default()
+                    req.unwrap_or("-"),
+                    diag.unwrap_or("-"),
+                    code.map(|c| format!(", code={c}")).unwrap_or_default()
                 )),
             };
             Some(match request_id {
-                Some(request_id)
-                    if request_id.starts_with(MACHINE_REQUEST_NOTICE_REPORT_PREFIX) =>
-                {
+                Some(rid) if rid.starts_with(MACHINE_REQUEST_NOTICE_REPORT_PREFIX) => {
                     Ev::RequestNoticeDelivery {
-                        request_id: request_id.to_string(),
+                        request_id: rid.to_string(),
                         result: Err(match diagnostic_id {
                             Some(id) => format!("{message} (diagnosticId={id})"),
                             None => message,

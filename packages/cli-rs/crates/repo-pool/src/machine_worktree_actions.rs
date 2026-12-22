@@ -83,17 +83,21 @@ async fn list(live_cwds: &HashSet<PathBuf>) -> Result<Value, String> {
                 "missing": tree.missing,
                 "inUse": !tree.missing && path_in_use(&tree.path, &busy),
             });
-            if let Some(branch) = tree.branch.as_deref().filter(|b| !b.is_empty()) {
-                entry["branch"] = json!(branch);
-            }
-            if let Some(idle) = tree.idle_secs {
-                entry["idleSecs"] = json!(idle);
-            }
-            if let Some(size) = size {
-                entry["sizeBytes"] = json!(size);
-            }
-            if let Some(unlanded) = unlanded {
-                entry["unlanded"] = json!(unlanded);
+            for (key, val) in [
+                (
+                    "branch",
+                    tree.branch
+                        .as_deref()
+                        .filter(|b| !b.is_empty())
+                        .map(|b| json!(b)),
+                ),
+                ("idleSecs", tree.idle_secs.map(|v| json!(v))),
+                ("sizeBytes", size.map(|v| json!(v))),
+                ("unlanded", unlanded.map(|v| json!(v))),
+            ] {
+                if let Some(val) = val {
+                    entry[key] = val;
+                }
             }
             entry
         })

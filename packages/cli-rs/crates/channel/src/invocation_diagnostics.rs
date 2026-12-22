@@ -1,194 +1,172 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
-use urlencoding::encode as enc;
 use xmatrix_cli_core::error::{CliError, Result};
+use xmatrix_cli_core::wire_struct;
 
-use crate::hub::{Hub, emit_json_or, print_json, with_query};
+use crate::hub::{Hub, emit_json_or, enc, print_json, with_query};
 
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Step {
-    phase: String,
-    at: String,
-}
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Retry {
-    attempt: u32,
-    kind: Option<String>,
-    next_attempt_at: Option<String>,
-}
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Activity {
-    run_status: String,
-    instance_status: Option<String>,
-    host_name: Option<String>,
-    updated_at: String,
-    finished_at: Option<String>,
-    phase: Option<String>,
-    observed_at: Option<String>,
-    evidence_stale: Option<bool>,
-    wrapper_ready_at: Option<String>,
-    wrapper_version: Option<String>,
-    error_code: Option<String>,
-    #[serde(default)]
-    operation_failure: Option<xmatrix_cli_core::protocol::AgentOperationFailure>,
-    diagnostic_id: Option<String>,
-    connection_retry: Option<Retry>,
-    #[serde(default)]
-    startup_steps: Vec<Step>,
-}
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Run {
-    run_id: String,
-    instance_id: Option<String>,
-    name: Option<String>,
-    activity: Activity,
-}
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Launch {
-    launch_id: String,
-    channel_id: String,
-    source_message_id: String,
-    run_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    instance_id: Option<String>,
-    target_name: Option<String>,
-    state: String,
-    activity: Option<Activity>,
-    created_at: String,
-    prepared_at: Option<String>,
-    command_durable_at: Option<String>,
-    admitted_at: Option<String>,
-    spawned_at: Option<String>,
-    connected_at: Option<String>,
-    first_reply_at: Option<String>,
-    error_code: Option<String>,
-    error_stage: Option<String>,
-    retryable: bool,
-    #[serde(default)]
-    attempt: u32,
-}
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Rejection {
-    invocation_id: String,
-    channel_id: String,
-    source_message_id: String,
-    target_ref: String,
-    code: String,
-    message: String,
-    rejected_at: String,
-    evidence_expires_at: String,
-}
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Selection {
-    kind: String,
-    limit: u16,
-    has_older_messages: bool,
-}
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Continuation {
-    schema_version: u32,
-    run_id: String,
-    channel_id: String,
-    source_message_id: String,
-    source_message_version: u64,
-    kind: String,
-    source_instance_id: String,
-    source_run_id: String,
-    source_name: String,
-    source_ordinal: u64,
-    target_instance_id: String,
-    target_name: String,
-    created_at: String,
-    run_created_at: Option<String>,
-    predecessor_exited_at: Option<String>,
-    handoff_fenced_at: Option<String>,
-    reborn: Option<RebornProgress>,
-    activity: Option<Activity>,
-}
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct RebornProgress {
-    state: String,
-    stop_required: bool,
-    error_code: Option<String>,
-    updated_at: String,
-}
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Execution {
-    id: String,
-    channel_id: String,
-    source_message_id: String,
-    source_entity_version: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    source_input_version: Option<u64>,
-    run_id: String,
-    instance_id: String,
-    agent_name: Option<String>,
-    channel_instance_id: Option<String>,
-    execution_id: String,
-    revision: u64,
-    state: String,
-    input_disposition: Option<String>,
-    started_at: String,
-    updated_at: String,
-    finished_at: Option<String>,
-    observed_at: String,
-    run_status: String,
-}
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Target {
-    id: String,
-    channel_id: String,
-    source_message_id: String,
-    source_entity_version: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    source_input_version: Option<u64>,
-    target_name: String,
-    channel_instance_id: String,
-    resolution: String,
-    instance_id: Option<String>,
-    run_id: Option<String>,
-    run_status: Option<String>,
-    created_at: String,
-}
-#[derive(Debug, Deserialize, Serialize)]
-struct ServerVersion {
-    id: String,
-    tag: Option<String>,
-}
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Report {
-    schema_version: u32,
-    server_version: Option<ServerVersion>,
-    reader_version: Option<String>,
-    generated_at: String,
-    channel_id: String,
-    source_message_ids: Vec<String>,
-    selection: Selection,
-    run: Option<Run>,
-    launches: Vec<Launch>,
-    #[serde(default)]
-    rejections: Vec<Rejection>,
-    #[serde(default)]
-    continuations: Vec<Continuation>,
-    #[serde(default)]
-    executions: Vec<Execution>,
-    #[serde(default)]
-    targets: Vec<Target>,
-    next_cursor: Option<String>,
+wire_struct! {
+    struct Step {
+        phase: String,
+        at: String,
+    }
+
+    struct Retry {
+        attempt: u32,
+        kind~: Option<String>,
+        next_attempt_at~: Option<String>,
+    }
+
+    struct Activity {
+        run_status: String,
+        instance_status~: Option<String>,
+        host_name~: Option<String>,
+        updated_at: String,
+        finished_at~: Option<String>,
+        phase~: Option<String>,
+        observed_at~: Option<String>,
+        evidence_stale~: Option<bool>,
+        wrapper_ready_at~: Option<String>,
+        wrapper_version~: Option<String>,
+        error_code~: Option<String>,
+        operation_failure~: Option<xmatrix_cli_core::protocol::AgentOperationFailure>,
+        diagnostic_id~: Option<String>,
+        connection_retry~: Option<Retry>,
+        startup_steps~: Vec<Step>,
+    }
+
+    struct Run {
+        run_id: String,
+        instance_id~: Option<String>,
+        name~: Option<String>,
+        activity: Activity,
+    }
+
+    struct Launch {
+        launch_id: String,
+        channel_id: String,
+        source_message_id: String,
+        run_id: String,
+        instance_id?: String,
+        target_name~: Option<String>,
+        state: String,
+        activity~: Option<Activity>,
+        created_at: String,
+        prepared_at~: Option<String>,
+        command_durable_at~: Option<String>,
+        admitted_at~: Option<String>,
+        spawned_at~: Option<String>,
+        connected_at~: Option<String>,
+        first_reply_at~: Option<String>,
+        error_code~: Option<String>,
+        error_stage~: Option<String>,
+        retryable: bool,
+        attempt~: u32,
+    }
+
+    struct Rejection {
+        invocation_id: String,
+        channel_id: String,
+        source_message_id: String,
+        target_ref: String,
+        code: String,
+        message: String,
+        rejected_at: String,
+        evidence_expires_at: String,
+    }
+
+    struct Selection {
+        kind: String,
+        limit: u16,
+        has_older_messages: bool,
+    }
+
+    struct Continuation {
+        schema_version: u32,
+        run_id: String,
+        channel_id: String,
+        source_message_id: String,
+        source_message_version: u64,
+        kind: String,
+        source_instance_id: String,
+        source_run_id: String,
+        source_name: String,
+        source_ordinal: u64,
+        target_instance_id: String,
+        target_name: String,
+        created_at: String,
+        run_created_at~: Option<String>,
+        predecessor_exited_at~: Option<String>,
+        handoff_fenced_at~: Option<String>,
+        reborn~: Option<RebornProgress>,
+        activity~: Option<Activity>,
+    }
+
+    struct RebornProgress {
+        state: String,
+        stop_required: bool,
+        error_code~: Option<String>,
+        updated_at: String,
+    }
+
+    struct Execution {
+        id: String,
+        channel_id: String,
+        source_message_id: String,
+        source_entity_version: u64,
+        source_input_version?: u64,
+        run_id: String,
+        instance_id: String,
+        agent_name~: Option<String>,
+        channel_instance_id~: Option<String>,
+        execution_id: String,
+        revision: u64,
+        state: String,
+        input_disposition~: Option<String>,
+        started_at: String,
+        updated_at: String,
+        finished_at~: Option<String>,
+        observed_at: String,
+        run_status: String,
+    }
+
+    struct Target {
+        id: String,
+        channel_id: String,
+        source_message_id: String,
+        source_entity_version: u64,
+        source_input_version?: u64,
+        target_name: String,
+        channel_instance_id: String,
+        resolution: String,
+        instance_id~: Option<String>,
+        run_id~: Option<String>,
+        run_status~: Option<String>,
+        created_at: String,
+    }
+
+    struct ServerVersion {
+        id: String,
+        tag~: Option<String>,
+    }
+
+    struct Report {
+        schema_version: u32,
+        server_version~: Option<ServerVersion>,
+        reader_version~: Option<String>,
+        generated_at: String,
+        channel_id: String,
+        source_message_ids: Vec<String>,
+        selection: Selection,
+        run~: Option<Run>,
+        launches: Vec<Launch>,
+        rejections~: Vec<Rejection>,
+        continuations~: Vec<Continuation>,
+        executions~: Vec<Execution>,
+        targets~: Vec<Target>,
+        next_cursor~: Option<String>,
+    }
 }
 
 pub async fn cmd_diagnose(

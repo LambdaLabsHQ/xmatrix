@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use serde_json::Value;
 
-use crate::protocol;
+use crate::{JsonExt, protocol};
 
 /// Provider-neutral facts consumed by every runtime presentation adapter.
 ///
@@ -322,35 +322,40 @@ fn commands_from_catalog_json(
     has_efforts: bool,
 ) -> Option<Vec<protocol::AgentInstanceCommand>> {
     let value: Value = serde_json::from_str(raw).ok()?;
-    let items = value.get("commands").and_then(Value::as_array)?;
+    let items = value.arr_field("commands")?;
     let mut commands = Vec::new();
     let mut seen = HashSet::new();
     for item in items {
-        let Some(token) = clean_string(item.get("token"), usize::MAX)
-            .filter(|token| token.starts_with('/') && token.len() > 1)
+        let Some(token) = item
+            .trimmed_str("token")
+            .filter(|t| t.starts_with('/') && t.len() > 1)
+            .map(str::to_string)
         else {
             continue;
         };
-        let argument_source = clean_string(item.get("argumentSource"), usize::MAX);
+        let argument_source = item.trimmed_str("argumentSource").map(str::to_string);
         if (argument_source.as_deref() == Some("agent-models") && !has_models)
             || (argument_source.as_deref() == Some("agent-efforts") && !has_efforts)
             || !seen.insert(token.to_ascii_lowercase())
         {
             continue;
         }
-        let label = clean_string(item.get("label"), usize::MAX)
+        let label = item
+            .trimmed_str("label")
+            .map(str::to_string)
             .unwrap_or_else(|| token.trim_start_matches('/').to_string());
-        let description = clean_string(item.get("description"), usize::MAX);
-        let mode = clean_string(item.get("mode"), usize::MAX)
-            .filter(|v| v == "typed" || v == "passthrough")
-            .or_else(|| Some("passthrough".to_string()));
+        let mode = item
+            .trimmed_str("mode")
+            .filter(|v| *v == "typed" || *v == "passthrough")
+            .unwrap_or("passthrough")
+            .to_string();
         commands.push(protocol::AgentInstanceCommand {
             token,
             label,
-            description,
-            mode,
+            description: item.trimmed_str("description").map(str::to_string),
+            mode: Some(mode),
             argument_source,
-            freeform: item.get("freeform").and_then(Value::as_bool),
+            freeform: item.bool_field("freeform"),
         });
     }
     (!commands.is_empty()).then_some(commands)
@@ -750,13 +755,14 @@ fn map_field<'a>(map: &'a serde_json::Map<String, Value>, keys: &[&str]) -> Opti
 fn clean_string(value: Option<&Value>, max_chars: usize) -> Option<String> {
     value
         .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(|value| value.chars().take(max_chars).collect())
+        .and_then(crate::non_empty_trimmed)
+        .map(|s| s.chars().take(max_chars).collect())
 }
 
 fn first_clean_str(value: &Value, keys: &[&str], max_chars: usize) -> Option<String> {
-    clean_string(json_field(value, keys), max_chars)
+    value
+        .first_trimmed_str(keys)
+        .map(|s| s.chars().take(max_chars).collect())
 }
 
 fn first_map_str(
@@ -774,14 +780,7 @@ fn option_value(option: &Value) -> Option<String> {
 /// Cursor variants-mode placeholders when parameterizedModelPicker was missing.
 fn is_placeholder_model_id(value: &str) -> bool {
     let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return true;
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    lower == "default[]"
-        || lower
-            .strip_prefix("default[")
-            .is_some_and(|rest| rest == "]")
+    trimmed.is_empty() || trimmed.eq_ignore_ascii_case("default[]")
 }
 
 /// The choices of an ACP select option. ACP lets a select list its choices
@@ -789,16 +788,10 @@ fn is_placeholder_model_id(value: &str) -> bool {
 /// groups its models by provider, so each group's choices are read in place.
 pub(crate) fn select_option_entries(option: &Value) -> impl Iterator<Item = &Value> {
     option
-        .get("options")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .flat_map(
-            |entry| match entry.get("options").and_then(Value::as_array) {
-                Some(grouped) => grouped.as_slice(),
-                None => std::slice::from_ref(entry),
-            },
-        )
+        .arr_field("options")
+        .unwrap_or_default()
+        .iter()
+        .flat_map(|entry| entry.arr_field("options").unwrap_or(std::slice::from_ref(entry)))
 }
 
 fn option_current_display(option: &Value, current: &str) -> String {
@@ -822,8 +815,7 @@ fn model_chip_value(facts: &AgentPresentationFacts) -> Option<String> {
         .iter()
         .find(|item| item.id.eq_ignore_ascii_case(model))
         .and_then(|item| item.display_name.as_deref())
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
+        .and_then(crate::non_empty_trimmed);
     // Cursor variants-mode placeholders like `default[]` must never appear on
     // the chip; fall back to the option display name ("Auto") when present.
     if is_placeholder_model_id(model) {
@@ -892,9 +884,9 @@ pub fn acp_model_catalog_from_value(value: &Value) -> Vec<protocol::AgentModelIn
                         json_field(meta, &["reasoningEfforts", "reasoning_efforts"])
                             .and_then(Value::as_array)
                             .and_then(|items| {
-                                items.iter().find(|entry| {
-                                    entry.get("default").and_then(Value::as_bool) == Some(true)
-                                })
+                                items
+                                    .iter()
+                                    .find(|entry| entry.bool_field("default") == Some(true))
                             })
                             .and_then(option_value)
                     });
@@ -1044,7 +1036,7 @@ fn observe_config_options(options: &[Value], facts: &mut AgentPresentationFacts,
             attach_config_efforts_to_selected_model(facts);
             continue;
         }
-        let category = option.get("category").and_then(Value::as_str);
+        let category = option.str_field("category");
         if is_effort_config(&key, category) {
             // Cursor publishes one leveled control per model (`reasoning`,
             // `effort`, or `reasoning_effort`, category `thought_level`) and,
@@ -1094,23 +1086,18 @@ fn non_negative_u64(value: Option<&Value>) -> Option<u64> {
     (value.is_finite() && value >= 0.0 && value <= u64::MAX as f64).then(|| value.round() as u64)
 }
 
-fn usage_from_acp_update(map: &serde_json::Map<String, Value>) -> Option<protocol::LlmUsage> {
-    let kind = map
-        .get("sessionUpdate")
-        .or_else(|| map.get("session_update"))
-        .and_then(Value::as_str)?;
-    if kind != "usage_update" {
+fn usage_from_acp_update(value: &Value) -> Option<protocol::LlmUsage> {
+    if value.first_str(&["sessionUpdate", "session_update"]) != Some("usage_update") {
         return None;
     }
-    let context_used_tokens = non_negative_u64(map.get("used"));
-    let context_window_tokens = non_negative_u64(map.get("size"));
+    let context_used_tokens = non_negative_u64(value.get("used"));
+    let context_window_tokens = non_negative_u64(value.get("size"));
     let context_usage_percent = context_used_tokens
         .zip(context_window_tokens)
         .filter(|(_, size)| *size > 0)
         .map(|(used, size)| used as f64 / size as f64 * 100.0);
-    let cost_usd = map.get("cost").and_then(Value::as_object).and_then(|cost| {
-        let currency = cost.get("currency").and_then(Value::as_str)?;
-        currency
+    let cost_usd = value.get("cost").and_then(|cost| {
+        cost.str_field("currency")?
             .eq_ignore_ascii_case("usd")
             .then(|| cost.get("amount").and_then(Value::as_f64))
             .flatten()
@@ -1154,7 +1141,7 @@ fn observe_acp_node(value: &Value, facts: &mut AgentPresentationFacts, source: &
         return;
     };
 
-    facts.usage = super::merge_llm_usage(facts.usage.clone(), usage_from_acp_update(map));
+    facts.usage = super::merge_llm_usage(facts.usage.clone(), usage_from_acp_update(value));
 
     if let Some(options) =
         map_field(map, &["configOptions", "config_options"]).and_then(Value::as_array)

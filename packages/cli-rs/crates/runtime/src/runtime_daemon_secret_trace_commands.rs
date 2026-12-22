@@ -670,12 +670,9 @@ async fn request_local_daemon_request_json_with_timeout<T: for<'de> Deserialize<
     // `200 OK` and an `error` body. Gating on the status alone sent that body
     // into `from_str::<T>` and reported a JSON parse error instead of the
     // reason the daemon had already written down.
-    let reported = serde_json::from_str::<Value>(&text).ok().and_then(|value| {
-        value
-            .get("error")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-    });
+    let reported = serde_json::from_str::<Value>(&text)
+        .ok()
+        .and_then(|value| value.str_field("error").map(str::to_string));
     if status.is_client_error() || status.is_server_error() || reported.is_some() {
         return Err(CliError::Launch(reported.unwrap_or_else(|| {
             format!("daemon request broker returned {status}")
@@ -1103,16 +1100,7 @@ fn print_daemon_update_doctor() {
 fn print_daemon_run_doctor_line(run: &PersistedDaemonRun, alive: bool) {
     let key = persisted_daemon_run_key(run);
     let agent = run.agent_name.as_deref().unwrap_or("unknown");
-    let auth = if run.auth_capability.is_some() {
-        "present"
-    } else {
-        "missing"
-    };
-    let request = if run.request_capability.is_some() {
-        "present"
-    } else {
-        "missing"
-    };
+    let presence = |present: bool| if present { "present" } else { "missing" };
     let status = read_daemon_run_status_marker(run.status_file_path.as_deref())
         .map(|marker| marker.phase)
         .unwrap_or_else(|| "unknown".to_string());
@@ -1121,8 +1109,8 @@ fn print_daemon_run_doctor_line(run: &PersistedDaemonRun, alive: bool) {
         run.pid,
         if alive { "yes" } else { "no" },
         agent,
-        auth,
-        request,
+        presence(run.auth_capability.is_some()),
+        presence(run.request_capability.is_some()),
         status
     );
     if let Some(detail) = daemon_run_capability_env_doctor_detail(run) {
@@ -1154,13 +1142,8 @@ fn daemon_run_capability_env_doctor_detail(run: &PersistedDaemonRun) -> Option<S
         return None;
     }
     let env_capability = non_empty_env(DAEMON_REQUEST_CAPABILITY_ENV);
-    let registry_capability = run
-        .request_capability
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string);
-    match (env_capability.as_deref(), registry_capability.as_deref()) {
+    let registry_capability = run.request_capability.as_deref().and_then(non_empty_trimmed);
+    match (env_capability.as_deref(), registry_capability) {
         (None, None) => Some("env and registry request capability both missing".into()),
         (None, Some(_)) => Some(
             "env request capability missing; registry verifier key present (send rediscovery can restore)"

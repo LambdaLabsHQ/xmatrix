@@ -1,18 +1,4 @@
-//! Google Antigravity (`agy`) account quota, read through the official
-//! `agy -p "/usage" --output-format json` command.
-//!
-//! Delegating to the unmodified `agy` CLI lets Antigravity handle its own
-//! authentication (including system keyring sign-ins on macOS and Windows where
-//! no plaintext OAuth token file exists) without reading local OAuth token
-//! files or calling private Cloud Code endpoints directly.
-//!
-//! `agy -p "/usage" --output-format json` executes without creating a
-//! conversation or spending model tokens (`num_turns: 0`, `total_tokens: 0`)
-//! and returns grouped pool buckets (`Gemini Models`, `Claude and GPT models`)
-//! with full floating-point `remaining_fraction` and `reset_time`. Every window
-//! travels in `scoped_quota_usages`, paired with `quota_scopes` on
-//! Antigravity's ACP model catalog so one pool's exhaustion never stops models
-//! in another pool.
+//! Google Antigravity (`agy`) account quota via `agy -p "/usage" --output-format json`.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -22,14 +8,13 @@ use serde_json::{Map, Value};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 
 use super::cache::KeyedProviderUsageCache;
-use super::cli::{self, CliVersion};
-use super::windows::percent_window;
+use super::cli::{self, CliVersion, LoginEnvMode as AgyEnvMode};
+use super::windows::scoped_percent_window;
 use crate::fields::first_string;
 use crate::host::home_dir_path;
 use crate::usage::{LlmQuotaUsage, LlmUsage};
 
-/// Environment variables that make an `agy` spawn bill something other than
-/// the default CLI sign-in.
+/// Environment variables that make an `agy` spawn bill something other than the default CLI sign-in.
 pub const ANTIGRAVITY_LOGIN_OVERRIDE_KEYS: &[&str] = &[
     "JETSKI_OAUTH_TOKEN",
     "ANTIGRAVITY_APP_DATA_DIR",
@@ -38,12 +23,9 @@ pub const ANTIGRAVITY_LOGIN_OVERRIDE_KEYS: &[&str] = &[
     "AGY_ADC_AUTH",
 ];
 
-/// Opt-out environment variable that disables Antigravity quota probing
-/// completely (both daemon pre-launch probes and live ACP session probes).
+/// Opt-out env var that disables Antigravity quota probing.
 pub const ANTIGRAVITY_QUOTA_DISABLE_ENV: &str = "XMATRIX_DISABLE_ANTIGRAVITY_QUOTA_PROBE";
 
-/// First `agy` release that answers read-only `-p "/usage" --output-format json`
-/// non-interactively without starting an LLM turn or spending tokens.
 const MIN_PRINT_USAGE_CLI_VERSION: CliVersion = (1, 1, 11);
 const AGY_USAGE_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_USAGE_STDOUT_BYTES: usize = 256 * 1024;
@@ -53,39 +35,22 @@ const SCOPE_GEMINI: &str = "Gemini";
 const SCOPE_CLAUDE_GPT: &str = "Claude & GPT";
 const MAX_SCOPE_BYTES: usize = 64;
 
-/// Conservative cache TTL (3m success, 1m failure) so background probes avoid
-/// frequent `agy` subprocess invocations.
 static ANTIGRAVITY_QUOTA: KeyedProviderUsageCache =
     KeyedProviderUsageCache::new(Duration::from_secs(180), Duration::from_secs(60));
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum AgyEnvMode {
-    /// Inherit the current process environment (used by live ACP Runs).
-    Process,
-    /// Strip [`ANTIGRAVITY_LOGIN_OVERRIDE_KEYS`] so the command resolves only
-    /// the machine's default `agy` sign-in.
-    DefaultLogin,
-}
-
-/// Whether `value` turns on a boolean disable flag (`1`, `true`, `yes`, `on`).
 pub fn is_quota_probe_disabled_value(value: Option<&str>) -> bool {
     super::is_flag_enabled_value(value)
 }
 
-/// Whether Antigravity quota probing is disabled in the given environment view.
 pub fn is_quota_probe_disabled_in(env: impl Fn(&str) -> Option<String>) -> bool {
     super::quota_probes_disabled_in(&env)
         || is_quota_probe_disabled_value(env(ANTIGRAVITY_QUOTA_DISABLE_ENV).as_deref())
 }
 
-/// Whether Antigravity quota probing is disabled in the current process
-/// environment (`XMATRIX_DISABLE_ANTIGRAVITY_QUOTA_PROBE`).
 pub fn antigravity_quota_probe_disabled() -> bool {
-    is_quota_probe_disabled_in(|key| std::env::var(key).ok())
+    is_quota_probe_disabled_in(cli::process_env)
 }
 
-/// Drop cached Antigravity quota readings and fence any in-flight read so a
-/// newly signed-in account never inherits the previous account's snapshot.
 pub fn invalidate_antigravity_quota_cache() {
     ANTIGRAVITY_QUOTA.invalidate();
 }
@@ -101,21 +66,15 @@ fn antigravity_credential_paths(
     env: &(dyn Fn(&str) -> Option<String> + Sync),
     home: Option<&Path>,
 ) -> Vec<PathBuf> {
-    let mut paths = Vec::new();
     if mode == AgyEnvMode::Process
         && let Some(app_data) = env("ANTIGRAVITY_APP_DATA_DIR")
             .map(|raw| raw.trim().to_string())
-            .filter(|value| !value.is_empty())
+            .filter(|v| !v.is_empty())
     {
-        paths.push(PathBuf::from(app_data).join("antigravity-oauth-token"));
-    } else if let Some(home) = home {
-        paths.push(
-            home.join(".gemini")
-                .join("antigravity-cli")
-                .join("antigravity-oauth-token"),
-        );
+        return vec![PathBuf::from(app_data).join("antigravity-oauth-token")];
     }
-    paths
+    home.map(|h| vec![h.join(".gemini/antigravity-cli/antigravity-oauth-token")])
+        .unwrap_or_default()
 }
 
 fn cache_key_for_mode(
@@ -124,19 +83,14 @@ fn cache_key_for_mode(
     home: Option<&Path>,
 ) -> String {
     let creds = antigravity_credential_paths(mode, env, home);
-    match mode {
-        AgyEnvMode::DefaultLogin => {
-            cli::login_cache_key_with_creds("default", home, &[], &[], env, &creds)
-        }
-        AgyEnvMode::Process => cli::login_cache_key_with_creds(
-            "process",
-            home,
-            ANTIGRAVITY_LOGIN_OVERRIDE_KEYS,
-            &["ANTIGRAVITY_APP_DATA_DIR"],
-            env,
-            &creds,
-        ),
-    }
+    cli::mode_login_cache_key(
+        mode,
+        home,
+        ANTIGRAVITY_LOGIN_OVERRIDE_KEYS,
+        &["ANTIGRAVITY_APP_DATA_DIR"],
+        env,
+        &creds,
+    )
 }
 
 async fn read_antigravity_quota_mode(mode: AgyEnvMode, force: bool) -> Option<LlmUsage> {
@@ -150,21 +104,16 @@ async fn read_antigravity_quota_mode(mode: AgyEnvMode, force: bool) -> Option<Ll
         mode,
         force,
         AGY_USAGE_TIMEOUT,
-        &|key| std::env::var(key).ok(),
+        &cli::process_env,
         home_dir_path().as_deref(),
     )
     .await
 }
 
-/// Read Antigravity quota for the login resolved by the current process
-/// environment by invoking `agy -p "/usage" --output-format json`.
 pub async fn read_antigravity_quota_usage(force: bool) -> Option<LlmUsage> {
     read_antigravity_quota_mode(AgyEnvMode::Process, force).await
 }
 
-/// Read Antigravity quota for the default CLI sign-in, ignoring process
-/// login-override variables. Callers must first prove a registered spawn sees
-/// no override.
 pub(crate) async fn read_antigravity_quota_usage_for_default_account(
     force: bool,
 ) -> Option<LlmUsage> {
@@ -200,26 +149,15 @@ async fn read_antigravity_quota_with_program(
         .await
 }
 
-fn configure_agy_command(program: &Path, home: Option<&Path>) -> tokio::process::Command {
-    let mut command = cli::probe_command(program, home);
-    command.env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
-    command
-}
-
 fn resolve_agy_program() -> Option<PathBuf> {
     let mut fallbacks = Vec::new();
     #[cfg(not(windows))]
     if let Some(home) = home_dir_path() {
-        fallbacks.push(home.join(".local").join("bin").join("agy"));
+        fallbacks.push(home.join(".local/bin/agy"));
     }
     #[cfg(windows)]
     if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
-        fallbacks.push(
-            PathBuf::from(local_app_data)
-                .join("agy")
-                .join("bin")
-                .join("agy.exe"),
-        );
+        fallbacks.push(PathBuf::from(local_app_data).join("agy/bin/agy.exe"));
     }
     cli::resolve_program("agy", &fallbacks)
 }
@@ -227,10 +165,10 @@ fn resolve_agy_program() -> Option<PathBuf> {
 async fn agy_supports_print_usage(program: &Path, home: Option<&Path>) -> bool {
     match cli::cli_version_with_env(program, home, &[("AGY_CLI_DISABLE_AUTO_UPDATE", "true")]).await
     {
-        Some(version) if version >= MIN_PRINT_USAGE_CLI_VERSION => true,
-        Some((major, minor, patch)) => {
+        Some(v) if v >= MIN_PRINT_USAGE_CLI_VERSION => true,
+        Some((ma, mi, pa)) => {
             debug_report(&format!(
-                "skipping agy {major}.{minor}.{patch}: requires >= {}.{}.{} for non-interactive /usage",
+                "skipping agy {ma}.{mi}.{pa}: requires >= {}.{}.{} for non-interactive /usage",
                 MIN_PRINT_USAGE_CLI_VERSION.0,
                 MIN_PRINT_USAGE_CLI_VERSION.1,
                 MIN_PRINT_USAGE_CLI_VERSION.2
@@ -244,15 +182,16 @@ async fn agy_supports_print_usage(program: &Path, home: Option<&Path>) -> bool {
     }
 }
 
-/// Detect when an unauthenticated `agy -p "/usage"` enters its interactive
-/// 60-second OAuth sign-in prompt so the probe can kill it immediately instead
-/// of waiting out the probe timeout.
 fn stderr_requests_interactive_auth(line: &str) -> bool {
     let lower = line.to_ascii_lowercase();
-    lower.contains("authentication required")
-        || lower.contains("please visit the url to log in")
-        || lower.contains("waiting for authentication")
-        || lower.contains("paste the authorization code")
+    [
+        "authentication required",
+        "please visit the url to log in",
+        "waiting for authentication",
+        "paste the authorization code",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
 }
 
 fn build_agy_usage_command(
@@ -260,13 +199,14 @@ fn build_agy_usage_command(
     mode: AgyEnvMode,
     home: Option<&Path>,
 ) -> tokio::process::Command {
-    let mut command = configure_agy_command(program, home);
-    command.args(["-p", "/usage", "--output-format", "json"]);
-    if mode == AgyEnvMode::DefaultLogin {
-        for key in ANTIGRAVITY_LOGIN_OVERRIDE_KEYS {
-            command.env_remove(key);
-        }
-    }
+    let mut command = cli::probe_command(program, home);
+    command.env("AGY_CLI_DISABLE_AUTO_UPDATE", "true").args([
+        "-p",
+        "/usage",
+        "--output-format",
+        "json",
+    ]);
+    cli::strip_login_overrides(&mut command, mode, ANTIGRAVITY_LOGIN_OVERRIDE_KEYS);
     command
 }
 
@@ -276,62 +216,53 @@ async fn run_agy_usage_command(
     home: Option<&Path>,
     timeout: Duration,
 ) -> Option<Value> {
-    let mut command = build_agy_usage_command(program, mode, home);
-    let mut child = match command.spawn() {
+    let mut child = match build_agy_usage_command(program, mode, home).spawn() {
         Ok(child) => child,
         Err(err) => {
             debug_report(&format!("failed to spawn agy: {err}"));
             return None;
         }
     };
-    let stdout = child.stdout.take()?;
-    let stderr = child.stderr.take()?;
-
+    let (stdout, stderr) = (child.stdout.take()?, child.stderr.take()?);
     let (auth_tx, auth_rx) = tokio::sync::oneshot::channel::<()>();
     let auth_prompted = async move {
         if auth_rx.await.is_err() {
             std::future::pending::<()>().await;
         }
     };
-
     let stdout_fut = async move {
         let mut bytes = Vec::new();
-        let mut limited = stdout.take((MAX_USAGE_STDOUT_BYTES + 1) as u64);
-        limited.read_to_end(&mut bytes).await.ok()?;
+        stdout
+            .take((MAX_USAGE_STDOUT_BYTES + 1) as u64)
+            .read_to_end(&mut bytes)
+            .await
+            .ok()?;
         (bytes.len() <= MAX_USAGE_STDOUT_BYTES).then_some(bytes)
     };
-
     let stderr_fut = async move {
         let mut reader = BufReader::new(stderr.take(MAX_USAGE_STDERR_BYTES as u64));
         let mut line = String::new();
         let mut tx = Some(auth_tx);
-        loop {
-            line.clear();
-            match reader.read_line(&mut line).await {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {
-                    if stderr_requests_interactive_auth(&line) {
-                        if let Some(tx) = tx.take() {
-                            let _ = tx.send(());
-                        }
-                        break;
-                    }
+        while matches!(reader.read_line(&mut line).await, Ok(n) if n > 0) {
+            if stderr_requests_interactive_auth(&line) {
+                if let Some(tx) = tx.take() {
+                    let _ = tx.send(());
                 }
+                break;
             }
+            line.clear();
         }
     };
-
     let run = async {
         tokio::select! {
             biased;
             () = auth_prompted => None,
-            (stdout, (), status) = async {
-                tokio::join!(stdout_fut, stderr_fut, child.wait())
-            } => Some((stdout, status)),
+            (stdout, (), status) = async { tokio::join!(stdout_fut, stderr_fut, child.wait()) } => {
+                Some((stdout, status))
+            }
         }
     };
-
-    let outcome = match tokio::time::timeout(timeout, run).await {
+    let (stdout, status) = match tokio::time::timeout(timeout, run).await {
         Ok(Some(completed)) => completed,
         Ok(None) => {
             cli::kill_and_wait(&mut child).await;
@@ -344,7 +275,6 @@ async fn run_agy_usage_command(
             return None;
         }
     };
-    let (stdout, status) = outcome;
     let Ok(status) = status else {
         debug_report("agy wait failed");
         return None;
@@ -363,8 +293,7 @@ async fn run_agy_usage_command(
         .ok()
 }
 
-/// The quota pool an Antigravity model spends (`Gemini` or `Claude & GPT`), or
-/// `None` for unrecognised model ids.
+/// The quota pool an Antigravity model spends (`Gemini` or `Claude & GPT`).
 pub fn antigravity_quota_scope_for_model(model: &str) -> Option<&'static str> {
     let id = model.trim().to_ascii_lowercase();
     if id.starts_with("gemini") {
@@ -376,40 +305,35 @@ pub fn antigravity_quota_scope_for_model(model: &str) -> Option<&'static str> {
     }
 }
 
-/// Parse `agy -p "/usage" --output-format json` stdout JSON into scoped pool
-/// windows (`Gemini` and `Claude & GPT`, 5h and 1w, preserving floating-point
-/// precision).
+/// Parse `agy -p "/usage" --output-format json` stdout into scoped pool windows.
 pub fn antigravity_cli_usage_from_value(value: &Value) -> Option<LlmUsage> {
     let root = value.as_object()?;
-    let status = root.get("status").and_then(Value::as_str)?;
-    if !status.eq_ignore_ascii_case("SUCCESS") {
-        return None;
-    }
-    if root
-        .get("num_turns")
-        .and_then(Value::as_u64)
-        .is_some_and(|turns| turns > 0)
+    if !root
+        .get("status")
+        .and_then(Value::as_str)?
+        .eq_ignore_ascii_case("SUCCESS")
+        || root
+            .get("num_turns")
+            .and_then(Value::as_u64)
+            .is_some_and(|turns| turns > 0)
     {
         return None;
     }
     let command = root.get("command")?.as_object()?;
-    let command_name = command.get("name").and_then(Value::as_str)?;
-    if !command_name.eq_ignore_ascii_case("usage") && !command_name.eq_ignore_ascii_case("quota") {
+    let name = command.get("name").and_then(Value::as_str)?;
+    if !name.eq_ignore_ascii_case("usage") && !name.eq_ignore_ascii_case("quota") {
         return None;
     }
-    let data = command.get("data")?;
     let mut scoped = Vec::new();
-    collect_summary_windows(data, &mut scoped);
+    collect_summary_windows(command.get("data")?, &mut scoped);
     dedupe_and_sort_windows(&mut scoped);
-    if scoped.is_empty() {
-        return None;
-    }
-    Some(super::provider_usage(None, Some(scoped), None))
+    (!scoped.is_empty()).then(|| super::provider_usage(None, Some(scoped), None))
 }
 
 fn bucket_scope_from_id(bucket: &Value) -> Option<&'static str> {
-    let id = first_string(bucket.as_object()?, &["id", "bucketId", "bucket_id"])?;
-    let lower = id.trim().to_ascii_lowercase();
+    let lower = first_string(bucket.as_object()?, &["id", "bucketId", "bucket_id"])?
+        .trim()
+        .to_ascii_lowercase();
     if lower.starts_with("3p-") || lower.starts_with("3p_") {
         Some(SCOPE_CLAUDE_GPT)
     } else if lower.starts_with("gemini") {
@@ -455,12 +379,12 @@ fn collect_summary_windows(summary: &Value, out: &mut Vec<LlmQuotaUsage>) {
 }
 
 fn summary_group_scope(group: &Map<String, Value>, buckets: &[Value]) -> Option<String> {
-    if let Some(display_name) = first_string(group, &["name", "displayName", "display_name"]) {
-        let lower = display_name.to_ascii_lowercase();
+    if let Some(name) = first_string(group, &["name", "displayName", "display_name"]) {
+        let lower = name.to_ascii_lowercase();
         if lower.contains("claude") && lower.contains("gpt") {
             return Some(SCOPE_CLAUDE_GPT.to_string());
         }
-        let cleaned = strip_trailing_models_word(&display_name);
+        let cleaned = strip_trailing_models_word(&name);
         if !cleaned.is_empty() && cleaned.len() <= MAX_SCOPE_BYTES {
             return Some(cleaned.to_string());
         }
@@ -484,10 +408,7 @@ fn strip_trailing_models_word(name: &str) -> &str {
 
 fn summary_bucket_reset_at(map: &Map<String, Value>) -> Option<String> {
     let raw = first_string(map, &["reset_time", "resetTime"])?;
-    // Proto3 encodes an unset google.protobuf.Timestamp as Unix epoch zero
-    // ("1970-01-01T00:00:00Z") on untouched pools (`remaining_fraction: 1`).
-    // Keep the bucket without a reset time instead of emitting a 1970 reset
-    // that downstream expiry checks would drop as already elapsed.
+    // Ignore proto3 unset epoch-zero timestamps on untouched pools.
     if let Ok(numeric) = raw.parse::<i64>() {
         return (numeric > 0).then_some(raw);
     }
@@ -507,15 +428,14 @@ fn summary_bucket_window(bucket: &Value, scope: &str) -> Option<LlmQuotaUsage> {
     let label = summary_bucket_label(map)?;
     let reset_at = summary_bucket_reset_at(map);
     let used_percent = used_percent_from_remaining_fraction(map, reset_at.is_some())?;
-    let mut window = percent_window(
+    Some(scoped_percent_window(
         label,
         "antigravity",
         used_percent,
         used_percent >= 100.0,
         reset_at,
-    );
-    window.scope = Some(scope.to_string());
-    Some(window)
+        Some(scope),
+    ))
 }
 
 fn summary_bucket_label(map: &Map<String, Value>) -> Option<&'static str> {
@@ -538,10 +458,6 @@ fn summary_bucket_label(map: &Map<String, Value>) -> Option<&'static str> {
     }
 }
 
-/// Convert `remaining_fraction` (`0..=1` remaining) to xMatrix used percent
-/// (`0..=100` used) without rounding. Proto3 JSON omits float fields at `0.0`,
-/// so an omitted `remaining_fraction` alongside a `reset_time` means 0%
-/// remaining (100% used).
 fn used_percent_from_remaining_fraction(
     map: &Map<String, Value>,
     has_reset_time: bool,
@@ -550,8 +466,8 @@ fn used_percent_from_remaining_fraction(
         .get("remaining_fraction")
         .or_else(|| map.get("remainingFraction"));
     match raw.and_then(Value::as_f64) {
-        Some(fraction) if fraction.is_finite() && (0.0..=1.0).contains(&fraction) => {
-            Some(((1.0 - fraction) * 100.0).clamp(0.0, 100.0))
+        Some(f) if f.is_finite() && (0.0..=1.0).contains(&f) => {
+            Some(((1.0 - f) * 100.0).clamp(0.0, 100.0))
         }
         Some(_) => None,
         None if has_reset_time => Some(100.0),
@@ -561,15 +477,14 @@ fn used_percent_from_remaining_fraction(
 
 fn dedupe_and_sort_windows(windows: &mut Vec<LlmQuotaUsage>) {
     let mut seen = std::collections::HashSet::new();
-    windows.retain(|window| {
-        let key = format!(
+    windows.retain(|w| {
+        seen.insert(format!(
             "{}\u{0}{}",
-            window.scope.as_deref().unwrap_or("").to_ascii_lowercase(),
-            window.label.as_deref().unwrap_or("").to_ascii_lowercase()
-        );
-        seen.insert(key)
+            w.scope.as_deref().unwrap_or("").to_ascii_lowercase(),
+            w.label.as_deref().unwrap_or("").to_ascii_lowercase()
+        ))
     });
-    windows.sort_by(|left, right| {
+    windows.sort_by(|l, r| {
         let rank_label = |label: Option<&str>| match label.unwrap_or("") {
             "5h" => 0,
             "1w" => 1,
@@ -582,12 +497,10 @@ fn dedupe_and_sort_windows(windows: &mut Vec<LlmQuotaUsage>) {
             SCOPE_CLAUDE_GPT => 1,
             _ => 2,
         };
-        rank_label(left.label.as_deref())
-            .cmp(&rank_label(right.label.as_deref()))
-            .then_with(|| {
-                rank_scope(left.scope.as_deref()).cmp(&rank_scope(right.scope.as_deref()))
-            })
-            .then_with(|| left.scope.cmp(&right.scope))
+        rank_label(l.label.as_deref())
+            .cmp(&rank_label(r.label.as_deref()))
+            .then_with(|| rank_scope(l.scope.as_deref()).cmp(&rank_scope(r.scope.as_deref())))
+            .then_with(|| l.scope.cmp(&r.scope))
     });
 }
 

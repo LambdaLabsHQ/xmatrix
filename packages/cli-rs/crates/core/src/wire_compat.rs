@@ -1,28 +1,11 @@
-//! Forward compatibility for Hub payloads this CLI is older than.
-//!
-//! The Hub and the CLI upgrade independently, so a Hub that starts emitting a
-//! new shape always reaches some CLI that predates it. Before this module a
-//! single absent field cost the caller everything: `MessageSender::email` went
-//! missing for one sender shape and `xmatrix channel history` returned
-//! `missing field \`email\` at line 1 column 371` for the whole Channel, which
-//! is how Focus lost the history of every Channel the management identity had
-//! posted in.
-//!
-//! Repair instead of discard, and never in silence. What gets repaired comes
-//! from serde's own error rather than a hand-maintained per-field list, so a
-//! field this CLI has never heard of is covered by the same code.
+//! Forward-compatible JSON decoder that repairs absent required fields and reports diffs.
 
 use std::collections::HashMap;
 
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-/// Bounds the repair loop. A payload needing more than this is a different
-/// shape, not an older one, and must fail rather than be reshaped into silence.
 const MAX_REPAIRS: usize = 16;
-
-/// Candidate fills, ordered by how common the field type is on the wire. Each
-/// carries the word serde uses for it so a wrong guess is recognizable.
 const CANDIDATES: [(&str, &str); 5] = [
     ("string", "\"\""),
     ("integer", "0"),
@@ -31,7 +14,6 @@ const CANDIDATES: [(&str, &str); 5] = [
     ("map", "{}"),
 ];
 
-/// One field this CLI required that the payload did not carry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WireRepair {
     pub field: String,
@@ -40,25 +22,14 @@ pub struct WireRepair {
 #[derive(Debug, Clone)]
 pub(crate) struct WireDecoded<T> {
     pub value: T,
-    /// Empty when the payload matched this CLI exactly.
     pub repairs: Vec<WireRepair>,
 }
 
-fn candidate_value(literal: &str) -> Value {
-    serde_json::from_str(literal).expect("candidate fill must be valid JSON")
-}
-
-/// serde reports an absent field as ``missing field `name` ``, without a path.
 fn missing_field(message: &str) -> Option<String> {
-    let start = message.find("missing field `")? + "missing field `".len();
-    let rest = &message[start..];
-    let end = rest.find('`')?;
-    Some(rest[..end].to_string())
+    let rest = &message[message.find("missing field `")? + "missing field `".len()..];
+    Some(rest[..rest.find('`')?].to_string())
 }
 
-/// Insert `field` into every object that lacks it. Over-insertion is safe: no
-/// wire struct denies unknown fields, so an object that never wanted this field
-/// ignores it. Never overwrite a value the Hub actually sent.
 fn fill_missing_field(value: &mut Value, field: &str, fill: &Value) -> bool {
     let mut filled = false;
     match value {
@@ -67,7 +38,7 @@ fn fill_missing_field(value: &mut Value, field: &str, fill: &Value) -> bool {
                 map.insert(field.to_string(), fill.clone());
                 filled = true;
             }
-            for (_, child) in map.iter_mut() {
+            for child in map.values_mut() {
                 filled |= fill_missing_field(child, field, fill);
             }
         }
@@ -81,22 +52,10 @@ fn fill_missing_field(value: &mut Value, field: &str, fill: &Value) -> bool {
     filled
 }
 
-/// True when the error is serde rejecting the fill we just inserted, which
-/// means the guess was the wrong type rather than the wrong place.
-fn rejected_our_fill(message: &str, serde_type: &str) -> bool {
-    message.contains(&format!("invalid type: {serde_type}"))
-}
-
-/// Decode one payload, repairing absent fields and reporting every repair.
-///
-/// Returns the original error when the payload cannot be repaired, so a
-/// genuinely malformed response still fails instead of arriving as defaults.
 pub(crate) fn decode_tolerant<T: DeserializeOwned>(
     payload: &Value,
 ) -> Result<WireDecoded<T>, String> {
-    let mut current = payload.clone();
-    let mut repairs: Vec<WireRepair> = Vec::new();
-
+    let (mut current, mut repairs) = (payload.clone(), Vec::new());
     for _ in 0..=MAX_REPAIRS {
         let error = match serde_json::from_value::<T>(current.clone()) {
             Ok(value) => return Ok(WireDecoded { value, repairs }),
@@ -107,16 +66,16 @@ pub(crate) fn decode_tolerant<T: DeserializeOwned>(
         };
         let mut advanced = false;
         for (serde_type, literal) in CANDIDATES {
-            let fill = candidate_value(literal);
+            let fill: Value = serde_json::from_str(literal).expect("valid JSON candidate");
             let mut trial = current.clone();
             if !fill_missing_field(&mut trial, &field, &fill) {
-                // The field is present everywhere, so this error is about a
-                // shape we cannot reach by filling. Stop rather than loop.
                 return Err(error);
             }
             let accepted = match serde_json::from_value::<T>(trial.clone()) {
                 Ok(_) => true,
-                Err(next) => !rejected_our_fill(&next.to_string(), serde_type),
+                Err(next) => !next
+                    .to_string()
+                    .contains(&format!("invalid type: {serde_type}")),
             };
             if accepted {
                 current = trial;
@@ -136,52 +95,40 @@ pub(crate) fn decode_tolerant<T: DeserializeOwned>(
     ))
 }
 
-/// Decode a list payload row by row so one unreadable row cannot cost the
-/// caller the rest. Returns the rows that decoded, the repairs applied, and the
-/// rows that could not be repaired at all.
 pub fn decode_rows_tolerant<T: DeserializeOwned>(
     rows: &[Value],
 ) -> (Vec<T>, Vec<WireRepair>, Vec<String>) {
-    let mut decoded = Vec::with_capacity(rows.len());
-    let mut repairs = Vec::new();
-    let mut failures = Vec::new();
+    let (mut decoded, mut repairs, mut failures) =
+        (Vec::with_capacity(rows.len()), Vec::new(), Vec::new());
     for row in rows {
         match decode_tolerant::<T>(row) {
-            Ok(result) => {
-                repairs.extend(result.repairs);
-                decoded.push(result.value);
+            Ok(res) => {
+                repairs.extend(res.repairs);
+                decoded.push(res.value);
             }
-            Err(error) => failures.push(error),
+            Err(err) => failures.push(err),
         }
     }
     (decoded, repairs, failures)
 }
 
-/// Collapse repairs into the distinct field names, most frequent first, so the
-/// report names the shape difference instead of repeating it per row.
 pub fn repair_summary(repairs: &[WireRepair]) -> Vec<(String, usize)> {
     let mut counts: HashMap<String, usize> = HashMap::new();
-    for repair in repairs {
-        *counts.entry(repair.field.clone()).or_insert(0) += 1;
+    for r in repairs {
+        *counts.entry(r.field.clone()).or_insert(0) += 1;
     }
-    let mut summary: Vec<(String, usize)> = counts.into_iter().collect();
-    summary.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
+    let mut summary: Vec<_> = counts.into_iter().collect();
+    summary.sort_by(|l, r| r.1.cmp(&l.1).then_with(|| l.0.cmp(&r.0)));
     summary
 }
 
-/// The Hub owns the compatibility policy, so the upgrade hint is read from it
-/// rather than hard-coded here: the advice stays correct when the policy moves.
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct HubCompatibilityPolicy {
-    #[serde(default)]
-    protocol_version: Option<u64>,
-    #[serde(default)]
-    upgrade_url: Option<String>,
+wire_struct! {
+    struct HubCompatibilityPolicy {
+        protocol_version?: u64,
+        upgrade_url?: String,
+    }
 }
 
-/// One line the user can act on, naming the shape difference and what to do.
-/// `policy` is the raw `/api/client-compatibility` body when it could be read.
 pub fn compatibility_report(
     summary: &[(String, usize)],
     unreadable_rows: usize,
@@ -194,7 +141,7 @@ pub fn compatibility_report(
     if !summary.is_empty() {
         let fields = summary
             .iter()
-            .map(|(field, count)| format!("`{field}` ({count})"))
+            .map(|(f, n)| format!("`{f}` ({n})"))
             .collect::<Vec<_>>()
             .join(", ");
         line.push_str(&format!(" Filled absent field(s): {fields}."));
@@ -204,8 +151,8 @@ pub fn compatibility_report(
             " {unreadable_rows} row(s) could not be read at all and were skipped."
         ));
     }
-    let parsed = policy
-        .and_then(|value| serde_json::from_value::<HubCompatibilityPolicy>(value.clone()).ok());
+    let parsed =
+        policy.and_then(|v| serde_json::from_value::<HubCompatibilityPolicy>(v.clone()).ok());
     if let Some(version) = parsed.as_ref().and_then(|p| p.protocol_version) {
         line.push_str(&format!(" Hub protocol version {version}."));
     }

@@ -154,6 +154,31 @@ fn write_json_if_requested<T: Serialize>(value: &T) {
     }
 }
 
+fn report_action_outcome<E: std::fmt::Display>(
+    outcome: Result<Value, E>,
+    started: Instant,
+    evaluate: impl FnOnce(&Value, bool, bool) -> Option<String>,
+) -> ActionReport {
+    match outcome {
+        Err(error) => empty_report(
+            "fail",
+            started.elapsed().as_millis(),
+            Some(error.to_string()),
+        ),
+        Ok(res) => {
+            let succeeded = str_field(&res, "/status") == Some("succeeded");
+            let installed = res.pointer("/item/installed").and_then(Value::as_bool) == Some(true);
+            let reason = evaluate(&res, succeeded, installed);
+            from_action_result(
+                &res,
+                started.elapsed().as_millis(),
+                reason.is_none(),
+                reason,
+            )
+        }
+    }
+}
+
 async fn run_verified_action<F>(
     preset: &'static AgentPreset,
     action: &str,
@@ -163,16 +188,7 @@ where
     F: FnOnce(&Value, bool, bool) -> Option<String>,
 {
     let started = Instant::now();
-    match apply_local(&preset.id, action).await {
-        Err(error) => empty_report("fail", started.elapsed().as_millis(), Some(error.to_string())),
-        Ok(res) => {
-            let succeeded = str_field(&res, "/status") == Some("succeeded");
-            let installed = res.pointer("/item/installed").and_then(Value::as_bool) == Some(true);
-            let reason = evaluate(&res, succeeded, installed);
-            let passed = reason.is_none();
-            from_action_result(&res, started.elapsed().as_millis(), passed, reason)
-        }
-    }
+    report_action_outcome(apply_local(&preset.id, action).await, started, evaluate)
 }
 
 async fn run_install_or_update(preset: &'static AgentPreset, action: &str) -> ActionReport {
@@ -237,36 +253,30 @@ async fn run_login_start(preset: &'static AgentPreset) -> ActionReport {
     let outcome = apply_local(&preset.id, "login_start").await;
     // Always cancel immediately so no child CLI or PTY outlives the probe.
     let _ = apply_local(&preset.id, "login_cancel").await;
-    match outcome {
-        Err(error) => empty_report("fail", started.elapsed().as_millis(), Some(error.to_string())),
-        Ok(res) => {
-            let succeeded = str_field(&res, "/status") == Some("succeeded");
-            let awaiting = str_field(&res, "/login/state") == Some("awaiting_user");
-            let uri_ok = str_field(&res, "/login/verificationUri")
-                .is_some_and(|u| u.starts_with("https://"));
-            let code_ok = login.code_regex.is_none()
-                || str_field(&res, "/login/userCode").is_some_and(|c| !c.trim().is_empty());
-            let passed = succeeded && awaiting && uri_ok && code_ok;
-            let reason = if passed {
-                None
-            } else if !succeeded {
-                Some(format!(
-                    "login_start status={}",
-                    str_field(&res, "/status").unwrap_or("unknown")
-                ))
-            } else if !awaiting {
-                Some(format!(
-                    "login state={}",
-                    str_field(&res, "/login/state").unwrap_or("none")
-                ))
-            } else if !uri_ok {
-                Some("missing https verificationUri".into())
-            } else {
-                Some("missing userCode required by codeRegex".into())
-            };
-            from_action_result(&res, started.elapsed().as_millis(), passed, reason)
+    report_action_outcome(outcome, started, |res, succeeded, _| {
+        let awaiting = str_field(res, "/login/state") == Some("awaiting_user");
+        let uri_ok =
+            str_field(res, "/login/verificationUri").is_some_and(|u| u.starts_with("https://"));
+        let code_ok = login.code_regex.is_none()
+            || str_field(res, "/login/userCode").is_some_and(|c| !c.trim().is_empty());
+        if succeeded && awaiting && uri_ok && code_ok {
+            None
+        } else if !succeeded {
+            Some(format!(
+                "login_start status={}",
+                str_field(res, "/status").unwrap_or("unknown")
+            ))
+        } else if !awaiting {
+            Some(format!(
+                "login state={}",
+                str_field(res, "/login/state").unwrap_or("none")
+            ))
+        } else if !uri_ok {
+            Some("missing https verificationUri".into())
+        } else {
+            Some("missing userCode required by codeRegex".into())
         }
-    }
+    })
 }
 
 async fn run_auto_update(preset: &'static AgentPreset) -> ActionReport {
@@ -285,7 +295,11 @@ async fn run_auto_update(preset: &'static AgentPreset) -> ActionReport {
     let on = match apply_local(&preset.id, "auto_update_on").await {
         Ok(res) => res,
         Err(error) => {
-            return empty_report("fail", started.elapsed().as_millis(), Some(error.to_string()));
+            return empty_report(
+                "fail",
+                started.elapsed().as_millis(),
+                Some(error.to_string()),
+            );
         }
     };
     let on_ok = str_field(&on, "/status") == Some("succeeded")
@@ -305,7 +319,11 @@ async fn run_auto_update(preset: &'static AgentPreset) -> ActionReport {
     let off = match apply_local(&preset.id, "auto_update_off").await {
         Ok(res) => res,
         Err(error) => {
-            return empty_report("fail", started.elapsed().as_millis(), Some(error.to_string()));
+            return empty_report(
+                "fail",
+                started.elapsed().as_millis(),
+                Some(error.to_string()),
+            );
         }
     };
     let off_ok = str_field(&off, "/status") == Some("succeeded")
@@ -425,7 +443,12 @@ async fn scenario_latest_registries() -> ScenarioReport {
     let started = Instant::now();
     let expected: Vec<&str> = agent_presets()
         .iter()
-        .filter(|p| p.management.as_ref().and_then(|m| m.latest.as_ref()).is_some())
+        .filter(|p| {
+            p.management
+                .as_ref()
+                .and_then(|m| m.latest.as_ref())
+                .is_some()
+        })
         .map(|p| p.id.as_str())
         .collect();
     match apply_local("custom", "refresh").await {

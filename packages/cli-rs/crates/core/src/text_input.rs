@@ -1,47 +1,26 @@
-//! User-authored text that the CLI forwards to the Hub: message bodies,
-//! channel names and About summaries, page markdown.
-//!
-//! On Windows, a shell running under a non-UTF-8 ANSI code page (or
-//! PowerShell piping with an ASCII `$OutputEncoding`) replaces every character
-//! it cannot represent with `?` before xmatrix ever sees the text. The
-//! damage is invisible to the CLI except as runs of `?`, so text that looks
-//! mangled is refused here instead of being stored. Stdin and files are
-//! decoded strictly as UTF-8 for the same reason: a lossy decode would store
-//! U+FFFD in place of the author's words.
+//! Strict UTF-8 decoding and Windows lossy-encoding guards for CLI text inputs.
 
 use std::path::Path;
 
 use crate::error::{self, CliError};
 
-/// Windows code page identifier for UTF-8.
 const UTF8_CODE_PAGE: u32 = 65001;
 const BYTE_ORDER_MARK: char = '\u{feff}';
 
-/// Where a piece of text entered the process.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextSource {
-    /// A command-line argument, already converted by the calling shell.
     Argument,
-    /// Standard input, encoded by whatever wrote the pipe.
     Stdin,
-    /// A file read byte-for-byte from disk; no shell conversion applies.
     File,
 }
 
-/// Why a text looks damaged by an encoding conversion.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LossyText {
-    /// U+FFFD: some decoder already replaced characters it could not read.
     ReplacementCharacter,
-    /// Two or more `?` in a row while the shell's code page cannot carry
-    /// non-ASCII text.
     QuestionMarkRun { code_page: u32 },
-    /// Three or more `?` in a row on Windows in text with no non-ASCII
-    /// character left: whatever wrote it replaced all of them.
     AsciiOnlyQuestionMarks,
 }
 
-/// The process's Windows ANSI code page, or `None` off Windows.
 pub(crate) fn ansi_code_page() -> Option<u32> {
     #[cfg(windows)]
     {
@@ -54,18 +33,6 @@ pub(crate) fn ansi_code_page() -> Option<u32> {
     }
 }
 
-/// Classify `text` given the ANSI code page it may have passed through.
-///
-/// Conservative by design: `??` is only suspicious when a non-UTF-8 Windows
-/// code page could have produced it, and never in text read from a file.
-///
-/// The code page does not see every lossy writer. Windows PowerShell pipes
-/// through an ASCII `$OutputEncoding` under any code page, and
-/// `Set-Content`/`Out-File -Encoding ascii` save `?` into a file that is
-/// then valid UTF-8. So does a script that assigns `$OutputEncoding` with
-/// `New-Object` below the global scope: the variable reads as UTF-8 and the
-/// pipe still writes ASCII (PowerShell/PowerShell#5763). All leave pure ASCII, so on Windows a `???` run in
-/// text without one non-ASCII character is refused from every source.
 pub(crate) fn detect_lossy_text(
     text: &str,
     source: TextSource,
@@ -78,25 +45,15 @@ pub(crate) fn detect_lossy_text(
     if code_page != UTF8_CODE_PAGE && source != TextSource::File && text.contains("??") {
         return Some(LossyText::QuestionMarkRun { code_page });
     }
-    if text.is_ascii() && text.contains("???") {
-        return Some(LossyText::AsciiOnlyQuestionMarks);
-    }
-    None
+    (text.is_ascii() && text.contains("???")).then_some(LossyText::AsciiOnlyQuestionMarks)
 }
 
-/// The UTF-8 routes a command offers besides its arguments, named in the
-/// refusal so the author knows how to resend.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TextRoutes<'a> {
-    /// The command accepts the text on `--stdin`.
     pub stdin: bool,
-    /// The command's UTF-8 file flag for this text, such as `--body-file`.
     pub file_flag: Option<&'a str>,
 }
 
-/// Refuse `text` when it looks mangled by the shell's encoding.
-///
-/// `field` names the input in the error (for example `channel name`).
 pub fn ensure_text_intact(
     field: &str,
     text: &str,
@@ -130,16 +87,18 @@ fn lossy_text_message(field: &str, problem: LossyText, routes: TextRoutes<'_>) -
     if routes.stdin {
         ways.push(
             "in PowerShell run `$OutputEncoding = [System.Text.UTF8Encoding]::new($false)` (never `New-Object`: Windows PowerShell then pipes ASCII), then pipe the text to the command with `--stdin`"
-                .to_string(),
+                .into(),
         );
     }
     if ways.is_empty() {
-        ways.push(match problem {
-            LossyText::AsciiOnlyQuestionMarks => {
-                "pass it to the command as an argument from a UTF-8 PowerShell, not through an ASCII pipe, file or variable".to_string()
+        ways.push(
+            if matches!(problem, LossyText::AsciiOnlyQuestionMarks) {
+                "pass it to the command as an argument from a UTF-8 PowerShell, not through an ASCII pipe, file or variable"
+            } else {
+                "run the command again from a shell whose code page is UTF-8"
             }
-            _ => "run the command again from a shell whose code page is UTF-8".to_string(),
-        });
+            .into(),
+        );
     }
     format!(
         "{cause} Nothing was sent. Resend the original text without retyping it into command arguments: {}.",
@@ -147,7 +106,6 @@ fn lossy_text_message(field: &str, problem: LossyText, routes: TextRoutes<'_>) -
     )
 }
 
-/// Decode input bytes strictly as UTF-8, dropping a leading byte order mark.
 pub fn decode_utf8_input(bytes: Vec<u8>, origin: &str) -> error::Result<String> {
     let text = String::from_utf8(bytes).map_err(|error| {
         CliError::Launch(format!(
@@ -161,26 +119,19 @@ pub fn decode_utf8_input(bytes: Vec<u8>, origin: &str) -> error::Result<String> 
     })
 }
 
-/// Read all of standard input as strict UTF-8.
 pub fn read_stdin_text() -> error::Result<String> {
     let mut bytes = Vec::new();
     std::io::Read::read_to_end(&mut std::io::stdin(), &mut bytes)
-        .map_err(|error| CliError::Launch(format!("read stdin: {error}")))?;
+        .map_err(|e| CliError::Launch(format!("read stdin: {e}")))?;
     decode_utf8_input(bytes, "stdin")
 }
 
-/// Read a UTF-8 text file strictly.
 pub fn read_text_file(path: &Path) -> error::Result<String> {
     let bytes = std::fs::read(path)
-        .map_err(|error| CliError::Launch(format!("read {}: {error}", path.display())))?;
+        .map_err(|e| CliError::Launch(format!("read {}: {e}", path.display())))?;
     decode_utf8_input(bytes, &path.display().to_string())
 }
 
-/// A line a child process wrote, as text. Agents write UTF-8; what Windows
-/// itself writes for them does not: `cmd.exe` running an npm `.cmd` shim
-/// reports "系统找不到指定的路径。" in the console's OEM code page (936 on a
-/// Chinese system), which a UTF-8 read turns into replacement characters.
-/// Bytes that are not UTF-8 are read in the OEM code page, then the ANSI one.
 pub fn decode_child_output(bytes: &[u8]) -> String {
     if let Ok(text) = std::str::from_utf8(bytes) {
         return text.to_string();
@@ -203,8 +154,6 @@ pub fn decode_child_output(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
-/// `bytes` read strictly in Windows code page `code_page`; `None` when they
-/// are not valid there.
 #[cfg(windows)]
 fn decode_code_page(bytes: &[u8], code_page: u32) -> Option<String> {
     use windows_sys::Win32::Globalization::{MB_ERR_INVALID_CHARS, MultiByteToWideChar};
@@ -212,7 +161,7 @@ fn decode_code_page(bytes: &[u8], code_page: u32) -> Option<String> {
         return None;
     }
     let len = bytes.len() as i32;
-    // SAFETY: `bytes` is valid for `len` bytes; a null output asks for the size.
+    // SAFETY: `bytes` is valid for `len` bytes; null output queries required length.
     let wide_len = unsafe {
         MultiByteToWideChar(
             code_page,
@@ -227,7 +176,7 @@ fn decode_code_page(bytes: &[u8], code_page: u32) -> Option<String> {
         return None;
     }
     let mut wide = vec![0u16; wide_len as usize];
-    // SAFETY: `wide` holds exactly the `wide_len` units the first call asked for.
+    // SAFETY: `wide` holds `wide_len` units.
     let written = unsafe {
         MultiByteToWideChar(
             code_page,

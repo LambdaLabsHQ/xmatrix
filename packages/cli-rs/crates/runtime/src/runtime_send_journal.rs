@@ -6,6 +6,7 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use super::runtime_private_journal::{JournalLock, lock, private};
+use crate::JsonExt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -156,9 +157,10 @@ fn read_record(
         .final_reply_execution_id
         .as_deref()
         .is_some_and(|id| {
-            record.payload.as_ref().is_some_and(|payload| {
-                payload.get("finalReplyExecutionId").and_then(Value::as_str) != Some(id)
-            })
+            record
+                .payload
+                .as_ref()
+                .is_some_and(|payload| payload.str_field("finalReplyExecutionId") != Some(id))
         })
         || record.committed != record.payload.is_none()
         || record.payload.as_ref().is_some_and(|stored| {
@@ -284,8 +286,7 @@ impl SendLease {
                     &scope, &payload,
                 ),
                 final_reply_execution_id: payload
-                    .get("finalReplyExecutionId")
-                    .and_then(Value::as_str)
+                    .str_field("finalReplyExecutionId")
                     .map(str::to_string),
                 scope,
                 request_fingerprint,
@@ -309,7 +310,7 @@ impl SendLease {
                 .record
                 .payload
                 .as_ref()
-                .and_then(|payload| payload.get("finalReplyExecutionId").and_then(Value::as_str))
+                .and_then(|payload| payload.str_field("finalReplyExecutionId"))
                 .map(str::to_string);
         }
         self.record.committed = true;
@@ -386,8 +387,7 @@ pub(super) fn execution_sends(
             record
                 .payload
                 .as_ref()
-                .and_then(|payload| payload.get("finalReplyExecutionId"))
-                .and_then(Value::as_str)
+                .and_then(|payload| payload.str_field("finalReplyExecutionId"))
         });
         if final_id == Some(execution_id) {
             selected.push((expected.message_id, record.created_at));

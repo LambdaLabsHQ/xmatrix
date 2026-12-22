@@ -2,81 +2,68 @@
 //! (docs/architecture/norn-host.md): each `norn run` block, how it stands,
 //! and where its work is discussed.
 
-use serde::Deserialize;
+use xmatrix_cli_core::hub_client::HubClient;
+use xmatrix_cli_core::wire_struct;
 
-use crate::HubApi;
 use crate::page::page_route;
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct PageProgram {
-    pub name: String,
-    #[serde(default)]
-    pub channel_id: Option<String>,
-    pub state: String,
-    /// Why the block as written does not run.
-    #[serde(default)]
-    pub problem: Option<String>,
-    /// How its program ended.
-    #[serde(default)]
-    pub result: Option<String>,
-    /// Each request the program made, oldest first.
-    #[serde(default)]
-    pub requests: Vec<PageProgramRequest>,
+wire_struct! {
+    pub(crate) struct PageProgram {
+        pub name: String,
+        pub channel_id?: String,
+        pub state: String,
+        pub problem?: String,
+        pub result?: String,
+        pub requests?[]: PageProgramRequest,
+    }
+
+    pub(crate) struct PageProgramRequest {
+        pub holder: String,
+        pub asked_at: String,
+        pub outcome?: String,
+        pub settled_at?: String,
+        pub reply?: String,
+    }
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct PageProgramRequest {
-    pub holder: String,
-    pub asked_at: String,
-    #[serde(default)]
-    pub outcome: Option<String>,
-    #[serde(default)]
-    pub settled_at: Option<String>,
-    /// The answer, or why it was refused, revoked or could not be done.
-    #[serde(default)]
-    pub reply: Option<String>,
-}
-
-/// A page's programs, for `page read`'s header; none when they cannot be read.
 pub(crate) async fn page_programs(
     hub_url: &str,
     token: &str,
     space: &str,
     page: &str,
 ) -> Vec<PageProgram> {
-    HubApi::new(hub_url, token)
+    HubClient::new(hub_url, token)
         .get_field::<Vec<PageProgram>>(&format!("{}/programs", page_route(space, page)), "programs")
         .await
         .unwrap_or_default()
 }
 
-/// One program in one line: its state, its conversation, and its latest request.
 fn render_page_program(program: &PageProgram) -> String {
     let mut line = format!("{} · {}", program.name, program.state.replace('_', " "));
     if let Some(channel) = &program.channel_id {
         line.push_str(&format!(" in {channel}"));
     }
     if let Some(request) = program.requests.last() {
-        let asked = program.requests.len();
         let latest = match (&request.outcome, &request.settled_at) {
             (Some(outcome), Some(at)) => {
-                let mut text = format!("{} {} {at}", request.holder, outcome.replace('_', " "));
-                if matches!(outcome.as_str(), "broke" | "refused" | "revoked")
-                    && let Some(why) = request
-                        .reply
-                        .as_deref()
-                        .and_then(|reply| reply.lines().find(|line| !line.is_empty()))
-                {
-                    text.push_str(": ");
-                    text.push_str(why);
-                }
-                text
+                let why = matches!(outcome.as_str(), "broke" | "refused" | "revoked")
+                    .then(|| {
+                        request
+                            .reply
+                            .as_deref()
+                            .and_then(|r| r.lines().find(|l| !l.is_empty()))
+                            .map(|w| format!(": {w}"))
+                    })
+                    .flatten()
+                    .unwrap_or_default();
+                format!("{} {} {at}{why}", request.holder, outcome.replace('_', " "))
             }
             _ => format!("{} asked {}, open", request.holder, request.asked_at),
         };
-        line.push_str(&format!(" · {asked} asked, latest: {latest}"));
+        line.push_str(&format!(
+            " · {} asked, latest: {latest}",
+            program.requests.len()
+        ));
     }
     if let Some(why) = program.problem.as_ref().or(program.result.as_ref()) {
         line.push_str(&format!("\n    {}", why.lines().next().unwrap_or_default()));
@@ -84,7 +71,6 @@ fn render_page_program(program: &PageProgram) -> String {
     line
 }
 
-/// The `programs:` lines of `page read`'s header.
 pub(crate) fn render_page_programs_header(programs: &[PageProgram]) -> String {
     if programs.is_empty() {
         return String::new();

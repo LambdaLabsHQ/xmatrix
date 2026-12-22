@@ -18,6 +18,10 @@ async fn session_owner_id(hub_url: &str, auth_msg: &str) -> error::Result<String
         .id)
 }
 
+fn cmd_id(prefix: &str) -> String {
+    format!("{prefix}:{}", uuid::Uuid::new_v4())
+}
+
 fn owner_grant_command(
     prefix: &str,
     key: &Value,
@@ -27,7 +31,7 @@ fn owner_grant_command(
 ) -> Value {
     serde_json::json!({
         "action": "owner-grant",
-        "commandId": format!("{prefix}:{}", uuid::Uuid::new_v4()),
+        "commandId": cmd_id(prefix),
         "key": key,
         "state": state,
         "expectedRevision": revision,
@@ -352,45 +356,42 @@ async fn list(
         xmatrix_cli_core::stdout::write_stdout_line(format_args!("{msg}"))?;
         return Ok(());
     }
-    let text = |value: &Value| value.as_str().unwrap_or("-").to_string();
+    fn text(v: &Value) -> &str {
+        v.as_str().unwrap_or("-")
+    }
     let width = registrations
         .iter()
-        .map(|registration| text(&registration["machineName"]).chars().count())
-        .chain([7])
+        .map(|r| text(&r["machineName"]).chars().count())
         .max()
-        .unwrap_or(7);
+        .unwrap_or(0)
+        .max(7);
     let mut out = std::io::stdout().lock();
-    if !xmatrix_cli_core::stdout::write_line(
-        &mut out,
-        format_args!(
-            "{:<width$} {:<8} {:<10} {:<16} {:<22} {:<6} {:<6} {}",
-            "MACHINE".bold(),
-            "ONLINE".bold(),
-            "HARNESS".bold(),
-            "NAME".bold(),
-            "STATE".bold(),
-            "QUOTA".bold(),
-            "ACCESS".bold(),
-            "OWNER".bold()
-        ),
-    )? {
-        return Ok(());
-    }
-    for registration in &registrations {
+    let rows = std::iter::once((
+        "MACHINE".bold().to_string(),
+        "ONLINE".bold().to_string(),
+        "HARNESS".bold().to_string(),
+        "NAME".bold().to_string(),
+        "STATE".bold().to_string(),
+        "QUOTA".bold().to_string(),
+        "ACCESS".bold().to_string(),
+        "OWNER".bold().to_string(),
+    ))
+    .chain(registrations.iter().map(|r| {
+        (
+            text(&r["machineName"]).to_string(),
+            online_label(r).to_string(),
+            text(&r["key"]["harness"]).to_string(),
+            text(&r["displayName"]).to_string(),
+            state_label(r),
+            quota_label(r),
+            text(&r["access"]["mode"]).to_string(),
+            text(&r["ownerName"]).to_string(),
+        )
+    }));
+    for (m, on, h, n, s, q, a, o) in rows {
         if !xmatrix_cli_core::stdout::write_line(
             &mut out,
-            format_args!(
-                "{:<width$} {:<8} {:<10} {:<16} {:<22} {:<6} {:<6} {}",
-                text(&registration["machineName"]),
-                online_label(registration),
-                text(&registration["key"]["harness"]),
-                text(&registration["displayName"]),
-                state_label(registration),
-                quota_label(registration),
-                // What its launches may do on its Machine; `agent show` lists what that adds.
-                text(&registration["access"]["mode"]),
-                text(&registration["ownerName"])
-            ),
+            format_args!("{m:<width$} {on:<8} {h:<10} {n:<16} {s:<22} {q:<6} {a:<6} {o}"),
         )? {
             return Ok(());
         }
@@ -564,7 +565,7 @@ fn space_state_command(key: &Value, current: &Value, enabled: bool) -> error::Re
         .ok_or_else(|| CliError::Launch("The Agent's Space access is unavailable".into()))?;
     Ok(serde_json::json!({
         "action": "space-state",
-        "commandId": format!("registration-space-state:{}", uuid::Uuid::new_v4()),
+        "commandId": cmd_id("registration-space-state"),
         "key": key,
         "state": if enabled { "enabled" } else { "disabled" },
         "expectedRevision": revision,
@@ -685,7 +686,7 @@ fn model_command(key: &Value, current: &Value, model: Option<&str>) -> error::Re
     };
     Ok(serde_json::json!({
         "action": "configure",
-        "commandId": format!("registration-model:{}", uuid::Uuid::new_v4()),
+        "commandId": cmd_id("registration-model"),
         "key": key,
         "displayName": current["displayName"],
         "expectedVersion": current["version"],
@@ -738,29 +739,21 @@ struct AgentLaunch {
     access: Option<String>,
 }
 
-/// What full access adds to a harness's launch, word for word as the Hub
-/// resolves it (`AgentAccessGrant`), then what that means on the machine.
 fn access_disclosure(name: &str, grant: &Value) -> Vec<String> {
-    let mut lines = Vec::new();
-    for arg in grant["args"]
+    let mut lines: Vec<String> = grant["args"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
-    {
-        lines.push(format!("  adds the argument               {arg}"));
-    }
-    for (key, value) in grant["env"].as_object().into_iter().flatten() {
-        lines.push(format!(
-            "  sets the environment variable    {key}={}",
-            value.as_str().unwrap_or_default()
-        ));
-    }
-    for (key, value) in grant["session"].as_object().into_iter().flatten() {
-        lines.push(format!(
-            "  starts each session with         {key}={}",
-            value.as_str().unwrap_or_default()
-        ));
+        .map(|arg| format!("  adds the argument               {arg}"))
+        .collect();
+    for (field, label) in [
+        ("env", "sets the environment variable   "),
+        ("session", "starts each session with        "),
+    ] {
+        for (k, v) in grant[field].as_object().into_iter().flatten() {
+            lines.push(format!("  {label} {k}={}", v.as_str().unwrap_or_default()));
+        }
     }
     if lines.is_empty() {
         lines.push("  adds no argument or environment variable to its launch".into());
@@ -914,7 +907,7 @@ async fn machine_access(
         protocol::AGENT_ENVIRONMENT_COMMAND_ROUTE,
         serde_json::json!({
             "key": key,
-            "commandId": format!("registration-access:{}", uuid::Uuid::new_v4()),
+            "commandId": cmd_id("registration-access"),
             "expectedVersion": held["version"],
             "environment": environment,
         }),
@@ -948,7 +941,7 @@ fn add_command(
     }
     let mut body = serde_json::json!({
         "action": "create",
-        "commandId": format!("registration-create:{}", uuid::Uuid::new_v4()),
+        "commandId": cmd_id("registration-create"),
         "key": key,
         "displayName": name,
         "environment": {

@@ -1,17 +1,4 @@
 //! Git credential helper backed by the Space's GitHub connector.
-//!
-//! Git asks this helper for a password instead of reading one from the host, so
-//! a machine that runs agents for several Spaces never needs a GitHub login of
-//! its own. Each answer is a short-lived token for exactly the repository Git
-//! named, which is what keeps two Spaces on one machine out of each other's
-//! repositories.
-//!
-//! The parsing here is deliberately strict. Git only sends the repository path
-//! when `credential.useHttpPath=true` is set on the invocation; without it we
-//! would know the host but not the repository, and the only credential we could
-//! ask for would cover the whole installation. Answering nothing is the correct
-//! outcome in that case -- a widened token would still work, which is exactly
-//! why it would go unnoticed.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -25,18 +12,13 @@ tokio::task_local! {
     static SCOPED_GIT_CREDENTIAL_CAPABILITY: String;
 }
 
-/// The username GitHub expects alongside an installation token.
 pub(crate) const INSTALLATION_TOKEN_USERNAME: &str = "x-access-token";
-
 pub const GIT_CREDENTIAL_PATH: &str = "/git/credential";
 pub const GIT_CREDENTIAL_CAPABILITY_HEADER: &str = "x-xmatrix-git-credential-capability";
-/// Issued per run, so it travels in that run's environment rather than any file.
 pub const GIT_CREDENTIAL_CAPABILITY_ENV: &str = "XMATRIX_GIT_CREDENTIAL_CAPABILITY";
 const DAEMON_AUTH_URL_ENV: &str = "XMATRIX_DAEMON_AUTH_URL";
-
 const GITHUB_HOST: &str = "github.com";
 
-/// What Git asked for, once we have decided we can answer it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CredentialRequest {
     pub owner: String,
@@ -49,31 +31,19 @@ impl CredentialRequest {
     }
 }
 
-/// Why a request produced no credential. Each of these is a normal outcome that
-/// leaves Git to fall back on its own machinery, not an error to report.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CredentialDeclined {
-    /// Not GitHub over HTTPS; nothing here applies.
     NotGitHub,
-    /// Git did not send a repository path, so any token we asked for would be
-    /// broader than the operation being performed.
     MissingRepositoryPath,
 }
 
 pub(crate) type CredentialDecision = std::result::Result<CredentialRequest, CredentialDeclined>;
 
-/// Repositories whose earlier history was retired to a private backup when they
-/// were published, each with the root commit of that retired history. A checkout
-/// made before the switch still holds those commits; one push of an old branch
-/// from it would publish all of them, and nothing on GitHub can refuse that push
-/// for a public repository. So the helper refuses it the credential instead.
 const RETIRED_HISTORY_ROOTS: &[(&str, &str)] = &[(
     "LambdaLabsHQ/xmatrix",
     "858e515ebaf0b4acc64a08b8364c7e69dd0d6e8b",
 )];
 
-/// Whether the repository Git is working in still holds the retired history of
-/// `repository`. Git runs its credential helper from inside that repository.
 pub fn holds_retired_history(repository: &str, cwd: &std::path::Path) -> bool {
     RETIRED_HISTORY_ROOTS
         .iter()
@@ -86,10 +56,8 @@ fn holds_commit(commit: &str, cwd: &std::path::Path) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt as _;
-        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        command.creation_flags(0x0800_0000);
     }
-    // Never trigger a promisor lazy-fetch on partial clones (`--filter=blob:none`):
-    // probing a missing retired root must inspect local objects only.
     command
         .args(["cat-file", "-e", &format!("{commit}^{{commit}}")])
         .env("GIT_NO_LAZY_FETCH", "1")
@@ -98,148 +66,88 @@ fn holds_commit(commit: &str, cwd: &std::path::Path) -> bool {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status()
-        .is_ok_and(|status| status.success())
+        .is_ok_and(|s| s.success())
 }
 
-/// Parse the `key=value` block Git writes to a helper's stdin.
-///
-/// Git terminates the block with a blank line and may send a key more than
-/// once; last value wins, which matches how Git itself reads helper output.
 pub fn parse_credential_input(input: &str) -> BTreeMap<String, String> {
-    let mut values = BTreeMap::new();
-    for line in input.lines() {
-        if line.is_empty() {
-            break;
-        }
-        let Some((key, value)) = line.split_once('=') else {
-            continue;
-        };
-        values.insert(key.trim().to_string(), value.trim().to_string());
-    }
-    values
+    input
+        .lines()
+        .take_while(|line| !line.is_empty())
+        .filter_map(|line| line.split_once('='))
+        .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
+        .collect()
 }
 
-/// Decide whether this request is one we can answer, and for which repository.
 pub fn decide_credential(values: &BTreeMap<String, String>) -> CredentialDecision {
     let protocol = values.get("protocol").map(String::as_str).unwrap_or("");
     let host = values.get("host").map(String::as_str).unwrap_or("");
-    if protocol != "https" || !host_is_github(host) {
+    let host_only = host.split_once(':').map_or(host, |(n, _)| n);
+    if protocol != "https" || !host_only.eq_ignore_ascii_case(GITHUB_HOST) {
         return Err(CredentialDeclined::NotGitHub);
     }
-
-    let path = values.get("path").map(String::as_str).unwrap_or("");
-    parse_repository_path(path).ok_or(CredentialDeclined::MissingRepositoryPath)
+    parse_repository_path(values.get("path").map(String::as_str).unwrap_or(""))
+        .ok_or(CredentialDeclined::MissingRepositoryPath)
 }
 
-/// GitHub is reached at exactly `github.com`; a port suffix is still the same
-/// host. Anything else -- an enterprise install, a look-alike -- is not ours to
-/// answer for.
-fn host_is_github(host: &str) -> bool {
-    let host = host.split_once(':').map(|(name, _)| name).unwrap_or(host);
-    host.eq_ignore_ascii_case(GITHUB_HOST)
-}
-
-/// Extract `owner/repo` from the path Git sends, which looks like
-/// `LambdaLabsHQ/xmatrix.git` or `LambdaLabsHQ/xmatrix`.
 fn parse_repository_path(path: &str) -> Option<CredentialRequest> {
-    let trimmed = path.trim_matches('/');
-    if trimmed.is_empty() {
-        return None;
-    }
-    let mut segments = trimmed.split('/');
-    let owner = segments.next()?;
-    let repo = segments.next()?;
-    // A deeper path is not a repository root and must not be guessed at.
-    if segments.next().is_some() {
+    let mut segs = path.trim_matches('/').split('/');
+    let (owner, repo) = (segs.next()?, segs.next()?);
+    if segs.next().is_some() {
         return None;
     }
     let repo = repo.strip_suffix(".git").unwrap_or(repo);
-    if !is_path_segment(owner) || !is_path_segment(repo) {
-        return None;
-    }
-    Some(CredentialRequest {
+    let ok = |v: &str| {
+        !v.is_empty()
+            && v.len() <= 100
+            && v.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    };
+    (ok(owner) && ok(repo)).then(|| CredentialRequest {
         owner: owner.to_string(),
         repo: repo.to_string(),
     })
 }
 
-fn is_path_segment(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 100
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
-}
-
-/// Render the answer Git expects on stdout.
 pub fn format_credential_output(token: &str) -> String {
     format!("username={INSTALLATION_TOKEN_USERNAME}\npassword={token}\n")
 }
 
-/// How Git must be told to run this binary as a credential helper.
 pub fn git_credential_helper_command(executable: &std::path::Path) -> String {
-    // Git runs a `!`-prefixed helper through a shell, and on Windows that shell
-    // is sh, where backslashes are escape characters. A native path there is
-    // silently not runnable: Git reports no credential and falls back exactly as
-    // if no helper were configured. Forward slashes are understood on both
-    // platforms; the quotes carry paths containing spaces.
-    let path = executable.display().to_string().replace('\\', "/");
-    format!("\"{path}\" git-credential")
+    format!(
+        "\"{}\" git-credential",
+        executable.display().to_string().replace('\\', "/")
+    )
 }
 
-/// The `-c` arguments that make Git ask this helper and nothing else.
-///
-/// Applied only where a run actually holds a grant. Two of these three are
-/// load-bearing in ways that are easy to lose:
-///
-/// - The empty `credential.helper` first clears whatever the host configured --
-///   a keychain, `gh`'s helper, a stored credential. Without it Git may satisfy
-///   the request from the machine's own GitHub login, and a run would reach
-///   repositories its Space was never given.
-/// - `credential.useHttpPath` is what makes Git send the repository at all.
-///   Without it the helper sees only `github.com` and cannot ask for a token
-///   narrower than the whole installation.
 pub fn git_credential_config_args(helper_command: &str) -> Vec<String> {
     vec![
-        "-c".to_string(),
-        "credential.helper=".to_string(),
-        "-c".to_string(),
+        "-c".into(),
+        "credential.helper=".into(),
+        "-c".into(),
         format!("credential.helper=!{helper_command}"),
-        "-c".to_string(),
-        "credential.useHttpPath=true".to_string(),
+        "-c".into(),
+        "credential.useHttpPath=true".into(),
     ]
 }
 
-/// Run `fut` with a grant that Git child processes of this task should use.
-///
-/// The daemon process itself must not take a process-wide capability: concurrent
-/// spawns for different Spaces would then share one grant. A task-local value
-/// is inherited only by git/helper children launched from this spawn.
-pub async fn with_scoped_capability<F>(capability: Option<String>, fut: F) -> F::Output
-where
-    F: std::future::Future,
-{
+pub async fn with_scoped_capability<F: std::future::Future>(
+    capability: Option<String>,
+    fut: F,
+) -> F::Output {
     match capability {
-        Some(capability) => {
-            SCOPED_GIT_CREDENTIAL_CAPABILITY
-                .scope(capability, fut)
-                .await
-        }
+        Some(cap) => SCOPED_GIT_CREDENTIAL_CAPABILITY.scope(cap, fut).await,
         None => fut.await,
     }
 }
 
-/// Grant for this spawn task, else the process environment (child helper path).
 pub fn scoped_or_env_capability() -> Option<String> {
-    if let Ok(capability) = SCOPED_GIT_CREDENTIAL_CAPABILITY.try_with(Clone::clone)
-        && !capability.trim().is_empty()
-    {
-        return Some(capability);
-    }
-    crate::config::non_empty_env(GIT_CREDENTIAL_CAPABILITY_ENV)
+    SCOPED_GIT_CREDENTIAL_CAPABILITY
+        .try_with(Clone::clone)
+        .ok()
+        .filter(|c| !c.trim().is_empty())
+        .or_else(|| crate::config::non_empty_env(GIT_CREDENTIAL_CAPABILITY_ENV))
 }
 
-/// The operations Git invokes a helper with.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CredentialOperation {
     Get,
@@ -263,33 +171,18 @@ struct RepositoryTokenResponse {
     token: Option<String>,
 }
 
-/// Ask the local daemon for a token covering one repository.
-///
-/// The capability arrives through this process's environment, issued to this
-/// run alone. It is deliberately not read from the machine-wide broker state
-/// file: that file is shared by every run on the host, so a capability stored
-/// there would be a capability every run holds, and the Space each run is
-/// confined to would stop meaning anything.
-///
-/// Returns `Ok(None)` whenever the daemon simply cannot answer -- no capability
-/// issued, daemon not running, too old to know this route, or unwilling to grant
-/// this repository. Git then falls back to its own credential machinery, which
-/// is the same behaviour as having no helper installed.
 pub async fn request_repository_token(repository: &str) -> Result<Option<String>> {
     let Some(capability) = crate::config::non_empty_env(GIT_CREDENTIAL_CAPABILITY_ENV) else {
         return Ok(None);
     };
-    let Some(url) = broker_url_for_git_credentials().await? else {
-        return Ok(None);
+    let url = match crate::config::non_empty_env(DAEMON_AUTH_URL_ENV) {
+        Some(url) => url,
+        None => match load_broker_state().await? {
+            Some(state) => state.url,
+            None => return Ok(None),
+        },
     };
     request_repository_token_from(&url, &capability, repository).await
-}
-
-async fn broker_url_for_git_credentials() -> Result<Option<String>> {
-    if let Some(url) = crate::config::non_empty_env(DAEMON_AUTH_URL_ENV) {
-        return Ok(Some(url));
-    }
-    Ok(load_broker_state().await?.map(|state| state.url))
 }
 
 async fn request_repository_token_from(
@@ -325,8 +218,8 @@ async fn request_repository_token_from(
     let payload: RepositoryTokenResponse = serde_json::from_slice(&payload)?;
     Ok(payload
         .token
-        .map(|token| token.trim().to_string())
-        .filter(|token| !token.is_empty()))
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty()))
 }
 
 #[cfg(test)]

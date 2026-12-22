@@ -1,8 +1,8 @@
 // The stream process itself: spawning it, reading its output, watching for a
 // stall, and publishing traces as they arrive.
 
-use crate::MutexExt;
 use crate::agent_presentation::AgentPresentationAdapter;
+use crate::{JsonExt, MutexExt};
 use colored::Colorize;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 
@@ -104,28 +104,29 @@ pub(crate) struct ClaudeBackgroundTasks {
 impl ClaudeBackgroundTasks {
     /// The new count when this frame changed it.
     pub(crate) fn observe(&mut self, value: &Value) -> Option<u32> {
-        if value.get("type").and_then(Value::as_str) != Some("system") {
+        if value.str_field("type") != Some("system") {
             return None;
         }
-        let task_id = value.get("task_id").and_then(Value::as_str)?;
+        let task_id = value.str_field("task_id")?;
         let terminal = |status: Option<&str>| {
             matches!(status, Some("completed" | "failed" | "stopped" | "killed"))
         };
-        let changed = match value.get("subtype").and_then(Value::as_str)? {
-            "task_started" => {
-                let description = value
-                    .get("description")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                self.running
-                    .insert(task_id.to_string(), description.to_string())
-                    .is_none()
-            }
-            "task_notification" if terminal(value.get("status").and_then(Value::as_str)) => {
+        let changed = match value.str_field("subtype")? {
+            "task_started" => self
+                .running
+                .insert(
+                    task_id.to_string(),
+                    value
+                        .str_field("description")
+                        .unwrap_or_default()
+                        .to_string(),
+                )
+                .is_none(),
+            "task_notification" if terminal(value.str_field("status")) => {
                 self.running.remove(task_id).is_some()
             }
             "task_updated" => {
-                let status = value.pointer("/patch/status").and_then(Value::as_str)?;
+                let status = value.str_at("/patch/status")?;
                 if terminal(Some(status)) {
                     self.running.remove(task_id).is_some()
                 } else if self.running.contains_key(task_id) {
@@ -237,16 +238,11 @@ impl ClaudeStreamChild {
                 if reader.read_line(&mut next).await.ok()? == 0 {
                     return None;
                 }
-                let frame = serde_json::from_str::<serde_json::Value>(next.trim()).ok();
-                let answers = frame.as_ref().is_some_and(|frame| {
-                    frame.get("type").and_then(serde_json::Value::as_str)
-                        == Some("control_response")
-                        && frame
-                            .pointer("/response/request_id")
-                            .and_then(serde_json::Value::as_str)
-                            == Some(id.as_str())
-                });
-                if answers {
+                let frame = serde_json::from_str::<Value>(next.trim()).ok();
+                if frame.as_ref().is_some_and(|f| {
+                    f.str_field("type") == Some("control_response")
+                        && f.str_at("/response/request_id") == Some(id.as_str())
+                }) {
                     return frame;
                 }
                 read_ahead.extend_from_slice(next.as_bytes());
@@ -575,20 +571,21 @@ pub(crate) async fn claude_stream_reader(
         let Ok(value) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
+        let value_type = value.str_field("type");
+        let subtype = value.str_field("subtype");
+        let is_system = value_type == Some("system");
         // Capture each task's originating channel; a later turn may serve another one.
-        if value.get("type").and_then(Value::as_str) == Some("system")
-            && let Some(task_id) = value.get("task_id").and_then(Value::as_str)
-            && let Some("task_started") = value.get("subtype").and_then(Value::as_str)
-        {
-            let channel = active
+        if is_system
+            && subtype == Some("task_started")
+            && let Some(task_id) = value.str_field("task_id")
+            && let Some(channel) = active
                 .lock()
                 .await
                 .as_ref()
                 .map(|turn| turn.channel_id.clone())
-                .or_else(|| last_channel_id.clone());
-            if let Some(channel) = channel {
-                task_channels.entry(task_id.to_string()).or_insert(channel);
-            }
+                .or_else(|| last_channel_id.clone())
+        {
+            task_channels.entry(task_id.to_string()).or_insert(channel);
         }
         // A task_notification that opens a self-started turn when no channel
         // turn is in flight must mark the Run `turn_running` before
@@ -596,8 +593,8 @@ pub(crate) async fn claude_stream_reader(
         // scan never sees an idle `(turn_completed, background_tasks=0)` window.
         let starts_cli_turn = cli_turn.is_none()
             && last_channel_id.is_some()
-            && value.get("type").and_then(Value::as_str) == Some("system")
-            && value.get("subtype").and_then(Value::as_str) == Some("task_notification")
+            && is_system
+            && subtype == Some("task_notification")
             && active
                 .lock()
                 .await
@@ -634,58 +631,51 @@ pub(crate) async fn claude_stream_reader(
                 None => None,
             };
         if let Some((request_id, tool_use_id, input, what)) = permission {
-            {
-                let channel = active
-                    .lock()
-                    .await
-                    .as_ref()
-                    .map(|turn| turn.channel_id.clone())
-                    .or_else(|| cli_turn.as_ref().map(|(channel, _)| channel.clone()))
-                    .or_else(|| last_channel_id.clone());
-                let questions = match &what {
-                    Some(what) => vec![crate::runtime_harness_questions::permission_question(
-                        what,
-                        &[
-                            crate::runtime_harness_questions::PERMISSION_ALLOW,
-                            crate::runtime_harness_questions::PERMISSION_DENY,
-                        ],
-                    )],
-                    None => claude_questions(&input),
-                };
-                match channel.filter(|_| !questions.is_empty()) {
-                    Some(channel) => {
-                        let card = publish_questionnaire(
-                            &relay,
-                            &channel,
-                            questionnaire_message(
-                                "claude_code",
-                                "Claude",
-                                &tool_use_id,
-                                &questions,
-                            ),
-                        );
-                        model_state.questions.park(
-                            tool_use_id,
-                            ClaudeParkedQuestion {
-                                request_id,
-                                input,
-                                permission: what.is_some(),
-                            },
-                            card,
-                        );
-                    }
-                    None => {
-                        let refusal = claude_permission_response(
-                            &request_id,
-                            Err(
-                                "xMatrix could not show this question to anyone; ask in your reply instead.",
-                            ),
-                        );
-                        let _ = write_claude_control_line(&control_stdin, &refusal).await;
-                    }
+            let channel = active
+                .lock()
+                .await
+                .as_ref()
+                .map(|turn| turn.channel_id.clone())
+                .or_else(|| cli_turn.as_ref().map(|(ch, _)| ch.clone()))
+                .or_else(|| last_channel_id.clone());
+            let questions = match &what {
+                Some(what) => vec![crate::runtime_harness_questions::permission_question(
+                    what,
+                    &[
+                        crate::runtime_harness_questions::PERMISSION_ALLOW,
+                        crate::runtime_harness_questions::PERMISSION_DENY,
+                    ],
+                )],
+                None => claude_questions(&input),
+            };
+            match channel.filter(|_| !questions.is_empty()) {
+                Some(channel) => {
+                    let card = publish_questionnaire(
+                        &relay,
+                        &channel,
+                        questionnaire_message("claude_code", "Claude", &tool_use_id, &questions),
+                    );
+                    model_state.questions.park(
+                        tool_use_id,
+                        ClaudeParkedQuestion {
+                            request_id,
+                            input,
+                            permission: what.is_some(),
+                        },
+                        card,
+                    );
                 }
-                continue;
+                None => {
+                    let refusal = claude_permission_response(
+                        &request_id,
+                        Err(
+                            "xMatrix could not show this question to anyone; ask in your reply instead.",
+                        ),
+                    );
+                    let _ = write_claude_control_line(&control_stdin, &refusal).await;
+                }
             }
+            continue;
         }
         if let Some(request_id) = claude_cancelled_control_request(&value) {
             model_state
@@ -700,10 +690,7 @@ pub(crate) async fn claude_stream_reader(
             eprintln!(
                 "{} Claude sent an unhandled control request; answering like the Agent SDK: {}",
                 "⚠".yellow().bold(),
-                value
-                    .pointer("/request/subtype")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown")
+                value.str_at("/request/subtype").unwrap_or("unknown")
             );
             let _ = write_claude_control_line(&control_stdin, &response).await;
             continue;
@@ -746,10 +733,8 @@ pub(crate) async fn claude_stream_reader(
         // Track the model actually serving this session (init events carry the
         // resolved id, assistant events the id that produced the message) so
         // presence updates and `xmatrix send` message headers stay truthful.
-        let value_type = value.get("type").and_then(Value::as_str);
-        let model_bearing = value_type == Some("assistant")
-            || (value_type == Some("system")
-                && value.get("subtype").and_then(Value::as_str) == Some("init"));
+        let is_init = is_system && subtype == Some("init");
+        let model_bearing = value_type == Some("assistant") || is_init;
         let mut presentation_changed = false;
         // Claude Code writes its own error messages (a used-up limit, an API
         // failure) as assistant messages of the model `<synthetic>`: no model
@@ -767,11 +752,8 @@ pub(crate) async fn claude_stream_reader(
         // Persist the session id as soon as it appears (it is present on every
         // event), so a restart can resume even if no `result` was reached.
         if let Some(session_id) = value
-            .get("session_id")
-            .or_else(|| value.get("sessionId"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
+            .trimmed_str("session_id")
+            .or_else(|| value.trimmed_str("sessionId"))
         {
             let changed = {
                 let mut guard = last_session_id.lock_unpoisoned();
@@ -855,24 +837,23 @@ pub(crate) async fn claude_stream_reader(
             // the agent looks stopped while it keeps working. Anything else
             // (startup chatter) has nothing to attribute it to.
             if cli_turn.is_none()
-                && value_type == Some("system")
-                && value.get("subtype").and_then(Value::as_str) == Some("task_notification")
+                && is_system
+                && subtype == Some("task_notification")
                 && let Some(channel_id) = last_channel_id.clone()
             {
                 if !starts_cli_turn {
                     crate::write_current_run_status("turn_running", false, None);
                 }
                 send_presence(&relay, Some("busy"), PresencePatch::default());
-                send_llm_trace_with_source(
+                send_claude_trace(
                     &relay,
                     &channel_id,
                     "turn_started",
-                    "claude_code",
                     &agent,
                     None,
                     None,
                     serde_json::json!({
-                        "input": value.get("summary").and_then(Value::as_str).unwrap_or_default(),
+                        "input": value.str_field("summary").unwrap_or_default(),
                         "origin": "task-notification",
                     }),
                 )
@@ -895,14 +876,12 @@ pub(crate) async fn claude_stream_reader(
             };
             // Claude re-emits `system/init` at the start of every turn; the
             // "session started" marker it would publish is only true once.
-            let is_init = value_type == Some("system")
-                && value.get("subtype").and_then(Value::as_str) == Some("init");
             if !is_init {
                 publish_claude_stream_trace(&relay, channel_id, &agent, &value, cli_trace).await;
                 observe_claude_tool_waits(&value, &mut tool_waits, received);
             }
             if value_type == Some("result") {
-                let failed = value.get("is_error").and_then(Value::as_bool) == Some(true);
+                let failed = value.bool_field("is_error") == Some(true);
                 publish_cli_turn_finished(&relay, &agent, channel_id, &value, cli_trace).await;
                 turn_running = false;
                 tool_waits.clear();
@@ -936,9 +915,7 @@ pub(crate) async fn claude_stream_reader(
             turn_running = true;
             tool_waits.clear();
         }
-        if value_type == Some("user")
-            && value.get("isReplay").and_then(Value::as_bool) == Some(true)
-        {
+        if value_type == Some("user") && value.bool_field("isReplay") == Some(true) {
             turn.observe_replay(&claude_replay_text(&value));
         }
         if cli_originated_result {
@@ -958,9 +935,7 @@ pub(crate) async fn claude_stream_reader(
             }
         }
 
-        if value_type == Some("system")
-            && value.get("subtype").and_then(Value::as_str) == Some("init")
-        {
+        if is_init {
             // The init event enumerates the build's slash commands:
             // - goal-capability probe (`/goal` shipped in Claude 2.1.139)
             // - additive overlay for presence.commands[] (docs catalog + live list)
@@ -987,10 +962,8 @@ pub(crate) async fn claude_stream_reader(
                             .runtime_state(None),
                     );
                 }
-            } else if let Some(commands) = value.get("slash_commands").and_then(Value::as_array) {
-                let supported = commands
-                    .iter()
-                    .any(|command| command.as_str() == Some("goal"));
+            } else if let Some(commands) = value.arr_field("slash_commands") {
+                let supported = commands.iter().any(|c| c.as_str() == Some("goal"));
                 *goal_supported.lock_unpoisoned() = Some(supported);
                 if !supported && relay.set_goal_capabilities(Vec::new()) {
                     send_presence(
@@ -1150,10 +1123,7 @@ pub(crate) async fn claude_stream_watchdog(
         if !alive.load(Ordering::SeqCst) {
             break;
         }
-        let idle = last_activity
-            .lock()
-            .map(|instant| instant.elapsed())
-            .unwrap_or_else(|poison| poison.into_inner().elapsed());
+        let idle = last_activity.lock_unpoisoned().elapsed();
         if idle < timings.idle_limit {
             probe_sent_at = None;
             continue;
@@ -1242,7 +1212,7 @@ fn between_turns_wait(
 /// not a wait.
 fn observe_claude_tool_waits(value: &Value, waits: &mut ToolWaits, received: (Instant, u64)) {
     let (now, now_millis) = received;
-    match value.get("type").and_then(Value::as_str) {
+    match value.str_field("type") {
         Some("assistant") => {
             for tool in claude_tool_use_blocks(value) {
                 let name = claude_tool_name(&tool).unwrap_or_default();
@@ -1274,13 +1244,11 @@ async fn publish_cli_turn_finished(
     result: &Value,
     trace: &ClaudeStreamTraceState,
 ) {
-    let failed = result.get("is_error").and_then(Value::as_bool) == Some(true);
+    let failed = result.bool_field("is_error") == Some(true);
     let text = result
-        .get("result")
-        .and_then(Value::as_str)
-        .filter(|text| !text.trim().is_empty())
+        .trimmed_str("result")
         .unwrap_or_else(|| trace.visible_assistant_text.trim());
-    send_llm_trace_with_source(
+    send_claude_trace(
         relay,
         channel_id,
         if failed {
@@ -1288,7 +1256,6 @@ async fn publish_cli_turn_finished(
         } else {
             "turn_completed"
         },
-        "claude_code",
         agent,
         extract_llm_usage(result),
         None,
@@ -1354,22 +1321,14 @@ pub(crate) const CLAUDE_TERMINAL_REASON_PROMPT_TOO_LONG: &str = "prompt_too_long
 /// independently, and this reason has been seen on a result that is not
 /// flagged as an error.
 pub(crate) fn claude_result_context_exhausted(value: &Value) -> bool {
-    value
-        .get("terminal_reason")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        == Some(CLAUDE_TERMINAL_REASON_PROMPT_TOO_LONG)
+    value.trimmed_str("terminal_reason") == Some(CLAUDE_TERMINAL_REASON_PROMPT_TOO_LONG)
 }
 
 /// The answer a `result` frame carries, and whether it reports a failure.
 /// A failed result names Claude's own error (`subtype`, `errors`); the
 /// narration streamed before the failure is not an error message.
 pub(crate) fn claude_result_answer(value: &Value, visible_assistant_text: &str) -> (String, bool) {
-    let result = value
-        .get("result")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|result| !result.is_empty());
+    let result = value.trimmed_str("result");
     if claude_result_context_exhausted(value) {
         let mut answer = format!(
             "Claude ended the turn with terminal_reason={CLAUDE_TERMINAL_REASON_PROMPT_TOO_LONG}: \
@@ -1381,21 +1340,21 @@ pub(crate) fn claude_result_answer(value: &Value, visible_assistant_text: &str) 
         }
         return (answer, true);
     }
-    if value.get("is_error").and_then(Value::as_bool) != Some(true) {
-        let answer = result.unwrap_or_else(|| visible_assistant_text.trim());
-        return (answer.to_string(), false);
+    if value.bool_field("is_error") != Some(true) {
+        return (
+            result
+                .unwrap_or_else(|| visible_assistant_text.trim())
+                .to_string(),
+            false,
+        );
     }
     let mut parts = crate::runtime_failure_detail::error_metadata(value);
     // An error result can still carry subtype "success" (an authentication
     // failure does): it names nothing, so only another subtype is kept.
-    if let Some(subtype) = value
-        .get("subtype")
-        .and_then(Value::as_str)
-        .filter(|subtype| *subtype != "success")
-    {
+    if let Some(subtype) = value.str_field("subtype").filter(|s| *s != "success") {
         parts.push(subtype.to_string());
     }
-    if let Some(errors) = value.get("errors").and_then(Value::as_array) {
+    if let Some(errors) = value.arr_field("errors") {
         parts.extend(
             errors
                 .iter()
@@ -1466,7 +1425,7 @@ fn claude_tool_result_text(result: &Value) -> String {
         Some(Value::String(text)) => text.clone(),
         Some(Value::Array(blocks)) => blocks
             .iter()
-            .filter_map(|block| block.get("text").and_then(Value::as_str))
+            .filter_map(|block| block.str_field("text"))
             .collect::<Vec<_>>()
             .join("\n"),
         _ => String::new(),
@@ -1481,12 +1440,11 @@ fn observe_claude_activity(
     value: &Value,
     state: &mut ClaudeStreamTraceState,
 ) {
-    match value.get("type").and_then(Value::as_str) {
+    match value.str_field("type") {
         Some("assistant") => {
             for tool in claude_tool_use_blocks(value) {
-                let input = tool.get("input").cloned().unwrap_or(Value::Null);
                 if claude_tool_name(&tool).as_deref() == Some("Bash")
-                    && let Some(command) = input.get("command").and_then(Value::as_str)
+                    && let Some(command) = tool.str_at("/input/command")
                     && creates_pull_request(command)
                 {
                     state
@@ -1525,12 +1483,12 @@ fn observe_claude_block_start(
 ) {
     let Some(block) = value
         .get("event")
-        .filter(|event| event.get("type").and_then(Value::as_str) == Some("content_block_start"))
+        .filter(|event| event.str_field("type") == Some("content_block_start"))
         .and_then(|event| event.get("content_block"))
     else {
         return;
     };
-    match block.get("type").and_then(Value::as_str) {
+    match block.str_field("type") {
         Some("thinking" | "redacted_thinking") => {
             crate::runtime_live_output::thinking(relay, agent, channel_id)
         }

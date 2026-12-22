@@ -5,6 +5,7 @@
 use serde_json::Value;
 use xmatrix_cli_core::protocol::WORK_STEP_DIFF_MAX_CHARS;
 
+use crate::JsonExt;
 use crate::runtime_live_output::{compact_path, redact_tool_detail_tokens};
 
 const DIFF_CONTEXT_LINES: usize = 2;
@@ -381,50 +382,27 @@ fn extract_pair_diff(map: &serde_json::Map<String, Value>) -> Option<String> {
 /// payload: checks standard ACP `content` diff blocks first, then `rawInput`/`args`.
 pub(crate) fn extract_acp_tool_diff(update: Option<&Value>) -> Option<String> {
     let update = update?;
-    if let Some(items) = update.get("content").and_then(Value::as_array) {
-        let mut parts: Vec<(Option<String>, String)> = Vec::new();
-        for item in items {
-            if item.get("type").and_then(Value::as_str) != Some("diff") {
-                continue;
-            }
-            let path = item
-                .get("path")
-                .and_then(Value::as_str)
-                .filter(|p| !p.trim().is_empty())
-                .map(compact_path);
-            let old = item
-                .get("oldText")
-                .or_else(|| item.get("old_text"))
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            let Some(new) = item
-                .get("newText")
-                .or_else(|| item.get("new_text"))
-                .and_then(Value::as_str)
-            else {
-                continue;
-            };
-            let diff = if old.is_empty() {
-                diff_for_new_content(new)
-            } else {
-                unified_diff_from_pair(old, new)
-            };
-            if let Some(diff) = diff {
-                parts.push((path, diff));
-            }
-        }
+    if let Some(items) = update.arr_field("content") {
+        let parts: Vec<(Option<String>, String)> = items
+            .iter()
+            .filter(|item| item.str_field("type") == Some("diff"))
+            .filter_map(|item| {
+                let old = item.first_str(&["oldText", "old_text"]).unwrap_or("");
+                let new = item.first_str(&["newText", "new_text"])?;
+                let diff = if old.is_empty() {
+                    diff_for_new_content(new)?
+                } else {
+                    unified_diff_from_pair(old, new)?
+                };
+                Some((item.trimmed_str("path").map(compact_path), diff))
+            })
+            .collect();
         if !parts.is_empty() {
-            let combined = join_file_diffs(&parts);
-            return sanitize_tool_diff(&combined, WORK_STEP_DIFF_MAX_CHARS);
+            return sanitize_tool_diff(&join_file_diffs(&parts), WORK_STEP_DIFF_MAX_CHARS);
         }
     }
-
-    let tool_name = update
-        .get("title")
-        .or_else(|| update.get("kind"))
-        .and_then(Value::as_str);
     extract_tool_diff_from_input(
-        tool_name,
+        update.first_str(&["title", "kind"]),
         update.get("rawInput").or_else(|| update.get("args")),
     )
 }
@@ -432,25 +410,20 @@ pub(crate) fn extract_acp_tool_diff(update: Option<&Value>) -> Option<String> {
 /// Extracts the primary modified path (if any) from an ACP `content` diff block.
 pub(crate) fn extract_acp_diff_path(update: Option<&Value>) -> Option<String> {
     update?
-        .get("content")
-        .and_then(Value::as_array)?
+        .arr_field("content")?
         .iter()
-        .filter(|item| item.get("type").and_then(Value::as_str) == Some("diff"))
-        .find_map(|item| item.get("path").and_then(Value::as_str))
-        .filter(|path| !path.trim().is_empty())
+        .filter(|item| item.str_field("type") == Some("diff"))
+        .find_map(|item| item.trimmed_str("path"))
         .map(compact_path)
 }
 
 /// Extracts a concise file path summary from a Codex `fileChange` `details.changes` array.
 pub(crate) fn extract_codex_changes_detail(payload: &Value) -> Option<String> {
-    let changes = payload
-        .get("details")
-        .and_then(|details| details.get("changes"))
-        .and_then(Value::as_array)?;
-    let paths: Vec<String> = changes
+    let paths: Vec<String> = payload
+        .pointer("/details/changes")
+        .and_then(Value::as_array)?
         .iter()
-        .filter_map(|change| change.get("path").and_then(Value::as_str))
-        .filter(|path| !path.trim().is_empty())
+        .filter_map(|c| c.trimmed_str("path"))
         .map(compact_path)
         .collect();
     let first = paths.first()?;
@@ -465,35 +438,19 @@ pub(crate) fn extract_codex_changes_detail(payload: &Value) -> Option<String> {
 /// `details.changes`, direct `patch`/`diff`, or structured tool arguments).
 pub(crate) fn extract_codex_tool_diff(payload: &Value) -> Option<String> {
     let details = payload.get("details");
-    if let Some(changes) = details
-        .and_then(|d| d.get("changes"))
-        .and_then(Value::as_array)
-    {
-        let mut parts: Vec<(Option<String>, String)> = Vec::new();
-        for change in changes {
-            let Some(diff) = change
-                .get("diff")
-                .or_else(|| change.get("patch"))
-                .and_then(Value::as_str)
-                .filter(|text| !text.trim().is_empty())
-            else {
-                continue;
-            };
-            let path = change
-                .get("path")
-                .and_then(Value::as_str)
-                .filter(|p| !p.trim().is_empty())
-                .map(compact_path);
-            parts.push((path, diff.to_string()));
-        }
+    if let Some(changes) = details.and_then(|d| d.arr_field("changes")) {
+        let parts: Vec<(Option<String>, String)> = changes
+            .iter()
+            .filter_map(|c| {
+                let diff = c.first_trimmed_str(&["diff", "patch"])?;
+                Some((c.trimmed_str("path").map(compact_path), diff.to_string()))
+            })
+            .collect();
         if !parts.is_empty() {
             return sanitize_tool_diff(&join_file_diffs(&parts), WORK_STEP_DIFF_MAX_CHARS);
         }
     }
-    let tool_name = payload
-        .get("toolName")
-        .or_else(|| payload.get("itemType"))
-        .and_then(Value::as_str);
+    let tool_name = payload.first_str(&["toolName", "itemType"]);
     [
         details,
         details.and_then(|d| d.get("input")),
@@ -502,18 +459,14 @@ pub(crate) fn extract_codex_tool_diff(payload: &Value) -> Option<String> {
     .into_iter()
     .find_map(|input| extract_tool_diff_from_input(tool_name, input))
     .or_else(|| {
-        details
-            .and_then(|d| d.get("arguments"))
-            .and_then(Value::as_str)
-            .and_then(|raw| {
-                serde_json::from_str::<Value>(raw)
-                    .ok()
-                    .and_then(|parsed| extract_tool_diff_from_input(tool_name, Some(&parsed)))
-                    .or_else(|| {
-                        raw.contains("*** Begin Patch")
-                            .then(|| sanitize_tool_diff(raw, WORK_STEP_DIFF_MAX_CHARS))
-                            .flatten()
-                    })
+        let raw = details?.str_field("arguments")?;
+        serde_json::from_str::<Value>(raw)
+            .ok()
+            .and_then(|parsed| extract_tool_diff_from_input(tool_name, Some(&parsed)))
+            .or_else(|| {
+                raw.contains("*** Begin Patch")
+                    .then(|| sanitize_tool_diff(raw, WORK_STEP_DIFF_MAX_CHARS))
+                    .flatten()
             })
     })
 }

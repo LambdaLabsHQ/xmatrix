@@ -1,36 +1,25 @@
-//! A `--space` argument as people copy it: a Space id, the Space's route key
-//! from a web link (`acme-team-so7livxfrfb`), or the whole link. Routes take
-//! the id, so anything else is resolved against the Spaces this principal can
-//! read. A route key the Hub is never asked about cannot be misreported as a
-//! permission failure.
-
-use serde::Deserialize;
+//! Resolve `--space` arguments (Space UUID, route key, or web URL) to Space IDs.
 
 use crate::error::{CliError, Result};
-use crate::http;
+use crate::hub_client::HubClient;
 use crate::protocol::{HubRoutes, SerializedSpace};
 use crate::route_key;
 
-/// The Space id `raw` names. A Space id is returned as given, without a request.
 pub async fn resolve_space_ref(hub_url: &str, token: &str, raw: &str) -> Result<String> {
     let reference = space_reference(raw);
     if looks_like_space_id(&reference) {
         return Ok(reference);
     }
-    #[derive(Deserialize)]
-    struct SpacesResponse {
-        spaces: Vec<SerializedSpace>,
-    }
-    let url = format!("{}{}", hub_url.trim_end_matches('/'), HubRoutes::SPACES);
-    let response: SpacesResponse = http::request_json(&url, "GET", Some(token), None).await?;
-    match_space(&reference, &response.spaces).ok_or_else(|| {
+    let spaces: Vec<SerializedSpace> = HubClient::new(hub_url, token)
+        .get_field(HubRoutes::SPACES, "spaces")
+        .await?;
+    match_space(&reference, &spaces).ok_or_else(|| {
         CliError::Launch(format!(
             "`{raw}` is not a Space you can access; pass a Space id (see `xmatrix spaces`)"
         ))
     })
 }
 
-/// The route segment of a pasted `…/app/<space>/…` link, else the value itself.
 fn space_reference(raw: &str) -> String {
     let trimmed = raw.trim();
     match trimmed.split_once("/app/") {
@@ -41,7 +30,7 @@ fn space_reference(raw: &str) -> String {
 
 fn looks_like_space_id(value: &str) -> bool {
     value.len() == 36
-        && value.char_indices().all(|(index, ch)| match index {
+        && value.char_indices().all(|(i, ch)| match i {
             8 | 13 | 18 | 23 => ch == '-',
             _ => ch.is_ascii_hexdigit(),
         })
@@ -52,15 +41,14 @@ fn match_space(reference: &str, spaces: &[SerializedSpace]) -> Option<String> {
     let token = route_key::key_token(&wanted, 's');
     spaces
         .iter()
-        .find(|space| {
-            space.id.eq_ignore_ascii_case(&wanted)
-                || space_route_key(space) == wanted
-                || token.as_deref() == Some(route_key::entity_token('s', &space.id).as_str())
+        .find(|s| {
+            s.id.eq_ignore_ascii_case(&wanted)
+                || space_route_key(s) == wanted
+                || token.as_deref() == Some(route_key::entity_token('s', &s.id).as_str())
         })
-        .map(|space| space.id.clone())
+        .map(|s| s.id.clone())
 }
 
-/// The web's Space route key: `<name slug>-s<id token>`.
 fn space_route_key(space: &SerializedSpace) -> String {
     let slug = route_key::slug(&space.name);
     let slug = if slug.is_empty() {

@@ -4,7 +4,7 @@
 // harness's native request, posts it as a questionnaire card, and answers the
 // request with what the person picked, so the harness continues the same turn.
 
-use crate::MutexExt;
+use crate::{JsonExt, MutexExt};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
@@ -171,17 +171,12 @@ pub(crate) fn questionnaire_reply(
             source_block_id,
             payload,
         } if wake_kind == QUESTIONNAIRE_ANSWER_WAKE_KIND => {
-            let metadata = payload;
             let message_id = source_block_id
                 .as_deref()
                 .filter(|id| !id.is_empty())
-                .or_else(|| {
-                    metadata
-                        .get("questionnaireMessageId")
-                        .and_then(Value::as_str)
-                })
+                .or_else(|| payload.str_field("questionnaireMessageId"))
                 .unwrap_or(inbox_id);
-            questionnaire_reply_in(message_id, channel_id, None, Some(metadata)).map(|mut reply| {
+            questionnaire_reply_in(message_id, channel_id, None, Some(payload)).map(|mut reply| {
                 reply.inbox_id = Some(inbox_id.clone());
                 reply
             })
@@ -209,26 +204,20 @@ fn questionnaire_reply_in(
     metadata: Option<&Value>,
 ) -> Option<QuestionnaireReply> {
     let metadata = metadata?;
-    if metadata.get("kind").and_then(Value::as_str) != Some(QUESTIONNAIRE_ANSWER_KIND) {
+    if metadata.str_field("kind") != Some(QUESTIONNAIRE_ANSWER_KIND) {
         return None;
     }
-    let request_key = metadata
-        .get("requestKey")
-        .and_then(Value::as_str)
-        .filter(|key| !key.is_empty())?;
+    let request_key = metadata.str_field("requestKey").filter(|k| !k.is_empty())?;
     let answers = metadata
-        .get("answers")
-        .and_then(Value::as_object)?
+        .obj_field("answers")?
         .iter()
         .map(|(id, values)| {
             let values = values
                 .as_array()
-                .map(|values| {
-                    values
-                        .iter()
+                .map(|arr| {
+                    arr.iter()
                         .filter_map(Value::as_str)
-                        .map(str::trim)
-                        .filter(|value| !value.is_empty())
+                        .filter_map(crate::non_empty_trimmed)
                         .map(ToString::to_string)
                         .collect()
                 })
@@ -421,11 +410,11 @@ pub(crate) fn acp_permission_outcome(
     params: &Value,
     answers: Option<&HarnessAnswers>,
 ) -> Option<Value> {
-    let options = params.get("options").and_then(Value::as_array)?;
+    let options = params.arr_field("options")?;
     let picked = answers.and_then(permission_answer).and_then(|label| {
         options
             .iter()
-            .find(|option| option.get("name").and_then(Value::as_str).map(str::trim) == Some(label))
+            .find(|option| option.trimmed_str("name") == Some(label))
     });
     Some(match picked.and_then(|option| option.get("optionId")) {
         Some(id) => serde_json::json!({ "outcome": { "outcome": "selected", "optionId": id } }),
@@ -436,19 +425,15 @@ pub(crate) fn acp_permission_outcome(
 /// What an ACP permission request asks to do, and the answers it offers.
 pub(crate) fn acp_permission_question(params: &Value) -> Option<HarnessQuestion> {
     let names: Vec<&str> = params
-        .get("options")
-        .and_then(Value::as_array)?
+        .arr_field("options")?
         .iter()
-        .filter_map(|option| option.get("name").and_then(Value::as_str))
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
+        .filter_map(|option| option.trimmed_str("name"))
         .collect();
     if names.is_empty() {
         return None;
     }
-    let call = params.get("toolCall");
     let what = acp_permission_command(params)
-        .or_else(|| non_empty(call.and_then(|call| call.get("title"))))
+        .or_else(|| non_empty(params.pointer("/toolCall/title")))
         .unwrap_or_else(|| "use a tool".to_string());
     Some(permission_question(&what, &names))
 }
@@ -478,8 +463,7 @@ pub(crate) fn ack_questionnaire_reply(
 fn non_empty(value: Option<&Value>) -> Option<String> {
     value
         .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
+        .and_then(crate::non_empty_trimmed)
         .map(ToString::to_string)
 }
 
@@ -506,27 +490,22 @@ fn options_from(value: Option<&Value>) -> Vec<HarnessQuestionOption> {
 /// its text, so that text is the id too.
 pub(crate) fn claude_questions(input: &Value) -> Vec<HarnessQuestion> {
     input
-        .get("questions")
-        .and_then(Value::as_array)
-        .map(|questions| {
-            questions
-                .iter()
-                .filter_map(|question| {
-                    let prompt = non_empty(question.get("question"))?;
-                    Some(HarnessQuestion {
-                        id: prompt.clone(),
-                        header: non_empty(question.get("header")),
-                        prompt,
-                        multiple: question.get("multiSelect").and_then(Value::as_bool)
-                            == Some(true),
-                        options: options_from(question.get("options")),
-                        // Claude Code always offers "Other".
-                        allow_other: true,
-                    })
-                })
-                .collect()
-        })
+        .arr_field("questions")
         .unwrap_or_default()
+        .iter()
+        .filter_map(|q| {
+            let prompt = non_empty(q.get("question"))?;
+            Some(HarnessQuestion {
+                id: prompt.clone(),
+                header: non_empty(q.get("header")),
+                prompt,
+                multiple: q.bool_field("multiSelect") == Some(true),
+                options: options_from(q.get("options")),
+                // Claude Code always offers "Other".
+                allow_other: true,
+            })
+        })
+        .collect()
 }
 
 /// The AskUserQuestion input Claude runs with the person's answers.
@@ -549,27 +528,22 @@ pub(crate) fn claude_answered_input(input: &Value, answers: &HarnessAnswers) -> 
 /// the channel is no place for one, so it gets an empty answer.
 pub(crate) fn codex_questions(params: &Value) -> Vec<HarnessQuestion> {
     params
-        .get("questions")
-        .and_then(Value::as_array)
-        .map(|questions| {
-            questions
-                .iter()
-                .filter(|question| question.get("isSecret").and_then(Value::as_bool) != Some(true))
-                .filter_map(|question| {
-                    let options = options_from(question.get("options"));
-                    Some(HarnessQuestion {
-                        id: non_empty(question.get("id"))?,
-                        header: non_empty(question.get("header")),
-                        prompt: non_empty(question.get("question"))?,
-                        multiple: false,
-                        allow_other: options.is_empty()
-                            || question.get("isOther").and_then(Value::as_bool) == Some(true),
-                        options,
-                    })
-                })
-                .collect()
-        })
+        .arr_field("questions")
         .unwrap_or_default()
+        .iter()
+        .filter(|q| q.bool_field("isSecret") != Some(true))
+        .filter_map(|q| {
+            let options = options_from(q.get("options"));
+            Some(HarnessQuestion {
+                id: non_empty(q.get("id"))?,
+                header: non_empty(q.get("header")),
+                prompt: non_empty(q.get("question"))?,
+                multiple: false,
+                allow_other: options.is_empty() || q.bool_field("isOther") == Some(true),
+                options,
+            })
+        })
+        .collect()
 }
 
 /// The requestUserInput response for `answers`.
@@ -631,79 +605,72 @@ pub(crate) fn codex_approval_request(
     params: &Value,
 ) -> Option<CodexApprovalRequest> {
     let reason = non_empty(params.get("reason"));
-    match method {
+    let key = |primary: &str, fallback: Option<&str>| {
+        codex_approval_key(
+            request_id,
+            params.str_field(primary),
+            fallback.and_then(|k| params.str_field(k)),
+        )
+    };
+    let (key, base, command, kind, append_reason) = match method {
         "item/commandExecution/requestApproval" => {
             let command = non_empty(params.get("command"));
-            let network_host = non_empty(params.pointer("/networkApprovalContext/host"));
             let base = if let Some(cmd) = command.as_deref() {
                 format!("Run: {cmd}")
-            } else if let Some(host) = network_host.as_deref() {
+            } else if let Some(host) = non_empty(params.pointer("/networkApprovalContext/host")) {
                 format!("Allow network access to {host}")
             } else {
                 "Run a command".to_string()
             };
-            Some(CodexApprovalRequest {
-                key: codex_approval_key(
-                    request_id,
-                    params.get("approvalId").and_then(Value::as_str),
-                    params.get("itemId").and_then(Value::as_str),
-                ),
-                what: with_optional_reason(base, reason),
+            (
+                key("approvalId", Some("itemId")),
+                base,
                 command,
-                kind: CodexApprovalKind::DecisionV2,
-            })
+                CodexApprovalKind::DecisionV2,
+                true,
+            )
         }
         "item/fileChange/requestApproval" => {
-            let grant_root = non_empty(params.get("grantRoot"));
-            let base = match grant_root {
-                Some(root) => format!("Edit files under {root}"),
-                None => "Edit files".to_string(),
-            };
-            Some(CodexApprovalRequest {
-                key: codex_approval_key(
-                    request_id,
-                    params.get("itemId").and_then(Value::as_str),
-                    None,
-                ),
-                what: with_optional_reason(base, reason),
-                command: None,
-                kind: CodexApprovalKind::DecisionV2,
-            })
+            let base = non_empty(params.get("grantRoot"))
+                .map_or_else(|| "Edit files".into(), |r| format!("Edit files under {r}"));
+            (
+                key("itemId", None),
+                base,
+                None,
+                CodexApprovalKind::DecisionV2,
+                true,
+            )
         }
         "item/permissions/requestApproval" => {
             let requested = params
                 .get("permissions")
                 .cloned()
                 .unwrap_or_else(|| serde_json::json!({}));
-            let base = match reason {
-                Some(reason) => format!("Grant permissions: {reason}"),
+            let base = match reason.as_deref() {
+                Some(r) => format!("Grant permissions: {r}"),
                 None => {
                     let keys: Vec<&str> = requested
                         .as_object()
-                        .map(|map| map.keys().map(String::as_str).collect())
+                        .map(|m| m.keys().map(String::as_str).collect())
                         .unwrap_or_default();
                     if keys.is_empty() {
-                        "Grant additional permissions".to_string()
+                        "Grant additional permissions".into()
                     } else {
                         format!("Grant additional permissions ({})", keys.join(", "))
                     }
                 }
             };
-            Some(CodexApprovalRequest {
-                key: codex_approval_key(
-                    request_id,
-                    params.get("itemId").and_then(Value::as_str),
-                    None,
-                ),
-                what: base,
-                command: None,
-                kind: CodexApprovalKind::PermissionsV2 { requested },
-            })
+            (
+                key("itemId", None),
+                base,
+                None,
+                CodexApprovalKind::PermissionsV2 { requested },
+                false,
+            )
         }
         "execCommandApproval" => {
             let command = params
-                .get("command")
-                .and_then(Value::as_array)
+                .arr_field("command")
                 .map(|parts| {
                     parts
                         .iter()
@@ -712,47 +679,49 @@ pub(crate) fn codex_approval_request(
                         .join(" ")
                 })
                 .filter(|cmd| !cmd.trim().is_empty());
-            let base = match command.as_deref() {
-                Some(cmd) => format!("Run: {cmd}"),
-                None => "Run a command".to_string(),
-            };
-            Some(CodexApprovalRequest {
-                key: codex_approval_key(
-                    request_id,
-                    params.get("approvalId").and_then(Value::as_str),
-                    params.get("callId").and_then(Value::as_str),
-                ),
-                what: with_optional_reason(base, reason),
+            let base = command
+                .as_deref()
+                .map_or_else(|| "Run a command".into(), |cmd| format!("Run: {cmd}"));
+            (
+                key("approvalId", Some("callId")),
+                base,
                 command,
-                kind: CodexApprovalKind::LegacyReview,
-            })
+                CodexApprovalKind::LegacyReview,
+                true,
+            )
         }
         "applyPatchApproval" => {
             let files: Vec<&str> = params
-                .get("fileChanges")
-                .and_then(Value::as_object)
-                .map(|map| map.keys().take(4).map(String::as_str).collect())
+                .obj_field("fileChanges")
+                .map(|m| m.keys().take(4).map(String::as_str).collect())
                 .unwrap_or_default();
             let base = if !files.is_empty() {
                 format!("Edit files: {}", files.join(", "))
             } else if let Some(root) = non_empty(params.get("grantRoot")) {
                 format!("Edit files under {root}")
             } else {
-                "Edit files".to_string()
+                "Edit files".into()
             };
-            Some(CodexApprovalRequest {
-                key: codex_approval_key(
-                    request_id,
-                    params.get("callId").and_then(Value::as_str),
-                    None,
-                ),
-                what: with_optional_reason(base, reason),
-                command: None,
-                kind: CodexApprovalKind::LegacyReview,
-            })
+            (
+                key("callId", None),
+                base,
+                None,
+                CodexApprovalKind::LegacyReview,
+                true,
+            )
         }
-        _ => None,
-    }
+        _ => return None,
+    };
+    Some(CodexApprovalRequest {
+        key,
+        what: if append_reason {
+            with_optional_reason(base, reason)
+        } else {
+            base
+        },
+        command,
+        kind,
+    })
 }
 
 pub(crate) fn codex_approval_question(what: &str) -> HarnessQuestion {
@@ -762,56 +731,45 @@ pub(crate) fn codex_approval_question(what: &str) -> HarnessQuestion {
     )
 }
 
-pub(crate) fn codex_approval_allow_result(kind: &CodexApprovalKind) -> Value {
+fn codex_approval_decision(
+    kind: &CodexApprovalKind,
+    v2: &str,
+    legacy: &str,
+    scope: &str,
+    allow: bool,
+) -> Value {
     match kind {
-        CodexApprovalKind::DecisionV2 => serde_json::json!({ "decision": "accept" }),
+        CodexApprovalKind::DecisionV2 => serde_json::json!({ "decision": v2 }),
+        CodexApprovalKind::LegacyReview => serde_json::json!({ "decision": legacy }),
         CodexApprovalKind::PermissionsV2 { requested } => serde_json::json!({
-            "permissions": requested,
-            "scope": "session",
+            "permissions": if allow { requested.clone() } else { serde_json::json!({}) },
+            "scope": scope,
         }),
-        CodexApprovalKind::LegacyReview => serde_json::json!({ "decision": "approved" }),
     }
 }
 
+pub(crate) fn codex_approval_allow_result(kind: &CodexApprovalKind) -> Value {
+    codex_approval_decision(kind, "accept", "approved", "session", true)
+}
+
 pub(crate) fn codex_approval_cancel_result(kind: &CodexApprovalKind) -> Value {
-    match kind {
-        CodexApprovalKind::DecisionV2 => serde_json::json!({ "decision": "cancel" }),
-        CodexApprovalKind::PermissionsV2 { .. } => serde_json::json!({
-            "permissions": {},
-            "scope": "turn",
-        }),
-        CodexApprovalKind::LegacyReview => serde_json::json!({ "decision": "abort" }),
-    }
+    codex_approval_decision(kind, "cancel", "abort", "turn", false)
 }
 
 pub(crate) fn codex_approval_answer_result(
     kind: &CodexApprovalKind,
     answers: &HarnessAnswers,
 ) -> Value {
-    match (kind, permission_answer(answers)) {
-        (CodexApprovalKind::DecisionV2, Some(PERMISSION_ALLOW)) => {
-            serde_json::json!({ "decision": "accept" })
-        }
-        (CodexApprovalKind::DecisionV2, Some(PERMISSION_ALLOW_SESSION)) => {
-            serde_json::json!({ "decision": "acceptForSession" })
-        }
-        (CodexApprovalKind::DecisionV2, _) => serde_json::json!({ "decision": "decline" }),
-        (CodexApprovalKind::PermissionsV2 { requested }, Some(PERMISSION_ALLOW)) => {
-            serde_json::json!({ "permissions": requested, "scope": "turn" })
-        }
-        (CodexApprovalKind::PermissionsV2 { requested }, Some(PERMISSION_ALLOW_SESSION)) => {
-            serde_json::json!({ "permissions": requested, "scope": "session" })
-        }
-        (CodexApprovalKind::PermissionsV2 { .. }, _) => {
-            serde_json::json!({ "permissions": {}, "scope": "turn" })
-        }
-        (CodexApprovalKind::LegacyReview, Some(PERMISSION_ALLOW)) => {
-            serde_json::json!({ "decision": "approved" })
-        }
-        (CodexApprovalKind::LegacyReview, Some(PERMISSION_ALLOW_SESSION)) => {
-            serde_json::json!({ "decision": "approved_for_session" })
-        }
-        (CodexApprovalKind::LegacyReview, _) => serde_json::json!({ "decision": "denied" }),
+    match permission_answer(answers) {
+        Some(PERMISSION_ALLOW) => codex_approval_decision(kind, "accept", "approved", "turn", true),
+        Some(PERMISSION_ALLOW_SESSION) => codex_approval_decision(
+            kind,
+            "acceptForSession",
+            "approved_for_session",
+            "session",
+            true,
+        ),
+        _ => codex_approval_decision(kind, "decline", "denied", "turn", false),
     }
 }
 
@@ -820,7 +778,7 @@ pub(crate) fn codex_approval_answer_result(
 /// The questions of a form elicitation: one per schema property. The message
 /// heads the first question when a property has no title of its own.
 pub(crate) fn acp_questions(params: &Value) -> Vec<HarnessQuestion> {
-    if params.get("mode").and_then(Value::as_str).unwrap_or("form") != "form" {
+    if params.str_field("mode").unwrap_or("form") != "form" {
         return Vec::new();
     }
     let message = non_empty(params.get("message"));
@@ -836,20 +794,21 @@ pub(crate) fn acp_questions(params: &Value) -> Vec<HarnessQuestion> {
         .map(|(id, schema)| {
             let title = non_empty(schema.get("title"));
             let description = non_empty(schema.get("description"));
-            let prompt = match (single, &message, title.clone().or(description.clone())) {
+            let prompt = match (single, &message, title.clone().or(description)) {
                 (true, Some(message), _) => message.clone(),
                 (_, _, Some(own)) => own,
                 (_, Some(message), None) => format!("{message} ({id})"),
                 (_, None, None) => id.clone(),
             };
-            let multiple = schema.get("type").and_then(Value::as_str) == Some("array");
+            let schema_type = schema.str_field("type");
+            let multiple = schema_type == Some("array");
             let choices = if multiple {
                 schema.get("items").unwrap_or(&Value::Null)
             } else {
                 schema
             };
             let mut options = acp_schema_options(choices);
-            if options.is_empty() && schema.get("type").and_then(Value::as_str) == Some("boolean") {
+            if options.is_empty() && schema_type == Some("boolean") {
                 options = ["true", "false"]
                     .into_iter()
                     .map(|label| HarnessQuestionOption {
@@ -873,34 +832,30 @@ pub(crate) fn acp_questions(params: &Value) -> Vec<HarnessQuestion> {
 /// The choices an enum schema offers: `enum` values, or titled `oneOf`/`anyOf`
 /// constants (the label is the value; a title describes it).
 fn acp_schema_options(schema: &Value) -> Vec<HarnessQuestionOption> {
-    if let Some(values) = schema.get("enum").and_then(Value::as_array) {
+    if let Some(values) = schema.arr_field("enum") {
         return values
             .iter()
-            .filter_map(|value| {
+            .filter_map(|v| {
                 Some(HarnessQuestionOption {
-                    label: value.as_str()?.to_string(),
+                    label: v.as_str()?.to_string(),
                     description: None,
                 })
             })
             .collect();
     }
     schema
-        .get("oneOf")
-        .or_else(|| schema.get("anyOf"))
-        .and_then(Value::as_array)
-        .map(|choices| {
-            choices
-                .iter()
-                .filter_map(|choice| {
-                    let label = non_empty(choice.get("const"))?;
-                    Some(HarnessQuestionOption {
-                        description: non_empty(choice.get("title")).filter(|title| *title != label),
-                        label,
-                    })
-                })
-                .collect()
-        })
+        .arr_field("oneOf")
+        .or_else(|| schema.arr_field("anyOf"))
         .unwrap_or_default()
+        .iter()
+        .filter_map(|choice| {
+            let label = non_empty(choice.get("const"))?;
+            Some(HarnessQuestionOption {
+                description: non_empty(choice.get("title")).filter(|title| *title != label),
+                label,
+            })
+        })
+        .collect()
 }
 
 /// The `accept` content for `answers`, typed as the schema asks.
@@ -912,9 +867,8 @@ pub(crate) fn acp_answer_content(params: &Value, answers: &HarnessAnswers) -> Va
         .iter()
         .filter_map(|(id, values)| {
             let schema_type = properties
-                .and_then(|properties| properties.get(id))
-                .and_then(|schema| schema.get("type"))
-                .and_then(Value::as_str)
+                .and_then(|props| props.get(id))
+                .and_then(|schema| schema.str_field("type"))
                 .unwrap_or("string");
             let first = values.first();
             let value = match schema_type {

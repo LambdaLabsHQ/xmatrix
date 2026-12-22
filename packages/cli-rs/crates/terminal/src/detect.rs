@@ -27,67 +27,44 @@ impl Default for OutputDetector {
 
 impl OutputDetector {
     pub fn new() -> Self {
+        const PATTERNS: &[&str] = &[
+            r"[$#>%]\s*$",
+            r"❯\s*$",
+            r"(?i)claude[>\s]*$",
+            r"(?i)aider[>\s]*$",
+            r"^>\s*_?\s*$",
+            r"(?i)Tip:\s+Paste an image with Ctrl\+V",
+            r">{1,3}\s*$",
+        ];
         Self {
-            prompt_patterns: vec![
-                // Common shell prompts
-                Regex::new(r"[$#>%]\s*$").unwrap(),
-                // Claude Code ❯ prompt (U+276F)
-                Regex::new(r"❯\s*$").unwrap(),
-                // Claude Code prompt (legacy)
-                Regex::new(r"(?i)claude[>\s]*$").unwrap(),
-                // Aider prompt
-                Regex::new(r"(?i)aider[>\s]*$").unwrap(),
-                // Codex prompt with a text cursor rendered as "_"
-                Regex::new(r"^>\s*_?\s*$").unwrap(),
-                // Codex ready tip shown once the input box is interactive
-                Regex::new(r"(?i)Tip:\s+Paste an image with Ctrl\+V").unwrap(),
-                // Generic ">>> " or "> " prompt
-                Regex::new(r">{1,3}\s*$").unwrap(),
-            ],
+            prompt_patterns: PATTERNS.iter().map(|p| Regex::new(p).unwrap()).collect(),
             last_output_at: Instant::now(),
             silence_threshold: Duration::from_millis(500),
             buffer: String::new(),
         }
     }
 
-    /// Feed cleaned text from ANSI parser. Returns detection result.
     pub fn feed(&mut self, text: &str) -> DetectResult {
         if text.is_empty() {
-            // Check silence timeout — if enough time passed since last output
             if self.last_output_at.elapsed() >= self.silence_threshold && self.has_prompt_tail() {
                 self.buffer.clear();
                 return DetectResult::Done;
             }
-            return DetectResult::Ongoing;
+        } else {
+            self.last_output_at = Instant::now();
+            self.buffer.push_str(text);
         }
-
-        self.last_output_at = Instant::now();
-        self.buffer.push_str(text);
-
         DetectResult::Ongoing
     }
 
-    /// Returns true if the recent buffer tail contains a prompt line.
-    /// Unlike `check_idle`, this does NOT require the silence threshold.
     pub fn has_prompt_tail(&self) -> bool {
-        if self.buffer.is_empty() {
-            return false;
-        }
-
-        self.buffer_tail_lines()
-            .into_iter()
-            .any(|line| self.prompt_patterns.iter().any(|pat| pat.is_match(&line)))
-    }
-
-    fn buffer_tail_lines(&self) -> Vec<String> {
         self.buffer
             .lines()
             .rev()
             .take(6)
             .map(str::trim_end)
             .filter(|line| !line.is_empty())
-            .map(str::to_string)
-            .collect()
+            .any(|line| self.prompt_patterns.iter().any(|pat| pat.is_match(line)))
     }
 }
 
