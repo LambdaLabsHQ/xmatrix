@@ -5,7 +5,7 @@ import { getChannel } from "../space-reads";
 import { record } from "./record";
 import { connectorCredentialRepository } from "./credentials";
 import { ConnectorRemedy, ProviderRequestError } from "./http";
-import { parseXAccountInventory, parseXAccounts, retryXCredentialWrite, xAccountFields, type XAccount, type XAccountView, type XActionCapability } from "./x-accounts";
+import { parseXAccountInventory, parseXAccounts, retryXCredentialWrite, xAccountFields, type XAccount, type XAccountView, type XActionCapability, type XAdsMethod } from "./x-accounts";
 import { xAdsProviderJson, xProviderJson } from "./x-oauth1";
 
 type Store = Pick<PostgresAppCredentialRepository, "resolve" | "put">;
@@ -45,19 +45,47 @@ function allowedPath(account: XAccountView, method: "GET" | "POST" | "DELETE", p
     /^\/2\/media\/upload\?command=STATUS&media_id=[1-9][0-9]{0,19}$/u.test(path);
 }
 
-const ADS_COUNT = "(?:[1-9]|[1-4][0-9]|50)";
 const ADS_ACCOUNT_ID = "[A-Za-z0-9]{1,32}";
-const ADS_ISO_TIME = "[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}%3A[0-9]{2}%3A[0-9]{2}(?:Z|(?:%2B|-)[0-9]{2}%3A[0-9]{2})";
+const ADS_ENTITY_ID = "[A-Za-z0-9_-]{1,64}";
+const ADS_BATCH_ENTITY = "(?:campaigns|line_items|targeting_criteria|promoted_tweets|media_library)";
+const ADS_TARGETING_REF = "(?:locations|interests|languages|platforms|platform_versions|devices|network_operators|conversations|app_store_categories|events|tv_shows|tv_markets|behaviors|behavior_taxonomies|content_categories)";
 
-export function allowedAdsPath(method: "GET", path: string): boolean {
-  if (method !== "GET") return false;
-  return new RegExp(`^/12/accounts(?:\\?count=${ADS_COUNT})?$`, "u").test(path) ||
-    new RegExp(`^/12/accounts/${ADS_ACCOUNT_ID}/(?:campaigns|funding_instruments)\\?with_deleted=(?:true|false)&count=${ADS_COUNT}$`, "u").test(path) ||
-    new RegExp(`^/12/accounts/${ADS_ACCOUNT_ID}/line_items\\?with_deleted=(?:true|false)&count=${ADS_COUNT}(?:&campaign_ids=[A-Za-z0-9,]{1,400})?$`, "u").test(path) ||
-    new RegExp(
-      `^/12/stats/accounts/${ADS_ACCOUNT_ID}\\?entity=(?:ACCOUNT|CAMPAIGN|LINE_ITEM)&entity_ids=[A-Za-z0-9,]{1,400}&start_time=${ADS_ISO_TIME}&end_time=${ADS_ISO_TIME}&granularity=(?:TOTAL|DAY|HOUR)&placement=(?:ALL_ON_TWITTER|PUBLISHER_NETWORK)&metric_groups=[A-Z_,]{1,120}$`,
-      "u",
-    ).test(path);
+const ADS_ALLOWED_PATHS: Readonly<Record<XAdsMethod, readonly RegExp[]>> = {
+  GET: [
+    /^\/12\/accounts$/u,
+    new RegExp(`^/12/accounts/${ADS_ACCOUNT_ID}$`, "u"),
+    new RegExp(`^/12/accounts/${ADS_ACCOUNT_ID}/(?:authenticated_user_access|features|promotable_users|funding_instruments|campaigns|line_items|targeting_criteria|promoted_tweets|promoted_accounts|tweets|tweet/preview|draft_tweets|scheduled_tweets|cards|cards/all|media_library|account_media|preroll_call_to_actions|custom_audiences|web_event_tags|reach_estimate|targeting_suggestions)$`, "u"),
+    new RegExp(`^/12/accounts/${ADS_ACCOUNT_ID}/(?:funding_instruments|campaigns|line_items|targeting_criteria|promoted_tweets|promoted_accounts|tweet/preview|draft_tweets|scheduled_tweets|cards|media_library|account_media|preroll_call_to_actions|custom_audiences|web_event_tags)/${ADS_ENTITY_ID}$`, "u"),
+    new RegExp(`^/12/accounts/${ADS_ACCOUNT_ID}/custom_audiences/${ADS_ENTITY_ID}/permissions$`, "u"),
+    new RegExp(`^/12/targeting_criteria/${ADS_TARGETING_REF}$`, "u"),
+    new RegExp(`^/12/stats/accounts/${ADS_ACCOUNT_ID}(?:/active_entities)?$`, "u"),
+    new RegExp(`^/12/stats/jobs/accounts/${ADS_ACCOUNT_ID}$`, "u"),
+  ],
+  POST: [
+    new RegExp(`^/12/accounts/${ADS_ACCOUNT_ID}/(?:campaigns|line_items|targeting_criteria|promoted_tweets|promoted_accounts|tweet|draft_tweets|scheduled_tweets|cards|media_library|account_media|preroll_call_to_actions|custom_audiences|web_event_tags)$`, "u"),
+    new RegExp(`^/12/accounts/${ADS_ACCOUNT_ID}/custom_audiences/${ADS_ENTITY_ID}/users$`, "u"),
+    new RegExp(`^/12/batch/accounts/${ADS_ACCOUNT_ID}/${ADS_BATCH_ENTITY}$`, "u"),
+    new RegExp(`^/12/stats/jobs/accounts/${ADS_ACCOUNT_ID}$`, "u"),
+  ],
+  PUT: [
+    new RegExp(`^/12/accounts/${ADS_ACCOUNT_ID}/targeting_criteria$`, "u"),
+    new RegExp(`^/12/accounts/${ADS_ACCOUNT_ID}/(?:campaigns|line_items|draft_tweets|scheduled_tweets|cards|media_library|preroll_call_to_actions|web_event_tags)/${ADS_ENTITY_ID}$`, "u"),
+  ],
+  DELETE: [
+    new RegExp(`^/12/accounts/${ADS_ACCOUNT_ID}/(?:campaigns|line_items|targeting_criteria|promoted_tweets|promoted_accounts|draft_tweets|scheduled_tweets|cards|media_library|account_media|preroll_call_to_actions|custom_audiences|web_event_tags)/${ADS_ENTITY_ID}$`, "u"),
+    new RegExp(`^/12/stats/jobs/accounts/${ADS_ACCOUNT_ID}/${ADS_ENTITY_ID}$`, "u"),
+  ],
+};
+
+export function allowedAdsPath(method: string, path: string): boolean {
+  if (!Object.hasOwn(ADS_ALLOWED_PATHS, method)) return false;
+  if (!path.startsWith("/12/") || path.length > 4_096 || /[\p{Cc}#]/u.test(path) || path.includes("//") || path.includes("..")) {
+    return false;
+  }
+  const qIndex = path.indexOf("?");
+  if (qIndex !== -1 && path.indexOf("?", qIndex + 1) !== -1) return false;
+  const pathname = qIndex === -1 ? path : path.slice(0, qIndex);
+  return ADS_ALLOWED_PATHS[method as XAdsMethod].some(pattern => pattern.test(pathname));
 }
 
 export function xActionCapability(env: Env, input: { spaceId: string; channelId: string; actorUserId: string;
@@ -97,12 +125,13 @@ export function xActionCapability(env: Env, input: { spaceId: string; channelId:
         throw error;
       }
     },
-    adsRequest: async (account, method, path) => {
+    adsRequest: async (account, method, path, body) => {
       if (!allowedAdsPath(method, path)) throw new ProviderRequestError(403, "This X Ads API endpoint is unavailable");
+      if (method !== "GET") await input.authorizeWrite();
       const current = await resolveOwnedAccount(account);
       // Do not flip needsReconnect on ads-api.x.com 401/403: ordinary X posting
       // keys remain valid even when an account lacks X Ads API access.
-      return xAdsProviderJson(path, current, { method }, meter);
+      return xAdsProviderJson(path, current, { method, ...(body !== undefined ? { json: body } : {}) }, meter);
     },
   };
 }
