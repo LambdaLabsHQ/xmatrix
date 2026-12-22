@@ -689,10 +689,21 @@ export async function upsertChannelAppFact<TMerge extends GitHubFactUpsertOutcom
       } catch (error) {
         const action = mbt.classifyAppFactAppendError(error instanceof MessageAuthorityError, error instanceof MessageAuthorityError ? error.code : "", af.hasPlacement, attempt);
         if (action === "fallback_tail") {
-          committed = await appendChannelMessage(env, channelId, {
-            commandId: mbt.buildBoundedRequestId(attemptCommandId, "tail", 200), messageId, channelId, body: outcome.body, principal,
-            ...authorFields, residual: { appMetadata: af.appMetadata },
-          });
+          try {
+            committed = await appendChannelMessage(env, channelId, {
+              commandId: mbt.buildBoundedRequestId(attemptCommandId, "tail", 200), messageId, channelId, body: outcome.body, principal,
+              ...authorFields, residual: { appMetadata: af.appMetadata },
+            });
+          } catch (tailError) {
+            const tailAction = mbt.classifyAppFactAppendError(
+              tailError instanceof MessageAuthorityError,
+              tailError instanceof MessageAuthorityError ? tailError.code : "",
+              false,
+              attempt,
+            );
+            if (tailAction === "retry") continue;
+            throw tailError;
+          }
         } else if (action === "retry") continue;
         else throw error;
       }

@@ -267,6 +267,43 @@ test("upsertChannelGitHubFact recovers from create/version races, preserves :rN 
     (e) => e instanceof MessageAuthorityError && e.code === "message_exists" && e.status === 409);
   assert.equal(deleted.appendCommandIds.length, 2);
 
+  // XMATRIX-HUB-FB: when placed append falls back to tail after invalid_position_target and a
+  // concurrent webhook creates the fact block first, the tail fallback's message_exists must retry
+  // once via the update path instead of escaping uncaught.
+  const onTailRaceAppend = async (command) => {
+    if (command.underMessageId) throw new MessageAuthorityError("invalid_position_target", 409, "Target missing");
+    throw new MessageAuthorityError("message_exists", 409, "Message already exists");
+  };
+  const tailRace = createInMemoryGitHubFactStore({
+    onUpdate: async (input, index) => (index === 0 ? null : {
+      outcome: input.merge({ xmatrixGitHubPullRequest: { event: "status", state: "ci_running" } }),
+      unchanged: false,
+      receipt: { sequence: 13, entityVersion: 2 },
+    }),
+    onAppend: onTailRaceAppend,
+  });
+  const tailRecovered = await tailRace.upsertChannelGitHubFact({}, {
+    ...upsertInput("product:github-pull-request-follow:tail-race:channel-1", (existing) => ({
+      body: existing ? "updated-after-tail-race" : "initial",
+      appMetadata: { xmatrixGitHubPullRequest: { event: "status", state: existing ? "ci_running" : "open" } },
+      unchanged: false, terminal: false,
+    })),
+    underMessageId: "stale-anchor",
+  });
+  assert.equal(tailRecovered.mode, "edited");
+  assert.equal(tailRecovered.outcome.body, "updated-after-tail-race");
+  assert.equal(tailRace.appendCommandIds.length, 2);
+  assert.ok(tailRace.appendCommandIds[1].endsWith(":tail"));
+  assert.equal(tailRace.updateCommandIds.length, 2);
+  assert.ok(tailRace.updateCommandIds[1].endsWith(":r1"));
+
+  const tailDeleted = createInMemoryGitHubFactStore({ onUpdate: async () => null, onAppend: onTailRaceAppend });
+  await assert.rejects(() => tailDeleted.upsertChannelGitHubFact({}, {
+    ...upsertInput("product:github-pull-request-follow:tail-deleted:channel-1"),
+    underMessageId: "stale-anchor",
+  }), (e) => e instanceof MessageAuthorityError && e.code === "message_exists" && e.status === 409);
+  assert.equal(tailDeleted.appendCommandIds.length, 4);
+
   const forbidden = createInMemoryGitHubFactStore({
     onUpdate: async () => { throw new MessageAuthorityError("forbidden", 403, "Forbidden"); },
     onAppend: async () => assert.fail("append must not run after forbidden"),

@@ -25,6 +25,14 @@ export type LocalFlowChange = FlowChange & Readonly<{
   failure?: FlowFailure;
 }>;
 
+export function isAutoMergeableFlowFailure(failure: FlowFailure | undefined): boolean {
+  return failure === undefined
+    || failure === "temporary"
+    || failure === "conflict"
+    || failure === "unconfirmed"
+    || failure === "merge";
+}
+
 export function flowFailure(status?: number, code?: string): FlowFailure {
   if (code === "document_unconfirmed") return "unconfirmed";
   if (code === "document_readonly" || code === "target_not_found" || code === "not_authenticated") return "denied";
