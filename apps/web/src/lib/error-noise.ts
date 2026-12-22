@@ -1,4 +1,11 @@
 import { isDiagnosticId, redactAppShellLocation } from "@xmatrix/protocol";
+import {
+  pemIsAppShellRouteLocation,
+  pemIsBrowserNoticeMessage,
+  pemIsSignedInAppRoutePath,
+  pemIsStaleBuild,
+  pemSanitizeScriptFilename,
+} from "#mbt/page_editor_models";
 
 export { redactAppShellLocation };
 
@@ -9,15 +16,13 @@ export { redactAppShellLocation };
  */
 export function isStaleBuild(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
-  return error.name === "ChunkLoadError" ||
-    /Loading (?:CSS )?chunk [\w-]+ failed|Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module/iu.test(error.message) ||
-    (error instanceof TypeError && /reading 'call'/u.test(error.message) && /\/chunks\/webpack-/u.test(error.stack ?? ""));
+  return pemIsStaleBuild(error.name, error.message, error instanceof TypeError, error.stack ?? "");
 }
 
 /** Browser notices that are not page failures: ResizeObserver dropped a layout pass and will run it next frame. */
 export function isBrowserNotice(error: unknown): boolean {
   const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
-  return /^ResizeObserver loop (?:limit exceeded|completed with undelivered notifications)/u.test(message);
+  return pemIsBrowserNoticeMessage(message);
 }
 
 /**
@@ -34,7 +39,7 @@ export function isBrowserNoticeReport(originalException: unknown,
 /** Only signed-in app routes may initialize browser Sentry. */
 export function isSignedInAppRoute(pathname?: string): boolean {
   const path = pathname ?? (typeof window === "undefined" ? "" : window.location.pathname);
-  return path === "/app" || path.startsWith("/app/");
+  return pemIsSignedInAppRoutePath(path);
 }
 
 /**
@@ -43,8 +48,7 @@ export function isSignedInAppRoute(pathname?: string): boolean {
  * the thrown Error has no stack (XMATRIX-WEB-17).
  */
 export function isAppShellRouteLocation(location: string): boolean {
-  const path = location.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/?#]+/iu, "");
-  return /^\/app(?:\/|$)/u.test(path) && !/\.m?js$/iu.test(path);
+  return pemIsAppShellRouteLocation(location);
 }
 
 /**
@@ -58,7 +62,9 @@ export function earlyScriptLocation(source: { filename?: string; lineno?: number
   line?: number;
   column?: number;
 } {
-  const raw = typeof source.filename === "string" ? source.filename.replace(/[?#].*$/u, "").slice(0, 300) : "";
+  const raw = typeof source.filename === "string"
+    ? pemSanitizeScriptFilename(true, source.filename) ?? ""
+    : "";
   const line = Number.isInteger(source.lineno) && (source.lineno ?? 0) > 0 ? source.lineno : undefined;
   const column = Number.isInteger(source.colno) && (source.colno ?? 0) > 0 ? source.colno : undefined;
   return {

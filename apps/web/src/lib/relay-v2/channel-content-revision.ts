@@ -1,3 +1,9 @@
+import {
+  pemChooseIncomingAuthority,
+  pemIsPeerChannelSnapshotStale,
+  pemParseChannelRevision,
+} from "#mbt/page_editor_models";
+
 // Applied revisions live only on their HistoryBook windows. Catalog and
 // wire revisions are evidence for admission, never a second mutable clock.
 const CHANNEL_CONTENT_PROTOCOL_VERSION = 1;
@@ -5,12 +11,13 @@ const CHANNEL_CONTENT_PROTOCOL_VERSION = 1;
 export function parseChannelContentRevision(value: unknown): number | undefined {
   if (!value || typeof value !== "object") return undefined;
   const authority = value as { protocolVersion?: unknown; contentRevision?: unknown };
-  if (authority.protocolVersion !== CHANNEL_CONTENT_PROTOCOL_VERSION) return undefined;
   const revision = authority.contentRevision;
-  if (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 0) {
-    return undefined;
-  }
-  return revision;
+  const hasRevision = typeof revision === "number";
+  return pemParseChannelRevision(
+    authority.protocolVersion === CHANNEL_CONTENT_PROTOCOL_VERSION,
+    hasRevision,
+    hasRevision ? revision : 0,
+  )?.value;
 }
 
 /** Server-current revision as carried on a catalog channel row's
@@ -31,9 +38,15 @@ export function mergeMonotonicChannelAuthority<
 ): T | undefined {
   const priorRev = parseChannelContentRevision(prior);
   const incomingRev = parseChannelContentRevision(incoming);
-  if (priorRev === undefined) return incomingRev !== undefined ? incoming : prior;
-  if (incomingRev === undefined) return prior;
-  return incomingRev >= priorRev ? incoming : prior;
+  const chooseIncoming = pemChooseIncomingAuthority(
+    priorRev !== undefined,
+    priorRev ?? 0,
+    incomingRev !== undefined,
+    incomingRev ?? 0,
+  );
+  return chooseIncoming
+    ? (incomingRev !== undefined ? incoming : prior)
+    : (priorRev !== undefined ? prior : (incomingRev !== undefined ? incoming : prior));
 }
 
 /** Monotonic non-negative sequence merger for channel tail watermarks. */
@@ -84,13 +97,12 @@ export function isPeerChannelSnapshotStale(
 ): boolean {
   const priorRev = parseChannelContentRevision(prior.contentAuthority);
   const incomingRev = parseChannelContentRevision(incoming.contentAuthority);
-  const priorHead = channelSnapshotHeadSequence(prior);
-  const incomingHead = channelSnapshotHeadSequence(incoming);
-  if (priorRev !== undefined && (incomingRev === undefined || incomingRev < priorRev)) {
-    return incomingHead <= priorHead;
-  }
-  if (incomingRev === priorRev && incomingHead < priorHead) {
-    return true;
-  }
-  return false;
+  return pemIsPeerChannelSnapshotStale(
+    priorRev !== undefined,
+    priorRev ?? 0,
+    incomingRev !== undefined,
+    incomingRev ?? 0,
+    channelSnapshotHeadSequence(prior),
+    channelSnapshotHeadSequence(incoming),
+  );
 }

@@ -78,3 +78,27 @@ pub fn page_editor_models__timeline_rise_way(from : Double, velocity : Double) -
 pub fn page_editor_models__timeline_rise_way_lasting(way : @page_editor_models.RiseWay, duration : Double) -> @page_editor_models.RiseWay { @page_editor_models.timeline_rise_way_lasting(way, duration) }
 #export_name("pemTimelineRiseAt")
 pub fn page_editor_models__timeline_rise_at(way : @page_editor_models.RiseWay, elapsed : Double) -> @page_editor_models.RiseState { @page_editor_models.timeline_rise_at(way, elapsed) }
+#export_name("pemIsStaleBuild")
+pub fn page_editor_models__is_stale_build(errorName : String, message : String, isTypeError : Bool, stack : String) -> Bool { @page_editor_models.is_stale_build(errorName, message, isTypeError, stack) }
+#export_name("pemIsBrowserNoticeMessage")
+pub fn page_editor_models__is_browser_notice_message(message : String) -> Bool { @page_editor_models.is_browser_notice_message(message) }
+#export_name("pemIsSignedInAppRoutePath")
+pub fn page_editor_models__is_signed_in_app_route_path(path : String) -> Bool { @page_editor_models.is_signed_in_app_route_path(path) }
+#export_name("pemIsAppShellRouteLocation")
+pub fn page_editor_models__is_app_shell_route_location(location : String) -> Bool { @page_editor_models.is_app_shell_route_location(location) }
+#export_name("pemSanitizeScriptFilename")
+pub fn page_editor_models__sanitize_script_filename(hasFilename : Bool, filename : String) -> String? { @page_editor_models.sanitize_script_filename(hasFilename, filename) }
+#export_name("pemClassifyOnboardingDevice")
+pub fn page_editor_models__classify_onboarding_device(hasBridge : Bool, bridgeClient : String, bridgePlatform : String, platform : String, userAgent : String, maxTouchPoints : Int, narrowViewport : Bool, coarsePointer : Bool) -> String { @page_editor_models.classify_onboarding_device(hasBridge, bridgeClient, bridgePlatform, platform, userAgent, maxTouchPoints, narrowViewport, coarsePointer) }
+#export_name("pemParseChannelRevision")
+pub fn page_editor_models__parse_channel_revision(protocolVersionOk : Bool, hasRevision : Bool, revision : Double) -> @page_editor_models.ChannelRevisionValue? { @page_editor_models.parse_channel_revision(protocolVersionOk, hasRevision, revision) }
+#export_name("pemChooseIncomingAuthority")
+pub fn page_editor_models__choose_incoming_authority(priorValid : Bool, priorRev : Double, incomingValid : Bool, incomingRev : Double) -> Bool { @page_editor_models.choose_incoming_authority(priorValid, priorRev, incomingValid, incomingRev) }
+#export_name("pemIsPeerChannelSnapshotStale")
+pub fn page_editor_models__is_peer_channel_snapshot_stale(priorValid : Bool, priorRev : Double, incomingValid : Bool, incomingRev : Double, priorHead : Double, incomingHead : Double) -> Bool { @page_editor_models.is_peer_channel_snapshot_stale(priorValid, priorRev, incomingValid, incomingRev, priorHead, incomingHead) }
+#export_name("pemLocalizedSitePath")
+pub fn page_editor_models__localized_site_path(locale : String, basePath : String) -> String { @page_editor_models.localized_site_path(locale, basePath) }
+#export_name("pemMayStartCommand")
+pub fn page_editor_models__may_start_command(body : String) -> Bool { @page_editor_models.may_start_command(body) }
+#export_name("pemCanAutoReloadStaleBuild")
+pub fn page_editor_models__can_auto_reload_stale_build(hasPrevious : Bool, previousBuildId : String, previousAt : Double, buildId : String, now : Double, cooldownMs : Double) -> Bool { @page_editor_models.can_auto_reload_stale_build(hasPrevious, previousBuildId, previousAt, buildId, now, cooldownMs) }

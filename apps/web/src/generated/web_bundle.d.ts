@@ -2458,6 +2458,10 @@ export interface MbtWrapAndHostsResult {
   readonly hostsJson: string;
 }
 
+export interface ChannelRevisionValue {
+  readonly value: number;
+}
+
 export interface CrdtAttachDecision {
   readonly action: string;
   readonly reason: string;
@@ -6654,6 +6658,30 @@ export function alcMatchLaunchFieldCandidate(body: string, cursor: number): MbtA
 export function alcSelectSummonAtCompletion(body: string, token_start: number, summons: readonly MbtSummonSpan[]): number;
 
 export function alcHasLeadingHorizontalSpace(text: string): boolean;
+
+export function pemCanAutoReloadStaleBuild(hasPrevious: boolean, previousBuildId: string, previousAt: number, buildId: string, now: number, cooldownMs: number): boolean;
+
+export function pemMayStartCommand(body: string): boolean;
+
+export function pemLocalizedSitePath(locale: string, basePath: string): string;
+
+export function pemIsPeerChannelSnapshotStale(priorValid: boolean, priorRev: number, incomingValid: boolean, incomingRev: number, priorHead: number, incomingHead: number): boolean;
+
+export function pemChooseIncomingAuthority(priorValid: boolean, priorRev: number, incomingValid: boolean, incomingRev: number): boolean;
+
+export function pemParseChannelRevision(protocolVersionOk: boolean, hasRevision: boolean, revision: number): ChannelRevisionValue | undefined;
+
+export function pemClassifyOnboardingDevice(hasBridge: boolean, bridgeClient: string, bridgePlatform: string, platform: string, userAgent: string, maxTouchPoints: number, narrowViewport: boolean, coarsePointer: boolean): string;
+
+export function pemSanitizeScriptFilename(hasFilename: boolean, filename: string): string | undefined;
+
+export function pemIsAppShellRouteLocation(location: string): boolean;
+
+export function pemIsSignedInAppRoutePath(path: string): boolean;
+
+export function pemIsBrowserNoticeMessage(message: string): boolean;
+
+export function pemIsStaleBuild(errorName: string, message: string, isTypeError: boolean, stack: string): boolean;
 
 export function pemTimelineRiseAt(way: RiseWay, elapsed: number): RiseState;
 

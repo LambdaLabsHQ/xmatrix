@@ -1,3 +1,5 @@
+import { pemLocalizedSitePath } from "#mbt/page_editor_models";
+
 /**
  * Public marketing & documentation site locales (Top6):
  * English lives at `/` and the 5 localized trees at `/zh`, `/zh-tw`, `/ja`, `/ko`, `/es`.
@@ -31,10 +33,7 @@ export const SITE_LOCALES: Readonly<Record<SiteLocale, SiteLocaleMeta>> = {
  * into its public address for `locale`.
  */
 export function localizedPath(locale: SiteLocale, basePath: string): string {
-  const clean = basePath.startsWith("/") ? basePath : `/${basePath}`;
-  if (locale === "en") return clean;
-  const { prefix } = SITE_LOCALES[locale];
-  return clean === "/" ? prefix : `${prefix}${clean}`;
+  return pemLocalizedSitePath(locale, basePath);
 }
 
 /**

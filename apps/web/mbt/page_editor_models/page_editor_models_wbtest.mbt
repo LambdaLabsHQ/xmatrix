@@ -388,3 +388,86 @@ test "timeline rise motion and entrance keyframes" {
   assert_true(lasting.durationMs >= 500)
   assert_eq(lasting.corners[lasting.corners.length() - 1], 0.0)
 }
+
+///|
+test "web shell policies: error noise, onboarding, channel revisions, locales" {
+  let stack = "msg\n    at r (https://xmatrix.sh/_next/static/chunks/webpack-3f1c.js:1:123)"
+  assert_true(
+    is_stale_build(
+      "TypeError",
+      "Cannot read properties of undefined (reading 'call')",
+      true,
+      stack,
+    ),
+  )
+  assert_true(is_stale_build("ChunkLoadError", "", false, ""))
+  assert_true(is_stale_build("Error", "Loading CSS chunk abc-1 failed", false, ""))
+  assert_true(is_browser_notice_message("ResizeObserver loop limit exceeded"))
+  assert_false(is_browser_notice_message("other error"))
+  assert_true(is_signed_in_app_route_path("/app/x"))
+  assert_false(is_signed_in_app_route_path("/appx"))
+  assert_true(is_app_shell_route_location("https://xmatrix.sh/app/s-1/channels/c-2"))
+  assert_true(is_app_shell_route_location("/app"))
+  assert_false(is_app_shell_route_location("https://xmatrix.page/app/chunk.js"))
+  assert_eq(
+    sanitize_script_filename(
+      true,
+      "https://xmatrix.page/a.js?tok=1#h",
+    ),
+    Some("https://xmatrix.page/a.js"),
+  )
+  assert_true(sanitize_script_filename(false, "x.js") is None)
+  assert_eq(
+    classify_onboarding_device(
+      true, "ios", "ios", "", "", 0, false, false,
+    ),
+    "phone",
+  )
+  assert_eq(
+    classify_onboarding_device(
+      true, "desktop", "darwin", "", "", 0, true, false,
+    ),
+    "desktop_app",
+  )
+  assert_eq(
+    classify_onboarding_device(
+      false, "", "", "MacIntel", "Macintosh Chrome/157", 0, true, false,
+    ),
+    "desktop_web",
+  )
+  assert_eq(
+    classify_onboarding_device(
+      false, "", "", "", "", 0, true, true,
+    ),
+    "phone",
+  )
+  match parse_channel_revision(true, true, 42.0) {
+    Some(v) => assert_eq(v.value, 42.0)
+    None => assert_true(false)
+  }
+  assert_true(parse_channel_revision(false, true, 42.0) is None)
+  assert_true(parse_channel_revision(true, true, 1.5) is None)
+  assert_true(parse_channel_revision(true, true, -1.0) is None)
+  assert_true(choose_incoming_authority(true, 5.0, true, 6.0))
+  assert_false(choose_incoming_authority(true, 5.0, true, 4.0))
+  assert_false(choose_incoming_authority(true, 5.0, false, 0.0))
+  assert_true(is_peer_channel_snapshot_stale(true, 5.0, true, 4.0, 12.0, 12.0))
+  assert_false(is_peer_channel_snapshot_stale(true, 5.0, true, 4.0, 12.0, 14.0))
+  assert_true(is_peer_channel_snapshot_stale(true, 5.0, true, 5.0, 12.0, 10.0))
+  assert_false(is_peer_channel_snapshot_stale(true, 5.0, true, 6.0, 12.0, 12.0))
+  assert_eq(localized_site_path("zh", "/download"), "/zh/download")
+  assert_eq(localized_site_path("en", "download"), "/download")
+  assert_eq(localized_site_path("ja", "/"), "/ja")
+  assert_true(may_start_command("/help"))
+  assert_true(may_start_command("xmatrix status"))
+  assert_false(may_start_command("hello"))
+  assert_true(
+    can_auto_reload_stale_build(false, "", 0.0, "b1", 1000.0, 60000.0),
+  )
+  assert_false(
+    can_auto_reload_stale_build(true, "b1", 1000.0, "b1", 2000.0, 60000.0),
+  )
+  assert_true(
+    can_auto_reload_stale_build(true, "b1", 1000.0, "b2", 2000.0, 60000.0),
+  )
+}

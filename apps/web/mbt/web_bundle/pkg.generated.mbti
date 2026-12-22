@@ -1076,6 +1076,12 @@ pub fn page_editor_models__adjacent_invocation_span_index(FixedArray[Int32], Fix
 
 pub fn page_editor_models__build_page_focus_needles(FixedArray[String]) -> FixedArray[String]
 
+pub fn page_editor_models__can_auto_reload_stale_build(Bool, String, Double, String, Double, Double) -> Bool
+
+pub fn page_editor_models__choose_incoming_authority(Bool, Double, Bool, Double) -> Bool
+
+pub fn page_editor_models__classify_onboarding_device(Bool, String, String, String, String, Int32, Bool, Bool) -> String
+
 pub fn page_editor_models__compute_cursor_glide(Double, Double, Double, Bool) -> @page_editor_models.CursorGlidePlan?
 
 pub fn page_editor_models__compute_media_drag_selection_span(Int32?, Int32?, FixedArray[@page_editor_models.MediaDragNode], @page_editor_models.DragSweep) -> @page_editor_models.SpanRange?
@@ -1084,9 +1090,19 @@ pub fn page_editor_models__decide_crdt_attach(Bool, Bool, Double, Double, Double
 
 pub fn page_editor_models__decode_unverified_jwt_claims(String) -> @page_editor_models.JwtClaims?
 
+pub fn page_editor_models__is_app_shell_route_location(String) -> Bool
+
+pub fn page_editor_models__is_browser_notice_message(String) -> Bool
+
 pub fn page_editor_models__is_live_block_ime_input_event(String?, Bool) -> Bool
 
 pub fn page_editor_models__is_live_block_ime_key_event(Bool, String?, Int32) -> Bool
+
+pub fn page_editor_models__is_peer_channel_snapshot_stale(Bool, Double, Bool, Double, Double, Double) -> Bool
+
+pub fn page_editor_models__is_signed_in_app_route_path(String) -> Bool
+
+pub fn page_editor_models__is_stale_build(String, String, Bool, String) -> Bool
 
 pub fn page_editor_models__is_transient_auth_status(Int32?) -> Bool
 
@@ -1096,7 +1112,11 @@ pub fn page_editor_models__jwt_expires_at_seconds(String) -> @page_editor_models
 
 pub fn page_editor_models__jwt_subject_and_exp(String) -> @page_editor_models.JwtSubjectExp?
 
+pub fn page_editor_models__localized_site_path(String, String) -> String
+
 pub fn page_editor_models__matches_focus_needles(String, FixedArray[String]) -> Bool
+
+pub fn page_editor_models__may_start_command(String) -> Bool
 
 pub fn page_editor_models__message_provenance(String?) -> String?
 
@@ -1107,6 +1127,8 @@ pub fn page_editor_models__normalize_page_focus_text(String) -> String
 pub fn page_editor_models__older_history_query_scope_key(Bool, Double) -> Int32
 
 pub fn page_editor_models__older_page_advanced_cursor(Bool, String, String, Bool, String, String) -> Bool
+
+pub fn page_editor_models__parse_channel_revision(Bool, Bool, Double) -> @page_editor_models.ChannelRevisionValue?
 
 pub fn page_editor_models__plan_next_older_prefetch_cursor(Bool, String, String?, FixedArray[@page_editor_models.OlderPageEntry], Int32, Double, Int32, Double) -> @page_editor_models.OlderCursor?
 
@@ -1119,6 +1141,8 @@ pub fn page_editor_models__remap_markdown_offset_across_diff(String, String, Int
 pub fn page_editor_models__remove_declaration_from_markdown(String, String) -> String
 
 pub fn page_editor_models__same_subject_replacement_jwt(String, String?, Bool, Double, Bool) -> String?
+
+pub fn page_editor_models__sanitize_script_filename(Bool, String) -> String?
 
 pub fn page_editor_models__selection_enters_invocation_span(Int32, Int32, Int32, Int32) -> Bool
 
