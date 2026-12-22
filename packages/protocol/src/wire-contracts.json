@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "blockStream": {
+    "capability": "block_stream_v1",
+    "modes": ["create", "replace", "append"],
+    "statuses": ["streaming", "persisted", "abandoned"],
+    "deltaMaxChars": 8000,
+    "bodyMaxBytes": 65536,
+    "idMaxChars": 300,
+    "channelIdMaxChars": 180,
+    "reasonMaxChars": 240
+  },
+  "liveOutput": {
+    "capability": "live_output_v1",
+    "turnInterruptCapability": "turn_interrupt_v1",
+    "queuedControlSwitchCapability": "queued_control_switch_v1",
+    "states": ["thinking", "writing", "tool", "idle"],
+    "appendMaxChars": 4000,
+    "toolDetailMaxChars": 160,
+    "toolDiffMaxChars": 4000
+  },
+  "historyContentProtocolVersion": 1,
+  "pageSession": {
+    "subprotocolPrefix": "xmatrix-page-v2.",
+    "lineageResetCloseCode": 4009
+  },
+  "connectReturnKeys": [
+    "state",
+    "code",
+    "configurationId",
+    "teamId",
+    "next",
+    "flow",
+    "error"
+  ]
+}

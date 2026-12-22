@@ -1306,6 +1306,33 @@ test("failed delivery does not offline a daemon that has since reconnected", asy
   assert.equal(update.values[6], 0);
 });
 
+test("reachability transitions ignore caller metadata and capabilities so lean locks never wipe stored inventory", async () => {
+  const principal = machinePrincipal();
+  const staleMetadata = { kind: "daemon", platform: "windows", xmatrixDaemonVersion: "5.1.29" };
+  const capabilities = ["machine_harness_inventory_v1"];
+  for (const [action, initialStatus, expectedStatus, actor] of [
+    ["unregister", "online", "offline", principal],
+    ["confirm-online", "offline", "online", principal],
+    ["failed-deliver", "online", "offline", { kind: "user", id: "user-1" }],
+  ]) {
+    const leanRow = { ...daemon, status: initialStatus, metadata_json: null };
+    const db = database(query => {
+      if (query.name.startsWith("machine_control_daemon_lock_")) return [leanRow];
+      if (query.name === "machine_control_daemon_update_v3") return [{ ...leanRow, status: expectedStatus }];
+      return [];
+    });
+    await new PostgresMachineControlRepository(db).command({
+      commandId: `reach-${action}`, action, ownerUserId: "user-1", ownerEmail: "one@example.com",
+      machineId: "machine-1", hostId: "host-1", daemonId: "daemon-1", connectionEpoch: 1,
+      capabilities, metadata: staleMetadata, payload: {}, principal: actor,
+    });
+    const update = db.calls.find(call => call.name === "machine_control_daemon_update_v3");
+    assert.equal(update.values[3], expectedStatus, `${action} transitions reachability status`);
+    assert.equal(update.values[4], null, `${action} preserves stored capabilities`);
+    assert.equal(update.values[5], "{}", `${action} preserves stored metadata_json`);
+  }
+});
+
 test("a live socket confirms the catalog online without replacing the connection", async () => {
   const principal = { kind: "machine", id: "machine-daemon:user-1:machine-1", ownerUserId: "user-1",
     machineId: "machine-1", hostId: "host-1" };

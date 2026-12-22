@@ -12,7 +12,8 @@ import {
 } from "./channel-subscriptions";
 import { record } from "./github-subscription-domain";
 import { WorkflowRunUrlInvalid } from "./github-workflow-run-subscription";
-import { jsonErrors, productCommandId, requireAuth } from "./index-shared";
+import { productCommandId, requireAuth } from "./index-shared";
+import { hubRouter, PRIVATE_NO_STORE, readJsonObject } from "./route-helpers";
 import { getChannel } from "./space-reads";
 import type { Env } from "./types";
 
@@ -76,53 +77,40 @@ const TYPED_UNSUBSCRIBE_ROUTES: readonly TypedUnsubscribeRoute[] = [
 ];
 
 export function registerChannelSubscriptionRoutes(app: Hono<{ Bindings: Env }>): void {
-  app.get("/api/channels/:channelId/subscriptions", (c) => jsonErrors(c, async () => {
+  const r = hubRouter(app);
+  r.get("/api/channels/:channelId/subscriptions", { headers: PRIVATE_NO_STORE }, async ({ c }) => {
     const channelId = c.req.param("channelId");
     const actor = await resolveSubscriptionActor(c, channelId);
     if (actor instanceof Response) return actor;
-    const subscriptions = await listChannelSubscriptions(c.env, {
-      channelId,
-      actorUserId: actor.actorUserId,
-    });
-    return c.json({ subscriptions }, 200, { "cache-control": "private, no-store" });
-  }));
+    return { subscriptions: await listChannelSubscriptions(c.env, { channelId, actorUserId: actor.actorUserId }) };
+  });
 
-  app.delete("/api/channels/:channelId/subscriptions/:relationId", (c) => jsonErrors(c, async () => {
+  r.delete("/api/channels/:channelId/subscriptions/:relationId", {}, async ({ c }) => {
     const channelId = c.req.param("channelId");
     const relationId = c.req.param("relationId")?.trim();
-    if (!relationId) {
-      return c.json({ error: "relationId is required", code: "invalid_subscription_target" }, 400);
-    }
+    if (!relationId) return c.json({ error: "relationId is required", code: "invalid_subscription_target" }, 400);
     const actor = await resolveSubscriptionActor(c, channelId);
     if (actor instanceof Response) return actor;
     try {
-      const result = await unsubscribeChannelSubscription(c.env, {
-        channelId,
-        actorUserId: actor.actorUserId,
-        commandId: productCommandId(c.req.raw, "channel-unsubscribe-relation", relationId),
-        target: { ok: true, relationId },
-        requireExisting: true,
-      });
-      return c.json({ ok: true, ...result });
+      return {
+        ok: true,
+        ...await unsubscribeChannelSubscription(c.env, {
+          channelId, actorUserId: actor.actorUserId,
+          commandId: productCommandId(c.req.raw, "channel-unsubscribe-relation", relationId),
+          target: { ok: true, relationId }, requireExisting: true,
+        }),
+      };
     } catch (error) {
-      if (error instanceof ChannelSubscriptionNotFoundError) {
-        return c.json({ error: error.message, code: error.code }, 404);
-      }
+      if (error instanceof ChannelSubscriptionNotFoundError) return c.json({ error: error.message, code: error.code }, 404);
       throw error;
     }
-  }));
+  });
 
-  app.delete("/api/channels/:channelId/subscriptions", (c) => jsonErrors(c, async () => {
+  r.delete("/api/channels/:channelId/subscriptions", {}, async ({ c }) => {
     const channelId = c.req.param("channelId");
     const actor = await resolveSubscriptionActor(c, channelId);
     if (actor instanceof Response) return actor;
-    const body = (await c.req.json().catch(() => ({}))) as {
-      relationId?: unknown;
-      url?: unknown;
-      source?: unknown;
-      providerId?: unknown;
-      kind?: unknown;
-    };
+    const body = await readJsonObject(c);
     const target = parseChannelSubscriptionTarget({
       relationId: body.relationId ?? c.req.query("relationId"),
       url: body.url ?? c.req.query("url"),
@@ -130,24 +118,21 @@ export function registerChannelSubscriptionRoutes(app: Hono<{ Bindings: Env }>):
       providerId: body.providerId ?? c.req.query("providerId"),
       kind: body.kind ?? c.req.query("kind"),
     });
-    if (!target.ok) {
-      return c.json({ error: target.error, code: target.code }, 400);
-    }
-    const result = await unsubscribeChannelSubscription(c.env, {
-      channelId,
-      actorUserId: actor.actorUserId,
-      commandId: productCommandId(c.req.raw, "channel-unsubscribe"),
-      target,
-    });
-    return c.json({ ok: true, ...result });
-  }));
+    if (!target.ok) return c.json({ error: target.error, code: target.code }, 400);
+    return {
+      ok: true,
+      ...await unsubscribeChannelSubscription(c.env, {
+        channelId, actorUserId: actor.actorUserId, commandId: productCommandId(c.req.raw, "channel-unsubscribe"), target,
+      }),
+    };
+  });
 
   for (const route of TYPED_UNSUBSCRIBE_ROUTES) {
-    app.delete(`/api/channels/:channelId/${route.path}`, (c) => jsonErrors(c, async () => {
+    r.delete(`/api/channels/:channelId/${route.path}`, {}, async ({ c }) => {
       const channelId = c.req.param("channelId");
       const actor = await resolveSubscriptionActor(c, channelId);
       if (actor instanceof Response) return actor;
-      const body = (await c.req.json().catch(() => ({}))) as { url?: unknown };
+      const body = await readJsonObject(c);
       let parsed: { sourceRef: string; fields: Record<string, unknown> };
       try {
         parsed = route.parse(body.url ?? c.req.query("url"));
@@ -157,15 +142,10 @@ export function registerChannelSubscriptionRoutes(app: Hono<{ Bindings: Env }>):
         throw error;
       }
       const result = await unsubscribeChannelSubscription(c.env, {
-        channelId,
-        actorUserId: actor.actorUserId,
-        commandId: productCommandId(c.req.raw, route.command),
-        target: {
-          ok: true,
-          candidates: [{ providerId: "github", kind: route.kind, source: parsed.sourceRef }],
-        },
+        channelId, actorUserId: actor.actorUserId, commandId: productCommandId(c.req.raw, route.command),
+        target: { ok: true, candidates: [{ providerId: "github", kind: route.kind, source: parsed.sourceRef }] },
       });
-      return c.json({ ok: true, ...parsed.fields, ...result });
-    }));
+      return { ok: true, ...parsed.fields, ...result };
+    });
   }
 }

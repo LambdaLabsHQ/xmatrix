@@ -722,24 +722,40 @@ pub(crate) fn read_antigravity_subagent_state(
     brain_dir: &Path,
     session_id: &str,
 ) -> AntigravitySubagentState {
+    read_antigravity_subagent_state_at(brain_dir, session_id, std::time::SystemTime::now())
+}
+
+fn read_antigravity_subagent_state_at(
+    brain_dir: &Path,
+    session_id: &str,
+    now: std::time::SystemTime,
+) -> AntigravitySubagentState {
     if session_id.trim().is_empty() {
         return AntigravitySubagentState::default();
     }
     let parent_sys = brain_dir.join(session_id).join(".system_generated");
-    let alive_ids = read_alive_subagent_ids(&parent_sys.join("subagents"));
-    if alive_ids.is_empty() {
+    let alive_records = read_alive_subagent_records(&parent_sys.join("subagents"));
+    if alive_records.is_empty() {
         return AntigravitySubagentState::default();
     }
-    let alive_set: HashSet<&str> = alive_ids.iter().map(String::as_str).collect();
+    let parent_messages = parent_sys.join("messages");
+    let alive_set: HashSet<&str> = alive_records
+        .iter()
+        .map(|(id, _)| id.as_str())
+        .collect();
     let (latest_reports, read_report_count) =
-        read_parent_subagent_reports(&parent_sys.join("messages"), &alive_set);
+        read_parent_subagent_reports(&parent_messages, &alive_set);
+    let restarted_at = read_antigravity_server_restart_nanos(&parent_messages);
 
     let mut active_count: u32 = 0;
-    for child_id in &alive_ids {
-        let child_messages = brain_dir
-            .join(child_id)
-            .join(".system_generated")
-            .join("messages");
+    for (child_id, subagent_file_mtime) in &alive_records {
+        let child_sys = brain_dir.join(child_id).join(".system_generated");
+        let child_messages = child_sys.join("messages");
+        if let Some(modified) = latest_subagent_activity_time(&child_sys, *subagent_file_mtime)
+            && !is_fresh_after_restart(modified, now, restarted_at)
+        {
+            continue;
+        }
         if dir_has_any_entry(&child_messages.join("undelivered")) {
             active_count = active_count.saturating_add(1);
             continue;
@@ -814,36 +830,12 @@ fn read_antigravity_disk_activity_at(
     }
     let sys = brain_dir.join(session_id).join(".system_generated");
     let mut latest_progress_nanos: Option<i128> = None;
-    let mut observe_mtime = |path: &Path| {
-        let Some(modified) = std::fs::metadata(path)
-            .ok()
-            .and_then(|meta| meta.modified().ok())
-        else {
-            return;
-        };
-        let Ok(nanos) = modified
-            .duration_since(UNIX_EPOCH)
-            .map(|duration| duration.as_nanos() as i128)
-        else {
-            return;
-        };
-        latest_progress_nanos = Some(latest_progress_nanos.map_or(nanos, |prev| prev.max(nanos)));
-    };
-    observe_mtime(&sys.join("logs").join("transcript.jsonl"));
-    observe_mtime(&sys.join("logs").join("transcript_full.jsonl"));
-    observe_mtime(&sys.join("steps"));
-    if let Ok(entries) = std::fs::read_dir(sys.join("tasks")) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let is_task_log = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.starts_with("task-") && name.ends_with(".log"));
-            if is_task_log {
-                observe_mtime(&path);
-            }
+    observe_antigravity_session_mtimes(&sys, |modified| {
+        if let Some(nanos) = modified_unix_nanos(modified) {
+            latest_progress_nanos =
+                Some(latest_progress_nanos.map_or(nanos, |prev| prev.max(nanos)));
         }
-    }
+    });
 
     let mut has_recent_undelivered_wakeup = false;
     if let Ok(entries) = std::fs::read_dir(sys.join("messages").join("undelivered")) {
@@ -900,7 +892,7 @@ fn read_antigravity_running_task_count_at(
     let Ok(entries) = std::fs::read_dir(sys.join("tasks")) else {
         return 0;
     };
-    let mut logs: Vec<(String, i128)> = Vec::new();
+    let mut logs: Vec<(String, std::time::SystemTime)> = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
         let Some(task) = path
@@ -914,48 +906,30 @@ fn read_antigravity_running_task_count_at(
         let Some(modified) = entry.metadata().ok().and_then(|meta| meta.modified().ok()) else {
             continue;
         };
-        if now
-            .duration_since(modified)
-            .is_ok_and(|age| age > ANTIGRAVITY_TASK_STALE_AFTER)
-        {
-            continue;
-        }
-        let modified_nanos = modified
-            .duration_since(UNIX_EPOCH)
-            .map(|duration| duration.as_nanos() as i128)
-            .unwrap_or(0);
-        logs.push((task.to_string(), modified_nanos));
+        logs.push((task.to_string(), modified));
     }
     if logs.is_empty() {
         return 0;
     }
     let sender_prefix = format!("{session_id}/");
     let mut finished: HashSet<String> = HashSet::new();
-    let mut restarted_at: Option<i128> = None;
     let messages = sys.join("messages");
+    let restarted_at = read_antigravity_server_restart_nanos(&messages);
     for dir in [messages.clone(), messages.join("undelivered")] {
-        for_each_json_in_dir(&dir, true, |path, value| {
+        for_each_json_in_dir(&dir, true, |_, value| {
             let sender = value
                 .get("sender")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
             if let Some(task) = sender.strip_prefix(&sender_prefix) {
                 finished.insert(task.to_string());
-            } else if sender == "system"
-                && value
-                    .get("content")
-                    .and_then(Value::as_str)
-                    .is_some_and(|content| content.contains("stopped due to server restart"))
-            {
-                let ts = message_timestamp_nanos(&value, path);
-                restarted_at = Some(restarted_at.map_or(ts, |prev| prev.max(ts)));
             }
         });
     }
     let running = logs
         .iter()
         .filter(|(task, modified)| {
-            !finished.contains(task) && restarted_at.is_none_or(|restart| *modified > restart)
+            !finished.contains(task) && is_fresh_after_restart(*modified, now, restarted_at)
         })
         .count();
     u32::try_from(running).unwrap_or(u32::MAX)
@@ -983,9 +957,11 @@ fn for_each_json_in_dir(dir: &Path, skip_read_json: bool, mut visit: impl FnMut(
     }
 }
 
-fn read_alive_subagent_ids(subagents_dir: &Path) -> Vec<String> {
-    let mut ids = Vec::new();
-    for_each_json_in_dir(subagents_dir, false, |_, value| {
+fn read_alive_subagent_records(
+    subagents_dir: &Path,
+) -> Vec<(String, Option<std::time::SystemTime>)> {
+    let mut records = Vec::new();
+    for_each_json_in_dir(subagents_dir, false, |path, value| {
         if value.get("state").and_then(Value::as_str) != Some("SUBAGENT_STATE_ALIVE") {
             return;
         }
@@ -995,10 +971,109 @@ fn read_alive_subagent_ids(subagents_dir: &Path) -> Vec<String> {
             .map(str::trim)
             .filter(|id| !id.is_empty())
         {
-            ids.push(id.to_string());
+            let mtime = std::fs::metadata(path)
+                .ok()
+                .and_then(|meta| meta.modified().ok());
+            records.push((id.to_string(), mtime));
         }
     });
-    ids
+    records
+}
+
+fn read_antigravity_server_restart_nanos(messages_dir: &Path) -> Option<i128> {
+    let mut restarted_at: Option<i128> = None;
+    for dir in [messages_dir.to_path_buf(), messages_dir.join("undelivered")] {
+        for_each_json_in_dir(&dir, true, |path, value| {
+            let sender = value
+                .get("sender")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if sender == "system"
+                && value
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .is_some_and(|content| content.contains("stopped due to server restart"))
+            {
+                let ts = message_timestamp_nanos(&value, path);
+                restarted_at = Some(restarted_at.map_or(ts, |prev| prev.max(ts)));
+            }
+        });
+    }
+    restarted_at
+}
+
+fn modified_unix_nanos(modified: std::time::SystemTime) -> Option<i128> {
+    modified
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|duration| duration.as_nanos() as i128)
+}
+
+fn is_fresh_after_restart(
+    modified: std::time::SystemTime,
+    now: std::time::SystemTime,
+    restarted_at: Option<i128>,
+) -> bool {
+    if now
+        .duration_since(modified)
+        .is_ok_and(|age| age > ANTIGRAVITY_TASK_STALE_AFTER)
+    {
+        return false;
+    }
+    let modified_nanos = modified_unix_nanos(modified).unwrap_or(0);
+    restarted_at.is_none_or(|restart| modified_nanos > restart)
+}
+
+fn observe_antigravity_session_mtimes(sys: &Path, mut visit: impl FnMut(std::time::SystemTime)) {
+    let mut observe_path = |path: &Path| {
+        if let Some(modified) = std::fs::metadata(path)
+            .ok()
+            .and_then(|meta| meta.modified().ok())
+        {
+            visit(modified);
+        }
+    };
+    observe_path(&sys.join("logs").join("transcript.jsonl"));
+    observe_path(&sys.join("logs").join("transcript_full.jsonl"));
+    observe_path(&sys.join("steps"));
+    if let Ok(entries) = std::fs::read_dir(sys.join("tasks")) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("task-") && name.ends_with(".log"))
+            {
+                observe_path(&path);
+            }
+        }
+    }
+}
+
+fn latest_subagent_activity_time(
+    child_sys: &Path,
+    subagent_file_mtime: Option<std::time::SystemTime>,
+) -> Option<std::time::SystemTime> {
+    let mut latest = subagent_file_mtime;
+    observe_antigravity_session_mtimes(child_sys, |modified| {
+        latest = Some(latest.map_or(modified, |prev| prev.max(modified)));
+    });
+    let child_messages = child_sys.join("messages");
+    for dir in [child_messages.clone(), child_messages.join("undelivered")] {
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|ext| ext.to_str()) == Some("json")
+                    && path.file_name().and_then(|name| name.to_str()) != Some("read.json")
+                    && path.is_file()
+                    && let Some(modified) = entry.metadata().ok().and_then(|meta| meta.modified().ok())
+                {
+                    latest = Some(latest.map_or(modified, |prev| prev.max(modified)));
+                }
+            }
+        }
+    }
+    latest
 }
 
 fn read_parent_subagent_reports<'a>(

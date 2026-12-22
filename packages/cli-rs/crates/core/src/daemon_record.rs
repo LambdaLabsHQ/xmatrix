@@ -137,17 +137,10 @@ pub fn read_record() -> Result<Option<DaemonRecord>> {
 
 pub(crate) fn write_record(record: &DaemonRecord) -> Result<()> {
     let path = record_path()?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(CliError::Io)?;
-    }
     let bytes = serde_json::to_vec_pretty(record).map_err(|error| {
         CliError::Launch(format!("Daemon record could not be encoded: {error}"))
     })?;
-    let temporary = config::unique_temporary_path(&path);
-    write_private_file(&temporary, &bytes)?;
-    config::replace_file_atomically(&temporary, &path).inspect_err(|_error| {
-        let _ = std::fs::remove_file(&temporary);
-    })?;
+    config::write_private_file_atomically(&path, &bytes).map_err(CliError::Io)?;
     Ok(())
 }
 
@@ -165,21 +158,6 @@ pub fn update_record(apply: impl FnOnce(&mut DaemonRecord)) -> Result<DaemonReco
     record.updated_at = config::unix_now_secs().to_string();
     write_record(&record)?;
     Ok(record)
-}
-
-fn write_private_file(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
-    use std::io::Write as _;
-    let mut options = std::fs::OpenOptions::new();
-    options.create_new(true).write(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
-    }
-    let mut file = options.open(path).map_err(CliError::Io)?;
-    file.write_all(bytes).map_err(CliError::Io)?;
-    file.sync_all().map_err(CliError::Io)?;
-    Ok(())
 }
 
 #[cfg(test)]

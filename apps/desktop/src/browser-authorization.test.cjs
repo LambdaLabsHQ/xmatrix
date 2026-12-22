@@ -2,10 +2,11 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 
 let authorizeInBrowser;
+let cancelBrowserAuthorization;
 let hubSignInStartUrl;
 
 test.before(async () => {
-  ({ authorizeInBrowser, hubSignInStartUrl } = await import("./browser-authorization.ts"));
+  ({ authorizeInBrowser, cancelBrowserAuthorization, hubSignInStartUrl } = await import("./browser-authorization.ts"));
 });
 
 test("only the Hub's sign-in start page may be opened, and local hosts only in a development build", () => {
@@ -71,4 +72,19 @@ test("a browser with no web session tells the person to sign in in the app, not 
     if (query.startsWith("error=sign_in_required")) assert.doesNotMatch(page, /didn't finish/u);
     await pending;
   }
+});
+
+test("cancelBrowserAuthorization aborts an active listener with AbortError and closes the loopback port", async () => {
+  let opened;
+  const pending = authorizeInBrowser(
+    new URL("https://auth.xmatrix.page/api/auth/app/start?provider=google"),
+    "redirect_uri",
+    async (page) => { opened = new URL(page); },
+    () => {},
+  );
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  const returnTo = new URL(opened.searchParams.get("redirect_uri"));
+  cancelBrowserAuthorization();
+  await assert.rejects(pending, (error) => error.name === "AbortError");
+  await assert.rejects(fetch(`${returnTo}?code=late&state=s`));
 });

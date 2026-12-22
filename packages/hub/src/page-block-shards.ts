@@ -38,10 +38,14 @@ import * as Y from "yjs";
  */
 
 export const BLOCK_SHARD_STORAGE_PREFIX = "block:";
+export const BLOCK_SHARD_CHUNK_STORAGE_PREFIX = "blockChunk:";
+export const BLOCK_MANIFEST_CHUNK_STORAGE_PREFIX = "manifestChunk:";
 export const DEFAULT_MONOLITHIC_UPDATE_LIMIT_BYTES = 96 * 1024;
 export const DOC_UPDATE_CHUNK_STORAGE_PREFIX = "docChunk:";
 export const BASE_BODY_CHUNK_STORAGE_PREFIX = "baseBodyChunk:";
 export const DOC_UPDATE_CHUNK_SIZE_BYTES = 64 * 1024;
+export const MAX_INLINE_BLOCK_SHARD_BYTES = 64 * 1024;
+export const MAX_INLINE_BLOCK_MANIFEST_BYTES = 32 * 1024;
 const PENDING_SHARD_PREFIX = "pending:";
 
 export function splitBytesIntoChunks(
@@ -130,6 +134,10 @@ interface LiveBlockShard {
 
 export function normalizeBlockBody(body: string): string {
   return trimOuterChar(body.replace(/\r\n?/gu, "\n"), "\n");
+}
+
+export function canonicalBlockBody(body: string): string {
+  return normalizeBlockBody(canonicalPageMarkdown(body));
 }
 
 function fastBodyFingerprint(body: string): string {
@@ -529,7 +537,10 @@ export class PageBlockShardStore {
     }
     const incomingBody = normalizeBlockBody(input.body);
     let mergedBody = incomingBody;
-    if (shard.currentBody !== shard.baseBody) {
+    const hasLiveDivergence =
+      shard.currentBody !== shard.baseBody
+      && shard.currentBody !== canonicalBlockBody(shard.baseBody);
+    if (hasLiveDivergence) {
       const merged = mergePageConverging(
         `${shard.baseBody}\n`,
         `${shard.currentBody}\n`,

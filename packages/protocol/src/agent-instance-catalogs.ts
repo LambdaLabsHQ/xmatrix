@@ -1,4 +1,4 @@
-import type { AgentInstanceCommand, AgentModelInfo } from "./authority-foundation.js";
+import type { AgentModelInfo } from "./authority-foundation.js";
 import { hasControlCharacter } from "./field-validation.js";
 import { plainRecord } from "./plain-record.js";
 
@@ -7,10 +7,6 @@ import { plainRecord } from "./plain-record.js";
 // Lists keep every entry the runtime reports: a count cap silently hid the tail
 // of a Claude command list (skills, plugins) from the menu. The presence body's
 // byte bound is the only size limit.
-export function cleanAgentCapabilities(value: unknown): string[] | undefined {
-  return Array.isArray(value) ? cleanAgentPresentationTextList(value, 128) ?? [] : undefined;
-}
-
 function cleanCatalogIdentifier(value: unknown, maxLength: number): string | undefined {
   const clean = cleanAgentPresentationText(value, maxLength);
   return clean && !hasControlCharacter(clean) ? clean : undefined;
@@ -99,39 +95,6 @@ export function agentModelEntry(models: readonly AgentModelInfo[] | undefined,
   const named = (name: string | undefined) => name?.trim().toLowerCase() === wanted;
   return models?.find(entry => named(entry.id)) ??
     models?.find(entry => [entry.model, entry.displayName, ...entry.aliases ?? []].some(named));
-}
-
-export function cleanAgentCommands(value: unknown): AgentInstanceCommand[] | undefined {
-  if (!Array.isArray(value)) return undefined;
-  const seen = new Set<string>();
-  const commands: AgentInstanceCommand[] = [];
-  for (const candidate of value) {
-    if (!record(candidate)) continue;
-    const rawToken = cleanAgentPresentationText(candidate.token, 64);
-    if (!rawToken) continue;
-    const token = rawToken.startsWith("/") ? rawToken : `/${rawToken}`;
-    const key = token.toLowerCase();
-    if (!/^\/[a-zA-Z][a-zA-Z0-9_-]{0,62}$/u.test(token) || seen.has(key)) continue;
-    seen.add(key);
-    const mode = candidate.mode === "typed" || candidate.mode === "passthrough"
-      ? candidate.mode
-      : undefined;
-    const argumentSource = candidate.argumentSource === "agent-models" ||
-        candidate.argumentSource === "agent-efforts"
-      ? candidate.argumentSource
-      : undefined;
-    commands.push({
-      token,
-      label: cleanAgentPresentationText(candidate.label, 64) || token.slice(1),
-      ...(cleanAgentPresentationText(candidate.description, 256)
-        ? { description: cleanAgentPresentationText(candidate.description, 256) }
-        : {}),
-      ...(mode ? { mode } : {}),
-      ...(argumentSource ? { argumentSource } : {}),
-      ...(typeof candidate.freeform === "boolean" ? { freeform: candidate.freeform } : {}),
-    });
-  }
-  return commands;
 }
 
 export function cleanAgentPresentationText(value: unknown, maxLength: number): string | undefined {

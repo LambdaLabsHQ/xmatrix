@@ -54,6 +54,7 @@ final class BridgeScript {
     "    notify: (payload) => invoke('notify', payload),\n" +
     "    openExternal: (url) => invoke('openExternal', { url }),\n" +
     "    authorizeInBrowser: (request) => invoke('authorizeInBrowser', request),\n" +
+    "    clearSession: () => invoke('clearSession'),\n" +
     "    connectReturn: true,\n" +
     "    openConnect: (url) => invoke('openConnect', { url }),\n" +
     "    googlePlayProducts: (input) => invoke('googlePlayProducts', input),\n" +
@@ -73,9 +74,16 @@ final class BridgeScript {
     "      appLinkListeners.add(listener);\n" +
     "      return () => appLinkListeners.delete(listener);\n" +
     "    },\n" +
-    "    __openPendingAppLink: () => invoke('pendingAppLink')\n" +
-    "      .then((href) => typeof href === 'string' ? invoke('appLinkHandled', { opened: openAppLink(href) }) : undefined)\n" +
-    "      .catch((error) => console.error('Android app link failed', error)),\n" +
+    "    __openPendingAppLink: () => {\n" +
+    "      const drain = () => invoke('pendingAppLink').then((next) => {\n" +
+    "        if (!next) return;\n" +
+    "        const href = typeof next === 'string' ? next : next.url;\n" +
+    "        const id = typeof next === 'object' && next ? next.id : undefined;\n" +
+    "        if (typeof href !== 'string') return;\n" +
+    "        return invoke('appLinkHandled', { id, opened: openAppLink(href) }).then(drain);\n" +
+    "      });\n" +
+    "      return drain().catch((error) => console.error('Android app link failed', error));\n" +
+    "    },\n" +
     "    __dispatchBackRequested: () => {\n" +
     "      for (const listener of Array.from(backListeners).reverse()) {\n" +
     "        try { if (listener() === true) return true; }\n" +

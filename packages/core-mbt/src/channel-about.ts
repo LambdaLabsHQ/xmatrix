@@ -3,8 +3,9 @@ import {
   channel_about_name_decision,
   channel_about_trigger_delay_ms,
   channel_about_watermark_staleness,
+  channel_about_write_supersedes,
 } from "#mbt";
-import { i64, num } from "./primitives.js";
+import { clampInt, i64, num } from "./primitives.js";
 
 // --- Channel About scheduling, title-settling & watermark staleness algebra ---
 
@@ -40,8 +41,8 @@ export function channelAboutCoalesceSchedule(i: {
   readonly maxWaitMs: number;
 }): { readonly dirtySinceMs: number; readonly dueAtMs: number } {
   const nowMs = clampAboutEpochMs(i.nowMs);
-  const delayMs = Math.min(60_000, Math.max(1, Math.trunc(i.delayMs)));
-  const maxWaitMs = Math.min(3_600_000, Math.max(1_000, Math.trunc(i.maxWaitMs)));
+  const delayMs = clampInt(i.delayMs, 1, 60_000, 1);
+  const maxWaitMs = clampInt(i.maxWaitMs, 1_000, 3_600_000, 1_000);
   const hasExisting = i.existingDirtySinceMs !== undefined && Number.isFinite(i.existingDirtySinceMs);
   const existingDirty = hasExisting ? Math.min(nowMs, clampAboutEpochMs(i.existingDirtySinceMs!)) : 0;
   const raw = channel_about_coalesce_schedule(
@@ -91,4 +92,24 @@ export function channelAboutWatermarkStaleness(i: {
     hasThroughRev ? clampAboutNat(i.throughContentRevision) : 0,
   ) as { behind: boolean; newer_messages: number; edited_since: boolean };
   return { behind: raw.behind, newerMessages: raw.newer_messages, editedSince: raw.edited_since };
+}
+
+export function channelAboutWriteSupersedes(i: {
+  readonly incomingSequence: number;
+  readonly incomingContentRevision?: number;
+  readonly existingSequence?: number;
+  readonly existingContentRevision?: number;
+}): boolean {
+  const hasIncomingRev = i.incomingContentRevision !== undefined && Number.isSafeInteger(i.incomingContentRevision);
+  const hasExistingSeq = i.existingSequence !== undefined && Number.isSafeInteger(i.existingSequence);
+  const hasExistingRev = i.existingContentRevision !== undefined && Number.isSafeInteger(i.existingContentRevision);
+  return channel_about_write_supersedes(
+    clampAboutNat(i.incomingSequence),
+    hasIncomingRev,
+    hasIncomingRev ? clampAboutNat(i.incomingContentRevision) : 0,
+    hasExistingSeq,
+    hasExistingSeq ? clampAboutNat(i.existingSequence) : 0,
+    hasExistingRev,
+    hasExistingRev ? clampAboutNat(i.existingContentRevision) : 0,
+  );
 }

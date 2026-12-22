@@ -24,6 +24,7 @@ public final class BridgeScriptTest {
     assertTrue(source.contains("setBadge: () => Promise.resolve()"));
     assertTrue(source.contains("setTitle: () => Promise.resolve()"));
     assertTrue(source.contains("setVoiceSessionState: (state) => invoke('setVoiceSessionState', state)"));
+    assertTrue(source.contains("clearSession: () => invoke('clearSession')"));
     assertFalse(source.contains("window.xmatrixNative.invoke"));
   }
 

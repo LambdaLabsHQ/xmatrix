@@ -27,7 +27,8 @@ import type { AuthUser } from "./auth";
 import { connectionCredentials } from "./connectors/connection-credentials";
 import { connectorCredentialRepository } from "./connectors/credentials";
 import { providerJson, ProviderRequestError } from "./connectors/http";
-import { pageDatabaseOptions } from "./page-session-client";
+import { pageDatabaseOptions, sessionCall, sessionPrincipal } from "./page-session-client";
+import { captureServerErrorDiagnostic } from "./server-error-diagnostic";
 import { productCommandId } from "./index-shared";
 import {
   callWithNotionRetry,
@@ -616,6 +617,8 @@ export async function syncNotionPagesBatch(
     pages: readyPages,
   });
 
+  await reloadUpdatedNotionPages(env, targetSpaceId, user, batchResult.pages);
+
   return {
     ...batchResult,
     discoveredChildren,
@@ -623,6 +626,33 @@ export async function syncNotionPagesBatch(
     warnings,
     failed,
   };
+}
+
+async function reloadUpdatedNotionPages(
+  env: Env,
+  spaceId: string,
+  user: AuthUser,
+  pages: readonly { pageId?: string | null; action?: string }[],
+): Promise<void> {
+  if (!env.RELAY_PAGE_SESSION) return;
+  const updatedIds = pages
+    .filter((entry) => entry.action === "updated" && typeof entry.pageId === "string" && entry.pageId.length > 0)
+    .map((entry) => entry.pageId as string);
+  if (updatedIds.length === 0) return;
+  const principal = sessionPrincipal(user);
+  await Promise.all(updatedIds.map(async (pageId) => {
+    try {
+      const response = await sessionCall(env, spaceId, pageId, "/internal/reload", { principal });
+      if (!response.ok) {
+        captureServerErrorDiagnostic("notion.page.session.reload", new Error(`status ${response.status}`), {
+          spaceId,
+          pageId,
+        });
+      }
+    } catch (error) {
+      captureServerErrorDiagnostic("notion.page.session.reload", error, { spaceId, pageId });
+    }
+  }));
 }
 
 export async function importNotionPagesBatch(
@@ -644,7 +674,7 @@ export async function importNotionPagesBatch(
       `pages must contain 1-${NOTION_MIGRATION_BATCH_LIMIT} items`,
     );
   }
-  return pageRepository(env).importNotionPages({
+  const result = await pageRepository(env).importNotionPages({
     requestId: crypto.randomUUID(),
     spaceId: input.spaceId,
     principal: { kind: "user", id: user.id, label: user.name || user.email },
@@ -654,6 +684,8 @@ export async function importNotionPagesBatch(
     plannedNewPages: input.plannedNewPages,
     pages: input.pages,
   });
+  await reloadUpdatedNotionPages(env, input.spaceId, user, result.pages);
+  return result;
 }
 
 export async function uploadNotionMigrationMedia(

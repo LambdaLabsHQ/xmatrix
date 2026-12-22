@@ -3,11 +3,11 @@ import { HARNESS_ACTIONS, HUB_ROUTES, refusedAgentHarnessMessage, validHarnessLo
   type HarnessActionStatus } from "@xmatrix/protocol";
 import type { Env } from "./types";
 import { readHarnessActionStatus, readRecentHarnessActions } from "@xmatrix/db";
-import { privateRouteResponse } from "./private-route-response";
 import { requireAuth, requireHumanAuth } from "./index-shared";
 import { machineDatabase } from "./machines";
-import { isMachineField, issueToOnlineDaemon, MACHINE_ACTION_DELIVERY, NO_STORE, readActionBody, refuse,
+import { isMachineField, issueToOnlineDaemon, MACHINE_ACTION_DELIVERY, readActionBody, refuse,
   type MachineActionDelivery } from "./machine-action-routes";
+import { hubRouter, PRIVATE_NO_STORE } from "./route-helpers";
 
 /**
  * Only a Machine's owner, signed in as a Human, asks it to act on a harness.
@@ -36,8 +36,9 @@ const HARNESS_ACTION_PORT: HarnessActionPort = {
 export function registerHarnessActionRoutes(app: Hono<{ Bindings: Env }>,
   dependencies: Partial<HarnessActionPort> = {}): void {
   const port = { ...HARNESS_ACTION_PORT, ...dependencies };
-  app.post(HUB_ROUTES.machine_harness_actions, (c) => privateRouteResponse(c, async () => {
-    const authenticated = await port.authenticate(c.req.raw, c.env);
+  const routes = hubRouter(app, { errors: "private", headers: PRIVATE_NO_STORE, authenticate: port.authenticate });
+
+  routes.post(HUB_ROUTES.machine_harness_actions, { auth: "any", status: 202 }, async ({ c, user: authenticated }) => {
     const run = authenticated.agentRun;
     const body = await readActionBody(c.req.raw, 4_096, "Harness action");
     if (body instanceof Response) return body;
@@ -63,27 +64,24 @@ export function registerHarnessActionRoutes(app: Hono<{ Bindings: Env }>,
       commandType: "harness_action",
       payload: { type: "machine_harness_action", requestId, presetId, action, ...(code ? { code } : {}) } });
     if (refused) return refused;
-    return Response.json({ controlId: requestId, presetId, action, status: "queued" }, { status: 202, headers: NO_STORE });
-  }));
+    return { controlId: requestId, presetId, action, status: "queued" };
+  });
 
   // What became of the owner's recent actions on one Machine, so a page opened later still shows it.
-  app.get(HUB_ROUTES.machine_harness_actions, (c) => privateRouteResponse(c, async () => {
-    const authenticated = await port.authenticate(c.req.raw, c.env);
-    if (authenticated.agentRun) return refuse("Harness actions require the Machine's owner", 403);
-    const user = requireHumanAuth(authenticated);
+  routes.get(HUB_ROUTES.machine_harness_actions, {
+    auth: { kind: "human", forbidden: "Harness actions require the Machine's owner", headers: PRIVATE_NO_STORE },
+  }, async ({ c, user }) => {
     const machineId = c.req.query("machineId");
     if (!isMachineField(machineId)) return refuse("Invalid harness action request", 400);
-    return Response.json({ actions: await port.recent(c.env, user.id, machineId) }, { headers: NO_STORE });
-  }));
+    return { actions: await port.recent(c.env, user.id, machineId) };
+  });
 
-  app.get(`${HUB_ROUTES.machine_harness_actions}/:controlId`, (c) => privateRouteResponse(c, async () => {
-    const authenticated = await port.authenticate(c.req.raw, c.env);
+  routes.get(`${HUB_ROUTES.machine_harness_actions}/:controlId`, { auth: "any" }, async ({ c, user: authenticated }) => {
     // An Agent Run follows its owner's harness actions, as the owner would.
     const user = { id: authenticated.agentRun?.ownerUserId || authenticated.id };
     const controlId = c.req.param("controlId") ?? "";
     if (!/^harness:[0-9a-f-]{36}$/u.test(controlId)) return refuse("Harness action not found", 404);
     const status = await port.status(c.env, user.id, controlId);
-    return status.status === "missing" ? refuse("Harness action not found", 404)
-      : Response.json(status, { headers: NO_STORE });
-  }));
+    return status.status === "missing" ? refuse("Harness action not found", 404) : status;
+  });
 }

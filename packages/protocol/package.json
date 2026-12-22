@@ -49,8 +49,31 @@
       "default": "./dist/desktop.js"
     }
   },
+  "imports": {
+    "#mbt/channel_doc": {
+      "types": "./src/generated/channel_doc.d.ts",
+      "default": "./src/generated/channel_doc.js"
+    },
+    "#mbt/feed_cards": {
+      "types": "./src/generated/feed_cards.d.ts",
+      "default": "./src/generated/feed_cards.js"
+    },
+    "#mbt/notion": {
+      "types": "./src/generated/notion.d.ts",
+      "default": "./src/generated/notion.js"
+    },
+    "#mbt/preview": {
+      "types": "./src/generated/preview.d.ts",
+      "default": "./src/generated/preview.js"
+    },
+    "#mbt/workspace_import": {
+      "types": "./src/generated/workspace_import.d.ts",
+      "default": "./src/generated/workspace_import.js"
+    }
+  },
   "files": [
-    "dist"
+    "dist",
+    "src/generated"
   ],
   "scripts": {
     "prebuild": "node ../../scripts/ensure-workspace-dep-build.mjs @xmatrix/core-mbt packages/core-mbt/dist/index.js",

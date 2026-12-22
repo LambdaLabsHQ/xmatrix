@@ -1,4 +1,5 @@
 import { redirectInsecureRequest } from "./https-redirect";
+import { getLocatedDurableObjectStub } from "./relay-authority-locator";
 /**
  * Test Worker entrypoint: the production Worker plus test-only fixture routes.
  */
@@ -121,8 +122,10 @@ export default {
         commandId: string;
         observedPostgresHead: number;
       };
-      const stub = env.RELAY_POSTGRES_CHANNEL_COORDINATOR.get(
-        env.RELAY_POSTGRES_CHANNEL_COORDINATOR.idFromName(input.channelId),
+      const stub = getLocatedDurableObjectStub(
+        env.RELAY_POSTGRES_CHANNEL_COORDINATOR,
+        input.channelId,
+        env,
       ) as unknown as {
         reserve(value: typeof input): Promise<{
           channelId: string;

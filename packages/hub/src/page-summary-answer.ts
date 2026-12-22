@@ -2,7 +2,7 @@ import type { TextTaskResult } from "@xmatrix/protocol";
 import { reportError } from "@xmatrix/protocol/error-reporting";
 import { appRepository } from "./apps";
 import { briefingsDueAfterChange } from "./page-briefing";
-import { pageSessionId } from "./page-session-id";
+import { pageSessionStub } from "./page-session-client";
 import { pageSummaryAnswer, pageSummaryRequest, summaryPages } from "./page-summary";
 import { fanoutSpacePageSummaryEvent } from "./space-flow-subscription";
 import type { Env } from "./types";
@@ -45,9 +45,8 @@ export async function pageSummaryAnswered(env: Env, task: { requestId: string; r
   // The page's session still hears that its summary ended when this cannot be written.
   await briefingsDueAfterChange(env, request.spaceId).catch((error: unknown) =>
     reportError(error, { operation: "page briefing: due after a change" }));
-  const namespace = env.RELAY_PAGE_SESSION;
-  if (!namespace) return;
-  await namespace.get(namespace.idFromName(pageSessionId(request.spaceId, request.pageId)))
+  if (!env.RELAY_PAGE_SESSION) return;
+  await pageSessionStub(env, request.spaceId, request.pageId)
     .fetch(new Request("https://page-session/internal/summary-ended", { method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ spaceId: request.spaceId, pageId: request.pageId, requestId: task.requestId }) }));

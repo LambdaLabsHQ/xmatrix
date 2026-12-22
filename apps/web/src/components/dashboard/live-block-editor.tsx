@@ -402,6 +402,8 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
   const focusEditorAtRef = useRef<(caret?: LiveBlockCaretTarget, bodyOverride?: string, baselineBody?: string) => void>(() => {});
   const syncExternalBodyRef = useRef<(nextBody: string) => boolean>(() => false);
   const lastAppliedFocusSeedRef = useRef<number>(props.focusRequest?.seed ?? 0);
+  const [editorStateVersion, setEditorStateVersion] = useState(0);
+  const bumpEditorStateVersion = useCallback(() => setEditorStateVersion((v) => v + 1), []);
   const {
     commentSource,
     decorationsFor: commentDecorations,
@@ -413,6 +415,7 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
     props.renderCommentSlot,
     props.commentPreviousBody,
     props.commentSourceBody,
+    editorStateVersion,
   );
   const commentDecorationsRef = useRef(commentDecorations);
   commentDecorationsRef.current = commentDecorations;
@@ -1122,7 +1125,7 @@ function useLiveBlockBindings(props: LiveBlockEditorProps) {
 
   return {
     completion, user, propsRef, docCacheRef, authUserRef, authAccessTokenRef, wrapRef, editorHostWrapRef, hostRef,
-    menuRef, commandBarRef, viewRef, editorView, setEditorView, setEditorFocused, editorFocused, editorActive, syncedProgramsRef,
+    menuRef, commandBarRef, viewRef, editorView, setEditorView, bumpEditorStateVersion, setEditorFocused, editorFocused, editorActive, syncedProgramsRef,
     syncedReferenceTargetsRef, syncedInlineEmbedsRef, syncedCollabCursorRef,
     syncedCollabSelectionsRef, syncedExternalCursorsRef, syncedExternalBodyRef,
     mentionDecorations, syncMentionDecorations, collabCursorRegistry,

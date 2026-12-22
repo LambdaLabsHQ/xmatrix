@@ -544,6 +544,30 @@ pub async fn execute_marked_control(
     body: &str,
     final_for: Option<&str>,
 ) -> Result<MarkedControlOutcome, String> {
+    execute_marked_control_with_version(
+        hub_url,
+        token,
+        current_channel_id,
+        author,
+        control,
+        body,
+        final_for,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn execute_marked_control_with_version(
+    hub_url: &str,
+    token: &str,
+    current_channel_id: &str,
+    author: ReplyAuthor<'_>,
+    control: &MarkedControl,
+    body: &str,
+    final_for: Option<&str>,
+    expected_entity_version: Option<u64>,
+) -> Result<MarkedControlOutcome, String> {
     match control {
         MarkedControl::Question(question) => {
             let receipt = send_marked_question(hub_url, token, question, body).await?;
@@ -723,7 +747,7 @@ pub async fn execute_marked_control(
                 enc(current_channel_id),
                 enc(message_id)
             );
-            let (route, payload, summary) = match target {
+            let (route, mut payload, summary) = match target {
                 MoveTarget::After(anchor) => (
                     base,
                     json!({ "afterMessageId": anchor }),
@@ -740,6 +764,9 @@ pub async fn execute_marked_control(
                     format!("reverted move of message {message_id}"),
                 ),
             };
+            if let Some(version) = expected_entity_version.filter(|&v| v >= 1) {
+                payload["expectedEntityVersion"] = json!(version);
+            }
             send_hub_json_idempotent(
                 reqwest::Method::POST,
                 &with_route(hub_url, &route),
@@ -755,9 +782,21 @@ pub async fn execute_marked_control(
             permanent,
         } => {
             let target = channel.as_deref().unwrap_or(current_channel_id);
-            let mut route = format!("/api/channels/{}/messages/{}", enc(target), enc(message_id));
+            let mut route = format!(
+                "/api/channels/{}/messages/{}",
+                enc(target),
+                enc(message_id)
+            );
+            let mut query_parts: Vec<String> = Vec::new();
             if *permanent {
-                route.push_str("?permanent=true");
+                query_parts.push("permanent=true".to_string());
+            }
+            if let Some(version) = expected_entity_version.filter(|&v| v >= 1) {
+                query_parts.push(format!("expectedEntityVersion={version}"));
+            }
+            if !query_parts.is_empty() {
+                route.push('?');
+                route.push_str(&query_parts.join("&"));
             }
             send_hub_json_idempotent(
                 reqwest::Method::DELETE,

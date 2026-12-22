@@ -62,6 +62,7 @@ test("deliverDocumentPatchBatchSideEffects pushes every edit to existing Agents 
       if (name === "./channel-block-session-sync") {
         return {
           closeLiveChannelBlockSession: async () => undefined,
+          notifyLiveChannelDocumentSessionExternalSync: async () => undefined,
           submitLiveChannelBlockExternalEdit: async () => ({ handled: false }),
           syncLiveChannelBlockEdit: async () => undefined,
           syncLiveChannelBlockMeta: async () => undefined,

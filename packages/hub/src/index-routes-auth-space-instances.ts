@@ -9,7 +9,8 @@ import type { AuthUser } from "./auth";
 import { isBlockPlacementsEnabled } from "./block-placements-flag";
 import { awaitAuthorityProbeBackoff } from "./authority-probe-backoff";
 import { RELAY_RUNTIME_AGENT_TRACE_TERMINATE_PATH } from "./runtime-transport/relay-runtime-product-paths";
-import { INSTANCE_ABANDON_RESULT_TIMEOUT_MS, requireAuth, requireHumanAuth, productCommandId, jsonErrors, spaceResponse } from "./index-shared";
+import { INSTANCE_ABANDON_RESULT_TIMEOUT_MS, productCommandId, spaceResponse } from "./index-shared";
+import { hubRouter, NO_STORE, readJsonObject } from "./route-helpers";
 import { relayRuntimeCellsForOwners } from "./relay-authority-locator";
 import { listOwnerWorkspaces, workspaceRepository } from "./postgres-workspace-authority";
 import { isXmatrixOwnedDirectory } from "./workspace-path-policy";
@@ -75,8 +76,8 @@ async function commitSpaceUpdate(
 }
 
 export function registerIndexRoutesAuthSpaceInstances(app: Hono<{ Bindings: Env }>): void {
-  app.delete(INSTANCE_ROUTE, (c) => jsonErrors(c, async () => {
-    const authUser = requireHumanAuth(await requireAuth(c.req.raw, c.env));
+  const r = hubRouter(app);
+  r.delete(INSTANCE_ROUTE, { auth: "human" }, async ({ c, user: authUser }) => {
     const { instanceId } = c.req.param();
     const runtime = runtimeRepository(c.env);
     const readCurrentInstance = async () => (await runtime.getInstance({ requestId: crypto.randomUUID(),
@@ -442,33 +443,25 @@ export function registerIndexRoutesAuthSpaceInstances(app: Hono<{ Bindings: Env 
     }
 
     return terminalizeInstance(controlId, fence.version);
-  }));
-  app.post(`${INSTANCE_ROUTE}/interrupt`, (c) => jsonErrors(c, async () => {
-    const authUser = await requireAuth(c.req.raw, c.env);
+  });
+  r.post(`${INSTANCE_ROUTE}/interrupt`, { auth: "any" }, async ({ c, user: authUser }) => {
     const { channelId, instanceId } = c.req.param();
-    const body = await c.req.json().catch(() => ({})) as Record<string, unknown>;
+    const body = await readJsonObject(c);
     const reason = typeof body.reason === "string" && body.reason.trim()
       ? body.reason.trim().slice(0, 500)
       : undefined;
     const outcome = await interruptAgentInstanceDirect(c.env, {
-      channelId,
-      instanceId,
-      actorUserId: authUser.id,
-      ...(reason ? { reason } : {}),
+      channelId, instanceId, actorUserId: authUser.id, ...(reason ? { reason } : {}),
     });
-    const status = outcome.status === "no_instance"
-      ? 404
-      : outcome.status === "unsupported"
-        ? 409
-        : outcome.status === "error"
-          ? 504
-          : 200;
+    const status = outcome.status === "no_instance" ? 404
+      : outcome.status === "unsupported" ? 409
+      : outcome.status === "error" ? 504
+      : 200;
     return c.json({ ok: outcome.status === "interrupted" || outcome.status === "idle", outcome }, status);
-  }));
-  app.patch(INSTANCE_ROUTE, (c) => jsonErrors(c, async () => {
-    const authUser = await requireAuth(c.req.raw, c.env);
+  });
+  r.patch(INSTANCE_ROUTE, { auth: "any" }, async ({ c, user: authUser }) => {
     const { spaceId, channelId, instanceId } = c.req.param();
-    const body = await c.req.json().catch(() => ({})) as Record<string, unknown>;
+    const body = await readJsonObject(c);
     const currentInstance = (await runtimeRepository(c.env).getInstance({ requestId: crypto.randomUUID(),
       instanceId, actorUserId: authUser.id })).instance as Record<string, unknown>;
     const explicitStatus = typeof body.status === "string" && body.status.trim()
@@ -482,13 +475,8 @@ export function registerIndexRoutesAuthSpaceInstances(app: Hono<{ Bindings: Env 
     const expectedVersion = Number(currentInstance.version);
     await runtimeRepository(c.env).mutate({
       commandId: productCommandId(c.req.raw, "domain", `instance-patch:${instanceId}:${explicitStatus}`),
-      actorUserId: authUser.id,
-      at: new Date().toISOString(),
-      kind: "instance_transition",
-      spaceId,
-      channelId,
-      instanceId,
-      status: explicitStatus,
+      actorUserId: authUser.id, at: new Date().toISOString(), kind: "instance_transition",
+      spaceId, channelId, instanceId, status: explicitStatus,
       ...(Number.isSafeInteger(expectedVersion) ? { expectedVersion } : {}),
     });
     const liveStatus = String(currentInstance.status || "online");
@@ -497,34 +485,27 @@ export function registerIndexRoutesAuthSpaceInstances(app: Hono<{ Bindings: Env 
       ? String(rawOrdinal).trim()
       : "1";
     const agentId = instanceId;
-    return c.json({
+    return {
       instance: { id: instanceId, status: explicitStatus || liveStatus },
       agent: {
         id: agentId,
         instances: [{
-          id: instanceId,
-          channelInstanceId,
-          label: `${agentId}:${channelInstanceId}`,
-          status: explicitStatus || liveStatus,
+          id: instanceId, channelInstanceId,
+          label: `${agentId}:${channelInstanceId}`, status: explicitStatus || liveStatus,
         }],
       },
-    });
+    };
+  });
+  r.get(HUB_ROUTES.workspaces, { auth: "any" }, async ({ c, user: authUser }) => ({
+    workspaces: await listOwnerWorkspaces(workspaceRepository(c.env), authUser.agentRun?.ownerUserId || authUser.id),
   }));
-  app.get(HUB_ROUTES.workspaces, (c) => jsonErrors(c, async () => {
-    const authUser = await requireAuth(c.req.raw, c.env);
-    const ownerUserId = authUser.agentRun?.ownerUserId || authUser.id;
-    return c.json({ workspaces: await listOwnerWorkspaces(workspaceRepository(c.env), ownerUserId) });
-  }));
-  app.post(HUB_ROUTES.workspaces, (c) => jsonErrors(c, async () => {
-    const authUser = await requireAuth(c.req.raw, c.env);
-    const body = await c.req.json().catch(() => ({})) as Record<string, unknown>;
+  r.post(HUB_ROUTES.workspaces, { auth: "any", status: 201 }, async ({ c, user: authUser }) => {
+    const body = await readJsonObject(c);
     const machineId = typeof body.machineId === "string" ? body.machineId.trim() : "";
     const canonicalCwd = typeof (body.canonicalCwd ?? body.cwd) === "string"
       ? String(body.canonicalCwd ?? body.cwd).trim()
       : "";
-    if (!machineId || !canonicalCwd) {
-      return c.json({ error: "machineId and canonicalCwd are required" }, 400);
-    }
+    if (!machineId || !canonicalCwd) return c.json({ error: "machineId and canonicalCwd are required" }, 400);
     if (isXmatrixOwnedDirectory(canonicalCwd)) {
       return c.json({ error: "A directory xMatrix owns, such as a Run's worktree, cannot be a Workspace; register a project directory" }, 400);
     }
@@ -545,50 +526,37 @@ export function registerIndexRoutesAuthSpaceInstances(app: Hono<{ Bindings: Env 
     const workspaces = workspaceRepository(c.env);
     await workspaces.mutate({
       commandId: productCommandId(c.req.raw, "domain"), actorUserId: ownerUserId,
-      at: new Date().toISOString(), kind: "workspace_put", machineId,
-      canonicalCwd, metadata,
+      at: new Date().toISOString(), kind: "workspace_put", machineId, canonicalCwd, metadata,
     });
     const { workspace } = await workspaces.getExact({
       requestId: crypto.randomUUID(), ownerUserId, machineId, canonicalCwd,
     });
-    return c.json({ workspace }, 201);
-  }));
-  app.delete(HUB_ROUTES.workspaces, (c) => jsonErrors(c, async () => {
-    const authUser = await requireAuth(c.req.raw, c.env);
-    const body = await c.req.json().catch(() => ({})) as Record<string, unknown>;
+    return { workspace };
+  });
+  r.delete(HUB_ROUTES.workspaces, { auth: "any" }, async ({ c, user: authUser }) => {
+    const body = await readJsonObject(c);
     const machineId = typeof body.machineId === "string" ? body.machineId.trim() : "";
     const canonicalCwd = typeof body.canonicalCwd === "string" ? body.canonicalCwd.trim() : "";
-    if (!machineId || !canonicalCwd) {
-      return c.json({ error: "machineId and canonicalCwd are required" }, 400);
-    }
+    if (!machineId || !canonicalCwd) return c.json({ error: "machineId and canonicalCwd are required" }, 400);
     await workspaceRepository(c.env).mutate({
       commandId: productCommandId(c.req.raw, "domain"), actorUserId: authUser.id,
       at: new Date().toISOString(), kind: "workspace_remove", machineId, canonicalCwd,
     });
-    return c.json({ ok: true, workspace: { machineId, canonicalCwd } });
-  }));
-  app.get(HUB_ROUTES.status, async (c) => {
-    // Public reachability probe (`xmatrix status`, onboarding, /console). Live
-    // presence belongs to the Runtime and a global count is not public, so the
-    // authority host answers reachability only.
-    return c.json({ status: "ok" }, 200, { "cache-control": "no-store" });
+    return { ok: true, workspace: { machineId, canonicalCwd } };
   });
-  app.get(HUB_ROUTES.spaces, (c) => jsonErrors(c, async () => {
-    const authUser = await requireAuth(c.req.raw, c.env);
+  app.get(HUB_ROUTES.status, (c) => c.json({ status: "ok" }, 200, NO_STORE));
+  r.get(HUB_ROUTES.spaces, { auth: "any" }, async ({ c, user: authUser }) => {
     if (authUser.agentRun) {
       // Match the Agent catalog's Profile Space scope. Never enumerate the
       // owner's memberships.
       const { agentId, spaceId } = authUser.agentRun;
       if (!spaceId) return c.json({ error: "Agent Profile Space is unavailable" }, 403);
-      return c.json({ spaces: [await getSpace(c.env, { spaceId, principal: { kind: "agent", id: agentId } })] });
+      return { spaces: [await getSpace(c.env, { spaceId, principal: { kind: "agent", id: agentId } })] };
     }
     const spaces = await listSpaces(c.env, { kind: "user", id: authUser.id });
-    return c.json({
-      spaces: spaces.map((space) => withCallerMemberProfile(space, authUser)),
-    });
-  }));
-  app.post(HUB_ROUTES.spaces, (c) => jsonErrors(c, async () => {
-    const authUser = await requireAuth(c.req.raw, c.env);
+    return { spaces: spaces.map((space) => withCallerMemberProfile(space, authUser)) };
+  });
+  r.post(HUB_ROUTES.spaces, { auth: "any" }, async ({ c, user: authUser }) => {
     const bodyText = await c.req.text();
     let body: Record<string, unknown>;
     try {
@@ -608,37 +576,26 @@ export function registerIndexRoutesAuthSpaceInstances(app: Hono<{ Bindings: Env 
       spaceId, ownerUserId: authUser.id, name: spaceName,
       ...(body.metadata === undefined ? {} : { metadata: body.metadata as Record<string, unknown> }),
     });
-    return c.json({
+    return {
       space: {
-        id: space.id,
-        name: space.name,
-        blockPlacementsEnabled: isBlockPlacementsEnabled(c.env, spaceId),
+        id: space.id, name: space.name, blockPlacementsEnabled: isBlockPlacementsEnabled(c.env, spaceId),
         ownerId: authUser.id,
-        memberPermissions: {
-          agentCreation: "members",
-          automationCreation: "members",
-        },
+        memberPermissions: { agentCreation: "members", automationCreation: "members" },
         members: [{
-          userId: authUser.id,
-          email: authUser.email,
-          name: authUser.name,
-          role: "owner",
-          joinedAt: space.createdAt,
+          userId: authUser.id, email: authUser.email, name: authUser.name, role: "owner", joinedAt: space.createdAt,
         }],
-        createdAt: space.createdAt,
-        updatedAt: space.updatedAt,
+        createdAt: space.createdAt, updatedAt: space.updatedAt,
         ...(body.metadata && typeof body.metadata === "object" ? { metadata: body.metadata } : {}),
       },
-    });
-  }));
+    };
+  });
   /* The Space a person lands in the first time they open xMatrix, so a new
      account never starts on an empty app it cannot act in. It exists only
      for someone with no Space at all: an invite or join link gives them one
      first, so they are never handed a second, empty one. The id derives from
      the account, so a retry or a second tab replays the same command, and a
      personal Space that was later deleted is not created again. */
-  app.post(HUB_ROUTES.personal_space, (c) => jsonErrors(c, async () => {
-    const authUser = await requireAuth(c.req.raw, c.env);
+  r.post(HUB_ROUTES.personal_space, { auth: "any" }, async ({ c, user: authUser }) => {
     const principal = { kind: "user" as const, id: authUser.id };
     const existing = await listSpaces(c.env, principal);
     const decision = personalSpaceCreateDecision({
@@ -646,7 +603,7 @@ export function registerIndexRoutesAuthSpaceInstances(app: Hono<{ Bindings: Env 
       existingSpaceCount: existing.length,
     });
     if (decision === "deny_agent") return c.json({ error: "Agent runs cannot create a personal Space" }, 401);
-    if (decision !== "create_personal") return c.json({ space: null });
+    if (decision !== "create_personal") return { space: null };
     const spaceId = await personalSpaceId(authUser.id);
     try {
       await createSpace(c.env, {
@@ -654,26 +611,19 @@ export function registerIndexRoutesAuthSpaceInstances(app: Hono<{ Bindings: Env 
         spaceId, ownerUserId: authUser.id, name: personalSpaceName(authUser),
       });
     } catch (error) {
-      if (error instanceof ControlError && error.status === 409) return c.json({ space: null });
+      if (error instanceof ControlError && error.status === 409) return { space: null };
       throw error;
     }
     const space = (await listSpaces(c.env, principal)).find((candidate) => candidate.id === spaceId);
-    return c.json({ space: space ? withCallerMemberProfile(space, authUser) : null });
-  }));
-  app.get("/api/spaces/:spaceId", (c) => jsonErrors(c, async () => {
-    const authUser = await requireAuth(c.req.raw, c.env);
+    return { space: space ? withCallerMemberProfile(space, authUser) : null };
+  });
+  r.get("/api/spaces/:spaceId", { auth: "any" }, async ({ c, user: authUser }) => {
     const space = await getSpace(c.env, { spaceId: c.req.param("spaceId"), principal: { kind: "user", id: authUser.id } });
-    return c.json({ space: withCallerMemberProfile(space, authUser) });
-  }));
-  app.patch("/api/spaces/:spaceId", (c) => jsonErrors(c, async () => {
-    const authUser = await requireAuth(c.req.raw, c.env);
-    const body = await c.req.json().catch(() => ({})) as Record<string, unknown>;
+    return { space: withCallerMemberProfile(space, authUser) };
+  });
+  r.patch("/api/spaces/:spaceId", { auth: "any" }, async ({ c, user: authUser }) => {
+    const body = await readJsonObject(c);
     const spaceId = c.req.param("spaceId");
-    /* The stable id has to describe *this* update, not merely the Space.
-       Keyed on the Space alone, a second edit inside the idempotency window
-       is treated as a replay of the first and refused — so renaming a Space
-       twice in a day, or adding a setting to one configured this morning,
-       failed with an error that named none of that. */
     return commitSpaceUpdate(c, authUser.id, spaceId, {
       stableId: "space-update", changes: [body.name ?? null, body.metadata ?? null],
     }, (command) => updateSpace(c.env, {
@@ -682,10 +632,9 @@ export function registerIndexRoutesAuthSpaceInstances(app: Hono<{ Bindings: Env 
       ...(body.metadata && typeof body.metadata === "object"
         ? { metadata: body.metadata as Record<string, unknown> } : {}),
     }));
-  }));
-  app.patch("/api/spaces/:spaceId/member-permissions", (c) => jsonErrors(c, async () => {
-    const authUser = requireHumanAuth(await requireAuth(c.req.raw, c.env));
-    const body = await c.req.json().catch(() => ({})) as Record<string, unknown>;
+  });
+  r.patch("/api/spaces/:spaceId/member-permissions", { auth: "human" }, async ({ c, user: authUser }) => {
+    const body = await readJsonObject(c);
     const allowedFields = new Set(["agentCreation", "automationCreation"]);
     const unsupported = Object.keys(body).filter((field) => !allowedFields.has(field));
     if (unsupported.length > 0) {
@@ -711,5 +660,5 @@ export function registerIndexRoutesAuthSpaceInstances(app: Hono<{ Bindings: Env 
       ...(body.automationCreation !== undefined
         ? { automationCreation: body.automationCreation as "members" | "admins" } : {}),
     }));
-  }));
+  });
 }

@@ -1,0 +1,21 @@
+id: no-sql-template-interpolation
+language: TypeScript
+severity: error
+message: "Never interpolate template expressions directly into SQL `.query(...)`. Pass bound parameters (`$1`, `$2`, ...) instead."
+files:
+  - packages/db/src/**/*.ts
+  - packages/hub/src/**/*.ts
+ignores:
+  - packages/db/src/client.ts
+  - "**/*.test.*"
+  - "**/*.spec.*"
+rule:
+  any:
+    - pattern: $DB.query($SQL, $$$)
+    - pattern: $DB.query($SQL)
+constraints:
+  SQL:
+    kind: template_string
+    has:
+      kind: template_substitution
+      stopBy: end

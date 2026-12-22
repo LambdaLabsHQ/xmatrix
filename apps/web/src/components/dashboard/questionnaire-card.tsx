@@ -1,18 +1,15 @@
 "use client";
 
-// A question an Agent's harness asks through its own protocol (Claude's
-// AskUserQuestion, Codex's request_user_input, an ACP elicitation). The Run
-// parks the request while the person edits this card. The Run receives the
-// answer through its inbox and resumes the waiting harness.
-
 import { createContext, useContext, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowUp, Check, Square, SquareCheck } from "lucide-react";
-import { cn } from "@/lib/utils";
-import { isEnterSubmitKeyDown } from "@/lib/ime-keydown";
-import { sameValue } from "@/lib/same-value";
-import { actionClass } from "@/components/ui/action-tone";
-import { AskCard, HandleInSidePanelButton } from "./ask-card";
 import { HARNESS_QUESTIONNAIRE_KIND, QUESTIONNAIRE_ANSWER_KIND, type QuestionnaireState } from "@xmatrix/protocol";
+
+import { sameValue } from "@/lib/same-value";
+import { cn } from "@/lib/utils";
+import { AskCard, HandleInSidePanelButton } from "./ask-card";
+import {
+  ActionButton, PAPER_OPTION_CHOSEN, PaperOtherInput, QuestionProgressPills, useMultiQuestionAnswers,
+} from "./request-card-primitives";
 import type { TimelineItem } from "./workspace-shell-message-model";
 
 type QuestionnaireOption = {
@@ -38,7 +35,9 @@ type QuestionnaireMetadata = {
 };
 
 /** A block edit carries only the choices. The Hub resolves the parked request. */
-export type QuestionnaireAnswer = { answers: Record<string, string[]> };
+export type QuestionnaireAnswer = {
+  answers: Record<string, string[]>;
+};
 
 function trimmed(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
@@ -55,24 +54,22 @@ export function questionnaireMetadata(metadata: Record<string, unknown> | undefi
     const options = (Array.isArray(record.options) ? record.options : []).flatMap(
       (option, optionIndex): QuestionnaireOption[] => {
         if (!option || typeof option !== "object") return [];
-        const optionRecord = option as Record<string, unknown>;
-        const optionLabel = trimmed(optionRecord.label);
+        const opt = option as Record<string, unknown>;
+        const optionLabel = trimmed(opt.label);
         if (!optionLabel) return [];
         return [{
-          id: trimmed(optionRecord.id) || `o${optionIndex + 1}`,
+          id: trimmed(opt.id) || `o${optionIndex + 1}`,
           label: optionLabel,
-          description: trimmed(optionRecord.description) || undefined,
-          preview: trimmed(optionRecord.preview) || undefined,
+          description: trimmed(opt.description) || undefined,
+          preview: trimmed(opt.preview) || undefined,
         }];
-      }
+      },
     );
     return [{
       id: trimmed(record.id) || `q${index + 1}`,
       label,
       header: trimmed(record.header) || undefined,
       selectionMode: record.selectionMode === "multiple" ? "multiple" : "single",
-      // A card from before `allowOther` existed only offered its options,
-      // unless it had none.
       allowOther: record.allowOther === true || options.length === 0,
       options,
     }];
@@ -85,11 +82,6 @@ export function questionnaireMetadata(metadata: Record<string, unknown> | undefi
   };
 }
 
-/**
- * How each card in the loaded timeline was settled since it was read: the
- * answer sent from it, or the Hub's notice that its question was withdrawn.
- * A history read already carries the Hub's state on the card itself.
- */
 const SettledQuestionnaires = createContext<ReadonlyMap<string, QuestionnaireState>>(new Map());
 
 function answersOf(value: unknown): Record<string, string[]> {
@@ -100,22 +92,22 @@ function answersOf(value: unknown): Record<string, string[]> {
   ]));
 }
 
-/* A timeline that settled no card hands its cards the same empty map, so a
-   new message does not ask every card in it again. */
+/* Reuse one empty map when a timeline settled no card, so remounts stay referentially stable. */
 const NO_SETTLEMENTS: ReadonlyMap<string, QuestionnaireState> = new Map();
 
-export function AnsweredQuestionnairesProvider({ timeline, children }: { timeline: readonly TimelineItem[]; children: ReactNode }) {
+export function AnsweredQuestionnairesProvider({ timeline, children }: {
+  timeline: readonly TimelineItem[];
+  children: ReactNode;
+}) {
   const heldRef = useRef<ReadonlyMap<string, QuestionnaireState>>(NO_SETTLEMENTS);
   const settled = useMemo(() => {
     const map = new Map<string, QuestionnaireState>();
-    for (const item of timeline) {
-      const metadata = item.metadata;
+    for (const { metadata } of timeline) {
       if (metadata?.kind === QUESTIONNAIRE_ANSWER_KIND) {
         const cardId = trimmed(metadata.questionnaireMessageId);
         if (cardId && !map.has(cardId)) map.set(cardId, { state: "answered", answers: answersOf(metadata.answers) });
         continue;
       }
-      // Only the Hub writes this key; a sender's own metadata cannot carry it.
       const withdrawn = metadata?.xmatrixQuestionnaireState as { messageId?: unknown; state?: unknown } | undefined;
       const cardId = trimmed(withdrawn?.messageId);
       if (cardId && withdrawn?.state === "cancelled" && !map.has(cardId)) map.set(cardId, { state: "cancelled" });
@@ -132,58 +124,31 @@ export function AnsweredQuestionnairesProvider({ timeline, children }: { timelin
   return <SettledQuestionnaires.Provider value={settled}>{children}</SettledQuestionnaires.Provider>;
 }
 
-export function QuestionnaireMessage({
-  questionnaire,
-  message,
-  onAnswer,
-  onHandleInSidePanel,
-}: {
+export function QuestionnaireMessage({ questionnaire, message, onAnswer, onHandleInSidePanel }: {
   questionnaire: QuestionnaireMetadata;
   message: TimelineItem;
   onAnswer: (message: TimelineItem, answer: QuestionnaireAnswer) => Promise<boolean>;
   onHandleInSidePanel?: () => void;
 }) {
   const seen = useContext(SettledQuestionnaires).get(message.messageId ?? "");
-  const [selected, setSelected] = useState<Record<string, string[]>>({});
-  const [other, setOther] = useState<Record<string, string>>({});
+  const { selected, other, toggle, setOtherValue } = useMultiQuestionAnswers();
   const [sent, setSent] = useState<Record<string, string[]> | null>(null);
-  // The Hub's state wins; a card settled after this read shows what settled it.
   const settled = message.questionnaireState ?? seen;
   const withdrawn = settled?.state === "cancelled";
-  // Once answered, the card shows the answer it got and takes no other.
   const answers = settled?.state === "answered" ? (settled.answers ?? {}) : sent;
+  const open = !answers && !withdrawn;
 
   function answerFor(question: QuestionnaireQuestion): string[] {
     const ids = selected[question.id] ?? [];
-    const labels = question.options.filter((option) => ids.includes(option.id)).map((option) => option.label);
+    const labels = question.options.filter((opt) => ids.includes(opt.id)).map((opt) => opt.label);
     const typed = (other[question.id] ?? "").trim();
     return typed ? [...labels, typed] : labels;
   }
 
-  const canSubmit = !answers && !withdrawn && questionnaire.questions.every((question) => answerFor(question).length > 0);
-
-  function toggle(question: QuestionnaireQuestion, option: QuestionnaireOption) {
-    setSelected((current) => {
-      const values = current[question.id] ?? [];
-      if (question.selectionMode === "multiple") {
-        return {
-          ...current,
-          [question.id]: values.includes(option.id) ? values.filter((value) => value !== option.id) : [...values, option.id],
-        };
-      }
-      return { ...current, [question.id]: [option.id] };
-    });
-    // One answer per single-choice question: picking an option drops typed text.
-    if (question.selectionMode === "single") setOther((current) => ({ ...current, [question.id]: "" }));
-  }
-
-  function typeOther(question: QuestionnaireQuestion, value: string) {
-    setOther((current) => ({ ...current, [question.id]: value }));
-    if (question.selectionMode === "single" && value.trim()) setSelected((current) => ({ ...current, [question.id]: [] }));
-  }
+  const canSubmit = open && questionnaire.questions.every((question) => answerFor(question).length > 0);
 
   function submit() {
-    const picked = Object.fromEntries(questionnaire.questions.map(question => [question.id, answerFor(question)]));
+    const picked = Object.fromEntries(questionnaire.questions.map((question) => [question.id, answerFor(question)]));
     setSent(picked);
     void onAnswer(message, { answers: picked }).then((saved) => {
       if (!saved) setSent(null);
@@ -196,29 +161,21 @@ export function QuestionnaireMessage({
       <AskCard
         who={questionnaire.harness ?? "Agent"}
         kind={lone?.header}
-        open={!answers && !withdrawn}
+        open={open}
         question={lone ? lone.label : `${questionnaire.questions.length} questions`}
         status={answers ? { tone: "settled", label: "Answered" } : withdrawn ? { tone: "settled", label: "Withdrawn" } : null}
       >
         <div className={lone ? undefined : "mt-2 space-y-3"}>
-          {!lone && !answers && !withdrawn && (
-            <div className="flex flex-wrap items-center gap-1.5" aria-label="Questions progress">
-              {questionnaire.questions.map((question, index) => {
-                const done = answerFor(question).length > 0;
-                return (
-                  <span
-                    key={question.id}
-                    className={cn(
-                      "inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-bold",
-                      done ? "bg-[var(--app-panel-paper,oklch(0.976_0.005_85))] ring-1 ring-inset ring-foreground/15 text-foreground" : "bg-foreground/[0.07] text-muted-foreground",
-                    )}
-                  >
-                    {done ? <Check className="size-3" aria-hidden="true" /> : null}
-                    {question.header ?? `Q${index + 1}`}
-                  </span>
-                );
-              })}
-            </div>
+          {!lone && open && (
+            <QuestionProgressPills
+              variant="questionnaire"
+              ariaLabel="Questions progress"
+              items={questionnaire.questions.map((question, index) => ({
+                id: question.id,
+                label: question.header ?? `Q${index + 1}`,
+                done: answerFor(question).length > 0,
+              }))}
+            />
           )}
           {questionnaire.questions.map((question) => (
             <QuestionLines
@@ -231,38 +188,34 @@ export function QuestionnaireMessage({
               typed={other[question.id] ?? ""}
               answer={answers ? (answers[question.id] ?? []) : withdrawn ? [] : undefined}
               readOnly={Boolean(onHandleInSidePanel)}
-              onToggle={(option) => toggle(question, option)}
-              onType={(value) => typeOther(question, value)}
+              onToggle={(option) => toggle(question.id, option.id, question.selectionMode === "multiple", true)}
+              onType={(value) => setOtherValue(question.id, value, question.selectionMode === "single")}
               onSubmit={canSubmit ? submit : undefined}
             />
           ))}
         </div>
-        {!answers && !withdrawn && (onHandleInSidePanel ? (
+        {open && (onHandleInSidePanel ? (
           <HandleInSidePanelButton onClick={onHandleInSidePanel} className="mt-2" />
         ) : (
-          <button type="button" disabled={!canSubmit} onClick={submit}
-            className={actionClass({ variant: "primary", size: "sm" }, "mt-2")}>
-            <ArrowUp className="size-3.5" strokeWidth={2.5} />
+          <ActionButton disabled={!canSubmit} onClick={submit} icon={ArrowUp} iconStrokeWidth={2.5} className="mt-2">
             Send answer
-          </button>
+          </ActionButton>
         ))}
       </AskCard>
     </div>
   );
 }
 
-/** One question: its prompt, then its options as paper lines. */
-function QuestionLines({ question, header, lone, group, picked, typed, answer, readOnly = false, onToggle, onType, onSubmit }: {
+function QuestionLines({
+  question, header, lone, group, picked, typed, answer, readOnly = false, onToggle, onType, onSubmit,
+}: {
   question: QuestionnaireQuestion;
   header?: string;
-  /** The card's own question line already shows this prompt. */
   lone: boolean;
   group: string;
   picked: string[];
   typed: string;
-  /** What the card was answered with; the lines no longer take input. */
   answer?: string[];
-  /** When true (inline web-page popover), options are shown read-only with no interactive inputs. */
   readOnly?: boolean;
   onToggle: (option: QuestionnaireOption) => void;
   onType: (value: string) => void;
@@ -284,22 +237,14 @@ function QuestionLines({ question, header, lone, group, picked, typed, answer, r
           const Mark = chosen ? SquareCheck : Square;
           return (
             <li key={option.id}>
-              <label
-                className={cn(
-                  "-mx-2 flex min-w-0 items-start gap-2 rounded-[6px] px-2 py-1.5 text-left transition-colors duration-150",
-                  locked ? "cursor-default" : "cursor-pointer hover:bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]",
-                  chosen && "bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]",
-                  answer && !chosen && "opacity-45"
-                )}
-              >
+              <label className={cn(
+                "-mx-2 flex min-w-0 items-start gap-2 rounded-[6px] px-2 py-1.5 text-left transition-colors duration-150",
+                locked ? "cursor-default" : "cursor-pointer hover:bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]",
+                chosen && "bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)]",
+                answer && !chosen && "opacity-45",
+              )}>
                 {!readOnly && (
-                  <input
-                    type={multiple ? "checkbox" : "radio"}
-                    name={group}
-                    checked={chosen}
-                    onChange={() => onToggle(option)}
-                    className="sr-only"
-                  />
+                  <input type={multiple ? "checkbox" : "radio"} name={group} checked={chosen} onChange={() => onToggle(option)} className="sr-only" />
                 )}
                 {multiple ? (
                   <span className="app-tool-state-icon mt-[2px]" data-state={chosen ? "running" : "offline"} aria-hidden="true">
@@ -325,7 +270,7 @@ function QuestionLines({ question, header, lone, group, picked, typed, answer, r
         {answer ? (
           typedAnswer ? (
             <li>
-              <span className="-mx-2 flex min-w-0 items-center gap-2 rounded-[6px] bg-[color-mix(in_oklch,var(--foreground)_4.5%,transparent)] px-2 py-1.5">
+              <span className={cn(PAPER_OPTION_CHOSEN, "-mx-2 flex min-w-0 items-center gap-2")}>
                 <span className="min-w-0 flex-1 truncate text-[13.5px] font-medium">{typedAnswer}</span>
                 <Check className="size-3.5 shrink-0" strokeWidth={2.25} aria-hidden="true" />
               </span>
@@ -333,21 +278,13 @@ function QuestionLines({ question, header, lone, group, picked, typed, answer, r
           ) : null
         ) : !readOnly && question.allowOther ? (
           <li>
-            <label className="-mx-2 flex min-w-0 items-center gap-2 rounded-[6px] px-2 py-1.5 transition-colors focus-within:bg-[color-mix(in_oklch,var(--foreground)_3.5%,transparent)]">
-              <input
-                type="text"
-                value={typed}
-                onChange={(event) => onType(event.target.value)}
-                onKeyDown={(event) => {
-                  if (!isEnterSubmitKeyDown(event) || !onSubmit) return;
-                  event.preventDefault();
-                  onSubmit();
-                }}
-                placeholder={question.options.length > 0 ? "Other…" : "Your answer"}
-                aria-label={`${question.label}: ${question.options.length > 0 ? "other answer" : "answer"}`}
-                className="min-w-0 flex-1 bg-transparent text-[13.5px] outline-none placeholder:text-[var(--app-panel-ink-faint,var(--muted-foreground))]"
-              />
-            </label>
+            <PaperOtherInput
+              value={typed}
+              placeholder={question.options.length > 0 ? "Other…" : "Your answer"}
+              ariaLabel={`${question.label}: ${question.options.length > 0 ? "other answer" : "answer"}`}
+              onChange={onType}
+              onEnterSubmit={onSubmit}
+            />
           </li>
         ) : null}
       </ul>

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 
@@ -98,6 +98,36 @@ test("verification accepts the stamped release commit and nothing more", () => {
   } finally {
     rmSync(repo.root, { recursive: true, force: true });
   }
+});
+
+test("release verification preserves UTF-8 byte boundaries across manifests and new release notes", (t) => {
+  const repo = fixtureRepository();
+  t.after(() => rmSync(repo.root, { recursive: true, force: true }));
+  const manifest = path.join(repo.root, "packages/cli-rs/Cargo.toml");
+  const source = repo.commit("multibyte source", () => {
+    writeFileSync(manifest, "# 版本 \uFFFD\n", { flag: "a" });
+  });
+  const version = "99.2.0";
+  const stamp = repo.stamp(version);
+  const release = repo.commit("stable with notes", () => {
+    stamp();
+    const notes = path.join(repo.root, "docs/releases", version);
+    mkdirSync(notes, { recursive: true });
+    writeFileSync(path.join(notes, "summary.md"), "版本更新\n第二行\n");
+    repo.git("add", "docs/releases");
+  });
+  verifyReleaseCommit(repo.root, release, source);
+
+  // A lossy UTF-8 decode turns 0xff into the same U+FFFD as the valid source.
+  repo.git("checkout", "--quiet", "--detach", source);
+  const corrupt = repo.commit("different bytes", () => {
+    stamp();
+    const bytes = readFileSync(manifest);
+    const offset = bytes.lastIndexOf("\uFFFD");
+    assert.ok(offset >= 0);
+    writeFileSync(manifest, Buffer.concat([bytes.subarray(0, offset), Buffer.from([0xff]), bytes.subarray(offset + 3)]));
+  });
+  assert.throws(() => verifyReleaseCommit(repo.root, corrupt, source), /UTF-8/u);
 });
 
 test("main history admits a release commit whose parent is on main", () => {

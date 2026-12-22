@@ -24,12 +24,16 @@ export type SharedWorkspaceBroadcastEvent =
       targetSenderId: string;
       requestId: string;
       channel: ChannelSnapshot;
+      contentRevision?: number | null;
       messages: ChannelMessage[];
       hasOlderMessages: boolean;
       outgoing: SharedOutgoingMessage[];
     }
   | { type: "channel-upsert"; senderId: string; channel: ChannelSnapshot }
   | { type: "channel-delete"; senderId: string; channelId: string }
+  | { type: "space-evict"; senderId: string; spaceId: string }
+  | { type: "page-evict"; senderId: string; spaceId: string; pageId: string }
+  | { type: "account-purge"; senderId: string; userId: string }
   | {
       type: "history-messages";
       senderId: string;
@@ -46,6 +50,9 @@ export type SharedWorkspaceBroadcastPayload =
   | Omit<Extract<SharedWorkspaceBroadcastEvent, { type: "snapshot-reply" }>, "senderId">
   | Omit<Extract<SharedWorkspaceBroadcastEvent, { type: "channel-upsert" }>, "senderId">
   | Omit<Extract<SharedWorkspaceBroadcastEvent, { type: "channel-delete" }>, "senderId">
+  | Omit<Extract<SharedWorkspaceBroadcastEvent, { type: "space-evict" }>, "senderId">
+  | Omit<Extract<SharedWorkspaceBroadcastEvent, { type: "page-evict" }>, "senderId">
+  | Omit<Extract<SharedWorkspaceBroadcastEvent, { type: "account-purge" }>, "senderId">
   | Omit<Extract<SharedWorkspaceBroadcastEvent, { type: "history-messages" }>, "senderId">
   | Omit<Extract<SharedWorkspaceBroadcastEvent, { type: "outgoing-upsert" }>, "senderId">
   | Omit<Extract<SharedWorkspaceBroadcastEvent, { type: "outgoing-remove" }>, "senderId">;
@@ -121,4 +128,19 @@ export function openSharedWorkspaceBroadcast(
       channel = null;
     },
   };
+}
+
+/** One-shot cross-tab broadcast for fail-closed revocation / sign-out events outside the mounted shell. */
+export function postSharedWorkspaceControlEvent(
+  namespace: ProductTailCacheStoreNamespace,
+  payload:
+    | Omit<Extract<SharedWorkspaceBroadcastEvent, { type: "account-purge" }>, "senderId">
+    | Omit<Extract<SharedWorkspaceBroadcastEvent, { type: "page-evict" }>, "senderId">,
+): void {
+  const handle = openSharedWorkspaceBroadcast(namespace, () => {});
+  try {
+    handle.post(payload);
+  } finally {
+    handle.close();
+  }
 }

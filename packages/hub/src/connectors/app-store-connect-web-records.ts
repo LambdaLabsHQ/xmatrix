@@ -1,4 +1,4 @@
-import { appStoreConnect, appleResource, BUNDLE_ID, relatedId, type AppleResource, type AppStoreConnectApi } from "./app-store-connect-api";
+import { appStoreConnect, BUNDLE_ID, relatedId, type AppleResource, type AppStoreConnectApi } from "./app-store-connect-api";
 import { appOnly, appWebAction, webSession, type WebSession } from "./app-store-connect-web";
 import { jsonFields, LOCALE, textFieldProblem } from "./actions/app-store-connect";
 import { cell } from "./actions/google-report";
@@ -42,8 +42,10 @@ async function registeredBundleId(api: AppStoreConnectApi, identifier: string): 
 
 /** Apple's current ids for a privacy list (categories or purposes), which the website adds to over time. */
 async function knownIds(session: WebSession, path: string): Promise<Set<string>> {
-  const listed = await session.read(path, { limit: "200" });
-  return new Set((Array.isArray(listed.data) ? listed.data : []).map(row => text(record(row).id)).filter(Boolean));
+  const { rows } = await session.listComplete(path, { limit: "200" }, {
+    incompleteMessage: "Apple returned more App Privacy catalog items than this action can inspect; nothing was changed",
+  });
+  return new Set(rows.map((row) => row.id).filter(Boolean));
 }
 
 function dataTypes(value: unknown): DataType[] | string {
@@ -71,6 +73,13 @@ const usage = (appId: string, category: string | undefined, purpose: string | un
     ...(purpose ? { purpose: { data: { type: "appDataUsagePurposes", id: purpose } } } : {}),
     dataProtection: { data: { type: "appDataUsageDataProtections", id: protection } } } } });
 
+async function assertNewBundleForCreateApp(api: AppStoreConnectApi, bundleId: string): Promise<AppleResource> {
+  const existing = (await api.listComplete("/v1/apps", { "filter[bundleId]": bundleId, "fields[apps]": "bundleId,name", limit: "20" })).rows
+    .find(row => text(row.attributes.bundleId).toLowerCase() === bundleId.toLowerCase());
+  if (existing) throw new ProviderRequestError(409, `${bundleId} already has an app record, ${cell(existing.attributes.name)} (${existing.id})`);
+  return registeredBundleId(api, bundleId);
+}
+
 export const APP_STORE_CONNECT_WEB_RECORD_ACTIONS: Record<string, ConnectorAction> = {
   create_app: {
     effect: "write", requires: ["webSession", "keyId", "privateKey"],
@@ -90,12 +99,27 @@ export const APP_STORE_CONNECT_WEB_RECORD_ACTIONS: Record<string, ConnectorActio
       if (!platformId) return `platform is ${Object.keys(PLATFORMS).join(", ")}`;
       return { app: statement.target, name: name as string, sku, locale, version, platform: platformId, company: typeof company === "string" ? company : "" };
     },
+    async prepare({ credentials }, input) {
+      const bundle = await assertNewBundleForCreateApp(appStoreConnect(credentials), input.app!);
+      return {
+        ...input,
+        frozenBundleId: bundle.id,
+        preview: JSON.stringify({
+          bundleId: text(bundle.attributes.identifier) || input.app,
+          bundleResourceId: bundle.id,
+          name: input.name,
+          sku: input.sku,
+          locale: input.locale,
+          version: input.version,
+          platform: input.platform,
+        }),
+      };
+    },
     async execute(context, input) {
-      const api = appStoreConnect(context.credentials);
-      const existing = (await api.listComplete("/v1/apps", { "filter[bundleId]": input.app!, "fields[apps]": "bundleId,name", limit: "20" })).rows
-        .find(row => text(row.attributes.bundleId).toLowerCase() === input.app!.toLowerCase());
-      if (existing) throw new ProviderRequestError(409, `${input.app} already has an app record, ${cell(existing.attributes.name)} (${existing.id})`);
-      const bundle = await registeredBundleId(api, input.app!);
+      const bundle = await assertNewBundleForCreateApp(appStoreConnect(context.credentials), input.app!);
+      if (input.frozenBundleId && bundle.id !== input.frozenBundleId) {
+        throw new ProviderRequestError(409, `Bundle ID ${input.app} changed resource identity since approval; submit a fresh approval request`);
+      }
       const session = webSession(context);
       try {
         const versionId = `\${store-version-${input.platform}}`, versionLocalization = `\${new-${input.platform}VersionLocalization-id}`;
@@ -119,10 +143,12 @@ export const APP_STORE_CONNECT_WEB_RECORD_ACTIONS: Record<string, ConnectorActio
   },
   privacy: appWebAction("read", appOnly, async (session, app, input) => {
     const [usages, state] = await Promise.all([
-      session.read(`/iris/v1/apps/${encodeURIComponent(app.id)}/dataUsages`, { include: "category,purpose,dataProtection", limit: "500" }),
+      session.listComplete(`/iris/v1/apps/${encodeURIComponent(app.id)}/dataUsages`, { include: "category,purpose,dataProtection", limit: "500" }, {
+        incompleteMessage: "Apple returned more App Privacy answers than this action can inspect",
+      }),
       session.read(`/iris/v1/apps/${encodeURIComponent(app.id)}/dataUsagePublishState`),
     ]);
-    const rows = (Array.isArray(usages.data) ? usages.data : []).flatMap(row => appleResource(row) ?? []);
+    const rows = usages.rows;
     const published = record(record(state.data).attributes).published === true;
     if (!rows.length) return { summary: `${input.app} has not answered App Privacy yet; set_privacy answers it.` };
     const byCategory = new Map<string, { purposes: Set<string>; protections: Set<string> }>();
@@ -163,9 +189,11 @@ export const APP_STORE_CONNECT_WEB_RECORD_ACTIONS: Record<string, ConnectorActio
         const unknownPurpose = purposes.size ? types.flatMap(type => type.purposes).find(purpose => !purposes.has(purpose)) : undefined;
         if (unknownPurpose) throw new ProviderRequestError(400, `${unknownPurpose} is not one of Apple's purposes: ${[...purposes].sort().join(", ")}`);
       }
-      const existing = await session.read(`/iris/v1/apps/${encodeURIComponent(app.id)}/dataUsages`, { limit: "500" });
-      for (const row of Array.isArray(existing.data) ? existing.data : []) {
-        const id = text(record(row).id);
+      const existing = await session.listComplete(`/iris/v1/apps/${encodeURIComponent(app.id)}/dataUsages`, { limit: "500" }, {
+        incompleteMessage: "Apple returned more existing App Privacy answers than this action can safely replace; nothing was changed",
+      });
+      for (const row of existing.rows) {
+        const id = row.id;
         if (!id) continue;
         await session.send("DELETE", `/iris/v1/appDataUsages/${encodeURIComponent(id)}`);
         removed += 1;

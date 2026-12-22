@@ -111,8 +111,18 @@ pub async fn send_marked_reply(
 /// Options for an in-place block edit (`⟦doc edit:…⟧` / `⟦doc patch:…⟧`).
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EditMessageOptions<'a> {
-    /// Pre-edit snapshot used by the Hub for concurrent 3-way merge.
+    /// Pre-edit snapshot used by the Hub for concurrent 3-way merge / conflict detection.
     pub base_body: Option<&'a str>,
+    /// Optional CAS version read by the caller before generating this edit.
+    pub expected_entity_version: Option<u64>,
+}
+
+/// Authoritative snapshot of one block returned by `GET /api/channels/:id/document`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DocumentSectionSnapshot {
+    pub body: String,
+    pub entity_version: Option<u64>,
+    pub window_token: Option<serde_json::Value>,
 }
 
 /// HTTP refusals and ambiguous transport errors are returned to the caller.
@@ -136,14 +146,22 @@ pub async fn edit_marked_reply_with_options(
         .map_err(|error| error.to_string())?;
     let document = format!("/api/channels/{}/document", urlencoding::encode(&channel));
     let fetched;
-    let base = match options.base_body {
-        Some(base) => base,
+    let (base, window_token) = match options.base_body {
+        Some(base) => (base, None),
         None => {
-            fetched = fetch_document_section(hub_url, token, &channel, message_id).await?;
-            &fetched
+            fetched = fetch_document_section_snapshot(hub_url, token, &channel, message_id).await?;
+            if let (Some(expected), Some(current)) =
+                (options.expected_entity_version, fetched.entity_version)
+                && expected != current
+            {
+                return Err(format!(
+                    "Block {message_id} was concurrently modified (current v{current}, expected v{expected}); reread before editing"
+                ));
+            }
+            (fetched.body.as_str(), fetched.window_token.as_ref())
         }
     };
-    let payload = serde_json::json!({
+    let mut payload = serde_json::json!({
         "opId": format!("agent-edit-{}", uuid::Uuid::new_v4()),
         "mode": "replace_range", "wholeBlock": true, "text": body,
         "range": {
@@ -152,6 +170,9 @@ pub async fn edit_marked_reply_with_options(
             "quote": base,
         },
     });
+    if let Some(token_val) = window_token {
+        payload["windowToken"] = token_val.clone();
+    }
     let url = xmatrix_cli_core::protocol::with_route(hub_url, &format!("{document}/patch"));
     let receipt: serde_json::Value =
         xmatrix_cli_core::http::request_json(&url, "POST", Some(token), Some(payload))
@@ -184,6 +205,17 @@ pub async fn fetch_document_section(
     channel_id: &str,
     block_id: &str,
 ) -> std::result::Result<String, String> {
+    fetch_document_section_snapshot(hub_url, token, channel_id, block_id)
+        .await
+        .map(|snapshot| snapshot.body)
+}
+
+pub async fn fetch_document_section_snapshot(
+    hub_url: &str,
+    token: &str,
+    channel_id: &str,
+    block_id: &str,
+) -> std::result::Result<DocumentSectionSnapshot, String> {
     let id = urlencoding::encode(block_id);
     let channel = urlencoding::encode(channel_id);
     let url = xmatrix_cli_core::protocol::with_route(
@@ -198,8 +230,22 @@ pub async fn fetch_document_section(
     if response["ok"] != true || document["channelId"] != channel_id {
         return Err("unexpected document response for the requested Channel".into());
     }
-    section_body(document, block_id)
-        .ok_or_else(|| "document section not found or unavailable".into())
+    let body = section_body(document, block_id)
+        .ok_or_else(|| "document section not found or unavailable".to_string())?;
+    let entity_version = document["blocks"]
+        .as_array()
+        .and_then(|blocks| blocks.iter().find(|b| b["blockId"] == block_id))
+        .and_then(|b| b["entityVersion"].as_u64())
+        .filter(|&v| v >= 1);
+    let window_token = document
+        .get("windowToken")
+        .filter(|val| val.is_object())
+        .cloned();
+    Ok(DocumentSectionSnapshot {
+        body,
+        entity_version,
+        window_token,
+    })
 }
 
 fn section_body(document: &serde_json::Value, id: &str) -> Option<String> {
@@ -392,6 +438,7 @@ mod tests {
             "v2-local",
             EditMessageOptions {
                 base_body: Some("v1"),
+                expected_entity_version: None,
             },
         )
         .await

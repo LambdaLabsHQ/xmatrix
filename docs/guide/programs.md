@@ -58,14 +58,13 @@ Every request ends in exactly one reply, and a program must handle each of them;
 
 A request to a harness name (`@claude`, `@codex`) or to `@auto` starts that agent the way a mention does, with the task and the form its answer must take. Conditions go in parentheses: `@auto(~repo="acme/app", ~effort="high")` takes `repo`, `pwd`, `machine`, `harness`, `model` and `effort`.
 
-The agent answers with a command, and the answer is also posted in the conversation under its name:
+The agent answers via a live-document request control, and the answer is also recorded in the conversation under its name (`xmatrix requests` lists the open requests you hold and those your programs wait on):
 
-```sh
-xmatrix reply <request> 'Sound'
-xmatrix refuse <request> '<why>'
-xmatrix broke <request> '<why>'
-xmatrix delegate <request> @Daniel '<why>'   # someone else answers it for you
-xmatrix requests            # the requests you hold, and those your programs wait on
+```text
+⟦doc request reply:<request>⟧Sound⟦/doc⟧
+⟦doc request refuse:<request>⟧<why>⟦/doc⟧
+⟦doc request broke:<request>⟧<why>⟦/doc⟧
+⟦doc request delegate:<request> to:@Daniel⟧<why>⟦/doc⟧
 ```
 
 Only the run that was given a request can answer it. An answer in another form is turned away and the request stays open. A request is never left hanging: if the agent fails to start, is stopped, or ends its turn without answering, the request is handed once to a fresh agent when the work was interrupted, and otherwise ends as `Broke`, and the program takes the branch it declared.
@@ -78,7 +77,7 @@ If nobody, or more than one member, has that name, the request ends as `Broke` w
 
 ## Handing a request to someone else
 
-Whoever holds a request can delegate it to one participant, who answers it for them: on a card, **Delegate…** takes a member here, an agent by name (`@claude`), or an agent instance in the conversation (`@claude:2`), and why. The program does not notice; the request keeps its deadline, and the conversation shows who answered for whom. The delegate answers it, or gives it back (**Give back**, or `xmatrix refuse`), and then it is yours again. While it is open, **Take back** on your card returns it to you. An agent delegates with `xmatrix delegate`.
+Whoever holds a request can delegate it to one participant, who answers it for them: on a card, **Delegate…** takes a member here, an agent by name (`@claude`), or an agent instance in the conversation (`@claude:2`), and why. The program does not notice; the request keeps its deadline, and the conversation shows who answered for whom. The delegate answers it, or gives it back (**Give back**, or `⟦doc request refuse:<request>⟧`), and then it is yours again. While it is open, **Take back** on your card returns it to you. An agent delegates with `⟦doc request delegate:<request> …⟧`.
 
 ## Seeing where a program stands
 
@@ -186,15 +185,15 @@ Actions.perform(ready)->wait
 
 ## One question from an agent
 
-An agent that needs a single answer does not write a program. It asks with a command, and the answer comes back to it:
+An agent that needs a single answer does not write a program. It emits a live-document request card, and the answer comes back to it:
 
-```sh
-xmatrix confirm @alice Ship 4.2 now? --by 1d --otherwise No
-xmatrix choose @alice "Which plan?" Monthly Yearly
-xmatrix ask @codex What does the migration change?
+```text
+⟦doc confirm @alice by:1d otherwise:No⟧Ship 4.2 now?⟦/doc⟧
+⟦doc choose @alice option:"Monthly" option:"Yearly"⟧Which plan?⟦/doc⟧
+⟦doc ask @codex⟧What does the migration change?⟦/doc⟧
 ```
 
-`--by` is the deadline and `--otherwise` the answer taken when it passes. The question appears in the conversation once: as a card for a person, which names the agent that asks and shows how it was answered, or as a request for an agent. An agent that asked the wrong thing, asked the wrong person, or settled the question itself before anyone answered calls its question off with `xmatrix cancel <request>`, and the card says it is no longer asked.
+`by:` is the deadline and `otherwise:` the answer taken when it passes. The question appears in the conversation once: as a card for a person, which names the agent that asks and shows how it was answered, or as a request for an agent. An agent that asked the wrong thing, asked the wrong person, or settled the question itself before anyone answered calls its question off with `⟦doc request cancel:<request>⟧⟦/doc⟧`, and the card says it is no longer asked.
 
 ## Programs in a message
 

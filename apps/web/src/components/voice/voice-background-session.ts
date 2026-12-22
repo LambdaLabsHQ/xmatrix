@@ -39,27 +39,21 @@ export interface VoiceBackgroundSessionDeps {
   getDocument?: () => VoiceBackgroundDocument | undefined;
 }
 
-/** Returns true while a voice call is connecting, live, or muted (i.e. must stay alive when locked/backgrounded). */
 export function isVoiceSessionActiveState(uiState: VoiceUiState): boolean {
   return uiState === "connecting" || uiState === "live" || uiState === "muted";
 }
 
-/**
- * Coordinates mobile lock-screen / background continuity for an active Codex Voice call:
- * - On native mobile shells (iOS/Android), forwards `{ active, muted }` to the native bridge
- *   so the shell owns background audio session / foreground microphone service without keeping
- *   the screen forced on.
- * - On Web browsers without a native voice hook, requests a best-effort Screen Wake Lock while
- *   active and re-acquires it when the tab returns to `visible`.
- * - On Safari / WKWebView 17+, sets `navigator.audioSession.type = "play-and-record"` while
- *   active and restores the previous value once the call stops.
- */
+// Coordinates native mobile background audio bridge, Safari audioSession, and Web Screen Wake Lock.
 export function createVoiceBackgroundSessionController(
   deps: VoiceBackgroundSessionDeps = {},
 ): VoiceBackgroundSessionController {
   const resolveBridge = deps.getBridge ?? getDesktopBridge;
-  const resolveNavigator = deps.getNavigator ?? (() => (typeof navigator !== "undefined" ? (navigator as unknown as VoiceWakeLockNavigator) : undefined));
-  const resolveDocument = deps.getDocument ?? (() => (typeof document !== "undefined" ? document : undefined));
+  const resolveNavigator =
+    deps.getNavigator ??
+    (() => (typeof navigator !== "undefined" ? (navigator as unknown as VoiceWakeLockNavigator) : undefined));
+  const resolveDocument =
+    deps.getDocument ??
+    (() => (typeof document !== "undefined" ? document : undefined));
 
   let disposed = false;
   let current: VoiceBackgroundSessionState = { active: false, muted: false };
@@ -80,11 +74,11 @@ export function createVoiceBackgroundSessionController(
     ) {
       return true;
     }
-    lastNotifiedBridge = { active: state.active, muted: state.muted };
+    lastNotifiedBridge = { ...state };
     try {
       void Promise.resolve(bridge.setVoiceSessionState(state)).catch(() => {});
     } catch {
-      // Best-effort bridge notification must never tear down an active voice call.
+      // Best-effort bridge notification.
     }
     return true;
   };
@@ -94,9 +88,7 @@ export function createVoiceBackgroundSessionController(
     if (!audioSession || typeof audioSession.type !== "string") return;
     try {
       if (active) {
-        if (previousAudioSessionType === null) {
-          previousAudioSessionType = audioSession.type;
-        }
+        previousAudioSessionType ??= audioSession.type;
         if (audioSession.type !== "play-and-record") {
           audioSession.type = "play-and-record";
         }
@@ -112,33 +104,32 @@ export function createVoiceBackgroundSessionController(
     }
   };
 
-  const handleWakeLockRelease = (): void => {
-    if (wakeLockSentinel) {
-      wakeLockSentinel.removeEventListener?.("release", handleWakeLockRelease);
-      wakeLockSentinel = null;
-    }
+  const handleWakeLockRelease = () => {
+    wakeLockSentinel?.removeEventListener?.("release", handleWakeLockRelease);
+    wakeLockSentinel = null;
   };
 
-  const releaseWakeLock = (): void => {
+  const releaseWakeLock = () => {
     wakeLockGeneration += 1;
     const sentinel = wakeLockSentinel;
     wakeLockSentinel = null;
     if (!sentinel) return;
     sentinel.removeEventListener?.("release", handleWakeLockRelease);
-    if (sentinel.released) return;
-    try {
-      void Promise.resolve(sentinel.release()).catch(() => {});
-    } catch {
-      // Ignore wake-lock release errors during teardown.
+    if (!sentinel.released) {
+      try {
+        void Promise.resolve(sentinel.release()).catch(() => {});
+      } catch {
+        // Ignore wake-lock release errors.
+      }
     }
   };
 
-  const requestWakeLock = (): void => {
+  const requestWakeLock = () => {
     if (disposed || !current.active || wakeLockSentinel || wakeLockRequestInFlight) return;
     const doc = resolveDocument();
     if (doc && doc.visibilityState !== "visible") return;
     const wakeLock = resolveNavigator()?.wakeLock;
-    if (!wakeLock || typeof wakeLock.request !== "function") return;
+    if (typeof wakeLock?.request !== "function") return;
     const generation = ++wakeLockGeneration;
     wakeLockRequestInFlight = true;
     try {
@@ -161,27 +152,23 @@ export function createVoiceBackgroundSessionController(
     }
   };
 
-  const onVisibilityChange = (): void => {
-    if (!current.active || disposed) return;
-    if (resolveDocument()?.visibilityState === "visible") {
+  const onVisibilityChange = () => {
+    if (current.active && !disposed && resolveDocument()?.visibilityState === "visible") {
       requestWakeLock();
     }
   };
 
-  const setVisibilityListener = (attached: boolean): void => {
+  const setVisibilityListener = (attached: boolean) => {
     if (visibilityAttached === attached) return;
     const doc = resolveDocument();
     if (!doc) return;
-    if (attached) {
-      doc.addEventListener("visibilitychange", onVisibilityChange);
-    } else {
-      doc.removeEventListener("visibilitychange", onVisibilityChange);
-    }
+    if (attached) doc.addEventListener("visibilitychange", onVisibilityChange);
+    else doc.removeEventListener("visibilitychange", onVisibilityChange);
     visibilityAttached = attached;
   };
 
   return {
-    sync(next: VoiceBackgroundSessionState) {
+    sync(next) {
       if (disposed) return;
       const normalized: VoiceBackgroundSessionState = {
         active: Boolean(next.active),
@@ -189,12 +176,10 @@ export function createVoiceBackgroundSessionController(
       };
       const wasActive = current.active;
       current = normalized;
-
       const handledByNative = notifyBridge(normalized);
       if (normalized.active !== wasActive) {
         syncAudioSession(normalized.active);
       }
-
       if (normalized.active && !handledByNative) {
         setVisibilityListener(true);
         requestWakeLock();

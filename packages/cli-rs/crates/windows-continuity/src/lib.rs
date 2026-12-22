@@ -652,6 +652,8 @@ pub struct ActivationTransaction {
     pub attempt: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_hub_epoch: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_hub_epoch: Option<u64>,
 }
 
 impl ActivationTransaction {
@@ -804,6 +806,27 @@ impl ActivationKernel {
         &self.payload
     }
 
+    /// Monotonically records the latest observed `hub_epoch` for the active
+    /// transaction so rollback uses the real Hub epoch even after multiple
+    /// probation reconnects (`D5-16`). Returns `true` when the journal advanced.
+    pub fn note_observed_hub_epoch(&mut self, hub_epoch: u64) -> bool {
+        if hub_epoch == 0 {
+            return false;
+        }
+        let Some(transaction) = self.payload.transaction.as_mut() else {
+            return false;
+        };
+        if transaction
+            .observed_hub_epoch
+            .is_some_and(|existing| hub_epoch <= existing)
+        {
+            return false;
+        }
+        transaction.observed_hub_epoch = Some(hub_epoch);
+        self.payload.revision = self.payload.revision.saturating_add(1);
+        true
+    }
+
     #[cfg(test)]
     pub fn admission_open(&self) -> bool {
         self.payload
@@ -852,6 +875,7 @@ impl ActivationKernel {
                     hub_receipt_ids: BTreeMap::new(),
                     attempt: 1,
                     source_hub_epoch: Some(source_hub_epoch),
+                    observed_hub_epoch: Some(source_hub_epoch),
                 });
             }
             KernelEvent::BeginCrashRecovery {
@@ -875,6 +899,7 @@ impl ActivationKernel {
                     hub_receipt_ids: BTreeMap::new(),
                     attempt: 1,
                     source_hub_epoch: Some(source_hub_epoch),
+                    observed_hub_epoch: Some(source_hub_epoch),
                 });
             }
             KernelEvent::StageCandidate {
@@ -918,6 +943,7 @@ impl ActivationKernel {
                     hub_receipt_ids: BTreeMap::new(),
                     attempt: 1,
                     source_hub_epoch,
+                    observed_hub_epoch: source_hub_epoch,
                 });
             }
             KernelEvent::ActivationPrepared {
@@ -1083,12 +1109,37 @@ impl ActivationJournal {
     }
 
     pub fn store(&self, payload: &JournalPayload) -> Result<(), ContinuityError> {
-        store_checked_journal(
-            &self.path,
-            payload,
-            MAX_CONTROL_FRAME_BYTES,
-            JournalPayload::validate,
-        )
+        use fs2::FileExt as _;
+
+        if let Some(parent) = self.path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let lock_path = self.path.with_extension("lock");
+        let lock_file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&lock_path)?;
+        lock_file.lock_exclusive()?;
+        let result = (|| {
+            if let Ok(existing) =
+                load_checked_journal::<JournalPayload>(&self.path, MAX_CONTROL_FRAME_BYTES, JournalPayload::validate)
+                && payload.revision < existing.revision
+            {
+                return Err(ContinuityError::Invalid(
+                    "activation journal revision regression rejected",
+                ));
+            }
+            store_checked_journal(
+                &self.path,
+                payload,
+                MAX_CONTROL_FRAME_BYTES,
+                JournalPayload::validate,
+            )
+        })();
+        let _ = lock_file.unlock();
+        result
     }
 
     /// Move a journal that cannot be read, and its previous image, aside as
@@ -1221,6 +1272,11 @@ pub enum ControlMessage {
     },
     LaunchAuthorized {
         nonce: String,
+        /// Base64-encoded Ed25519 verifying key of the local daemon adoption authority.
+        /// Pinned over the inherited bootstrap pipe so the wrapper verifies every
+        /// `AdoptionChallenge` before rotating its broker proxies (`D5-16`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        authority_public_key: Option<String>,
     },
     BootPreflightReady {
         nonce: String,
@@ -1723,27 +1779,44 @@ fn replace_path(source: &Path, destination: &Path) -> Result<(), ContinuityError
     use windows_sys::Win32::Storage::FileSystem::{
         MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
     };
-    let source = source
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    const MAX_ATTEMPTS: usize = 10;
+
+    let source_wide = source
         .as_os_str()
         .encode_wide()
         .chain([0])
         .collect::<Vec<_>>();
-    let destination = destination
+    let destination_wide = destination
         .as_os_str()
         .encode_wide()
         .chain([0])
         .collect::<Vec<_>>();
-    if unsafe {
-        MoveFileExW(
-            source.as_ptr(),
-            destination.as_ptr(),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )
-    } == 0
-    {
-        return Err(ContinuityError::Io(std::io::Error::last_os_error()));
+    for attempt in 0..MAX_ATTEMPTS {
+        if unsafe {
+            MoveFileExW(
+                source_wide.as_ptr(),
+                destination_wide.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        } != 0
+        {
+            return Ok(());
+        }
+        let err = std::io::Error::last_os_error();
+        let retryable = matches!(
+            err.raw_os_error(),
+            Some(ERROR_ACCESS_DENIED) | Some(ERROR_SHARING_VIOLATION)
+        );
+        if !retryable || attempt + 1 >= MAX_ATTEMPTS {
+            return Err(ContinuityError::Io(err));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(
+            10u64.saturating_mul(1u64 << attempt.min(4)).min(150),
+        ));
     }
-    Ok(())
+    unreachable!()
 }
 
 #[cfg(test)]
@@ -2180,5 +2253,176 @@ mod tests {
             assert!(p.quarantined_sha256.len() <= MAX_QUARANTINED_ARTIFACTS);
             assert!(serde_json::to_vec(p).unwrap().len() < MAX_CONTROL_FRAME_BYTES);
         }
+    }
+
+    #[test]
+    fn structured_continuity_events_are_checksummed_and_bounded() {
+        let root = std::env::temp_dir().join(format!(
+            "xmatrix-continuity-events-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let log = ContinuityEventLog::new(root.join("events.json"));
+        for iteration in 0..(MAX_CONTINUITY_EVENTS + 7) {
+            log.append(
+                "supervisor",
+                "activation_transition",
+                Some(&format!("tx-{iteration}")),
+                Some(&hex_sha256(iteration.to_string().as_bytes())),
+                Some("recovering"),
+                None,
+            )
+            .unwrap();
+        }
+        let events = log.read().unwrap();
+        assert_eq!(events.len(), MAX_CONTINUITY_EVENTS);
+        assert_eq!(events.first().unwrap().sequence, 8);
+        let mut bytes = fs::read(root.join("events.json")).unwrap();
+        let index = bytes.iter().position(|byte| *byte == b's').unwrap();
+        bytes[index] = b'x';
+        fs::write(root.join("events.json"), bytes).unwrap();
+        assert!(log.read().is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    fn stage_test_update(kernel: &mut ActivationKernel, candidate: &ArtifactIdentity) {
+        kernel
+            .apply(KernelEvent::StageCandidate {
+                transaction_id: "tx-1".into(),
+                nonce: "n".repeat(32),
+                kind: TransactionKind::Update,
+                source_hub_epoch: Some(7),
+                artifact: candidate.clone(),
+            })
+            .unwrap();
+    }
+
+    fn commit_test_update(
+        kernel: &mut ActivationKernel,
+        prepared_receipt: &str,
+        prepared_digest: &str,
+    ) {
+        for event in [
+            KernelEvent::PreflightPassed,
+            KernelEvent::BeginDrain,
+            KernelEvent::DrainReady {
+                run_set_digest: "c".repeat(64),
+                generation_pins: BTreeSet::new(),
+            },
+            KernelEvent::OldExited,
+            KernelEvent::BeginRecovery,
+            KernelEvent::ActivationPrepared {
+                receipt_id: prepared_receipt.into(),
+                run_set_digest: prepared_digest.into(),
+            },
+            KernelEvent::LocalCommit,
+        ] {
+            kernel.apply(event).unwrap();
+        }
+    }
+
+    #[test]
+    fn activation_kernel_opens_admission_only_after_stable_granted() {
+        let committed = artifact("daemon-stable", 'a');
+        let candidate = artifact("daemon-next", 'b');
+        let mut kernel = ActivationKernel::new(JournalPayload {
+            generation_pins: BTreeSet::from([committed.generation.clone()]),
+            ..test_journal_payload(committed)
+        })
+        .unwrap();
+        stage_test_update(&mut kernel, &candidate);
+        assert!(!kernel.admission_open());
+        commit_test_update(&mut kernel, "prepared-1", &"d".repeat(64));
+        for event in [
+            KernelEvent::ActiveFenced {
+                receipt_id: "fenced-1".into(),
+            },
+            KernelEvent::BeginProbation,
+            KernelEvent::HubActive {
+                receipt_id: "active-1".into(),
+            },
+            KernelEvent::PersistStable,
+            KernelEvent::StableGranted,
+        ] {
+            kernel.apply(event).unwrap();
+        }
+        assert!(kernel.admission_open());
+        assert_eq!(kernel.payload().committed, candidate);
+        assert!(kernel.apply(KernelEvent::AbortBeforeCommit).is_err());
+    }
+
+    #[test]
+    fn failed_candidate_rolls_back_only_to_exact_previous_lkg() {
+        let committed = artifact("daemon-stable", 'a');
+        let candidate = artifact("daemon-next", 'b');
+        let mut kernel = ActivationKernel::new(JournalPayload {
+            last_hub_epoch: Some(7),
+            ..test_journal_payload(committed.clone())
+        })
+        .unwrap();
+        stage_test_update(&mut kernel, &candidate);
+        commit_test_update(&mut kernel, "prepared", &"c".repeat(64));
+        assert_eq!(kernel.payload().committed.sha256, candidate.sha256);
+        kernel
+            .apply(KernelEvent::BeginRollback {
+                transaction_id: "rollback-1".into(),
+                nonce: "r".repeat(32),
+                source_hub_epoch: 7,
+                artifact: committed.clone(),
+            })
+            .unwrap();
+        assert_eq!(
+            kernel.payload().candidate.as_ref().unwrap().sha256,
+            committed.sha256
+        );
+        assert!(
+            kernel
+                .payload()
+                .quarantined_sha256
+                .contains(&candidate.sha256)
+        );
+        assert_eq!(
+            kernel.payload().transaction.as_ref().unwrap().kind,
+            TransactionKind::Rollback
+        );
+    }
+
+    #[test]
+    fn observed_hub_epoch_advances_monotonically_and_journal_rejects_revision_regression() {
+        let committed = artifact("daemon-stable", 'a');
+        let candidate = artifact("daemon-next", 'b');
+        let mut kernel = ActivationKernel::new(JournalPayload {
+            last_hub_epoch: Some(7),
+            ..test_journal_payload(committed)
+        })
+        .unwrap();
+        stage_test_update(&mut kernel, &candidate);
+        assert!(!kernel.note_observed_hub_epoch(0));
+        assert!(kernel.note_observed_hub_epoch(9));
+        assert_eq!(
+            kernel.payload().transaction.as_ref().unwrap().observed_hub_epoch,
+            Some(9)
+        );
+        assert!(!kernel.note_observed_hub_epoch(8));
+        assert!(!kernel.note_observed_hub_epoch(9));
+        assert!(kernel.note_observed_hub_epoch(12));
+
+        let temp_dir = std::env::temp_dir().join(format!(
+            "xmatrix-wc-rev-guard-{}-{}",
+            std::process::id(),
+            kernel.payload().revision
+        ));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let journal = ActivationJournal::new(temp_dir.join("activation.json"));
+        let mut newer = kernel.payload().clone();
+        newer.revision = 10;
+        journal.store(&newer).unwrap();
+        let mut older = newer.clone();
+        older.revision = 9;
+        assert!(
+            journal.store(&older).is_err(),
+            "journal must reject stale revision regressions"
+        );
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

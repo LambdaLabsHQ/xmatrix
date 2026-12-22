@@ -1,4 +1,4 @@
-import { sealKeymapCommands } from "../document/document-transaction";
+import { sealDocumentCommand, sealKeymapCommands } from "../document/document-transaction";
 import { parseMathMarkdownSource } from "@xmatrix/protocol";
 import { pageSchema } from "@xmatrix/protocol/page-document";
 import { setBlockType, lift } from "prosemirror-commands";
@@ -358,7 +358,7 @@ export const openFence: Command = (state, dispatch) => {
         }
         tr.setSelection(TextSelection.near(tr.doc.resolve(Math.min(afterBlock + 1, tr.doc.content.size))));
       }
-      dispatch(tr.scrollIntoView());
+      dispatch(sealDocumentCommand(tr.scrollIntoView()));
     }
     return true;
   }
@@ -368,8 +368,8 @@ export const openFence: Command = (state, dispatch) => {
   const $start = state.doc.resolve(start);
   if (!$start.node(-1).canReplaceWith($start.index(-1), $start.indexAfter(-1), nodes.code_block)) return false;
   if (dispatch) {
-    dispatch(state.tr.delete(start, $from.end()).setBlockType(start, start, nodes.code_block,
-      { language: match[1].trim() }).scrollIntoView());
+    dispatch(sealDocumentCommand(state.tr.delete(start, $from.end()).setBlockType(start, start, nodes.code_block,
+      { language: match[1].trim() }).scrollIntoView()));
   }
   return true;
 };

@@ -106,7 +106,11 @@ export type DesktopBridge = {
    * notifications; null when they do not or the shell cannot be pushed to.
    * The Mac app says so with `app`, since Apple addresses it separately.
    */
-  pushDevice?: () => Promise<{ platform: "apns" | "fcm"; token: string; app?: "mac" } | null>;
+  pushDevice?: () => Promise<
+    | { platform: "apns" | "fcm"; token: string; app?: "mac" }
+    | { status: "unavailable" | "unsupported" | "denied" }
+    | null
+  >;
   /**
    * Ask the native mobile shell to show the OS store review prompt if its
    * local engagement threshold and cooldown are met. Silently no-ops otherwise.
@@ -164,6 +168,16 @@ export type DesktopBridge = {
    * Absent on shells older than signing in in place.
    */
   authorizeInBrowser?: (request: { url: string; redirectParam: string; ephemeral?: boolean }) => Promise<string>;
+  /** Abort an active browser sign-in flow and close any local loopback listener. */
+  cancelBrowserAuth?: () => Promise<void>;
+  /**
+   * Durably clear native shell session state on sign-out (WebView/Electron cookies,
+   * storage, staged temp attachments, OS badge, Desktop CLI/daemon session, and
+   * sibling Electron windows).
+   */
+  clearSession?: () => Promise<void>;
+  /** Notifies open desktop windows when another window signed out. */
+  onAuthChanged?: (listener: (event: { signedOut: boolean }) => void) => () => void;
   /** The shell takes `xmatrix://connect/oauth`, so a connect started in it returns to it from the browser. */
   connectReturn?: boolean;
   /**

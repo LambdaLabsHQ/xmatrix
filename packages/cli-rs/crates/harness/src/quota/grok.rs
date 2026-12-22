@@ -84,19 +84,18 @@ fn grok_credentials_from_auth_json(raw: &str) -> Option<(String, Option<String>)
 }
 
 fn chrono_like_parse_rfc3339_millis(value: &str) -> Result<i64, ()> {
-    // Prefer a simple DateTime parse via the std-less path used elsewhere: accept
-    // ISO-8601 by converting with the `time` crate is not available; fall back to
-    // treating pure numeric timestamps, otherwise rely on HTTP path without expiry skip.
-    if let Ok(numeric) = value.trim().parse::<i64>() {
+    let trimmed = value.trim();
+    if let Ok(numeric) = trimmed.parse::<i64>() {
         return Ok(if numeric > 1_000_000_000_000 {
             numeric
         } else {
             numeric * 1000
         });
     }
-    // Without a dedicated datetime crate, skip expiry enforcement for RFC3339 strings
-    // and allow the request to fail with 401 if truly expired.
-    Err(())
+    let parsed = time::OffsetDateTime::parse(trimmed, &time::format_description::well_known::Rfc3339)
+        .map_err(|_| ())?;
+    let millis = parsed.unix_timestamp_nanos() / 1_000_000;
+    i64::try_from(millis).map_err(|_| ())
 }
 
 fn grok_cli_user_agent() -> String {
@@ -544,5 +543,22 @@ mod tests {
         assert!(grok_billing_usage_from_value(&json!({"config": {
             "monthlyLimit": { "val": 0 }, "used": { "val": 0 }, "billingPeriodEnd": "2026-09-01T00:00:00+00:00"
         }})).is_none());
+    }
+
+    #[test]
+    fn rfc3339_expiry_parser_handles_utc_offsets_fractional_and_invalid() {
+        assert_eq!(
+            chrono_like_parse_rfc3339_millis("2026-01-01T00:00:00Z"),
+            Ok(1_767_225_600_000)
+        );
+        assert_eq!(
+            chrono_like_parse_rfc3339_millis("2026-01-01T08:00:00.250+08:00"),
+            Ok(1_767_225_600_250)
+        );
+        assert_eq!(
+            chrono_like_parse_rfc3339_millis("1767225600"),
+            Ok(1_767_225_600_000)
+        );
+        assert!(chrono_like_parse_rfc3339_millis("not-a-timestamp").is_err());
     }
 }

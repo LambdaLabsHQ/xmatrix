@@ -128,4 +128,12 @@ test("Gmail notification failure reports retain PG SQLSTATE and database failure
   assert.ok(metadata.includes("Capture operation: gmail.notification"));
   assert.ok(metadata.some((line) => line.startsWith("Database failure 1: app.credentials.resolve · shard-0 · single_read · sql · app_credentials_resolve_v1 · 53300 ·")));
   assert.doesNotMatch(JSON.stringify([event, metadata]), /PRIVATE_SENTINEL|postgres:\/\//u);
+
+  envelopes.length = 0;
+  reportGmailNotificationFailure(new DOMException("The operation was aborted due to timeout", "TimeoutError"), { attempt: 2 });
+  await sendErrorReports();
+  const [timeoutEvent] = exceptionEvents(envelopes);
+  assert.ok(timeoutEvent);
+  assert.equal(timeoutEvent.extra.gmail_notification_kind, "TimeoutError");
+  assert.equal(timeoutEvent.extra.gmail_notification_attempt, "2");
 });

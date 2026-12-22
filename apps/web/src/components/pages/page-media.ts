@@ -6,6 +6,7 @@ import { Plugin } from "prosemirror-state";
 import type { EditorView, NodeView } from "prosemirror-view";
 import { getDesktopBridge } from "@/lib/desktop/bridge";
 import { sha256BlobWithPartStates, type PreparedBlobHash } from "@/lib/relay-v2/message-attachment-upload-client";
+import { sealDocumentCommand } from "../document/document-transaction";
 import { isMediaControlHit, resolveMediaPointerStopEvent } from "../document/flow-media-selection";
 import { releaseMediaElement } from "../dashboard/live-block-node-views";
 import {
@@ -13,8 +14,10 @@ import {
   shouldQueryNativeClipboardImages,
 } from "../dashboard/native-clipboard-images";
 import {
-  buildPageMediaInsertTransaction, dropOwnedMedia, pageMediaOwnKey, pageMediaOwnSpec, releasePageMedia, rememberOwnedImages,
-  retainPageMedia, type LocalMedia,
+  addPendingMediaPlaceholders, attachRemovePendingMediaMeta, buildPageMediaInsertTransaction,
+  buildPendingMediaDecorations, findPendingMediaPlaceholder, pageMediaOwnKey, pageMediaOwnSpec,
+  removePendingMediaPlaceholder, retainPageMedia, updatePendingMediaProgress,
+  type LocalMedia, type PendingMediaPlaceholder,
 } from "./page-media-own";
 
 export type { LocalMedia };
@@ -265,48 +268,76 @@ export async function insertPageMediaFiles(
     input.onFailure(`${file.name || "The file"} is larger than ${RELAY_V2_BLOB_MAX_BYTES / 1024 ** 3} GB.`);
     return false;
   });
-  const placed = await Promise.all(accepted.map(async (file) => {
-    const precomputedHash = await sha256BlobWithPartStates(file);
-    const src = pageMediaReference(precomputedHash.contentHash, file.type)!;
-    const name = parsePageMedia(src)!.file;
-    // One preview per file. A second paste of a file already on the page shares it,
-    // and a failure of that paste must not revoke the preview the first one still shows.
-    const local = retainPageMedia(input.local, name, () => URL.createObjectURL(file));
-    return { id: crypto.randomUUID(), file, src, local, name, precomputedHash };
-  }));
-  const releasePlaced = () => {
-    for (const item of placed) releasePageMedia(input.local, item.name, item.local, URL.revokeObjectURL);
-  };
-  if (!placed.length || view.isDestroyed) {
-    releasePlaced();
-    return;
-  }
-  const imageNodes = placed.map(({ file, src }) => pageSchema.nodes.image.create({ src, alt: file.name || "" }));
-  const { tr, range } = buildPageMediaInsertTransaction(view.state, imageNodes, at);
-  rememberOwnedImages(tr, range, placed);
-  view.dispatch(tr.scrollIntoView());
-  for (const { id, file, local, name, precomputedHash } of placed) {
-    const report = (progress: number | null) => {
-      local.progress = progress;
-      for (const listener of local.listeners) listener();
+  if (!accepted.length || view.isDestroyed) return;
+  const anchorPos = at === "end"
+    ? view.state.doc.content.size
+    : at === null
+      ? view.state.selection.from
+      : Math.max(0, Math.min(at, view.state.doc.content.size));
+  const pendingItems = accepted.map((file) => {
+    const id = crypto.randomUUID();
+    const previewUrl = URL.createObjectURL(file);
+    const placeholder: PendingMediaPlaceholder = {
+      id,
+      pos: anchorPos,
+      ...(at === "end" ? { atEnd: true } : {}),
+      name: file.name || "",
+      previewUrl,
+      video: file.type.startsWith("video/"),
+      progress: 0,
     };
-    upload(file, report, precomputedHash).then(() => {
-      // The preview stays: the node is still drawn from this copy. Its holder is released with the editor.
-      report(null);
-      local.listeners.clear();
-    }, (error: unknown) => {
+    return { id, file, previewUrl, placeholder };
+  });
+  // Keep unuploaded media strictly in local L0 decorations mapped through `tr.mapping`;
+  // never mutate L3 `Y.Doc` until the upload succeeds.
+  view.dispatch(addPendingMediaPlaceholders(view.state, pendingItems.map((item) => item.placeholder)));
+
+  await Promise.all(pendingItems.map(async ({ id, file, previewUrl }) => {
+    let previewTransferred = false;
+    try {
+      const precomputedHash = await sha256BlobWithPartStates(file);
+      const src = pageMediaReference(precomputedHash.contentHash, file.type);
+      const parsed = src ? parsePageMedia(src) : null;
+      if (!src || !parsed) {
+        throw new Error(SUPPORTED_MEDIA_MESSAGE);
+      }
+      await upload(file, (percent) => {
+        if (!view.isDestroyed) {
+          view.dispatch(updatePendingMediaProgress(view.state, id, percent));
+        }
+      }, precomputedHash);
+      if (view.isDestroyed) return;
+      const retained = retainPageMedia(input.local, parsed.file, () => {
+        previewTransferred = true;
+        return previewUrl;
+      });
+      retained.progress = null;
+      for (const listener of retained.listeners) listener();
+      retained.listeners.clear();
+      const mapped = findPendingMediaPlaceholder(view.state, id);
+      const targetAt: PageMediaInsertAt = mapped
+        ? (mapped.atEnd ? "end" : mapped.pos)
+        : at;
+      const imageNode = pageSchema.nodes.image.create({ src, alt: file.name || "" });
+      const { tr } = buildPageMediaInsertTransaction(view.state, [imageNode], targetAt);
+      attachRemovePendingMediaMeta(tr, id);
+      view.dispatch(sealDocumentCommand(tr.scrollIntoView()));
+    } catch (error: unknown) {
       input.onFailure(`${file.name || "The file"} could not be uploaded${
         error instanceof Error && error.message ? `: ${error.message}` : "."}`);
-      if (!view.isDestroyed) view.dispatch(dropOwnedMedia(view.state, id));
-      releasePageMedia(input.local, name, local, URL.revokeObjectURL);
-    });
-  }
+      if (!view.isDestroyed) {
+        view.dispatch(removePendingMediaPlaceholder(view.state, id));
+      }
+    } finally {
+      if (!previewTransferred) URL.revokeObjectURL(previewUrl);
+    }
+  }));
 }
 
 /**
- * Pasting or dropping images and videos uploads them into the page: each is in
- * the text at once, drawn from the writer's own copy until it has uploaded.
- * A file that does not upload leaves the text again, and `onFailure` says why.
+ * Pasting or dropping images and videos uploads them into the page: each renders
+ * locally as an L0 uploading placeholder until the Hub accepts the blob, then commits
+ * into the shared Y.Doc at its mapped position. Failed uploads leave Y.Doc untouched.
  */
 export function pageMediaPaste(input: {
   upload: () => UploadPageMedia | undefined;
@@ -318,6 +349,9 @@ export function pageMediaPaste(input: {
     key: pageMediaOwnKey,
     state: pageMediaOwnSpec(),
     props: {
+      decorations(state) {
+        return buildPendingMediaDecorations(state);
+      },
       handlePaste(view, event) {
         if (!view.editable || view.state.selection.$from.parent.type.spec.code) return false;
         const files = mediaFiles(event.clipboardData);
@@ -342,7 +376,7 @@ export function pageMediaPaste(input: {
             }
             if (fallbackPlainText) {
               const { from, to } = view.state.selection;
-              view.dispatch(view.state.tr.insertText(fallbackPlainText, from, to));
+              view.dispatch(sealDocumentCommand(view.state.tr.insertText(fallbackPlainText, from, to)));
             }
           });
           return true;

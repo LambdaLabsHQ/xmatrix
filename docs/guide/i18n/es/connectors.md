@@ -49,7 +49,7 @@ Suscribir una conversación a una fuente publica allí los eventos de esa fuente
 
 Las palabras tras el destino seleccionan qué tipos de eventos se publican. Sin ellas se aplican los valores por defecto de la app, y `all` incluye todos los tipos.
 
-Los tipos de GitHub son `issues`, `pulls`, `comments`, `reviews`, `commits`, `checks`, `status` y `releases`. `except:LOGIN` excluye la actividad de una cuenta concreta de GitHub: issues y pull requests que abrió y otros eventos que originó. `@github:subscribe:acme/web issues pulls except:octocat` publica los issues y pull requests de todos los demás; `@github:unsubscribe:acme/web except:octocat` retira esa excepción. Todo pull request abierto por un agente queda suscrito automáticamente a la conversación del agente, así que su resultado de CI, revisiones y fusión llegan donde se pidió el trabajo.
+Los tipos de GitHub son `issues`, `pulls`, `comments`, `reviews`, `commits`, `checks`, `status`, `releases` y `code-scanning`. `except:LOGIN` excluye la actividad de una cuenta concreta de GitHub: issues y pull requests que abrió y otros eventos que originó. `@github:subscribe:acme/web issues pulls except:octocat` publica los issues y pull requests de todos los demás; `@github:unsubscribe:acme/web except:octocat` retira esa excepción. Todo pull request abierto por un agente queda suscrito automáticamente a la conversación del agente, así que su resultado de CI, revisiones y fusión llegan donde se pidió el trabajo.
 
 Un evento también puede iniciar un agente: un [programa](programs.md#events-from-connected-apps) en una página queda a la espera de recibirlo.
 
@@ -91,7 +91,7 @@ Las acciones de cada app figuran en su panel dentro de **Apps** y en el composit
 | Google Cloud | `gcp` | Incidente de monitorización disparado, resuelto | Proyectos, Cloud Run, logs, métricas, costes, APIs |
 | CircleCI | `circleci` | Fallido, exitoso | |
 | Buildkite | `buildkite` | Fallido, aprobado | |
-| Stripe | `stripe` | Pagos fallidos, disputas y cambios de suscripción. Conecta con Stripe o recibe cada evento de un objeto desde un webhook que crees | `accounts`, `list_events`, `get_event`, `list_payment_intents`, `get_payment_intent`, `list_invoices`, `get_invoice`, `list_subscriptions`, `get_subscription`, `list_disputes`, `get_dispute` (solo lectura) |
+| Stripe | `stripe` | Pagos fallidos, disputas y cambios de suscripción. Conecta con Stripe o recibe cada evento de un objeto desde un webhook que crees | `accounts`, `api_schema`, `api_read` (solo lectura) |
 | Google Docs, Drive & Sheets | `google` | | `read_doc`, `create_doc`, `append_doc`, `read_sheet`, `update_sheet`, `create_sheet`, `list_files` |
 | Google Search Console | `googlesearchconsole` | | `query`, `inspect_url`, sitemaps, propiedades, verificación |
 | Google Calendar | `googlecalendar` | | `list_calendars`, `list_events`, `get_event`, `freebusy`, `create_event`, `update_event`, `delete_event` (las escrituras piden aprobación por defecto; [guía](https://github.com/LambdaLabsHQ/xmatrix/blob/HEAD/docs/connectors/google-calendar.md)) |
@@ -99,7 +99,7 @@ Las acciones de cada app figuran en su panel dentro de **Apps** y en el composit
 | Google Ads | `googleads` | | `list_accounts`, `read_account`, `query`, `validate_mutations`; `mutate`, `set_campaign_status` (piden aprobación por defecto) |
 | Google Play Console | `googleplay` | | `list_apps`, `tracks`, `release`, `base_plans`, `base_plan`, `one_time_product`, `api_operations`, `api_schema`, `api_read`, `api_plan`, `api_write`, `api_upload` |
 | Google Business Profile | `googlebusinessprofile` | | `list_accounts`, `list_locations`, `performance`, `reviews`, `reply_review` |
-| Google AdSense | `googleadsense` | | `list_accounts`, `list_sites`, `list_adunits`, `report`, `list_payments`, `list_alerts`, `list_policy_issues` |
+| Google AdSense | `googleadsense` | | `list_accounts`, `report`, `api_schema`, `api_read` |
 | Google AdMob | `googleadmob` | | `list_accounts`, `list_apps`, `list_adunits`, `report`, `api_schema`, `api_read` |
 | PageSpeed Insights | `pagespeed` | | `audit`, `field` |
 | Bing Webmaster Tools | `bingwebmaster` | | `list_sites`, `traffic`, `queries`, `pages`, `crawl_stats`, `submit_urls`, `submit_sitemap`, `indexnow` |
@@ -301,7 +301,7 @@ debe inspeccionarse antes de reintentarse, especialmente al crear un recurso nue
 
 Un agente actúa mediante un mensaje visible en la conversación, con las mismas acciones
 y reglas que una persona al escribir el comando. `xmatrix connector list` muestra las
-apps conectadas y sus comandos; `xmatrix send <channel-id> "<command>"`
+apps conectadas y sus comandos; `xmatrix call "<command>"`
 publica uno. Su resultado responde a ese mensaje. No tienes que configurar nada
 en el agente.
 
@@ -314,7 +314,7 @@ en lugar de `*`. No existe un conector MCP ni resultados de correo visibles solo
 No uses estas acciones para recuperar códigos de inicio de sesión ni credenciales que deban
 quedar fuera de los mensajes. No existe ninguna acción de transferencia de Gmail a secretos del Space.
 Para un inicio de sesión manual autorizado, un agente puede solicitar
-`xmatrix request secret-add <fresh-alias> --env QA_LOGIN_CODE --reason "QA login"`;
+`⟦doc card secret-add:<fresh-alias> env:QA_LOGIN_CODE⟧QA login⟦/doc⟧`;
 un administrador del Space introduce el código en la tarjeta de solicitud, nunca en el chat. Luego el agente
 usa `xmatrix secret exec --secret <fresh-alias>=QA_LOGIN_CODE -- <login-command>`
 para inyectarlo en un proceso que no lo imprime ni lo incluye en capturas de pantalla,

@@ -111,30 +111,3 @@ pub fn draft_normalize_write_target_mode(
     0
   }
 }
-
-///|
-pub(all) struct DraftMentionInsertPlan {
-  split_at : Int
-  next_cursor : Int
-}
-
-///|
-#export_name("draft_plan_mention_insert")
-pub fn draft_plan_mention_insert(
-  draft_len : Int,
-  cursor : Int,
-  target_len : Int,
-  needs_leading_space : Bool,
-) -> DraftMentionInsertPlan where {
-  proof_require: draft_len >= 0,
-  proof_require: target_len >= 1,
-  proof_ensure: res => res.split_at >= 0 && res.split_at <= draft_len,
-  proof_ensure: res => res.next_cursor ==
-    res.split_at + (if needs_leading_space { 1 } else { 0 }) + 1 + target_len + 1,
-  proof_ensure: res => res.next_cursor > res.split_at,
-} {
-  let split_at = draft_clamp_cursor(cursor, draft_len)
-  let lead = if needs_leading_space { 1 } else { 0 }
-  let inserted_len = lead + 1 + target_len + 1
-  { split_at, next_cursor: split_at + inserted_len }
-}

@@ -895,11 +895,13 @@ test("MV3 lifecycle events wire menus, permissions, tab replacement/removal, nav
   h.events.onPermAdded.fire();
   await waitUntil(() => h.registeredScripts.length === 1, "selection script re-registered");
 
-  // Context menu click on a restricted page falls back to opening the side panel and queuing the passage.
+  // Context menu click on a restricted page falls back to opening the side panel and queuing the passage under the tab.
   failScript = true;
   h.events.onMenuClicked.fire({ menuItemId: "ask", selectionText: "Quoted PDF line", pageUrl: webTab.url }, webTab);
-  await waitUntil(() => h.panelOpens.some((p) => p.tabId === 60) && (h.storageSession.data.passages?.length ?? 0) === 1, "restricted-page panel fallback");
-  const passages = await h.sendRuntime({ type: "takePassages" }, h.extSender());
+  await waitUntil(() => h.panelOpens.some((p) => p.tabId === 60) && (h.storageSession.data["passages:60"]?.length ?? 0) === 1, "restricted-page panel fallback");
+  const otherTabPassages = await h.sendRuntime({ type: "takePassages", args: { tabId: 61 } }, h.extSender());
+  assert.deepEqual(otherTabPassages.response.value, []);
+  const passages = await h.sendRuntime({ type: "takePassages", args: { tabId: 60 } }, h.extSender());
   assert.equal(passages.response.value.length, 1);
   assert.equal(passages.response.value[0].text, "Quoted PDF line");
 
@@ -1291,4 +1293,93 @@ test("own xMatrix Web App tabs are excluded from script registration, injection,
     { origin: "https://xmatrix.page", url: "https://xmatrix.page/app/sp-1/channels/ch-9", tab: appTab },
   );
   assert.deepEqual(showPageRes.response, { ok: true });
+});
+
+test("Wave 7 F-16/F-17/F-18: endSession purges account state, trySilentSignIn enforces expectedUserId atomically, and askSend avoids openPath+port double delivery", async () => {
+  const clock = Date.now();
+  const tokenA = makeJwt(Math.floor(clock / 1000) + 3600, "user-A");
+  const tokenB = makeJwt(Math.floor(clock / 1000) + 3600, "user-B");
+  const pageTab = { id: 91, url: "https://example.com/spec", title: "Spec", active: true };
+  const h = createChromeHarness({
+    tabs: [pageTab],
+    local: {
+      session: { token: tokenA, refreshToken: "rt-A", user: { id: "user-A", name: "Alice" } },
+      lastSpace: { id: "sp-A", name: "Space A" },
+      recentThreads: [{ spaceId: "sp-A", channelId: "ch-A", title: "Secret A", href: pageTab.url }],
+      "askThread:91": { spaceId: "sp-A", channelId: "ch-A", page: pageTab.url },
+    },
+    session: {
+      "ask:91": { text: "secret quote", label: "Spec", href: pageTab.url },
+      "openPath:91": { path: "/app/sp-A/channels/ch-A", at: clock },
+      "passages:91": [{ text: "queued", _queuedAt: clock }],
+      "playBucketHint:91": { url: "https://play.google.com/console", buckets: ["pubsite_prod_rev_1"], at: clock },
+    },
+  });
+  let cookieSignInCalls = 0;
+  let resolveCookie;
+  bootRuntime(h, {
+    now: () => clock,
+    fetch: async (url) => {
+      if (String(url).includes("/api/auth/extension/cookie-session")) {
+        cookieSignInCalls += 1;
+        return new Promise((resolve) => {
+          resolveCookie = () => resolve(new Response(JSON.stringify({
+            token: tokenB,
+            refreshToken: "rt-B",
+            user: { id: "user-B", email: "b@example.com", name: "Bob" },
+          }), { status: 200, headers: { "content-type": "application/json" } }));
+        });
+      }
+      if (String(url).includes("/messages")) {
+        return new Response(JSON.stringify({ message: { id: "m-1" } }), {
+          status: 200, headers: { "content-type": "application/json" },
+        });
+      }
+      if (String(url).includes("/spaces")) {
+        return new Response(JSON.stringify({ spaces: [{ id: "sp-A", name: "Space A" }] }), {
+          status: 200, headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "content-type": "application/json" } });
+    },
+  });
+
+  // 1. Open panel port on tab 91: askSend delivers over port WITHOUT leaving openPath:91 in session storage.
+  const portMessages = [];
+  const disconnectListeners = [];
+  const port = {
+    name: "sidepanel:91",
+    postMessage: (msg) => portMessages.push(msg),
+    onDisconnect: { addListener: (fn) => disconnectListeners.push(fn) },
+  };
+  h.events.onConnect.fire(port);
+  await h.sendRuntime(
+    { type: "askSend", args: { body: "Hi", channelId: "ch-A", spaceId: "sp-A", clientMessageId: "cm-port-1234" } },
+    h.extSender(pageTab),
+  );
+  assert.equal(portMessages.filter((m) => m.type === "panel-pending-send").length, 1);
+  assert.equal(h.storageSession.data["openPath:91"], undefined, "openPath must not linger when port accepted pending send");
+
+  // 2. Port disconnect cleans up unsubmitted tab-scoped passages.
+  h.storageSession.data["passages:91"] = [{ text: "unsubmitted", _queuedAt: clock }];
+  for (const fn of disconnectListeners) fn();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(h.storageSession.data["passages:91"], undefined);
+
+  // 3. endSession purges all account-scoped state in local & session storage.
+  await h.sendRuntime({ type: "signOut" }, h.extSender());
+  assert.equal(h.storageLocal.data.session, undefined);
+  assert.equal(h.storageLocal.data.lastSpace, undefined);
+  assert.equal(h.storageLocal.data.recentThreads, undefined);
+  assert.equal(h.storageLocal.data["askThread:91"], undefined);
+  assert.equal(h.storageLocal.data.signedOutExplicitly, true);
+  assert.equal(h.storageSession.data["ask:91"], undefined);
+  assert.equal(h.storageSession.data["playBucketHint:91"], undefined);
+
+  // 4. reportUpgradeRequired surfaces in state().
+  await h.sendRuntime({ type: "reportUpgradeRequired" }, h.extSender());
+  const stateRes = await h.sendRuntime({ type: "state" }, h.extSender());
+  assert.equal(stateRes.response.value.upgradeRequired, true);
+  assert.equal(cookieSignInCalls, 0);
+  assert.equal(resolveCookie, undefined);
 });

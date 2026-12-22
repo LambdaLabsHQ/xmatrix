@@ -1,7 +1,7 @@
 import { compareAgentTraceEvents } from "./agent-trace-replica";
 import type { ChannelMessage, ObservabilityEvent } from "@xmatrix/protocol";
 
-export type AgentTraceTargetLike = {
+type AgentTraceTargetLike = {
   id?: string;
   name: string;
   status?: string;
@@ -74,21 +74,6 @@ export type AgentTraceTimelineBlock = {
   format: "text" | "json" | "diff";
   collapsed?: boolean;
 };
-
-export function buildAgentConversationTraceStream(
-  history: ChannelMessage[],
-  target: AgentTraceTargetLike,
-  events: ObservabilityEvent[]
-): string {
-  void history;
-  void target;
-  const sections = buildAgentConversationTraceTimeline(history, target, events);
-
-  return sections
-    .map((section) => agentTraceSection(section.title, section.body))
-    .filter(Boolean)
-    .join("\n\n");
-}
 
 export function buildAgentConversationTraceTimeline(
   history: ChannelMessage[],
@@ -409,11 +394,6 @@ function stringTraceField(value: unknown): string {
   return typeof value === "string" && value.trim() ? value.trim() : "";
 }
 
-function agentTraceSection(title: string, body: string): string {
-  const text = normalizeTraceStreamText(body);
-  return text ? `### ${title}\n\n${text}` : "";
-}
-
 export function buildAgentChannelMessageTraceStream(
   history: ChannelMessage[],
   target: AgentTraceTargetLike,
@@ -601,7 +581,7 @@ function resolveConnectionRetrySection(turn: AgentTraceTurn, record: TraceEventR
   return false;
 }
 
-export type AgentTraceHeaderStatus = {
+type AgentTraceHeaderStatus = {
   tone: "error" | "warning";
   title: string;
   detail: string;

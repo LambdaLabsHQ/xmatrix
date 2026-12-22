@@ -1,9 +1,12 @@
 # Lint gates and public CI
 
-`scripts/ci.mjs` is the shared validation entrypoint. The `node-checks`
-partition runs Oxlint on tracked JavaScript and TypeScript, including tests and
-scripts. The Linux `rust-cli` partition runs Clippy on the complete workspace
-and all targets before the full Cargo suite. Native Windows still runs the full
+`scripts/ci.mjs` is the shared validation entrypoint. The `duplicates` static
+partition runs type-aware Oxlint (`oxlint-tsgolint`) alongside `ast-grep`,
+module-boundary checks, and `squawk` SQL DDL checks on tracked JavaScript,
+TypeScript, and SQL migrations (keeping the 4-CPU `node-checks` test runner
+free of multi-threaded linter CPU contention). The Linux `rust-cli` partition
+runs Clippy on the complete workspace and all targets before the full Cargo
+suite. Native Windows still runs the full
 Cargo suite. Install the pinned Rust 1.96.0 toolchain and its `clippy` component
 before running the Rust partition locally.
 
@@ -37,7 +40,7 @@ CI validates in two tiers, chosen in one place: the `changes` job of `ci.yml`
 (its `tier` output). Pull request CI is the fast tier, a pre-merge check whose
 jobs each finish in about two minutes including setup:
 
-- `node-tests`: Oxlint and the protocol, billing, PostgreSQL package, Chrome
+- `node-tests`: the protocol, billing, PostgreSQL package, Chrome
   extension and script tests. The package check
   typechecks once, via the `tsc` build its tests run, then checks migration
   syntax. Migration files are normalized to LF before the checksum and the
@@ -51,19 +54,20 @@ jobs each finish in about two minutes including setup:
   compiler version, repo-relative path and source) under
   `~/.cache/xmatrix/chrome-extension-build-app` in CI, pruned by LRU to
   `24 MiB` (`apps/chrome-extension/scripts/build-app-cache.mjs`) before saving;
-- `node-tests (static)`: the duplicate-code scan plus the static checks that
+- `node-tests (static)`: type-aware Oxlint, the duplicate-code scan plus the static checks that
   need no test run (synchronized versions, dependency reachability, unused
   imports, the pinned Apple and Google catalogs, duplicate CSS rules and the
   source line limit), on their own runner. It builds the package exports
-  first, which reachability reads. jscpd's
-  default store rejected every lookup miss with a new `Error`, and the scan
-  spent most of its CPU capturing those stack traces; it now uses a store with
-  the same get/set contract that rejects misses with one shared reason, and
-  hashes with Node's one-shot MD5, the same digest jscpd computes. The scan is
-  one single-threaded process, so the static checks use the cores it leaves
-  idle; they had been contending with the CPU-saturated test group. In a
-  combined invocation the scan still runs after, never beside, the
-  process-tree timing lanes;
+  first, which both Knip modes read. Simple Node checks run directly from
+  the root manifest. Compound scripts and lifecycle hooks still use pnpm.
+  The default branch warms a single duplicate-token archive after the Node
+  tests. Hosted fast PRs only restore it. Release jobs scan cold. The scanner
+  verifies the archive against its own code, lockfile, runtime and tokenizer
+  settings, then matches files by format and content. A damaged or incompatible
+  archive falls back to full tokenization. Every run rechecks ignore markers
+  and compares windows across the entire current file set, including new and
+  cached files. Check the worker count and cache hits in the scan summary
+  alongside the restore duration when investigating a slow static job.
 - `web-unit`, `web-build` and `web-check` run the Web unit tests, browser
   fixture build and TypeScript/ESLint checks in parallel. The full tier runs
   all three tasks in one Turbo graph. A production build may reuse a
@@ -76,12 +80,9 @@ jobs each finish in about two minutes including setup:
   Import those types directly inside the protocol and re-export them at
   the package boundary so unrelated edits avoid the message dependency graph.
   Browser shards and the performance budget still gate stable releases.
-- `hub (static)` and `hub (1/8)`…`hub (8/8)`, only when the diff reaches the
-  Hub (`packages/hub`, `packages/db`, `packages/protocol`, the Agent prompts
-  or a shared root file): the complete Hub suite a Hub train gates on, in
-  eight duration-balanced shards. From 2026-11-17 to 11-24, 53 of 65 failed trains failed on
-  this suite, on changes that had merged without running it, and each held
-  every change riding that train until main was fixed;
+- `hub (static)`, `hub (packages)` and `hub (tests)` run when the diff
+  reaches the Hub. These jobs check the build, workspace PostgreSQL suites
+  and Hub test files respectively. The release train uses the same suite.
 - `rust-clippy-linux` and `rust-clippy-windows` check the complete workspace
   and all targets on separate Linux runners. The second cross-checks
   `x86_64-pc-windows-msvc`. Both must pass. CI Budget records the longer
@@ -243,13 +244,14 @@ queries and workspace `package.json` `"version"` stamps, and scopes
 namespace/default/dynamic imports, opaque filesystem/eval reads (`skipOpaqueIo`),
 non-barrel modules, global or unresolvable
 lockfile changes, or PostgreSQL migration changes so unrelated edits do not
-trigger full-suite cache misses. Under `skipOpaqueIo` (`web-unit`), non-`fs`
+trigger full-suite cache misses. All suites default to `skipOpaqueIo`. Non-`fs`
 `readFile` identifiers are ignored, static `__dirname`/`import.meta.url`/
 `require.resolve` reads, literal-only reader helpers, static `readdirSync`
 directory scans, static `loadTypeScriptModule`/`require` targets, verified
 `workspace-shell-source-fixture.cjs`/`source-scan-fixture.cjs` callers, and
 pure `os.tmpdir()` fixture tests (such as `apps/web/scripts/run-check-ci.test.mjs`)
-are resolved fail-closed instead of unconditionally re-running on every Web PR.
+are resolved when their inputs can be fully identified. A read following a
+destructured import on the same line is checked separately.
 Release-stamped `ci.yml` runs
 (`inputs.ref != ''`) skip `test-pass-cache` altogether so version-bumped
 release checkouts never overwrite `refs/heads/beta`'s pass cache, while
@@ -288,8 +290,14 @@ applying migrations once at
 cluster startup, the runner snapshots a clean unseeded template database
 (`XMATRIX_TEST_POSTGRES_CLEAN_TEMPLATE`) so `isolatedPostgres()` clones fresh
 isolated databases under a PostgreSQL advisory lock in tens of milliseconds
-instead of re-running the full migration sequence per test (while `migrate: false`
-and `migrationFixture()` still exercise `migrate.mjs` directly). When every
+instead of re-running the full migration sequence per test. The
+`freshMigration` option forces the migration CLI and `migrate: false` creates
+an empty database. Tests that read selected SQL files dynamically import the
+helpers from `postgres-migration.fixture.mjs` and always run. The common fixture
+starts the CLI in its script directory. PostgreSQL test results track the
+whole DB scripts and migrations directories, cluster bootstrap and toolchain
+inputs. The hosted cluster snapshot uses an exact key over those directories,
+bootstrap, toolchain setup and the lockfile. When every
 `hub-packages` test hits the content-addressed pass cache and no seed snapshot
 needs saving, the runner skips PostgreSQL bootstrap and Turbo build altogether;
 otherwise, `hub-packages` and `hub-files` both pre-transpile

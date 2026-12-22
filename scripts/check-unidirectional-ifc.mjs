@@ -398,7 +398,18 @@ export function analyzePurity(program, targetFilePaths, depsCollector) {
         }
       }
 
-      // 4. Default-Deny `new X(...)`: ONLY `new Map(...)`, `new Set(...)`, `new RegExp(...)` are allowed
+      // 4. Default-Deny `new X(...)`: ONLY `new Map(...)`, `new Set(...)`, `new RegExp(...)` are allowed.
+      // Stateful `/g` and `/y` regex flags mutate `lastIndex` on `.exec()`/`.test()`, violating purity.
+      if (ts.isRegularExpressionLiteral(node)) {
+        const lastSlash = node.text.lastIndexOf("/");
+        const flags = lastSlash >= 0 ? node.text.slice(lastSlash + 1) : "";
+        if (flags.includes("g") || flags.includes("y")) {
+          recordDirect(fn, sf, {
+            line: getLine(sf, node),
+            message: `Stateful regex literal '${node.text}' with /g or /y flag mutates lastIndex and is forbidden in pure code`,
+          });
+        }
+      }
       if (ts.isNewExpression(node)) {
         const ctor = ts.isIdentifier(node.expression) ? node.expression.text : node.expression.getText(sf);
         if (ctor !== "Map" && ctor !== "Set" && ctor !== "RegExp") {
@@ -406,6 +417,15 @@ export function analyzePurity(program, targetFilePaths, depsCollector) {
             line: getLine(sf, node),
             message: `Impure constructor 'new ${ctor}(...)' is forbidden in pure code`,
           });
+        } else if (ctor === "RegExp" && node.arguments && node.arguments.length >= 2) {
+          const flagsArg = node.arguments[1];
+          const flagsText = ts.isStringLiteral(flagsArg) || ts.isNoSubstitutionTemplateLiteral(flagsArg) ? flagsArg.text : null;
+          if (flagsText === null || flagsText.includes("g") || flagsText.includes("y")) {
+            recordDirect(fn, sf, {
+              line: getLine(sf, node),
+              message: `RegExp constructor with dynamic or stateful (/g, /y) flags is forbidden in pure code`,
+            });
+          }
         }
       }
 

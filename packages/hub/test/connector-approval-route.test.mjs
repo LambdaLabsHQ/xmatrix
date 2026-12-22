@@ -52,8 +52,10 @@ function fixture({ denied = false, providerId = "gmail", actionId = "send", held
     "./connectors/credentials": { connectorActionRequestRepository: () => repository },
     "./connectors/registry": { connectorProvider: () => ({ id: "gmail" }) },
     "./connectors/action-catalog": { connectorActionCatalog: () => new Map([["send", { executor: {} }]]) },
-    "./connectors/connector-commands": { runConnectorAction: async (...args) => { calls.push(["run", ...args]); return "Gmail send: completed; sent"; },
-      announceActionRequests: async (_env, spaceId, channelId) => { calls.push(["announce", spaceId, channelId]); } },
+    "./connectors/connector-commands": {
+      runConnectorAction: async (...args) => { calls.push(["run", ...args]); return { status: "completed", receipt: "Gmail send: completed; sent" }; },
+      announceActionRequests: async (_env, spaceId, channelId) => { calls.push(["announce", spaceId, channelId]); },
+    },
     "./connectors/x-upload-executor-do": { enqueueXUpload: async (_env, ref) => { calls.push(["queue", ref]); } },
     "./norn-programs": { settleNornAppRequest: async (_env, input) => { calls.push(["program", input]); } },
   };

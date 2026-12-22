@@ -74,7 +74,7 @@ export { LIVE_BLOCK_EDITOR_TYPOGRAPHY_CLASS };
 export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlockSession) {
   const {
     pendingUploadsRef, committedAttachmentsByPlaceRef, setInlineImageIds, removeInlineImageBySrcRef,
-    propsRef, setCommitError, uploadingCountRef, setPendingUploads, refreshImageViews,
+    propsRef, setCommitError, retryCommitRef, uploadingCountRef, setPendingUploads, refreshImageViews,
     knownUploadedImagesRef, attachedFilesRef, setAttachedFiles, uploadFilesRef,
     handleAttachButtonClickRef, activeCompletionBlockRef, completionRef, updateCompletionDraft,
     completionFieldRef, anyCompletionPopoverOpenRef, syncCaretRectRef, setMentionQuery,
@@ -83,7 +83,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
     invocationScopeRef, localLandedAtRef, invocationPortals, mentionFacePortals, commandActionsRef, wrapRef,
     referenceTargetsRef, collabCursorRegistry, setIsEmptyDoc, setDraftText, authUserRef,
     setLandedDraft, imageResolverRef, imageViewsRef, attachmentPortals, commentDecorationsRef,
-    setEditorFocused, setEditorView, reportHumanCursorRef, syncSelectionBarRef, setSelectionBar,
+    setEditorFocused, setEditorView, bumpEditorStateVersion, reportHumanCursorRef, syncSelectionBarRef, setSelectionBar,
     setTableToolbarPos, localCursorSyncRef, notifyCommentDocChangedRef, cancelPendingUpload,
     updatePicks, picksRef, syncedProgramsRef, syncedReferenceTargetsRef, syncedInlineEmbedsRef,
     syncedCollabCursorRef, syncedCollabSelectionsRef, syncedExternalCursorsRef, syncedExternalBodyRef,
@@ -1015,6 +1015,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
       plugins: [...crdtPlugins, ...buildBasePlugins()],
     });
     view.updateState(nextState);
+    bumpEditorStateVersion();
     if (propsRef.current.programs?.length) {
       view.dispatch(view.state.tr.setMeta(programsKey, buildProgramsMap(propsRef.current.programs)));
     }
@@ -1933,6 +1934,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
             plugins: buildBasePlugins(),
           });
           view.updateState(baseState);
+          bumpEditorStateVersion();
           if (propsRef.current.programs?.length) {
             view.dispatch(view.state.tr.setMeta(programsKey, buildProgramsMap(propsRef.current.programs)));
           }
@@ -2035,26 +2037,36 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
         return;
       }
       if (event.type === "flush_confirmed") {
-        if (session.hasUserDocChange) scheduleAutoCommit();
         if (event.opId === session.inlineFlushId) {
+          if (session.inFlightFlushMd !== null) {
+            landBaseline(session.inFlightFlushMd);
+            session.inFlightFlushMd = null;
+          }
+          retryCommitRef.current = null;
           setCommitError(current => current?.flushId === event.opId ? null : current);
         }
+        if (session.hasUserDocChange) scheduleAutoCommit();
         return;
       }
       if (event.type === "error") {
-        if (event.opId && session.hasUserDocChange) {
-          // This receipt released the section, even if its outcome is
-          // unknown. Only a newer local edit may start a distinct save.
-          if (currentMarkdown().trim() !== session.baselineMarkdown.trim()) scheduleAutoCommit();
-          return;
-        }
         if (event.opId && event.opId !== session.inlineFlushId) return;
+        session.inFlightFlushMd = null;
         if (!session.crdtAttached) {
           session.crdtFallback = true;
           view.dom.dataset.liveBlockCrdt = "fallback";
+          if (session.hasUserDocChange) scheduleAutoCommit();
         } else {
-          const error = plainLiveBlockCommitError(event.message);
-          setCommitError(error && event.opId ? { ...error, flushId: event.opId } : error);
+          // Roll back dirty state so subsequent blur / Cmd+Enter / Retry never plans "noop".
+          session.hasUserDocChange = true;
+          retryCommitRef.current = () => {
+            if (session.dismissed || view.isDestroyed) return;
+            session.hasUserDocChange = true;
+            void commitIfDirty("pause", false);
+          };
+          const baseErr = plainLiveBlockCommitError(event.message);
+          setCommitError(baseErr
+            ? { ...baseErr, retryable: true, ...(event.opId ? { flushId: event.opId } : {}) }
+            : null);
         }
       }
     });
@@ -2094,6 +2106,7 @@ export function mountLiveBlockView(bindings: LiveBlockBindings, session: LiveBlo
         plugins: buildBasePlugins(),
       });
       view.updateState(baseState);
+      bumpEditorStateVersion();
       if (propsRef.current.programs?.length) {
         view.dispatch(view.state.tr.setMeta(programsKey, buildProgramsMap(propsRef.current.programs)));
       }

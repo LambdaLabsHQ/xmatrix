@@ -131,6 +131,7 @@ mod platform {
     #[derive(Debug)]
     pub struct ProcessTreeGuard {
         job: Option<OwnedHandle>,
+        root_process: Option<OwnedHandle>,
         detached_process: Option<io::Result<OwnedHandle>>,
         terminate_on_drop: bool,
     }
@@ -202,8 +203,22 @@ mod platform {
             if unsafe { AssignProcessToJobObject(raw_job, process) } == 0 {
                 return Err(io::Error::last_os_error());
             }
+            let pid = unsafe { GetProcessId(process) };
+            let root_process = if pid != 0 {
+                let opened = unsafe {
+                    OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid)
+                };
+                if opened.is_null() {
+                    None
+                } else {
+                    Some(unsafe { OwnedHandle::from_raw_handle(opened as RawHandle) })
+                }
+            } else {
+                None
+            };
             Ok(Self {
                 job: Some(job),
+                root_process,
                 detached_process: None,
                 terminate_on_drop: true,
             })
@@ -227,6 +242,7 @@ mod platform {
         pub(crate) fn noop() -> Self {
             Self {
                 job: None,
+                root_process: None,
                 detached_process: None,
                 terminate_on_drop: false,
             }
@@ -235,6 +251,7 @@ mod platform {
         pub(crate) fn track_detached_child(child: &std::process::Child) -> Self {
             Self {
                 job: None,
+                root_process: None,
                 detached_process: Some(child.as_handle().try_clone_to_owned()),
                 terminate_on_drop: false,
             }
@@ -245,10 +262,25 @@ mod platform {
                 if unsafe { TerminateJobObject(job.as_raw_handle() as HANDLE, TREE_EXIT_CODE) } == 0
                 {
                     let err = io::Error::last_os_error();
-                    if err.raw_os_error() != Some(5) {
+                    let already_exited = err.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32)
+                        && self.root_process.as_ref().is_some_and(|root| {
+                            (unsafe { WaitForSingleObject(root.as_raw_handle() as HANDLE, 0) })
+                                == WAIT_OBJECT_0
+                        });
+                    if !already_exited {
                         self.job = Some(job);
                         return Err(err);
                     }
+                }
+                // Wait (bounded) for the root Job process to actually exit so immediate
+                // post-terminate worktree cleanup does not hit Windows sharing violations (`D5-16`).
+                if let Some(root) = self.root_process.take() {
+                    let _ = unsafe {
+                        WaitForSingleObject(
+                            root.as_raw_handle() as HANDLE,
+                            TERMINATION_WAIT.as_millis() as u32,
+                        )
+                    };
                 }
                 return Ok(());
             }

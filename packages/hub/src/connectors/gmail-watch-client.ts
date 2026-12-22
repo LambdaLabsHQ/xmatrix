@@ -32,10 +32,23 @@ export async function gmailWatchToken(env: Env, grant: Record<string,string>, in
   }
   return { accessToken: result.access_token, refreshToken: typeof result.refresh_token === "string" ? result.refresh_token : undefined };
 }
+const NATIVE_GMAIL_GET_TIMEOUT_MS = 9_000;
+
 export async function nativeGmailGet(accessToken: string, path: "/profile" | "/history", query: Record<string,string> = {}) {
   const url = new URL(`${API}${path}`);
   for (const [key,value] of Object.entries(query)) url.searchParams.set(key,value);
-  return providerJson(url,{headers:{authorization:`Bearer ${accessToken}`},describeError:()=>"Gmail notification query failed"});
+  const init = {
+    headers: { authorization: `Bearer ${accessToken}` },
+    timeoutMs: NATIVE_GMAIL_GET_TIMEOUT_MS,
+    describeError: () => "Gmail notification query failed",
+  };
+  try {
+    return await providerJson(url, init);
+  } catch (error) {
+    // Bounded single retry for an idempotent Google GET hitting a transient upstream timeout (XMATRIX-HUB-DP).
+    if (!(error instanceof Error && error.name === "TimeoutError")) throw error;
+    return providerJson(url, init);
+  }
 }
 export async function renewGmailWatch(env: Env, accessToken: string) {
   const config=gmailWatchConfig(env);

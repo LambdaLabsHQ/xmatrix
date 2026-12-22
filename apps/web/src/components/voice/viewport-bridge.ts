@@ -1,12 +1,5 @@
-/**
- * Shared viewport reader & controller for Codex Live Voice.
- *
- * Reads the currently visible document surface (Channel timeline or Page
- * article) directly from rendered DOM landmarks so voice stays decoupled from
- * editor/timeline internals and yields immediately on manual user scrolling.
- */
-
 import { trimEnd, type VoiceSessionMode } from "@xmatrix/protocol";
+import { bindListeners, compactText } from "./voice-utils";
 
 export type VoiceContainerKind = "channel" | "page";
 
@@ -29,21 +22,24 @@ export interface ViewportSnapshot {
   pendingAsks: ViewportBlockSummary[];
 }
 
-export type VoiceDirective =
+export type ViewportDirective =
   | { kind: "scroll"; direction: "up" | "down"; amount: "small" | "half" | "page" | "edge" }
   | { kind: "focus"; target: string }
   | { kind: "back" }
-  | { kind: "pending" }
-  | { kind: "send"; text: string }
+  | { kind: "pending" };
+
+export type VoiceDirective =
+  | ViewportDirective
   | { kind: "open_page"; target: string }
   | { kind: "read_page"; target: string }
   | { kind: "open_channel"; target: string }
   | { kind: "read_channel"; target: string }
-  | { kind: "viewport" }
-  | { kind: "list_space" }
   | { kind: "watch"; target: string }
   | { kind: "unwatch"; target: string }
+  | { kind: "viewport" }
+  | { kind: "list_space" }
   | { kind: "open_voice_channel" }
+  | { kind: "send"; text: string }
   | { kind: "agent"; task: string };
 
 const VOICE_FOCUS_ATTR = "data-voice-focus";
@@ -57,12 +53,6 @@ interface IndexedBlock {
   summary: ViewportBlockSummary;
 }
 
-function compactText(raw: string | null | undefined, maxChars: number): string {
-  const normalized = (raw ?? "").replace(/\s+/g, " ").trim();
-  if (normalized.length <= maxChars) return normalized;
-  return `${normalized.slice(0, maxChars - 1)}…`;
-}
-
 function pickVisibleScrollRoot(candidates: NodeListOf<HTMLElement>): HTMLElement | null {
   let best: HTMLElement | null = null;
   let bestScore = -1;
@@ -70,10 +60,8 @@ function pickVisibleScrollRoot(candidates: NodeListOf<HTMLElement>): HTMLElement
     const rect = el.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) continue;
     const style = typeof window !== "undefined" ? window.getComputedStyle(el) : null;
-    const isHiddenOverflow = style?.overflowY === "hidden" && el.scrollHeight <= el.clientHeight;
-    if (isHiddenOverflow) continue;
-    const scrollableBonus = el.scrollHeight > el.clientHeight ? 1_000_000 : 0;
-    const score = scrollableBonus + rect.width * rect.height;
+    if (style?.overflowY === "hidden" && el.scrollHeight <= el.clientHeight) continue;
+    const score = (el.scrollHeight > el.clientHeight ? 1_000_000 : 0) + rect.width * rect.height;
     if (score > bestScore) {
       bestScore = score;
       best = el;
@@ -84,50 +72,38 @@ function pickVisibleScrollRoot(candidates: NodeListOf<HTMLElement>): HTMLElement
 
 export function findActiveScrollRoot(containerKind: VoiceContainerKind): HTMLElement | null {
   if (typeof document === "undefined") return null;
-  if (containerKind === "channel") {
-    return pickVisibleScrollRoot(document.querySelectorAll<HTMLElement>(".app-message-timeline"));
-  }
-  return pickVisibleScrollRoot(
-    document.querySelectorAll<HTMLElement>(".app-page-article, .app-mobile-page-article"),
-  );
-}
-
-function extractChannelBlockId(el: HTMLElement, fallbackIndex: number): string {
-  const rawId = el.id || "";
-  if (rawId.startsWith("message:")) {
-    return rawId.slice("message:".length);
-  }
-  return (
-    el.getAttribute("data-timeline-row-id") ||
-    el.getAttribute("data-message-id") ||
-    rawId ||
-    `block-${fallbackIndex}`
-  );
+  const selector =
+    containerKind === "channel"
+      ? ".app-message-timeline"
+      : ".app-page-article, .app-mobile-page-article";
+  return pickVisibleScrollRoot(document.querySelectorAll<HTMLElement>(selector));
 }
 
 function collectIndexedBlocks(containerKind: VoiceContainerKind, root: HTMLElement): IndexedBlock[] {
   const blocks: IndexedBlock[] = [];
   if (containerKind === "channel") {
-    const candidates = root.querySelectorAll<HTMLElement>(
-      '[data-timeline-row-id], [id^="message:"], [data-message-id], .app-message-row',
-    );
     const seenIds = new Set<string>();
-    const acceptedElements: HTMLElement[] = [];
-    candidates.forEach((el) => {
-      // Receipt anchor spans inside a message row share the `message:` id prefix.
-      if (el.tagName === "SPAN") return;
-      if (acceptedElements.some((parent) => parent.contains(el))) return;
-
+    const accepted: HTMLElement[] = [];
+    const selector =
+      '[data-timeline-row-id], [id^="message:"], [data-message-id], .app-message-row';
+    root.querySelectorAll<HTMLElement>(selector).forEach((el) => {
+      if (el.tagName === "SPAN" || accepted.some((parent) => parent.contains(el))) return;
       const bodyEl = el.querySelector<HTMLElement>("[data-message-body]");
       const text = compactText((bodyEl ?? el).textContent, MAX_EXCERPT_CHARS);
       if (!text) return;
-
-      const id = extractChannelBlockId(el, blocks.length + 1);
+      const rawId = el.id || "";
+      const id = rawId.startsWith("message:")
+        ? rawId.slice(8)
+        : el.getAttribute("data-timeline-row-id") ||
+          el.getAttribute("data-message-id") ||
+          rawId ||
+          `block-${blocks.length + 1}`;
       if (seenIds.has(id)) return;
       seenIds.add(id);
-      acceptedElements.push(el);
-
-      const isAsk = Boolean(el.querySelector("[data-ask-card], [data-question-card], button[data-ask-option]"));
+      accepted.push(el);
+      const isAsk = Boolean(
+        el.querySelector("[data-ask-card], [data-question-card], button[data-ask-option]"),
+      );
       const authorEl = el.querySelector<HTMLElement>(
         ".app-message-author-trigger, [data-author-name], [data-message-author]",
       );
@@ -150,13 +126,11 @@ function collectIndexedBlocks(containerKind: VoiceContainerKind, root: HTMLEleme
     root.querySelector<HTMLElement>(".ProseMirror") ??
     root.querySelector<HTMLElement>("[data-testid='page-preview']") ??
     root;
-  const candidates = docRoot.querySelectorAll<HTMLElement>("h1, h2, h3, h4, p, blockquote, pre, table, li");
-  candidates.forEach((el) => {
+  docRoot.querySelectorAll<HTMLElement>("h1, h2, h3, h4, p, blockquote, pre, table, li").forEach((el) => {
     if (el.tagName === "LI" && el.querySelector("p")) return;
     const text = compactText(el.textContent, MAX_EXCERPT_CHARS);
     if (!text) return;
-    const tag = el.tagName.toLowerCase();
-    const isHeading = tag === "h1" || tag === "h2" || tag === "h3" || tag === "h4";
+    const isHeading = /^h[1-4]$/i.test(el.tagName);
     const id = el.getAttribute("data-block-id") || el.id || `block-${blocks.length + 1}`;
     blocks.push({
       element: el,
@@ -182,15 +156,13 @@ export function captureViewportSnapshot(
   const rootRect = root.getBoundingClientRect();
   const maxScroll = Math.max(1, root.scrollHeight - root.clientHeight);
   const scrollPercent = Math.round(Math.min(100, Math.max(0, (root.scrollTop / maxScroll) * 100)));
-
   const visibleBlocks: ViewportBlockSummary[] = [];
   const outline: Array<{ index: number; id: string; label: string }> = [];
   const pendingAsks: ViewportBlockSummary[] = [];
 
   for (const { element, summary } of blocks) {
     const rect = element.getBoundingClientRect();
-    const intersects = rect.bottom >= rootRect.top && rect.top <= rootRect.bottom;
-    if (intersects && visibleBlocks.length < MAX_VISIBLE_BLOCKS) {
+    if (rect.bottom >= rootRect.top && rect.top <= rootRect.bottom && visibleBlocks.length < MAX_VISIBLE_BLOCKS) {
       visibleBlocks.push(summary);
     }
     if (summary.kind === "heading" && outline.length < MAX_OUTLINE_ITEMS) {
@@ -200,7 +172,6 @@ export function captureViewportSnapshot(
       pendingAsks.push(summary);
     }
   }
-
   if (outline.length === 0 && blocks.length > 0) {
     const step = Math.max(1, Math.floor(blocks.length / 8));
     for (let i = 0; i < blocks.length && outline.length < 8; i += step) {
@@ -208,7 +179,6 @@ export function captureViewportSnapshot(
       outline.push({ index: item.index, id: item.id, label: compactText(item.excerpt, 64) });
     }
   }
-
   return {
     containerKind,
     containerId,
@@ -222,27 +192,29 @@ export function captureViewportSnapshot(
 }
 
 export function formatViewportContext(snapshot: ViewportSnapshot): string {
-  const lines: string[] = [
-    `[xMatrix Viewport] ${snapshot.containerKind === "channel" ? "Channel" : "Page"}: "${snapshot.containerTitle}" (${snapshot.scrollPercent}% scrolled, ${snapshot.totalBlocks} blocks)`,
+  const kindLabel = snapshot.containerKind === "channel" ? "Channel" : "Page";
+  const lines = [
+    `[xMatrix Viewport] ${kindLabel}: "${snapshot.containerTitle}" (${snapshot.scrollPercent}% scrolled, ${snapshot.totalBlocks} blocks)`,
   ];
   if (snapshot.outline.length > 0) {
-    lines.push("Outline:");
-    for (const item of snapshot.outline.slice(0, 12)) {
-      lines.push(`  #${item.index} (${item.id}): ${item.label}`);
-    }
+    lines.push(
+      "Outline:",
+      ...snapshot.outline.slice(0, 12).map((i) => `  #${i.index} (${i.id}): ${i.label}`),
+    );
   }
   if (snapshot.visibleBlocks.length > 0) {
-    lines.push("Currently visible on screen:");
-    for (const block of snapshot.visibleBlocks) {
-      const who = block.author ? `[${block.author}] ` : "";
-      lines.push(`  #${block.index} (${block.id}): ${who}${block.excerpt}`);
-    }
+    lines.push(
+      "Currently visible on screen:",
+      ...snapshot.visibleBlocks.map(
+        (b) => `  #${b.index} (${b.id}): ${b.author ? `[${b.author}] ` : ""}${b.excerpt}`,
+      ),
+    );
   }
   if (snapshot.pendingAsks.length > 0) {
-    lines.push("Pending approvals/questions:");
-    for (const ask of snapshot.pendingAsks) {
-      lines.push(`  #${ask.index} (${ask.id}): ${ask.excerpt}`);
-    }
+    lines.push(
+      "Pending approvals/questions:",
+      ...snapshot.pendingAsks.map((a) => `  #${a.index} (${a.id}): ${a.excerpt}`),
+    );
   }
   return lines.join("\n").slice(0, 1_800);
 }
@@ -274,64 +246,55 @@ export function buildVoiceSystemInstructions(options?: {
 }
 
 // Legacy hangup tokens are stripped from subtitles but never parsed as actions.
-const DIRECTIVE_PATTERN = /\[\[(scroll:(?:top|bottom|(?:up|down)(?::(?:small|half|page|edge))?)|focus:[^\]]+|back|pending|viewport|send:[^\]]+|open_page:[^\]]+|read_page:[^\]]+|open_channel:[^\]]+|read_channel:[^\]]+|open_voice_channel|agent:[^\]]+|list_space|watch:[^\]]+|unwatch(?::[^\]]+)?|end_call|hang_up|hangup)\]\]/giu;
+const DIRECTIVE_PATTERN =
+  /\[\[(scroll:(?:top|bottom|(?:up|down)(?::(?:small|half|page|edge))?)|focus:[^\]]+|back|pending|viewport|send:[^\]]+|open_page:[^\]]+|read_page:[^\]]+|open_channel:[^\]]+|read_channel:[^\]]+|open_voice_channel|agent:[^\]]+|list_space|watch:[^\]]+|unwatch(?::[^\]]+)?|end_call|hang_up|hangup)\]\]/giu;
+
+const BARE_DIRECTIVES: Record<string, VoiceDirective> = {
+  back: { kind: "back" },
+  pending: { kind: "pending" },
+  viewport: { kind: "viewport" },
+  list_space: { kind: "list_space" },
+  open_voice_channel: { kind: "open_voice_channel" },
+  unwatch: { kind: "unwatch", target: "all" },
+  "scroll:top": { kind: "scroll", direction: "up", amount: "edge" },
+  "scroll:bottom": { kind: "scroll", direction: "down", amount: "edge" },
+};
+
+const TARGET_DIRECTIVE_KINDS = [
+  "focus",
+  "open_page",
+  "read_page",
+  "open_channel",
+  "read_channel",
+  "watch",
+] as const;
 
 export function parseVoiceDirectives(text: string): VoiceDirective[] {
   const directives: VoiceDirective[] = [];
   for (const match of text.matchAll(DIRECTIVE_PATTERN)) {
     const raw = (match[1] ?? "").trim();
     const lower = raw.toLowerCase();
-    if (lower === "back") {
-      directives.push({ kind: "back" });
-    } else if (lower === "pending") {
-      directives.push({ kind: "pending" });
-    } else if (lower === "viewport") {
-      directives.push({ kind: "viewport" });
-    } else if (lower === "list_space") {
-      directives.push({ kind: "list_space" });
-    } else if (lower === "scroll:top") {
-      directives.push({ kind: "scroll", direction: "up", amount: "edge" });
-    } else if (lower === "scroll:bottom") {
-      directives.push({ kind: "scroll", direction: "down", amount: "edge" });
-    } else if (lower.startsWith("scroll:")) {
+    if (BARE_DIRECTIVES[lower]) {
+      directives.push(BARE_DIRECTIVES[lower]!);
+      continue;
+    }
+    const colon = raw.indexOf(":");
+    if (colon < 0) continue;
+    const prefix = lower.slice(0, colon);
+    const arg = raw.slice(colon + 1).trim();
+    if (prefix === "scroll") {
       const parts = lower.split(":");
-      const direction = parts[1] === "up" ? "up" : "down";
       const amount =
-        parts[2] === "small" || parts[2] === "page" || parts[2] === "edge"
-          ? parts[2]
-          : "half";
-      directives.push({ kind: "scroll", direction, amount });
-    } else if (lower.startsWith("focus:")) {
-      const target = raw.slice("focus:".length).trim();
-      if (target) directives.push({ kind: "focus", target });
-    } else if (lower.startsWith("send:")) {
-      const body = raw.slice("send:".length).trim();
-      if (body) directives.push({ kind: "send", text: body });
-    } else if (lower.startsWith("open_page:")) {
-      const target = raw.slice("open_page:".length).trim();
-      if (target) directives.push({ kind: "open_page", target });
-    } else if (lower.startsWith("read_page:")) {
-      const target = raw.slice("read_page:".length).trim();
-      if (target) directives.push({ kind: "read_page", target });
-    } else if (lower.startsWith("open_channel:")) {
-      const target = raw.slice("open_channel:".length).trim();
-      if (target) directives.push({ kind: "open_channel", target });
-    } else if (lower.startsWith("read_channel:")) {
-      const target = raw.slice("read_channel:".length).trim();
-      if (target) directives.push({ kind: "read_channel", target });
-    } else if (lower.startsWith("watch:")) {
-      const target = raw.slice("watch:".length).trim();
-      if (target) directives.push({ kind: "watch", target });
-    } else if (lower === "unwatch") {
-      directives.push({ kind: "unwatch", target: "all" });
-    } else if (lower.startsWith("unwatch:")) {
-      const target = raw.slice("unwatch:".length).trim() || "all";
-      directives.push({ kind: "unwatch", target });
-    } else if (lower === "open_voice_channel") {
-      directives.push({ kind: "open_voice_channel" });
-    } else if (lower.startsWith("agent:")) {
-      const task = raw.slice("agent:".length).trim();
-      if (task) directives.push({ kind: "agent", task });
+        parts[2] === "small" || parts[2] === "page" || parts[2] === "edge" ? parts[2] : "half";
+      directives.push({ kind: "scroll", direction: parts[1] === "up" ? "up" : "down", amount });
+    } else if (prefix === "unwatch") {
+      directives.push({ kind: "unwatch", target: arg || "all" });
+    } else if (prefix === "send" && arg) {
+      directives.push({ kind: "send", text: arg });
+    } else if (prefix === "agent" && arg) {
+      directives.push({ kind: "agent", task: arg });
+    } else if (arg && (TARGET_DIRECTIVE_KINDS as readonly string[]).includes(prefix)) {
+      directives.push({ kind: prefix as (typeof TARGET_DIRECTIVE_KINDS)[number], target: arg });
     }
   }
   return directives;
@@ -342,32 +305,25 @@ function inferScrollAmount(text: string): "small" | "half" | "page" | "edge" {
     return "edge";
   }
   if (/一点|一点点|少许|稍微|一下|slightly|a bit|little/iu.test(text)) return "small";
-  if (/一整页|一页|翻一页|整页|full page|whole page|a page|page\s+(?:up|down)/iu.test(text)) return "page";
+  if (/一整页|一页|翻一页|整页|full page|whole page|a page|page\s+(?:up|down)/iu.test(text)) {
+    return "page";
+  }
   return "half";
 }
 
 function parseNaturalViewportDirective(text: string): VoiceDirective | null {
   const trimmed = text.trim();
   if (!trimmed) return null;
-
   if (/(?:滑|滚|翻|拉|跳|回|去)?(?:到)?(?:最上面|最顶部|顶部)|(?:滑|滚|翻|拉)到顶|scroll\s+to\s+(?:the\s+)?top|go\s+to\s+(?:the\s+)?top/iu.test(trimmed)) {
     return { kind: "scroll", direction: "up", amount: "edge" };
   }
   if (/(?:滑|滚|翻|拉|跳|去)?(?:到)?(?:最下面|最底下|最底部|底部)|(?:滑|滚|翻|拉)到底|scroll\s+to\s+(?:the\s+)?bottom|go\s+to\s+(?:the\s+)?bottom/iu.test(trimmed)) {
     return { kind: "scroll", direction: "down", amount: "edge" };
   }
-  if (
-    /(?:往下|向下|朝下|往下面|向下面)(?:滑|滚|翻|拉|移|走|看|一点|一些|少许|半页|一页|翻页)|(?:^|[^一-龥])下(?:滑|滚|翻|拉)|(?:帮我|给我|请|再|继续)下(?:滑|滚|翻|拉)|(?:滑|滚|翻|拉)(?:下|下去|往下|向下)|scroll\s+down|page\s+down|swipe\s+down|move\s+down/iu.test(
-      trimmed,
-    )
-  ) {
+  if (/(?:往下|向下|朝下|往下面|向下面)(?:滑|滚|翻|拉|移|走|看|一点|一些|少许|半页|一页|翻页)|(?:^|[^一-龥])下(?:滑|滚|翻|拉)|(?:帮我|给我|请|再|继续)下(?:滑|滚|翻|拉)|(?:滑|滚|翻|拉)(?:下|下去|往下|向下)|scroll\s+down|page\s+down|swipe\s+down|move\s+down/iu.test(trimmed)) {
     return { kind: "scroll", direction: "down", amount: inferScrollAmount(trimmed) };
   }
-  if (
-    /(?:往上|向上|朝上|往上面|向上面)(?:滑|滚|翻|拉|移|走|看|一点|一些|少许|半页|一页|翻页)|(?:^|[^一-龥])上(?:滑|滚|翻|拉)|(?:帮我|给我|请|再|继续)上(?:滑|滚|翻|拉)|(?:滑|滚|翻|拉)(?:上|上去|往上|向上)|scroll\s+up|page\s+up|swipe\s+up|move\s+up/iu.test(
-      trimmed,
-    )
-  ) {
+  if (/(?:往上|向上|朝上|往上面|向上面)(?:滑|滚|翻|拉|移|走|看|一点|一些|少许|半页|一页|翻页)|(?:^|[^一-龥])上(?:滑|滚|翻|拉)|(?:帮我|给我|请|再|继续)上(?:滑|滚|翻|拉)|(?:滑|滚|翻|拉)(?:上|上去|往上|向上)|scroll\s+up|page\s+up|swipe\s+up|move\s+up/iu.test(trimmed)) {
     return { kind: "scroll", direction: "up", amount: inferScrollAmount(trimmed) };
   }
   if (/回到刚才|返回刚才|回到之前|返回原位|go\s+back|previous\s+(?:scroll|position)/iu.test(trimmed)) {
@@ -380,17 +336,14 @@ function parseNaturalViewportDirective(text: string): VoiceDirective | null {
 }
 
 function cleanDelegatedTarget(raw: string): string {
-  return trimEnd(raw, "。！？.!?").replace(/^(?:页面|文档|频道|page|channel)\s*[:：]?\s*/iu, "").trim();
+  return trimEnd(raw, "。！？.!?")
+    .replace(/^(?:页面|文档|频道|page|channel)\s*[:：]?\s*/iu, "")
+    .trim();
 }
 
-/**
- * Parse directives from a model `delegation.created` payload, supporting both
- * explicit `[[...]]` syntax and natural-language delegation text.
- */
 export function parseDelegatedVoiceDirectives(text: string): VoiceDirective[] {
   const explicit = parseVoiceDirectives(text);
   if (explicit.length > 0) return explicit;
-
   const trimmed = text.trim();
   const natural = parseNaturalViewportDirective(trimmed);
   if (natural) return [natural];
@@ -401,29 +354,25 @@ export function parseDelegatedVoiceDirectives(text: string): VoiceDirective[] {
   if (/(?:打开|切到|切换到|跳转到|进入|看看).*(?:语音频道|语音记录频道)|(?:open|switch\s+to|go\s+to|show)\s+(?:the\s+)?voice\s+channel/iu.test(trimmed)) {
     return [{ kind: "open_voice_channel" }];
   }
-  const openPageMatch =
-    /(?:打开|切到|切换到|跳转到|进入)\s*(?:页面|文档|page)\s*[:：]?\s*(.+)$|(?:open|navigate\s+to|switch\s+to|go\s+to)\s+page\s*[:：]?\s*(.+)$/iu.exec(trimmed);
-  const openPageTarget = cleanDelegatedTarget(openPageMatch?.[1] ?? openPageMatch?.[2] ?? "");
-  if (openPageTarget) return [{ kind: "open_page", target: openPageTarget }];
+  const pageMatch =
+    /(?:打开|切到|切换到|跳转到|进入)\s*(?:页面|文档|page)\s*[:：]?\s*(.+)$|(?:open|navigate\s+to|switch\s+to|go\s+to)\s+page\s*[:：]?\s*(.+)$/iu.exec(
+      trimmed,
+    );
+  const pageTarget = cleanDelegatedTarget(pageMatch?.[1] ?? pageMatch?.[2] ?? "");
+  if (pageTarget) return [{ kind: "open_page", target: pageTarget }];
 
-  const openChannelMatch =
-    /(?:打开|切到|切换到|跳转到|进入)\s*(?:频道|channel)\s*[:：]?\s*(.+)$|(?:open|navigate\s+to|switch\s+to|go\s+to)\s+channel\s*[:：]?\s*(.+)$/iu.exec(trimmed);
-  const openChannelTarget = cleanDelegatedTarget(openChannelMatch?.[1] ?? openChannelMatch?.[2] ?? "");
-  if (openChannelTarget) return [{ kind: "open_channel", target: openChannelTarget }];
+  const chMatch =
+    /(?:打开|切到|切换到|跳转到|进入)\s*(?:频道|channel)\s*[:：]?\s*(.+)$|(?:open|navigate\s+to|switch\s+to|go\s+to)\s+channel\s*[:：]?\s*(.+)$/iu.exec(
+      trimmed,
+    );
+  const chTarget = cleanDelegatedTarget(chMatch?.[1] ?? chMatch?.[2] ?? "");
+  if (chTarget) return [{ kind: "open_channel", target: chTarget }];
 
   const focusMatch = /(?:focus|highlight|scroll\s+to|jump\s+to|高亮|定位到|跳到)\s*[:：]?\s*(.+)$/iu.exec(trimmed);
-  if (focusMatch && focusMatch[1]) {
-    const target = trimEnd(focusMatch[1], "。！？.!?").trim();
-    if (target) return [{ kind: "focus", target }];
-  }
-  return [];
+  const focusTarget = focusMatch?.[1] ? trimEnd(focusMatch[1], "。！？.!?").trim() : "";
+  return focusTarget ? [{ kind: "focus", target: focusTarget }] : [];
 }
 
-/**
- * Conservative direct viewport command parser for short spoken user commands
- * (used only when the model does not emit a client delegation for a scroll/back
- * request). Never posts messages to a Channel.
- */
 export function parseUserViewportCommand(text: string): VoiceDirective | null {
   const trimmed = text.trim();
   if (!trimmed || trimmed.length > 60) return null;
@@ -435,11 +384,6 @@ export function stripVoiceDirectives(text: string): string {
   return text.replace(DIRECTIVE_PATTERN, "").replace(/\s{2,}/g, " ").trim();
 }
 
-export type ViewportDirective = Extract<
-  VoiceDirective,
-  { kind: "scroll" | "focus" | "back" | "pending" }
->;
-
 export interface ViewportController {
   execute(directive: ViewportDirective): { ok: boolean; label: string; focusedBlockId?: string };
   dispose(): void;
@@ -448,10 +392,8 @@ export interface ViewportController {
 export function createViewportController(containerKind: VoiceContainerKind): ViewportController {
   const scrollHistory: number[] = [];
   let focusTimer: ReturnType<typeof setTimeout> | null = null;
-  let focusedElement: HTMLElement | null = null;
-  let savedOutline = "";
-  let savedOutlineOffset = "";
-  let savedBorderRadius = "";
+  let focusedEl: HTMLElement | null = null;
+  let savedStyles = { outline: "", outlineOffset: "", borderRadius: "" };
   let humanTookOverAt = 0;
 
   const clearFocusHighlight = () => {
@@ -459,42 +401,53 @@ export function createViewportController(containerKind: VoiceContainerKind): Vie
       clearTimeout(focusTimer);
       focusTimer = null;
     }
-    if (focusedElement) {
-      focusedElement.removeAttribute(VOICE_FOCUS_ATTR);
-      focusedElement.style.outline = savedOutline;
-      focusedElement.style.outlineOffset = savedOutlineOffset;
-      focusedElement.style.borderRadius = savedBorderRadius;
-      focusedElement = null;
+    if (focusedEl) {
+      focusedEl.removeAttribute(VOICE_FOCUS_ATTR);
+      Object.assign(focusedEl.style, savedStyles);
+      focusedEl = null;
     }
   };
 
   const onUserScrollIntent = () => {
     humanTookOverAt = Date.now();
   };
-
-  if (typeof window !== "undefined") {
-    window.addEventListener("wheel", onUserScrollIntent, { passive: true });
-    window.addEventListener("touchstart", onUserScrollIntent, { passive: true });
-  }
+  const unbindScrollListeners =
+    typeof window !== "undefined"
+      ? bindListeners(
+          window,
+          [
+            ["wheel", onUserScrollIntent],
+            ["touchstart", onUserScrollIntent],
+          ],
+          { passive: true },
+        )
+      : () => {};
 
   const rememberScroll = (root: HTMLElement) => {
     scrollHistory.push(root.scrollTop);
     if (scrollHistory.length > 20) scrollHistory.shift();
   };
 
-  const highlightElement = (el: HTMLElement) => {
+  const focusBlock = (root: HTMLElement, block: IndexedBlock, label: string) => {
+    rememberScroll(root);
+    block.element.scrollIntoView({ behavior: "smooth", block: "center" });
     clearFocusHighlight();
-    savedOutline = el.style.outline;
-    savedOutlineOffset = el.style.outlineOffset;
-    savedBorderRadius = el.style.borderRadius;
-    el.setAttribute(VOICE_FOCUS_ATTR, "true");
-    el.style.outline = "2px solid var(--primary)";
-    el.style.outlineOffset = "4px";
-    el.style.borderRadius = "6px";
-    focusedElement = el;
+    savedStyles = {
+      outline: block.element.style.outline,
+      outlineOffset: block.element.style.outlineOffset,
+      borderRadius: block.element.style.borderRadius,
+    };
+    block.element.setAttribute(VOICE_FOCUS_ATTR, "true");
+    Object.assign(block.element.style, {
+      outline: "2px solid var(--primary)",
+      outlineOffset: "4px",
+      borderRadius: "6px",
+    });
+    focusedEl = block.element;
     focusTimer = setTimeout(() => {
-      if (focusedElement === el) clearFocusHighlight();
+      if (focusedEl === block.element) clearFocusHighlight();
     }, 2_600);
+    return { ok: true, label, focusedBlockId: block.summary.id };
   };
 
   return {
@@ -514,76 +467,44 @@ export function createViewportController(containerKind: VoiceContainerKind): Vie
           return { ok: false, label: "Yielded to manual scroll" };
         }
         const maxScroll = Math.max(0, root.scrollHeight - root.clientHeight);
-        if (maxScroll <= 1) {
-          return { ok: false, label: "Content already fits on screen" };
-        }
-        if (directive.direction === "up" && root.scrollTop <= 1) {
-          return { ok: false, label: "Already at top" };
-        }
-        if (directive.direction === "down" && root.scrollTop >= maxScroll - 2) {
+        if (maxScroll <= 1) return { ok: false, label: "Content already fits on screen" };
+        const up = directive.direction === "up";
+        if (up && root.scrollTop <= 1) return { ok: false, label: "Already at top" };
+        if (!up && root.scrollTop >= maxScroll - 2) {
           return { ok: false, label: "Already at bottom" };
         }
         rememberScroll(root);
         if (directive.amount === "edge") {
-          const targetTop = directive.direction === "up" ? 0 : maxScroll;
-          root.scrollTo({ top: targetTop, behavior: "smooth" });
-          return {
-            ok: true,
-            label: directive.direction === "up" ? "Scrolled to top" : "Scrolled to bottom",
-          };
+          root.scrollTo({ top: up ? 0 : maxScroll, behavior: "smooth" });
+          return { ok: true, label: up ? "Scrolled to top" : "Scrolled to bottom" };
         }
         const factor = directive.amount === "small" ? 0.25 : directive.amount === "page" ? 0.85 : 0.5;
-        const delta = Math.round(root.clientHeight * factor) * (directive.direction === "up" ? -1 : 1);
-        const targetTop = Math.min(maxScroll, Math.max(0, root.scrollTop + delta));
-        root.scrollTo({ top: targetTop, behavior: "smooth" });
-        return {
-          ok: true,
-          label: directive.direction === "up" ? "Scrolled up" : "Scrolled down",
-        };
+        const delta = Math.round(root.clientHeight * factor) * (up ? -1 : 1);
+        root.scrollTo({ top: Math.min(maxScroll, Math.max(0, root.scrollTop + delta)), behavior: "smooth" });
+        return { ok: true, label: up ? "Scrolled up" : "Scrolled down" };
       }
 
       const blocks = collectIndexedBlocks(containerKind, root);
       if (directive.kind === "pending") {
         const target = blocks.find((b) => b.summary.kind === "ask");
         if (!target) return { ok: false, label: "No pending asks in view" };
-        rememberScroll(root);
-        target.element.scrollIntoView({ behavior: "smooth", block: "center" });
-        highlightElement(target.element);
-        return { ok: true, label: `Focused pending #${target.summary.index}`, focusedBlockId: target.summary.id };
+        return focusBlock(root, target, `Focused pending #${target.summary.index}`);
       }
 
       const query = directive.target.trim();
       const indexMatch = /^#?(\d+)$/u.exec(query);
-      let matched: IndexedBlock | undefined;
-      if (indexMatch) {
-        const idx = Number(indexMatch[1]);
-        matched = blocks.find((b) => b.summary.index === idx);
-      }
-      if (!matched) {
-        matched = blocks.find((b) => b.summary.id === query);
-      }
-      if (!matched) {
-        const needle = query.toLowerCase();
-        matched = blocks.find((b) => b.summary.excerpt.toLowerCase().includes(needle));
-      }
+      const needle = query.toLowerCase();
+      const matched =
+        (indexMatch ? blocks.find((b) => b.summary.index === Number(indexMatch[1])) : undefined) ??
+        blocks.find((b) => b.summary.id === query) ??
+        blocks.find((b) => b.summary.excerpt.toLowerCase().includes(needle));
       if (!matched) return { ok: false, label: `Could not locate "${query}"` };
-
-      rememberScroll(root);
-      matched.element.scrollIntoView({ behavior: "smooth", block: "center" });
-      highlightElement(matched.element);
-      return {
-        ok: true,
-        label: `Focused #${matched.summary.index}`,
-        focusedBlockId: matched.summary.id,
-      };
+      return focusBlock(root, matched, `Focused #${matched.summary.index}`);
     },
 
     dispose() {
       clearFocusHighlight();
-      if (typeof window !== "undefined") {
-        window.removeEventListener("wheel", onUserScrollIntent);
-        window.removeEventListener("touchstart", onUserScrollIntent);
-      }
+      unbindScrollListeners();
     },
   };
 }

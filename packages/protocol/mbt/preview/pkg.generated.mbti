@@ -1,0 +1,166 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "xmatrix/protocol_mbt/preview"
+
+// Values
+pub fn compact_message_body_preview_plain(String) -> String
+
+pub fn compute_page_author_color(String, String) -> String
+
+pub fn compute_page_briefing_window(Double, String) -> PageBriefingWindowRange
+
+pub fn finalize_labeled_preview(String) -> String
+
+pub fn format_page_author_label(String, String?, String?) -> String
+
+pub fn inline_preview_segments_core(String) -> FixedArray[RawPreviewSegment]
+
+pub fn is_page_briefing_tone(String) -> Bool
+
+pub fn is_page_cursor_trail_scope(String) -> Bool
+
+pub fn is_page_cursor_trail_verb(String) -> Bool
+
+pub fn is_page_result_kind(String) -> Bool
+
+pub fn is_space_dream_finding_kind(String) -> Bool
+
+pub fn is_space_dream_proposal_kind(String) -> Bool
+
+pub fn is_space_dream_severity(String) -> Bool
+
+pub fn is_supported_norn_edition(String) -> Bool
+
+pub fn is_within_page_body_safety_ceiling(Double) -> Bool
+
+pub fn max_message_norn_programs() -> Int32
+
+pub fn norn_message_program_id(String, Double) -> String
+
+pub fn page_body_safety_max_bytes() -> Int32
+
+pub fn page_body_safety_max_mib() -> Int32
+
+pub fn page_briefing_max_days() -> Int32
+
+pub fn page_briefing_tones() -> FixedArray[String]
+
+pub fn page_briefing_window_specs() -> FixedArray[PageBriefingWindowSpec]
+
+pub fn page_cursor_trail_scopes() -> FixedArray[String]
+
+pub fn page_cursor_trail_verbs() -> FixedArray[String]
+
+pub fn page_document_fragment() -> String
+
+pub fn page_result_kinds() -> FixedArray[String]
+
+pub fn parse_norn_facts_block(String) -> RawNornFactsBlock?
+
+pub fn parse_norn_lib_block(String) -> RawNornNamedBlock?
+
+pub fn parse_norn_message_program_id_core(String) -> NornMessageProgramRef
+
+pub fn parse_norn_run_block(String) -> RawNornNamedBlock?
+
+pub fn plain_preview_text(String) -> String
+
+pub fn prepare_body_for_preview_label(String) -> String
+
+pub fn space_dream_channel_created_by() -> String
+
+pub fn space_dream_channel_title() -> String
+
+pub fn space_dream_finding_kinds() -> FixedArray[String]
+
+pub fn space_dream_proposal_kinds() -> FixedArray[String]
+
+pub fn space_dream_severities() -> FixedArray[String]
+
+pub fn strip_comment_header_for_preview(String) -> String
+
+// Errors
+
+// Types and methods
+pub(all) struct NornMessageProgramRef {
+  messageId : String
+  blockIndex : Double
+}
+
+pub(all) struct PageBriefingPage {
+  mut pageId : String
+  mut title : String
+  mut at : String
+}
+
+pub(all) struct PageBriefingWindowRange {
+  from : String
+  to : String
+}
+
+pub(all) struct PageBriefingWindowSpec {
+  key : String
+  hours : Int32
+  everyMs : Double
+}
+
+pub(all) struct PageEditCursorAnchor {
+  blockId : String
+  charOffset : Double?
+  paragraphExcerpt : String?
+}
+
+pub(all) struct PageMigrationReport {
+  mut pages : Double
+  mut links : Double
+  mut restrictedPages : Double
+}
+
+pub(all) struct PageMigrationSource {
+  mut conversationId : String
+  mut name : String
+  mut closed : Bool
+}
+
+pub(all) struct PageRevisionMoment {
+  mut conversationId : String
+  mut messageId : String
+  mut sequence : Double
+}
+
+pub(all) struct PageScheduleProblem {
+  mut source : String
+  mut problem : String
+}
+
+pub(all) struct RawNornFactsBlock {
+  typeName : String
+  edition : String?
+  problem : String?
+}
+
+pub(all) struct RawNornNamedBlock {
+  name : String
+  edition : String?
+  problem : String?
+}
+
+pub(all) struct RawPreviewSegment {
+  mark : String
+  text : String
+}
+
+pub(all) struct SpaceDreamMetrics {
+  mut pageCount : Double
+  mut totalChars : Double
+  mut bloatedPages : Double
+  mut emptyOrphanPages : Double
+  mut untitledPages : Double
+  mut missingSummaryPages : Double
+  mut duplicateTitleClusters : Double
+  mut stalePages : Double
+  mut spentOneShotPrograms : Double
+}
+
+// Type aliases
+
+// Traits

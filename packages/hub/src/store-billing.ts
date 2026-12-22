@@ -19,9 +19,14 @@ export async function storeRequestBody(request: Request, limit: number, invalid:
 }
 
 /** Uncached authority for a store's billing routes. */
-export function storeBillingDatabase(env: Env, store: string) {
+export function storeBillingRepositories<T>(
+  env: Env,
+  store: string,
+  create: (db: ReturnType<typeof createPostgresAuthorityDatabase>, billing: PostgresBillingRepository) => T,
+) {
   const db = createPostgresAuthorityDatabase(env, { applicationName: `xmatrix-hub-${store}-billing`, ...POSTGRES_AUTHORITY_TIMEOUTS });
-  return { db, billing: new PostgresBillingRepository(db, postgresAuthorityShardId(env, `${store}-billing`)) };
+  const billing = new PostgresBillingRepository(db, postgresAuthorityShardId(env, `${store}-billing`));
+  return { billing, store: create(db, billing) };
 }
 
 export function storeErrorResponse(c: Context<{ Bindings: Env }>, error: unknown) {

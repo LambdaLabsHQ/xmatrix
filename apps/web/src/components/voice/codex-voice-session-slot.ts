@@ -1,12 +1,4 @@
-/**
- * Single-owner lifecycle slot for a browser tab's live Codex Voice session.
- *
- * Enforces the invariant that at most one launch or active WebRTC voice session
- * can exist at a time in a tab: rapid double-clicks during async startup context
- * loading cannot spawn parallel sessions, stopping mid-launch immediately aborts
- * startup fetches and blocks late attachment, and stale session callbacks are
- * rejected via identity checks.
- */
+// Single-owner lifecycle slot enforcing at most one launching/active voice session per tab.
 
 export interface StoppableVoiceSession {
   stop(options?: { notifyRemote?: boolean; keepalive?: boolean }): Promise<void>;
@@ -41,56 +33,42 @@ export function createVoiceSessionSlot<
     isBusy() {
       return launching || activeSession !== null;
     },
-
     current() {
       return activeSession;
     },
-
     isCurrentSession(session) {
       return activeSession === session;
     },
-
     isCurrentEpoch(candidateEpoch) {
       return epoch === candidateEpoch;
     },
-
     tryBeginLaunch() {
-      if (launching || activeSession !== null) {
-        return null;
-      }
+      if (launching || activeSession !== null) return null;
       epoch += 1;
       launching = true;
       launchAbort = new AbortController();
       return { epoch, signal: launchAbort.signal };
     },
-
     finishLaunch(candidateEpoch) {
       if (epoch !== candidateEpoch) return;
       launching = false;
       launchAbort = null;
     },
-
     attachSession(candidateEpoch, session) {
-      if (epoch !== candidateEpoch || activeSession !== null) {
-        return false;
-      }
+      if (epoch !== candidateEpoch || activeSession !== null) return false;
       activeSession = session;
       return true;
     },
-
     detachSession(session) {
       if (activeSession !== session) return false;
       activeSession = null;
       return true;
     },
-
     async stop(options) {
       epoch += 1;
       launching = false;
-      if (launchAbort) {
-        launchAbort.abort();
-        launchAbort = null;
-      }
+      launchAbort?.abort();
+      launchAbort = null;
       const existing = activeSession;
       activeSession = null;
       if (existing) {

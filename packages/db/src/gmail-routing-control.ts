@@ -16,7 +16,7 @@ export interface GmailRoutingJob {
   userId: string; selection: GmailRoutingSelection; historyId: string;
   pageToken?: string; leaseId?: string; wakeVersion: number; pendingWake: boolean; lastSignalAt?: string;
   lastVerifiedAt?: string; error?: string; enabled: boolean; expiresAt?: string; renewAt?: string;
-  mode: "native" | "poll"; nextSearchAt?: string;
+  mode: "native" | "poll"; nextSearchAt?: string; attempts?: number;
 }
 const fail = () => new AppControlError("gmail_routing_unavailable", 409, "Mailbox notification access changed; reconnect notifications");
 const CLEANABLE_ROUTE_PREDICATE = `NOT enabled
@@ -87,7 +87,8 @@ export class PostgresGmailRoutingRepository {
       lastSignalAt: date(row.last_signal_at), lastVerifiedAt: date(row.last_verified_at),
       expiresAt: date(row.expires_at), renewAt: date(row.renew_at),
       error: row.error_code ? String(row.error_code) : undefined, enabled: row.enabled === true,
-      mode: row.notification_mode === "poll" ? "poll" : "native", nextSearchAt: date(row.next_search_at) };
+      mode: row.notification_mode === "poll" ? "poll" : "native", nextSearchAt: date(row.next_search_at),
+      attempts: Number(row.attempts ?? 0) };
   }
   private async authorize(tx: DatabaseTransaction, spaceId: string, userId: string) {
     const roles = await tx.query<QueryResultRow>({ name: "gmail_route_admin_v1", text: `SELECT role FROM data.space_members

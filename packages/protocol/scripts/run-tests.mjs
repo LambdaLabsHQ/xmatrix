@@ -19,6 +19,10 @@ const testDirectory = path.join(packageRoot, "test");
 
 // Tests that patch global state (console/Sentry) stay in isolated processes.
 const ISOLATED_TEST_FILES = new Set(["error-reporting.test.mjs"]);
+// Wall-clock budget guardrails (`performance.now() < 500ms`) run outside the
+// 6-worker CPU batch so scheduler contention under `NODE_V8_COVERAGE` does not
+// masquerade as polynomial backtracking.
+const SERIAL_TIMING_TEST_FILES = new Set(["redos-guardrail.test.mjs"]);
 
 function discoverTestFiles(cliArgs) {
   if (cliArgs.length > 0) {
@@ -70,9 +74,12 @@ async function main() {
   }
 
   const isolated = [];
+  const serialTiming = [];
   const batchable = [];
   for (const file of activeFiles) {
-    if (ISOLATED_TEST_FILES.has(path.basename(file))) isolated.push(file);
+    const base = path.basename(file);
+    if (ISOLATED_TEST_FILES.has(base)) isolated.push(file);
+    else if (SERIAL_TIMING_TEST_FILES.has(base)) serialTiming.push(file);
     else batchable.push(file);
   }
 
@@ -81,11 +88,13 @@ async function main() {
     Math.max(1, Math.min(6, os.availableParallelism?.() || os.cpus().length || 2)),
   );
   // Spread the heavier page-document corpus files across distinct workers first.
-  const buckets = distributeTestBuckets(
-    batchable,
-    workerCount,
-    (file) => path.basename(file).startsWith("page-document"),
-  );
+  const buckets = batchable.length > 0
+    ? distributeTestBuckets(
+        batchable,
+        workerCount,
+        (file) => path.basename(file).startsWith("page-document"),
+      )
+    : [];
 
   const jobs = [
     ...buckets.map((bucket) => spawnCapturedNode([scriptPath, "--worker", ...bucket], { cwd: packageRoot })),
@@ -93,10 +102,13 @@ async function main() {
   ];
 
   const results = await Promise.all(jobs);
+  for (const file of serialTiming) {
+    results.push(await spawnCapturedNode(["--test", file], { cwd: packageRoot }));
+  }
   const hasFailure = reportFailedWorkerResults(results);
   const seconds = ((Date.now() - startedAt) / 1000).toFixed(2);
   console.log(
-    `[protocol-tests] ${activeFiles.length} files (${buckets.length} shared workers + ${isolated.length} isolated) `
+    `[protocol-tests] ${activeFiles.length} files (${buckets.length} shared workers + ${isolated.length + serialTiming.length} isolated) `
       + `${hasFailure ? "FAILED" : "PASSED"} in ${seconds}s`,
   );
   if (hasFailure) process.exit(1);

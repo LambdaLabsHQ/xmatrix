@@ -18,6 +18,13 @@ export function createInMemoryGitHubFactStore({ wokenLiveInstanceIds = [], onUpd
     "./message-sender-presentation": { productMessageSenderPresentation: snapshot => snapshot },
     "./runtime-transport/channel-message-frame": frame,
     "./channel-about-schedule": { scheduleChannelAbout: async (_env, input) => { aboutSchedules.push(input); } },
+    "./channel-block-session-sync": {
+      closeLiveChannelBlockSession: async () => undefined,
+      notifyLiveChannelDocumentSessionExternalSync: async () => undefined,
+      submitLiveChannelBlockExternalEdit: async () => ({ handled: false }),
+      syncLiveChannelBlockEdit: async () => undefined,
+      syncLiveChannelBlockMeta: async () => undefined,
+    },
     "./billing-notice": { postBillingNotice: async () => {} },
     "./connectors/result-retention": { armAppResultRetention: async () => {} },
     "./registration-launch-dispatch": { wakeRestingInstances: async (_env, input) => {
@@ -26,6 +33,7 @@ export function createInMemoryGitHubFactStore({ wokenLiveInstanceIds = [], onUpd
     } },
     "./postgres-message-authority": {
       withPostgresMessageRequestScope: async (_env, run) => run({}),
+      postgresMessageErrorResponse: (error) => { throw error; },
       postgresMessageRoute: async () => ({ spaceId: "space-1" }),
       postgresMessageLiveAudience: async () => audience,
       postgresMessageUpdateAppFact: async (_env, input) => {

@@ -32,6 +32,15 @@ export function quotaAccountBalance(account: LlmQuotaAccount | undefined): { amo
     ? { amount: credits.balance, currency: credits.currency } : undefined;
 }
 
+/**
+ * Single cross-package exhaustion predicate for prepaid accounts: the provider's
+ * explicit `allowed` verdict wins when present; otherwise any positive monetary
+ * balance keeps the account open.
+ */
+export function isQuotaBalanceExhausted(balance: { readonly amount: number; readonly allowed?: boolean }): boolean {
+  return !(balance.allowed ?? balance.amount > 0);
+}
+
 const BALANCE_CURRENCY_SIGN: Record<string, string> = { CNY: "¥", USD: "$" };
 
 /** `¥12.34`, `$3.50`; a currency without a sign here is written after the amount. */
@@ -41,10 +50,18 @@ export function formatQuotaBalance(balance: { amount: number; currency: string }
   return sign ? `${sign}${amount}` : `${amount} ${balance.currency}`;
 }
 
-/** Whether a usage carries a provider's account reading: windows, or a prepaid balance. */
+/** Whether an account explicitly reports unit-less credit exhaustion (`allowed: false, balance: 0`). */
+export function isExhaustedUnitlessCreditAccount(account: LlmQuotaAccount | undefined): boolean {
+  return account?.allowed === false
+    && account.credits?.unlimited !== true
+    && account.credits?.balance === 0;
+}
+
+/** Whether a usage carries a provider's account reading: windows, or a prepaid/verdict reading. */
 export function hasProviderQuotaReading(usage: LlmUsage | undefined): boolean {
   return usage?.quotaSource === "provider_api" && (Boolean(usage.quotaUsages?.length) ||
-    Boolean(usage.scopedQuotaUsages?.length) || usage.quotaAccount?.allowed === true || quotaAccountBalance(usage.quotaAccount) !== undefined);
+    Boolean(usage.scopedQuotaUsages?.length) || usage.quotaAccount?.allowed === true ||
+    isExhaustedUnitlessCreditAccount(usage.quotaAccount) || quotaAccountBalance(usage.quotaAccount) !== undefined);
 }
 
 /** The account state a provider read carried, or none. Unknown keys are dropped. */

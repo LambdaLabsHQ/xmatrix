@@ -29,6 +29,7 @@ impl HubRoutes {
     pub const MACHINE_DAEMON_AGENT_RUN_TOKEN: &str = "/api/machine-daemon/agent-runs/token";
     pub const MACHINE_DAEMON_GITHUB_REPOSITORY_TOKEN: &str =
         "/api/machine-daemon/github/repository-token";
+    pub const MACHINE_DAEMON_RUN_CHECKOUT: &str = "/api/machine-daemon/runs/checkout";
     pub const MACHINE_DAEMON_HANDOFF_RELAY: &str = "/api/machine-daemon/handoff-relay";
     pub const MACHINE_DAEMON_HANDOFF_PIPE: &str = "/ws/handoff-pipe";
     pub const SECRETS: &str = "/api/secrets";
@@ -1443,6 +1444,8 @@ pub const AGENT_RUNTIME_TURN_INTERRUPT: &str = "turn_interrupt_v1";
 pub const AGENT_RUNTIME_QUEUED_CONTROL_SWITCH: &str = "queued_control_switch_v1";
 /// Unified single-writer DO block streaming capability (`BLOCK_STREAM_V1_CAPABILITY` in protocol/block-stream.ts).
 pub const BLOCK_STREAM_V1_CAPABILITY: &str = "block_stream_v1";
+/// Wire schema version for daemon channel-history content authority caching (`wire-contracts.json`).
+pub const HISTORY_CONTENT_PROTOCOL_VERSION: u64 = 1;
 /// Runtime capability: consumes durable Agent Inbox wakes as typed frames
 /// (`AGENT_INBOX_FRAME_CAPABILITY` in protocol/connections/agent-instance.ts).
 pub const AGENT_INBOX_FRAME_CAPABILITY: &str = "agent_inbox_frame";
@@ -1978,6 +1981,8 @@ pub enum AgentInstanceClientMessage {
         initial_text: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none", default)]
         base_body: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        expected_entity_version: Option<u64>,
     },
     BlockStreamDelta {
         channel_id: String,
@@ -2855,6 +2860,327 @@ mod tests {
                 legacy.channels[0].updated_at.as_str()
             ),
             ("ch-legacy", "")
+        );
+    }
+
+    #[test]
+    fn agent_switch_continuation_wire_format() {
+        let frame: AgentInstanceServerMessage = serde_json::from_str(
+            r#"{"type":"agent_switch_continuation","channelId":"ch-1","instanceId":"inst-1","requestIds":["req-1"],"prompt":"continue"}"#,
+        )
+        .unwrap();
+        let AgentInstanceServerMessage::AgentSwitchContinuation {
+            channel_id,
+            instance_id,
+            request_ids,
+            prompt,
+        } = frame
+        else {
+            panic!("expected agent_switch_continuation");
+        };
+        assert_eq!(channel_id, "ch-1");
+        assert_eq!(prompt, "continue");
+        assert!(switch_continuation_names_valid(&instance_id, &request_ids));
+        assert!(!switch_continuation_names_valid(&instance_id, &[]));
+        let too_many: Vec<String> = (0..17).map(|i| format!("r{i}")).collect();
+        assert!(!switch_continuation_names_valid(&instance_id, &too_many));
+        assert!(!switch_continuation_names_valid("", &request_ids));
+        assert!(!switch_continuation_names_valid(
+            &instance_id,
+            &["bad id".to_string()]
+        ));
+    }
+
+    #[test]
+    fn presence_goal_patch_distinguishes_omit_clear_and_value() {
+        let presence = |goal| AgentInstanceClientMessage::PresenceUpdate {
+            request_id: None,
+            status: Some("idle".into()),
+            activity: None,
+            files: None,
+            intent: None,
+            git_branch: None,
+            capabilities: None,
+            runtime_state: None,
+            goal,
+            model: None,
+            models: None,
+            effort: None,
+            pending_model: None,
+            pending_effort: None,
+            commands: None,
+            parameters: None,
+            status_chips: None,
+            usage: None,
+        };
+
+        let omitted = serde_json::to_value(presence(None)).unwrap();
+        assert!(omitted.get("goal").is_none());
+
+        let cleared = serde_json::to_value(presence(Some(None))).unwrap();
+        assert!(cleared.get("goal").is_some_and(serde_json::Value::is_null));
+
+        let value = serde_json::to_value(presence(Some(Some(AgentGoalStatus {
+            active: Some(true),
+            objective: Some("ship it".into()),
+            status: Some("active".into()),
+            ..Default::default()
+        }))))
+        .unwrap();
+        assert_eq!(value["goal"]["objective"], "ship it");
+    }
+
+    #[test]
+    fn live_output_frames_match_the_shared_wire_shape() {
+        let frame = AgentInstanceClientMessage::LiveOutput {
+            seq: 7,
+            frame: LiveOutputFrame {
+                channel_id: "channel:1".into(),
+                segment_id: "segment-1".into(),
+                state: LiveOutputState::Tool,
+                append: None,
+                tool_name: Some("Edit".into()),
+                tool_detail: Some("src/main.rs".into()),
+                tool_diff: Some("-old\n+new".into()),
+                work_message_id: Some("work-1".into()),
+                anchor_message_id: Some("block-9".into()),
+                phase_since: Some(1_700_000_000_000),
+                working_presence: Some(WorkingPresenceInput {
+                    block_id: Some("block-9".into()),
+                    verb: "tool".into(),
+                    object: Some("Edit · src/main.rs".into()),
+                    waiting_on: None,
+                    since: Some(1_700_000_000_000),
+                }),
+                reply_message_id: None,
+                reply_to_message_id: None,
+                reply_after_message_id: None,
+                reply_under_message_id: None,
+                edit_message_id: None,
+                edit_mode: None,
+                reply_abandoned: None,
+            },
+        };
+        assert_eq!(
+            serde_json::to_value(frame).unwrap(),
+            serde_json::json!({
+                "type": "live_output", "seq": 7, "channelId": "channel:1",
+                "segmentId": "segment-1", "state": "tool", "toolName": "Edit",
+                "toolDetail": "src/main.rs", "toolDiff": "-old\n+new", "workMessageId": "work-1",
+                "anchorMessageId": "block-9",
+                "phaseSince": 1_700_000_000_000_u64,
+                "workingPresence": {
+                    "blockId": "block-9",
+                    "verb": "tool",
+                    "object": "Edit · src/main.rs",
+                    "since": 1_700_000_000_000_u64,
+                },
+            })
+        );
+        let work = AgentInstanceClientMessage::ChannelActivity {
+            request_id: Some("work-1".into()),
+            channel_id: "channel:1".into(),
+            message_id: Some("work-1".into()),
+            activity: ChannelActivity::Work {
+                started_at: "2026-12-01T18:00:00Z".into(),
+                ended_at: "2026-12-01T18:00:38Z".into(),
+                steps: vec![WorkActivityStep {
+                    tool: "Read".into(),
+                    detail: Some("src/main.rs".into()),
+                    diff: None,
+                    at: "2026-12-01T18:00:05Z".into(),
+                }],
+                in_progress: None,
+                evaluation_id: None,
+                turn_id: None,
+                subject_block_id: None,
+            },
+        };
+        assert_eq!(
+            serde_json::to_value(work).unwrap(),
+            serde_json::json!({
+                "type": "channel_activity", "requestId": "work-1", "channelId": "channel:1",
+                "messageId": "work-1",
+                "activity": {
+                    "kind": "work",
+                    "startedAt": "2026-12-01T18:00:00Z",
+                    "endedAt": "2026-12-01T18:00:38Z",
+                    "steps": [{ "tool": "Read", "detail": "src/main.rs", "at": "2026-12-01T18:00:05Z" }]
+                }
+            })
+        );
+        let in_progress = AgentInstanceClientMessage::ChannelActivity {
+            request_id: Some("work-1:cp1".into()),
+            channel_id: "channel:1".into(),
+            message_id: Some("work-1".into()),
+            activity: ChannelActivity::Work {
+                started_at: "2026-12-01T18:00:00Z".into(),
+                ended_at: "2026-12-01T18:00:05Z".into(),
+                steps: vec![WorkActivityStep {
+                    tool: "Edit".into(),
+                    detail: Some("src/main.rs".into()),
+                    diff: Some("-a\n+b".into()),
+                    at: "2026-12-01T18:00:05Z".into(),
+                }],
+                in_progress: Some(true),
+                evaluation_id: Some("eval-1".into()),
+                turn_id: Some("turn-1".into()),
+                subject_block_id: Some("block-13".into()),
+            },
+        };
+        assert_eq!(
+            serde_json::to_value(in_progress).unwrap()["activity"]["inProgress"],
+            serde_json::json!(true)
+        );
+        let work_meta = serde_json::json!({
+            "xmatrixProvenance": "activity",
+            "xmatrixActivity": {
+                "kind": "work",
+                "startedAt": "2026-12-01T18:00:00Z",
+                "endedAt": "2026-12-01T18:00:38Z",
+                "steps": [{ "tool": "Read", "at": "2026-12-01T18:00:05Z" }]
+            }
+        });
+        assert!(is_work_activity(Some(&work_meta)));
+        assert_eq!(
+            folded_history_line(&history_entry(serde_json::json!({ "metadata": work_meta })))
+                .as_deref(),
+            Some("▸ Worked for 38s · 1 action")
+        );
+        let wanted: AgentInstanceServerMessage = serde_json::from_str(
+            r#"{"type":"live_output_wanted","channelId":"channel:1","forMs":60000}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            wanted,
+            AgentInstanceServerMessage::LiveOutputWanted { channel_id, for_ms }
+                if channel_id == "channel:1" && for_ms == 60_000
+        ));
+    }
+
+    #[test]
+    fn normalize_hub_url_cases() {
+        assert_eq!(normalize_hub_url(None), DEFAULT_HUB_URL);
+        assert_eq!(
+            normalize_hub_url(Some("https://example.com/")),
+            "https://example.com"
+        );
+        assert_eq!(
+            normalize_hub_url(Some("ws://localhost:8787/ws")),
+            "http://localhost:8787"
+        );
+        assert_eq!(
+            normalize_hub_url(Some("wss://hub.example.com/ws")),
+            "https://hub.example.com"
+        );
+    }
+
+    #[test]
+    fn message_sender_defaults_absent_email_and_user_id() {
+        let sender: MessageSender = serde_json::from_value(serde_json::json!({
+            "kind": "system",
+            "label": "xMatrix"
+        }))
+        .expect("system/app sender without email or userId must deserialize");
+        assert_eq!(sender.kind, "system");
+        assert_eq!(sender.label, "xMatrix");
+        assert_eq!(sender.user_id, "");
+        assert_eq!(sender.email, "");
+    }
+
+    #[test]
+    fn block_stream_v1_frames_match_protocol_wire_shape() {
+        let open = serde_json::to_value(AgentInstanceClientMessage::BlockStreamOpen {
+            request_id: Some("req-open".into()),
+            channel_id: "ch-1".into(),
+            block_id: "b-1".into(),
+            mode: BlockStreamMode::Create,
+            placement: Some(BlockStreamPlacement {
+                after_message_id: None,
+                under_message_id: Some("m-1".into()),
+                reply_to_message_id: None,
+            }),
+            initial_text: Some("Hello".into()),
+            base_body: None,
+            expected_entity_version: None,
+        })
+        .unwrap();
+        assert_eq!(open["type"], "block_stream_open");
+        assert_eq!(open["channelId"], "ch-1");
+        assert_eq!(open["blockId"], "b-1");
+        assert_eq!(open["mode"], "create");
+        assert_eq!(open["placement"]["underMessageId"], "m-1");
+        assert_eq!(open["initialText"], "Hello");
+
+        let delta = serde_json::to_value(AgentInstanceClientMessage::BlockStreamDelta {
+            channel_id: "ch-1".into(),
+            block_id: "b-1".into(),
+            seq: 2,
+            append: " world".into(),
+        })
+        .unwrap();
+        assert_eq!(delta["type"], "block_stream_delta");
+        assert_eq!(delta["seq"], 2);
+        assert_eq!(delta["append"], " world");
+
+        let close = serde_json::to_value(AgentInstanceClientMessage::BlockStreamClose {
+            request_id: "req-close".into(),
+            channel_id: "ch-1".into(),
+            block_id: "b-1".into(),
+            final_body: Some("Hello world".into()),
+            final_reply_execution_id: Some("exec-1".into()),
+            launch: Some(true),
+            wait: None,
+            read_through_sequence: None,
+            attachments: None,
+            metadata: None,
+        })
+        .unwrap();
+        assert_eq!(close["type"], "block_stream_close");
+        assert_eq!(close["requestId"], "req-close");
+        assert_eq!(close["finalBody"], "Hello world");
+        assert_eq!(close["finalReplyExecutionId"], "exec-1");
+
+        let result: AgentInstanceServerMessage = serde_json::from_str(
+            r#"{"type":"block_stream_result","requestId":"req-close","channelId":"ch-1","blockId":"b-1","action":"close","ok":true,"entityVersion":1,"sequence":42,"body":"Hello world"}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            result,
+            AgentInstanceServerMessage::BlockStreamResult {
+                request_id: Some(ref rid),
+                ok: true,
+                entity_version: Some(1),
+                sequence: Some(42),
+                ..
+            } if rid == "req-close"
+        ));
+    }
+
+    #[test]
+    fn wire_contracts_json_matches_rust_constants() {
+        let contracts: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../protocol/src/wire-contracts.json"))
+                .expect("checked-in wire-contracts.json");
+        assert_eq!(
+            contracts["blockStream"]["capability"].as_str(),
+            Some(BLOCK_STREAM_V1_CAPABILITY)
+        );
+        assert_eq!(
+            contracts["liveOutput"]["capability"].as_str(),
+            Some(AGENT_RUNTIME_LIVE_OUTPUT)
+        );
+        assert_eq!(
+            contracts["liveOutput"]["turnInterruptCapability"].as_str(),
+            Some(AGENT_RUNTIME_TURN_INTERRUPT)
+        );
+        assert_eq!(
+            contracts["liveOutput"]["queuedControlSwitchCapability"].as_str(),
+            Some(AGENT_RUNTIME_QUEUED_CONTROL_SWITCH)
+        );
+        assert_eq!(
+            contracts["historyContentProtocolVersion"].as_u64(),
+            Some(HISTORY_CONTENT_PROTOCOL_VERSION)
         );
     }
 }

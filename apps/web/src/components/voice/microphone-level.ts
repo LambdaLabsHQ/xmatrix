@@ -1,3 +1,5 @@
+import { forEachStatsEntry, subscribeListener, type StatsCollectionLike } from "./voice-utils";
+
 const SAMPLE_INTERVAL_MS = 100;
 export const MICROPHONE_LEVEL_STEPS = 5;
 
@@ -7,25 +9,22 @@ export interface MicrophoneLevelStore {
   setLevel(level: number | null): void;
 }
 
-/**
- * External subscription store for live microphone level ticks so high-frequency
- * audio metering only re-renders the tiny meter bars instead of the whole voice provider.
- */
 export function createMicrophoneLevelStore(): MicrophoneLevelStore {
   let current: number | null = null;
   const listeners = new Set<() => void>();
   return {
-    getSnapshot: () => current,
-    subscribe: (listener) => {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
+    getSnapshot() {
+      return current;
     },
-    setLevel: (level) => {
+    subscribe(listener) {
+      return subscribeListener(listeners, listener);
+    },
+    setLevel(level) {
       if (level === current) return;
       current = level;
-      for (const listener of listeners) listener();
+      for (const listener of listeners) {
+        listener();
+      }
     },
   };
 }
@@ -38,7 +37,7 @@ interface PeerAudioStatsEntry {
 }
 
 interface PeerStatsSource {
-  getStats(): Promise<Iterable<[string, PeerAudioStatsEntry]> | { forEach(cb: (value: PeerAudioStatsEntry) => void): void }>;
+  getStats(): Promise<StatsCollectionLike<PeerAudioStatsEntry>>;
 }
 
 interface MicrophoneTrackLike {
@@ -56,13 +55,13 @@ function quantizeAudioLevel(audioLevel: number): number {
 }
 
 function readPeerAudioLevels(
-  stats: Iterable<[string, PeerAudioStatsEntry]> | { forEach(cb: (value: PeerAudioStatsEntry) => void): void },
+  stats: StatsCollectionLike<PeerAudioStatsEntry>,
   trackId: string | undefined,
 ): { input: number | null; output: number } {
   let output = 0;
   let matched: number | null = null;
   let fallback: number | null = null;
-  const inspect = (entry: PeerAudioStatsEntry | undefined) => {
+  forEachStatsEntry(stats, (entry) => {
     if (!entry || entry.kind !== "audio") return;
     if (typeof entry.audioLevel !== "number" || !Number.isFinite(entry.audioLevel)) return;
     if (entry.type === "inbound-rtp") output = Math.max(output, entry.audioLevel);
@@ -72,23 +71,11 @@ function readPeerAudioLevels(
     } else if (fallback === null) {
       fallback = entry.audioLevel;
     }
-  };
-
-  if (typeof (stats as { forEach?: unknown }).forEach === "function") {
-    (stats as { forEach(cb: (value: PeerAudioStatsEntry) => void): void }).forEach(inspect);
-  } else {
-    for (const [, entry] of stats as Iterable<[string, PeerAudioStatsEntry]>) {
-      inspect(entry);
-    }
-  }
+  });
   return { input: matched ?? fallback, output };
 }
 
-/**
- * Observes microphone input activity directly from WebRTC `RTCPeerConnection.getStats()`
- * (`media-source` `audioLevel`) without opening a competing `AudioContext` on the
- * live `getUserMedia` capture stream, preserving native/Chrome-wide AEC on macOS.
- */
+// Reads mic/remote levels from WebRTC getStats() without AudioContext so native AEC stays intact.
 export function observePeerMicrophoneLevel(
   peerConnection: PeerStatsSource,
   track: MicrophoneTrackLike | undefined,
@@ -97,7 +84,6 @@ export function observePeerMicrophoneLevel(
   onRemoteAudioLevel?: (level: number) => void,
 ): (() => void) | undefined {
   if (!track || typeof peerConnection?.getStats !== "function") return;
-
   let stopped = false;
   let inFlight = false;
   let previous: number | null = null;
@@ -120,24 +106,21 @@ export function observePeerMicrophoneLevel(
     }
     if (inFlight) return;
     inFlight = true;
-    void peerConnection
-      .getStats()
-      .then(
-        (stats) => {
-          inFlight = false;
-          if (stopped || track.readyState !== "live") return;
-          const { input, output } = readPeerAudioLevels(stats, track.id);
-          const mic = track.enabled && !track.muted ? input ?? 0 : 0;
-          // Report the source without gating call audio or changing capture.
-          if (output >= 0.01) onConversationAudio?.("remote");
-          else if (mic >= 0.02) onConversationAudio?.("microphone");
-          onRemoteAudioLevel?.(output);
-          emit(quantizeAudioLevel(mic));
-        },
-        () => {
-          inFlight = false;
-        },
-      );
+    void peerConnection.getStats().then(
+      (stats) => {
+        inFlight = false;
+        if (stopped || track.readyState !== "live") return;
+        const { input, output } = readPeerAudioLevels(stats, track.id);
+        const mic = track.enabled && !track.muted ? input ?? 0 : 0;
+        if (output >= 0.01) onConversationAudio?.("remote");
+        else if (mic >= 0.02) onConversationAudio?.("microphone");
+        onRemoteAudioLevel?.(output);
+        emit(quantizeAudioLevel(mic));
+      },
+      () => {
+        inFlight = false;
+      },
+    );
   };
 
   const timer = setInterval(poll, SAMPLE_INTERVAL_MS);

@@ -67,15 +67,59 @@ export class PostgresPublicEngagementRepository {
       operation: "public.engagement.read",
       statement: "single_read",
     }, async (tx) => {
-      const reactionRows = await tx.query<QueryResultRow & { reaction: string; cnt: string | number }>({
-        name: "public_engagement_reactions_v1",
-        text: `SELECT reaction, COUNT(*)::int AS cnt
-          FROM control.public_page_reactions
-          WHERE kind = $1 AND public_id = $2
-          GROUP BY reaction`,
-        values: [input.kind, input.publicId],
-        maxRows: 8,
+      const rows = await tx.query<QueryResultRow & {
+        reactions_json: readonly { reaction: string; cnt: string | number }[] | null;
+        viewer_reactions_json: readonly string[] | null;
+        polls_json: readonly { poll_id: string; option_index: number; cnt: string | number }[] | null;
+        viewer_votes_json: readonly { poll_id: string; option_index: number }[] | null;
+        comments_json: readonly {
+          comment_id: string;
+          author_name: string;
+          body: string;
+          created_at: Date | string;
+        }[] | null;
+      }>({
+        name: "public_engagement_read_v1",
+        text: `WITH reactions AS (
+            SELECT reaction, COUNT(*)::int AS cnt
+            FROM control.public_page_reactions
+            WHERE kind = $1 AND public_id = $2
+            GROUP BY reaction
+            LIMIT 8
+          ), viewer_reactions AS (
+            SELECT reaction
+            FROM control.public_page_reactions
+            WHERE $3::text IS NOT NULL AND kind = $1 AND public_id = $2 AND viewer_hash = $3
+            LIMIT 8
+          ), polls AS (
+            SELECT poll_id, option_index, COUNT(*)::int AS cnt
+            FROM control.public_page_poll_votes
+            WHERE kind = $1 AND public_id = $2
+            GROUP BY poll_id, option_index
+            LIMIT 200
+          ), viewer_votes AS (
+            SELECT poll_id, option_index
+            FROM control.public_page_poll_votes
+            WHERE $3::text IS NOT NULL AND kind = $1 AND public_id = $2 AND viewer_hash = $3
+            LIMIT 50
+          ), comments AS (
+            SELECT comment_id, author_name, body, created_at
+            FROM control.public_page_comments
+            WHERE kind = $1 AND public_id = $2 AND deleted_at IS NULL
+            ORDER BY created_at DESC, comment_id DESC
+            LIMIT $4
+          )
+          SELECT
+            COALESCE((SELECT jsonb_agg(jsonb_build_object('reaction', reaction, 'cnt', cnt)) FROM reactions), '[]'::jsonb) AS reactions_json,
+            COALESCE((SELECT jsonb_agg(reaction) FROM viewer_reactions), '[]'::jsonb) AS viewer_reactions_json,
+            COALESCE((SELECT jsonb_agg(jsonb_build_object('poll_id', poll_id, 'option_index', option_index, 'cnt', cnt)) FROM polls), '[]'::jsonb) AS polls_json,
+            COALESCE((SELECT jsonb_agg(jsonb_build_object('poll_id', poll_id, 'option_index', option_index)) FROM viewer_votes), '[]'::jsonb) AS viewer_votes_json,
+            COALESCE((SELECT jsonb_agg(jsonb_build_object('comment_id', comment_id, 'author_name', author_name, 'body', body, 'created_at', created_at)) FROM comments), '[]'::jsonb) AS comments_json`,
+        values: [input.kind, input.publicId, viewerHash, MAX_COMMENTS_RETURNED],
+        maxRows: 1,
       });
+      const snapshot = rows[0];
+      const reactionRows = Array.isArray(snapshot?.reactions_json) ? snapshot.reactions_json : [];
       let helpful = 0;
       let insightful = 0;
       for (const row of reactionRows) {
@@ -83,38 +127,16 @@ export class PostgresPublicEngagementRepository {
         if (row.reaction === "insightful") insightful = Number(row.cnt) || 0;
       }
 
-      const viewerReactions: string[] = [];
-      if (viewerHash) {
-        const ownReactions = await tx.query<QueryResultRow & { reaction: string }>({
-          name: "public_engagement_viewer_reactions_v1",
-          text: `SELECT reaction FROM control.public_page_reactions
-            WHERE kind = $1 AND public_id = $2 AND viewer_hash = $3`,
-          values: [input.kind, input.publicId, viewerHash],
-          maxRows: 8,
-        });
-        for (const row of ownReactions) viewerReactions.push(row.reaction);
-      }
+      const viewerReactions: string[] = Array.isArray(snapshot?.viewer_reactions_json)
+        ? snapshot.viewer_reactions_json.map((reaction) => String(reaction))
+        : [];
 
-      const pollRows = await tx.query<QueryResultRow & { poll_id: string; option_index: number; cnt: string | number }>({
-        name: "public_engagement_poll_counts_v1",
-        text: `SELECT poll_id, option_index, COUNT(*)::int AS cnt
-          FROM control.public_page_poll_votes
-          WHERE kind = $1 AND public_id = $2
-          GROUP BY poll_id, option_index`,
-        values: [input.kind, input.publicId],
-        maxRows: 200,
-      });
-
+      const pollRows = Array.isArray(snapshot?.polls_json) ? snapshot.polls_json : [];
       const viewerVotes = new Map<string, number>();
-      if (viewerHash) {
-        const ownVotes = await tx.query<QueryResultRow & { poll_id: string; option_index: number }>({
-          name: "public_engagement_viewer_votes_v1",
-          text: `SELECT poll_id, option_index FROM control.public_page_poll_votes
-            WHERE kind = $1 AND public_id = $2 AND viewer_hash = $3`,
-          values: [input.kind, input.publicId, viewerHash],
-          maxRows: 50,
-        });
-        for (const row of ownVotes) viewerVotes.set(row.poll_id, Number(row.option_index));
+      if (Array.isArray(snapshot?.viewer_votes_json)) {
+        for (const row of snapshot.viewer_votes_json) {
+          viewerVotes.set(row.poll_id, Number(row.option_index));
+        }
       }
 
       const pollsByKey = new Map<string, number[]>();
@@ -132,21 +154,7 @@ export class PostgresPublicEngagementRepository {
         polls[pollId] = { counts, total, viewerOption: viewerVotes.get(pollId) ?? null };
       }
 
-      const commentRows = await tx.query<QueryResultRow & {
-        comment_id: string;
-        author_name: string;
-        body: string;
-        created_at: Date | string;
-      }>({
-        name: "public_engagement_comments_list_v1",
-        text: `SELECT comment_id, author_name, body, created_at
-          FROM control.public_page_comments
-          WHERE kind = $1 AND public_id = $2 AND deleted_at IS NULL
-          ORDER BY created_at DESC, comment_id DESC
-          LIMIT $3`,
-        values: [input.kind, input.publicId, MAX_COMMENTS_RETURNED],
-        maxRows: MAX_COMMENTS_RETURNED,
-      });
+      const commentRows = Array.isArray(snapshot?.comments_json) ? snapshot.comments_json : [];
       const comments: PublicEngagementComment[] = commentRows.map((row) => ({
         id: row.comment_id,
         authorName: row.author_name,

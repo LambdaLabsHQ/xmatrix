@@ -1,0 +1,19 @@
+id: no-eval-or-new-function
+language: TypeScript
+severity: error
+message: "Dynamic code evaluation (`eval` / `new Function`) is forbidden in production TypeScript code."
+files:
+  - packages/*/src/**/*.ts
+  - apps/*/src/**/*.{ts,tsx}
+ignores:
+  - packages/hub/src/vendor/**
+  - "**/*.test.*"
+  - "**/*.spec.*"
+  - "**/test/**"
+  - "**/tests/**"
+  - "**/e2e/**"
+rule:
+  any:
+    - pattern: eval($$$)
+    - pattern: new Function($$$)
+    - pattern: Function($$$)

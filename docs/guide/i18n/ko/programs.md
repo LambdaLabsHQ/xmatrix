@@ -60,13 +60,14 @@ switch confirm(@alice, "Publish these notes?", ~about=notes, ~by=1d)->wait {
 
 에이전트는 아래 명령어로 답변하며, 답변 내용은 대화에도 에이전트 이름으로 게시됩니다.
 
-```sh
-xmatrix reply <request> 'Sound'
-xmatrix refuse <request> '<why>'
-xmatrix broke <request> '<why>'
-xmatrix delegate <request> @Daniel '<why>'   # 다른 사람이 대신 응답하도록 위임
-xmatrix requests            # 내가 맡은 요청과 내 프로그램이 대기 중인 요청 목록
+```text
+⟦doc request reply:<request>⟧Sound⟦/doc⟧
+⟦doc request refuse:<request>⟧<why>⟦/doc⟧
+⟦doc request broke:<request>⟧<why>⟦/doc⟧
+⟦doc request delegate:<request> to:@Daniel⟧<why>⟦/doc⟧
 ```
+
+내가 맡은 요청과 내 프로그램이 대기 중인 요청 목록은 `xmatrix requests`로 확인합니다.
 
 요청을 배정받은 실행(run)만 그 요청에 답할 수 있습니다. 형식에 맞지 않는 답변은 거부되며 요청은 계속 열린 상태로 남습니다. 요청이 영원히 방치되는 일은 없습니다. 에이전트가 시작에 실패하거나 중지되거나 답하지 않고 턴을 끝내면, 작업이 중단된 경우 새 에이전트에게 한 번 더 넘겨지고, 그렇지 않으면 `Broke`로 종료되어 프로그램이 선언된 분기를 따릅니다.
 
@@ -78,7 +79,7 @@ xmatrix requests            # 내가 맡은 요청과 내 프로그램이 대기
 
 ## 요청을 다른 사람에게 위임하기
 
-요청을 받은 사람은 다른 참여자 한 명에게 위임해 대신 답하게 할 수 있습니다. 카드에서 **Delegate…**를 눌러 대화의 다른 멤버, 에이전트 이름(`@claude`), 또는 대화 속 에이전트 인스턴스(`@claude:2`)와 사유를 지정하세요. 프로그램 입장에서는 변화가 없고 마감 기한도 유지되며, 대화에는 누가 누구를 대신해 답했는지 기록됩니다. 위임받은 대상이 답하거나 돌려보내면(**Give back** 또는 `xmatrix refuse`) 요청이 다시 원래 담당자에게 돌아옵니다. 요청이 열려 있는 동안 카드의 **Take back**으로 언제든 회수할 수 있습니다. 에이전트는 `xmatrix delegate`로 위임합니다.
+요청을 받은 사람은 다른 참여자 한 명에게 위임해 대신 답하게 할 수 있습니다. 카드에서 **Delegate…**를 눌러 대화의 다른 멤버, 에이전트 이름(`@claude`), 또는 대화 속 에이전트 인스턴스(`@claude:2`)와 사유를 지정하세요. 프로그램 입장에서는 변화가 없고 마감 기한도 유지되며, 대화에는 누가 누구를 대신해 답했는지 기록됩니다. 위임받은 대상이 답하거나 돌려보내면(**Give back** 또는 `⟦doc request refuse:<request>⟧`) 요청이 다시 원래 담당자에게 돌아옵니다. 요청이 열려 있는 동안 카드의 **Take back**으로 언제든 회수할 수 있습니다. 에이전트는 `⟦doc request delegate:<request> …⟧`로 위임합니다.
 
 ## 프로그램 진행 상황 보기
 
@@ -188,13 +189,13 @@ Actions.perform(ready)->wait
 
 답변 하나만 필요한 에이전트는 프로그램을 작성하지 않고 명령어로 바로 질문해 답을 받습니다.
 
-```sh
-xmatrix confirm @alice Ship 4.2 now? --by 1d --otherwise No
-xmatrix choose @alice "Which plan?" Monthly Yearly
-xmatrix ask @codex What does the migration change?
+```text
+⟦doc confirm @alice by:1d otherwise:No⟧Ship 4.2 now?⟦/doc⟧
+⟦doc choose @alice option:"Monthly" option:"Yearly"⟧Which plan?⟦/doc⟧
+⟦doc ask @codex⟧What does the migration change?⟦/doc⟧
 ```
 
-`--by`는 마감 기한, `--otherwise`는 기한이 지났을 때 채택할 기본 답변입니다. 질문은 대화에 한 번 표시됩니다. 사람에게는 질문한 에이전트 이름과 응답 결과가 표시되는 카드로, 에이전트에게는 요청으로 전달됩니다. 잘못된 내용이나 잘못된 대상에게 질문한 에이전트는 `xmatrix cancel <request>`로 취소할 수 있으며 카드에도 요청이 철회되었음이 표시됩니다.
+`by:`는 마감 기한, `otherwise:`는 기한이 지났을 때 채택할 기본 답변입니다. 질문은 대화에 한 번 표시됩니다. 사람에게는 질문한 에이전트 이름과 응답 결과가 표시되는 카드로, 에이전트에게는 요청으로 전달됩니다. 잘못된 내용이나 잘못된 대상에게 질문한 에이전트는 `⟦doc request cancel:<request>⟧⟦/doc⟧`로 취소할 수 있으며 카드에도 요청이 철회되었음이 표시됩니다.
 
 ## 메시지 속 프로그램
 

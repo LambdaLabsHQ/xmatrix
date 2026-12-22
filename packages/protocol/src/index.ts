@@ -1,4 +1,5 @@
 export * from "./agent-problem.js";
+export { parseReleaseChannel, type ReleaseChannel } from "./wire-contracts.js";
 export { agentFailureEvidence, safeAgentFailureDetail } from "./agent-failure-detail.js";
 export type { AgentFailureEvidence } from "./agent-failure-detail.js";
 export {
@@ -62,9 +63,6 @@ export {
   isAddressableAgentInstance,
   isAgentInstanceOfflineReason,
   isAgentInstanceRest,
-  isAgentRuntimeIssueKind,
-  isAgentRuntimeNoticeSeverity,
-  isAgentRuntimeWaitingKind,
   isAgentStatus,
   isAgentTurnFailureLifecycle,
   isAgentUsageLimitLifecycle,
@@ -88,6 +86,7 @@ export {
   localLlmUsage,
   parseLlmQuotaAccount,
   parseQuotaObservedAt,
+  isQuotaBalanceExhausted,
   quotaAccountBalance,
   withRegistrationQuota,
 } from "./llm-quota-helpers.js";
@@ -117,6 +116,7 @@ export * from "./client-compatibility.js";
 export * from "./connections/client-metadata.js";
 export * from "./channel-message.js";
 export * from "./channel-history-fold.js";
+export { channelAboutWriteSupersedes } from "@xmatrix/core-mbt";
 export * from "./channel-document.js";
 export * from "./channel-document-address.js";
 export * from "./comment-anchor-reanchor.js";
@@ -176,6 +176,7 @@ export {
 export type {
   AutoLaunchCondition, AutoLaunchField, AutoLaunchMention, AutoLaunchTags, LaunchReusePolicy,
 } from "./agent-auto-mention.js";
+export * from "./page-session-yjs.js";
 export * from "./operational-mention-context.js";
 export * from "./agent-stop-command.js";
 export * from "./agent-launch.js";

@@ -46,7 +46,7 @@ export function gmailReadFailureMetadata(extra: Record<string, unknown>): string
  * silently on every retry, so a mailbox stopped notifying for days unseen.
  * Only the error's class, authority code and status are reported, never its text.
  */
-export function reportGmailNotificationFailure(error: unknown): void {
+export function reportGmailNotificationFailure(error: unknown, options: { attempt?: number } = {}): void {
   const attempts = databaseFailureEvidence(error);
   const kind = error instanceof Error && /^[A-Za-z]{1,60}$/u.test(error.name) ? error.name : "unclassified";
   const rawCode = attempts.at(-1)?.code
@@ -54,14 +54,18 @@ export function reportGmailNotificationFailure(error: unknown): void {
   const code = rawCode && /^[A-Za-z0-9_]{1,60}$/u.test(rawCode) ? rawCode : "none";
   const raw = error && typeof error === "object" && "status" in error ? Number(error.status) : NaN;
   const status = Number.isInteger(raw) && raw >= 100 && raw <= 599 ? String(raw) : "unavailable";
+  const attempt = Number.isInteger(options.attempt) && (options.attempt as number) > 0
+    ? String(options.attempt) : undefined;
   reportError(serverCodeFailure(error, "GmailNotificationFailure", `Gmail notification pass failed (${kind}; ${code}; ${status})`), {
     operation: "gmail.notification", fingerprint: ["gmail-notification", kind, code, status],
     ids: {
       gmail_notification_kind: kind, gmail_notification_code: code, gmail_notification_status: status,
+      ...(attempt ? { gmail_notification_attempt: attempt } : {}),
       ...databaseFailureExtras(attempts),
     },
   });
   console.warn("Gmail notification pass failed", {
-    kind, code, status, ...(attempts.length ? { databaseFailureAttempts: attempts } : {}),
+    kind, code, status, ...(attempt ? { attempt } : {}),
+    ...(attempts.length ? { databaseFailureAttempts: attempts } : {}),
   });
 }
