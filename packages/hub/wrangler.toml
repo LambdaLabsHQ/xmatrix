@@ -40,6 +40,7 @@ bindings = [
   { name = "RELAY_POSTGRES_AGENT_LAUNCH_CHANNEL", class_name = "RelayPostgresAgentLaunchChannel" },
   { name = "RELAY_POSTGRES_BACKGROUND_ADMISSION", class_name = "RelayPostgresBackgroundAdmission" },
   { name = "RELAY_REQUEST_ALLOWANCE", class_name = "RelayRequestAllowance" },
+  { name = "RELAY_CHANNEL_SWITCH_ALERT_MONITOR", class_name = "RelayChannelSwitchAlertMonitor" },
   { name = "RELAY_SPACE_DELETION_CLOCK", class_name = "RelaySpaceDeletionClock" },
   { name = "RELAY_PAGE_SESSION", class_name = "RelayPageSession" },
   { name = "RELAY_CONTROL_PLANE_DIRECTORY", class_name = "RelayControlPlaneDirectory" },
@@ -333,6 +334,12 @@ new_sqlite_classes = ["RelayXUploadExecutor"]
 [[migrations]]
 tag = "v45"
 new_sqlite_classes = ["RelayRequestAllowance"]
+
+# One event-driven regression monitor per (device, cache) slice; coalesces slow
+# channel-switch bursts and >=4x relative regressions with zero healthy polling.
+[[migrations]]
+tag = "v46"
+new_sqlite_classes = ["RelayChannelSwitchAlertMonitor"]
 
 # Official Agent prompt documents are bundled with the Hub deployment.
 [[rules]]

@@ -51,6 +51,8 @@ const RETAINED_DO_BINDINGS = Object.freeze([
   "RELAY_X_UPLOAD_EXECUTOR",
   // Request allowances held in memory, one object per counted key; no facts.
   "RELAY_REQUEST_ALLOWANCE",
+  // Per-(device, cache) real-time channel-switch latency regression monitor; no product facts.
+  "RELAY_CHANNEL_SWITCH_ALERT_MONITOR",
 ]);
 
 function parseConfig(source) {

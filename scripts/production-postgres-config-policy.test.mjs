@@ -46,6 +46,7 @@ bindings = [
   { name = "GITHUB_SUBSCRIPTION_INDEX", class_name = "A" },
   { name = "RELAY_X_UPLOAD_EXECUTOR", class_name = "A" },
   { name = "RELAY_REQUEST_ALLOWANCE", class_name = "A" },
+  { name = "RELAY_CHANNEL_SWITCH_ALERT_MONITOR", class_name = "A" },
   { name = "DEVICE_AUTH", class_name = "A" }
 ]
 [[hyperdrive]]
