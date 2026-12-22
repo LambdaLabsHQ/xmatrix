@@ -6,6 +6,7 @@ import {
   type PageCursorTrailVerb,
 } from "@xmatrix/protocol";
 import type { DatabaseTransaction } from "./contracts.js";
+import { storedIso } from "./stored-values.js";
 
 export const MAX_CURSOR_TRAIL_BATCH = 20;
 export const MAX_CURSOR_TRAIL_LIST = 200;
@@ -35,13 +36,49 @@ export interface InsertPageCursorTrailInput {
   readonly createdAt?: string;
 }
 
-interface PageCursorTrailRow extends QueryResultRow {
+export const PAGE_CURSOR_TRAIL_SELECT_COLUMNS = `t.event_id, t.conversation_id, t.page_id, t.block_id,
+        t.actor_kind, t.actor_id, t.actor_name, t.verb, t.scope,
+        t.revision::text, t.base_revision::text, t.char_offset, t.char_end, t.focus_text, t.created_at`;
+
+export interface PageCursorTrailRow extends QueryResultRow {
   event_id: string; conversation_id: string; page_id: string; block_id: string;
   actor_kind: "agent" | "user"; actor_id: string; actor_name: string;
   verb: PageCursorTrailVerb; scope: PageCursorTrailScope;
   revision: string | number | null; base_revision: string | number | null;
   char_offset: number | null; char_end: number | null; focus_text: string | null;
   created_at: Date | string;
+}
+
+export function clampCursorTrailLimit(limit?: number): number {
+  return Math.max(1, Math.min(MAX_CURSOR_TRAIL_LIST, Math.floor(limit ?? DEFAULT_CURSOR_TRAIL_LIST)));
+}
+
+export function formatCursorTrailRows(
+  rows: readonly PageCursorTrailRow[],
+  accessiblePages: ReadonlyMap<string, { readonly title: string; readonly headRevision: number }>,
+): PageCursorTrailEntry[] {
+  return [...rows].reverse().map((row) => {
+    const pageMeta = accessiblePages.get(row.page_id)!;
+    return {
+      eventId: row.event_id,
+      conversationId: row.conversation_id,
+      pageId: row.page_id,
+      pageTitle: pageMeta.title,
+      headRevision: pageMeta.headRevision,
+      blockId: row.block_id,
+      actorKind: row.actor_kind,
+      actorId: row.actor_id,
+      actorName: formatCursorTrailActorName({ actorKind: row.actor_kind, actorId: row.actor_id, actorName: row.actor_name }),
+      verb: row.verb,
+      scope: row.scope,
+      revision: row.revision === null ? null : Number(row.revision),
+      baseRevision: row.base_revision === null ? null : Number(row.base_revision),
+      charOffset: row.char_offset,
+      charEnd: row.char_end,
+      focusText: row.focus_text,
+      createdAt: storedIso(row.created_at),
+    };
+  });
 }
 
 function clampString(value: string | null | undefined, max: number): string {
@@ -145,12 +182,10 @@ export async function listConversationCursorTrailInTx(
   },
 ): Promise<PageCursorTrailEntry[]> {
   if (input.accessiblePages.size === 0) return [];
-  const limit = Math.max(1, Math.min(MAX_CURSOR_TRAIL_LIST, Math.floor(input.limit ?? DEFAULT_CURSOR_TRAIL_LIST)));
+  const limit = clampCursorTrailLimit(input.limit);
   const rows = await tx.query<PageCursorTrailRow>({
     name: "page_cursor_trail_list_by_conversation_v1",
-    text: `SELECT t.event_id, t.conversation_id, t.page_id, t.block_id,
-        t.actor_kind, t.actor_id, t.actor_name, t.verb, t.scope,
-        t.revision::text, t.base_revision::text, t.char_offset, t.char_end, t.focus_text, t.created_at
+    text: `SELECT ${PAGE_CURSOR_TRAIL_SELECT_COLUMNS}
       FROM data.page_cursor_trail t
       WHERE t.space_id = $1 AND t.conversation_id = $2 AND t.page_id = ANY($3::text[]) AND ${NOT_UNLINKED_SQL}
       ORDER BY t.created_at DESC, t.event_id DESC
@@ -158,26 +193,5 @@ export async function listConversationCursorTrailInTx(
     values: [input.spaceId, input.conversationId, [...input.accessiblePages.keys()], limit],
     maxRows: limit,
   });
-  return [...rows].reverse().map((row) => {
-    const pageMeta = input.accessiblePages.get(row.page_id)!;
-    return {
-      eventId: row.event_id,
-      conversationId: row.conversation_id,
-      pageId: row.page_id,
-      pageTitle: pageMeta.title,
-      headRevision: pageMeta.headRevision,
-      blockId: row.block_id,
-      actorKind: row.actor_kind,
-      actorId: row.actor_id,
-      actorName: formatCursorTrailActorName({ actorKind: row.actor_kind, actorId: row.actor_id, actorName: row.actor_name }),
-      verb: row.verb,
-      scope: row.scope,
-      revision: row.revision === null ? null : Number(row.revision),
-      baseRevision: row.base_revision === null ? null : Number(row.base_revision),
-      charOffset: row.char_offset,
-      charEnd: row.char_end,
-      focusText: row.focus_text,
-      createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : row.created_at,
-    };
-  });
+  return formatCursorTrailRows(rows, input.accessiblePages);
 }
