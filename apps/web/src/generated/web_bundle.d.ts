@@ -7275,6 +7275,12 @@ export function ssPlanPreloadChannelHistory(input: MbtPreloadPlanInput): MbtPrel
 
 export function ssMergeChannelHighWater(input: MbtHighWaterMergeInput): MbtHighWaterMergeResult;
 
+export function scAdjacentPlatformsJson(): string;
+
+export function scControlPlanesJson(): string;
+
+export function scDirectCompetitorsJson(): string;
+
 export function voiceFormatDiagnosticsSummaryJson(snapshot_json: string): string;
 
 export function voiceCollectorReduceSampleJson(agg_json: string, sample_json: string, max_samples: number, current_samples_len: number): string;
