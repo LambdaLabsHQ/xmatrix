@@ -146,7 +146,7 @@ export function AttachmentDropZoneProvider({ children }: { children: ReactNode }
     <DropZoneContext.Provider value={value}>
       {children}
       {dragging && (
-        <div className="pointer-events-none fixed inset-0 z-[100] flex items-center justify-center bg-background/70 p-6 backdrop-blur-sm">
+        <div className="pointer-events-none fixed inset-0 z-[100] flex items-center justify-center bg-[color-mix(in_oklch,var(--app-panel-paper,var(--background))_88%,transparent)] p-6">
           <div className="flex flex-col items-center gap-3 rounded-2xl border-2 border-dashed border-primary px-8 py-6 text-center">
             <Paperclip className="size-7 text-primary" />
             <div className="text-base font-bold text-foreground">

@@ -1,0 +1,149 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "xmatrix/hub_mbt/norn_core"
+
+// Values
+pub fn build_connector_event_manifests_json(String) -> String
+
+pub fn collect_ast_module_refs_json(String) -> String
+
+pub fn collect_space_libraries_json(String, Bool, String, String) -> String
+
+pub fn compact_norn_seen_events_json(String, Double, Double, Int32) -> String
+
+pub fn delegation_refusal_str(Int32, String, Bool, Bool, Bool) -> String
+
+pub fn extract_action_bindings_json(String) -> String
+
+pub fn extract_app_request_effect_json(String, String, Bool, String) -> String
+
+pub fn extract_body_bullet_lines_json(String) -> String
+
+pub fn extract_gmail_event_data_json(String, String, Bool, String) -> String
+
+pub fn finalize_norn_fact_blocks_json(String) -> String
+
+pub fn finalize_norn_lib_blocks_json(String) -> String
+
+pub fn finalize_norn_run_blocks_json(String) -> String
+
+pub fn format_norn_reply_text_json(String, Bool, String, Bool) -> String
+
+pub fn format_norn_reply_value_str(String) -> String
+
+pub fn is_agent_holder(String, Int32) -> Bool
+
+pub fn is_instance_holder(String) -> Bool
+
+pub fn is_norn_stream_json(String) -> Bool
+
+pub fn is_person_holder(String, Int32) -> Bool
+
+pub fn matches_app_stream_json(String, String, String) -> Bool
+
+pub fn matches_events_stream_json(String, String, String, Bool, String, Bool, String) -> Bool
+
+pub fn matches_github_stream_json(String, String, String) -> Bool
+
+pub fn norn_action_answer_json(String, Bool, String, Bool, String) -> String
+
+pub fn norn_action_statement_json(String, String, String) -> String
+
+pub fn norn_app_refusal_str(String, String) -> String
+
+pub fn norn_app_store_connect_library() -> String
+
+pub fn norn_asking_otherwise_json(String, Bool) -> String
+
+pub fn norn_block_source(String, Bool, String) -> String
+
+pub fn norn_delivery_json(String, String, String, String) -> String
+
+pub fn norn_end_body_str(String, Bool) -> String
+
+pub fn norn_end_delivery_json(Bool, String, Bool, String) -> String
+
+pub fn norn_github_library() -> String
+
+pub fn norn_gmail_library() -> String
+
+pub fn norn_harness_question_build_json(String, String, String) -> String
+
+pub fn norn_harness_question_prompt_json(String) -> String
+
+pub fn norn_host_interface() -> String
+
+pub fn norn_outcome_text_str(String, String, Bool, String) -> String
+
+pub fn norn_page_end_json(String, String) -> String
+
+pub fn norn_person_body_json(String, String, String) -> String
+
+pub fn norn_programs_in_json(String, Int32) -> String
+
+pub fn norn_question_build_json(String) -> String
+
+pub fn norn_request_card_json(String, String, String, String) -> String
+
+pub fn norn_request_resolution_json(String) -> String
+
+pub fn norn_request_words_json(String, String) -> String
+
+pub fn norn_step_abandoned_reason(Bool, String, Bool, String, Bool) -> String
+
+pub fn norn_step_extract_v2_carryover_json(String) -> String
+
+pub fn norn_step_plan_branches_json(String) -> String
+
+pub fn norn_value_to_evaluated_value_json(String) -> String
+
+pub fn norn_x_library() -> String
+
+pub fn page_facts_key_json(String) -> String
+
+pub fn plain_result_str(String) -> String
+
+pub fn plan_build_ask_step_json(String, String, Bool) -> String
+
+pub fn plan_build_wait_step_json(Bool, Double, String) -> String
+
+pub fn plan_classify_end_json(String, Bool, String, Bool, String) -> String
+
+pub fn plan_find_loop_return_json(String, String, String, Bool, Double) -> String
+
+pub fn plan_group_outcomes_json(String, String) -> String
+
+pub fn plan_pass_budget(Int32) -> Int32
+
+pub fn plan_request_answers_json(String, String, Bool, String) -> String
+
+pub fn plan_rounds_handled_json(String) -> String
+
+pub fn plan_same_flow_json(String) -> String
+
+pub fn plan_sample_value_json(String, String, Int32) -> String
+
+pub fn plan_stream_text_json(String) -> String
+
+pub fn plan_waits_begun_json(String) -> String
+
+pub fn project_program_trace_and_bindings_json(String) -> String
+
+pub fn project_program_trace_json(String) -> String
+
+pub fn reserved_norn_library_names() -> FixedArray[String]
+
+pub fn resolve_program_libraries_json(String, String, String, String) -> String
+
+pub fn resolve_request_bindings_from_trace_json(String) -> String
+
+pub fn summarize_norn_value_shape_json(String) -> String
+
+pub fn summon_conditions_json(String) -> String
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

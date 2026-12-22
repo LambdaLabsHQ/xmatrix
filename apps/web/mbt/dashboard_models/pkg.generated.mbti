@@ -1,0 +1,808 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "xmatrix/web_mbt/dashboard_models"
+
+// Values
+pub fn build_agent_trace_result(FixedArray[MbtRawTraceEvent], Bool) -> MbtTraceBuildResult
+
+pub fn build_channel_message_trace_stream(FixedArray[MbtChannelTraceMessage], MbtTraceTarget, Bool, Double) -> String
+
+pub fn build_trace_status_fallback(String, String) -> String
+
+pub fn cap_agent_verb_text(Bool, String, String, String, String, String, Bool) -> String
+
+pub fn cap_aggregate_eval_traces(FixedArray[MbtEvalTraceInput], FixedArray[MbtPersistedWorkRef]) -> MbtEvalTraceAggregationResult
+
+pub fn cap_filter_timeline_for_attention(FixedArray[MbtTimelineFilterItem], FixedArray[MbtHostedThreadInput], FixedArray[String]) -> MbtFilterTimelineResult
+
+pub fn cap_index_timeline_hosts(FixedArray[MbtHostIndexRowInput]) -> MbtHostIndexResult
+
+pub fn cap_plan_visible_rows(FixedArray[MbtVisibleRowInput]) -> FixedArray[MbtVisibleRowAction]
+
+pub fn cap_resolve_agent_display_label(String, String, String, String, String) -> String
+
+pub fn cap_resolve_block_cursor_assignment(FixedArray[MbtBlockCursorSlotInput], FixedArray[Bool], Bool, String) -> MbtBlockCursorAssignmentPlan
+
+pub fn cap_select_projected_row_cursors(String, String, Bool) -> Bool
+
+pub fn car_actor_key(String, String, String) -> String
+
+pub fn car_coalesce_contiguous_app_facts(FixedArray[MbtAppFactRowInput]) -> FixedArray[MbtCoalescedRowGroup]
+
+pub fn car_collect_absorbed_failure_alerts(FixedArray[MbtAlertScanItem], FixedArray[String], FixedArray[FixedArray[String]]) -> MbtFailureAlertPlan
+
+pub fn car_collect_anchored_reply_targets(FixedArray[MbtAnchorScanItem], FixedArray[Int32]) -> FixedArray[String]
+
+pub fn car_collect_connector_receipts(FixedArray[MbtReceiptPrepassItem]) -> MbtConnectorReceiptPlan
+
+pub fn car_collect_owned_norn_cards(FixedArray[MbtNornCardScanItem], FixedArray[String]) -> MbtOwnedNornCardPlan
+
+pub fn car_parse_legacy_github_ci_alert_body(String) -> MbtGitHubCiAlertFact?
+
+pub fn car_plan_conversation_pass1(FixedArray[MbtPass1Item]) -> MbtPass1Plan
+
+pub fn car_plan_pass2_assembly(Int32, FixedArray[MbtTraceDecisionInput]) -> FixedArray[MbtPass2OutputSlot]
+
+pub fn car_plan_prose_absorption(FixedArray[MbtAbsorptionRowInput]) -> MbtAbsorptionPlan
+
+pub fn car_same_turn(MbtTurnCompatItem, MbtTurnCompatItem) -> Bool
+
+pub fn car_workflow_run_id_key_from_url(String) -> String
+
+pub fn mc_advertised_instance_commands(FixedArray[MbtRawInstanceCommand], Bool, Int32, Bool) -> FixedArray[MbtAdvertisedCommand]
+
+pub fn mc_agent_instance_mention_label(String, String, String) -> String
+
+pub fn mc_agent_supports_goal_command(String, FixedArray[String]) -> Bool
+
+pub fn mc_agent_supports_goal_control(FixedArray[String], String) -> Bool
+
+pub fn mc_app_completion_cache_key(String, String, String, String, String) -> String
+
+pub fn mc_build_active_mention(String, Int32, Int32) -> MbtActiveMention?
+
+pub fn mc_complete_mention(String, Int32, Int32, String, String) -> MbtCompleteMentionResult
+
+pub fn mc_connector_completion_error_message(String) -> String
+
+pub fn mc_connector_completion_recovery(String) -> String?
+
+pub fn mc_filter_mention_candidates(FixedArray[MbtFilterCandidateInput], String, Bool, Int32) -> FixedArray[Int32]
+
+pub fn mc_grouped_mention_candidates(FixedArray[MbtGroupCandidateInput], Int32, FixedArray[String], Bool, FixedArray[String]) -> FixedArray[MbtMentionSectionPlan]
+
+pub fn mc_instance_command_options(String, FixedArray[String], FixedArray[MbtAdvertisedCommand], FixedArray[MbtSchemaCommandNode], Bool, Bool) -> FixedArray[MbtInstanceCommandOption]
+
+pub fn mc_instance_effort_options(FixedArray[MbtModelEffortSource]) -> FixedArray[MbtEffortOption]
+
+pub fn mc_is_composable_agent_mention_name(String) -> Bool
+
+pub fn mc_is_local_agent_candidate(FixedArray[String], Bool, String, Bool, String) -> Bool
+
+pub fn mc_last_mention_at_index(String, Int32) -> Int32
+
+pub fn mc_local_mention_context_from_daemon(FixedArray[MbtMentionDaemonInput], Bool, String, String, String) -> MbtMentionLocalContext?
+
+pub fn mc_mention_token(String) -> String
+
+pub fn mc_parse_app_mentions(String, FixedArray[MbtAppConnectorInput]) -> FixedArray[MbtParsedAppMention]
+
+pub fn mc_parse_mention_query(String) -> MbtMentionQueryParse
+
+pub fn mc_resolve_app_argument_step(String, FixedArray[MbtAppArgSchemaStep]) -> MbtAppArgResolveResult
+
+pub fn mc_sort_channel_target_indices(FixedArray[MbtTargetSortItem]) -> FixedArray[Int32]
+
+pub fn wc_assign_cursor_colors(FixedArray[MbtCursorColorInput]) -> FixedArray[MbtCursorColorEntry]
+
+pub fn wc_clean_actor_name(String) -> String?
+
+pub fn wc_format_action(String, String, String, String, String) -> String
+
+pub fn wc_format_elapsed(Double, Double) -> String
+
+pub fn wc_is_opaque_actor_id(String) -> Bool
+
+pub fn wc_is_waiting_on_viewer(String, String, String, String) -> Bool
+
+pub fn wc_layout_offscreen_cursor_offsets(FixedArray[MbtLayoutCursorEntry], Double, Double) -> MbtLayoutCursorResult
+
+pub fn wc_map_raw_range_to_rendered(String, String, Int32, Int32) -> MbtInkRange
+
+pub fn wc_reconcile_evictions(FixedArray[String], Bool, FixedArray[String], FixedArray[String]) -> MbtEvictionReconcileResult
+
+pub fn wc_resolve_actor_display_name(String, String, String, Bool) -> String
+
+pub fn wc_resolve_cursor_color(String, String) -> String
+
+pub fn wc_resolve_recent_offscreen_actor(MbtOffscreenActorInput) -> MbtResolvedOffscreenActor?
+
+pub fn wc_sort_offscreen_items(FixedArray[MbtOffscreenSortEntry]) -> FixedArray[Int32]
+
+// Errors
+
+// Types and methods
+pub(all) struct MbtAbsorptionPlan {
+  hasChanges : Bool
+  droppedRowIndices : FixedArray[Int32]
+  remainingSlips : FixedArray[MbtRemainingSlipRow]
+  ownedGitHub : FixedArray[MbtOwnedGitHubLink]
+  ownedConnectors : FixedArray[MbtOwnedConnectorLink]
+  transfers : FixedArray[MbtTransferTraceLink]
+}
+
+pub(all) struct MbtAbsorptionRowInput {
+  index : Int32
+  isProseCandidate : Bool
+  actorKey : String
+  proseGitHubKeys : FixedArray[String]
+  proseConnectorProviders : FixedArray[String]
+  proseUrls : FixedArray[String]
+  isGitHubSlip : Bool
+  isAnchored : Bool
+  slipEntries : FixedArray[MbtAbsorptionSlipEntryInput]
+  isConnectorGroup : Bool
+  isLoneWriteCall : Bool
+  connectorProviders : FixedArray[String]
+  isSettledConnector : Bool
+  connectorReceiptUrls : FixedArray[String]
+}
+
+pub(all) struct MbtAbsorptionSlipEntryInput {
+  matchKeys : FixedArray[String]
+}
+
+pub(all) struct MbtActiveMention {
+  start : Int32
+  end : Int32
+  tokenEnd : Int32
+  query : String
+}
+
+pub(all) struct MbtAdvertisedCommand {
+  token : String
+  label : String
+  description : String?
+  mode : String?
+  argumentSource : String?
+  hasFreeform : Bool
+  freeform : Bool
+}
+
+pub(all) struct MbtAlertScanItem {
+  index : Int32
+  messageId : String
+  replyTo : String
+  body : String
+  isApp : Bool
+  isRecalled : Bool
+  isEvent : Bool
+  hasReactionsOrThread : Bool
+  hasNonInteractivePrFact : Bool
+  prFactKey : String
+  workflowRunIds : FixedArray[Int32]
+  hasLegacyRunFact : Bool
+}
+
+pub(all) struct MbtAnchorScanItem {
+  index : Int32
+  messageId : String
+  parentMessageId : String
+  replyTo : String
+  isRecalled : Bool
+}
+
+pub(all) struct MbtAppArgResolveResult {
+  kind : String
+  schemaIndex : Int32
+  argumentTail : String
+  parent : String?
+  prefix : String
+}
+
+pub(all) struct MbtAppArgSchemaStep {
+  id : String
+  label : String
+  source : String
+  trailingDelimiter : String
+  hasNext : Bool
+}
+
+pub(all) struct MbtAppConnectorActionInput {
+  id : String
+  label : String
+}
+
+pub(all) struct MbtAppConnectorInput {
+  id : String
+  name : String
+  status : String
+  actions : FixedArray[MbtAppConnectorActionInput]
+}
+
+pub(all) struct MbtAppFactRowInput {
+  index : Int32
+  hasIdentity : Bool
+  factKey : String
+  hasRank : Bool
+  rank : Double
+}
+
+pub(all) struct MbtBlockCursorAssignmentPlan {
+  hasWorkingCursor : Bool
+  hasPrimary : Bool
+  primaryIsAgent : Bool
+  primaryIndex : Int32
+  extraActiveIsAgent : FixedArray[Bool]
+  extraActiveIndices : FixedArray[Int32]
+  parkedAgentIndices : FixedArray[Int32]
+  hasReading : Bool
+  readingIsAgent : Bool
+  readingIndex : Int32
+}
+
+pub(all) struct MbtBlockCursorSlotInput {
+  index : Int32
+  resting : Bool
+  actorId : String
+  isReading : Bool
+}
+
+pub(all) struct MbtChannelTraceMessage {
+  isAgent : Bool
+  sentAtMs : Double
+  instanceId : String
+  identityId : String
+  label : String
+  agentName : String
+  body : String
+}
+
+pub(all) struct MbtCoalescedRowGroup {
+  winnerIndex : Int32
+  foldedIndices : FixedArray[Int32]
+}
+
+pub(all) struct MbtCommandReceiptEntry {
+  commandMessageId : String
+  isOwned : Bool
+  itemIndex : Int32
+  ownedIndex : Int32
+}
+
+pub(all) struct MbtCommentTargetEntry {
+  blockKey : String
+  threadId : String
+  blockId : String
+  entryId : String?
+}
+
+pub(all) struct MbtCompleteMentionResult {
+  value : String
+  cursor : Int32
+  hasMentionStart : Bool
+  mentionStart : Int32
+}
+
+pub(all) struct MbtConnectorReceiptPlan {
+  entries : FixedArray[MbtCommandReceiptEntry]
+  absorbedIndices : FixedArray[Int32]
+  commandsWithFix : FixedArray[String]
+}
+
+pub(all) struct MbtCursorColorEntry {
+  actorKey : String
+  color : String
+}
+
+pub(all) struct MbtCursorColorInput {
+  actorKey : String
+  isAgent : Bool
+  isActive : Bool
+  since : Double
+  resolvedName : String
+  actorName : String
+  actorId : String
+}
+
+pub(all) struct MbtEffortEntryInput {
+  reasoningEffort : String
+  description : String?
+}
+
+pub(all) struct MbtEffortOption {
+  effort : String
+  description : String?
+}
+
+pub(all) struct MbtEvalTraceAggregationResult {
+  keptLegacyInstances : FixedArray[String]
+  runningOverrides : FixedArray[MbtRunningEvalWorkOverride]
+  ledgerBindings : FixedArray[MbtLedgerTraceBinding]
+}
+
+pub(all) struct MbtEvalTraceInput {
+  traceIndex : Int32
+  actorInstanceId : String
+  isRunning : Bool
+  traceTsMs : Double
+  hasActiveTurn : Bool
+  activeTurnIndex : Int32
+  resolvedSubjectBlock : String
+  surfaceMode : String
+  evaluationId : String
+}
+
+pub(all) struct MbtEvictionReconcileResult {
+  changed : Bool
+  evictedIds : FixedArray[String]
+}
+
+pub(all) struct MbtFailureAlertPlan {
+  absorbedIndices : FixedArray[Int32]
+  orphanCiAlerts : FixedArray[MbtOrphanCiAlert]
+  orphanRunIndices : FixedArray[Int32]
+}
+
+pub(all) struct MbtFilterCandidateInput {
+  name : String
+  email : String
+  mention : String
+  action : String
+  kind : String
+  description : String
+  isLocal : Bool
+}
+
+pub(all) struct MbtFilterTimelineResult {
+  visibleIndices : FixedArray[Int32]
+  loadedMessageIds : FixedArray[String]
+  blockAliases : FixedArray[MbtStringPair]
+  commentTargets : FixedArray[MbtCommentTargetEntry]
+}
+
+pub(all) struct MbtGitHubAlertCheck {
+  name : String
+  url : String?
+}
+
+pub(all) struct MbtGitHubCiAlertFact {
+  repository : String
+  number : Int32
+  url : String
+  sha : String
+  failed : FixedArray[MbtGitHubAlertCheck]
+  more : Int32
+}
+
+pub(all) struct MbtGroupCandidateInput {
+  kind : String
+  isInstance : Bool
+}
+
+pub(all) struct MbtHostIndexResult {
+  hostBlockIds : FixedArray[String]
+  hostRowIdByBlockKey : FixedArray[MbtStringPair]
+  hostBlockOrderById : FixedArray[MbtStringIntPair]
+  memberToHostBlock : FixedArray[MbtStringPair]
+  aliasToHostBlock : FixedArray[MbtStringPair]
+  knownNonHostIds : FixedArray[String]
+  lastHostBlockId : String?
+  lastAuthoredHostBlockByInstance : FixedArray[MbtStringPair]
+  persistedWork : FixedArray[MbtPersistedWorkRef]
+}
+
+pub(all) struct MbtHostIndexRowInput {
+  rowIndex : Int32
+  id : String
+  messageId : String
+  isRenderableHost : Bool
+  memberKeys : FixedArray[String]
+  authoredAgentInstanceId : String
+  editedAgentInstanceId : String
+  nonHostExtraIds : FixedArray[String]
+  workTraces : FixedArray[MbtLiveWorkTraceMeta]
+}
+
+pub(all) struct MbtHostedThreadInput {
+  legacy : Bool
+  id : String
+  blockId : String
+  rootId : String
+  rootMessageId : String
+  replies : FixedArray[MbtHostedThreadReplyInput]
+}
+
+pub(all) struct MbtHostedThreadReplyInput {
+  id : String
+  messageId : String
+}
+
+pub(all) struct MbtInkRange {
+  start : Int32
+  end : Int32
+}
+
+pub(all) struct MbtInstanceCommandOption {
+  id : String
+  token : String
+  label : String
+  description : String?
+  action : String?
+  schemaNodeId : String
+}
+
+pub(all) struct MbtLayoutCursorEntry {
+  key : String
+  width : Double
+  desiredX : Double
+  priority : Int32
+}
+
+pub(all) struct MbtLayoutCursorOffset {
+  key : String
+  x : Int32
+}
+
+pub(all) struct MbtLayoutCursorResult {
+  positioned : Bool
+  offsets : FixedArray[MbtLayoutCursorOffset]
+}
+
+pub(all) struct MbtLedgerTraceBinding {
+  hostBlockKey : String
+  traceIndices : FixedArray[Int32]
+}
+
+pub(all) struct MbtLiveWorkTraceMeta {
+  senderInstanceId : String
+  isInProgress : Bool
+  updatedAtMs : Double
+  traceMessageId : String
+  sourceKind : String
+  rowIndex : Int32
+  subIndex : Int32
+}
+
+pub(all) struct MbtMentionDaemonInput {
+  status : String
+  machineId : String
+  hostId : String
+  hostName : String
+  metaMachineId : String
+  metaHostId : String
+  metaHostName : String
+}
+
+pub(all) struct MbtMentionLocalContext {
+  machineId : String?
+  hostId : String?
+  hostName : String?
+}
+
+pub(all) struct MbtMentionQueryParse {
+  stage : String
+  targetToken : String
+  tail : String
+  actionToken : String
+  argumentTail : String
+  hasActionSeparator : Bool
+  ordinal : String
+}
+
+pub(all) struct MbtMentionSectionPlan {
+  kind : String
+  label : String
+  indices : FixedArray[Int32]
+  startIndex : Int32
+  totalCount : Int32
+  hiddenCount : Int32
+  expanded : Bool
+}
+
+pub(all) struct MbtModelEffortSource {
+  supportedEfforts : FixedArray[MbtEffortEntryInput]
+  defaultReasoningEffort : String
+}
+
+pub(all) struct MbtNornCardLink {
+  sourceMessageId : String
+  cardIndex : Int32
+}
+
+pub(all) struct MbtNornCardScanItem {
+  index : Int32
+  messageId : String
+  replyTo : String
+  isRecalled : Bool
+  isNornRunSource : Bool
+  isNornCard : Bool
+}
+
+pub(all) struct MbtOffscreenActorInput {
+  isEdited : Bool
+  own : Bool
+  senderKind : String
+  senderId : String
+  senderInstanceId : String
+  author : String
+  hasEditedBy : Bool
+  editedByKind : String
+  editedByUserId : String
+  editedByIdentityId : String
+  editedByInstanceId : String
+  editedByLabel : String
+  editedByAgentName : String
+  currentUserIdentityId : String
+}
+
+pub(all) struct MbtOffscreenSortEntry {
+  index : Int32
+  priority : Int32
+  since : Double
+  actorKey : String
+}
+
+pub(all) struct MbtOrphanCiAlert {
+  index : Int32
+  fact : MbtGitHubCiAlertFact
+}
+
+pub(all) struct MbtOwnedConnectorLink {
+  hostIndex : Int32
+  sourceRowIndex : Int32
+  isGroupRow : Bool
+}
+
+pub(all) struct MbtOwnedGitHubLink {
+  hostIndex : Int32
+  sourceRowIndex : Int32
+  entryIndex : Int32
+}
+
+pub(all) struct MbtOwnedNornCardPlan {
+  links : FixedArray[MbtNornCardLink]
+  absorbedIndices : FixedArray[Int32]
+}
+
+pub(all) struct MbtParsedAppMention {
+  token : String
+  appId : String
+  appName : String
+  status : String
+  actionId : String?
+  actionLabel : String?
+}
+
+pub(all) struct MbtPass1Item {
+  index : Int32
+  id : String
+  messageId : String
+  isRetired : Bool
+  isWork : Bool
+  isReadOnlyConnector : Bool
+  stalledKey : String
+  isFoldableConnector : Bool
+  isWorkflowRun : Bool
+  isGitHubSaid : Bool
+  hasPr : Bool
+  prKey : String
+  prTitle : String
+  turn : MbtTurnCompatItem
+}
+
+pub(all) struct MbtPass1Plan {
+  rows : FixedArray[MbtPass1Row]
+  pendingTraces : FixedArray[MbtPendingTraceRef]
+}
+
+pub(all) struct MbtPass1Row {
+  kind : String
+  itemIndices : FixedArray[Int32]
+  slipEntries : FixedArray[MbtPass1SlipEntry]
+  continuation : Bool
+}
+
+pub(all) struct MbtPass1SlipEntry {
+  isPullRequest : Bool
+  prKey : String
+  prTitle : String?
+  itemIndices : FixedArray[Int32]
+}
+
+pub(all) struct MbtPass2OutputSlot {
+  kind : String
+  rowIndex : Int32
+  itemIndices : FixedArray[Int32]
+  attachedWorkIndices : FixedArray[Int32]
+  attachedConnectorIndices : FixedArray[Int32]
+}
+
+pub(all) struct MbtPendingTraceRef {
+  kind : String
+  hostIndex : Int32
+  itemIndex : Int32
+}
+
+pub(all) struct MbtPersistedWorkRef {
+  instanceId : String
+  updatedAtMs : Double
+  sourceKind : String
+  rowIndex : Int32
+  subIndex : Int32
+  traceMessageId : String
+}
+
+pub(all) struct MbtRawInstanceCommand {
+  token : String
+  label : String
+  description : String?
+  mode : String?
+  argumentSource : String?
+  hasFreeform : Bool
+  freeform : Bool
+}
+
+pub(all) struct MbtRawTraceEvent {
+  id : String
+  timestamp : Double
+  hasSequence : Bool
+  sequence : Int32
+  payloadJson : String
+}
+
+pub(all) struct MbtReceiptPrepassItem {
+  index : Int32
+  messageId : String
+  id : String
+  isApp : Bool
+  isSystemFact : Bool
+  isRecalled : Bool
+  isEdited : Bool
+  hasParsedInvocation : Bool
+  hasParsedReceipt : Bool
+  replyTo : String
+  hasReceiptFixes : Bool
+  ownedReceiptIds : FixedArray[String]
+  ownedReceiptHasFixes : FixedArray[Bool]
+}
+
+pub(all) struct MbtRemainingSlipRow {
+  rowIndex : Int32
+  entryIndices : FixedArray[Int32]
+}
+
+pub(all) struct MbtResolvedOffscreenActor {
+  actorKey : String
+  actorKind : String
+  actorId : String
+  name : String
+  keepRowFace : Bool
+}
+
+pub(all) struct MbtRunningEvalWorkOverride {
+  instanceId : String
+  traceIndex : Int32
+  turnIndex : Int32
+  evaluationId : String
+}
+
+pub(all) struct MbtSchemaCommandNode {
+  id : String
+  token : String
+  label : String
+  description : String?
+  action : String?
+}
+
+pub(all) struct MbtStringIntPair {
+  key : String
+  value : Int32
+}
+
+pub(all) struct MbtStringPair {
+  key : String
+  value : String
+}
+
+pub(all) struct MbtTargetSortItem {
+  index : Int32
+  kind : String
+  isLocal : Bool
+  statusRank : Int32
+  name : String
+}
+
+pub(all) struct MbtTimelineFilterItem {
+  index : Int32
+  id : String
+  messageId : String
+  filteredOut : Bool
+}
+
+pub(all) struct MbtTraceBlock {
+  label : String
+  text : String
+  format : String
+  collapsed : Bool
+}
+
+pub(all) struct MbtTraceBuildResult {
+  items : FixedArray[MbtTraceTimelineItem]
+  headerStatus : MbtTraceHeaderStatus?
+}
+
+pub(all) struct MbtTraceDecisionInput {
+  kind : String
+  hostIndex : Int32
+  itemIndex : Int32
+  slot : String
+  explicitHostIdx : Int32
+  turn : MbtTurnCompatItem
+}
+
+pub(all) struct MbtTraceField {
+  label : String
+  value : String
+}
+
+pub(all) struct MbtTraceHeaderStatus {
+  tone : String
+  title : String
+  detail : String
+}
+
+pub(all) struct MbtTraceTarget {
+  id : String
+  name : String
+  status : String
+  activity : String
+  instanceIds : FixedArray[String]
+  instanceScoped : Bool
+}
+
+pub(all) struct MbtTraceTimelineItem {
+  timestamp : Double
+  title : String
+  body : String
+  kind : String
+  hasFields : Bool
+  fields : FixedArray[MbtTraceField]
+  hasBlocks : Bool
+  blocks : FixedArray[MbtTraceBlock]
+}
+
+pub(all) struct MbtTransferTraceLink {
+  fromRowIndex : Int32
+  toHostIndex : Int32
+}
+
+pub(all) struct MbtTurnCompatItem {
+  isEvent : Bool
+  extClientId : String
+  extName : String
+  isFailedOrUnconfirmed : Bool
+  hasChromeBreaker : Bool
+  actorKey : String
+}
+
+pub(all) struct MbtVisibleRowAction {
+  action : String
+  rowIndex : Int32
+  keptIndices : FixedArray[Int32]
+  attachLedger : Bool
+}
+
+pub(all) struct MbtVisibleRowInput {
+  rowIndex : Int32
+  hostKey : String
+  hasFoldedWork : Bool
+  foldedExcluded : FixedArray[Bool]
+  standaloneExcluded : Bool
+  hasAttachedWork : Bool
+  attachedExcluded : FixedArray[Bool]
+  hasLedgerTraces : Bool
+}
+
+// Type aliases
+
+// Traits

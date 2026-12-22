@@ -101,5 +101,109 @@ test('mobile channel details is paper from its navigation to its content', async
     }))
     .filter((image) => image.includes('/textures/wood.')));
   expect(woodBehind).toEqual([]);
-  
 });
+
+for (const mobile of [false, true]) {
+  test(`${mobile ? 'mobile' : 'desktop'} paper status chips (待评审), menus, and switcher stay flat paper without glass blur or shadows`, async ({ page }, testInfo) => {
+    await page.setViewportSize(mobile ? { width: 390, height: 844 } : { width: 1440, height: 900 });
+    await openGeneralChannelWithHistory(page, E2E_CHANNEL, [
+      {
+        messageId: 'app:github:pr:lambdalabshq/xmatrix#2499:c1',
+        channelId: E2E_CHANNEL.id,
+        sequence: 1,
+        position: '0000000000000000001',
+        body: '[LambdaLabsHQ/xmatrix#2499](https://github.com/LambdaLabsHQ/xmatrix/pull/2499) Live PR · CI 通过 · 待评审\nCI (abc1234): 通过',
+        sentAt: E2E_NOW,
+        from: { kind: 'app', identityId: 'app:github', label: 'GitHub', userId: 'app:github', email: '' },
+        metadata: {
+          xmatrixGitHubPullRequest: {
+            repository: 'LambdaLabsHQ/xmatrix',
+            number: 2499,
+            url: 'https://github.com/LambdaLabsHQ/xmatrix/pull/2499',
+            event: 'status',
+            state: 'ci_passed',
+            title: 'Live PR',
+            reviewState: 'pending_review',
+            latestCi: { sha: 'abc1234', state: 'passed' },
+          },
+        },
+      },
+    ]);
+
+    const reviewChip = page.locator('.app-status-chip').filter({ hasText: '待评审' }).first();
+    await expect(reviewChip).toBeVisible();
+    const chipStyle = await reviewChip.evaluate((el) => {
+      const cs = getComputedStyle(el);
+      return {
+        backdropFilter: cs.backdropFilter,
+        boxShadow: cs.boxShadow,
+        borderRadius: cs.borderRadius,
+      };
+    });
+    expect(chipStyle).toEqual({
+      backdropFilter: 'none',
+      boxShadow: 'none',
+      borderRadius: '6px',
+    });
+
+    const paperChipViolations = await page.evaluate(() =>
+      Array.from(document.querySelectorAll<HTMLElement>('.xmatrix-app .app-shared-chip'))
+        .filter((el) => !el.closest('.app-rail, .app-material-wood-panel, .app-message-surface-space-setup'))
+        .filter((el) => el.getBoundingClientRect().width > 0 && el.getBoundingClientRect().height > 0)
+        .flatMap((el) => {
+          const cs = getComputedStyle(el);
+          if (cs.backdropFilter !== 'none' || cs.boxShadow !== 'none') {
+            return [{ text: el.textContent?.trim(), backdropFilter: cs.backdropFilter, boxShadow: cs.boxShadow, borderRadius: cs.borderRadius }];
+          }
+          return [];
+        })
+    );
+    expect(paperChipViolations).toEqual([]);
+
+    if (!mobile) {
+      const startFlowBtn = page.locator('.app-sidebar').getByRole('button', { name: 'Start a flow' });
+      await expect(startFlowBtn).toBeVisible();
+      const startFlowStyle = await startFlowBtn.evaluate((el) => {
+        const cs = getComputedStyle(el);
+        return { backgroundColor: cs.backgroundColor, backdropFilter: cs.backdropFilter, boxShadow: cs.boxShadow };
+      });
+      expect(startFlowStyle.backgroundColor).toBe('rgba(0, 0, 0, 0)');
+      expect(startFlowStyle.backdropFilter).toBe('none');
+      expect(startFlowStyle.boxShadow).not.toContain('inset');
+
+      const switcherTrigger = page.locator('.app-sidebar .app-space-switcher-trigger');
+      await switcherTrigger.click();
+      const switcherShell = page.locator('.app-sidebar .app-space-switcher-shell-open');
+      await expect(switcherShell).toBeVisible();
+      const switcherStyle = await switcherShell.evaluate((el) => {
+        const cs = getComputedStyle(el);
+        const discs = Array.from(el.querySelectorAll<HTMLElement>('.app-space-switcher-action-disc')).map((disc) => {
+          const dcs = getComputedStyle(disc);
+          return { backdropFilter: dcs.backdropFilter, boxShadow: dcs.boxShadow };
+        });
+        return {
+          backgroundColor: cs.backgroundColor,
+          backdropFilter: cs.backdropFilter,
+          boxShadow: cs.boxShadow,
+          discs,
+        };
+      });
+      expect(switcherStyle.backgroundColor).not.toBe('rgba(0, 0, 0, 0)');
+      expect(switcherStyle.backdropFilter).toBe('none');
+      expect(switcherStyle.boxShadow).toBe('none');
+      expect(switcherStyle.discs.length).toBeGreaterThan(0);
+      expect(switcherStyle.discs).toEqual(switcherStyle.discs.map(() => ({ backdropFilter: 'none', boxShadow: 'none' })));
+
+      await page.getByRole('button', { name: 'Help', exact: true }).click();
+      const helpMenu = page.locator('.app-rail-help-menu');
+      await expect(helpMenu).toBeVisible();
+      const helpStyle = await helpMenu.evaluate((el) => {
+        const cs = getComputedStyle(el);
+        return { backdropFilter: cs.backdropFilter, boxShadow: cs.boxShadow };
+      });
+      expect(helpStyle).toEqual({ backdropFilter: 'none', boxShadow: 'none' });
+    }
+
+    await page.screenshot({ path: testInfo.outputPath(mobile ? 'mobile-paper-chips.png' : 'desktop-paper-chips.png') });
+  });
+}

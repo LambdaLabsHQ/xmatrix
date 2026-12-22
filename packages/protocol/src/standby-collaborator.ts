@@ -1,3 +1,5 @@
+import { decodeRecord, oneOf, trimmedStr } from "./codec.js";
+
 /**
  * Standby-pool collaborator contracts shared across CLI daemon, Hub, and Web.
  *
@@ -73,39 +75,27 @@ export interface ChannelStandbyCollaboratorHint {
   effort?: string;
 }
 
-function boundedString(value: unknown, maxLength: number): string | undefined {
-  if (typeof value !== "string") return undefined;
-  const trimmed = value.trim();
-  if (!trimmed || trimmed.length > maxLength) return undefined;
-  return trimmed;
-}
-
-function recordOf(value: unknown): Record<string, unknown> | undefined {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : undefined;
-}
+const cleanOpt = (max: number) => trimmedStr(max);
 
 export function parseMachineStandbySlot(value: unknown): MachineStandbySlotSummary | undefined {
-  const row = recordOf(value);
+  const row = decodeRecord(value, {
+    harness: trimmedStr(64),
+    agentName: trimmedStr(128),
+    phase: oneOf(["ready", "warming"] as const),
+  });
   if (!row) return undefined;
-  const spaceId = boundedString(row.spaceId, 128);
-  const harness = boundedString(row.harness, 64);
-  const agentName = boundedString(row.agentName, 128);
-  const phase = row.phase === "ready" || row.phase === "warming" ? row.phase : undefined;
-  if (!harness || !agentName || !phase) return undefined;
-  const agentPresetId = boundedString(row.agentPresetId, 64);
-  const model = boundedString(row.model, 160);
-  const effort = boundedString(row.effort, 64);
-  const startedAt = boundedString(row.startedAt, 64);
+  const raw = value as Record<string, unknown>;
+  const spaceId = cleanOpt(128)(raw.spaceId);
+  const agentPresetId = cleanOpt(64)(raw.agentPresetId);
+  const model = cleanOpt(160)(raw.model);
+  const effort = cleanOpt(64)(raw.effort);
+  const startedAt = cleanOpt(64)(raw.startedAt);
   return {
     ...(spaceId ? { spaceId } : {}),
-    harness,
-    agentName,
+    ...row,
     ...(agentPresetId ? { agentPresetId } : {}),
     ...(model ? { model } : {}),
     ...(effort ? { effort } : {}),
-    phase,
     ...(startedAt ? { startedAt } : {}),
   };
 }
@@ -122,28 +112,21 @@ export function parseMachineStandbySlots(value: unknown): MachineStandbySlotSumm
 }
 
 export function parseStandbyCollaboratorKey(value: unknown): StandbyCollaboratorKey | undefined {
-  const row = recordOf(value);
-  if (!row) return undefined;
-  const ownerUserId = boundedString(row.ownerUserId, 128);
-  const machineId = boundedString(row.machineId, 128);
-  const harness = boundedString(row.harness, 64);
-  if (!ownerUserId || !machineId || !harness) return undefined;
-  return { ownerUserId, machineId, harness };
+  return decodeRecord(value, {
+    ownerUserId: trimmedStr(128),
+    machineId: trimmedStr(128),
+    harness: trimmedStr(64),
+  });
 }
 
 export function parseChannelStandbyCollaboratorHint(value: unknown): ChannelStandbyCollaboratorHint | undefined {
   const key = parseStandbyCollaboratorKey(value);
   if (!key) return undefined;
-  const row = recordOf(value)!;
-  const agentName = boundedString(row.agentName, 128);
-  const model = boundedString(row.model, 160);
-  const effort = boundedString(row.effort, 64);
-  return {
-    ...key,
-    ...(agentName ? { agentName } : {}),
-    ...(model ? { model } : {}),
-    ...(effort ? { effort } : {}),
-  };
+  const raw = value as Record<string, unknown>;
+  const agentName = cleanOpt(128)(raw.agentName);
+  const model = cleanOpt(160)(raw.model);
+  const effort = cleanOpt(64)(raw.effort);
+  return { ...key, ...(agentName ? { agentName } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}) };
 }
 
 export function standbyCollaboratorKeyEquals(

@@ -1,4 +1,5 @@
 import { FIRST_MESSAGE_LAUNCH_HOLD_LIMIT_MS, digestCanonicalCloneCborV1, parseConnectorInvocation, parseMessageInteraction, type SerializedMessageAsk } from "@xmatrix/protocol";
+import { runControlCommand } from "./control-command.js";
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import type { DatabasePlacementContext } from "./context.js";
 import { channelCapabilityPredicate, requireChannelCapability } from "./channel-capability-policy.js";
@@ -75,17 +76,26 @@ export async function recordMessageAskAtAppend(tx: DatabaseTransaction, input: {
   });
 }
 
+const ASK_MESSAGE_LIVE_SQL = `ask.commit_certified IS TRUE
+  AND m.author_kind='user' AND ask.body_hash=m.body_hash
+  AND ask.input_version=COALESCE(m.invocation_input_version,m.entity_version)
+  AND m.edited_at IS NULL AND m.recalled_at IS NULL AND m.deleted_at IS NULL`;
+
 export class PostgresMessageAskRepository {
   constructor(private readonly database: AuthorityDatabase, private readonly placement: DatabasePlacementContext) {}
 
   private transaction<T>(requestId: string, operation: string, channelId: string, actorUserId: string,
     callback: (tx: DatabaseTransaction) => Promise<T>) {
-    return this.database.transaction({ requestId, operation, placement: this.placement }, async tx => {
-      await requireChannelCapability(tx, { spaceId: this.placement.spaceId, channelId,
-        principal: { kind: "user", id: actorUserId }, capability: "runtime_new_work",
-        error: failure => new RegistrationAccessError(failure.code, failure.status) });
-      return callback(tx);
-    });
+    return runControlCommand(
+      this.database,
+      { context: { requestId, operation, placement: this.placement }, retry: false },
+      async (tx) => {
+        await requireChannelCapability(tx, { spaceId: this.placement.spaceId, channelId,
+          principal: { kind: "user", id: actorUserId }, capability: "runtime_new_work",
+          error: failure => new RegistrationAccessError(failure.code, failure.status) });
+        return callback(tx);
+      },
+    );
   }
 
   /** An explicit Human selection claims the SAME per-message decision as Jev.
@@ -99,10 +109,8 @@ export class PostgresMessageAskRepository {
       const [source] = await tx.query<QueryResultRow>({ name: "message_ask_claim_source_v3", text: `SELECT ask.input_version
         FROM data.message_asks ask JOIN data.messages m USING (space_id,channel_id,message_id)
         JOIN data.channels c USING (space_id,channel_id)
-        WHERE ask.space_id=$1 AND ask.channel_id=$2 AND ask.message_id=$3 AND ask.author_user_id=$4 AND ask.commit_certified IS TRUE
-          AND m.author_kind='user' AND m.author_id=$4 AND m.body_hash=$5 AND ask.body_hash=m.body_hash
-          AND ask.input_version=COALESCE(m.invocation_input_version,m.entity_version)
-          AND m.recalled_at IS NULL AND m.deleted_at IS NULL AND m.edited_at IS NULL
+        WHERE ask.space_id=$1 AND ask.channel_id=$2 AND ask.message_id=$3 AND ask.author_user_id=$4
+          AND m.author_id=$4 AND m.body_hash=$5 AND ${ASK_MESSAGE_LIVE_SQL}
           AND NOT (${RECEIVER_SQL}) AND NOT (${OTHER_STARTUP_SQL}) FOR SHARE OF m`,
       values: [this.placement.spaceId, input.channelId, input.messageId, input.actorUserId, hash], maxRows: 1 });
       // A replay may happen after admission made a receiver. Its exact choice
@@ -132,10 +140,8 @@ export class PostgresMessageAskRepository {
       JOIN data.message_asks ask USING (space_id,channel_id,message_id)
       JOIN data.messages m USING (space_id,channel_id,message_id)
       WHERE choice.space_id=$1 AND choice.channel_id=$2 AND choice.message_id=$3 AND choice.author_user_id=$4
-        AND ask.commit_certified IS TRUE AND choice.choice='start' AND choice.chosen_by='author' AND choice.chosen_harness=$5 AND choice.failure_code IS NULL
-        AND m.author_kind='user' AND m.author_id=$4 AND m.body_hash=$6 AND ask.body_hash=m.body_hash
-        AND ask.input_version=COALESCE(m.invocation_input_version,m.entity_version)
-        AND m.edited_at IS NULL AND m.recalled_at IS NULL AND m.deleted_at IS NULL FOR SHARE OF m`,
+        AND choice.choice='start' AND choice.chosen_by='author' AND choice.chosen_harness=$5 AND choice.failure_code IS NULL
+        AND m.author_id=$4 AND m.body_hash=$6 AND ${ASK_MESSAGE_LIVE_SQL} FOR SHARE OF m`,
     values: [this.placement.spaceId, input.channelId, input.messageId, input.actorUserId, input.harness, hash], maxRows: 1 });
     return !!rows.length;
   }
@@ -147,10 +153,8 @@ export function messageAsksSelectSql(channelParam: string, messageIdsParam: stri
       ${channelCapabilityPredicate({ capability: "runtime_new_work", channelAlias: "c", principalKindSql: "'user'", principalIdSql: actorParam })}
       AS can_ask FROM data.message_asks ask
     JOIN data.messages m USING (space_id,channel_id,message_id) JOIN data.channels c USING (space_id,channel_id)
-    WHERE ask.channel_id=${channelParam} AND ask.message_id=ANY(${messageIdsParam}::text[]) AND ask.author_user_id=${actorParam} AND ask.commit_certified IS TRUE
-      AND m.author_kind='user' AND m.author_id=${actorParam} AND ask.body_hash=m.body_hash
-      AND ask.input_version=COALESCE(m.invocation_input_version,m.entity_version)
-      AND m.edited_at IS NULL AND m.recalled_at IS NULL AND m.deleted_at IS NULL
+    WHERE ask.channel_id=${channelParam} AND ask.message_id=ANY(${messageIdsParam}::text[]) AND ask.author_user_id=${actorParam}
+      AND m.author_id=${actorParam} AND ${ASK_MESSAGE_LIVE_SQL}
       ORDER BY ask.message_id LIMIT 100`;
 }
 

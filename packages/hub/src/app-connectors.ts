@@ -87,64 +87,17 @@ interface GitHubIssueFetchResult {
   capabilities: string[];
 }
 
-interface GitHubIssueCommentResult {
-  issue: GitHubIssueSnapshot;
-  capabilities: string[];
-  comment: {
-    author?: string;
-    body?: string;
-    htmlUrl?: string;
-    createdAt?: string;
-  };
-}
-
-interface GitHubIssueCreateResult {
-  issue: GitHubIssueSnapshot;
-  capabilities: string[];
-}
-
-interface GitHubIssueStateChangeResult {
-  issue: GitHubIssueSnapshot;
-  capabilities: string[];
-}
-
-interface GitHubPullRequestReviewResult {
-  issue: GitHubIssueSnapshot;
-  capabilities: string[];
-  review: {
-    author?: string;
-    body?: string;
-    htmlUrl?: string;
-    submittedAt?: string;
-    state?: string;
-  };
-}
-
-interface GitHubPullRequestMergeResult {
-  issue: GitHubIssueSnapshot;
-  capabilities: string[];
-  merge: {
-    merged: boolean;
-    sha?: string;
-    message?: string;
-    method?: "merge" | "squash" | "rebase";
-  };
+interface GitHubIssueCommentEntry {
+  author?: string;
+  body?: string;
+  htmlUrl?: string;
+  createdAt?: string;
 }
 
 type GitHubWorkflowInputValue = string | number | boolean;
 
-interface GitHubActionsRerunResult {
-  repository: GitHubRepositoryRef;
-  capabilities: string[];
-  runId: number;
-}
-
-interface GitHubWorkflowDispatchResult {
-  repository: GitHubRepositoryRef;
-  capabilities: string[];
-  workflowId: string;
-  ref: string;
-  inputs: Record<string, GitHubWorkflowInputValue>;
+function githubRepoPath(owner: string, repo: string): string {
+  return `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
 }
 
 export interface GitHubIssueSnapshot {
@@ -216,11 +169,11 @@ export type AppConnectorProviderExecutionResult =
       repository: GitHubRepositoryRef;
       capabilities: string[];
     }
-  | {
+    | {
       type: "github_comment_created";
       issue: GitHubIssueSnapshot;
       capabilities: string[];
-      comment: GitHubIssueCommentResult["comment"];
+      comment: GitHubIssueCommentEntry;
     }
   | {
       type: "github_issue_created";
@@ -236,13 +189,24 @@ export type AppConnectorProviderExecutionResult =
       type: "github_pull_request_review_submitted";
       issue: GitHubIssueSnapshot;
       capabilities: string[];
-      review: GitHubPullRequestReviewResult["review"];
+      review: {
+        author?: string;
+        body?: string;
+        htmlUrl?: string;
+        submittedAt?: string;
+        state?: string;
+      };
     }
   | {
       type: "github_pull_request_merged";
       issue: GitHubIssueSnapshot;
       capabilities: string[];
-      merge: GitHubPullRequestMergeResult["merge"];
+      merge: {
+        merged: boolean;
+        sha?: string;
+        message?: string;
+        method?: "merge" | "squash" | "rebase";
+      };
     }
   | {
       type: "github_actions_failed_jobs_rerun";
@@ -1273,184 +1237,108 @@ async function writeCachedLaunchTargetRepositories(
   }
 }
 
+const SUPPORTED_GITHUB_ACTIONS = new Set([
+  "issue_to_channel", "issue_to_thread", "subscribe", "unsubscribe", "comment",
+  "create_issue", "close_issue", "reopen_issue", "review", "merge",
+  "rerun_failed_jobs", "dispatch_workflow",
+]);
+
+function terminalResult(
+  status: Exclude<AppConnectorExecutionStatus, "queued" | "completed">,
+  reason: string,
+): AppConnectorProviderExecutionResult {
+  return { type: "terminal", status, reason };
+}
+
 export async function executeAppConnectorProviderAction(
   context: AppConnectorProviderExecutionContext
 ): Promise<AppConnectorProviderExecutionResult> {
   const provider = getAppConnectorProvider(context.mention.appId);
   const action = context.mention.appId === "github" ? (context.mention.actionId || "subscribe") : (context.mention.actionId || "default");
-  if (!provider) {
-    return { type: "terminal", status: "blocked", reason: "unsupported_provider" };
-  }
-  if (provider.status !== "available") {
-    return { type: "terminal", status: "planned", reason: "planned_connector" };
-  }
-  if (
-    provider.id !== "github" ||
-    (action !== "issue_to_channel" && action !== "issue_to_thread" && action !== "subscribe" && action !== "unsubscribe" && action !== "comment" && action !== "create_issue" && action !== "close_issue" && action !== "reopen_issue" && action !== "review" && action !== "merge" && action !== "rerun_failed_jobs" && action !== "dispatch_workflow")
-  ) {
-    return { type: "terminal", status: "blocked", reason: "unsupported_action" };
+  if (!provider) return terminalResult("blocked", "unsupported_provider");
+  if (provider.status !== "available") return terminalResult("planned", "planned_connector");
+  if (provider.id !== "github" || !SUPPORTED_GITHUB_ACTIONS.has(action)) {
+    return terminalResult("blocked", "unsupported_action");
   }
 
-  if (action === "create_issue") {
-    const input = extractGitHubCreateIssueInput(context.message.body, context.connection);
-    if (!input.repository) {
-      return { type: "terminal", status: "failed", reason: "missing_github_repository" };
+  let errorRepo: { owner: string; repo: string } | undefined;
+  try {
+    if (action === "create_issue") {
+      const input = extractGitHubCreateIssueInput(context.message.body, context.connection);
+      if (!input.repository) return terminalResult("failed", "missing_github_repository");
+      if (!input.title) return terminalResult("failed", "missing_github_issue_title");
+      errorRepo = input.repository;
+      return { type: "github_issue_created", ...await createGitHubIssue(context.env, context.connection, input.repository, input.title, input.body) };
     }
-    if (!input.title) {
-      return { type: "terminal", status: "failed", reason: "missing_github_issue_title" };
-    }
-    try {
-      const result = await createGitHubIssue(context.env, context.connection, input.repository, input.title, input.body);
-      return {
-        type: "github_issue_created",
-        issue: result.issue,
-        capabilities: result.capabilities,
-      };
-    } catch (error) {
-      return githubConnectorTerminalFailure(error, input.repository);
-    }
-  }
 
-  if (action === "rerun_failed_jobs") {
-    const input = extractGitHubActionsRerunInput(context.message.body, context.connection);
-    if (!input.repository) {
-      return { type: "terminal", status: "failed", reason: "missing_github_repository" };
+    if (action === "rerun_failed_jobs") {
+      const input = extractGitHubActionsRerunInput(context.message.body, context.connection);
+      if (!input.repository) return terminalResult("failed", "missing_github_repository");
+      if (!input.runId) return terminalResult("failed", "invalid_github_actions_run_id");
+      errorRepo = input.repository;
+      return { type: "github_actions_failed_jobs_rerun", ...await rerunGitHubActionsFailedJobs(context.env, context.connection, input.repository, input.runId) };
     }
-    if (!input.runId) {
-      return { type: "terminal", status: "failed", reason: "invalid_github_actions_run_id" };
-    }
-    try {
-      const result = await rerunGitHubActionsFailedJobs(context.env, context.connection, input.repository, input.runId);
-      return {
-        type: "github_actions_failed_jobs_rerun",
-        repository: result.repository,
-        capabilities: result.capabilities,
-        runId: result.runId,
-      };
-    } catch (error) {
-      return githubConnectorTerminalFailure(error, input.repository);
-    }
-  }
 
-  if (action === "dispatch_workflow") {
-    const parsed = extractGitHubWorkflowDispatchInput(context.message.body, context.connection);
-    if ("error" in parsed) {
-      return { type: "terminal", status: "failed", reason: parsed.error };
+    if (action === "dispatch_workflow") {
+      const parsed = extractGitHubWorkflowDispatchInput(context.message.body, context.connection);
+      if ("error" in parsed) return terminalResult("failed", parsed.error);
+      if (!githubWorkflowDispatchAllowed(context.connection, parsed.workflowId)) {
+        return terminalResult("blocked", "github_workflow_not_allowed");
+      }
+      errorRepo = parsed.repository;
+      return { type: "github_workflow_dispatched", ...await dispatchGitHubWorkflow(context.env, context.connection, parsed) };
     }
-    if (!githubWorkflowDispatchAllowed(context.connection, parsed.workflowId)) {
-      return { type: "terminal", status: "blocked", reason: "github_workflow_not_allowed" };
-    }
-    try {
-      const result = await dispatchGitHubWorkflow(context.env, context.connection, parsed);
-      return {
-        type: "github_workflow_dispatched",
-        repository: result.repository,
-        capabilities: result.capabilities,
-        workflowId: result.workflowId,
-        ref: result.ref,
-        inputs: result.inputs,
-      };
-    } catch (error) {
-      return githubConnectorTerminalFailure(error, parsed.repository);
-    }
-  }
 
-  const issueRef = extractGitHubIssueRef(context.message.body, context.connection);
-  if (!issueRef && (action === "subscribe" || action === "unsubscribe")) {
-    const repositoryRef = extractGitHubRepositoryRef(context.message.body, context.connection);
-    if (!repositoryRef) {
-      return { type: "terminal", status: "failed", reason: "missing_github_issue_or_repository" };
-    }
-    try {
+    const issueRef = extractGitHubIssueRef(context.message.body, context.connection);
+    if (!issueRef && (action === "subscribe" || action === "unsubscribe")) {
+      const repositoryRef = extractGitHubRepositoryRef(context.message.body, context.connection);
+      if (!repositoryRef) return terminalResult("failed", "missing_github_issue_or_repository");
+      errorRepo = repositoryRef;
       const capabilities = await fetchGitHubRepositoryCapabilities(context.env, context.connection, repositoryRef);
       return {
         type: action === "subscribe" ? "github_subscribe_repository" : "github_unsubscribe_repository",
         repository: repositoryRef,
         capabilities,
       };
-    } catch (error) {
-      return githubConnectorTerminalFailure(error, repositoryRef);
     }
-  }
-  if (!issueRef) {
-    return { type: "terminal", status: "failed", reason: "missing_github_issue_url" };
-  }
+    if (!issueRef) return terminalResult("failed", "missing_github_issue_url");
+    errorRepo = issueRef;
 
-  try {
     if (action === "merge") {
-      const result = await mergeGitHubPullRequest(
-        context.env,
-        context.connection,
-        issueRef,
-        extractGitHubPullRequestMergeMethod(context.message.body),
-      );
       return {
         type: "github_pull_request_merged",
-        issue: result.issue,
-        capabilities: result.capabilities,
-        merge: result.merge,
+        ...await mergeGitHubPullRequest(context.env, context.connection, issueRef, extractGitHubPullRequestMergeMethod(context.message.body)),
       };
     }
     if (action === "review") {
       const reviewInput = extractGitHubPullRequestReviewInput(context.message.body);
-      if (!reviewInput.event) {
-        return { type: "terminal", status: "failed", reason: "missing_github_review_event" };
-      }
+      if (!reviewInput.event) return terminalResult("failed", "missing_github_review_event");
       if ((reviewInput.event === "REQUEST_CHANGES" || reviewInput.event === "COMMENT") && !reviewInput.body) {
-        return { type: "terminal", status: "failed", reason: "missing_github_review_body" };
+        return terminalResult("failed", "missing_github_review_body");
       }
-      const result = await createGitHubPullRequestReview(
-        context.env,
-        context.connection,
-        issueRef,
-        reviewInput.event,
-        reviewInput.body
-      );
       return {
         type: "github_pull_request_review_submitted",
-        issue: result.issue,
-        capabilities: result.capabilities,
-        review: result.review,
+        ...await createGitHubPullRequestReview(context.env, context.connection, issueRef, reviewInput.event, reviewInput.body),
       };
     }
     if (action === "close_issue" || action === "reopen_issue") {
-      const result = await updateGitHubIssueState(
-        context.env,
-        context.connection,
-        issueRef,
-        action === "close_issue" ? "closed" : "open"
-      );
       return {
         type: "github_issue_state_changed",
-        issue: result.issue,
-        capabilities: result.capabilities,
+        ...await updateGitHubIssueState(context.env, context.connection, issueRef, action === "close_issue" ? "closed" : "open"),
       };
     }
     if (action === "comment") {
       const commentBody = extractGitHubCommentBody(context.message.body);
-      if (!commentBody.trim()) {
-        return { type: "terminal", status: "failed", reason: "missing_github_comment_body" };
-      }
-      const result = await createGitHubIssueComment(context.env, context.connection, issueRef, commentBody);
+      if (!commentBody.trim()) return terminalResult("failed", "missing_github_comment_body");
       return {
         type: "github_comment_created",
-        issue: result.issue,
-        capabilities: result.capabilities,
-        comment: result.comment,
+        ...await createGitHubIssueComment(context.env, context.connection, issueRef, commentBody),
       };
     }
     if (action === "unsubscribe") {
       return {
         type: "github_unsubscribe_issue",
-        issue: {
-          ref: issueRef,
-          kind: "issue",
-          title: "",
-          state: "unknown",
-          htmlUrl: issueRef.htmlUrl,
-          labels: [],
-          comments: [],
-        },
+        issue: { ref: issueRef, kind: "issue", title: "", state: "unknown", htmlUrl: issueRef.htmlUrl, labels: [], comments: [] },
         capabilities: [],
       };
     }
@@ -1465,7 +1353,7 @@ export async function executeAppConnectorProviderAction(
       capabilities: fetched.capabilities,
     };
   } catch (error) {
-    return githubConnectorTerminalFailure(error, issueRef);
+    return githubConnectorTerminalFailure(error, errorRepo);
   }
 }
 
@@ -1803,16 +1691,13 @@ async function createGitHubIssueComment(
   connection: AppConnectorConnectionView,
   ref: GitHubIssueRef,
   body: string
-): Promise<GitHubIssueCommentResult> {
+): Promise<GitHubIssueFetchResult & { comment: GitHubIssueCommentEntry }> {
   const { auth, fetched } = await githubIssueWriteAuth(env, connection, ref);
   const payload = await fetchGitHubJson(
     env,
-    `/repos/${encodeURIComponent(ref.owner)}/${encodeURIComponent(ref.repo)}/issues/${ref.issueNumber}/comments`,
+    `${githubRepoPath(ref.owner, ref.repo)}/issues/${ref.issueNumber}/comments`,
     auth.token,
-    {
-      method: "POST",
-      body: JSON.stringify({ body }),
-    }
+    { method: "POST", body: JSON.stringify({ body }) },
   );
   const comment = githubObject(payload);
   return {
@@ -1833,30 +1718,19 @@ async function createGitHubIssue(
   repository: { owner: string; repo: string },
   title: string,
   body: string | undefined
-): Promise<GitHubIssueCreateResult> {
-  const requiredCapability = "github.issues.write";
-  const auth = await githubInstallationAuthWithCapability(env, connection, requiredCapability, repository);
+): Promise<GitHubIssueFetchResult> {
+  const auth = await githubInstallationAuthWithCapability(env, connection, "github.issues.write", repository);
   const payload = await fetchGitHubJson(
     env,
-    `/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.repo)}/issues`,
+    `${githubRepoPath(repository.owner, repository.repo)}/issues`,
     auth.token,
-    {
-      method: "POST",
-      body: JSON.stringify({
-        title,
-        ...(body ? { body } : {}),
-      }),
-    }
+    { method: "POST", body: JSON.stringify({ title, ...(body ? { body } : {}) }) },
   );
   const issueObject = githubObject(payload);
   const issueNumber = githubNumber(issueObject.number);
-  if (!issueNumber) {
-    throw new Error("github_issue_create_missing_number");
-  }
+  if (!issueNumber) throw new Error("github_issue_create_missing_number");
   const ref = githubIssueRef(repository.owner, repository.repo, String(issueNumber));
-  if (!ref) {
-    throw new Error("github_issue_create_invalid_ref");
-  }
+  if (!ref) throw new Error("github_issue_create_invalid_ref");
   return {
     issue: {
       ref,
@@ -1878,18 +1752,14 @@ async function updateGitHubIssueState(
   connection: AppConnectorConnectionView,
   ref: GitHubIssueRef,
   state: "closed" | "open"
-): Promise<GitHubIssueStateChangeResult> {
+): Promise<GitHubIssueFetchResult> {
   const { auth, fetched } = await githubIssueWriteAuth(env, connection, ref);
-  const payload = await fetchGitHubJson(
+  const issueObject = githubObject(await fetchGitHubJson(
     env,
-    `/repos/${encodeURIComponent(ref.owner)}/${encodeURIComponent(ref.repo)}/issues/${ref.issueNumber}`,
+    `${githubRepoPath(ref.owner, ref.repo)}/issues/${ref.issueNumber}`,
     auth.token,
-    {
-      method: "PATCH",
-      body: JSON.stringify({ state }),
-    }
-  );
-  const issueObject = githubObject(payload);
+    { method: "PATCH", body: JSON.stringify({ state }) },
+  ));
   return {
     issue: {
       ...fetched.issue,
@@ -1909,30 +1779,16 @@ async function createGitHubPullRequestReview(
   ref: GitHubIssueRef,
   event: "APPROVE" | "REQUEST_CHANGES" | "COMMENT",
   body: string | undefined
-): Promise<GitHubPullRequestReviewResult> {
+) {
   const fetched = await fetchGitHubIssueSnapshot(env, connection, ref);
-  if (fetched.issue.kind !== "pull_request") {
-    throw new Error("github_review_target_not_pull_request");
-  }
-  const auth = await githubInstallationAuthWithCapability(
+  if (fetched.issue.kind !== "pull_request") throw new Error("github_review_target_not_pull_request");
+  const auth = await githubInstallationAuthWithCapability(env, connection, "github.pull_requests.write", ref);
+  const review = githubObject(await fetchGitHubJson(
     env,
-    connection,
-    "github.pull_requests.write",
-    { owner: ref.owner, repo: ref.repo }
-  );
-  const payload = await fetchGitHubJson(
-    env,
-    `/repos/${encodeURIComponent(ref.owner)}/${encodeURIComponent(ref.repo)}/pulls/${ref.issueNumber}/reviews`,
+    `${githubRepoPath(ref.owner, ref.repo)}/pulls/${ref.issueNumber}/reviews`,
     auth.token,
-    {
-      method: "POST",
-      body: JSON.stringify({
-        event,
-        ...(body ? { body } : {}),
-      }),
-    }
-  );
-  const review = githubObject(payload);
+    { method: "POST", body: JSON.stringify({ event, ...(body ? { body } : {}) }) },
+  ));
   return {
     issue: fetched.issue,
     capabilities: auth.capabilities,
@@ -1951,46 +1807,27 @@ async function mergeGitHubPullRequest(
   connection: AppConnectorConnectionView,
   ref: GitHubIssueRef,
   method: "merge" | "squash" | "rebase" | undefined
-): Promise<GitHubPullRequestMergeResult> {
+) {
   const fetched = await fetchGitHubIssueSnapshot(env, connection, ref);
-  if (fetched.issue.kind !== "pull_request") {
-    throw new Error("github_merge_target_not_pull_request");
-  }
-  const auth = await githubInstallationAuthWithCapability(
-    env,
-    connection,
-    "github.pull_requests.write",
-    { owner: ref.owner, repo: ref.repo }
-  );
+  if (fetched.issue.kind !== "pull_request") throw new Error("github_merge_target_not_pull_request");
+  const auth = await githubInstallationAuthWithCapability(env, connection, "github.pull_requests.write", ref);
   const payload = githubObject(await fetchGitHubJson(
     env,
-    `/repos/${encodeURIComponent(ref.owner)}/${encodeURIComponent(ref.repo)}/pulls/${ref.issueNumber}/merge`,
+    `${githubRepoPath(ref.owner, ref.repo)}/pulls/${ref.issueNumber}/merge`,
     auth.token,
-    {
-      method: "PUT",
-      body: JSON.stringify(method ? { merge_method: method } : {}),
-    }
+    { method: "PUT", body: JSON.stringify(method ? { merge_method: method } : {}) },
   ));
   const merged = githubBoolean(payload.merged) === true;
   const message = githubString(payload.message);
-  if (!merged) {
-    throw new Error(`github_pull_request_not_merged${message ? `:${message}` : ""}`);
-  }
+  if (!merged) throw new Error(`github_pull_request_not_merged${message ? `:${message}` : ""}`);
   return {
     issue: {
       ...fetched.issue,
       state: "closed",
-      pullRequest: fetched.issue.pullRequest
-        ? { ...fetched.issue.pullRequest, merged: true }
-        : fetched.issue.pullRequest,
+      pullRequest: fetched.issue.pullRequest ? { ...fetched.issue.pullRequest, merged: true } : fetched.issue.pullRequest,
     },
     capabilities: auth.capabilities,
-    merge: {
-      merged,
-      sha: githubString(payload.sha),
-      message,
-      method,
-    },
+    merge: { merged, sha: githubString(payload.sha), message, method },
   };
 }
 
@@ -1999,18 +1836,13 @@ async function rerunGitHubActionsFailedJobs(
   connection: AppConnectorConnectionView,
   repository: GitHubRepositoryRef,
   runId: number
-): Promise<GitHubActionsRerunResult> {
-  const auth = await githubInstallationAuthWithCapability(
-    env,
-    connection,
-    "github.actions.write",
-    repository
-  );
+) {
+  const auth = await githubInstallationAuthWithCapability(env, connection, "github.actions.write", repository);
   await fetchGitHubJson(
     env,
-    `/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.repo)}/actions/runs/${runId}/rerun-failed-jobs`,
+    `${githubRepoPath(repository.owner, repository.repo)}/actions/runs/${runId}/rerun-failed-jobs`,
     auth.token,
-    { method: "POST" }
+    { method: "POST" },
   );
   return { repository, capabilities: auth.capabilities, runId };
 }
@@ -2024,24 +1856,16 @@ async function dispatchGitHubWorkflow(
     ref: string;
     inputs: Record<string, GitHubWorkflowInputValue>;
   }
-): Promise<GitHubWorkflowDispatchResult> {
-  const auth = await githubInstallationAuthWithCapability(
-    env,
-    connection,
-    "github.actions.write",
-    input.repository
-  );
+) {
+  const auth = await githubInstallationAuthWithCapability(env, connection, "github.actions.write", input.repository);
   await fetchGitHubJson(
     env,
-    `/repos/${encodeURIComponent(input.repository.owner)}/${encodeURIComponent(input.repository.repo)}/actions/workflows/${encodeURIComponent(input.workflowId)}/dispatches`,
+    `${githubRepoPath(input.repository.owner, input.repository.repo)}/actions/workflows/${encodeURIComponent(input.workflowId)}/dispatches`,
     auth.token,
     {
       method: "POST",
-      body: JSON.stringify({
-        ref: input.ref,
-        ...(Object.keys(input.inputs).length > 0 ? { inputs: input.inputs } : {}),
-      }),
-    }
+      body: JSON.stringify({ ref: input.ref, ...(Object.keys(input.inputs).length > 0 ? { inputs: input.inputs } : {}) }),
+    },
   );
   return { ...input, capabilities: auth.capabilities };
 }
@@ -2069,6 +1893,15 @@ async function githubIssueWriteAuth(
   };
 }
 
+const LEGACY_GITHUB_CAPABILITY_SCOPES: Readonly<Record<string, string>> = {
+  "github.metadata.read": "metadata:read",
+  "github.issues.read": "issues:read",
+  "github.issues.write": "issues:write",
+  "github.pull_requests.read": "pull_requests:read",
+  "github.pull_requests.write": "pull_requests:write",
+  "github.checks.read": "checks:read",
+};
+
 function githubAuthHasCapability(
   auth: GitHubInstallationAuth,
   connection: AppConnectorConnectionView,
@@ -2079,13 +1912,8 @@ function githubAuthHasCapability(
   // installation token. Persisted connection scopes must never widen it.
   if (capability === "github.actions.write") return false;
   if (connection.capabilities?.length) return connection.capabilities.includes(capability);
-  if (capability === "github.metadata.read") return connection.scopes?.includes("metadata:read") || false;
-  if (capability === "github.issues.read") return connection.scopes?.includes("issues:read") || false;
-  if (capability === "github.issues.write") return connection.scopes?.includes("issues:write") || false;
-  if (capability === "github.pull_requests.read") return connection.scopes?.includes("pull_requests:read") || false;
-  if (capability === "github.pull_requests.write") return connection.scopes?.includes("pull_requests:write") || false;
-  if (capability === "github.checks.read") return connection.scopes?.includes("checks:read") || false;
-  return false;
+  const scope = LEGACY_GITHUB_CAPABILITY_SCOPES[capability];
+  return scope ? Boolean(connection.scopes?.includes(scope)) : false;
 }
 
 async function githubInstallationAuthWithCapability(
@@ -2383,32 +2211,28 @@ async function fetchGitHubInstallationRepositories(
   return Array.from(repositories.values());
 }
 
+const GITHUB_PERMISSION_CAPABILITIES: ReadonlyArray<readonly [string, "read" | "write", string]> = [
+  ["metadata", "read", "github.metadata.read"],
+  ["contents", "read", "github.contents.read"],
+  ["contents", "write", "github.contents.write"],
+  ["issues", "read", "github.issues.read"],
+  ["issues", "write", "github.issues.write"],
+  ["pull_requests", "read", "github.pull_requests.read"],
+  ["pull_requests", "write", "github.pull_requests.write"],
+  ["checks", "read", "github.checks.read"],
+  ["checks", "write", "github.checks.write"],
+  ["security_events", "read", "github.code_scanning.read"],
+  ["actions", "read", "github.actions.read"],
+  ["actions", "write", "github.actions.write"],
+  // GitHub exposes `workflows` as write-only: there is no read level to derive.
+  ["workflows", "write", "github.workflows.write"],
+];
+
 function githubInstallationCapabilities(payload: unknown): string[] {
   const permissions = githubObject(githubObject(payload).permissions);
-  const capabilities: string[] = [];
-  if (githubPermissionAllowsRead(permissions.metadata)) capabilities.push("github.metadata.read");
-  if (githubPermissionAllowsRead(permissions.contents)) capabilities.push("github.contents.read");
-  if (githubPermissionAllowsWrite(permissions.contents)) capabilities.push("github.contents.write");
-  if (githubPermissionAllowsRead(permissions.issues)) capabilities.push("github.issues.read");
-  if (githubPermissionAllowsWrite(permissions.issues)) capabilities.push("github.issues.write");
-  if (githubPermissionAllowsRead(permissions.pull_requests)) capabilities.push("github.pull_requests.read");
-  if (githubPermissionAllowsWrite(permissions.pull_requests)) capabilities.push("github.pull_requests.write");
-  if (githubPermissionAllowsRead(permissions.checks)) capabilities.push("github.checks.read");
-  if (githubPermissionAllowsWrite(permissions.checks)) capabilities.push("github.checks.write");
-  if (githubPermissionAllowsRead(permissions.security_events)) capabilities.push("github.code_scanning.read");
-  if (githubPermissionAllowsRead(permissions.actions)) capabilities.push("github.actions.read");
-  if (githubPermissionAllowsWrite(permissions.actions)) capabilities.push("github.actions.write");
-  // GitHub exposes `workflows` as write-only: there is no read level to derive.
-  if (githubPermissionAllowsWrite(permissions.workflows)) capabilities.push("github.workflows.write");
-  return capabilities;
-}
-
-function githubPermissionAllowsRead(value: unknown): boolean {
-  return value === "read" || value === "write";
-}
-
-function githubPermissionAllowsWrite(value: unknown): boolean {
-  return value === "write";
+  return GITHUB_PERMISSION_CAPABILITIES
+    .filter(([key, level]) => permissions[key] === "write" || (level === "read" && permissions[key] === "read"))
+    .map(([, , capability]) => capability);
 }
 
 /** A JWT signed with this deployment's GitHub App credentials. */

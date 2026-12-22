@@ -1,9 +1,8 @@
 import { commandFields } from "./command-fields.js";
-import { ControlError } from "./control-error.js";
+import { ControlError, defineControlError } from "./control-error.js";
 
-export class AppControlError extends ControlError {
-  override name = "AppControlError";
-}
+export const AppControlError = defineControlError("AppControlError", ControlError);
+export type AppControlError = InstanceType<typeof AppControlError>;
 
 /** The App authority's request field readers, shared with the Hub's App policy routes. */
 export const appRequestFields = commandFields((field) =>

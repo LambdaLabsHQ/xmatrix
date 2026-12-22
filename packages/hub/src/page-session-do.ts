@@ -38,6 +38,16 @@ import { deliverPageEditToLinkedAgents } from "./page-change-delivery";
 import { syncPageFacts } from "./norn-facts";
 import { loadSpaceLibraryCatalog, pageProgramsKey, runningPageNornPrograms, syncPagePrograms } from "./norn-page-programs";
 import { wakeAgentLaunchCoordinator } from "./agent-launch-coordinator-wake";
+import {
+  consumeDoTicket,
+  decodeLengthPrefixedBytes,
+  deleteByteChunks,
+  DO_STORAGE_BATCH_LIMIT,
+  encodeLengthPrefixedBytes,
+  issueDoTicket,
+  loadByteChunks,
+  writeByteChunks,
+} from "./do-chunked-storage";
 import { ChannelBlockDoHost, isChannelBlockSocket } from "./channel-block-do-host";
 import { ChannelDocumentDoHost, isChannelDocumentSocket } from "./channel-document-do-host";
 import { captureServerErrorDiagnostic } from "./server-error-diagnostic";
@@ -72,7 +82,6 @@ const PROGRAMS_ANSWER_MS = 20_000;
 /** The sync of its programs a page is owed: as whom, and how many times it has failed. */
 interface ProgramsDue { userId: string; attempt: number }
 const MAX_CONNECTIONS = 64;
-const DO_STORAGE_BATCH_LIMIT = 128;
 
 type StoredBlockShardRecord = PersistedBlockShard & {
   chunkGen?: string;
@@ -80,22 +89,12 @@ type StoredBlockShardRecord = PersistedBlockShard & {
 };
 
 function encodeBlockShardPayload(shard: PersistedBlockShard): Uint8Array {
-  const bodyBytes = new TextEncoder().encode(shard.baseBody);
-  const out = new Uint8Array(4 + bodyBytes.byteLength + shard.update.byteLength);
-  new DataView(out.buffer).setUint32(0, bodyBytes.byteLength, false);
-  out.set(bodyBytes, 4);
-  out.set(shard.update, 4 + bodyBytes.byteLength);
-  return out;
+  return encodeLengthPrefixedBytes(shard.baseBody, shard.update);
 }
 
 function decodeBlockShardPayload(bytes: Uint8Array): { baseBody: string; update: Uint8Array } | null {
-  if (bytes.byteLength < 4) return null;
-  const bodyLen = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0, false);
-  if (4 + bodyLen > bytes.byteLength) return null;
-  return {
-    baseBody: new TextDecoder().decode(bytes.subarray(4, 4 + bodyLen)),
-    update: bytes.slice(4 + bodyLen),
-  };
+  const decoded = decodeLengthPrefixedBytes(bytes);
+  return decoded ? { baseBody: decoded.headText, update: decoded.tailBytes } : null;
 }
 
 /**
@@ -187,10 +186,9 @@ async function deleteRemovedBlockShards(
   const records = await readStoredBlockShardRecords(storage, removedBlockIds);
   for (const [id, record] of records) {
     if (record.chunkGen && record.chunkCount) {
-      await deleteSurplusByteChunks(
+      await deleteByteChunks(
         storage,
         `${BLOCK_SHARD_CHUNK_STORAGE_PREFIX}${id}:`,
-        0,
         record.chunkCount,
         record.chunkGen,
       );
@@ -212,7 +210,7 @@ async function loadBlockShardsFromStorage(
   const records = await readStoredBlockShardRecords(storage, blockIds);
   for (const [id, record] of records) {
     if (record.chunkGen && (record.chunkCount ?? 0) > 0) {
-      const chunks = await loadByteChunksFromStorage(
+      const chunks = await loadByteChunks(
         storage,
         `${BLOCK_SHARD_CHUNK_STORAGE_PREFIX}${id}:`,
         record.chunkCount!,
@@ -225,67 +223,6 @@ async function loadBlockShardsFromStorage(
       out.set(id, { ...rest, baseBody: decoded.baseBody, update: decoded.update });
     } else {
       out.set(id, record);
-    }
-  }
-  return out;
-}
-
-function chunkKeyPrefix(prefix: string, gen?: string): string {
-  return gen ? `${prefix}${gen}:` : prefix;
-}
-
-async function writeByteChunks(
-  storage: DurableObjectStorage,
-  prefix: string,
-  chunks: readonly Uint8Array[],
-  gen?: string,
-): Promise<void> {
-  const keyPrefix = chunkKeyPrefix(prefix, gen);
-  for (let i = 0; i < chunks.length; i += DO_STORAGE_BATCH_LIMIT) {
-    const batch: Record<string, Uint8Array> = {};
-    for (let j = i; j < Math.min(i + DO_STORAGE_BATCH_LIMIT, chunks.length); j++) {
-      batch[`${keyPrefix}${j}`] = chunks[j]!;
-    }
-    await storage.put(batch);
-  }
-}
-
-async function deleteSurplusByteChunks(
-  storage: DurableObjectStorage,
-  prefix: string,
-  fromIndex: number,
-  previousCount: number,
-  previousGen?: string,
-): Promise<void> {
-  if (previousCount <= fromIndex) return;
-  const keyPrefix = chunkKeyPrefix(prefix, previousGen);
-  const keys: string[] = [];
-  for (let i = fromIndex; i < previousCount; i++) {
-    keys.push(`${keyPrefix}${i}`);
-  }
-  for (let i = 0; i < keys.length; i += DO_STORAGE_BATCH_LIMIT) {
-    await storage.delete(keys.slice(i, i + DO_STORAGE_BATCH_LIMIT));
-  }
-}
-
-async function loadByteChunksFromStorage(
-  storage: DurableObjectStorage,
-  prefix: string,
-  count: number,
-  gen?: string,
-): Promise<Uint8Array[] | null> {
-  if (!Number.isInteger(count) || count <= 0) return null;
-  const keyPrefix = chunkKeyPrefix(prefix, gen);
-  const out: Uint8Array[] = [];
-  for (let i = 0; i < count; i += DO_STORAGE_BATCH_LIMIT) {
-    const end = Math.min(i + DO_STORAGE_BATCH_LIMIT, count);
-    const keys: string[] = [];
-    for (let j = i; j < end; j++) keys.push(`${keyPrefix}${j}`);
-    const loaded = await storage.get<Uint8Array>(keys);
-    for (let j = i; j < end; j++) {
-      const chunk = loaded.get(`${keyPrefix}${j}`);
-      if (!(chunk instanceof Uint8Array)) return null;
-      out.push(chunk);
     }
   }
   return out;
@@ -543,9 +480,9 @@ export class RelayPageSession extends DurableObject<Env> {
       },
       blockShardsEnabled: () => Boolean(this.spaceId && isPageSessionBlockShardsEnabled(this.env, this.spaceId)),
       loadShards: (blockIds) => loadBlockShardsFromStorage(this.ctx.storage, blockIds),
-      loadDocChunks: (count, gen) => loadByteChunksFromStorage(this.ctx.storage, DOC_UPDATE_CHUNK_STORAGE_PREFIX, count, gen),
-      loadBaseBodyChunks: (count, gen) => loadByteChunksFromStorage(this.ctx.storage, BASE_BODY_CHUNK_STORAGE_PREFIX, count, gen),
-      loadBlockManifestChunks: (count, gen) => loadByteChunksFromStorage(this.ctx.storage, BLOCK_MANIFEST_CHUNK_STORAGE_PREFIX, count, gen),
+      loadDocChunks: (count, gen) => loadByteChunks(this.ctx.storage, DOC_UPDATE_CHUNK_STORAGE_PREFIX, count, gen),
+      loadBaseBodyChunks: (count, gen) => loadByteChunks(this.ctx.storage, BASE_BODY_CHUNK_STORAGE_PREFIX, count, gen),
+      loadBlockManifestChunks: (count, gen) => loadByteChunks(this.ctx.storage, BLOCK_MANIFEST_CHUNK_STORAGE_PREFIX, count, gen),
       persist: async (state, shardDelta, docChunks, baseBodyChunks, blockManifestChunks) => {
         const nextDocChunkCount = docChunks?.length ?? 0;
         const nextDocChunkGen = state.docChunkGen;
@@ -572,31 +509,31 @@ export class RelayPageSession extends DurableObject<Env> {
           await deleteRemovedBlockShards(this.ctx.storage, shardDelta.removedBlockIds);
         }
         for (const stale of staleShardChunks) {
-          await deleteSurplusByteChunks(this.ctx.storage, stale.prefix, 0, stale.count, stale.gen);
+          await deleteByteChunks(this.ctx.storage, stale.prefix, stale.count, stale.gen);
         }
         const docDeleteFrom = nextDocChunkGen && nextDocChunkGen !== this.persistedDocChunkGen ? 0 : nextDocChunkCount;
-        await deleteSurplusByteChunks(
+        await deleteByteChunks(
           this.ctx.storage,
           DOC_UPDATE_CHUNK_STORAGE_PREFIX,
-          docDeleteFrom,
           this.persistedDocChunkCount,
           this.persistedDocChunkGen,
+          docDeleteFrom,
         );
         const baseDeleteFrom = nextBaseBodyChunkGen && nextBaseBodyChunkGen !== this.persistedBaseBodyChunkGen ? 0 : nextBaseBodyChunkCount;
-        await deleteSurplusByteChunks(
+        await deleteByteChunks(
           this.ctx.storage,
           BASE_BODY_CHUNK_STORAGE_PREFIX,
-          baseDeleteFrom,
           this.persistedBaseBodyChunkCount,
           this.persistedBaseBodyChunkGen,
+          baseDeleteFrom,
         );
         const manifestDeleteFrom = nextManifestChunkGen && nextManifestChunkGen !== this.persistedManifestChunkGen ? 0 : nextManifestChunkCount;
-        await deleteSurplusByteChunks(
+        await deleteByteChunks(
           this.ctx.storage,
           BLOCK_MANIFEST_CHUNK_STORAGE_PREFIX,
-          manifestDeleteFrom,
           this.persistedManifestChunkCount,
           this.persistedManifestChunkGen,
+          manifestDeleteFrom,
         );
         this.persistedDocChunkCount = nextDocChunkCount;
         this.persistedDocChunkGen = nextDocChunkGen;
@@ -798,19 +735,18 @@ export class RelayPageSession extends DurableObject<Env> {
         const body = await request.json() as Ticket & { ticket: string };
         this.bind(body.spaceId, body.pageId);
         await this.ctx.storage.put("identity", { spaceId: body.spaceId, pageId: body.pageId });
-        for (const [key, ticket] of this.tickets) if (ticket.expiresAt < Date.now()) this.tickets.delete(key);
         // A ticket may hold the complete first input until its socket opens.
         // TTL alone does not bound memory when a caller keeps requesting tickets.
-        if (this.tickets.size >= MAX_CONNECTIONS) {
-          return Response.json({ error: "Too many pending page connections" }, { status: 503 });
-        }
-        this.tickets.set(body.ticket, { spaceId: body.spaceId, pageId: body.pageId, principal: body.principal,
+        if (!issueDoTicket(this.tickets, body.ticket, {
+          spaceId: body.spaceId, pageId: body.pageId, principal: body.principal,
           canEdit: body.canEdit, ...(body.coWriter === true ? { coWriter: true } : {}),
           ...(body.coWriter === true && body.streams === true ? { streams: true } : {}),
           ...(body.coWriter === true && !body.streams && body.acknowledged === true ? { acknowledged: true } : {}),
           ...(body.coWriter === true && !body.streams && body.reportsStart === true ? { reportsStart: true } : {}),
           ...(body.acknowledged === true && typeof body.initialInput === "string" ? { initialInput: body.initialInput } : {}),
-          expiresAt: Date.now() + TICKET_TTL_MS });
+        }, TICKET_TTL_MS, MAX_CONNECTIONS)) {
+          return Response.json({ error: "Too many pending page connections" }, { status: 503 });
+        }
         return Response.json({ ok: true });
       }
       if (url.pathname === "/ws") return await this.accept(request);
@@ -968,10 +904,8 @@ export class RelayPageSession extends DurableObject<Env> {
 
   private async accept(request: Request): Promise<Response> {
     if (request.headers.get("Upgrade") !== "websocket") return new Response("Expected WebSocket", { status: 426 });
-    const ticketValue = request.headers.get("x-xmatrix-page-ticket") ?? "";
-    const ticket = this.tickets.get(ticketValue);
-    this.tickets.delete(ticketValue);
-    if (!ticket || ticket.expiresAt < Date.now()) return new Response("Invalid page session ticket", { status: 401 });
+    const ticket = consumeDoTicket(this.tickets, request.headers.get("x-xmatrix-page-ticket") ?? "");
+    if (!ticket) return new Response("Invalid page session ticket", { status: 401 });
     if (this.ctx.getWebSockets().length >= MAX_CONNECTIONS) return new Response("Page session is full", { status: 503 });
     await this.ready(ticket.principal);
     const pair = new WebSocketPair();

@@ -4,6 +4,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { Redo2, Undo2, X } from "lucide-react";
 import { formatRelativeAge } from "@/components/dashboard/time-display";
 import { actionClass } from "@/components/ui/action-tone";
+import { PaperPopover } from "@/components/ui/material-surfaces";
 import { cn } from "@/lib/utils";
 import type { PageSessionChange, PageSessionChanges, PageUndoNotice } from "./page-session-changes";
 
@@ -46,8 +47,8 @@ export function PageUndoNotice({ notice, changes, onShowChanges }: {
   const undid = shown.kind === "undo";
   return (
     <div className="pointer-events-none fixed inset-x-0 bottom-6 z-40 flex justify-center px-4">
-      <div role="status" data-testid="page-undo-notice"
-        className="pointer-events-auto flex max-w-md items-center gap-3 rounded-full border bg-popover px-4 py-2 text-sm shadow-lg">
+      <PaperPopover role="status" data-testid="page-undo-notice"
+        className="pointer-events-auto flex max-w-md items-center gap-3 rounded-full px-4 py-2 text-sm">
         <span className="min-w-0 truncate">{undid ? "Undid" : "Redid"} {whose(shown.change)} change</span>
         {undid ? current?.redoable && (
           <button type="button" className={actionClass({ variant: "quiet", size: "sm" })}
@@ -59,7 +60,7 @@ export function PageUndoNotice({ notice, changes, onShowChanges }: {
         {onShowChanges && (
           <button type="button" className={actionClass({ variant: "quiet", size: "sm" })} onClick={onShowChanges}>Changes</button>
         )}
-      </div>
+      </PaperPopover>
     </div>
   );
 }

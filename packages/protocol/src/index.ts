@@ -1,81 +1,10 @@
 export * from "./agent-problem.js";
 export { parseReleaseChannel, type ReleaseChannel } from "./wire-contracts.js";
-export { agentFailureEvidence, safeAgentFailureDetail } from "./agent-failure-detail.js";
-export type { AgentFailureEvidence } from "./agent-failure-detail.js";
-export {
-  APP_SIGN_IN_FINISH_PATH,
-  DEFAULT_HUB_URL,
-  HUB_ROUTES,
-  WEB_PROXY_ROUTES,
-  deriveHumanConnectionUrl,
-  normalizeHubUrl,
-  withRoute,
-} from "./authority-routes.js";
+export * from "./agent-failure-detail.js";
+export * from "./authority-routes.js";
 export type { AgentLifetime, AuthProvider, AuthResponse, AuthUser } from "./authority-identity.js";
-export {
-  AGENT_PRESETS,
-  REFUSED_AGENT_HARNESSES,
-  REGISTRATION_ACCESS_ASK_CAPABILITY,
-  REGISTRATION_ACCESS_ASK_CODEX_CAPABILITY,
-  agentAccessGrant,
-  agentAccessModes,
-  agentHarnessSpec,
-  agentLaunchExecutable,
-  agentPresetById,
-  agentPresetForLauncher,
-  normalizeAgentPresetRuntime,
-  refusedAgentHarness,
-  refusedAgentHarnessMessage,
-  registrationAccessAskCapability,
-  withMachineSpawnHarness,
-} from "./agent-presets.js";
-export {
-  ACTIVE_RUN_STATUS_SQL,
-  ACTIVE_RUN_STATUSES,
-  ADDRESSABLE_AGENT_INSTANCE_RESTS,
-  AGENT_INSTANCE_OFFLINE_REASONS,
-  AGENT_INSTANCE_RESTS,
-  AGENT_RUNTIME_ISSUE_KINDS,
-  AGENT_RUNTIME_NOTICE_SEVERITIES,
-  AGENT_RUNTIME_WAITING_KINDS,
-  AGENT_SIGNED_OUT_LIFECYCLE_REASON,
-  AGENT_STATUSES,
-  AGENT_TURN_FAILURE_LIFECYCLE_LAYER,
-  AGENT_TURN_FAILURE_LIFECYCLE_REASON,
-  AGENT_TURN_FAILURE_LIFECYCLE_STATUS,
-  AGENT_USAGE_LIMIT_LIFECYCLE_REASON,
-  LIVE_AGENT_STATUS_SQL,
-  LIVE_AGENT_STATUSES,
-  RUN_STATUSES,
-  SECRET_ACCESS_REQUEST_MAX,
-  SECRET_ACCESS_REQUEST_MESSAGE_KIND,
-  SECRET_ENV_NAME_PATTERN,
-  SECRET_REQUEST_MESSAGE_KIND,
-  SPACE_SECRET_ACCESS,
-  TERMINAL_RUN_STATUS_SQL,
-  TERMINAL_RUN_STATUSES,
-  agentAvatarUrlFromMetadata,
-  agentTurnFailureNoticeBody,
-  agentUsageLimitFromError,
-  boundAgentTurnFailureDetail,
-  isAccountBillingRefusalError,
-  isActiveRunStatus,
-  isAddressableAgentInstance,
-  isAgentInstanceOfflineReason,
-  isAgentInstanceRest,
-  isAgentStatus,
-  isAgentTurnFailureLifecycle,
-  isAgentUsageLimitLifecycle,
-  isChannelResidentInstance,
-  isHarnessCredentialRefusalError,
-  isLiveAgentStatus,
-  isRunStatus,
-  isScopedBillingRefusalError,
-  isSpaceSecretAccess,
-  isTerminalRunStatus,
-  parseSecretAccessRequestCard,
-  parseSecretRequestCard,
-} from "./authority-foundation.js";
+export * from "./agent-presets.js";
+export * from "./authority-foundation.js";
 export {
   AGENT_INSTANCE_COMMAND_COMPLETION_SCHEMA,
   MENTION_COMMAND_COMPLETION_SCHEMA,
@@ -125,21 +54,7 @@ export * from "./voice-block.js";
 export * from "./voice-handoff.js";
 export * from "./fresh-ink-read-state.js";
 export * from "./collaborator-declaration.js";
-export {
-  AGENT_INSTRUCTION_MESSAGE_KINDS,
-  CHANNEL_ACTIVITY_MESSAGE_KIND,
-  COLLABORATOR_INSTRUCTION_MESSAGE_KIND,
-  COMMAND_RESULT_ANNOTATION_NAMESPACE,
-  CONNECTOR_RECEIPT_WAKE_MESSAGE_KIND,
-  NORN_ASK_MESSAGE_PREFIX,
-  NORN_END_WAKE_MESSAGE_KIND,
-  QUESTIONNAIRE_STATE_ANNOTATION_NAMESPACE,
-  SYSTEM_ANNOTATION_AUTHOR,
-  isNornAskProgramMessage,
-  isReservedAnnotationNamespace,
-  questionnaireStateOf,
-} from "./channel-activity-constants.js";
-export type { QuestionnaireState } from "./channel-activity-constants.js";
+export * from "./channel-activity-constants.js";
 export * from "./channel-activity.js";
 export type * from "./command-result.js";
 export * from "./block-stream.js";
@@ -338,26 +253,8 @@ export * from "./agent-registration-catalog.js";
 export * from "./agent-registration-environment.js";
 export * from "./agent-registration-launch.js";
 export * from "./restricted-content-scope.js";
-export {
-  GITHUB_FILE_REFERENCE_SCHEME, gitHubFileReferenceFrom, gitHubFileReferenceHref,
-  gitHubFileReferences, gitHubFileUrl, isDuplicatedFullPageCorruption, mergePageConverging, mergePageText, mergePageWords,
-  type PageConvergingMergeResult,
-  PAGE_MEDIA_OWNER_KIND, PAGE_MEDIA_SCHEME, pageMediaFile, pageMediaReference, pageMediaReferences,
-  pageMediaRefId, parsePageMedia,
-  PAGE_FILE_SCHEME, pageFileEntry, pageFileReference, pageFileReferences, parsePageFile,
-  CHANNEL_MEDIA_OWNER_KIND, CHANNEL_MEDIA_SCHEME, channelMediaReference, channelMediaReferences,
-  channelMediaRefId, parseChannelMedia,
-  CHANNEL_FILE_SCHEME, channelFileReference, channelFileReferences, parseChannelFile,
-  pageBlockAt, pageBlocks, pageChangedBlocks, pageChangeGist, pageEditGlimpses, pageHeadingSlug, pageLineDiff,
-  pageOutline, pageReferencesIn, pageShortIdReferencesIn, pageReferenceSpans, pageReferenceToken, pageRemovedSections, pageSection, pageTitleLine,
-  resolvePageBlockIdForHash,
-  replacePageSection, sanitizePageTitle,
-  parseGitHubFileReference,
-} from "./page-markdown.js";
+export * from "./page-markdown.js";
 export * from "./media-types.js";
-export type {
-  GitHubFileReference, PageBlock, PageEditGlimpse, PageOutlineEntry, PageEditSegment, PageFileAttachment, PageLineDiff, PageMedia, PageMergeResult, PageReferenceSpan,
-} from "./page-markdown.js";
 export * from "./page-schedules.js";
 export * from "./message-references.js";
 export * from "./pages.js";
@@ -430,35 +327,9 @@ export * from "./agent-quota-retry.js";
 export * from "./quota-handoff-consistency.js";
 export * from "./stripe-accounts.js";
 export * from "./markdown.js";
-export {
-  mathFromMarkdown,
-  mathMicromarkExtension,
-  parseMathMarkdownSource,
-  promoteStandaloneDisplayMath,
-  type ParsedMathMarkdown,
-} from "./markdown-math.js";
-export {
-  extractParagraphExcerptAtOffset,
-  markdownToPageJson,
-  normalizeCursorAnchorExcerpt,
-} from "./page-document-ast.js";
-export type {
-  PageDocumentJsonBuildOptions,
-  PageDocumentJsonNode,
-  PageDocumentMarkSpec,
-  PageDocumentSourceSpan,
-} from "./page-document-ast.js";
-export {
-  pageJsonDiff,
-  pageRichDiffBlocks,
-} from "./page-json-diff.js";
-export type {
-  PageDiffJsonNode,
-  PageDiffMarkSpec,
-  PageDocDiffSection,
-  PageJsonDiff,
-  PageRichDiffEntry,
-} from "./page-json-diff.js";
+export * from "./markdown-math.js";
+export * from "./page-document-ast.js";
+export * from "./page-json-diff.js";
 export * from "./agent-instance-presentation.js";
 export { agentModelEntry } from "./agent-instance-catalogs.js";
 export * from "./support-handoff.js";

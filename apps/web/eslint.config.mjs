@@ -4,7 +4,7 @@ import hooks from "eslint-plugin-react-hooks";
 import noPageIdDisplay from "./eslint-rules/no-page-id-display.mjs";
 
 const config = [
-  { ignores: ["dist/**", ".astro/**", ".cache/**", "src/lib/relay-v2/.xmatrix-*/**"] },
+  { ignores: ["dist/**", ".astro/**", ".cache/**", "src/generated/**", "src/lib/relay-v2/.xmatrix-*/**"] },
   ...typescript.configs.recommended,
   {
     files: ["src/**/*.{ts,tsx}"],
