@@ -137,7 +137,7 @@ import { holdRegistrationUsageLimit } from "../registration-launch-dispatch";
 import { offerUsageLimitRecovery, type UsageLimitRecovery } from "../agent-quota-retry";
 import { openNornRequests, registerHarnessQuestionInNorn, withdrawHarnessQuestionInNorn } from "../norn-programs";
 import { HARNESS_QUESTIONNAIRE_KIND, normalizeNornCardPresentation, type NornRequestCardMetadata, HUB_CAPABILITY_CHANNEL_DOCUMENT_V1, HUB_CAPABILITY_WORKING_PRESENCE_CHAR_SPAN_V1 } from "@xmatrix/protocol";
-import { ControlError, readRunLaunchContextWatermark, type RegistrationUsageLimit, type RunLaunchContextWatermark } from "@xmatrix/db";
+import { ControlError, DatabaseCircuitOpenError, readRunLaunchContextWatermark, type RegistrationUsageLimit, type RunLaunchContextWatermark } from "@xmatrix/db";
 import { createPostgresAuthorityDatabase } from "../postgres-authority-fleet";
 import { resolveHubHandshakeIdentity, type HubHandshakeIdentity } from "./hub-handshake-metadata";
 
@@ -773,12 +773,21 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
         lastOfflineError = undefined;
         break;
       } catch (error) {
+        if (isExpectedTransportOfflineFenceError(error)) {
+          // Expected CAS fencing outcome (XMATRIX-HUB-K9): a successor
+          // connection, unregister, stop, sleep, or delete already advanced or
+          // removed the Instance row. Never retry or report to Sentry.
+          lastOfflineError = undefined;
+          break;
+        }
         lastOfflineError = error;
         // Retry once on transient transport/PG failure; version-fenced commandId
         // guarantees idempotency and never overwrites a live successor connection.
-        if (attempt === 0) {
+        if (attempt === 0 && shouldRetryTransportOfflineError(error)) {
           await new Promise((resolve) => setTimeout(resolve, 150));
+          continue;
         }
+        break;
       }
     }
     if (lastOfflineError !== undefined) {
@@ -2350,6 +2359,26 @@ export class PostgresAgentInstancePort implements AgentInstanceSocketBackend {
     await this.dependencies.signals.disconnected?.(session);
     return { type: "unregistered", requestId };
   }
+}
+
+const EXPECTED_TRANSPORT_OFFLINE_FENCE_CODES = new Set([
+  "conflict",
+  "not_found",
+  "space_not_found",
+]);
+
+function isExpectedTransportOfflineFenceError(error: unknown): boolean {
+  return (
+    error instanceof ControlError &&
+    error.retryable !== true &&
+    EXPECTED_TRANSPORT_OFFLINE_FENCE_CODES.has(error.code)
+  );
+}
+
+function shouldRetryTransportOfflineError(error: unknown): boolean {
+  if (error instanceof DatabaseCircuitOpenError) return false;
+  if (error instanceof ControlError) return error.retryable === true;
+  return true;
 }
 
 function runPrincipal(value: AgentRunPrincipal): AgentInstanceRunPrincipal {
