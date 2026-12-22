@@ -1,42 +1,27 @@
 import {
+  dssApplyOptimisticSwitch,
+  dssBuildStandbyQuerySnapshot,
+  dssCreateEmptyScopedView,
+  dssDecodeStandbyCommitJson,
+  dssDowngradeExpiredReady,
+  dssIsReadyExpired,
+  dssParseResponseJson,
+  dssProjectCollaboratorHint,
+  dssProjectScopedView,
+  dssResolveCommittedRollback,
+  dssResolvePanelState,
+  dssSummarizeRegistrations,
+} from "#mbt/memory_selection";
+import {
   MACHINE_STANDBY_SLOT_TTL_MS,
-  standbyCollaboratorKeyEquals,
+  encodeMbtSentinelJson,
+  unshieldLoneSurrogatesInValue,
   type AgentRegistrationSummary,
   type ChannelStandbyCollaboratorHint,
   type SpaceStandbyCollaborator,
   type StandbyCollaboratorKey,
   type StandbyCollaboratorState,
 } from "@xmatrix/protocol";
-
-const VALID_STANDBY_STATES: ReadonlySet<StandbyCollaboratorState> = new Set([
-  "ready",
-  "warming",
-  "online",
-]);
-
-const isOptionalString = (value: unknown): boolean =>
-  value === undefined || typeof value === "string";
-
-const isNonEmptyString = (value: unknown): value is string =>
-  typeof value === "string" && value.trim().length > 0;
-
-const isValidStandbyCollaborator = (value: unknown): value is SpaceStandbyCollaborator => {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const item = value as Record<string, unknown>;
-  return (
-    isNonEmptyString(item.ownerUserId)
-    && isNonEmptyString(item.machineId)
-    && isNonEmptyString(item.harness)
-    && isNonEmptyString(item.agentName)
-    && typeof item.standbyState === "string"
-    && VALID_STANDBY_STATES.has(item.standbyState as StandbyCollaboratorState)
-    && typeof item.warmCapable === "boolean"
-    && isOptionalString(item.spaceId)
-    && isOptionalString(item.machineName)
-    && isOptionalString(item.model)
-    && isOptionalString(item.effort)
-  );
-};
 
 export type NonEmptyStandbyCandidates = readonly [
   SpaceStandbyCollaborator,
@@ -53,44 +38,79 @@ export type ParsedStandbyResponse =
       readonly candidates: NonEmptyStandbyCandidates;
     };
 
-const normalizeActiveCandidates = (
-  collaborator: SpaceStandbyCollaborator,
-  candidates: readonly SpaceStandbyCollaborator[],
-): NonEmptyStandbyCandidates =>
-  candidates.some((entry) => standbyCollaboratorKeyEquals(entry, collaborator))
-    ? [candidates[0]!, ...candidates.slice(1)]
-    : [collaborator, ...candidates];
+type MbtCollabShape = {
+  readonly ownerUserId: string;
+  readonly machineId: string;
+  readonly harness: string;
+  readonly agentName: string;
+  readonly standbyState: string;
+  readonly warmCapable: boolean;
+  readonly spaceId?: string;
+  readonly machineName?: string;
+  readonly model?: string;
+  readonly effort?: string;
+};
 
-export const standbyCollaboratorKeyOf = (
-  collaborator: SpaceStandbyCollaborator,
-): StandbyCollaboratorKey => ({
-  ownerUserId: collaborator.ownerUserId,
-  machineId: collaborator.machineId,
-  harness: collaborator.harness,
-});
+function toMbtCollaborator(c: SpaceStandbyCollaborator): MbtCollabShape {
+  const spaceId = (c as { readonly spaceId?: string }).spaceId;
+  return {
+    ownerUserId: c.ownerUserId,
+    machineId: c.machineId,
+    harness: c.harness,
+    agentName: c.agentName,
+    standbyState: c.standbyState,
+    warmCapable: c.warmCapable,
+    spaceId,
+    machineName: c.machineName,
+    model: c.model,
+    effort: c.effort,
+  };
+}
+
+function fromMbtCollaborator(c: MbtCollabShape): SpaceStandbyCollaborator {
+  return unshieldLoneSurrogatesInValue({
+    ownerUserId: c.ownerUserId,
+    machineId: c.machineId,
+    harness: c.harness,
+    agentName: c.agentName,
+    standbyState: c.standbyState as StandbyCollaboratorState,
+    warmCapable: c.warmCapable,
+    ...(c.spaceId !== undefined ? { spaceId: c.spaceId } : {}),
+    ...(c.machineName !== undefined ? { machineName: c.machineName } : {}),
+    ...(c.model !== undefined ? { model: c.model } : {}),
+    ...(c.effort !== undefined ? { effort: c.effort } : {}),
+  });
+}
+
+function toNonEmptyCandidates(items: readonly MbtCollabShape[]): NonEmptyStandbyCandidates {
+  const mapped = items.map(fromMbtCollaborator);
+  return [mapped[0]!, ...mapped.slice(1)];
+}
+
+function safeEncodeRawResponse(raw: unknown): string {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return "";
+  try {
+    return encodeMbtSentinelJson(raw);
+  } catch {
+    return "";
+  }
+}
 
 /**
  * Pure boundary parser: validates raw Hub/proxy payloads so `{}` or contradictory
  * payloads (`collaborator: null` with non-empty `candidates`, or malformed optional
  * fields like `model: 42` / `machineName: {}`) fail closed into `{ ok: false }`.
+ * @testonly
  */
 export const parseStandbyCollaboratorResponse = (raw: unknown): ParsedStandbyResponse => {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ok: false };
-  const record = raw as Record<string, unknown>;
-  if (!("collaborator" in record) || !Array.isArray(record.candidates)) return { ok: false };
-  if (!record.candidates.every(isValidStandbyCollaborator)) return { ok: false };
-
-  const candidates = record.candidates as readonly SpaceStandbyCollaborator[];
-  if (record.collaborator === null) {
-    return candidates.length === 0 ? { ok: true, kind: "empty" } : { ok: false };
-  }
-  if (!isValidStandbyCollaborator(record.collaborator)) return { ok: false };
-
+  const parsed = dssParseResponseJson(safeEncodeRawResponse(raw));
+  if (!parsed.ok) return { ok: false };
+  if (parsed.kind === "empty") return { ok: true, kind: "empty" };
   return {
     ok: true,
     kind: "active",
-    collaborator: record.collaborator,
-    candidates: normalizeActiveCandidates(record.collaborator, candidates),
+    collaborator: fromMbtCollaborator(parsed.collaborator!),
+    candidates: toNonEmptyCandidates(parsed.candidates),
   };
 };
 
@@ -150,53 +170,31 @@ export type DraftStandbyPanelState =
   | { readonly kind: "unconnected" }
   | { readonly kind: "hidden" };
 
-const ZERO_CATALOG_COUNTS = {
-  registeredCount: 0,
-  enabledCount: 0,
-  onlineEnabledCount: 0,
-  manualOnlyOnlineCount: 0,
-} as const;
-
-type CatalogCounts = {
-  readonly registeredCount: number;
-  readonly enabledCount: number;
-  readonly onlineEnabledCount: number;
-  readonly manualOnlyOnlineCount: number;
-};
-
-const accumulateRegistration = (
-  acc: CatalogCounts,
-  registration: AgentRegistrationSummary,
-): CatalogCounts => {
-  const attached = registration.state === "enabled" || registration.state === "disabled";
-  const enabled = registration.state === "enabled";
-  const online = enabled && registration.live?.machine?.online === true;
-  const manualOnlyOnline = online && registration.live?.machine?.autoAssign === false;
-  return {
-    registeredCount: acc.registeredCount + (attached ? 1 : 0),
-    enabledCount: acc.enabledCount + (enabled ? 1 : 0),
-    onlineEnabledCount: acc.onlineEnabledCount + (online ? 1 : 0),
-    manualOnlyOnlineCount: acc.manualOnlyOnlineCount + (manualOnlyOnline ? 1 : 0),
-  };
-};
-
 /** Pure functional summary of a Space's agent registration catalog. */
 export const summarizeSpaceAgentRegistrations = (input: {
   readonly isSuccess: boolean;
   readonly isError: boolean;
   readonly registrations?: readonly AgentRegistrationSummary[];
-}): SpaceAgentCatalogSnapshot =>
-  input.isError
-    ? { kind: "error" }
-    : !input.isSuccess
-      ? { kind: "loading" }
-      : {
-          kind: "loaded",
-          ...(input.registrations ?? []).reduce<CatalogCounts>(
-            accumulateRegistration,
-            ZERO_CATALOG_COUNTS,
-          ),
-        };
+}): SpaceAgentCatalogSnapshot => {
+  const res = dssSummarizeRegistrations(
+    input.isSuccess,
+    input.isError,
+    (input.registrations ?? []).map((r) => ({
+      state: r.state,
+      machineOnline: r.live?.machine?.online === true,
+      hasAutoAssignFalse: r.live?.machine?.autoAssign === false,
+    })),
+  );
+  if (res.kind === "error") return { kind: "error" };
+  if (res.kind === "loading") return { kind: "loading" };
+  return {
+    kind: "loaded",
+    registeredCount: res.registeredCount,
+    enabledCount: res.enabledCount,
+    onlineEnabledCount: res.onlineEnabledCount,
+    manualOnlyOnlineCount: res.manualOnlyOnlineCount,
+  };
+};
 
 /** Pure projection from component props to disjoint `StandbyQuerySnapshot`. */
 export const buildStandbyQuerySnapshot = (input: {
@@ -205,63 +203,43 @@ export const buildStandbyQuerySnapshot = (input: {
   readonly loading: boolean;
   readonly error: boolean;
   readonly loaded: boolean;
-}): StandbyQuerySnapshot =>
-  input.collaborator
-    ? {
-        kind: "loaded_active",
-        collaborator: input.collaborator,
-        candidates: normalizeActiveCandidates(input.collaborator, input.candidates),
-      }
-    : input.loading
-      ? { kind: "loading" }
-      : input.error
-        ? { kind: "error" }
-        : !input.loaded
-          ? { kind: "idle" }
-          : input.candidates.length > 0
-            ? { kind: "error" }
-            : { kind: "loaded_empty" };
+}): StandbyQuerySnapshot => {
+  const res = dssBuildStandbyQuerySnapshot(
+    input.collaborator ? toMbtCollaborator(input.collaborator) : undefined,
+    input.candidates.map(toMbtCollaborator),
+    input.loading,
+    input.error,
+    input.loaded,
+  );
+  if (res.kind === "loaded_active") {
+    return {
+      kind: "loaded_active",
+      collaborator: fromMbtCollaborator(res.collaborator!),
+      candidates: toNonEmptyCandidates(res.candidates),
+    };
+  }
+  if (res.kind === "loading") return { kind: "loading" };
+  if (res.kind === "error") return { kind: "error" };
+  if (res.kind === "idle") return { kind: "idle" };
+  return { kind: "loaded_empty" };
+};
 
 /** Pure projection of the first-responder hint carried into new Flow creation. */
 export const projectCollaboratorHint = (
   collaborator: SpaceStandbyCollaborator | null,
-): ChannelStandbyCollaboratorHint | undefined =>
-  collaborator
-    ? {
-        ownerUserId: collaborator.ownerUserId,
-        machineId: collaborator.machineId,
-        harness: collaborator.harness,
-        agentName: collaborator.agentName,
-        ...(collaborator.model ? { model: collaborator.model } : {}),
-        ...(collaborator.effort ? { effort: collaborator.effort } : {}),
-      }
-    : undefined;
-
-const resolveEmptyStandbyWithCatalog = (
-  catalog: SpaceAgentCatalogSnapshot,
-): DraftStandbyPanelState => {
-  switch (catalog.kind) {
-    case "loading":
-      return { kind: "loading" };
-    case "error":
-      return { kind: "error" };
-    case "loaded":
-      return catalog.registeredCount === 0
-        ? { kind: "unconnected" }
-        : catalog.enabledCount > 0
-          && catalog.manualOnlyOnlineCount > 0
-          && catalog.manualOnlyOnlineCount === catalog.onlineEnabledCount
-          ? {
-              kind: "manual_mention_only",
-              manualOnlyOnlineCount: catalog.manualOnlyOnlineCount,
-              offlineCount: Math.max(0, catalog.registeredCount - catalog.onlineEnabledCount),
-            }
-          : {
-              kind: "registered_unavailable",
-              registeredCount: catalog.registeredCount,
-              enabledCount: catalog.enabledCount,
-            };
-  }
+): ChannelStandbyCollaboratorHint | undefined => {
+  const hint = dssProjectCollaboratorHint(
+    collaborator ? toMbtCollaborator(collaborator) : undefined,
+  );
+  if (!hint) return undefined;
+  return {
+    ownerUserId: hint.ownerUserId,
+    machineId: hint.machineId,
+    harness: hint.harness,
+    agentName: hint.agentName,
+    ...(hint.model !== undefined ? { model: hint.model } : {}),
+    ...(hint.effort !== undefined ? { effort: hint.effort } : {}),
+  };
 };
 
 /** Total, exhaustive panel state resolver shared by desktop rail and mobile bar. */
@@ -270,22 +248,63 @@ export const resolveDraftStandbyPanelState = (input: {
   readonly catalog: SpaceAgentCatalogSnapshot;
   readonly allowSwitch: boolean;
 }): DraftStandbyPanelState => {
-  switch (input.standby.kind) {
-    case "idle":
-      return { kind: "hidden" };
+  const mbtStandby =
+    input.standby.kind === "loaded_active"
+      ? {
+          kind: "loaded_active",
+          collaborator: toMbtCollaborator(input.standby.collaborator),
+          candidates: input.standby.candidates.map(toMbtCollaborator),
+        }
+      : {
+          kind: input.standby.kind,
+          collaborator: undefined,
+          candidates: [],
+        };
+  const mbtCatalog =
+    input.catalog.kind === "loaded"
+      ? {
+          kind: "loaded",
+          registeredCount: input.catalog.registeredCount,
+          enabledCount: input.catalog.enabledCount,
+          onlineEnabledCount: input.catalog.onlineEnabledCount,
+          manualOnlyOnlineCount: input.catalog.manualOnlyOnlineCount,
+        }
+      : {
+          kind: input.catalog.kind,
+          registeredCount: 0,
+          enabledCount: 0,
+          onlineEnabledCount: 0,
+          manualOnlyOnlineCount: 0,
+        };
+  const res = dssResolvePanelState(mbtStandby, mbtCatalog, input.allowSwitch);
+  switch (res.kind) {
+    case "active":
+      return {
+        kind: "active",
+        collaborator: fromMbtCollaborator(res.collaborator!),
+        candidates: toNonEmptyCandidates(res.candidates),
+        canSwitch: res.canSwitch,
+      };
     case "loading":
       return { kind: "loading" };
     case "error":
       return { kind: "error" };
-    case "loaded_active":
+    case "manual_mention_only":
       return {
-        kind: "active",
-        collaborator: input.standby.collaborator,
-        candidates: input.standby.candidates,
-        canSwitch: input.allowSwitch && input.standby.candidates.length > 1,
+        kind: "manual_mention_only",
+        manualOnlyOnlineCount: res.manualOnlyOnlineCount,
+        offlineCount: res.offlineCount,
       };
-    case "loaded_empty":
-      return resolveEmptyStandbyWithCatalog(input.catalog);
+    case "registered_unavailable":
+      return {
+        kind: "registered_unavailable",
+        registeredCount: res.registeredCount,
+        enabledCount: res.enabledCount,
+      };
+    case "unconnected":
+      return { kind: "unconnected" };
+    default:
+      return { kind: "hidden" };
   }
 };
 
@@ -303,18 +322,16 @@ export const EMPTY_COMMITTED_STANDBY: CommittedStandbySnapshot = {
   readyObservedAt: null,
 };
 
-export const snapshotHasReadySlot = (
-  collaborator: SpaceStandbyCollaborator | null,
-  candidates: readonly SpaceStandbyCollaborator[],
-): boolean =>
-  collaborator?.standbyState === "ready"
-  || candidates.some((entry) => entry.standbyState === "ready");
-
 export const isStandbyReadyExpired = (
   readyObservedAt: number | null,
   nowMs: number,
 ): boolean =>
-  readyObservedAt !== null && nowMs - readyObservedAt >= MACHINE_STANDBY_SLOT_TTL_MS;
+  dssIsReadyExpired(
+    readyObservedAt !== null,
+    readyObservedAt ?? 0,
+    nowMs,
+    MACHINE_STANDBY_SLOT_TTL_MS,
+  );
 
 /**
  * Pure batch TTL downgrade: transitions EVERY expired `ready` slot in the
@@ -327,14 +344,16 @@ export const downgradeExpiredReadySnapshot = (
 ): {
   readonly collaborator: SpaceStandbyCollaborator | null;
   readonly candidates: readonly SpaceStandbyCollaborator[];
-} => ({
-  collaborator: collaborator?.standbyState === "ready"
-    ? { ...collaborator, standbyState: "online" }
-    : collaborator,
-  candidates: candidates.map((entry) =>
-    entry.standbyState === "ready" ? { ...entry, standbyState: "online" } : entry,
-  ),
-});
+} => {
+  const res = dssDowngradeExpiredReady(
+    collaborator ? toMbtCollaborator(collaborator) : undefined,
+    candidates.map(toMbtCollaborator),
+  );
+  return {
+    collaborator: res.collaborator ? fromMbtCollaborator(res.collaborator) : null,
+    candidates: res.candidates.map(fromMbtCollaborator),
+  };
+};
 
 /**
  * Pure switch-failure rollback: restores the last confirmed server snapshot
@@ -346,12 +365,28 @@ export const resolveCommittedRollback = (
   nowMs: number,
 ): CommittedStandbySnapshot => {
   if (!isStandbyReadyExpired(committed.readyObservedAt, nowMs)) return committed;
-  const downgraded = downgradeExpiredReadySnapshot(committed.collaborator, committed.candidates);
+  const res = dssResolveCommittedRollback(
+    {
+      collaborator: committed.collaborator ? toMbtCollaborator(committed.collaborator) : undefined,
+      candidates: committed.candidates.map(toMbtCollaborator),
+      preferredKey: committed.preferredKey ?? undefined,
+      hasReadyObservedAt: committed.readyObservedAt !== null,
+      readyObservedAt: committed.readyObservedAt ?? 0,
+    },
+    nowMs,
+    MACHINE_STANDBY_SLOT_TTL_MS,
+  );
   return {
-    ...committed,
-    collaborator: downgraded.collaborator,
-    candidates: downgraded.candidates,
-    readyObservedAt: null,
+    collaborator: res.collaborator ? fromMbtCollaborator(res.collaborator) : null,
+    candidates: res.candidates.map(fromMbtCollaborator),
+    preferredKey: res.preferredKey
+      ? {
+          ownerUserId: res.preferredKey.ownerUserId,
+          machineId: res.preferredKey.machineId,
+          harness: res.preferredKey.harness,
+        }
+      : null,
+    readyObservedAt: res.hasReadyObservedAt ? res.readyObservedAt : null,
   };
 };
 
@@ -364,23 +399,18 @@ export const applyOptimisticCollaboratorSwitch = (
   readonly collaborator: SpaceStandbyCollaborator;
   readonly candidates: readonly SpaceStandbyCollaborator[];
 } => {
-  const nextKey = standbyCollaboratorKeyOf(candidate);
-  const optimisticState: StandbyCollaboratorState =
-    candidate.standbyState === "ready"
-      ? "ready"
-      : candidate.warmCapable
-        ? "warming"
-        : "online";
-  const collaborator: SpaceStandbyCollaborator = {
-    ...candidate,
-    standbyState: optimisticState,
-  };
+  const res = dssApplyOptimisticSwitch(
+    toMbtCollaborator(candidate),
+    candidates.map(toMbtCollaborator),
+  );
   return {
-    nextKey,
-    collaborator,
-    candidates: candidates.map((entry) =>
-      standbyCollaboratorKeyEquals(entry, nextKey) ? collaborator : entry,
-    ),
+    nextKey: {
+      ownerUserId: res.nextKey.ownerUserId,
+      machineId: res.nextKey.machineId,
+      harness: res.nextKey.harness,
+    },
+    collaborator: fromMbtCollaborator(res.collaborator),
+    candidates: res.candidates.map(fromMbtCollaborator),
   };
 };
 
@@ -390,20 +420,26 @@ export const decodeStandbyCommit = (
   requestedPreferred: StandbyCollaboratorKey | null,
   nowMs: number,
 ): { readonly ok: false } | { readonly ok: true; readonly committed: CommittedStandbySnapshot } => {
-  const parsed = parseStandbyCollaboratorResponse(rawResponse);
-  if (!parsed.ok) return { ok: false };
-  const collaborator = parsed.kind === "active" ? parsed.collaborator : null;
-  const candidates = parsed.kind === "active" ? parsed.candidates : [];
-  const preferredKey = requestedPreferred !== null && collaborator !== null
-    ? standbyCollaboratorKeyOf(collaborator)
-    : requestedPreferred;
+  const res = dssDecodeStandbyCommitJson(
+    safeEncodeRawResponse(rawResponse),
+    requestedPreferred ?? undefined,
+    nowMs,
+  );
+  if (!res.ok) return { ok: false };
+  const c = res.committed;
   return {
     ok: true,
     committed: {
-      collaborator,
-      candidates,
-      preferredKey,
-      readyObservedAt: snapshotHasReadySlot(collaborator, candidates) ? nowMs : null,
+      collaborator: c.collaborator ? fromMbtCollaborator(c.collaborator) : null,
+      candidates: c.candidates.map(fromMbtCollaborator),
+      preferredKey: c.preferredKey
+        ? {
+            ownerUserId: c.preferredKey.ownerUserId,
+            machineId: c.preferredKey.machineId,
+            harness: c.preferredKey.harness,
+          }
+        : null,
+      readyObservedAt: c.hasReadyObservedAt ? c.readyObservedAt : null,
     },
   };
 };
@@ -422,16 +458,19 @@ export interface ScopedStandbyView {
 export const createEmptyScopedStandbyView = (
   scopeKey: string,
   loading: boolean,
-): ScopedStandbyView => ({
-  scopeKey,
-  collaborator: null,
-  candidates: [],
-  loading,
-  switching: false,
-  error: false,
-  switchError: false,
-  loaded: false,
-});
+): ScopedStandbyView => {
+  const v = dssCreateEmptyScopedView(scopeKey, loading);
+  return {
+    scopeKey: v.scopeKey,
+    collaborator: null,
+    candidates: [],
+    loading: v.loading,
+    switching: v.switching,
+    error: v.error,
+    switchError: v.switchError,
+    loaded: v.loaded,
+  };
+};
 
 /**
  * Synchronously projects view state onto `scopeKey` during React render so
@@ -442,5 +481,30 @@ export const projectScopedStandbyView = (
   view: ScopedStandbyView,
   scopeKey: string,
   willFetch: boolean,
-): ScopedStandbyView =>
-  view.scopeKey === scopeKey ? view : createEmptyScopedStandbyView(scopeKey, willFetch);
+): ScopedStandbyView => {
+  if (view.scopeKey === scopeKey) return view;
+  const v = dssProjectScopedView(
+    {
+      scopeKey: view.scopeKey,
+      collaborator: view.collaborator ? toMbtCollaborator(view.collaborator) : undefined,
+      candidates: view.candidates.map(toMbtCollaborator),
+      loading: view.loading,
+      switching: view.switching,
+      error: view.error,
+      switchError: view.switchError,
+      loaded: view.loaded,
+    },
+    scopeKey,
+    willFetch,
+  );
+  return {
+    scopeKey: v.scopeKey,
+    collaborator: v.collaborator ? fromMbtCollaborator(v.collaborator) : null,
+    candidates: v.candidates.map(fromMbtCollaborator),
+    loading: v.loading,
+    switching: v.switching,
+    error: v.error,
+    switchError: v.switchError,
+    loaded: v.loaded,
+  };
+};

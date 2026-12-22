@@ -1,0 +1,2008 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "xmatrix/web_mbt/shell_state"
+
+// Values
+pub fn ss_advance_channel_watermark(MbtOutgoingWatermarkInput) -> MbtOutgoingWatermarkResult
+
+pub fn ss_audit_revoked_spaces(MbtRevokedSpacesAuditInput) -> MbtRevokedSpacesAuditResult
+
+pub fn ss_build_agent_registration_command_json(MbtRegistrationCommandBuildInput) -> String
+
+pub fn ss_build_collaborator_action_json(MbtCollaboratorActionPayloadInput) -> String
+
+pub fn ss_build_embed_channel_path(String, String) -> String
+
+pub fn ss_build_history_preload_key(String?, String, String) -> String
+
+pub fn ss_build_space_channels_path(String) -> String
+
+pub fn ss_build_space_pages_path(String) -> String
+
+pub fn ss_build_space_preferred_language_metadata_json(Bool, Bool, String, String) -> MbtSpaceLanguagePatchResult
+
+pub fn ss_build_string_tuple_key(FixedArray[String]) -> String
+
+pub fn ss_can_change_message(MbtChangeMessageGuardInput) -> Bool
+
+pub fn ss_can_prepare_fast_channel_switch(MbtPrepareFastSwitchInput) -> Bool
+
+pub fn ss_can_prewarm_older_history(MbtOlderPrefetchEligibilityInput) -> Bool
+
+pub fn ss_can_reconnect_desktop_machine(MbtReconnectPrecheckInput) -> Bool
+
+pub fn ss_can_stage_fast_frame0_switch(MbtFastSwitchEligibilityInput) -> Bool
+
+pub fn ss_can_update_channel_visibility(MbtChannelVisibilityGuardInput) -> Bool
+
+pub fn ss_check_account_unchanged(String, String?, String?, String) -> Bool
+
+pub fn ss_check_add_local_workspace(MbtAddLocalWorkspaceGuardInput) -> MbtLocalActionGuardResult
+
+pub fn ss_check_desktop_daemon_start(MbtDaemonStartGuardInput) -> MbtDaemonStartGuardPlan
+
+pub fn ss_check_open_agent_create(MbtOpenAgentCreateGuardInput) -> MbtOpenAgentCreateGuardResult
+
+pub fn ss_collect_agent_sender_ids(FixedArray[String]) -> FixedArray[String]
+
+pub fn ss_collect_event_view_channel_ids(FixedArray[String]) -> FixedArray[String]
+
+pub fn ss_compute_desktop_frame_class(String?, Bool) -> String?
+
+pub fn ss_compute_local_setup_ready(MbtLocalSetupReadyInput) -> Bool
+
+pub fn ss_compute_switch_approx_count(MbtSwitchApproxCountInput) -> Double
+
+pub fn ss_compute_window_title(String, Bool, String, String) -> String
+
+pub fn ss_derive_embed_display_state(MbtEmbedDisplayStateInput) -> MbtEmbedDisplayState
+
+pub fn ss_derive_opening_frame_state(MbtOpeningFrameStateInput) -> MbtOpeningFrameState
+
+pub fn ss_diff_observed_channel_read_sequences(FixedArray[MbtChannelReadSeqEntry], FixedArray[MbtObservedReadSeqEntry]) -> FixedArray[MbtChannelReadSeqUpdate]
+
+pub fn ss_evaluate_collaborator_reconcile(MbtReconcileEvalInput) -> MbtReconcileEvalResult
+
+pub fn ss_fast_switch_target_matches_tail(MbtFastSwitchTargetMatchInput) -> Bool
+
+pub fn ss_filter_new_edit_attachments(FixedArray[MbtAttachmentIdentity], FixedArray[MbtAttachmentIdentity]) -> FixedArray[Int32]
+
+pub fn ss_find_stale_provisional_channels(String, FixedArray[MbtStaleProvisionalCatalogRow], FixedArray[String]) -> FixedArray[String]
+
+pub fn ss_format_desktop_notification_body(String?, String) -> String
+
+pub fn ss_is_dismiss_recall_tolerable_error(Bool, Int32) -> Bool
+
+pub fn ss_is_history_cache_shown(MbtHistoryCacheShownInput) -> Bool
+
+pub fn ss_is_lifecycle_control_blocked(MbtLifecycleGuardInput) -> Bool
+
+pub fn ss_is_permanent_outbox_refusal(Bool, Int32) -> Bool
+
+pub fn ss_merge_channel_high_water(MbtHighWaterMergeInput) -> MbtHighWaterMergeResult
+
+pub fn ss_plan_agent_trace_channel_reconcile(MbtAgentTraceReconcileInput) -> MbtAgentTraceReconcilePlan
+
+pub fn ss_plan_agent_trace_invalidate(MbtAgentTraceInvalidateInput) -> MbtAgentTraceInvalidatePlan
+
+pub fn ss_plan_app_view_change(MbtAppViewChangeInput) -> MbtAppViewChangePlan
+
+pub fn ss_plan_apply_channel_history(MbtApplyChannelHistoryInput) -> MbtApplyChannelHistoryPlan
+
+pub fn ss_plan_apply_focus_history(MbtApplyFocusHistoryInput) -> MbtApplyFocusHistoryPlan
+
+pub fn ss_plan_authoritative_head_update(MbtAuthoritativeHeadUpdateInput) -> MbtAuthoritativeHeadUpdateResult
+
+pub fn ss_plan_begin_conversation_recovery(MbtBeginConversationRecoverInput) -> MbtBeginConversationRecoverPlan
+
+pub fn ss_plan_canonical_path_sync(MbtCanonicalPathSyncInput) -> MbtCanonicalPathSyncPlan
+
+pub fn ss_plan_channel_navigation(MbtChannelNavigationPlanInput) -> MbtChannelNavigationPlan
+
+pub fn ss_plan_channel_summary_sync(MbtChannelSummarySyncInput) -> MbtChannelSummarySyncPlan
+
+pub fn ss_plan_channel_switch_intent(MbtSwitchIntentInput) -> MbtSwitchIntentPlan
+
+pub fn ss_plan_create_new_conversation(MbtCreateNewConversationInput) -> MbtCreateNewConversationPlan
+
+pub fn ss_plan_create_space(MbtCreateSpacePlanInput) -> MbtCreateSpacePlan
+
+pub fn ss_plan_delete_space(MbtSpaceDeletePlanInput) -> MbtSpaceDeletePlan
+
+pub fn ss_plan_deliver_outgoing_message(MbtDeliverOutgoingInput) -> MbtDeliverOutgoingPlan
+
+pub fn ss_plan_desktop_cli_session_saved_step(MbtCliSessionSavedStepInput) -> MbtCliSessionSavedStepPlan
+
+pub fn ss_plan_desktop_notification_reply(Bool, String, String) -> Bool
+
+pub fn ss_plan_dismiss_problem_message(MbtDismissProblemPlanInput) -> MbtDismissProblemPlan
+
+pub fn ss_plan_edit_message(MbtEditMessagePlanInput) -> MbtEditMessagePlan
+
+pub fn ss_plan_embed_open_path(String) -> MbtEmbedOpenPlan
+
+pub fn ss_plan_embed_start_conversation(MbtEmbedStartPlanInput) -> MbtEmbedStartPlan
+
+pub fn ss_plan_focus_dispatch(MbtFocusDispatchInput) -> MbtFocusDispatchPlan
+
+pub fn ss_plan_forget_deleted_channel(MbtForgetDeletedChannelInput) -> MbtForgetDeletedChannelPlan
+
+pub fn ss_plan_handoff_agent_instance(MbtHandoffAgentPlanInput) -> MbtHandoffAgentPlan
+
+pub fn ss_plan_head_catch_up_step(MbtHeadCatchUpStepInput) -> MbtHeadCatchUpStepPlan
+
+pub fn ss_plan_history_clear_or_invalidate(MbtHistoryClearOrInvalidateInput) -> MbtHistoryClearOrInvalidatePlan
+
+pub fn ss_plan_history_page_post_process(MbtHistoryPagePostProcessInput) -> MbtHistoryPagePostProcessPlan
+
+pub fn ss_plan_history_query_scope(MbtHistoryQueryScopeInput) -> MbtHistoryQueryScopePlan
+
+pub fn ss_plan_install_desktop_cli_result(MbtInstallDesktopCliResultInput) -> MbtInstallDesktopCliResultPlan
+
+pub fn ss_plan_internal_app_link(MbtInternalLinkRouteInput) -> MbtInternalLinkRoutePlan
+
+pub fn ss_plan_internal_channel_link_resolution(MbtInternalChannelLinkPlanInput) -> MbtInternalChannelLinkPlan
+
+pub fn ss_plan_interrupt_agent_instance(MbtInterruptAgentPlanInput) -> MbtInterruptAgentPlan
+
+pub fn ss_plan_jump_seek(MbtJumpSeekGuardInput) -> MbtJumpSeekPlan
+
+pub fn ss_plan_last_conversation_reopen(MbtLastConversationReopenInput) -> MbtLastConversationReopenPlan
+
+pub fn ss_plan_older_history_load(MbtOlderHistoryLoadGuardInput) -> MbtOlderHistoryLoadPlan
+
+pub fn ss_plan_older_page_commit(MbtOlderPageCommitInput) -> MbtOlderPageCommitPlan
+
+pub fn ss_plan_open_human_profile(MbtOpenHumanProfileInput) -> MbtOpenHumanProfilePlan
+
+pub fn ss_plan_outgoing_send_failure(MbtOutgoingSendFailureInput) -> MbtOutgoingSendFailurePlan
+
+pub fn ss_plan_pointer_row_intent(MbtPointerRowIntentInput) -> MbtPointerRowIntentPlan
+
+pub fn ss_plan_preload_channel_history(MbtPreloadPlanInput) -> MbtPreloadPlan
+
+pub fn ss_plan_purge_revoked_space(MbtPurgeRevokedSpaceInput) -> MbtPurgeRevokedSpacePlan
+
+pub fn ss_plan_reborn_agent_instance(MbtRebornAgentPlanInput) -> MbtRebornAgentPlan
+
+pub fn ss_plan_reborn_message_sender(MbtRebornSenderPlanInput) -> MbtRebornSenderPlan
+
+pub fn ss_plan_reconnect_post_save(MbtReconnectPostSaveInput) -> MbtReconnectPostSavePlan
+
+pub fn ss_plan_remote_history_apply(MbtRemoteHistoryApplyInput) -> MbtRemoteHistoryApplyPlan
+
+pub fn ss_plan_rename_entity(MbtRenameEntityInput) -> MbtRenameEntityPlan
+
+pub fn ss_plan_reopened_conversation_fallback(MbtReopenedFallbackInput) -> MbtReopenedFallbackPlan
+
+pub fn ss_plan_resolve_unsent_message(MbtResolveUnsentInput) -> MbtResolveUnsentPlan
+
+pub fn ss_plan_route_selection_change(MbtRouteSelectionDiffInput) -> MbtRouteSelectionDiffPlan
+
+pub fn ss_plan_send_channel_message(MbtSendChannelGuardInput) -> MbtSendChannelPlan
+
+pub fn ss_plan_sidecar_application(MbtSidecarApplyInput) -> MbtSidecarApplyPlan
+
+pub fn ss_plan_sidecar_invalidation_on_revision(MbtRevisionSidecarInvalidationInput) -> MbtRevisionSidecarInvalidationPlan
+
+pub fn ss_plan_start_blank_space(Bool, Bool, String?) -> MbtStartBlankSpacePlan
+
+pub fn ss_plan_startup_gate(MbtStartupGateInput) -> MbtStartupGatePlan
+
+pub fn ss_plan_stop_agent_instance(MbtStopAgentPlanInput) -> MbtStopAgentPlan
+
+pub fn ss_plan_switch_checkpoint_arm(MbtSwitchCheckpointInput) -> MbtSwitchCheckpointPlan
+
+pub fn ss_plan_switch_stalled_stage(MbtSwitchStalledStageInput) -> MbtSwitchStalledStageResult
+
+pub fn ss_plan_thread_root_context(MbtThreadRootContextGuardInput) -> MbtThreadRootContextGuardPlan
+
+pub fn ss_plan_timeline_assembly_mode(MbtTimelineFastPathCheckInput) -> MbtTimelineFastPathPlan
+
+pub fn ss_plan_timeline_jump_outcome(MbtTimelineJumpOutcomeInput) -> MbtTimelineJumpOutcomePlan
+
+pub fn ss_plan_timeline_layout_pre_jump(MbtTimelineLayoutPreJumpInput) -> MbtTimelineLayoutPreJumpPlan
+
+pub fn ss_plan_timeline_row_overlay(MbtLocalSaveOverlayInput) -> MbtLocalSaveOverlayResult
+
+pub fn ss_plan_timeline_scroll_position_change(MbtTimelineScrollPosInput) -> MbtTimelineScrollPosPlan
+
+pub fn ss_plan_timeline_tail_scroll(MbtTimelineTailScrollInput) -> MbtTimelineTailScrollPlan
+
+pub fn ss_plan_timeline_unsent_action(MbtUnsentActionInput) -> MbtUnsentActionPlan
+
+pub fn ss_plan_working_space_redirect(MbtWorkingSpaceRedirectInput) -> MbtWorkingSpaceRedirectPlan
+
+pub fn ss_plan_workspace_load(MbtWorkspaceLoadPlanInput) -> MbtWorkspaceLoadPlan
+
+pub fn ss_plan_workspace_refetch_interval(MbtWorkspaceRefetchIntervalInput) -> MbtWorkspaceRefetchIntervalResult
+
+pub fn ss_project_renderable_outgoing(FixedArray[MbtOutgoingFilterItem], FixedArray[MbtAuthorizedHistoryItem]) -> FixedArray[MbtRenderableOutgoingMatch]
+
+pub fn ss_reconcile_committed_attachments(FixedArray[MbtReconcileAttachmentItem], FixedArray[MbtCommittedAttachmentRef]) -> FixedArray[MbtReconciledAttachmentMeta]
+
+pub fn ss_resolve_edit_attachment_ref(MbtAttachmentRefResolveInput) -> MbtAttachmentRefResolveResult
+
+pub fn ss_resolve_live_trace_activity(MbtLiveTraceActivityInput) -> String?
+
+pub fn ss_resolve_reconnect_hostname_fallback(MbtReconnectHostnameFallbackInput) -> MbtReconnectHostnameFallbackPlan
+
+pub fn ss_resolve_referenced_channel_indices(String?, FixedArray[MbtMessageLinkSource], FixedArray[MbtChannelRefCandidate]) -> FixedArray[Int32]
+
+pub fn ss_select_connector_result_channel_index(FixedArray[MbtConnectorResultChannelCandidate]) -> Int32
+
+pub fn ss_select_desktop_notification_event_index(MbtDesktopNotifSelectInput) -> MbtDesktopNotifSelectResult
+
+pub fn ss_should_auto_open_desktop_setup(MbtDesktopSetupAutoOpenInput) -> Bool
+
+pub fn ss_should_check_local_runtime(Bool, Bool, Bool) -> Bool
+
+pub fn ss_should_clear_selection_on_provisional_revoke(MbtRevokeProvisionalChannelInput) -> Bool
+
+pub fn ss_should_fallback_recall_after_crdt_error(MbtRecallCrdtErrorInput) -> Bool
+
+pub fn ss_should_force_replace_desktop_owner(MbtReconnectOwnerSwitchInput) -> Bool
+
+pub fn ss_should_hold_timeline_bottom(MbtHoldBottomInput) -> Bool
+
+pub fn ss_should_optimistically_patch_questionnaire(MbtQuestionnairePatchCheckInput) -> Bool
+
+pub fn ss_should_request_live_channel_snapshot(MbtLiveRequestCompleteInput) -> Bool
+
+pub fn ss_should_revalidate_on_merge_revision(MbtMergeHistoryRevisionCheckInput) -> Bool
+
+pub fn ss_should_run_edit_picture_normalization(Int32, String) -> Bool
+
+pub fn ss_should_seed_empty_created_channel(MbtCreateReceiptSeedInput) -> Bool
+
+pub fn ss_should_stage_extension_pending_message(MbtExtensionPendingCheckInput) -> Bool
+
+pub fn ss_should_start_desktop_cli_session_sync(MbtCliSessionSyncGuardInput) -> Bool
+
+pub fn ss_sum_channel_mention_counts(FixedArray[Int32]) -> Int32
+
+pub fn ss_validate_administered_member(MbtAdministeredMemberInput) -> MbtAdministeredMemberResult
+
+pub fn ss_validate_invite_space_members(MbtInviteSpaceMembersInput) -> MbtAdministeredMemberResult
+
+pub fn ss_validate_save_agent_config(MbtSaveAgentConfigValidateInput) -> MbtSaveAgentConfigValidation
+
+pub fn ss_view_preserves_return_location(String) -> Bool
+
+// Errors
+
+// Types and methods
+pub(all) struct MbtAddLocalWorkspaceGuardInput {
+  hasToken : Bool
+  hasChooser : Bool
+}
+
+pub(all) struct MbtAdministeredMemberInput {
+  hasToken : Bool
+  hasUser : Bool
+  hasSpace : Bool
+  canInvite : Bool
+  hasMember : Bool
+  memberRole : String
+  ownerRefusal : String
+}
+
+pub(all) struct MbtAdministeredMemberResult {
+  allowed : Bool
+  errorMessage : String
+}
+
+pub(all) struct MbtAgentTraceInvalidateInput {
+  affectedChannelIds : FixedArray[String]
+  currentTargetAction : String
+  hasCurrentTarget : Bool
+  targetChannelId : String?
+}
+
+pub(all) struct MbtAgentTraceInvalidatePlan {
+  shouldPurgeReplicas : Bool
+  cancelBootstrap : Bool
+  clearPanelState : Bool
+  closeTarget : Bool
+  bumpRevision : Bool
+}
+
+pub(all) struct MbtAgentTraceReconcileInput {
+  allowedChannelIds : FixedArray[String]
+  revalidateAll : Bool
+  hasCurrentTarget : Bool
+  targetChannelId : String?
+}
+
+pub(all) struct MbtAgentTraceReconcilePlan {
+  clearAllReplicas : Bool
+  cancelBootstrap : Bool
+  clearPanelState : Bool
+  closeTarget : Bool
+  bumpRevision : Bool
+}
+
+pub(all) struct MbtAppViewChangeInput {
+  nextView : String
+  currentView : String
+  hasSelectedPageId : Bool
+  isMobileViewport : Bool
+}
+
+pub(all) struct MbtAppViewChangePlan {
+  keepSelectedChannel : Bool
+  keepSelectedPage : Bool
+  clearSelectedPage : Bool
+  clearSelectedChannel : Bool
+  closeMobileDetails : Bool
+}
+
+pub(all) struct MbtApplyChannelHistoryInput {
+  mode : String
+  windowChanged : Bool
+  hasMore : Bool
+  hasUserId : Bool
+  hasPrevRevision : Bool
+  prevRevision : Double
+  hasNextRevision : Bool
+  nextRevision : Double
+  messageCount : Int32
+  isSelectedChannel : Bool
+}
+
+pub(all) struct MbtApplyChannelHistoryPlan {
+  invalidateOlderPrefetch : Bool
+  deleteAuthoritativeHead : Bool
+  invalidateOpenBundle : Bool
+  invalidatePageMessageEdits : Bool
+  recordSwitchMessages : Bool
+  prewarmTimeline : Bool
+}
+
+pub(all) struct MbtApplyFocusHistoryInput {
+  needsPrefix : Bool
+  hasHeldRevision : Bool
+  heldRevision : Double
+  hasContentRevision : Bool
+  contentRevision : Double
+}
+
+pub(all) struct MbtApplyFocusHistoryPlan {
+  action : String
+  invalidateMessageHistoryQueries : Bool
+}
+
+pub(all) struct MbtAttachmentIdentity {
+  id : String
+  contentHash : String?
+}
+
+pub(all) struct MbtAttachmentRefResolveInput {
+  refStr : String
+  attachmentIds : FixedArray[String]
+}
+
+pub(all) struct MbtAttachmentRefResolveResult {
+  kind : String
+  index : Int32
+}
+
+pub(all) struct MbtAuthoritativeHeadUpdateInput {
+  hasPrev : Bool
+  prevHead : Double
+  hasCandidate : Bool
+  candidateHead : Double
+  consecutiveOnly : Bool
+}
+
+pub(all) struct MbtAuthoritativeHeadUpdateResult {
+  shouldUpdate : Bool
+  nextHead : Double
+}
+
+pub(all) struct MbtAuthorizedHistoryItem {
+  messageId : String
+  authorLabel : String
+  body : String
+  recalled : Bool
+  hasSequence : Bool
+  sequence : Double
+}
+
+pub(all) struct MbtBeginConversationRecoverInput {
+  hasConfirmed : Bool
+  hasResolveResult : Bool
+  isApiError : Bool
+  apiErrorStatus : Int32
+}
+
+pub(all) struct MbtBeginConversationRecoverPlan {
+  action : String
+}
+
+pub(all) struct MbtCanonicalPathSyncInput {
+  view : String
+  hasCurrentSpaceId : Bool
+  location : String
+  canonicalPath : String
+  liveHash : String
+  includeHash : Bool
+}
+
+pub(all) struct MbtCanonicalPathSyncPlan {
+  shouldReplace : Bool
+  replaceTarget : String
+  browserPath : String
+}
+
+pub(all) struct MbtChangeMessageGuardInput {
+  hasToken : Bool
+  hasTargetChannelId : Bool
+  hasMessageId : Bool
+  isEvent : Bool
+  targetIsSelected : Bool
+  canUseSelectedChannel : Bool
+}
+
+pub(all) struct MbtChannelNavigationPlan {
+  changingChannel : Bool
+  clearComposing : Bool
+  pendingExplicitSpaceId : String?
+  loadingHistory : Bool
+  stalePreviewTarget : Bool
+  jumpAction : String
+  switchMode : String
+}
+
+pub(all) struct MbtChannelNavigationPlanInput {
+  channelId : String
+  channelSpaceId : String
+  currentSelectedChannelId : String?
+  composingConversation : Bool
+  resolvedAddressKind : String
+  resolvedBlockId : String
+  includeUrlHash : Bool
+  hasSequence : Bool
+  sequence : Double
+  hasChannelHead : Bool
+  channelHead : Double
+  lastMessageId : String?
+  hasImmediateHistory : Bool
+  nextRouteSpaceId : String?
+  fastSwitchSnapshotChannelId : String?
+  canStageFastFrame0 : Bool
+}
+
+pub(all) struct MbtChannelReadSeqEntry {
+  channelId : String
+  hasReadSequence : Bool
+  readSequence : Double
+}
+
+pub(all) struct MbtChannelReadSeqUpdate {
+  channelId : String
+  readSequence : Double
+}
+
+pub(all) struct MbtChannelRefCandidate {
+  id : String
+  isThread : Bool
+  threadRootChannelId : String?
+}
+
+pub(all) struct MbtChannelSummarySyncInput {
+  hasMessageCount : Bool
+  incomingMessageCount : Int32
+  currentMessageCount : Int32
+  hasUpdatedAt : Bool
+  incomingUpdatedAtMs : Double
+  currentUpdatedAtMs : Double
+  hasLastMessage : Bool
+  incomingPreviewTimeMs : Double
+  hasCurrentLastMessage : Bool
+  currentPreviewTimeMs : Double
+  lastMessageSameValue : Bool
+}
+
+pub(all) struct MbtChannelSummarySyncPlan {
+  changed : Bool
+  nextMessageCount : Int32
+  useIncomingUpdatedAt : Bool
+  useIncomingLastMessage : Bool
+}
+
+pub(all) struct MbtChannelVisibilityGuardInput {
+  hasToken : Bool
+  updatingVisibility : Bool
+  currentMode : String
+  nextMode : String
+}
+
+pub(all) struct MbtCliSessionSavedStepInput {
+  savedDaemon : String?
+  firstSession : Bool
+}
+
+pub(all) struct MbtCliSessionSavedStepPlan {
+  action : String
+}
+
+pub(all) struct MbtCliSessionSyncGuardInput {
+  hasSaveCliSession : Bool
+  hasStartDaemon : Bool
+  hasToken : Bool
+  tokenMatchesLastSynced : Bool
+  firstSession : Bool
+  needsSessionSync : Bool
+}
+
+pub(all) struct MbtCollaboratorActionPayloadInput {
+  kind : String
+  target : String
+  hasOrdinal : Bool
+  ordinal : Int32
+  instanceId : String?
+  hasTo : Bool
+  toAgent : String
+  toOrdinal : Int32
+}
+
+pub(all) struct MbtCommittedAttachmentRef {
+  attachmentId : String
+  contentHash : String?
+}
+
+pub(all) struct MbtConnectorResultChannelCandidate {
+  id : String
+  isThread : Bool
+}
+
+pub(all) struct MbtCreateNewConversationInput {
+  hasToken : Bool
+  hasUser : Bool
+  hasCurrentSpaceId : Bool
+  userName : String?
+  userEmail : String?
+  customName : String?
+  isExtensionCompanion : Bool
+  hasStandbyCollaborator : Bool
+}
+
+pub(all) struct MbtCreateNewConversationPlan {
+  allowed : Bool
+  errorMessage : String
+  memberName : String
+  explicitName : String
+  useExplicitName : Bool
+  includeCreatedByExtension : Bool
+  hasExtraMeta : Bool
+}
+
+pub(all) struct MbtCreateReceiptSeedInput {
+  historyHeadSequence : Double
+  historyBookHasChannel : Bool
+}
+
+pub(all) struct MbtCreateSpacePlan {
+  status : String
+  errorMessage : String
+  name : String
+  clearStateInput : Bool
+}
+
+pub(all) struct MbtCreateSpacePlanInput {
+  hasToken : Bool
+  creatingSpace : Bool
+  nameOverride : String?
+  stateSpaceName : String
+}
+
+pub(all) struct MbtDaemonStartGuardInput {
+  hasBridgeMethod : Bool
+  hasLocalMachineName : Bool
+}
+
+pub(all) struct MbtDaemonStartGuardPlan {
+  action : String
+  errorMessage : String
+}
+
+pub(all) struct MbtDeliverOutgoingInput {
+  hasToken : Bool
+  hasAfterMessageId : Bool
+  hasUnderMessageId : Bool
+  silentPending : Bool
+  attachmentCount : Int32
+  uploadCount : Int32
+  hasUserId : Bool
+  isExtensionCompanion : Bool
+}
+
+pub(all) struct MbtDeliverOutgoingPlan {
+  canDeliver : Bool
+  scrollMode : String
+  seedAttachmentMedia : Bool
+  registerEmbedOutbox : Bool
+  broadcastUpsert : Bool
+}
+
+pub(all) struct MbtDesktopNotifEventCandidate {
+  id : String
+  eventType : String
+  channelId : String?
+  isNativeNotification : Bool
+  alreadyHandled : Bool
+}
+
+pub(all) struct MbtDesktopNotifSelectInput {
+  hadKnownIds : Bool
+  knownEventIds : FixedArray[String]
+  events : FixedArray[MbtDesktopNotifEventCandidate]
+  documentHidden : Bool
+  documentHasFocus : Bool
+  selectedChannelId : String?
+}
+
+pub(all) struct MbtDesktopNotifSelectResult {
+  notifyIndex : Int32
+}
+
+pub(all) struct MbtDesktopSetupAutoOpenInput {
+  hasDesktopBridge : Bool
+  hasToken : Bool
+  hasSetupStatus : Bool
+  hasCompletedAt : Bool
+  alreadyAutoOpened : Bool
+  hasCurrentSpaceId : Bool
+}
+
+pub(all) struct MbtDismissProblemPlan {
+  shouldRun : Bool
+  cancelQuotaRetries : Bool
+}
+
+pub(all) struct MbtDismissProblemPlanInput {
+  hasTargetChannelId : Bool
+  hasToken : Bool
+  targetIdCount : Int32
+  retryIdCount : Int32
+}
+
+pub(all) struct MbtEditMessagePlan {
+  hasBaseBody : Bool
+  baseBody : String
+  reusePriorCommandId : Bool
+  shouldPublish : Bool
+  shouldSeedMedia : Bool
+  shouldCommitAttachments : Bool
+  isAttachmentsOnly : Bool
+}
+
+pub(all) struct MbtEditMessagePlanInput {
+  hasPrior : Bool
+  priorStatus : String
+  priorFailure : String
+  priorBody : String
+  priorBaseBody : String
+  hasPreviousHeld : Bool
+  previousHeldBody : String
+  previousHeldRecalledOrDeleted : Bool
+  hasOptionBaseBody : Bool
+  optionBaseBody : String
+  messageBody : String
+  normalizedBody : String
+  sameRecoveryOpIds : Bool
+  attachmentsOnly : Bool
+  newAttachmentCount : Int32
+  hasChannel : Bool
+  hasUserId : Bool
+}
+
+pub(all) struct MbtEmbedDisplayState {
+  pendingSendCount : Int32
+  announcePendingSends : Bool
+  selectedChannelHasDisplayedRows : Bool
+  announceChannelDisplayed : Bool
+}
+
+pub(all) struct MbtEmbedDisplayStateInput {
+  isExtensionCompanion : Bool
+  isExtensionInlinePopover : Bool
+  hasSelectedChannel : Bool
+  historyRenderAuthorized : Bool
+  historyLength : Int32
+  hasOutgoingForSelected : Bool
+  creatingChannelCount : Int32
+  pendingOutgoingCount : Int32
+}
+
+pub(all) struct MbtEmbedOpenPlan {
+  action : String
+  channelIdFromPath : String?
+}
+
+pub(all) struct MbtEmbedStartPlan {
+  action : String
+  targetSpaceId : String
+  memberName : String
+}
+
+pub(all) struct MbtEmbedStartPlanInput {
+  alreadyClaimed : Bool
+  hasToken : Bool
+  hasUser : Bool
+  startSpaceId : String?
+  currentSpaceId : String?
+  userName : String?
+  userEmail : String?
+  startTitle : String?
+}
+
+pub(all) struct MbtExtensionPendingCheckInput {
+  inOutgoing : Bool
+  inOutboundClientIds : Bool
+  inHistoryBook : Bool
+}
+
+pub(all) struct MbtFastSwitchEligibilityInput {
+  channelInState : Bool
+  isMobileViewport : Bool
+  hasMobileFixture : Bool
+  isExtensionCompanion : Bool
+  currentView : String
+  composingConversation : Bool
+  hasSelectedPageId : Bool
+  channelSpaceId : String
+  currentSpaceId : String?
+  nextRouteSpaceIdMatchesChannel : Bool
+  hasDocumentTarget : Bool
+  includeUrlHash : Bool
+  documentTargetKind : String
+  hasNextHash : Bool
+  hasExistingTargetDraft : Bool
+  targetIsThread : Bool
+  currentIsThread : Bool
+  hasLocalChanges : Bool
+}
+
+pub(all) struct MbtFastSwitchTargetMatchInput {
+  hasDocumentTarget : Bool
+  documentTargetKind : String
+  documentTargetBlockId : String
+  hasTailMessageId : Bool
+  tailMessageId : String
+  hasEffectiveTargetId : Bool
+  effectiveTargetId : String
+}
+
+pub(all) struct MbtFocusDispatchInput {
+  conversationViewOpen : Bool
+  selectedChannelCreating : Bool
+  selectedChannelId : String?
+  sameSocket : Bool
+  hasLastRequest : Bool
+  lastRequestChannelId : String?
+  relayConnected : Bool
+  isMobilePowerClient : Bool
+  nowMs : Double
+  lastMobileLeaveReconcileAtMs : Double
+}
+
+pub(all) struct MbtFocusDispatchPlan {
+  focusedChannelId : String?
+  immediateDispatch : Bool
+  skipDuplicate : Bool
+  leavingFocusedChannel : Bool
+  shouldMobileLeaveReconcile : Bool
+}
+
+pub(all) struct MbtForgetDeletedChannelInput {
+  channelId : String
+  selectedChannelId : String?
+  isExtensionCompanion : Bool
+  routeNamedChannelId : String?
+  spaceAppPath : String?
+}
+
+pub(all) struct MbtForgetDeletedChannelPlan {
+  clearSelection : Bool
+  announceEmbedClear : Bool
+  redirectRoute : Bool
+  redirectPath : String
+}
+
+pub(all) struct MbtHandoffAgentPlan {
+  action : String
+  errorMessage : String
+  target : String
+  ordinal : Int32
+  successorAgent : String
+  targetChannelId : String?
+  locale : String
+}
+
+pub(all) struct MbtHandoffAgentPlanInput {
+  hasToken : Bool
+  channelIdOverride : String?
+  hasSelectedChannel : Bool
+  canUseSelectedChannel : Bool
+  requestInFlight : Bool
+  channelInstanceId : String?
+  parsedNaturalChannelInstanceId : String?
+  parsedNaturalChannelId : String?
+  selectedChannelId : String?
+  mentionName : String
+  instanceId : String
+  rawSuccessorAgent : String?
+  navigatorLanguage : String
+}
+
+pub(all) struct MbtHeadCatchUpStepInput {
+  stillOpen : Bool
+  pageIndex : Int32
+  maxPages : Int32
+  deltaAccepted : Bool
+  hasMore : Bool
+  messageCount : Int32
+  cursor : Double
+  latestPageSequence : Double
+}
+
+pub(all) struct MbtHeadCatchUpStepPlan {
+  action : String
+  collectMessages : Bool
+  nextCursor : Double
+}
+
+pub(all) struct MbtHighWaterMergeInput {
+  hasPrev : Bool
+  prevHeadSequence : Double
+  hasPrevRevision : Bool
+  prevContentRevision : Double
+  hasChannel : Bool
+  channelHeadSequence : Double
+  hasChannelRevision : Bool
+  channelContentRevision : Double
+  hasRealtime : Bool
+  realtimeHeadSequence : Double
+  hasRealtimeRevision : Bool
+  realtimeContentRevision : Double
+}
+
+pub(all) struct MbtHighWaterMergeResult {
+  hasResult : Bool
+  shouldStore : Bool
+  nextHeadSequence : Double
+  hasNextRevision : Bool
+  nextContentRevision : Double
+}
+
+pub(all) struct MbtHistoryCacheShownInput {
+  channelId : String
+  selectedChannelId : String?
+  hasChannel : Bool
+  channelIsThread : Bool
+  channelThreadRootId : String?
+  hasSelectedChannel : Bool
+  selectedThreadRootId : String?
+}
+
+pub(all) struct MbtHistoryClearOrInvalidateInput {
+  mode : String
+  hasChannelId : Bool
+  channelId : String
+  bookHasChannel : Bool
+  isSelectedChannel : Bool
+  hasLocalChanges : Bool
+}
+
+pub(all) struct MbtHistoryClearOrInvalidatePlan {
+  action : String
+  requestRevalidation : Bool
+}
+
+pub(all) struct MbtHistoryPagePostProcessInput {
+  provesSequenceHead : Bool
+  hasBeforeSequence : Bool
+  hasBeforePosition : Bool
+  hasAfterSequence : Bool
+  replacesWindow : Bool
+  hasBefore : Bool
+  alreadyHasAuthoritativeHead : Bool
+  hasPageHistoryHead : Bool
+  pageHistoryHead : Double
+  latestPageSequence : Double
+  hasFreshInkReadState : Bool
+  hasPrincipalAckedSequence : Bool
+}
+
+pub(all) struct MbtHistoryPagePostProcessPlan {
+  shouldNoteAuthoritativeHead : Bool
+  shouldUpdateFreshInk : Bool
+}
+
+pub(all) struct MbtHistoryQueryScopeInput {
+  extendSnapshot : Bool
+  freshWindow : Bool
+  limit : Int32
+  initialHistoryLimit : Int32
+  hasBefore : Bool
+  hasBeforeSequence : Bool
+  hasBeforePosition : Bool
+  hasAfterSequence : Bool
+  hasCustomTimeout : Bool
+  knownHead : Double
+  heldContentRevisionScope : Double
+  catalogContentRevision : Double
+  olderHistoryFetchTimeoutMs : Int32
+}
+
+pub(all) struct MbtHistoryQueryScopePlan {
+  bypassCache : Bool
+  contentRevision : Double
+  queryScopeHead : Double
+  isSequenceOlderQuery : Bool
+  isPositionOlderQuery : Bool
+  isOlderPageQuery : Bool
+  isInitialTail : Bool
+  tryTakePreload : Bool
+  includeOpenBundle : Bool
+  highPriority : Bool
+  staleTimeMs : Int32
+  useOlderTimeout : Bool
+  timeoutMs : Int32
+  enableOlderRetry : Bool
+}
+
+pub(all) struct MbtHoldBottomInput {
+  hasRoot : Bool
+  hasEditorAboveReplies : Bool
+  underfilledSpacerHeight : Double
+  selectedChannelMatches : Bool
+  hasHash : Bool
+  hasPendingJump : Bool
+  hasLiveDocAddress : Bool
+  pinnedToBottom : Bool
+}
+
+pub(all) struct MbtInstallDesktopCliResultInput {
+  ok : Bool
+  reason : String?
+}
+
+pub(all) struct MbtInstallDesktopCliResultPlan {
+  action : String
+}
+
+pub(all) struct MbtInternalChannelLinkPlan {
+  action : String
+  preloadUuid : Bool
+}
+
+pub(all) struct MbtInternalChannelLinkPlanInput {
+  foundLocally : Bool
+  hasToken : Bool
+  hasFallbackHref : Bool
+  hasPublicId : Bool
+  hasCurrentSpaceId : Bool
+  channelKey : String
+}
+
+pub(all) struct MbtInternalLinkRouteInput {
+  hasPageLink : Bool
+  pageLinkPageId : String?
+  pageLinkPublicId : String?
+  hasChannelLink : Bool
+}
+
+pub(all) struct MbtInternalLinkRoutePlan {
+  action : String
+}
+
+pub(all) struct MbtInterruptAgentPlan {
+  canSend : Bool
+  cleanTarget : String
+  busyKey : String
+  hasOrdinal : Bool
+  ordinal : Int32
+  instanceId : String?
+}
+
+pub(all) struct MbtInterruptAgentPlanInput {
+  hasToken : Bool
+  hasSelectedChannel : Bool
+  canUseSelectedChannel : Bool
+  rawTarget : String
+  instanceId : String?
+  hasOrdinal : Bool
+  ordinal : Int32
+}
+
+pub(all) struct MbtInviteSpaceMembersInput {
+  hasToken : Bool
+  hasUser : Bool
+  hasSpace : Bool
+  canInvite : Bool
+}
+
+pub(all) struct MbtJumpSeekGuardInput {
+  hasToken : Bool
+  selectedMatchesChannel : Bool
+  hasPendingJump : Bool
+  pendingMatchesRequest : Bool
+  pendingMatchesChannel : Bool
+  pendingMatchesMessage : Bool
+  sequence : Double
+}
+
+pub(all) struct MbtJumpSeekPlan {
+  canSeek : Bool
+  beforeSequence : Double
+}
+
+pub(all) struct MbtLastConversationReopenInput {
+  hasUserId : Bool
+  alreadyChecked : Bool
+  currentLocation : String
+  savedAddress : String?
+}
+
+pub(all) struct MbtLastConversationReopenPlan {
+  markChecked : Bool
+  shouldReopen : Bool
+  reopenAddress : String
+}
+
+pub(all) struct MbtLifecycleGuardInput {
+  hasToken : Bool
+  hasSelectedChannel : Bool
+  canUseSelectedChannel : Bool
+  isStopping : Bool
+  isReborning : Bool
+}
+
+pub(all) struct MbtLiveRequestCompleteInput {
+  hasUserId : Bool
+  hasRequestedChannelId : Bool
+  hasChannel : Bool
+  hasHistoryRows : Bool
+  hasOutgoingForChannel : Bool
+}
+
+pub(all) struct MbtLiveTraceActivityInput {
+  hasInstance : Bool
+  staleActivity : String?
+  instanceActivity : String?
+  instanceStatus : String
+  hasInstanceId : Bool
+}
+
+pub(all) struct MbtLocalActionGuardResult {
+  allowed : Bool
+  errorMessage : String
+}
+
+pub(all) struct MbtLocalSaveOverlayInput {
+  hasLocal : Bool
+  hasFlushId : Bool
+  localStatus : String
+  localFailure : String
+  hasBaseBody : Bool
+  rebaseConflict : Bool
+  isWriting : Bool
+}
+
+pub(all) struct MbtLocalSaveOverlayResult {
+  mode : String
+  localSave : String
+  showConflictingBody : Bool
+}
+
+pub(all) struct MbtLocalSetupReadyInput {
+  hasUser : Bool
+  hasLocalMachineName : Bool
+  daemonState : String
+  localWorkspaceCount : Int32
+  localManagedAgentCount : Int32
+}
+
+pub(all) struct MbtMergeHistoryRevisionCheckInput {
+  hasIncomingRevision : Bool
+  incomingRevision : Double
+  hasHeldRevision : Bool
+  heldRevision : Double
+}
+
+pub(all) struct MbtMessageLinkSource {
+  isAgent : Bool
+  originChannelId : String?
+  relaySourceChannelId : String?
+}
+
+pub(all) struct MbtObservedReadSeqEntry {
+  channelId : String
+  readSequence : Double
+}
+
+pub(all) struct MbtOlderHistoryLoadGuardInput {
+  hasToken : Bool
+  hasSelectedChannel : Bool
+  historyLength : Int32
+  hasOlderMessages : Bool
+  inFlightSameChannel : Bool
+  hasStagedPage : Bool
+  scrollingMovesNoRows : Bool
+  hasScrollRoot : Bool
+  olderLoadFailed : Bool
+}
+
+pub(all) struct MbtOlderHistoryLoadPlan {
+  action : String
+  clearHistoryError : Bool
+  setOlderLoading : Bool
+}
+
+pub(all) struct MbtOlderPageCommitInput {
+  hasOpenBundle : Bool
+  hasUserId : Bool
+  hasOlderCursor : Bool
+  hasMore : Bool
+  cursorAdvanced : Bool
+  hasServerContentRevision : Bool
+}
+
+pub(all) struct MbtOlderPageCommitPlan {
+  applyOpenBundle : Bool
+  noProgress : Bool
+  olderBoundaryUnverified : Bool
+}
+
+pub(all) struct MbtOlderPrefetchEligibilityInput {
+  hasToken : Bool
+  hasSelectedChannelId : Bool
+  conversationViewOpen : Bool
+  loadingHistory : Bool
+  hasOlderMessages : Bool
+  hasBeforePosition : Bool
+  canPrefetchInBackground : Bool
+  historyChannelMatchesSelected : Bool
+}
+
+pub(all) struct MbtOpenAgentCreateGuardInput {
+  hasUser : Bool
+  hasCurrentSpace : Bool
+  currentSpaceName : String
+  canCreateAgent : Bool
+}
+
+pub(all) struct MbtOpenAgentCreateGuardResult {
+  allowed : Bool
+  errorMessage : String
+}
+
+pub(all) struct MbtOpenHumanProfileInput {
+  targetUserId : String?
+  currentUserId : String?
+  targetSpaceId : String?
+  currentSpaceId : String?
+}
+
+pub(all) struct MbtOpenHumanProfilePlan {
+  profileUserId : String?
+  useChangeAppView : Bool
+  switchSpaceId : String
+}
+
+pub(all) struct MbtOpeningFrameState {
+  selectedChannelProvisional : Bool
+  selectedChannelKnown : Bool
+  enteringStaleCachedChannel : Bool
+  historyRenderAuthorized : Bool
+  awaitingOpeningMemory : Bool
+}
+
+pub(all) struct MbtOpeningFrameStateInput {
+  hasSelectedChannelId : Bool
+  selectedChannelId : String
+  hasAuthoritativeChannel : Bool
+  hasProvisionalChannel : Bool
+  hasMobileFixture : Bool
+  hasUserId : Bool
+  enteredChannelId : String?
+  cachedWindowStale : Bool
+  awaitingBundle : Bool
+  heldMessageCount : Int32
+  heldIsProvisional : Bool
+  hasLocalChanges : Bool
+  hasOpeningContext : Bool
+}
+
+pub(all) struct MbtOutgoingFilterItem {
+  clientMessageId : String
+  replyToMessageId : String?
+}
+
+pub(all) struct MbtOutgoingSendFailureInput {
+  silentPending : Bool
+  stillInOutgoing : Bool
+  isDeadlineError : Bool
+  isSentUploadFailed : Bool
+  isApiError : Bool
+  apiErrorStatus : Int32
+  isExtensionCompanion : Bool
+}
+
+pub(all) struct MbtOutgoingSendFailurePlan {
+  shouldHandle : Bool
+  failedStatus : String
+  errorSource : String
+  ackEmbedOutbox : Bool
+  reconcileUnconfirmed : Bool
+  setHistoryError : Bool
+  refreshSpaceAllowance : Bool
+  clearEmbedPageThread : Bool
+}
+
+pub(all) struct MbtOutgoingWatermarkInput {
+  currentMessageCount : Double
+  currentHistoryHeadSequence : Double
+  confirmedSequence : Double
+}
+
+pub(all) struct MbtOutgoingWatermarkResult {
+  nextMessageCount : Double
+  nextHistoryHeadSequence : Double
+}
+
+pub(all) struct MbtPointerRowIntentInput {
+  eventKind : String
+  channelId : String
+  pointerType : String
+  button : Int32
+  metaKey : Bool
+  ctrlKey : Bool
+  shiftKey : Bool
+  altKey : Bool
+  switchTimingIsHitForChannel : Bool
+}
+
+pub(all) struct MbtPointerRowIntentPlan {
+  clearDwell : Bool
+  scheduleDwellPreload : Bool
+  noteSwitchIntent : Bool
+  preloadImmediately : Bool
+}
+
+pub(all) struct MbtPreloadPlan {
+  action : String
+  prefetchMissingEdits : Bool
+  prefetchVerifiedEdits : Bool
+  prefetchPrivateConnectors : Bool
+}
+
+pub(all) struct MbtPreloadPlanInput {
+  hasToken : Bool
+  hasUserId : Bool
+  hasHeldWindow : Bool
+  heldMessageCount : Int32
+  heldIsStale : Bool
+  heldHasOlderMessages : Bool
+  heldNeedsMoreOpeningRows : Bool
+  isWarming : Bool
+  hasOpeningMemory : Bool
+  hasVerifiedEdits : Bool
+  hasHeldContentRevision : Bool
+}
+
+pub(all) struct MbtPrepareFastSwitchInput {
+  hasMobileFixture : Bool
+  hasUserId : Bool
+  hasHeldWindow : Bool
+  heldMessageCount : Int32
+  hasOpeningContext : Bool
+  cachedStale : Bool
+}
+
+pub(all) struct MbtPurgeRevokedSpaceInput {
+  spaceId : String
+  channelIdsInSpace : FixedArray[String]
+  cachedChannelIdsInSpace : FixedArray[String]
+  selectedChannelId : String?
+  isExtensionCompanion : Bool
+  hasUserId : Bool
+  hasActiveTailStore : Bool
+  broadcast : Bool
+}
+
+pub(all) struct MbtPurgeRevokedSpacePlan {
+  shouldPurge : Bool
+  affectedChannelIds : FixedArray[String]
+  clearSelection : Bool
+  announceEmbedClear : Bool
+  removeUserQueries : Bool
+  useTailStoreDelete : Bool
+  useDirectSpaceCacheDelete : Bool
+  shouldBroadcast : Bool
+}
+
+pub(all) struct MbtQuestionnairePatchCheckInput {
+  hasHeld : Bool
+  heldRecalled : Bool
+  heldHasQuestionnaireState : Bool
+}
+
+pub(all) struct MbtRebornAgentPlan {
+  action : String
+  errorMessage : String
+  target : String
+  ordinal : Int32
+  instanceId : String
+}
+
+pub(all) struct MbtRebornAgentPlanInput {
+  blocked : Bool
+  channelInstanceId : String?
+  mentionName : String
+  instanceId : String
+}
+
+pub(all) struct MbtRebornSenderPlan {
+  action : String
+  errorMessage : String
+  target : String
+  busyKey : String
+  hasOrdinal : Bool
+  ordinal : Int32
+}
+
+pub(all) struct MbtRebornSenderPlanInput {
+  hasToken : Bool
+  hasSelectedChannel : Bool
+  canUseSelectedChannel : Bool
+  target : String?
+  senderInstanceId : String?
+  senderMention : String?
+  messageId : String?
+  author : String
+}
+
+pub(all) struct MbtRecallCrdtErrorInput {
+  isError : Bool
+  errorMessage : String
+}
+
+pub(all) struct MbtReconcileAppliedEntry {
+  status : String
+  detail : String?
+  code : String?
+}
+
+pub(all) struct MbtReconcileAttachmentItem {
+  id : String
+  contentHash : String?
+  hasVersion : Bool
+  version : Double
+}
+
+pub(all) struct MbtReconcileEvalInput {
+  ok : Bool
+  actionKind : String
+  applied : FixedArray[MbtReconcileAppliedEntry]
+  firstPayloadError : String?
+  fallbackError : String
+}
+
+pub(all) struct MbtReconcileEvalResult {
+  ok : Bool
+  errorMessage : String?
+  errorCode : String?
+  agentName : String?
+  shouldReconcileInstances : Bool
+}
+
+pub(all) struct MbtReconciledAttachmentMeta {
+  nextId : String
+  nextVersion : Double
+}
+
+pub(all) struct MbtReconnectHostnameFallbackInput {
+  hostname : String?
+  hostName : String?
+  savedMachineId : String?
+  machineId : String
+}
+
+pub(all) struct MbtReconnectHostnameFallbackPlan {
+  ok : Bool
+  hostname : String
+}
+
+pub(all) struct MbtReconnectOwnerSwitchInput {
+  action : String
+  handoffUserId : String?
+  sessionUserId : String
+  handoffDaemon : String?
+}
+
+pub(all) struct MbtReconnectPostSaveInput {
+  savedOk : Bool
+  savedDaemon : String?
+  savedMachineId : String?
+  contextMachineId : String?
+}
+
+pub(all) struct MbtReconnectPostSavePlan {
+  action : String
+  machineId : String
+}
+
+pub(all) struct MbtReconnectPrecheckInput {
+  action : String
+  hasSaveCliSession : Bool
+  hasStartDaemon : Bool
+  hasRestartDaemon : Bool
+  hasToken : Bool
+  hasUser : Bool
+  localActionBusy : Bool
+}
+
+pub(all) struct MbtRegistrationCommandBuildInput {
+  commandId : String
+  spaceId : String
+  ownerUserId : String
+  machineId : String
+  harness : String
+  displayName : String
+  models : FixedArray[String]
+  description : String
+  availability : String
+  capabilitiesJson : String
+  launchRuntime : String
+  launchRuntimeArgs : FixedArray[String]
+  backend : String?
+  accessJson : String?
+  defaultWorkspace : String?
+}
+
+pub(all) struct MbtRemoteHistoryApplyInput {
+  incomingCount : Int32
+  hasClientMessageId : Bool
+  hasFirstConfirmedId : Bool
+  hasUserId : Bool
+  isSelectedChannel : Bool
+  anyBeforeHeldCursor : Bool
+}
+
+pub(all) struct MbtRemoteHistoryApplyPlan {
+  shouldApply : Bool
+  mapClientMessageId : Bool
+  filterOutgoingByClientId : Bool
+  invalidateOlderPrefetcher : Bool
+  setHistoryChannelAndStopLoading : Bool
+}
+
+pub(all) struct MbtRenameEntityInput {
+  hasToken : Bool
+  busy : Bool
+  rawName : String
+  stripHashes : Bool
+  emptyError : String
+}
+
+pub(all) struct MbtRenameEntityPlan {
+  status : String
+  errorMessage : String
+  nextName : String
+}
+
+pub(all) struct MbtRenderableOutgoingMatch {
+  outgoingIndex : Int32
+  hasReplyTarget : Bool
+  replyMessageId : String
+  replyAuthor : String
+  replyBody : String
+  hasReplySequence : Bool
+  replySequence : Double
+}
+
+pub(all) struct MbtReopenedFallbackInput {
+  reopenedAddress : String?
+  hasHistoryError : Bool
+  browserPath : String
+}
+
+pub(all) struct MbtReopenedFallbackPlan {
+  shouldFallback : Bool
+  listPath : String
+}
+
+pub(all) struct MbtResolveUnsentInput {
+  foundOutgoing : Bool
+  outgoingStatus : String
+  action : String
+  hasChannel : Bool
+  hasToken : Bool
+  isExtensionCompanion : Bool
+  attachmentCount : Int32
+  uploadCount : Int32
+}
+
+pub(all) struct MbtResolveUnsentPlan {
+  mode : String
+  registerEmbedOutbox : Bool
+}
+
+pub(all) struct MbtRevisionSidecarInvalidationInput {
+  hasUserId : Bool
+  hasPrevRevision : Bool
+  prevRevision : Double
+  hasNextRevision : Bool
+  nextRevision : Double
+}
+
+pub(all) struct MbtRevisionSidecarInvalidationPlan {
+  shouldInvalidate : Bool
+  invalidateOpenBundle : Bool
+  invalidatePageMessageEdits : Bool
+}
+
+pub(all) struct MbtRevokeProvisionalChannelInput {
+  channelId : String
+  selectedChannelId : String?
+  inRealtime : Bool
+  inChannelsList : Bool
+}
+
+pub(all) struct MbtRevokedSpacesAuditInput {
+  spacesLoaded : Bool
+  authorizedSpaceIds : FixedArray[String]
+  selectedChannelSpaceId : String?
+  cachedChannelSpaceIds : FixedArray[String]
+}
+
+pub(all) struct MbtRevokedSpacesAuditResult {
+  hasUnauthorizedSelectedSpace : Bool
+  unauthorizedSelectedSpaceId : String
+  revokedCachedSpaceIds : FixedArray[String]
+}
+
+pub(all) struct MbtRouteSelectionDiffInput {
+  prevChannelId : String?
+  prevSpaceId : String?
+  prevView : String
+  nextChannelId : String?
+  nextSpaceId : String?
+  nextView : String
+  hasChannelKey : Bool
+  hasLegacyChannelId : Bool
+  hasConversationKey : Bool
+  hasCachedRouteChannel : Bool
+  cachedRouteChannelId : String?
+}
+
+pub(all) struct MbtRouteSelectionDiffPlan {
+  routeSelectionChanged : Bool
+  closeMobileDetails : Bool
+  routeNamesChannel : Bool
+  effectiveRouteChannelId : String?
+  appendCachedChannel : Bool
+}
+
+pub(all) struct MbtSaveAgentConfigValidateInput {
+  hasDialog : Bool
+  saving : Bool
+  rawName : String
+  rawRuntime : String
+  presetId : String
+  presetRuntime : String
+  presetDisplayName : String
+  hasTargetSpace : Bool
+  hasUser : Bool
+  canCreateAgent : Bool
+  hasToken : Bool
+  hasMachineId : Bool
+}
+
+pub(all) struct MbtSaveAgentConfigValidation {
+  status : String
+  errorMessage : String
+  name : String
+  runtime : String
+  harnessSeed : String
+  confirmDisplayName : String
+}
+
+pub(all) struct MbtSendChannelGuardInput {
+  hasToken : Bool
+  hasExplicitChannel : Bool
+  explicitIsSelected : Bool
+  hasSelectedChannel : Bool
+  canUseSelectedChannel : Bool
+  hasSummonBody : Bool
+  body : String
+  attachmentCount : Int32
+  uploadCount : Int32
+  historyRenderAuthorized : Bool
+  writeTargetMode : String
+  hasExplicitUnderMessageId : Bool
+  hasAfterMessageId : Bool
+  hasReplyTarget : Bool
+  hasSilentPending : Bool
+  hasClientMessageId : Bool
+}
+
+pub(all) struct MbtSendChannelPlan {
+  canSend : Bool
+  fromComposer : Bool
+  useUnderFromDraft : Bool
+  useReplyTo : Bool
+  commitDraft : Bool
+  passDeliveryOptions : Bool
+}
+
+pub(all) struct MbtSidecarApplyInput {
+  hasUserId : Bool
+  openBundleSpaceId : String?
+  fallbackSpaceId : String?
+  hasOpenBundle : Bool
+  emptyMemoryContext : Bool
+  hasPageEdits : Bool
+  hasContentRevision : Bool
+  historyBookHasChannel : Bool
+}
+
+pub(all) struct MbtSidecarApplyPlan {
+  resolvedSpaceId : String?
+  applyOpenBundle : Bool
+  seedEmptyMemory : Bool
+  seedBundledPageEdits : Bool
+  schedulePersist : Bool
+}
+
+pub(all) struct MbtSpaceDeletePlan {
+  allowed : Bool
+  errorMessage : String
+  navigateAfterDelete : Bool
+  nextSpaceId : String?
+}
+
+pub(all) struct MbtSpaceDeletePlanInput {
+  hasToken : Bool
+  deletingSpaceId : String
+  currentSpaceId : String?
+  remainingSpaceIds : FixedArray[String]
+}
+
+pub(all) struct MbtSpaceLanguagePatchResult {
+  ok : Bool
+  errorMessage : String
+  metadataJson : String
+}
+
+pub(all) struct MbtStaleProvisionalCatalogRow {
+  channelId : String
+  spaceId : String
+  inRealtime : Bool
+}
+
+pub(all) struct MbtStartBlankSpacePlan {
+  action : String
+  trimmedName : String
+}
+
+pub(all) struct MbtStartupGateInput {
+  hasToken : Bool
+  userId : String?
+  view : String
+  routeView : String
+  channelKey : String?
+  legacyChannelId : String?
+  exactRouteHistoryId : String?
+  routeChannelId : String?
+  resolvedSpaceId : String?
+  settledStartupCatalogKey : String?
+  hasMobileFixture : Bool
+  hasSpacesError : Bool
+  spacesAuthorityReady : Bool
+  spaceCount : Int32
+  hasHistoryError : Bool
+  selectedChannelId : String?
+  loadingHistory : Bool
+}
+
+pub(all) struct MbtStartupGatePlan {
+  hasChannelRoute : Bool
+  isMessagesChannelRoute : Bool
+  startupHistoryChannelId : String?
+  startupCatalogKey : String?
+  startupGateKey : String?
+  startupBackgroundReady : Bool
+}
+
+pub(all) struct MbtStopAgentPlan {
+  action : String
+  errorMessage : String
+  target : String
+  hasOrdinal : Bool
+  ordinal : Int32
+  instanceId : String
+}
+
+pub(all) struct MbtStopAgentPlanInput {
+  blocked : Bool
+  target : String?
+  channelInstanceId : String?
+  instanceId : String
+}
+
+pub(all) struct MbtSwitchApproxCountInput {
+  hasCatalogMessageCount : Bool
+  catalogMessageCount : Double
+  hasCatalogHead : Bool
+  catalogHead : Double
+  hasHeldHead : Bool
+  heldHead : Double
+  hasHeldWindow : Bool
+  heldMessageCount : Double
+}
+
+pub(all) struct MbtSwitchCheckpointInput {
+  hasActive : Bool
+  activeChannelId : String
+  selectedChannelId : String?
+  checkpointClosed : Bool
+  view : String
+  hasToken : Bool
+  hasUserId : Bool
+  documentHidden : Bool
+  nowMs : Double
+  startedAtMs : Double
+  switchWaitMs : Double
+}
+
+pub(all) struct MbtSwitchCheckpointPlan {
+  action : String
+  waitMs : Int32
+}
+
+pub(all) struct MbtSwitchIntentInput {
+  channelId : String
+  hasPerf : Bool
+  currentSelectedId : String?
+  rowPress : Bool
+  nowMs : Double
+  hasExistingTiming : Bool
+  existingChannelId : String
+  existingStartedAtMs : Double
+  cachedStale : Bool
+  cachedMessageCount : Int32
+  underfilled : Bool
+  hasUserId : Bool
+  hasOpeningContext : Bool
+  hasToken : Bool
+  isWarming : Bool
+  hasPriorPreload : Bool
+  hasLocalChanges : Bool
+  hasSettledPreload : Bool
+  hasRevisionFloor : Bool
+  revisionFloor : Double
+  hasSettledRevision : Bool
+  settledRevision : Double
+  documentHidden : Bool
+}
+
+pub(all) struct MbtSwitchIntentPlan {
+  shouldAct : Bool
+  holdPersist : Bool
+  triggerPreload : Bool
+  adoptSettledPreload : Bool
+  cache : String
+  checkpointClosed : Bool
+  hasMessagesMsZero : Bool
+}
+
+pub(all) struct MbtSwitchStalledStageInput {
+  hasMessagesMs : Bool
+  hasOpeningContext : Bool
+  nowMs : Double
+  startedAtMs : Double
+}
+
+pub(all) struct MbtSwitchStalledStageResult {
+  stage : String
+  waitingMs : Int32
+}
+
+pub(all) struct MbtThreadRootContextGuardInput {
+  hasSelectedChannel : Bool
+  selectedIsThread : Bool
+  parentChannelId : String?
+  rootMessageId : String?
+  rootAlreadyInThreadHistory : Bool
+}
+
+pub(all) struct MbtThreadRootContextGuardPlan {
+  shouldBuild : Bool
+  parentChannelId : String
+  rootMessageId : String
+}
+
+pub(all) struct MbtTimelineFastPathCheckInput {
+  hasLocalEdits : Bool
+  writingCount : Int32
+  hasChannelOutgoing : Bool
+  channelChanged : Bool
+  previousSameRef : Bool
+  previousEmpty : Bool
+}
+
+pub(all) struct MbtTimelineFastPathPlan {
+  mode : String
+}
+
+pub(all) struct MbtTimelineJumpOutcomeInput {
+  jumpOutcome : String
+  hasPendingJumpForChannel : Bool
+  pendingJumpMatchesCurrent : Bool
+  scrollMatchesSelected : Bool
+  hasJumpTargetMessageId : Bool
+  shouldHighlight : Bool
+  isHeadingTarget : Bool
+  targetIsLoaded : Bool
+  hasEvidenceSequence : Bool
+  evidenceSequence : Double
+  hasEarliestLoaded : Bool
+  earliestLoaded : Double
+  pendingJumpSource : String
+  seekState : String
+  hasOlderMessages : Bool
+  olderLoading : Bool
+  olderLoadFailed : Bool
+  loadingHistory : Bool
+  loadingWorkspace : Bool
+  historyRefreshInFlight : Bool
+  timelineLength : Int32
+}
+
+pub(all) struct MbtTimelineJumpOutcomePlan {
+  action : String
+  clearPendingChannelScroll : Bool
+  cancelJump : Bool
+  armHighlight : Bool
+}
+
+pub(all) struct MbtTimelineLayoutPreJumpInput {
+  hasSelectedChannelId : Bool
+  selectedChannelId : String
+  pendingChannelScrollChannelId : String?
+  hasPendingJumpForChannel : Bool
+  pendingJumpMessageId : String
+  pendingJumpSource : String
+  liveDocAddressKind : String
+  hasOpeningEditTarget : Bool
+  openingEditMessageId : String
+  hasOpeningEditSequence : Bool
+  hasOlderMessages : Bool
+  openingEditInTimeline : Bool
+  loadingWorkspace : Bool
+  loadingHistory : Bool
+  timelineLength : Int32
+  hasScrollRoot : Bool
+  timelineBelongsToSelected : Bool
+  hasLatestTimelineItemId : Bool
+  lastTargetChannelId : String?
+  lastTargetItemId : String
+  latestTimelineItemId : String
+  previousTimelineLength : Int32
+  hasOpeningEditAttr : Bool
+  isTailMessage : Bool
+  isSupersededPreview : Bool
+}
+
+pub(all) struct MbtTimelineLayoutPreJumpPlan {
+  action : String
+  channelChanged : Bool
+  tailChanged : Bool
+  timelineRehydrated : Bool
+  updateLastTarget : Bool
+}
+
+pub(all) struct MbtTimelineScrollPosInput {
+  timelineActive : Bool
+  pinned : Bool
+  standsWhereLanded : Bool
+  hasPendingChannelScroll : Bool
+  nowMs : Double
+  bottomStickUntilMs : Double
+}
+
+pub(all) struct MbtTimelineScrollPosPlan {
+  ignore : Bool
+  clearBottomStick : Bool
+  runStickCleanup : Bool
+  clearPendingChannelScroll : Bool
+  updatePinnedAndTop : Bool
+}
+
+pub(all) struct MbtTimelineTailScrollInput {
+  matchesOpeningFocusOrEditorAbove : Bool
+  nowMs : Double
+  bottomStickUntilMs : Double
+  scrollMatchesSelected : Bool
+  tailChanged : Bool
+  channelChanged : Bool
+  timelineRehydrated : Bool
+  pinnedToBottom : Bool
+  bottomStickMs : Double
+}
+
+pub(all) struct MbtTimelineTailScrollPlan {
+  action : String
+  scrollBottomNow : Bool
+  nextBottomStickUntilMs : Double
+  settleOpening : Bool
+}
+
+pub(all) struct MbtUnsentActionInput {
+  hasLocalSave : Bool
+  hasChannelId : Bool
+  hasMessageId : Bool
+  action : String
+  localStatus : String
+  localFailure : String
+  hasRecalledAt : Bool
+}
+
+pub(all) struct MbtUnsentActionPlan {
+  route : String
+}
+
+pub(all) struct MbtWorkingSpaceRedirectInput {
+  alreadyRedirected : Bool
+  spaceIds : FixedArray[String]
+  hasRouteSpaceId : Bool
+  hasLegacyChannelId : Bool
+  routeView : String
+  liveRouteView : String
+  workingSpaceId : String?
+  workingSpaceLoaded : Bool
+}
+
+pub(all) struct MbtWorkingSpaceRedirectPlan {
+  markRedirected : Bool
+  shouldRedirect : Bool
+  targetSpaceId : String
+}
+
+pub(all) struct MbtWorkspaceLoadPlan {
+  mode : String
+  loadingWorkspace : Bool
+  applyProjects : Bool
+  applyEvents : Bool
+  applySpaces : Bool
+}
+
+pub(all) struct MbtWorkspaceLoadPlanInput {
+  hasMobileFixture : Bool
+  hasToken : Bool
+  spacesPending : Bool
+  hasPrimaryError : Bool
+  hasProjectsData : Bool
+  hasEventsData : Bool
+  hasSpacesData : Bool
+}
+
+pub(all) struct MbtWorkspaceRefetchIntervalInput {
+  documentHidden : Bool
+  relayPushConnected : Bool
+  hasWorkspaceError : Bool
+  refreshIntervalMs : Int32
+}
+
+pub(all) struct MbtWorkspaceRefetchIntervalResult {
+  enabled : Bool
+  intervalMs : Int32
+}
+
+// Type aliases
+
+// Traits

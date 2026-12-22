@@ -1,0 +1,392 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "xmatrix/web_mbt/voice_workspace_models"
+
+// Values
+pub fn cl_channel_route_key(String, String) -> String
+
+pub fn cl_channel_title(String, String) -> String
+
+pub fn cl_effective_share_state(Bool, Bool, String, Bool, Bool, String, Bool, Bool, Bool, String, Bool, String, Bool, String, Bool, String) -> MbtEffectiveShareState
+
+pub fn cl_entity_token(String, String) -> String
+
+pub fn cl_exact_channel_id_from_decoded_key(String) -> String?
+
+pub fn cl_parse_internal_path(FixedArray[String], String) -> MbtInternalPathTarget
+
+pub fn cl_resolve_cached_space_id(FixedArray[String], FixedArray[String], String, String) -> String?
+
+pub fn cl_resolve_channel_route_index(FixedArray[String], FixedArray[String], FixedArray[String], FixedArray[String], FixedArray[String], String, String, String, String) -> Int32
+
+pub fn cl_resolve_space_route_key(FixedArray[String], FixedArray[String], FixedArray[String], FixedArray[String], String, String) -> String?
+
+pub fn cl_route_channel_target(String, String) -> MbtRouteChannelTarget
+
+pub fn cl_route_entity_token_from_key(String, String) -> String?
+
+pub fn cl_sanitize_route_slug(String) -> String
+
+pub fn cl_share_snapshot_tag(String, String, String, Bool, Bool, String) -> String
+
+pub fn cl_space_route_key(Bool, String, String, String) -> String
+
+pub fn fsd_build_multi_plan_json(String, Bool, Bool, Int32, Int32, Int32, String) -> String
+
+pub fn fsd_build_single_plan_json(String, Bool, Int32, Int32, Int32, String) -> String
+
+pub fn fsd_prepare_selection_json(String, Int32) -> String
+
+pub fn il_apply_frame_json(String, String, Double, Int32) -> String
+
+pub fn il_clear_live_work_json(String, String, Double) -> String
+
+pub fn il_format_progress(Bool, String, String) -> String?
+
+pub fn il_is_valid_frame_json(String, Int32) -> Bool
+
+pub fn il_live_label(Bool, String, String) -> String?
+
+pub fn il_resolve_phase_since(Bool, String, Double, Bool, Bool, Bool, String, Double) -> MbtPhaseSinceResult
+
+pub fn ivm_advance_channel(Double, Double, String, Double, Double, Double, Double, Double, Double, Double) -> MbtChannelStepResult
+
+pub fn ivm_clamp(Double, Double, Double) -> Double
+
+pub fn ivm_elastic_scale(Double, Double) -> Double
+
+pub fn ivm_elastic_view(Double, Double, Double, Double, Double, Double, Double) -> MbtViewTransform
+
+pub fn ivm_evaluate_spring(Double, Double, Double, Double, Double, Double) -> MbtMotion
+
+pub fn ivm_landing_velocity(Double, Double, Double, Double) -> Double
+
+pub fn ivm_pan_limits(Double, Double, Double, Double, Double) -> MbtPoint
+
+pub fn ivm_pinch_view(Double, Double, Double, Double, Double, Double, Double, Double) -> MbtViewTransform
+
+pub fn ivm_project(Double, Double) -> Double
+
+pub fn ivm_release_velocity_plan(FixedArray[MbtMotionSample], Double) -> MbtReleaseVelocityPlan
+
+pub fn ivm_resist(Double, Double, Double, Double) -> Double
+
+pub fn ivm_rubberband(Double, Double, Double) -> Double
+
+pub fn ivm_sample_image_keyframes(MbtSpringTrackInput, MbtSpringTrackInput, MbtSpringTrackInput, Bool, MbtSpringTrackInput, Double, Int32) -> FixedArray[MbtImageKeyframe]
+
+pub fn ivm_sample_opacity_keyframes(MbtSpringTrackInput, Double, Int32) -> FixedArray[Double]
+
+pub fn ivm_settle_view(Double, Double, Double, Double, Double, Double, Double, Double, Double, Double) -> MbtViewTransform
+
+pub fn ivm_spring_duration_ms(FixedArray[MbtSpringTrackInput], Double) -> Double
+
+pub fn ivm_step_coast(Double, Double, Double, Double, Double, Double, Double) -> MbtMotion
+
+pub fn ivm_step_spring(Double, Double, Double, Double, Double, Double) -> MbtMotion
+
+pub fn ivm_thumbnail_view(Double, Double, Double, Double, Double, Double) -> MbtViewTransform
+
+pub fn mct_project_json(String) -> String
+
+pub fn pa_activation_funnel_json(String, Bool, Int32, Int32) -> String
+
+pub fn pa_active_people_json(String, Int32, Int32) -> Int32
+
+pub fn pa_bucket_groups_json(FixedArray[String], Int32) -> String
+
+pub fn pa_change(Bool, Double, Bool, Double) -> MbtAdminChangeResult
+
+pub fn pa_date_of(Int32) -> String
+
+pub fn pa_day_number(String) -> Int32
+
+pub fn pa_first_active_date_json(String) -> String?
+
+pub fn pa_format_admin_day(String) -> String
+
+pub fn pa_format_change(Bool, Double) -> String?
+
+pub fn pa_format_percent(Bool, Double) -> String
+
+pub fn pa_nice_ceiling(Double) -> Double
+
+pub fn pa_period_bounds_json(String, String) -> MbtAdminPeriodBounds
+
+pub fn pa_period_figures_json(String, String, Int32, Int32) -> String
+
+pub fn pa_range_days(String) -> Int32
+
+pub fn pa_recent_active_days(FixedArray[Int32], Int32, Int32) -> Int32
+
+pub fn pa_registered_series_json(String, Double) -> String
+
+pub fn pa_weekly_retention_json(String, Int32, Int32) -> String
+
+pub fn ptm_actor_key(String, String, String, String) -> String
+
+pub fn ptm_build_summary_labels(Int32, Double, Int32, Int32, FixedArray[String], FixedArray[String]) -> MbtProofSummaryLabels
+
+pub fn ptm_format_actor_proof_line(Int32, Double, Int32, Int32, String) -> String
+
+pub fn ptm_format_duration(Double) -> String
+
+pub fn ptm_plan_actor_groups_json(String) -> String
+
+pub fn ptm_plan_merge_trace(FixedArray[String], String) -> MbtMergeTracePlan
+
+pub fn ptm_resolve_explicit_subject_block_id(String, String, String, String) -> String?
+
+pub fn svc_diff_page_document(Bool, String, String, String) -> String?
+
+pub fn svc_estimate_realtime_tokens(String) -> Int32
+
+pub fn svc_format_channel_content_json(String) -> FixedArray[String]
+
+pub fn svc_format_page_content(String, String, String, Int32, Int32) -> FixedArray[String]
+
+pub fn svc_format_space_directory_json(String) -> String
+
+pub fn svc_format_tool_read_result(String, FixedArray[String]) -> String
+
+pub fn svc_is_open_voice_channel(String) -> Bool
+
+pub fn svc_is_open_voice_page(String) -> Bool
+
+pub fn svc_resolve_voice_target_index(String, FixedArray[String], FixedArray[String], Bool) -> Int32
+
+pub fn svc_to_message_entry_json(String, Bool, Bool) -> String
+
+pub fn svd_format_unwatch_reply(FixedArray[String], Int32) -> MbtUnwatchReply
+
+pub fn svd_format_watch_started_reply(String, String, String) -> String
+
+pub fn svd_is_current_channel_alias(String) -> Bool
+
+pub fn svd_plan_send_stage_json(String, String, String, String, String, String, String) -> String
+
+pub fn svd_plan_watch_directive_json(String, Bool, String, String, String) -> String
+
+pub fn svw_build_announcement_json(String) -> String
+
+pub fn svw_build_watch_label(String, FixedArray[String]) -> String
+
+pub fn svw_check_resource_changed(String, String) -> MbtResourceChangedPlan
+
+pub fn svw_clamp_interval_seconds(String, Bool, Double) -> Int32
+
+pub fn svw_describe_watch_targets(String, FixedArray[String], FixedArray[String]) -> FixedArray[String]
+
+pub fn svw_format_channel_update(String, String, String, Bool, Int32, String, String, Bool) -> MbtFormattedWatchUpdate
+
+pub fn svw_format_overview_update(String, String, Int32, FixedArray[String], String) -> MbtFormattedWatchUpdate
+
+pub fn svw_format_page_update(String, String, Bool, Int32, String) -> MbtFormattedWatchUpdate
+
+pub fn svw_format_waiting_request_update(String, String, String, String) -> MbtFormattedWatchUpdate
+
+pub fn svw_is_remove_all_target(String) -> Bool
+
+pub fn svw_matches_remove_target(String, String, String, FixedArray[String], FixedArray[String], FixedArray[String], FixedArray[String]) -> Bool
+
+pub fn svw_matches_watch_filters(FixedArray[String], FixedArray[String], String, String) -> Bool
+
+pub fn svw_normalize_body(String) -> String
+
+pub fn svw_normalize_token_list(FixedArray[String]) -> FixedArray[String]
+
+pub fn svw_select_poll_batch(FixedArray[String], Int32, Int32) -> MbtPollBatchResult
+
+pub fn vsc_build_handoff_surface(String, String, String, Bool, Bool, String) -> MbtHandoffSurface
+
+pub fn vsc_classify_observed_message_json(String) -> String
+
+pub fn vsc_clean_speech_text(String, Int32) -> String
+
+pub fn vsc_evaluate_receipt_json(String, String, String, Bool, String, String, String) -> String
+
+pub fn vsc_format_channel_task_body(String, String) -> String
+
+pub fn vsc_format_transcript_block_json(String, Int32) -> String
+
+pub fn vsc_has_explicit_mention(String) -> Bool
+
+pub fn vsc_is_blocked_by_restricted(String, Bool, Bool, Bool) -> Bool
+
+pub fn vsc_is_conflict_error(Int32, String) -> Bool
+
+pub fn vsc_is_target_channel_write_allowed(String, Bool, Bool) -> Bool
+
+pub fn vsc_parse_summon_labels(String) -> MbtSummonLabels
+
+pub fn vsc_select_backing_agent_index_json(String, String, String) -> Int32
+
+pub fn vsc_select_channel_active_agent_summon_json(String) -> String?
+
+pub fn vsc_should_buffer_opening_greeting(String, Bool, Bool, String, Bool, Bool) -> Bool
+
+pub fn vsc_strip_code_fences(String) -> String
+
+pub fn vsc_supersede_handoff_indices(FixedArray[String], FixedArray[String], String) -> FixedArray[Int32]
+
+pub fn wsp_agent_instance_display_status(Bool, String, String, String, Bool, Bool, Bool, String, Bool, String) -> String
+
+pub fn wsp_agent_instance_presence_label(String, String, String, String, String) -> String
+
+pub fn wsp_is_agent_trace_event(String, String, String, String, String, String, Bool, FixedArray[String], FixedArray[String], String, String, Bool) -> Bool
+
+pub fn wsp_is_machine_offline(String, String) -> Bool
+
+pub fn wsp_is_older_than(Double, Double, Double) -> Bool
+
+pub fn wsp_is_trace_delta_phase(String) -> Bool
+
+pub fn wsp_partition_channel_event_indices_json(FixedArray[String], FixedArray[String]) -> String
+
+pub fn wsp_presence_display_status(String, String, String) -> String
+
+pub fn wsp_presence_status_label(String, String, String, String) -> String
+
+pub fn wsp_sort_work_event_indices(FixedArray[Bool], FixedArray[Double]) -> FixedArray[Int32]
+
+// Errors
+
+// Types and methods
+pub(all) struct MbtAdminChangeResult {
+  hasValue : Bool
+  value : Double
+}
+
+pub(all) struct MbtAdminPeriodBounds {
+  currentStart : Int32
+  currentEnd : Int32
+  hasPrevious : Bool
+  prevStart : Int32
+  prevEnd : Int32
+  startDay : Int32
+  endDay : Int32
+}
+
+pub(all) struct MbtChannelStepResult {
+  active : Bool
+  mode : String
+  value : Double
+  velocity : Double
+  target : Double
+}
+
+pub(all) struct MbtEffectiveShareState {
+  publicId : String?
+  publicSlug : String?
+  published : Bool
+  mode : String
+}
+
+pub(all) struct MbtFormattedWatchUpdate {
+  dedupeKey : String
+  shortLabel : String
+  detailLine : String
+  who : String
+  haystack : String
+}
+
+pub(all) struct MbtHandoffSurface {
+  hasSurface : Bool
+  kind : String
+  id : String
+}
+
+pub(all) struct MbtImageKeyframe {
+  transform : String
+  hasOpacity : Bool
+  opacity : Double
+}
+
+pub(all) struct MbtInternalPathTarget {
+  matched : Bool
+  spaceKey : String?
+  channelKey : String
+}
+
+pub(all) struct MbtMergeTracePlan {
+  replaceIndex : Int32
+  capLength : Int32
+}
+
+pub(all) struct MbtMotion {
+  value : Double
+  velocity : Double
+}
+
+pub(all) struct MbtMotionSample {
+  x : Double
+  y : Double
+  time : Double
+}
+
+pub(all) struct MbtPhaseSinceResult {
+  hasValue : Bool
+  value : Double
+}
+
+pub(all) struct MbtPoint {
+  x : Double
+  y : Double
+}
+
+pub(all) struct MbtPollBatchResult {
+  batch : FixedArray[String]
+  nextCursor : Int32
+}
+
+pub(all) struct MbtProofSummaryLabels {
+  compactLabel : String
+  fullLabel : String
+}
+
+pub(all) struct MbtReleaseVelocityPlan {
+  isBurst : Bool
+  dx : Double
+  dy : Double
+  vx : Double
+  vy : Double
+}
+
+pub(all) struct MbtResourceChangedPlan {
+  pollPages : Bool
+  pollWaitingRequests : Bool
+}
+
+pub(all) struct MbtRouteChannelTarget {
+  found : Bool
+  channelId : String?
+  routeToken : String?
+}
+
+pub(all) struct MbtSpringTrackInput {
+  fromValue : Double
+  fromVelocity : Double
+  target : Double
+  response : Double
+  damping : Double
+  epsilon : Double
+}
+
+pub(all) struct MbtSummonLabels {
+  agentLabel : String?
+  machineLabel : String?
+}
+
+pub(all) struct MbtUnwatchReply {
+  statusLabel : String
+  reply : String
+}
+
+pub(all) struct MbtViewTransform {
+  scale : Double
+  x : Double
+  y : Double
+}
+
+// Type aliases
+
+// Traits

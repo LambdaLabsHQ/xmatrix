@@ -21,12 +21,6 @@ export function sleep(ms: number): Promise<void> {
   });
 }
 
-export function clipText(raw: string, maxChars: number): string {
-  const clean = raw.trim();
-  if (clean.length <= maxChars) return clean;
-  return `${clean.slice(0, Math.max(1, maxChars - 1))}…`;
-}
-
 export function compactText(raw: string | null | undefined, maxChars: number): string {
   const normalized = (raw ?? "").replace(/\s+/gu, " ").trim();
   if (normalized.length <= maxChars) return normalized;
