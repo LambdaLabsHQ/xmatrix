@@ -1,46 +1,40 @@
+import {
+  advisoryXactLock, assertConnectorSnapshotMatch, assertUncachedAuthority, CONNECTOR_SHA256_RE,
+  CONNECTOR_UUID_RE, lockConnectorSnapshot, requireActiveSpaceAdmin, runReconciledNoopWrite,
+} from "./connector-control-shared.js";
 import { teamsAppIdentity, teamsReference, teamsRoomId, type TeamsAppIdentity, type TeamsConversationReference } from "./teams-reference.js";
-import { sha256Hex } from "@xmatrix/protocol";
-import type { QueryResultRow } from "pg";
-import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
-import { AppControlError } from "./app-control-shared.js";
 import { appRequestText as text } from "./app-request-text.js";
-import { DatabaseCommitUnknownError } from "./errors.js";
-import { writeWithCommitCheck } from "./transaction-recovery.js";
+import { AppControlError } from "./app-control-shared.js";
+import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
+import type { QueryResultRow } from "pg";
+import { sha256Hex } from "@xmatrix/protocol";
 
 const ROOM = /^spaces\/[A-Za-z0-9_-]{1,128}$/u;
-const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
 const EMAIL = /^[A-Za-z0-9_.-]{1,128}@[a-z0-9-]{4,63}\.iam\.gserviceaccount\.com$/u;
-export interface GoogleChatAppIdentity {
-  appId: string;
-  systemServiceAccountEmail: string;
-  serviceAccountEmail: string;
-}
+export interface GoogleChatAppIdentity { appId: string; systemServiceAccountEmail: string; serviceAccountEmail: string }
 export interface GoogleChatRoomBinding {
-  connectionId: string;
-  spaceId: string;
-  chatSpace: string;
-  grantGeneration: string;
-  connectionGeneration: string;
-  confirmedAt: string;
-  teamsReference?: TeamsConversationReference;
+  connectionId: string; spaceId: string; chatSpace: string; grantGeneration: string;
+  connectionGeneration: string; confirmedAt: string; teamsReference?: TeamsConversationReference;
 }
 export interface FeishuAppIdentity {
-  providerId: "feishu";
-  appId: string;
-  apiOrigin: "https://open.feishu.cn" | "https://open.larksuite.com";
-  eventKeyDigest: string;
+  providerId: "feishu"; appId: string; apiOrigin: "https://open.feishu.cn" | "https://open.larksuite.com"; eventKeyDigest: string;
 }
 export type BotRoomBinding = GoogleChatRoomBinding;
-export interface TelegramAppIdentity {
-  providerId: "telegram";
-  botId: string;
-  eventKeyDigest: string;
-}
+export interface TelegramAppIdentity { providerId: "telegram"; botId: string; eventKeyDigest: string }
 type RoomApp = GoogleChatAppIdentity | FeishuAppIdentity | TelegramAppIdentity | TeamsAppIdentity;
 type Request = { requestId: string; app: RoomApp };
+type RoomProvider = "googlechat" | "feishu" | "telegram" | "teams";
+
+const ROOM_TABLES: Record<RoomProvider, { attempts: string; bindings: string; lifecycle: string }> = {
+  googlechat: { attempts: "app_googlechat_link_attempts", bindings: "app_googlechat_room_bindings", lifecycle: "app_googlechat_room_lifecycle" },
+  feishu: { attempts: "app_feishu_link_attempts", bindings: "app_feishu_room_bindings", lifecycle: "app_feishu_room_lifecycle" },
+  telegram: { attempts: "app_telegram_link_attempts", bindings: "app_telegram_room_bindings", lifecycle: "app_telegram_room_lifecycle" },
+  teams: { attempts: "app_teams_link_attempts", bindings: "app_teams_room_bindings", lifecycle: "app_teams_room_lifecycle" },
+};
+
 export function telegramAppIdentity(app: TelegramAppIdentity): string {
   if (app.providerId !== "telegram" || !/^[1-9][0-9]{4,15}$/u.test(app.botId) ||
-      !Number.isSafeInteger(Number(app.botId)) || !/^[a-f0-9]{64}$/u.test(app.eventKeyDigest)) {
+      !Number.isSafeInteger(Number(app.botId)) || !CONNECTOR_SHA256_RE.test(app.eventKeyDigest)) {
     throw new AppControlError("invalid_app_request", 400, "Invalid Telegram bot identity");
   }
   return ["telegram", app.botId, app.eventKeyDigest].join("|");
@@ -53,7 +47,7 @@ export function telegramChatId(value: string): string {
 }
 export function feishuAppIdentity(app: FeishuAppIdentity): string {
   if (app.providerId !== "feishu" || !/^cli_[A-Za-z0-9]{8,64}$/u.test(app.appId) ||
-      !["https://open.feishu.cn", "https://open.larksuite.com"].includes(app.apiOrigin) || !/^[a-f0-9]{64}$/u.test(app.eventKeyDigest)) {
+      !["https://open.feishu.cn", "https://open.larksuite.com"].includes(app.apiOrigin) || !CONNECTOR_SHA256_RE.test(app.eventKeyDigest)) {
     throw new AppControlError("invalid_app_request", 400, "Invalid Feishu app identity");
   }
   return ["feishu", app.apiOrigin, app.appId, app.eventKeyDigest].join("|");
@@ -65,17 +59,14 @@ export function googleChatAppIdentity(app: GoogleChatAppIdentity): string {
   }
   return [app.appId, app.systemServiceAccountEmail, app.serviceAccountEmail].join("|");
 }
+function denied(): never { throw new AppControlError("chat_link_invalid", 409, "Chat confirmation expired or changed; start again"); }
 function room(value: string, provider = "googlechat"): string {
-  if (provider === "teams") {
-    if (value === "pending" || /^room-[a-f0-9]{64}$/u.test(value)) return value;
-    denied();
-  }
+  if (provider === "teams") { if (value === "pending" || /^room-[a-f0-9]{64}$/u.test(value)) return value; denied(); }
   if (provider === "telegram") return telegramChatId(value);
-  if (!(provider === "feishu" ? /^[A-Za-z0-9_-]{1,64}\/oc_[A-Za-z0-9]{4,64}$/u : ROOM).test(value)) throw new AppControlError("invalid_app_request", 400, "Invalid Chat room");
+  if (!(provider === "feishu" ? /^[A-Za-z0-9_-]{1,64}\/oc_[A-Za-z0-9]{4,64}$/u : ROOM).test(value)) {
+    throw new AppControlError("invalid_app_request", 400, "Invalid Chat room");
+  }
   return value;
-}
-function denied(): never {
-  throw new AppControlError("chat_link_invalid", 409, "Chat confirmation expired or changed; start again");
 }
 function eventTime(value: string): string {
   if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/u.test(value) || !Number.isFinite(Date.parse(value)) ||
@@ -88,64 +79,37 @@ async function digest(nonce: string): Promise<string> {
   if (!/^[A-Za-z0-9_-]{32}$/u.test(nonce)) denied();
   return sha256Hex(nonce);
 }
-async function lockRoom(tx: DatabaseTransaction, identity: string, chatSpace: string, provider = "googlechat"): Promise<void> {
-  await tx.query({ name: "googlechat_room_lock_v1", text: "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
-    values: [`${provider}:${identity}:${chatSpace}`], maxRows: 1 });
-}
-async function admin(tx: DatabaseTransaction, spaceId: string, userId: string): Promise<void> {
-  const rows = await tx.query<QueryResultRow>({ name: "googlechat_link_admin_v1", text: `SELECT role
-    FROM data.space_members WHERE space_id=$1 AND user_id=$2
-      AND NOT EXISTS (SELECT 1 FROM data.space_deletions WHERE space_id=$1)
-    LIMIT 1 FOR SHARE`, values: [spaceId, userId], maxRows: 1 });
-  if (rows[0]?.role !== "owner" && rows[0]?.role !== "admin") {
-    throw new AppControlError("space_not_found", 404, "Space not found");
-  }
-}
-async function snapshot(tx: DatabaseTransaction, connectionId: string, provider = "googlechat") {
-  const rows = await tx.query<QueryResultRow>({ name: "bot_room_connection_lock_v2", text: `SELECT
-    space_id,version,search_rank_sequence FROM data.app_connector_connections
-    WHERE connection_id=$1 AND provider_id=$2 FOR UPDATE`, values: [connectionId, provider], maxRows: 1 });
-  if (!rows[0]) denied();
-  const credentials = await tx.query<QueryResultRow>({ name: "googlechat_credential_lock_v1", text: `SELECT version
-    FROM data.app_connector_credentials WHERE connection_id=$1 FOR UPDATE`, values: [connectionId], maxRows: 1 });
-  return { spaceId: String(rows[0].space_id), connectionVersion: Number(rows[0].version),
-    credentialVersion: Number(credentials[0]?.version ?? 0), generation: String(rows[0].search_rank_sequence) };
-}
+const lockRoom = (tx: DatabaseTransaction, identity: string, chatSpace: string, provider = "googlechat") =>
+  advisoryXactLock(tx, "googlechat_room_lock_v1", `${provider}:${identity}:${chatSpace}`);
+const admin = (tx: DatabaseTransaction, spaceId: string, userId: string) =>
+  requireActiveSpaceAdmin(tx, "googlechat_link_admin_v1", spaceId, userId, () => new AppControlError("space_not_found", 404, "Space not found"));
+const snapshot = (tx: DatabaseTransaction, connectionId: string, provider = "googlechat") =>
+  lockConnectorSnapshot(tx, "bot_room_connection_lock_v2", "googlechat_credential_lock_v1", connectionId, provider, () => denied());
 function binding(row: QueryResultRow): GoogleChatRoomBinding {
-  return { connectionId: String(row.connection_id), spaceId: String(row.space_id), chatSpace: String(row.chat_space),
+  return {
+    connectionId: String(row.connection_id), spaceId: String(row.space_id), chatSpace: String(row.chat_space),
     grantGeneration: String(row.grant_generation), connectionGeneration: String(row.connection_generation),
     confirmedAt: new Date(row.confirmed_at).toISOString(),
-    ...(row.teams_reference ? { teamsReference: row.teams_reference as TeamsConversationReference } : {}) };
+    ...(row.teams_reference ? { teamsReference: row.teams_reference as TeamsConversationReference } : {}),
+  };
 }
 
 /** Hub-only app policy authority. Names, user metadata and webhook URLs never bind a room. */
 export class PostgresBotRoomRepository {
   private readonly tables: { attempts: string; bindings: string; lifecycle: string };
-  constructor(private readonly database: AuthorityDatabase, private readonly provider: "googlechat" | "feishu" | "telegram" | "teams" = "googlechat") {
-    if (!["googlechat", "feishu", "telegram", "teams"].includes(provider)) throw new AppControlError("invalid_app_request", 400, "Invalid bot room provider");
-    this.tables = provider === "teams" ? { attempts: "app_teams_link_attempts", bindings: "app_teams_room_bindings", lifecycle: "app_teams_room_lifecycle" }
-      : provider === "telegram" ? { attempts: "app_telegram_link_attempts", bindings: "app_telegram_room_bindings", lifecycle: "app_telegram_room_lifecycle" }
-      : provider === "feishu" ? { attempts: "app_feishu_link_attempts", bindings: "app_feishu_room_bindings", lifecycle: "app_feishu_room_lifecycle" }
-      : { attempts: "app_googlechat_link_attempts", bindings: "app_googlechat_room_bindings", lifecycle: "app_googlechat_room_lifecycle" };
-    if (database.cacheMode !== "disabled") throw new AppControlError(
-      "cached_authority_forbidden", 500, "Chat binding authority requires uncached PostgreSQL");
+  constructor(private readonly database: AuthorityDatabase, private readonly provider: RoomProvider = "googlechat") {
+    if (!(provider in ROOM_TABLES)) throw new AppControlError("invalid_app_request", 400, "Invalid bot room provider");
+    this.tables = ROOM_TABLES[provider];
+    assertUncachedAuthority(database, () => new AppControlError("cached_authority_forbidden", 500, "Chat binding authority requires uncached PostgreSQL"));
   }
   private query(name: string) { return `${this.provider}_${name}`; }
+  private run<T>(requestId: string, operation: string, fn: (tx: DatabaseTransaction) => Promise<T>) {
+    return this.database.transaction({ requestId: text(requestId, "requestId", 200), operation: `app.${this.provider}.${operation}` }, fn);
+  }
   private identity(app: RoomApp) {
-    if (this.provider === "teams") {
-      if (!("providerId" in app) || app.providerId !== "teams") denied();
-      return teamsAppIdentity(app);
-    }
-    if (this.provider === "telegram") {
-      if (!("providerId" in app) || app.providerId !== "telegram") denied();
-      return telegramAppIdentity(app);
-    }
-    if (this.provider === "feishu") {
-      if (!("providerId" in app) || app.providerId !== "feishu") denied();
-      return feishuAppIdentity(app);
-    }
-    if ("providerId" in app) denied();
-    return googleChatAppIdentity(app);
+    if (this.provider === "googlechat") { if ("providerId" in app) denied(); return googleChatAppIdentity(app); }
+    if (!("providerId" in app) || app.providerId !== this.provider) denied();
+    return app.providerId === "teams" ? teamsAppIdentity(app) : app.providerId === "telegram" ? telegramAppIdentity(app) : feishuAppIdentity(app);
   }
   private scopeEvidence(alias: "b") {
     return this.provider === "feishu" ? `EXISTS (SELECT 1 FROM data.app_feishu_tenant_lifecycle t
@@ -163,7 +127,7 @@ export class PostgresBotRoomRepository {
   /** Human routes and Check may list the bounded set; every write resolves one exact room again. */
   async list(input: Request & { spaceId: string; forCheck?: boolean }): Promise<BotRoomBinding[]> {
     const identity = this.identity(input.app), spaceId = text(input.spaceId, "spaceId");
-    return this.database.transaction({ requestId: text(input.requestId, "requestId", 200), operation: `app.${this.provider}.rooms` }, async tx => {
+    return this.run(input.requestId, "rooms", async tx => {
       const rows = await tx.query<QueryResultRow>({ name: this.query("binding_list_v1"), text: `SELECT b.*
         FROM data.${this.tables.bindings} b JOIN data.app_connector_connections c USING(connection_id)
         WHERE b.connection_id=$1 AND b.app_identity=$2 AND b.active AND ${this.scopeEvidence("b")}
@@ -182,8 +146,7 @@ export class PostgresBotRoomRepository {
     const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(24))))
       .replace(/\+/gu, "-").replace(/\//gu, "_").replace(/=+$/u, "");
     const nonceDigest = await digest(nonce);
-    return this.database.transaction({ requestId: text(input.requestId, "requestId", 200),
-      operation: `app.${this.provider}.link-begin` }, async tx => {
+    return this.run(input.requestId, "link-begin", async tx => {
       await lockRoom(tx, identity, chatSpace, this.provider);
       const current = await snapshot(tx, `${spaceId}:${this.provider}`, this.provider);
       await admin(tx, spaceId, actor);
@@ -194,8 +157,6 @@ export class PostgresBotRoomRepository {
       if (owner[0] && owner[0].connection_id !== `${spaceId}:${this.provider}`) {
         throw new AppControlError("chat_room_in_use", 409, "Chat room is already connected");
       }
-      // Telegram dates have second precision; the random nonce did not exist
-      // before this transaction, even when the provider timestamp is rounded.
       const started = this.provider === "telegram" ? "date_trunc('second',statement_timestamp())" : "statement_timestamp()";
       const rows = await tx.query<QueryResultRow>({ name: this.query("googlechat_link_begin_v1"), text: `INSERT INTO
         data.${this.tables.attempts} (connection_id,space_id,app_identity,chat_space,nonce_digest,
@@ -217,17 +178,16 @@ export class PostgresBotRoomRepository {
     const reference = this.provider === "teams" && "providerId" in input.app && input.app.providerId === "teams"
       ? teamsReference(input.teamsReference!, input.app) : undefined;
     if (reference && chatSpace !== await teamsRoomId(reference)) denied();
-    return this.database.transaction({ requestId: text(input.requestId, "requestId", 200),
-      operation: `app.${this.provider}.link-confirm` }, async tx => {
+    const spaceFilter = `(chat_space=$2${this.provider === "teams" ? " OR chat_space='pending'" : ""})`;
+    return this.run(input.requestId, "link-confirm", async tx => {
       await lockRoom(tx, identity, chatSpace, this.provider);
       const target = await tx.query<QueryResultRow>({ name: this.query("googlechat_link_confirm_find_v1"), text: `SELECT connection_id
-        FROM data.${this.tables.attempts} WHERE app_identity=$1 AND (chat_space=$2${this.provider === "teams" ? " OR chat_space='pending'" : ""}) AND nonce_digest=$3 LIMIT 1`,
+        FROM data.${this.tables.attempts} WHERE app_identity=$1 AND ${spaceFilter} AND nonce_digest=$3 LIMIT 1`,
       values: [identity, chatSpace, nonceDigest], maxRows: 1 });
       if (!target[0]) denied();
-      // Match the ordinary credential writer's connection-before-attempt lock order.
       const current = await snapshot(tx, String(target[0].connection_id), this.provider);
       const rows = await tx.query<QueryResultRow>({ name: this.query("googlechat_link_confirm_lock_v1"), text: `SELECT *
-        FROM data.${this.tables.attempts} WHERE app_identity=$1 AND (chat_space=$2${this.provider === "teams" ? " OR chat_space='pending'" : ""}) AND nonce_digest=$3
+        FROM data.${this.tables.attempts} WHERE app_identity=$1 AND ${spaceFilter} AND nonce_digest=$3
           AND expires_at>clock_timestamp() AND $4::timestamptz>=started_at
           AND $4::timestamptz<=clock_timestamp()+interval '30 seconds' FOR UPDATE`,
       values: [identity, chatSpace, nonceDigest, at], maxRows: 1 });
@@ -242,9 +202,10 @@ export class PostgresBotRoomRepository {
           values: [attempt.connection_id, chatSpace, current.generation], maxRows: 1 });
         if (Number(count[0]?.n) >= 20) throw new AppControlError("chat_room_limit", 409, "At most 20 groups can be linked to a Space");
       }
-      if (current.connectionVersion !== Number(attempt.connection_version) ||
-          current.credentialVersion !== Number(attempt.credential_version) ||
-          current.generation !== String(attempt.connection_generation)) denied();
+      assertConnectorSnapshotMatch(current, {
+        connectionVersion: Number(attempt.connection_version), credentialVersion: Number(attempt.credential_version),
+        generation: String(attempt.connection_generation),
+      }, () => denied());
       const removal = await tx.query<QueryResultRow>({ name: this.query("googlechat_link_removal_fence_v1"), text: `SELECT removed_at
         FROM data.${this.tables.lifecycle} WHERE app_identity=$1 AND chat_space=$2
           AND removed_at >= $3::timestamptz LIMIT 1`, values: [identity, chatSpace, attempt.started_at], maxRows: 1 });
@@ -277,7 +238,7 @@ export class PostgresBotRoomRepository {
   }
   async pending(input: Request & { spaceId: string }): Promise<boolean> {
     const identity = this.identity(input.app);
-    return this.database.transaction({ requestId: text(input.requestId, "requestId", 200), operation: `app.${this.provider}.pending` }, async tx => {
+    return this.run(input.requestId, "pending", async tx => {
       const rows = await tx.query<QueryResultRow>({ name: this.query("link_pending_v1"), text: `SELECT 1 FROM data.${this.tables.attempts}
         WHERE connection_id=$1 AND app_identity=$2 AND expires_at>clock_timestamp() LIMIT 1`,
         values: [`${text(input.spaceId, "spaceId")}:${this.provider}`, identity], maxRows: 1 });
@@ -288,7 +249,7 @@ export class PostgresBotRoomRepository {
     const identity = this.identity(input.app), spaceId = text(input.spaceId, "spaceId");
     if (!["googlechat", "teams"].includes(this.provider) && !input.chatSpace) denied();
     const selected = input.chatSpace ? room(input.chatSpace, this.provider) : null;
-    return this.database.transaction({ requestId: text(input.requestId, "requestId", 200), operation: `app.${this.provider}.resolve` }, async tx => {
+    return this.run(input.requestId, "resolve", async tx => {
       const rows = await tx.query<QueryResultRow>({ name: this.query("binding_resolve_v2"), text: `SELECT b.*,
         c.status,c.search_rank_sequence,EXISTS (SELECT 1 FROM data.app_connector_credentials v
           WHERE v.connection_id=b.connection_id) AS manual_credentials,
@@ -310,7 +271,7 @@ export class PostgresBotRoomRepository {
     if (this.provider === "googlechat") throw new AppControlError("invalid_app_request", 400, "This provider requires its native removal flow");
     const identity = this.identity(input.app), chatSpace = room(input.chatSpace, this.provider);
     const spaceId = text(input.spaceId, "spaceId"), connectionId = `${spaceId}:${this.provider}`;
-    await this.database.transaction({ requestId: text(input.requestId, "requestId", 200), operation: `app.${this.provider}.unlink` }, async tx => {
+    await this.run(input.requestId, "unlink", async tx => {
       await snapshot(tx, connectionId, this.provider);
       await admin(tx, spaceId, text(input.actorUserId, "actorUserId"));
       await tx.query({ name: this.query("unlink_binding_v1"), text: `DELETE FROM data.${this.tables.bindings}
@@ -327,7 +288,7 @@ export class PostgresBotRoomRepository {
   /** Authenticated removal invalidates the exact room; delayed replays cannot retire newer grants. */
   async remove(input: Request & { chatSpace: string; eventTime: string }): Promise<void> {
     const identity = this.identity(input.app), chatSpace = room(input.chatSpace, this.provider), at = eventTime(input.eventTime);
-    return this.database.transaction({ requestId: text(input.requestId, "requestId", 200), operation: `app.${this.provider}.room-remove` }, async tx => {
+    return this.run(input.requestId, "room-remove", async tx => {
       await lockRoom(tx, identity, chatSpace, this.provider);
       const known = await tx.query<QueryResultRow>({ name: this.query("googlechat_remove_known_v1"), text: `SELECT connection_id
         FROM data.${this.tables.bindings} WHERE app_identity=$1 AND chat_space=$2
@@ -361,7 +322,7 @@ export class PostgresBotRoomRepository {
   }
   async route(input: Request & { chatSpace: string; eventTime: string }): Promise<GoogleChatRoomBinding | null> {
     const identity = this.identity(input.app), chatSpace = room(input.chatSpace, this.provider), at = eventTime(input.eventTime);
-    return this.database.transaction({ requestId: text(input.requestId, "requestId", 200), operation: `app.${this.provider}.route` }, async tx => {
+    return this.run(input.requestId, "route", async tx => {
       const rows = await tx.query<QueryResultRow>({ name: this.query("googlechat_binding_route_v1"), text: `SELECT b.*
         FROM data.${this.tables.bindings} b JOIN data.app_connector_connections c USING(connection_id)
         WHERE b.app_identity=$1 AND b.chat_space=$2 AND b.active AND c.status='configured'
@@ -376,7 +337,7 @@ export class PostgresBotRoomRepository {
     });
   }
   async current(input: Request & { binding: GoogleChatRoomBinding }): Promise<boolean> {
-    if (!UUID.test(input.binding.grantGeneration)) return false;
+    if (!CONNECTOR_UUID_RE.test(input.binding.grantGeneration)) return false;
     try {
       const live = await this.resolve({ ...input, spaceId: input.binding.spaceId, chatSpace: input.binding.chatSpace });
       return !!live && live.connectionId === input.binding.connectionId && live.chatSpace === input.binding.chatSpace &&
@@ -392,37 +353,23 @@ export class PostgresBotRoomRepository {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 256) {
       throw new AppControlError("invalid_app_request", 400, "Invalid Chat maintenance bound");
     }
-    const requestId = text(input.requestId, "requestId", 200);
-    const operation = `app.${this.provider}.cleanup`;
-    // Only database effects: close the lost session before replaying once.
-    // SKIP LOCKED leaves any rows still held by it for a later cleanup pass,
-    // and an uncertain COMMIT reconciles strictly against the deleted row identities
-    // (or returns cleanly when both DELETEs matched zero rows).
-    let noop = false;
-    try {
-      await writeWithCommitCheck(this.database, { requestId, operation }, async (tx, confirmWith) => {
-        noop = false;
+    await runReconciledNoopWrite(this.database,
+      { requestId: text(input.requestId, "requestId", 200), operation: `app.${this.provider}.cleanup` },
+      async (tx, confirmWith, markNoop) => {
         const deletedAttempts = await tx.query<{ nonce_digest: string }>({ name: this.query("googlechat_expired_attempts_v2"), text: `DELETE FROM data.${this.tables.attempts}
           WHERE connection_id IN (SELECT connection_id FROM data.${this.tables.attempts}
             WHERE expires_at < clock_timestamp() ORDER BY expires_at LIMIT $1 FOR UPDATE SKIP LOCKED)
-          RETURNING nonce_digest`,
-        values: [limit], maxRows: limit });
-        // One day comfortably exceeds both the three-minute challenge and ten-minute signed-event windows.
-        // Retired bindings remain inactive; maintenance never changes a connection or resurrects a grant.
+          RETURNING nonce_digest`, values: [limit], maxRows: limit });
         const deletedRemovals = await tx.query<{ app_identity: string; chat_space: string; deleted_version: string }>({
           name: this.query("googlechat_expired_removals_v2"), text: `DELETE FROM data.${this.tables.lifecycle}
           WHERE (app_identity,chat_space) IN (SELECT app_identity,chat_space FROM data.${this.tables.lifecycle}
             WHERE removed_at < clock_timestamp()-interval '1 day' ORDER BY removed_at LIMIT $1 FOR UPDATE SKIP LOCKED)
-          RETURNING app_identity,chat_space,xmin::text AS deleted_version`,
-        values: [limit], maxRows: limit });
+          RETURNING app_identity,chat_space,xmin::text AS deleted_version`, values: [limit], maxRows: limit });
         const attemptNonces = deletedAttempts.map(row => String(row.nonce_digest));
         const appIdentities = deletedRemovals.map(row => String(row.app_identity));
         const chatSpaces = deletedRemovals.map(row => String(row.chat_space));
         const deletedVersions = deletedRemovals.map(row => String(row.deleted_version));
-        if (attemptNonces.length === 0 && appIdentities.length === 0) {
-          noop = true;
-          return;
-        }
+        if (attemptNonces.length === 0 && appIdentities.length === 0) { markNoop(); return; }
         confirmWith({
           name: this.query("googlechat_cleanup_confirm_v1"),
           text: `SELECT (
@@ -433,18 +380,13 @@ export class PostgresBotRoomRepository {
                 ON l.app_identity = d.app_identity AND l.chat_space = d.chat_space AND l.xmin::text = d.deleted_version
             )
           ) AS confirmed`,
-          values: [attemptNonces, appIdentities, chatSpaces, deletedVersions],
-          maxRows: 1,
+          values: [attemptNonces, appIdentities, chatSpaces, deletedVersions], maxRows: 1,
         });
       });
-    } catch (error) {
-      if (error instanceof DatabaseCommitUnknownError && noop) return;
-      throw error;
-    }
   }
 }
 
-/** Bounded compatibility facade for the already-deployed Google Chat room authority. */
+/** Bounded compatibility facades for deployed bot room authorities. */
 export class PostgresGoogleChatRoomRepository extends PostgresBotRoomRepository {
   constructor(database: AuthorityDatabase) { super(database, "googlechat"); }
 }
@@ -454,7 +396,6 @@ export class PostgresFeishuRoomRepository extends PostgresBotRoomRepository {
 export class PostgresTelegramRoomRepository extends PostgresBotRoomRepository {
   constructor(database: AuthorityDatabase) { super(database, "telegram"); }
 }
-
 export class PostgresTeamsRoomRepository extends PostgresBotRoomRepository {
   constructor(database: AuthorityDatabase) { super(database, "teams"); }
 }

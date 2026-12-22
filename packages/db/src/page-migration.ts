@@ -16,18 +16,7 @@ export type { PageMigration, PageMigrationDraft, PageMigrationDraftPage, PageMig
 
 /**
  * A Space's move to pages (docs/design/pages-and-conversations-migration.md §3).
- *
- * An Agent reads the Space's conversations and memory and drafts a new page
- * tree: its own structure, concise bodies, and the conversations each page was
- * written from. A Space owner or admin reviews the draft, may drop or rename
- * pages, and applies it. Every step is compare-and-set on the whole draft, and
- * applying it is one transaction: the pages, their first revisions (authored
- * by the drafter) and their source links appear together or not at all.
- *
- * A draft cites only conversations its author can read, and never a direct
- * conversation. A page cited from a closed conversation is restricted to the
- * readers every one of its closed sources has when the draft is applied, so a
- * page never widens who reads what it was written from.
+ * Drafts are compare-and-set and applied atomically in one transaction.
  */
 
 export class PageMigrationError extends MessageAuthorityError {
@@ -42,9 +31,7 @@ const KEY = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/u;
 
 type MigrationRow = QueryResultRow & {
   state: "proposed" | "confirmed" | "applied";
-  /** A draft while proposed; once applied, the drafter and each node's page. */
-  plan_json: { draft?: PageMigrationDraft; drafter?: PageAuthor; pages?: Array<{ key: string; pageId: string }>;
-    applied?: PageMigrationApplied };
+  plan_json: { draft?: PageMigrationDraft; drafter?: PageAuthor; pages?: Array<{ key: string; pageId: string }>; applied?: PageMigrationApplied };
   report_json: PageMigrationReport | null;
   version: string | number;
   proposed_at: Date | string;
@@ -54,6 +41,10 @@ type SourceRow = QueryResultRow & { channel_id: string; name: string; mode: stri
 
 function invalid(message: string): PageMigrationError {
   return new PageMigrationError("invalid_page_migration_draft", 400, message);
+}
+
+function conflict(): PageMigrationError {
+  return new PageMigrationError("page_migration_conflict", 409, "The draft changed; read it again");
 }
 
 /** A draft whose parents precede their children, with unique keys and valid pages. */
@@ -79,24 +70,31 @@ export function validDraft(value: unknown): PageMigrationDraft {
       throw invalid(`Page ${key}: sources are at most ${MAX_SOURCES} conversation ids`);
     }
     keys.add(key);
-    return { key, parentKey: parentKey as string | null, title: pageTitle(page?.title), body: pageBody(page?.body),
-      sources: [...new Set(sources as string[])] };
+    return {
+      key, parentKey: parentKey as string | null, title: pageTitle(page?.title),
+      body: pageBody(page?.body), sources: [...new Set(sources as string[])],
+    };
   });
   return { pages: out };
 }
 
 /** The draft without the dropped pages, whose children move up to the nearest kept ancestor. */
-export function revisedDraft(draft: PageMigrationDraft, drop: ReadonlySet<string>,
-  titles: Readonly<Record<string, string>>): PageMigrationDraft {
+export function revisedDraft(
+  draft: PageMigrationDraft,
+  drop: ReadonlySet<string>,
+  titles: Readonly<Record<string, string>>,
+): PageMigrationDraft {
   const parentOf = new Map(draft.pages.map((page) => [page.key, page.parentKey]));
   const keptParent = (key: string | null): string | null => {
     let current = key;
     while (current !== null && drop.has(current)) current = parentOf.get(current) ?? null;
     return current;
   };
-  return validDraft({ pages: draft.pages.filter((page) => !drop.has(page.key)).map((page) => ({
-    ...page, parentKey: keptParent(page.parentKey), title: titles[page.key] ?? page.title,
-  })) });
+  return validDraft({
+    pages: draft.pages.filter((page) => !drop.has(page.key)).map((page) => ({
+      ...page, parentKey: keptParent(page.parentKey), title: titles[page.key] ?? page.title,
+    })),
+  });
 }
 
 /** A stable UUID-shaped page id for a draft page. */
@@ -104,36 +102,27 @@ export async function migratedPageId(spaceId: string, key: string): Promise<stri
   return deterministicUuid(`xmatrix-page-migration:${spaceId}:${key}`);
 }
 
-function sourceIds(draft: PageMigrationDraft): string[] {
-  return [...new Set(draft.pages.flatMap((page) => page.sources))];
-}
-
 export class PostgresPageMigrationRepository {
   constructor(private readonly database: AuthorityDatabase) {
     if (database.cacheMode !== "disabled") throw new PageMigrationError("cached_authority_forbidden", 500);
   }
 
-  private read<T>(requestId: string, operation: string, spaceId: string,
-    callback: (tx: DatabaseTransaction) => Promise<T>): Promise<T> {
-    return readInActiveSpace(this.database, { requestId, operation, spaceId }, PageMigrationError, callback);
+  private withAdmin<T>(
+    input: { requestId: string; spaceId: string; principal: PagePrincipal },
+    operation: string,
+    write: boolean,
+    callback: (tx: DatabaseTransaction, actor: PageActor) => Promise<T>,
+  ): Promise<T> {
+    const runner = write ? inActiveSpace : readInActiveSpace;
+    return runner(this.database, { requestId: input.requestId, operation, spaceId: input.spaceId }, PageMigrationError, async (tx) => {
+      const actor = await pageActor(tx, input.spaceId, input.principal, write);
+      if (actor.role !== "owner" && actor.role !== "admin") {
+        throw new PageMigrationError("page_migration_admin_only", 403, "Only Space owners and admins move a Space to pages");
+      }
+      return callback(tx, actor);
+    });
   }
 
-  private run<T>(requestId: string, operation: string, spaceId: string,
-    callback: (tx: DatabaseTransaction) => Promise<T>): Promise<T> {
-    return inActiveSpace(this.database, { requestId, operation, spaceId }, PageMigrationError, callback);
-  }
-
-  /** Moving a Space to pages is its owners' and admins' act, or that of an Agent Run one of them owns. */
-  private async admin(tx: DatabaseTransaction, spaceId: string, principal: PagePrincipal, write: boolean):
-    Promise<PageActor> {
-    const actor = await pageActor(tx, spaceId, principal, write);
-    if (actor.role !== "owner" && actor.role !== "admin") {
-      throw new PageMigrationError("page_migration_admin_only", 403, "Only Space owners and admins move a Space to pages");
-    }
-    return actor;
-  }
-
-  /** A draft, or an applied migration; a proposal from before drafts existed is no draft. */
   private async row(tx: DatabaseTransaction, spaceId: string, lock = false): Promise<MigrationRow | null> {
     return (await tx.query<MigrationRow>({
       name: lock ? "page_migration_lock_v2" : "page_migration_read_v2",
@@ -143,32 +132,25 @@ export class PostgresPageMigrationRepository {
     }))[0] ?? null;
   }
 
-  /**
-   * The cited conversations as the reader sees them now. An Agent reads a
-   * conversation only when both it and its owner may.
-   */
-  private async sources(tx: DatabaseTransaction, spaceId: string, ids: string[], reader: PageActor):
-    Promise<SourceRow[]> {
+  private async readableSources(
+    tx: DatabaseTransaction,
+    spaceId: string,
+    draft: PageMigrationDraft,
+    reader: PageActor,
+  ): Promise<SourceRow[]> {
+    const ids = [...new Set(draft.pages.flatMap((page) => page.sources))];
     if (!ids.length) return [];
     const agentReads = reader.isAgent
-      ? ` AND ${channelCapabilityPredicate({ capability: "message_content_read", channelAlias: "c",
-        principalKindSql: "'agent'", principalIdSql: "$4" })}` : "";
-    return [...await tx.query<SourceRow>({
+      ? ` AND ${channelCapabilityPredicate({ capability: "message_content_read", channelAlias: "c", principalKindSql: "'agent'", principalIdSql: "$4" })}`
+      : "";
+    const rows = [...await tx.query<SourceRow>({
       name: reader.isAgent ? "page_migration_sources_agent_v1" : "page_migration_sources_v1",
       text: `SELECT c.channel_id, c.name, c.mode,
-          (${channelCapabilityPredicate({ capability: "message_content_read", channelAlias: "c",
-            principalKindSql: "'user'", principalIdSql: "$3" })}${agentReads}) AS readable
+          (${channelCapabilityPredicate({ capability: "message_content_read", channelAlias: "c", principalKindSql: "'user'", principalIdSql: "$3" })}${agentReads}) AS readable
         FROM data.channels c WHERE c.space_id=$1 AND c.channel_id = ANY($2::text[])`,
       values: reader.isAgent ? [spaceId, ids, reader.userId, reader.author.id] : [spaceId, ids, reader.userId],
       maxRows: ids.length,
     })];
-  }
-
-  /** Every cited conversation exists and the reader may read it. */
-  private async readableSources(tx: DatabaseTransaction, spaceId: string, draft: PageMigrationDraft,
-    reader: PageActor): Promise<SourceRow[]> {
-    const ids = sourceIds(draft);
-    const rows = await this.sources(tx, spaceId, ids, reader);
     const byId = new Map(rows.map((row) => [row.channel_id, row]));
     const refused = ids.filter((id) => !byId.get(id)?.readable);
     if (refused.length) {
@@ -186,64 +168,54 @@ export class PostgresPageMigrationRepository {
       drafter: row?.plan_json.drafter ?? null,
       draft: row?.plan_json.draft ?? { pages: [] },
       sources: sources.map((source): PageMigrationSource => ({
-        conversationId: source.channel_id, name: source.name, closed: source.mode === "closed" })),
+        conversationId: source.channel_id, name: source.name, closed: source.mode === "closed",
+      })),
       report: row?.report_json ?? null,
       applied: row?.plan_json.applied ?? null,
     };
   }
 
   async get(input: { requestId: string; spaceId: string; principal: PagePrincipal }): Promise<PageMigration> {
-    return this.read(input.requestId, "page.migration.get", input.spaceId, async (tx) => {
-      const actor = await this.admin(tx, input.spaceId, input.principal, false);
+    return this.withAdmin(input, "page.migration.get", false, async (tx, actor) => {
       const row = await this.row(tx, input.spaceId);
       const draft = row?.plan_json.draft;
-      // Reading a draft follows the rule that wrote it: its reader must be able to read every source.
-      const sources = draft && row!.state !== "applied"
-        ? await this.readableSources(tx, input.spaceId, draft, actor) : [];
+      const sources = draft && row!.state !== "applied" ? await this.readableSources(tx, input.spaceId, draft, actor) : [];
       return this.view(input.spaceId, row, sources);
     });
   }
 
-  /** Submits a draft, replacing the one at `version` (0 when there is none). Its author is the caller. */
-  async submit(input: { requestId: string; spaceId: string; principal: PagePrincipal; version: number;
-    draft: unknown }): Promise<PageMigration> {
+  async submit(input: { requestId: string; spaceId: string; principal: PagePrincipal; version: number; draft: unknown }): Promise<PageMigration> {
     const draft = validDraft(input.draft);
-    return this.run(input.requestId, "page.migration.submit", input.spaceId, async (tx) => {
-      const actor = await this.admin(tx, input.spaceId, input.principal, true);
+    return this.withAdmin(input, "page.migration.submit", true, async (tx, actor) => {
       const sources = await this.readableSources(tx, input.spaceId, draft, actor);
       const row = await this.store(tx, input.spaceId, input.version, { draft, drafter: actor.author });
       return this.view(input.spaceId, row, sources);
     });
   }
 
-  /** A reviewer drops or renames pages of the draft at `version`. */
-  async revise(input: { requestId: string; spaceId: string; principal: PagePrincipal; version: number;
-    drop: string[]; titles: Record<string, string> }): Promise<PageMigration> {
-    return this.run(input.requestId, "page.migration.revise", input.spaceId, async (tx) => {
-      const actor = await this.admin(tx, input.spaceId, input.principal, true);
+  async revise(input: { requestId: string; spaceId: string; principal: PagePrincipal; version: number; drop: string[]; titles: Record<string, string> }): Promise<PageMigration> {
+    return this.withAdmin(input, "page.migration.revise", true, async (tx, actor) => {
       const current = await this.row(tx, input.spaceId, true);
       if (!current?.plan_json.draft || current.state === "applied") throw conflict();
       const draft = revisedDraft(current.plan_json.draft, new Set(input.drop), input.titles);
       const sources = await this.readableSources(tx, input.spaceId, draft, actor);
-      const row = await this.store(tx, input.spaceId, input.version,
-        { draft, drafter: current.plan_json.drafter! });
+      const row = await this.store(tx, input.spaceId, input.version, { draft, drafter: current.plan_json.drafter! });
       return this.view(input.spaceId, row, sources);
     });
   }
 
-  /**
-   * Stores a draft over the one at `version`. Version 0 means there is none,
-   * so it only inserts, or replaces a proposal from before drafts existed.
-   */
-  private async store(tx: DatabaseTransaction, spaceId: string, version: number,
-    plan: { draft: PageMigrationDraft; drafter: PageAuthor }): Promise<MigrationRow> {
+  private async store(
+    tx: DatabaseTransaction,
+    spaceId: string,
+    version: number,
+    plan: { draft: PageMigrationDraft; drafter: PageAuthor },
+  ): Promise<MigrationRow> {
     const stored = await tx.query<MigrationRow>(version === 0 ? {
       name: "page_migration_store_first_v1",
       text: `INSERT INTO data.page_migrations (space_id,state,plan_json,proposed_at,version)
         VALUES ($1,'proposed',$2::jsonb,now(),1)
         ON CONFLICT (space_id) DO UPDATE SET state='proposed', plan_json=EXCLUDED.plan_json,
-          proposed_at=now(), confirmed_by_user_id=NULL, confirmed_at=NULL,
-          version=data.page_migrations.version+1
+          proposed_at=now(), confirmed_by_user_id=NULL, confirmed_at=NULL, version=data.page_migrations.version+1
         WHERE data.page_migrations.state<>'applied' AND NOT (data.page_migrations.plan_json ? 'draft')
         RETURNING state,plan_json,report_json,version,proposed_at`,
       values: [spaceId, JSON.stringify(plan)], maxRows: 1,
@@ -261,44 +233,37 @@ export class PostgresPageMigrationRepository {
     throw conflict();
   }
 
-  /**
-   * Publishes the draft at `version`, as a Space owner or admin or their Agent.
-   * Applying again after it succeeded returns the applied migration unchanged:
-   * the pages evolve on their own from then on.
-   */
-  async apply(input: { requestId: string; spaceId: string; principal: PagePrincipal; version: number }):
-    Promise<PageMigration> {
-    return this.run(input.requestId, "page.migration.apply", input.spaceId, async (tx) => {
-      const actor = await this.admin(tx, input.spaceId, input.principal, true);
+  async apply(input: { requestId: string; spaceId: string; principal: PagePrincipal; version: number }): Promise<PageMigration> {
+    return this.withAdmin(input, "page.migration.apply", true, async (tx, actor) => {
       const row = await this.row(tx, input.spaceId, true);
       if (row?.state === "applied") return this.view(input.spaceId, row, []);
       if (!row?.plan_json.draft || Number(row.version) !== input.version) throw conflict();
       const { draft, drafter } = row.plan_json as { draft: PageMigrationDraft; drafter: PageAuthor };
       const sources = await this.readableSources(tx, input.spaceId, draft, actor);
       const report = await this.publish(tx, input.spaceId, actor.userId, draft, drafter, sources);
-      // The pages' revisions now own the text; the record keeps who drafted
-      // it, who applied it, and which page each draft node became,
-      // so no second copy outlives a purge.
-      const pages = await Promise.all(draft.pages.map(async (page) =>
-        ({ key: page.key, pageId: await migratedPageId(input.spaceId, page.key) })));
+      const pages = await Promise.all(draft.pages.map(async (page) => ({ key: page.key, pageId: await migratedPageId(input.spaceId, page.key) })));
       const applied: PageMigrationApplied = { by: actor.author };
-      const stored = await tx.query<MigrationRow>({
+      const [stored] = await tx.query<MigrationRow>({
         name: "page_migration_applied_v3",
         text: `UPDATE data.page_migrations SET state='applied', plan_json=$4::jsonb, confirmed_by_user_id=$2,
             confirmed_at=now(), applied_at=now(), report_json=$3::jsonb, version=version+1
           WHERE space_id=$1 RETURNING state,plan_json,report_json,version,proposed_at`,
-        values: [input.spaceId, actor.isAgent ? null : actor.userId, JSON.stringify(report),
-          JSON.stringify({ drafter, pages, applied })],
+        values: [input.spaceId, actor.isAgent ? null : actor.userId, JSON.stringify(report), JSON.stringify({ drafter, pages, applied })],
         maxRows: 1,
       });
-      return this.view(input.spaceId, stored[0]!, []);
+      return this.view(input.spaceId, stored!, []);
     });
   }
 
-  private async publish(tx: DatabaseTransaction, spaceId: string, userId: string, draft: PageMigrationDraft,
-    drafter: PageAuthor, sources: SourceRow[]): Promise<PageMigrationReport> {
+  private async publish(
+    tx: DatabaseTransaction,
+    spaceId: string,
+    userId: string,
+    draft: PageMigrationDraft,
+    drafter: PageAuthor,
+    sources: SourceRow[],
+  ): Promise<PageMigrationReport> {
     const closed = sources.filter((source) => source.mode === "closed").map((source) => source.channel_id);
-    // Readers of each closed source as they are now, not as they were when the draft was written.
     const readers = new Map<string, Set<string>>(closed.map((id) => [id, new Set<string>()]));
     if (closed.length) {
       const grants = await tx.query<QueryResultRow & { channel_id: string; subject_id: string }>({
@@ -312,12 +277,10 @@ export class PostgresPageMigrationRepository {
     }
     const lastRoot = (await tx.query<QueryResultRow & { position: string }>({
       name: "page_migration_last_root_v1",
-      text: `SELECT position FROM data.pages WHERE space_id=$1 AND parent_page_id IS NULL
-        ORDER BY position DESC LIMIT 1`,
+      text: "SELECT position FROM data.pages WHERE space_id=$1 AND parent_page_id IS NULL ORDER BY position DESC LIMIT 1",
       values: [spaceId], maxRows: 1,
     }))[0]?.position ?? null;
-    const pageIds = new Map<string, string>();
-    for (const page of draft.pages) pageIds.set(page.key, await migratedPageId(spaceId, page.key));
+    const pageIds = new Map(await Promise.all(draft.pages.map(async (page) => [page.key, await migratedPageId(spaceId, page.key)] as const)));
     const lastPosition = new Map<string | null, string | null>([[null, lastRoot]]);
     const report: PageMigrationReport = { pages: 0, links: 0, restrictedPages: 0 };
     const now = new Date().toISOString();
@@ -340,7 +303,6 @@ export class PostgresPageMigrationRepository {
         text: `INSERT INTO data.page_revisions (space_id,page_id,revision,body,authors_json,conversation_ids,
             kind,based_on_revision,created_at)
           VALUES ($1,$2,1,$3,$4::jsonb,$5::text[],'edit',NULL,$6)`,
-        // The draft's title, as the owner last revised it, is the page's name: it is the heading the document opens with.
         values: [spaceId, pageId, renamedPageBody(page.body, page.title), JSON.stringify([drafter]), page.sources, now],
         maxRows: 0,
       });
@@ -364,8 +326,7 @@ export class PostgresPageMigrationRepository {
           text: `INSERT INTO data.page_links (space_id,link_id,conversation_id,page_id,block_id,source,
               created_by_kind,created_by_id,created_at,last_seen_at)
             VALUES ($1,$2,$3,$4,'','migration',$5,$6,$7,$7)`,
-          values: [spaceId, `migration:${pageId}:${conversationId}`, conversationId, pageId,
-            drafter.kind, drafter.id, now],
+          values: [spaceId, `migration:${pageId}:${conversationId}`, conversationId, pageId, drafter.kind, drafter.id, now],
           maxRows: 0,
         });
         report.links++;
@@ -373,8 +334,4 @@ export class PostgresPageMigrationRepository {
     }
     return report;
   }
-}
-
-function conflict(): PageMigrationError {
-  return new PageMigrationError("page_migration_conflict", 409, "The draft changed; read it again");
 }
