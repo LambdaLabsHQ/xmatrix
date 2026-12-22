@@ -74,7 +74,7 @@ export type {
   ThreadReplyParticipant,
 } from "./workspace-shell-message-model";
 export { replyPreviewSequence } from "./workspace-shell-message-model";
-export { agentInstancePresenceLabel, isTraceDeltaPhase } from "./workspace-shell-presence";
+export { agentInstancePresenceLabel } from "./workspace-shell-presence";
 export type { LlmQuotaUsage, LlmUsage, LocalManagedAgent, UsageLimitSummary } from "./workspace-shell-domain-types";
 export type { HistoryWindow as ChannelHistoryCacheEntry } from "./channel-history-book";
 export { copyTextToClipboard, busiestAgentInstance } from "./workspace-shell-formatters";

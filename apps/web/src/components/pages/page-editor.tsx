@@ -31,7 +31,10 @@ import {
 } from "@/components/dashboard/live-block-completion-position";
 import { findEnclosingTablePos } from "@/components/dashboard/live-block-node-views";
 import {
-  attachViewTcbDomInputEnvelope,
+  attachTcbDomInputEnvelope,
+  flatTextOffsetOfProseMirrorPos,
+  proseMirrorPosOfFlatTextOffset,
+  sealKernelTransaction,
   type DomEnvelopeController,
 } from "@/components/dashboard/tcb-editor-input-bridge";
 import { planStaleSafeCompletionPatch } from "@/components/dashboard/tcb-editor-pure-reducers";
@@ -43,7 +46,7 @@ import {
 } from "@/components/document/document-textblock-completion";
 import { useDocumentSessionPool } from "@/components/document/document-session-context";
 import { applyDocumentTransaction, sealDocumentCommand } from "@/components/document/document-transaction";
-import { hasRemoteAwarenessChange, remoteChangesKey } from "@/components/document/document-editor-plugins";
+import { remoteChangesKey } from "@/components/document/document-editor-plugins";
 import {
   createDocumentImeGuard,
   dispatchDeferredImeMetas,
@@ -1151,9 +1154,24 @@ export function PageEditor(props: PageEditorProps) {
     if (mountedEditorDom) hostEl.appendChild(mountedEditorDom);
     editorRef = editor;
     view.current = editor;
-    tcbDomEnvelope = attachViewTcbDomInputEnvelope(editor, {
+    tcbDomEnvelope = attachTcbDomInputEnvelope(editor.dom, {
+      readAuthoritativeText: () => (editor.isDestroyed ? "" : editor.state.doc.textContent),
+      applyTrustedInsert: (from, to, text, txToken) => {
+        if (editor.isDestroyed || text.length === 0) return;
+        const curSel = editor.state.selection.from;
+        const startPos = from === to && flatTextOffsetOfProseMirrorPos(editor.state.doc, curSel) === from
+          ? curSel
+          : proseMirrorPosOfFlatTextOffset(editor.state.doc, from, from < to);
+        const endPos = to === from
+          ? startPos
+          : Math.max(startPos, proseMirrorPosOfFlatTextOffset(editor.state.doc, to, false));
+        editor.dispatch(sealKernelTransaction(editor.state.tr.insertText(text, startPos, endPos), { txToken }));
+      },
       applyHistoryIntent: (dir) => {
         if (!editor.isDestroyed) (dir === "undo" ? yUndo : yRedo)(editor.state);
+      },
+      reconcileDomFromAuthoritative: () => {
+        if (!editor.isDestroyed) editor.updateState(editor.state);
       },
       onNativeImeCommit: () => {
         if (!editor.isDestroyed && !editor.composing && !imeGuard.isComposing()) session.flushComposingUpdates();
@@ -1173,7 +1191,13 @@ export function PageEditor(props: PageEditorProps) {
     const resized = new ResizeObserver(() => measure());
     resized.observe(editor.dom);
     const measureOnRemoteAwareness = (changes: { added: number[]; updated: number[]; removed: number[] }) => {
-      if (hasRemoteAwarenessChange(changes, session.doc.clientID)) measure();
+      if (
+        changes.added.some((id) => id !== session.doc.clientID)
+        || changes.updated.some((id) => id !== session.doc.clientID)
+        || changes.removed.some((id) => id !== session.doc.clientID)
+      ) {
+        measure();
+      }
     };
     session.awareness.on("change", measureOnRemoteAwareness);
     measure();
