@@ -41,6 +41,7 @@ import {
 
 const TICKET_TIMEOUT_MS = 10_000;
 const FLUSH_DRAIN_MS = 5_000;
+const LOCAL_UNDO_CAPTURE_TIMEOUT_MS = 500;
 
 export interface ChannelBlockYjsUser {
   readonly id?: string;
@@ -68,7 +69,6 @@ export interface ChannelBlockYjsSessionInput {
   readonly blockId: string;
   readonly token: string;
   readonly user: ChannelBlockYjsUser;
-  /** When true, connects and syncs Y.Doc silently without publishing local awareness until `resume(user)` is called. */
   readonly startParked?: boolean;
   readonly window?: {
     ticket(signal: AbortSignal): Promise<ChannelDocumentYjsTicketResponse>;
@@ -80,27 +80,22 @@ export interface ChannelBlockYjsSessionInput {
   readonly createSocket?: (url: string, protocol: string) => SocketTransport;
 }
 
-/** Encodes a `CHANNEL_BLOCK_YJS_MSG_FLUSH` (3) binary command frame. */
-export function encodeChannelBlockFlush(payload: ChannelBlockYjsFlushPayload): Uint8Array {
+function encodeFlushJson(payload: unknown): Uint8Array {
   const encoder = encoding.createEncoder();
   encoding.writeVarUint(encoder, CHANNEL_BLOCK_YJS_MSG_FLUSH);
-  encoding.writeVarString(
-    encoder,
-    JSON.stringify({
-      ...(payload.reason ? { reason: payload.reason } : {}),
-      ...(payload.invocationSelections !== undefined
-        ? { invocationSelections: payload.invocationSelections }
-        : {}),
-      ...(payload.commandId ? { commandId: payload.commandId } : {}),
-      ...(payload.expectedEntityVersion !== undefined
-        ? { expectedEntityVersion: payload.expectedEntityVersion }
-        : {}),
-      ...(payload.recoveryOpIds !== undefined
-        ? { recoveryOpIds: payload.recoveryOpIds }
-        : {}),
-    }),
-  );
+  encoding.writeVarString(encoder, JSON.stringify(payload));
   return encoding.toUint8Array(encoder);
+}
+
+/** Encodes a `CHANNEL_BLOCK_YJS_MSG_FLUSH` (3) binary command frame. */
+export function encodeChannelBlockFlush(payload: ChannelBlockYjsFlushPayload): Uint8Array {
+  return encodeFlushJson({
+    ...(payload.reason ? { reason: payload.reason } : {}),
+    ...(payload.invocationSelections !== undefined ? { invocationSelections: payload.invocationSelections } : {}),
+    ...(payload.commandId ? { commandId: payload.commandId } : {}),
+    ...(payload.expectedEntityVersion !== undefined ? { expectedEntityVersion: payload.expectedEntityVersion } : {}),
+    ...(payload.recoveryOpIds !== undefined ? { recoveryOpIds: payload.recoveryOpIds } : {}),
+  });
 }
 
 function locateXmlTextOffset(
@@ -109,10 +104,13 @@ function locateXmlTextOffset(
   preferNextAtBoundary: boolean,
 ): { readonly node: Y.XmlText; readonly index: number } | null {
   const stack: Array<Y.XmlFragment | Y.XmlElement | Y.XmlText> = [];
-  for (let i = fragment.length - 1; i >= 0; i -= 1) {
-    const child = fragment.get(i);
-    if (child instanceof Y.XmlText || child instanceof Y.XmlElement) stack.push(child);
-  }
+  const pushChildren = (container: Y.XmlFragment | Y.XmlElement) => {
+    for (let i = container.length - 1; i >= 0; i -= 1) {
+      const child = container.get(i);
+      if (child instanceof Y.XmlText || child instanceof Y.XmlElement) stack.push(child);
+    }
+  };
+  pushChildren(fragment);
   let cursor = 0;
   let lastText: Y.XmlText | null = null;
   while (stack.length > 0) {
@@ -120,105 +118,55 @@ function locateXmlTextOffset(
     if (next instanceof Y.XmlText) {
       lastText = next;
       const len = next.length;
-      // ProseMirror's flat text offset (`doc.textContent`) concatenates text nodes with NO extra
-      // separator between paragraphs (#123-1), so advance `cursor` by exact `len` (never `len + 1`).
-      const inRange = preferNextAtBoundary
-        ? flatOffset < cursor + len
-        : flatOffset <= cursor + len;
-      if (inRange) {
+      if (preferNextAtBoundary ? flatOffset < cursor + len : flatOffset <= cursor + len) {
         return { node: next, index: Math.max(0, flatOffset - cursor) };
       }
       cursor += len;
     } else if (next instanceof Y.XmlElement) {
-      for (let i = next.length - 1; i >= 0; i -= 1) {
-        const child = next.get(i);
-        if (child instanceof Y.XmlText || child instanceof Y.XmlElement) stack.push(child);
-      }
+      pushChildren(next);
     }
   }
   return lastText ? { node: lastText, index: lastText.length } : null;
 }
 
 type YjsMarkIdTuple = readonly [number, number];
-type YjsFormatChangeTuple = readonly [
-  number,
-  number,
-  number,
-  string,
-  unknown,
-  unknown,
-  YjsMarkIdTuple | null,
-];
-type YjsElementAttrChangeTuple = readonly [
-  number,
-  number,
-  string,
-  boolean,
-  unknown,
-  boolean,
-  unknown,
-  YjsMarkIdTuple | null,
-];
-type YjsDeletedTextSliceTuple = readonly [
-  number,
-  number,
-  number,
-  string,
-  Record<string, unknown> | null,
-];
+type YjsFormatChangeTuple = readonly [number, number, number, string, unknown, unknown, YjsMarkIdTuple | null];
+type YjsElementAttrChangeTuple = readonly [number, number, string, boolean, unknown, boolean, unknown, YjsMarkIdTuple | null];
+type YjsDeletedTextSliceTuple = readonly [number, number, number, string, Record<string, unknown> | null];
 type YjsSerializedTextRun = readonly [
-  string,
-  Record<string, unknown> | null,
-  number,
-  number,
-  Record<string, YjsMarkIdTuple> | null,
-  number | null,
-  YjsMarkIdTuple | null,
-  YjsMarkIdTuple | null,
-  (readonly [string, unknown])?,
+  string, Record<string, unknown> | null, number, number,
+  Record<string, YjsMarkIdTuple> | null, number | null,
+  YjsMarkIdTuple | null, YjsMarkIdTuple | null, (readonly [string, unknown])?,
 ];
-type YjsSerializedAttrEntry = readonly [
-  number,
-  number,
-  boolean,
-  unknown,
-  YjsMarkIdTuple | null,
-  YjsMarkIdTuple | null,
-];
+type YjsSerializedAttrEntry = readonly [number, number, boolean, unknown, YjsMarkIdTuple | null, YjsMarkIdTuple | null];
 type YjsSerializedXmlNode =
   | {
-      readonly t: "del";
-      readonly id: YjsMarkIdTuple;
-      readonly origin: YjsMarkIdTuple | null;
-      readonly rightOrigin: YjsMarkIdTuple | null;
-    }
+    readonly t: "del";
+    readonly id: YjsMarkIdTuple;
+    readonly origin: YjsMarkIdTuple | null;
+    readonly rightOrigin: YjsMarkIdTuple | null
+  }
   | {
-      readonly t: "text";
-      readonly id: YjsMarkIdTuple;
-      readonly origin: YjsMarkIdTuple | null;
-      readonly rightOrigin: YjsMarkIdTuple | null;
-      readonly runs: readonly YjsSerializedTextRun[];
-    }
+    readonly t: "text";
+    readonly id: YjsMarkIdTuple;
+    readonly origin: YjsMarkIdTuple | null;
+    readonly rightOrigin: YjsMarkIdTuple | null;
+    readonly runs: readonly YjsSerializedTextRun[]
+  }
   | {
-      readonly t: "el";
-      readonly id: YjsMarkIdTuple;
-      readonly origin: YjsMarkIdTuple | null;
-      readonly rightOrigin: YjsMarkIdTuple | null;
-      readonly name: string;
-      readonly attrs: Record<string, unknown> | null;
-      readonly attrMarkIds: Record<string, YjsMarkIdTuple> | null;
-      readonly attrHistory: Record<string, readonly YjsSerializedAttrEntry[]>;
-      readonly children: readonly YjsSerializedXmlNode[];
-    };
-type YjsDeletedChildTuple = readonly [
-  number,
-  number,
-  number,
-  number,
-  YjsSerializedXmlNode,
-];
+    readonly t: "el";
+    readonly id: YjsMarkIdTuple;
+    readonly origin: YjsMarkIdTuple | null;
+    readonly rightOrigin: YjsMarkIdTuple | null;
+    readonly name: string;
+    readonly attrs: Record<string, unknown> | null;
+    readonly attrMarkIds: Record<string, YjsMarkIdTuple> | null;
+    readonly attrHistory: Record<string, readonly YjsSerializedAttrEntry[]>;
+    readonly children: readonly YjsSerializedXmlNode[];
+  };
+type YjsDeletedChildTuple = readonly [number, number, number, number, YjsSerializedXmlNode];
 
-type YjsRawListItem = {
+interface YjsRawListItem {
   readonly right: YjsRawListItem | null;
   readonly left?: YjsRawListItem | null;
   readonly origin?: { readonly client: number; readonly clock: number } | null;
@@ -234,180 +182,145 @@ type YjsRawListItem = {
     readonly type?: unknown;
     readonly arr?: readonly unknown[];
   };
-};
+}
 
-/**
- * Computes exact per-character formatting deltas (`formatChanges`), per-`Y.XmlElement`
- * attribute deltas (`attrChanges`), same-client deleted text slices (`deletedTextSlices`),
- * AND same-client deleted structural subtrees (`deletedChildren`) produced by the active
- * Yjs transaction BEFORE Yjs garbage-collects deleted items at transaction end (#173..#179).
- */
+const toMarkTuple = (id?: {
+  readonly client: number;
+  readonly clock: number
+} | null): YjsMarkIdTuple | null =>
+  id ? [id.client, id.clock] : null;
+
+function applyFormatAttr(
+  attrs: Record<string, unknown>,
+  markIds: Record<string, YjsMarkIdTuple> | null,
+  item: YjsRawListItem,
+  key: string,
+  val: unknown,
+): void {
+  if (val === null) {
+    delete attrs[key];
+    if (markIds) delete markIds[key];
+  } else {
+    attrs[key] = val;
+    if (markIds) markIds[key] = [item.id.client, item.id.clock];
+  }
+}
+
+function rawStart(node: Y.XmlFragment | Y.XmlElement | Y.XmlText): YjsRawListItem | null {
+  return (node as unknown as { _start: YjsRawListItem | null })._start;
+}
+
+function rawMapOf(node: Y.XmlElement): Map<string, YjsRawListItem> | undefined {
+  return (node as unknown as { _map?: Map<string, YjsRawListItem> })._map;
+}
+
+/** Computes exact formatting, attribute, and deleted text/subtree recovery deltas before Yjs GC. */
 function collectTransactionRecoveryDeltas(
   docClientId: number,
   fragment: Y.XmlFragment,
   createdRange: readonly [number, number, number] | undefined,
   deletedIds: ReadonlyArray<readonly [number, number, number]>,
-): {
-  readonly formatChanges: YjsFormatChangeTuple[];
-  readonly attrChanges: YjsElementAttrChangeTuple[];
-  readonly deletedTextSlices: YjsDeletedTextSliceTuple[];
-  readonly deletedChildren: YjsDeletedChildTuple[];
-} {
+) {
   const formatChanges: YjsFormatChangeTuple[] = [];
   const attrChanges: YjsElementAttrChangeTuple[] = [];
   const deletedTextSlices: YjsDeletedTextSliceTuple[] = [];
   const deletedChildren: YjsDeletedChildTuple[] = [];
-  const stack: Array<Y.XmlFragment | Y.XmlElement | Y.XmlText> = [fragment];
   const createdEnd = createdRange ? createdRange[1] + createdRange[2] : 0;
   const isItemCreated = (id: { readonly client: number; readonly clock: number }): boolean =>
-    createdRange !== undefined
-    && id.client === createdRange[0]
-    && id.clock >= createdRange[1]
-    && id.clock < createdEnd;
-  const isItemDeletedInTx = (
-    deleted: boolean,
-    id: { readonly client: number; readonly clock: number },
-  ): boolean =>
-    deleted
-    && deletedIds.some(([dc, dk, dl]) => dc === id.client && id.clock >= dk && id.clock < dk + dl);
+    createdRange !== undefined && id.client === createdRange[0] && id.clock >= createdRange[1] && id.clock < createdEnd;
+  const isItemDeletedInTx = (deleted: boolean, id: {
+    readonly client: number;
+    readonly clock: number
+  }): boolean =>
+    deleted && deletedIds.some(([dc, dk, dl]) => dc === id.client && id.clock >= dk && id.clock < dk + dl);
   const wasLiveBeforeTx = (item: { readonly id: { readonly client: number; readonly clock: number }; readonly deleted: boolean }): boolean =>
     !isItemCreated(item.id) && (!item.deleted || isItemDeletedInTx(item.deleted, item.id));
 
-  const serializeDeletedSubtree = (
-    node: Y.XmlElement | Y.XmlText,
-    rootItem: YjsRawListItem,
-  ): { readonly spec: YjsSerializedXmlNode; readonly maxLocalClock: number } => {
-    const toMarkTuple = (id?: { readonly client: number; readonly clock: number } | null): YjsMarkIdTuple | null =>
-      id ? [id.client, id.clock] : null;
+  const serializeDeletedSubtree = (node: Y.XmlElement | Y.XmlText, rootItem: YjsRawListItem) => {
     let maxLocalClock = rootItem.id.client === docClientId ? rootItem.id.clock : -1;
-    const trackLocal = (id: { readonly client: number; readonly clock: number }, len = 1): void => {
-      if (id.client === docClientId) {
-        const end = id.clock + Math.max(1, len) - 1;
-        if (end > maxLocalClock) maxLocalClock = end;
-      }
+    const trackLocal = (id: { readonly client: number; readonly clock: number }, len = 1) => {
+      if (id.client === docClientId) maxLocalClock = Math.max(maxLocalClock, id.clock + Math.max(1, len) - 1);
     };
     const build = (
       n: Y.XmlElement | Y.XmlText,
       nodeId: YjsMarkIdTuple,
-      nodeOrigin: YjsMarkIdTuple | null,
-      nodeRightOrigin: YjsMarkIdTuple | null,
+      origin: YjsMarkIdTuple | null,
+      rightOrigin: YjsMarkIdTuple | null,
     ): YjsSerializedXmlNode => {
       if (n instanceof Y.XmlText) {
         const runs: YjsSerializedTextRun[] = [];
         const attrs: Record<string, unknown> = {};
         const attrMarkIds: Record<string, YjsMarkIdTuple> = {};
-        let cur = (n as unknown as { _start: YjsRawListItem | null })._start;
-        while (cur) {
-          if (!isItemCreated(cur.id)) {
-            const orig = toMarkTuple(cur.origin);
-            const rOrig = toMarkTuple(cur.rightOrigin);
-            if (wasLiveBeforeTx(cur)) {
-              if (!cur.countable && typeof cur.content?.key === "string") {
-                trackLocal(cur.id, cur.length);
-                if (cur.content.value === null) {
-                  delete attrs[cur.content.key];
-                  delete attrMarkIds[cur.content.key];
-                } else {
-                  attrs[cur.content.key] = cur.content.value;
-                  attrMarkIds[cur.content.key] = [cur.id.client, cur.id.clock];
-                }
-                runs.push([
-                  "",
-                  null,
-                  cur.id.client,
-                  cur.id.clock,
-                  null,
-                  cur.length,
-                  orig,
-                  rOrig,
-                  [cur.content.key, cur.content.value],
-                ]);
-              } else if (cur.countable && typeof cur.content?.str === "string" && cur.content.str.length > 0) {
-                trackLocal(cur.id, cur.length);
-                const keys = Object.keys(attrs);
-                runs.push([
-                  cur.content.str,
-                  keys.length > 0 ? { ...attrs } : null,
-                  cur.id.client,
-                  cur.id.clock,
-                  keys.length > 0 ? { ...attrMarkIds } : null,
-                  null,
-                  orig,
-                  rOrig,
-                ]);
-              } else if (cur.length > 0) {
-                runs.push(["", null, cur.id.client, cur.id.clock, null, cur.length, orig, rOrig]);
-              }
+        for (let cur = rawStart(n); cur; cur = cur.right) {
+          if (isItemCreated(cur.id)) continue;
+          const orig = toMarkTuple(cur.origin);
+          const rOrig = toMarkTuple(cur.rightOrigin);
+          if (wasLiveBeforeTx(cur)) {
+            if (!cur.countable && typeof cur.content?.key === "string") {
+              trackLocal(cur.id, cur.length);
+              applyFormatAttr(attrs, attrMarkIds, cur, cur.content.key, cur.content.value);
+              runs.push(["", null, cur.id.client, cur.id.clock, null, cur.length, orig, rOrig, [cur.content.key, cur.content.value]]);
+            } else if (cur.countable && typeof cur.content?.str === "string" && cur.content.str.length > 0) {
+              trackLocal(cur.id, cur.length);
+              const hasAttrs = Object.keys(attrs).length > 0;
+              runs.push([cur.content.str, hasAttrs ? { ...attrs } : null, cur.id.client, cur.id.clock, hasAttrs ? { ...attrMarkIds } : null, null, orig, rOrig]);
             } else if (cur.length > 0) {
-              // Preserve pre-tx-2 deleted/GC'd anchor items with exact Yjs origin/rightOrigin (#185, #187)!
               runs.push(["", null, cur.id.client, cur.id.clock, null, cur.length, orig, rOrig]);
             }
+          } else if (cur.length > 0) {
+            runs.push(["", null, cur.id.client, cur.id.clock, null, cur.length, orig, rOrig]);
           }
-          cur = cur.right;
         }
-        return { t: "text", id: nodeId, origin: nodeOrigin, rightOrigin: nodeRightOrigin, runs };
+        return { t: "text", id: nodeId, origin, rightOrigin, runs };
       }
       const attrsObj: Record<string, unknown> = {};
       const attrMarksObj: Record<string, YjsMarkIdTuple> = {};
       const attrHistoryObj: Record<string, YjsSerializedAttrEntry[]> = {};
-      const rawMap = (n as unknown as { _map?: Map<string, YjsRawListItem> })._map;
-      if (rawMap) {
-        for (const [key, head] of rawMap.entries()) {
-          const chain: YjsSerializedAttrEntry[] = [];
-          let foundLive = false;
-          let cur: YjsRawListItem | null = head;
-          while (cur) {
-            if (!isItemCreated(cur.id)) {
-              trackLocal(cur.id, 1);
-              const live = wasLiveBeforeTx(cur);
-              const hasVal = live && Array.isArray(cur.content?.arr) && cur.content.arr.length > 0;
-              const val = hasVal ? cur.content!.arr![cur.content!.arr!.length - 1] : null;
-              if (hasVal && !foundLive) {
-                attrsObj[key] = val;
-                attrMarksObj[key] = [cur.id.client, cur.id.clock];
-                foundLive = true;
-              }
-              chain.push([
-                cur.id.client,
-                cur.id.clock,
-                !live,
-                val,
-                toMarkTuple(cur.origin),
-                toMarkTuple(cur.rightOrigin),
-              ]);
-            }
-            cur = cur.left ?? null;
+      for (const [key, head] of rawMapOf(n)?.entries() ?? []) {
+        const chain: YjsSerializedAttrEntry[] = [];
+        let foundLive = false;
+        for (let cur: YjsRawListItem | null = head; cur; cur = cur.left ?? null) {
+          if (isItemCreated(cur.id)) continue;
+          trackLocal(cur.id, 1);
+          const live = wasLiveBeforeTx(cur);
+          const arr = cur.content?.arr;
+          const hasVal = live && Array.isArray(arr) && arr.length > 0;
+          const val = hasVal ? arr[arr.length - 1] : null;
+          if (hasVal && !foundLive) {
+            attrsObj[key] = val;
+            attrMarksObj[key] = [cur.id.client, cur.id.clock];
+            foundLive = true;
           }
-          if (chain.length > 0) {
-            chain.reverse();
-            attrHistoryObj[key] = chain;
-          }
+          chain.push([cur.id.client, cur.id.clock, !live, val, toMarkTuple(cur.origin), toMarkTuple(cur.rightOrigin)]);
         }
+        if (chain.length > 0) attrHistoryObj[key] = chain.reverse();
       }
       const children: YjsSerializedXmlNode[] = [];
-      let childCur = (n as unknown as { _start: YjsRawListItem | null })._start;
-      while (childCur) {
-        if (!isItemCreated(childCur.id)) {
-          const orig = toMarkTuple(childCur.origin);
-          const rOrig = toMarkTuple(childCur.rightOrigin);
-          if (childCur.countable && wasLiveBeforeTx(childCur)) {
-            const child = childCur.content?.type;
-            if (child instanceof Y.XmlElement || child instanceof Y.XmlText) {
-              trackLocal(childCur.id, 1);
-              children.push(build(child, [childCur.id.client, childCur.id.clock], orig, rOrig));
-            }
-          } else {
-            children.push({ t: "del", id: [childCur.id.client, childCur.id.clock], origin: orig, rightOrigin: rOrig });
+      for (let childCur = rawStart(n); childCur; childCur = childCur.right) {
+        if (isItemCreated(childCur.id)) continue;
+        const orig = toMarkTuple(childCur.origin);
+        const rOrig = toMarkTuple(childCur.rightOrigin);
+        if (childCur.countable && wasLiveBeforeTx(childCur)) {
+          const child = childCur.content?.type;
+          if (child instanceof Y.XmlElement || child instanceof Y.XmlText) {
+            trackLocal(childCur.id, 1);
+            children.push(build(child, [childCur.id.client, childCur.id.clock], orig, rOrig));
           }
+        } else {
+          children.push({
+            t: "del",
+            id: [childCur.id.client, childCur.id.clock],
+            origin: orig,
+            rightOrigin: rOrig,
+          });
         }
-        childCur = childCur.right;
       }
       const hasAttrs = Object.keys(attrsObj).length > 0;
       return {
         t: "el",
         id: nodeId,
-        origin: nodeOrigin,
-        rightOrigin: nodeRightOrigin,
+        origin,
+        rightOrigin,
         name: n.nodeName,
         attrs: hasAttrs ? attrsObj : null,
         attrMarkIds: hasAttrs ? attrMarksObj : null,
@@ -421,143 +334,89 @@ function collectTransactionRecoveryDeltas(
     };
   };
 
+  const stack: Array<Y.XmlFragment | Y.XmlElement | Y.XmlText> = [fragment];
   while (stack.length > 0) {
     const next = stack.pop()!;
     if (next instanceof Y.XmlText) {
       const beforeAttrs: Record<string, unknown> = {};
       const beforeAttrMarkIds: Record<string, YjsMarkIdTuple> = {};
       const afterAttrs: Record<string, unknown> = {};
-      let cur = (next as unknown as { _start: YjsRawListItem | null })._start;
-      while (cur) {
-        const item = cur;
+      for (let item = rawStart(next); item; item = item.right) {
         const isCreated = isItemCreated(item.id);
-        const isDeletedInTx = isItemDeletedInTx(item.deleted, item.id);
+        const isDeleted = isItemDeletedInTx(item.deleted, item.id);
         if (!item.countable && typeof item.content?.key === "string") {
-          const key = item.content.key;
-          const val = item.content.value;
-          if (!isCreated && (!item.deleted || isDeletedInTx)) {
-            if (val === null) {
-              delete beforeAttrs[key];
-              delete beforeAttrMarkIds[key];
-            } else {
-              beforeAttrs[key] = val;
-              beforeAttrMarkIds[key] = [item.id.client, item.id.clock];
-            }
-          }
-          if (!item.deleted) {
-            if (val === null) delete afterAttrs[key];
-            else afterAttrs[key] = val;
-          }
+          const { key, value } = item.content;
+          if (!isCreated && (!item.deleted || isDeleted)) applyFormatAttr(beforeAttrs, beforeAttrMarkIds, item, key, value);
+          if (!item.deleted) applyFormatAttr(afterAttrs, null, item, key, value);
         } else if (item.countable && !isCreated && item.length > 0) {
           if (!item.deleted) {
-            const keys = new Set<string>([...Object.keys(beforeAttrs), ...Object.keys(afterAttrs)]);
-            for (const key of keys) {
+            for (const key of new Set([...Object.keys(beforeAttrs), ...Object.keys(afterAttrs)])) {
               const bVal = key in beforeAttrs ? beforeAttrs[key] : null;
               const aVal = key in afterAttrs ? afterAttrs[key] : null;
               if (JSON.stringify(bVal) !== JSON.stringify(aVal)) {
-                formatChanges.push([
-                  item.id.client,
-                  item.id.clock,
-                  item.length,
-                  key,
-                  aVal,
-                  bVal,
-                  beforeAttrMarkIds[key] ?? null,
-                ]);
+                formatChanges.push([item.id.client, item.id.clock, item.length, key, aVal, bVal, beforeAttrMarkIds[key] ?? null]);
               }
             }
-          } else if (isDeletedInTx && item.id.client === docClientId && typeof item.content?.str === "string" && item.content.str.length > 0) {
-            const attrKeys = Object.keys(beforeAttrs);
+          } else if (isDeleted && item.id.client === docClientId && typeof item.content?.str === "string" && item.content.str.length > 0) {
             deletedTextSlices.push([
               item.id.client,
               item.id.clock,
               item.length,
               item.content.str,
-              attrKeys.length > 0 ? { ...beforeAttrs } : null,
+              Object.keys(beforeAttrs).length > 0 ? { ...beforeAttrs } : null,
             ]);
           }
         }
-        cur = item.right;
       }
-    } else {
-      if (next instanceof Y.XmlElement) {
-        const elRaw = next as unknown as {
-          _item?: { readonly id: { readonly client: number; readonly clock: number }; readonly deleted: boolean } | null;
-          _map?: Map<string, YjsRawListItem>;
-        };
-        const elItem = elRaw._item;
-        if (elItem && !elItem.deleted && !isItemCreated(elItem.id) && elRaw._map) {
-          for (const [key, head] of elRaw._map.entries()) {
-            const afterPresent = !head.deleted && Array.isArray(head.content?.arr) && head.content.arr.length > 0;
-            const afterVal = afterPresent ? head.content!.arr![head.content!.arr!.length - 1] : null;
-            let beforePresent = false;
-            let beforeVal: unknown = null;
-            let beforeMarkId: YjsMarkIdTuple | null = null;
-            let cur: YjsRawListItem | null = head;
-            while (cur) {
-              if (wasLiveBeforeTx(cur)) {
-                if (Array.isArray(cur.content?.arr) && cur.content.arr.length > 0) {
-                  beforePresent = true;
-                  beforeVal = cur.content.arr[cur.content.arr.length - 1];
-                  beforeMarkId = [cur.id.client, cur.id.clock];
-                }
-                break;
-              }
-              cur = cur.left ?? null;
+      continue;
+    }
+
+    if (next instanceof Y.XmlElement) {
+      const elItem = (next as unknown as { _item?: {
+        readonly id: { readonly client: number; readonly clock: number };
+        readonly deleted: boolean
+      } | null })._item;
+      if (elItem && !elItem.deleted && !isItemCreated(elItem.id)) {
+        for (const [key, head] of rawMapOf(next)?.entries() ?? []) {
+          const afterArr = head.content?.arr;
+          const afterPresent = !head.deleted && Array.isArray(afterArr) && afterArr.length > 0;
+          const afterVal = afterPresent ? afterArr[afterArr.length - 1] : null;
+          let beforePresent = false;
+          let beforeVal: unknown = null;
+          let beforeMarkId: YjsMarkIdTuple | null = null;
+          for (let cur: YjsRawListItem | null = head; cur; cur = cur.left ?? null) {
+            if (!wasLiveBeforeTx(cur)) continue;
+            if (Array.isArray(cur.content?.arr) && cur.content.arr.length > 0) {
+              beforePresent = true;
+              beforeVal = cur.content.arr[cur.content.arr.length - 1];
+              beforeMarkId = [cur.id.client, cur.id.clock];
             }
-            if (beforePresent !== afterPresent || JSON.stringify(beforeVal) !== JSON.stringify(afterVal)) {
-              attrChanges.push([
-                elItem.id.client,
-                elItem.id.clock,
-                key,
-                afterPresent,
-                afterVal,
-                beforePresent,
-                beforeVal,
-                beforeMarkId,
-              ]);
-            }
+            break;
+          }
+          if (beforePresent !== afterPresent || JSON.stringify(beforeVal) !== JSON.stringify(afterVal)) {
+            attrChanges.push([elItem.id.client, elItem.id.clock, key, afterPresent, afterVal, beforePresent, beforeVal, beforeMarkId]);
           }
         }
-      }
-      // Walk container `_start` so we capture BOTH live children (for recursive inspection) AND
-      // children deleted in THIS transaction (e.g. a paragraph created in an earlier tx of the
-      // same merged frame that was wiped out by a whole-doc replacement, #179)!
-      const liveChildrenToVisit: Array<Y.XmlElement | Y.XmlText> = [];
-      let childCur = (next as unknown as { _start: YjsRawListItem | null })._start;
-      while (childCur) {
-        if (childCur.countable) {
-          const child = childCur.content?.type;
-          if (child instanceof Y.XmlElement || child instanceof Y.XmlText) {
-            if (!childCur.deleted) {
-              liveChildrenToVisit.push(child);
-            } else if (!isItemCreated(childCur.id) && isItemDeletedInTx(childCur.deleted, childCur.id)) {
-              const { spec, maxLocalClock } = serializeDeletedSubtree(child, childCur);
-              if (maxLocalClock >= 0) {
-                deletedChildren.push([childCur.id.client, childCur.id.clock, docClientId, maxLocalClock, spec]);
-              }
-            }
-          }
-        }
-        childCur = childCur.right;
-      }
-      for (let i = liveChildrenToVisit.length - 1; i >= 0; i -= 1) {
-        stack.push(liveChildrenToVisit[i]!);
       }
     }
+    const liveChildren: Array<Y.XmlElement | Y.XmlText> = [];
+    for (let childCur = rawStart(next); childCur; childCur = childCur.right) {
+      const child = childCur.countable ? childCur.content?.type : undefined;
+      if (!(child instanceof Y.XmlElement || child instanceof Y.XmlText)) continue;
+      if (!childCur.deleted) {
+        liveChildren.push(child);
+      } else if (!isItemCreated(childCur.id) && isItemDeletedInTx(childCur.deleted, childCur.id)) {
+        const { spec, maxLocalClock } = serializeDeletedSubtree(child, childCur);
+        if (maxLocalClock >= 0) {
+          deletedChildren.push([childCur.id.client, childCur.id.clock, docClientId, maxLocalClock, spec]);
+        }
+      }
+    }
+    for (let i = liveChildren.length - 1; i >= 0; i -= 1) stack.push(liveChildren[i]!);
   }
   return { formatChanges, attrChanges, deletedTextSlices, deletedChildren };
 }
 
-/**
- * Records a recovery operation's exact `Y.RelativePosition` anchor bounds,
- * inserted text, exact deleted CRDT item ranges (`tr.deleteSet`), per-character
- * format deltas (`formatChanges`), `Y.XmlElement` attribute deltas (`attrChanges`),
- * and local deleted text/subtree snapshots inside the SAME `Y.Doc`
- * (`Y.Map("xmatrix_recovery_ops")`). Call inside the same `doc.transact((tr) => ...)`
- * as the edit so all changes and `recoveryOpId` travel atomically in ONE single
- * Yjs `SYNC` frame (#118-1, #152, #173, #175, #177, #179)!
- */
 /** @testonly Historical single-block recovery log compatibility. */
 export function recordYjsRecoveryOp(
   doc: Y.Doc,
@@ -572,59 +431,36 @@ export function recordYjsRecoveryOp(
   const activeTx = transaction ?? (doc as unknown as { _transaction?: Y.Transaction | null })._transaction ?? null;
   const deletedIds: Array<[number, number, number]> = [];
   let createdRange: [number, number, number] | undefined;
-  let formatChanges: YjsFormatChangeTuple[] = [];
-  let attrChanges: YjsElementAttrChangeTuple[] = [];
-  let deletedTextSlices: YjsDeletedTextSliceTuple[] = [];
-  let deletedChildren: YjsDeletedChildTuple[] = [];
+  let deltas: ReturnType<typeof collectTransactionRecoveryDeltas> = {
+    formatChanges: [], attrChanges: [], deletedTextSlices: [], deletedChildren: [],
+  };
   if (activeTx) {
-    if (activeTx.deleteSet?.clients) {
-      activeTx.deleteSet.clients.forEach((items, client) => {
-        for (const item of items) {
-          if (item.len > 0) deletedIds.push([client, item.clock, item.len]);
-        }
-      });
-    }
+    activeTx.deleteSet?.clients?.forEach((items, client) => {
+      for (const item of items) if (item.len > 0) deletedIds.push([client, item.clock, item.len]);
+    });
     const startClock = activeTx.beforeState?.get(doc.clientID) ?? 0;
     const endClock = Y.decodeStateVector(Y.encodeStateVector(doc)).get(doc.clientID) ?? startClock;
-    if (endClock > startClock) {
-      createdRange = [doc.clientID, startClock, endClock - startClock];
-    }
-    const deltas = collectTransactionRecoveryDeltas(doc.clientID, fragment, createdRange, deletedIds);
-    formatChanges = deltas.formatChanges;
-    attrChanges = deltas.attrChanges;
-    deletedTextSlices = deltas.deletedTextSlices;
-    deletedChildren = deltas.deletedChildren;
+    if (endClock > startClock) createdRange = [doc.clientID, startClock, endClock - startClock];
+    deltas = collectTransactionRecoveryDeltas(doc.clientID, fragment, createdRange, deletedIds);
   }
   const extraDeltas = {
     ...(createdRange ? { createdRange } : {}),
-    ...(formatChanges.length > 0 ? { formatChanges } : {}),
-    ...(attrChanges.length > 0 ? { attrChanges } : {}),
-    ...(deletedTextSlices.length > 0 ? { deletedTextSlices } : {}),
-    ...(deletedChildren.length > 0 ? { deletedChildren } : {}),
+    ...(deltas.formatChanges.length > 0 ? { formatChanges: deltas.formatChanges } : {}),
+    ...(deltas.attrChanges.length > 0 ? { attrChanges: deltas.attrChanges } : {}),
+    ...(deltas.deletedTextSlices.length > 0 ? { deletedTextSlices: deltas.deletedTextSlices } : {}),
+    ...(deltas.deletedChildren.length > 0 ? { deletedChildren: deltas.deletedChildren } : {}),
   };
-  const hasTextSpan = text.length > 0 && toOffset > fromOffset;
-  if (!hasTextSpan) {
-    // Structural-only, pure format-removal, or element-attribute-only recovery (#163, #173, #175):
-    if (!createdRange && formatChanges.length === 0 && attrChanges.length === 0) return false;
-    doc.getMap(CHANNEL_BLOCK_YJS_RECOVERY_OPS_MAP).set(opId, {
-      text: "",
-      deletedIds,
-      ...extraDeltas,
-    });
+  if (!(text.length > 0 && toOffset > fromOffset)) {
+    if (!createdRange && deltas.formatChanges.length === 0 && deltas.attrChanges.length === 0) return false;
+    doc.getMap(CHANNEL_BLOCK_YJS_RECOVERY_OPS_MAP).set(opId, { text: "", deletedIds, ...extraDeltas });
     return true;
   }
   const startLoc = locateXmlTextOffset(fragment, fromOffset, true);
   const endLoc = locateXmlTextOffset(fragment, toOffset, false);
   if (!startLoc || !endLoc) return false;
-  const startRel = Y.encodeRelativePosition(
-    Y.createRelativePositionFromTypeIndex(startLoc.node, startLoc.index, 0),
-  );
-  const endRel = Y.encodeRelativePosition(
-    Y.createRelativePositionFromTypeIndex(endLoc.node, endLoc.index, -1),
-  );
   doc.getMap(CHANNEL_BLOCK_YJS_RECOVERY_OPS_MAP).set(opId, {
-    startRel: Array.from(startRel),
-    endRel: Array.from(endRel),
+    startRel: Array.from(Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(startLoc.node, startLoc.index, 0))),
+    endRel: Array.from(Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(endLoc.node, endLoc.index, -1))),
     text,
     deletedIds,
     ...extraDeltas,
@@ -632,14 +468,11 @@ export function recordYjsRecoveryOp(
   return true;
 }
 
-/** Marks a revoked/undone recovery operation with a durable CRDT tombstone in `Y.Doc` so neither Yjs nor a late FLUSH can resurrect it (#127-1). */
 /** @testonly Historical single-block recovery log compatibility. */
 export function removeYjsRecoveryOp(doc: Y.Doc, opId: string): void {
   const map = doc.getMap(CHANNEL_BLOCK_YJS_RECOVERY_OPS_MAP);
   if (!map.has(opId)) return;
-  doc.transact(() => {
-    map.set(opId, { revoked: true });
-  }, ySyncPluginKey);
+  doc.transact(() => map.set(opId, { revoked: true }), ySyncPluginKey);
 }
 
 /** Decodes a `CHANNEL_BLOCK_YJS_MSG_NOTICE` (2) binary frame, returning null for other/malformed frames. */
@@ -648,24 +481,17 @@ export function decodeChannelBlockNotice(bytes: Uint8Array): ChannelBlockYjsNoti
     const decoder = decoding.createDecoder(bytes);
     if (decoding.readVarUint(decoder) !== CHANNEL_BLOCK_YJS_MSG_NOTICE) return null;
     const parsed = JSON.parse(decoding.readVarString(decoder)) as { type?: unknown } | null;
-    if (!parsed || typeof parsed !== "object" || typeof parsed.type !== "string") return null;
-    return parsed as ChannelBlockYjsNotice;
+    return parsed && typeof parsed === "object" && typeof parsed.type === "string"
+      ? (parsed as ChannelBlockYjsNotice)
+      : null;
   } catch {
     return null;
   }
 }
 
-/** Resolves a Hub-relative WebSocket path against the configured Hub origin. */
 export function channelBlockYjsSocketUrl(socketPath: string): string {
   return resolveHubWebSocketUrl(socketPath);
 }
-
-/**
- * Per-user local `Y.UndoManager` scoped strictly to `ySyncPluginKey` so `⌘Z` / `Ctrl+Z`
- * reverts ONLY this collaborator's own edits and NEVER rolls back another human's
- * or Agent's concurrent edits on the same Channel block.
- */
-const LOCAL_UNDO_CAPTURE_TIMEOUT_MS = 500;
 
 export function createChannelBlockLocalUndoManager(fragment: Y.XmlFragment): Y.UndoManager {
   return createSharedYjsUndoManager(fragment, { captureTimeout: LOCAL_UNDO_CAPTURE_TIMEOUT_MS });
@@ -682,16 +508,22 @@ function fallbackReasonOf(error: unknown): string {
     ? (error as { status: number }).status
     : null;
   if (status !== null) return `http_${status}`;
-  if (error instanceof Error && error.message) return error.message;
-  return "unavailable";
+  return error instanceof Error && error.message ? error.message : "unavailable";
 }
 
-function isSocketOpen(socket: SocketTransport | null): socket is SocketTransport {
-  return Boolean(socket && socket.readyState === 1);
+const isSocketOpen = (socket: SocketTransport | null): socket is SocketTransport => Boolean(socket && socket.readyState === 1);
+
+function subscribeToSet<T>(set: Set<T>, listener: T): () => void {
+  set.add(listener);
+  return () => { set.delete(listener); };
 }
 
-/** Shared Yjs framing, IME deferral, reconnect epoch and drain lifetime.
- * Only injected transports can use the legacy single-fragment wire codec. */
+function toUint8Array(data: unknown): Uint8Array | null {
+  if (data instanceof ArrayBuffer) return new Uint8Array(data);
+  return ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : null;
+}
+
+/** Shared Yjs framing, IME deferral, reconnect epoch and drain lifetime. */
 export class ChannelBlockYjsSession {
   readonly doc = new Y.Doc();
   readonly fragment = this.doc.getXmlFragment(CHANNEL_BLOCK_YJS_FRAGMENT);
@@ -728,7 +560,6 @@ export class ChannelBlockYjsSession {
     } else {
       publishLocalAwarenessUser(this.awareness, input.user);
     }
-
     this.doc.on("update", this.handleLocalDocUpdate);
     this.awareness.on("update", this.handleLocalAwarenessUpdate);
 
@@ -737,13 +568,10 @@ export class ChannelBlockYjsSession {
       onOpen: (socket) => {
         if (this.destroyed || this.draining || this.fallback) return;
         if (this.hasSyncedOnce) {
-          // Hold SyncStep1 on reconnect until Hub's `session` notice confirms we still share
-          // the same CRDT epoch (prevents Yjs from concatenating disjoint Y.Doc histories).
           this.awaitingEpochCheck = true;
-          this.emit({ type: "status", connected: true });
-          return;
+        } else {
+          sendYjsInitialSync(socket, this.doc, this.awareness, this.parked);
         }
-        sendYjsInitialSync(socket, this.doc, this.awareness, this.parked);
         this.emit({ type: "status", connected: true });
       },
       onMessage: (_socket, event) => {
@@ -785,57 +613,33 @@ export class ChannelBlockYjsSession {
   }
 
   start(): void {
-    if (this.destroyed || this.fallback) return;
-    this.connection.start();
+    if (!this.destroyed && !this.fallback) this.connection.start();
   }
 
   on(listener: (event: ChannelBlockYjsEvent) => void): () => void {
-    this.listeners.add(listener);
-    return () => {
-      this.listeners.delete(listener);
-    };
+    return subscribeToSet(this.listeners, listener);
   }
 
-  /**
-   * Subscribes a channel-level listener (such as `ChannelBlockYjsPool` feeding
-   * `ChannelBlockStreamStore`) that survives `park()` / editor unmount so Hub
-   * `committed` and `external_sync` notices continue updating Read mode.
-   */
   onPersistent(listener: (event: ChannelBlockYjsEvent) => void): () => void {
-    this.persistentListeners.add(listener);
-    return () => {
-      this.persistentListeners.delete(listener);
-    };
+    return subscribeToSet(this.persistentListeners, listener);
   }
 
-  /** Subscribes to terminal invalidation (`closed`, `fallback`, `destroy`) so a keep-alive pool evicts immediately. */
   onEvict(listener: () => void): () => void {
-    this.evictionListeners.add(listener);
-    return () => {
-      this.evictionListeners.delete(listener);
-    };
+    return subscribeToSet(this.evictionListeners, listener);
   }
 
   get isParked(): boolean {
     return this.parked;
   }
 
-  /** True when a `FLUSH` frame has been sent and its Hub `committed` notice has not yet arrived. */
   get hasPendingFlush(): boolean {
     return this.input.window?.hasPending() ?? (this.pendingFlushCount > 0);
   }
 
-  /** True when this session is healthy and eligible to stay warm in the LRU keep-alive pool. */
   canPark(): boolean {
     return !this.destroyed && !this.draining && !this.fallback;
   }
 
-  /**
-   * Parks this session in the keep-alive pool after the editor unmounts:
-   * flushes any pending local updates, immediately removes local awareness
-   * so collaborators stop seeing our cursor, detaches UI listeners, and
-   * keeps the hibernatable WebSocket + live `Y.Doc` warm for 0ms re-entry.
-   */
   park(): void {
     if (!this.canPark()) {
       this.closeNow();
@@ -850,64 +654,34 @@ export class ChannelBlockYjsSession {
     awarenessProtocol.removeAwarenessStates(this.awareness, [this.doc.clientID], "local");
   }
 
-  /** Resumes a parked or prewarmed session for an active `LiveBlockEditor` and publishes local awareness. */
   resume(user: ChannelBlockYjsUser): void {
     if (!this.canPark()) return;
     this.parked = false;
     publishLocalAwarenessUser(this.awareness, user);
   }
 
-  private isComposing(): boolean {
-    return this.composingGate?.() ?? false;
-  }
-
-  /**
-   * Single transport gate for outbound Yjs `SYNC` / `FLUSH` frames: requires an
-   * active, non-fallback session that is neither mid-IME nor awaiting reconnect
-   * epoch verification.
-   */
   private canTransmitSync(): boolean {
-    return !this.destroyed
-      && !this.draining
-      && !this.fallback
-      && !this.awaitingEpochCheck
-      && !this.isComposing();
+    return !this.destroyed && !this.draining && !this.fallback && !this.awaitingEpochCheck && !(this.composingGate?.() ?? false);
   }
 
-  /**
-   * Binds a single external IME-guard predicate (e.g. `() => imeGuard.isComposing()`)
-   * so CRDT transport never maintains a separate mirror boolean that can drift from
-   * the editor's IME state machine.
-   */
   bindComposingGate(gate: (() => boolean) | null): void {
     if (this.destroyed || this.draining) return;
     this.composingGate = gate;
-    if (this.canTransmitSync()) {
-      this.flushPendingLocalUpdates();
-    }
+    if (this.canTransmitSync()) this.flushPendingLocalUpdates();
   }
 
-  /**
-   * Buffers inbound remote Yjs sync/awareness frames while the local user is actively
-   * composing, typing, or dictating so remote AI edits never trigger mid-input DOM
-   * replacement or cancel mobile voice dictation.
-   */
   bindInboundDeferGate(gate: (() => boolean) | null): void {
     if (this.destroyed || this.draining) return;
     this.inboundDefer.setGate(gate);
-    if (!gate || !gate()) {
-      this.flushDeferredInbound();
-    }
+    if (!gate || !gate()) this.flushDeferredInbound();
   }
 
-  /** Flushes any buffered local and inbound Yjs updates once the bound gates and epoch check are clear. */
   flushPendingIfReady(): void {
     if (this.destroyed || this.draining) return;
     this.flushPendingLocalUpdates();
     this.flushDeferredInbound();
   }
 
-  /** Applies buffered inbound remote sync & awareness frames once active input settles. */
   flushDeferredInbound(): void {
     this.inboundDefer.drain({
       canApply: () => !this.destroyed && !this.draining && !this.fallback && !this.awaitingEpochCheck,
@@ -916,35 +690,16 @@ export class ChannelBlockYjsSession {
     });
   }
 
-  /**
-   * Convenience boolean gate for standalone/test callers without an external
-   * `DocumentImeGuard`. Production editors bind their single guard via
-   * `bindComposingGate(...)`.
-   */
   setComposing(composing: boolean): void {
-    if (this.destroyed || this.draining) return;
-    if (composing) {
-      this.composingGate = () => true;
-      return;
-    }
-    this.composingGate = null;
-    this.flushPendingLocalUpdates();
+    this.bindComposingGate(composing ? () => true : null);
   }
 
-  /**
-   * Sends a `CHANNEL_BLOCK_YJS_MSG_FLUSH` command to persist the current `Y.Doc` state
-   * on the Hub and optionally wake `@mentioned` Agents. Returns `false` when the CRDT
-   * session is not active/open or while IME composition or epoch check is in progress.
-   */
   flush(payload: ChannelBlockYjsFlushPayload): boolean {
     return this.sendFlush(encodeChannelBlockFlush(payload));
   }
 
   flushDocument(payload: ChannelDocumentYjsFlushPayload): boolean {
-    const encoder = encoding.createEncoder();
-    encoding.writeVarUint(encoder, CHANNEL_BLOCK_YJS_MSG_FLUSH);
-    encoding.writeVarString(encoder, JSON.stringify(payload));
-    return this.sendFlush(encoding.toUint8Array(encoder));
+    return this.sendFlush(encodeFlushJson(payload));
   }
 
   private sendFlush(frame: Uint8Array): boolean {
@@ -957,12 +712,6 @@ export class ChannelBlockYjsSession {
     return true;
   }
 
-  /**
-   * Flushes an emptied `Y.Doc` to Hub DO so the single-writer session tombstones
-   * the block in PostgreSQL and broadcasts `closed`. Resolves when Hub confirms
-   * `closed`, rejects on server `error`, or rejects with `tombstone_unconfirmed`
-   * if the socket closes before confirmation.
-   */
   flushDelete(reason: ChannelBlockYjsFlushPayload["reason"] = "blur"): {
     readonly settled: Promise<void>;
     readonly commandId: string;
@@ -970,26 +719,18 @@ export class ChannelBlockYjsSession {
   } | null {
     const commandId = crypto.randomUUID();
     const expectedEntityVersion =
-      Number.isSafeInteger(this.entityVersion) && this.entityVersion >= 1
-        ? this.entityVersion
-        : undefined;
-    if (
-      !this.flush({
-        reason,
-        commandId,
-        ...(expectedEntityVersion !== undefined ? { expectedEntityVersion } : {}),
-      })
-    ) {
+      Number.isSafeInteger(this.entityVersion) && this.entityVersion >= 1 ? this.entityVersion : undefined;
+    if (!this.flush({
+      reason,
+      commandId,
+      ...(expectedEntityVersion !== undefined ? { expectedEntityVersion } : {}),
+    })) {
       return null;
     }
     const settled = new Promise<void>((resolve, reject) => {
       this.pendingTombstoneResolvers.push({ resolve, reject });
     });
-    return {
-      settled,
-      commandId,
-      ...(expectedEntityVersion !== undefined ? { expectedEntityVersion } : {}),
-    };
+    return { settled, commandId, ...(expectedEntityVersion !== undefined ? { expectedEntityVersion } : {}) };
   }
 
   private settlePendingTombstones(outcome: { readonly ok: true } | { readonly ok: false; readonly error: Error }): void {
@@ -1002,11 +743,12 @@ export class ChannelBlockYjsSession {
     }
   }
 
-  /**
-   * Releases this session. When `drainFlush` is true (e.g. closing immediately after a
-   * blur/`Mod-Enter` flush), keeps the socket open briefly until Hub confirms `committed`
-   * (or `FLUSH_DRAIN_MS` elapses) while detaching editor listeners and clearing awareness.
-   */
+  private detachDocAndAwareness(): void {
+    this.doc.off("update", this.handleLocalDocUpdate);
+    awarenessProtocol.removeAwarenessStates(this.awareness, [this.doc.clientID], "local");
+    this.awareness.off("update", this.handleLocalAwarenessUpdate);
+  }
+
   destroy(options?: { readonly drainFlush?: boolean }): void {
     if (this.destroyed) return;
     if (options?.drainFlush && isSocketOpen(this.connection.current) && !this.fallback && this.synced) {
@@ -1017,9 +759,7 @@ export class ChannelBlockYjsSession {
       this.pendingLocalUpdates = [];
       this.deferredSyncReplyOnSettle = false;
       this.listeners.clear();
-      this.doc.off("update", this.handleLocalDocUpdate);
-      awarenessProtocol.removeAwarenessStates(this.awareness, [this.doc.clientID], "local");
-      this.awareness.off("update", this.handleLocalAwarenessUpdate);
+      this.detachDocAndAwareness();
       this.drainTimer = setTimeout(() => this.closeNow(), FLUSH_DRAIN_MS);
       (this.drainTimer as unknown as { unref?: () => void }).unref?.();
       return;
@@ -1038,17 +778,10 @@ export class ChannelBlockYjsSession {
 
   private flushPendingLocalUpdates(): void {
     if (!this.canTransmitSync()) return;
-    if (this.deferredSyncReplyOnSettle) {
-      this.deferredSyncReplyOnSettle = false;
-      this.pendingLocalUpdates = [];
-      this.sendBinary(
-        encodePageSync((encoder) => syncProtocol.writeUpdate(encoder, Y.encodeStateAsUpdate(this.doc))),
-      );
-      return;
-    }
-    const merged = drainMergedYjsUpdates(this.pendingLocalUpdates);
-    if (!merged) return;
-    this.sendBinary(encodePageSync((encoder) => syncProtocol.writeUpdate(encoder, merged)));
+    const payload = this.deferredSyncReplyOnSettle
+      ? ((this.deferredSyncReplyOnSettle = false), (this.pendingLocalUpdates = []), Y.encodeStateAsUpdate(this.doc))
+      : drainMergedYjsUpdates(this.pendingLocalUpdates);
+    if (payload) this.sendBinary(encodePageSync((encoder) => syncProtocol.writeUpdate(encoder, payload)));
   }
 
   private readonly handleLocalAwarenessUpdate = (
@@ -1057,10 +790,9 @@ export class ChannelBlockYjsSession {
   ): void => {
     if (origin === this || this.destroyed) return;
     const changed = [...changes.added, ...changes.updated, ...changes.removed];
-    if (changed.length === 0) return;
-    this.sendBinary(
-      encodePageAwareness(awarenessProtocol.encodeAwarenessUpdate(this.awareness, changed)),
-    );
+    if (changed.length > 0) {
+      this.sendBinary(encodePageAwareness(awarenessProtocol.encodeAwarenessUpdate(this.awareness, changed)));
+    }
   };
 
   private emit(event: ChannelBlockYjsEvent): void {
@@ -1096,41 +828,33 @@ export class ChannelBlockYjsSession {
 
   private async openSocket(): Promise<SocketTransport> {
     const signal = AbortSignal.timeout(TICKET_TIMEOUT_MS);
+    const failInitial = (reason: string): never => {
+      if (!this.hasSyncedOnce) this.triggerFallback(reason);
+      throw new Error(reason);
+    };
     let ticket: ChannelBlockYjsTicketResponse | ChannelDocumentYjsTicketResponse;
     try {
       if (this.input.window) ticket = await this.input.window.ticket(signal);
-      else if (this.input.requestTicket) ticket = await this.input.requestTicket({
-        channelId: this.input.channelId, blockId: this.input.blockId, token: this.input.token, signal,
-      });
-      else throw new Error("missing_document");
+      else if (this.input.requestTicket) {
+        ticket = await this.input.requestTicket({
+          channelId: this.input.channelId, blockId: this.input.blockId, token: this.input.token, signal,
+        });
+      } else throw new Error("missing_document");
     } catch (error: unknown) {
-      if (!this.hasSyncedOnce) {
-        this.triggerFallback(fallbackReasonOf(error));
-      }
+      if (!this.hasSyncedOnce) this.triggerFallback(fallbackReasonOf(error));
       throw error;
     }
 
-    if (this.destroyed || this.draining) {
-      throw new Error("session_closed");
-    }
-
-    if (!ticket.protocol.startsWith(this.input.window ? CHANNEL_DOC_YJS_SUBPROTOCOL_PREFIX : CHANNEL_BLOCK_YJS_SUBPROTOCOL_PREFIX)) {
-      if (!this.hasSyncedOnce) this.triggerFallback("unsupported_protocol");
-      throw new Error("unsupported_protocol");
-    }
-    if (!ticket.canEdit && !("canAppend" in ticket && ticket.canAppend)) {
-      if (!this.hasSyncedOnce) this.triggerFallback("read_only");
-      throw new Error("read_only");
-    }
+    if (this.destroyed || this.draining) throw new Error("session_closed");
+    const expectedPrefix = this.input.window ? CHANNEL_DOC_YJS_SUBPROTOCOL_PREFIX : CHANNEL_BLOCK_YJS_SUBPROTOCOL_PREFIX;
+    if (!ticket.protocol.startsWith(expectedPrefix)) failInitial("unsupported_protocol");
+    if (!ticket.canEdit && !("canAppend" in ticket && ticket.canAppend)) failInitial("read_only");
 
     this.canEdit = ticket.canEdit || ("canAppend" in ticket && ticket.canAppend);
     this.entityVersion = "entityVersion" in ticket ? ticket.entityVersion : ticket.contentRevision;
 
-    const createSocket = this.input.createSocket ?? defaultCreateSocket;
-    const socket = createSocket(channelBlockYjsSocketUrl(ticket.socketPath), ticket.protocol);
-    if (ticket.heartbeat === CHANNEL_BLOCK_YJS_HEARTBEAT_PING) {
-      this.heartbeatSockets.add(socket);
-    }
+    const socket = (this.input.createSocket ?? defaultCreateSocket)(channelBlockYjsSocketUrl(ticket.socketPath), ticket.protocol);
+    if (ticket.heartbeat === CHANNEL_BLOCK_YJS_HEARTBEAT_PING) this.heartbeatSockets.add(socket);
     return socket;
   }
 
@@ -1144,11 +868,8 @@ export class ChannelBlockYjsSession {
       if (this.inboundDefer.deferSyncFrameIfNeeded(decoder, bytes, this.synced)) return;
       const { kind: syncKind, reply } = readPageSyncReply(decoder, this.doc, this);
       if (reply) {
-        if (this.isComposing()) {
-          this.deferredSyncReplyOnSettle = true;
-        } else {
-          this.sendBinary(reply);
-        }
+        if (this.composingGate?.()) this.deferredSyncReplyOnSettle = true;
+        else this.sendBinary(reply);
       }
       if (syncKind === syncProtocol.messageYjsSyncStep2 && !this.synced) {
         this.synced = true;
@@ -1162,65 +883,64 @@ export class ChannelBlockYjsSession {
     if (kind === CHANNEL_BLOCK_YJS_MSG_AWARENESS) {
       if (this.draining) return;
       const update = decoding.readVarUint8Array(decoder);
-      if (this.inboundDefer.deferAwarenessIfNeeded(update, this.synced)) return;
-      awarenessProtocol.applyAwarenessUpdate(this.awareness, update, this);
+      if (!this.inboundDefer.deferAwarenessIfNeeded(update, this.synced)) {
+        awarenessProtocol.applyAwarenessUpdate(this.awareness, update, this);
+      }
       return;
     }
 
-    if (kind === CHANNEL_BLOCK_YJS_MSG_NOTICE) {
-      if (this.input.window) {
-        let message: ChannelDocumentYjsNotice;
-        try { message = JSON.parse(decoding.readVarString(decoder)); } catch { return; }
-        if (!message || typeof message !== "object" || ("channelId" in message && message.channelId !== this.input.channelId)) return;
-        if (message.type === "session") {
-          if (!this.acceptEpoch(message.crdtEpoch)) return;
-          this.canEdit = message.canEdit || message.canAppend;
-        }
-        this.input.window.receive(message);
-        if (message.type === "closed" || (this.draining && !this.hasPendingFlush)) this.closeNow();
-        return;
+    if (kind !== CHANNEL_BLOCK_YJS_MSG_NOTICE) return;
+
+    if (this.input.window) {
+      let message: ChannelDocumentYjsNotice;
+      try { message = JSON.parse(decoding.readVarString(decoder)); } catch { return; }
+      if (!message || typeof message !== "object" || ("channelId" in message && message.channelId !== this.input.channelId)) return;
+      if (message.type === "session") {
+        if (!this.acceptEpoch(message.crdtEpoch)) return;
+        this.canEdit = message.canEdit || message.canAppend;
       }
-      const notice = decodeChannelBlockNotice(bytes);
-      if (!notice) return;
-      if (this.draining) {
-        if (notice.type === "closed") {
-          this.settlePendingTombstones({ ok: true });
-          this.closeNow();
-        } else if (notice.type === "error") {
-          for (const listener of this.persistentListeners) listener(notice);
-          this.settlePendingTombstones({ ok: false, error: new Error(notice.message || "Failed to delete block") });
-          this.closeNow();
-        } else if (notice.type === "committed") {
-          this.entityVersion = notice.entityVersion;
-          if (this.pendingFlushCount > 0) this.pendingFlushCount -= 1;
-          for (const listener of this.persistentListeners) listener(notice);
-          this.closeNow();
-        }
-        return;
-      }
-      if (notice.type === "session") {
-        if (!this.acceptEpoch(notice.crdtEpoch)) return;
-        this.canEdit = notice.canEdit;
-        this.entityVersion = notice.entityVersion;
-      } else if (notice.type === "committed" || notice.type === "external_sync") {
-        this.entityVersion = notice.entityVersion;
-        if (notice.type === "committed" && this.pendingFlushCount > 0) {
-          this.pendingFlushCount -= 1;
-        }
-      } else if (notice.type === "error") {
-        this.pendingFlushCount = 0;
-        this.settlePendingTombstones({ ok: false, error: new Error(notice.message || "Failed to delete block") });
-      } else if (notice.type === "closed") {
-        this.pendingFlushCount = 0;
-        this.settlePendingTombstones({ ok: true });
+      this.input.window.receive(message);
+      if (message.type === "closed" || (this.draining && !this.hasPendingFlush)) this.closeNow();
+      return;
+    }
+
+    const notice = decodeChannelBlockNotice(bytes);
+    if (!notice) return;
+    if (notice.type === "session" && !this.draining) {
+      if (!this.acceptEpoch(notice.crdtEpoch)) return;
+      this.canEdit = notice.canEdit;
+      this.entityVersion = notice.entityVersion;
+    } else if (notice.type === "committed" || (!this.draining && notice.type === "external_sync")) {
+      this.entityVersion = notice.entityVersion;
+      if (notice.type === "committed" && this.pendingFlushCount > 0) this.pendingFlushCount -= 1;
+    } else if (notice.type === "error") {
+      this.pendingFlushCount = 0;
+      this.settlePendingTombstones({
+        ok: false,
+        error: new Error(notice.message || "Failed to delete block"),
+      });
+    } else if (notice.type === "closed") {
+      this.pendingFlushCount = 0;
+      this.settlePendingTombstones({ ok: true });
+      if (!this.draining) {
         this.connection.stop();
         this.notifyEvicted();
       }
-      this.emit(notice);
+    } else if (this.draining) {
+      return;
     }
+
+    if (this.draining) {
+      if (notice.type === "error" || notice.type === "committed") {
+        for (const listener of this.persistentListeners) listener(notice);
+      }
+      this.closeNow();
+      return;
+    }
+    this.emit(notice);
   }
 
-  private acceptEpoch(epoch: string | undefined) {
+  private acceptEpoch(epoch: string | undefined): boolean {
     const epochCheck = checkCrdtReconnectEpoch({
       hasSyncedOnce: this.hasSyncedOnce,
       currentEpoch: this.serverCrdtEpoch,
@@ -1245,9 +965,7 @@ export class ChannelBlockYjsSession {
 
   private closeNow(): void {
     if (this.destroyed) return;
-    if (this.synced && this.canTransmitSync()) {
-      this.flushPendingLocalUpdates();
-    }
+    if (this.synced && this.canTransmitSync()) this.flushPendingLocalUpdates();
     this.destroyed = true;
     this.input.window?.onClosed();
     this.draining = false;
@@ -1266,19 +984,9 @@ export class ChannelBlockYjsSession {
     this.listeners.clear();
     this.persistentListeners.clear();
     this.notifyEvicted();
-    this.doc.off("update", this.handleLocalDocUpdate);
-    awarenessProtocol.removeAwarenessStates(this.awareness, [this.doc.clientID], "local");
-    this.awareness.off("update", this.handleLocalAwarenessUpdate);
+    this.detachDocAndAwareness();
     this.connection.stop();
     this.awareness.destroy();
     this.doc.destroy();
   }
-}
-
-function toUint8Array(data: unknown): Uint8Array | null {
-  if (data instanceof ArrayBuffer) return new Uint8Array(data);
-  if (ArrayBuffer.isView(data)) {
-    return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
-  }
-  return null;
 }

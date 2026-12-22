@@ -137,6 +137,35 @@ export async function pendingCrossSpaceReadsForChannel(
   return grants.map(publicGrant);
 }
 
+/**
+ * Revalidates cross-space read notice seeds fetched inside a combined Wave-1
+ * Space-shard query against each target Space. Zero DB queries when empty.
+ */
+export async function resolvePendingCrossSpaceReadNotices(
+  env: Env,
+  notices: ReadonlyArray<{ readonly grantId: string; readonly grantSpaceId: string }>,
+  viewerUserId: string,
+): Promise<Record<string, unknown>[]> {
+  if (notices.length === 0) return [];
+  const repo = repository(env);
+  const requestId = crypto.randomUUID();
+  const grants: Record<string, unknown>[] = [];
+  for (const notice of notices) {
+    try {
+      const current = await repo.read({
+        requestId,
+        spaceId: notice.grantSpaceId,
+        grantId: notice.grantId,
+        principal: { kind: "user", id: viewerUserId },
+      });
+      if (current.status === "pending") grants.push(publicGrant(current));
+    } catch (error) {
+      if (!(error instanceof CrossSpaceReadError)) throw error;
+    }
+  }
+  return grants;
+}
+
 async function grantResponse(c: Context<{ Bindings: Env }>,
   work: () => Promise<CrossSpaceReadGrant | Response>): Promise<Response> {
   try {

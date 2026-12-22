@@ -18,6 +18,10 @@
     "#mbt/db_core": {
       "types": "./src/generated/db_core.d.ts",
       "default": "./src/generated/db_core.js"
+    },
+    "#mbt/page_message_control": {
+      "types": "./src/generated/page_message_control.d.ts",
+      "default": "./src/generated/page_message_control.js"
     }
   },
   "scripts": {

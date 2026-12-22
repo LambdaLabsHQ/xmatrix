@@ -23,7 +23,7 @@ import { channelMessageHistory, channelMessageOutline } from "./channel-messages
 import { createChannelOpenPhaseMetrics, type ChannelOpenPhaseMetrics } from "./channel-open-observability";
 import { connectorActionRequestRepository } from "./connectors/credentials";
 import { readConnectorPrivateResults, type PrivateConnectorResultsTimings } from "./connectors/private-result-content";
-import { pendingCrossSpaceReadsForChannel } from "./cross-space-read";
+import { pendingCrossSpaceReadsForChannel, resolvePendingCrossSpaceReadNotices } from "./cross-space-read";
 import { pageDatabaseOptions } from "./page-session-client";
 import { pageRepositoryOptions } from "./page-blocks-flag";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
@@ -130,18 +130,66 @@ export function startChannelOpenParallelReads(
     });
   let cachedPageRepo: Pick<PostgresPageRepository, "readConversationMemoryContext"> | null = options?.pageRepo ?? null;
   const pageRepo = () => (cachedPageRepo ??= createPageRepository(env));
+  // Read cursor trail, conversation links, evaluation traces, and cross-space
+  // read notices in ONE single `readInSpace` Wave-1 session instead of four
+  // separate Hyperdrive checkouts competing for the same origin pool.
+  // Start the phase clock immediately so parallel overlap with `history` is never lost.
+  const memoryStartedAt = now();
+  let measuredMemoryWallMs: number | undefined;
+  const finishMemoryTimer = () => {
+    measuredMemoryWallMs ??= Math.max(0, now() - memoryStartedAt);
+    if (options?.metrics) options.metrics.memoryContextWallMs = measuredMemoryWallMs;
+  };
+  const primaryShardId = env.RELAY_POSTGRES_SHARD_ID?.trim() ?? "";
+  const memoryContextWithSidecars = route.then(async (resolved) => {
+    if (!resolved) {
+      finishMemoryTimer();
+      return undefined;
+    }
+    const onPrimaryShard = Boolean(primaryShardId && resolved.placement.shardId === primaryShardId);
+    return pageRepo()
+      .readConversationMemoryContext({
+        requestId: crypto.randomUUID(),
+        spaceId: resolved.placement.spaceId,
+        conversationId: channelId,
+        principal,
+        resolvedPlacement: resolved.placement,
+        includeChannelSidecars: true,
+        includePrimaryActionRequestProbe: onPrimaryShard,
+      })
+      .then(
+        (res) => {
+          finishMemoryTimer();
+          return res;
+        },
+        () => {
+          finishMemoryTimer();
+          return undefined;
+        },
+      );
+  });
+  const memoryContext = memoryContextWithSidecars.then((res) => (
+    res ? { entries: res.entries, links: res.links } : undefined
+  ));
   const evaluationTraces = trackSidecar(
-    Promise.resolve()
-      .then(() => postgresListChannelEvaluationTraces(env, { channelId, principal }))
-      .catch(() => undefined),
+    memoryContextWithSidecars.then((res) => {
+      if (res?.evaluationTraces !== undefined) return res.evaluationTraces;
+      return Promise.resolve()
+        .then(() => postgresListChannelEvaluationTraces(env, { channelId, principal }))
+        .catch(() => undefined);
+    }),
   );
   const pendingCrossSpaceReads = trackSidecar(
-    Promise.resolve()
-      .then(() => pendingCrossSpaceReadsForChannel(env, channelId, actorUserId))
-      .catch(() => undefined),
+    memoryContextWithSidecars.then((res) => {
+      if (res?.crossSpaceReadNotices !== undefined) {
+        return resolvePendingCrossSpaceReadNotices(env, res.crossSpaceReadNotices, actorUserId).catch(() => undefined);
+      }
+      return Promise.resolve()
+        .then(() => pendingCrossSpaceReadsForChannel(env, channelId, actorUserId))
+        .catch(() => undefined);
+    }),
   );
-  const connectorActionRequests = trackSidecar(route.then(async (resolved) => {
-    if (!resolved) return undefined;
+  const fetchPendingActionRequests = async (resolved: { placement: PostgresMessagePlacement; fromCache: boolean }) => {
     try {
       return await connectorActionRequestRepository(env).pending({
         channelId,
@@ -169,40 +217,19 @@ export function startChannelOpenParallelReads(
       }
       return undefined;
     }
-  }));
-  // Read both cursor trail and conversation links in ONE single `readInSpace` session
-  // instead of two separate sessions + speculative N+1 per-page reads.
-  // Start the phase clock immediately so parallel overlap with `history` is never lost.
-  const memoryStartedAt = now();
-  let measuredMemoryWallMs: number | undefined;
-  const finishMemoryTimer = () => {
-    measuredMemoryWallMs ??= Math.max(0, now() - memoryStartedAt);
-    if (options?.metrics) options.metrics.memoryContextWallMs = measuredMemoryWallMs;
   };
-  const memoryContext = route.then(async (resolved) => {
-    if (!resolved) {
-      finishMemoryTimer();
-      return undefined;
+  const connectorActionRequests = trackSidecar(route.then(async (resolved) => {
+    if (!resolved) return undefined;
+    const onPrimaryShard = Boolean(primaryShardId && resolved.placement.shardId === primaryShardId);
+    if (onPrimaryShard) {
+      const mem = await memoryContextWithSidecars;
+      if (mem?.hasPendingActionRequests === false) return [];
+      if (mem && mem.memberRole !== undefined && mem.memberRole !== "owner" && mem.memberRole !== "admin") {
+        return [];
+      }
     }
-    return pageRepo()
-      .readConversationMemoryContext({
-        requestId: crypto.randomUUID(),
-        spaceId: resolved.placement.spaceId,
-        conversationId: channelId,
-        principal,
-        resolvedPlacement: resolved.placement,
-      })
-      .then(
-        (res) => {
-          finishMemoryTimer();
-          return { entries: res.entries, links: res.links };
-        },
-        () => {
-          finishMemoryTimer();
-          return undefined;
-        },
-      );
-  });
+    return fetchPendingActionRequests(resolved);
+  }));
   const outline = input.includeOutline
     ? trackSidecar(
       Promise.resolve()

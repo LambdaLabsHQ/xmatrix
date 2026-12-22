@@ -76,6 +76,13 @@ function writeAskCache(key: string, value: unknown): void {
  * localStorage into TanStack Query so the `@` dropdown appears on the exact keystroke frame
  * (zero waterfall hesitation on newly opened tabs), while keeping the cache fresh in the background.
  */
+const ASK_COMPLETION_CACHES = [
+  { domain: "agent-registration-catalog", prefix: "reg" },
+  { domain: "space-launch-targets", prefix: "targets" },
+] as const;
+
+const SIGN_IN_ERROR_RE = /\b(?:sign in|signed out|session (?:has )?ended|unauthorized|401)\b/iu;
+
 function AskCompletionCacheBridge({ userId, spaceId }: { userId: string; spaceId: string | null | undefined }) {
   const queryClient = useQueryClient();
   const hydratedKeyRef = useRef<string | null>(null);
@@ -83,32 +90,27 @@ function AskCompletionCacheBridge({ userId, spaceId }: { userId: string; spaceId
 
   if (scopeKey && hydratedKeyRef.current !== scopeKey && spaceId) {
     hydratedKeyRef.current = scopeKey;
-    const regKey = xmatrixQueryKeys.domain({ userId }, "agent-registration-catalog", [spaceId]);
-    if (!queryClient.getQueryData(regKey)) {
-      const cachedReg = readAskCache<unknown>(`xmatrix:ask:reg:${scopeKey}`);
-      if (cachedReg) queryClient.setQueryData(regKey, cachedReg, { updatedAt: Date.now() - 15_000 });
-    }
-    const targetKey = xmatrixQueryKeys.domain({ userId }, "space-launch-targets", [spaceId]);
-    if (!queryClient.getQueryData(targetKey)) {
-      const cachedTargets = readAskCache<unknown>(`xmatrix:ask:targets:${scopeKey}`);
-      if (cachedTargets) queryClient.setQueryData(targetKey, cachedTargets, { updatedAt: Date.now() - 15_000 });
+    for (const { domain, prefix } of ASK_COMPLETION_CACHES) {
+      const queryKey = xmatrixQueryKeys.domain({ userId }, domain, [spaceId]);
+      if (!queryClient.getQueryData(queryKey)) {
+        const cached = readAskCache<unknown>(`xmatrix:ask:${prefix}:${scopeKey}`);
+        if (cached) queryClient.setQueryData(queryKey, cached, { updatedAt: Date.now() - 15_000 });
+      }
     }
   }
 
   useEffect(() => {
     if (!spaceId) return;
-    const regCacheKey = `xmatrix:ask:reg:${userId}:${spaceId}`;
-    const targetsCacheKey = `xmatrix:ask:targets:${userId}:${spaceId}`;
-    const regQueryKey = JSON.stringify(xmatrixQueryKeys.domain({ userId }, "agent-registration-catalog", [spaceId]));
-    const targetsQueryKey = JSON.stringify(xmatrixQueryKeys.domain({ userId }, "space-launch-targets", [spaceId]));
+    const cacheByHash = new Map(
+      ASK_COMPLETION_CACHES.map(({ domain, prefix }) => [
+        JSON.stringify(xmatrixQueryKeys.domain({ userId }, domain, [spaceId])),
+        `xmatrix:ask:${prefix}:${userId}:${spaceId}`,
+      ]),
+    );
     return queryClient.getQueryCache().subscribe((event) => {
-      if (event.type !== "updated" || event.action.type !== "success") return;
-      const hash = JSON.stringify(event.query.queryKey);
-      if (hash === regQueryKey && event.query.state.data) {
-        writeAskCache(regCacheKey, event.query.state.data);
-      } else if (hash === targetsQueryKey && event.query.state.data) {
-        writeAskCache(targetsCacheKey, event.query.state.data);
-      }
+      if (event.type !== "updated" || event.action.type !== "success" || !event.query.state.data) return;
+      const cacheKey = cacheByHash.get(JSON.stringify(event.query.queryKey));
+      if (cacheKey) writeAskCache(cacheKey, event.query.state.data);
     });
   }, [queryClient, userId, spaceId]);
 
@@ -1015,12 +1017,10 @@ function Surface() {
     };
   }, [problemCode, signInPending]);
 
-  const outboxNeedsSignIn = outboxFailures.some((item) =>
-    typeof item.error === "string" && /\b(?:sign in|signed out|session (?:has )?ended|unauthorized|401)\b/iu.test(item.error),
-  );
+  const outboxNeedsSignIn = outboxFailures.some((item) => typeof item.error === "string" && SIGN_IN_ERROR_RE.test(item.error));
   const problemNeedsSignIn = problemCode === "signed_out"
-    || (typeof problem === "string" && /\b(?:sign in|signed out|session (?:has )?ended|unauthorized|401)\b/iu.test(problem));
-  const inlineErrorAction = problemNeedsSignIn ? (
+    || (typeof problem === "string" && SIGN_IN_ERROR_RE.test(problem));
+  const signInErrorAction = (
     <button
       type="button"
       disabled={startingSignIn}
@@ -1029,7 +1029,8 @@ function Surface() {
     >
       {startingSignIn ? "Opening sign-in…" : "Sign in"}
     </button>
-  ) : undefined;
+  );
+  const inlineErrorAction = problemNeedsSignIn ? signInErrorAction : undefined;
 
   return (
     <div
@@ -1061,16 +1062,7 @@ function Surface() {
               message={outboxFailureSummary}
               onDismiss={dismissOutboxFailures}
               dismissLabel="Dismiss undelivered message notice"
-              actions={outboxNeedsSignIn ? (
-                <button
-                  type="button"
-                  disabled={startingSignIn}
-                  onClick={() => void startExtensionSignIn()}
-                  className={errorSlipActionClass("primary")}
-                >
-                  {startingSignIn ? "Opening sign-in…" : "Sign in"}
-                </button>
-              ) : (
+              actions={outboxNeedsSignIn ? signInErrorAction : (
                 <button
                   type="button"
                   onClick={() => dockToSidePanel()}

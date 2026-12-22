@@ -1,26 +1,15 @@
 import {
-  commentMountKeySource,
-  commentPickNearestOccurrence,
-  commentTimelineHostingDecision,
-  replaceMarkdownBracketTargets,
-  resolveCommentAnchorSpan,
+  commentMountKeySource, commentPickNearestOccurrence, commentTimelineHostingDecision,
+  replaceMarkdownBracketTargets, resolveCommentAnchorSpan,
 } from "@xmatrix/core-mbt";
 import {
-  compareInlineCommentReplyEntries,
-  MAX_INLINE_COMMENT_QUOTE_CHARS,
-  parseInlineCommentBlock,
-  reanchorCommentSpan,
-  sanitizeInlineCommentQuote,
+  compareInlineCommentReplyEntries, MAX_INLINE_COMMENT_QUOTE_CHARS,
+  parseInlineCommentBlock, reanchorCommentSpan, sanitizeInlineCommentQuote,
 } from "@xmatrix/protocol";
 import { markdownToPageDocSources } from "@xmatrix/protocol/page-document";
 
 export type ReductionRequestStatus = "open" | "resolving" | "resolved";
-
-export interface AnchorTextRange {
-  readonly start: number;
-  readonly end: number;
-}
-
+export interface AnchorTextRange { readonly start: number; readonly end: number; }
 export interface ParsedReductionRequest {
   readonly detached?: boolean;
   readonly exactRange?: boolean;
@@ -30,7 +19,6 @@ export interface ParsedReductionRequest {
   readonly status: ReductionRequestStatus;
   readonly content: string;
 }
-
 export interface ReductionAnchorReference {
   readonly detached?: boolean;
   readonly exactRange?: boolean;
@@ -40,14 +28,55 @@ export interface ReductionAnchorReference {
   readonly range?: AnchorTextRange;
   readonly author?: string;
 }
-
 export interface CommentDraftAnchor {
   readonly projectSelection?: (body: string) => CommentDraftAnchor | null;
   readonly documentSources?: import("../document/document-range").DocumentSelection;
+  readonly blockId: string; readonly quote: string; readonly range: AnchorTextRange;
+  readonly documentRange: import("@xmatrix/protocol").DirectedDocumentRange;
+}
+export interface TrackedCommentAnchorState {
+  readonly signature: string;
+  readonly baseBody: string;
+  readonly baseRange: AnchorTextRange | null;
+}
+export interface SelectionPopoverPlacement {
+  readonly mode: "floating" | "mobile-dock"; readonly left?: number; readonly top?: number;
+  readonly placeBelow?: boolean; readonly bottomOffsetPx?: number;
+}
+export interface CommentTimelineLike {
+  readonly id?: string;
+  readonly messageId?: string;
+  readonly clientMessageId?: string;
+  readonly sequence?: number;
+  readonly parentMessageId?: string;
+  readonly afterMessageId?: string;
+  readonly body: string;
+  readonly author?: string;
+  readonly sentAt?: string;
+  readonly recalledAt?: string;
+  readonly writing?: boolean;
+  readonly sendStatus?: "pending" | "unconfirmed" | "failed";
+  readonly sendError?: string;
+  readonly annotations?: readonly Record<string, unknown>[];
+}
+export interface InlineCommentThread<T extends CommentTimelineLike = CommentTimelineLike> {
+  readonly id: string;
   readonly blockId: string;
   readonly quote: string;
-  readonly range: AnchorTextRange;
-  readonly documentRange: import("@xmatrix/protocol").DirectedDocumentRange;
+  readonly startCharOffset?: number;
+  readonly endBlockId?: string;
+  readonly endCharOffset?: number;
+  readonly legacy?: true;
+  readonly sourceSpans?: readonly import("@xmatrix/protocol").CrossSourceCommentSpan[];
+  readonly annotationVersion?: number;
+  readonly parsed: Omit<ParsedReductionRequest, "targetMessageId">;
+  readonly root: T;
+  readonly replies: readonly T[];
+}
+export interface InlineCommentCollection<T extends CommentTimelineLike = CommentTimelineLike> {
+  readonly threadsByTarget: ReadonlyMap<string, readonly InlineCommentThread<T>[]>;
+  readonly threadById: ReadonlyMap<string, InlineCommentThread<T>>;
+  readonly hostedMessageIds: ReadonlySet<string>;
 }
 
 export const MAX_REDUCTION_QUOTE_CHARS = MAX_INLINE_COMMENT_QUOTE_CHARS;
@@ -67,13 +96,8 @@ export function blockCommentDraft(
   };
 }
 
-export function parseReductionRequestBlock(body: string | undefined): ParsedReductionRequest | null {
-  return parseInlineCommentBlock(body);
-}
-
-export function commentBodyForPreview(body: string): string {
-  return parseReductionRequestBlock(body)?.content ?? body;
-}
+export const parseReductionRequestBlock = (body: string | undefined): ParsedReductionRequest | null => parseInlineCommentBlock(body);
+export const commentBodyForPreview = (body: string): string => parseReductionRequestBlock(body)?.content ?? body;
 
 export function formatPromotedCommentOpeningMessage(input: {
   readonly quote?: string;
@@ -90,24 +114,24 @@ export function formatPromotedCommentOpeningMessage(input: {
   lines.push(input.sourceMessageUrl?.trim() ? `出处：[${label}](${input.sourceMessageUrl.trim()})` : `出处：${label}`);
   const entries = input.entries
     .map(({ author, body }) => {
-      const text = body.trim();
-      if (!text) return "";
-      const who = author.trim();
-      return who ? `- **${who}**：${text}` : `- ${text}`;
+      const t = body.trim();
+      const w = author.trim();
+      return !t ? "" : w ? `- **${w}**：${t}` : `- ${t}`;
     })
     .filter(Boolean);
   if (entries.length > 0) lines.push("", ...entries);
   return lines.join("\n");
 }
 
-/** Projects rendered ProseMirror text onto raw Markdown UTF-16 spans via the shared parser. */
 export function visibleSourceIndex(body: string): { readonly normalized: string; readonly starts: number[]; readonly ends: number[] } {
   const { doc, sources, ends: srcEnds } = markdownToPageDocSources(body);
   const starts: number[] = [], ends: number[] = [];
   let normalized = "", lastEnd = 0;
-  const pushSpace = (at: number) => {
-    if (normalized && !normalized.endsWith(" ")) { normalized += " "; starts.push(at); ends.push(at + 1); }
-  };
+  const pushSpace = (at: number) => { if (normalized && !normalized.endsWith(" ")) {
+    normalized += " ";
+    starts.push(at);
+    ends.push(at + 1);
+  } };
   doc.descendants((node, pos) => {
     if (node.isTextblock) { if (normalized) pushSpace(lastEnd); return true; }
     if (!node.isInline) return true;
@@ -130,15 +154,20 @@ export function visibleSourceIndex(body: string): { readonly normalized: string;
 }
 
 function matchQuoteRanges(body: string, quote: string, minNeedleLength = 2): AnchorTextRange[] {
-  const plain = replaceMarkdownBracketTargets(quote, { isImage: false, allowEmptyLabel: false, replace: (label) => label });
+  const plain = replaceMarkdownBracketTargets(quote, {
+    isImage: false,
+    allowEmptyLabel: false,
+    replace: (l) => l,
+  });
   const needle = plain.length === 1 ? plain.trim() : plain.replace(/…$/u, "").replace(/[*`~]+/gu, "").replace(/\s+/gu, " ").trim();
   if (needle.length < minNeedleLength) return [];
   const { normalized, starts, ends } = visibleSourceIndex(body);
   const collect = (haystack: string): AnchorTextRange[] => {
     const out: AnchorTextRange[] = [];
-    for (let i = haystack.indexOf(needle); i >= 0; i = haystack.indexOf(needle, i + 1)) {
-      out.push({ start: starts[i]!, end: ends[i + needle.length - 1]! });
-    }
+    for (let i = haystack.indexOf(needle); i >= 0; i = haystack.indexOf(needle, i + 1)) out.push({
+      start: starts[i]!,
+      end: ends[i + needle.length - 1]!,
+    });
     return out;
   };
   const direct = collect(normalized);
@@ -162,31 +191,30 @@ function verifiedRangeInBody(body: string, quote: string, range?: AnchorTextRang
   const slice = body.slice(range.start, range.end);
   if (slice === quote) return range;
   const truncated = quote.trimEnd().endsWith("…");
-  return matchQuoteRanges(slice, quote, 1).some((m) => m.start === 0 && (m.end === slice.length || (truncated && m.end > 0)))
-    ? range : null;
+  return matchQuoteRanges(slice, quote, 1).some((m) => m.start === 0 && (m.end === slice.length || (truncated && m.end > 0))) ? range : null;
 }
 
-export function findAnchorQuoteRange(body: string, quote: string, range?: AnchorTextRange): AnchorTextRange | null {
+export function findAnchorQuoteRange(
+  body: string,
+  quote: string,
+  range?: AnchorTextRange,
+): AnchorTextRange | null {
   const verified = verifiedRangeInBody(body, quote, range);
   if (verified) return verified;
   const matches = matchQuoteRanges(body, quote);
   if (matches.length === 1) return matches[0]!;
-  if (matches.length > 1 && range) {
-    return matches.reduce((best, cand) => (commentPickNearestOccurrence(range.start, best.start, cand.start) ? cand : best));
-  }
+  if (matches.length > 1 && range) return matches.reduce((best, cand) => (commentPickNearestOccurrence(range.start, best.start, cand.start) ? cand : best));
   return null;
 }
 
-function reanchorFromPrevious(
-  previousBody: string,
-  nextBody: string,
-  quote: string,
-  range?: AnchorTextRange,
-): { readonly status: "moved"; readonly range: AnchorTextRange } | { readonly status: "deleted" } | null {
+function reanchorFromPrevious(previousBody: string, nextBody: string, quote: string, range?: AnchorTextRange) {
   if (previousBody === nextBody) return null;
   const res = reanchorCommentSpan({ previousBody, nextBody, range, quote, resolveRangeInBody: findAnchorQuoteRange });
-  if ((res.status === "preserved" || res.status === "updated") && res.range) return { status: "moved", range: res.range };
-  return res.status === "deleted" ? { status: "deleted" } : null;
+  if ((res.status === "preserved" || res.status === "updated") && res.range) return {
+    status: "moved" as const,
+    range: res.range,
+  };
+  return res.status === "deleted" ? { status: "deleted" as const } : null;
 }
 
 export function resolveLiveCommentAnchorRange(input: {
@@ -197,9 +225,7 @@ export function resolveLiveCommentAnchorRange(input: {
   readonly previousBody?: string;
   readonly previousRange?: AnchorTextRange;
 }): AnchorTextRange | null {
-  if (input.exactRange) {
-    return input.range && input.body.slice(input.range.start, input.range.end) === input.quote ? input.range : null;
-  }
+  if (input.exactRange) return input.range && input.body.slice(input.range.start, input.range.end) === input.quote ? input.range : null;
   const verified = verifiedRangeInBody(input.body, input.quote, input.range);
   if (verified) return verified;
   if (input.previousBody !== undefined && input.previousBody !== input.body) {
@@ -210,12 +236,6 @@ export function resolveLiveCommentAnchorRange(input: {
   return findAnchorQuoteRange(input.body, input.quote, input.range);
 }
 
-export interface TrackedCommentAnchorState {
-  readonly signature: string;
-  readonly baseBody: string;
-  readonly baseRange: AnchorTextRange | null;
-}
-
 export function advanceTrackedCommentAnchorRange(
   tracker: Map<string, TrackedCommentAnchorState>,
   input: {
@@ -223,46 +243,35 @@ export function advanceTrackedCommentAnchorRange(
     readonly body: string;
     readonly quote: string;
     readonly range?: AnchorTextRange;
-    readonly previousBody?: string;
+    readonly previousBody?: string
   },
 ): AnchorTextRange | null {
   const signature = `${input.quote}\u0000${input.range?.start ?? ""}:${input.range?.end ?? ""}`;
+  const remember = (baseRange: AnchorTextRange | null) => {
+    tracker.set(input.id, { signature, baseBody: input.body, baseRange });
+    return baseRange;
+  };
   const verified = verifiedRangeInBody(input.body, input.quote, input.range);
-  if (verified) {
-    tracker.set(input.id, { signature, baseBody: input.body, baseRange: verified });
-    return verified;
-  }
+  if (verified) return remember(verified);
   const tracked = tracker.get(input.id);
   const valid = tracked?.signature === signature ? tracked : null;
   if (!valid) tracker.delete(input.id);
-  if (valid) {
-    if (valid.baseBody === input.body) return valid.baseRange;
-    if (!valid.baseRange) return null;
-  }
+  else if (valid.baseBody === input.body) return valid.baseRange;
+  else if (!valid.baseRange) return null;
+
   const prevBody = valid ? valid.baseBody : input.previousBody;
   const prevRange = valid ? valid.baseRange ?? undefined : input.range;
   if (prevBody !== undefined && prevBody !== input.body) {
     const moved = reanchorFromPrevious(prevBody, input.body, input.quote, prevRange);
-    if (moved?.status === "moved") {
-      tracker.set(input.id, { signature, baseBody: input.body, baseRange: moved.range });
-      return moved.range;
-    }
-    if (moved?.status === "deleted") {
-      tracker.set(input.id, { signature, baseBody: input.body, baseRange: null });
-      return null;
-    }
+    if (moved?.status === "moved") return remember(moved.range);
+    if (moved?.status === "deleted") return remember(null);
   }
   const direct = findAnchorQuoteRange(input.body, input.quote, input.range);
-  if (direct) tracker.set(input.id, { signature, baseBody: input.body, baseRange: direct });
-  return direct;
+  return direct ? remember(direct) : null;
 }
 
 export function selectedAnchorQuoteRange(
-  body: string,
-  quote: string,
-  passageStart: number,
-  passageEnd: number,
-  textBeforeSelection: string,
+  body: string, quote: string, passageStart: number, passageEnd: number, textBeforeSelection: string,
 ): AnchorTextRange | null {
   const savedQuote = sanitizeInlineCommentQuote(quote);
   const start = Math.max(0, Math.min(body.length, passageStart));
@@ -278,21 +287,10 @@ export function selectedAnchorQuoteRange(
   return choice.sourceKind === "full_body" ? fullMatches[choice.matchIndex]! : null;
 }
 
-export interface SelectionPopoverPlacement {
-  readonly mode: "floating" | "mobile-dock";
-  readonly left?: number;
-  readonly top?: number;
-  readonly placeBelow?: boolean;
-  readonly bottomOffsetPx?: number;
-}
-
 export function computeSelectionPopoverPlacement(input: {
   readonly rect: { readonly left: number; readonly top: number; readonly bottom: number; readonly width: number };
-  readonly viewportWidth: number;
-  readonly viewportHeight: number;
-  readonly coarsePointer: boolean;
-  readonly visualViewportHeight?: number;
-  readonly visualViewportOffsetTop?: number;
+  readonly viewportWidth: number; readonly viewportHeight: number; readonly coarsePointer: boolean;
+  readonly visualViewportHeight?: number; readonly visualViewportOffsetTop?: number;
   readonly pointer?: { readonly x: number; readonly y: number };
   readonly focusRect?: { readonly left: number; readonly right: number; readonly top: number; readonly bottom: number };
 }): SelectionPopoverPlacement {
@@ -300,34 +298,16 @@ export function computeSelectionPopoverPlacement(input: {
     const bottomInset = Math.max(0, Math.round(input.viewportHeight - ((input.visualViewportOffsetTop ?? 0) + (input.visualViewportHeight ?? input.viewportHeight))));
     return { mode: "mobile-dock", bottomOffsetPx: bottomInset + 16 };
   }
-  const margin = 24;
   const anchorX = input.pointer?.x ?? input.focusRect?.right ?? (input.rect.left + input.rect.width);
   const anchorTop = input.pointer?.y ?? input.focusRect?.top ?? input.rect.top;
   const anchorBottom = input.pointer?.y ?? input.focusRect?.bottom ?? input.rect.bottom;
   const placeBelow = anchorTop < 56;
   return {
     mode: "floating",
-    left: Math.max(margin, Math.min(Math.max(margin, input.viewportWidth - margin), anchorX + 14)),
+    left: Math.max(24, Math.min(Math.max(24, input.viewportWidth - 24), anchorX + 14)),
     top: placeBelow ? Math.min(input.viewportHeight - 40, anchorBottom + 12) : anchorTop - 10,
     placeBelow,
   };
-}
-
-export interface CommentTimelineLike {
-  readonly id?: string;
-  readonly messageId?: string;
-  readonly clientMessageId?: string;
-  readonly sequence?: number;
-  readonly parentMessageId?: string;
-  readonly afterMessageId?: string;
-  readonly body: string;
-  readonly author?: string;
-  readonly sentAt?: string;
-  readonly recalledAt?: string;
-  readonly writing?: boolean;
-  readonly sendStatus?: "pending" | "unconfirmed" | "failed";
-  readonly sendError?: string;
-  readonly annotations?: readonly Record<string, unknown>[];
 }
 
 export function commentItemIdentity(item: Pick<CommentTimelineLike, "id" | "messageId" | "clientMessageId">): string | null {
@@ -341,8 +321,7 @@ export function commentThreadMountKey(item: Pick<CommentTimelineLike, "id" | "me
 }
 
 export function isHostedCommentItem(item: Pick<CommentTimelineLike, "id" | "messageId" | "clientMessageId">, hosted: ReadonlySet<string>): boolean {
-  if (hosted.size === 0) return false;
-  return Boolean((item.messageId && hosted.has(item.messageId)) || (item.id && hosted.has(item.id)) || (item.clientMessageId && hosted.has(`client:${item.clientMessageId}`)));
+  return hosted.size > 0 && Boolean((item.messageId && hosted.has(item.messageId)) || (item.id && hosted.has(item.id)) || (item.clientMessageId && hosted.has(`client:${item.clientMessageId}`)));
 }
 
 export function compareCommentReplyOrder(
@@ -355,33 +334,8 @@ export function compareCommentReplyOrder(
   );
 }
 
-export interface InlineCommentThread<T extends CommentTimelineLike = CommentTimelineLike> {
-  readonly id: string;
-  readonly blockId: string;
-  readonly quote: string;
-  readonly startCharOffset?: number;
-  readonly endBlockId?: string;
-  readonly endCharOffset?: number;
-  readonly legacy?: true;
-  readonly sourceSpans?: readonly import("@xmatrix/protocol").CrossSourceCommentSpan[];
-  readonly annotationVersion?: number;
-  readonly parsed: Omit<ParsedReductionRequest, "targetMessageId">;
-  readonly root: T;
-  readonly replies: readonly T[];
-}
-
-export interface InlineCommentCollection<T extends CommentTimelineLike = CommentTimelineLike> {
-  readonly threadsByTarget: ReadonlyMap<string, readonly InlineCommentThread<T>[]>;
-  readonly threadById: ReadonlyMap<string, InlineCommentThread<T>>;
-  readonly hostedMessageIds: ReadonlySet<string>;
-}
-
 function itemLookupKeys(item: Pick<CommentTimelineLike, "id" | "messageId" | "clientMessageId">, includeRawClient = false): string[] {
-  const keys: string[] = [];
-  const canonical = commentItemIdentity(item);
-  if (canonical) keys.push(canonical);
-  if (item.messageId) keys.push(item.messageId);
-  if (item.id) keys.push(item.id);
+  const keys = [commentItemIdentity(item), item.messageId, item.id].filter((k): k is string => Boolean(k));
   if (item.clientMessageId) {
     keys.push(`client:${item.clientMessageId}`);
     if (includeRawClient) keys.push(item.clientMessageId);
@@ -410,9 +364,8 @@ export function collectInlineCommentThreads<T extends CommentTimelineLike>(messa
   }
 
   const resolveOwner = (key: string | undefined, visiting: Set<string>): string | null => {
-    if (!key) return null;
+    if (!key || visiting.has(key)) return null;
     if (ownerMemo.has(key)) return ownerMemo.get(key) ?? null;
-    if (visiting.has(key)) return null;
     const node = nodeByKey.get(key);
     if (!node) return null;
     visiting.add(key);
@@ -426,8 +379,7 @@ export function collectInlineCommentThreads<T extends CommentTimelineLike>(messa
     if (m.recalledAt) continue;
     const key = commentItemIdentity(m);
     if (!key || parsedByCommentId.has(key)) continue;
-    const visiting = new Set([key]);
-    const owner = resolveOwner(m.parentMessageId, visiting) ?? resolveOwner(m.afterMessageId, visiting);
+    const owner = resolveOwner(m.parentMessageId, new Set([key])) ?? resolveOwner(m.afterMessageId, new Set([key]));
     for (const k of itemLookupKeys(m, true)) ownerMemo.set(k, owner);
     if (owner) repliesByCommentId.get(owner)?.push(m);
   }
@@ -435,7 +387,7 @@ export function collectInlineCommentThreads<T extends CommentTimelineLike>(messa
   const threadsByTarget = new Map<string, InlineCommentThread<T>[]>();
   const threadById = new Map<string, InlineCommentThread<T>>();
   const hostedMessageIds = new Set<string>();
-  const hostItem = (item: T) => { for (const k of itemLookupKeys(item)) hostedMessageIds.add(k); };
+  const hostItems = (items: readonly T[]) => { for (const item of items) for (const k of itemLookupKeys(item)) hostedMessageIds.add(k); };
 
   for (const [commentId, { message, parsed }] of parsedByCommentId) {
     const replies = [...(repliesByCommentId.get(commentId) ?? [])].sort(compareCommentReplyOrder);
@@ -450,14 +402,13 @@ export function collectInlineCommentThreads<T extends CommentTimelineLike>(messa
     });
     if (decision.filterFromMainTimeline && !decision.renderInInlineSlot) {
       hostedMessageIds.add(commentId);
-      hostItem(message);
-      replies.forEach(hostItem);
+      hostItems([message, ...replies]);
       continue;
     }
     const thread: InlineCommentThread<T> = { id: commentId, blockId: parsed.targetMessageId, quote: parsed.quote, legacy: true, parsed, root: message, replies };
     threadById.set(commentId, thread);
     if (!decision.renderInInlineSlot) {
-      replies.forEach(hostItem);
+      hostItems(replies);
       continue;
     }
     const list = threadsByTarget.get(parsed.targetMessageId) ?? [];
@@ -465,8 +416,7 @@ export function collectInlineCommentThreads<T extends CommentTimelineLike>(messa
     threadsByTarget.set(parsed.targetMessageId, list);
     if (decision.filterFromMainTimeline) {
       hostedMessageIds.add(commentId);
-      hostItem(message);
-      replies.forEach(hostItem);
+      hostItems([message, ...replies]);
     }
   }
   return { threadsByTarget, threadById, hostedMessageIds };

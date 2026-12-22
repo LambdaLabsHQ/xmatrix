@@ -6,14 +6,7 @@
  * may see this channel right now"; a persisted entry only proves "this
  * machine saved these bytes". An entry becomes renderable only when both
  * agree: the entry's applied `contentRevision` must exactly equal the
- * catalog row's current one. The Hub moves that watermark exactly when the
- * bytes of already-served history can change (edit, recall, redaction,
- * archive drain) and never on append, so under an equal revision the only
- * possible delta is appended sequences — which the caller reconciles with one
- * afterSequence fetch from the entry's tail. A moved revision purges (the
- * bytes are provably stale and no incremental fetch can repair mutated
- * rows); everything unknown, missing, or regressed fails closed. Without a
- * known applied revision nothing is persisted and nothing is shown.
+ * catalog row's current one.
  */
 
 import type {
@@ -45,14 +38,10 @@ export interface PersistedChannelOpenBundle {
   pageRevisionRefs?: Array<{ pageId: string; revision: number }>;
 }
 
-interface TailCacheMessageAttachment {
-  [key: string]: unknown;
-}
-
 export interface ProductTailCacheMessage {
   messageId: string;
   sequence?: number;
-  attachments?: TailCacheMessageAttachment[];
+  attachments?: Array<Record<string, unknown>>;
   [key: string]: unknown;
 }
 
@@ -60,18 +49,12 @@ export interface ProductTailCacheEntry {
   schemaVersion: number;
   userId: string;
   channelId: string;
-  /** Channel contentRevision these bytes were applied under. Admission
-   * requires exact equality with the catalog row's current revision. */
   appliedContentRevision: number;
   tailSequence: number;
   hasOlderMessages: boolean;
-  /** Optional authoritative position cursor for paging older messages without an extra position-order refetch. */
   olderPositionCursor?: { readonly beforePosition: string; readonly beforeMessageId?: string };
   messages: ProductTailCacheMessage[];
   verifiedTail: Array<[string, number]>;
-  /** Optional revision-stamped sidecar snapshot hydrated on cold-start admission
-   * when ownership, channel, space, and contentRevision match (strictly excludes
-   * sensitive private connector results and mutable approval cards). */
   openBundle?: PersistedChannelOpenBundle;
   cachedAt: number;
   lastAccessAt: number;
@@ -86,11 +69,7 @@ const VOLATILE_ATTACHMENT_KEYS = [
   "dataUrl", "url", "objectKey", "thumbnailUrl", "localMediaBlob", "sourceMedia", "relayV2Upload",
 ] as const;
 
-/**
- * Persisted attachments keep only stable record descriptors. Bodies, data
- * URLs, download URLs, and storage locators must never reach disk; media
- * rehydrates through the authenticated lazy retrieval path.
- */
+/** Persisted attachments keep only stable descriptors; media rehydrates lazily via auth. */
 function sanitizeMessageForDisk(message: ProductTailCacheMessage): ProductTailCacheMessage {
   if (!Array.isArray(message.attachments) || message.attachments.length === 0) return message;
   return {
@@ -104,10 +83,7 @@ function sanitizeMessageForDisk(message: ProductTailCacheMessage): ProductTailCa
 }
 
 const UTF8_ENCODER = new TextEncoder();
-
-function encodedByteLength(value: unknown): number {
-  return UTF8_ENCODER.encode(JSON.stringify(value)).length;
-}
+const encodedByteLength = (value: unknown): number => UTF8_ENCODER.encode(JSON.stringify(value)).length;
 
 function sanitizePersistedOpenBundle(
   bundle: PersistedChannelOpenBundle | null | undefined,
@@ -117,7 +93,7 @@ function sanitizePersistedOpenBundle(
   if (!bundle || typeof bundle.spaceId !== "string" || !bundle.spaceId) return undefined;
   if (!safeCount(bundle.contentRevision) || bundle.contentRevision !== contentRevision) return undefined;
   if (!safeCount(bundle.tailSequence) || bundle.tailSequence !== tailSequence) return undefined;
-  const base: PersistedChannelOpenBundle = {
+  const trimmed: PersistedChannelOpenBundle = {
     spaceId: bundle.spaceId,
     contentRevision,
     tailSequence,
@@ -144,14 +120,12 @@ function sanitizePersistedOpenBundle(
       }
       : {}),
   };
-  if (encodedByteLength(base) <= PRODUCT_TAIL_CACHE_OPEN_BUNDLE_BUDGET_BYTES) return base;
-  // Drop heavier non-critical fields first before omitting the bundle altogether.
-  const withoutTraces: PersistedChannelOpenBundle = { ...base };
-  delete withoutTraces.evaluationTraces;
-  if (encodedByteLength(withoutTraces) <= PRODUCT_TAIL_CACHE_OPEN_BUNDLE_BUDGET_BYTES) return withoutTraces;
-  const withoutLaunches: PersistedChannelOpenBundle = { ...withoutTraces };
-  delete withoutLaunches.agentLaunches;
-  if (encodedByteLength(withoutLaunches) <= PRODUCT_TAIL_CACHE_OPEN_BUNDLE_BUDGET_BYTES) return withoutLaunches;
+  if (encodedByteLength(trimmed) <= PRODUCT_TAIL_CACHE_OPEN_BUNDLE_BUDGET_BYTES) return trimmed;
+  // Drop heavier non-critical fields in order before omitting the bundle altogether.
+  for (const field of ["evaluationTraces", "agentLaunches"] as const) {
+    delete trimmed[field];
+    if (encodedByteLength(trimmed) <= PRODUCT_TAIL_CACHE_OPEN_BUNDLE_BUDGET_BYTES) return trimmed;
+  }
   return undefined;
 }
 
@@ -167,15 +141,6 @@ export interface BuildProductTailCacheEntryInput {
   contentRevision: number;
 }
 
-/**
- * Builds the durable entry for one channel, or null when nothing admissible
- * can be persisted. Only server-sequenced rows are kept (pending/optimistic
- * sends have no sequence), bounded to the newest
- * PRODUCT_TAIL_CACHE_CHANNEL_MESSAGE_LIMIT rows and
- * PRODUCT_TAIL_CACHE_CHANNEL_BUDGET_BYTES encoded bytes. Trimming older rows
- * for budget forces hasOlderMessages so a bounded tail is never presented as
- * complete history.
- */
 export function buildProductTailCacheEntry(
   input: BuildProductTailCacheEntryInput,
 ): ProductTailCacheEntry | null {
@@ -195,7 +160,7 @@ export function buildProductTailCacheEntry(
   // O(N) backward budget accumulation: JSON.stringify([m_k,...,m_n]) has exact
   // UTF-8 byte length `2 + sum(byteLen(m_i)) + (count - 1)` for `,` separators.
   let windowStart = candidates.length;
-  let windowBytes = 2; // "[]"
+  let windowBytes = 2;
   for (let index = candidates.length - 1; index >= 0; index -= 1) {
     const itemBytes = encodedByteLength(candidates[index]!);
     const separatorBytes = windowStart < candidates.length ? 1 : 0;
@@ -230,66 +195,53 @@ export function buildProductTailCacheEntry(
     lastAccessAt: input.cachedAt,
     encodedBytes: 0,
   };
-  const shellBytes = encodedByteLength(envelopeShell);
-  const entry: ProductTailCacheEntry = {
+  return {
     ...envelopeShell,
     messages: window,
-    encodedBytes: shellBytes - 2 + windowBytes,
+    encodedBytes: encodedByteLength(envelopeShell) - 2 + windowBytes,
   };
-  return entry;
 }
 
 function freezeEntry(entry: ProductTailCacheEntry): ProductTailCacheEntry {
-  const messages = entry.messages.map(row => Object.freeze({ ...row }));
-  Object.freeze(messages);
-  return Object.freeze({ ...entry, messages });
+  const messages = Object.freeze(entry.messages.map((row) => Object.freeze({ ...row })));
+  return Object.freeze({ ...entry, messages: messages as ProductTailCacheMessage[] });
 }
 
-// Only the successful catalog comparison below issues this capability.
-// Do not let a later mutation of the IDB candidate change the admitted bytes.
+// Capability tokens: only successful admission checks below issue these wrappers.
 const admissionKey = Symbol();
-class AdmittedTail {
-  readonly decision = "open" as const;
+const provisionalKey = Symbol();
+
+class TailCapability<D extends "open" | "provisional"> {
   readonly #entry: ProductTailCacheEntry;
-  constructor(key: typeof admissionKey, entry: ProductTailCacheEntry) {
-    if (key !== admissionKey) throw new TypeError("Missing tail admission");
+  constructor(
+    readonly decision: D,
+    key: symbol,
+    expectedKey: symbol,
+    entry: ProductTailCacheEntry,
+  ) {
+    if (key !== expectedKey) throw new TypeError(`Missing ${decision} tail admission`);
     this.#entry = freezeEntry(entry);
     Object.freeze(this);
   }
   get entry() { return this.#entry; }
   get revalidateAfterSequence() { return this.#entry.tailSequence; }
-  static read(admission: AdmittedTail) { return admission.#entry; }
+  static read<D extends "open" | "provisional">(cap: TailCapability<D>) { return cap.#entry; }
 }
 
-export const admittedHistoryEntry = AdmittedTail.read;
+type AdmittedTail = TailCapability<"open">;
+type ProvisionalTail = TailCapability<"provisional">;
+
+export const admittedHistoryEntry: (admission: AdmittedTail) => ProductTailCacheEntry = TailCapability.read;
 export type ProductTailCacheAdmission =
   | AdmittedTail
   | { decision: "purge"; reason: string }
   | { decision: "closed"; reason: string };
 
-// Separate capability for presentation-only optimistic rendering (P0#1 exception):
-// proves only local structural integrity and user/channel scoping, never Hub authority.
-const provisionalKey = Symbol();
-class ProvisionalTail {
-  readonly decision = "provisional" as const;
-  readonly #entry: ProductTailCacheEntry;
-  constructor(key: typeof provisionalKey, entry: ProductTailCacheEntry) {
-    if (key !== provisionalKey) throw new TypeError("Missing provisional tail admission");
-    this.#entry = freezeEntry(entry);
-    Object.freeze(this);
-  }
-  get entry() { return this.#entry; }
-  static read(admission: ProvisionalTail) { return admission.#entry; }
-}
-
-export const provisionalHistoryEntry = ProvisionalTail.read;
+export const provisionalHistoryEntry: (admission: ProvisionalTail) => ProductTailCacheEntry = TailCapability.read;
 export type ProvisionalTailCacheAdmission =
   | ProvisionalTail
   | { decision: "purge"; reason: string };
 
-/** Current catalog facts for one channel. `contentRevision` comes from the
- * catalog row's `contentAuthority`; absent (older Hub, malformed) is no
- * signal and keeps the entry closed rather than opening or destroying it. */
 export interface ProductTailCacheChannelBinding {
   channelId: string;
   historyHeadSequence?: number;
@@ -299,10 +251,9 @@ export interface ProductTailCacheChannelBinding {
 function entryInternallyConsistent(entry: ProductTailCacheEntry): boolean {
   let previous = 0;
   for (const message of entry.messages) {
-    if (typeof message.messageId !== "string" || message.messageId.length === 0) return false;
-    if (!safeCount(message.sequence, 1)) return false;
-    if ((message.sequence as number) <= previous) return false;
-    previous = message.sequence as number;
+    if (typeof message.messageId !== "string" || !message.messageId) return false;
+    if (!safeCount(message.sequence, 1) || message.sequence <= previous) return false;
+    previous = message.sequence;
   }
   return entry.messages.length > 0 && previous === entry.tailSequence;
 }
@@ -325,12 +276,6 @@ function validateLocalEntryIntegrity(
   return null;
 }
 
-/**
- * Presentation-only optimistic admission for a persisted entry before the
- * authenticated Hub catalog confirms it (P0#1 exception). Verifies schema,
- * user partition, channel id, revision integer shape, and monotonic sequence
- * contiguity; never certifies current membership or revision against the Hub.
- */
 export function decideProvisionalTailCacheAdmission(
   entry: ProductTailCacheEntry,
   channelId: string,
@@ -339,18 +284,9 @@ export function decideProvisionalTailCacheAdmission(
   const invalid = validateLocalEntryIntegrity(entry, channelId, userId);
   if (invalid) return invalid;
   if (!entryInternallyConsistent(entry)) return { decision: "purge", reason: "inconsistent_window" };
-  return new ProvisionalTail(provisionalKey, entry);
+  return new TailCapability("provisional", provisionalKey, provisionalKey, entry);
 }
 
-/**
- * Cold-start admission for one persisted entry against the current catalog
- * row. "open" is the only state that may render authoritatively, and it always carries
- * `revalidateAfterSequence`: appends never move the content revision, so the
- * caller must still reconcile the tail with one afterSequence fetch (a fresh
- * window simply gets an empty page back). "purge" requires durable deletion
- * before the channel is usable; "closed" keeps the entry invisible without
- * destroying it (e.g. a catalog that omitted the watermark).
- */
 export function decideProductTailCacheAdmission(
   entry: ProductTailCacheEntry,
   binding: ProductTailCacheChannelBinding,
@@ -364,8 +300,6 @@ export function decideProductTailCacheAdmission(
     return { decision: "purge", reason: "content_revision_regressed" };
   }
   if (entry.appliedContentRevision < revision) {
-    // Some already-served row changed (edit, recall, redaction, archive
-    // drain). afterSequence cannot repair mutated rows; the bytes are stale.
     return { decision: "purge", reason: "content_revision_moved" };
   }
   if (!entryInternallyConsistent(entry)) return { decision: "purge", reason: "inconsistent_window" };
@@ -373,13 +307,10 @@ export function decideProductTailCacheAdmission(
   if (head === undefined) return { decision: "closed", reason: "head_unknown" };
   if (!safeCount(head)) return { decision: "purge", reason: "head_invalid" };
   if (entry.tailSequence > head) return { decision: "purge", reason: "head_regressed" };
-  return new AdmittedTail(admissionKey, entry);
+  return new TailCapability("open", admissionKey, admissionKey, entry);
 }
 
-/**
- * Global byte-budget plan: least-recently-accessed channels are evicted until
- * the remainder fits. Eviction is a cache miss, never a coverage claim.
- */
+/** Least-recently-accessed channels are evicted until the remainder fits. */
 export function planProductTailCacheEviction(
   entries: Array<Pick<ProductTailCacheEntry, "channelId" | "encodedBytes" | "lastAccessAt">>,
   totalBudgetBytes: number = PRODUCT_TAIL_CACHE_TOTAL_BUDGET_BYTES,
@@ -387,8 +318,7 @@ export function planProductTailCacheEviction(
   let total = entries.reduce((sum, entry) => sum + entry.encodedBytes, 0);
   if (total <= totalBudgetBytes) return [];
   const evictions: string[] = [];
-  const byAccess = [...entries].sort((left, right) => left.lastAccessAt - right.lastAccessAt);
-  for (const entry of byAccess) {
+  for (const entry of [...entries].sort((a, b) => a.lastAccessAt - b.lastAccessAt)) {
     if (total <= totalBudgetBytes) break;
     evictions.push(entry.channelId);
     total -= entry.encodedBytes;

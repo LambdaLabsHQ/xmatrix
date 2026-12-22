@@ -501,34 +501,36 @@ export function PublicEngagementSection({
     <section className="mt-12 border-t border-foreground/10 pt-8" data-testid="public-engagement-section">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            disabled={!canEngage || reacting !== null}
-            onClick={() => void handleReact("helpful")}
-            data-testid="public-react-helpful"
-            className={actionClass(
-              { variant: engagement?.viewerReactions.includes("helpful") ? "primary" : "secondary", size: "md" },
-              "rounded-full",
-            )}
-          >
-            <ThumbsUp className="size-3.5" aria-hidden="true" />
-            <span>{locale === "zh" ? "有帮助" : "Helpful"}</span>
-            {helpful > 0 && <span className="font-semibold">{helpful}</span>}
-          </button>
-          <button
-            type="button"
-            disabled={!canEngage || reacting !== null}
-            onClick={() => void handleReact("insightful")}
-            data-testid="public-react-insightful"
-            className={actionClass(
-              { variant: engagement?.viewerReactions.includes("insightful") ? "primary" : "secondary", size: "md" },
-              "rounded-full",
-            )}
-          >
-            <Sparkles className="size-3.5" aria-hidden="true" />
-            <span>{locale === "zh" ? "有启发" : "Insightful"}</span>
-            {insightful > 0 && <span className="font-semibold">{insightful}</span>}
-          </button>
+          {([
+            {
+              id: "helpful" as const,
+              icon: ThumbsUp,
+              label: locale === "zh" ? "有帮助" : "Helpful",
+              count: helpful,
+            },
+            {
+              id: "insightful" as const,
+              icon: Sparkles,
+              label: locale === "zh" ? "有启发" : "Insightful",
+              count: insightful,
+            },
+          ]).map(({ id, icon: Icon, label, count }) => (
+            <button
+              key={id}
+              type="button"
+              disabled={!canEngage || reacting !== null}
+              onClick={() => void handleReact(id)}
+              data-testid={`public-react-${id}`}
+              className={actionClass(
+                { variant: engagement?.viewerReactions.includes(id) ? "primary" : "secondary", size: "md" },
+                "rounded-full",
+              )}
+            >
+              <Icon className="size-3.5" aria-hidden="true" />
+              <span>{label}</span>
+              {count > 0 && <span className="font-semibold">{count}</span>}
+            </button>
+          ))}
         </div>
         <button
           type="button"
