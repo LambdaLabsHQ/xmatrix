@@ -163,7 +163,7 @@ test "agent attention stream helpers" {
     "idle",
     200.0,
     false,
-    "keep_prev",
+    "preserve_prev",
   )
   assert_true(find_sub(fin_keep, "\"charOffset\":1", 0) >= 0)
 

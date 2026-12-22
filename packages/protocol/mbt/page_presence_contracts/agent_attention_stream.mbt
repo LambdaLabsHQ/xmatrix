@@ -398,7 +398,7 @@ pub fn finalize_attention_locus_json(
       Some(e) => out["charEnd"] = Json::number(e)
       None => ()
     }
-  } else if char_span_mode == "keep_prev" {
+  } else if char_span_mode == "preserve_prev" {
     match prev {
       Some(pm) => {
         match get_opt_num(pm, "charOffset") {

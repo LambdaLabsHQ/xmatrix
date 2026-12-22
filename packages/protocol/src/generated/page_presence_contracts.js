@@ -16201,7 +16201,7 @@ function _M0FP37xmatrix13protocol__mbt25page__presence__contracts32finalize__att
       _M0MPB3Map3setGsRPC14json4JsonE(out, "charEnd", new _M0DTPC14json4Json6Number(_e, _p));
     }
   } else {
-    if (char_span_mode === "keep_prev") {
+    if (char_span_mode === "preserve_prev") {
       if (prev === undefined) {
       } else {
         const _Some = prev;
