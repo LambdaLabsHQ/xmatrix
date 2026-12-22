@@ -720,7 +720,7 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
       };
       let resolvedBlockId = info.hasBlockId ? info.blockId : undefined;
       let resolvedAnchor = body.anchor && typeof body.anchor === "object" && !Array.isArray(body.anchor) ? (body.anchor as Partial<PageLinkAnchor>) : undefined;
-      if (info.needsPageRead) {
+      if (info.needsPageRead && resolvedAnchor?.passage?.kind !== "detached") {
         const read = await repository(c.env).read({ requestId: t.requestId, spaceId: t.spaceId, pageId: t.pageId, principal: t.principal });
         const located = resolvePageCommentAnchor(read.page.body, {
           ...(resolvedBlockId ? { blockId: resolvedBlockId } : {}), quote: info.rawQuote,

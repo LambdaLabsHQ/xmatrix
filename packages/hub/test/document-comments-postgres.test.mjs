@@ -482,6 +482,63 @@ integration(
         [spaceId, crossChannel],
       );
       assert.equal(legacyAnnotRows.some((r) => String(r.raw).includes("ConfidentialBravo")), false);
+
+      // 3) Selection comments still submit cleanly after selected text or revisions change,
+      //    detaching changed spans without returning 409 and preserving restricted Page ACL.
+      const staleFlowComment = await removeCross("", {
+        startBlockId: "xc-1",
+        startCharOffset: 0,
+        endBlockId: "xc-1",
+        endCharOffset: 9,
+        quote: "StaleFlowText",
+        body: "Still submits on edited Flow block",
+      }, 201);
+      assert.equal(staleFlowComment.passage?.kind, "detached");
+      assert.equal(staleFlowComment.quote, "StaleFlowText");
+      assert.equal(staleFlowComment.startCharOffset, staleFlowComment.endCharOffset);
+
+      const staleCrossWin = await readProjectedFlow(env, crossChannel, { kind: "user", id: ownerId });
+      const staleCross = await commentsStore.createCrossSourceDocumentComment(env, {
+        channelId: crossChannel,
+        authUser: ownerAuth,
+        actor: ownerCrossActor,
+        authorLabel: "Owner",
+        window: staleCrossWin,
+        request: {
+          body: "Still submits on stale cross-source selection",
+          windowToken: crossWin.view.windowToken,
+          sourceSpans: [
+            {
+              source: { kind: "flow", channelId: crossChannel },
+              expectedRevision: crossWin.view.contentRevision,
+              startBlockId: "xc-1",
+              startCharOffset: 0,
+              endBlockId: "xc-1",
+              endCharOffset: 9,
+              quote: "FlowAlpha",
+            },
+            {
+              source: { kind: "page", spaceId, pageId: secretPage.page.pageId },
+              expectedRevision: secretPage.page.headRevision,
+              startCharOffset: initialPrefix.length,
+              endCharOffset: initialPrefix.length + "ConfidentialBravo".length,
+              quote: "ConfidentialBravo",
+              placement: { blockId: "xc-1", tokenStart },
+            },
+          ],
+        },
+      });
+      assert.equal(staleCross.crossSource, true);
+      assert.equal(staleCross.sourceSpans?.every((span) => span.passage?.kind === "detached"), true);
+      // Unauthorized reader still sees 0 restricted cross-source comments.
+      assert.equal(
+        (await commentsStore.listAuthorizedCrossSourceDocumentComments(env, {
+          channelId: crossChannel,
+          authUser: outsiderAuth,
+          window: staleCrossWin,
+        })).filter((c) => c.id === staleCross.id).length,
+        0,
+      );
     } finally {
       await f.close();
     }

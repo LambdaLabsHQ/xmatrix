@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Allow submitting inline comments after selected text changes
+
+Inline comments in Flow, Memory Pages, and cross-source selections always submit instead of blocking when the selected text or document revision changes while composing. Live endpoints follow edits in place, and deleted or concurrently rewritten selections save as detached comments with their original quote without jumping to another occurrence.
+
+Ship Hub and beta Web. Verify commenting on a Flow paragraph, a Memory Page, and a cross-source selection after modifying or deleting the selected text before submitting. No migration is needed. Recover with a CI-validated revert.
+
 ## Unreleased — Count sidebar reads claimed during a Flow switch
 
 A switch that joins a pending sidebar read counts as a preload even when only the newest messages have arrived. Complete cache hits and message readiness keep their existing definitions.

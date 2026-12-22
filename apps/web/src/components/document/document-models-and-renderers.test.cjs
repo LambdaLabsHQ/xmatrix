@@ -28,7 +28,7 @@ const {
   readWholeFlowForCopy,
   serializeFlowBlocksForCopy,
 } = require("./document-flow-continuity.ts");
-const { directedRange, documentRequest, pinDocumentRange, selectedText } = require("./document-range.ts");
+const { directedRange, documentRequest, pinSourceComment, selectedText } = require("./document-range.ts");
 const {
   computeMediaDragSelectionSpan,
   isFlowMediaDragClickSuppressed,
@@ -243,10 +243,6 @@ test("document-flow-continuity and document-range: continuity, copy, UTF-16 rang
     assert.equal(documentRequest({ ...fx.view, windowToken: { ...fx.view.windowToken, ...mismatch } }, { fragments: fx.fragments }, "!", "op"), null);
   }
   assert.equal(documentRequest({ ...fx.view, contentRevision: 3 }, { fragments: fx.fragments }, "!", "op"), null);
-  const pinFx = makeFixture(["ab", "cd", "ab", "cd"]);
-  const range = directedRange({ fragments: pinFx.fragments.slice(2), backwards: true });
-  assert.deepEqual(pinDocumentRange(pinFx.view, range), { ...range, windowToken: pinFx.view.windowToken });
-  assert.equal(pinDocumentRange({ ...pinFx.view, text: `${pinFx.view.text.slice(0, -1)}x` }, range), null);
 
   const hostBody = "Hello page:page page:page";
   const hostFx = makeFixture([hostBody]);
@@ -277,6 +273,23 @@ test("document-flow-continuity and document-range: continuity, copy, UTF-16 rang
     documentRequest(hostFx.view, data, "x", "op").spans.map((s) => [s.placementId, s.from, s.to, s.expectedText]),
     [[undefined, 0, 5, "Hello"], ["one", 19, 21, "😀"], ["two", 21, 22, "B"]],
   );
+  // Comment submission still preserves embedded Page sourceSpans even after the host block or placement changed.
+  const changedHostView = {
+    ...hostFx.view,
+    text: "Edited page:page",
+    totalChars: "Edited page:page".length,
+    blocks: [{ ...hostFx.view.blocks[0], end: "Edited page:page".length, transclusions: [{ pageId: "page", tokenStart: 7, tokenEnd: 16 }] }],
+  };
+  const fallbackComment = pinSourceComment(changedHostView, data, "still submits");
+  assert.ok(fallbackComment && fallbackComment.sourceSpans.length === 3);
+  assert.equal(fallbackComment.sourceSpans[1].source.kind, "page");
+  assert.equal(fallbackComment.sourceSpans[1].placement.tokenStart, 7);
+  const removedRefView = {
+    ...changedHostView,
+    blocks: [{ ...changedHostView.blocks[0], transclusions: [] }],
+  };
+  const detachedComment = pinSourceComment(removedRefView, data, "after ref removed");
+  assert.ok(detachedComment && detachedComment.sourceSpans[1].passage?.kind === "detached");
 });
 
 test("flow-media-selection, delete-plan, math/mermaid renderers, and task-list-model", async () => {
