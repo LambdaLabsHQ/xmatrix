@@ -177,7 +177,10 @@ jobs:
       - plan
       - preflight
     environment: production
-    runs-on: ${{ vars.XMATRIX_RUNNER_FLEET == 'self-hosted' && fromJSON('["self-hosted","xmatrix-macos-release"]') || 'macos-26' }}
+    # The CLI already needs an ARM64 host. Package both Electron targets on
+    # one standard Intel Mac so the release need not acquire a second ARM VM.
+    # A stable re-run after an unassigned host can still use the other pool.
+    runs-on: ${{ vars.XMATRIX_RUNNER_FLEET == 'self-hosted' && fromJSON('["self-hosted","xmatrix-macos-release"]') || (github.run_attempt > 1 && 'macos-26' || 'macos-26-intel') }}
     permissions:
       contents: read
     timeout-minutes: 120
@@ -333,14 +336,25 @@ jobs:
           done
           test "$(lipo -archs "$seed_root/arm64/xmatrix")" = arm64
           test "$(lipo -archs "$seed_root/x64/xmatrix")" = x86_64
-          # The runner is Apple Silicon, so only the arm64 seed can run; both
-          # come from the same immutable cli-v<version> release.
-          reported="$("$seed_root/arm64/xmatrix" --version | head -n 1)"
+          echo "CLI_SEED_ROOT=$seed_root" >> "$GITHUB_ENV"
+
+      - name: Verify the CLI seed native to the signing host
+        id: native_seed
+        env:
+          DESKTOP_VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          case "$RUNNER_ARCH" in
+            ARM64) native=arm64 ;;
+            X64) native=x64 ;;
+            *) echo "Unsupported Mac host: $RUNNER_ARCH" >&2; exit 1 ;;
+          esac
+          reported="$("$CLI_SEED_ROOT/$native/xmatrix" --version | head -n 1)"
           if [[ "$reported" != "xmatrix $DESKTOP_VERSION" ]]; then
             echo "CLI seed reports '$reported'; expected 'xmatrix $DESKTOP_VERSION'." >&2
             exit 1
           fi
-          echo "CLI_SEED_ROOT=$seed_root" >> "$GITHUB_ENV"
+          echo "DESKTOP_NATIVE_ARCH=$native" >> "$GITHUB_ENV"
 
       - name: Require macOS release signing identity
         run: |
@@ -429,7 +443,7 @@ jobs:
           # macOS refuses to start an app whose entitlements its profile does
           # not grant, and no signature check shows that. Start the build this
           # runner can run, without its windows, before anything is published.
-          case "$(uname -m)" in arm64) native=arm64 ;; *) native=x64 ;; esac
+          native="$DESKTOP_NATIVE_ARCH"
           app="$(find "release/build-$native" -maxdepth 4 -path "*/xMatrix.app" -print -quit)"
           executable="$app/Contents/MacOS/$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$app/Contents/Info.plist")"
           ELECTRON_RUN_AS_NODE=1 "$executable" -e "process.exit(0)" || {
@@ -507,6 +521,8 @@ jobs:
               exit 1
             fi
             case "$arch" in arm64) seed_arch=arm64 ;; x64) seed_arch=x86_64 ;; esac
+            binary="$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$app/Contents/Info.plist")"
+            test "$(lipo -archs "$app/Contents/MacOS/$binary")" = "$seed_arch"
             if [ "$(lipo -archs "$app/Contents/Resources/cli/xmatrix")" != "$seed_arch" ]; then
               echo "The $arch app does not carry the $seed_arch CLI seed." >&2
               exit 1
