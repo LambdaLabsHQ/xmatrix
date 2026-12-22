@@ -1,0 +1,314 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "xmatrix/hub_mbt/connectors_core"
+
+// Values
+pub fn admob_build_report_body(String, String, String, String) -> String
+
+pub fn admob_format_accounts(String) -> PlanResult
+
+pub fn admob_format_adunits(String, String, String) -> PlanResult
+
+pub fn admob_format_apps(String, String) -> PlanResult
+
+pub fn admob_format_micros(String) -> String
+
+pub fn admob_format_report(String) -> PlanResult
+
+pub fn admob_parse_list_adunits(String) -> PlanResult
+
+pub fn admob_parse_report_options(String) -> PlanResult
+
+pub fn admob_report_metrics(String) -> FixedArray[String]
+
+pub fn admob_valid_ad_unit_id(String) -> Bool
+
+pub fn admob_valid_app_id(String) -> Bool
+
+pub fn asc_build_jwt_unsigned(String, String, Int32) -> String
+
+pub fn asc_decode_cursor(String) -> PlanResult
+
+pub fn asc_encode_cursor(String) -> String
+
+pub fn asc_format_error_message(Int32, String, String, Bool) -> String
+
+pub fn asc_format_problem(String, Bool) -> String
+
+pub fn asc_freeze_app_input(String, String, String) -> String
+
+pub fn asc_parse_resource(String) -> String
+
+pub fn asc_plan_webhook_sync(String) -> PlanResult
+
+pub fn asc_process_page_response(String, Int32, String) -> PlanResult
+
+pub fn asc_related_id(String, String) -> String
+
+pub fn asc_related_ids(String, String) -> FixedArray[String]
+
+pub fn asc_validate_credentials(String, String, Bool) -> PlanResult
+
+pub fn asc_validate_relationship_snapshot(String) -> PlanResult
+
+pub fn asc_validate_url_parts(String, String, String, Bool, Bool, String) -> PlanResult
+
+pub fn cf_build_query_logs_body(String, String, Int32, Double) -> String
+
+pub fn cf_check_alert_type(String, String) -> String
+
+pub fn cf_check_api_payload(String) -> PlanResult
+
+pub fn cf_dns_confirm_result(String) -> PlanResult
+
+pub fn cf_dns_plan_change(String) -> PlanResult
+
+pub fn cf_format_d1_query(String) -> String
+
+pub fn cf_format_deployments(String, String, String) -> String
+
+pub fn cf_format_domain_check(String, String) -> String
+
+pub fn cf_format_grant_refusal(String) -> String
+
+pub fn cf_format_list_response(String, String) -> String
+
+pub fn cf_format_query_logs(String, String, String, Int32, String) -> String
+
+pub fn cf_format_register_domain(String, String, String, String, String) -> PlanResult
+
+pub fn cf_format_send_email_result(String, String, String) -> PlanResult
+
+pub fn cf_parse_action(String, String, String) -> PlanResult
+
+pub fn cf_parse_deployments(String) -> String
+
+pub fn cf_plan_policy_sync(String, String, String, String) -> String
+
+pub fn cf_plan_put_dns(String) -> PlanResult
+
+pub fn cf_plan_register_domain(String, String) -> PlanResult
+
+pub fn cf_plan_rollback(String, String, String, String, String) -> PlanResult
+
+pub fn cf_put_dns_content(String, String) -> PlanResult
+
+pub fn cf_read_only_sql(String) -> String
+
+pub fn cf_select_target(String) -> PlanResult
+
+pub fn cf_setting_confirm_result(String, String, String, Bool, String) -> PlanResult
+
+pub fn cf_setting_plan_change(String) -> PlanResult
+
+pub fn cf_split_account(String) -> String
+
+pub fn cf_verify_exact_zone(String, String, String) -> PlanResult
+
+pub fn cf_zone_suffixes(String) -> FixedArray[String]
+
+pub fn cmd_action_authority_failure(String, String, String) -> String
+
+pub fn cmd_action_preview(String, String, String, String, String) -> String
+
+pub fn cmd_action_refusal(String, String) -> String
+
+pub fn cmd_approval_receipt(String, String, String, String) -> String
+
+pub fn cmd_check_missing_credentials(String, String, String, String) -> PlanResult
+
+pub fn cmd_format_call_outcome(String, Bool, String, String, Bool, Int32, Bool, String, String) -> PlanResult
+
+pub fn cmd_format_queued_receipt(String, String, String) -> String
+
+pub fn cmd_resolve_action_policy(Bool, String, String, String) -> String
+
+pub fn gcp_mon_format_list_row(String, String) -> String
+
+pub fn gcp_mon_merge_update_uptime_check(String, String) -> PlanResult
+
+pub fn gcp_mon_parse_alert_policy(String, String, String, Bool) -> PlanResult
+
+pub fn gcp_mon_parse_create_notification_channel(String, String) -> PlanResult
+
+pub fn gcp_mon_parse_create_uptime_check(String, String) -> PlanResult
+
+pub fn gcp_mon_parse_update_uptime_check(String, String, String) -> PlanResult
+
+pub fn gcp_mon_redact_url(String) -> String
+
+pub fn gmail_build_from_header(String, String) -> String
+
+pub fn gmail_build_raw_message(String, String) -> String
+
+pub fn gmail_decode_entities(String) -> String
+
+pub fn gmail_extract_bodies(String) -> String
+
+pub fn gmail_extract_links(String, String) -> String
+
+pub fn gmail_extract_sender_address(String, String) -> String
+
+pub fn gmail_file_headers(String, String) -> FixedArray[String]
+
+pub fn gmail_find_external_bodies(String) -> String
+
+pub fn gmail_format_list_summary(String, String, Bool, String) -> String
+
+pub fn gmail_format_message_line(String) -> String
+
+pub fn gmail_format_message_text(String, String, String) -> PlanResult
+
+pub fn gmail_format_receipt(String, String, String) -> String
+
+pub fn gmail_html_to_text(String) -> String
+
+pub fn gmail_parse_action(String, String, String) -> PlanResult
+
+pub fn gmail_parse_send_as_aliases(String, String) -> PlanResult
+
+pub fn gmail_plain_stands_in_for_html(String, String) -> Bool
+
+pub fn gmail_plan_reply_headers(String) -> PlanResult
+
+pub fn gmail_preview_json(String) -> String
+
+pub fn gmail_resolve_sending_identity(String) -> PlanResult
+
+pub fn gmail_summarize_draft(String) -> PlanResult
+
+pub fn gmail_validate_path(String, String, Bool) -> PlanResult
+
+pub fn gplay_build_error_issues_query(Int32, Int32, String, Double) -> String
+
+pub fn gplay_build_vital_query(String, String, Int32, String, Bool, Double) -> String
+
+pub fn gplay_format_anomalies(String, String) -> String
+
+pub fn gplay_format_error_issues(String, Int32, String) -> String
+
+pub fn gplay_format_reviews(String, Bool, String) -> String
+
+pub fn gplay_format_store_reports_list(String, String, String) -> String
+
+pub fn gplay_format_vitals_metric(String) -> String
+
+pub fn gplay_format_vitals_overview(String) -> String
+
+pub fn gplay_format_voided_purchases(String, Int32, String) -> String
+
+pub fn gplay_normalize_reports_bucket(String) -> String
+
+pub fn gplay_parse_action(String, String, String, Double) -> PlanResult
+
+pub fn gplay_parse_csv_rows(String, Int32) -> String
+
+pub fn gplay_parse_service_account(String) -> PlanResult
+
+pub fn gplay_parse_vitals_options(String) -> PlanResult
+
+pub fn gplay_plan_store_reports(String) -> PlanResult
+
+pub fn gplay_storage_refused_error(String) -> PlanResult
+
+pub fn gplay_summarize_play_csv(String, Int32) -> String
+
+pub fn gplay_vital_spec_info(String) -> PlanResult
+
+pub fn graphql_check_mutation_response(String, String, String) -> PlanResult
+
+pub fn graphql_classify_document(String, String) -> PlanResult
+
+pub fn graphql_format_plan_summary(String) -> String
+
+pub fn graphql_format_schema_overview(String, String, String, String) -> String
+
+pub fn graphql_parse_schema_target(String, String, String) -> PlanResult
+
+pub fn graphql_validate_extract(String) -> PlanResult
+
+pub fn oauth_additional_scopes(String, Bool, Bool) -> FixedArray[String]
+
+pub fn oauth_build_authorize_claims(String) -> String
+
+pub fn oauth_build_authorize_params(String) -> String
+
+pub fn oauth_build_token_fields(String) -> PlanResult
+
+pub fn oauth_check_token_payload(String, String, String) -> PlanResult
+
+pub fn oauth_describe_google_token_error(String, String) -> String
+
+pub fn oauth_extract_provider_context(String, String) -> String
+
+pub fn oauth_google_grant_info(String) -> PlanResult
+
+pub fn oauth_plan_refresh_check(String) -> PlanResult
+
+pub fn oauth_shared_client_prefix(String) -> String
+
+pub fn oauth_should_forget_on_disconnect(String, String) -> Bool
+
+pub fn oauth_validate_bitbucket_grant(String, Bool) -> PlanResult
+
+pub fn oauth_validate_routed_installation(String, String) -> PlanResult
+
+pub fn oauth_validate_verified_state_claims(String) -> PlanResult
+
+pub fn sentry_extract_exception_context(String, String) -> PlanResult
+
+pub fn sentry_format_issue_list(String, String, String) -> PlanResult
+
+pub fn sentry_format_project_list(String, String) -> PlanResult
+
+pub fn sentry_is_group_id(String) -> Bool
+
+pub fn sentry_parse_action(String, String, String) -> PlanResult
+
+pub fn sentry_select_public_dsn(String, Bool, String) -> PlanResult
+
+pub fn sentry_select_team(String, String) -> PlanResult
+
+pub fn sentry_validate_created_project(String, String, String) -> PlanResult
+
+pub fn sentry_validate_issue_event(String, String, String, String) -> PlanResult
+
+pub fn x_ads_extract_entity_meta(String) -> String
+
+pub fn x_ads_format_accounts(String, String) -> String
+
+pub fn x_ads_format_campaigns(String, String, Int32, String) -> String
+
+pub fn x_ads_format_funding(String, String, Int32, String) -> String
+
+pub fn x_ads_format_stats_report(String) -> String
+
+pub fn x_ads_parse_action(String, String, String) -> PlanResult
+
+pub fn x_ads_resolve_window(String, Double) -> PlanResult
+
+pub fn x_media_format_publish_summary(String) -> String
+
+pub fn x_media_format_status_summary(String, String, String, String, Int32) -> String
+
+pub fn x_media_format_thread_partial_error(String) -> String
+
+pub fn x_media_format_thread_summary(String) -> String
+
+pub fn x_media_format_upload_summary(String) -> String
+
+pub fn x_media_parse_action(String, String, String) -> PlanResult
+
+// Errors
+
+// Types and methods
+pub(all) struct PlanResult {
+  ok : Bool
+  status : Int32
+  code : String
+  error : String
+  payload_json : String
+}
+
+// Type aliases
+
+// Traits

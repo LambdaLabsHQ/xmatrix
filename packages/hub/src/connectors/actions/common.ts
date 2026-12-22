@@ -1,6 +1,18 @@
+import { shieldJson, unshieldValue } from "../../mbt-json";
+import { ProviderRequestError } from "../http";
 import type { ConnectorAction, ConnectorActionContext, ConnectorActionResult, ConnectorActionStatement } from "../provider";
 
 /* Shared validation and declarative builders for action statements. */
+
+export function formatShieldedSummary(
+  raw: unknown,
+  format: (json: string) => { ok: boolean; status: number; error: string; payload_json: string },
+): ConnectorActionResult {
+  const { json, shielded } = shieldJson(raw);
+  const res = format(json);
+  if (!res.ok) throw new ProviderRequestError(res.status, res.error);
+  return { summary: unshieldValue(res.payload_json, shielded) };
+}
 
 export const MAX_ACTION_TEXT = 4_000;
 
@@ -45,23 +57,6 @@ export function asRecordList(value: unknown): Record<string, unknown>[] {
 
 export function nonEmptyStr(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
-}
-
-export function finiteNum(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
-}
-
-export function parseKeyValues(raw: string): Map<string, string> | string {
-  const tokens = raw.trim() ? raw.trim().split(/\s+/u) : [];
-  const options = new Map<string, string>();
-  for (const token of tokens) {
-    const eq = token.indexOf("=");
-    if (eq <= 0 || eq === token.length - 1) return `invalid option "${token}"; expected key=value`;
-    const key = token.slice(0, eq).toLowerCase();
-    if (options.has(key)) return `duplicate option "${key}"`;
-    options.set(key, token.slice(eq + 1));
-  }
-  return options;
 }
 
 export function bytesToBase64(bytes: Uint8Array): string {

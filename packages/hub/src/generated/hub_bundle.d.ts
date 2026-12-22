@@ -706,6 +706,14 @@ export interface TraceRegistry {
 
 }
 
+export interface PlanResult {
+  readonly ok: boolean;
+  readonly status: number;
+  readonly code: string;
+  readonly error: string;
+  readonly payload_json: string;
+}
+
 export interface AdminActivityWindowResult {
   readonly ok: boolean;
   readonly since: string;
@@ -1870,6 +1878,302 @@ export function blockStreamHasActive(reg: BlockStreamRegistry, instance_id: stri
 export function blockStreamRecordLiveRev(reg: BlockStreamRegistry, block_id: string, live_rev: number): void;
 
 export function blockStreamRegistryCreate(): BlockStreamRegistry;
+
+export function x_media_format_status_summary(username: string, account_id: string, media_id: string, state: string, check_after_seconds: number): string;
+
+export function x_media_format_thread_partial_error(input_json: string): string;
+
+export function x_media_format_thread_summary(input_json: string): string;
+
+export function x_media_format_publish_summary(input_json: string): string;
+
+export function x_media_format_upload_summary(input_json: string): string;
+
+export function x_media_parse_action(action: string, target: string, text: string): PlanResult;
+
+export function x_ads_format_stats_report(input_json: string): string;
+
+export function x_ads_extract_entity_meta(listed_json: string): string;
+
+export function x_ads_format_funding(username: string, ads_account_id: string, limit_in: number, payload_json: string): string;
+
+export function x_ads_format_campaigns(username: string, ads_account_id: string, limit_in: number, payload_json: string): string;
+
+export function x_ads_format_accounts(username: string, payload_json: string): string;
+
+export function x_ads_resolve_window(input_json: string, now_ms: number): PlanResult;
+
+export function x_ads_parse_action(action: string, target: string, text: string): PlanResult;
+
+export function sentry_validate_created_project(created_json: string, expected_slug: string, fallback_name: string): PlanResult;
+
+export function sentry_select_team(items_json: string, org_slug: string): PlanResult;
+
+export function sentry_select_public_dsn(items_json: string, allow_http: boolean, project_slug: string): PlanResult;
+
+export function sentry_format_project_list(organization: string, items_json: string): PlanResult;
+
+export function sentry_format_issue_list(project: string, search: string, items_json: string): PlanResult;
+
+export function sentry_validate_issue_event(issue_id: string, input_issue: string, issue_json: string, event_json: string): PlanResult;
+
+export function sentry_extract_exception_context(entries_json: string, mechanisms_json: string): PlanResult;
+
+export function sentry_parse_action(action: string, target: string, text: string): PlanResult;
+
+export function sentry_is_group_id(s: string): boolean;
+
+export function oauth_check_token_payload(provider_id: string, provider_name: string, payload_json: string): PlanResult;
+
+export function oauth_build_authorize_params(input_json: string): string;
+
+export function oauth_plan_refresh_check(input_json: string): PlanResult;
+
+export function oauth_validate_routed_installation(provider_id: string, payload_json: string): PlanResult;
+
+export function oauth_extract_provider_context(provider_id: string, response_json: string): string;
+
+export function oauth_build_token_fields(input_json: string): PlanResult;
+
+export function oauth_describe_google_token_error(provider_id: string, payload_json: string): string;
+
+export function oauth_validate_verified_state_claims(input_json: string): PlanResult;
+
+export function oauth_build_authorize_claims(input_json: string): string;
+
+export function oauth_validate_bitbucket_grant(payload_json: string, initial: boolean): PlanResult;
+
+export function oauth_should_forget_on_disconnect(provider_id: string, flow: string): boolean;
+
+export function oauth_additional_scopes(provider_id: string, storage_scope: boolean, cf_zone_scope: boolean): string[];
+
+export function oauth_shared_client_prefix(provider_id: string): string;
+
+export function oauth_google_grant_info(provider_id: string): PlanResult;
+
+export function graphql_validate_extract(input_json: string): PlanResult;
+
+export function graphql_check_mutation_response(provider_name: string, root_fields_json: string, data_json: string): PlanResult;
+
+export function graphql_format_plan_summary(input_json: string): string;
+
+export function graphql_format_schema_overview(provider_id: string, provider_name: string, schema_overview: string, recipes_json: string): string;
+
+export function graphql_parse_schema_target(provider_id: string, target: string, text: string): PlanResult;
+
+export function graphql_classify_document(source: string, operation_name: string): PlanResult;
+
+export function gplay_format_store_reports_list(package_name: string, bucket: string, listed_json: string): string;
+
+export function gplay_plan_store_reports(input_json: string): PlanResult;
+
+export function gplay_storage_refused_error(input_json: string): PlanResult;
+
+export function gplay_summarize_play_csv(csv_text: string, max_rows: number): string;
+
+export function gplay_parse_csv_rows(csv: string, max_rows: number): string;
+
+export function gplay_parse_service_account(raw: string): PlanResult;
+
+export function gplay_format_voided_purchases(package_name: string, days: number, response_json: string): string;
+
+export function gplay_format_reviews(package_name: string, unanswered: boolean, response_json: string): string;
+
+export function gplay_format_anomalies(package_name: string, response_json: string): string;
+
+export function gplay_format_error_issues(package_name: string, days: number, response_json: string): string;
+
+export function gplay_build_error_issues_query(days: number, limit: number, issue_type: string, now_ms: number): string;
+
+export function gplay_format_vitals_metric(input_json: string): string;
+
+export function gplay_format_vitals_overview(input_json: string): string;
+
+export function gplay_build_vital_query(metric: string, metadata_json: string, days: number, by_dim: string, overview: boolean, now_ms: number): string;
+
+export function gplay_parse_action(action: string, target: string, text: string, now_ms: number): PlanResult;
+
+export function gplay_parse_vitals_options(input: string): PlanResult;
+
+export function gplay_vital_spec_info(metric: string): PlanResult;
+
+export function gplay_normalize_reports_bucket(raw: string): string;
+
+export function admob_format_report(input_json: string): PlanResult;
+
+export function admob_format_adunits(account: string, app_filter: string, result_json: string): PlanResult;
+
+export function admob_format_apps(account: string, result_json: string): PlanResult;
+
+export function admob_format_accounts(result_json: string): PlanResult;
+
+export function admob_parse_list_adunits(raw: string): PlanResult;
+
+export function admob_format_micros(raw: string): string;
+
+export function admob_build_report_body(options_json: string, start: string, end: string, time_zone: string): string;
+
+export function admob_report_metrics(options_json: string): string[];
+
+export function admob_parse_report_options(input: string): PlanResult;
+
+export function admob_valid_ad_unit_id(value: string): boolean;
+
+export function admob_valid_app_id(value: string): boolean;
+
+export function gmail_format_receipt(action: string, input_json: string, sent_id: string): string;
+
+export function gmail_format_list_summary(kind: string, query: string, several: boolean, lines_json: string): string;
+
+export function gmail_resolve_sending_identity(input_json: string): PlanResult;
+
+export function gmail_extract_sender_address(from: string, mailbox_address: string): string;
+
+export function gmail_summarize_draft(draft_json: string): PlanResult;
+
+export function gmail_plan_reply_headers(input_json: string): PlanResult;
+
+export function gmail_parse_send_as_aliases(listed_json: string, mailbox_address: string): PlanResult;
+
+export function gmail_preview_json(prepared_json: string): string;
+
+export function gmail_parse_action(action: string, target: string, text: string): PlanResult;
+
+export function gmail_file_headers(name: string, mime_type: string): string[];
+
+export function gmail_build_raw_message(headers_json: string, body: string): string;
+
+export function gmail_build_from_header(address: string, name: string): string;
+
+export function gmail_format_message_line(message_json: string): string;
+
+export function gmail_format_message_text(message_json: string, id: string, mailbox: string): PlanResult;
+
+export function gmail_find_external_bodies(payload_json: string): string;
+
+export function gmail_extract_bodies(payload_json: string): string;
+
+export function gmail_extract_links(plain: string, html: string): string;
+
+export function gmail_plain_stands_in_for_html(plain: string, html: string): boolean;
+
+export function gmail_html_to_text(html: string): string;
+
+export function gmail_decode_entities(value: string): string;
+
+export function gmail_validate_path(method_name: string, path: string, upload: boolean): PlanResult;
+
+export function gcp_mon_format_list_row(resource: string, row_json: string): string;
+
+export function gcp_mon_redact_url(raw: string): string;
+
+export function gcp_mon_parse_alert_policy(project: string, id: string, raw_json: string, is_update: boolean): PlanResult;
+
+export function gcp_mon_parse_create_notification_channel(project: string, raw_json: string): PlanResult;
+
+export function gcp_mon_merge_update_uptime_check(current_json: string, patch_json: string): PlanResult;
+
+export function gcp_mon_parse_update_uptime_check(project: string, id: string, raw_json: string): PlanResult;
+
+export function gcp_mon_parse_create_uptime_check(project: string, raw_json: string): PlanResult;
+
+export function cmd_format_call_outcome(visibility: string, ok: boolean, summary: string, url: string, is_provider_err: boolean, error_status: number, is_remedy: boolean, error_msg: string, private_mask: string): PlanResult;
+
+export function cmd_format_queued_receipt(manifest_name: string, action_id: string, request_id: string): string;
+
+export function cmd_check_missing_credentials(provider_name: string, requires_json: string, credentials_json: string, declared_fields_json: string): PlanResult;
+
+export function cmd_action_preview(provider_id: string, action_id: string, prepared_json: string, target: string, text: string): string;
+
+export function cmd_approval_receipt(name: string, action_id: string, request_id: string, status: string): string;
+
+export function cmd_action_authority_failure(error_code: string, error_message: string, slack_workspace_taken_code: string): string;
+
+export function cmd_action_refusal(action_id: string, mode: string): string;
+
+export function cmd_resolve_action_policy(has_manifest: boolean, effect: string, db_mode: string, default_permission: string): string;
+
+export function cf_plan_policy_sync(alert_type: string, space_id: string, hook_id: string, policies_json: string): string;
+
+export function cf_check_alert_type(alert_type: string, groups_json: string): string;
+
+export function cf_setting_confirm_result(zone_name: string, setting: string, value: string, changed: boolean, response_json: string): PlanResult;
+
+export function cf_plan_put_dns(input_json: string): PlanResult;
+
+export function cf_plan_rollback(script: string, account: string, input_version: string, reason: string, deployments_json: string): PlanResult;
+
+export function cf_verify_exact_zone(domain: string, account: string, zones_json: string): PlanResult;
+
+export function cf_zone_suffixes(hostname: string): string[];
+
+export function cf_format_send_email_result(from: string, to: string, sent_json: string): PlanResult;
+
+export function cf_format_register_domain(domain: string, cost: string, renewal: string, currency: string, created_json: string): PlanResult;
+
+export function cf_plan_register_domain(domain: string, row_json: string): PlanResult;
+
+export function cf_format_domain_check(domain: string, row_json: string): string;
+
+export function cf_format_list_response(kind: string, input_json: string): string;
+
+export function cf_setting_plan_change(input_json: string): PlanResult;
+
+export function cf_dns_confirm_result(input_json: string): PlanResult;
+
+export function cf_dns_plan_change(input_json: string): PlanResult;
+
+export function cf_format_d1_query(input_json: string): string;
+
+export function cf_format_deployments(script: string, account: string, deployments_json: string): string;
+
+export function cf_parse_deployments(result_json: string): string;
+
+export function cf_format_query_logs(script: string, account: string, level: string, minutes: number, result_json: string): string;
+
+export function cf_build_query_logs_body(script: string, level: string, minutes: number, now_ms: number): string;
+
+export function cf_put_dns_content(dns_type: string, raw: string): PlanResult;
+
+export function cf_parse_action(action: string, target: string, text: string): PlanResult;
+
+export function cf_format_grant_refusal(input_json: string): string;
+
+export function cf_select_target(input_json: string): PlanResult;
+
+export function cf_check_api_payload(payload_json: string): PlanResult;
+
+export function cf_read_only_sql(sql: string): string;
+
+export function cf_split_account(value: string): string;
+
+export function asc_process_page_response(response_json: string, max_page_size: number, page_label: string): PlanResult;
+
+export function asc_validate_url_parts(expected_origin: string, actual_origin: string, pathname: string, has_userinfo_or_hash: boolean, require_version: boolean, page_label: string): PlanResult;
+
+export function asc_plan_webhook_sync(input_json: string): PlanResult;
+
+export function asc_freeze_app_input(app_json: string, input_json: string, extra_preview_json: string): string;
+
+export function asc_format_error_message(status: number, problem: string, fallback: string, is_report: boolean): string;
+
+export function asc_decode_cursor(cursor: string): PlanResult;
+
+export function asc_encode_cursor(search: string): string;
+
+export function asc_format_problem(payload_json: string, quiet: boolean): string;
+
+export function asc_validate_relationship_snapshot(raw_json: string): PlanResult;
+
+export function asc_related_ids(row_json: string, name: string): string[];
+
+export function asc_related_id(row_json: string, name: string): string;
+
+export function asc_parse_resource(raw_json: string): string;
+
+export function asc_build_jwt_unsigned(key_id: string, issuer_id: string, now_seconds: number): string;
+
+export function asc_validate_credentials(key_id_raw: string, issuer_id_raw: string, has_private_key: boolean): PlanResult;
 
 export function sentryExceptionMechanismStr(value_sentinel_json: string): string;
 

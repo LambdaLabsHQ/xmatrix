@@ -27,9 +27,6 @@ export const validateGooglePageToken = (raw: unknown): string | undefined | null
   raw === undefined ? undefined
     : typeof raw === "string" && raw.length <= 2_000 && ![...raw].some((ch) => ch.charCodeAt(0) <= 32) ? raw : null;
 
-export const parseDisplayName = (raw: unknown, max = 200): string | null =>
-  typeof raw === "string" && raw.trim() && raw.length <= max && !hasControlChars(raw) ? raw.trim() : null;
-
 export function validateStringList(raw: unknown, field: string, pattern: RegExp, max: number): string[] | string {
   if (!Array.isArray(raw) || raw.length > max) return `${field} must be an array of at most ${max} entries`;
   const values: string[] = [];

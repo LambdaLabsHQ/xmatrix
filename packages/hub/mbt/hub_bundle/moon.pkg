@@ -1,4 +1,5 @@
 import {
+  "xmatrix/hub_mbt/connectors_core",
   "xmatrix/hub_mbt/agent_ports",
   "xmatrix/hub_mbt/doc_connectors",
   "xmatrix/hub_mbt/domain_policies",
