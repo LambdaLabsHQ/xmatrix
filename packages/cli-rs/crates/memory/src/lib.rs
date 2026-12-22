@@ -8,6 +8,8 @@ pub use block::cmd_block;
 pub use page::cmd_page;
 
 use colored::Colorize;
+use serde::de::DeserializeOwned;
+use serde_json::{Map, Value};
 use xmatrix_cli_args::AnnotationCommand;
 use xmatrix_cli_core::error::{self, CliError};
 use xmatrix_cli_core::http;
@@ -16,11 +18,116 @@ use xmatrix_cli_core::protocol::{
     channel_annotation_route, channel_annotations_route, with_route,
 };
 
+#[derive(Clone, Copy)]
+pub(crate) struct HubApi<'a> {
+    pub(crate) hub_url: &'a str,
+    pub(crate) token: &'a str,
+}
+
+impl<'a> HubApi<'a> {
+    pub(crate) fn new(hub_url: &'a str, token: &'a str) -> Self {
+        Self { hub_url, token }
+    }
+
+    pub(crate) async fn request<T: DeserializeOwned>(
+        self,
+        method: &str,
+        route: &str,
+        body: Option<Value>,
+    ) -> error::Result<T> {
+        http::request_json(
+            &with_route(self.hub_url, route),
+            method,
+            Some(self.token),
+            body,
+        )
+        .await
+    }
+
+    pub(crate) async fn get<T: DeserializeOwned>(self, route: &str) -> error::Result<T> {
+        self.request("GET", route, None).await
+    }
+
+    pub(crate) async fn field<T: DeserializeOwned>(
+        self,
+        method: &str,
+        route: &str,
+        body: Option<Value>,
+        key: &str,
+    ) -> error::Result<T> {
+        let mut raw: Value = self.request(method, route, body).await?;
+        let inner = raw
+            .get_mut(key)
+            .map(Value::take)
+            .ok_or_else(|| CliError::Launch(format!("missing `{key}` in Hub response")))?;
+        serde_json::from_value(inner).map_err(Into::into)
+    }
+
+    pub(crate) async fn get_field<T: DeserializeOwned>(
+        self,
+        route: &str,
+        key: &str,
+    ) -> error::Result<T> {
+        self.field("GET", route, None, key).await
+    }
+
+    pub(crate) async fn post<T: DeserializeOwned>(
+        self,
+        route: &str,
+        body: Value,
+    ) -> error::Result<T> {
+        self.request("POST", route, Some(body)).await
+    }
+
+    pub(crate) async fn put<T: DeserializeOwned>(
+        self,
+        route: &str,
+        body: Value,
+    ) -> error::Result<T> {
+        self.request("PUT", route, Some(body)).await
+    }
+
+    pub(crate) async fn patch<T: DeserializeOwned>(
+        self,
+        route: &str,
+        body: Value,
+    ) -> error::Result<T> {
+        self.request("PATCH", route, Some(body)).await
+    }
+
+    pub(crate) async fn delete<T: DeserializeOwned>(self, route: &str) -> error::Result<T> {
+        self.request("DELETE", route, None).await
+    }
+}
+
+pub(crate) fn enc(value: &str) -> String {
+    urlencoding::encode(value).into_owned()
+}
+
+pub(crate) fn append_query(path: String, params: &[(&str, Option<&str>)]) -> String {
+    let qs: Vec<String> = params
+        .iter()
+        .filter_map(|(k, v)| Some(format!("{k}={}", enc((*v)?))))
+        .collect();
+    if qs.is_empty() {
+        path
+    } else {
+        format!("{path}?{}", qs.join("&"))
+    }
+}
+
+pub(crate) fn insert_opt_str(map: &mut Map<String, Value>, key: &str, value: Option<String>) {
+    if let Some(value) = value {
+        map.insert(key.into(), Value::String(value));
+    }
+}
+
 pub async fn cmd_annotation(
     hub_url: &str,
     token: &str,
     command: AnnotationCommand,
 ) -> error::Result<()> {
+    let api = HubApi::new(hub_url, token);
     match command {
         AnnotationCommand::Create {
             channel_id,
@@ -50,43 +157,30 @@ pub async fn cmd_annotation(
                     "one of --payload / --payload-file / --payload-stdin required".into(),
                 ));
             };
-            let payload_json: serde_json::Value = serde_json::from_str(&payload_str)
+            let payload_json: Value = serde_json::from_str(&payload_str)
                 .map_err(|e| CliError::Launch(format!("invalid JSON payload: {e}")))?;
-            let target = AnnotationTarget {
-                kind: target_kind.clone(),
-                message_id: if target_kind == "message" {
-                    message_id
-                } else {
-                    None
-                },
-                start_sequence: if target_kind == "message_range" {
-                    start_sequence
-                } else {
-                    None
-                },
-                end_sequence: if target_kind == "message_range" {
-                    end_sequence
-                } else {
-                    None
-                },
-            };
+            let is_range = target_kind == "message_range";
             let body = CreateAnnotationRequest {
                 namespace,
-                target,
+                target: AnnotationTarget {
+                    message_id: (target_kind == "message").then_some(message_id).flatten(),
+                    start_sequence: is_range.then_some(start_sequence).flatten(),
+                    end_sequence: is_range.then_some(end_sequence).flatten(),
+                    kind: target_kind,
+                },
                 payload: payload_json,
             };
-            let url = with_route(hub_url, &channel_annotations_route(&channel_id));
             let body_value = serde_json::to_value(&body)
                 .map_err(|e| CliError::Launch(format!("encode body: {e}")))?;
-            let resp: AnnotationEnvelope =
-                http::request_json(&url, "POST", Some(token), Some(body_value)).await?;
+            let resp: AnnotationEnvelope = api
+                .post(&channel_annotations_route(&channel_id), body_value)
+                .await?;
             println!(
                 "{} Created annotation {} ({})",
                 "✓".green().bold(),
                 resp.annotation.id.dimmed(),
                 resp.annotation.namespace
             );
-            Ok(())
         }
         AnnotationCommand::List {
             channel_id,
@@ -96,26 +190,16 @@ pub async fn cmd_annotation(
             after_created_at,
             json,
         } => {
-            let mut url = with_route(hub_url, &channel_annotations_route(&channel_id));
-            let mut qs: Vec<String> = Vec::new();
-            if let Some(n) = namespace {
-                qs.push(format!("namespace={}", urlencoding::encode(&n)));
-            }
-            if let Some(k) = target_kind {
-                qs.push(format!("targetKind={}", urlencoding::encode(&k)));
-            }
-            if let Some(m) = message_id {
-                qs.push(format!("messageId={}", urlencoding::encode(&m)));
-            }
-            if let Some(a) = after_created_at {
-                qs.push(format!("afterCreatedAt={}", urlencoding::encode(&a)));
-            }
-            if !qs.is_empty() {
-                url.push('?');
-                url.push_str(&qs.join("&"));
-            }
-            let resp: ListAnnotationsResponse =
-                http::request_json(&url, "GET", Some(token), None).await?;
+            let route = append_query(
+                channel_annotations_route(&channel_id),
+                &[
+                    ("namespace", namespace.as_deref()),
+                    ("targetKind", target_kind.as_deref()),
+                    ("messageId", message_id.as_deref()),
+                    ("afterCreatedAt", after_created_at.as_deref()),
+                ],
+            );
+            let resp: ListAnnotationsResponse = api.get(&route).await?;
             if json {
                 println!(
                     "{}",
@@ -151,26 +235,22 @@ pub async fn cmd_annotation(
                     );
                 }
             }
-            Ok(())
         }
         AnnotationCommand::Delete {
             channel_id,
             annotation_id,
         } => {
-            let url = with_route(
-                hub_url,
-                &channel_annotation_route(&channel_id, &annotation_id),
-            );
-            let _: serde_json::Value =
-                http::request_json(&url, "DELETE", Some(token), None).await?;
+            let _: Value = api
+                .delete(&channel_annotation_route(&channel_id, &annotation_id))
+                .await?;
             println!(
                 "{} Deleted annotation {}",
                 "✓".green().bold(),
                 annotation_id
             );
-            Ok(())
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]

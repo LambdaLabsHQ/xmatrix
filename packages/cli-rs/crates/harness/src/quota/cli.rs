@@ -14,7 +14,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
 
 use sha2::{Digest, Sha256};
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::host::lowercase_hex;
 
@@ -236,6 +236,37 @@ pub(crate) fn login_cache_key(
         }
     }
     parts.join("\u{0}")
+}
+
+/// Kill a child process and reap it cleanly.
+pub(crate) async fn kill_and_wait(child: &mut tokio::process::Child) {
+    let _ = child.start_kill();
+    let _ = child.wait().await;
+}
+
+/// Write one JSON value followed by a newline to a child's stdin and flush.
+pub(crate) async fn write_json_line(
+    stdin: &mut tokio::process::ChildStdin,
+    value: &serde_json::Value,
+) -> Option<()> {
+    let mut line = serde_json::to_vec(value).ok()?;
+    line.push(b'\n');
+    stdin.write_all(&line).await.ok()?;
+    stdin.flush().await.ok()
+}
+
+/// Login cache key plus a stat-only credential fingerprint.
+pub(crate) fn login_cache_key_with_creds(
+    tag: &str,
+    home: Option<&Path>,
+    override_keys: &[&str],
+    paths: &[&str],
+    env: &dyn Fn(&str) -> Option<String>,
+    cred_paths: &[PathBuf],
+) -> String {
+    let base = login_cache_key(tag, home, override_keys, paths, env);
+    let cred_fp = credential_state_fingerprint(cred_paths);
+    format!("{base}\u{0}{cred_fp}")
 }
 
 /// Stat-only metadata fingerprint of local credential files (`mtime`, `len`,

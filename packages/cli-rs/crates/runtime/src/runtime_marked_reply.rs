@@ -16,8 +16,8 @@ use std::time::Duration;
 
 use tokio::sync::{mpsc, oneshot};
 use xmatrix_cli_channel::{
-    EditMessageOptions, MarkedControl, MarkedQuestionReceipt, MarkedReply, MoveTarget,
-    ReplyAuthor, edit_marked_reply_with_options, execute_marked_control_with_version,
+    EditMessageOptions, MarkedControl, MarkedQuestionReceipt, MarkedReply, MoveTarget, ReplyAuthor,
+    edit_marked_reply_with_options, execute_marked_control_with_version,
     fetch_document_section_snapshot, resolve_channel_sequence, send_marked_question,
     send_marked_reply,
 };
@@ -66,11 +66,17 @@ struct TurnWrite {
 
 impl TurnWrites {
     pub(crate) fn target(&self) -> Option<String> {
-        self.writes.lock_unpoisoned().back().map(|write| write.block_id.clone())
+        self.writes
+            .lock_unpoisoned()
+            .back()
+            .map(|write| write.block_id.clone())
     }
 
     pub(crate) fn pending(&self, id: &str) -> bool {
-        self.writes.lock_unpoisoned().iter().any(|write| write.pending && write.block_id == id)
+        self.writes
+            .lock_unpoisoned()
+            .iter()
+            .any(|write| write.pending && write.block_id == id)
     }
 
     pub(crate) fn progress(&self, attrs: &SayAttrs) -> Option<(String, usize)> {
@@ -84,7 +90,10 @@ impl TurnWrites {
 
     pub(crate) fn stage(&self, draft_id: &str, block_id: &str, progress_bytes: Option<usize>) {
         self.writes.lock_unpoisoned().push_back(TurnWrite {
-            draft_id: draft_id.into(), block_id: block_id.into(), progress_bytes, pending: true,
+            draft_id: draft_id.into(),
+            block_id: block_id.into(),
+            progress_bytes,
+            pending: true,
         });
     }
 
@@ -103,7 +112,10 @@ impl TurnWrites {
 
     fn settle(&self, draft_id: &str) {
         let mut writes = self.writes.lock_unpoisoned();
-        let Some(index) = writes.iter().position(|w| w.pending && w.draft_id == draft_id) else {
+        let Some(index) = writes
+            .iter()
+            .position(|w| w.pending && w.draft_id == draft_id)
+        else {
             return;
         };
         // A refused create invalidates every dependent cursor entry immediately.
@@ -127,7 +139,9 @@ impl TurnWrites {
     }
 
     fn forget(&self, id: &str) {
-        self.writes.lock_unpoisoned().retain(|write| write.block_id != id);
+        self.writes
+            .lock_unpoisoned()
+            .retain(|write| write.block_id != id);
     }
 }
 
@@ -213,6 +227,26 @@ fn with_channel_block(
     }
 }
 
+impl ChannelBlockIndex {
+    fn record_version(&mut self, id: &str, entity_version: Option<u64>) {
+        if let Some(version) = entity_version.filter(|&v| v >= 1) {
+            self.versions
+                .entry(id.to_string())
+                .and_modify(|held| *held = (*held).max(version))
+                .or_insert(version);
+        }
+    }
+
+    fn push_bounded(order: &mut VecDeque<String>, id: &str, mut on_evict: impl FnMut(String)) {
+        order.push_back(id.to_string());
+        while order.len() > MAX_INDEXED_BLOCKS_PER_CHANNEL {
+            if let Some(evicted) = order.pop_front() {
+                on_evict(evicted);
+            }
+        }
+    }
+}
+
 /// Cache legacy sequence aliases and the last body for progress appends.
 /// Explicit patch hunks always read their base from the document.
 pub(crate) fn remember_channel_block(
@@ -242,27 +276,20 @@ pub(crate) fn remember_channel_block_versioned(
         {
             return;
         }
-        if let Some(version) = incoming_version {
-            entry
-                .versions
-                .entry(message_id.to_string())
-                .and_modify(|held| *held = (*held).max(version))
-                .or_insert(version);
-        }
+        entry.record_version(message_id, incoming_version);
         if let Some(seq) = sequence {
             entry.seq_to_id.insert(seq, message_id.to_string());
         }
-        if let Some(body) = body {
-            let is_new = entry.bodies.insert(message_id.into(), body.into()).is_none();
-            if is_new {
-                entry.order.push_back(message_id.to_string());
-                while entry.order.len() > MAX_INDEXED_BLOCKS_PER_CHANNEL {
-                    if let Some(evicted) = entry.order.pop_front() {
-                        entry.bodies.remove(&evicted);
-                        entry.versions.remove(&evicted);
-                    }
-                }
-            }
+        if let Some(body) = body
+            && entry
+                .bodies
+                .insert(message_id.into(), body.into())
+                .is_none()
+        {
+            ChannelBlockIndex::push_bounded(&mut entry.order, message_id, |evicted| {
+                entry.bodies.remove(&evicted);
+                entry.versions.remove(&evicted);
+            });
         }
     });
 }
@@ -297,21 +324,12 @@ fn tombstone_channel_block(channel_id: &str, id: &str, entity_version: Option<u6
         entry.bodies.remove(id);
         entry.order.retain(|key| key != id);
         entry.seq_to_id.retain(|_, value| value != id);
-        if let Some(version) = entity_version.filter(|&v| v >= 1) {
-            entry
-                .versions
-                .entry(id.to_string())
-                .and_modify(|held| *held = (*held).max(version))
-                .or_insert(version);
-        }
+        entry.record_version(id, entity_version);
         if entry.tombstoned.insert(id.to_string()) {
-            entry.tombstone_order.push_back(id.to_string());
-            while entry.tombstone_order.len() > MAX_INDEXED_BLOCKS_PER_CHANNEL {
-                if let Some(evicted) = entry.tombstone_order.pop_front() {
-                    entry.tombstoned.remove(&evicted);
-                    entry.versions.remove(&evicted);
-                }
-            }
+            ChannelBlockIndex::push_bounded(&mut entry.tombstone_order, id, |evicted| {
+                entry.tombstoned.remove(&evicted);
+                entry.versions.remove(&evicted);
+            });
         }
     });
 }
@@ -370,7 +388,10 @@ pub(crate) fn known_block_version(channel_id: &str, message_id: &str) -> Option<
         .and_then(|entry| entry.versions.get(message_id).copied())
 }
 
-pub(crate) fn known_block_snapshot(channel_id: &str, message_id: &str) -> Option<(String, Option<u64>)> {
+pub(crate) fn known_block_snapshot(
+    channel_id: &str,
+    message_id: &str,
+) -> Option<(String, Option<u64>)> {
     let index = locked(&BLOCK_INDEX);
     let entry = index.get(channel_id)?;
     let body = entry.bodies.get(message_id)?.clone();
@@ -525,144 +546,50 @@ fn resolve_control_refs(
 ) -> Result<MarkedControl, String> {
     let resolve = |channel: &str, raw: &str| {
         if raw == SELF_BLOCK_REF {
-            original_target.filter(|_| channel == channel_id).map(str::to_owned)
+            original_target
+                .filter(|_| channel == channel_id)
+                .map(str::to_owned)
                 .ok_or_else(|| "No living block was available for this control.".to_string())
         } else {
             resolve_block_ref(channel, raw)
         }
     };
-    match control {
+    let mut resolved = control.clone();
+    let target_channel = control.channel_override().unwrap_or(channel_id);
+    match &mut resolved {
         MarkedControl::CommentCreate {
-            target_message_id,
-            quote,
-            before,
-            after,
-            channel,
-            launch,
-            wait,
-        } => {
-            let target_channel = channel.as_deref().unwrap_or(channel_id);
-            let resolved_target = match target_message_id.as_deref() {
-                Some(id) => Some(resolve(target_channel, id)?),
-                None => None,
-            };
-            Ok(MarkedControl::CommentCreate {
-                target_message_id: resolved_target,
-                quote: quote.clone(),
-                before: before.clone(),
-                after: after.clone(),
-                channel: channel.clone(),
-                launch: *launch,
-                wait: *wait,
-            })
+            target_message_id: Some(id),
+            ..
         }
-        MarkedControl::CommentReply {
-            comment_id,
-            channel,
-            launch,
-            wait,
-        } => {
-            let target_channel = channel.as_deref().unwrap_or(channel_id);
-            Ok(MarkedControl::CommentReply {
-                comment_id: resolve(target_channel, comment_id)?,
-                channel: channel.clone(),
-                launch: *launch,
-                wait: *wait,
-            })
-        }
-        MarkedControl::CommentResolve {
-            comment_id,
-            reopen,
-            channel,
-        } => {
-            let target_channel = channel.as_deref().unwrap_or(channel_id);
-            Ok(MarkedControl::CommentResolve {
-                comment_id: resolve(target_channel, comment_id)?,
-                reopen: *reopen,
-                channel: channel.clone(),
-            })
-        }
-        MarkedControl::CommentCrystallize {
-            comment_id,
-            to,
-            channel,
-            launch,
-            wait,
-        } => {
-            let target_channel = channel.as_deref().unwrap_or(channel_id);
-            Ok(MarkedControl::CommentCrystallize {
-                comment_id: resolve(target_channel, comment_id)?,
-                to: to.clone(),
-                channel: channel.clone(),
-                launch: *launch,
-                wait: *wait,
-            })
-        }
-        MarkedControl::DeleteMessage {
-            message_id,
-            channel,
-            permanent,
-        } => {
-            let target_channel = channel.as_deref().unwrap_or(channel_id);
-            Ok(MarkedControl::DeleteMessage {
-                message_id: resolve(target_channel, message_id)?,
-                channel: channel.clone(),
-                permanent: *permanent,
-            })
+        | MarkedControl::CommentReply { comment_id: id, .. }
+        | MarkedControl::CommentResolve { comment_id: id, .. }
+        | MarkedControl::CommentCrystallize { comment_id: id, .. }
+        | MarkedControl::DeleteMessage { message_id: id, .. }
+        | MarkedControl::ReactMessage { message_id: id, .. } => {
+            *id = resolve(target_channel, id)?;
         }
         MarkedControl::MoveMessage { message_id, target } => {
-            let resolved_id = resolve(channel_id, message_id)?;
-            let resolved_target = match target {
-                MoveTarget::After(anchor) => {
-                    MoveTarget::After(resolve(channel_id, anchor)?)
+            *message_id = resolve(channel_id, message_id)?;
+            match target {
+                MoveTarget::After(anchor) | MoveTarget::Under(anchor) => {
+                    *anchor = resolve(channel_id, anchor)?;
                 }
-                MoveTarget::Under(anchor) => {
-                    MoveTarget::Under(resolve(channel_id, anchor)?)
-                }
-                MoveTarget::Revert => MoveTarget::Revert,
-            };
-            Ok(MarkedControl::MoveMessage {
-                message_id: resolved_id,
-                target: resolved_target,
-            })
+                MoveTarget::Revert => {}
+            }
         }
-        MarkedControl::ReactMessage {
-            message_id,
-            emoji,
-            channel,
-        } => {
-            let target_channel = channel.as_deref().unwrap_or(channel_id);
-            Ok(MarkedControl::ReactMessage {
-                message_id: resolve(target_channel, message_id)?,
-                emoji: emoji.clone(),
-                channel: channel.clone(),
-            })
-        }
-        MarkedControl::ChannelSubscribe {
-            url,
-            channel,
-            under,
-            after,
-        } => {
-            let target_channel = channel.as_deref().unwrap_or(channel_id);
-            let resolved_under = match under.as_deref() {
+        MarkedControl::ChannelSubscribe { under, after, .. } => {
+            *under = match under.as_deref() {
                 Some(anchor) => Some(resolve(target_channel, anchor)?),
-                None if after.is_none() => resolve(target_channel, "self").ok(),
+                None if after.is_none() => resolve(target_channel, SELF_BLOCK_REF).ok(),
                 None => None,
             };
-            let resolved_after = match after.as_deref() {
-                Some(anchor) => Some(resolve(target_channel, anchor)?),
-                None => None,
-            };
-            Ok(MarkedControl::ChannelSubscribe {
-                url: url.clone(),
-                channel: channel.clone(),
-                under: resolved_under,
-                after: resolved_after,
-            })
+            if let Some(anchor) = after.as_mut() {
+                *anchor = resolve(target_channel, anchor)?;
+            }
         }
-        other => Ok(other.clone()),
+        _ => {}
     }
+    Ok(resolved)
 }
 
 /// The Run's execution changed. `reference`: the Channel it answers, and its id.
@@ -674,7 +601,13 @@ pub(crate) fn set_final_reference(reference: Option<(String, String)>) {
             }) {
                 return;
             }
-            *active = Some((channel, TurnWrites { execution_id: Some(execution), ..Default::default() }));
+            *active = Some((
+                channel,
+                TurnWrites {
+                    execution_id: Some(execution),
+                    ..Default::default()
+                },
+            ));
         } else {
             *active = None;
         }
@@ -683,7 +616,8 @@ pub(crate) fn set_final_reference(reference: Option<(String, String)>) {
 
 pub(crate) fn active_turn(channel_id: &str) -> Option<TurnWrites> {
     with_active_turn(|active| {
-        active.as_ref()
+        active
+            .as_ref()
             .filter(|(channel, _)| channel == channel_id)
             .map(|(_, turn)| turn.clone())
     })
@@ -713,7 +647,11 @@ pub(crate) fn progress_size(attrs: &SayAttrs, prior: Option<usize>, body: &str) 
         return None;
     }
     let size = prior.map_or(body.len(), |bytes| bytes + 2 + body.len());
-    Some(if size <= MAX_COALESCED_BODY_BYTES { size } else { body.len() })
+    Some(if size <= MAX_COALESCED_BODY_BYTES {
+        size
+    } else {
+        body.len()
+    })
 }
 
 /// Whether `body` contains an operational `@mention` outside code spans,
@@ -1053,27 +991,35 @@ pub(crate) fn take_receipts_and_refusal(channel_id: &str) -> (Option<String>, bo
     else {
         return (None, false);
     };
-    let mut receipt = Vec::new();
-    if !replies.is_empty() {
-        let (earlier, shown) = receipt_lines(&replies);
-        receipt.push(format!(
-            "[Reply] Sent from your ⟦doc⟧ blocks since your last input{earlier}, by message id:\n{shown}\nReceipts can still be pending or omitted. Check the Channel before retrying a missing reply."
-        ));
-    }
-    if !questions.is_empty() {
-        let (earlier, shown) = receipt_lines(&questions);
-        receipt.push(format!(
-            "[Question] Opened request cards from your marked questions since your last input{earlier}:\n{shown}\nThe answers come back in this Channel."
-        ));
-    }
-    if !controls.is_empty() {
-        let (earlier, shown) = receipt_lines(&controls);
-        receipt.push(format!(
-            "[Control] Executed marked control actions since your last input{earlier}:\n{shown}"
-        ));
-    }
-    let formatted = (!receipt.is_empty()).then(|| receipt.join("\n\n"));
-    (formatted, refused)
+    let sections = [
+        (
+            &replies,
+            "[Reply] Sent from your ⟦doc⟧ blocks since your last input",
+            ", by message id",
+            "\nReceipts can still be pending or omitted. Check the Channel before retrying a missing reply.",
+        ),
+        (
+            &questions,
+            "[Question] Opened request cards from your marked questions since your last input",
+            "",
+            "\nThe answers come back in this Channel.",
+        ),
+        (
+            &controls,
+            "[Control] Executed marked control actions since your last input",
+            "",
+            "",
+        ),
+    ];
+    let receipt: Vec<String> = sections
+        .into_iter()
+        .filter(|(lines, ..)| !lines.is_empty())
+        .map(|(lines, prefix, label_suffix, footer)| {
+            let (earlier, shown) = receipt_lines(lines);
+            format!("{prefix}{earlier}{label_suffix}:\n{shown}{footer}")
+        })
+        .collect();
+    ((!receipt.is_empty()).then(|| receipt.join("\n\n")), refused)
 }
 
 fn receipt_lines(lines: &[String]) -> (String, String) {
@@ -1184,24 +1130,29 @@ pub(crate) fn ended(
     }
 }
 
+fn claim_once_per_execution(table: &'static Mutex<VecDeque<String>>, channel_id: &str) -> bool {
+    let Some(execution_id) = final_reference(channel_id) else {
+        return false;
+    };
+    let mut recovered = locked(table);
+    if recovered.iter().any(|id| id == &execution_id) {
+        return false;
+    }
+    if recovered.len() >= MAX_RECOVERED_UNMARKED_EXECUTIONS {
+        recovered.pop_front();
+    }
+    recovered.push_back(execution_id);
+    true
+}
+
 /// Remind the Agent at most once per execution reference if a turn
 /// completed with no Channel progress block.
 pub(crate) fn maybe_notify_unmarked_turn(
     relay: &Arc<AgentInstanceConnectionClient>,
     channel_id: &str,
 ) {
-    let Some(execution_id) = final_reference(channel_id) else {
+    if !claim_once_per_execution(&RECOVERED_UNMARKED_EXECUTIONS, channel_id) {
         return;
-    };
-    {
-        let mut recovered = locked(&RECOVERED_UNMARKED_EXECUTIONS);
-        if recovered.iter().any(|id| id == &execution_id) {
-            return;
-        }
-        if recovered.len() >= MAX_RECOVERED_UNMARKED_EXECUTIONS {
-            recovered.pop_front();
-        }
-        recovered.push_back(execution_id);
     }
     notify(
         relay,
@@ -1220,24 +1171,13 @@ pub(crate) fn maybe_notify_non_final_turn(
     relay: &Arc<AgentInstanceConnectionClient>,
     channel_id: &str,
 ) {
-    let Some(execution_id) = final_reference(channel_id) else {
+    if !claim_once_per_execution(&RECOVERED_NON_FINAL_EXECUTIONS, channel_id) {
         return;
-    };
-    {
-        let mut recovered = locked(&RECOVERED_NON_FINAL_EXECUTIONS);
-        if recovered.iter().any(|id| id == &execution_id) {
-            return;
-        }
-        if recovered.len() >= MAX_RECOVERED_UNMARKED_EXECUTIONS {
-            recovered.pop_front();
-        }
-        recovered.push_back(execution_id);
     }
-    let target_block_id = resolve_known_block_id(channel_id, SELF_BLOCK_REF);
     enqueue(Job::NotifyNonFinal {
         relay: relay.clone(),
         channel_id: channel_id.to_string(),
-        target_block_id,
+        target_block_id: resolve_known_block_id(channel_id, SELF_BLOCK_REF),
     });
 }
 
@@ -1322,11 +1262,14 @@ async fn resolve_block_ref_with_refresh(
             let Ok(sequence) = raw_ref.trim()[1..].parse::<u64>() else {
                 return Err(first_err);
             };
-            let id = with_auth_refresh_retry(relay, AUTH_REFRESH_WAIT, |hub_url, token| async move {
-                resolve_channel_sequence(&hub_url, &token, channel_id, sequence)
-                    .await
-                    .map_err(|error| error.to_string())
-            }).await?.ok_or(first_err)?;
+            let id =
+                with_auth_refresh_retry(relay, AUTH_REFRESH_WAIT, |hub_url, token| async move {
+                    resolve_channel_sequence(&hub_url, &token, channel_id, sequence)
+                        .await
+                        .map_err(|error| error.to_string())
+                })
+                .await?
+                .ok_or(first_err)?;
             remember_channel_block(channel_id, &id, Some(sequence), None);
             Ok(id)
         }
@@ -1350,39 +1293,70 @@ async fn resolve_optional_block_ref_with_refresh(
 async fn deliver(send: Outgoing) {
     let turn = send.reply.turn.clone();
     let draft_id = send.reply.reply.message_id.clone();
-    send_reply(send).await;
+    send.send_reply().await;
     turn.settle(&draft_id);
 }
 
-async fn send_reply(send: Outgoing) {
-    let Outgoing {
-        relay,
-        agent,
-        channel_id,
-        reply,
-        final_for,
-    } = send;
-    // A refusal belongs to the execution that closed this write, even if a
-    // new turn has since opened the same passage.
-    let forget_target = |channel: &str, id: &str| {
-        if channel == channel_id {
-            reply.turn.forget(id);
+impl Outgoing {
+    fn forget_target(&self, target_channel: &str, id: &str) {
+        // A refusal belongs to the execution that closed this write, even if a
+        // new turn has since opened the same passage.
+        if target_channel == self.channel_id {
+            self.reply.turn.forget(id);
         }
-        forget_cached_block(channel, id);
-    };
-    if let Some(control) = reply.control.as_deref() {
+        forget_cached_block(target_channel, id);
+    }
+
+    fn author(&self) -> ReplyAuthor<'_> {
+        ReplyAuthor {
+            agent_name: &self.agent.name,
+            agent_id: &self.agent.id,
+            instance_id: self.agent.instance_id.as_deref(),
+        }
+    }
+
+    async fn send_reply(self) {
+        if let Some(control) = self.reply.control.as_deref() {
+            self.deliver_marked_control(control).await;
+            return;
+        }
+        let target_channel = self.reply.channel.as_deref().unwrap_or(&self.channel_id);
+        if target_channel != self.channel_id
+            && self.reply.edit.as_deref().or(self.reply.patch.as_deref()) == Some(SELF_BLOCK_REF)
+        {
+            notify_refusal(
+                &self.relay,
+                &self.channel_id,
+                SELF_BLOCK_REF,
+                "Use a concrete block ID for another Channel.",
+            );
+            return;
+        }
+        let rendered_body = message_body(&self.reply.body);
+        if self
+            .try_close_block_stream(target_channel, &rendered_body)
+            .await
+        {
+            return;
+        }
+        self.deliver_http_reply(target_channel, &rendered_body)
+            .await;
+    }
+
+    async fn deliver_marked_control(&self, control: &MarkedControl) {
+        let ch = self.channel_id.as_str();
         match control {
             MarkedControl::Question(question) => {
-                let result = with_auth_refresh_retry(&relay, AUTH_REFRESH_WAIT, |hub_url, token| {
-                    let body = reply.body.clone();
-                    async move { send_marked_question(&hub_url, &token, question, &body).await }
+                let result = with_auth_refresh_retry(&self.relay, AUTH_REFRESH_WAIT, |url, tok| {
+                    let body = self.reply.body.clone();
+                    async move { send_marked_question(&url, &tok, question, &body).await }
                 })
                 .await;
                 match result {
-                    Ok(receipt) => asked(&channel_id, &question.who, &receipt, &reply.body),
+                    Ok(receipt) => asked(ch, &question.who, &receipt, &self.reply.body),
                     Err(reason) => notify(
-                        &relay,
-                        &channel_id,
+                        &self.relay,
+                        ch,
                         format!(
                             "[Question] Your card for {} was not confirmed: {reason}. Check `xmatrix requests` for an open request before asking again.",
                             question.who
@@ -1391,55 +1365,57 @@ async fn send_reply(send: Outgoing) {
                 }
             }
             MarkedControl::GoalSet => {
-                match crate::runtime_goal_inbox::enqueue_marked_goal_set(&reply.body) {
-                    Ok(summary) => controlled(&channel_id, &summary),
+                match crate::runtime_goal_inbox::enqueue_marked_goal_set(&self.reply.body) {
+                    Ok(summary) => controlled(ch, &summary),
                     Err(reason) => notify(
-                        &relay,
-                        &channel_id,
+                        &self.relay,
+                        ch,
                         format!("[Control] Your goal set failed: {reason}."),
                     ),
                 }
             }
             MarkedControl::GoalClear => {
                 match crate::runtime_goal_inbox::enqueue_marked_goal_clear() {
-                    Ok(summary) => controlled(&channel_id, &summary),
+                    Ok(summary) => controlled(ch, &summary),
                     Err(reason) => notify(
-                        &relay,
-                        &channel_id,
+                        &self.relay,
+                        ch,
                         format!("[Control] Your goal clear failed: {reason}."),
                     ),
                 }
             }
             other => {
-                let resolved_control = match resolve_control_refs(&channel_id, other, reply.target_block_id.as_deref()) {
+                let target_ref = self.reply.target_block_id.as_deref();
+                let resolved_control = match resolve_control_refs(ch, other, target_ref) {
                     Ok(resolved) => resolved,
                     Err(first_err) => {
-                        let control_channel = match other {
-                            MarkedControl::CommentCreate { channel, .. }
-                            | MarkedControl::CommentReply { channel, .. }
-                            | MarkedControl::CommentResolve { channel, .. }
-                            | MarkedControl::CommentCrystallize { channel, .. }
-                            | MarkedControl::DeleteMessage { channel, .. }
-                            | MarkedControl::ReactMessage { channel, .. }
-                            | MarkedControl::ChannelSubscribe { channel, .. } => {
-                                channel.as_deref().unwrap_or(&channel_id)
-                            }
-                            _ => channel_id.as_str(),
-                        };
-                        if let Ok(messages) = with_auth_refresh_retry(&relay, AUTH_REFRESH_WAIT, |url, token| async move {
-                            xmatrix_cli_channel::fetch_recent_channel_messages(&url, &token, control_channel, 200)
-                                .await.map_err(|error| error.to_string())
-                        }).await {
+                        let control_channel = other.channel_override().unwrap_or(ch);
+                        if let Ok(messages) = with_auth_refresh_retry(
+                            &self.relay,
+                            AUTH_REFRESH_WAIT,
+                            |url, tok| async move {
+                                xmatrix_cli_channel::fetch_recent_channel_messages(
+                                    &url,
+                                    &tok,
+                                    control_channel,
+                                    200,
+                                )
+                                .await
+                                .map_err(|error| error.to_string())
+                            },
+                        )
+                        .await
+                        {
                             for message in messages {
                                 remember_history_block(control_channel, &message);
                             }
                         }
-                        match resolve_control_refs(&channel_id, other, reply.target_block_id.as_deref()) {
+                        match resolve_control_refs(ch, other, target_ref) {
                             Ok(resolved) => resolved,
                             Err(_) => {
                                 notify(
-                                    &relay,
-                                    &channel_id,
+                                    &self.relay,
+                                    ch,
                                     format!(
                                         "[Control] Your {} action failed: {first_err}.",
                                         other.label()
@@ -1450,40 +1426,29 @@ async fn send_reply(send: Outgoing) {
                         }
                     }
                 };
-                let expected_control_version = match &resolved_control {
+                let expected_version = match &resolved_control {
                     MarkedControl::MoveMessage { message_id, .. } => {
-                        known_block_version(&channel_id, message_id)
+                        known_block_version(ch, message_id)
                     }
                     MarkedControl::DeleteMessage {
                         message_id,
                         channel,
                         ..
-                    } => {
-                        let target = channel.as_deref().unwrap_or(&channel_id);
-                        known_block_version(target, message_id)
-                    }
+                    } => known_block_version(channel.as_deref().unwrap_or(ch), message_id),
                     _ => None,
                 };
-                let result = with_auth_refresh_retry(&relay, AUTH_REFRESH_WAIT, |hub_url, token| {
-                    let author = ReplyAuthor {
-                        agent_name: &agent.name,
-                        agent_id: &agent.id,
-                        instance_id: agent.instance_id.as_deref(),
-                    };
-                    let channel_id = &channel_id;
-                    let body = &reply.body;
-                    let resolved_control = &resolved_control;
-                    let final_for = final_for.as_deref();
+                let result = with_auth_refresh_retry(&self.relay, AUTH_REFRESH_WAIT, |url, tok| {
+                    let resolved = &resolved_control;
                     async move {
                         execute_marked_control_with_version(
-                            &hub_url,
-                            &token,
-                            channel_id,
-                            author,
-                            resolved_control,
-                            body,
-                            final_for,
-                            expected_control_version,
+                            &url,
+                            &tok,
+                            ch,
+                            self.author(),
+                            resolved,
+                            &self.reply.body,
+                            self.final_for.as_deref(),
+                            expected_version,
                         )
                         .await
                     }
@@ -1497,279 +1462,310 @@ async fn send_reply(send: Outgoing) {
                             ..
                         } = &resolved_control
                         {
-                            let target = channel.as_deref().unwrap_or(&channel_id);
-                            tombstone_channel_block(target, message_id, expected_control_version);
-                            forget_target(target, message_id);
+                            let target = channel.as_deref().unwrap_or(ch);
+                            tombstone_channel_block(target, message_id, expected_version);
+                            self.forget_target(target, message_id);
                         }
                         if let Some(block_id) = outcome.block_id.as_deref() {
-                            let target = outcome.block_channel.as_deref().unwrap_or_else(|| {
-                                match &resolved_control {
-                                    MarkedControl::CommentCreate { channel, .. }
-                                    | MarkedControl::CommentReply { channel, .. }
-                                    | MarkedControl::CommentResolve { channel, .. }
-                                    | MarkedControl::CommentCrystallize { channel, .. }
-                                    | MarkedControl::PageCommentCrystallize { channel, .. }
-                                    | MarkedControl::ChannelSubscribe { channel, .. } => {
-                                        channel.as_deref().unwrap_or(&channel_id)
-                                    }
-                                    _ => channel_id.as_str(),
-                                }
-                            });
+                            let target = outcome
+                                .block_channel
+                                .as_deref()
+                                .or_else(|| resolved_control.channel_override())
+                                .unwrap_or(ch);
                             remember_channel_block(target, block_id, outcome.sequence, None);
                         }
-                        controlled(&channel_id, &outcome.summary);
+                        controlled(ch, &outcome.summary);
                     }
                     Err(reason) => notify(
-                        &relay,
-                        &channel_id,
+                        &self.relay,
+                        ch,
                         format!("[Control] Your {} action failed: {reason}.", other.label()),
                     ),
                 }
             }
         }
-        return;
     }
-    let local_streamed = reply.streamed;
-    let target_channel = reply.channel.as_deref().unwrap_or(&channel_id);
-    if target_channel != channel_id
-        && reply.edit.as_deref().or(reply.patch.as_deref()) == Some(SELF_BLOCK_REF)
-    {
-        notify_refusal(&relay, &channel_id, SELF_BLOCK_REF, "Use a concrete block ID for another Channel.");
-        return;
-    }
-    let rendered_body = message_body(&reply.body);
-    // Unified single-writer DO stream (`block_stream_v1`): close directly over the
-    // same FIFO Agent WS without an extra HTTP POST/PATCH round-trip. Falls back to
-    // HTTP only if the WS transport dropped mid-stream.
-    if let Some(bs) = reply.block_stream.as_ref()
-        && target_channel == channel_id
-        && relay.hub_accepts(BLOCK_STREAM_V1_CAPABILITY)
-    {
+
+    /// Unified single-writer DO stream (`block_stream_v1`): close directly over the
+    /// same FIFO Agent WS without an extra HTTP POST/PATCH round-trip. Returns `true`
+    /// when handled (committed or terminal refusal); `false` falls through to HTTP.
+    async fn try_close_block_stream(&self, target_channel: &str, rendered_body: &str) -> bool {
+        let Some(bs) = self.reply.block_stream.as_ref() else {
+            return false;
+        };
+        if target_channel != self.channel_id || !self.relay.hub_accepts(BLOCK_STREAM_V1_CAPABILITY)
+        {
+            return false;
+        }
+        let is_create = bs.mode == BlockStreamMode::Create;
         let close_req = BlockStreamCloseRequest {
-            channel_id: channel_id.clone(),
+            channel_id: self.channel_id.clone(),
             block_id: bs.block_id.clone(),
-            final_body: Some(rendered_body.clone()),
-            final_reply_execution_id: (bs.mode == BlockStreamMode::Create)
-                .then(|| final_for.clone())
-                .flatten(),
-            launch: (bs.mode == BlockStreamMode::Create && reply.launch).then_some(true),
-            wait: (bs.mode == BlockStreamMode::Create && reply.wait).then_some(true),
+            final_body: Some(rendered_body.to_string()),
+            final_reply_execution_id: is_create.then(|| self.final_for.clone()).flatten(),
+            launch: (is_create && self.reply.launch).then_some(true),
+            wait: (is_create && self.reply.wait).then_some(true),
             read_through_sequence: None,
         };
-        match relay.close_block_stream(close_req).await {
+        match self.relay.close_block_stream(close_req).await {
             Ok(outcome) => {
-                let committed_body = outcome.body.as_deref().unwrap_or(&rendered_body);
+                let committed_body = outcome.body.as_deref().unwrap_or(rendered_body);
                 remember_channel_block_versioned(
-                    &channel_id,
+                    &self.channel_id,
                     &bs.block_id,
                     outcome.sequence,
                     Some(committed_body),
                     outcome.entity_version,
                 );
-                reply.turn.confirm(&reply.reply.message_id, &bs.block_id, committed_body.len());
-                self::sent(&channel_id, &bs.block_id, outcome.sequence, &rendered_body);
+                self.reply.turn.confirm(
+                    &self.reply.reply.message_id,
+                    &bs.block_id,
+                    committed_body.len(),
+                );
+                sent(
+                    &self.channel_id,
+                    &bs.block_id,
+                    outcome.sequence,
+                    rendered_body,
+                );
                 if let Some(notice) = outcome.notice {
-                    notify(&relay, &channel_id, format!("[Reply] {notice}"));
+                    notify(&self.relay, &self.channel_id, format!("[Reply] {notice}"));
                 }
-                return;
+                true
             }
             Err(BlockStreamCloseError::Refused { code, error }) => {
                 if matches!(
                     code.as_deref(),
-                    Some("block_stream_not_open") | Some("block_stream_unavailable")
+                    Some("block_stream_not_open" | "block_stream_unavailable")
                 ) {
-                    // Transient WS reconnect or DO hibernation closed the ephemeral stream before
-                    // close arrived: fall through to HTTP so the AI reply is never silently lost.
+                    false
                 } else if bs.mode == BlockStreamMode::Append && is_missing_or_uneditable(&error) {
-                    forget_target(&channel_id, &bs.block_id);
+                    self.forget_target(&self.channel_id, &bs.block_id);
+                    false
                 } else {
-                    if bs.mode != BlockStreamMode::Create && is_missing_or_uneditable(&error) {
-                        forget_target(&channel_id, &bs.block_id);
+                    if !is_create && is_missing_or_uneditable(&error) {
+                        self.forget_target(&self.channel_id, &bs.block_id);
                     }
-                    notify_refusal(&relay, &channel_id, &bs.block_id, &error);
+                    notify_refusal(&self.relay, &self.channel_id, &bs.block_id, &error);
+                    true
+                }
+            }
+            Err(BlockStreamCloseError::Transport(_)) => false,
+        }
+    }
+
+    async fn deliver_http_reply(&self, target_channel: &str, rendered_body: &str) {
+        let ch = self.channel_id.as_str();
+        let local_streamed = self.reply.streamed;
+        let target = self.reply.target_block_id.as_deref();
+        let patch = self.reply.patch.is_some();
+        let resolved_target = match resolve_optional_block_ref_with_refresh(
+            &self.relay,
+            target_channel,
+            target,
+        )
+        .await
+        {
+            Ok(id) => id,
+            Err(reason) => {
+                abandon_streamed_preview(&self.relay, ch, local_streamed, &self.reply);
+                notify_refusal(&self.relay, ch, target.unwrap_or(SELF_BLOCK_REF), &reason);
+                return;
+            }
+        };
+        let append = self.reply.edit.is_none() && !patch && resolved_target.is_some();
+        // Pin the hunk and its eventual quote to the same authorized snapshot.
+        // A failed refresh must not reuse a body from an earlier execution.
+        let (base, expected_entity_version) = if patch && let Some(id) = resolved_target.as_deref()
+        {
+            match with_auth_refresh_retry(&self.relay, AUTH_REFRESH_WAIT, |url, tok| async move {
+                fetch_document_section_snapshot(&url, &tok, target_channel, id).await
+            })
+            .await
+            {
+                Ok(snapshot) => (Some(snapshot.body), snapshot.entity_version),
+                Err(reason) => {
+                    if is_missing_or_uneditable(&reason) {
+                        self.forget_target(target_channel, id);
+                    }
+                    notify_refusal(&self.relay, ch, id, &reason);
                     return;
                 }
             }
-            Err(BlockStreamCloseError::Transport(_)) => {
-                // Socket dropped mid-stream: fall through to HTTP so the reply is never lost.
-            }
-        }
-    }
-    let target = reply.target_block_id.as_deref();
-    let patch = reply.patch.is_some();
-    let resolved_target = match resolve_optional_block_ref_with_refresh(&relay, target_channel, target).await {
-        Ok(id) => id,
-        Err(reason) => {
-            abandon_streamed_preview(&relay, &channel_id, local_streamed, &reply);
-            notify_refusal(&relay, &channel_id, target.unwrap_or(SELF_BLOCK_REF), &reason);
-            return;
-        }
-    };
-    let append = reply.edit.is_none() && !patch && resolved_target.is_some();
-    // Pin the hunk and its eventual quote to the same authorized snapshot.
-    // A failed refresh must not reuse a body from an earlier execution.
-    let (base, expected_entity_version) = if patch && let Some(id) = resolved_target.as_deref() {
-        match with_auth_refresh_retry(&relay, AUTH_REFRESH_WAIT, |hub_url, token| async move {
-            fetch_document_section_snapshot(&hub_url, &token, target_channel, id).await
-        }).await {
-            Ok(snapshot) => (Some(snapshot.body), snapshot.entity_version),
-            Err(reason) => {
-                if is_missing_or_uneditable(&reason) {
-                    forget_target(target_channel, id);
-                }
-                notify_refusal(&relay, &channel_id, id, &reason);
-                return;
-            }
-        }
-    } else if append {
-        match resolved_target
-            .as_deref()
-            .and_then(|id| known_block_snapshot(target_channel, id))
-        {
-            Some((body, version)) => (Some(body), version),
-            None => (None, None),
-        }
-    } else {
-        (
-            None,
+        } else if append {
             resolved_target
                 .as_deref()
-                .and_then(|id| known_block_version(target_channel, id)),
-        )
-    };
-    let prepared = if patch {
-        let Some(id) = resolved_target.as_deref() else {
-            notify_refusal(&relay, &channel_id, SELF_BLOCK_REF, "No living block exists yet for this turn.");
-            return;
+                .and_then(|id| known_block_snapshot(target_channel, id))
+                .map_or((None, None), |(body, version)| (Some(body), version))
+        } else {
+            (
+                None,
+                resolved_target
+                    .as_deref()
+                    .and_then(|id| known_block_version(target_channel, id)),
+            )
         };
-        let Some(current) = base.as_deref() else {
-            notify_refusal(&relay, &channel_id, id, "Current text for this block is unavailable. Reread history before patching.");
-            return;
+        let prepared = if patch {
+            let Some(id) = resolved_target.as_deref() else {
+                notify_refusal(
+                    &self.relay,
+                    ch,
+                    SELF_BLOCK_REF,
+                    "No living block exists yet for this turn.",
+                );
+                return;
+            };
+            let Some(current) = base.as_deref() else {
+                notify_refusal(
+                    &self.relay,
+                    ch,
+                    id,
+                    "Current text for this block is unavailable. Reread history before patching.",
+                );
+                return;
+            };
+            match apply_doc_patch(current, rendered_body) {
+                Ok(body) => Some(body),
+                Err(reason) => {
+                    notify_refusal(&self.relay, ch, id, &reason);
+                    return;
+                }
+            }
+        } else if append {
+            base.as_ref()
+                .map(|body| format!("{body}\n\n{rendered_body}"))
+                .filter(|body| body.len() <= MAX_COALESCED_BODY_BYTES)
+        } else {
+            None
         };
-        match apply_doc_patch(current, &rendered_body) {
-            Ok(body) => Some(body),
-            Err(reason) => {
-                notify_refusal(&relay, &channel_id, id, &reason);
+        let (resolved_after, resolved_under, resolved_reply_to) = match (
+            resolve_optional_block_ref_with_refresh(
+                &self.relay,
+                target_channel,
+                self.reply.after.as_deref(),
+            )
+            .await,
+            resolve_optional_block_ref_with_refresh(
+                &self.relay,
+                target_channel,
+                self.reply.under.as_deref(),
+            )
+            .await,
+            resolve_optional_block_ref_with_refresh(
+                &self.relay,
+                target_channel,
+                self.reply.reply.reply_to.as_deref(),
+            )
+            .await,
+        ) {
+            (Ok(after), Ok(under), Ok(reply_to)) => (after, under, reply_to),
+            (Err(reason), _, _) | (_, Err(reason), _) | (_, _, Err(reason)) => {
+                if local_streamed {
+                    crate::runtime_live_output::reply_abandoned(&self.relay, ch, &self.reply.reply);
+                }
+                notify_refusal(&self.relay, ch, &self.reply.reply.message_id, &reason);
                 return;
             }
-        }
-    } else if append {
-        base.as_ref().map(|body| format!("{body}\n\n{rendered_body}"))
-            .filter(|body| body.len() <= MAX_COALESCED_BODY_BYTES)
-    } else {
-        None
-    };
-    let (resolved_after, resolved_under, resolved_reply_to) = match (
-        resolve_optional_block_ref_with_refresh(&relay, target_channel, reply.after.as_deref())
-            .await,
-        resolve_optional_block_ref_with_refresh(&relay, target_channel, reply.under.as_deref())
-            .await,
-        resolve_optional_block_ref_with_refresh(
-            &relay,
-            target_channel,
-            reply.reply.reply_to.as_deref(),
-        )
-        .await,
-    ) {
-        (Ok(after), Ok(under), Ok(reply_to)) => (after, under, reply_to),
-        (Err(reason), _, _) | (_, Err(reason), _) | (_, _, Err(reason)) => {
-            if local_streamed {
-                crate::runtime_live_output::reply_abandoned(&relay, &channel_id, &reply.reply);
-            }
-            notify_refusal(&relay, &channel_id, &reply.reply.message_id, &reason);
-            return;
-        }
-    };
-    let edit = if let Some(id) = resolved_target.as_deref().filter(|_| !append || prepared.is_some()) {
-        let body = prepared.as_deref().unwrap_or(&rendered_body);
-        let options = EditMessageOptions {
-            base_body: base.as_deref(),
-            expected_entity_version,
         };
-        let result = with_auth_refresh_retry(&relay, AUTH_REFRESH_WAIT, |hub_url, token| async move {
-            edit_marked_reply_with_options(&hub_url, &token, target_channel, id, body, options)
-                .await
-                .map(|outcome| (None, outcome.body, outcome.sequence))
-        }).await;
-        if result.as_ref().is_err_and(|reason| is_missing_or_uneditable(reason)) {
-            forget_target(target_channel, id);
-            // Only an automatic progress append may become an independent
-            // create. Explicit edits and patches must fail on their bound ID.
-            (!append).then_some((id, body, result))
-        } else {
-            Some((id, body, result))
-        }
-    } else {
-        None
-    };
-    let editing = edit.is_some();
-    let (delivered_id, effective_body, sent) = if let Some(edit) = edit {
-        edit
-    } else {
-        let attachment_paths: Vec<PathBuf> = reply.attachments.iter().map(PathBuf::from).collect();
-        let body = rendered_body.as_str();
-        let result = with_auth_refresh_retry(&relay, AUTH_REFRESH_WAIT, |hub_url, token| {
-            let attachment_paths = &attachment_paths;
-            let reply = &reply;
-            let agent = &agent;
-            let final_for = final_for.as_deref();
-            let reply_to = resolved_reply_to.as_deref();
-            let after = resolved_after.as_deref();
-            let under = resolved_under.as_deref();
-            async move {
-                send_marked_reply(
-                    &hub_url,
-                    &token,
-                    target_channel,
-                    ReplyAuthor {
-                        agent_name: &agent.name,
-                        agent_id: &agent.id,
-                        instance_id: agent.instance_id.as_deref(),
-                    },
-                    MarkedReply {
-                        message_id: &reply.reply.message_id,
-                        body,
-                        reply_to,
-                        after,
-                        under,
-                        final_for,
-                        launch: reply.launch,
-                        wait: reply.wait,
-                        attachments: attachment_paths,
-                    },
-                )
-                .await
-                .map(|receipt| (receipt.notice, None, receipt.sequence))
-            }
-        }).await;
-        (reply.reply.message_id.as_str(), body, result)
-    };
-    match sent {
-        Ok((notice, merged_body, committed_seq)) => {
-            let committed_body = merged_body.as_deref().unwrap_or(effective_body);
-            remember_channel_block(
-                target_channel,
-                delivered_id,
-                committed_seq,
-                Some(committed_body),
-            );
-            if append && !editing {
-                reply.turn.confirm_new_progress(delivered_id, committed_body.len());
-                abandon_streamed_preview(&relay, &channel_id, local_streamed, &reply);
+        let edit = if let Some(id) = resolved_target
+            .as_deref()
+            .filter(|_| !append || prepared.is_some())
+        {
+            let body = prepared.as_deref().unwrap_or(rendered_body);
+            let options = EditMessageOptions {
+                base_body: base.as_deref(),
+                expected_entity_version,
+            };
+            let result =
+                with_auth_refresh_retry(&self.relay, AUTH_REFRESH_WAIT, |url, tok| async move {
+                    edit_marked_reply_with_options(&url, &tok, target_channel, id, body, options)
+                        .await
+                        .map(|outcome| (None, outcome.body, outcome.sequence))
+                })
+                .await;
+            if result
+                .as_ref()
+                .is_err_and(|reason| is_missing_or_uneditable(reason))
+            {
+                self.forget_target(target_channel, id);
+                // Only an automatic progress append may become an independent
+                // create. Explicit edits and patches must fail on their bound ID.
+                (!append).then_some((id, body, result))
             } else {
-                reply.turn.confirm(&reply.reply.message_id, delivered_id, committed_body.len());
+                Some((id, body, result))
             }
-            if editing && local_streamed {
-                crate::runtime_live_output::reply_abandoned(&relay, &channel_id, &reply.reply);
+        } else {
+            None
+        };
+        let editing = edit.is_some();
+        let (delivered_id, effective_body, sent_res) = if let Some(edit) = edit {
+            edit
+        } else {
+            let attachment_paths: Vec<PathBuf> =
+                self.reply.attachments.iter().map(PathBuf::from).collect();
+            let result = with_auth_refresh_retry(&self.relay, AUTH_REFRESH_WAIT, |url, tok| {
+                let attachment_paths = &attachment_paths;
+                let reply_to = resolved_reply_to.as_deref();
+                let after = resolved_after.as_deref();
+                let under = resolved_under.as_deref();
+                async move {
+                    send_marked_reply(
+                        &url,
+                        &tok,
+                        target_channel,
+                        self.author(),
+                        MarkedReply {
+                            message_id: &self.reply.reply.message_id,
+                            body: rendered_body,
+                            reply_to,
+                            after,
+                            under,
+                            final_for: self.final_for.as_deref(),
+                            launch: self.reply.launch,
+                            wait: self.reply.wait,
+                            attachments: attachment_paths,
+                        },
+                    )
+                    .await
+                    .map(|receipt| (receipt.notice, None, receipt.sequence))
+                }
+            })
+            .await;
+            (self.reply.reply.message_id.as_str(), rendered_body, result)
+        };
+        match sent_res {
+            Ok((notice, merged_body, committed_seq)) => {
+                let committed_body = merged_body.as_deref().unwrap_or(effective_body);
+                remember_channel_block(
+                    target_channel,
+                    delivered_id,
+                    committed_seq,
+                    Some(committed_body),
+                );
+                if append && !editing {
+                    self.reply
+                        .turn
+                        .confirm_new_progress(delivered_id, committed_body.len());
+                    abandon_streamed_preview(&self.relay, ch, local_streamed, &self.reply);
+                } else {
+                    self.reply.turn.confirm(
+                        &self.reply.reply.message_id,
+                        delivered_id,
+                        committed_body.len(),
+                    );
+                }
+                if editing && local_streamed {
+                    crate::runtime_live_output::reply_abandoned(&self.relay, ch, &self.reply.reply);
+                }
+                sent(ch, delivered_id, committed_seq, effective_body);
+                if let Some(notice) = notice {
+                    notify(&self.relay, ch, format!("[Reply] {notice}"));
+                }
             }
-            self::sent(&channel_id, delivered_id, committed_seq, effective_body);
-            if let Some(notice) = notice {
-                notify(&relay, &channel_id, format!("[Reply] {notice}"));
+            Err(reason) => {
+                abandon_streamed_preview(&self.relay, ch, local_streamed, &self.reply);
+                notify_refusal(&self.relay, ch, delivered_id, &reason);
             }
-        }
-        Err(reason) => {
-            abandon_streamed_preview(&relay, &channel_id, local_streamed, &reply);
-            notify_refusal(&relay, &channel_id, delivered_id, &reason);
         }
     }
 }
@@ -1815,14 +1811,7 @@ fn message_body(reply: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn next_u64(state: &mut u64) -> u64 {
-        *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = *state;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
+    use xmatrix_test_support::{http, splitmix64 as next_u64};
 
     #[test]
     fn receipts_body_rewriting_mentions_and_error_classification() {
@@ -1914,11 +1903,14 @@ mod tests {
             assert!(!is_missing_or_uneditable(keep), "{keep}");
         }
 
-        // Wake mentions vs emails/code/blockquotes.
+        // Wake mentions vs emails/code/blockquotes (including CJK & markdown boundaries).
         for w in [
             "@Daniel please review",
             "请 @claude:7 看看",
+            "请@claude:1看一下",
+            "**@claude:1** 请确认",
             "（@everyone）全员同步",
+            "（@codex:2）继续",
             "ping ＠张三 now",
             "line 1\n@builder:2 done",
         ] {
@@ -1927,7 +1919,9 @@ mod tests {
         for nw in [
             "plain update",
             "contact ada@example.com",
+            "user@example.com",
             "syntax is `@claude:7`",
+            "`@claude:1`",
             "```\n@Daniel\n```",
             "> @claude:7",
             "bare @ sign",
@@ -2023,10 +2017,8 @@ mod tests {
         Arc<Mutex<Vec<(String, String, serde_json::Value)>>>,
         tokio::task::JoinHandle<()>,
     ) {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        use tokio::net::TcpListener;
         crate::ensure_reqwest_crypto_provider();
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let recorded = Arc::new(Mutex::new(Vec::new()));
         let rec_s = recorded.clone();
@@ -2038,40 +2030,15 @@ mod tests {
                 else {
                     break;
                 };
-                let (mut raw, mut chunk, mut content_length, mut header_end) =
-                    (Vec::new(), [0u8; 8192], 0usize, None);
-                loop {
-                    let n = stream.read(&mut chunk).await.unwrap_or(0);
-                    if n == 0 {
-                        break;
-                    }
-                    raw.extend_from_slice(&chunk[..n]);
-                    if header_end.is_none()
-                        && let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n")
-                    {
-                        header_end = Some(pos + 4);
-                        for line in String::from_utf8_lossy(&raw[..pos]).lines() {
-                            if let Some((k, v)) = line.split_once(':')
-                                && k.eq_ignore_ascii_case("content-length")
-                            {
-                                content_length = v.trim().parse().unwrap_or(0);
-                            }
-                        }
-                    }
-                    if header_end.is_some_and(|e| raw.len() >= e + content_length) {
-                        break;
-                    }
-                }
-                let end = header_end.unwrap_or(raw.len());
-                let head = String::from_utf8_lossy(&raw[..end]).to_string();
+                let raw = http::read_async_request(&mut stream).await;
+                let (head, body_str) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
                 let mut tokens = head.lines().next().unwrap_or_default().split_whitespace();
                 let (method, path) = (
                     tokens.next().unwrap_or_default().to_string(),
                     tokens.next().unwrap_or_default().to_string(),
                 );
                 let json_body: serde_json::Value =
-                    serde_json::from_str(&String::from_utf8_lossy(&raw[end..]))
-                        .unwrap_or(serde_json::Value::Null);
+                    serde_json::from_str(body_str).unwrap_or(serde_json::Value::Null);
                 rec_s
                     .lock()
                     .unwrap()
@@ -2137,11 +2104,7 @@ mod tests {
                     *body = json_body["text"].as_str().unwrap().into();
                     serde_json::json!({"ok": true, "updatedBlocks": [{"blockId": id, "body": body}]}).to_string()
                 };
-                let resp = format!(
-                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
-                    resp_body.len()
-                );
-                let _ = stream.write_all(resp.as_bytes()).await;
+                http::write_async_json(&mut stream, status, &resp_body).await;
             }
         });
         let relay = Arc::new(AgentInstanceConnectionClient::new(
@@ -2604,14 +2567,5 @@ mod tests {
         assert_eq!(known_block_snapshot(channel, block_id), None);
         remember_channel_block_versioned(channel, block_id, Some(10), Some("v4-zombie"), Some(4));
         assert_eq!(known_block_snapshot(channel, block_id), None);
-    }
-
-    #[test]
-    fn wake_mention_detection_matches_cjk_and_markdown_boundaries() {
-        assert!(contains_wake_mention("请@claude:1看一下"));
-        assert!(contains_wake_mention("**@claude:1** 请确认"));
-        assert!(contains_wake_mention("（@codex:2）继续"));
-        assert!(!contains_wake_mention("user@example.com"));
-        assert!(!contains_wake_mention("`@claude:1`"));
     }
 }

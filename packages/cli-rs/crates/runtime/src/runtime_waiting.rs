@@ -739,10 +739,7 @@ fn read_antigravity_subagent_state_at(
         return AntigravitySubagentState::default();
     }
     let parent_messages = parent_sys.join("messages");
-    let alive_set: HashSet<&str> = alive_records
-        .iter()
-        .map(|(id, _)| id.as_str())
-        .collect();
+    let alive_set: HashSet<&str> = alive_records.iter().map(|(id, _)| id.as_str()).collect();
     let (latest_reports, read_report_count) =
         read_parent_subagent_reports(&parent_messages, &alive_set);
     let restarted_at = read_antigravity_server_restart_nanos(&parent_messages);
@@ -1066,7 +1063,8 @@ fn latest_subagent_activity_time(
                 if path.extension().and_then(|ext| ext.to_str()) == Some("json")
                     && path.file_name().and_then(|name| name.to_str()) != Some("read.json")
                     && path.is_file()
-                    && let Some(modified) = entry.metadata().ok().and_then(|meta| meta.modified().ok())
+                    && let Some(modified) =
+                        entry.metadata().ok().and_then(|meta| meta.modified().ok())
                 {
                     latest = Some(latest.map_or(modified, |prev| prev.max(modified)));
                 }
@@ -1518,6 +1516,7 @@ mod tests {
             read_antigravity_running_task_count_at(&brain, session, now),
             0
         );
+        std::fs::remove_file(sys.join("messages/m2.json")).unwrap();
 
         // 2. Subagent active / unread / read / idle / reactivated / killed / undelivered states.
         let (a, b) = ("child-a", "child-b");

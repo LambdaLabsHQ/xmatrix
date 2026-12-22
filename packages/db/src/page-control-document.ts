@@ -36,10 +36,10 @@ import {
   BLOCK_UPDATE_REVISIONS, CO_WRITING_WAKE_ENDED_DAYS, MAX_BLAME_CONVERSATIONS, MAX_CONVERSATION_PAGES,
   MAX_DEPTH, MAX_GIT_REVISIONS, MAX_HISTORY, MAX_LINKS, MAX_PAGES, MAX_PAGE_EDIT_MESSAGES,
   MAX_PAGE_EDIT_REVISIONS, MAX_RECENT_CHANGES, MAX_WAITING_SUGGESTIONS, PAGE_SEARCH_RESULT_LIMIT,
-  PageControlError, PostgresPageRepositoryCore, RECENT_CHANGES, RECENT_CHANGE_SPARES, SUGGESTION_WAIT_DAYS,
-  UNNAMED_PAGE, blockId, bounded, dedupeAuthors, linkOf, linkRows, namedPageBody, openToEveryMember,
-  pageActor, pageBody, pagePositionBetween, pageSearchHit, pageSearchTerms, readPageEditWindow,
-  resolveAccessibleTreeRows, resolvedPageTitle, revisionOf, validAuthor,
+  PageControlError, PostgresPageRepositoryCore, RECENT_CHANGES, RECENT_CHANGE_SPARES, REVISION_META_COLUMNS,
+  SUGGESTION_WAIT_DAYS, UNNAMED_PAGE, blockId, bounded, dedupeAuthors, linkOf, linkRows, namedPageBody,
+  openToEveryMember, pageActor, pageBody, pagePositionBetween, pageScope, pageSearchHit, pageSearchTerms,
+  readPageEditWindow, resolveAccessibleTreeRows, resolvedPageTitle, revisionOf, validAuthor,
   type Actor, type CoWritingInput, type LinkRow, type PageCommit, type PagePrincipal, type RevisionRow, type TreeRow,
 } from "./page-control-shared.js";
 
@@ -912,13 +912,13 @@ export class PostgresPageDocumentRepository extends PostgresPageRepositoryCore {
   }
 
   async history(input: { requestId: string; spaceId: string; pageId: string; principal: PagePrincipal; before?: number; limit?: number }): Promise<{ revisions: PageRevision[] }> {
-    const spaceId = bounded(input.spaceId, "spaceId"), pageId = bounded(input.pageId, "pageId");
+    const { requestId, spaceId, pageId } = pageScope(input);
     const limit = Math.min(Math.max(Math.trunc(input.limit ?? 50), 1), MAX_HISTORY);
-    return this.readInSpace(bounded(input.requestId, "requestId"), "page.history", spaceId, async (tx) => {
+    return this.readInSpace(requestId, "page.history", spaceId, async (tx) => {
       const actor = await pageActor(tx, spaceId, input.principal, false);
       await this.page(tx, spaceId, actor, pageId, "read");
       const rows = await tx.query<RevisionRow>({ name: "page_history_v1",
-        text: `SELECT revision,kind,authors_json,conversation_ids,based_on_revision,created_at
+        text: `SELECT ${REVISION_META_COLUMNS}
           FROM data.page_revisions WHERE space_id=$1 AND page_id=$2 AND ($3::bigint IS NULL OR revision < $3)
           ORDER BY revision DESC LIMIT ${limit}`,
         values: [spaceId, pageId, input.before ?? null], maxRows: limit });
@@ -927,11 +927,11 @@ export class PostgresPageDocumentRepository extends PostgresPageRepositoryCore {
   }
 
   async pageRecentChanges(input: { requestId: string; spaceId: string; pageId: string; principal: PagePrincipal; before?: number; limit?: number }): Promise<PageRecentChangesFeed> {
-    const spaceId = bounded(input.spaceId, "spaceId"), pageId = bounded(input.pageId, "pageId");
+    const { requestId, spaceId, pageId } = pageScope(input);
     const limit = clampRecentChangesLimit(input.limit);
     const before = typeof input.before === "number" && Number.isSafeInteger(input.before) && input.before > 0 ? input.before : null;
     const { headRevision, revisions, bodyByRevision, hasMore } = await this.readInSpace(
-      bounded(input.requestId, "requestId"), "page.recent-changes", spaceId, async (tx) => {
+      requestId, "page.recent-changes", spaceId, async (tx) => {
         const actor = await pageActor(tx, spaceId, input.principal, false);
         const pageRow = await this.page(tx, spaceId, actor, pageId, "read");
         const head = Number(pageRow.head_revision);
@@ -975,13 +975,13 @@ export class PostgresPageDocumentRepository extends PostgresPageRepositoryCore {
 
   async blockUpdates(input: { requestId: string; spaceId: string; pageId: string; principal: PagePrincipal }):
     Promise<{ headRevision: number; order: string[]; updates: Map<string, PageBlockAwareness["updated"]> }> {
-    const spaceId = bounded(input.spaceId, "spaceId"), pageId = bounded(input.pageId, "pageId"), requestId = bounded(input.requestId, "requestId");
+    const { requestId, spaceId, pageId } = pageScope(input);
     const { rows, headRevision, newestBody } = await this.readInSpace(requestId, "page.block-updates", spaceId, async (tx) => {
       const actor = await pageActor(tx, spaceId, input.principal, false);
       const row = await this.page(tx, spaceId, actor, pageId, "read");
       const headRevision = Number(row.head_revision);
       const rows = await tx.query<RevisionRow & SectionRevisionRow & { newest_body: string | null }>({ name: "page_block_updates_v2",
-        text: `SELECT revision,kind,authors_json,conversation_ids,based_on_revision,created_at,changed_blocks,
+        text: `SELECT ${REVISION_META_COLUMNS},changed_blocks,
             CASE WHEN row_number() OVER (ORDER BY revision DESC) = 1 THEN body END AS newest_body
           FROM data.page_revisions WHERE space_id=$1 AND page_id=$2 AND revision <= $3 AND kind NOT IN ('suggestion','purge')
           ORDER BY revision DESC LIMIT ${BLOCK_UPDATE_REVISIONS}`,
@@ -1004,7 +1004,7 @@ export class PostgresPageDocumentRepository extends PostgresPageRepositoryCore {
   }
 
   async blame(input: { requestId: string; spaceId: string; pageId: string; principal: PagePrincipal }): Promise<PageBlame> {
-    const spaceId = bounded(input.spaceId, "spaceId"), pageId = bounded(input.pageId, "pageId"), requestId = bounded(input.requestId, "requestId");
+    const { requestId, spaceId, pageId } = pageScope(input);
     const { rows, userId } = await this.readInSpace(requestId, "page.blame", spaceId, async (tx) => {
       const actor = await pageActor(tx, spaceId, input.principal, false);
       const row = await this.page(tx, spaceId, actor, pageId, "read");
@@ -1024,7 +1024,7 @@ export class PostgresPageDocumentRepository extends PostgresPageRepositoryCore {
     const { revisions, conversations } = named.length === 0 ? { revisions: [], conversations: [] }
       : await this.readInSpace(requestId, "page.blame.revisions", spaceId, async (tx) => {
         const revisions = (await tx.query<RevisionRow>({ name: "page_blame_revisions_v2",
-          text: `SELECT revision,kind,authors_json,conversation_ids,based_on_revision,created_at
+          text: `SELECT ${REVISION_META_COLUMNS}
             FROM data.page_revisions WHERE space_id=$1 AND page_id=$2 AND revision = ANY($3::bigint[]) ORDER BY revision`,
           values: [spaceId, pageId, named], maxRows: named.length })).map(revisionOf);
         const ids = collectBlameConversationIds(JSON.stringify(revisions.map((r) => r.conversationIds)), MAX_BLAME_CONVERSATIONS);

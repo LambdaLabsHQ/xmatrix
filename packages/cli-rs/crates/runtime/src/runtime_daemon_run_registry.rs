@@ -21,14 +21,65 @@ impl DaemonRunChild {
             terminate_daemon_pid(self.pid).map_err(|error| error.to_string())
         }
     }
+
+    fn current_status_marker(&self) -> Option<DaemonRunStatusMarker> {
+        read_daemon_run_status_marker(self.status_file_path.as_deref())
+            .filter(|marker| marker.pid == self.pid)
+    }
+
+    fn terminate_and_reap(&mut self) -> error::Result<()> {
+        if let Some(process_tree) = self.process_tree.as_mut() {
+            process_tree.terminate().map_err(|e| {
+                launch_err!(
+                    "failed to terminate daemon-owned process tree for pid {}: {e}",
+                    self.pid
+                )
+            })?;
+            if let Some(child) = self.child.as_mut()
+                && child
+                    .try_wait()
+                    .map_err(|e| {
+                        launch_err!(
+                            "failed to check child pid {} after process-tree stop: {e}",
+                            self.pid
+                        )
+                    })?
+                    .is_none()
+            {
+                let _ = child.wait();
+            }
+            return Ok(());
+        }
+        let exited = match self.child.as_mut() {
+            Some(child) => {
+                let status = child.try_wait().map_err(|e| {
+                    launch_err!("failed to check child pid {} before stop: {e}", self.pid)
+                })?;
+                if let Some(status) = status {
+                    daemon_info!("child pid {} already exited with {status}", self.pid);
+                }
+                Some(status.is_some())
+            }
+            None => None,
+        };
+        terminate_daemon_pid(self.pid)?;
+        if exited == Some(false)
+            && let Some(child) = self.child.as_mut()
+        {
+            let _ = child.wait();
+        }
+        Ok(())
+    }
 }
 
-/// The exit record for a daemon child that is done, however it ended.
-///
-/// A child that exited and a child whose status check failed produce the same
-/// record from the same marker; only `status` and `exit_code` differ. Written
-/// out twice, the two copies were kept apart only by their line breaks — once
-/// the tree was formatted they became a literal 29-line clone.
+fn reap_child_in_background(child: Option<std::process::Child>) {
+    if let Some(mut child) = child {
+        tokio::task::spawn_blocking(move || {
+            let _ = child.wait();
+        });
+    }
+}
+
 fn finished_daemon_run(
     key: &str,
     managed: &DaemonRunChild,
@@ -38,35 +89,22 @@ fn finished_daemon_run(
     repo_pool_authority: Option<DaemonRepoPoolRunAuthority>,
 ) -> DaemonRunExit {
     DaemonRunExit {
-        wrapper_version: run_status.and_then(|marker| marker.wrapper_version.clone()),
-        startup_steps: daemon_marker_startup_steps(run_status, managed.pid),
-        task_execution: run_status.and_then(|marker| marker.task_execution.clone()),
-        operation_failure: run_status.and_then(|marker| marker.operation_failure.clone()),
-        connection_retry: run_status.and_then(|marker| marker.connection_retry.clone()),
-        wrapper_ready_at_millis: run_status.and_then(|marker| marker.wrapper_ready_at_millis),
         registry_key: Some(key.to_string()),
         run_id: managed.run_id.clone(),
         execution_key: managed.execution_key.clone(),
         agent_id: managed.agent_id.clone(),
         agent_name: managed.agent_name.clone(),
-        pid: managed.pid,
-        status,
-        exit_code,
-        status_phase: run_status.map(|marker| marker.phase.clone()),
-        run_status_detail: daemon_run_exit_detail(run_status, exit_code),
-        completed: run_status.map(|marker| marker.completed),
-        delivered: run_status.map(|marker| marker.delivered),
         status_file_path: managed.status_file_path.clone(),
         stdout_log_path: managed
             .stdout_log_path
             .as_ref()
-            .map(|path| path.display().to_string()),
+            .map(|p| p.display().to_string()),
         stderr_log_path: managed
             .stderr_log_path
             .as_ref()
-            .map(|path| path.display().to_string()),
+            .map(|p| p.display().to_string()),
         repo_pool_authority,
-        rest_reason: daemon_marker_rest_reason(run_status),
+        ..DaemonRunExit::from_marker(managed.pid, run_status, status, exit_code)
     }
 }
 
@@ -132,119 +170,85 @@ async fn collect_finished_daemon_children(registry: &DaemonRunRegistry) -> Vec<D
         } else {
             Ok(Some(("process no longer exists".to_string(), None, false)))
         };
-        match status {
-            Ok(Some((status, exit_code, _child_handle_observed_exit))) => {
-                // A wrapper may finish while provider helpers it launched remain
-                // alive. Freshly spawned rows retain a daemon-owned Job/process
-                // group, so close that exact handle before reporting the slot as
-                // retained. Rehydrated rows cannot recover the handle and use the
-                // conservative PID-tree fallback instead.
-                let cleanup = managed.terminate_tree();
-                if let Err(err) = cleanup {
-                    append_daemon_registry_audit(&format!(
-                        "exit_cleanup_failed key={key} pid={} run={} error={err}",
-                        managed.pid,
-                        managed.run_id.as_deref().unwrap_or("unknown")
-                    ));
-                    eprintln!(
-                        "{} daemon child pid {} exited, but its process tree cleanup failed: {err}",
-                        "⚠".yellow().bold(),
-                        managed.pid
-                    );
-                    continue;
-                }
-                let run_status = read_daemon_run_status_marker(managed.status_file_path.as_deref())
-                    .filter(|marker| marker.pid == managed.pid);
-                // The row stays until Hub acknowledges the exit report, so a
-                // later sweep sees the same exit again; record it only once.
-                if !managed.exit_audited {
-                    managed.exit_audited = true;
-                    let end = if run_status.as_ref().is_some_and(|marker| {
-                        marker.phase == runtime_daemon_idle_sleep::SLEEPING_PHASE
-                    }) {
-                        "sleeping"
-                    } else {
-                        "exited"
-                    };
-                    record_daemon_run_wake_metrics(key, managed, run_status.as_ref(), end);
-                    append_daemon_registry_audit(&format!(
-                        "child_exit_detected key={key} pid={} run={} status={status} tree_cleanup=completed",
-                        managed.pid,
-                        managed.run_id.as_deref().unwrap_or("unknown")
-                    ));
-                    eprintln!(
-                        "{} daemon child pid {} exited with {status}",
-                        "○".cyan().bold(),
-                        managed.pid
-                    );
-                }
-                let repo_pool_authority = match daemon_repo_pool_run_authority(managed) {
-                    Ok(authority) => authority,
-                    Err(error) => {
-                        append_daemon_registry_audit(&format!(
-                            "exit_pool_authority_invalid key={key} pid={} error={error}",
-                            managed.pid
-                        ));
-                        continue;
-                    }
-                };
-                finished.push(finished_daemon_run(
-                    key,
-                    managed,
-                    run_status.as_ref(),
-                    status,
-                    exit_code,
-                    repo_pool_authority,
-                ));
-            }
-            Ok(None) => {}
-            Err(err) => {
-                let cleanup = managed.terminate_tree();
-                if let Err(cleanup_err) = cleanup {
-                    append_daemon_registry_audit(&format!(
-                        "status_check_cleanup_failed key={key} pid={} run={} status_error={err} cleanup_error={cleanup_err}",
-                        managed.pid,
-                        managed.run_id.as_deref().unwrap_or("unknown")
-                    ));
-                    eprintln!(
-                        "{} daemon child pid {} status check failed ({err}), and its process tree cleanup failed: {cleanup_err}",
-                        "⚠".yellow().bold(),
-                        managed.pid
-                    );
-                    continue;
-                }
-                let run_status = read_daemon_run_status_marker(managed.status_file_path.as_deref())
-                    .filter(|marker| marker.pid == managed.pid);
+        let observed_exit = match status {
+            Ok(Some((status, exit_code, _))) => Some((status, exit_code, None)),
+            Ok(None) => None,
+            Err(err) => Some((format!("status check failed: {err}"), None, Some(err))),
+        };
+        let Some((exit_status, exit_code, status_err)) = observed_exit else {
+            continue;
+        };
+        if let Err(cleanup_err) = managed.terminate_tree() {
+            let run = managed.run_id.as_deref().unwrap_or("unknown");
+            let pid = managed.pid;
+            if let Some(ref err) = status_err {
                 append_daemon_registry_audit(&format!(
-                    "child_status_check_failed key={key} pid={} run={} error={err} tree_cleanup=completed",
-                    managed.pid,
-                    managed.run_id.as_deref().unwrap_or("unknown")
+                    "status_check_cleanup_failed key={key} pid={pid} run={run} status_error={err} cleanup_error={cleanup_err}"
                 ));
-                eprintln!(
-                    "{} daemon child pid {} status check failed: {err}",
-                    "⚠".yellow().bold(),
-                    managed.pid
+                daemon_warn!(
+                    "daemon child pid {pid} status check failed ({err}), and its process tree cleanup failed: {cleanup_err}"
                 );
-                let repo_pool_authority = match daemon_repo_pool_run_authority(managed) {
-                    Ok(authority) => authority,
-                    Err(authority_error) => {
-                        append_daemon_registry_audit(&format!(
-                            "status_check_pool_authority_invalid key={key} pid={} error={authority_error}",
-                            managed.pid
-                        ));
-                        continue;
-                    }
-                };
-                finished.push(finished_daemon_run(
-                    key,
-                    managed,
-                    run_status.as_ref(),
-                    format!("status check failed: {err}"),
-                    None,
-                    repo_pool_authority,
+            } else {
+                append_daemon_registry_audit(&format!(
+                    "exit_cleanup_failed key={key} pid={pid} run={run} error={cleanup_err}"
                 ));
+                daemon_warn!(
+                    "daemon child pid {pid} exited, but its process tree cleanup failed: {cleanup_err}"
+                );
             }
+            continue;
         }
+        let run_status = managed.current_status_marker();
+        let run = managed.run_id.as_deref().unwrap_or("unknown");
+        if let Some(ref err) = status_err {
+            append_daemon_registry_audit(&format!(
+                "child_status_check_failed key={key} pid={} run={run} error={err} tree_cleanup=completed",
+                managed.pid
+            ));
+            daemon_warn!(
+                "daemon child pid {} status check failed: {err}",
+                managed.pid
+            );
+        } else if !managed.exit_audited {
+            managed.exit_audited = true;
+            let end = if run_status
+                .as_ref()
+                .is_some_and(|m| m.phase == runtime_daemon_idle_sleep::SLEEPING_PHASE)
+            {
+                "sleeping"
+            } else {
+                "exited"
+            };
+            record_daemon_run_wake_metrics(key, managed, run_status.as_ref(), end);
+            append_daemon_registry_audit(&format!(
+                "child_exit_detected key={key} pid={} run={run} status={exit_status} tree_cleanup=completed",
+                managed.pid
+            ));
+            daemon_info!("daemon child pid {} exited with {exit_status}", managed.pid);
+        }
+        let repo_pool_authority = match daemon_repo_pool_run_authority(managed) {
+            Ok(authority) => authority,
+            Err(error) => {
+                let tag = if status_err.is_some() {
+                    "status_check_pool_authority_invalid"
+                } else {
+                    "exit_pool_authority_invalid"
+                };
+                append_daemon_registry_audit(&format!(
+                    "{tag} key={key} pid={} error={error}",
+                    managed.pid
+                ));
+                continue;
+            }
+        };
+        finished.push(finished_daemon_run(
+            key,
+            managed,
+            run_status.as_ref(),
+            exit_status,
+            exit_code,
+            repo_pool_authority,
+        ));
     }
     if handoff_changed {
         persist_daemon_run_registry_locked(&guard);
@@ -272,21 +276,14 @@ fn rebind_managed_daemon_run_pid(
     if managed.stop_in_progress {
         return Err("run stop is in progress; refusing to rebind".to_string());
     }
-    #[cfg(windows)]
-    if let Some(handoff) = managed.handoff.as_ref() {
-        if new_pid != handoff.previous_pid || !handoff.previous_is_alive() {
-            return Err("run handoff is in progress; refusing unrelated rebind".into());
-        }
-        let candidate_pid = managed.pid;
-        rollback_windows_run_handoff(managed).map_err(|error| error.to_string())?;
-        return Ok((key.clone(), candidate_pid, None));
-    }
-    #[cfg(not(windows))]
     if let Some(handoff) = managed.handoff.as_mut() {
         if new_pid != handoff.previous_pid || !handoff.previous_is_alive() {
             return Err("run handoff is in progress; refusing unrelated rebind".into());
         }
         let candidate_pid = managed.pid;
+        #[cfg(windows)]
+        rollback_windows_run_handoff(managed).map_err(|error| error.to_string())?;
+        #[cfg(not(windows))]
         rollback_unix_run_handoff(managed).map_err(|error| error.to_string())?;
         return Ok((key.clone(), candidate_pid, None));
     }
@@ -296,9 +293,8 @@ fn rebind_managed_daemon_run_pid(
     }
     #[cfg(not(windows))]
     {
-        let previous_status =
-            read_daemon_run_status_marker(managed.status_file_path.as_deref())
-                .filter(|marker| marker.pid == old_pid);
+        let previous_status = read_daemon_run_status_marker(managed.status_file_path.as_deref())
+            .filter(|marker| marker.pid == old_pid);
         managed.handoff = Some(UnixRunHandoff {
             previous_pid: old_pid,
             previous_child: managed.child.take(),
@@ -319,12 +315,6 @@ fn rebind_managed_daemon_run_pid(
     }
 }
 
-/// Handles a `POST /request/rebind-run` from a run's own shell during a live
-/// self-update: the caller authenticates with the run's request capability and
-/// must name the exact run/execution key that capability was granted for, so
-/// a run can rebind only itself. The old wrapper is still alive at this point;
-/// after the rebind it may exit without the exit monitor terminalizing the
-/// run, which is what preserves run-scoped CLI authority for the replacement.
 fn require_calling_run_grant(
     context: &DaemonRequestAgentContext,
     run_id: &str,
@@ -334,9 +324,9 @@ fn require_calling_run_grant(
     if context.run_id.as_deref() != Some(run_id)
         || context.execution_key.as_deref() != Some(execution_key)
     {
-        return Err(CliError::Launch(format!(
+        return Err(launch_err!(
             "{operation} target does not match the calling run's grant"
-        )));
+        ));
     }
     Ok(())
 }
@@ -348,10 +338,10 @@ async fn rebind_daemon_run_pid(
 ) -> error::Result<String> {
     require_calling_run_grant(context, &payload.run_id, &payload.execution_key, "rebind")?;
     if !process_tree::process_alive(payload.new_pid) {
-        return Err(CliError::Launch(format!(
+        return Err(launch_err!(
             "replacement pid {} is not alive",
             payload.new_pid
-        )));
+        ));
     }
     let mut guard = broker.run_registry.lock().await;
     let (key, old_pid, retained_child) = rebind_managed_daemon_run_pid(
@@ -361,16 +351,9 @@ async fn rebind_daemon_run_pid(
         payload.new_pid,
     )
     .map_err(CliError::Launch)?;
-    if let Some(mut child) = retained_child {
-        // The old wrapper exits shortly after this call returns; reap the
-        // retained handle off-loop so it cannot linger as a zombie.
-        tokio::task::spawn_blocking(move || {
-            let _ = child.wait();
-        });
-    }
+    reap_child_in_background(retained_child);
     if let Some(managed) = guard.get(&key) {
-        let run = persisted_daemon_run_from_child(managed);
-        persist_daemon_run_sidecar(&run);
+        persist_daemon_run_sidecar(&persisted_daemon_run_from_child(managed));
     }
     persist_daemon_run_registry_locked(&guard);
     append_daemon_registry_audit(&format!(
@@ -547,7 +530,10 @@ fn recover_unix_run_handoff(managed: &mut DaemonRunChild, receipt: PersistedUnix
         // sweep any descendants left in its session before keeping the
         // candidate as the sole Run wrapper.
         if receipt.previous_pid != managed.pid
-            && matches!(unix_process_info(receipt.previous_pid), Some((_, false)) | None)
+            && matches!(
+                unix_process_info(receipt.previous_pid),
+                Some((_, false)) | None
+            )
         {
             let _ = terminate_daemon_pid_excluding(receipt.previous_pid, managed.pid);
         }
@@ -570,7 +556,10 @@ fn recover_unix_run_handoff(managed: &mut DaemonRunChild, receipt: PersistedUnix
     }
 }
 
-fn restore_handoff_status(status_path: Option<&std::path::Path>, previous_status: Option<&DaemonRunStatusMarker>) -> error::Result<()> {
+fn restore_handoff_status(
+    status_path: Option<&std::path::Path>,
+    previous_status: Option<&DaemonRunStatusMarker>,
+) -> error::Result<()> {
     if let (Some(status_path), Some(status)) = (status_path, previous_status)
         && !persist_daemon_run_status_marker_unlocked(status_path, status)
     {
@@ -585,11 +574,7 @@ fn finish_handoff_rollback(
     previous_child: Option<std::process::Child>,
     previous_tree: Option<process_tree::ProcessTreeGuard>,
 ) {
-    if let Some(mut child) = managed.child.take() {
-        tokio::task::spawn_blocking(move || {
-            let _ = child.wait();
-        });
-    }
+    reap_child_in_background(managed.child.take());
     let candidate_pid = managed.pid;
     managed.pid = previous_pid;
     managed.child = previous_child;
@@ -631,12 +616,11 @@ fn handoff_candidate_is_ready(managed: &mut DaemonRunChild, started_millis: u64)
         )
 }
 
-fn finish_handoff_commit(managed: &mut DaemonRunChild, previous_child: Option<std::process::Child>) {
-    if let Some(mut child) = previous_child {
-        tokio::task::spawn_blocking(move || {
-            let _ = child.wait();
-        });
-    }
+fn finish_handoff_commit(
+    managed: &mut DaemonRunChild,
+    previous_child: Option<std::process::Child>,
+) {
+    reap_child_in_background(previous_child);
     append_daemon_registry_audit(&format!("handoff_committed pid={}", managed.pid));
 }
 
@@ -685,7 +669,10 @@ fn rollback_unix_run_handoff(managed: &mut DaemonRunChild) -> error::Result<()> 
         managed.handoff = None;
         return Ok(());
     }
-    restore_handoff_status(managed.status_file_path.as_deref(), handoff.previous_status.as_ref())?;
+    restore_handoff_status(
+        managed.status_file_path.as_deref(),
+        handoff.previous_status.as_ref(),
+    )?;
     let handoff = managed.handoff.take().expect("handoff is still owned");
     finish_handoff_rollback(
         managed,
@@ -841,7 +828,10 @@ fn rollback_windows_run_handoff(managed: &mut DaemonRunChild) -> error::Result<(
     }
     runtime_windows_run_adoption::persist_evidence(status_path, &handoff.previous_evidence)
         .inspect_err(|error| eprintln!("handoff predecessor evidence restore failed: {error}"))?;
-    restore_handoff_status(managed.status_file_path.as_deref(), Some(&handoff.previous_status))?;
+    restore_handoff_status(
+        managed.status_file_path.as_deref(),
+        Some(&handoff.previous_status),
+    )?;
     let handoff = managed.handoff.take().expect("handoff is still owned");
     finish_handoff_rollback(
         managed,
@@ -954,27 +944,22 @@ async fn handoff_daemon_run(
     if let Some(cwd) = cwd.as_ref() {
         command.current_dir(cwd);
     }
-    command
-        .env(DAEMON_AUTH_URL_ENV, &auth.0)
-        .env(DAEMON_AUTH_CAPABILITY_ENV, &auth.1);
-    command
-        .env(DAEMON_REQUEST_URL_ENV, &broker.url)
-        .env(DAEMON_REQUEST_CAPABILITY_ENV, &request_capability);
-    let nonce = uuid::Uuid::new_v4().simple().to_string();
-    let control = xmatrix_windows_continuity::InheritedControlPipe::create().map_err(|error| {
-        CliError::Launch(format!("Run bootstrap pipe creation failed: {error}"))
-    })?;
-    control
-        .child_handles()
-        .map_err(|error| {
-            CliError::Launch(format!(
-                "Run bootstrap child handles are unavailable: {error}"
-            ))
-        })?
-        .apply(&mut command);
-    command.env("XMATRIX_RUN_BOOTSTRAP_NONCE", &nonce);
+    apply_broker_binding_env(
+        &mut command,
+        DAEMON_AUTH_URL_ENV,
+        DAEMON_AUTH_CAPABILITY_ENV,
+        Some(&auth.0),
+        Some(&auth.1),
+    );
+    apply_broker_binding_env(
+        &mut command,
+        DAEMON_REQUEST_URL_ENV,
+        DAEMON_REQUEST_CAPABILITY_ENV,
+        Some(&broker.url),
+        Some(&request_capability),
+    );
+    let (mut control, nonce) = create_windows_run_bootstrap(&mut command, "Run bootstrap")?;
     detach_daemon_child_process(&mut command);
-    let mut control = control;
     let child = command.spawn().map_err(|err| {
         CliError::Launch(format!(
             "Failed to start replacement wrapper from {}: {err}",
@@ -1077,9 +1062,10 @@ fn daemon_run_exit_detail(
     exit_code: Option<i32>,
 ) -> Option<String> {
     if let Some(detail) = marker.and_then(|marker| marker.detail.as_ref())
-        && !detail.trim().is_empty() {
-            return Some(detail.clone());
-        }
+        && !detail.trim().is_empty()
+    {
+        return Some(detail.clone());
+    }
     let marker = marker?;
     if exit_code == Some(0) || marker.completed {
         return None;
@@ -1176,36 +1162,33 @@ async fn report_finished_daemon_child(
                         "exit_pool_receipt_reconcile_failed key={key} pid={} error={error}",
                         exit.pid
                     ));
-                    eprintln!(
-                        "{} failed to reconcile completed repo pool return for daemon child pid {}; will retry: {error}",
-                        "⚠".yellow().bold(),
+                    daemon_warn!(
+                        "failed to reconcile completed repo pool return for daemon child pid {}; will retry: {error}",
                         exit.pid
                     );
                     return;
                 }
             }
         }
-        let settled = retain_exited_repo_pool_authority(authority).await;
-        if let Ok(false) = settled {
-            append_daemon_registry_audit(&format!(
+        match retain_exited_repo_pool_authority(authority).await {
+            Ok(true) => {}
+            Ok(false) => append_daemon_registry_audit(&format!(
                 "exit_pool_binding_moved key={} pid={}",
                 registry_key.as_deref().unwrap_or("unknown"),
                 exit.pid
-            ));
-        }
-        if let Err(error) = settled {
-            let verb = "retain";
-            append_daemon_registry_audit(&format!(
-                "exit_pool_{verb}_failed key={} pid={} error={error}",
-                registry_key.as_deref().unwrap_or("unknown"),
-                exit.pid
-            ));
-            eprintln!(
-                "{} failed to {verb} repo pool slot for daemon child pid {}; will retry: {error}",
-                "⚠".yellow().bold(),
-                exit.pid
-            );
-            return;
+            )),
+            Err(error) => {
+                append_daemon_registry_audit(&format!(
+                    "exit_pool_retain_failed key={} pid={} error={error}",
+                    registry_key.as_deref().unwrap_or("unknown"),
+                    exit.pid
+                ));
+                daemon_warn!(
+                    "failed to retain repo pool slot for daemon child pid {}; will retry: {error}",
+                    exit.pid
+                );
+                return;
+            }
         }
     }
     // Checkouts the Run asked for wait for its session's next Run. A failure
@@ -1213,12 +1196,14 @@ async fn report_finished_daemon_child(
     if let Err(error) = settle_run_checkouts(
         exit.run_id.as_deref(),
         None,
-        exit.repo_pool_authority.as_ref().map(|authority| authority.binding.slot_id.as_str()),
+        exit.repo_pool_authority
+            .as_ref()
+            .map(|authority| authority.binding.slot_id.as_str()),
         RunCheckoutsSettle::Retain,
     )
     .await
     {
-        eprintln!("{} {error}", "⚠".yellow().bold());
+        daemon_warn!("{error}");
     }
     let relay = relay.clone();
     let exit_pid = exit.pid;
@@ -1241,39 +1226,34 @@ async fn report_finished_daemon_child(
             }
         }
         Err(err) => {
-            eprintln!(
-                "{} failed to report daemon child exit; will retry: {err}",
-                "⚠".yellow().bold()
-            );
+            daemon_warn!("failed to report daemon child exit; will retry: {err}");
         }
     }
 }
+async fn managed_status_paths(registry: &DaemonRunRegistry) -> HashSet<PathBuf> {
+    registry
+        .lock()
+        .await
+        .values()
+        .filter_map(|managed| managed.status_file_path.clone())
+        .collect()
+}
+
 async fn report_orphaned_terminal_daemon_runs(
     registry: &DaemonRunRegistry,
     relay: &SharedMachineDaemonConnection,
 ) {
-    let managed_status_paths = {
-        let guard = registry.lock().await;
-        guard
-            .values()
-            .filter_map(|managed| managed.status_file_path.clone())
-            .collect::<HashSet<_>>()
-    };
-    for exit in collect_orphaned_terminal_daemon_run_statuses(&managed_status_paths) {
+    let managed = managed_status_paths(registry).await;
+    for exit in collect_orphaned_terminal_daemon_run_statuses(&managed) {
         let status_file_path = exit.status_file_path.clone();
         let pid = exit.pid;
-        let relay = relay.clone();
         let report_err = relay.confirm_run_report(exit.into_report()).await.err();
-        // Authority already dropped the run (or never owned it): treat as done and
-        // stop retrying forever — otherwise reverse/control is flooded with
-        // run_not_found and spawn delivery can starve.
         let drop_sidecar = match &report_err {
             None => true,
             Some(err) if daemon_report_terminal_rejection(err) => true,
             Some(err) => {
-                eprintln!(
-                    "{} failed to report recovered daemon run exit; will retry on reconnect: {err}",
-                    "⚠".yellow().bold()
+                daemon_warn!(
+                    "failed to report recovered daemon run exit; will retry on reconnect: {err}"
                 );
                 false
             }
@@ -1282,13 +1262,12 @@ async fn report_orphaned_terminal_daemon_runs(
             && let Some(sidecar_path) = status_file_path
                 .as_deref()
                 .and_then(daemon_run_sidecar_path_for_status)
-            {
-                let removal = remove_daemon_run_sidecar_path(&sidecar_path, pid);
-                if let Some(event) = orphan_sidecar_removed_audit_event(pid, &sidecar_path, removal)
-                {
-                    append_daemon_registry_audit(&event);
-                }
+        {
+            let removal = remove_daemon_run_sidecar_path(&sidecar_path, pid);
+            if let Some(event) = orphan_sidecar_removed_audit_event(pid, &sidecar_path, removal) {
+                append_daemon_registry_audit(&event);
             }
+        }
     }
     prune_daemon_run_artifacts(registry).await;
 }
@@ -1326,16 +1305,7 @@ fn spawn_daemon_pool_sweep(registry: DaemonRunRegistry, active: Arc<AtomicBool>)
     }
     config::spawn_daemon_task(async move {
         let _active_guard = DaemonRunReportMaintenanceGuard(active);
-        let live_cwds: HashSet<PathBuf> = registry
-            .lock()
-            .await
-            .values()
-            .filter_map(|child| child.cwd.clone())
-            .collect();
-        let pool_liveness = live_repo_pool_state(&registry).await;
-        run_worktree::log_gc_outcome(
-            &run_worktree::reclaim_worktree_storage_if_needed(&live_cwds, &pool_liveness).await,
-        );
+        reclaim_worktree_storage_for_registry(&registry).await;
     });
 }
 
@@ -1353,16 +1323,7 @@ fn try_begin_daemon_run_report_maintenance(active: &AtomicBool) -> bool {
         .is_ok()
 }
 
-/// True when Authority will never accept this exit report, so retrying it is
-/// pure waste: the run is gone, or was never ours.
-///
-/// The first two forms are Authority's own codes. The third exists because the
-/// Hub replaces an unrecognised Authority code with the generic
-/// `runtime.authority_rejected` before the daemon ever sees it
-/// (`runtime-transport/runtime-operation-failure.ts`), which silently stopped
-/// the code match from ever firing. A non-retryable 404 means the same thing —
-/// Authority does not have this run — and it survives that rewrite, so the
-/// daemon stops on its own rather than trusting the Hub to name the cause.
+/// True when Authority will never accept this exit report (run gone or not ours).
 fn daemon_report_terminal_rejection(err: &CliError) -> bool {
     let text = err.to_string();
     text.contains("run_not_found")
@@ -1371,18 +1332,9 @@ fn daemon_report_terminal_rejection(err: &CliError) -> bool {
 }
 
 async fn prune_daemon_run_artifacts(registry: &DaemonRunRegistry) {
-    let protected_status_paths = {
-        let guard = registry.lock().await;
-        guard
-            .values()
-            .filter_map(|managed| managed.status_file_path.clone())
-            .collect::<HashSet<_>>()
-    };
-    let (groups, files) = prune_daemon_run_artifacts_in_dir(
-        &daemon_run_log_dir(),
-        &protected_status_paths,
-        unix_millis_now(),
-    );
+    let protected = managed_status_paths(registry).await;
+    let (groups, files) =
+        prune_daemon_run_artifacts_in_dir(&daemon_run_log_dir(), &protected, unix_millis_now());
     if groups > 0 {
         append_daemon_registry_audit(&format!(
             "run_artifacts_pruned groups={groups} files={files}"
@@ -1469,24 +1421,13 @@ fn daemon_run_snapshot_items_from_guard(
             };
             let (status_phase, wrapper_ready_at_millis) =
                 daemon_snapshot_progress(marker.as_ref(), pid);
+            let current = marker.as_ref().filter(|marker| marker.pid == pid);
             MachineRunSnapshotItem {
-                wrapper_version: marker
-                    .as_ref()
-                    .filter(|marker| marker.pid == pid)
-                    .and_then(|marker| marker.wrapper_version.clone()),
+                wrapper_version: current.and_then(|marker| marker.wrapper_version.clone()),
                 startup_steps: daemon_marker_startup_steps(marker.as_ref(), pid),
-                task_execution: marker
-                    .as_ref()
-                    .filter(|marker| marker.pid == pid)
-                    .and_then(|marker| marker.task_execution.clone()),
-                operation_failure: marker
-                    .as_ref()
-                    .filter(|marker| marker.pid == pid)
-                    .and_then(|marker| marker.operation_failure.clone()),
-                connection_retry: marker
-                    .as_ref()
-                    .filter(|marker| marker.pid == pid)
-                    .and_then(|marker| marker.connection_retry.clone()),
+                task_execution: current.and_then(|marker| marker.task_execution.clone()),
+                operation_failure: current.and_then(|marker| marker.operation_failure.clone()),
+                connection_retry: current.and_then(|marker| marker.connection_retry.clone()),
                 status_phase,
                 wrapper_ready_at_millis,
                 run_id: managed.run_id.clone(),
@@ -1558,10 +1499,7 @@ async fn send_daemon_run_snapshot(
         (run_count, report)
     };
     if let Err(err) = report {
-        eprintln!(
-            "{} failed to report daemon child snapshot; keeping daemon online: {err}",
-            "⚠".yellow().bold()
-        );
+        daemon_warn!("failed to report daemon child snapshot; keeping daemon online: {err}");
         append_daemon_registry_audit(&format!(
             "snapshot_report_failed runs={run_count} recovered={recovered} error={err}"
         ));
@@ -1732,12 +1670,11 @@ impl DaemonRunProgressReporter {
         match self.resources_reported_at {
             None => true,
             Some(at) => {
-                let gained_network = self
-                    .resources
-                    .as_deref()
-                    .and_then(|previous| previous.get(RESOURCE_SIGNATURE_NETWORK_INDEX).copied())
-                    == Some(0)
-                    && signature.get(RESOURCE_SIGNATURE_NETWORK_INDEX).copied() == Some(1);
+                let gained_network =
+                    self.resources.as_deref().and_then(|previous| {
+                        previous.get(RESOURCE_SIGNATURE_NETWORK_INDEX).copied()
+                    }) == Some(0)
+                        && signature.get(RESOURCE_SIGNATURE_NETWORK_INDEX).copied() == Some(1);
                 gained_network
                     || (self.resources.as_deref() != Some(signature)
                         && now.duration_since(at) >= DAEMON_RESOURCE_CHANGE_SPACING)
@@ -1949,10 +1886,15 @@ pub(crate) async fn sleep_daemon_child_on_hub_word(
     };
     let (phase, idle_for) =
         match runtime_daemon_idle_sleep::verify_hub_sleep(&view, hub_idle_for, unix_millis_now()) {
-            runtime_daemon_idle_sleep::HubSleepVerdict::Sleep { phase, idle_for } => (phase, idle_for),
+            runtime_daemon_idle_sleep::HubSleepVerdict::Sleep { phase, idle_for } => {
+                (phase, idle_for)
+            }
             runtime_daemon_idle_sleep::HubSleepVerdict::Decline(reason) => return Err(reason),
         };
-    let alive_at = view.marker.as_ref().map_or(0, |marker| marker.updated_at_millis);
+    let alive_at = view
+        .marker
+        .as_ref()
+        .map_or(0, |marker| marker.updated_at_millis);
     let processes = tokio::task::spawn_blocking(runtime_daemon_idle_sleep::process_snapshot)
         .await
         .unwrap_or_default();
@@ -1999,23 +1941,12 @@ async fn end_idle_daemon_child(
         };
         let idle_since = unix_millis_now().saturating_sub(idle_for.as_millis() as u64);
         let stamped = update_daemon_run_status_marker(status_path, |marker| {
+            let (in_flight, last_execution) = marker_execution_activity(marker);
             if marker.pid == pid
                 && marker.phase == observed_phase
                 && marker.background_tasks.is_none_or(|count| count == 0)
-                && !marker.task_execution.iter().any(|snapshot| {
-                    snapshot
-                        .execution
-                        .iter()
-                        .chain(snapshot.recent_executions.iter())
-                        .any(|execution| {
-                            (execution.finished_at_millis.is_none()
-                                && matches!(execution.state.as_str(), "accepted" | "running"))
-                                || execution
-                                    .updated_at_millis
-                                    .max(execution.finished_at_millis.unwrap_or_default())
-                                    > idle_since
-                        })
-                })
+                && !in_flight
+                && last_execution.is_none_or(|at| at <= idle_since)
             {
                 marker.phase = runtime_daemon_idle_sleep::SLEEPING_PHASE.to_string();
                 marker.detail = Some(format!("idle for {} minutes", idle_for.as_secs() / 60));
@@ -2035,12 +1966,7 @@ async fn end_idle_daemon_child(
     let checkout_run = managed.run_id.clone();
     let checkout_session = managed.resume_session_key.clone();
     managed.stop_in_progress = true;
-    let terminated = match managed.process_tree.as_mut() {
-        Some(process_tree) => process_tree
-            .terminate()
-            .map_err(|error| CliError::Launch(format!("failed to end idle pid {pid}: {error}"))),
-        None => terminate_daemon_pid(pid),
-    };
+    let terminated = managed.terminate_tree();
     let verb = if sleep.is_some() {
         "sleep"
     } else {
@@ -2073,16 +1999,11 @@ async fn end_idle_daemon_child(
                 tokio::time::sleep(Duration::from_millis(25)).await;
             }
             if sleep.is_some() {
-                if let Some(authority) = pool_authority.as_ref() {
-                    let _ = retain_repo_pool_authority(authority).await;
-                }
-                let _ = settle_run_checkouts(
+                let _ = settle_run_pool_and_checkouts(
+                    pool_authority.as_ref(),
                     checkout_run.as_deref(),
                     checkout_session.as_deref(),
-                    pool_authority
-                        .as_ref()
-                        .map(|authority| authority.binding.slot_id.as_str()),
-                    RunCheckoutsSettle::Retain,
+                    MachineWorktreeDisposition::Retain,
                 )
                 .await;
             }
@@ -2142,30 +2063,69 @@ struct RetainedRunAuthority<'a> {
     slot_id: Option<&'a str>,
 }
 
+impl RetainedRunAuthority<'_> {
+    fn resolve_pool_layout_and_binding(
+        &self,
+        pools_root: &Path,
+        context: &str,
+    ) -> error::Result<(
+        repo_pool::CanonicalRepoIdentity,
+        repo_pool::RepoPoolLayout,
+        repo_pool::BindingAuthority,
+    )> {
+        let run_id = exact_stop_value("runId", self.run_id)?;
+        let execution_key = exact_stop_value("executionKey", self.execution_key)?;
+        let instance_id = exact_stop_value("instanceId", self.instance_id)?;
+        let session_key = exact_stop_value("resumeSessionKey", self.resume_session_key)?;
+        let identity_raw = exact_stop_value("repoIdentity", self.repo_identity)?;
+        let key_raw = exact_stop_value("repoKeyId", self.repo_key_id)?;
+        let slot_raw = exact_stop_value("slotId", self.slot_id)?;
+        let identity = repo_pool::canonical_repo_identity(identity_raw)
+            .map_err(|e| CliError::Launch(format!("invalid {context} repo identity ({e})")))?;
+        if repo_pool::repo_key_id(&identity).as_str() != key_raw {
+            return Err(CliError::Launch(format!(
+                "{context} repo key does not match canonical identity"
+            )));
+        }
+        let layout = repo_pool::RepoPoolLayout::from_persisted_lease(
+            pools_root,
+            key_raw,
+            Some(session_key),
+            slot_raw,
+        )
+        .map_err(|e| CliError::Launch(format!("invalid {context} repo pool layout ({e})")))?;
+        let binding = repo_pool::BindingAuthority {
+            session_key: session_key.to_string(),
+            instance_id: instance_id.to_string(),
+            run_id: run_id.to_string(),
+            execution_key: execution_key.to_string(),
+            slot_id: slot_raw.to_string(),
+        };
+        Ok((identity, layout, binding))
+    }
+}
+
 async fn return_repo_pool_without_live_registry(
     authority: RetainedRunAuthority<'_>,
 ) -> error::Result<()> {
-    let RetainedRunAuthority {
-        run_id,
-        execution_key,
-        instance_id,
-        resume_session_key,
-        repo_identity,
-        repo_key_id,
-        slot_id,
-    } = authority;
-    let repo_fields = [repo_identity, repo_key_id, slot_id];
-    // Checkouts the Run asked for are found by its session: the Hub carries
-    // only the launch slot's authority.
-    let checkouts = if resume_session_key.is_some() {
-        settle_run_checkouts(run_id, resume_session_key, slot_id, RunCheckoutsSettle::Abandon).await?
+    let repo_fields = [
+        authority.repo_identity,
+        authority.repo_key_id,
+        authority.slot_id,
+    ];
+    let checkouts = if authority.resume_session_key.is_some() {
+        settle_run_checkouts(
+            authority.run_id,
+            authority.resume_session_key,
+            authority.slot_id,
+            RunCheckoutsSettle::Abandon,
+        )
+        .await?
     } else {
         0
     };
-    if repo_fields.iter().all(|value| value.is_none()) {
-        if checkouts > 0 || resume_session_key.is_some() {
-            // Managed-workspace Run with no launch `repo:` slot: either checkouts were
-            // just settled or all bindings/rehydrate snapshots were already clean (idempotent retry).
+    if repo_fields.iter().all(Option::is_none) {
+        if checkouts > 0 || authority.resume_session_key.is_some() {
             return Ok(());
         }
         return Err(CliError::Launch(
@@ -2173,38 +2133,15 @@ async fn return_repo_pool_without_live_registry(
                 .into(),
         ));
     }
-    if !repo_fields.iter().all(|value| value.is_some()) {
+    if !repo_fields.iter().all(Option::is_some) {
         return Err(CliError::Launch(
             "abandon request carried a partial repo pool authority".into(),
         ));
     }
-    let run_id = exact_stop_value("runId", run_id)?;
-    let execution_key = exact_stop_value("executionKey", execution_key)?;
-    let instance_id = exact_stop_value("instanceId", instance_id)?;
-    let session_key = exact_stop_value("resumeSessionKey", resume_session_key)?;
-    let identity_raw = exact_stop_value("repoIdentity", repo_identity)?;
-    let key_raw = exact_stop_value("repoKeyId", repo_key_id)?;
-    let slot_raw = exact_stop_value("slotId", slot_id)?;
-    let identity = repo_pool::canonical_repo_identity(identity_raw)
-        .map_err(|error| CliError::Launch(format!("invalid abandon repo identity ({error})")))?;
-    if repo_pool::repo_key_id(&identity).as_str() != key_raw {
-        return Err(CliError::Launch(
-            "abandon repo key does not match canonical identity".into(),
-        ));
-    }
     let pools_root = repo_pool::default_repo_pools_root()
         .map_err(|error| CliError::Launch(format!("repo pool root unavailable ({error})")))?;
-    let layout =
-        repo_pool::RepoPoolLayout::from_persisted_lease(&pools_root, key_raw, Some(session_key), slot_raw)
-        .map_err(|error| CliError::Launch(format!("invalid abandon repo pool layout ({error})")))?;
-    let authority = repo_pool::BindingAuthority {
-        session_key: session_key.to_string(),
-        instance_id: instance_id.to_string(),
-        run_id: run_id.to_string(),
-        execution_key: execution_key.to_string(),
-        slot_id: slot_raw.to_string(),
-    };
-    repo_pool::return_retained_authority_without_base_at(&layout, &authority)
+    let (_, layout, binding) = authority.resolve_pool_layout_and_binding(&pools_root, "abandon")?;
+    repo_pool::return_retained_authority_without_base_at(&layout, &binding)
         .await
         .map_err(|error| CliError::Launch(format!("repo pool abandon failed ({error})")))
 }
@@ -2343,6 +2280,88 @@ impl DaemonStopRequest {
     }
 }
 
+async fn settle_run_pool_and_checkouts(
+    pool_authority: Option<&DaemonRepoPoolRunAuthority>,
+    checkout_run: Option<&str>,
+    checkout_session: Option<&str>,
+    disposition: MachineWorktreeDisposition,
+) -> error::Result<()> {
+    if let Some(authority) = pool_authority {
+        match disposition {
+            MachineWorktreeDisposition::Retain => retain_repo_pool_authority(authority).await?,
+            MachineWorktreeDisposition::Abandon => abandon_repo_pool_authority(authority).await?,
+        }
+    }
+    if disposition == MachineWorktreeDisposition::Abandon
+        && let Some(session_key) = checkout_session
+    {
+        runtime_handoff_p2p::remove_inherited_handoff_state(session_key);
+    }
+    settle_run_checkouts(
+        checkout_run,
+        checkout_session,
+        pool_authority.map(|authority| authority.binding.slot_id.as_str()),
+        match disposition {
+            MachineWorktreeDisposition::Retain => RunCheckoutsSettle::Retain,
+            MachineWorktreeDisposition::Abandon => RunCheckoutsSettle::Abandon,
+        },
+    )
+    .await
+    .map(|_| ())
+}
+
+fn validate_stop_binding(
+    managed: &DaemonRunChild,
+    disposition: MachineWorktreeDisposition,
+    authority: &RetainedRunAuthority<'_>,
+) -> error::Result<()> {
+    if authority.execution_key.is_some()
+        && managed.execution_key.as_deref() != authority.execution_key
+    {
+        return Err(CliError::Launch(
+            "stop request execution key does not match the live daemon binding".into(),
+        ));
+    }
+    if disposition != MachineWorktreeDisposition::Abandon {
+        return Ok(());
+    }
+    if managed.run_id.as_deref() != authority.run_id
+        || managed.execution_key.as_deref() != authority.execution_key
+        || managed.instance_id.as_deref() != authority.instance_id
+        || managed.resume_session_key.as_deref() != authority.resume_session_key
+    {
+        return Err(CliError::Launch(
+            "abandon request does not match the exact live daemon binding".into(),
+        ));
+    }
+    match managed.repo_pool_binding.as_ref() {
+        Some(binding) => {
+            if Some(binding.canonical_repo_identity.as_str()) != authority.repo_identity
+                || Some(binding.repo_key_id.as_str()) != authority.repo_key_id
+                || Some(binding.slot_id.as_str()) != authority.slot_id
+            {
+                return Err(CliError::Launch(
+                    "abandon request does not match the exact live repo pool binding".into(),
+                ));
+            }
+        }
+        None if [
+            authority.repo_identity,
+            authority.repo_key_id,
+            authority.slot_id,
+        ]
+        .iter()
+        .any(Option::is_some) =>
+        {
+            return Err(CliError::Launch(
+                "non-pooled daemon run cannot accept repo pool abandon authority".into(),
+            ));
+        }
+        None => {}
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn stop_daemon_child(
     registry: &DaemonRunRegistry,
@@ -2358,28 +2377,24 @@ async fn stop_daemon_child(
     reason: Option<&str>,
 ) -> error::Result<DaemonStopOutcome> {
     let disposition = daemon_worktree_disposition(worktree_disposition);
+    let authority = RetainedRunAuthority {
+        run_id,
+        execution_key,
+        instance_id,
+        resume_session_key,
+        repo_identity,
+        repo_key_id,
+        slot_id,
+    };
     let mut guard = registry.lock().await;
-    let key = run_id
-        .map(|value| daemon_run_key("run", value))
-        .or_else(|| execution_key.map(|value| daemon_run_key("execution", value)))
-        .or_else(|| pid.map(|value| daemon_run_key("pid", &value.to_string())))
-        .ok_or_else(|| {
-            CliError::Launch("stop request did not include a run id, execution key, or pid".into())
-        })?;
+    let key = daemon_run_key_for(run_id, execution_key, pid).ok_or_else(|| {
+        CliError::Launch("stop request did not include a run id, execution key, or pid".into())
+    })?;
 
     let Some(managed) = guard.get_mut(&key) else {
         if disposition == MachineWorktreeDisposition::Abandon {
             drop(guard);
-            return_repo_pool_without_live_registry(RetainedRunAuthority {
-                run_id,
-                execution_key,
-                instance_id,
-                resume_session_key,
-                repo_identity,
-                repo_key_id,
-                slot_id,
-            })
-            .await?;
+            return_repo_pool_without_live_registry(authority).await?;
             if let Some(session_key) = resume_session_key {
                 runtime_handoff_p2p::remove_inherited_handoff_state(session_key);
             }
@@ -2389,11 +2404,6 @@ async fn stop_daemon_child(
             ));
             return Ok((pid, "already_absent"));
         }
-        // Reborn/stop must be idempotent when the predecessor is already gone:
-        // the daemon may have restarted, the registry may have been cleared, or
-        // an earlier cleanup already terminated the tree. Prefer a best-effort
-        // kill of an explicit live PID; otherwise treat the stop as complete so
-        // Authority can reborn/spawn without "could not terminate the prior process tree".
         if let Some(pid) = pid.filter(|candidate| crate::process_tree::process_alive(*candidate)) {
             append_daemon_registry_audit(&format!(
                 "stop_orphaned_pid key={key} pid={pid} reason={}",
@@ -2410,53 +2420,9 @@ async fn stop_daemon_child(
         ));
         return Ok((pid, "already_absent"));
     };
-    // A delayed stop may target an earlier execution of this same Run. Check
-    // the supplied fence before touching its process tree or durable state.
-    // Legacy unkeyed callers keep their existing compatibility behavior.
-    if execution_key.is_some() && managed.execution_key.as_deref() != execution_key {
-        return Err(CliError::Launch(
-            "stop request execution key does not match the live daemon binding".into(),
-        ));
-    }
-    if disposition == MachineWorktreeDisposition::Abandon {
-        if managed.run_id.as_deref() != run_id
-            || managed.execution_key.as_deref() != execution_key
-            || managed.instance_id.as_deref() != instance_id
-            || managed.resume_session_key.as_deref() != resume_session_key
-        {
-            return Err(CliError::Launch(
-                "abandon request does not match the exact live daemon binding".into(),
-            ));
-        }
-        match managed.repo_pool_binding.as_ref() {
-            Some(binding) => {
-                if Some(binding.canonical_repo_identity.as_str()) != repo_identity
-                    || Some(binding.repo_key_id.as_str()) != repo_key_id
-                    || Some(binding.slot_id.as_str()) != slot_id
-                {
-                    return Err(CliError::Launch(
-                        "abandon request does not match the exact live repo pool binding".into(),
-                    ));
-                }
-            }
-            None => {
-                if [repo_identity, repo_key_id, slot_id]
-                    .iter()
-                    .any(|value| value.is_some())
-                {
-                    return Err(CliError::Launch(
-                        "non-pooled daemon run cannot accept repo pool abandon authority".into(),
-                    ));
-                }
-            }
-        }
-    }
+    validate_stop_binding(managed, disposition, &authority)?;
     if let Some(reason) = reason {
-        eprintln!(
-            "{} stopping child pid {}: {reason}",
-            "○".cyan().bold(),
-            managed.pid
-        );
+        daemon_info!("stopping child pid {}: {reason}", managed.pid);
     }
     let persisted = persisted_daemon_run_from_child(managed);
     let replacement_pid = managed.pid;
@@ -2469,52 +2435,7 @@ async fn stop_daemon_child(
         managed.run_id.as_deref().unwrap_or("unknown"),
         reason.unwrap_or("unspecified")
     ));
-    let stop_result = if let Some(process_tree) = managed.process_tree.as_mut() {
-        process_tree.terminate().map_err(|error| {
-            CliError::Launch(format!(
-                "failed to terminate daemon-owned process tree for pid {}: {error}",
-                managed.pid
-            ))
-        })?;
-        if let Some(child) = managed.child.as_mut()
-            && child
-                .try_wait()
-                .map_err(|err| {
-                    CliError::Launch(format!(
-                        "failed to check child pid {} after process-tree stop: {err}",
-                        managed.pid
-                    ))
-                })?
-                .is_none()
-            {
-                let _ = child.wait();
-            }
-        Ok(())
-    } else if let Some(child) = managed.child.as_mut() {
-        let status = child.try_wait().map_err(|err| {
-            CliError::Launch(format!(
-                "failed to check child pid {} before stop: {err}",
-                managed.pid
-            ))
-        })?;
-        if let Some(status) = status {
-            eprintln!(
-                "{} child pid {} already exited with {status}",
-                "○".cyan().bold(),
-                managed.pid
-            );
-        }
-        terminate_daemon_pid(managed.pid)?;
-        if status.is_none() {
-            let _ = child.wait();
-        }
-        Ok(())
-    } else {
-        // The wrapper may already have exited and reparented descendants. The
-        // platform tree cleanup also recovers those detached descendants.
-        terminate_daemon_pid(managed.pid)
-    };
-    if let Err(err) = stop_result {
+    if let Err(err) = managed.terminate_and_reap() {
         append_daemon_registry_audit(&format!(
             "stop_failed key={key} pid={} run={} error={err}",
             managed.pid,
@@ -2528,34 +2449,13 @@ async fn stop_daemon_child(
     let checkout_session = managed.resume_session_key.clone();
     managed.stop_in_progress = true;
     drop(guard);
-    let pool_transition = if let Some(authority) = pool_authority.as_ref() {
-        match disposition {
-            MachineWorktreeDisposition::Retain => retain_repo_pool_authority(authority).await,
-            MachineWorktreeDisposition::Abandon => abandon_repo_pool_authority(authority).await,
-        }
-    } else {
-        Ok(())
-    };
-    // The checkouts the Run asked for follow the same disposition.
-    if disposition == MachineWorktreeDisposition::Abandon
-        && let Some(session_key) = checkout_session.as_deref()
-    {
-        runtime_handoff_p2p::remove_inherited_handoff_state(session_key);
-    }
-    let pool_transition = match pool_transition {
-        Ok(()) => settle_run_checkouts(
-            checkout_run.as_deref(),
-            checkout_session.as_deref(),
-            pool_authority.as_ref().map(|authority| authority.binding.slot_id.as_str()),
-            match disposition {
-                MachineWorktreeDisposition::Retain => RunCheckoutsSettle::Retain,
-                MachineWorktreeDisposition::Abandon => RunCheckoutsSettle::Abandon,
-            },
-        )
-        .await
-        .map(|_| ()),
-        failed => failed,
-    };
+    let pool_transition = settle_run_pool_and_checkouts(
+        pool_authority.as_ref(),
+        checkout_run.as_deref(),
+        checkout_session.as_deref(),
+        disposition,
+    )
+    .await;
     let mut guard = registry.lock().await;
     if let Err(error) = pool_transition {
         if let Some(current) = guard
@@ -2568,8 +2468,7 @@ async fn stop_daemon_child(
     }
     let still_exact = guard
         .get(&key)
-        .map(|managed| managed.pid == stopped_pid && managed.stop_in_progress)
-        .unwrap_or(false);
+        .is_some_and(|managed| managed.pid == stopped_pid && managed.stop_in_progress);
     if !still_exact {
         return Err(CliError::Launch(
             "daemon registry changed while finalizing stop".into(),
@@ -2579,31 +2478,23 @@ async fn stop_daemon_child(
         .remove(&key)
         .expect("exact managed daemon child remains registered until stop finalizes");
     if !persist_daemon_run_registry_locked(&guard) {
-        // The pool transition may already have committed an exact durable
-        // return receipt. Reinsert the stale row without the transient stop
-        // fence so the same-daemon monitor can reconcile that receipt instead
-        // of requiring a daemon restart to clear the in-memory-only flag.
         managed.stop_in_progress = false;
         guard.insert(key.clone(), managed);
         drop(guard);
         if disposition == MachineWorktreeDisposition::Abandon
             && let Some(authority) = pool_authority.as_ref()
-                && repo_pool_return_receipt_matches(authority).await? {
-                    // The process tree is gone and the pool manifest durably
-                    // records the exact Available transition. Report success so
-                    // Authority can commit DELETE; the monitor/startup reconcile path
-                    // removes this intentionally reinserted stale registry row.
-                    append_daemon_registry_audit(&format!(
-                        "stop_registry_persist_failed_after_completed_pool_return key={key} pid={stopped_pid}"
-                    ));
-                    return Ok((Some(stopped_pid), "process_terminated"));
-                }
+            && repo_pool_return_receipt_matches(authority).await?
+        {
+            append_daemon_registry_audit(&format!(
+                "stop_registry_persist_failed_after_completed_pool_return key={key} pid={stopped_pid}"
+            ));
+            return Ok((Some(stopped_pid), "process_terminated"));
+        }
         return Err(CliError::Launch(
             "failed to persist daemon registry after stop".into(),
         ));
     }
-    let run_status = read_daemon_run_status_marker(managed.status_file_path.as_deref())
-        .filter(|marker| marker.pid == managed.pid);
+    let run_status = managed.current_status_marker();
     record_daemon_run_wake_metrics(&key, &managed, run_status.as_ref(), "stopped");
     remove_daemon_run_sidecar(&persisted);
     append_daemon_registry_audit(&format!(
@@ -2627,32 +2518,8 @@ async fn retained_handoff_export_source_at(
     pools_root: &Path,
     authority: RetainedRunAuthority<'_>,
 ) -> error::Result<HandoffExportSource> {
-    let identity = repo_pool::canonical_repo_identity(exact_stop_value(
-        "repoIdentity",
-        authority.repo_identity,
-    )?)
-    .map_err(|error| CliError::Launch(format!("invalid handoff repo identity ({error})")))?;
-    let key = exact_stop_value("repoKeyId", authority.repo_key_id)?;
-    if repo_pool::repo_key_id(&identity).as_str() != key {
-        return Err(CliError::Launch(
-            "handoff repo key does not match identity".into(),
-        ));
-    }
-    let exact = repo_pool::BindingAuthority {
-        session_key: exact_stop_value("resumeSessionKey", authority.resume_session_key)?
-            .to_string(),
-        instance_id: exact_stop_value("instanceId", authority.instance_id)?.to_string(),
-        run_id: exact_stop_value("runId", authority.run_id)?.to_string(),
-        execution_key: exact_stop_value("executionKey", authority.execution_key)?.to_string(),
-        slot_id: exact_stop_value("slotId", authority.slot_id)?.to_string(),
-    };
-    let layout = repo_pool::RepoPoolLayout::from_persisted_lease(
-        pools_root,
-        key,
-        Some(&exact.session_key),
-        &exact.slot_id,
-    )
-        .map_err(|error| CliError::Launch(format!("invalid handoff pool layout ({error})")))?;
+    let (identity, layout, exact) =
+        authority.resolve_pool_layout_and_binding(pools_root, "handoff")?;
     let retained = repo_pool::retained_handoff_source_at(&layout, &exact)
         .await
         .map_err(|error| {
@@ -2671,9 +2538,7 @@ async fn handoff_export_source(
     run_id: Option<&str>,
     execution_key: Option<&str>,
 ) -> Option<HandoffExportSource> {
-    let key = run_id
-        .map(|value| daemon_run_key("run", value))
-        .or_else(|| execution_key.map(|value| daemon_run_key("execution", value)))?;
+    let key = daemon_run_key_for(run_id, execution_key, None)?;
     let guard = registry.lock().await;
     let managed = guard.get(&key)?;
     Some(HandoffExportSource {
@@ -2737,29 +2602,15 @@ async fn pack_checkout_workspace(
     });
 }
 
-/// Package the stopped Run's checkouts (launch slot + all `xmatrix repo checkout`
-/// slots + evicted snapshots + any unconsumed inherited workspaces from nested
-/// handoffs) into a local owner-only P2P E2EE archive. Never sends code or diffs
-/// to Hub PostgreSQL or pushes uncommitted WIP to GitHub.
-async fn handoff_package_for_stop(
-    request: &DaemonStopRequest,
-    export_source: Option<&HandoffExportSource>,
-    handoff_context: Option<&MachineHandoffContext>,
-    handoff_p2p: &runtime_handoff_p2p::HandoffTransferServer,
-    source_machine_id: &str,
-) -> Option<MachineHandoffPackageOffer> {
-    let pools_root = repo_pool::default_repo_pools_root().ok();
-    handoff_package_for_stop_at(
-        pools_root.as_deref(),
-        request,
-        export_source,
-        handoff_context,
-        handoff_p2p,
-        source_machine_id,
-    )
-    .await
+struct TempDirGuard(PathBuf);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
+/// Package the stopped Run's checkouts into a local owner-only P2P E2EE archive.
 async fn handoff_package_for_stop_at(
     pools_root: Option<&Path>,
     request: &DaemonStopRequest,
@@ -2769,8 +2620,9 @@ async fn handoff_package_for_stop_at(
     source_machine_id: &str,
 ) -> Option<MachineHandoffPackageOffer> {
     let transfer_id = format!("xfer-{}", uuid::Uuid::new_v4());
-    let temp_dir = std::env::temp_dir().join(format!("xmatrix-handoff-pack-{transfer_id}"));
-    if std::fs::create_dir_all(&temp_dir).is_err() {
+    let temp_dir =
+        TempDirGuard(std::env::temp_dir().join(format!("xmatrix-handoff-pack-{transfer_id}")));
+    if std::fs::create_dir_all(&temp_dir.0).is_err() {
         return None;
     }
 
@@ -2781,9 +2633,7 @@ async fn handoff_package_for_stop_at(
         .or(request.instance_id.as_deref())
         .unwrap_or("an xMatrix Run");
 
-    // 1. Collect live/retained launch worktree (if any). Never keep a pool
-    // guard live across step 2's pool scan, or the same task self-deadlocks on
-    // its own pool mutex (and concurrent handoffs can AB-BA deadlock).
+    // 1. Collect live/retained launch worktree; release any PoolGuard before step 2.
     let retained_holder = if export_source.is_none()
         && let Some(pools_root) = pools_root
     {
@@ -2810,18 +2660,15 @@ async fn handoff_package_for_stop_at(
             source_label,
             repo.to_string(),
             canonical.as_str().to_string(),
-            &temp_dir,
+            &temp_dir.0,
             &mut seen_repos,
             &mut workspaces,
         )
         .await;
     }
-    // Explicitly release any retained PoolGuard before scanning pools.
     drop(retained_holder);
 
-    // 2. Collect every `xmatrix repo checkout` worktree (and evicted snapshot)
-    // held by this Run or session across all repo pools on this machine,
-    // holding at most one pool guard at a time.
+    // 2. Collect `xmatrix repo checkout` worktrees & evicted snapshots across pools.
     if let Some(pools_root) = pools_root {
         for layout in repo_pool::handoff_candidate_pools_for_session_at(
             pools_root,
@@ -2837,16 +2684,15 @@ async fn handoff_package_for_stop_at(
             else {
                 continue;
             };
-            let display_repo =
-                github_repository_of_pool_identity(&source.canonical_repo_identity)
-                    .unwrap_or_else(|| source.canonical_repo_identity.clone());
+            let display_repo = github_repository_of_pool_identity(&source.canonical_repo_identity)
+                .unwrap_or_else(|| source.canonical_repo_identity.clone());
             pack_checkout_workspace(
                 &source.cwd,
                 source.captured,
                 label,
                 display_repo,
                 source.canonical_repo_identity,
-                &temp_dir,
+                &temp_dir.0,
                 &mut seen_repos,
                 &mut workspaces,
             )
@@ -2854,8 +2700,7 @@ async fn handoff_package_for_stop_at(
         }
     }
 
-    // 3. Nested handoff preservation (A -> B -> C): carry forward any unapplied
-    // workspaces that this Run inherited and never checked out/modified.
+    // 3. Nested handoff preservation (A -> B -> C).
     let mut had_inherited_conversation = false;
     if let Some(session_key) = request.resume_session_key.as_deref()
         && let Some((inherited_dir, inherited)) =
@@ -2866,15 +2711,9 @@ async fn handoff_package_for_stop_at(
             .as_ref()
             .is_some_and(|conv| !conv.entries.is_empty());
         for ws in inherited.workspaces {
-            if ws.applied {
-                continue;
-            }
             let key = ws.meta.canonical_repo_identity.to_ascii_lowercase();
-            if seen_repos.contains(&key) {
-                continue;
-            }
             let bundle_path = inherited_dir.join(&ws.bundle_file);
-            if !bundle_path.is_file() {
+            if ws.applied || seen_repos.contains(&key) || !bundle_path.is_file() {
                 continue;
             }
             if let Ok((sha, size)) = runtime_handoff_p2p::sha256_file(&bundle_path) {
@@ -2888,26 +2727,18 @@ async fn handoff_package_for_stop_at(
     }
 
     if workspaces.is_empty() && !had_inherited_conversation {
-        let _ = std::fs::remove_dir_all(&temp_dir);
         return None;
     }
 
-    let pkg_path = match runtime_handoff_p2p::new_outgoing_package_path(&transfer_id) {
-        Ok(path) => path,
-        Err(error) => {
-            eprintln!("⚠ Could not allocate local handoff P2P package path: {error}");
-            let _ = std::fs::remove_dir_all(&temp_dir);
-            return None;
-        }
-    };
-    let packed = runtime_handoff_p2p::write_handoff_package_file(
+    let pkg_path = runtime_handoff_p2p::new_outgoing_package_path(&transfer_id)
+        .inspect_err(|e| eprintln!("⚠ Could not allocate local handoff P2P package path: {e}"))
+        .ok()?;
+    let (pkg_sha256, pkg_bytes) = match runtime_handoff_p2p::write_handoff_package_file(
         &pkg_path,
         &transfer_id,
         handoff_context.cloned(),
         &workspaces,
-    );
-    let _ = std::fs::remove_dir_all(&temp_dir);
-    let (pkg_sha256, pkg_bytes) = match packed {
+    ) {
         Ok(result) => result,
         Err(error) => {
             let _ = std::fs::remove_file(&pkg_path);
@@ -2915,6 +2746,7 @@ async fn handoff_package_for_stop_at(
             return None;
         }
     };
+    drop(temp_dir);
     match handoff_p2p
         .publish(
             transfer_id,
@@ -2955,12 +2787,10 @@ async fn finalize_daemon_stop_report(
                 ctx_req.max_chars,
             )
         });
-    // Pack without holding a retained PoolGuard across the full-pool scan:
-    // `export_source` here only comes from a live Run (`retained: None`), and
-    // `handoff_package_for_stop` acquires and drops each pool guard one at a
-    // time.
     let handoff_package = if result.is_ok() && request.handoff_context.is_some() {
-        handoff_package_for_stop(
+        let pools_root = repo_pool::default_repo_pools_root().ok();
+        handoff_package_for_stop_at(
+            pools_root.as_deref(),
             &request,
             export_source.as_ref(),
             handoff_context.as_ref(),

@@ -2,8 +2,8 @@ use xmatrix_cli_account::{cmd_list, cmd_login, cmd_logout, cmd_status, cmd_whoam
 use xmatrix_cli_agent::{apply_agent_spawn_path, cmd_agent};
 use xmatrix_cli_args as cli;
 pub use xmatrix_cli_channel::{
-    agent_sender_env_value, channel_label, channel_name_from_cache,
-    format_history_message, load_channel_image_attachments,
+    agent_sender_env_value, channel_label, channel_name_from_cache, format_history_message,
+    load_channel_image_attachments,
 };
 use xmatrix_cli_channel::{
     cmd_channel, cmd_channels, cmd_decision_evidence, cmd_diagnose, cmd_message_receipt, cmd_space,
@@ -52,13 +52,12 @@ use agent_presentation::acp_model_catalog_from_value;
 use agent_presentation::{
     AgentPresentationAdapter, AgentPresentationFacts, AgentPresentationSnapshot,
     BuiltinAgentPresentationAdapter, agent_commands_for_runtime,
-    agent_presentation_adapter_for_acp_runtime,
-    agent_presentation_adapter_for_runtime, models_support_efforts, normalize_slash_command_token,
-    resolve_switchable_model,
+    agent_presentation_adapter_for_acp_runtime, agent_presentation_adapter_for_runtime,
+    models_support_efforts, normalize_slash_command_token, resolve_switchable_model,
 };
 use cli::{
-    AttachmentCommand, Cli, Commands, DaemonCommand, MigrateCommand, MigrationHistoryMode, NotionDuplicatePolicy, RequestCommand, SecretCommand,
-    SetupCommand,
+    AttachmentCommand, Cli, Commands, DaemonCommand, MigrateCommand, MigrationHistoryMode,
+    NotionDuplicatePolicy, RequestCommand, SecretCommand, SetupCommand,
 };
 use config::CliSession;
 use error::CliError;
@@ -66,8 +65,7 @@ use machine_daemon_connection::{
     MachineDaemonActivationConnect, MachineDaemonCommand, MachineDaemonCommandLease,
     MachineDaemonConnectionClient, MachineDaemonConnectionEvent, MachineDaemonReport,
     MachineHandoffContext, MachineHandoffContextRequest, MachineHandoffPackageOffer,
-    MachineRunSnapshotItem,
-    MachineWorktreeDisposition, SerializedMachineDaemon,
+    MachineRunSnapshotItem, MachineWorktreeDisposition, SerializedMachineDaemon,
 };
 #[cfg(windows)]
 use machine_daemon_connection::{MachineDaemonActivationReceipt, MachineDaemonAdoptedRunEvidence};
@@ -168,7 +166,10 @@ fn windows_git_long_paths_env(read: impl Fn(&str) -> Option<String>) -> Vec<(Str
         return Vec::new();
     }
     vec![
-        (format!("GIT_CONFIG_KEY_{count}"), "core.longpaths".to_string()),
+        (
+            format!("GIT_CONFIG_KEY_{count}"),
+            "core.longpaths".to_string(),
+        ),
         (format!("GIT_CONFIG_VALUE_{count}"), "true".to_string()),
         ("GIT_CONFIG_COUNT".to_string(), (count + 1).to_string()),
     ]
@@ -706,6 +707,8 @@ pub async fn run(cli: Cli) -> error::Result<()> {
         config::active_hub_url().await
     };
 
+    let auth_token = || resolve_auth_token(cli.token.as_deref(), &hub_url);
+
     match cli.command {
         Some(Commands::Login {
             machine_name,
@@ -719,56 +722,16 @@ pub async fn run(cli: Cli) -> error::Result<()> {
         Some(Commands::Billing { command }) => {
             use xmatrix_cli_account::billing::{self, Query};
             use xmatrix_cli_args::{
-                BillingCampaignCommand, BillingCommand, BillingGrantCommand, BillingInternalCommand,
-                SpaceBillingCommand,
+                BillingCampaignCommand, BillingCommand, BillingGrantCommand,
+                BillingInternalCommand, SpaceBillingCommand,
             };
             match command {
-                BillingCommand::Internal { command } => {
-                    let token = resolve_auth_token(cli.token.as_deref(), &hub_url).await?;
-                    let change = match &command {
-                        BillingInternalCommand::List => None,
-                        BillingInternalCommand::Add { email } => Some(("POST", email.as_str())),
-                        BillingInternalCommand::Remove { email } => Some(("DELETE", email.as_str())),
-                    };
-                    billing::internal_addresses(&hub_url, &token, change).await
-                }
-                BillingCommand::Campaign {
-                    command: BillingCampaignCommand::Send { campaign, users, dry_run },
-                } => {
-                    let token = resolve_auth_token(cli.token.as_deref(), &hub_url).await?;
-                    billing::campaign_send(&hub_url, &token, &campaign, &users, dry_run).await
-                }
-                BillingCommand::Grant { command } => {
-                    let token = resolve_auth_token(cli.token.as_deref(), &hub_url).await?;
-                    match command {
-                        BillingGrantCommand::Candidate { email, handle, user } => {
-                            let candidate = match (email, handle, user) {
-                                (Some(email), _, _) => billing::GrantCandidate::Email(email),
-                                (_, Some(handle), _) => billing::GrantCandidate::Handle(handle),
-                                (_, _, Some(user)) => billing::GrantCandidate::User(user),
-                                _ => return Err(CliError::Auth("Pass --email, --handle or --user".into())),
-                            };
-                            billing::grant_candidate(&hub_url, &token, candidate).await
-                        }
-                        BillingGrantCommand::Issue { user, email, resend, reference, reason } => {
-                            let target = match (user, email) {
-                                (Some(id), None) => billing::GrantCandidate::User(id),
-                                (None, Some(address)) => billing::GrantCandidate::Email(address),
-                                _ => return Err(CliError::Auth("Pass --user or --email".into())),
-                            };
-                            billing::grant_issue(&hub_url, &token, target, resend, &reference, &reason).await
-                        }
-                    }
-                }
-                BillingCommand::Space {
-                    command: SpaceBillingCommand::Status { space, json },
-                } => {
-                    let token = resolve_auth_token(cli.token.as_deref(), &hub_url).await?;
-                    billing::query(&hub_url, &token, Query::SpaceStatus(space), json).await
-                }
                 BillingCommand::Open => {
                     if xmatrix_cli_channel::running_inside_agent_execution_context() {
-                        return Err(CliError::Auth("Agent runs cannot open personal billing; ask the owner to run xmatrix billing open".into()));
+                        return Err(CliError::Auth(
+                            "Agent runs cannot open personal billing; ask the owner to run xmatrix billing open"
+                                .into(),
+                        ));
                     }
                     let url = billing::page_url(&hub_url)?;
                     open::that(url).map_err(|e| {
@@ -776,6 +739,82 @@ pub async fn run(cli: Cli) -> error::Result<()> {
                     })?;
                     println!("Opened {url}");
                     Ok(())
+                }
+                other => {
+                    let token = auth_token().await?;
+                    match other {
+                        BillingCommand::Internal { command } => {
+                            let change = match &command {
+                                BillingInternalCommand::List => None,
+                                BillingInternalCommand::Add { email } => {
+                                    Some(("POST", email.as_str()))
+                                }
+                                BillingInternalCommand::Remove { email } => {
+                                    Some(("DELETE", email.as_str()))
+                                }
+                            };
+                            billing::internal_addresses(&hub_url, &token, change).await
+                        }
+                        BillingCommand::Campaign {
+                            command:
+                                BillingCampaignCommand::Send {
+                                    campaign,
+                                    users,
+                                    dry_run,
+                                },
+                        } => {
+                            billing::campaign_send(&hub_url, &token, &campaign, &users, dry_run)
+                                .await
+                        }
+                        BillingCommand::Grant { command } => match command {
+                            BillingGrantCommand::Candidate {
+                                email,
+                                handle,
+                                user,
+                            } => {
+                                let candidate = match (email, handle, user) {
+                                    (Some(email), _, _) => billing::GrantCandidate::Email(email),
+                                    (_, Some(handle), _) => billing::GrantCandidate::Handle(handle),
+                                    (_, _, Some(user)) => billing::GrantCandidate::User(user),
+                                    _ => {
+                                        return Err(CliError::Auth(
+                                            "Pass --email, --handle or --user".into(),
+                                        ));
+                                    }
+                                };
+                                billing::grant_candidate(&hub_url, &token, candidate).await
+                            }
+                            BillingGrantCommand::Issue {
+                                user,
+                                email,
+                                resend,
+                                reference,
+                                reason,
+                            } => {
+                                let target = match (user, email) {
+                                    (Some(id), None) => billing::GrantCandidate::User(id),
+                                    (None, Some(address)) => {
+                                        billing::GrantCandidate::Email(address)
+                                    }
+                                    _ => {
+                                        return Err(CliError::Auth(
+                                            "Pass --user or --email".into(),
+                                        ));
+                                    }
+                                };
+                                billing::grant_issue(
+                                    &hub_url, &token, target, resend, &reference, &reason,
+                                )
+                                .await
+                            }
+                        },
+                        BillingCommand::Space {
+                            command: SpaceBillingCommand::Status { space, json },
+                        } => {
+                            billing::query(&hub_url, &token, Query::SpaceStatus(space), json).await
+                        }
+                        BillingCommand::Open => unreachable!(),
+                    }
                 }
             }
         }
@@ -791,7 +830,7 @@ pub async fn run(cli: Cli) -> error::Result<()> {
             decision_evidence,
             json,
         }) => {
-            let token = resolve_auth_token(cli.token.as_deref(), &hub_url).await?;
+            let token = auth_token().await?;
             if let Some(ref_id) = decision_evidence {
                 cmd_decision_evidence(
                     &hub_url,
@@ -835,9 +874,6 @@ pub async fn run(cli: Cli) -> error::Result<()> {
                     json,
                 },
         }) => {
-            // The name is settled before anything is installed: a setup that
-            // cannot name its Machine leaves no CLI behind for a daemon to run
-            // unnamed.
             if daemon {
                 ensure_setup_machine_name(&hub_url, machine_name.as_deref()).await?;
             }
@@ -868,14 +904,7 @@ pub async fn run(cli: Cli) -> error::Result<()> {
                     installed.path.display()
                 );
                 if let Some(service) = &service {
-                    println!(
-                        "xMatrix daemon registered with {} at {}",
-                        service.manager,
-                        service.definition_path.display()
-                    );
-                    if !service.has_watchdog() {
-                        println!("Warning: {WATCHDOG_RESTART_ABSENT}");
-                    }
+                    print_daemon_service_installed(service);
                 }
             }
             Ok(())
@@ -886,14 +915,7 @@ pub async fn run(cli: Cli) -> error::Result<()> {
         }) => {
             ensure_setup_machine_name(&hub_url, machine_name.as_deref()).await?;
             let installed = install_daemon_service(binary.as_deref())?;
-            println!(
-                "xMatrix daemon registered with {} at {}",
-                installed.manager,
-                installed.definition_path.display()
-            );
-            if !installed.has_watchdog() {
-                println!("Warning: {WATCHDOG_RESTART_ABSENT}");
-            }
+            print_daemon_service_installed(&installed);
             if config::load_session_for_hub(&hub_url).await.is_some() {
                 xmatrix_cli_account::report_daemon_connection(&hub_url).await;
             }
@@ -907,33 +929,34 @@ pub async fn run(cli: Cli) -> error::Result<()> {
             println!("xMatrix daemon startup entry removed.");
             Ok(())
         }
-        Some(Commands::List { json }) => {
-            let token = resolve_auth_token(cli.token.as_deref(), &hub_url).await?;
-            cmd_list(&hub_url, &token, json).await
-        }
+        Some(Commands::List { json }) => cmd_list(&hub_url, &auth_token().await?, json).await,
         Some(Commands::Agent { command }) => {
-            let token = resolve_auth_token(cli.token.as_deref(), &hub_url).await?;
-            cmd_agent(&hub_url, &token, command).await
+            cmd_agent(&hub_url, &auth_token().await?, command).await
         }
-        Some(Commands::Channels { space, intake, find }) => {
-            let token = resolve_auth_token(cli.token.as_deref(), &hub_url).await?;
-            cmd_channels(&hub_url, &token, space.as_deref(), intake, find.as_deref()).await
+        Some(Commands::Channels {
+            space,
+            intake,
+            find,
+        }) => {
+            cmd_channels(
+                &hub_url,
+                &auth_token().await?,
+                space.as_deref(),
+                intake,
+                find.as_deref(),
+            )
+            .await
         }
-        Some(Commands::Spaces) => {
-            let token = resolve_auth_token(cli.token.as_deref(), &hub_url).await?;
-            cmd_spaces(&hub_url, &token).await
-        }
+        Some(Commands::Spaces) => cmd_spaces(&hub_url, &auth_token().await?).await,
         Some(Commands::Space { command }) => {
-            let token = resolve_auth_token(cli.token.as_deref(), &hub_url).await?;
-            cmd_space(&hub_url, &token, command).await
+            cmd_space(&hub_url, &auth_token().await?, command).await
         }
         Some(Commands::Machine { command }) => cmd_machine(&hub_url, command).await,
         Some(Commands::Harness { command }) => {
             cmd_harness_cli(&hub_url, cli.token.as_deref(), command).await
         }
         Some(Commands::Workspace { command }) => {
-            let token = resolve_auth_token(cli.token.as_deref(), &hub_url).await?;
-            cmd_workspace(&hub_url, &token, command).await
+            cmd_workspace(&hub_url, &auth_token().await?, command).await
         }
         Some(Commands::Daemon { command: None }) => {
             unreachable!("daemon host startup returns before profile admission")
@@ -941,7 +964,6 @@ pub async fn run(cli: Cli) -> error::Result<()> {
         Some(Commands::Daemon {
             command: Some(command),
         }) => {
-            // JSON output stays parseable: no banner before it.
             if !matches!(command, DaemonCommand::WakeMetrics { json: true, .. }) {
                 print_daemon_environment(&hub_url);
             }
@@ -951,8 +973,13 @@ pub async fn run(cli: Cli) -> error::Result<()> {
             cmd_request(&hub_url, cli.token.as_deref(), command).await
         }
         Some(Commands::Secret { command }) => {
-            let token = resolve_auth_token(cli.token.as_deref(), &hub_url).await?;
-            cmd_secret(&hub_url, &token, cli.token.as_deref(), command).await
+            cmd_secret(
+                &hub_url,
+                &auth_token().await?,
+                cli.token.as_deref(),
+                command,
+            )
+            .await
         }
         Some(Commands::Goal { command }) => cmd_goal(command),
         Some(Commands::Repo {
@@ -960,12 +987,7 @@ pub async fn run(cli: Cli) -> error::Result<()> {
         }) => cmd_repo_checkout(&repository).await,
         Some(Commands::Connector {
             command: xmatrix_cli_args::ConnectorCliCommand::List,
-        }) => {
-            let token = resolve_auth_token(cli.token.as_deref(), &hub_url).await?;
-            crate::runtime_connector::cmd_connector_list(&hub_url, &token).await
-        }
-        // A wait outlasts an Agent Run's short-lived token, so it asks for a
-        // fresh one whenever the Hub refuses the one in hand.
+        }) => crate::runtime_connector::cmd_connector_list(&hub_url, &auth_token().await?).await,
         Some(Commands::Channel {
             command:
                 xmatrix_cli_args::ChannelCommand::Subscribe {
@@ -977,7 +999,7 @@ pub async fn run(cli: Cli) -> error::Result<()> {
                     after,
                 },
         }) => {
-            let token = resolve_auth_token(cli.token.as_deref(), &hub_url).await?;
+            let token = auth_token().await?;
             let channel_id =
                 xmatrix_cli_channel::resolve_channel_reference(&hub_url, &token, &channel_id)
                     .await?;
@@ -993,8 +1015,7 @@ pub async fn run(cli: Cli) -> error::Result<()> {
             .await
         }
         Some(Commands::Channel { command }) => {
-            let token = resolve_auth_token(cli.token.as_deref(), &hub_url).await?;
-            cmd_channel(&hub_url, &token, command).await
+            cmd_channel(&hub_url, &auth_token().await?, command).await
         }
         Some(Commands::Attachment { command }) => cmd_attachment(command).await,
         Some(Commands::Migrate { command }) => {
@@ -1006,26 +1027,21 @@ pub async fn run(cli: Cli) -> error::Result<()> {
             setting,
         }) => cmd_config(&hub_url, key, value, setting).await,
         Some(Commands::Annotation { command }) => {
-            let token = resolve_auth_token(cli.token.as_deref(), &hub_url).await?;
-            cmd_annotation(&hub_url, &token, command).await
+            cmd_annotation(&hub_url, &auth_token().await?, command).await
         }
         Some(Commands::Access { command }) => {
-            let token = resolve_auth_token(cli.token.as_deref(), &hub_url).await?;
-            xmatrix_cli_channel::cmd_access(&hub_url, &token, command).await
+            xmatrix_cli_channel::cmd_access(&hub_url, &auth_token().await?, command).await
         }
-        Some(Commands::Page { command }) => {
-            let token = resolve_auth_token(cli.token.as_deref(), &hub_url).await?;
-            cmd_page(&hub_url, &token, command).await
-        }
+        Some(Commands::Page { command }) => cmd_page(&hub_url, &auth_token().await?, command).await,
         Some(Commands::Block { command }) => {
-            let token = resolve_auth_token(cli.token.as_deref(), &hub_url).await?;
-            cmd_block(&hub_url, &token, command).await
+            cmd_block(&hub_url, &auth_token().await?, command).await
         }
         Some(Commands::External(args))
             if crate::runtime_hub_command::hub_command_candidate(&args) =>
         {
-            let token = resolve_auth_token(cli.token.as_deref(), &hub_url).await?;
-            match crate::runtime_hub_command::run_hub_command(&hub_url, &token, &args).await? {
+            match crate::runtime_hub_command::run_hub_command(&hub_url, &auth_token().await?, &args)
+                .await?
+            {
                 Some(code) => std::process::exit(code),
                 None => crate::runtime_unknown_command::unrecognized_command(&args[0]).exit(),
             }
@@ -1040,6 +1056,17 @@ pub async fn run(cli: Cli) -> error::Result<()> {
             println!();
             Ok(())
         }
+    }
+}
+
+fn print_daemon_service_installed(service: &xmatrix_cli_update::DaemonServiceInstall) {
+    println!(
+        "xMatrix daemon registered with {} at {}",
+        service.manager,
+        service.definition_path.display()
+    );
+    if !service.has_watchdog() {
+        println!("Warning: {WATCHDOG_RESTART_ABSENT}");
     }
 }
 
@@ -1064,7 +1091,11 @@ async fn cmd_daemon_installation(
         config::active_hub_url().await
     };
     #[cfg(windows)]
-    if xmatrix_cli_core::run_env::var("XMATRIX_DAEMON_PREFLIGHT").ok().as_deref() == Some("1") {
+    if xmatrix_cli_core::run_env::var("XMATRIX_DAEMON_PREFLIGHT")
+        .ok()
+        .as_deref()
+        == Some("1")
+    {
         return cmd_daemon(&hub_origin, token_override).await;
     }
 
@@ -1154,7 +1185,9 @@ fn daemon_spawn_cwd_from_values(headless: bool, spawn_cwd: Option<&str>) -> Opti
 fn daemon_spawn_cwd_from_env() -> Option<PathBuf> {
     daemon_spawn_cwd_from_values(
         env_flag("XMATRIX_HEADLESS"),
-        xmatrix_cli_core::run_env::var("XMATRIX_SPAWN_CWD").ok().as_deref(),
+        xmatrix_cli_core::run_env::var("XMATRIX_SPAWN_CWD")
+            .ok()
+            .as_deref(),
     )
 }
 
@@ -1294,7 +1327,8 @@ async fn ensure_setup_machine_name(hub_url: &str, name: Option<&str>) -> error::
     // A Machine that already has a name keeps it.
     if let Some(session) = config::load_session_for_hub(hub_url).await {
         let hostname = xmatrix_cli_core::auth::local_hostname();
-        xmatrix_cli_core::machine_naming::ensure_machine_name(&session, name, Some(&hostname)).await?;
+        xmatrix_cli_core::machine_naming::ensure_machine_name(&session, name, Some(&hostname))
+            .await?;
     }
     Ok(())
 }
@@ -1336,7 +1370,13 @@ mod windows_git_long_paths_tests {
 
     #[test]
     fn an_explicit_long_paths_setting_or_a_malformed_count_is_left_alone() {
-        assert!(env_for(&[("GIT_CONFIG_COUNT", "1"), ("GIT_CONFIG_KEY_0", "Core.LongPaths")]).is_empty());
+        assert!(
+            env_for(&[
+                ("GIT_CONFIG_COUNT", "1"),
+                ("GIT_CONFIG_KEY_0", "Core.LongPaths")
+            ])
+            .is_empty()
+        );
         assert!(env_for(&[("GIT_CONFIG_COUNT", "x")]).is_empty());
     }
 }

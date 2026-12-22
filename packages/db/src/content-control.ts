@@ -12,8 +12,10 @@ import { commandDigest as digest, commandJson as stable } from "./command-digest
 import type { QueryResultRow } from "pg";
 
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
-import { writeOutbox } from "./outbox.js";
+import { commitSpaceOutboxReplay } from "./control-command.js";
 import { advanceSpaceControlHead } from "./space-control-head.js";
+import { compact } from "./row-codec.js";
+import { execQuery, queryOne, queryRequired, queryRows, spaceMemberRole } from "./space-members.js";
 import {
   requireChannelCapability,
   type ChannelCapability,
@@ -26,10 +28,24 @@ import {
   type SpacePlacement,
 } from "./placement.js";
 import { commandFields } from "./command-fields.js";
-import { readSpaceCommandReplay, storeSpaceCommandReplay } from "./command-replay.js";
+import { readSpaceCommandReplay } from "./command-replay.js";
 import { BLOB_STORAGE_CATEGORY, meterBlobStorage } from "./storage-usage.js";
 import { expireAppAuthoredMessages } from "./message-maintenance-sql.js";
 import { expireAppConnectorReceiptAnnotations } from "./app-result-retention.js";
+
+const CONTENT_REF_JOIN_SQL = `FROM data.content_refs r JOIN data.content_objects o
+  ON o.space_id = r.space_id AND o.object_id = r.child_object_id`;
+const CONTENT_REF_SELECT_SQL = `SELECT r.*,o.storage_key,o.checksum,o.byte_length ${CONTENT_REF_JOIN_SQL}`;
+const CONTENT_GC_COLUMNS = `(space_id,object_id,storage_key,content_hash,reason,unreferenced_at,not_before,
+  status,version,lease_until,attempts,last_checked_at,created_at,updated_at)`;
+const APP_RESULT_OWNER_MATCH_SQL = (appSql: string) =>
+  `(right(r.owner_id, length(${appSql})+1)=':'||${appSql} OR left(r.owner_id, length(${appSql})+5)='app:'||${appSql}||':')`;
+const APP_CUTOFF_CTE_SQL = `WITH cutoff_row AS MATERIALIZED (
+  SELECT CASE WHEN EXISTS (
+    SELECT 1 FROM data.app_connector_connections
+    WHERE space_id=$1 AND provider_id=$2 AND status<>'disconnected'
+  ) THEN $3::timestamptz ELSE $4::timestamptz END AS cutoff
+)`;
 
 
 const MAX_BLOB_BYTES = RELAY_V2_BLOB_MAX_BYTES;
@@ -49,19 +65,21 @@ export type ContentPrincipal = { kind: "user" | "agent"; id: string };
 export class ContentControlError extends ControlError {
   override name = "ContentControlError";
 }
+const contentErr = (code: string, status: number, message: string, retryable = false) =>
+  new ContentControlError(code, status, message, retryable);
 
 function channelCapabilityError(failure: ChannelCapabilityFailure): ContentControlError {
-  return new ContentControlError(failure.code, failure.status, failure.message);
+  return contentErr(failure.code, failure.status, failure.message);
 }
 
 const { text, hexDigest: hash, positive } = commandFields((field) =>
-  new ContentControlError("invalid_command", 400, `${field} is invalid`));
+  contentErr("invalid_command", 400, `${field} is invalid`));
 
 /** A private record's object lives at its restricted scope's immutable key, or nothing is deleted. */
 function requireRestrictedRecordObject(row: QueryResultRow): void {
   if (!parseRestrictedChannelContentScope(String(row.root_set_id)) ||
       row.storage_key !== immutableContentObjectKey(String(row.root_set_id), String(row.checksum))) {
-    throw new ContentControlError("invalid_decision_storage", 409, "Decision storage scope is invalid");
+    throw contentErr("invalid_decision_storage", 409, "Decision storage scope is invalid");
   }
 }
 
@@ -103,22 +121,20 @@ function serializeMultipart(row: QueryResultRow): Record<string, unknown> | unde
       if (Object.keys(parts).length === 0) parts = undefined;
     }
   }
-  return {
+  return compact({
     uploadId: row.multipart_upload_id, partBytes: Number(row.multipart_part_bytes),
     etags: [...(row.multipart_etags as string[] | null ?? [])],
-    sha256State: state ? lowercaseHex(state) : null,
-    ...(parts ? { parts } : {}),
-  };
+    sha256State: state ? lowercaseHex(state) : null, parts,
+  });
 }
 
 function serializeIntent(row: QueryResultRow): Record<string, unknown> {
-  const multipart = serializeMultipart(row);
-  return {
+  return compact({
     intentId: row.intent_id, scopeId: row.scope_id, contentHash: row.content_hash,
     objectKey: row.object_key, encodedBytes: Number(row.encoded_bytes), checksum: row.checksum,
     state: row.status, version: Number(row.version), createdAt: storedIso(row.created_at),
-    expiresAt: storedIso(row.expires_at), ...(multipart ? { multipart } : {}),
-  };
+    expiresAt: storedIso(row.expires_at), multipart: serializeMultipart(row),
+  });
 }
 
 function serializeRef(row: QueryResultRow): Record<string, unknown> {
@@ -138,13 +154,13 @@ function serializeRef(row: QueryResultRow): Record<string, unknown> {
 function heldOwnerRef(rows: readonly QueryResultRow[], expected: {
   scopeId: string; objectKey: string; checksum: string; encodedBytes: number;
 }): Record<string, unknown> {
-  if (rows.length !== 1) throw new ContentControlError(
+  if (rows.length !== 1) throw contentErr(
     "blob_ref_conflict", 409, rows.length ? "owner already holds this object more than once" : "blob reference changed during commit",
   );
   const row = rows[0]!;
   if (row.root_set_id !== expected.scopeId || row.storage_key !== expected.objectKey ||
       row.checksum !== expected.checksum || Number(row.byte_length) !== expected.encodedBytes) {
-    throw new ContentControlError("blob_ref_conflict", 409, "owner already holds this object differently");
+    throw contentErr("blob_ref_conflict", 409, "owner already holds this object differently");
   }
   return serializeRef(row);
 }
@@ -167,126 +183,98 @@ export class PostgresContentRepository {
     shardId: string,
     private readonly billing: SpaceBillingPolicy = spaceBilling,
   ) {
-    if (database.cacheMode !== "disabled") throw new ContentControlError(
+    if (database.cacheMode !== "disabled") throw contentErr(
       "cached_authority_forbidden", 500, "Content authority requires uncached PostgreSQL",
     );
     this.shardId = text(shardId, "shardId");
     this.spaces = new WritableSpacePlacements(
       database,
-      () => new ContentControlError("space_placement_unavailable", 503, "Space placement is unavailable", true),
-      () => new ContentControlError("not_found", 404, "Content scope is unavailable"),
+      () => contentErr("space_placement_unavailable", 503, "Space placement is unavailable", true),
+      () => contentErr("not_found", 404, "Content scope is unavailable"),
     );
     this.channelDirectory = new PostgresChannelSpaceDirectory(database);
     this.entityDirectory = new PostgresEntitySpaceDirectory(database);
   }
 
+  private async resolveChannelSpace(requestId: string, channelId: string): Promise<string> {
+    let spaceId = this.channelSpaceCache.get(channelId);
+    if (spaceId === undefined) {
+      const route = await this.channelDirectory.resolve(
+        { requestId, operation: "content.scope.resolve" }, channelId);
+      if (!route) throw contentErr("not_found", 404, "Content scope is unavailable");
+      spaceId = route.spaceId;
+      this.channelSpaceCache.set(channelId, spaceId);
+    }
+    return spaceId;
+  }
+
   private async resolveScope(requestId: string, scopeId: string): Promise<{
     spaceId: string; channelId: string | null; readerUserId?: string;
   }> {
+    const normalized = text(scopeId, "scopeId");
     let restricted: ReturnType<typeof parseRestrictedChannelContentScope>;
-    try { restricted = parseRestrictedChannelContentScope(text(scopeId, "scopeId")); }
-    catch { throw new ContentControlError("invalid_command", 400, "scopeId is invalid"); }
+    try { restricted = parseRestrictedChannelContentScope(normalized); }
+    catch { throw contentErr("invalid_command", 400, "scopeId is invalid"); }
     if (restricted) {
-      let spaceId = this.channelSpaceCache.get(restricted.channelId);
-      if (spaceId === undefined) {
-        const route = await this.channelDirectory.resolve(
-          { requestId, operation: "content.scope.resolve" }, restricted.channelId);
-        if (!route) throw new ContentControlError("not_found", 404, "Content scope is unavailable");
-        spaceId = route.spaceId;
-        this.channelSpaceCache.set(restricted.channelId, spaceId);
-      }
-      return { spaceId, ...restricted };
+      return { spaceId: await this.resolveChannelSpace(requestId, restricted.channelId), ...restricted };
     }
-    const match = /^(space|channel):(.+)$/u.exec(text(scopeId, "scopeId"));
-    if (!match) throw new ContentControlError("invalid_command", 400, "scopeId is invalid");
+    const match = /^(space|channel):(.+)$/u.exec(normalized);
+    if (!match) throw contentErr("invalid_command", 400, "scopeId is invalid");
     if (match[1] === "space") return { spaceId: match[2]!, channelId: null };
-    let spaceId = this.channelSpaceCache.get(match[2]!);
-    if (spaceId === undefined) {
-      const route = await this.channelDirectory.resolve(
-        { requestId, operation: "content.scope.resolve" }, match[2]!,
-      );
-      if (!route) throw new ContentControlError("not_found", 404, "Content scope is unavailable");
-      spaceId = route.spaceId;
-      this.channelSpaceCache.set(match[2]!, spaceId);
-    }
-    return { spaceId, channelId: match[2]! };
+    return { spaceId: await this.resolveChannelSpace(requestId, match[2]!), channelId: match[2]! };
   }
 
   private async readRouteSource(
-    requestId: string,
-    placement: SpacePlacement,
-    kind: EntitySpaceRouteKind,
+    requestId: string, placement: SpacePlacement, kind: EntitySpaceRouteKind,
   ): Promise<{ routeVersion: number; updatedAt: string }> {
-    const rows = await this.database.transaction({
-      requestId,
-      operation: `${kind}.directory-source`,
-      statement: "single_read",
-      placement: { spaceId: placement.spaceId, shardId: placement.shardId,
-        placementEpoch: placement.placementEpoch },
-    }, (tx) => tx.query<QueryResultRow & { route_version: string | number; updated_at: Date | string }>({
-      name: "content_entity_route_source_v1",
-      text: `SELECT commit_sequence AS route_version,updated_at
-        FROM data.space_control_heads WHERE space_id = $1 LIMIT 1`,
-      values: [placement.spaceId], maxRows: 1,
-    }));
-    if (!rows[0]) throw new ContentControlError(
-      "entity_directory_source_incomplete", 503, "Content directory source is incomplete", true,
-    );
-    return { routeVersion: Number(rows[0].route_version), updatedAt: storedIso(rows[0].updated_at) };
+    const row = await this.database.transaction({
+      requestId, operation: `${kind}.directory-source`, statement: "single_read",
+      placement: { spaceId: placement.spaceId, shardId: placement.shardId, placementEpoch: placement.placementEpoch },
+    }, (tx) => queryRequired(tx, "content_entity_route_source_v1",
+      "SELECT commit_sequence AS route_version,updated_at FROM data.space_control_heads WHERE space_id = $1 LIMIT 1",
+      [placement.spaceId], () => contentErr(
+        "entity_directory_source_incomplete", 503, "Content directory source is incomplete", true)));
+    return { routeVersion: Number(row.route_version), updatedAt: storedIso(row.updated_at) };
   }
 
   private async publishEntityRoutes(
-    requestId: string,
-    placement: SpacePlacement,
-    kind: EntitySpaceRouteKind,
+    requestId: string, placement: SpacePlacement, kind: EntitySpaceRouteKind,
     entities: readonly { entityId: string; state: "active" | "deleted"; entityVersion: number }[],
     source?: { routeVersion: number; updatedAt: string },
   ): Promise<void> {
     if (!entities.length) return;
     const resolved = source ?? await this.readRouteSource(requestId, placement, kind);
     const unique = [...new Map(entities.map((entity) => [entity.entityId, entity])).values()];
-    await this.entityDirectory.publishMany(
-      { requestId, operation: `${kind}.directory-publish` },
-      unique.map((entity) => ({
-        kind, entityId: entity.entityId, spaceId: placement.spaceId, shardId: placement.shardId,
-        placementEpoch: placement.placementEpoch, entityVersion: entity.entityVersion,
-        routeVersion: resolved.routeVersion, state: entity.state, updatedAt: resolved.updatedAt,
-      })),
-    );
+    const routes = unique.map((entity) => ({
+      kind, entityId: entity.entityId, spaceId: placement.spaceId, shardId: placement.shardId,
+      placementEpoch: placement.placementEpoch, entityVersion: entity.entityVersion,
+      routeVersion: resolved.routeVersion, state: entity.state, updatedAt: resolved.updatedAt,
+    }));
+    const ctx = { requestId, operation: `${kind}.directory-publish` };
+    if (routes.length === 1) await this.entityDirectory.publish(ctx, routes[0]!);
+    else await this.entityDirectory.publishMany(ctx, routes);
   }
 
-  private async publishEntityRoute(
-    requestId: string,
-    placement: SpacePlacement,
-    kind: EntitySpaceRouteKind,
-    entityId: string,
-    state: "active" | "deleted",
-    entityVersion: number,
+  private publishEntityRoute(
+    requestId: string, placement: SpacePlacement, kind: EntitySpaceRouteKind,
+    entityId: string, state: "active" | "deleted", entityVersion: number,
     source?: { routeVersion: number; updatedAt: string },
   ): Promise<void> {
-    const resolved = source ?? await this.readRouteSource(requestId, placement, kind);
-    await this.entityDirectory.publish({
-      requestId, operation: `${kind}.directory-publish`,
-    }, {
-      kind, entityId, spaceId: placement.spaceId, shardId: placement.shardId,
-      placementEpoch: placement.placementEpoch, entityVersion,
-      routeVersion: resolved.routeVersion, state, updatedAt: resolved.updatedAt,
-    });
+    return this.publishEntityRoutes(requestId, placement, kind, [{ entityId, state, entityVersion }], source);
   }
 
   private async lockRestrictedObject(tx: DatabaseTransaction, spaceId: string, objectKey: string): Promise<void> {
-    await tx.query({ name: "content_restricted_object_fence_v1",
-      text: "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
-      values: [JSON.stringify([spaceId, objectKey])], maxRows: 1 });
+    await queryOne(tx, "content_restricted_object_fence_v1",
+      "SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [JSON.stringify([spaceId, objectKey])]);
   }
 
   private async requireUncollectedObject(tx: DatabaseTransaction, spaceId: string, objectKey: string): Promise<void> {
     await this.lockRestrictedObject(tx, spaceId, objectKey);
-    const retired = await tx.query({ name: "content_restricted_retirement_v1",
-      text: `SELECT object_id FROM data.content_gc_candidates WHERE space_id=$1 AND storage_key=$2
+    const retired = await queryOne(tx, "content_restricted_retirement_v1",
+      `SELECT object_id FROM data.content_gc_candidates WHERE space_id=$1 AND storage_key=$2
         AND reason IN ('decision-expired','decision-upload-expired') AND status IN ('leased','deleted','failed') LIMIT 1`,
-      values: [spaceId, objectKey], maxRows: 1 });
-    if (retired.length) throw new ContentControlError("content_object_retired", 409, "Content object was retired");
+      [spaceId, objectKey]);
+    if (retired) throw contentErr("content_object_retired", 409, "Content object was retired");
   }
 
   private async authorize(
@@ -297,30 +285,19 @@ export class PostgresContentRepository {
       "content_history_read" | "content_new_work" | "content_terminalize">,
   ): Promise<void> {
     if (scope.readerUserId && (principal.kind !== "user" || principal.id !== scope.readerUserId)) {
-      throw new ContentControlError("forbidden", 403, "Content scope access denied");
+      throw contentErr("forbidden", 403, "Content scope access denied");
     }
     if (scope.channelId) {
       await requireChannelCapability(tx, { capability, channelId: scope.channelId,
         spaceId: scope.spaceId, principal, error: channelCapabilityError });
       return;
     }
-    if (principal.kind === "user") {
-      const rows = await tx.query<QueryResultRow & { role: string }>({
-        name: "content_authorize_user_v2",
-        text: "SELECT role FROM data.space_members WHERE space_id=$1 AND user_id=$2 LIMIT 1",
-        values: [scope.spaceId, principal.id], maxRows: 1,
-      });
-      if (!rows[0]) throw new ContentControlError("forbidden", 403, "Content scope access denied");
-      return;
-    }
-    const rows = await tx.query({
-      name: "content_authorize_agent_v3",
-      text: `SELECT instance.instance_id FROM data.instances instance
-        JOIN data.run_agent_registrations binding ON binding.run_id = instance.run_id
-        WHERE binding.space_id = $1 AND instance.instance_id = $2 LIMIT 1`,
-      values: [scope.spaceId, principal.id], maxRows: 1,
-    });
-    if (!rows[0]) throw new ContentControlError("forbidden", 403, "Content scope access denied");
+    const allowed = principal.kind === "user"
+      ? Boolean(await spaceMemberRole(tx, "content_authorize_user_v2", scope.spaceId, principal.id))
+      : Boolean(await queryOne(tx, "content_authorize_agent_v3", `SELECT instance.instance_id FROM data.instances instance
+          JOIN data.run_agent_registrations binding ON binding.run_id = instance.run_id
+          WHERE binding.space_id = $1 AND instance.instance_id = $2 LIMIT 1`, [scope.spaceId, principal.id]));
+    if (!allowed) throw contentErr("forbidden", 403, "Content scope access denied");
   }
 
   private replay(
@@ -328,7 +305,7 @@ export class PostgresContentRepository {
   ): Promise<Record<string, unknown> | null> {
     return readSpaceCommandReplay(tx, "content_idempotency_read_v1",
       { spaceId, commandId, commandKind: kind, requestDigest },
-      () => new ContentControlError("idempotency_conflict", 409, "command id was reused"));
+      () => contentErr("idempotency_conflict", 409, "command id was reused"));
   }
 
   private async commitBatch(
@@ -336,38 +313,29 @@ export class PostgresContentRepository {
     input: { spaceId: string; commandId: string; kind: string; requestDigest: string;
       aggregateId: string; result: Record<string, unknown>; now: string },
   ): Promise<{ routeVersion: number; updatedAt: string }> {
-    const rows = await tx.query<QueryResultRow & { commit_sequence: string | number; updated_at: Date | string }>({
-      name: "content_commit_batch_v1",
-      text: `WITH head AS MATERIALIZED (
-          UPDATE data.space_control_heads
-          SET commit_sequence = commit_sequence + 1, updated_at = $2
-          WHERE space_id = $1
-          RETURNING commit_sequence, updated_at
-        ), outbox_row AS (
-          INSERT INTO data.outbox
-            (outbox_id,space_id,topic,aggregate_kind,aggregate_id,aggregate_sequence,
-             payload_json,status,attempts,available_at,lease_until,created_at,updated_at)
-          SELECT 'content:'||$1||':'||head.commit_sequence,$1,'content','content',$3,
-            head.commit_sequence,$4::jsonb,'pending',0,$2,NULL,$2,$2
-          FROM head
-        ), replay_row AS (
-          INSERT INTO data.idempotency_keys
-            (space_id,idempotency_key,command_kind,request_digest,result_json,
-             commit_sequence,created_at,expires_at)
-          SELECT $1,$5,$6,$7,$4::jsonb,head.commit_sequence,$2,$8
-          FROM head
-        ) SELECT commit_sequence, updated_at FROM head`,
-      values: [
-        input.spaceId, input.now, input.aggregateId, JSON.stringify(input.result),
+    const head = await queryRequired(tx, "content_commit_batch_v1", `WITH head AS MATERIALIZED (
+        UPDATE data.space_control_heads
+        SET commit_sequence = commit_sequence + 1, updated_at = $2
+        WHERE space_id = $1
+        RETURNING commit_sequence, updated_at
+      ), outbox_row AS (
+        INSERT INTO data.outbox
+          (outbox_id,space_id,topic,aggregate_kind,aggregate_id,aggregate_sequence,
+           payload_json,status,attempts,available_at,lease_until,created_at,updated_at)
+        SELECT 'content:'||$1||':'||head.commit_sequence,$1,'content','content',$3,
+          head.commit_sequence,$4::jsonb,'pending',0,$2,NULL,$2,$2
+        FROM head
+      ), replay_row AS (
+        INSERT INTO data.idempotency_keys
+          (space_id,idempotency_key,command_kind,request_digest,result_json,
+           commit_sequence,created_at,expires_at)
+        SELECT $1,$5,$6,$7,$4::jsonb,head.commit_sequence,$2,$8
+        FROM head
+      ) SELECT commit_sequence, updated_at FROM head`,
+      [input.spaceId, input.now, input.aggregateId, JSON.stringify(input.result),
         input.commandId, input.kind, input.requestDigest,
-        new Date(Date.parse(input.now) + IDEMPOTENCY_TTL_MS).toISOString(),
-      ],
-      maxRows: 1,
-    });
-    const head = rows[0];
-    if (!head) throw new ContentControlError(
-      "space_control_head_missing", 500, "Space control head is unavailable",
-    );
+        new Date(Date.parse(input.now) + IDEMPOTENCY_TTL_MS).toISOString()],
+      () => contentErr("space_control_head_missing", 500, "Space control head is unavailable"));
     return { routeVersion: Number(head.commit_sequence), updatedAt: storedIso(head.updated_at) };
   }
 
@@ -376,40 +344,46 @@ export class PostgresContentRepository {
     input: { spaceId: string; commandId: string; kind: string; requestDigest: string;
       aggregateId: string; result: Record<string, unknown>; now: string },
   ): Promise<void> {
-    const sequence = await advanceSpaceControlHead(tx, {
-      name: "content_head_advance_v1", spaceId: input.spaceId, at: input.now,
+    await commitSpaceOutboxReplay(tx, {
+      headName: "content_head_advance_v1", outboxName: "content_outbox_v1", outboxTopic: "content",
+      replayWriteName: "content_idempotency_write_v1", spaceId: input.spaceId, aggregateKind: "content",
+      aggregateId: input.aggregateId, commandId: input.commandId, commandKind: input.kind,
+      requestDigest: input.requestDigest, result: input.result, at: input.now, ttlMs: IDEMPOTENCY_TTL_MS,
+      onHeadMissing: () => contentErr("space_control_head_missing", 500, "Space control head is unavailable"),
     });
-    if (sequence === undefined) throw new ContentControlError(
-      "space_control_head_missing", 500, "Space control head is unavailable",
-    );
-    await writeOutbox(tx, {
-      name: "content_outbox_v1",
-      outboxId: `content:${input.spaceId}:${sequence}`,
-      spaceId: input.spaceId,
-      topic: "content",
-      aggregateKind: "content",
-      aggregateId: input.aggregateId,
-      aggregateSequence: sequence,
-      payload: input.result,
-      at: input.now,
-    });
-    await storeSpaceCommandReplay(tx, "content_idempotency_write_v1", { ...input, commandKind: input.kind,
-      commitSequence: sequence, at: input.now, ttlMs: IDEMPOTENCY_TTL_MS });
   }
 
   /** Meters an object whose last ref this transaction removed. */
   private async releaseHeldObject(
     tx: DatabaseTransaction, spaceId: string, objectId: string, byteLength: number, now: string,
   ): Promise<boolean> {
-    const remaining = await tx.query({
-      name: "content_ref_remaining_v1",
-      text: `SELECT ref_id FROM data.content_refs
-        WHERE space_id = $1 AND child_object_id = $2 LIMIT 1`,
-      values: [spaceId, objectId], maxRows: 1,
-    });
-    if (remaining[0]) return false;
+    const remaining = await queryOne(tx, "content_ref_remaining_v1",
+      "SELECT ref_id FROM data.content_refs WHERE space_id = $1 AND child_object_id = $2 LIMIT 1", [spaceId, objectId]);
+    if (remaining) return false;
     await meterBlobStorage(tx, this.billing, { spaceId, objects: -1, bytes: -byteLength, now });
     return true;
+  }
+
+  /** Locates an intent or ref via its directory route, falling back to a legacy unrouted read. */
+  private async locateEntity(
+    requestId: string,
+    spec: {
+      routeKind: EntitySpaceRouteKind; entityId: string; opPrefix: string; queryPrefix: string;
+      selectSql: string; maxRows: number;
+    },
+  ): Promise<readonly QueryResultRow[]> {
+    const route = await this.entityDirectory.resolve(
+      { requestId, operation: `${spec.opPrefix}.locate` }, spec.routeKind, spec.entityId);
+    const routedPlacement = route
+      ? await this.spaces.resolve(requestId, `${spec.opPrefix}.locate-routed`, route.spaceId) : null;
+    const context = route && routedPlacement ? {
+      requestId, operation: `${spec.opPrefix}.locate-routed`, statement: "single_read" as const,
+      placement: { spaceId: route.spaceId, shardId: routedPlacement.shardId, placementEpoch: routedPlacement.placementEpoch },
+    } : { requestId, operation: `${spec.opPrefix}.locate-legacy`, statement: "single_read" as const };
+    return this.database.transaction(context, (tx) => queryRows(tx,
+      route ? `${spec.queryPrefix}_locate_routed_v1` : `${spec.queryPrefix}_locate_legacy_v1`,
+      `${spec.selectSql}${route ? " AND space_id = $2" : ""} LIMIT ${spec.maxRows}`,
+      route ? [spec.entityId, route.spaceId] : [spec.entityId], spec.maxRows));
   }
 
   async createIntent(input: {
@@ -425,11 +399,11 @@ export class PostgresContentRepository {
     const now = new Date().toISOString();
     if (Date.parse(expiresAt) <= Date.parse(now) ||
         Date.parse(expiresAt) > Date.parse(now) + MAX_INTENT_TTL_MS) {
-      throw new ContentControlError("invalid_blob_intent", 400, "blob expiry is invalid");
+      throw contentErr("invalid_blob_intent", 400, "blob expiry is invalid");
     }
     const scope = await this.resolveScope(requestId, scopeId);
     if (input.purpose !== undefined && (!["summon_decision", "connector_result"].includes(input.purpose) || !scope.readerUserId)) {
-      throw new ContentControlError("invalid_decision_scope", 400, "Private record upload requires a restricted scope");
+      throw contentErr("invalid_decision_scope", 400, "Private record upload requires a restricted scope");
     }
     const requestDigest = await digest(input);
     const placement = await this.spaces.resolve(requestId, "content.intent.create", scope.spaceId);
@@ -444,46 +418,32 @@ export class PostgresContentRepository {
       if (prior) return { result: prior, routeSource: undefined };
       if (!scope.readerUserId) await this.authorize(tx, scope, input.principal, "content_new_work");
       const objectKey = immutableContentObjectKey(scopeId, contentHash);
-      const existing = await tx.query<QueryResultRow>({
-        name: "content_intent_existing_v1",
-        text: "SELECT * FROM data.blob_upload_intents WHERE intent_id = $1 FOR UPDATE",
-        values: [intentId], maxRows: 1,
-      });
+      const existing = await queryOne(tx, "content_intent_existing_v1",
+        "SELECT * FROM data.blob_upload_intents WHERE intent_id = $1 FOR UPDATE", [intentId]);
       let result: Record<string, unknown>;
-      if (existing[0]) {
-        const row = existing[0];
-        if (row.space_id !== scope.spaceId || row.scope_id !== scopeId ||
-            row.content_hash !== contentHash || row.object_key !== objectKey ||
-            (row.purpose ?? undefined) !== input.purpose || Number(row.encoded_bytes) !== encodedBytes || row.status !== "pending" ||
-            new Date(row.expires_at as Date | string).toISOString() !== expiresAt) {
-          throw new ContentControlError(
-            "blob_intent_conflict", 409, "intentId was reused with another payload",
-          );
+      if (existing) {
+        if (existing.space_id !== scope.spaceId || existing.scope_id !== scopeId ||
+            existing.content_hash !== contentHash || existing.object_key !== objectKey ||
+            (existing.purpose ?? undefined) !== input.purpose || Number(existing.encoded_bytes) !== encodedBytes || existing.status !== "pending" ||
+            storedIso(existing.expires_at) !== expiresAt) {
+          throw contentErr("blob_intent_conflict", 409, "intentId was reused with another payload");
         }
-        result = serializeIntent(row);
+        result = serializeIntent(existing);
       } else {
-        await tx.query({
-          name: "content_intent_gc_cancel_v1",
-          text: "DELETE FROM data.content_gc_candidates WHERE space_id = $1 AND storage_key = $2",
-          values: [scope.spaceId, objectKey], maxRows: 0,
-        });
-        await tx.query({
-          name: "content_intent_insert_v1",
-          text: `INSERT INTO data.blob_upload_intents
-            (space_id,intent_id,scope_id,content_hash,object_key,encoded_bytes,checksum,
-             status,version,created_at,expires_at)
-            VALUES ($1,$2,$3,$4,$5,$6,$4,'pending',1,$7,$8)`,
-          values: [scope.spaceId, intentId, scopeId, contentHash, objectKey,
-            encodedBytes, now, expiresAt], maxRows: 0,
-        });
+        await execQuery(tx, "content_intent_gc_cancel_v1",
+          "DELETE FROM data.content_gc_candidates WHERE space_id = $1 AND storage_key = $2", [scope.spaceId, objectKey]);
+        await execQuery(tx, "content_intent_insert_v1", `INSERT INTO data.blob_upload_intents
+          (space_id,intent_id,scope_id,content_hash,object_key,encoded_bytes,checksum,status,version,created_at,expires_at)
+          VALUES ($1,$2,$3,$4,$5,$6,$4,'pending',1,$7,$8)`,
+        [scope.spaceId, intentId, scopeId, contentHash, objectKey, encodedBytes, now, expiresAt]);
         if (!input.purpose) {
           const refused = await this.billing.storageUpload(tx, { spaceId: scope.spaceId, now,
             category: BLOB_STORAGE_CATEGORY, bytes: encodedBytes });
-          if (refused) throw new ContentControlError(refused.code, refused.status, refused.message, refused.retryable);
+          if (refused) throw contentErr(refused.code, refused.status, refused.message, refused.retryable);
         }
-        if (input.purpose) await tx.query({ name: "content_decision_intent_mark_v1",
-          text: "UPDATE data.blob_upload_intents SET purpose=$3 WHERE space_id=$1 AND intent_id=$2",
-          values: [scope.spaceId, intentId, input.purpose], maxRows: 0 });
+        if (input.purpose) await execQuery(tx, "content_decision_intent_mark_v1",
+          "UPDATE data.blob_upload_intents SET purpose=$3 WHERE space_id=$1 AND intent_id=$2",
+          [scope.spaceId, intentId, input.purpose]);
         result = { intentId, scopeId, contentHash, objectKey, encodedBytes,
           checksum: contentHash, state: "pending", version: 1, createdAt: now, expiresAt };
       }
@@ -499,27 +459,11 @@ export class PostgresContentRepository {
 
   /** The scope of an upload intent, found through its directory route or, before one, on the legacy path. */
   private async intentScope(requestId: string, intentId: string) {
-    const route = await this.entityDirectory.resolve(
-      { requestId, operation: "content.intent.locate" }, "content-intent", intentId,
-    );
-    const routedPlacement = route
-      ? await this.spaces.resolve(requestId, "content.intent.locate-routed", route.spaceId) : null;
-    const located = await this.database.transaction(
-      route && routedPlacement ? {
-        requestId, operation: "content.intent.locate-routed", statement: "single_read",
-        placement: { spaceId: route.spaceId, shardId: routedPlacement.shardId,
-          placementEpoch: routedPlacement.placementEpoch },
-      } : { requestId, operation: "content.intent.locate-legacy", statement: "single_read" },
-      (tx) => tx.query<QueryResultRow>({
-        name: route ? "content_intent_locate_routed_v1" : "content_intent_locate_legacy_v1",
-        text: `SELECT space_id,scope_id FROM data.blob_upload_intents
-          WHERE intent_id = $1${route ? " AND space_id = $2" : ""} LIMIT 1`,
-        values: route ? [intentId, route.spaceId] : [intentId], maxRows: 1,
-      }),
-    );
-    if (!located[0]) throw new ContentControlError(
-      "blob_intent_unavailable", 404, "live pending upload intent is required",
-    );
+    const located = await this.locateEntity(requestId, {
+      routeKind: "content-intent", entityId: intentId, opPrefix: "content.intent", queryPrefix: "content_intent",
+      selectSql: "SELECT space_id,scope_id FROM data.blob_upload_intents WHERE intent_id = $1", maxRows: 1,
+    });
+    if (!located[0]) throw contentErr("blob_intent_unavailable", 404, "live pending upload intent is required");
     return this.resolveScope(requestId, String(located[0].scope_id));
   }
 
@@ -527,19 +471,14 @@ export class PostgresContentRepository {
   private async liveIntent(
     tx: DatabaseTransaction, spaceId: string, intentId: string, lock: boolean,
   ): Promise<QueryResultRow> {
-    const rows = await tx.query<QueryResultRow>({
-      name: lock ? "content_intent_lock_live_v1" : "content_intent_read_v1",
-      text: `SELECT * FROM data.blob_upload_intents WHERE space_id = $1 AND intent_id = $2
+    const row = await queryRequired(tx, lock ? "content_intent_lock_live_v1" : "content_intent_read_v1",
+      `SELECT * FROM data.blob_upload_intents WHERE space_id = $1 AND intent_id = $2
         AND status = 'pending' AND expires_at > clock_timestamp() LIMIT 1${lock ? " FOR UPDATE" : ""}`,
-      values: [spaceId, intentId], maxRows: 1,
-    });
-    if (!rows[0]) throw new ContentControlError(
-      "blob_intent_unavailable", 404, "live pending upload intent is required",
-    );
-    if (["summon_decision", "connector_result"].includes(String(rows[0].purpose))) throw new ContentControlError(
-      rows[0].purpose === "summon_decision" ? "decision_writer_required" : "private_record_writer_required",
+      [spaceId, intentId], () => contentErr("blob_intent_unavailable", 404, "live pending upload intent is required"));
+    if (["summon_decision", "connector_result"].includes(String(row.purpose))) throw contentErr(
+      row.purpose === "summon_decision" ? "decision_writer_required" : "private_record_writer_required",
       403, "Private records require their internal writer");
-    return rows[0];
+    return row;
   }
 
   async readIntent(input: {
@@ -574,18 +513,13 @@ export class PostgresContentRepository {
       const change = step(row);
       if (!change) return serializeIntent(row);
       const now = new Date().toISOString();
-      const updated = await tx.query<QueryResultRow>({
-        name: `${operation.replaceAll(".", "_")}_v1`,
-        text: `UPDATE data.blob_upload_intents SET ${change.set},
-            expires_at=GREATEST(expires_at,$3::timestamptz)
+      const updated = await queryOne(tx, `${operation.replaceAll(".", "_")}_v1`,
+        `UPDATE data.blob_upload_intents SET ${change.set}, expires_at=GREATEST(expires_at,$3::timestamptz)
           WHERE space_id=$1 AND intent_id=$2 RETURNING *`,
-        values: [scope.spaceId, intentId, new Date(Date.parse(now) + MULTIPART_STEP_TTL_MS).toISOString(),
-          ...change.values],
-        maxRows: 1,
-      });
+        [scope.spaceId, intentId, new Date(Date.parse(now) + MULTIPART_STEP_TTL_MS).toISOString(), ...change.values]);
       // Progress is a Space write: a Space move copies it with everything else.
       await advanceSpaceControlHead(tx, { name: "content_multipart_head_v1", spaceId: scope.spaceId, at: now });
-      return serializeIntent(updated[0]!);
+      return serializeIntent(updated!);
     });
   }
 
@@ -600,12 +534,12 @@ export class PostgresContentRepository {
     const uploadId = text(input.uploadId, "uploadId", 1024);
     const partBytes = positive(input.partBytes, "partBytes", MULTIPART_MAX_PART_BYTES);
     if (partBytes < MULTIPART_MIN_PART_BYTES || partBytes % 64 !== 0) {
-      throw new ContentControlError("invalid_command", 400, "partBytes is invalid");
+      throw contentErr("invalid_command", 400, "partBytes is invalid");
     }
     return this.multipartStep(input, "content.multipart.begin", (row) => {
       if (row.multipart_upload_id) return null;
       if (Math.ceil(Number(row.encoded_bytes) / partBytes) > RELAY_V2_BLOB_MAX_PARTS) {
-        throw new ContentControlError("invalid_command", 400, "the upload needs more parts than storage takes");
+        throw contentErr("invalid_command", 400, "the upload needs more parts than storage takes");
       }
       return { set: `multipart_upload_id=$4,multipart_part_bytes=$5,multipart_etags='{}',
         multipart_sha256_state=NULL,multipart_parts=NULL`, values: [uploadId, partBytes] };
@@ -630,11 +564,11 @@ export class PostgresContentRepository {
     if (input.inState !== undefined) {
       const inState = hash(input.inState, "inState");
       return this.multipartStep(input, "content.multipart.part.parallel", (row) => {
-        if (row.multipart_upload_id !== uploadId) throw new ContentControlError(
+        if (row.multipart_upload_id !== uploadId) throw contentErr(
           "multipart_upload_conflict", 409, "the intent's multipart upload changed");
         const partBytes = Number(row.multipart_part_bytes);
         const maxParts = Math.max(1, Math.ceil(Number(row.encoded_bytes) / partBytes));
-        if (partNumber > maxParts) throw new ContentControlError(
+        if (partNumber > maxParts) throw contentErr(
           "invalid_command", 400, `partNumber must be from 1 to ${maxParts}`);
         const existing = (row.multipart_parts as Record<string, { etag?: string; in?: string; out?: string }> | null)?.[String(partNumber)];
         if (existing && existing.etag === etag && existing.in === inState && existing.out === sha256State) return null;
@@ -646,10 +580,10 @@ export class PostgresContentRepository {
     }
     return this.multipartStep(input, "content.multipart.part", (row) => {
       const etags = row.multipart_etags as string[] | null ?? [];
-      if (row.multipart_upload_id !== uploadId) throw new ContentControlError(
+      if (row.multipart_upload_id !== uploadId) throw contentErr(
         "multipart_upload_conflict", 409, "the intent's multipart upload changed");
       if (etags.length >= partNumber && etags[partNumber - 1] === etag) return null;
-      if (etags.length !== partNumber - 1) throw new ContentControlError(
+      if (etags.length !== partNumber - 1) throw contentErr(
         "multipart_part_conflict", 409, `part ${partNumber} is out of order; ${etags.length} parts are recorded`, true);
       return { set: `multipart_etags=array_append(multipart_etags,$4::text),
         multipart_sha256_state=decode($5,'hex')`, values: [etag, sha256State] };
@@ -667,7 +601,7 @@ export class PostgresContentRepository {
   }
 
   async commitRef(input: CommitContentRef): Promise<Record<string, unknown>> {
-    if (input.ownerKind === "document_comment") throw new ContentControlError(
+    if (input.ownerKind === "document_comment") throw contentErr(
       "forbidden", 403, "Use the document comment transaction",
     );
     const prepared = await this.prepareRef(input);
@@ -680,7 +614,7 @@ export class PostgresContentRepository {
   async prepareCommentRef(input: Omit<CommitContentRef, "ownerKind">, spaceId: string) {
     const prepared = await this.prepareRef({ ...input, ownerKind: "document_comment" });
     if (prepared.placement.spaceId !== spaceId || !input.scopeId.startsWith("channel:")) {
-      throw new ContentControlError("forbidden", 403, "Invalid comment media placement");
+      throw contentErr("forbidden", 403, "Invalid comment media placement");
     }
     return prepared.commit;
   }
@@ -699,9 +633,9 @@ export class PostgresContentRepository {
     const now = new Date().toISOString();
     if (Date.parse(verifiedAt) > Date.parse(now) + 60_000 ||
         Date.parse(verifiedAt) < Date.parse(now) - 5 * 60_000) {
-      throw new ContentControlError("stale_blob_verification", 409, "gateway verification is stale");
+      throw contentErr("stale_blob_verification", 409, "gateway verification is stale");
     }
-    if (input.objectKey !== immutableContentObjectKey(scopeId, checksum)) throw new ContentControlError(
+    if (input.objectKey !== immutableContentObjectKey(scopeId, checksum)) throw contentErr(
       "blob_object_mismatch", 409, "verified object metadata is not canonical",
     );
     const scope = await this.resolveScope(requestId, scopeId);
@@ -714,7 +648,7 @@ export class PostgresContentRepository {
       }
       if (ownerKind === CHANNEL_MEDIA_OWNER_KIND) {
         if (refId !== channelMediaRefId(ownerId, checksum) || (scope.channelId && scope.channelId !== ownerId) || scope.readerUserId) {
-          throw new ContentControlError("invalid_command", 400, "Channel media requires a matching channel, hash and scope");
+          throw contentErr("invalid_command", 400, "Channel media requires a matching channel, hash and scope");
         }
         await requireChannelCapability(tx, {
           channelId: ownerId, spaceId: scope.spaceId, principal: input.principal,
@@ -724,125 +658,80 @@ export class PostgresContentRepository {
       const prior = await this.replay(tx, scope.spaceId, commandId, "commit-blob-ref", requestDigest);
       if (prior) return { result: prior, publish: () => publish(prior) };
       if (!scope.readerUserId) await this.authorize(tx, scope, input.principal, "content_terminalize");
-      const existing = await tx.query<QueryResultRow>({
-        name: "content_ref_existing_v1",
-        text: `SELECT r.*,o.storage_key,o.checksum,o.byte_length FROM data.content_refs r
-          JOIN data.content_objects o ON o.space_id = r.space_id AND o.object_id = r.child_object_id
-          WHERE r.space_id = $1 AND r.generation = 0 AND r.ref_id = $2 LIMIT 2 FOR UPDATE OF r`,
-        values: [scope.spaceId, refId], maxRows: 2,
-      });
-      if (existing.length > 1) throw new ContentControlError(
-        "blob_ref_conflict", 409, "refId is ambiguous",
-      );
+      const existing = await queryRows(tx, "content_ref_existing_v1",
+        `${CONTENT_REF_SELECT_SQL} WHERE r.space_id = $1 AND r.generation = 0 AND r.ref_id = $2 LIMIT 2 FOR UPDATE OF r`,
+        [scope.spaceId, refId], 2);
+      if (existing.length > 1) throw contentErr("blob_ref_conflict", 409, "refId is ambiguous");
       let result: Record<string, unknown>;
       if (existing[0]) {
         const row = existing[0];
         if (row.root_set_id !== scopeId || row.owner_kind !== ownerKind || row.owner_id !== ownerId ||
             row.storage_key !== input.objectKey || row.checksum !== checksum ||
             Number(row.byte_length) !== encodedBytes) {
-          throw new ContentControlError("blob_ref_conflict", 409, "refId was reused with another object");
+          throw contentErr("blob_ref_conflict", 409, "refId was reused with another object");
         }
         result = serializeRef(row);
       } else {
-        const intents = await tx.query<QueryResultRow>({
-          name: "content_ref_intent_lock_v1",
-          text: `SELECT * FROM data.blob_upload_intents WHERE space_id = $1
-            AND intent_id = $2 FOR UPDATE`,
-          values: [scope.spaceId, intentId], maxRows: 1,
-        });
-        const intent = intents[0];
+        const intent = await queryOne(tx, "content_ref_intent_lock_v1",
+          "SELECT * FROM data.blob_upload_intents WHERE space_id = $1 AND intent_id = $2 FOR UPDATE",
+          [scope.spaceId, intentId]);
         if (!intent || intent.status !== "pending" ||
             new Date(intent.expires_at as Date | string).getTime() <= Date.parse(now)) {
-          throw new ContentControlError(
-            "blob_intent_unavailable", 409, "live pending upload intent is required",
-          );
+          throw contentErr("blob_intent_unavailable", 409, "live pending upload intent is required");
         }
-        if (Number(intent.version) !== input.expectedIntentVersion) throw new ContentControlError(
-          "blob_intent_version_conflict", 409, "upload intent version changed",
-        );
+        if (Number(intent.version) !== input.expectedIntentVersion) throw contentErr(
+          "blob_intent_version_conflict", 409, "upload intent version changed");
         // The intent was found in this Space; a Space-scope upload may be
         // referenced into any of its Channels, whose visibility this ref sets.
         if (!uploadScopeCoversRefScope(String(intent.scope_id), scopeId, scope.spaceId) ||
-            intent.object_key !== input.objectKey ||
-            intent.checksum !== checksum || Number(intent.encoded_bytes) !== encodedBytes) {
-          throw new ContentControlError(
-            "blob_object_mismatch", 409, "verified object metadata does not match intent",
-          );
+            intent.object_key !== input.objectKey || intent.checksum !== checksum || Number(intent.encoded_bytes) !== encodedBytes) {
+          throw contentErr("blob_object_mismatch", 409, "verified object metadata does not match intent");
         }
         const objectId = scope.readerUserId ? `scoped:${scopeId}:sha256:${checksum}` : `sha256:${checksum}`;
         // Elect the immutable object before reading it. A row lock cannot lock
         // an absent object: concurrent first uploads used to race its insert.
-        await tx.query({
-          name: "content_object_insert_v1",
-          text: `INSERT INTO data.content_objects
-            (space_id,object_id,object_kind,storage_key,checksum,byte_length,
-             direct_child_count,direct_child_bytes,direct_children_digest,created_at,gc_not_before)
-            VALUES ($1,$2,'xmatrix.blob.v1',$3,$4,$5,0,0,$6,$7,$8)
-            ON CONFLICT DO NOTHING`,
-          values: [scope.spaceId, objectId, input.objectKey, checksum, encodedBytes,
-            EMPTY_CHILDREN_DIGEST, now, new Date(Date.parse(now) + GC_SAFETY_MS).toISOString()],
-          maxRows: 0,
-        });
-        const objects = await tx.query<QueryResultRow>({
-          name: "content_object_lock_v1",
-          text: `SELECT * FROM data.content_objects WHERE space_id = $1 AND object_id = $2 FOR UPDATE`,
-          values: [scope.spaceId, objectId], maxRows: 1,
-        });
-        if (!objects[0] || objects[0].object_kind !== "xmatrix.blob.v1" ||
-            objects[0].storage_key !== input.objectKey || objects[0].checksum !== checksum ||
-            Number(objects[0].byte_length) !== encodedBytes ||
-            Number(objects[0].direct_child_count) !== 0) {
-          throw new ContentControlError(
-            "blob_object_mismatch", 409, "content object identity is immutable",
-          );
+        await execQuery(tx, "content_object_insert_v1", `INSERT INTO data.content_objects
+          (space_id,object_id,object_kind,storage_key,checksum,byte_length,
+           direct_child_count,direct_child_bytes,direct_children_digest,created_at,gc_not_before)
+          VALUES ($1,$2,'xmatrix.blob.v1',$3,$4,$5,0,0,$6,$7,$8) ON CONFLICT DO NOTHING`,
+        [scope.spaceId, objectId, input.objectKey, checksum, encodedBytes,
+          EMPTY_CHILDREN_DIGEST, now, new Date(Date.parse(now) + GC_SAFETY_MS).toISOString()]);
+        const obj = await queryOne(tx, "content_object_lock_v1",
+          "SELECT * FROM data.content_objects WHERE space_id = $1 AND object_id = $2 FOR UPDATE", [scope.spaceId, objectId]);
+        if (!obj || obj.object_kind !== "xmatrix.blob.v1" || obj.storage_key !== input.objectKey ||
+            obj.checksum !== checksum || Number(obj.byte_length) !== encodedBytes || Number(obj.direct_child_count) !== 0) {
+          throw contentErr("blob_object_mismatch", 409, "content object identity is immutable");
         }
         // One owner/object hold, whether this upload inserts it or adopts it.
-        const inserted = await tx.query<QueryResultRow>({
-          name: "content_ref_insert_v1",
-          text: `INSERT INTO data.content_refs
-            (space_id,root_set_id,generation,ref_id,owner_kind,owner_id,parent_object_id,
-             child_object_id,edge_ordinal,edge_key,parent_manifest_digest,child_checksum,
-             child_bytes,logical_bytes,owner_descriptor,created_at)
-            VALUES ($1,$2,0,$3,$4,$5,NULL,$6,NULL,NULL,NULL,$7,$8,$8,NULL,$9)
-            ON CONFLICT DO NOTHING RETURNING ref_id`,
-          values: [scope.spaceId, scopeId, refId, ownerKind, ownerId, objectId,
-            checksum, encodedBytes, now], maxRows: 1,
-        });
-        if (inserted.length === 1) {
-          const holders = await tx.query({
-            name: "content_object_holders_v1",
-            text: `SELECT ref_id FROM data.content_refs WHERE space_id = $1 AND child_object_id = $2 LIMIT 2`,
-            values: [scope.spaceId, objectId], maxRows: 2,
-          });
+        const inserted = await queryOne(tx, "content_ref_insert_v1", `INSERT INTO data.content_refs
+          (space_id,root_set_id,generation,ref_id,owner_kind,owner_id,parent_object_id,
+           child_object_id,edge_ordinal,edge_key,parent_manifest_digest,child_checksum,
+           child_bytes,logical_bytes,owner_descriptor,created_at)
+          VALUES ($1,$2,0,$3,$4,$5,NULL,$6,NULL,NULL,NULL,$7,$8,$8,NULL,$9)
+          ON CONFLICT DO NOTHING RETURNING ref_id`,
+        [scope.spaceId, scopeId, refId, ownerKind, ownerId, objectId, checksum, encodedBytes, now]);
+        if (inserted) {
+          const holders = await queryRows(tx, "content_object_holders_v1",
+            "SELECT ref_id FROM data.content_refs WHERE space_id = $1 AND child_object_id = $2 LIMIT 2",
+            [scope.spaceId, objectId], 2);
           // The first ref to an object makes the Space hold its bytes.
           if (holders.length === 1) await meterBlobStorage(tx, this.billing,
             { spaceId: scope.spaceId, objects: 1, bytes: encodedBytes, now });
           result = { refId, scopeId, ownerKind, ownerId, contentHash: checksum,
             objectKey: input.objectKey, encodedBytes, checksum, version: 1, createdAt: now };
         } else {
-          const held = await tx.query<QueryResultRow>({
-            name: "content_ref_owner_hold_v1",
-            text: `SELECT r.*,o.storage_key,o.checksum,o.byte_length FROM data.content_refs r
-              JOIN data.content_objects o ON o.space_id = r.space_id AND o.object_id = r.child_object_id
-              WHERE r.space_id = $1 AND r.generation = 0 AND r.child_object_id = $2
-                AND r.owner_kind = $3 AND r.owner_id = $4
-              LIMIT 2 FOR UPDATE OF r`,
-            values: [scope.spaceId, objectId, ownerKind, ownerId], maxRows: 2,
-          });
+          const held = await queryRows(tx, "content_ref_owner_hold_v1",
+            `${CONTENT_REF_SELECT_SQL} WHERE r.space_id = $1 AND r.generation = 0 AND r.child_object_id = $2
+              AND r.owner_kind = $3 AND r.owner_id = $4 LIMIT 2 FOR UPDATE OF r`,
+            [scope.spaceId, objectId, ownerKind, ownerId], 2);
           result = heldOwnerRef(held, { scopeId, objectKey: input.objectKey, checksum, encodedBytes });
         }
         // Both successful resolutions finish this verified upload. Choosing an
         // existing ref must not leave a live intent behind its deleted route.
-        await tx.query({
-          name: "content_ref_intent_consume_v1",
-          text: "DELETE FROM data.blob_upload_intents WHERE space_id = $1 AND intent_id = $2",
-          values: [scope.spaceId, intentId], maxRows: 0,
-        });
-        await tx.query({
-          name: "content_ref_gc_cancel_v1",
-          text: "DELETE FROM data.content_gc_candidates WHERE space_id = $1 AND object_id = $2",
-          values: [scope.spaceId, objectId], maxRows: 0,
-        });
+        await execQuery(tx, "content_ref_intent_consume_v1",
+          "DELETE FROM data.blob_upload_intents WHERE space_id = $1 AND intent_id = $2", [scope.spaceId, intentId]);
+        await execQuery(tx, "content_ref_gc_cancel_v1",
+          "DELETE FROM data.content_gc_candidates WHERE space_id = $1 AND object_id = $2", [scope.spaceId, objectId]);
       }
       const routeSource = await this.commitBatch(tx, { spaceId: scope.spaceId, commandId, kind: "commit-blob-ref",
         requestDigest, aggregateId: String(result.refId), result, now });
@@ -871,25 +760,11 @@ export class PostgresContentRepository {
   }
 
   private async locateRef(requestId: string, refId: string): Promise<QueryResultRow> {
-    const route = await this.entityDirectory.resolve(
-      { requestId, operation: "content.ref.locate" }, "content-ref", refId,
-    );
-    const routedPlacement = route
-      ? await this.spaces.resolve(requestId, "content.ref.locate-routed", route.spaceId) : null;
-    const rows = await this.database.transaction(
-      route && routedPlacement ? {
-        requestId, operation: "content.ref.locate-routed", statement: "single_read",
-        placement: { spaceId: route.spaceId, shardId: routedPlacement.shardId,
-          placementEpoch: routedPlacement.placementEpoch },
-      } : { requestId, operation: "content.ref.locate-legacy", statement: "single_read" },
-      (tx) => tx.query<QueryResultRow>({
-        name: route ? "content_ref_locate_routed_v1" : "content_ref_locate_legacy_v1",
-        text: `SELECT r.space_id,r.root_set_id FROM data.content_refs r
-          WHERE r.generation = 0 AND r.ref_id = $1${route ? " AND r.space_id = $2" : ""} LIMIT 2`,
-        values: route ? [refId, route.spaceId] : [refId], maxRows: 2,
-      }),
-    );
-    if (rows.length !== 1) throw new ContentControlError(
+    const rows = await this.locateEntity(requestId, {
+      routeKind: "content-ref", entityId: refId, opPrefix: "content.ref", queryPrefix: "content_ref",
+      selectSql: "SELECT space_id,root_set_id FROM data.content_refs WHERE generation = 0 AND ref_id = $1", maxRows: 2,
+    });
+    if (rows.length !== 1) throw contentErr(
       rows.length ? "blob_ref_conflict" : "blob_ref_not_found",
       rows.length ? 409 : 404,
       rows.length ? "blob reference is ambiguous" : "blob reference not found",
@@ -906,23 +781,18 @@ export class PostgresContentRepository {
     const scope = await this.resolveScope(requestId, String(located.root_set_id));
     return this.spaces.read(requestId, "content.ref.read", scope.spaceId, async (tx) => {
       await this.authorize(tx, scope, input.principal, "content_history_read");
-      const rows = await tx.query<QueryResultRow>({
-        name: "content_ref_read_v1",
-        text: `SELECT r.*,o.storage_key,o.checksum,o.byte_length
-          FROM data.content_refs r JOIN data.content_objects o
-            ON o.space_id = r.space_id AND o.object_id = r.child_object_id
-          WHERE r.space_id = $1 AND r.root_set_id = $2 AND r.generation = 0
-            AND r.ref_id = $3 LIMIT 1`,
-        values: [scope.spaceId, located.root_set_id, refId], maxRows: 1,
-      });
-      if (!rows[0]) throw new ContentControlError("blob_ref_not_found", 404, "blob reference not found");
+      const row = await queryRequired(tx, "content_ref_read_v1",
+        `${CONTENT_REF_SELECT_SQL} WHERE r.space_id = $1 AND r.root_set_id = $2 AND r.generation = 0 AND r.ref_id = $3 LIMIT 1`,
+        [scope.spaceId, located.root_set_id, refId],
+        () => contentErr("blob_ref_not_found", 404, "blob reference not found"));
       // Decision evidence has additional source-publication and expiry checks.
       // Generic blob reads must not bypass the dedicated forensic reader.
-      if (["summon_decision", "connector_result", "document_comment"].includes(String(rows[0].owner_kind))) throw new ContentControlError(
-        rows[0].owner_kind === "summon_decision" ? "decision_reader_required" : "private_record_reader_required",
-        403, "Private records require their dedicated reader",
-      );
-      return serializeRef(rows[0]);
+      if (["summon_decision", "connector_result", "document_comment"].includes(String(row.owner_kind))) {
+        throw contentErr(
+          row.owner_kind === "summon_decision" ? "decision_reader_required" : "private_record_reader_required",
+          403, "Private records require their dedicated reader");
+      }
+      return serializeRef(row);
     });
   }
 
@@ -938,12 +808,11 @@ export class PostgresContentRepository {
     const { requestId, spaceId } = spaceRequest(input);
     const pageId = text(input.pageId, "pageId");
     if (!/^[0-9a-f]{64}$/u.test(input.contentHash)) {
-      throw new ContentControlError("invalid_command", 400, "contentHash is invalid");
+      throw contentErr("invalid_command", 400, "contentHash is invalid");
     }
     return this.spaces.read(requestId, "content.page-media.read", spaceId, async (tx) => {
-      const rows = await tx.query<QueryResultRow>({
-        name: "content_page_media_holding_v2",
-        text: `WITH RECURSIVE held_refs AS (
+      const row = await queryOne<QueryResultRow>(tx, "content_page_media_holding_v2",
+        `WITH RECURSIVE held_refs AS (
             SELECT owner_id FROM data.content_refs
             WHERE space_id=$1 AND child_object_id=$2 AND owner_kind=$4 AND generation=0
           ),
@@ -970,12 +839,11 @@ export class PostgresContentRepository {
             EXISTS (SELECT 1 FROM held_refs) AS held,
             EXISTS (SELECT 1 FROM held_refs WHERE owner_id=$3) AS held_for_page,
             EXISTS (SELECT 1 FROM holder_status WHERE NOT restricted) AS held_by_open_page`,
-        values: [spaceId, `sha256:${input.contentHash}`, pageId, PAGE_MEDIA_OWNER_KIND], maxRows: 1,
-      });
+        [spaceId, `sha256:${input.contentHash}`, pageId, PAGE_MEDIA_OWNER_KIND]);
       return {
-        held: rows[0]?.held === true,
-        heldForPage: rows[0]?.held_for_page === true,
-        heldByOpenPage: rows[0]?.held_by_open_page === true,
+        held: row?.held === true,
+        heldForPage: row?.held_for_page === true,
+        heldByOpenPage: row?.held_by_open_page === true,
       };
     });
   }
@@ -987,22 +855,19 @@ export class PostgresContentRepository {
     const { requestId, spaceId } = spaceRequest(input);
     const channelId = text(input.channelId, "channelId");
     if (!/^[0-9a-f]{64}$/u.test(input.contentHash)) {
-      throw new ContentControlError("invalid_command", 400, "contentHash is invalid");
+      throw contentErr("invalid_command", 400, "contentHash is invalid");
     }
     return this.spaces.read(requestId, "content.channel-media.read", spaceId, async (tx) => {
       await requireChannelCapability(tx, {
         channelId, spaceId, principal: input.principal, capability: "message_content_read", error: channelCapabilityError,
       });
-      const rows = await tx.query<QueryResultRow>({
-        name: "content_channel_media_holding_v2",
-        text: `SELECT o.storage_key FROM data.content_refs r
-          JOIN data.content_objects o ON o.space_id = r.space_id AND o.object_id = r.child_object_id
+      const row = await queryOne(tx, "content_channel_media_holding_v2",
+        `SELECT o.storage_key ${CONTENT_REF_JOIN_SQL}
           WHERE r.space_id=$1 AND r.child_object_id=$2 AND r.owner_id=$3 AND r.owner_kind=$4
             AND r.ref_id=$5 AND r.generation=0 LIMIT 1`,
-        values: [spaceId, `sha256:${input.contentHash}`, channelId, CHANNEL_MEDIA_OWNER_KIND,
-          channelMediaRefId(channelId, input.contentHash)], maxRows: 1,
-      });
-      return rows[0]?.storage_key ? String(rows[0].storage_key) : null;
+        [spaceId, `sha256:${input.contentHash}`, channelId, CHANNEL_MEDIA_OWNER_KIND,
+          channelMediaRefId(channelId, input.contentHash)]);
+      return row?.storage_key ? String(row.storage_key) : null;
     });
   }
 
@@ -1011,28 +876,27 @@ export class PostgresContentRepository {
   private async readConnectorResultRefs(input: {
     requestId: string; channelId: string; messageIds: readonly string[]; principal: ContentPrincipal;
   }): Promise<Record<string, Record<string, unknown>>> {
-    if (input.principal.kind !== "user") throw new ContentControlError("forbidden", 403, "Private results require their Human owner");
+    if (input.principal.kind !== "user") throw contentErr("forbidden", 403, "Private results require their Human owner");
     const requestId = text(input.requestId, "requestId", 200);
     const channelId = text(input.channelId, "channelId");
     const uniqueIds = [...new Set(input.messageIds.map(id => text(id, "messageId")))];
     if (uniqueIds.length === 0 || uniqueIds.length > 50) {
-      throw new ContentControlError("invalid_command", 400, "messageIds must list between 1 and 50 message ids");
+      throw contentErr("invalid_command", 400, "messageIds must list between 1 and 50 message ids");
     }
     const scopeId = restrictedChannelContentScope(channelId, input.principal.id);
     const scope = await this.resolveScope(requestId, scopeId);
     return this.spaces.read(requestId, "content.connector-result.read", scope.spaceId, async tx => {
       await this.authorize(tx, scope, input.principal, "content_history_read");
-      const rows = await tx.query<QueryResultRow>({ name: "content_connector_result_refs_v1",
-        text: `SELECT r.*,o.storage_key,o.checksum,o.byte_length FROM data.content_refs r
-          JOIN data.content_objects o ON o.space_id=r.space_id AND o.object_id=r.child_object_id
+      const rows = await queryRows(tx, "content_connector_result_refs_v1",
+        `${CONTENT_REF_SELECT_SQL}
           JOIN data.messages m ON m.space_id=r.space_id AND m.channel_id=$2 AND m.message_id=r.owner_id
             AND m.container_kind='channel'
           WHERE r.space_id=$1 AND r.root_set_id=$3 AND r.generation=0
             AND r.owner_kind='connector_result' AND r.owner_id = ANY($4::text[]) AND r.ref_id='connector-result:'||r.owner_id
             AND m.author_kind='app' AND m.deleted_at IS NULL AND m.recalled_at IS NULL
             AND r.created_at > $5::timestamptz`,
-        values: [scope.spaceId, channelId, scopeId, uniqueIds,
-          new Date(Date.now() - DECISION_RETENTION_MS).toISOString()], maxRows: uniqueIds.length });
+        [scope.spaceId, channelId, scopeId, uniqueIds, new Date(Date.now() - DECISION_RETENTION_MS).toISOString()],
+        uniqueIds.length);
       return Object.fromEntries(rows.map(row => [String(row.owner_id), serializeRef(row)]));
     });
   }
@@ -1043,7 +907,7 @@ export class PostgresContentRepository {
     const messageId = text(input.messageId, "messageId");
     const refs = await this.readConnectorResultRefs({ ...input, messageIds: [messageId] });
     const ref = refs[messageId];
-    if (!ref) throw new ContentControlError("not_found", 404, "Private result is unavailable");
+    if (!ref) throw contentErr("not_found", 404, "Private result is unavailable");
     return ref;
   }
 
@@ -1058,7 +922,7 @@ export class PostgresContentRepository {
     requestId: string; channelId: string; sourceMessageId: string; principal: ContentPrincipal;
     refId?: string; afterRefId?: string; limit?: number; runProof?: AgentChannelRunProof;
   }): Promise<{ refs: Record<string, unknown>[]; nextCursor: string | null }> {
-    if (input.principal.kind === "agent" && !input.runProof) throw new ContentControlError("forbidden", 403, "Decision inputs require an exact Agent Run");
+    if (input.principal.kind === "agent" && !input.runProof) throw contentErr("forbidden", 403, "Decision inputs require an exact Agent Run");
     const requestId = text(input.requestId, "requestId", 200);
     const channelId = text(input.channelId, "channelId");
     const sourceMessageId = text(input.sourceMessageId, "sourceMessageId");
@@ -1072,7 +936,7 @@ export class PostgresContentRepository {
         await requireAgentChannelAccess(tx, { spaceId: scope.spaceId, channelId,
           agentId: input.principal.id, runProof: input.runProof!, capability: "content_history_read" });
         // Derive the restricted root from the persisted source, never request metadata.
-        const source = (await tx.query({ name: "content_decision_source_owner_v5", text: `SELECT
+        const source = await queryOne<QueryResultRow>(tx, "content_decision_source_owner_v5", `SELECT
             CASE WHEN m.agent_invocation_targets_json->>'editorUserId' IS NOT NULL
               AND m.agent_invocation_targets_json->>'bodyHash'=m.body_hash
               AND m.agent_invocation_targets_json->>'entityVersion'=COALESCE(m.invocation_input_version,m.entity_version)::text
@@ -1087,9 +951,8 @@ export class PostgresContentRepository {
             AND m.message_id='xmatrix-summon:'||choice.message_id AND choice.choice='start'
           WHERE m.space_id=$1 AND m.channel_id=$2 AND m.message_id=$3
             AND m.container_kind='channel'
-            AND m.author_kind IN ('user','agent','system') LIMIT 1`,
-          values: [scope.spaceId, channelId, sourceMessageId], maxRows: 1 }))[0];
-        if (typeof source?.owner_user_id !== "string") throw new ContentControlError("not_found", 404, "Decision source is unavailable");
+            AND m.author_kind IN ('user','agent','system') LIMIT 1`, [scope.spaceId, channelId, sourceMessageId]);
+        if (typeof source?.owner_user_id !== "string") throw contentErr("not_found", 404, "Decision source is unavailable");
         actorUserId = source.owner_user_id;
       } else {
         await this.authorize(tx, scope, input.principal, "content_history_read");
@@ -1097,19 +960,17 @@ export class PostgresContentRepository {
       const scopeId = restrictedChannelContentScope(channelId, actorUserId);
       if (!await initialMessageSource(tx, { spaceId: scope.spaceId, channelId,
         messageId: sourceMessageId, actorUserId })) {
-        throw new ContentControlError("not_found", 404, "Decision source is unavailable");
+        throw contentErr("not_found", 404, "Decision source is unavailable");
       }
-      const rows = await tx.query<QueryResultRow>({ name: "content_summon_decision_refs_v1",
-        text: `SELECT r.*,o.storage_key,o.checksum,o.byte_length FROM data.content_refs r
-          JOIN data.content_objects o ON o.space_id=r.space_id AND o.object_id=r.child_object_id
+      const rows = await queryRows(tx, "content_summon_decision_refs_v1",
+        `${CONTENT_REF_SELECT_SQL}
           WHERE r.space_id=$1 AND r.root_set_id=$2 AND r.generation=0
             AND r.owner_kind='summon_decision' AND r.owner_id=$3
             AND r.created_at > $4::timestamptz
             AND ($5::text IS NULL OR r.ref_id=$5) AND ($6::text IS NULL OR r.ref_id>$6)
           ORDER BY r.ref_id LIMIT $7`,
-        values: [scope.spaceId, scopeId, sourceMessageId, new Date(Date.now() - DECISION_RETENTION_MS).toISOString(),
-          refId, after, limit + 1], maxRows: limit + 1,
-      });
+        [scope.spaceId, scopeId, sourceMessageId, new Date(Date.now() - DECISION_RETENTION_MS).toISOString(),
+          refId, after, limit + 1], limit + 1);
       return { refs: rows.slice(0, limit).map(serializeRef),
         nextCursor: rows.length > limit ? String(rows[limit - 1]!.ref_id) : null };
     });
@@ -1120,37 +981,33 @@ export class PostgresContentRepository {
     const { requestId, spaceId, limit, now, cutoff } = maintenancePass(input, GC_SAFETY_MS);
     const placement = await this.spaces.resolve(requestId, "content.decisions.orphans", spaceId);
     const retired = await this.spaces.retryTransaction(requestId, "content.decisions.orphans", placement, async tx => {
-      const candidates = await tx.query<QueryResultRow>({ name: "content_decision_orphan_scan_v1",
-        text: `SELECT intent_id,scope_id,object_key,checksum FROM data.blob_upload_intents
+      const candidates = await queryRows(tx, "content_decision_orphan_scan_v1",
+        `SELECT intent_id,scope_id,object_key,checksum FROM data.blob_upload_intents
           WHERE space_id=$1 AND purpose IN ('summon_decision','connector_result') AND expires_at <= $2::timestamptz
-          ORDER BY expires_at,intent_id LIMIT $3`, values: [spaceId, cutoff, limit], maxRows: limit });
+          ORDER BY expires_at,intent_id LIMIT $3`, [spaceId, cutoff, limit], limit);
       const retired: Array<{ intentId: string; version: number }> = [];
       for (const row of candidates) {
         const scopeId = String(row.scope_id), objectKey = String(row.object_key), checksum = String(row.checksum);
         if (!parseRestrictedChannelContentScope(scopeId) || immutableContentObjectKey(scopeId, checksum) !== objectKey) {
-          throw new ContentControlError("invalid_decision_storage", 409, "Decision storage scope is invalid");
+          throw contentErr("invalid_decision_storage", 409, "Decision storage scope is invalid");
         }
         await this.lockRestrictedObject(tx, spaceId, objectKey);
-        const current = await tx.query<QueryResultRow>({ name: "content_decision_orphan_lock_v1",
-          text: `SELECT version FROM data.blob_upload_intents WHERE space_id=$1 AND intent_id=$2
+        const current = await queryOne(tx, "content_decision_orphan_lock_v1",
+          `SELECT version FROM data.blob_upload_intents WHERE space_id=$1 AND intent_id=$2
             AND purpose IN ('summon_decision','connector_result') AND expires_at <= $3::timestamptz FOR UPDATE SKIP LOCKED`,
-          values: [spaceId, row.intent_id, cutoff], maxRows: 1 });
-        if (!current[0]) continue;
-        await tx.query({ name: "content_decision_orphan_retire_v1",
-          text: "DELETE FROM data.blob_upload_intents WHERE space_id=$1 AND intent_id=$2",
-          values: [spaceId, row.intent_id], maxRows: 0 });
+          [spaceId, row.intent_id, cutoff]);
+        if (!current) continue;
+        await execQuery(tx, "content_decision_orphan_retire_v1",
+          "DELETE FROM data.blob_upload_intents WHERE space_id=$1 AND intent_id=$2", [spaceId, row.intent_id]);
         const objectId = `scoped:${scopeId}:sha256:${checksum}`;
-        const referenced = await tx.query({ name: "content_decision_orphan_referenced_v1",
-          text: "SELECT 1 FROM data.content_refs WHERE space_id=$1 AND child_object_id=$2 LIMIT 1",
-          values: [spaceId, objectId], maxRows: 1 });
-        if (!referenced.length) await tx.query({ name: "content_decision_orphan_nominate_v1",
-          text: `INSERT INTO data.content_gc_candidates
-            (space_id,object_id,storage_key,content_hash,reason,unreferenced_at,not_before,
-             status,version,lease_until,attempts,last_checked_at,created_at,updated_at)
+        const referenced = await queryOne(tx, "content_decision_orphan_referenced_v1",
+          "SELECT 1 FROM data.content_refs WHERE space_id=$1 AND child_object_id=$2 LIMIT 1", [spaceId, objectId]);
+        if (!referenced) await execQuery(tx, "content_decision_orphan_nominate_v1",
+          `INSERT INTO data.content_gc_candidates ${CONTENT_GC_COLUMNS}
             VALUES ($1,$2,$3,$4,'decision-upload-expired',$5,$6,'pending',1,NULL,0,NULL,$5,$5)
             ON CONFLICT (space_id,object_id) DO NOTHING`,
-          values: [spaceId,objectId,objectKey,checksum,now,new Date(Date.parse(now)+GC_SAFETY_MS).toISOString()], maxRows: 0 });
-        retired.push({ intentId: String(row.intent_id), version: Number(current[0].version) + 1 });
+          [spaceId, objectId, objectKey, checksum, now, new Date(Date.parse(now) + GC_SAFETY_MS).toISOString()]);
+        retired.push({ intentId: String(row.intent_id), version: Number(current.version) + 1 });
       }
       if (retired.length) await this.commit(tx, { spaceId, commandId: `decision-orphans:${crypto.randomUUID()}`,
         kind: "retire-decision-uploads", requestDigest: await digest({ spaceId, cutoff, retired }), aggregateId: spaceId,
@@ -1164,37 +1021,34 @@ export class PostgresContentRepository {
   async nextDecisionMaintenance(input: { requestId: string; spaceId: string }): Promise<number | null> {
     const { requestId, spaceId } = spaceRequest(input);
     return this.spaces.read(requestId, "content.decisions.next", spaceId, async tx => {
-      const rows = await tx.query<QueryResultRow>({ name: "content_decision_next_maintenance_v2",
-        text: `SELECT MIN(due_at) AS due_at FROM (
-          SELECT MIN(created_at)+interval '30 days' AS due_at FROM data.content_refs
-            WHERE space_id=$1 AND generation=0 AND owner_kind='summon_decision'
-          UNION ALL SELECT MIN(created_at)+interval '30 days' AS due_at FROM data.content_refs
-            WHERE space_id=$1 AND generation=0 AND owner_kind='connector_result'
-          UNION ALL SELECT MIN(GREATEST(not_before,COALESCE(lease_until,not_before))) AS due_at
-            FROM data.content_gc_candidates WHERE space_id=$1 AND reason IN ('decision-expired','decision-upload-expired')
-              AND status IN ('pending','leased') AND attempts < 100
-          UNION ALL SELECT MIN(expires_at)+interval '31 days' AS due_at FROM data.blob_upload_intents
-            WHERE space_id=$1 AND purpose='summon_decision'
-          UNION ALL SELECT MIN(expires_at)+interval '31 days' AS due_at FROM data.blob_upload_intents
-            WHERE space_id=$1 AND purpose='connector_result'
-        ) due`, values: [spaceId], maxRows: 1 });
-      return rows[0]?.due_at ? new Date(rows[0].due_at as string | Date).getTime() : null;
+      const row = await queryOne(tx, "content_decision_next_maintenance_v2", `SELECT MIN(due_at) AS due_at FROM (
+        SELECT MIN(created_at)+interval '30 days' AS due_at FROM data.content_refs
+          WHERE space_id=$1 AND generation=0 AND owner_kind='summon_decision'
+        UNION ALL SELECT MIN(created_at)+interval '30 days' AS due_at FROM data.content_refs
+          WHERE space_id=$1 AND generation=0 AND owner_kind='connector_result'
+        UNION ALL SELECT MIN(GREATEST(not_before,COALESCE(lease_until,not_before))) AS due_at
+          FROM data.content_gc_candidates WHERE space_id=$1 AND reason IN ('decision-expired','decision-upload-expired')
+            AND status IN ('pending','leased') AND attempts < 100
+        UNION ALL SELECT MIN(expires_at)+interval '31 days' AS due_at FROM data.blob_upload_intents
+          WHERE space_id=$1 AND purpose='summon_decision'
+        UNION ALL SELECT MIN(expires_at)+interval '31 days' AS due_at FROM data.blob_upload_intents
+          WHERE space_id=$1 AND purpose='connector_result'
+      ) due`, [spaceId]);
+      return row?.due_at ? new Date(row.due_at as string | Date).getTime() : null;
     });
   }
 
   async dueDecisionObjects(input: { requestId: string; spaceId: string; limit?: number }): Promise<string[]> {
     const { requestId, spaceId } = spaceRequest(input);
     const limit = positive(input.limit ?? 10, "limit", 100);
-    return this.spaces.read(requestId, "content.decisions.due", spaceId, async tx => (await tx.query<QueryResultRow>({
-      name: "content_decision_gc_due_v2",
-      text: `SELECT storage_key FROM data.content_gc_candidates WHERE space_id=$1
+    return this.spaces.read(requestId, "content.decisions.due", spaceId, async tx => (await queryRows(tx,
+      "content_decision_gc_due_v2", `SELECT storage_key FROM data.content_gc_candidates WHERE space_id=$1
         AND reason IN ('decision-expired','decision-upload-expired')
         AND status IN ('pending','leased') AND attempts < 100
         AND GREATEST(not_before,COALESCE(lease_until,not_before)) <= now()
         AND (status='pending' OR (status='leased' AND lease_until <= now()))
         ORDER BY GREATEST(not_before,COALESCE(lease_until,not_before)),object_id LIMIT $2`,
-      values: [spaceId, limit], maxRows: limit,
-    })).map(row => String(row.storage_key)));
+      [spaceId, limit], limit)).map(row => String(row.storage_key)));
   }
 
   /** Internal collector lease. Retirement is irreversible for this immutable key;
@@ -1206,36 +1060,32 @@ export class PostgresContentRepository {
     const parts = /^restricted\/([^/]+)\/objects\/([a-f0-9]{64})$/.exec(objectKey);
     if (!parts || !parseRestrictedChannelContentScope(decodeURIComponent(parts[1]!)) ||
         immutableContentObjectKey(decodeURIComponent(parts[1]!), parts[2]!) !== objectKey) {
-      throw new ContentControlError("invalid_decision_storage", 400, "Decision storage scope is invalid");
+      throw contentErr("invalid_decision_storage", 400, "Decision storage scope is invalid");
     }
     return this.spaces.retryTransaction(requestId, "content.decisions.collect", spaceId, async tx => {
       await this.lockRestrictedObject(tx, spaceId, objectKey);
-      const rows = await tx.query<QueryResultRow>({ name: "content_decision_gc_claim_v1",
-        text: `SELECT g.* FROM data.content_gc_candidates g LEFT JOIN data.content_objects o
-          ON o.space_id=g.space_id AND o.object_id=g.object_id
-          WHERE g.space_id=$1 AND g.storage_key=$2
+      const row = await queryOne(tx, "content_decision_gc_claim_v1", `SELECT g.* FROM data.content_gc_candidates g
+        LEFT JOIN data.content_objects o ON o.space_id=g.space_id AND o.object_id=g.object_id
+        WHERE g.space_id=$1 AND g.storage_key=$2
           AND ((o.object_id IS NULL AND g.reason='decision-upload-expired') OR
             (o.storage_key=g.storage_key AND o.checksum=g.content_hash AND o.gc_not_before <= clock_timestamp()))
           AND g.reason IN ('decision-expired','decision-upload-expired') AND g.not_before <= clock_timestamp() AND g.attempts < 100
           AND (g.status='pending' OR (g.status='leased' AND g.lease_until <= clock_timestamp()))
-          FOR UPDATE OF g`, values: [spaceId, objectKey], maxRows: 1 });
-      const row = rows[0];
+        FOR UPDATE OF g`, [spaceId, objectKey]);
       if (!row) return null;
       if (row.content_hash !== parts[2] || row.object_id !== `scoped:${decodeURIComponent(parts[1]!)}:sha256:${parts[2]}`) {
-        throw new ContentControlError("invalid_decision_storage", 409, "Decision object identity is invalid");
+        throw contentErr("invalid_decision_storage", 409, "Decision object identity is invalid");
       }
-      const retained = await tx.query({ name: "content_decision_gc_retained_v1",
-        text: `SELECT 1 WHERE EXISTS (SELECT 1 FROM data.content_refs WHERE space_id=$1 AND child_object_id=$2)
+      const retained = await queryOne(tx, "content_decision_gc_retained_v1",
+        `SELECT 1 WHERE EXISTS (SELECT 1 FROM data.content_refs WHERE space_id=$1 AND child_object_id=$2)
           OR EXISTS (SELECT 1 FROM data.blob_upload_intents WHERE space_id=$1 AND object_key=$3)`,
-        values: [spaceId, row.object_id, objectKey], maxRows: 1 });
-      if (retained.length) return null;
-      const claimed = await tx.query<QueryResultRow>({ name: "content_decision_gc_lease_v1",
-        text: `UPDATE data.content_gc_candidates SET status='leased', version=version+1,
-          lease_until=clock_timestamp()+interval '5 minutes', attempts=attempts+1,
-          last_checked_at=clock_timestamp(),updated_at=clock_timestamp()
-          WHERE space_id=$1 AND object_id=$2 RETURNING version`,
-        values: [spaceId, row.object_id], maxRows: 1 });
-      const result = { objectKey, objectId: String(row.object_id), version: Number(claimed[0]!.version) };
+        [spaceId, row.object_id, objectKey]);
+      if (retained) return null;
+      const claimed = await queryOne(tx, "content_decision_gc_lease_v1", `UPDATE data.content_gc_candidates
+        SET status='leased', version=version+1, lease_until=clock_timestamp()+interval '5 minutes',
+          attempts=attempts+1, last_checked_at=clock_timestamp(), updated_at=clock_timestamp()
+        WHERE space_id=$1 AND object_id=$2 RETURNING version`, [spaceId, row.object_id]);
+      const result = { objectKey, objectId: String(row.object_id), version: Number(claimed!.version) };
       await this.commit(tx, { spaceId, commandId: `decision-gc:${crypto.randomUUID()}`, kind: "claim-decision-object",
         requestDigest: await digest(result), aggregateId: result.objectId,
         result: { objectId: result.objectId, version: result.version, status: "leased" }, now: new Date().toISOString() });
@@ -1248,12 +1098,11 @@ export class PostgresContentRepository {
     const objectId = text(input.objectId, "objectId");
     const version = positive(input.version, "version");
     return this.spaces.retryTransaction(requestId, "content.decisions.collected", spaceId, async tx => {
-      const rows = await tx.query({ name: "content_decision_gc_complete_v1",
-        text: `UPDATE data.content_gc_candidates SET status='deleted',version=version+1,
-          lease_until=NULL,last_checked_at=clock_timestamp(),updated_at=clock_timestamp()
-          WHERE space_id=$1 AND object_id=$2 AND version=$3 AND status='leased'
-            AND reason IN ('decision-expired','decision-upload-expired') RETURNING object_id`, values: [spaceId, objectId, version], maxRows: 1 });
-      if (!rows.length) return false;
+      const done = await queryOne(tx, "content_decision_gc_complete_v1", `UPDATE data.content_gc_candidates
+        SET status='deleted',version=version+1,lease_until=NULL,last_checked_at=clock_timestamp(),updated_at=clock_timestamp()
+        WHERE space_id=$1 AND object_id=$2 AND version=$3 AND status='leased'
+          AND reason IN ('decision-expired','decision-upload-expired') RETURNING object_id`, [spaceId, objectId, version]);
+      if (!done) return false;
       await this.commit(tx, { spaceId, commandId: `decision-gc-done:${crypto.randomUUID()}`, kind: "complete-decision-object",
         requestDigest: await digest({ objectId, version }), aggregateId: objectId,
         result: { objectId, version: version + 1, status: "deleted" }, now: new Date().toISOString() });
@@ -1303,11 +1152,10 @@ export class PostgresContentRepository {
     const values = isDecision
       ? [input.spaceId, JSON.stringify(targets), input.now, input.cutoff]
       : [input.spaceId, JSON.stringify(targets), input.now];
-    const released = (await tx.query<QueryResultRow & {
+    const released = await queryOne<QueryResultRow & {
       released_objects: string | number; released_bytes: string | number;
-    }>({
-      name: isDecision ? "content_decision_ref_expire_batch_v1" : "content_app_results_ref_expire_batch_v1",
-      text: `WITH targets AS MATERIALIZED (
+    }>(tx, isDecision ? "content_decision_ref_expire_batch_v1" : "content_app_results_ref_expire_batch_v1",
+      `WITH targets AS MATERIALIZED (
           SELECT * FROM jsonb_to_recordset($2::jsonb) AS t(
             root_set_id text,ref_id text,child_object_id text,
             storage_key text,checksum text,byte_length bigint,not_before timestamptz
@@ -1332,9 +1180,7 @@ export class PostgresContentRepository {
           )
           ORDER BY t.child_object_id
         )${updateObjectsCte}, nominated AS (
-          INSERT INTO data.content_gc_candidates
-            (space_id,object_id,storage_key,content_hash,reason,unreferenced_at,not_before,
-             status,version,lease_until,attempts,last_checked_at,created_at,updated_at)
+          INSERT INTO data.content_gc_candidates ${CONTENT_GC_COLUMNS}
           SELECT $1,u.child_object_id,u.storage_key,u.checksum,'decision-expired',$3,u.not_before,
             'pending',1,NULL,0,NULL,$3,$3
           FROM unreferenced u
@@ -1342,10 +1188,7 @@ export class PostgresContentRepository {
         )
         SELECT COUNT(*)::int AS released_objects,
           COALESCE(SUM(byte_length),0)::bigint AS released_bytes
-        FROM unreferenced`,
-      values,
-      maxRows: 1,
-    }))[0];
+        FROM unreferenced`, values);
     const releasedObjects = Number(released?.released_objects ?? 0);
     if (releasedObjects > 0) await meterBlobStorage(tx, this.billing, {
       spaceId: input.spaceId, objects: -releasedObjects, bytes: -Number(released?.released_bytes ?? 0), now: input.now,
@@ -1373,15 +1216,13 @@ export class PostgresContentRepository {
     const { requestId, spaceId, limit, now, cutoff } = maintenancePass(input, DECISION_RETENTION_MS);
     const placement = await this.spaces.resolve(requestId, "content.decisions.expire", spaceId);
     const result = await this.spaces.retryTransaction(requestId, "content.decisions.expire", placement, async tx => {
-      const rows = await tx.query<QueryResultRow>({ name: "content_decision_expiry_lock_v1",
-        text: `SELECT r.ref_id,r.root_set_id,r.child_object_id,o.storage_key,o.checksum,o.gc_not_before,o.byte_length
-          FROM data.content_refs r JOIN data.content_objects o
-            ON o.space_id=r.space_id AND o.object_id=r.child_object_id
+      const rows = await queryRows(tx, "content_decision_expiry_lock_v1",
+        `SELECT r.ref_id,r.root_set_id,r.child_object_id,o.storage_key,o.checksum,o.gc_not_before,o.byte_length
+          ${CONTENT_REF_JOIN_SQL}
           WHERE r.space_id=$1 AND r.generation=0 AND r.owner_kind IN ('summon_decision','connector_result')
             AND r.created_at <= $2::timestamptz
           ORDER BY r.created_at,r.ref_id LIMIT $3 FOR UPDATE OF r,o SKIP LOCKED`,
-        values: [spaceId, cutoff, limit], maxRows: limit,
-      });
+        [spaceId, cutoff, limit], limit);
       await this.expireRestrictedRefsBatch(tx, { spaceId, rows, now, mode: "decision", cutoff });
       const refIds = rows.map(row => String(row.ref_id));
       const payload = { expired: rows.length, refIds };
@@ -1414,36 +1255,27 @@ export class PostgresContentRepository {
     const result = await this.spaces.retryTransaction(requestId, "content.app-results.expire", placement, async tx => {
       const now = new Date().toISOString();
       const retainedCutoff = retentionCutoffTimestamp(now, retentionDays);
-      const executionPass = (await tx.query<QueryResultRow & { cutoff: Date | string; executions: string | number }>({
-        name: "content_app_results_execution_clear_v2",
-        text: `WITH cutoff_row AS MATERIALIZED (
-            SELECT CASE WHEN EXISTS (
-              SELECT 1 FROM data.app_connector_connections
-              WHERE space_id=$1 AND provider_id=$2 AND status<>'disconnected'
-            ) THEN $3::timestamptz ELSE $4::timestamptz END AS cutoff
-          ), cleared AS (
-            UPDATE data.app_connector_executions SET result_summary=NULL,reason=NULL,version=version+1,updated_at=$4
-            WHERE execution_id IN (SELECT e.execution_id FROM data.app_connector_executions e, cutoff_row c
-              WHERE e.space_id=$1 AND e.provider_id=$2 AND e.created_at <= c.cutoff
-                AND e.status IN ('completed','failed','blocked') AND (e.result_summary IS NOT NULL OR e.reason IS NOT NULL)
-              LIMIT $5 FOR UPDATE SKIP LOCKED) RETURNING execution_id
-          ) SELECT (SELECT cutoff FROM cutoff_row) AS cutoff,
-              (SELECT COUNT(*)::int FROM cleared) AS executions`,
-        values: [spaceId, appId, retainedCutoff, now, limit], maxRows: 1 }))[0];
+      const executionPass = await queryOne(tx, "content_app_results_execution_clear_v2",
+        `${APP_CUTOFF_CTE_SQL}, cleared AS (
+          UPDATE data.app_connector_executions SET result_summary=NULL,reason=NULL,version=version+1,updated_at=$4
+          WHERE execution_id IN (SELECT e.execution_id FROM data.app_connector_executions e, cutoff_row c
+            WHERE e.space_id=$1 AND e.provider_id=$2 AND e.created_at <= c.cutoff
+              AND e.status IN ('completed','failed','blocked') AND (e.result_summary IS NOT NULL OR e.reason IS NOT NULL)
+            LIMIT $5 FOR UPDATE SKIP LOCKED) RETURNING execution_id
+        ) SELECT (SELECT cutoff FROM cutoff_row) AS cutoff, (SELECT COUNT(*)::int FROM cleared) AS executions`,
+        [spaceId, appId, retainedCutoff, now, limit]);
       const cutoff = executionPass?.cutoff ? storedIso(executionPass.cutoff) : now;
       const executions = Number(executionPass?.executions ?? 0);
       const messages = await expireAppAuthoredMessages(tx, { spaceId, appId, cutoff, now, limit });
       const annotations = await expireAppConnectorReceiptAnnotations(tx, { spaceId, appId, cutoff, now, limit });
       // Private originals are owned by the receipt (`…:<app>`) or the inbound event (`app:<app>:…`).
-      const rows = await tx.query<QueryResultRow>({ name: "content_app_results_ref_lock_v2",
-        text: `SELECT r.ref_id,r.root_set_id,r.child_object_id,o.storage_key,o.checksum,o.byte_length
-          FROM data.content_refs r JOIN data.content_objects o
-            ON o.space_id=r.space_id AND o.object_id=r.child_object_id
+      const rows = await queryRows(tx, "content_app_results_ref_lock_v2",
+        `SELECT r.ref_id,r.root_set_id,r.child_object_id,o.storage_key,o.checksum,o.byte_length
+          ${CONTENT_REF_JOIN_SQL}
           WHERE r.space_id=$1 AND r.generation=0 AND r.owner_kind='connector_result'
-            AND (right(r.owner_id, length($2)+1)=':'||$2 OR left(r.owner_id, length($2)+5)='app:'||$2||':')
-            AND r.created_at <= $3::timestamptz
+            AND ${APP_RESULT_OWNER_MATCH_SQL("$2")} AND r.created_at <= $3::timestamptz
           ORDER BY r.created_at,r.ref_id LIMIT $4 FOR UPDATE OF r,o SKIP LOCKED`,
-        values: [spaceId, appId, cutoff, limit], maxRows: limit });
+        [spaceId, appId, cutoff, limit], limit);
       await this.expireRestrictedRefsBatch(tx, { spaceId, rows, now, mode: "app_result" });
       const refIds = rows.map(row => String(row.ref_id));
       const routeSource = refIds.length ? await this.commitBatch(tx, {
@@ -1468,13 +1300,7 @@ export class PostgresContentRepository {
     return this.spaces.read(requestId, "content.app-results.next", spaceId, async tx => {
       const now = new Date().toISOString();
       const retainedCutoff = retentionCutoffTimestamp(now, retentionDays);
-      const rows = await tx.query<QueryResultRow>({ name: "content_app_results_next_v5",
-        text: `WITH cutoff_row AS MATERIALIZED (
-            SELECT CASE WHEN EXISTS (
-              SELECT 1 FROM data.app_connector_connections
-              WHERE space_id=$1 AND provider_id=$2 AND status<>'disconnected'
-            ) THEN $3::timestamptz ELSE $4::timestamptz END AS cutoff
-          )
+      const row = await queryOne(tx, "content_app_results_next_v5", `${APP_CUTOFF_CTE_SQL}
           SELECT (SELECT cutoff FROM cutoff_row) AS cutoff, MIN(created_at) AS oldest FROM (
             SELECT MIN(created_at) AS created_at FROM data.messages
               WHERE space_id=$1 AND container_kind='channel' AND author_kind='app' AND author_id=$2 AND deleted_at IS NULL
@@ -1483,13 +1309,13 @@ export class PostgresContentRepository {
             UNION ALL SELECT MIN(created_at) FROM data.app_connector_executions
               WHERE space_id=$1 AND provider_id=$2 AND status IN ('completed','failed','blocked')
                 AND (result_summary IS NOT NULL OR reason IS NOT NULL)
-            UNION ALL SELECT MIN(created_at) FROM data.content_refs
-              WHERE space_id=$1 AND generation=0 AND owner_kind='connector_result'
-                AND (right(owner_id, length($2)+1)=':'||$2 OR left(owner_id, length($2)+5)='app:'||$2||':')
-          ) oldest`, values: [spaceId, appId, retainedCutoff, now, COMMAND_RESULT_ANNOTATION_NAMESPACE], maxRows: 1 });
-      if (!rows[0]?.oldest) return null;
-      const cutoff = rows[0].cutoff ? storedIso(rows[0].cutoff) : now;
-      const oldest = new Date(rows[0].oldest as string | Date).getTime();
+            UNION ALL SELECT MIN(created_at) FROM data.content_refs r
+              WHERE r.space_id=$1 AND r.generation=0 AND r.owner_kind='connector_result'
+                AND ${APP_RESULT_OWNER_MATCH_SQL("$2")}
+          ) oldest`, [spaceId, appId, retainedCutoff, now, COMMAND_RESULT_ANNOTATION_NAMESPACE]);
+      if (!row?.oldest) return null;
+      const cutoff = row.cutoff ? storedIso(row.cutoff) : now;
+      const oldest = new Date(row.oldest as string | Date).getTime();
       // The cutoff trails now by the retention; whatever is older is due now.
       return Math.max(Date.parse(now), oldest + (Date.parse(now) - Date.parse(cutoff)));
     });
@@ -1573,30 +1399,22 @@ export class PostgresContentRepository {
 
   private async removeHeldRef(tx: DatabaseTransaction, spaceId: string, rootSetId: string,
     refId: string, row: QueryResultRow, now: string, requestedAt?: string) {
-    await tx.query({
-      name: "content_ref_release_v1",
-      text: `DELETE FROM data.content_refs WHERE space_id = $1 AND root_set_id = $2
-        AND generation = 0 AND ref_id = $3`,
-      values: [spaceId, rootSetId, refId], maxRows: 0,
-    });
+    await execQuery(tx, "content_ref_release_v1",
+      "DELETE FROM data.content_refs WHERE space_id = $1 AND root_set_id = $2 AND generation = 0 AND ref_id = $3",
+      [spaceId, rootSetId, refId]);
     const released = await this.releaseHeldObject(
       tx, spaceId, String(row.child_object_id), Number(row.byte_length), now);
     const requested = requestedAt ? new Date(requestedAt).getTime() : 0;
     const notBefore = new Date(Math.max(requested, Date.parse(now) + GC_SAFETY_MS,
       new Date(row.gc_not_before as Date | string).getTime())).toISOString();
-    if (released) await tx.query({
-      name: "content_gc_nominate_v1",
-      text: `INSERT INTO data.content_gc_candidates
-        (space_id,object_id,storage_key,content_hash,reason,unreferenced_at,not_before,
-         status,version,lease_until,attempts,last_checked_at,created_at,updated_at)
+    if (released) await execQuery(tx, "content_gc_nominate_v1",
+      `INSERT INTO data.content_gc_candidates ${CONTENT_GC_COLUMNS}
         VALUES ($1,$2,$3,$4,'blob-unreferenced',$5,$6,'pending',1,NULL,0,NULL,$5,$5)
         ON CONFLICT (space_id,object_id) DO UPDATE SET
           not_before = GREATEST(data.content_gc_candidates.not_before,EXCLUDED.not_before),
           status = 'pending',version = data.content_gc_candidates.version + 1,
           lease_until = NULL,updated_at = EXCLUDED.updated_at`,
-      values: [spaceId, row.child_object_id, row.storage_key, row.checksum, now, notBefore],
-      maxRows: 0,
-    });
+      [spaceId, row.child_object_id, row.storage_key, row.checksum, now, notBefore]);
     return notBefore;
   }
 
@@ -1606,16 +1424,13 @@ export class PostgresContentRepository {
   }) {
     const { requestId, spaceId, channelId, refIds, now } = input;
     const scope = `channel:${channelId}`;
-    const rows = await tx.query<QueryResultRow>({
-      name: "document_comment_files_release_lock_v1",
-      text: `SELECT r.ref_id, r.child_object_id, o.byte_length, o.storage_key, o.checksum, o.gc_not_before
-        FROM data.content_refs r JOIN data.content_objects o
-          ON o.space_id=r.space_id AND o.object_id=r.child_object_id
+    const rows = await queryRows(tx, "document_comment_files_release_lock_v1",
+      `SELECT r.ref_id, r.child_object_id, o.byte_length, o.storage_key, o.checksum, o.gc_not_before
+        ${CONTENT_REF_JOIN_SQL}
         WHERE r.space_id=$1 AND r.root_set_id=$2 AND r.generation=0
           AND r.owner_kind='document_comment' AND r.ref_id=ANY($3::text[])
         ORDER BY r.child_object_id, r.ref_id FOR UPDATE OF r,o`,
-      values: [spaceId, scope, refIds], maxRows: refIds.length,
-    });
+      [spaceId, scope, refIds], refIds.length);
     for (const row of rows) await this.removeHeldRef(tx, spaceId, scope, String(row.ref_id), row, now);
     return async () => {
       const placement = await this.spaces.resolve(requestId, "content.ref.release", spaceId);
@@ -1630,7 +1445,7 @@ export class PostgresContentRepository {
   }): Promise<Record<string, unknown>> {
     const { requestId, commandId } = command(input);
     const refId = text(input.refId, "refId");
-    if (input.expectedRefVersion !== 1) throw new ContentControlError(
+    if (input.expectedRefVersion !== 1) throw contentErr(
       "blob_ref_version_conflict", 409, "blob reference version changed",
     );
     const located = await this.locateRef(requestId, refId);
@@ -1643,23 +1458,16 @@ export class PostgresContentRepository {
       const prior = await this.replay(tx, scope.spaceId, commandId, "release-blob-ref", requestDigest);
       if (prior) return prior;
       await this.authorize(tx, scope, input.principal, "content_terminalize");
-      const rows = await tx.query<QueryResultRow>({
-        name: "content_ref_release_lock_v1",
-        text: `SELECT r.*,o.storage_key,o.checksum,o.gc_not_before,o.byte_length
-          FROM data.content_refs r JOIN data.content_objects o
-            ON o.space_id = r.space_id AND o.object_id = r.child_object_id
+      const row = await queryOne(tx, "content_ref_release_lock_v1",
+        `SELECT r.*,o.storage_key,o.checksum,o.gc_not_before,o.byte_length ${CONTENT_REF_JOIN_SQL}
           WHERE r.space_id = $1 AND r.root_set_id = $2 AND r.generation = 0
             AND r.ref_id = $3 FOR UPDATE OF r,o`,
-        values: [scope.spaceId, located.root_set_id, refId], maxRows: 1,
-      });
-      const row = rows[0];
-      if (row?.owner_kind === "document_comment") throw new ContentControlError(
-        "forbidden", 403, "Comment attachments belong to the discussion",
-      );
-      if (!row) throw new ContentControlError("blob_ref_not_found", 404, "blob reference not found");
+        [scope.spaceId, located.root_set_id, refId]);
+      if (row?.owner_kind === "document_comment") throw contentErr(
+        "forbidden", 403, "Comment attachments belong to the discussion");
+      if (!row) throw contentErr("blob_ref_not_found", 404, "blob reference not found");
       const notBefore = await this.removeHeldRef(tx, scope.spaceId, String(located.root_set_id), refId, row, now, input.notBefore);
-      const result = { released: true, refId, objectKey: row.storage_key,
-        contentHash: row.checksum, notBefore };
+      const result = { released: true, refId, objectKey: row.storage_key, contentHash: row.checksum, notBefore };
       await this.commit(tx, { spaceId: scope.spaceId, commandId, kind: "release-blob-ref",
         requestDigest, aggregateId: refId, result, now });
       return result;
@@ -1679,80 +1487,57 @@ export class PostgresContentRepository {
     const messageId = text(input.messageId, "messageId");
     const actorUserId = text(input.actorUserId, "actorUserId");
     if (!Array.isArray(input.attachments) || input.attachments.length < 1) {
-      throw new ContentControlError("invalid_command", 400, "Attachment count is invalid");
+      throw contentErr("invalid_command", 400, "Attachment count is invalid");
     }
     const scope = await this.resolveScope(requestId, `channel:${channelId}`);
     const now = new Date().toISOString();
     return this.spaces.retryTransaction(requestId, "content.attachment.seal", scope.spaceId, async (tx) => {
       await this.authorize(tx, scope, { kind: "user", id: actorUserId }, "content_new_work");
-      const channels = await tx.query<QueryResultRow & { mode: string }>({
-        name: "content_attachment_channel_v1",
-        text: "SELECT mode FROM data.channels WHERE space_id = $1 AND channel_id = $2 LIMIT 1",
-        values: [scope.spaceId, channelId], maxRows: 1,
-      });
-      if (!channels[0]) throw new ContentControlError("not_found", 404, "Channel not found");
-      const rootSetId = channelVisibilityScope({ mode: channels[0].mode, channelId, spaceId: scope.spaceId });
+      const channel = await queryRequired(tx, "content_attachment_channel_v1",
+        "SELECT mode FROM data.channels WHERE space_id = $1 AND channel_id = $2 LIMIT 1",
+        [scope.spaceId, channelId], () => contentErr("not_found", 404, "Channel not found"));
+      const rootSetId = channelVisibilityScope({ mode: String(channel.mode), channelId, spaceId: scope.spaceId });
       const seen = new Set<string>();
       const results: Record<string, unknown>[] = [];
       for (const attachment of input.attachments) {
         const attachmentId = text(attachment.attachmentId, "attachmentId");
-        if (seen.has(attachmentId)) throw new ContentControlError(
-          "invalid_command", 400, "Attachment IDs must be unique",
-        );
+        if (seen.has(attachmentId)) throw contentErr("invalid_command", 400, "Attachment IDs must be unique");
         seen.add(attachmentId);
         const contentHash = hash(attachment.contentHash, "contentHash");
         const encodedBytes = positive(attachment.encodedBytes, "encodedBytes", MAX_BLOB_BYTES);
-        if (attachment.objectKey !== `objects/${contentHash}`) throw new ContentControlError(
-          "invalid_command", 400, "Attachment object metadata is invalid",
-        );
-        const refs = await tx.query<QueryResultRow>({
-          name: "content_attachment_ref_lock_v1",
-          text: `SELECT r.*,o.storage_key,o.checksum,o.byte_length FROM data.content_refs r
-            JOIN data.content_objects o ON o.space_id = r.space_id AND o.object_id = r.child_object_id
+        if (attachment.objectKey !== `objects/${contentHash}`) throw contentErr(
+          "invalid_command", 400, "Attachment object metadata is invalid");
+        const ref = await queryOne(tx, "content_attachment_ref_lock_v1",
+          `${CONTENT_REF_SELECT_SQL}
             WHERE r.space_id = $1 AND r.root_set_id = $2 AND r.generation = 0
               AND r.owner_id = $3 AND r.owner_kind IN ('message_attachment','message-attachment')
               AND r.ref_id = $4 LIMIT 1 FOR UPDATE OF r`,
-          values: [scope.spaceId, rootSetId, messageId, attachmentId], maxRows: 1,
-        });
-        const ref = refs[0];
+          [scope.spaceId, rootSetId, messageId, attachmentId]);
         if (!ref || ref.storage_key !== attachment.objectKey || ref.checksum !== contentHash ||
             Number(ref.byte_length) !== encodedBytes) {
-          throw new ContentControlError(
-            "attachment_authority_conflict", 409, "Verified attachment ownership is unavailable",
-          );
+          throw contentErr("attachment_authority_conflict", 409, "Verified attachment ownership is unavailable");
         }
-        let descriptor = { attachmentId, channelId, messageId, ownerUserId: actorUserId,
+        let descriptor = compact({ attachmentId, channelId, messageId, ownerUserId: actorUserId,
           name: text(attachment.name, "name", 512), mimeType: text(attachment.mimeType, "mimeType", 200),
-          version: 1, createdAt: now, updatedAt: now,
-          ...(attachment.presentationResidual
-            ? { presentationResidual: attachment.presentationResidual } : {}) };
+          version: 1, createdAt: now, updatedAt: now, presentationResidual: attachment.presentationResidual });
         const encoded = new TextEncoder().encode(stable(descriptor));
         if (ref.owner_descriptor) {
           let existing: typeof descriptor;
           try {
-            existing = JSON.parse(new TextDecoder().decode(
-              ref.owner_descriptor as Uint8Array,
-            )) as typeof descriptor;
+            existing = JSON.parse(new TextDecoder().decode(ref.owner_descriptor as Uint8Array)) as typeof descriptor;
           } catch {
-            throw new ContentControlError(
-              "attachment_authority_conflict", 409, "Attachment ownership descriptor is invalid",
-            );
+            throw contentErr("attachment_authority_conflict", 409, "Attachment ownership descriptor is invalid");
           }
           if (existing.attachmentId !== attachmentId || existing.channelId !== channelId ||
               existing.messageId !== messageId || existing.ownerUserId !== actorUserId ||
               existing.name !== descriptor.name || existing.mimeType !== descriptor.mimeType) {
-            throw new ContentControlError(
-            "attachment_authority_conflict", 409, "Attachment ownership is already bound differently",
-            );
+            throw contentErr("attachment_authority_conflict", 409, "Attachment ownership is already bound differently");
           }
           descriptor = existing;
-        } else await tx.query({
-          name: "content_attachment_bind_v1",
-          text: `UPDATE data.content_refs SET owner_descriptor = $5
-            WHERE space_id = $1 AND root_set_id = $2 AND generation = 0
-              AND ref_id = $3 AND owner_id = $4 AND owner_descriptor IS NULL`,
-          values: [scope.spaceId, rootSetId, attachmentId, messageId, encoded], maxRows: 0,
-        });
+        } else await execQuery(tx, "content_attachment_bind_v1", `UPDATE data.content_refs SET owner_descriptor = $5
+          WHERE space_id = $1 AND root_set_id = $2 AND generation = 0
+            AND ref_id = $3 AND owner_id = $4 AND owner_descriptor IS NULL`,
+        [scope.spaceId, rootSetId, attachmentId, messageId, encoded]);
         results.push({ id: attachmentId, channelId, messageId,
           kind: attachment.mimeType.startsWith("image/") ? "image"
             : attachment.mimeType.startsWith("video/") ? "video"
@@ -1774,9 +1559,8 @@ export async function copySelectedDocumentMediaInTx(tx: DatabaseTransaction, inp
   const { spaceId, pageId, channelId, hash, toPage } = input;
   const page = [PAGE_MEDIA_OWNER_KIND, pageId, pageMediaRefId(pageId, hash)];
   const flow = [CHANNEL_MEDIA_OWNER_KIND, channelId, channelMediaRefId(channelId, hash)];
-  const rows = await tx.query<QueryResultRow>({
-    name: "content_document_media_copy_v1",
-    text: `WITH held AS (
+  return Boolean(await queryOne<QueryResultRow>(tx, "content_document_media_copy_v1",
+    `WITH held AS (
       SELECT * FROM data.content_refs WHERE space_id=$1 AND generation=0
         AND (root_set_id=$2 OR ($10 AND root_set_id=$11))
         AND child_object_id=$3 AND owner_kind=$4 AND owner_id=$5 AND ref_id=$6 FOR SHARE
@@ -1791,9 +1575,6 @@ export async function copySelectedDocumentMediaInTx(tx: DatabaseTransaction, inp
       SELECT ref_id FROM data.content_refs WHERE space_id=$1 AND generation=0
         AND (root_set_id=$2 OR (NOT $10 AND root_set_id=$11))
         AND child_object_id=$3 AND owner_kind=$7 AND owner_id=$8 AND ref_id=$9 AND EXISTS (SELECT 1 FROM held)`,
-    values: [spaceId, `space:${spaceId}`, `sha256:${hash}`, ...(toPage ? flow : page), ...(toPage ? page : flow),
-      toPage, `channel:${channelId}`],
-    maxRows: 1,
-  });
-  return rows.length === 1;
+    [spaceId, `space:${spaceId}`, `sha256:${hash}`, ...(toPage ? flow : page), ...(toPage ? page : flow),
+      toPage, `channel:${channelId}`]));
 }

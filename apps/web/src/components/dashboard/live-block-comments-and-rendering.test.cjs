@@ -432,8 +432,8 @@ test("page-doc-hast and page-doc-react-renderer preserve GFM AST parity, diff ma
     { count: 0 },
   );
   const linkHtml = ReactDOMServer.renderToStaticMarkup(React.createElement("div", null, renderPageHastToReact(linkHast, {})));
-  assert.match(linkHtml, /<a href="#doc:b10">改动<\/a>/u);
-  assert.match(linkHtml, /<a href="#section:retry">节<\/a>/u);
+  assert.match(linkHtml, /<a href="#doc:b10"[^>]*>改动<\/a>/u);
+  assert.match(linkHtml, /<a href="#section:retry"[^>]*>节<\/a>/u);
   assert.doesNotMatch(linkHtml, /target="_blank"|#other|javascript:/u);
 
   const mathHast = pageJsonToHast(markdownToPageJson("Graph $G_m$ and `$raw$`.\n\n$$T(m)$$\n", { includeSourceSpans: true }), new Set(), { count: 0 });

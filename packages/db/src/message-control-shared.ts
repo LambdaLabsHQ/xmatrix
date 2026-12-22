@@ -11,12 +11,20 @@ import { ACTIVE_RUN_STATUS_SQL, parseAgentRegistrationKey, repoSummonReference, 
 import type { ResolvedMessageWorkTarget } from "./message-work-target.js";
 
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
+import { advanceChannelContentRevisionCte } from "./control-command.js";
+import { compact } from "./row-codec.js";
+import { execQuery, queryOne, queryRows } from "./space-members.js";
 import { commandFields } from "./command-fields.js";
 import { readSpaceCommandReplay } from "./command-replay.js";
 import { checkedStoredIso } from "./stored-values.js";
 import { channelCapabilityPredicate, requireChannelCapability, type ChannelCapability, type ChannelCapabilityGrant } from "./channel-capability-policy.js";
 import { spaceBilling, type SpaceBillingPolicy } from "@xmatrix/billing";
 import { MessageAuthorityError } from "./message-authority-error.js";
+
+export const msgErr = (
+  code: string, status: number, message: string, retryable = false,
+  reason?: string, details?: Record<string, unknown>,
+) => new MessageAuthorityError(code, status, message, retryable, reason, details);
 import { storedMessagePreview, type MessagePreview } from "./message-preview.js";
 import { PostgresSpacePlacementDirectory, type SpacePlacement } from "./placement.js";
 import { serializeMessageRow, type MessageRow as StoredMessageRow } from "./message-row.js";
@@ -27,7 +35,53 @@ import { runMessageEditRowUpdate, runMessageRestoreRowUpdate, runMessageTombston
 
 export const messageCapabilityError = (failure: {
   code: "channel_not_found"; status: 404; message: string;
-}) => new MessageAuthorityError(failure.code, failure.status, failure.message);
+}) => msgErr(failure.code, failure.status, failure.message);
+
+export const EFFECTIVE_POSITION_SQL = `(COALESCE(position, lpad(timeline_sequence::text, 19, '0')) COLLATE "C")`;
+export const MESSAGE_CORE_COLUMNS = `message_id, channel_id, timeline_sequence, entity_version, author_kind,
+  author_id, message_kind, content_hash, payload_kind, payload_ref, reactions_json,
+  annotations_json, attachments_json, sent_at, edited_at, recalled_at, deleted_at,
+  updated_at, search_rank_sequence, codec_id, payload_schema_version,
+  field_presence_base64, payload_bundle_base64, body_hash, sender_snapshot_digest,
+  record_digest, record_encoded_bytes`;
+const MUTABLE_DOCUMENT_EXTRA_SQL = `,
+  (SELECT b.crdt_state FROM data.channel_document_blocks b
+    WHERE b.space_id=m.space_id AND b.channel_id=m.channel_id AND b.block_id=m.message_id
+      AND b.archived_at IS NULL) AS crdt_state,
+  EXISTS (SELECT 1 FROM data.document_comments c WHERE c.space_id=m.space_id
+    AND c.channel_id=m.channel_id AND (c.anchor_block_id=m.message_id OR c.cross_source)) AS has_document_comments`;
+const LIVE_RECIPIENTS_SELECT_SQL = `SELECT recipient.user_id, COUNT(*) OVER () AS recipient_count FROM (
+  SELECT DISTINCT m.user_id FROM data.space_members m JOIN data.channels c
+    ON c.space_id = m.space_id
+  WHERE c.space_id = $1 AND c.channel_id = $2
+    AND ${channelCapabilityPredicate({ capability: "message_content_read", channelAlias: "c",
+      principalKindSql: "'user'", principalIdSql: "m.user_id" })}
+) recipient ORDER BY recipient.user_id LIMIT 10000`;
+const LIVE_AUDIENCE_CTES_SQL = `recipients AS MATERIALIZED (${LIVE_RECIPIENTS_SELECT_SQL}),
+  owners AS (
+    SELECT DISTINCT r.owner_user_id FROM data.runs r
+    WHERE r.channel_id = $2 AND r.status IN (${ACTIVE_RUN_STATUS_SQL})
+    ORDER BY r.owner_user_id LIMIT 513
+  )`;
+const LIVE_AUDIENCE_SELECT_COLS = `COALESCE((SELECT MAX(recipient_count) FROM recipients), 0) AS recipient_count,
+  COALESCE((SELECT jsonb_agg(user_id ORDER BY user_id) FROM recipients), '[]'::jsonb) AS recipient_user_ids,
+  COALESCE((SELECT jsonb_agg(owner_user_id ORDER BY owner_user_id) FROM owners), '[]'::jsonb) AS instance_owner_user_ids`;
+
+export function attachmentPresentationResidual(attachment: Record<string, unknown>): Record<string, unknown> | null {
+  const entries = ["durationMs", "width", "height", "transcodingStatus"]
+    .filter((key) => attachment[key] !== undefined)
+    .map((key) => [key, attachment[key]]);
+  return entries.length > 0 ? Object.fromEntries(entries) : null;
+}
+
+export async function readChannelHeadSequence(
+  transaction: DatabaseTransaction, name: string, spaceId: string, channelId: string,
+): Promise<number> {
+  const row = await queryOne(transaction, name,
+    "SELECT COALESCE(MAX(timeline_sequence), 0) AS sequence FROM data.messages WHERE space_id = $1 AND channel_id = $2",
+    [spaceId, channelId]);
+  return Number(row?.sequence ?? 0);
+}
 
 export function messageChannelCapability(transaction: DatabaseTransaction,
   input: { spaceId: string; channelId: string; principal: MessagePrincipal },
@@ -314,7 +368,7 @@ export function isBillableMessage(senderKind: string, messageKind: string): bool
 }
 
 export const { text: bounded, positive, nonnegative, timestamp, hexDigest: digest } = commandFields((field) =>
-  new MessageAuthorityError("invalid_command", 400, `${field} is invalid`));
+  msgErr("invalid_command", 400, `${field} is invalid`));
 
 /** What still waits on a reader in a conversation after a read: the mentions they
  * have not answered and anything past their cursor, as a catalog read reports it.
@@ -347,7 +401,7 @@ export async function remainingAttention(
 
 export function iso(value: Date | string | null): string | null {
   return value === null ? null : checkedStoredIso(value,
-    () => new MessageAuthorityError("postgres_fact_invalid", 500, "PostgreSQL timestamp is invalid"));
+    () => msgErr("postgres_fact_invalid", 500, "PostgreSQL timestamp is invalid"));
 }
 
 export function channelRequest(input: {
@@ -384,10 +438,10 @@ export function parsePlacementTargetIds(
   const underMessageId = input.underMessageId === undefined
     ? undefined : bounded(input.underMessageId, "underMessageId");
   if (afterMessageId !== undefined && underMessageId !== undefined) {
-    throw new MessageAuthorityError("invalid_command", 400, "afterMessageId and underMessageId cannot both be set");
+    throw msgErr("invalid_command", 400, "afterMessageId and underMessageId cannot both be set");
   }
   if (requireOne && afterMessageId === undefined && underMessageId === undefined) {
-    throw new MessageAuthorityError(
+    throw msgErr(
       "invalid_command", 400, "Exactly one of afterMessageId or underMessageId is required",
     );
   }
@@ -401,7 +455,7 @@ export function messageScope(input: {
   principal: MessagePrincipal;
 }): { requestId: string; spaceId: string; channelId: string; principal: MessagePrincipal } {
   if (input.principal.kind !== "user" && input.principal.kind !== "agent") {
-    throw new MessageAuthorityError("invalid_principal", 400, "principal is invalid");
+    throw msgErr("invalid_principal", 400, "principal is invalid");
   }
   return {
     ...channelRequest(input),
@@ -415,7 +469,7 @@ export function messageIdentity(input: Parameters<typeof messageScope>[0] & { me
 }
 
 export function requireMessageUpdate(rows: readonly QueryResultRow[]): void {
-  if (!rows[0]) throw new MessageAuthorityError("message_version_conflict", 409, "Message version changed");
+  if (!rows[0]) throw msgErr("message_version_conflict", 409, "Message version changed");
 }
 
 export async function activeAppendPrincipal(transaction: DatabaseTransaction,
@@ -526,7 +580,7 @@ export function parseAgentRunProof(
   principal: MessagePrincipal,
   runProof: NonNullable<AppendPostgresMessage["runProof"]>,
 ): { runId: string; executionKey: string; instanceId: string } {
-  if (principal.kind !== "agent") throw new MessageAuthorityError(
+  if (principal.kind !== "agent") throw msgErr(
     "invalid_run_proof", 403, "Only an Agent may present an Agent Run proof",
   );
   return {
@@ -567,7 +621,7 @@ export async function effectiveAppendPrincipal(
   if (hold && run) {
     await lockAgentRunChannels(transaction, run.channel_id, input.channelId);
     const locked = (await readRun(true))[0];
-    if (locked?.channel_id !== run.channel_id) throw new MessageAuthorityError(
+    if (locked?.channel_id !== run.channel_id) throw msgErr(
       "agent_run_forbidden", 403, "Agent Run Channel changed", false, "channel_changed",
     );
     run = locked;
@@ -582,16 +636,16 @@ export async function effectiveAppendPrincipal(
     agentId: input.principal.id, proof,
   });
   if (!run || forbiddenReason) {
-    throw new MessageAuthorityError(
+    throw msgErr(
       "agent_run_forbidden", 403, "Message requires its exact active Agent Run", false, forbiddenReason ?? "run_missing",
     );
   }
   const channelInstanceId = Number(run.channel_instance_id);
   const admission = await requireRunRegistrationAccess(transaction, { runId: proof.runId, channelId: run.channel_id,
     phase: run.run_status === "starting" ? "admission" : "continuation", lock: hold ? "hold" : "none",
-    error: (code, status) => new MessageAuthorityError(code, status, "Registration no longer authorizes this Run") });
+    error: (code, status) => msgErr(code, status, "Registration no longer authorizes this Run") });
   if (!Number.isSafeInteger(channelInstanceId) || channelInstanceId < 1) {
-    throw new MessageAuthorityError(
+    throw msgErr(
       "agent_run_identity_invalid", 503, "Agent Run Instance identity is unavailable", true,
     );
   }
@@ -738,7 +792,7 @@ export function assertRecallUndoAuthor(
 ): void {
   if (row.recalled_at !== null &&
       (row.author_kind !== principal.kind || row.author_id !== principal.id)) {
-    throw new MessageAuthorityError(
+    throw msgErr(
       "forbidden",
       403,
       "Only the original author can undo a recalled block",
@@ -764,7 +818,7 @@ export async function requireBlockHomeWriteCapability(
       principal,
       capability: "message_active_command",
       error: () =>
-        new MessageAuthorityError("forbidden", 403, "Principal lacks write permission on block home container"),
+        msgErr("forbidden", 403, "Principal lacks write permission on block home container"),
     });
   }
   return homeContainerId;
@@ -779,7 +833,7 @@ async function requireMutableChannelGrant(
   // stale by the time a writer acquires its locks. Fence the exact execution
   // before locking any target block, including every multi-block write.
   if (lock && input.principal.kind === "agent") {
-    if (!input.principal.writeProof) throw new MessageAuthorityError("agent_run_proof_required", 403, "Agent write needs a current Run");
+    if (!input.principal.writeProof) throw msgErr("agent_run_proof_required", 403, "Agent write needs a current Run");
     await requireAgentChannelAccess(transaction, { spaceId: input.spaceId, channelId: input.channelId,
       agentId: input.principal.id, runProof: input.principal.writeProof, capability: "message_active_command" });
   }
@@ -814,7 +868,7 @@ async function authorizeMutableMessageRow(
 ): Promise<MutableMessageRow> {
   if (access === "participant") return message;
   if (principal.kind === "user" && isHumanReadOnlyBlockKind(message.message_kind)) {
-    throw new MessageAuthorityError("message_not_editable", 409, "This system guide is read-only");
+    throw msgErr("message_not_editable", 409, "This system guide is read-only");
   }
   if (message.author_kind === principal.kind && message.author_id === principal.id) {
     return message;
@@ -825,11 +879,11 @@ async function authorizeMutableMessageRow(
   if (access === "coedit") {
     if (principal.kind === "user" || principal.kind === "agent") {
       if (isCollaborativeProse) return message;
-      throw new MessageAuthorityError(
+      throw msgErr(
         "message_not_editable", 409, "System and app blocks cannot be edited collaboratively",
       );
     }
-    throw new MessageAuthorityError("forbidden", 403, "Principal cannot mutate this message");
+    throw msgErr("forbidden", 403, "Principal cannot mutate this message");
   }
   if (access === "coedit_or_admin" &&
       (((principal.kind === "user" || principal.kind === "agent") && isCollaborativeProse) ||
@@ -838,11 +892,11 @@ async function authorizeMutableMessageRow(
   }
   if (principal.kind === "user" && await checkSpaceAdmin()) return message;
   if (access === "coedit_or_admin") {
-    throw new MessageAuthorityError(
+    throw msgErr(
       "message_not_editable", 409, "System and app blocks cannot be removed collaboratively",
     );
   }
-  throw new MessageAuthorityError("forbidden", 403, "Principal cannot mutate this message");
+  throw msgErr("forbidden", 403, "Principal cannot mutate this message");
 }
 
 export async function mutableMessage(
@@ -854,21 +908,16 @@ export async function mutableMessage(
   loadDocument = false,
 ): Promise<MutableMessageRow> {
   const channel = await requireMutableChannelGrant(transaction, input, lock);
-  const rows = await transaction.query<MutableMessageRow>({
-    name: lock ? "message_mutation_candidate_lock_v1" : loadDocument ? "message_mutation_document_read_v1" : includeDeleted
+  const stored = await queryOne<MutableMessageRow>(
+    transaction,
+    lock ? "message_mutation_candidate_lock_v1" : loadDocument ? "message_mutation_document_read_v1" : includeDeleted
       ? "message_mutation_candidate_read_deleted_v1" : "message_mutation_candidate_read_v1",
-    text: `SELECT m.*${lock || loadDocument ? `,
-        (SELECT b.crdt_state FROM data.channel_document_blocks b
-          WHERE b.space_id=m.space_id AND b.channel_id=m.channel_id AND b.block_id=m.message_id
-            AND b.archived_at IS NULL) AS crdt_state,
-        EXISTS (SELECT 1 FROM data.document_comments c WHERE c.space_id=m.space_id
-          AND c.channel_id=m.channel_id AND (c.anchor_block_id=m.message_id OR c.cross_source)) AS has_document_comments` : ""}
+    `SELECT m.*${lock || loadDocument ? MUTABLE_DOCUMENT_EXTRA_SQL : ""}
       FROM data.messages m WHERE m.space_id = $1 AND m.channel_id = $2
       AND m.message_id = $3 ${includeDeleted && !lock ? "" : "AND m.deleted_at IS NULL"} LIMIT 1${lock ? " FOR UPDATE" : ""}`,
-    values: [input.spaceId, input.channelId, input.messageId], maxRows: 1,
-  });
-  const stored = rows[0];
-  if (!stored) throw new MessageAuthorityError("message_not_found", 404, "Message not found");
+    [input.spaceId, input.channelId, input.messageId],
+  );
+  if (!stored) throw msgErr("message_not_found", 404, "Message not found");
   return authorizeMutableMessageRow(
     { ...stored, channel_mode: channel.mode },
     input.principal,
@@ -897,26 +946,22 @@ export async function mutableMessagesBatch(
   const channel = await requireMutableChannelGrant(transaction, input, lock);
   const sortedIds = [...new Set(input.entries.map((entry) => entry.messageId))]
     .sort((left, right) => left.localeCompare(right));
-  const rows = await transaction.query<MutableMessageRow>({
-    name: lock ? "message_mutation_candidates_lock_v1" : "message_mutation_candidates_read_v1",
-    text: `SELECT m.*${lock ? `,
-        (SELECT b.crdt_state FROM data.channel_document_blocks b
-          WHERE b.space_id=m.space_id AND b.channel_id=m.channel_id AND b.block_id=m.message_id
-            AND b.archived_at IS NULL) AS crdt_state,
-        EXISTS (SELECT 1 FROM data.document_comments c WHERE c.space_id=m.space_id
-          AND c.channel_id=m.channel_id AND (c.anchor_block_id=m.message_id OR c.cross_source)) AS has_document_comments` : ""}
+  const rows = await queryRows<MutableMessageRow>(
+    transaction,
+    lock ? "message_mutation_candidates_lock_v1" : "message_mutation_candidates_read_v1",
+    `SELECT m.*${lock ? MUTABLE_DOCUMENT_EXTRA_SQL : ""}
       FROM data.messages m WHERE m.space_id = $1 AND m.channel_id = $2
       AND m.message_id = ANY($3::text[]) AND m.deleted_at IS NULL
       ORDER BY m.message_id${lock ? " FOR UPDATE" : ""}`,
-    values: [input.spaceId, input.channelId, sortedIds],
-    maxRows: sortedIds.length,
-  });
+    [input.spaceId, input.channelId, sortedIds],
+    sortedIds.length,
+  );
   const byId = new Map<string, MutableMessageRow>();
   for (const row of rows) byId.set(String(row.message_id), row);
   const checkSpaceAdmin = makeSpaceAdminChecker(transaction, input.spaceId, input.principal);
   for (const entry of input.entries) {
     const stored = byId.get(entry.messageId);
-    if (!stored) throw new MessageAuthorityError("message_not_found", 404, "Message not found");
+    if (!stored) throw msgErr("message_not_found", 404, "Message not found");
     out.set(
       entry.messageId,
       await authorizeMutableMessageRow({ ...stored, channel_mode: channel.mode }, input.principal, entry.access, checkSpaceAdmin),
@@ -934,7 +979,7 @@ export async function mutationReplay(
     transaction,
     name,
     input,
-    () => new MessageAuthorityError("idempotency_conflict", 409, "Command id was reused"),
+    () => msgErr("idempotency_conflict", 409, "Command id was reused"),
     { ignoreExpiry: true },
   );
 }
@@ -1017,89 +1062,45 @@ export async function finalizeMutation(
     input.now, outboxId, resultJson, input.commandId, input.commandKind,
     input.requestDigest, expiresAt,
   ];
+  const ledgerAndOutbox = `WITH ledger AS (
+      INSERT INTO data.message_mutations
+        (space_id, channel_id, message_id, entity_version, mutation_kind, mutation_json,
+         actor_kind, actor_id, occurred_at) VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9)
+    ), outbox AS (
+      INSERT INTO data.outbox
+        (outbox_id,space_id,topic,aggregate_kind,aggregate_id,aggregate_sequence,
+         payload_json,status,attempts,available_at,lease_until,created_at,updated_at)
+      VALUES ($10,$1,'message','message',$3,$4,$11::jsonb,'pending',0,$9,NULL,$9,$9)
+    )`;
   if (input.bumpContentRevision === false) {
-    await transaction.query({
-      name: "message_mutation_finalize_no_bump_v1",
-      text: `WITH ledger AS (
-          INSERT INTO data.message_mutations
-            (space_id, channel_id, message_id, entity_version, mutation_kind, mutation_json,
-             actor_kind, actor_id, occurred_at) VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9)
-        ), outbox AS (
-          INSERT INTO data.outbox
-            (outbox_id,space_id,topic,aggregate_kind,aggregate_id,aggregate_sequence,
-             payload_json,status,attempts,available_at,lease_until,created_at,updated_at)
-          VALUES ($10,$1,'message','message',$3,$4,$11::jsonb,'pending',0,$9,NULL,$9,$9)
-        )
-        INSERT INTO data.idempotency_keys
-          (space_id,idempotency_key,command_kind,request_digest,result_json,commit_sequence,created_at,expires_at)
-        VALUES ($1,$12,$13,$14,$11::jsonb,NULL,$9,$15)`,
-      values,
-      maxRows: 0,
-    });
+    await execQuery(transaction, "message_mutation_finalize_no_bump_v1", `${ledgerAndOutbox}
+      INSERT INTO data.idempotency_keys
+        (space_id,idempotency_key,command_kind,request_digest,result_json,commit_sequence,created_at,expires_at)
+      VALUES ($1,$12,$13,$14,$11::jsonb,NULL,$9,$15)`, values);
     return undefined;
   }
-  const rows = await transaction.query<{ content_revision: string | number }>({
-    name: "message_mutation_finalize_v1",
-    text: `WITH ledger AS (
-        INSERT INTO data.message_mutations
-          (space_id, channel_id, message_id, entity_version, mutation_kind, mutation_json,
-           actor_kind, actor_id, occurred_at) VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9)
-      ), outbox AS (
-        INSERT INTO data.outbox
-          (outbox_id,space_id,topic,aggregate_kind,aggregate_id,aggregate_sequence,
-           payload_json,status,attempts,available_at,lease_until,created_at,updated_at)
-        VALUES ($10,$1,'message','message',$3,$4,$11::jsonb,'pending',0,$9,NULL,$9,$9)
-      ), rev AS (
-        INSERT INTO data.channel_content_counters
-          (space_id, channel_id, content_revision, updated_at) VALUES ($1,$2,1,$9)
-        ON CONFLICT (space_id, channel_id) DO UPDATE SET
-          content_revision = data.channel_content_counters.content_revision + EXCLUDED.content_revision,
-          updated_at = EXCLUDED.updated_at
-        RETURNING content_revision
-      ), doc_head AS (
-        INSERT INTO data.channel_documents (space_id, channel_id, content_revision, updated_at)
-        SELECT $1,$2,rev.content_revision,$9 FROM rev
-        ON CONFLICT (space_id, channel_id) DO UPDATE SET
-          content_revision = GREATEST(data.channel_documents.content_revision, EXCLUDED.content_revision),
-          updated_at = GREATEST(data.channel_documents.updated_at, EXCLUDED.updated_at)
-      ), replay AS (
-        INSERT INTO data.idempotency_keys
-          (space_id,idempotency_key,command_kind,request_digest,result_json,commit_sequence,created_at,expires_at)
-        SELECT $1,$12,$13,$14,
-          $11::jsonb || jsonb_build_object('contentRevision', rev.content_revision),
-          NULL,$9,$15
-        FROM rev
-      )
-      SELECT content_revision FROM rev`,
+  const row = await queryOne<{ content_revision: string | number }>(
+    transaction,
+    "message_mutation_finalize_v1",
+    `${ledgerAndOutbox}, ${advanceChannelContentRevisionCte("$1", "$2", "$9")}, replay AS (
+      INSERT INTO data.idempotency_keys
+        (space_id,idempotency_key,command_kind,request_digest,result_json,commit_sequence,created_at,expires_at)
+      SELECT $1,$12,$13,$14, $11::jsonb || jsonb_build_object('contentRevision', rev.content_revision),
+        NULL,$9,$15 FROM rev
+    ) SELECT content_revision FROM rev`,
     values,
-    maxRows: 1,
-  });
-  return parseContentRevision(rows[0]?.content_revision);
+  );
+  return parseContentRevision(row?.content_revision);
 }
 
 /** The empty-body hash every delete tombstone records. */
 export async function liveRecipientUserIds(
-  transaction: DatabaseTransaction,
-  spaceId: string,
-  channelId: string,
+  transaction: DatabaseTransaction, spaceId: string, channelId: string,
 ): Promise<string[]> {
-  const recipients = await transaction.query<QueryResultRow & {
-    user_id: string;
-    recipient_count: string | number;
-  }>({
-    name: "message_live_routing_recipients_v4",
-    text: `SELECT recipient.user_id, COUNT(*) OVER () AS recipient_count FROM (
-        SELECT DISTINCT m.user_id FROM data.space_members m JOIN data.channels c
-          ON c.space_id = m.space_id
-        WHERE c.space_id = $1 AND c.channel_id = $2
-          AND ${channelCapabilityPredicate({ capability: "message_content_read", channelAlias: "c",
-            principalKindSql: "'user'", principalIdSql: "m.user_id" })}
-      ) recipient ORDER BY recipient.user_id LIMIT 10000`,
-    values: [spaceId, channelId], maxRows: 10_000,
-  });
-  if (Number(recipients[0]?.recipient_count ?? 0) > 10_000) throw new MessageAuthorityError(
-    "live_recipient_limit_exceeded", 503, "Live recipients exceed 10000",
-  );
+  const recipients = await queryRows<QueryResultRow & { user_id: string; recipient_count: string | number }>(
+    transaction, "message_live_routing_recipients_v4", LIVE_RECIPIENTS_SELECT_SQL, [spaceId, channelId], 10_000);
+  if (Number(recipients[0]?.recipient_count ?? 0) > 10_000) throw msgErr(
+    "live_recipient_limit_exceeded", 503, "Live recipients exceed 10000");
   return recipients.map((row) => row.user_id);
 }
 
@@ -1108,16 +1109,14 @@ function parseLiveAudienceRow(row: {
   recipient_user_ids?: string[] | null;
   instance_owner_user_ids?: string[] | null;
 } | undefined): ChannelLiveAudience {
-  if (Number(row?.recipient_count ?? 0) > 10_000) throw new MessageAuthorityError(
-    "live_recipient_limit_exceeded", 503, "Live recipients exceed 10000",
-  );
+  if (Number(row?.recipient_count ?? 0) > 10_000) throw msgErr(
+    "live_recipient_limit_exceeded", 503, "Live recipients exceed 10000");
   const recipientUserIds = Array.isArray(row?.recipient_user_ids)
     ? row.recipient_user_ids.map((id) => String(id)) : [];
   const instanceOwnerUserIds = Array.isArray(row?.instance_owner_user_ids)
     ? row.instance_owner_user_ids.map((id) => String(id)) : [];
-  if (instanceOwnerUserIds.length > 512) throw new MessageAuthorityError(
-    "live_recipient_limit_exceeded", 503, "Active Run owners exceed 512",
-  );
+  if (instanceOwnerUserIds.length > 512) throw msgErr(
+    "live_recipient_limit_exceeded", 503, "Active Run owners exceed 512");
   return { recipientUserIds, instanceOwnerUserIds };
 }
 
@@ -1127,36 +1126,14 @@ function parseLiveAudienceRow(row: {
  * and recovers a lost origin read cleanly.
  */
 export async function liveChannelAudience(
-  transaction: DatabaseTransaction,
-  spaceId: string,
-  channelId: string,
+  transaction: DatabaseTransaction, spaceId: string, channelId: string,
 ): Promise<ChannelLiveAudience> {
-  const row = (await transaction.query<QueryResultRow & {
+  const row = await queryOne<QueryResultRow & {
     recipient_count: string | number;
     recipient_user_ids: string[] | null;
     instance_owner_user_ids: string[] | null;
-  }>({
-    name: "message_live_audience_v1",
-    text: `WITH recipients AS MATERIALIZED (
-        SELECT recipient.user_id, COUNT(*) OVER () AS recipient_count FROM (
-          SELECT DISTINCT m.user_id FROM data.space_members m JOIN data.channels c
-            ON c.space_id = m.space_id
-          WHERE c.space_id = $1 AND c.channel_id = $2
-            AND ${channelCapabilityPredicate({ capability: "message_content_read", channelAlias: "c",
-              principalKindSql: "'user'", principalIdSql: "m.user_id" })}
-        ) recipient ORDER BY recipient.user_id LIMIT 10000
-      ), owners AS (
-        SELECT DISTINCT r.owner_user_id FROM data.runs r
-        WHERE r.channel_id = $2 AND r.status IN (${ACTIVE_RUN_STATUS_SQL})
-        ORDER BY r.owner_user_id LIMIT 513
-      )
-      SELECT
-        COALESCE((SELECT MAX(recipient_count) FROM recipients), 0) AS recipient_count,
-        COALESCE((SELECT jsonb_agg(user_id ORDER BY user_id) FROM recipients), '[]'::jsonb) AS recipient_user_ids,
-        COALESCE((SELECT jsonb_agg(owner_user_id ORDER BY owner_user_id) FROM owners), '[]'::jsonb) AS instance_owner_user_ids`,
-    values: [spaceId, channelId],
-    maxRows: 1,
-  }))[0];
+  }>(transaction, "message_live_audience_v1",
+    `WITH ${LIVE_AUDIENCE_CTES_SQL} SELECT ${LIVE_AUDIENCE_SELECT_COLS}`, [spaceId, channelId]);
   return parseLiveAudienceRow(row);
 }
 
@@ -1192,7 +1169,7 @@ export async function messageLiveRouting(
   // Read live recipients, active Run owners, notified attention summaries, and
   // any open question cards waiting on the sending/editing Human in one
   // statement so every append/edit delivers immediately with zero extra DB RTTs.
-  const row = (await transaction.query<QueryResultRow & {
+  const row = await queryOne<QueryResultRow & {
     recipient_count: string | number;
     recipient_user_ids: string[] | null;
     instance_owner_user_ids: string[] | null;
@@ -1203,21 +1180,7 @@ export async function messageLiveRouting(
     open_questions?: Array<{
       request_ref: string; asker_instance_id: string; text: string | null;
     }> | null;
-  }>({
-    name: "message_live_routing_v1",
-    text: `WITH recipients AS MATERIALIZED (
-        SELECT recipient.user_id, COUNT(*) OVER () AS recipient_count FROM (
-          SELECT DISTINCT m.user_id FROM data.space_members m JOIN data.channels c
-            ON c.space_id = m.space_id
-          WHERE c.space_id = $1 AND c.channel_id = $2
-            AND ${channelCapabilityPredicate({ capability: "message_content_read", channelAlias: "c",
-              principalKindSql: "'user'", principalIdSql: "m.user_id" })}
-        ) recipient ORDER BY recipient.user_id LIMIT 10000
-      ), owners AS (
-        SELECT DISTINCT r.owner_user_id FROM data.runs r
-        WHERE r.channel_id = $2 AND r.status IN (${ACTIVE_RUN_STATUS_SQL})
-        ORDER BY r.owner_user_id LIMIT 513
-      ), summaries AS (
+  }>(transaction, "message_live_routing_v1", `WITH ${LIVE_AUDIENCE_CTES_SQL}, summaries AS (
         SELECT subject.subject_id,COUNT(*) AS unread_count,
           (ARRAY_AGG(a.message_id ORDER BY a.timeline_sequence DESC))[1] AS message_id,
           (ARRAY_AGG(a.kind ORDER BY a.timeline_sequence DESC))[1] AS kind,
@@ -1241,10 +1204,7 @@ export async function messageLiveRouting(
           AND p.program_id LIKE 'norn-ask:%'
         ORDER BY r.created_at DESC LIMIT 20
       )
-      SELECT
-        COALESCE((SELECT MAX(recipient_count) FROM recipients), 0) AS recipient_count,
-        COALESCE((SELECT jsonb_agg(user_id ORDER BY user_id) FROM recipients), '[]'::jsonb) AS recipient_user_ids,
-        COALESCE((SELECT jsonb_agg(owner_user_id ORDER BY owner_user_id) FROM owners), '[]'::jsonb) AS instance_owner_user_ids,
+      SELECT ${LIVE_AUDIENCE_SELECT_COLS},
         COALESCE((SELECT jsonb_agg(jsonb_build_object(
           'subject_id', s.subject_id, 'unread_count', s.unread_count, 'message_id', s.message_id,
           'kind', s.kind, 'timeline_sequence', s.timeline_sequence,
@@ -1253,9 +1213,7 @@ export async function messageLiveRouting(
         COALESCE((SELECT jsonb_agg(jsonb_build_object(
           'request_ref', q.request_ref, 'asker_instance_id', q.asker_instance_id, 'text', q.text
         )) FROM open_questions q), '[]'::jsonb) AS open_questions`,
-    values: [spaceId, channelId, attention.map((item) => item.subject_id), holderUserId ?? null],
-    maxRows: 1,
-  }))[0];
+    [spaceId, channelId, attention.map((item) => item.subject_id), holderUserId ?? null]);
   if (!row && options?.optionalOnEmptyRow) return undefined;
   const { recipientUserIds, instanceOwnerUserIds } = parseLiveAudienceRow(row);
   const recipientSet = new Set(recipientUserIds);
@@ -1271,7 +1229,7 @@ export async function messageLiveRouting(
   for (const item of notified) {
     const attentionSummary = summaries.get(item.subject_id);
     notifications.set(item.subject_id.slice("user:".length), { userId: item.subject_id.slice("user:".length),
-      notification: { reason: item.kind, ...(attentionSummary ? { attention: attentionSummary } : {}) } });
+      notification: compact({ reason: item.kind, attention: attentionSummary }) });
   }
   const openQuestionsByInstance: Record<string, { requestRef: string; text: string }[]> | undefined =
     holderUserId && instanceOwnerUserIds.length > 0 && Array.isArray(row?.open_questions)
@@ -1289,12 +1247,12 @@ export async function messageLiveRouting(
           return byAsker;
         })()
       : undefined;
-  return {
+  return compact({
     recipientUserIds,
     recipientNotifications: [...notifications.values()],
     instanceOwnerUserIds,
-    ...(openQuestionsByInstance !== undefined ? { openQuestionsByInstance } : {}),
-  };
+    openQuestionsByInstance,
+  });
 }
 
 export interface MessageLiveRouting {
@@ -1324,18 +1282,18 @@ export function publishedResult(
   billing: SpaceBillingPolicy,
   input: { billable: boolean; now: string },
 ): Record<string, unknown> {
-  if (!admission) throw new MessageAuthorityError(
+  if (!admission) throw msgErr(
     "billing_admission_unavailable", 500, "Message billing admission is unavailable",
   );
   if (input.billable) {
     const { channel_id: _channel, accepted: _accepted, result_json: _result, sequence_confirmed: _confirmed,
       ...row } = admission;
     const rejection = billing.message.rejection(row, { now: input.now });
-    if (rejection) throw new MessageAuthorityError(
+    if (rejection) throw msgErr(
       rejection.code, rejection.status, rejection.message, rejection.retryable ?? false,
     );
   }
-  if (!admission.result_json) throw new MessageAuthorityError(
+  if (!admission.result_json) throw msgErr(
     "message_receipt_unavailable", 500, "Message receipt is unavailable",
   );
   const notice = input.billable ? billing.message.notice?.(admission) : null;
@@ -1477,7 +1435,7 @@ export type HistoryPageRow = QueryResultRow & {
 /** A placement serves reads only while active on a shard; anything else is retryable unavailability. */
 export function activeMessagePlacement(spaceId: string, placement: SpacePlacement): SpacePlacement {
   if (placement.spaceId !== spaceId || placement.state !== "active" || !placement.shardId) {
-    throw new MessageAuthorityError("space_placement_unavailable", 503, "Space placement is unavailable", true);
+    throw msgErr("space_placement_unavailable", 503, "Space placement is unavailable", true);
   }
   return placement;
 }
@@ -1524,7 +1482,7 @@ export class PostgresMessageRepositoryCore {
       const suppliedShardId = bounded(supplied.shardId, "placement.shardId");
       if (suppliedSpaceId !== spaceId ||
           !Number.isSafeInteger(supplied.placementEpoch) || supplied.placementEpoch < 1) {
-        throw new MessageAuthorityError(
+        throw msgErr(
           "space_placement_unavailable", 503, "Space placement is unavailable", true,
         );
       }
@@ -1538,7 +1496,7 @@ export class PostgresMessageRepositoryCore {
     }
     const placement = await this.placements.resolve({ requestId, operation }, spaceId);
     if (placement.state !== "active" || !placement.shardId) {
-      throw new MessageAuthorityError("space_placement_unavailable", 503, "Space placement is unavailable", true);
+      throw msgErr("space_placement_unavailable", 503, "Space placement is unavailable", true);
     }
     return placement;
   }
@@ -1598,7 +1556,7 @@ export class PostgresMessageRepositoryCore {
       const replay = await mutationReplay(transaction, { spaceId, commandId, commandKind, requestDigest });
       if (replay) return replay;
       const candidate = await mutableMessage(transaction, { spaceId, channelId, messageId, principal }, true, access);
-      if (Number(candidate.entity_version) !== mutation.expectedVersion) throw new MessageAuthorityError(
+      if (Number(candidate.entity_version) !== mutation.expectedVersion) throw msgErr(
         "message_version_conflict", 409, "Message version changed",
       );
       return apply(transaction, candidate);

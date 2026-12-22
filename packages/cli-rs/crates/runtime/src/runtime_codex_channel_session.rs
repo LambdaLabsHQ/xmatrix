@@ -86,7 +86,10 @@ async fn run_codex_app_external(run: ExternalRun<'_>) -> error::Result<()> {
         } = standby;
         app.open_thread(cwd, resume_session_key.as_deref(), resume_requested)
             .await?;
-        (app, Some((parameter_schemas, available_models, initial_usage)))
+        (
+            app,
+            Some((parameter_schemas, available_models, initial_usage)),
+        )
     } else {
         let app = spawn_initialized_codex_app(
             cmd,
@@ -104,21 +107,22 @@ async fn run_codex_app_external(run: ExternalRun<'_>) -> error::Result<()> {
             .as_deref()
             .map(str::trim)
             .filter(|value| !value.is_empty())
-            && goal.active != Some(false) {
-                match app.set_goal(objective).await {
-                    Ok(value) => {
-                        latest_goal = codex_goal_status_from_get_response(&value)
-                            .or_else(|| Some(goal.clone()));
-                    }
-                    Err(err) => {
-                        eprintln!(
-                            "{} could not restore xMatrix goal in Codex app-server: {err}",
-                            "⚠".yellow().bold()
-                        );
-                        latest_goal = Some(goal.clone());
-                    }
-                }
+        && goal.active != Some(false)
+    {
+        match app.set_goal(objective).await {
+            Ok(value) => {
+                latest_goal =
+                    codex_goal_status_from_get_response(&value).or_else(|| Some(goal.clone()));
             }
+            Err(err) => {
+                eprintln!(
+                    "{} could not restore xMatrix goal in Codex app-server: {err}",
+                    "⚠".yellow().bold()
+                );
+                latest_goal = Some(goal.clone());
+            }
+        }
+    }
     if let Ok(goal) = refresh_codex_goal_status(&mut app).await {
         // The provider is authoritative after a fresh start or persisted
         // thread resume. This also restores goals created directly in Codex.
@@ -191,10 +195,12 @@ async fn run_codex_app_external(run: ExternalRun<'_>) -> error::Result<()> {
             latest_model.as_deref(),
             latest_effort.as_deref(),
         );
-        for (id, value) in requested {
-            crate::harness_parameters::validate(&parameters, id, value)
-                .map_err(CliError::Launch)?;
-        }
+        crate::runtime_run_loop_input::validate_startup_parameters(
+            &parameters,
+            requested,
+            |_| false,
+            "",
+        )?;
         for (id, value) in requested {
             app.apply_parameter(&parameters, latest_model.as_deref(), id, value)
                 .await
@@ -413,18 +419,29 @@ async fn run_codex_app_external(run: ExternalRun<'_>) -> error::Result<()> {
                 );
                 write_current_run_status("turn_running", false, None);
                 let turn_result = run
-                    .submit_turn(&mut events, &prompt, None, Some(&channel_id), true, None, None)
+                    .submit_turn(
+                        &mut events,
+                        &prompt,
+                        None,
+                        Some(&channel_id),
+                        true,
+                        None,
+                        None,
+                    )
                     .await;
                 run.settle_turn(turn_result, Some(&channel_id), None, None)
                     .await?
             }
             RunLoopInput::Event(event) => {
-                if let Some(reply) = crate::runtime_harness_questions::questionnaire_reply(&event) {
-                    let answered = run.app.interrupter().answer_question(&reply).await;
-                    if answered || reply.inbox_id.is_some() {
-                        crate::runtime_harness_questions::ack_questionnaire_reply(&relay, &reply);
-                        continue;
-                    }
+                let interrupter = run.app.interrupter();
+                if crate::runtime_run_loop_input::handle_idle_questionnaire_event(
+                    &event,
+                    &relay,
+                    |reply| async move { interrupter.answer_question(&reply).await },
+                )
+                .await
+                {
+                    continue;
                 }
                 let reconnected = matches!(
                     &*event,
@@ -714,13 +731,13 @@ impl CodexRun<'_> {
                     if turn.failure_reported_by_hub {
                         write_current_run_status("turn_failed", false, Some(&failure_detail));
                     } else {
-                    report_turn_failure(
-                        self.relay,
-                        channel_id,
-                        self.agent,
-                        &failure_detail,
-                        turn.restart_after_turn,
-                    );
+                        report_turn_failure(
+                            self.relay,
+                            channel_id,
+                            self.agent,
+                            &failure_detail,
+                            turn.restart_after_turn,
+                        );
                     }
                     if codex_auth_failure_requires_exit(&failure_detail) {
                         return Ok(Some(CodexRunEnd::AuthFailure));
@@ -831,11 +848,15 @@ impl ChannelControlledRuntime for CodexRun<'_> {
     }
 
     fn current_model(&self) -> Option<String> {
-        self.latest_model.clone().or_else(|| self.app.current_model.clone())
+        self.latest_model
+            .clone()
+            .or_else(|| self.app.current_model.clone())
     }
 
     fn current_effort(&self) -> Option<String> {
-        self.latest_effort.clone().or_else(|| self.app.current_effort.clone())
+        self.latest_effort
+            .clone()
+            .or_else(|| self.app.current_effort.clone())
     }
 
     async fn parameter_control(
@@ -892,6 +913,7 @@ impl ChannelControlledRuntime for CodexRun<'_> {
     }
 
     fn pending_parameter_selection(&self, id: &str) -> Option<String> {
-        self.app.pending_parameter_value(id, self.latest_model.as_deref())
+        self.app
+            .pending_parameter_value(id, self.latest_model.as_deref())
     }
 }

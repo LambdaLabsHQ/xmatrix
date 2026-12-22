@@ -31,8 +31,8 @@ import {
   BRIEFING_ATTEMPTS, HEAD_REVISION, LINK_COLUMNS, MAX_BRIEFING_PAGES, MAX_DEPTH, MAX_GIT_REVISIONS,
   MAX_GUEST_EMAILS_PER_REQUEST, MAX_HISTORY, MAX_LINKS, MAX_OVERVIEW_RESULTS, MAX_PAGES, MAX_PAGE_GUESTS,
   OVERVIEW_DAYS, PageControlError, UNNAMED_PAGE, blockId, bounded, briefingHash, briefingSpanRows,
-  briefingStretch, guestEmail, linkAnchor, linkOf, linkRows, pageActor,
-  readerPage, readerTree, requireSharer, resolvedPageTitle, revisionOf,
+  briefingStretch, guestEmail, linkAnchor, linkOf, linkRows, pageActor, pageScope,
+  readerPage, readerTree, requireSharer, resolvedPageTitle, revisionOf, spaceScope,
   type Actor, type LinkRow, type PageBriefingChange, type PageBriefingReader, type PageBriefingSpan,
   type PageBriefingStanding, type PagePrincipal, type PageRow, type PageScopeInput, type RevisionRow,
 } from "./page-control-shared.js";
@@ -59,10 +59,10 @@ function assertPageCheck(check: { ok: boolean; error_code?: string; error_status
 export class PostgresPageRepository extends PostgresPageDocumentRepository {
   async setSummary(input: { requestId: string; spaceId: string; pageId: string; principal: PagePrincipal;
     baseRevision: number; summary: string }): Promise<{ summary: NonNullable<PageSummary["summary"]> }> {
-    const spaceId = bounded(input.spaceId, "spaceId"), pageId = bounded(input.pageId, "pageId");
+    const { requestId, spaceId, pageId } = pageScope(input);
     const check = validateSetPageSummary(typeof input.summary === "string" ? input.summary : "", input.baseRevision);
     assertPageCheck(check);
-    return this.inSpace(bounded(input.requestId, "requestId"), "page.summary.set", spaceId, async (tx) => {
+    return this.inSpace(requestId, "page.summary.set", spaceId, async (tx) => {
       const actor = await pageActor(tx, spaceId, input.principal, true);
       await this.page(tx, spaceId, actor, pageId, "edit");
       const [row] = await tx.query<QueryResultRow & { summary_at: Date | string }>({ name: "page_summary_set_v1",
@@ -76,13 +76,13 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
 
   async recordSummary(input: { requestId: string; spaceId: string; pageId: string; revision: number; summary: string;
     result?: { kind: PageResultKind; text: string } }): Promise<{ recorded: boolean }> {
-    const spaceId = bounded(input.spaceId, "spaceId"), pageId = bounded(input.pageId, "pageId");
+    const { requestId, spaceId, pageId } = pageScope(input);
     const check = validateRecordPageSummary(
       typeof input.summary === "string" ? input.summary : "", input.revision,
       Boolean(input.result), input.result?.kind ?? "", input.result?.text ?? "", [...PAGE_RESULT_KINDS],
     );
     assertPageCheck(check);
-    return this.inSpace(bounded(input.requestId, "requestId"), "page.summary.record", spaceId, async (tx) => {
+    return this.inSpace(requestId, "page.summary.record", spaceId, async (tx) => {
       const [row] = await tx.query<QueryResultRow & { previous_revision: string | null }>({ name: "page_summary_record_v2",
         text: `WITH before AS (SELECT summary_revision FROM data.pages WHERE space_id=$1 AND page_id=$2 FOR UPDATE)
           UPDATE data.pages SET summary=$3, summary_revision=$4, summary_at=now()
@@ -184,11 +184,11 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
   }
 
   async markOverviewSeen(input: { requestId: string; spaceId: string; principal: PagePrincipal; through: string }): Promise<{ seenAt: string }> {
-    const spaceId = bounded(input.spaceId, "spaceId");
+    const { requestId, spaceId } = spaceScope(input);
     if (input.principal.kind !== "user") throw new PageControlError("page_overview_human_only", 403);
     const through = typeof input.through === "string" ? Date.parse(input.through) : Number.NaN;
     if (!Number.isFinite(through)) throw new PageControlError("invalid_request", 400, "through is invalid");
-    return this.inSpace(bounded(input.requestId, "requestId"), "page.overview.seen", spaceId, async (tx) => {
+    return this.inSpace(requestId, "page.overview.seen", spaceId, async (tx) => {
       const actor = await pageActor(tx, spaceId, input.principal, false);
       const [stored] = await tx.query<QueryResultRow & { seen_at: Date | string }>({ name: "page_overview_mark_seen_v1",
         text: `INSERT INTO data.page_overview_reads (space_id,user_id,seen_at,updated_at)
@@ -203,10 +203,10 @@ export class PostgresPageRepository extends PostgresPageDocumentRepository {
 
   async markResultHandled(input: { requestId: string; spaceId: string; principal: PagePrincipal; pageId: string;
     revision: number; conversationId?: string }): Promise<{ handled: true }> {
-    const spaceId = bounded(input.spaceId, "spaceId"), pageId = bounded(input.pageId, "pageId");
+    const { requestId, spaceId, pageId } = pageScope(input);
     assertPageCheck(validateHumanRevisionAction(input.principal.kind, "page_overview_human_only", input.revision, false, "revision is invalid"));
     const conversationId = input.conversationId === undefined ? null : bounded(input.conversationId, "conversationId");
-    return this.inSpace(bounded(input.requestId, "requestId"), "page.overview.handled", spaceId, async (tx) => {
+    return this.inSpace(requestId, "page.overview.handled", spaceId, async (tx) => {
       const actor = await pageActor(tx, spaceId, input.principal, false);
       await this.page(tx, spaceId, actor, pageId, "read");
       const marked = await tx.query({ name: "page_result_mark_v1",

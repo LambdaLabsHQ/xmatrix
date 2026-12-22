@@ -1,15 +1,14 @@
+import { isEditableProseLink } from "../document/document-link";
 import { EXCLUDED_PROSE_OFFSET_SELECTOR, readProseFragment } from "../document/document-prose-dom";
 import { visibleSourceIndex } from "./reduction-request";
 
-export function isAppleContextMenuCtrlClick(event: { readonly ctrlKey: boolean }): boolean {
-  return event.ctrlKey && typeof navigator !== "undefined" && /Mac|iPhone|iPad/iu.test(navigator.platform || navigator.userAgent);
-}
+export { isAppleContextMenuCtrlClick } from "../document/document-link";
 
 const INLINE_EDIT_BYPASS_SELECTOR =
   "a, button, input, textarea, select, summary, video, audio, .message-video-attachment, .media-download-progress, [data-inline-edit-bypass], [role='button'], [role='link'], [data-task-checkbox], [data-working-cursor-flag], [data-agent-edit-diff], [contenteditable='true']";
 
 export function isInlineEditBypassTarget(target: EventTarget | null): boolean {
-  return target instanceof Element && Boolean(target.closest(INLINE_EDIT_BYPASS_SELECTOR));
+  return target instanceof Element && Boolean(target.closest(INLINE_EDIT_BYPASS_SELECTOR)) && !isEditableProseLink(target);
 }
 
 const TAIL_KEYDOWN_BYPASS_SELECTOR =

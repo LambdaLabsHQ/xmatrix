@@ -3,8 +3,6 @@ use std::sync::Arc;
 
 use tokio::sync::Notify;
 
-use serde::{Deserialize, Serialize};
-
 use crate::protocol::SerializedAgent;
 
 /// Retention: how much of one Instance's trace the host keeps readable.
@@ -20,27 +18,26 @@ pub(crate) const HOST_TRACE_PAGE_MAX_EVENTS: usize = 500;
 pub(crate) const HOST_TRACE_PAGE_MAX_BYTES: usize = 512 * 1024;
 const HOST_TRACE_TERMINAL_TOMBSTONES: usize = 32;
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct AgentTraceOrder {
-    pub stream_id: String,
-    pub sequence: u64,
-}
+wire_struct! {
+    #[derive(PartialEq)]
+    pub struct AgentTraceOrder {
+        pub stream_id: String,
+        pub sequence: u64,
+    }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct AgentHostTraceEvent {
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub trace_order: Option<AgentTraceOrder>,
-    pub id: String,
-    #[serde(rename = "type")]
-    pub event_type: String,
-    pub workspace_user_id: String,
-    pub agent_id: String,
-    pub agent_name: String,
-    pub channel_id: String,
-    pub metadata: serde_json::Value,
-    pub timestamp: String,
+    #[derive(PartialEq)]
+    pub struct AgentHostTraceEvent {
+        pub trace_order?: AgentTraceOrder,
+        pub id: String,
+        #[serde(rename = "type")]
+        pub event_type: String,
+        pub workspace_user_id: String,
+        pub agent_id: String,
+        pub agent_name: String,
+        pub channel_id: String,
+        pub metadata: serde_json::Value,
+        pub timestamp: String,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -548,26 +545,15 @@ fn force_session_agent(
         .and_then(serde_json::Value::as_object)
         .cloned()
         .unwrap_or_default();
-    agent.insert(
-        "id".to_string(),
-        serde_json::Value::String(session.agent_id.clone()),
-    );
-    agent.insert(
-        "instanceId".to_string(),
-        serde_json::Value::String(session.instance_id.clone()),
-    );
-    agent.insert(
-        "runtimeInstanceId".to_string(),
-        serde_json::Value::String(session.instance_id.clone()),
-    );
-    agent.insert(
-        "name".to_string(),
-        serde_json::Value::String(session.agent_name.clone()),
-    );
-    agent.insert(
-        "type".to_string(),
-        serde_json::Value::String(session.agent_type.clone()),
-    );
+    for (key, value) in [
+        ("id", &session.agent_id),
+        ("instanceId", &session.instance_id),
+        ("runtimeInstanceId", &session.instance_id),
+        ("name", &session.agent_name),
+        ("type", &session.agent_type),
+    ] {
+        agent.insert(key.to_string(), serde_json::Value::String(value.clone()));
+    }
     record.insert("agent".to_string(), serde_json::Value::Object(agent));
     payload
 }

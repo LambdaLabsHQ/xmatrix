@@ -25,7 +25,11 @@ fn is_terminal_http_status(status: u16) -> bool {
 
 fn next_backoff_duration(attempts: u32) -> Duration {
     let shift = attempts.saturating_sub(1).min(6);
-    Duration::from_secs(BACKOFF_BASE_SECS.saturating_mul(1u64 << shift).min(BACKOFF_MAX_SECS))
+    Duration::from_secs(
+        BACKOFF_BASE_SECS
+            .saturating_mul(1u64 << shift)
+            .min(BACKOFF_MAX_SECS),
+    )
 }
 
 fn batch(

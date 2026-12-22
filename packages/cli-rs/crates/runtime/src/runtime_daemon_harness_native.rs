@@ -1,14 +1,5 @@
-//! Zero-prerequisite native installation support for daemon-managed agents:
-//! 1. Codex CLI: installs, updates, and uninstalls OpenAI's official precompiled
-//!    native bundle directly from `registry.npmjs.org/@openai/codex` (with
-//!    SHA-512 integrity verification and full sibling assets: `codex-path/rg`,
-//!    `codex-code-mode-host`, `codex-resources/voice`), requiring zero Node.js
-//!    or `npm`.
-//! 2. Managed portable Node.js LTS: when an npm-only harness (such as Gemini
-//!    CLI, DeepSeek Harness, Qwen Code, Cline, or Pi) runs on a machine without
-//!    Node.js, bootstraps an official SHA-256-verified Node.js v22 LTS runtime
-//!    into xMatrix's local data directory so one-click installs succeed without
-//!    asking the user to install Node.js manually.
+//! Zero-prerequisite native installation support for daemon-managed agents
+//! (Codex native bundle + managed portable Node.js LTS, Bun, and uv).
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -75,7 +66,9 @@ fn parse_codex_platform_dep(
     arch: &str,
 ) -> std::result::Result<(String, String, &'static str), String> {
     let Some((dep_key, target_triple)) = codex_platform_spec(os, arch) else {
-        return Err(format!("Unsupported platform for native Codex install: {os}/{arch}"));
+        return Err(format!(
+            "Unsupported platform for native Codex install: {os}/{arch}"
+        ));
     };
     let doc: serde_json::Value = serde_json::from_slice(latest_body)
         .map_err(|_| "Could not parse @openai/codex metadata from npm registry".to_string())?;
@@ -89,20 +82,16 @@ fn parse_codex_platform_dep(
         .get("optionalDependencies")
         .and_then(|deps| deps.get(dep_key))
         .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| format!("@openai/codex {version} does not publish a binary for {os}/{arch}"))?;
-    let (pkg, pkg_version) = if let Some(rest) = spec.strip_prefix("npm:") {
-        let (pkg, ver) = rest
-            .rsplit_once('@')
+        .ok_or_else(|| {
+            format!("@openai/codex {version} does not publish a binary for {os}/{arch}")
+        })?;
+    let (pkg, pkg_version) =
+        crate::runtime_daemon_harness_inventory::parse_npm_optional_dep(dep_key, spec)
             .ok_or_else(|| format!("Unexpected optionalDependency spec for {dep_key}"))?;
-        (pkg, ver)
-    } else {
-        (dep_key, spec)
-    };
     if pkg != "@openai/codex" && pkg != dep_key {
-        return Err(format!("Unexpected package name in Codex platform spec: {pkg}"));
-    }
-    if !crate::runtime_daemon_harness_inventory::valid_latest_version(pkg_version) {
-        return Err(format!("Invalid version in Codex platform spec: {pkg_version}"));
+        return Err(format!(
+            "Unexpected package name in Codex platform spec: {pkg}"
+        ));
     }
     let meta_url = format!(
         "{NPM_REGISTRY_PREFIX}{}/{pkg_version}",
@@ -158,7 +147,9 @@ fn parse_nodejs_shasums(
     arch: &str,
 ) -> std::result::Result<(String, String, Vec<u8>), String> {
     let Some(suffix) = node_archive_suffix(os, arch) else {
-        return Err(format!("Unsupported platform for portable Node.js: {os}/{arch}"));
+        return Err(format!(
+            "Unsupported platform for portable Node.js: {os}/{arch}"
+        ));
     };
     let want_tail = format!("-{suffix}");
     for line in body.lines() {
@@ -179,7 +170,9 @@ fn parse_nodejs_shasums(
         let url = format!("{NODEJS_LTS_BASE_URL}{filename}");
         return Ok((filename.to_string(), url, digest));
     }
-    Err(format!("Could not find Node.js LTS archive matching {suffix}"))
+    Err(format!(
+        "Could not find Node.js LTS archive matching {suffix}"
+    ))
 }
 
 fn validate_archive_entry(entry: &str) -> std::result::Result<(), String> {
@@ -188,33 +181,44 @@ fn validate_archive_entry(entry: &str) -> std::result::Result<(), String> {
         return Ok(());
     }
     if trimmed.starts_with('/') || trimmed.starts_with('\\') {
-        return Err(format!("Refusing archive with absolute path entry: {trimmed}"));
+        return Err(format!(
+            "Refusing archive with absolute path entry: {trimmed}"
+        ));
     }
     let bytes = trimmed.as_bytes();
     if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
-        return Err(format!("Refusing archive with drive-qualified entry: {trimmed}"));
+        return Err(format!(
+            "Refusing archive with drive-qualified entry: {trimmed}"
+        ));
     }
-    if trimmed
-        .split(['/', '\\'])
-        .any(|segment| segment == "..")
-    {
-        return Err(format!("Refusing archive with parent-traversal entry: {trimmed}"));
+    if trimmed.split(['/', '\\']).any(|segment| segment == "..") {
+        return Err(format!(
+            "Refusing archive with parent-traversal entry: {trimmed}"
+        ));
     }
     Ok(())
 }
 
-async fn fetch_bounded_bytes(url: &str) -> std::result::Result<Vec<u8>, String> {
+async fn send_checked_get(url: &str, verb: &str) -> std::result::Result<reqwest::Response, String> {
     let client = xmatrix_cli_core::http::client()
         .map_err(|error| format!("HTTP client unavailable: {error}"))?;
+    let response = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|error| format!("Could not {verb} {url}: {error}"))?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "Download from {url} returned HTTP {}",
+            response.status()
+        ));
+    }
+    Ok(response)
+}
+
+async fn fetch_bounded_bytes(url: &str) -> std::result::Result<Vec<u8>, String> {
     let fetch = async {
-        let mut response = client
-            .get(url)
-            .send()
-            .await
-            .map_err(|error| format!("Could not fetch {url}: {error}"))?;
-        if !response.status().is_success() {
-            return Err(format!("Download from {url} returned HTTP {}", response.status()));
-        }
+        let mut response = send_checked_get(url, "fetch").await?;
         let mut body = Vec::new();
         while let Some(chunk) = response
             .chunk()
@@ -239,17 +243,8 @@ async fn stream_download_verified(
     expected_digest: &[u8],
     hash_kind: HashKind,
 ) -> std::result::Result<u64, String> {
-    let client = xmatrix_cli_core::http::client()
-        .map_err(|error| format!("HTTP client unavailable: {error}"))?;
     let download = async {
-        let mut response = client
-            .get(url)
-            .send()
-            .await
-            .map_err(|error| format!("Could not download {url}: {error}"))?;
-        if !response.status().is_success() {
-            return Err(format!("Download from {url} returned HTTP {}", response.status()));
-        }
+        let mut response = send_checked_get(url, "download").await?;
         let mut file = tokio::fs::File::create(dest)
             .await
             .map_err(|error| format!("Could not create {}: {error}", dest.display()))?;
@@ -290,6 +285,22 @@ async fn stream_download_verified(
         .map_err(|_| format!("Timed out downloading {url}"))?
 }
 
+async fn run_guarded_output(
+    command: &mut Command,
+    timeout: Duration,
+    label: &str,
+) -> std::result::Result<std::process::Output, String> {
+    let child = command
+        .spawn()
+        .map_err(|error| format!("Could not start {label}: {error}"))?;
+    let _tree = crate::process_tree::ProcessTreeGuard::bind_tokio_child(&child)
+        .map_err(|error| format!("Could not guard {label}: {error}"))?;
+    tokio::time::timeout(timeout, child.wait_with_output())
+        .await
+        .map_err(|_| format!("Timed out running {label}"))?
+        .map_err(|error| format!("{label} failed: {error}"))
+}
+
 fn tar_program() -> &'static str {
     if cfg!(windows) { "tar.exe" } else { "tar" }
 }
@@ -305,15 +316,7 @@ async fn run_tar(args: &[&std::ffi::OsStr]) -> std::result::Result<Vec<u8>, Stri
     #[cfg(windows)]
     command.creation_flags(0x0800_0000);
     crate::process_tree::configure_tokio_process_tree(&mut command);
-    let child = command
-        .spawn()
-        .map_err(|error| format!("Could not start {}: {error}", tar_program()))?;
-    let _tree = crate::process_tree::ProcessTreeGuard::bind_tokio_child(&child)
-        .map_err(|error| format!("Could not guard {}: {error}", tar_program()))?;
-    let output = tokio::time::timeout(EXTRACT_TIMEOUT, child.wait_with_output())
-        .await
-        .map_err(|_| "Timed out extracting archive".to_string())?
-        .map_err(|error| format!("Archive extraction failed: {error}"))?;
+    let output = run_guarded_output(&mut command, EXTRACT_TIMEOUT, tar_program()).await?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(format!(
@@ -417,29 +420,37 @@ pub(crate) fn is_managed_codex_launcher(launcher: &Path) -> bool {
     if launcher.starts_with(&root) {
         return true;
     }
-    match (std::fs::canonicalize(launcher), std::fs::canonicalize(&root)) {
+    match (
+        std::fs::canonicalize(launcher),
+        std::fs::canonicalize(&root),
+    ) {
         (Ok(canon_launcher), Ok(canon_root)) => canon_launcher.starts_with(&canon_root),
         _ => false,
     }
 }
 
+#[cfg(unix)]
+fn unix_codex_symlink_state(root: &Path) -> Option<(PathBuf, PathBuf, bool, bool)> {
+    let local_bin = xmatrix_cli_agent::user_home_dir()?
+        .join(".local")
+        .join("bin");
+    let link = local_bin.join("codex");
+    let Ok(meta) = std::fs::symlink_metadata(&link) else {
+        return Some((local_bin, link, false, false));
+    };
+    let is_managed = meta.file_type().is_symlink()
+        && (std::fs::read_link(&link)
+            .ok()
+            .is_some_and(|target| target.starts_with(root))
+            || is_managed_codex_launcher(&link));
+    Some((local_bin, link, true, is_managed))
+}
+
 fn refresh_unix_codex_symlink(root: &Path, binary: &Path) {
     #[cfg(unix)]
-    {
-        let Some(home) = xmatrix_cli_agent::user_home_dir() else {
-            return;
-        };
-        let local_bin = home.join(".local").join("bin");
-        let link = local_bin.join("codex");
-        if let Ok(meta) = std::fs::symlink_metadata(&link) {
-            if !meta.file_type().is_symlink() {
-                return;
-            }
-            let points_into_managed = std::fs::read_link(&link)
-                .ok()
-                .is_some_and(|target| target.starts_with(root))
-                || is_managed_codex_launcher(&link);
-            if !points_into_managed {
+    if let Some((local_bin, link, exists, is_managed)) = unix_codex_symlink_state(root) {
+        if exists {
+            if !is_managed {
                 return;
             }
             let _ = std::fs::remove_file(&link);
@@ -454,22 +465,8 @@ fn refresh_unix_codex_symlink(root: &Path, binary: &Path) {
 
 fn remove_unix_codex_symlink_if_managed(root: &Path) {
     #[cfg(unix)]
-    {
-        let Some(home) = xmatrix_cli_agent::user_home_dir() else {
-            return;
-        };
-        let link = home.join(".local").join("bin").join("codex");
-        if let Ok(meta) = std::fs::symlink_metadata(&link)
-            && meta.file_type().is_symlink()
-        {
-            let points_into_managed = std::fs::read_link(&link)
-                .ok()
-                .is_some_and(|target| target.starts_with(root))
-                || is_managed_codex_launcher(&link);
-            if points_into_managed {
-                let _ = std::fs::remove_file(&link);
-            }
-        }
+    if let Some((_, link, true, true)) = unix_codex_symlink_state(root) {
+        let _ = std::fs::remove_file(&link);
     }
     #[cfg(not(unix))]
     let _ = root;
@@ -477,19 +474,22 @@ fn remove_unix_codex_symlink_if_managed(root: &Path) {
 
 /// Installs or updates Codex CLI using OpenAI's official native binary bundle
 /// from `registry.npmjs.org/@openai/codex` without requiring Node.js or `npm`.
-pub(crate) async fn install_or_update_codex_native(
-    action: HarnessAction,
-) -> HarnessActionResult {
+pub(crate) async fn install_or_update_codex_native(action: HarnessAction) -> HarnessActionResult {
     match install_or_update_codex_native_inner().await {
         Ok(summary) => {
             let mut ok = result("codex", action, HarnessActionStatus::Succeeded);
             ok.exit_code = Some(0);
             with_tail(ok, &summary)
         }
-        Err(error) => with_tail(
-            result("codex", action, HarnessActionStatus::Failed),
-            &error,
-        ),
+        Err(error) => with_tail(result("codex", action, HarnessActionStatus::Failed), &error),
+    }
+}
+
+struct StagingDir(PathBuf);
+
+impl Drop for StagingDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
@@ -500,27 +500,17 @@ async fn download_and_extract_in_staging(
     expected_digest: &[u8],
     hash_kind: HashKind,
     gzip_tar: bool,
-) -> std::result::Result<(PathBuf, PathBuf), String> {
+) -> std::result::Result<(StagingDir, PathBuf), String> {
     std::fs::create_dir_all(root)
         .map_err(|error| format!("Could not create {}: {error}", root.display()))?;
-    let staging = root.join(format!(".staging-{}", uuid::Uuid::new_v4()));
-    let prepared = async {
-        std::fs::create_dir_all(&staging)
-            .map_err(|error| format!("Could not create staging dir: {error}"))?;
-        let archive = staging.join(archive_name);
-        stream_download_verified(url, &archive, expected_digest, hash_kind).await?;
-        let extracted = staging.join("extracted");
-        extract_verified_archive(&archive, &extracted, gzip_tar).await?;
-        Ok(extracted)
-    }
-    .await;
-    match prepared {
-        Ok(extracted) => Ok((staging, extracted)),
-        Err(error) => {
-            let _ = std::fs::remove_dir_all(&staging);
-            Err(error)
-        }
-    }
+    let staging = StagingDir(root.join(format!(".staging-{}", uuid::Uuid::new_v4())));
+    std::fs::create_dir_all(&staging.0)
+        .map_err(|error| format!("Could not create staging dir: {error}"))?;
+    let archive = staging.0.join(archive_name);
+    stream_download_verified(url, &archive, expected_digest, hash_kind).await?;
+    let extracted = staging.0.join("extracted");
+    extract_verified_archive(&archive, &extracted, gzip_tar).await?;
+    Ok((staging, extracted))
 }
 
 async fn install_or_update_codex_native_inner() -> std::result::Result<String, String> {
@@ -532,7 +522,7 @@ async fn install_or_update_codex_native_inner() -> std::result::Result<String, S
     let platform_body = fetch_bounded_bytes(&platform_meta_url).await?;
     let (tarball_url, expected_sha512) = parse_npm_tarball_dist(&platform_body)?;
 
-    let (staging, extracted) = download_and_extract_in_staging(
+    let (_staging, extracted) = download_and_extract_in_staging(
         &root,
         "codex.tgz",
         &tarball_url,
@@ -541,28 +531,24 @@ async fn install_or_update_codex_native_inner() -> std::result::Result<String, S
         true,
     )
     .await?;
-    let outcome = (|| {
-        let vendor_dir = extracted.join("package").join("vendor").join(target_triple);
-        let bin_name = if cfg!(windows) { "codex.exe" } else { "codex" };
-        let staged_bin = vendor_dir.join("bin").join(bin_name);
-        if !staged_bin.is_file() {
-            return Err(format!(
-                "Downloaded Codex package did not contain expected binary {}",
-                staged_bin.display()
-            ));
-        }
-        ensure_executable(&staged_bin);
-        let current = root.join("current");
-        atomic_swap_directory(&vendor_dir, &current)?;
-        let active_bin = current.join("bin").join(bin_name);
-        refresh_unix_codex_symlink(&root, &active_bin);
-        Ok(format!(
-            "Installed Codex {version} ({target_triple}) to {}.",
-            active_bin.display()
-        ))
-    })();
-    let _ = std::fs::remove_dir_all(&staging);
-    outcome
+    let vendor_dir = extracted.join("package").join("vendor").join(target_triple);
+    let bin_name = if cfg!(windows) { "codex.exe" } else { "codex" };
+    let staged_bin = vendor_dir.join("bin").join(bin_name);
+    if !staged_bin.is_file() {
+        return Err(format!(
+            "Downloaded Codex package did not contain expected binary {}",
+            staged_bin.display()
+        ));
+    }
+    ensure_executable(&staged_bin);
+    let current = root.join("current");
+    atomic_swap_directory(&vendor_dir, &current)?;
+    let active_bin = current.join("bin").join(bin_name);
+    refresh_unix_codex_symlink(&root, &active_bin);
+    Ok(format!(
+        "Installed Codex {version} ({target_triple}) to {}.",
+        active_bin.display()
+    ))
 }
 
 /// Removes a standalone Unix user-local Codex launcher at `~/.local/bin/codex`
@@ -654,7 +640,7 @@ pub(crate) async fn ensure_managed_npm() -> std::result::Result<PathBuf, String>
         parse_nodejs_shasums(&shasums_text, std::env::consts::OS, std::env::consts::ARCH)?;
 
     let is_gzip_tar = filename.ends_with(".tar.gz");
-    let (staging, extracted) = download_and_extract_in_staging(
+    let (_staging, extracted) = download_and_extract_in_staging(
         &root,
         &filename,
         &archive_url,
@@ -663,31 +649,27 @@ pub(crate) async fn ensure_managed_npm() -> std::result::Result<PathBuf, String>
         is_gzip_tar,
     )
     .await?;
-    let outcome = (|| {
-        let top_dir_name = filename
-            .strip_suffix(".tar.gz")
-            .or_else(|| filename.strip_suffix(".zip"))
-            .ok_or_else(|| format!("Unexpected Node.js archive name: {filename}"))?;
-        let staged_root = extracted.join(top_dir_name);
-        let npm_rel = if cfg!(windows) {
-            PathBuf::from("npm.cmd")
-        } else {
-            PathBuf::from("bin").join("npm")
-        };
-        if !staged_root.join(&npm_rel).is_file() {
-            return Err(format!(
-                "Downloaded Node.js archive did not contain {}",
-                npm_rel.display()
-            ));
-        }
-        let current = root.join("current");
-        atomic_swap_directory(&staged_root, &current)?;
-        let active_npm = current.join(npm_rel);
-        ensure_executable(&active_npm);
-        Ok(active_npm)
-    })();
-    let _ = std::fs::remove_dir_all(&staging);
-    outcome
+    let top_dir_name = filename
+        .strip_suffix(".tar.gz")
+        .or_else(|| filename.strip_suffix(".zip"))
+        .ok_or_else(|| format!("Unexpected Node.js archive name: {filename}"))?;
+    let staged_root = extracted.join(top_dir_name);
+    let npm_rel = if cfg!(windows) {
+        PathBuf::from("npm.cmd")
+    } else {
+        PathBuf::from("bin").join("npm")
+    };
+    if !staged_root.join(&npm_rel).is_file() {
+        return Err(format!(
+            "Downloaded Node.js archive did not contain {}",
+            npm_rel.display()
+        ));
+    }
+    let current = root.join("current");
+    atomic_swap_directory(&staged_root, &current)?;
+    let active_npm = current.join(npm_rel);
+    ensure_executable(&active_npm);
+    Ok(active_npm)
 }
 
 async fn bootstrap_tool_via_installer(
@@ -715,15 +697,13 @@ async fn bootstrap_tool_via_installer(
     };
     let program = crate::runtime_daemon_harness_inventory::resolve_non_launcher_program(shell)
         .ok_or_else(|| format!("Could not find `{shell}` to install `{tool_name}`"))?;
-    let child = crate::runtime_daemon_harness_inventory::harness_command(&program, &args)
-        .spawn()
-        .map_err(|error| format!("Could not start `{shell}` to install `{tool_name}`: {error}"))?;
-    let _tree = crate::process_tree::ProcessTreeGuard::bind_tokio_child(&child)
-        .map_err(|error| format!("Could not guard `{tool_name}` installer: {error}"))?;
-    let output = tokio::time::timeout(DOWNLOAD_TIMEOUT, child.wait_with_output())
-        .await
-        .map_err(|_| format!("Timed out installing `{tool_name}`"))?
-        .map_err(|error| format!("`{tool_name}` installer failed: {error}"))?;
+    let mut command = crate::runtime_daemon_harness_inventory::harness_command(&program, &args);
+    let output = run_guarded_output(
+        &mut command,
+        DOWNLOAD_TIMEOUT,
+        &format!("`{tool_name}` installer"),
+    )
+    .await?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -738,7 +718,11 @@ async fn bootstrap_tool_via_installer(
         ));
     }
     crate::runtime_daemon_harness_inventory::resolve_non_launcher_program(tool_name).ok_or_else(
-        || format!("`{tool_name}` installer completed, but `{tool_name}` was still not found on PATH"),
+        || {
+            format!(
+                "`{tool_name}` installer completed, but `{tool_name}` was still not found on PATH"
+            )
+        },
     )
 }
 
@@ -799,7 +783,8 @@ mod tests {
                 "integrity": format!("sha512-{encoded}")
             }
         });
-        let (tarball, digest) = parse_npm_tarball_dist(&serde_json::to_vec(&meta).unwrap()).unwrap();
+        let (tarball, digest) =
+            parse_npm_tarball_dist(&serde_json::to_vec(&meta).unwrap()).unwrap();
         assert!(tarball.starts_with(NPM_REGISTRY_PREFIX));
         assert_eq!(digest, digest_bytes);
 

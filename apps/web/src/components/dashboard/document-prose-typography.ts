@@ -1,3 +1,4 @@
+import { EDITABLE_LINK_CLASS } from "../document/document-link";
 import { cn } from "@/lib/utils";
 
 /**
@@ -61,6 +62,7 @@ export const DOCUMENT_PROSE_CONTAINER_CLASS = [
 ].join(" ");
 
 export const LIVE_BLOCK_EDITOR_TYPOGRAPHY_CLASS = cn(
+  EDITABLE_LINK_CLASS,
   "app-live-block-editor outline-none pb-0 whitespace-normal [font-variant-ligatures:normal] [font-feature-settings:inherit] [line-break:auto]",
   "[&_p.message-picture-row]:relative [&_p.message-picture-row]:mt-2.5 [&_p.message-picture-row:first-child]:mt-0 [&>.ProseMirror-gapcursor:first-child+p.message-picture-row]:mt-0 [&>.ProseMirror-widget:first-child+p.message-picture-row]:mt-0 [&_p.message-picture-row]:flex [&_p.message-picture-row]:flex-wrap [&_p.message-picture-row]:gap-2 [&_p.message-picture-row]:whitespace-normal [&_p.message-picture-row+*]:mt-2.5 [&_p.message-picture-row>:is(.message-image-attachment,.message-video-attachment,.message-picture)]:m-0 [&_p.message-picture-row>br]:hidden [&_p.message-picture-row>img.ProseMirror-separator]:absolute [&_p.message-picture-row>img.ProseMirror-separator]:pointer-events-none",
 );

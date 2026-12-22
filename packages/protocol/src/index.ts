@@ -334,6 +334,7 @@ export * from "./agent-instance-presentation.js";
 export { agentModelEntry } from "./agent-instance-catalogs.js";
 export * from "./support-handoff.js";
 export * from "./working-presence.js";
+export { compact, type CompactRecord } from "./codec.js";
 export * from "./stream-pipe.js";
 export * from "./agent-attention-stream.js";
 export * from "./live-block-draft.js";
