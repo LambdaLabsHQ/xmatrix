@@ -1,6 +1,6 @@
 import { harnessRegistryForConnect } from "../harness-registry-delivery";
 import { plainRecord, sha256Hex, type SerializedMachineDaemon, type TextTaskResult } from "@xmatrix/protocol";
-import { reportError } from "@xmatrix/protocol/error-reporting";
+import { reportError, sendErrorReports } from "@xmatrix/protocol/error-reporting";
 import { machineHostnameObservation } from "../machine-hostname-observation";
 import type {
   MachineDaemonClientMessage, MachineDaemonCommandCompletionAcked, MachineDaemonConnectMessage,
@@ -24,7 +24,8 @@ import { machineDaemonRouteKey, type MachineDaemonAuthorityPrincipal, type Machi
 import { recordValue, runtimeCommandId } from "./runtime-messages";
 import { recordAgentLaunchStage } from "../postgres-observability";
 import { isRecoverableLaunchFailure } from "../live-run-admission";
-import { wakeAgentLaunchCoordinator } from "../agent-launch-coordinator-wake";
+import { AgentLaunchHandoverUnavailable, wakeAgentLaunchCoordinator } from "../agent-launch-coordinator-wake";
+import { retryablePostgresFailure } from "../postgres-error-classification";
 import { wakeMachineChannels } from "../registration-authority-wake";
 import { wakeInstancesAwaitingMachine } from "../registration-launch-dispatch";
 import { verifyRegistrationQuota, verifyWaitedQuotaOnMachine } from "../quota-waits";
@@ -59,6 +60,32 @@ export interface PostgresMachineDaemonPortDependencies {
   admitInlineSpawn?: InlineSpawnAdmitter;
 }
 
+export function reportMachineReconnectWakeFailure(task: string, error: unknown): boolean {
+  if (error instanceof AgentLaunchHandoverUnavailable || retryablePostgresFailure(error)) {
+    console.warn("Machine reconnect could not wake its Channels", {
+      task,
+      errorCode: error instanceof Error ? error.name : "unknown",
+    });
+    return false;
+  }
+  captureServerErrorDiagnostic("machine.reconnect.wake", error, { task });
+  return true;
+}
+
+export async function runMachineReconnectWakes(
+  tasks: readonly (readonly [string, () => Promise<unknown>])[],
+  flushReports: () => Promise<unknown> = () => sendErrorReports(),
+): Promise<void> {
+  const settled = await Promise.allSettled(tasks.map(([, run]) => run()));
+  let reported = false;
+  settled.forEach((outcome, index) => {
+    if (outcome.status === "rejected" && reportMachineReconnectWakeFailure(tasks[index]![0], outcome.reason)) {
+      reported = true;
+    }
+  });
+  if (reported) await flushReports().catch(() => {});
+}
+
 export class PostgresMachineDaemonPort implements MachineDaemonSocketBackend {
   private readonly activeLeases = new Map<string, MachineCommandLease>();
   private readonly applyingTextTasks = new Map<string, Promise<void>>();
@@ -76,8 +103,10 @@ export class PostgresMachineDaemonPort implements MachineDaemonSocketBackend {
       daemonCommand: (command) => machineDaemonCommand(input.env, command),
       runLifecycleReport: (report) => machineRunLifecycleReport(input.env, report),
       launchUpdate: (update) => updateAgentLaunch(input.env, update),
-      machineConnected: (route) => Promise.all([
-        wakeMachineChannels(input.env, route), wakeInstancesAwaitingMachine(input.env, route), verifyWaitedQuotaOnMachine(input.env, route),
+      machineConnected: (route) => runMachineReconnectWakes([
+        ["wake_channels", () => wakeMachineChannels(input.env, route)],
+        ["wake_instances", () => wakeInstancesAwaitingMachine(input.env, route)],
+        ["verify_quota", () => verifyWaitedQuotaOnMachine(input.env, route)],
       ]),
       harnessSignedIn: ({ ownerUserId, machineId, harness, readAfter }) =>
         verifyRegistrationQuota(input.env, { registrations: [{ ownerUserId, machineId, harness }], readAfter }),
@@ -127,7 +156,9 @@ export class PostgresMachineDaemonPort implements MachineDaemonSocketBackend {
 
   private machineOnline(route: { ownerUserId: string; machineId: string }) {
     const woken = this.dependencies.machineConnected?.({ ownerUserId: route.ownerUserId, machineId: route.machineId })
-      ?.catch((e: unknown) => console.warn("Machine reconnect could not wake its Channels", { errorCode: e instanceof Error ? e.name : "unknown" }));
+      ?.catch(async (e: unknown) => {
+        if (reportMachineReconnectWakeFailure("machine_connected", e)) await sendErrorReports().catch(() => {});
+      });
     if (woken) this.dependencies.keepAlive?.(woken);
   }
 
