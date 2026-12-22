@@ -1,23 +1,22 @@
 import { spaceBilling } from "@xmatrix/billing";
-import { PostgresAppleBillingRepository } from "@xmatrix/db";
+import { PostgresAppleBillingRepository, type AppleSeatGroupState } from "@xmatrix/db";
 import { sha256Hex } from "@xmatrix/protocol";
-import type { Hono, Context } from "hono";
-import { requireAuth, requireHumanAuth, productCommandId } from "./index-shared";
-import { storeBillingDatabase, storeErrorResponse as errorResponse, storeRequestBody } from "./store-billing";
-import type { Env } from "./types";
+import type { Hono } from "hono";
 import { appleBillingFact, appleOrganizationGroup, appleSeatGroupFact, appleSubscriptionConfig, AppleBillingError, retrieveAppleSubscription,
   verifyAppleNotification, type AppleSubscriptionConfig, type VerifiedAppleSubscription } from "./apple/subscriptions";
+import { productCommandId } from "./index-shared";
+import { hubRouter, PRIVATE_NO_STORE, type HubContext } from "./route-helpers";
 import { changeMembership } from "./spaces";
-import type { AppleSeatGroupState } from "@xmatrix/db";
+import { storeBillingRepositories, storeErrorResponse as errorResponse, storeRequestBody } from "./store-billing";
+import type { Env } from "./types";
 
-type BillingContext = Context<{ Bindings: Env }>;
 function repositories(env: Env) {
-  const { db, billing } = storeBillingDatabase(env, "apple");
-  return { billing, apple: new PostgresAppleBillingRepository(db, billing) };
+  const { billing, store: apple } = storeBillingRepositories(env, "apple", (db, b) => new PostgresAppleBillingRepository(db, b));
+  return { billing, apple };
 }
 const body = (request: Request, limit = 8192) =>
   storeRequestBody(request, limit, () => new AppleBillingError("invalid_apple_request", "Apple billing request is invalid"));
-async function reconcile(c: BillingContext, config: AppleSubscriptionConfig, originalId: unknown, environment: unknown,
+async function reconcile(c: HubContext, config: AppleSubscriptionConfig, originalId: unknown, environment: unknown,
   actor?: { userId: string; spaceId: string }) {
   const requestId = crypto.randomUUID();
   const { billing, apple } = repositories(c.env);
@@ -51,7 +50,7 @@ async function reconcile(c: BillingContext, config: AppleSubscriptionConfig, ori
  * and a person who restores a seat joins it as a member. When Apple names no
  * organization, the seat counts toward the restorer's own Space.
  */
-async function assignedSeat(c: BillingContext, config: AppleSubscriptionConfig, subscription: VerifiedAppleSubscription,
+async function assignedSeat(c: HubContext, config: AppleSubscriptionConfig, subscription: VerifiedAppleSubscription,
   actor?: { userId: string; spaceId: string }) {
   const requestId = crypto.randomUUID();
   const { billing, apple } = repositories(c.env);
@@ -90,49 +89,41 @@ async function assignedSeat(c: BillingContext, config: AppleSubscriptionConfig, 
 
 export function registerIndexRoutesAppleBilling(app: Hono<{ Bindings: Env }>): void {
   if (!spaceBilling.metered) return;
-  app.get("/api/spaces/:spaceId/billing/apple", async (c) => {
-    try {
-      const user = requireHumanAuth(await requireAuth(c.req.raw, c.env));
-      const spaceId = c.req.param("spaceId");
-      const { billing } = repositories(c.env);
-      const current = await billing.readSpaceBilling({ requestId: crypto.randomUUID(), spaceId, actorUserId: user.id });
-      const config = appleSubscriptionConfig(c.env.APPLE_SUBSCRIPTIONS_CONFIG);
-      return c.json({ products: [{ id: config.monthlyProductId, interval: "month" }, { id: config.annualProductId, interval: "year" }],
-        billing: current.billing }, 200, { "cache-control": "private, no-store" });
-    } catch (error) { return errorResponse(c, error); }
+  const r = hubRouter(app, { errors: errorResponse, headers: PRIVATE_NO_STORE });
+  r.get("/api/spaces/:spaceId/billing/apple", { auth: "human" }, async ({ c, user }) => {
+    const current = await repositories(c.env).billing.readSpaceBilling({
+      requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"), actorUserId: user.id,
+    });
+    const config = appleSubscriptionConfig(c.env.APPLE_SUBSCRIPTIONS_CONFIG);
+    return {
+      products: [{ id: config.monthlyProductId, interval: "month" }, { id: config.annualProductId, interval: "year" }],
+      billing: current.billing,
+    };
   });
-  app.post("/api/spaces/:spaceId/billing/apple/prepare", async (c) => {
-    try {
-      const user = requireHumanAuth(await requireAuth(c.req.raw, c.env));
-      const input = await body(c.req.raw);
-      if (input.interval !== "month" && input.interval !== "year") throw new AppleBillingError("invalid_apple_request", "Choose a subscription period");
-      const config = appleSubscriptionConfig(c.env.APPLE_SUBSCRIPTIONS_CONFIG);
-      const commandId = productCommandId(c.req.raw, "apple-purchase-prepare");
-      const result = await repositories(c.env).apple.prepare({ requestId: commandId,
-        commandId, actorUserId: user.id, spaceId: c.req.param("spaceId"),
-        interval: input.interval, productId: input.interval === "month" ? config.monthlyProductId : config.annualProductId });
-      return c.json(result, 200, { "cache-control": "private, no-store" });
-    } catch (error) { return errorResponse(c, error); }
+  r.post("/api/spaces/:spaceId/billing/apple/prepare", { auth: "human" }, async ({ c, user }) => {
+    const input = await body(c.req.raw);
+    if (input.interval !== "month" && input.interval !== "year") throw new AppleBillingError("invalid_apple_request", "Choose a subscription period");
+    const config = appleSubscriptionConfig(c.env.APPLE_SUBSCRIPTIONS_CONFIG);
+    const commandId = productCommandId(c.req.raw, "apple-purchase-prepare");
+    return repositories(c.env).apple.prepare({
+      requestId: commandId, commandId, actorUserId: user.id, spaceId: c.req.param("spaceId"),
+      interval: input.interval, productId: input.interval === "month" ? config.monthlyProductId : config.annualProductId,
+    });
   });
-  app.post("/api/spaces/:spaceId/billing/apple/reconcile", async (c) => {
-    try {
-      const user = requireHumanAuth(await requireAuth(c.req.raw, c.env));
-      const input = await body(c.req.raw);
-      const reference = input.originalTransactionId === undefined && input.environment === undefined
-        ? await repositories(c.env).billing.appleSubscriptionReference({ requestId: crypto.randomUUID(), actorUserId: user.id, spaceId: c.req.param("spaceId") })
-        : input;
-      const result = await reconcile(c, appleSubscriptionConfig(c.env.APPLE_SUBSCRIPTIONS_CONFIG), reference.originalTransactionId,
-        reference.environment, { userId: user.id, spaceId: c.req.param("spaceId") });
-      return c.json(result, 200, { "cache-control": "private, no-store" });
-    } catch (error) { return errorResponse(c, error); }
+  r.post("/api/spaces/:spaceId/billing/apple/reconcile", { auth: "human" }, async ({ c, user }) => {
+    const input = await body(c.req.raw);
+    const spaceId = c.req.param("spaceId");
+    const reference = input.originalTransactionId === undefined && input.environment === undefined
+      ? await repositories(c.env).billing.appleSubscriptionReference({ requestId: crypto.randomUUID(), actorUserId: user.id, spaceId })
+      : input;
+    return reconcile(c, appleSubscriptionConfig(c.env.APPLE_SUBSCRIPTIONS_CONFIG), reference.originalTransactionId,
+      reference.environment, { userId: user.id, spaceId });
   });
-  app.post("/api/billing/apple/notifications", async (c) => {
-    try {
-      const config = appleSubscriptionConfig(c.env.APPLE_SUBSCRIPTIONS_CONFIG);
-      const input = await body(c.req.raw, 96_000);
-      const notice = await verifyAppleNotification(config, input.signedPayload);
-      if (notice) await reconcile(c, config, notice.transactionId, notice.environment);
-      return c.json({ received: true });
-    } catch (error) { return errorResponse(c, error); }
+  r.post("/api/billing/apple/notifications", { headers: undefined }, async ({ c }) => {
+    const config = appleSubscriptionConfig(c.env.APPLE_SUBSCRIPTIONS_CONFIG);
+    const input = await body(c.req.raw, 96_000);
+    const notice = await verifyAppleNotification(config, input.signedPayload);
+    if (notice) await reconcile(c, config, notice.transactionId, notice.environment);
+    return c.json({ received: true });
   });
 }

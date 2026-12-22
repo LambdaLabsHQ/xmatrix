@@ -4,7 +4,7 @@ import {
   type BlockPlacementPrincipal,
 } from "@xmatrix/db";
 import type { ContainerBlockRole } from "@xmatrix/protocol";
-import type { Context, Hono } from "hono";
+import type { Hono } from "hono";
 import { isBlockPlacementsEnabled } from "./block-placements-flag";
 import {
   createBlockPlacementRepository,
@@ -20,6 +20,14 @@ import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import { authorityFailure, runPrincipalOf } from "./run-principal";
 import { computeEditCursorSpan } from "@xmatrix/protocol";
 import { scheduleAgentRunAttention } from "./runtime-transport/agent-attention";
+import {
+  NO_STORE,
+  optionalPositiveInt,
+  readJsonObject,
+  trimmedString,
+  waitUntilSafe,
+  type HubContext,
+} from "./route-helpers";
 import type { Env } from "./types";
 
 /**
@@ -30,29 +38,8 @@ import type { Env } from "./types";
  * allowlist via `BLOCK_PLACEMENTS_SPACE_IDS`).
  */
 
-const NO_STORE = { "cache-control": "no-store" } as const;
-
-type HubContext = Context<{ Bindings: Env }>;
-
-async function readJsonBody(c: HubContext): Promise<Record<string, unknown>> {
-  const raw = await c.req.json().catch(() => null);
-  return raw && typeof raw === "object" && !Array.isArray(raw)
-    ? (raw as Record<string, unknown>)
-    : {};
-}
-
-function optionalString(value: unknown): string | undefined {
-  return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
-}
-
 function optionalRole(value: unknown): ContainerBlockRole | undefined {
-  if (value === "body" || value === "stream" || value === "pinned") return value;
-  return undefined;
-}
-
-function optionalInt(value: unknown): number | undefined {
-  const parsed = typeof value === "number" ? value : typeof value === "string" ? Number.parseInt(value, 10) : Number.NaN;
-  return Number.isSafeInteger(parsed) && parsed >= 1 ? parsed : undefined;
+  return value === "body" || value === "stream" || value === "pinned" ? value : undefined;
 }
 
 async function resolvePlacementAuth(c: HubContext) {
@@ -82,8 +69,8 @@ function parseAnchorOptions(body: Record<string, unknown>): {
   underBlockId?: string;
   role?: ContainerBlockRole;
 } {
-  const afterBlockId = optionalString(body.afterBlockId);
-  const underBlockId = optionalString(body.underBlockId);
+  const afterBlockId = trimmedString(body.afterBlockId);
+  const underBlockId = trimmedString(body.underBlockId);
   return {
     ...(afterBlockId ? { afterBlockId } : {}),
     ...(underBlockId ? { underBlockId } : {}),
@@ -134,7 +121,7 @@ export function registerBlockPlacementRoutes(app: Hono<{ Bindings: Env }>): void
 
   app.get(`${containersBase}/blocks`, (c) =>
     runPlacementRoute(c, async ({ spaceId, containerId, repo }) => {
-      const limit = optionalInt(c.req.query("limit"));
+      const limit = optionalPositiveInt(c.req.query("limit"));
       return repo.listContainerBlocks({
         requestId: crypto.randomUUID(),
         spaceId,
@@ -148,7 +135,7 @@ export function registerBlockPlacementRoutes(app: Hono<{ Bindings: Env }>): void
 
   app.get(`${containersBase}/blocks/search`, (c) =>
     runPlacementRoute(c, async ({ spaceId, containerId, repo }) => {
-      const limit = optionalInt(c.req.query("limit"));
+      const limit = optionalPositiveInt(c.req.query("limit"));
       return repo.searchContainerBlocks({
         requestId: crypto.randomUUID(),
         spaceId,
@@ -162,8 +149,8 @@ export function registerBlockPlacementRoutes(app: Hono<{ Bindings: Env }>): void
 
   app.get(`${containersBase}/block-events`, (c) =>
     runPlacementRoute(c, async ({ spaceId, containerId, repo }) => {
-      const filterBlockId = optionalString(c.req.query("blockId"));
-      const limit = optionalInt(c.req.query("limit"));
+      const filterBlockId = trimmedString(c.req.query("blockId"));
+      const limit = optionalPositiveInt(c.req.query("limit"));
       return repo.listContainerBlockEvents({
         requestId: crypto.randomUUID(),
         spaceId,
@@ -216,12 +203,7 @@ export function registerBlockPlacementRoutes(app: Hono<{ Bindings: Env }>): void
               }],
             }));
           }
-          const combined = Promise.allSettled(tasks).then(() => undefined);
-          try {
-            c.executionCtx.waitUntil(combined);
-          } catch {
-            // Unit tests often invoke Hono routes without an executionCtx.
-          }
+          waitUntilSafe(c, Promise.allSettled(tasks));
         }
       }
       return result;
@@ -232,10 +214,10 @@ export function registerBlockPlacementRoutes(app: Hono<{ Bindings: Env }>): void
     runPlacementRoute(
       c,
       async ({ spaceId, containerId, repo }) => {
-        const body = await readJsonBody(c);
+        const body = await readJsonObject(c);
         const headingSlug = typeof body.headingSlug === "string" ? body.headingSlug : undefined;
         const { principal, agentRun } = await resolvePlacementAuth(c);
-        const targetBlockId = optionalString(body.blockId) ?? "";
+        const targetBlockId = trimmedString(body.blockId) ?? "";
         const result = await repo.placeBlock({
           requestId: crypto.randomUUID(),
           spaceId,
@@ -266,7 +248,7 @@ export function registerBlockPlacementRoutes(app: Hono<{ Bindings: Env }>): void
 
   app.post(`${containersBase}/blocks/:blockId/move`, (c) =>
     runPlacementRoute(c, async ({ spaceId, containerId, blockId, repo }) => {
-      const body = await readJsonBody(c);
+      const body = await readJsonObject(c);
       const { principal, agentRun } = await resolvePlacementAuth(c);
       const result = await repo.movePlacedBlock({
         requestId: crypto.randomUUID(),
@@ -306,9 +288,9 @@ export function registerBlockPlacementRoutes(app: Hono<{ Bindings: Env }>): void
 
   app.patch(`${containersBase}/blocks/:blockId`, (c) =>
     runPlacementRoute(c, async ({ spaceId, containerId, blockId, repo }) => {
-      const body = await readJsonBody(c);
-      const expectedVersion = optionalInt(body.expectedVersion);
-      const sourceExecutionId = optionalString(body.sourceExecutionId);
+      const body = await readJsonObject(c);
+      const expectedVersion = optionalPositiveInt(body.expectedVersion);
+      const sourceExecutionId = trimmedString(body.sourceExecutionId);
       const { principal, agentRun } = await resolvePlacementAuth(c);
       const nextBody = typeof body.body === "string" ? body.body : "";
       const { block: existing } = await repo.readContainerBlock({
@@ -476,13 +458,13 @@ export function registerBlockPlacementRoutes(app: Hono<{ Bindings: Env }>): void
 
   app.post("/api/spaces/:spaceId/blocks/:blockId/transfer-home", (c) =>
     runPlacementRoute(c, async ({ spaceId, blockId, repo }) => {
-      const body = await readJsonBody(c);
+      const body = await readJsonObject(c);
       return repo.transferHome({
         requestId: crypto.randomUUID(),
         spaceId,
         principal: await resolvePlacementPrincipal(c),
         blockId,
-        targetContainerId: optionalString(body.targetContainerId) ?? "",
+        targetContainerId: trimmedString(body.targetContainerId) ?? "",
         confirmExposureWidening: body.confirmExposureWidening === true,
         ...(typeof body.keepInOldHome === "boolean" ? { keepInOldHome: body.keepInOldHome } : {}),
         ...parseAnchorOptions(body),

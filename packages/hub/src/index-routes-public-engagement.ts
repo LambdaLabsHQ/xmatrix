@@ -9,10 +9,8 @@ import {
 import { isValidPublicShareId, sha256Hex, type PublicShareKind } from "@xmatrix/protocol";
 import { pageDatabaseOptions } from "./page-session-client";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
-import { jsonBody } from "./route-json";
+import { PRIVATE_NO_STORE as NO_STORE, readJsonObject as jsonBody } from "./route-helpers";
 import type { Env } from "./types";
-
-const NO_STORE = { "cache-control": "private, no-store" };
 
 function parseKind(raw: string | undefined): PublicShareKind | null {
   if (raw === "p" || raw === "page") return "page";

@@ -4,11 +4,10 @@ import { pageSectionEditGate } from "@xmatrix/core-mbt";
 import { ServiceUnavailable } from "./error-contract";
 import { relayResponse } from "./private-response";
 import type { Context, Hono } from "hono";
-import { authorityFailure, requestPrincipal, runPrincipalOf } from "./run-principal";
-import { requireAuth, requireHumanAuth } from "./index-shared";
+import { authorityFailure, runPrincipalOf } from "./run-principal";
+import { requireAuth } from "./index-shared";
 import { readAgentChannelAnchor, scheduleAgentRunAttention } from "./runtime-transport/agent-attention";
-import { appOrigin, shareSiteOrigin } from "./deployment-origins";
-import { sendPageShareEmails } from "./page-share-email";
+import { appOrigin } from "./deployment-origins";
 import { publishPreReviewVerdict } from "./github-pre-review";
 import {
   classifyCrystallizeTarget,
@@ -27,7 +26,6 @@ import {
   replacePageSection,
   selectPageDiscussionResolver,
   spaceVisibilityScope,
-  unifiedSharePath,
   utf8ByteLength,
   type PageAwareness,
   type PageBlame,
@@ -65,13 +63,11 @@ import { base64DecodeBytes, base64UrlEncodeBytes } from "./relay-v2-primitives";
 import * as Y from "yjs";
 import { pageConversation, pageTreeDiscussions, workingBySection } from "./page-conversations";
 import { evictCachedMessageRoute, postgresCachedMessageRoute } from "./postgres-message-authority";
-import { requireMachineDaemonAuth } from "./index-shared";
 import { nornBlocks, nornFactBlocks } from "./norn-host";
 import { syncPageFacts } from "./norn-facts";
 import { syncPagePrograms } from "./norn-page-programs";
 import { tellPageCoWriter } from "./page-co-write-instruction";
-import { findAppConnection } from "./apps";
-import { readEmbeddedGitHubFile } from "./embedded-github-file";
+import { embeddedGitHubFileRouteResponse } from "./embedded-github-file";
 import { briefingTimeZone, pageBriefing } from "./page-briefing";
 import {
   applySpaceDreamProposal,
@@ -90,7 +86,23 @@ import type { Env } from "./types";
 import { relayContentRepository } from "./relay-r2-upload-private-api";
 import { r2ObjectResponse, readR2Object } from "./r2-range-response";
 import { parsePageAssistantOutput, PAGE_ASSISTANT_OUTPUT_PATH } from "./page-assistant-output";
-import { etagMatchesHeader, notifyPublicShareIndexNow, publicShareHeadResponse, publicShareHeaders } from "./public-share-http";
+import {
+  deliverSharedGuestEmails,
+  etagMatchesHeader,
+  parsePublicationPatch,
+  publicShareHeadResponse,
+  publicShareHeaders,
+  schedulePublicShareIndexNow,
+} from "./public-share-http";
+import {
+  hubRouter,
+  integerValue as integer,
+  NO_STORE,
+  PUBLIC_HISTORY_HEADERS,
+  readJsonObject as json,
+  stringList,
+  waitUntilSafe,
+} from "./route-helpers";
 import { relayRuntimeCellNamed, relayRuntimeOwnerCellName } from "./relay-authority-locator";
 import { RELAY_RUNTIME_CELL_HEADER } from "./runtime-transport/runtime-cell-locator";
 import { messageMutationActor } from "./agent-run-channel-delegation";
@@ -123,8 +135,6 @@ function linkedConversations(spaceId: string) {
   };
 }
 
-const principal = requestPrincipal;
-
 function failure(c: Context<{ Bindings: Env }>, error: unknown): Response {
   return authorityFailure(c, error, error instanceof PageControlError ? error.detail : undefined);
 }
@@ -135,20 +145,6 @@ async function pageErrorFromResponse(response: Response): Promise<PageControlErr
   const detail = typeof payload?.error === "string" && payload.error.trim() ? payload.error.trim() : undefined;
   return new PageControlError(code, response.status || 400, detail);
 }
-
-async function json(c: Context<{ Bindings: Env }>): Promise<Record<string, unknown>> {
-  return c.req.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
-}
-
-function stringList(value: unknown): string[] {
-  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
-}
-
-function integer(value: unknown): number {
-  return typeof value === "number" ? value : typeof value === "string" ? Number(value) : Number.NaN;
-}
-
-const NO_STORE = { "cache-control": "no-store" } as const;
 
 /**
  * Files read for page embeds in the last minute, per Space connection, so a
@@ -357,15 +353,10 @@ async function sessionPresentBounded(env: Env, spaceId: string, pageId: string):
 
 export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
   const base = "/api/spaces/:spaceId/pages";
-  const run = <T>(c: Context<{ Bindings: Env }>, work: () => Promise<T>) =>
-    work().then((result) => c.json(result as Record<string, unknown>, 200, NO_STORE), (error) => failure(c, error));
-  const waitUntilSafe = (c: Context<{ Bindings: Env }>, task: Promise<unknown>) => {
-    const guarded = task.then(() => undefined, () => undefined);
-    try {
-      c.executionCtx.waitUntil(guarded);
-    } catch {
-      // Unit tests often invoke Hono routes without an executionCtx.
-    }
+  const r = hubRouter(app, { errors: "authority", headers: NO_STORE });
+  const overviewHuman = (who: PagePrincipal) => {
+    if (who.kind !== "user") throw new PageControlError("page_overview_human_only", 403);
+    return who.id;
   };
   const notifyAgentPageReading = (
     c: Context<{ Bindings: Env }>,
@@ -409,38 +400,35 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
     }
   };
 
-  app.post("/api/channels/:channelId/page-output", async (c) => {
-    try {
-      const auth = await requireAuth(c.req.raw, c.env);
-      const bound = auth.agentRun;
-      if (!bound?.instanceId || bound.channelId !== c.req.param("channelId")) {
-        return c.json({ error: "Assistant output requires this Channel's exact Run" }, 403, NO_STORE);
-      }
-      // Bound before decoding. A diagnostic trace or transcript is not an input
-      // to this endpoint, and the only accepted event is adapter assistant text.
-      const raw = await c.req.text();
-      if (raw.length > 32_768) return c.json({ error: "Assistant output is too large" }, 413, NO_STORE);
-      let value: unknown;
-      try { value = JSON.parse(raw); }
-      catch { return c.json({ error: "Invalid assistant output JSON" }, 400, NO_STORE); }
-      const input = parsePageAssistantOutput(value);
-      const ownerCell = relayRuntimeOwnerCellName(bound.ownerUserId);
-      if (!input || !ownerCell) return c.json({ error: "Invalid assistant output" }, 400, NO_STORE);
-      const response = await relayRuntimeCellNamed(c.env, ownerCell).fetch(new Request(`https://runtime${PAGE_ASSISTANT_OUTPUT_PATH}`, {
-        method: "POST", headers: { "content-type": "application/json", [RELAY_RUNTIME_CELL_HEADER]: ownerCell },
-        body: JSON.stringify({ spaceId: bound.spaceId, principal: sessionPrincipal(auth), input }),
-      }));
-      if (response.ok && input.type === "text" && input.target?.page) {
-        scheduleAgentRunAttention(c, bound, {
-          containerKind: "page",
-          containerId: input.target.page,
-          blockId: input.target.page,
-          verb: "writing",
-          source: "explicit_write",
-        });
-      }
-      return relayResponse(response, NO_STORE);
-    } catch (error) { return failure(c, error); }
+  r.post("/api/channels/:channelId/page-output", { auth: "any" }, async ({ c, user: auth }) => {
+    const bound = auth.agentRun;
+    if (!bound?.instanceId || bound.channelId !== c.req.param("channelId")) {
+      return c.json({ error: "Assistant output requires this Channel's exact Run" }, 403, NO_STORE);
+    }
+    // Bound before decoding. A diagnostic trace or transcript is not an input
+    // to this endpoint, and the only accepted event is adapter assistant text.
+    const raw = await c.req.text();
+    if (raw.length > 32_768) return c.json({ error: "Assistant output is too large" }, 413, NO_STORE);
+    let value: unknown;
+    try { value = JSON.parse(raw); }
+    catch { return c.json({ error: "Invalid assistant output JSON" }, 400, NO_STORE); }
+    const input = parsePageAssistantOutput(value);
+    const ownerCell = relayRuntimeOwnerCellName(bound.ownerUserId);
+    if (!input || !ownerCell) return c.json({ error: "Invalid assistant output" }, 400, NO_STORE);
+    const response = await relayRuntimeCellNamed(c.env, ownerCell).fetch(new Request(`https://runtime${PAGE_ASSISTANT_OUTPUT_PATH}`, {
+      method: "POST", headers: { "content-type": "application/json", [RELAY_RUNTIME_CELL_HEADER]: ownerCell },
+      body: JSON.stringify({ spaceId: bound.spaceId, principal: sessionPrincipal(auth), input }),
+    }));
+    if (response.ok && input.type === "text" && input.target?.page) {
+      scheduleAgentRunAttention(c, bound, {
+        containerKind: "page",
+        containerId: input.target.page,
+        blockId: input.target.page,
+        verb: "writing",
+        source: "explicit_write",
+      });
+    }
+    return relayResponse(response, NO_STORE);
   });
 
   // Page claims and owed updates are gone: coordination is lock-free. A CLI released before that still
@@ -454,134 +442,106 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
   app.post("/api/channels/:channelId/page-writeback", claimsRemoved);
 
   // A Run knows its conversation, not its Space: resolve the Space it may read pages in.
-  app.get("/api/channels/:channelId/page-space", async (c) => run(c, async () => repository(c.env)
-    .spaceOfConversation({ requestId: crypto.randomUUID(), conversationId: c.req.param("channelId"),
-      principal: await principal(c) })));
+  r.get("/api/channels/:channelId/page-space", { auth: "principal" }, ({ c, principal }) =>
+    repository(c.env).spaceOfConversation({ requestId: crypto.randomUUID(), conversationId: c.req.param("channelId"), principal }));
 
-  app.get(base, async (c) => run(c, async () => repository(c.env).tree({
-    requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"), principal: await principal(c),
-  })));
+  r.get(base, { auth: "principal" }, ({ c, principal }) =>
+    repository(c.env).tree({ requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"), principal }));
 
   // Ctrl+F: title and current text of every page the caller can read.
-  app.get(`${base}/search`, async (c) => run(c, async () => {
-    const spaceId = c.req.param("spaceId");
+  r.get(`${base}/search`, { auth: "principal" }, async ({ c, user: authUser, principal: caller }) => {
     const query = c.req.query("query") ?? "";
-    const authUser = await requireAuth(c.req.raw, c.env);
-    const caller = runPrincipalOf(authUser);
     const result = await repository(c.env).search({
-      requestId: crypto.randomUUID(), spaceId, principal: caller, query,
+      requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"), principal: caller, query,
     });
     if (authUser.agentRun && result.results.length > 0) {
       const top = result.results[0]!;
-      const topBlockId = top.blockId.trim() || top.pageId;
       scheduleAgentRunAttention(c, authUser.agentRun, {
         containerKind: "page",
         containerId: top.pageId,
-        blockId: topBlockId,
+        blockId: top.blockId.trim() || top.pageId,
         verb: "reading",
         source: "explicit_read",
         object: query.trim().slice(0, 120) || undefined,
       });
     }
     return result;
-  }));
+  });
 
   // The Pages list's Recent changes: the pages that changed last and what each change was.
-  app.get(`${base}/recent-changes`, async (c) => run(c, async () => {
+  r.get(`${base}/recent-changes`, { auth: "principal" }, ({ c, principal }) => {
     const limit = c.req.query("limit");
     return repository(c.env).recentChanges({
-      requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"), principal: await principal(c),
+      requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"), principal,
       ...(limit ? { limit: Number(limit) } : {}),
     });
-  }));
+  });
 
   // The Overview: what changes to the reader's pages resulted in over the last week, how far they have
   // seen that, and which results they have handled. Registered before the routes that take a page id.
-  app.get(`${base}/overview`, async (c) => run(c, async () => repository(c.env).overview({
-    requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"), principal: await principal(c) })));
+  r.get(`${base}/overview`, { auth: "principal" }, ({ c, principal }) =>
+    repository(c.env).overview({ requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"), principal }));
   // The briefing of a stretch of time as it is written so far. It is written in the background; asking for it
   // begins one only for a reader who has none of that stretch yet.
-  app.post(`${base}/overview/briefing`, async (c) => run(c, async () => {
-    const [body, who] = [await json(c), await principal(c)];
-    if (who.kind !== "user") throw new PageControlError("page_overview_human_only", 403);
+  r.post(`${base}/overview/briefing`, { auth: "principal" }, async ({ c, principal }) => {
+    const userId = overviewHuman(principal);
+    const body = await json(c);
     // The reader's clock, minutes east of UTC: the writer is told the stretch and the present in their time.
     const offset = Number.isSafeInteger(body.offsetMinutes) && Math.abs(body.offsetMinutes as number) <= 14 * 60
       ? body.offsetMinutes as number : 0;
     // Where the reader's days begin and end: the background writes their days by it.
-    return pageBriefing(c.env, { spaceId: c.req.param("spaceId"), userId: who.id, offsetMinutes: offset,
+    return pageBriefing(c.env, { spaceId: c.req.param("spaceId"), userId, offsetMinutes: offset,
       timeZone: briefingTimeZone(body.timeZone),
       from: typeof body.from === "string" ? body.from : "", to: typeof body.to === "string" ? body.to : "" });
-  }));
-  app.put(`${base}/overview/seen`, async (c) => run(c, async () => {
+  });
+  r.put(`${base}/overview/seen`, { auth: "principal" }, async ({ c, principal }) => {
     const body = await json(c);
     return repository(c.env).markOverviewSeen({ requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"),
-      principal: await principal(c), through: typeof body.through === "string" ? body.through : "" });
-  }));
-  app.put(`${base}/overview/handled`, async (c) => run(c, async () => {
+      principal, through: typeof body.through === "string" ? body.through : "" });
+  });
+  r.put(`${base}/overview/handled`, { auth: "principal" }, async ({ c, principal }) => {
     const body = await json(c);
     return repository(c.env).markResultHandled({ requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"),
-      principal: await principal(c), pageId: typeof body.pageId === "string" ? body.pageId : "",
+      principal, pageId: typeof body.pageId === "string" ? body.pageId : "",
       revision: integer(body.revision),
       ...(typeof body.conversationId === "string" ? { conversationId: body.conversationId } : {}) });
-  }));
+  });
   // Space-level Memory Dream: holistic Memory -> Memory consolidation report, manual trigger,
   // direct Z3-guarded proposal apply, and proposal delegation/dismissal.
-  app.get(`${base}/overview/dream`, async (c) => run(c, async () => {
-    const who = await principal(c);
-    if (who.kind !== "user") throw new PageControlError("page_overview_human_only", 403);
-    return readSpaceDream(c.env, { spaceId: c.req.param("spaceId"), userId: who.id });
-  }));
-  app.post(`${base}/overview/dream/run`, async (c) => run(c, async () => {
-    const who = await principal(c);
-    if (who.kind !== "user") throw new PageControlError("page_overview_human_only", 403);
-    return (await triggerSpaceDream(c.env, { spaceId: c.req.param("spaceId"), userId: who.id, triggerKind: "manual" })).read;
-  }));
-  app.put(`${base}/overview/dream/rules`, async (c) => run(c, async () => {
-    const [body, who] = [await json(c), await principal(c)];
-    if (who.kind !== "user") throw new PageControlError("page_overview_human_only", 403);
+  r.get(`${base}/overview/dream`, { auth: "principal" }, ({ c, principal }) =>
+    readSpaceDream(c.env, { spaceId: c.req.param("spaceId"), userId: overviewHuman(principal) }));
+  r.post(`${base}/overview/dream/run`, { auth: "principal" }, async ({ c, principal }) =>
+    (await triggerSpaceDream(c.env, { spaceId: c.req.param("spaceId"), userId: overviewHuman(principal), triggerKind: "manual" })).read);
+  r.put(`${base}/overview/dream/rules`, { auth: "principal" }, async ({ c, principal }) => {
+    const userId = overviewHuman(principal);
+    const body = await json(c);
     if (body.pageId !== null && typeof body.pageId !== "string") {
       throw new PageControlError("invalid_request", 400, "pageId must be a string or null");
     }
-    return setSpaceDreamRulesPage(c.env, {
-      spaceId: c.req.param("spaceId"),
-      userId: who.id,
-      pageId: body.pageId,
-    });
-  }));
-  app.post(`${base}/overview/dream/:dreamId/proposals/:proposalId/apply`, async (c) => run(c, async () => {
-    const authUser = await requireAuth(c.req.raw, c.env);
-    return applySpaceDreamProposal(c.env, {
-      spaceId: c.req.param("spaceId"),
-      dreamId: c.req.param("dreamId"),
-      proposalId: c.req.param("proposalId"),
-      authUser,
-    });
-  }));
-  app.put(`${base}/overview/dream/:dreamId/proposals/:proposalId/state`, async (c) => run(c, async () => {
-    const [body, who] = [await json(c), await principal(c)];
-    if (who.kind !== "user") throw new PageControlError("page_overview_human_only", 403);
+    return setSpaceDreamRulesPage(c.env, { spaceId: c.req.param("spaceId"), userId, pageId: body.pageId });
+  });
+  r.post(`${base}/overview/dream/:dreamId/proposals/:proposalId/apply`, { auth: "any" }, ({ c, user: authUser }) =>
+    applySpaceDreamProposal(c.env, {
+      spaceId: c.req.param("spaceId"), dreamId: c.req.param("dreamId"), proposalId: c.req.param("proposalId"), authUser,
+    }));
+  r.put(`${base}/overview/dream/:dreamId/proposals/:proposalId/state`, { auth: "principal" }, async ({ c, principal }) => {
+    const userId = overviewHuman(principal);
+    const body = await json(c);
     const status = body.status === "delegated" || body.status === "dismissed" ? body.status : null;
     if (!status) throw new PageControlError("invalid_request", 400, "status must be delegated or dismissed");
     return markSpaceDreamProposal(c.env, {
-      spaceId: c.req.param("spaceId"),
-      dreamId: c.req.param("dreamId"),
-      proposalId: c.req.param("proposalId"),
-      userId: who.id,
-      status,
+      spaceId: c.req.param("spaceId"), dreamId: c.req.param("dreamId"), proposalId: c.req.param("proposalId"), userId, status,
       ...(typeof body.conversationId === "string" ? { conversationId: body.conversationId } : {}),
       ...(typeof body.note === "string" ? { note: body.note } : {}),
     });
-  }));
+  });
   // Space-level Live Overview: opt-in live executive Flow binding, mobile digest,
   // official baseline + custom rules page, managed init/rotation, and per-reader restricted overlay.
-  app.get(`${base}/overview/live`, async (c) => run(c, async () => {
-    const who = await principal(c);
-    if (who.kind !== "user") throw new PageControlError("page_overview_human_only", 403);
-    return readSpaceLiveOverview(c.env, { spaceId: c.req.param("spaceId"), userId: who.id });
-  }));
-  app.put(`${base}/overview/live`, async (c) => run(c, async () => {
-    const [body, who] = [await json(c), await principal(c)];
-    if (who.kind !== "user") throw new PageControlError("page_overview_human_only", 403);
+  r.get(`${base}/overview/live`, { auth: "principal" }, ({ c, principal }) =>
+    readSpaceLiveOverview(c.env, { spaceId: c.req.param("spaceId"), userId: overviewHuman(principal) }));
+  r.put(`${base}/overview/live`, { auth: "principal" }, async ({ c, principal }) => {
+    const userId = overviewHuman(principal);
+    const body = await json(c);
     if (body.enabled !== undefined && typeof body.enabled !== "boolean") {
       throw new PageControlError("invalid_request", 400, "enabled must be a boolean");
     }
@@ -592,16 +552,15 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
       throw new PageControlError("invalid_request", 400, "rulesPageId must be a string or null");
     }
     return updateSpaceLiveOverview(c.env, {
-      spaceId: c.req.param("spaceId"),
-      userId: who.id,
+      spaceId: c.req.param("spaceId"), userId,
       ...(body.enabled !== undefined ? { enabled: body.enabled } : {}),
       ...(body.channelId !== undefined ? { channelId: body.channelId } : {}),
       ...(body.rulesPageId !== undefined ? { rulesPageId: body.rulesPageId } : {}),
     });
-  }));
-  app.post(`${base}/overview/live/initialize`, async (c) => run(c, async () => {
-    const [body, who] = [await json(c), await principal(c)];
-    if (who.kind !== "user") throw new PageControlError("page_overview_human_only", 403);
+  });
+  r.post(`${base}/overview/live/initialize`, { auth: "principal" }, async ({ c, principal }) => {
+    const userId = overviewHuman(principal);
+    const body = await json(c);
     if (body.channelId !== undefined && body.channelId !== null && typeof body.channelId !== "string") {
       throw new PageControlError("invalid_request", 400, "channelId must be a string or null");
     }
@@ -609,28 +568,23 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
       throw new PageControlError("invalid_request", 400, "launchAgent must be a boolean");
     }
     return initializeSpaceLiveOverview(c.env, {
-      spaceId: c.req.param("spaceId"),
-      userId: who.id,
+      spaceId: c.req.param("spaceId"), userId,
       ...(body.channelId !== undefined ? { channelId: body.channelId } : {}),
       ...(body.launchAgent !== undefined ? { launchAgent: body.launchAgent } : {}),
     });
-  }));
-  app.post(`${base}/overview/live/rotate`, async (c) => run(c, async () => {
-    const who = await principal(c);
-    if (who.kind !== "user") throw new PageControlError("page_overview_human_only", 403);
-    return rotateSpaceLiveOverview(c.env, { spaceId: c.req.param("spaceId"), userId: who.id });
-  }));
+  });
+  r.post(`${base}/overview/live/rotate`, { auth: "principal" }, ({ c, principal }) =>
+    rotateSpaceLiveOverview(c.env, { spaceId: c.req.param("spaceId"), userId: overviewHuman(principal) }));
 
   // A page is made with a name and markdown, or, when a person starts writing a new page, from the
   // document they are writing (pages-live-document.md §7): the session starts from that document,
   // and their editor goes on syncing into it.
-  app.post(base, async (c) => run(c, async () => {
+  r.post(base, { auth: "principal" }, async ({ c, user: authUser, principal }) => {
     const body = await json(c);
     const spaceId = c.req.param("spaceId");
-    const authUser = await requireAuth(c.req.raw, c.env);
     const started = typeof body.document === "string" ? startedDocument(body.document) : null;
     const created = await repository(c.env).create({
-      requestId: crypto.randomUUID(), spaceId, principal: runPrincipalOf(authUser),
+      requestId: crypto.randomUUID(), spaceId, principal,
       ...(started ? { body: started.markdown } : {
         title: body.title as string, ...(typeof body.body === "string" ? { body: body.body } : {}) }),
       ...(body.parentPageId !== undefined ? { parentPageId: body.parentPageId as string | null } : {}),
@@ -660,22 +614,20 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
       // Unseeded, the session loads the page from its markdown, and the editor opens it afresh.
     }
     return { ...created, seeded };
-  }));
+  });
 
-  app.get(`${base}/:pageId`, async (c) => run(c, async () => {
+  r.get(`${base}/:pageId`, { auth: "principal" }, async ({ c, user: authUser, principal }) => {
     const revision = c.req.query("revision");
     const outline = Boolean(c.req.query("outline"));
     const sectionId = c.req.query("section");
-    const rawBlockId = c.req.query("blockId");
-    const effectiveBlockId = rawBlockId?.trim() || sectionId?.trim() || "";
+    const effectiveBlockId = c.req.query("blockId")?.trim() || sectionId?.trim() || "";
     const spaceId = c.req.param("spaceId");
     const pageId = c.req.param("pageId");
-    const authUser = await requireAuth(c.req.raw, c.env);
     const conversationId = c.req.query("conversationId")?.trim() || undefined;
     const trailConversationId = conversationId ?? authUser.agentRun?.channelId;
     const cursorScope = outline ? "outline" : effectiveBlockId ? "section" : "full";
     const result = await repository(c.env).read({
-      requestId: crypto.randomUUID(), spaceId, pageId, principal: runPrincipalOf(authUser),
+      requestId: crypto.randomUUID(), spaceId, pageId, principal,
       ...(revision ? { revision: Number(revision) } : {}),
       ...(trailConversationId ? { conversationId: trailConversationId } : {}),
       ...(effectiveBlockId ? { blockId: effectiveBlockId } : {}),
@@ -698,7 +650,7 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
         section: { id: sectionId, title: section.title } };
     }
     return result;
-  }));
+  });
 
   // Every content edit goes through the page's live session, which merges it
   // with concurrent edits, streams it to readers under the editor's cursor and
@@ -759,160 +711,104 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
 
   // Publishing is a Space owner's or admin's own act; the repository refuses
   // Agents and pages that are not open to every member.
-  app.put(`${base}/:pageId/publication`, async (c) => run(c, async () => {
-    const body = await json(c);
-    const published = typeof body.published === "boolean" ? body.published : undefined;
-    const publicSlug = "publicSlug" in body
-      ? (typeof body.publicSlug === "string" || body.publicSlug === null ? body.publicSlug : undefined)
-      : undefined;
-    const publicHistoryEnabled = typeof body.publicHistoryEnabled === "boolean" ? body.publicHistoryEnabled : undefined;
-    if (published === undefined && publicSlug === undefined && publicHistoryEnabled === undefined) {
+  r.put(`${base}/:pageId/publication`, { auth: "principal" }, async ({ c, principal }) => {
+    const patch = parsePublicationPatch(await json(c));
+    if (!patch) {
       throw new PageControlError("invalid_request", 400, "published, publicSlug, or publicHistoryEnabled is required");
     }
     const result = await repository(c.env).publish({
-      requestId: crypto.randomUUID(),
-      spaceId: c.req.param("spaceId"),
-      pageId: c.req.param("pageId"),
-      principal: await principal(c),
-      ...(published !== undefined ? { published } : {}),
-      ...(publicSlug !== undefined ? { publicSlug } : {}),
-      ...(publicHistoryEnabled !== undefined ? { publicHistoryEnabled } : {}),
+      requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"), pageId: c.req.param("pageId"), principal, ...patch,
     });
     if (result.page.publishedAt && result.page.publicId) {
-      const canonicalPath = unifiedSharePath("page", {
-        publicId: result.page.publicId,
-        publicSlug: result.page.publicSlug ?? null,
-        title: result.page.title,
-        published: true,
+      schedulePublicShareIndexNow(c, "page", {
+        publicId: result.page.publicId, publicSlug: result.page.publicSlug, title: result.page.title,
       });
-      const ping = notifyPublicShareIndexNow({
-        siteOrigin: shareSiteOrigin(c.env),
-        canonicalPath,
-      });
-      try {
-        c.executionCtx?.waitUntil?.(ping);
-      } catch {
-        void ping;
-      }
     }
     return result;
-  }));
+  });
 
   // Who reads a page (pages-and-conversations.md §5.5): its Share panel, a Space owner's or admin's.
-  app.get(`${base}/:pageId/sharing`, async (c) => run(c, async () => repository(c.env).sharing({
-    requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"), pageId: c.req.param("pageId"),
-    principal: await principal(c) })));
+  r.get(`${base}/:pageId/sharing`, { auth: "principal" }, ({ c, principal }) =>
+    repository(c.env).sharing({
+      requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"), pageId: c.req.param("pageId"), principal,
+    }));
 
   // Shares a page with addresses, and tells each new one where to read it and which address to sign in with.
-  app.post(`${base}/:pageId/guests`, async (c) => run(c, async () => {
-    const authUser = requireHumanAuth(await requireAuth(c.req.raw, c.env));
+  r.post(`${base}/:pageId/guests`, { auth: "human" }, async ({ c, user: authUser }) => {
     const body = await json(c);
     const spaceId = c.req.param("spaceId");
     const pageId = c.req.param("pageId");
-    const shared = await repository(c.env).addGuests({ requestId: crypto.randomUUID(), spaceId, pageId,
-      principal: await principal(c), emails: stringList(body.emails) });
-    const url = shared.sharing.publicId
-      ? `${shareSiteOrigin(c.env)}${unifiedSharePath("page", {
-          publicId: shared.sharing.publicId,
-          publicSlug: shared.sharing.publicSlug,
-          title: shared.title,
-          published: shared.sharing.published,
-        })}`
-      : `${appOrigin(c.env)}/p/${encodeURIComponent(spaceId)}/${encodeURIComponent(pageId)}`;
-    const told = shared.added.length ? await sendPageShareEmails(c.env, shared.added, {
-      sharedBy: authUser.name?.trim() || authUser.email, spaceName: shared.spaceName, title: shared.title, url,
-    }) : { sent: [], failed: [] };
+    const shared = await repository(c.env).addGuests({
+      requestId: crypto.randomUUID(), spaceId, pageId, principal: runPrincipalOf(authUser), emails: stringList(body.emails),
+    });
+    const fallbackUrl = `${appOrigin(c.env)}/p/${encodeURIComponent(spaceId)}/${encodeURIComponent(pageId)}`;
+    const told = await deliverSharedGuestEmails(c, "page", authUser, shared, fallbackUrl);
     return { sharing: shared.sharing, sent: told.sent, failed: told.failed };
-  }));
+  });
 
-  app.delete(`${base}/:pageId/guests/:email`, async (c) => run(c, async () => repository(c.env).removeGuest({
-    requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"), pageId: c.req.param("pageId"),
-    principal: await principal(c), email: decodeURIComponent(c.req.param("email")) })));
+  r.delete(`${base}/:pageId/guests/:email`, { auth: "principal" }, ({ c, principal }) =>
+    repository(c.env).removeGuest({
+      requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"), pageId: c.req.param("pageId"),
+      principal, email: decodeURIComponent(c.req.param("email")),
+    }));
 
   // A page at its reader address for someone signed in: public, theirs as a member, or shared with their address.
   // Anything else is not found, whatever the reason.
-  app.get(`${base}/:pageId/reader`, async (c) => run(c, async () => {
-    const authUser = requireHumanAuth(await requireAuth(c.req.raw, c.env));
+  r.get(`${base}/:pageId/reader`, { auth: "human" }, async ({ c, user: authUser }) => {
     const spaceId = c.req.param("spaceId");
     const pageId = c.req.param("pageId");
-    const read = await repository(c.env).sharedRead({ requestId: crypto.randomUUID(), spaceId, pageId,
-      userId: authUser.id, email: authUser.email });
+    const read = await repository(c.env).sharedRead({
+      requestId: crypto.randomUUID(), spaceId, pageId, userId: authUser.id, email: authUser.email,
+    });
     const present = (await sessionPresent(c.env, spaceId, pageId))
       .map(({ name, color, kind, activity }) => ({ name, color, kind, activity }));
     return { ...read, present };
-  }));
+  });
 
   // A file the page shows, for whoever reads it at its reader address: only what its saved text shows.
-  app.get(`${base}/:pageId/reader/media/:file`, async (c) => {
-    try {
-      const authUser = requireHumanAuth(await requireAuth(c.req.raw, c.env));
-      const spaceId = c.req.param("spaceId")!;
-      const pageId = c.req.param("pageId")!;
-      const { page } = await repository(c.env).sharedRead({ requestId: crypto.randomUUID(), spaceId, pageId,
-        userId: authUser.id, email: authUser.email, record: false });
-      return await pageMediaResponse(c, { spaceId, pageId, body: page.body, unsaved: false,
-        cacheControl: "private, max-age=300" });
-    } catch (error) {
-      return failure(c, error);
-    }
+  r.get(`${base}/:pageId/reader/media/:file`, { auth: "human" }, async ({ c, user: authUser }) => {
+    const spaceId = c.req.param("spaceId");
+    const pageId = c.req.param("pageId");
+    const { page } = await repository(c.env).sharedRead({
+      requestId: crypto.randomUUID(), spaceId, pageId, userId: authUser.id, email: authUser.email, record: false,
+    });
+    return pageMediaResponse(c, { spaceId, pageId, body: page.body, unsaved: false, cacheControl: "private, max-age=300" });
   });
 
   // Authorized short-ID resolution for `/p/<seg>` links (humans and Agent Runs).
   // Missing and unauthorized targets both answer 404 so existence is never leaked.
-  app.get("/api/share/resolve/page/:publicId", async (c) => run(c, async () => {
-    const authUser = await requireAuth(c.req.raw, c.env);
-    const target = await repository(c.env).resolveByPublicId({
-      requestId: crypto.randomUUID(),
-      publicId: c.req.param("publicId")!,
-      principal: runPrincipalOf(authUser),
-      email: authUser.email,
-    });
-    return { target };
+  r.get("/api/share/resolve/page/:publicId", { auth: "principal" }, async ({ c, user: authUser, principal }) => ({
+    target: await repository(c.env).resolveByPublicId({
+      requestId: crypto.randomUUID(), publicId: c.req.param("publicId"), principal, email: authUser.email,
+    }),
   }));
 
   // Signed-in reader view by opaque 12-char `publicId` (`/p/<seg>`).
-  app.get("/api/pages/:publicId/reader", async (c) => run(c, async () => {
-    const authUser = requireHumanAuth(await requireAuth(c.req.raw, c.env));
+  r.get("/api/pages/:publicId/reader", { auth: "human" }, async ({ c, user: authUser }) => {
     const read = await repository(c.env).sharedReadByPublicId({
-      requestId: crypto.randomUUID(),
-      publicId: c.req.param("publicId")!,
-      userId: authUser.id,
-      email: authUser.email,
+      requestId: crypto.randomUUID(), publicId: c.req.param("publicId"), userId: authUser.id, email: authUser.email,
     });
     const present = (await sessionPresent(c.env, read.page.spaceId, read.page.pageId))
       .map(({ name, color, kind, activity }) => ({ name, color, kind, activity }));
     return { ...read, present };
-  }));
+  });
 
-  app.get("/api/pages/:publicId/reader/media/:file", async (c) => {
-    try {
-      const authUser = requireHumanAuth(await requireAuth(c.req.raw, c.env));
-      const { page } = await repository(c.env).sharedReadByPublicId({
-        requestId: crypto.randomUUID(),
-        publicId: c.req.param("publicId")!,
-        userId: authUser.id,
-        email: authUser.email,
-        record: false,
-      });
-      return await pageMediaResponse(c, {
-        spaceId: page.spaceId,
-        pageId: page.pageId,
-        body: page.body,
-        unsaved: false,
-        cacheControl: "private, max-age=300",
-      });
-    } catch (error) {
-      return failure(c, error);
-    }
+  r.get("/api/pages/:publicId/reader/media/:file", { auth: "human" }, async ({ c, user: authUser }) => {
+    const { page } = await repository(c.env).sharedReadByPublicId({
+      requestId: crypto.randomUUID(), publicId: c.req.param("publicId"),
+      userId: authUser.id, email: authUser.email, record: false,
+    });
+    return pageMediaResponse(c, {
+      spaceId: page.spaceId, pageId: page.pageId, body: page.body, unsaved: false, cacheControl: "private, max-age=300",
+    });
   });
 
   // What a reader of each section should know besides its text
   // (pages-live-document.md §3): when and where it last changed, and who is
   // on it now. People see it on the page; Agents read it with the page.
-  app.get(`${base}/:pageId/awareness`, async (c) => run(c, async (): Promise<PageAwareness> => {
+  r.get(`${base}/:pageId/awareness`, { auth: "principal" }, async ({ c, principal: caller }): Promise<PageAwareness> => {
     const spaceId = c.req.param("spaceId");
     const pageId = c.req.param("pageId");
-    const caller = await principal(c);
     // `?scope=sections` is when and where each section last changed, alone: a page in the Web reads its
     // discussions and who is on it on their own, live.
     if (c.req.query("scope") === "sections") {
@@ -942,96 +838,90 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
         .map((link) => ({ linkId: link.linkId, conversationId: link.conversationId, quote: link.anchor!.quote })),
       working: working.get(blockId) ?? [],
     })) };
-  }));
+  });
 
   // How far the caller has read the page: History shows first what changed
   // after it when they come to the page again (pages-live-document.md §3.2).
-  app.get(`${base}/:pageId/read`, async (c) => run(c, async () => repository(c.env).readState({
-    requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"), pageId: c.req.param("pageId"),
-    principal: await principal(c) })));
-  app.put(`${base}/:pageId/read`, async (c) => run(c, async () => {
+  r.get(`${base}/:pageId/read`, { auth: "principal" }, ({ c, principal }) =>
+    repository(c.env).readState({
+      requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"), pageId: c.req.param("pageId"), principal,
+    }));
+  r.put(`${base}/:pageId/read`, { auth: "principal" }, async ({ c, principal }) => {
     const body = await json(c);
-    return repository(c.env).markRead({ requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"),
-      pageId: c.req.param("pageId"), principal: await principal(c), revision: integer(body.revision) });
-  }));
+    return repository(c.env).markRead({
+      requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"), pageId: c.req.param("pageId"),
+      principal, revision: integer(body.revision),
+    });
+  });
 
   // Co-writing (docs/design/pages-live-document.md §4.2): a person starts it from the page for a
   // conversation linked to it. Live, the Agent there joins the page's session and writes into it as
   // its words come; otherwise its edits wait as suggestions until reviewed.
-  app.post(`${base}/:pageId/co-writing`, async (c) => run(c, async () => {
+  r.post(`${base}/:pageId/co-writing`, { auth: "principal" }, async ({ c, user: authUser, principal }) => {
     const body = await json(c);
-    const authUser = await requireAuth(c.req.raw, c.env);
     const at = { spaceId: c.req.param("spaceId"), pageId: c.req.param("pageId"),
       conversationId: typeof body.conversationId === "string" ? body.conversationId : "" };
-    const started = await repository(c.env).startCoWriting({ requestId: crypto.randomUUID(), ...at,
-      principal: runPrincipalOf(authUser) });
+    const started = await repository(c.env).startCoWriting({ requestId: crypto.randomUUID(), ...at, principal });
     if (body.live === true) await tellPageCoWriter(c.env, { ...at, userId: authUser.id, active: true });
     return started;
-  }));
-  app.delete(`${base}/:pageId/co-writing/:conversationId`, async (c) => run(c, async () => {
-    const authUser = await requireAuth(c.req.raw, c.env);
+  });
+  r.delete(`${base}/:pageId/co-writing/:conversationId`, { auth: "principal" }, async ({ c, user: authUser, principal }) => {
     const at = { spaceId: c.req.param("spaceId"), pageId: c.req.param("pageId"),
       conversationId: c.req.param("conversationId") };
-    const ended = await repository(c.env).endCoWriting({ requestId: crypto.randomUUID(), ...at,
-      principal: runPrincipalOf(authUser) });
+    const ended = await repository(c.env).endCoWriting({ requestId: crypto.randomUUID(), ...at, principal });
     // A live co-writer leaves the page too; one that never joined has nothing to leave.
     if (ended.ended) await tellPageCoWriter(c.env, { ...at, userId: authUser.id, active: false });
     return ended;
-  }));
-  // A person takes back what an Agent co-writing the page live last wrote (page-co-writer.ts).
-  app.post(`${base}/:pageId/co-writing/:conversationId/undo`, async (c) => {
-    try {
-      const { spaceId, pageId, authUser, page } = await accessAsCaller(c);
-      if (authUser.agentRun || !page.canEdit) {
-        throw new PageControlError("page_co_writing_human_only", 403, "Only a person who may edit the page takes back an Agent's change");
-      }
-      return await sessionResponse(c, () => sessionCall(c.env, spaceId, pageId, "/internal/co-write-undo",
-        { principal: sessionPrincipal(authUser), conversationId: c.req.param("conversationId") }));
-    } catch (error) {
-      return failure(c, error);
-    }
   });
-  app.get(`${base}/:pageId/suggestions`, async (c) => run(c, async () => repository(c.env).suggestions({
-    requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"), pageId: c.req.param("pageId"),
-    principal: await principal(c) })));
-  app.post(`${base}/:pageId/suggestions/review`, async (c) => run(c, async () => {
+  // A person takes back what an Agent co-writing the page live last wrote (page-co-writer.ts).
+  r.post(`${base}/:pageId/co-writing/:conversationId/undo`, {}, async ({ c }) => {
+    const { spaceId, pageId, authUser, page } = await accessAsCaller(c);
+    if (authUser.agentRun || !page.canEdit) {
+      throw new PageControlError("page_co_writing_human_only", 403, "Only a person who may edit the page takes back an Agent's change");
+    }
+    return sessionResponse(c, () => sessionCall(c.env, spaceId, pageId, "/internal/co-write-undo",
+      { principal: sessionPrincipal(authUser), conversationId: c.req.param("conversationId") }));
+  });
+  r.get(`${base}/:pageId/suggestions`, { auth: "principal" }, ({ c, principal }) =>
+    repository(c.env).suggestions({
+      requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"), pageId: c.req.param("pageId"), principal,
+    }));
+  r.post(`${base}/:pageId/suggestions/review`, { auth: "principal" }, async ({ c, principal }) => {
     const body = await json(c);
-    return repository(c.env).reviewSuggestions({ requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"),
-      pageId: c.req.param("pageId"), principal: await principal(c), through: integer(body.through) });
-  }));
+    return repository(c.env).reviewSuggestions({
+      requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"), pageId: c.req.param("pageId"),
+      principal, through: integer(body.through),
+    });
+  });
 
   // A page's summary, written for the revision its writer read.
-  app.put(`${base}/:pageId/summary`, async (c) => run(c, async () => {
+  r.put(`${base}/:pageId/summary`, { auth: "principal" }, async ({ c, principal }) => {
     const body = await json(c);
-    return repository(c.env).setSummary({ requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"),
-      pageId: c.req.param("pageId"), principal: await principal(c), baseRevision: integer(body.baseRevision),
-      summary: body.summary as string });
-  }));
+    return repository(c.env).setSummary({
+      requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"), pageId: c.req.param("pageId"),
+      principal, baseRevision: integer(body.baseRevision), summary: body.summary as string,
+    });
+  });
 
   // A pull request's review conversation records its pre-review verdict, as
   // the Agent reviewing it there, on the head commit that Run reviewed.
-  app.post("/api/channels/:channelId/pre-review", async (c) => {
-    try {
-      const authUser = await requireAuth(c.req.raw, c.env);
-      const channelId = c.req.param("channelId");
-      const run = authUser.agentRun;
-      if (!run || run.channelId !== channelId) {
-        return c.json({ error: "Only the Agent reviewing in this conversation records its verdict",
-          code: "pre_review_agent_only" }, 403);
-      }
-      const body = await json(c);
-      if (body.verdict !== "pass" && body.verdict !== "changes") {
-        return c.json({ error: "verdict is pass or changes", code: "invalid_request" }, 400);
-      }
-      const summary = typeof body.summary === "string" ? body.summary.trim() : "";
-      if (!summary || summary.length > 4_000) {
-        return c.json({ error: "summary is 1-4000 characters", code: "invalid_request" }, 400);
-      }
-      return c.json(await publishPreReviewVerdict(c.env, { channelId, actorUserId: run.ownerUserId,
-        runId: run.runId, verdict: body.verdict, summary }), 200, NO_STORE);
-    } catch (error) {
-      return failure(c, error);
+  r.post("/api/channels/:channelId/pre-review", { auth: "any" }, async ({ c, user: authUser }) => {
+    const channelId = c.req.param("channelId");
+    const run = authUser.agentRun;
+    if (!run || run.channelId !== channelId) {
+      return c.json({ error: "Only the Agent reviewing in this conversation records its verdict",
+        code: "pre_review_agent_only" }, 403);
     }
+    const body = await json(c);
+    if (body.verdict !== "pass" && body.verdict !== "changes") {
+      return c.json({ error: "verdict is pass or changes", code: "invalid_request" }, 400);
+    }
+    const summary = typeof body.summary === "string" ? body.summary.trim() : "";
+    if (!summary || summary.length > 4_000) {
+      return c.json({ error: "summary is 1-4000 characters", code: "invalid_request" }, 400);
+    }
+    return publishPreReviewVerdict(c.env, { channelId, actorUserId: run.ownerUserId,
+      runId: run.runId, verdict: body.verdict, summary });
   });
 
   // A public page for anyone, signed in or not. A page that is not public is not found, whatever the reason.
@@ -1147,32 +1037,19 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
   );
   servePublicPage("/api/public/pages/:publicId/media/:file", (c) => loadShortIdPublicPage(c, false), publicPageMedia);
 
-  app.get("/api/public/sitemap", async (c) => {
-    try {
-      const entries = await repository(c.env).listPublicSitemap({
-        requestId: crypto.randomUUID(),
-        limit: 1000,
-      });
-      return c.json(
-        { entries },
-        200,
-        { "cache-control": "public, max-age=300, stale-while-revalidate=600" },
-      );
-    } catch (error) {
-      return failure(c, error);
-    }
-  });
+  r.get("/api/public/sitemap", { headers: { "cache-control": "public, max-age=300, stale-while-revalidate=600" } }, async ({ c }) => ({
+    entries: await repository(c.env).listPublicSitemap({ requestId: crypto.randomUUID(), limit: 1000 }),
+  }));
 
-  const publicHistoryHeaders = { "cache-control": "private, no-store", "x-robots-tag": "noindex, nofollow" };
   const servePublicPageHistory = (
     route: string,
     load: (c: Context<{ Bindings: Env }>) => Promise<Record<string, unknown>>,
   ) => app.get(route, async (c) => {
     try {
-      return c.json(await load(c), 200, publicHistoryHeaders);
+      return c.json(await load(c), 200, PUBLIC_HISTORY_HEADERS);
     } catch (error) {
       if (error instanceof PageControlError && error.status === 404) {
-        return c.json({ error: error.message, code: error.code }, 404, publicHistoryHeaders);
+        return c.json({ error: error.message, code: error.code }, 404, PUBLIC_HISTORY_HEADERS);
       }
       return failure(c, error);
     }
@@ -1218,103 +1095,86 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
       revision: parseRevisionParam(c.req.param("revision")),
     }));
 
-  app.get(`${base}/:pageId/media/:file`, async (c) => {
-    try {
-      const { spaceId, pageId, page } = await readAsCaller(c);
-      return await pageMediaResponse(c, { spaceId, pageId, body: page.body, unsaved: true,
-        cacheControl: "private, max-age=3600" });
-    } catch (error) {
-      return failure(c, error);
-    }
+  r.get(`${base}/:pageId/media/:file`, {}, async ({ c }) => {
+    const { spaceId, pageId, page } = await readAsCaller(c);
+    return pageMediaResponse(c, { spaceId, pageId, body: page.body, unsaved: true, cacheControl: "private, max-age=3600" });
   });
 
-  app.get(`${base}/:pageId/files/:file`, async (c) => {
-    try {
-      const { spaceId, pageId, page } = await readAsCaller(c);
-      return await pageFileResponse(c, { spaceId, pageId, body: page.body,
-        cacheControl: "private, max-age=3600" });
-    } catch (error) {
-      return failure(c, error);
-    }
+  r.get(`${base}/:pageId/files/:file`, {}, async ({ c }) => {
+    const { spaceId, pageId, page } = await readAsCaller(c);
+    return pageFileResponse(c, { spaceId, pageId, body: page.body, cacheControl: "private, max-age=3600" });
   });
 
   // A live session: the caller's access is checked now and re-checked by the session.
-  app.post(`${base}/:pageId/live`, async (c) => {
-    try {
-      // A page is a document now (pages-live-document.md §4.1). A client that
-      // still edits it as markdown text would write where nobody reads, so it
-      // is told to reload instead of joining.
-      const request = await json(c);
-      if (request.document !== PAGE_DOCUMENT_FRAGMENT) {
-        return c.json({ error: "This page editor is out of date; reload to keep editing", code: "page_client_outdated" },
-          409, NO_STORE);
-      }
-      // The session reads the text itself when it loads: the ticket needs the caller's access alone.
-      const { spaceId, pageId, authUser, page } = await accessAsCaller(c);
-      // An Agent's runtime joins to co-write the page live (page-co-writer.ts): its Run writes, so it must
-      // be able to edit, and a page that takes Agent edits only as suggestions is not written live.
-      const coWriter = request.coWrite === true;
-      // A runtime streaming what its Agent writes from a conversation opens its turns itself.
-      const streams = coWriter && request.stream === true;
-      if (request.initialInput !== undefined && (!coWriter || streams || request.acknowledged !== true ||
-          typeof request.initialInput !== "string" || !request.initialInput.trim() || utf8ByteLength(request.initialInput) > 262_144)) {
-        throw new PageControlError("page_initial_input_invalid", 400, "Invalid initial co-writing input");
-      }
-      if (authUser.agentRun && !coWriter) {
-        throw new PageControlError("page_co_writing_required", 403, "An Agent joins only as a page co-writer");
-      }
-      if (coWriter && (!authUser.agentRun || !page.canEdit)) {
-        throw new PageControlError("page_co_writing_forbidden", 403, "Only an Agent that may edit the page co-writes it");
-      }
-      if (coWriter && page.agentSuggestOnly) {
-        throw new PageControlError("page_co_writing_suggest_only", 409,
-          "This page takes Agent edits as suggestions, so it is not co-written live");
-      }
-      const ticket = `${crypto.randomUUID()}${crypto.randomUUID()}`.replaceAll("-", "");
-      const registered = await sessionCall(c.env, spaceId, pageId, "/internal/ticket", {
-        ticket, principal: sessionPrincipal(authUser), canEdit: page.canEdit, ...(coWriter ? { coWriter: true } : {}),
-        ...(streams ? { streams: true } : {}),
-        ...(coWriter && !streams && request.acknowledged === true ? { acknowledged: true } : {}),
-        ...(coWriter && !streams && request.reportsStart === true ? { reportsStart: true } : {}),
-        ...(typeof request.initialInput === "string" ? { initialInput: request.initialInput } : {}),
-      });
-      if (!registered.ok) throw new ServiceUnavailable("page_session_unavailable", "Page session is unavailable");
-      return c.json({ protocol: `${PAGE_SESSION_SUBPROTOCOL_PREFIX}${ticket}`,
-        socketPath: `/ws/pages/${encodeURIComponent(spaceId)}/${encodeURIComponent(pageId)}`,
-        canEdit: page.canEdit, headRevision: page.headRevision, heartbeat: PAGE_SESSION_HEARTBEAT_PING }, 200, NO_STORE);
-    } catch (error) {
-      return failure(c, error);
+  r.post(`${base}/:pageId/live`, {}, async ({ c }) => {
+    // A page is a document now (pages-live-document.md §4.1). A client that
+    // still edits it as markdown text would write where nobody reads, so it
+    // is told to reload instead of joining.
+    const request = await json(c);
+    if (request.document !== PAGE_DOCUMENT_FRAGMENT) {
+      return c.json({ error: "This page editor is out of date; reload to keep editing", code: "page_client_outdated" },
+        409, NO_STORE);
     }
+    // The session reads the text itself when it loads: the ticket needs the caller's access alone.
+    const { spaceId, pageId, authUser, page } = await accessAsCaller(c);
+    // An Agent's runtime joins to co-write the page live (page-co-writer.ts): its Run writes, so it must
+    // be able to edit, and a page that takes Agent edits only as suggestions is not written live.
+    const coWriter = request.coWrite === true;
+    // A runtime streaming what its Agent writes from a conversation opens its turns itself.
+    const streams = coWriter && request.stream === true;
+    if (request.initialInput !== undefined && (!coWriter || streams || request.acknowledged !== true ||
+        typeof request.initialInput !== "string" || !request.initialInput.trim() || utf8ByteLength(request.initialInput) > 262_144)) {
+      throw new PageControlError("page_initial_input_invalid", 400, "Invalid initial co-writing input");
+    }
+    if (authUser.agentRun && !coWriter) {
+      throw new PageControlError("page_co_writing_required", 403, "An Agent joins only as a page co-writer");
+    }
+    if (coWriter && (!authUser.agentRun || !page.canEdit)) {
+      throw new PageControlError("page_co_writing_forbidden", 403, "Only an Agent that may edit the page co-writes it");
+    }
+    if (coWriter && page.agentSuggestOnly) {
+      throw new PageControlError("page_co_writing_suggest_only", 409,
+        "This page takes Agent edits as suggestions, so it is not co-written live");
+    }
+    const ticket = `${crypto.randomUUID()}${crypto.randomUUID()}`.replaceAll("-", "");
+    const registered = await sessionCall(c.env, spaceId, pageId, "/internal/ticket", {
+      ticket, principal: sessionPrincipal(authUser), canEdit: page.canEdit, ...(coWriter ? { coWriter: true } : {}),
+      ...(streams ? { streams: true } : {}),
+      ...(coWriter && !streams && request.acknowledged === true ? { acknowledged: true } : {}),
+      ...(coWriter && !streams && request.reportsStart === true ? { reportsStart: true } : {}),
+      ...(typeof request.initialInput === "string" ? { initialInput: request.initialInput } : {}),
+    });
+    if (!registered.ok) throw new ServiceUnavailable("page_session_unavailable", "Page session is unavailable");
+    return {
+      protocol: `${PAGE_SESSION_SUBPROTOCOL_PREFIX}${ticket}`,
+      socketPath: `/ws/pages/${encodeURIComponent(spaceId)}/${encodeURIComponent(pageId)}`,
+      canEdit: page.canEdit, headRevision: page.headRevision, heartbeat: PAGE_SESSION_HEARTBEAT_PING,
+    };
   });
 
-  app.get("/ws/pages/:spaceId/:pageId", async (c) => {
-    try {
-      const protocol = c.req.header("sec-websocket-protocol")?.split(",")[0]?.trim() ?? "";
-      if (c.req.header("Upgrade") !== "websocket" || !protocol.startsWith(PAGE_SESSION_SUBPROTOCOL_PREFIX)) {
-        return c.json({ error: "Expected a page session WebSocket" }, 426);
-      }
-      const headers = new Headers(c.req.raw.headers);
-      headers.set("x-xmatrix-page-ticket", protocol.slice(PAGE_SESSION_SUBPROTOCOL_PREFIX.length));
-      return await pageSession(c.env, c.req.param("spaceId"), c.req.param("pageId"))
-        .fetch(new Request("https://page-session/ws", { headers }));
-    } catch (error) {
-      return failure(c, error);
+  r.get("/ws/pages/:spaceId/:pageId", {}, ({ c }) => {
+    const protocol = c.req.header("sec-websocket-protocol")?.split(",")[0]?.trim() ?? "";
+    if (c.req.header("Upgrade") !== "websocket" || !protocol.startsWith(PAGE_SESSION_SUBPROTOCOL_PREFIX)) {
+      return c.json({ error: "Expected a page session WebSocket" }, 426);
     }
+    const headers = new Headers(c.req.raw.headers);
+    headers.set("x-xmatrix-page-ticket", protocol.slice(PAGE_SESSION_SUBPROTOCOL_PREFIX.length));
+    return pageSession(c.env, c.req.param("spaceId"), c.req.param("pageId"))
+      .fetch(new Request("https://page-session/ws", { headers }));
   });
 
-  app.patch(`${base}/:pageId`, async (c) => run(c, async () => {
+  r.patch(`${base}/:pageId`, { auth: "principal" }, async ({ c, user: authUser, principal }) => {
     const body = await json(c);
-    const authUser = await requireAuth(c.req.raw, c.env);
-    if (typeof body.title === "string") await renamePage(c.env, c.req.param("spaceId"), c.req.param("pageId"), authUser, body.title);
+    const spaceId = c.req.param("spaceId");
+    const pageId = c.req.param("pageId");
+    if (typeof body.title === "string") await renamePage(c.env, spaceId, pageId, authUser, body.title);
     const structural = ["parentPageId", "afterPageId", "accessMode", "agentSuggestOnly", "access"]
       .some((field) => body[field] !== undefined) || typeof body.beforePageId === "string";
     if (!structural) {
-      return repository(c.env).read({ requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"),
-        pageId: c.req.param("pageId"), principal: runPrincipalOf(authUser) });
+      return repository(c.env).read({ requestId: crypto.randomUUID(), spaceId, pageId, principal });
     }
     const result = await repository(c.env).update({
-      requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"), pageId: c.req.param("pageId"),
-      principal: runPrincipalOf(authUser),
+      requestId: crypto.randomUUID(), spaceId, pageId, principal,
       ...(body.parentPageId !== undefined ? { parentPageId: body.parentPageId as string | null } : {}),
       ...(body.afterPageId !== undefined ? { afterPageId: body.afterPageId as string | null } : {}),
       ...(typeof body.beforePageId === "string" ? { beforePageId: body.beforePageId } : {}),
@@ -1323,11 +1183,10 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
       ...(Array.isArray(body.access) ? { access: body.access as Array<{ userId: string; access: "read" | "edit" }> } : {}),
     });
     if (typeof body.agentSuggestOnly === "boolean") {
-      await refreshSession(c.env, c.req.param("spaceId"), c.req.param("pageId"), authUser,
-        { agentSuggestOnly: body.agentSuggestOnly });
+      await refreshSession(c.env, spaceId, pageId, authUser, { agentSuggestOnly: body.agentSuggestOnly });
     }
     return result;
-  }));
+  });
 
   // Removal goes through the page's session, so it is ordered after any write in flight.
   app.delete(`${base}/:pageId`, async (c) => sessionResponse(c, async () => {
@@ -1339,13 +1198,11 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
   // What changed since a revision the caller read (`xmatrix page read --since`):
   // the revisions after it and their diff, compared as documents so a change
   // of markdown style is no change (pages-live-document.md §3.1).
-  app.get(`${base}/:pageId/changes`, async (c) => run(c, async (): Promise<PageChanges> => {
+  r.get(`${base}/:pageId/changes`, { auth: "principal" }, async ({ c, user: authUser, principal: caller }): Promise<PageChanges> => {
     const since = Number(c.req.query("since"));
     if (!Number.isSafeInteger(since) || since < 1) throw new PageControlError("invalid_request", 400, "since is a revision");
     const spaceId = c.req.param("spaceId");
     const pageId = c.req.param("pageId");
-    const authUser = await requireAuth(c.req.raw, c.env);
-    const caller = runPrincipalOf(authUser);
     const read = (revision?: number) => repository(c.env).read({ requestId: crypto.randomUUID(), spaceId, pageId,
       principal: caller, ...(revision ? { revision } : {}) }).then((result) => result.page);
     const [head, before] = await Promise.all([read(), read(since)]);
@@ -1356,18 +1213,8 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
       const conversationId = c.req.query("conversationId")?.trim() || authUser.agentRun.channelId;
       if (conversationId) {
         waitUntilSafe(c, repository(c.env).recordCursorTrail({
-          requestId: crypto.randomUUID(),
-          spaceId,
-          conversationId,
-          principal: caller,
-          entries: [{
-            pageId,
-            blockId: "",
-            verb: "reading",
-            scope: "changes",
-            revision: head.headRevision,
-            baseRevision: since,
-          }],
+          requestId: crypto.randomUUID(), spaceId, conversationId, principal: caller,
+          entries: [{ pageId, blockId: "", verb: "reading", scope: "changes", revision: head.headRevision, baseRevision: since }],
         }));
       }
     }
@@ -1377,122 +1224,101 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
         .sort((a, b) => a.revision - b.revision),
       diff: pageLineDiff(canonicalPageMarkdown(before.body), canonicalPageMarkdown(head.body)),
     };
-  }));
+  });
 
   // Who wrote each piece of the head (pages-live-document.md §3, Facts), and the message a revision's
   // conversation was at when it was written, to open it there.
-  app.get(`${base}/:pageId/blame`, async (c) => run(c, async (): Promise<PageBlame> =>
+  r.get(`${base}/:pageId/blame`, { auth: "principal" }, ({ c, principal }): Promise<PageBlame> =>
     repository(c.env).blame({ requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"),
-      pageId: c.req.param("pageId"), principal: await principal(c) })));
+      pageId: c.req.param("pageId"), principal }));
 
-  app.get(`${base}/:pageId/revisions/:revision/moment`, async (c) => run(c, async () => {
+  r.get(`${base}/:pageId/revisions/:revision/moment`, { auth: "principal" }, async ({ c, principal }) => {
     const revision = Number(c.req.param("revision"));
     const conversationId = c.req.query("conversation") ?? "";
     if (!Number.isSafeInteger(revision) || revision < 1 || !conversationId) {
       throw new PageControlError("invalid_request", 400, "a revision and its conversation are required");
     }
-    return { moment: await repository(c.env).revisionMoment({ requestId: crypto.randomUUID(),
-      spaceId: c.req.param("spaceId"), pageId: c.req.param("pageId"), principal: await principal(c), revision,
-      conversationId }) };
-  }));
+    return { moment: await repository(c.env).revisionMoment({
+      requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"), pageId: c.req.param("pageId"),
+      principal, revision, conversationId,
+    }) };
+  });
 
-  const readRevisionFeed = async <T>(
-    c: Parameters<typeof principal>[0],
-    spaceId: string,
-    pageId: string,
+  const readRevisionFeed = <T>(
+    c: Context<{ Bindings: Env }>,
+    principal: PagePrincipal,
     load: (input: { requestId: string; spaceId: string; pageId: string; principal: PagePrincipal; before?: number; limit?: number }) => Promise<T>,
   ) => {
     const before = c.req.query("before");
     const limit = c.req.query("limit");
     return load({
       requestId: crypto.randomUUID(),
-      spaceId,
-      pageId,
-      principal: await principal(c),
+      spaceId: c.req.param("spaceId")!,
+      pageId: c.req.param("pageId")!,
+      principal,
       ...(before ? { before: Number(before) } : {}),
       ...(limit ? { limit: Number(limit) } : {}),
     });
   };
 
-  app.get(`${base}/:pageId/history`, async (c) => run(c, () =>
-    readRevisionFeed(c, c.req.param("spaceId"), c.req.param("pageId"), (input) => repository(c.env).history(input))));
+  r.get(`${base}/:pageId/history`, { auth: "principal" }, ({ c, principal }) =>
+    readRevisionFeed(c, principal, (input) => repository(c.env).history(input)));
 
-  app.get(`${base}/:pageId/recent-changes`, async (c) => run(c, () =>
-    readRevisionFeed(c, c.req.param("spaceId"), c.req.param("pageId"), (input) => repository(c.env).pageRecentChanges(input))));
+  r.get(`${base}/:pageId/recent-changes`, { auth: "principal" }, ({ c, principal }) =>
+    readRevisionFeed(c, principal, (input) => repository(c.env).pageRecentChanges(input)));
 
   // A GitHub file the page embeds (pages-live-document.md §6.5), read through
   // as the caller: only a file the page's head text references, only through
   // this Space's GitHub connection, and never stored.
-  app.get(`${base}/:pageId/github-file`, async (c) => {
-    try {
-      const { spaceId, authUser, page } = await readAsCaller(c);
-      const outcome = await readEmbeddedGitHubFile(c.env, {
-        spaceId,
-        actorUserId: authUser.agentRun?.ownerUserId ?? authUser.id,
-        documentBody: page.body,
-        rawHref: c.req.query("href") ?? "",
-        containerLabel: "page",
-      }, { findAppConnection });
-      if (!outcome.ok) {
-        return c.json({ error: outcome.error, code: outcome.code }, outcome.status);
-      }
-      return c.json(outcome.file as unknown as Record<string, unknown>, 200, NO_STORE);
-    } catch (error) {
-      return failure(c, error);
-    }
+  r.get(`${base}/:pageId/github-file`, {}, async ({ c }) => {
+    const { spaceId, authUser, page } = await readAsCaller(c);
+    return embeddedGitHubFileRouteResponse(c, {
+      spaceId,
+      actorUserId: authUser.agentRun?.ownerUserId ?? authUser.id,
+      documentBody: page.body,
+      containerLabel: "page",
+    });
   });
 
-  app.post(`${base}/:pageId/revisions/:revision/promote`, async (c) => run(c, async () => {
+  r.post(`${base}/:pageId/revisions/:revision/promote`, { auth: "principal" }, async ({ c, user: authUser, principal }) => {
     const body = await json(c);
-    const authUser = await requireAuth(c.req.raw, c.env);
+    const spaceId = c.req.param("spaceId");
+    const pageId = c.req.param("pageId");
     const result = await repository(c.env).promote({
-      requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"), pageId: c.req.param("pageId"),
-      principal: runPrincipalOf(authUser), revision: Number(c.req.param("revision")),
-      baseRevision: integer(body.baseRevision),
+      requestId: crypto.randomUUID(), spaceId, pageId, principal,
+      revision: Number(c.req.param("revision")), baseRevision: integer(body.baseRevision),
     });
-    await syncPagePrograms(c.env, { spaceId: c.req.param("spaceId"), pageId: c.req.param("pageId"),
-      userId: authUser.agentRun?.ownerUserId ?? authUser.id });
-    await refreshSession(c.env, c.req.param("spaceId"), c.req.param("pageId"), authUser);
+    await syncPagePrograms(c.env, { spaceId, pageId, userId: authUser.agentRun?.ownerUserId ?? authUser.id });
+    await refreshSession(c.env, spaceId, pageId, authUser);
     if (result.reanchoredCommentCount && result.reanchoredCommentCount > 0) {
-      const notify = notifyWorkspaceResource(c.env, {
-        spaceId: c.req.param("spaceId")!,
-        resource: "page_comments",
-      }).catch(() => undefined);
-      try {
-        c.executionCtx.waitUntil(notify);
-      } catch {
-        // Unit tests often invoke Hono routes without an executionCtx.
-      }
+      waitUntilSafe(c, notifyWorkspaceResource(c.env, { spaceId, resource: "page_comments" }));
     }
     return { page: result.page, revision: result.revision };
-  }));
+  });
 
   // Redaction also replaces the text of a live session, whose CRDT then drops the deleted content.
-  app.post(`${base}/:pageId/purge`, async (c) => run(c, async () => {
+  r.post(`${base}/:pageId/purge`, { auth: "principal" }, async ({ c, user: authUser, principal }) => {
     const body = await json(c);
-    const authUser = await requireAuth(c.req.raw, c.env);
+    const spaceId = c.req.param("spaceId");
+    const pageId = c.req.param("pageId");
     const result = await repository(c.env).purge({
-      requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"), pageId: c.req.param("pageId"),
-      principal: runPrincipalOf(authUser), needle: body.needle as string,
+      requestId: crypto.randomUUID(), spaceId, pageId, principal, needle: body.needle as string,
       ...(typeof body.replacement === "string" ? { replacement: body.replacement } : {}),
     });
-    await refreshSession(c.env, c.req.param("spaceId"), c.req.param("pageId"), authUser, { redact: {
+    await refreshSession(c.env, spaceId, pageId, authUser, { redact: {
       needle: body.needle as string,
       replacement: typeof body.replacement === "string" ? body.replacement : "[redacted]",
     } });
     return result;
-  }));
+  });
 
-  const pageCommentTarget = async (c: Context<{ Bindings: Env }>) => {
-    const authUser = await requireAuth(c.req.raw, c.env);
-    return {
-      requestId: crypto.randomUUID(),
-      spaceId: c.req.param("spaceId")!,
-      pageId: c.req.param("pageId")!,
-      authUser,
-      principal: runPrincipalOf(authUser),
-    };
-  };
+  const pageCommentTarget = (c: Context<{ Bindings: Env }>, authUser: AuthUser, principal: PagePrincipal) => ({
+    requestId: crypto.randomUUID(),
+    spaceId: c.req.param("spaceId")!,
+    pageId: c.req.param("pageId")!,
+    authUser,
+    principal,
+  });
 
   const recordAgentPageCommentAttention = (
     c: Context<{ Bindings: Env }>,
@@ -1501,63 +1327,43 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
   ) => {
     const runPrincipal = target.authUser.agentRun;
     if (!runPrincipal) return;
-    const focusBlockId = input.commentId?.trim() || input.blockId?.trim() || target.pageId;
     scheduleAgentRunAttention(c, runPrincipal, {
       containerKind: "page",
       containerId: target.pageId,
-      blockId: focusBlockId,
+      blockId: input.commentId?.trim() || input.blockId?.trim() || target.pageId,
       verb: input.verb,
       source: input.verb === "reading" ? "explicit_read" : "explicit_write",
       object: "评论",
     });
     if (c.env.RELAY_PAGE_SESSION) {
-      const activity = input.verb === "reading" ? "viewing" : input.verb;
-      const notify = sessionCall(c.env, target.spaceId, target.pageId, "/internal/view", {
+      waitUntilSafe(c, sessionCall(c.env, target.spaceId, target.pageId, "/internal/view", {
         principal: sessionPrincipal(target.authUser, runPrincipal.channelId),
         blockId: input.blockId?.trim() ?? "",
-        activity,
+        activity: input.verb === "reading" ? "viewing" : input.verb,
         ...(input.commentId?.trim() ? { commentId: input.commentId.trim() } : {}),
-      }).then(() => undefined, () => undefined);
-      try {
-        c.executionCtx.waitUntil(notify);
-      } catch {
-        // Unit tests often invoke Hono routes without an executionCtx.
-      }
+      }));
     }
   };
 
   const runPageCommentMutation = async <T extends { comment: { blockId: string; commentId: string } }>(
     c: Context<{ Bindings: Env }>,
+    target: ReturnType<typeof pageCommentTarget>,
     verb: "writing" | "editing",
-    execute: (target: Awaited<ReturnType<typeof pageCommentTarget>>) => Promise<T>,
+    execute: (target: ReturnType<typeof pageCommentTarget>) => Promise<T>,
   ): Promise<T> => {
-    const target = await pageCommentTarget(c);
     const result = await execute(target);
     recordAgentPageCommentAttention(c, target, {
-      verb,
-      blockId: result.comment.blockId,
-      commentId: result.comment.commentId,
+      verb, blockId: result.comment.blockId, commentId: result.comment.commentId,
     });
-    const notify = notifyWorkspaceResource(c.env, {
-      spaceId: target.spaceId,
-      resource: "page_comments",
-    }).catch(() => undefined);
-    try {
-      c.executionCtx.waitUntil(notify);
-    } catch {
-      // Unit tests often invoke Hono routes without an executionCtx.
-    }
+    waitUntilSafe(c, notifyWorkspaceResource(c.env, { spaceId: target.spaceId, resource: "page_comments" }));
     return result;
   };
 
-  app.get(`${base}/:pageId/comments`, async (c) => run(c, async () => {
+  r.get(`${base}/:pageId/comments`, { auth: "principal" }, async ({ c, user: authUser, principal }) => {
     const rawInclude = c.req.query("includeResolved");
-    const target = await pageCommentTarget(c);
+    const target = pageCommentTarget(c, authUser, principal);
     const result = await repository(c.env).listComments({
-      requestId: target.requestId,
-      spaceId: target.spaceId,
-      pageId: target.pageId,
-      principal: target.principal,
+      requestId: target.requestId, spaceId: target.spaceId, pageId: target.pageId, principal: target.principal,
       includeResolved: rawInclude === "true" || rawInclude === "1",
     });
     const firstOpen = result.comments.find((item) => item.status !== "resolved") ?? result.comments[0];
@@ -1567,11 +1373,12 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
       ...(firstOpen?.commentId ? { commentId: firstOpen.commentId } : {}),
     });
     return result;
-  }));
+  });
 
-  app.post(`${base}/:pageId/comments`, async (c) => run(c, async () => {
+  r.post(`${base}/:pageId/comments`, { auth: "principal" }, async ({ c, user: authUser, principal }) => {
     const body = await json(c);
-    return runPageCommentMutation(c, "writing", async (target) => {
+    const target = pageCommentTarget(c, authUser, principal);
+    return runPageCommentMutation(c, target, "writing", async (t) => {
       let resolvedBlockId = typeof body.blockId === "string" ? body.blockId.trim() : undefined;
       let resolvedAnchor = body.anchor && typeof body.anchor === "object" && !Array.isArray(body.anchor)
         ? (body.anchor as Partial<PageLinkAnchor>)
@@ -1592,10 +1399,7 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
       );
       if (rawQuote && (!hasYjsPositions || !resolvedBlockId || !hasRange)) {
         const read = await repository(c.env).read({
-          requestId: target.requestId,
-          spaceId: target.spaceId,
-          pageId: target.pageId,
-          principal: target.principal,
+          requestId: t.requestId, spaceId: t.spaceId, pageId: t.pageId, principal: t.principal,
         });
         const located = resolvePageCommentAnchor(read.page.body, {
           ...(resolvedBlockId ? { blockId: resolvedBlockId } : {}),
@@ -1618,31 +1422,25 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
         }
       }
       return repository(c.env).createComment({
-        requestId: target.requestId,
-        spaceId: target.spaceId,
-        pageId: target.pageId,
-        principal: target.principal,
+        requestId: t.requestId, spaceId: t.spaceId, pageId: t.pageId, principal: t.principal,
         ...(resolvedBlockId !== undefined ? { blockId: resolvedBlockId } : {}),
         ...(resolvedAnchor ? { anchor: resolvedAnchor as PageLinkAnchor } : {}),
         body: body.body,
       });
     });
-  }));
+  });
 
-  app.post(`${base}/:pageId/comments/:commentId/replies`, async (c) => run(c, async () => {
+  r.post(`${base}/:pageId/comments/:commentId/replies`, { auth: "principal" }, async ({ c, user: authUser, principal }) => {
     const body = await json(c);
     const commentId = c.req.param("commentId");
-    return runPageCommentMutation(c, "writing", (target) => repository(c.env).replyComment({
-      requestId: target.requestId,
-      spaceId: target.spaceId,
-      pageId: target.pageId,
-      principal: target.principal,
-      commentId,
-      body: body.body,
-    }));
-  }));
+    return runPageCommentMutation(c, pageCommentTarget(c, authUser, principal), "writing", (target) =>
+      repository(c.env).replyComment({
+        requestId: target.requestId, spaceId: target.spaceId, pageId: target.pageId,
+        principal: target.principal, commentId, body: body.body,
+      }));
+  });
 
-  app.patch(`${base}/:pageId/comments/:commentId`, async (c) => run(c, async () => {
+  r.patch(`${base}/:pageId/comments/:commentId`, { auth: "principal" }, async ({ c, user: authUser, principal }) => {
     const body = await json(c);
     const status = body.status === "open" || body.status === "resolving" || body.status === "resolved"
       ? (body.status as PageCommentStatus)
@@ -1651,16 +1449,13 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
       throw new PageControlError("invalid_request", 400, "Invalid comment status");
     }
     const commentId = c.req.param("commentId");
-    return runPageCommentMutation(c, "editing", (target) => repository(c.env).updateComment({
-      requestId: target.requestId,
-      spaceId: target.spaceId,
-      pageId: target.pageId,
-      principal: target.principal,
-      commentId,
-      ...(status !== undefined ? { status } : {}),
-      ...(typeof body.promotedConversationId === "string" ? { promotedConversationId: body.promotedConversationId } : {}),
-    }));
-  }));
+    return runPageCommentMutation(c, pageCommentTarget(c, authUser, principal), "editing", (target) =>
+      repository(c.env).updateComment({
+        requestId: target.requestId, spaceId: target.spaceId, pageId: target.pageId, principal: target.principal, commentId,
+        ...(status !== undefined ? { status } : {}),
+        ...(typeof body.promotedConversationId === "string" ? { promotedConversationId: body.promotedConversationId } : {}),
+      }));
+  });
 
   const dispatchPageCrystallize = async (
     c: Context<{ Bindings: Env }>,
@@ -1676,19 +1471,11 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
     },
   ) => {
     const committed = await commitCrystallizeTriggerMessage(c, {
-      authUser: opts.authUser,
-      actor: opts.actor,
-      channelId: opts.channelId,
-      body: opts.body,
-      effectiveLaunch: opts.plan.effectiveLaunch,
-      wait: opts.input.wait,
-      finalForExecutionId: opts.input.finalForExecutionId,
-      commandPrefix: opts.commandPrefix,
-      onFailure: opts.onFailure,
+      authUser: opts.authUser, actor: opts.actor, channelId: opts.channelId, body: opts.body,
+      effectiveLaunch: opts.plan.effectiveLaunch, wait: opts.input.wait,
+      finalForExecutionId: opts.input.finalForExecutionId, commandPrefix: opts.commandPrefix, onFailure: opts.onFailure,
     });
-    if (!committed.ok) {
-      throw await pageErrorFromResponse(committed.response);
-    }
+    if (!committed.ok) throw await pageErrorFromResponse(committed.response);
     return {
       resolver: opts.plan.resolverAgentName ?? "auto",
       launch: opts.plan.effectiveLaunch,
@@ -1696,36 +1483,25 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
     };
   };
 
-  app.post(`${base}/:pageId/comments/:commentId/crystallize`, async (c) => run(c, async () => {
+  r.post(`${base}/:pageId/comments/:commentId/crystallize`, { auth: "principal" }, async ({ c, user: authUser, principal }) => {
     const rawBody = await json(c);
     const input = parsePageCommentCrystallizeRequest(rawBody);
-    if (!input) {
-      throw new PageControlError("invalid_request", 400, "Invalid page comment crystallize request");
-    }
+    if (!input) throw new PageControlError("invalid_request", 400, "Invalid page comment crystallize request");
     const targetSpec = classifyCrystallizeTarget(input.to);
-    if (!targetSpec.ok) {
-      throw new PageControlError("invalid_request", 400, targetSpec.error);
-    }
+    if (!targetSpec.ok) throw new PageControlError("invalid_request", 400, targetSpec.error);
 
-    const target = await pageCommentTarget(c);
+    const target = pageCommentTarget(c, authUser, principal);
     const commentId = c.req.param("commentId");
     const listed = await repository(c.env).listComments({
-      requestId: target.requestId,
-      spaceId: target.spaceId,
-      pageId: target.pageId,
-      principal: target.principal,
-      includeResolved: true,
+      requestId: target.requestId, spaceId: target.spaceId, pageId: target.pageId,
+      principal: target.principal, includeResolved: true,
     });
     const comment = listed.comments.find((item) => item.commentId === commentId);
-    if (!comment) {
-      throw new PageControlError("comment_not_found", 404, `Page comment ${commentId} was not found.`);
-    }
+    if (!comment) throw new PageControlError("comment_not_found", 404, `Page comment ${commentId} was not found.`);
 
     let targetChannelId: string | null = null;
     if (targetSpec.mode !== "self_crystallize") {
-      const callerChannelId = target.authUser.agentRun?.spaceId === target.spaceId
-        ? target.authUser.agentRun.channelId
-        : null;
+      const callerChannelId = authUser.agentRun?.spaceId === target.spaceId ? authUser.agentRun.channelId : null;
       const directChannelId = pickPageCommentCrystallizeChannel({
         explicitChannelId: input.channelId ?? null,
         promotedConversationId: comment.promotedConversationId,
@@ -1736,112 +1512,67 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
         targetChannelId = directChannelId;
       } else {
         const { links } = await repository(c.env).links({
-          requestId: crypto.randomUUID(),
-          spaceId: target.spaceId,
-          principal: target.principal,
-          pageId: target.pageId,
+          requestId: crypto.randomUUID(), spaceId: target.spaceId, principal: target.principal, pageId: target.pageId,
         });
-        targetChannelId = pickPageCommentCrystallizeChannel({
-          blockId: comment.blockId,
-          pageLinks: links,
-        });
+        targetChannelId = pickPageCommentCrystallizeChannel({ blockId: comment.blockId, pageLinks: links });
       }
     }
 
     let channelActor: Exclude<Awaited<ReturnType<typeof messageMutationActor>>, Response> | null = null;
     let peerResolver: string | null = null;
     if (targetSpec.mode !== "self_crystallize" && targetChannelId) {
-      const resolvedActor = await messageMutationActor(c.env, target.authUser, targetChannelId);
-      if (resolvedActor instanceof Response) {
-        throw await pageErrorFromResponse(resolvedActor);
-      }
+      const resolvedActor = await messageMutationActor(c.env, authUser, targetChannelId);
+      if (resolvedActor instanceof Response) throw await pageErrorFromResponse(resolvedActor);
       channelActor = resolvedActor;
       if (targetSpec.mode === "auto_delegate") {
         const instances = await loadChannelResolverInstances(c.env, targetChannelId, resolvedActor.principal);
         peerResolver = selectPageDiscussionResolver({
-          instances,
-          excludeInstanceId: target.authUser.agentRun?.instanceId ?? null,
+          instances, excludeInstanceId: authUser.agentRun?.instanceId ?? null,
         });
       }
     }
 
     const plan = evaluateCrystallizePlan({
-      currentStatus: comment.status,
-      callerIsAgent: Boolean(target.authUser.agentRun),
-      targetSpec,
-      peerResolver,
-      hasTargetChannel: targetChannelId !== null,
-      explicitLaunch: input.launch,
+      currentStatus: comment.status, callerIsAgent: Boolean(authUser.agentRun), targetSpec,
+      peerResolver, hasTargetChannel: targetChannelId !== null, explicitLaunch: input.launch,
     });
-    if (!plan.ok) {
-      throw new PageControlError(plan.code, plan.status, plan.error);
-    }
+    if (!plan.ok) throw new PageControlError(plan.code, plan.status, plan.error);
 
-    const updated = await runPageCommentMutation(c, "editing", (mutTarget) =>
+    const updated = await runPageCommentMutation(c, target, "editing", (mutTarget) =>
       repository(c.env).updateComment({
-        requestId: mutTarget.requestId,
-        spaceId: mutTarget.spaceId,
-        pageId: mutTarget.pageId,
-        principal: mutTarget.principal,
-        commentId,
-        status: "resolving",
-      }),
-    );
+        requestId: crypto.randomUUID(), spaceId: mutTarget.spaceId, pageId: mutTarget.pageId,
+        principal: mutTarget.principal, commentId, status: "resolving",
+      }));
 
     if (!plan.decision.postsTriggerMessage) {
-      return {
-        ok: true,
-        mode: "self" as const,
-        comment: updated.comment,
-      };
+      return { ok: true, mode: "self" as const, comment: updated.comment };
     }
 
     const rollbackPageComment = async () => {
-      await runPageCommentMutation(c, "editing", (mutTarget) =>
+      await runPageCommentMutation(c, target, "editing", (mutTarget) =>
         repository(c.env).updateComment({
-          requestId: crypto.randomUUID(),
-          spaceId: mutTarget.spaceId,
-          pageId: mutTarget.pageId,
-          principal: mutTarget.principal,
-          commentId,
-          status: "open",
+          requestId: crypto.randomUUID(), spaceId: mutTarget.spaceId, pageId: mutTarget.pageId,
+          principal: mutTarget.principal, commentId, status: "open",
         }),
       ).catch(() => undefined);
     };
 
     const dispatched = await dispatchPageCrystallize(c, {
-      authUser: target.authUser,
-      actor: channelActor!,
-      channelId: targetChannelId!,
+      authUser, actor: channelActor!, channelId: targetChannelId!,
       body: formatPageCommentResolveMessage({
-        pageId: target.pageId,
-        blockId: comment.blockId || null,
-        quote: comment.anchor?.quote ?? null,
-        commentId: comment.commentId,
-        body: comment.body,
-        replies: comment.replies,
-        resolverAgentName: plan.resolverAgentName,
-        ...(input.note ? { note: input.note } : {}),
+        pageId: target.pageId, blockId: comment.blockId || null, quote: comment.anchor?.quote ?? null,
+        commentId: comment.commentId, body: comment.body, replies: comment.replies,
+        resolverAgentName: plan.resolverAgentName, ...(input.note ? { note: input.note } : {}),
       }),
-      plan,
-      input,
-      commandPrefix: "page-comment-crystallize",
-      onFailure: rollbackPageComment,
+      plan, input, commandPrefix: "page-comment-crystallize", onFailure: rollbackPageComment,
     });
-    return {
-      ok: true,
-      mode: "delegated" as const,
-      channelId: targetChannelId!,
-      comment: updated.comment,
-      ...dispatched,
-    };
-  }));
+    return { ok: true, mode: "delegated" as const, channelId: targetChannelId!, comment: updated.comment, ...dispatched };
+  });
 
-  app.get("/api/spaces/:spaceId/page-links", async (c) => run(c, async () => {
+  r.get("/api/spaces/:spaceId/page-links", { auth: "principal" }, async ({ c, principal: caller }) => {
     const pageId = c.req.query("pageId");
     const conversationId = c.req.query("conversationId");
     const spaceId = c.req.param("spaceId");
-    const caller = await principal(c);
     // A page's links come with what the page shows beside each conversation.
     const { links, described } = await repository(c.env).links({
       requestId: crypto.randomUUID(), spaceId, principal: caller,
@@ -1849,13 +1580,12 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
       ...(conversationId ? { conversationId } : {}),
     });
     return pageId ? { links, conversations: described ?? [] } : { links };
-  }));
+  });
 
   // The page tree's activity: who is reading or editing each page from a live
   // Run, and its open discussions, with what this reader has not read there.
-  app.get("/api/spaces/:spaceId/page-links/agents", async (c) => run(c, async () => {
+  r.get("/api/spaces/:spaceId/page-links/agents", { auth: "principal" }, async ({ c, principal: caller }) => {
     const spaceId = c.req.param("spaceId");
-    const caller = await principal(c);
     // Newest first, so a Space with more open discussions than are read describes the recent ones.
     const { pages, described } = await repository(c.env).agentsOnPages({ requestId: crypto.randomUUID(), spaceId,
       principal: caller, describe: (tx, userId, discussions) =>
@@ -1863,11 +1593,10 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
     const conversations = new Map((described ?? []).map((record) => [record.conversationId, pageConversation(record)]));
     return { pages: pages.map(({ discussions, ...page }): PageTreeActivity =>
       ({ ...page, discussions: pageTreeDiscussions(discussions, conversations) })) };
-  }));
+  });
 
-  app.post("/api/spaces/:spaceId/page-links", async (c) => run(c, async () => {
+  r.post("/api/spaces/:spaceId/page-links", { auth: "principal" }, async ({ c, principal: who }) => {
     const body = await json(c);
-    const who = await principal(c);
     // Agents link by reference; humans may also correct links by hand.
     const source = who.kind === "agent" ? "reference"
       : body.source === "reference" ? "reference" : "manual";
@@ -1878,166 +1607,125 @@ export function registerPageRoutes(app: Hono<{ Bindings: Env }>): void {
       // A discussion started on a range of text (pages-live-document.md §4.3).
       ...(body.anchor && typeof body.anchor === "object" ? { anchor: body.anchor as PageLinkAnchor } : {}),
     });
-  }));
+  });
 
   // A discussion is resolved once its outcome is in the page; people and Agents who edit the page do it.
-  app.put("/api/spaces/:spaceId/page-links/:linkId/resolution", async (c) => run(c, async () => {
+  r.put("/api/spaces/:spaceId/page-links/:linkId/resolution", { auth: "principal" }, async ({ c, principal }) => {
     const body = await json(c);
-    return repository(c.env).resolveLink({ requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"),
-      principal: await principal(c), linkId: c.req.param("linkId"), resolved: body.resolved !== false });
-  }));
+    return repository(c.env).resolveLink({
+      requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"),
+      principal, linkId: c.req.param("linkId"), resolved: body.resolved !== false,
+    });
+  });
 
   // Initiates AI summarization and crystallization for an open Page discussion link.
-  app.post("/api/spaces/:spaceId/page-links/:linkId/crystallize", async (c) => run(c, async () => {
+  r.post("/api/spaces/:spaceId/page-links/:linkId/crystallize", { auth: "principal" }, async ({ c, user: authUser, principal: who }) => {
     const rawBody = await json(c);
     const input = parsePageDiscussionCrystallizeRequest(rawBody);
-    if (!input) {
-      throw new PageControlError("invalid_request", 400, "Invalid page discussion crystallize request");
-    }
+    if (!input) throw new PageControlError("invalid_request", 400, "Invalid page discussion crystallize request");
     const targetSpec = classifyCrystallizeTarget(input.to);
     if (!targetSpec.ok || targetSpec.mode === "self_crystallize") {
       throw new PageControlError("invalid_request", 400, targetSpec.ok ? "Target 'self' is not supported for Page discussions." : targetSpec.error);
     }
 
-    const authUser = await requireAuth(c.req.raw, c.env);
-    const who = runPrincipalOf(authUser);
-    const spaceId = c.req.param("spaceId");
-    const linkId = c.req.param("linkId");
     const { link } = await repository(c.env).getLink({
-      requestId: crypto.randomUUID(),
-      spaceId,
-      principal: who,
-      linkId,
-      requireEdit: true,
+      requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"),
+      principal: who, linkId: c.req.param("linkId"), requireEdit: true,
     });
     if (link.resolvedAt) {
       throw new PageControlError("already_resolved", 409, "Page discussion is already resolved; reopen it before initiating crystallization.");
     }
 
     const channelActor = await messageMutationActor(c.env, authUser, link.conversationId);
-    if (channelActor instanceof Response) {
-      throw await pageErrorFromResponse(channelActor);
-    }
+    if (channelActor instanceof Response) throw await pageErrorFromResponse(channelActor);
 
     let peerResolver: string | null = null;
     if (targetSpec.mode === "auto_delegate") {
       const instances = await loadChannelResolverInstances(c.env, link.conversationId, channelActor.principal);
       peerResolver = selectPageDiscussionResolver({
-        instances,
-        excludeInstanceId: authUser.agentRun?.instanceId ?? null,
+        instances, excludeInstanceId: authUser.agentRun?.instanceId ?? null,
       });
     }
 
     const plan = evaluateCrystallizePlan({
-      currentStatus: "open",
-      callerIsAgent: Boolean(authUser.agentRun),
-      targetSpec,
-      peerResolver,
-      hasTargetChannel: true,
-      explicitLaunch: input.launch,
+      currentStatus: "open", callerIsAgent: Boolean(authUser.agentRun), targetSpec,
+      peerResolver, hasTargetChannel: true, explicitLaunch: input.launch,
     });
-    if (!plan.ok) {
-      throw new PageControlError(plan.code, plan.status, plan.error);
-    }
+    if (!plan.ok) throw new PageControlError(plan.code, plan.status, plan.error);
 
     const dispatched = await dispatchPageCrystallize(c, {
-      authUser,
-      actor: channelActor,
-      channelId: link.conversationId,
+      authUser, actor: channelActor, channelId: link.conversationId,
       body: formatPageDiscussionResolveMessage({
-        pageId: link.pageId,
-        blockId: link.blockId || null,
-        quote: link.anchor?.quote ?? null,
-        linkId: link.linkId,
-        resolverAgentName: plan.resolverAgentName,
-        ...(input.note ? { note: input.note } : {}),
+        pageId: link.pageId, blockId: link.blockId || null, quote: link.anchor?.quote ?? null,
+        linkId: link.linkId, resolverAgentName: plan.resolverAgentName, ...(input.note ? { note: input.note } : {}),
       }),
-      plan,
-      input,
-      commandPrefix: "page-discussion-crystallize",
+      plan, input, commandPrefix: "page-discussion-crystallize",
     });
 
-    return {
-      ok: true,
-      linkId: link.linkId,
-      pageId: link.pageId,
-      channelId: link.conversationId,
-      ...dispatched,
-    };
-  }));
+    return { ok: true, linkId: link.linkId, pageId: link.pageId, channelId: link.conversationId, ...dispatched };
+  });
 
   // Unlinks a page from a conversation for good: implicit links (reads, edits, mentions) stop until it is linked again.
-  app.delete("/api/spaces/:spaceId/page-links", async (c) => run(c, async () => {
+  r.delete("/api/spaces/:spaceId/page-links", { auth: "principal" }, ({ c, principal }) => {
     const pageId = c.req.query("pageId");
     const conversationId = c.req.query("conversationId");
     if (!pageId || !conversationId) {
       throw new PageControlError("invalid_request", 400, "name both pageId and conversationId");
     }
-    return repository(c.env).unlinkPage({ requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"),
-      principal: await principal(c), pageId, conversationId });
-  }));
+    return repository(c.env).unlinkPage({
+      requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"), principal, pageId, conversationId,
+    });
+  });
 
-  app.delete("/api/spaces/:spaceId/page-links/:linkId", async (c) => run(c, async () => repository(c.env).unlink({
-    requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"), principal: await principal(c),
-    linkId: c.req.param("linkId"),
-  })));
+  r.delete("/api/spaces/:spaceId/page-links/:linkId", { auth: "principal" }, ({ c, principal }) =>
+    repository(c.env).unlink({
+      requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"), principal, linkId: c.req.param("linkId"),
+    }));
 
   // The pages a conversation is linked to, whole: as the caller, or through the
   // Machine Daemon as the Machine's owner.
 
-  app.get("/api/channels/:channelId/pages", async (c) => run(c, async () =>
-    linkedPages(c.env, c.req.param("channelId"), await principal(c))));
+  r.get("/api/channels/:channelId/pages", { auth: "principal" }, ({ c, principal }) =>
+    linkedPages(c.env, c.req.param("channelId"), principal));
 
   // What the Agent messages a reader is shown changed on pages, each drawn with its message.
-  app.post("/api/channels/:channelId/page-edits/query", async (c) => run(c, async () => {
-    const body = await c.req.json().catch(() => ({})) as { messageIds?: unknown };
+  r.post("/api/channels/:channelId/page-edits/query", { auth: "principal" }, async ({ c, principal: actor }) => {
+    const body = await json(c);
     if (!Array.isArray(body.messageIds) || body.messageIds.some((id) => typeof id !== "string")) {
       throw new PageControlError("invalid_request", 400, "messageIds must list message ids");
     }
     const channelId = c.req.param("channelId");
-    const actor = await principal(c);
     return withCachedChannelRoute(c.env, channelId, "page-edits-route", (requestId, spaceId) =>
       repository(c.env).conversationPageEdits({
-        requestId,
-        conversationId: channelId,
-        ...(spaceId ? { spaceId } : {}),
-        messageIds: body.messageIds as string[],
-        principal: actor,
-      }),
-    );
-  }));
+        requestId, conversationId: channelId, ...(spaceId ? { spaceId } : {}),
+        messageIds: body.messageIds as string[], principal: actor,
+      }));
+  });
 
   // Durable Memory cursor trail for a Flow: every authorized read/edit visit to a Memory page/section.
-  app.get("/api/channels/:channelId/memory-cursor-trail", async (c) => run(c, async () => {
+  r.get("/api/channels/:channelId/memory-cursor-trail", { auth: "principal" }, ({ c, principal: actor }) => {
     const channelId = c.req.param("channelId");
     const rawLimit = c.req.query("limit");
     const limit = rawLimit !== undefined && /^\d+$/u.test(rawLimit) ? Number(rawLimit) : undefined;
-    const actor = await principal(c);
     return withCachedChannelRoute(c.env, channelId, "memory-cursor-trail", (requestId, spaceId) =>
       repository(c.env).conversationCursorTrail({
-        requestId,
-        conversationId: channelId,
-        ...(spaceId ? { spaceId } : {}),
-        principal: actor,
-        ...(limit !== undefined ? { limit } : {}),
-      }),
-    );
-  }));
+        requestId, conversationId: channelId, ...(spaceId ? { spaceId } : {}),
+        principal: actor, ...(limit !== undefined ? { limit } : {}),
+      }));
+  });
 
-  const daemonRead = <T>(c: Context<{ Bindings: Env }>, read: (caller: PagePrincipal) => Promise<T>) =>
-    run(c, async () => {
-      const machine = await requireMachineDaemonAuth(c.req.raw, c.env);
-      return read({ kind: "user", id: machine.ownerUserId });
-    });
-
-  app.get("/api/machine-daemon/channels/:channelId/pages", async (c) => daemonRead(c, (caller) =>
-    linkedPages(c.env, c.req.param("channelId"), caller)));
+  r.get("/api/machine-daemon/channels/:channelId/pages", { auth: "machine" }, ({ c, principal }) =>
+    linkedPages(c.env, c.req.param("channelId"), { kind: "user", id: principal.ownerUserId }));
 
   // The daemon renders the page tree into the mirror its Runs read, as the Machine's owner.
-  app.get("/api/machine-daemon/spaces/:spaceId/pages", async (c) => daemonRead(c, (caller) =>
-    repository(c.env).tree({ requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"), principal: caller })));
+  r.get("/api/machine-daemon/spaces/:spaceId/pages", { auth: "machine" }, ({ c, principal }) =>
+    repository(c.env).tree({
+      requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"), principal: { kind: "user", id: principal.ownerUserId },
+    }));
 
-  app.get("/api/machine-daemon/spaces/:spaceId/pages/:pageId", async (c) => daemonRead(c, (caller) =>
-    repository(c.env).read({ requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"),
-      pageId: c.req.param("pageId"), principal: caller })));
+  r.get("/api/machine-daemon/spaces/:spaceId/pages/:pageId", { auth: "machine" }, ({ c, principal }) =>
+    repository(c.env).read({
+      requestId: crypto.randomUUID(), spaceId: c.req.param("spaceId"),
+      pageId: c.req.param("pageId"), principal: { kind: "user", id: principal.ownerUserId },
+    }));
 }

@@ -1,16 +1,14 @@
 import type { Hono } from "hono";
 import { HUB_ROUTES, parseBrowserReadAnswer, type BrowserReadAnswer } from "@xmatrix/protocol";
-import { requireAgentRunChannelDelegation } from "./agent-run-channel-delegation";
-import { requireAuth, requireHumanAuth, requestErrorResponse } from "./index-shared";
 import { relayRuntimeCellNamed, relayRuntimeOwnerCellName, relayRuntimeSingleCell } from "./relay-authority-locator";
 import {
   RELAY_RUNTIME_BROWSER_READ_ANSWER_PATH,
   RELAY_RUNTIME_BROWSER_READ_WAIT_PATH,
 } from "./runtime-transport/relay-runtime-product-paths";
 import { browserReadText } from "./browser-read";
+import { hubRouter, PRIVATE_NO_STORE, readJsonObjectOrNull } from "./route-helpers";
 import type { Env } from "./types";
 
-const NO_STORE = { "cache-control": "private, no-store" };
 const REQUEST_ID = /^[A-Za-z0-9_-]{8,80}$/u;
 
 /** The relay cell holding a user's live clients: where a page read waits for their browser (browser-read.ts). */
@@ -42,50 +40,47 @@ function refusalMessage(refusal: string, ownerName: string): string {
 
 /** `POST /api/browser/read` (Agent Runs) and its answer from the owner's browser. */
 export function registerBrowserReadRoutes(app: Hono<{ Bindings: Env }>): void {
-  app.post(HUB_ROUTES.browser_read, async (c) => {
-    try {
-      const user = await requireAuth(c.req.raw, c.env);
-      const run = user.agentRun;
-      if (!run?.instanceId) return c.json({ error: "Reading a page through the browser requires an Agent Run" }, 403, NO_STORE);
-      await requireAgentRunChannelDelegation(c.env, run, []);
-      const body = await c.req.json().catch(() => null) as { requestId?: unknown; target?: unknown } | null;
-      const requestId = typeof body?.requestId === "string" && REQUEST_ID.test(body.requestId) ? body.requestId : null;
-      // "current": the page beside the side panel, which the person shows by chatting there (Daniel 2026-11-23:
-      // no prompt for it). "conversation": the page the conversation was started from. Any other open tab: an address.
-      const target = body?.target === undefined || body.target === "current" ? "current"
-        : body.target === "conversation" ? "conversation"
-        : typeof body.target === "string" && /^https?:\/\//u.test(body.target) && body.target.length <= 2_000 ? body.target : null;
-      if (!requestId || !target) {
-        return c.json({ error: "Provide a requestId, and a target that is \"current\", \"conversation\" or a page address" }, 400, NO_STORE);
-      }
-      const waited = await cellCall(c.env, run.ownerUserId, RELAY_RUNTIME_BROWSER_READ_WAIT_PATH, {
-        ownerUserId: run.ownerUserId, requestId, channelId: run.channelId, target, agentName: run.agentName,
-      });
-      const answer = waited.answer as BrowserReadAnswer | null;
-      // A refusal is the person's or the browser's, not a fault: 409 so the CLI does not retry it as an outage.
-      if (!answer) {
-        return c.json({ error: "No browser answered in time. The xMatrix side panel may be closed in Chrome (ask the person to open it), or the person did not answer whether to allow the tab; try again once they have." }, 409, NO_STORE);
-      }
-      if ("refusal" in answer) return c.json({ error: refusalMessage(answer.refusal, "The person") }, 409, NO_STORE);
-      return c.json({ title: answer.title, href: answer.href, text: browserReadText(answer) }, 200, NO_STORE);
-    } catch (error) {
-      return requestErrorResponse(c, error);
+  const routes = hubRouter(app, { headers: PRIVATE_NO_STORE });
+
+  routes.post(HUB_ROUTES.browser_read, {
+    auth: {
+      kind: "agent",
+      forbidden: "Reading a page through the browser requires an Agent Run",
+      requireInstance: true,
+      delegate: true,
+      headers: PRIVATE_NO_STORE,
+    },
+  }, async ({ c, run }) => {
+    const body = await readJsonObjectOrNull(c);
+    const requestId = typeof body?.requestId === "string" && REQUEST_ID.test(body.requestId) ? body.requestId : null;
+    // "current": the page beside the side panel, which the person shows by chatting there (Daniel 2026-11-23:
+    // no prompt for it). "conversation": the page the conversation was started from. Any other open tab: an address.
+    const target = body?.target === undefined || body.target === "current" ? "current"
+      : body.target === "conversation" ? "conversation"
+      : typeof body.target === "string" && /^https?:\/\//u.test(body.target) && body.target.length <= 2_000 ? body.target : null;
+    if (!requestId || !target) {
+      return c.json({ error: "Provide a requestId, and a target that is \"current\", \"conversation\" or a page address" }, 400, PRIVATE_NO_STORE);
     }
+    const waited = await cellCall(c.env, run.ownerUserId, RELAY_RUNTIME_BROWSER_READ_WAIT_PATH, {
+      ownerUserId: run.ownerUserId, requestId, channelId: run.channelId, target, agentName: run.agentName,
+    });
+    const answer = waited.answer as BrowserReadAnswer | null;
+    // A refusal is the person's or the browser's, not a fault: 409 so the CLI does not retry it as an outage.
+    if (!answer) {
+      return c.json({ error: "No browser answered in time. The xMatrix side panel may be closed in Chrome (ask the person to open it), or the person did not answer whether to allow the tab; try again once they have." }, 409, PRIVATE_NO_STORE);
+    }
+    if ("refusal" in answer) return c.json({ error: refusalMessage(answer.refusal, "The person") }, 409, PRIVATE_NO_STORE);
+    return { title: answer.title, href: answer.href, text: browserReadText(answer) };
   });
 
-  app.post("/api/browser/read/:requestId/answer", async (c) => {
-    try {
-      const user = requireHumanAuth(await requireAuth(c.req.raw, c.env));
-      const requestId = c.req.param("requestId");
-      const body = await c.req.json().catch(() => null) as unknown;
-      const answer = parseBrowserReadAnswer(body);
-      if (!REQUEST_ID.test(requestId) || !answer) return c.json({ error: "Invalid answer" }, 400, NO_STORE);
-      // Only the owner's own cell holds the request, and it takes only the owner's answer.
-      const settled = await cellCall(c.env, user.id, RELAY_RUNTIME_BROWSER_READ_ANSWER_PATH,
-        { ownerUserId: user.id, requestId, answer });
-      return c.json({ settled: settled.settled === true }, 200, NO_STORE);
-    } catch (error) {
-      return requestErrorResponse(c, error);
-    }
+  routes.post("/api/browser/read/:requestId/answer", { auth: "human" }, async ({ c, user }) => {
+    const requestId = c.req.param("requestId");
+    const body = await c.req.json().catch(() => null) as unknown;
+    const answer = parseBrowserReadAnswer(body);
+    if (!REQUEST_ID.test(requestId) || !answer) return c.json({ error: "Invalid answer" }, 400, PRIVATE_NO_STORE);
+    // Only the owner's own cell holds the request, and it takes only the owner's answer.
+    const settled = await cellCall(c.env, user.id, RELAY_RUNTIME_BROWSER_READ_ANSWER_PATH,
+      { ownerUserId: user.id, requestId, answer });
+    return { settled: settled.settled === true };
   });
 }

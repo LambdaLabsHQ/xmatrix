@@ -2,7 +2,7 @@ import { ControlError, type AgentChannelRunProof } from "@xmatrix/db";
 import { postgresControlErrorResponse } from "./postgres-authority-http";
 import type { Context } from "hono";
 import type { AuthUser } from "./auth";
-import { requireAuth, requestErrorResponse } from "./index-shared";
+import { requestErrorResponse } from "./index-shared";
 import type { Env } from "./types";
 import type { ExternalAppSource } from "@xmatrix/protocol";
 
@@ -21,10 +21,6 @@ export function runPrincipalOf(authUser: AuthUser): RunPrincipal {
   return { kind: "agent", id: run.agentId, label: run.agentName, runProof: {
     runId: run.runId, instanceId: run.instanceId ?? "", executionKey: run.executionKey,
   } };
-}
-
-export async function requestPrincipal(c: Context<{ Bindings: Env }>): Promise<RunPrincipal> {
-  return runPrincipalOf(await requireAuth(c.req.raw, c.env));
 }
 
 /** A repository's typed refusal as JSON with its status; anything else by request status. */
