@@ -146,7 +146,11 @@ export function gitRemoteSync(args, options = {}) {
   const cfg = resolveRemoteConfig(options, {
     run: execFileSync,
     sleep: sleepSync,
-    extraExecOpts: { stdio: ["ignore", "pipe", "pipe"] },
+    extraExecOpts: {
+      stdio: [options.input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+      input: options.input,
+      encoding: options.encoding ?? "utf8",
+    },
   });
   for (let attempt = 1; ; attempt += 1) {
     try {

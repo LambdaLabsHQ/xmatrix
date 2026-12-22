@@ -13,6 +13,7 @@
 // comparing normalized hashes, so nothing besides the stamp can pass. A stable
 // is cut from a verified beta's source rather than the request's own SHA, so
 // it is accepted as the release commit of a revision the request's SHA contains.
+import { isUtf8 } from "node:buffer";
 import { execFileSync } from "node:child_process";
 
 import { gitOutput } from "./git-output.mjs";
@@ -88,7 +89,7 @@ export function releaseCommitProblem({ deploySha, sourceSha, parents, version, c
 
 const git = (root, args) => gitOutput(root, args, { stdio: ["ignore", "pipe", "pipe"] });
 // File contents are compared exactly, so they are read untrimmed. On blobless
-// partial clones (`filter: blob:none`), `cat-file blob` / `show` can lazily
+// partial clones (`filter: blob:none`), `cat-file --batch` / `show` can lazily
 // fetch blobs from the promisor remote, so retry transient transport timeouts.
 const gitRaw = (root, args) => gitRemoteSync(args, { cwd: root, maxBuffer: 1 << 30 });
 const gitFetch = (root, args) => gitRemoteSync(["fetch", ...args], { cwd: root });
@@ -102,25 +103,57 @@ function hasCommit(root, sha) {
   }
 }
 
+// Batch the two sides of the stamp in a single Git process. cat-file frames
+// each blob with its byte count and a separate LF, even for empty blobs and
+// blobs ending in LF. Never split the content on lines or decode it lossily.
+function readBlobs(root, ids) {
+  const blobs = new Map();
+  if (!ids.size) return blobs;
+  const output = gitRemoteSync(["cat-file", "--batch"], {
+    cwd: root,
+    maxBuffer: 1 << 30,
+    input: Buffer.from([...ids].join("\n") + "\n"),
+    encoding: "buffer",
+  });
+  let offset = 0;
+  for (const id of ids) {
+    const newline = output.indexOf(10, offset);
+    const header = newline < 0 ? "" : output.toString("latin1", offset, newline);
+    const match = /^([a-f0-9]{40}) blob (\d+)$/u.exec(header);
+    if (match?.[1] !== id) throw new Error(`Missing or unexpected Git blob for ${id}`);
+    const end = newline + 1 + Number(match[2]);
+    if (output[end] !== 10) throw new Error(`Incomplete Git blob for ${id}`);
+    const bytes = output.subarray(newline + 1, end);
+    if (!isUtf8(bytes)) throw new Error(`Release blob ${id} is not valid UTF-8`);
+    blobs.set(id, bytes.toString("utf8"));
+    offset = end + 1;
+  }
+  if (offset !== output.length) throw new Error("Unexpected trailing Git blob data");
+  return blobs;
+}
+
 /** Every path whose tree entry differs between `from` and `to`, with both sides. */
 function treeChanges(root, from, to) {
-  const raw = gitRaw(root, ["diff-tree", "-r", "-z", "--no-renames", from, to]);
-  const fields = raw.split("\0").filter(Boolean);
+  const raw = gitRaw(root, ["diff-tree", "-r", "-z", "--no-renames", "--no-abbrev", from, to]);
+  const fields = raw.split("\0");
+  if (fields.pop() !== "" || fields.length % 2) throw new Error("Incomplete Git tree diff");
   const changes = [];
-  for (let index = 0; index + 1 < fields.length; index += 2) {
+  const ids = new Set();
+  for (let index = 0; index < fields.length; index += 2) {
     // ":<src mode> <dst mode> <src blob> <dst blob> <status>" then the path.
     const [sourceMode, deployMode, sourceBlob, deployBlob] = fields[index].slice(1).split(" ");
-    const absent = /^0+$/u;
-    const read = (blob) => (absent.test(blob) ? null : gitRaw(root, ["cat-file", "blob", blob]));
-    changes.push({
-      file: fields[index + 1],
-      sourceMode,
-      deployMode,
-      source: read(sourceBlob),
-      deploy: read(deployBlob),
-    });
+    for (const id of [sourceBlob, deployBlob]) {
+      if (!FULL_SHA.test(id)) throw new Error("Invalid Git blob ID in release diff");
+      if (!/^0+$/u.test(id)) ids.add(id);
+    }
+    changes.push({ file: fields[index + 1], sourceMode, deployMode, sourceBlob, deployBlob });
   }
-  return changes;
+  const blobs = readBlobs(root, ids);
+  return changes.map(({ sourceBlob, deployBlob, ...change }) => ({
+    ...change,
+    source: blobs.get(sourceBlob) ?? null,
+    deploy: blobs.get(deployBlob) ?? null,
+  }));
 }
 
 /** Why `deploySha` is not `sourceSha` or its release commit, or null. */
