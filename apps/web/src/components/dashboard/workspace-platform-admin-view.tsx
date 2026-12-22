@@ -1,57 +1,43 @@
 "use client";
 
-import { AnimatedIcon } from "@/components/ui/animated-icon";
-/**
- * Platform admin overview.
- *
- * Operator-facing totals for the whole deployment: who uses it, how much, and
- * what it stores. It renders only what the Hub admin route returns — counts,
- * identities, timestamps — and never Channel content. The Hub re-checks the
- * platform-admin allowlist and records the read, so this view failing closed
- * on 403 is a UI courtesy, not the security boundary.
- */
-
 import { useMemo, type ReactNode } from "react";
 import type { AdminActivityPoint, AdminPlatformOverview } from "@xmatrix/protocol";
 import { Loader2, RefreshCw, Shield } from "lucide-react";
 
+import { AnimatedIcon } from "@/components/ui/animated-icon";
+import { ErrorNotice } from "@/components/ui/error-notice";
 import { noticeClass } from "@/components/ui/status-tone";
+import { ADMIN_INK, AdminBarChart, AdminLineChart, AdminSparkline } from "./admin-charts";
+import { AdminPaperAction } from "./admin-paper";
+import { AdminTable, type AdminColumn } from "./admin-table";
+import { RankedBarList } from "./admin-view-primitives";
 import { SkeletonBar } from "./content-skeleton";
-import { EmptyToolState } from "./workspace-admin-views";
+import {
+  ADMIN_RANGES, adminActivationFunnel, adminBucketPoints, adminChange, adminDayNumber,
+  adminPeriod, adminPeriodFigures, adminRange, adminRegisteredSeries, adminWeeklyRetention,
+  formatAdminChange, formatAdminDay, formatAdminPercent,
+  type AdminFunnelStep, type AdminRetentionCohort,
+} from "./platform-admin-analytics";
 import { isForbidden, useAdminParam, usePlatformOverview } from "./platform-admin-data";
 import {
-  formatAdminAge,
-  formatAdminBytes,
-  formatAdminCount,
-  formatAdminDecimal,
-  platformAdminStatTiles,
+  formatAdminAge, formatAdminBytes, formatAdminCount, formatAdminDecimal, platformAdminStatTiles,
 } from "./platform-admin-overview";
-import {
-  ADMIN_RANGES,
-  adminActivationFunnel,
-  adminBucketPoints,
-  adminChange,
-  adminDayNumber,
-  adminPeriod,
-  adminPeriodFigures,
-  adminRange,
-  adminRegisteredSeries,
-  adminWeeklyRetention,
-  formatAdminChange,
-  formatAdminDay,
-  formatAdminPercent,
-  type AdminFunnelStep,
-  type AdminRetentionCohort,
-} from "./platform-admin-analytics";
-import { ADMIN_INK, AdminBarChart, AdminLineChart, AdminSparkline } from "./admin-charts";
-import { AdminTable, type AdminColumn } from "./admin-table";
 import { ToolDetailSection } from "./tool-split";
-import { AdminPaperAction } from "./admin-paper";
-import { ErrorNotice } from "@/components/ui/error-notice";
+import { EmptyToolState } from "./workspace-admin-views";
 
 export type AdminSkeletonKind = "overview" | "table";
 
-const ADMIN_STAT_GRID_CLASS = "app-admin-stat-grid grid grid-cols-2 gap-x-6 gap-y-4 p-3 sm:grid-cols-3 lg:grid-cols-4";
+const ADMIN_STAT_GRID_CLASS =
+  "app-admin-stat-grid grid grid-cols-2 gap-x-6 gap-y-4 p-3 sm:grid-cols-3 lg:grid-cols-4";
+const TABLE_SKELETON_HEADS = ["6.5rem", "5.5rem", "4.5rem", "5rem", "4rem"];
+const TABLE_SKELETON_ROWS = [
+  ["10rem", "6rem", "3rem", "4.5rem", "3.5rem"],
+  ["8rem", "7.5rem", "2.5rem", "4rem", "3rem"],
+  ["11.5rem", "5rem", "3.5rem", "5rem", "3.5rem"],
+  ["9rem", "6.5rem", "3rem", "4rem", "2.75rem"],
+  ["7.5rem", "6rem", "2.5rem", "4.5rem", "3rem"],
+];
+const OVERVIEW_SKELETON_WIDTHS = ["6.5rem", "7.5rem", "5rem", "6rem", "7rem", "5.5rem", "8rem", "5.5rem"];
 
 function AdminDataSkeleton({ kind }: { kind: AdminSkeletonKind }) {
   if (kind === "table") {
@@ -61,7 +47,7 @@ function AdminDataSkeleton({ kind }: { kind: AdminSkeletonKind }) {
           <table className="w-full border-collapse text-sm">
             <thead>
               <tr className="border-b border-border/70">
-                {["6.5rem", "5.5rem", "4.5rem", "5rem", "4rem"].map((width, index) => (
+                {TABLE_SKELETON_HEADS.map((width, index) => (
                   <th key={index} className="px-2 py-2 text-left text-xs font-medium text-muted-foreground">
                     <SkeletonBar width={width} />
                   </th>
@@ -69,15 +55,9 @@ function AdminDataSkeleton({ kind }: { kind: AdminSkeletonKind }) {
               </tr>
             </thead>
             <tbody className="divide-y divide-border/50">
-              {[
-                ["10rem", "6rem", "3rem", "4.5rem", "3.5rem"],
-                ["8rem", "7.5rem", "2.5rem", "4rem", "3rem"],
-                ["11.5rem", "5rem", "3.5rem", "5rem", "3.5rem"],
-                ["9rem", "6.5rem", "3rem", "4rem", "2.75rem"],
-                ["7.5rem", "6rem", "2.5rem", "4.5rem", "3rem"],
-              ].map((widths, rowIndex) => (
+              {TABLE_SKELETON_ROWS.map((row, rowIndex) => (
                 <tr key={rowIndex}>
-                  {widths.map((width, cellIndex) => (
+                  {row.map((width, cellIndex) => (
                     <td key={cellIndex} className="px-2 py-2.5"><SkeletonBar width={width} /></td>
                   ))}
                 </tr>
@@ -107,9 +87,9 @@ function AdminDataSkeleton({ kind }: { kind: AdminSkeletonKind }) {
     <div className="app-skeleton-inert space-y-6" role="status" aria-label="Loading platform data">
       <div aria-hidden="true">
         <dl className={ADMIN_STAT_GRID_CLASS}>
-          {["6.5rem", "7.5rem", "5rem", "6rem", "7rem", "5.5rem", "8rem", "5.5rem"].map((labelWidth, index) => (
+          {OVERVIEW_SKELETON_WIDTHS.map((width, index) => (
             <div key={index} className="min-w-0">
-              <dt className="text-xs text-muted-foreground"><SkeletonBar width={labelWidth} /></dt>
+              <dt className="text-xs text-muted-foreground"><SkeletonBar width={width} /></dt>
               <dd className="my-0.5 text-2xl font-semibold leading-tight"><SkeletonBar width="4.25rem" /></dd>
               <dd className="text-[11px] leading-4 text-muted-foreground"><SkeletonBar width="5.5rem" /></dd>
             </div>
@@ -172,15 +152,15 @@ export function AdminRefresh({ loading, onRefresh, generatedAt }: {
   );
 }
 
-/**
- * One admin read laid out the same way everywhere: refresh and its age on
- * top, then the shared read states, then the data.
- */
 export function AdminQueryView<Data>({ query, generatedAt, title, lead, emptyTitle, emptyBody, skeleton, children }: {
-  query: { data: Data | null | undefined; error: unknown; isFetching: boolean; refetch: () => unknown };
+  query: {
+    data: Data | null | undefined;
+    error: unknown;
+    isFetching: boolean;
+    refetch: () => unknown;
+  };
   generatedAt?: (data: Data) => string;
   title?: string;
-  /** Sits before the refresh button, such as a way back. */
   lead?: ReactNode;
   emptyTitle: string;
   emptyBody: string;
@@ -209,6 +189,7 @@ export function PlatformAdminView({ token }: { token?: string }) {
   const range = adminRange(rangeParam || "30d");
   const overviewQuery = usePlatformOverview(token);
   const overview = overviewQuery.data ?? null;
+  const periodRange = overview ? adminPeriod(overview.activity, range.key).current : [];
 
   return (
     <div className="space-y-7">
@@ -221,10 +202,16 @@ export function PlatformAdminView({ token }: { token?: string }) {
         <div role="group" aria-label="Range" className="mr-auto flex gap-4">
           {ADMIN_RANGES.map((option) => (
             <AdminPaperAction key={option.key} aria-pressed={range.key === option.key} title={option.label}
-              onClick={() => setRangeParam(option.key === "30d" ? "" : option.key)}>{option.short}</AdminPaperAction>
+              onClick={() => setRangeParam(option.key === "30d" ? "" : option.key)}>
+              {option.short}
+            </AdminPaperAction>
           ))}
         </div>
-        {overview && <PeriodLabel overview={overview} rangeKey={range.key} />}
+        {periodRange.length > 0 && (
+          <span className="text-[11px] tabular-nums text-muted-foreground">
+            {formatAdminDay(periodRange[0]!.date)} – {formatAdminDay(periodRange.at(-1)!.date)}, UTC
+          </span>
+        )}
       </div>
       <AdminReadState error={overviewQuery.error} loading={overviewQuery.isFetching} hasData={Boolean(overview)}
         emptyTitle="No platform data yet"
@@ -232,16 +219,6 @@ export function PlatformAdminView({ token }: { token?: string }) {
         {overview && <OverviewBody overview={overview} rangeKey={range.key} />}
       </AdminReadState>
     </div>
-  );
-}
-
-function PeriodLabel({ overview, rangeKey }: { overview: AdminPlatformOverview; rangeKey: string }) {
-  const { current } = adminPeriod(overview.activity, rangeKey);
-  if (!current.length) return null;
-  return (
-    <span className="text-[11px] tabular-nums text-muted-foreground">
-      {formatAdminDay(current[0]!.date)} – {formatAdminDay(current.at(-1)!.date)}, UTC
-    </span>
   );
 }
 
@@ -254,7 +231,6 @@ function OverviewBody({ overview, rangeKey }: { overview: AdminPlatformOverview;
   const before = useMemo(() => period.previous
     ? adminPeriodFigures(period.previous, overview.users, period.start - days, period.start - 1)
     : null, [period, days, overview.users]);
-  // An older Hub sends message volume only.
   const measured = period.current.some((point) => point.activeUsers !== undefined);
   return (
     <>
@@ -300,48 +276,48 @@ function OverviewBody({ overview, rangeKey }: { overview: AdminPlatformOverview;
   );
 }
 
-type Stat = { label: string; value: string; hint?: string; change?: string; trend?: readonly number[] };
+type Stat = {
+  label: string;
+  value: string;
+  hint?: string;
+  change?: string;
+  trend?: readonly number[];
+};
 
 function glanceStats(
   points: readonly AdminActivityPoint[],
   figures: ReturnType<typeof adminPeriodFigures>,
   before: ReturnType<typeof adminPeriodFigures> | null,
 ): Stat[] {
-  const series = (read: (point: AdminActivityPoint) => number | undefined) => points.map((point) => read(point) ?? 0);
-  const change = (current: number | null, previous: number | null | undefined) =>
-    formatAdminChange(adminChange(current, previous));
-  const today = points.at(-1);
+  const series = (read: (p: AdminActivityPoint) => number | undefined) => points.map((p) => read(p) ?? 0);
+  const change = (cur: number | null, prev: number | null | undefined) => formatAdminChange(adminChange(cur, prev));
   const agentShare = figures.humanMessages + figures.agentMessages > 0
     ? figures.agentMessages / (figures.humanMessages + figures.agentMessages) : null;
   return [
     { label: "Active people", value: formatAdminCount(figures.activePeople),
       change: change(figures.activePeople, before?.activePeople), hint: "Sent a message of their own",
-      trend: series((point) => point.activeUsers7d) },
+      trend: series((p) => p.activeUsers7d) },
     { label: "Daily active, average", value: formatAdminDecimal(figures.averageDailyActive),
       change: change(figures.averageDailyActive, before?.averageDailyActive),
-      hint: `${formatAdminCount(today?.activeUsers ?? 0)} so far today`, trend: series((point) => point.activeUsers) },
+      hint: `${formatAdminCount(points.at(-1)?.activeUsers ?? 0)} so far today`, trend: series((p) => p.activeUsers) },
     { label: "Stickiness", value: formatAdminPercent(figures.stickiness),
       change: change(figures.stickiness, before?.stickiness), hint: "Daily active ÷ 30-day active",
-      trend: points.map((point) => point.activeUsers30d ? (point.activeUsers ?? 0) / point.activeUsers30d : 0) },
+      trend: points.map((p) => (p.activeUsers30d ? (p.activeUsers ?? 0) / p.activeUsers30d : 0)) },
     { label: "New accounts", value: figures.signups === null ? "—" : formatAdminCount(figures.signups),
-      change: change(figures.signups, before?.signups), trend: series((point) => point.signups) },
+      change: change(figures.signups, before?.signups), trend: series((p) => p.signups) },
     { label: "Messages people wrote", value: formatAdminCount(figures.ownMessages),
-      change: change(figures.ownMessages, before?.ownMessages), trend: series((point) => point.ownMessages) },
+      change: change(figures.ownMessages, before?.ownMessages), trend: series((p) => p.ownMessages) },
     { label: "All messages", value: formatAdminCount(figures.messages),
       change: change(figures.messages, before?.messages),
       hint: agentShare === null ? undefined : `${formatAdminPercent(agentShare)} of people's and Agents' by Agents`,
-      trend: series((point) => point.messages) },
+      trend: series((p) => p.messages) },
     { label: "Active Spaces, daily average", value: formatAdminDecimal(figures.averageActiveSpaces),
-      change: change(figures.averageActiveSpaces, before?.averageActiveSpaces), trend: series((point) => point.activeSpaces) },
+      change: change(figures.averageActiveSpaces, before?.averageActiveSpaces), trend: series((p) => p.activeSpaces) },
     { label: "Runs started", value: formatAdminCount(figures.runsStarted),
-      change: change(figures.runsStarted, before?.runsStarted), trend: series((point) => point.runsStarted) },
+      change: change(figures.runsStarted, before?.runsStarted), trend: series((p) => p.runsStarted) },
   ];
 }
 
-/**
- * Large numbers on the paper, a short line under each: what changed against
- * the range before, what the figure means, and its trend. No card around them.
- */
 export function AdminStatGrid({ stats }: { stats: Array<Stat> }) {
   return (
     <dl className={ADMIN_STAT_GRID_CLASS}>
@@ -369,9 +345,9 @@ function ActivePeople({ points, overview }: { points: readonly AdminActivityPoin
     <ToolDetailSection title="Active people">
       <AdminLineChart label="People active each day, and over the 7 and 30 days ending on it"
         dates={points.map((point) => point.date)} series={[
-          { key: "daily", label: "daily", color: ADMIN_INK[0], values: points.map((point) => point.activeUsers ?? 0) },
-          { key: "weekly", label: "7-day", color: ADMIN_INK[1], values: points.map((point) => point.activeUsers7d ?? 0) },
-          { key: "monthly", label: "30-day", color: ADMIN_INK[2], values: points.map((point) => point.activeUsers30d ?? 0) },
+          { key: "daily", label: "daily", color: ADMIN_INK[0], values: points.map((p) => p.activeUsers ?? 0) },
+          { key: "weekly", label: "7-day", color: ADMIN_INK[1], values: points.map((p) => p.activeUsers7d ?? 0) },
+          { key: "monthly", label: "30-day", color: ADMIN_INK[2], values: points.map((p) => p.activeUsers30d ?? 0) },
         ]} />
       <p className="mt-3 text-xs text-muted-foreground">
         Active on a UTC day: sent a message of their own in a Space they belong to. Agents&apos; messages,
@@ -385,16 +361,29 @@ function ActivePeople({ points, overview }: { points: readonly AdminActivityPoin
 }
 
 function sumPoints(bucket: readonly AdminActivityPoint[]): Omit<AdminActivityPoint, "date"> {
-  const total = (read: (point: AdminActivityPoint) => number | undefined) =>
-    bucket.reduce((sum, point) => sum + (read(point) ?? 0), 0);
+  const sum = (read: (p: AdminActivityPoint) => number | undefined) =>
+    bucket.reduce((total, point) => total + (read(point) ?? 0), 0);
   return {
-    messages: total((point) => point.messages),
-    humanMessages: total((point) => point.humanMessages),
-    agentMessages: total((point) => point.agentMessages),
-    ownMessages: total((point) => point.ownMessages),
-    signups: total((point) => point.signups),
-    runsStarted: total((point) => point.runsStarted),
+    messages: sum((p) => p.messages),
+    humanMessages: sum((p) => p.humanMessages),
+    agentMessages: sum((p) => p.agentMessages),
+    ownMessages: sum((p) => p.ownMessages),
+    signups: sum((p) => p.signups),
+    runsStarted: sum((p) => p.runsStarted),
   };
+}
+
+function messageSeries(points: ReadonlyArray<{ messages: number; humanMessages: number; agentMessages: number }>) {
+  return [
+    { key: "people", label: "people", color: ADMIN_INK[0], values: points.map((p) => p.humanMessages) },
+    { key: "agents", label: "Agents", color: ADMIN_INK[1], values: points.map((p) => p.agentMessages) },
+    {
+      key: "other",
+      label: "apps and xMatrix",
+      color: ADMIN_INK[2],
+      values: points.map((p) => Math.max(0, p.messages - p.humanMessages - p.agentMessages)),
+    },
+  ];
 }
 
 function NewAccounts({ points, overview }: { points: readonly AdminActivityPoint[]; overview: AdminPlatformOverview }) {
@@ -412,7 +401,7 @@ function NewAccounts({ points, overview }: { points: readonly AdminActivityPoint
       <div className="grid gap-x-8 gap-y-6 lg:grid-cols-2">
         <AdminBarChart label={bars.length < points.length ? "New accounts per week" : "New accounts per day"}
           dates={bars.map((bar) => bar.date)} days={bars.map((bar) => bar.days)}
-          series={[{ key: "signups", label: "new", color: ADMIN_INK[0], values: bars.map((bar) => bar.signups ?? 0) }]} />
+          series={[{ key: "signups", label: "new", color: ADMIN_INK[0], values: bars.map((b) => b.signups ?? 0) }]} />
         <AdminLineChart label="Registered accounts" height={148} dates={points.map((point) => point.date)}
           series={[{ key: "registered", label: "registered", color: ADMIN_INK[0], values: registered }]} />
       </div>
@@ -426,12 +415,7 @@ function MessagesPerDay({ points }: { points: readonly AdminActivityPoint[] }) {
   return (
     <ToolDetailSection title={weekly ? "Messages per week" : "Messages per day"}>
       <AdminBarChart label={`Messages per ${weekly ? "week" : "day"} by who sent them`}
-        dates={bars.map((bar) => bar.date)} days={bars.map((bar) => bar.days)} series={[
-          { key: "people", label: "people", color: ADMIN_INK[0], values: bars.map((bar) => bar.humanMessages) },
-          { key: "agents", label: "Agents", color: ADMIN_INK[1], values: bars.map((bar) => bar.agentMessages) },
-          { key: "other", label: "apps and xMatrix", color: ADMIN_INK[2],
-            values: bars.map((bar) => Math.max(0, bar.messages - bar.humanMessages - bar.agentMessages)) },
-        ]} />
+        dates={bars.map((bar) => bar.date)} days={bars.map((bar) => bar.days)} series={messageSeries(bars)} />
     </ToolDetailSection>
   );
 }
@@ -440,21 +424,11 @@ function AdminFunnel({ steps }: { steps: readonly AdminFunnelStep[] }) {
   const registered = steps[0]?.people ?? 0;
   if (registered === 0) return <p className="text-sm text-muted-foreground">No account registered in this range.</p>;
   return (
-    <ol className="space-y-2.5">
-      {steps.map((step) => {
+    <RankedBarList ordered labelWidthClass="sm:w-48" primaryWidthClass="sm:w-12" secondaryWidthClass="sm:w-10"
+      items={steps.map((step) => {
         const share = step.people / registered;
-        return (
-          <li key={step.key} className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-3 gap-y-1 sm:flex">
-            <span className="min-w-0 truncate text-xs text-muted-foreground sm:w-48 sm:shrink-0">{step.label}</span>
-            <span className="col-span-3 row-start-2 h-1.5 overflow-hidden rounded-full bg-muted sm:flex-1">
-              <span className="block h-full rounded-full bg-chart-1" style={{ width: `${share > 0 ? Math.max(share * 100, 1) : 0}%` }} />
-            </span>
-            <span className="shrink-0 text-right text-xs font-semibold tabular-nums sm:w-12">{formatAdminCount(step.people)}</span>
-            <span className="shrink-0 text-right text-xs tabular-nums text-muted-foreground sm:w-10">{formatAdminPercent(share)}</span>
-          </li>
-        );
-      })}
-    </ol>
+        return { key: step.key, label: step.label, share, primary: formatAdminCount(step.people), secondary: formatAdminPercent(share) };
+      })} />
   );
 }
 
@@ -503,30 +477,32 @@ function AdminRetention({ cohorts }: { cohorts: readonly AdminRetentionCohort[] 
   );
 }
 
+function numericColumn(
+  key: string,
+  label: string,
+  value: (point: AdminActivityPoint) => number | undefined,
+  extra?: Partial<Pick<AdminColumn<AdminActivityPoint>, "mobile" | "render">>,
+): AdminColumn<AdminActivityPoint> {
+  return { key, label, numeric: true, value, render: (point) => formatAdminCount(value(point) ?? 0), ...extra };
+}
+
 const DAILY_COLUMNS: AdminColumn<AdminActivityPoint>[] = [
   { key: "date", label: "Day (UTC)", value: (point) => adminDayNumber(point.date),
     render: (point) => <span className="whitespace-nowrap font-bold tabular-nums">{point.date}</span> },
-  { key: "active", mobile: "metric", label: "Active", numeric: true, value: (point) => point.activeUsers,
-    render: (point) => formatAdminCount(point.activeUsers ?? 0) },
-  { key: "active7", mobile: "metric", label: "7-day", numeric: true, value: (point) => point.activeUsers7d,
-    render: (point) => formatAdminCount(point.activeUsers7d ?? 0) },
-  { key: "active30", mobile: "metric", label: "30-day", numeric: true, value: (point) => point.activeUsers30d,
-    render: (point) => formatAdminCount(point.activeUsers30d ?? 0) },
-  { key: "signups", mobile: "metric", label: "New", numeric: true, value: (point) => point.signups,
-    render: (point) => point.signups === undefined ? "—" : formatAdminCount(point.signups) },
-  { key: "own", label: "People wrote", numeric: true, value: (point) => point.ownMessages,
-    render: (point) => formatAdminCount(point.ownMessages ?? 0) },
-  { key: "messages", label: "Messages", numeric: true, value: (point) => point.messages,
-    render: (point) => formatAdminCount(point.messages) },
-  { key: "agents", mobile: false, label: "By Agents", numeric: true, value: (point) => point.agentMessages,
-    render: (point) => formatAdminCount(point.agentMessages) },
-  { key: "spaces", label: "Active Spaces", numeric: true, value: (point) => point.activeSpaces,
-    render: (point) => formatAdminCount(point.activeSpaces ?? 0) },
-  { key: "runs", label: "Runs", numeric: true, value: (point) => point.runsStarted,
-    render: (point) => formatAdminCount(point.runsStarted ?? 0) },
+  numericColumn("active", "Active", (p) => p.activeUsers, { mobile: "metric" }),
+  numericColumn("active7", "7-day", (p) => p.activeUsers7d, { mobile: "metric" }),
+  numericColumn("active30", "30-day", (p) => p.activeUsers30d, { mobile: "metric" }),
+  numericColumn("signups", "New", (p) => p.signups, {
+    mobile: "metric",
+    render: (p) => (p.signups === undefined ? "—" : formatAdminCount(p.signups)),
+  }),
+  numericColumn("own", "People wrote", (p) => p.ownMessages),
+  numericColumn("messages", "Messages", (p) => p.messages),
+  numericColumn("agents", "By Agents", (p) => p.agentMessages, { mobile: false }),
+  numericColumn("spaces", "Active Spaces", (p) => p.activeSpaces),
+  numericColumn("runs", "Runs", (p) => p.runsStarted),
 ];
 
-/** Daily bars with a readout of the hovered day; shared by a user's and a Space's detail and Operations. */
 export function AdminDailyBars({ points, label, unit = "messages" }: {
   points: Array<{ date: string; messages: number }>;
   label: string;
@@ -537,11 +513,10 @@ export function AdminDailyBars({ points, label, unit = "messages" }: {
   }
   return (
     <AdminBarChart label={label} dates={points.map((point) => point.date)}
-      series={[{ key: "count", label: unit, color: ADMIN_INK[0], values: points.map((point) => point.messages) }]} />
+      series={[{ key: "count", label: unit, color: ADMIN_INK[0], values: points.map((p) => p.messages) }]} />
   );
 }
 
-/** Daily messages split into people's and Agents' messages. */
 export function AdminMessageBars({ activity, label }: {
   activity: Array<{ date: string; messages: number; humanMessages: number; agentMessages: number }>;
   label: string;
@@ -549,35 +524,22 @@ export function AdminMessageBars({ activity, label }: {
   if (!activity.some((point) => point.messages > 0)) {
     return <p className="text-sm text-muted-foreground">No messages in this window.</p>;
   }
-  return (
-    <AdminBarChart label={label} dates={activity.map((point) => point.date)} series={[
-      { key: "people", label: "people", color: ADMIN_INK[0], values: activity.map((point) => point.humanMessages) },
-      { key: "agents", label: "Agents", color: ADMIN_INK[1], values: activity.map((point) => point.agentMessages) },
-      { key: "other", label: "apps and xMatrix", color: ADMIN_INK[2],
-        values: activity.map((point) => Math.max(0, point.messages - point.humanMessages - point.agentMessages)) },
-    ]} />
-  );
+  return <AdminBarChart label={label} dates={activity.map((point) => point.date)} series={messageSeries(activity)} />;
 }
 
 function Storage({ overview }: { overview: AdminPlatformOverview }) {
   const peak = overview.storage.reduce((max, entry) => Math.max(max, entry.logicalBytes), 0);
   return (
     <ToolDetailSection title="Storage by category">
-      <ul className="space-y-2">
-        {overview.storage.slice(0, 12).map((entry) => (
-          <li key={entry.category} className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-3 gap-y-1 sm:flex">
-            <span className="min-w-0 truncate text-xs text-muted-foreground sm:w-40 sm:shrink-0">{entry.category}</span>
-            <span className="col-span-3 row-start-2 h-1 overflow-hidden bg-muted sm:flex-1">
-              <span className="block h-full bg-chart-1"
-                style={{ width: `${peak > 0 ? Math.max((entry.logicalBytes / peak) * 100, 1) : 0}%` }} />
-            </span>
-            <span className="shrink-0 text-right text-xs tabular-nums sm:w-24">{formatAdminBytes(entry.logicalBytes)}</span>
-            <span className="shrink-0 text-right text-xs tabular-nums text-muted-foreground sm:w-16">
-              {formatAdminCount(entry.rows)}
-            </span>
-          </li>
-        ))}
-      </ul>
+      <RankedBarList labelWidthClass="sm:w-40" primaryWidthClass="sm:w-24" secondaryWidthClass="sm:w-16"
+        barHeightClass="h-1" barFillClass="" primaryClassName="" spacingClass="space-y-2"
+        items={overview.storage.slice(0, 12).map((entry) => ({
+          key: entry.category,
+          label: entry.category,
+          share: peak > 0 ? entry.logicalBytes / peak : 0,
+          primary: formatAdminBytes(entry.logicalBytes),
+          secondary: formatAdminCount(entry.rows),
+        }))} />
     </ToolDetailSection>
   );
 }
