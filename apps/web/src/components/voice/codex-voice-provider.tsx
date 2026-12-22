@@ -761,14 +761,14 @@ export function CodexVoiceProvider({
         return activeToken;
       };
 
-      let session!: CodexVoiceSession;
+      const sessionRef: { current: CodexVoiceSession | null } = { current: null };
       const guard =
         <TArgs extends unknown[]>(fn: (...args: TArgs) => void) =>
         (...args: TArgs) => {
-          if (slot.isCurrentSession(session)) fn(...args);
+          if (sessionRef.current && slot.isCurrentSession(sessionRef.current)) fn(...args);
         };
 
-      session = new CodexVoiceSession({
+      const session = new CodexVoiceSession({
         spaceId: current.spaceId,
         machineId: machine.machineId,
         machineName: machine.machineName,
@@ -899,6 +899,7 @@ export function CodexVoiceProvider({
           }),
         },
       });
+      sessionRef.current = session;
 
       if (
         current.activeSurface.isRestricted &&
