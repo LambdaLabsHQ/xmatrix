@@ -53,6 +53,7 @@ import {
 } from "./reconcile-unconfirmed-send";
 import type { DesktopAgentPresetDiscovery, DesktopUpdateStatus, DesktopWorkspaceCandidate } from "@/lib/desktop/bridge";
 import { flowFailure, rebaseFlowBody, type FlowChange } from "./flow-edit-memory";
+import { useFlowAutoSync } from "./use-flow-auto-sync";
 import { earliestPositionCursor } from "./channel-history";
 import { INITIAL_HISTORY_LIMIT, TIMELINE_BOTTOM_STICK_MS } from "./workspace-shell-constants";
 import { createMobileChannelHistoryNavigation } from "./mobile-channel-history-navigation";
@@ -2932,6 +2933,25 @@ export function useWorkspaceShellActions(s: WorkspaceShellState) {
       setHistoryError(null);
     } catch (err) { setHistoryError(userErrorMessage(err, "Couldn't update the message")); }
   }
+
+  useFlowAutoSync({
+    historyCacheRevision: s.historyCacheRevision,
+    token: s.token ?? null,
+    selectedChannelId: s.selectedChannel?.id ?? null,
+    getPendingChanges: (channelId) =>
+      s.historyBook
+        .messages(channelId)
+        .map((row) => s.historyBook.localChange(channelId, row.messageId))
+        .filter((change): change is NonNullable<typeof change> => Boolean(change)),
+    getMessages: (channelId) => s.historyBook.messages(channelId),
+    getLocalChange: (channelId, messageId) => s.historyBook.localChange(channelId, messageId),
+    acknowledgeConverged: (change) => s.historyBook.discardChange(change),
+    syncEdit: async (change, mergedBody, baseBody) => {
+      const target = timeline.find((item) => item.channelId === change.channelId && item.messageId === change.messageId);
+      if (!target) return;
+      await editMessage(target, mergedBody, { baseBody, recoveryOpIds: change.recoveryOpIds });
+    },
+  });
 
   const desktopFullScreen = useDesktopFullScreen(s.desktopBridge);
   const desktopFrameClass = ss.ssComputeDesktopFrameClass(s.desktopContext?.platform || s.desktopBridge?.platform, desktopFullScreen);

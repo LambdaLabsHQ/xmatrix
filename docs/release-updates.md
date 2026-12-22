@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Background CRDT auto-merge for slow-network Flow edits
+
+Slow-network disconnects, concurrent block edits, and revision advances in Flow now converge and sync automatically in the background instead of prompting users to manually retry, compare drafts, or overwrite versions. The document session merges stale edit commits via `applyExternalSync`, keeps the live Y.Doc open across reconnects when new blocks arrive, re-flushes pending section edits after reconnect, and drains recoverable local edits automatically with exponential backoff while surfacing alerts only for terminal permission, size, or interrupted-upload errors.
+
+Ship Hub and beta Web. Verify concurrent Flow edits under stale revisions, reconnect re-flush after block appends, and background auto-merge recovery in Hub and Web suites. No migration is needed. Recover with a CI-validated revert.
+
 ## Unreleased — Collapse Wave-1 Memory context read into a single PostgreSQL round-trip
 
 Human `page.conversation.memory_context` reads during Flow `/open` now fetch conversation links, recent cursor trail rows, ancestor-chain access tree rows, and zero-payload sidecar probes in one `WITH RECURSIVE` `singleRead` statement instead of three sequential PostgreSQL round-trips, falling back to full trail pagination only if restricted pages hide older accessible entries beyond the trail limit.

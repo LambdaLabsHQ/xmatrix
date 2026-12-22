@@ -48,6 +48,8 @@ const {
 const { blockStreamNewMessages } = require("./live-reply-rows.ts");
 const { createChannelLive } = require("./channel-live.ts");
 const { buildTimeline } = require("./workspace-shell-recovered.tsx");
+const { isAutoMergeableFlowFailure } = require("./flow-edit-memory.ts");
+const { nextAutoSyncDelayMs, planFlowAutoSyncBatch } = require("./use-flow-auto-sync.ts");
 
 const ALICE = { id: "u1", name: "Alice", color: "#2563eb" };
 const AGENT_FROM = {
@@ -1053,4 +1055,101 @@ test("channel-block-stream-store preserves monotonic deltas, handoffs, in-place 
   assert.equal(live.blockStream.entry("b-mid")?.body, "Under m-1");
   live.focused(ws, "ch-2");
   assert.deepEqual(live.blockStream.newBlocks(), []);
+});
+
+test("slow-network background CRDT auto-merge preserves window across appends, retries edit conflicts, and plans 3-way merges", async () => {
+  // 1) Reconnect with appended tail block does not trigger lineage_reset and auto-re-flushes pending edit.
+  const baseBlocks = [{ blockId: "a", entityVersion: 1, editable: true }];
+  const baseTicket = makeDocTicket("ch-slow", baseBlocks, 10);
+  let ticketCalls = 0;
+  const sock1 = createFakeWebSocket();
+  const sock2 = createFakeWebSocket();
+  const server = makeWindowDoc(["a"]);
+  const acquire = documentViewFactory(async () => (++ticketCalls === 1
+    ? baseTicket
+    : makeDocTicket("ch-slow", [...baseBlocks, { blockId: "b-new", entityVersion: 1, editable: true }], 11)));
+  let socketIndex = 0;
+  const view = acquire({
+    channelId: "ch-slow",
+    blockId: "a",
+    token: "tok",
+    user: ALICE,
+    createSocket: () => (++socketIndex === 1 ? sock1 : sock2),
+  });
+  const evs = [];
+  view.onPersistent((e) => evs.push(e));
+  const docFlushes = (sock) => sock.sent
+    .map((frame) => {
+      const dec = decoding.createDecoder(frame);
+      if (decoding.readVarUint(dec) !== CHANNEL_BLOCK_YJS_MSG_FLUSH) return null;
+      return parseChannelDocumentYjsFlushPayload(JSON.parse(decoding.readVarString(dec)));
+    })
+    .filter(Boolean);
+  try {
+    view.start();
+    await flushMicrotasks();
+    sock1.open();
+    sendNotice(sock1, { ...baseTicket, type: "session", crdtEpoch: "e1" });
+    exchangeSync(sock1, server);
+    assert.ok(view.flush({ commandId: "ed-1", reason: "pause" }));
+    // Simulate slow-network disconnect before server ack.
+    sock1.close(1013);
+    await flushMicrotasks(700);
+    assert.equal(evs.some((e) => e.type === "fallback"), false);
+    sock2.open();
+    sendNotice(sock2, { ...baseTicket, contentRevision: 11, type: "session", crdtEpoch: "e1" });
+    exchangeSync(sock2, server);
+    // Pending edit flush must be automatically re-submitted with refreshed revision 11.
+    const flushes2 = docFlushes(sock2);
+    assert.equal(flushes2.length, 1);
+    assert.equal(flushes2[0].opId, "ed-1");
+    assert.equal(flushes2[0].expectedContentRevision, 11);
+
+    // 2) Pending edit flush receiving revision_conflict auto-retries with updated revision instead of emitting error.
+    sendNotice(sock2, flushErr("ed-1", "revision_conflict", { contentRevision: 12 }));
+    const flushesAfterRetry = docFlushes(sock2);
+    assert.equal(flushesAfterRetry.length, 2);
+    assert.equal(flushesAfterRetry[1].expectedContentRevision, 12);
+    assert.equal(evs.some((e) => e.type === "error"), false);
+    sendNotice(sock2, docCommit("ed-1", baseBlocks, [{ blockId: "a", body: "a", entityVersion: 2 }], 13, { channelId: "ch-slow" }));
+    assert.equal(evs.some((e) => e.type === "flush_confirmed"), true);
+  } finally {
+    view.destroy();
+    server.destroy();
+  }
+
+  // 3) Pure background auto-sync planner merges recoverable failures, acknowledges converged/recalled, skips terminal errors & in-flight.
+  assert.equal(nextAutoSyncDelayMs(0), 1500);
+  assert.equal(nextAutoSyncDelayMs(99), 30000);
+  assert.deepEqual(
+    ["temporary", "conflict", "unconfirmed", "merge", undefined, "denied", "invalid", "files"].map(isAutoMergeableFlowFailure),
+    [true, true, true, true, true, false, false, false],
+  );
+  const remoteRows = [
+    { messageId: "m-merge", channelId: "ch-1", body: "Alpha\n\nBeta peer", from: HUMAN_FROM, sentAt: "2026-12-22T00:00:00Z", sequence: 1 },
+    { messageId: "m-same", channelId: "ch-1", body: "Already converged", from: HUMAN_FROM, sentAt: "2026-12-22T00:00:01Z", sequence: 2 },
+    { messageId: "m-recalled", channelId: "ch-1", body: "Gone", recalledAt: "2026-12-22T00:00:02Z", from: HUMAN_FROM, sentAt: "2026-12-22T00:00:02Z", sequence: 3 },
+    { messageId: "m-denied", channelId: "ch-1", body: "Locked", from: HUMAN_FROM, sentAt: "2026-12-22T00:00:03Z", sequence: 4 },
+    { messageId: "m-inflight", channelId: "ch-1", body: "Busy", from: HUMAN_FROM, sentAt: "2026-12-22T00:00:04Z", sequence: 5 },
+  ];
+  const steps = planFlowAutoSyncBatch(
+    [
+      { channelId: "ch-1", messageId: "m-merge", body: "Alpha local\n\nBeta", baseBody: "Alpha\n\nBeta", status: "failed", failure: "conflict", savedAt: 1 },
+      { channelId: "ch-1", messageId: "m-same", body: "Already converged", baseBody: "Old", status: "failed", failure: "temporary", savedAt: 2 },
+      { channelId: "ch-1", messageId: "m-recalled", body: "Edit", baseBody: "Gone", status: "failed", failure: "unconfirmed", savedAt: 3 },
+      { channelId: "ch-1", messageId: "m-denied", body: "Try", baseBody: "Locked", status: "failed", failure: "denied", savedAt: 4 },
+      { channelId: "ch-1", messageId: "m-inflight", body: "Busy local", baseBody: "Busy", status: "failed", failure: "merge", savedAt: 5 },
+    ],
+    () => remoteRows,
+    new Set(["ch-1\u0000m-inflight"]),
+  );
+  assert.equal(steps.length, 3);
+  assert.equal(steps[0].action, "sync");
+  assert.equal(steps[0].change.messageId, "m-merge");
+  assert.equal(steps[0].mergedBody, "Alpha local\n\nBeta peer");
+  assert.equal(steps[0].baseBody, "Alpha\n\nBeta peer");
+  assert.deepEqual(
+    steps.slice(1).map((s) => [s.action, s.change.messageId]),
+    [["acknowledge", "m-same"], ["acknowledge", "m-recalled"]],
+  );
 });
