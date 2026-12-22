@@ -162,7 +162,14 @@ pub fn codex_account_usage_from_response(response: &Value) -> Option<LlmUsage> {
             return None;
         }
         let account = quota_account.as_ref()?;
-        if account.allowed != Some(true) {
+        let exhausted_unitless_credits = account.allowed == Some(false)
+            && account.credits.as_ref().is_some_and(|credits| {
+                !credits.unlimited
+                    && credits
+                        .balance
+                        .is_some_and(|amount| amount.is_finite() && amount <= 0.0)
+            });
+        if account.allowed != Some(true) && !exhausted_unitless_credits {
             return None;
         }
     }
