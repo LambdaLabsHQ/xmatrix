@@ -281,15 +281,35 @@ test("on-demand bootstrap handles concurrency, cancellation, timeouts, invalid r
 
   let resolveLate;
   const lateAccepted = [];
-  const cancelled = startBootstrap({
-    instanceIds: ["instance:late"],
-    fetchHistory: () => new Promise((r) => { resolveLate = r; }),
-    onEvents: (_id, evs) => lateAccepted.push(...evs),
-  });
-  cancelled.cancel();
-  resolveLate(Response.json(historyPage("instance:late")));
-  await cancelled.done;
-  assert.deepEqual(lateAccepted, []);
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+  const liveTimeouts = new Set();
+  globalThis.setTimeout = (...args) => {
+    const handle = origSetTimeout(...args);
+    liveTimeouts.add(handle);
+    return handle;
+  };
+  globalThis.clearTimeout = (handle) => {
+    liveTimeouts.delete(handle);
+    return origClearTimeout(handle);
+  };
+  try {
+    const cancelled = startBootstrap({
+      instanceIds: ["instance:late"],
+      timeoutMs: 30_000,
+      fetchHistory: () => new Promise((r) => { resolveLate = r; }),
+      onEvents: (_id, evs) => lateAccepted.push(...evs),
+    });
+    assert.equal(liveTimeouts.size, 1);
+    cancelled.cancel();
+    assert.equal(liveTimeouts.size, 0, "cancel() must clear scoped timeout immediately before fetch settles");
+    resolveLate(Response.json(historyPage("instance:late")));
+    await cancelled.done;
+    assert.deepEqual(lateAccepted, []);
+  } finally {
+    globalThis.setTimeout = origSetTimeout;
+    globalThis.clearTimeout = origClearTimeout;
+  }
 
   let boundedComplete;
   const bounded = startBootstrap({
@@ -370,6 +390,7 @@ test("on-demand sync supports incremental watermarks, paging, long-poll, backoff
   assert.equal(counts["instance:slow"], 2);
   lpSync.cancel();
   releaseSlow();
+  await flushImmediate();
 
   // Multi-page gap + traceOrder watermark + visibility suspend/resume under fake timers
   const doc = Object.assign(new EventTarget(), { hidden: false });

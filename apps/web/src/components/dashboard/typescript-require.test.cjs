@@ -27,4 +27,17 @@ test("typescript-require caches transpiled output inside repo-local node_modules
   );
   assert.equal(path.resolve(privateCacheDir), path.resolve(privateCacheDir));
   assert.notEqual(path.resolve(privateCacheDir), path.resolve(legacyTmpCache));
+
+  // Explicit `.ts` files must allow generic angle-bracket syntax even when `jsx: true` is passed,
+  // and `evalTypeScriptModule` must preserve manual `exports.*` appended after ESM `export` statements.
+  const mixed = evalTypeScriptModule(
+    [
+      "export function identity<T>(value: T): T { return value; }",
+      "function helper(x: number): number { return identity<number>(x) + 1; }",
+      "exports.helper = helper;",
+    ].join("\n"),
+    { fileName: "mixed-generics.ts", jsx: true },
+  );
+  assert.equal(mixed.identity(7), 7);
+  assert.equal(mixed.helper(41), 42);
 });
