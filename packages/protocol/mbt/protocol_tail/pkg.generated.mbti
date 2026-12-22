@@ -1,0 +1,262 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "xmatrix/protocol_mbt/protocol_tail"
+
+import {
+  "xmatrix/protocol_mbt/cbor_crypto",
+  "xmatrix/protocol_mbt/collab_routing",
+  "xmatrix/protocol_mbt/page_diff_cards",
+}
+
+// Values
+pub fn admin_numeric_limit_json(String, String) -> Int32
+
+pub fn authority_sql_in_list(FixedArray[String]) -> String
+
+pub fn cbor_application_tags_json() -> String
+
+pub fn cbor_make_primitive_node(Int32, Bool, Double, String, Int32) -> @cbor_crypto.CborNode
+
+pub fn cbor_parse_array_index(String) -> Double
+
+pub fn collab_assemble_written_commands(String, FixedArray[String], FixedArray[String], FixedArray[Int32], FixedArray[Int32], FixedArray[Bool], FixedArray[String], FixedArray[@collab_routing.MbtCollabFenceSpan], FixedArray[@collab_routing.MbtCollabFenceSpan]) -> FixedArray[@collab_routing.MbtWrittenCommand]
+
+pub fn collab_classify_summon_head(String, Int32, String, Bool, Bool, Int32) -> MbtSummonHeadInfo
+
+pub fn collab_facts_from_instances_json(String, String) -> String
+
+pub fn collab_facts_from_presence_json(String, String) -> String
+
+pub fn collab_finalize_birthplace_delta_json(String, FixedArray[MbtBirthplacePrepItem], FixedArray[String], FixedArray[Bool]) -> String
+
+pub fn collab_finalize_reconcile_json(String, String?, FixedArray[Int32], FixedArray[String], String, FixedArray[String], FixedArray[MbtCollabTransitionPrep], Bool) -> String
+
+pub fn collab_format_declaration_json(String) -> String
+
+pub fn collab_parse_declaration_json(String) -> String
+
+pub fn collab_parse_reconcile_declaration_json(String, String, FixedArray[String]) -> String
+
+pub fn collab_prepare_birthplace_delta(String, String, String, String, String) -> FixedArray[MbtBirthplacePrepItem]
+
+pub fn collab_prepare_reconcile_transitions(String, String?, String) -> FixedArray[MbtCollabTransitionPrep]
+
+pub fn collab_scan_bound_declaration_heads(String) -> FixedArray[MbtBoundDeclHead]
+
+pub fn comment_select_page_discussion_resolver_json(String, String, String) -> String?
+
+pub fn comment_select_resolver_json(String, String, String, String) -> String?
+
+pub fn harness_action_available_json(String, String) -> Bool
+
+pub fn human_parse_browser_read_answer_json(String) -> String?
+
+pub fn math_inline_tex_from_raw(String) -> String
+
+pub fn math_plan_standalone_promotions_json(String) -> String
+
+pub fn math_token_name(Int32) -> String
+
+pub fn notion_splice_asset_rewrites(String, FixedArray[Int32], FixedArray[Int32], FixedArray[String]) -> String
+
+pub fn page_doc_changed_block_sections(String, String) -> FixedArray[MbtChangedSectionPair]
+
+pub fn page_doc_map_source_spans(Int32, FixedArray[Int32], FixedArray[Int32], FixedArray[Int32], Bool, FixedArray[Int32]) -> MbtSourceSpanArrays
+
+pub fn page_doc_number_headings(FixedArray[String], FixedArray[String], FixedArray[Int32], FixedArray[Int32]) -> FixedArray[MbtPageDocBlock]
+
+pub fn page_doc_offset_changes_json(String, Int32) -> String
+
+pub fn page_doc_plan_carry_token_copies(FixedArray[Int32], FixedArray[Int32], FixedArray[Int32], FixedArray[Int32]) -> FixedArray[Int32]
+
+pub fn page_doc_plan_carry_unit_copies(FixedArray[Int32], FixedArray[Int32], FixedArray[Int32], FixedArray[Int32], Int32) -> FixedArray[Int32]
+
+pub fn page_doc_plan_preserve_empty_checked(FixedArray[Bool], FixedArray[Bool], FixedArray[String], FixedArray[String]) -> FixedArray[Int32]
+
+pub fn page_doc_pm_to_mdast_json(String) -> String
+
+pub fn page_md_file_references(String, String) -> FixedArray[String]
+
+pub fn page_md_github_file_from_url_parts(String, String, String) -> MbtTailGitHubFileRef?
+
+pub fn page_md_github_file_reference_href(String, String, String?) -> String
+
+pub fn page_md_github_file_references(String) -> FixedArray[String]
+
+pub fn page_md_github_file_url(String, String, String?) -> String
+
+pub fn page_md_media_file(String, FixedArray[MbtTailKv]) -> MbtTailPageMedia?
+
+pub fn page_md_media_ref_id(String, String, String) -> String
+
+pub fn page_md_media_reference(String, String, String?, FixedArray[MbtTailKv]) -> String?
+
+pub fn page_md_media_references(String, String, FixedArray[MbtTailKv]) -> FixedArray[String]
+
+pub fn page_md_parse_github_file_reference(String) -> MbtTailGitHubFileRef?
+
+pub fn page_md_parse_scheme_file(String, String) -> @page_diff_cards.RawPageFileAttachment?
+
+pub fn page_md_parse_scheme_media(String, String, FixedArray[MbtTailKv]) -> MbtTailPageMedia?
+
+pub fn page_md_resolve_block_id(String, Bool, String, Int32, FixedArray[String], FixedArray[String], FixedArray[Int32], FixedArray[String], FixedArray[Int32], FixedArray[String]) -> String
+
+pub fn quota_probe_account_part_expiry(String?, Double) -> String
+
+pub fn quota_probe_apply_refusal_update_json(String, Bool, Int32) -> MbtRefusalWindowsUpdate
+
+pub fn quota_probe_assemble_record_with_windows_json(String, String, String?, String?, String?, String?) -> String?
+
+pub fn quota_probe_build_record_json(String, Double, Double, String?, String?, String?) -> String?
+
+pub fn quota_probe_build_usage_for_windows_json(String, String, String?, String?) -> String
+
+pub fn quota_probe_extract_target_harness(String) -> String
+
+pub fn quota_probe_is_verdict_only(String, Bool, Bool) -> Bool
+
+pub fn quota_probe_normalize_usage_windows_json(String, Bool) -> String
+
+pub fn quota_probe_rebuild_merged_window_json(String, Double, Bool) -> String
+
+pub fn quota_probe_resolve_refusal_target(String, @collab_routing.MbtRefusalAttributionSummary) -> MbtRefusalTarget
+
+pub fn quota_probe_usage_windows_json(String) -> String
+
+pub fn routes_expand_template(String, String, FixedArray[String]) -> String
+
+pub fn routes_hub_extra_catalog() -> FixedArray[MbtRouteDescriptor]
+
+pub fn routes_materialize_static(String, MbtRouteDescriptor) -> String
+
+pub fn routes_shared_catalog() -> FixedArray[MbtRouteDescriptor]
+
+pub fn routes_web_proxy_extra_catalog() -> FixedArray[MbtRouteDescriptor]
+
+pub fn routing_build_harness_label_entries(String) -> FixedArray[@collab_routing.MbtHarnessLabelEntry]
+
+pub fn routing_evaluate_windowless_fallback_json(Bool, Double, Double, Bool, Bool, Bool, Bool, Bool, Bool) -> String?
+
+pub fn routing_format_max_expiry_iso(FixedArray[Double]) -> String?
+
+pub fn routing_format_provider_observation_json(Double, Double, Double) -> String
+
+pub fn routing_model_catalog_observation_json(String, Bool, Double, Double) -> String?
+
+pub fn routing_visible_choice_indices(String) -> FixedArray[Int32]
+
+// Errors
+
+// Types and methods
+pub(all) struct MbtBirthplacePrepItem {
+  skip : Bool
+  summon_removed : Bool
+  is_bound_match : Bool
+  identity_changed : Bool
+  config_changed : Bool
+  model_changed : Bool
+  model_cleared : Bool
+  effort_changed : Bool
+  effort_cleared : Bool
+  goal_changed : Bool
+  goal_cleared : Bool
+  prev_text_trimmed_lower : String
+  next_text_trimmed_lower : String
+  next_text_trimmed : String
+  next_has_error : Bool
+  next_harness : String?
+  next_machine : String?
+  next_model : String?
+  next_effort : String?
+  next_repo : String?
+  next_pwd : String?
+  next_goal : String?
+  next_params_json : String?
+}
+
+pub(all) struct MbtBoundDeclHead {
+  start : Int32
+  head_end : Int32
+  head_text : String
+  agent : String
+  ordinal : Int32
+}
+
+pub(all) struct MbtChangedSectionPair {
+  id : String
+  has_old : Bool
+  old_text : String
+  has_section : Bool
+  section_text : String
+}
+
+pub(all) struct MbtCollabTransitionPrep {
+  in_prev_scope : Bool
+  has_ordinal : Bool
+  identity_changed : Bool
+  config_changed : Bool
+  model_changed : Bool
+  model_cleared : Bool
+  effort_changed : Bool
+  effort_cleared : Bool
+  goal_changed : Bool
+}
+
+pub(all) struct MbtPageDocBlock {
+  id : String
+  title : String
+  depth : Int32
+  pos : Int32
+}
+
+pub(all) struct MbtRefusalTarget {
+  ok : Bool
+  is_account : Bool
+  index : Int32
+  scope : String
+}
+
+pub(all) struct MbtRefusalWindowsUpdate {
+  windows_json : String
+  scoped_json : String?
+}
+
+pub(all) struct MbtRouteDescriptor {
+  key : String
+  template : String
+  is_static : Bool
+  is_absolute : Bool
+}
+
+pub(all) struct MbtSourceSpanArrays {
+  sources : FixedArray[Int32]
+  ends : FixedArray[Int32]
+}
+
+pub(all) struct MbtSummonHeadInfo {
+  head_end : Int32
+  head_text : String
+  is_auto : Bool
+  harness : String?
+}
+
+pub(all) struct MbtTailGitHubFileRef {
+  repository : String
+  path : String
+  ref_name : String?
+}
+
+pub(all) struct MbtTailKv {
+  key : String
+  value : String
+}
+
+pub(all) struct MbtTailPageMedia {
+  file : String
+  content_hash : String
+  mime_type : String
+  video : Bool
+}
+
+// Type aliases
+
+// Traits

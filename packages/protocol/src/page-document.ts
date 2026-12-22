@@ -18,14 +18,23 @@ import {
   pageDocSpanStarts,
   pageDocTrimCommonStringSpan,
   planPageDocHunksFlat,
-  planPreserveLiveEmptyParagraphs,
 } from "#mbt/page_presence_contracts";
+import {
+  tailPageDocChangedBlockSections,
+  tailPageDocMapSourceSpans,
+  tailPageDocNumberHeadings,
+  tailPageDocOffsetChangesJson,
+  tailPageDocPlanCarryTokenCopies,
+  tailPageDocPlanCarryUnitCopies,
+  tailPageDocPlanPreserveEmptyChecked,
+  tailPageDocPmToMdastJson,
+} from "#mbt/protocol_tail";
 import { trimAsciiSpacesEnd, trimTrailingNewlines } from "@xmatrix/core-mbt";
 import { gfmToMarkdown } from "mdast-util-gfm";
 import { toMarkdown } from "mdast-util-to-markdown";
 import { decodeString } from "micromark-util-decode-string";
 import { diffIndices } from "node-diff3";
-import { Fragment, Schema, type Mark, type Node as DocNode } from "prosemirror-model";
+import { Fragment, Schema, type Node as DocNode } from "prosemirror-model";
 import { markdownToPageJson } from "./page-document-ast.js";
 import { pageBlocks } from "./page-markdown.js";
 
@@ -158,23 +167,9 @@ function cellDom(node: DocNode): Record<string, string> {
   return node.attrs.align ? { style: `text-align: ${node.attrs.align}` } : {};
 }
 
-/** The parser consumes LF. Map its boundaries back to the original UTF-16 input. */
-function originalOffsets(markdown: string) {
-  if (!markdown.includes("\r\n")) return (offset: number) => offset;
-  const offsets = pageDocOriginalOffsets(markdown);
-  return (offset: number) => offsets[offset] ?? -1;
-}
-
-const SOURCE_CHAR_REF_RE = /&(?:#(?:[xX][0-9a-fA-F]{1,6}|\d{1,7})|[a-zA-Z0-9]{1,31});/gu;
-
-/**
- * Each inline position owns a half-open span in the original Markdown.
- * A decoded character reference or an inline atom can cover several units.
- * Structural positions have no source (-1). The same map drives blame and
- * both directions of editor comment selections.
- */
 export function markdownToPageDocSources(markdown: string) {
-  const original = originalOffsets(markdown);
+  const hasCrlf = markdown.includes("\r\n");
+  const origOffsets = hasCrlf ? pageDocOriginalOffsets(markdown) : [];
   const spans: number[] = [];
   const json = markdownToPageJson(markdown, {
     onSourceAtom(node) {
@@ -201,19 +196,17 @@ export function markdownToPageDocSources(markdown: string) {
     },
   });
   const doc = pageSchema.nodeFromJSON(json);
-  const sources = new Int32Array(doc.content.size + 1).fill(-1);
-  const ends = new Int32Array(sources.length).fill(-1);
-  let next = 0;
+  const inlinePos: number[] = [];
+  const inlineSizes: number[] = [];
   doc.descendants((node, pos) => {
     if (node.isInline) {
-      for (let at = pos; at < pos + node.nodeSize && next < spans.length; at++) {
-        sources[at] = original(spans[next++]!);
-        ends[at] = original(spans[next++]!);
-      }
+      inlinePos.push(pos);
+      inlineSizes.push(node.nodeSize);
     }
     return true;
   });
-  return { doc, sources, ends };
+  const mapped = tailPageDocMapSourceSpans(doc.content.size, inlinePos, inlineSizes, spans, hasCrlf, origOffsets);
+  return { doc, sources: Int32Array.from(mapped.sources), ends: Int32Array.from(mapped.ends) };
 }
 
 /** The document a page's markdown describes. */
@@ -231,40 +224,21 @@ function isEmptyParagraphNode(node: DocNode): boolean {
  * opened with Enter while waiting to type or dictate.
  */
 export function preserveLiveEmptyParagraphs(before: DocNode, target: DocNode): DocNode {
-  let beforeHasContent = false;
-  let beforeHasEmpty = false;
-  for (let i = 0; i < before.childCount; i += 1) {
-    if (isEmptyParagraphNode(before.child(i))) beforeHasEmpty = true;
-    else beforeHasContent = true;
-  }
-  if (!beforeHasContent || !beforeHasEmpty) return target;
-
-  let targetHasContent = false;
-  for (let i = 0; i < target.childCount; i += 1) {
-    if (!isEmptyParagraphNode(target.child(i))) {
-      targetHasContent = true;
-      break;
+  const collect = (doc: DocNode) => {
+    const empty: boolean[] = [];
+    const keys: string[] = [];
+    for (let i = 0; i < doc.childCount; i += 1) {
+      const child = doc.child(i);
+      const isEmpty = isEmptyParagraphNode(child);
+      empty.push(isEmpty);
+      keys.push(isEmpty ? "" : docBlockKey(child));
     }
-  }
-  if (!targetHasContent) return target;
-
-  const beforeEmpty: boolean[] = [];
-  const beforeKeys: string[] = [];
-  for (let i = 0; i < before.childCount; i += 1) {
-    const child = before.child(i);
-    const empty = isEmptyParagraphNode(child);
-    beforeEmpty.push(empty);
-    beforeKeys.push(empty ? "" : docBlockKey(child));
-  }
-  const targetEmpty: boolean[] = [];
-  const targetKeys: string[] = [];
-  for (let i = 0; i < target.childCount; i += 1) {
-    const child = target.child(i);
-    const empty = isEmptyParagraphNode(child);
-    targetEmpty.push(empty);
-    targetKeys.push(empty ? "" : docBlockKey(child));
-  }
-  const plan = planPreserveLiveEmptyParagraphs(beforeEmpty, targetEmpty, beforeKeys, targetKeys);
+    return { empty, keys };
+  };
+  const b = collect(before);
+  const t = collect(target);
+  const plan = tailPageDocPlanPreserveEmptyChecked(b.empty, t.empty, b.keys, t.keys);
+  if (plan.length === 0) return target;
   const children: DocNode[] = [];
   for (let i = 0; i < plan.length; i += 1) {
     const op = plan[i]!;
@@ -276,145 +250,20 @@ export function preserveLiveEmptyParagraphs(before: DocNode, target: DocNode): D
   return result.eq(target) ? target : result;
 }
 
-interface MdNode {
-  type: string;
-  value?: string;
-  children?: MdNode[];
-  depth?: number;
-  ordered?: boolean | null;
-  start?: number | null;
-  spread?: boolean | null;
-  checked?: boolean | null;
-  lang?: string | null;
-  meta?: string | null;
-  url?: string;
-  title?: string | null;
-  alt?: string | null;
-  align?: Array<"left" | "right" | "center" | null> | null;
-}
+const SOURCE_CHAR_REF_RE = /&(?:#(?:[xX][0-9a-fA-F]{1,6}|\d{1,7})|[a-zA-Z0-9]{1,31});/gu;
 
-function inlineChildren(node: DocNode): MdNode[] {
-  // Marks become nested phrasing nodes; neighbours that share an outer mark share its node.
-  const out: MdNode[] = [];
-  const stack: Array<{ mark: Mark; node: MdNode }> = [];
-  const append = (child: MdNode) => (stack.length ? stack[stack.length - 1]!.node.children! : out).push(child);
-  const children: Array<{ readonly child: DocNode; readonly marks: readonly Mark[] }> = [];
-  node.forEach((child) => {
-    const seenMarkTypes = new Set<string>();
-    const marks = child.marks.filter((mark) => {
-      if (mark.type.name === "code" || seenMarkTypes.has(mark.type.name)) return false;
-      seenMarkTypes.add(mark.type.name);
-      return true;
-    });
-    children.push({ child, marks });
-  });
-
-  const markRunLength = (startIndex: number, target: Mark): number => {
-    let run = 1;
-    while (
-      startIndex + run < children.length &&
-      children[startIndex + run]!.marks.some((candidate) => candidate.eq(target))
-    ) {
-      run += 1;
-    }
-    return run;
-  };
-
-  for (let index = 0; index < children.length; index += 1) {
-    const { child, marks } = children[index]!;
-    let keep = 0;
-    while (keep < stack.length && marks.some((mark) => mark.eq(stack[keep]!.mark))) {
-      keep += 1;
-    }
-    stack.length = keep;
-    const opening = marks
-      .filter((mark) => !stack.some((entry) => entry.mark.eq(mark)))
-      .map((mark, order) => ({ mark, order, run: markRunLength(index, mark) }))
-      .sort((a, b) => (b.run !== a.run ? b.run - a.run : a.order - b.order));
-    for (const { mark } of opening) {
-      const wrapper: MdNode = mark.type.name === "link"
-        ? { type: "link", url: mark.attrs.href as string, title: (mark.attrs.title as string | null) ?? null, children: [] }
-        : { type: mark.type.name === "strong" ? "strong" : mark.type.name === "em" ? "emphasis" : "delete", children: [] };
-      append(wrapper);
-      stack.push({ mark, node: wrapper });
-    }
-    if (child.isText) {
-      const code = child.marks.some((mark) => mark.type.name === "code");
-      append(code ? { type: "inlineCode", value: child.text! } : { type: "text", value: child.text! });
-    } else if (child.type.name === "hard_break") {
-      append({ type: "break" });
-    } else if (child.type.name === "image") {
-      append({ type: "image", url: child.attrs.src as string, alt: child.attrs.alt as string,
-        title: (child.attrs.title as string | null) ?? null });
-    } else if (child.type.name === "markdown_inline") {
-      append({ type: "html", value: child.attrs.source as string });
+function pmNodeToMdastRoot(node: DocNode): Record<string, unknown> | null {
+  const raw = tailPageDocPmToMdastJson(JSON.stringify(node.toJSON()));
+  if (!raw) return null;
+  const root = JSON.parse(raw) as { type: string; children?: Array<{ type: string; children?: Array<{ type: string; value?: string }> }> };
+  // Keep dynamic `@xmatrix/core-mbt` trimAsciiSpacesEnd invariant wired on serialized text blocks.
+  for (const child of root.children ?? []) {
+    if ((child.type === "paragraph" || child.type === "heading") && child.children?.length) {
+      const last = child.children.at(-1);
+      if (last?.type === "text" && last.value !== undefined) last.value = trimAsciiSpacesEnd(last.value);
     }
   }
-  return out;
-}
-
-/**
- * Leading and trailing spaces of a line of text mean nothing in markdown
- * (the serializer would otherwise spell them as `&#x20;`): a space typed at
- * the end of a paragraph is not part of what the page says.
- */
-function trimmed(children: MdNode[]): MdNode[] {
-  const out = [...children];
-  // A trailing hard break at the end of a paragraph or heading has no following
-  // line in CommonMark and would serialize as a literal trailing backslash.
-  while (out.length > 0 && out.at(-1)?.type === "break") out.pop();
-  const first = out[0];
-  const last = out.at(-1);
-  if (first?.type === "text") first.value = first.value!.replace(/^[ \t]+/u, "");
-  if (last?.type === "text") last.value = trimAsciiSpacesEnd(last.value!);
-  return out.filter((child) => child.type !== "text" || child.value);
-}
-
-function mdBlocks(node: DocNode): MdNode[] {
-  const out: MdNode[] = [];
-  node.forEach((child) => {
-    const block = mdBlock(child);
-    if (block) out.push(block);
-  });
-  return out;
-}
-
-function mdBlock(node: DocNode): MdNode | null {
-  switch (node.type.name) {
-    case "paragraph": return { type: "paragraph", children: trimmed(inlineChildren(node)) };
-    case "heading": return { type: "heading", depth: node.attrs.level as number, children: trimmed(inlineChildren(node)) };
-    case "horizontal_rule": return { type: "thematicBreak" };
-    case "blockquote": return { type: "blockquote", children: mdBlocks(node) };
-    case "code_block": {
-      const [lang, ...meta] = String(node.attrs.language ?? "").split(" ");
-      return { type: "code", lang: lang || null, meta: meta.join(" ") || null, value: node.textContent };
-    }
-    case "markdown": return { type: "html", value: node.textContent };
-    case "bullet_list":
-    case "ordered_list": {
-      const tight = node.attrs.tight as boolean;
-      const children: MdNode[] = [];
-      node.forEach((item) => children.push({ type: "listItem", spread: !tight,
-        checked: (item.attrs.checked as boolean | null) ?? null, children: mdBlocks(item) }));
-      return node.type.name === "ordered_list"
-        ? { type: "list", ordered: true, start: node.attrs.order as number, spread: !tight, children }
-        : { type: "list", ordered: false, spread: !tight, children };
-    }
-    case "table": {
-      const rows: MdNode[] = [];
-      const align: Array<"left" | "right" | "center" | null> = [];
-      node.forEach((row, _offset, rowIndex) => {
-        const cells: MdNode[] = [];
-        row.forEach((cell, _cellOffset, column) => {
-          if (rowIndex === 0) align[column] = (cell.attrs.align as "left" | "right" | "center" | null) ?? null;
-          cells.push({ type: "tableCell", children: trimmed(inlineChildren(cell)) });
-        });
-        rows.push({ type: "tableRow", children: cells });
-      });
-      return { type: "table", align, children: rows };
-    }
-    default: return null;
-  }
+  return root;
 }
 
 interface LineRun { start: number; end: number; doc?: DocNode; local?: boolean; spans?: number[] }
@@ -518,12 +367,12 @@ function canSerializeTopLevelBlocksIndependently(doc: DocNode): boolean {
 function serializeTopLevelBlockTidy(child: DocNode): string {
   const cached = pageTopBlockTidyCache.get(child);
   if (cached !== undefined) return cached;
-  const block = mdBlock(child);
-  if (!block) {
+  const root = pmNodeToMdastRoot(child);
+  if (!root) {
     pageTopBlockTidyCache.set(child, "");
     return "";
   }
-  const raw = trimTrailingNewlines(toMarkdown({ type: "root", children: [block] } as never, TO_MARKDOWN_OPTIONS));
+  const raw = trimTrailingNewlines(toMarkdown(root as never, TO_MARKDOWN_OPTIONS));
   const tidied = raw.trim()
     ? tidy(raw, pageSchema.topNodeType.create(null, Fragment.from(child)))
     : "";
@@ -544,7 +393,7 @@ export function pageDocToMarkdown(doc: DocNode): string {
     const joined = trimTrailingNewlines(parts.join("\n\n"));
     result = joined.trim() ? `${joined}\n` : "";
   } else {
-    const root = { type: "root", children: mdBlocks(doc) };
+    const root = pmNodeToMdastRoot(doc) ?? { type: "root", children: [] };
     const trimmedText = trimTrailingNewlines(toMarkdown(root as never, TO_MARKDOWN_OPTIONS));
     result = trimmedText.trim() ? `${tidy(trimmedText, doc)}\n` : "";
   }
@@ -567,23 +416,12 @@ export function canonicalPageMarkdown(markdown: string): string {
 export async function pageChangedDocBlocksAsync(before: string, after: string,
   canonical: (markdown: string) => Promise<string>): Promise<string[]> {
   const changed: string[] = [];
-  for (const { id, old, section } of pageDocBlockChanges(before, after)) {
-    if (old === undefined || section === undefined || await canonical(old) !== await canonical(section)) changed.push(id);
+  for (const pair of tailPageDocChangedBlockSections(before, after)) {
+    if (!pair.has_old || !pair.has_section || await canonical(pair.old_text) !== await canonical(pair.section_text)) {
+      changed.push(pair.id);
+    }
   }
   return changed;
-}
-
-function* pageDocBlockChanges(before: string, after: string):
-  Generator<{ id: string; old?: string; section?: string }> {
-  const sections = (markdown: string) => new Map(pageBlocks(markdown)
-    .map((block) => [block.id, markdown.slice(block.start, block.end)]));
-  const a = sections(before);
-  const b = sections(after);
-  for (const [id, section] of b) {
-    const old = a.get(id);
-    if (old !== section) yield { id, old, section };
-  }
-  for (const id of a.keys()) if (!b.has(id)) yield { id };
 }
 
 /** A page's sections as its document holds them: top-level headings, with the ids `pageBlocks` gives. */
@@ -595,23 +433,27 @@ const docBlocksCache = new WeakMap<DocNode, readonly PageDocBlock[]>();
 function cachedPageDocBlocks(doc: DocNode): readonly PageDocBlock[] {
   const cached = docBlocksCache.get(doc);
   if (cached) return cached;
-  const blocks: PageDocBlock[] = [];
-  const seen = new Map<string, number>();
+  const bases: string[] = [];
+  const titles: string[] = [];
+  const depths: number[] = [];
+  const positions: number[] = [];
   doc.forEach((node, pos) => {
     if (node.type.name !== "heading") return;
     let heading = headingSlugs.get(node);
     if (heading === undefined) {
-      // The heading's own markdown line, so its id is the one pageBlocks reads from the page's markdown.
       const block = pageBlocks(pageDocToMarkdown(pageSchema.topNodeType.create(null, node)))[0];
       heading = block?.id ? { base: block.id, title: block.title } : null;
       headingSlugs.set(node, heading);
     }
-    if (!heading) return; // An empty heading is no section.
-    const count = seen.get(heading.base) ?? 0;
-    seen.set(heading.base, count + 1);
-    blocks.push({ id: count ? `${heading.base}-${count}` : heading.base, title: heading.title,
-      depth: node.attrs.level as number, pos });
+    if (!heading) return;
+    bases.push(heading.base);
+    titles.push(heading.title);
+    depths.push(node.attrs.level as number);
+    positions.push(pos);
   });
+  const blocks: PageDocBlock[] = tailPageDocNumberHeadings(bases, titles, depths, positions).map((b) => ({
+    id: b.id, title: b.title, depth: b.depth, pos: b.pos,
+  }));
   docBlocksCache.set(doc, blocks);
   return blocks;
 }
@@ -808,43 +650,53 @@ export function pageDocChanges(before: DocNode, after: DocNode): PageDocChange[]
  */
 export function carryPageDocKnown(before: DocNode, known: Int32Array, after: DocNode): Int32Array {
   const out = new Int32Array(after.content.size + 1).fill(-1);
-  const copy = (from: number, to: number, length: number) => {
-    for (let at = 0; at < length; at++) out[to + at] = known[from + at] ?? -1;
+  const applyCopies = (triples: readonly number[]) => {
+    for (let i = 0; i + 2 < triples.length; i += 3) {
+      const from = triples[i]!;
+      const to = triples[i + 1]!;
+      const len = triples[i + 2]!;
+      for (let at = 0; at < len; at++) out[to + at] = known[from + at] ?? -1;
+    }
   };
   const old = docUnits(before);
   const now = docUnits(after);
-  let oldUnit = 0;
-  let newUnit = 0;
-  const keepUnits = (until: number) => {
-    for (; oldUnit < until; oldUnit++, newUnit++) copy(old[oldUnit]!.pos, now[newUnit]!.pos, old[oldUnit]!.node.nodeSize);
-  };
   const { prefix, suffix } = trimCommonUnitSpan(old, now);
-  keepUnits(prefix);
   const oldMid = old.slice(prefix, old.length - suffix);
   const nowMid = now.slice(prefix, now.length - suffix);
-  for (const hunk of diffIndices(oldMid.map(unitKey), nowMid.map(unitKey))) {
-    keepUnits(prefix + hunk.buffer1[0]);
+  const hunks = diffIndices(oldMid.map(unitKey), nowMid.map(unitKey));
+  const unitHunksFlat: number[] = [];
+  for (const hunk of hunks) {
+    unitHunksFlat.push(hunk.buffer1[0], hunk.buffer1[1], hunk.buffer2[0], hunk.buffer2[1]);
+  }
+  applyCopies(
+    tailPageDocPlanCarryUnitCopies(
+      old.map((u) => u.pos),
+      old.map((u) => u.node.nodeSize),
+      now.map((u) => u.pos),
+      unitHunksFlat,
+      prefix,
+    ),
+  );
+  for (const hunk of hunks) {
     const removed = oldMid.slice(hunk.buffer1[0], hunk.buffer1[0] + hunk.buffer1[1]);
     const added = nowMid.slice(hunk.buffer2[0], hunk.buffer2[0] + hunk.buffer2[1]);
-    oldUnit = prefix + hunk.buffer1[0] + hunk.buffer1[1];
-    newUnit = prefix + hunk.buffer2[0] + hunk.buffer2[1];
     if (!removed.length || !added.length) continue;
     const a = unitTokens(removed);
     const b = unitTokens(added);
     if (a.length + b.length > MAX_WORD_DIFF_TOKENS * 5) continue;
-    let oldToken = 0;
-    let newToken = 0;
-    const keepTokens = (until: number) => {
-      for (; oldToken < until; oldToken++, newToken++) copy(a[oldToken]!.from, b[newToken]!.from, a[oldToken]!.to - a[oldToken]!.from);
-    };
-    for (const words of diffIndices(a.map((token) => token.key), b.map((token) => token.key))) {
-      keepTokens(words.buffer1[0]);
-      oldToken = words.buffer1[0] + words.buffer1[1];
-      newToken = words.buffer2[0] + words.buffer2[1];
+    const wordHunksFlat: number[] = [];
+    for (const words of diffIndices(a.map((t) => t.key), b.map((t) => t.key))) {
+      wordHunksFlat.push(words.buffer1[0], words.buffer1[1], words.buffer2[0], words.buffer2[1]);
     }
-    keepTokens(a.length);
+    applyCopies(
+      tailPageDocPlanCarryTokenCopies(
+        a.map((t) => t.from),
+        a.map((t) => t.to),
+        b.map((t) => t.from),
+        wordHunksFlat,
+      ),
+    );
   }
-  keepUnits(old.length);
   return out;
 }
 
@@ -923,10 +775,11 @@ export function pageDocHunks(doc: DocNode, suggested: DocNode): PageDocHunk[] {
     const last = taken[taken.length - 1];
     const from = taken[0]?.pos ?? at;
     const to = last ? last.pos + last.node.nodeSize : from;
-    const changes = pageDocChanges(pageSchema.topNodeType.create(null, put.map((block) => block.node)),
-      pageSchema.topNodeType.create(null, taken.map((block) => block.node)))
-      .map((change) => change.kind === "added" ? { ...change, from: change.from + from, to: change.to + from }
-        : { ...change, at: change.at + from });
+    const rawChanges = pageDocChanges(
+      pageSchema.topNodeType.create(null, put.map((block) => block.node)),
+      pageSchema.topNodeType.create(null, taken.map((block) => block.node)),
+    );
+    const changes = JSON.parse(tailPageDocOffsetChangesJson(JSON.stringify(rawChanges), from)) as PageDocChange[];
     hunks.push({ from, to, content: Fragment.fromArray(put.map((block) => block.node)), changes });
   }
   return hunks;

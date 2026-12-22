@@ -1,9 +1,6 @@
 import { trimJsWhitespaceEndIndex, trimOuterChar } from "@xmatrix/core-mbt";
 import {
-  extractGitHubFileRawLinksMbt,
-  extractSchemeHashFilesMbt,
   isDuplicatedFullPageCorruptionMbt,
-  isSha256HexMbt,
   markdownLinesMbt,
   mergePageConvergingMbt,
   mergePageTextMbt,
@@ -24,15 +21,27 @@ import {
   pageRemovedSectionsMbt,
   pageSectionMbt,
   pageTitleLineMbt,
-  parseHashDotExtMbt,
   replacePageSectionAtMbt,
   sanitizePageTitleMbt,
-  validateGitHubFileRefMbt,
 } from "#mbt/page_diff_cards";
+import {
+  tailPageMdFileReferences,
+  tailPageMdGitHubFileFromUrlParts,
+  tailPageMdGitHubFileReferenceHref,
+  tailPageMdGitHubFileReferences,
+  tailPageMdGitHubFileUrl,
+  tailPageMdMediaFile,
+  tailPageMdMediaRefId,
+  tailPageMdMediaReference,
+  tailPageMdMediaReferences,
+  tailPageMdParseGitHubFileReference,
+  tailPageMdParseSchemeFile,
+  tailPageMdParseSchemeMedia,
+  tailPageMdResolveBlockId,
+} from "#mbt/protocol_tail";
 import {
   assignChannelOutlineSectionSlugs,
   parseChannelDocumentHash,
-  resolveChannelSectionAddress,
   slugifyChannelDocumentHeading,
 } from "./channel-document-address.js";
 import { plainOutlineHeadingText } from "./channel-document.js";
@@ -86,21 +95,6 @@ export function sanitizePageTitle(raw: string | null | undefined): string | null
   return sanitizePageTitleMbt(raw, stripped) ?? null;
 }
 
-function findExactSectionMatch<T extends { readonly text: string }>(
-  entries: readonly T[],
-  slug: string,
-  occurrence: number,
-): T | null {
-  const normalizedSlug = slugifyChannelDocumentHeading(slug);
-  const assigned = assignChannelOutlineSectionSlugs(entries);
-  for (let i = 0; i < entries.length; i += 1) {
-    if (assigned[i]!.slug === normalizedSlug && assigned[i]!.occurrence === occurrence) {
-      return entries[i]!;
-    }
-  }
-  return null;
-}
-
 /**
  * Resolves a URL fragment (`#section:<slug>[~N]` or plain `#<blockId>`) against a Page's
  * actual Markdown headings, returning the authoritative `pageBlocks()` block ID.
@@ -110,20 +104,24 @@ export function resolvePageBlockIdForHash(markdown: string, rawFragment: string)
   if (!cleaned) return "";
   const blocks = pageBlocks(markdown).filter((block) => block.depth >= 1);
   const parsed = parseChannelDocumentHash(`#${cleaned}`);
-  if (parsed?.kind === "section") {
-    const outlineBlocks = blocks.filter((block) => block.depth <= 3);
-    const rawEntries = outlineBlocks.map((block) => ({ id: block.id, text: block.title }));
-    const plainEntries = outlineBlocks.map((block) => ({ id: block.id, text: plainOutlineHeadingText(block.title) }));
-    const matched =
-      findExactSectionMatch(rawEntries, parsed.slug, parsed.occurrence)
-      ?? findExactSectionMatch(plainEntries, parsed.slug, parsed.occurrence)
-      ?? resolveChannelSectionAddress(rawEntries, parsed)
-      ?? resolveChannelSectionAddress(plainEntries, parsed);
-    return matched ? matched.id : parsed.slug;
-  }
-  const lowered = cleaned.toLowerCase();
-  const exact = blocks.find((block) => block.id.toLowerCase() === lowered);
-  return exact ? exact.id : cleaned;
+  const isSection = parsed?.kind === "section";
+  const outlineBlocks = isSection ? blocks.filter((block) => block.depth <= 3) : [];
+  const rawAssigned = isSection ? assignChannelOutlineSectionSlugs(outlineBlocks.map((b) => ({ text: b.title }))) : [];
+  const plainAssigned = isSection
+    ? assignChannelOutlineSectionSlugs(outlineBlocks.map((b) => ({ text: plainOutlineHeadingText(b.title) })))
+    : [];
+  return tailPageMdResolveBlockId(
+    cleaned,
+    isSection,
+    isSection ? slugifyChannelDocumentHeading(parsed.slug) : "",
+    isSection ? parsed.occurrence : 0,
+    outlineBlocks.map((b) => b.id),
+    rawAssigned.map((a) => a.slug),
+    rawAssigned.map((a) => a.occurrence),
+    plainAssigned.map((a) => a.slug),
+    plainAssigned.map((a) => a.occurrence),
+    blocks.map((b) => b.id),
+  );
 }
 
 /** The page's sections, in order; duplicate slugs get -1, -2 suffixes as on GitHub. */
@@ -325,46 +323,20 @@ export interface GitHubFileReference {
   ref: string | null;
 }
 
-function decodedSegment(segment: string): string | null {
-  try {
-    return decodeURIComponent(segment);
-  } catch {
-    return null;
-  }
-}
+const PAGE_MEDIA_TYPE_KV = Object.entries(PAGE_MEDIA_TYPES).map(([key, value]) => ({ key, value }));
 
-function encodedSegment(segment: string): string {
-  return encodeURIComponent(segment).replace(/[()]/gu, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
-}
-
-function validateGitHubRef(owner: string, repo: string, path: readonly string[], ref: string | null): GitHubFileReference | null {
-  const res = validateGitHubFileRefMbt(owner, repo, path, ref ?? undefined);
+function fromMbtGitHubRef(res: { readonly repository: string; readonly path: string; readonly ref_name?: string } | undefined): GitHubFileReference | null {
   return res ? { repository: res.repository, path: res.path, ref: res.ref_name ?? null } : null;
 }
 
 /** The reference a `xmatrix:github-file/…` link names; null for any other link or an invalid one. */
 export function parseGitHubFileReference(href: string): GitHubFileReference | null {
-  if (!href.startsWith(GITHUB_FILE_REFERENCE_SCHEME)) return null;
-  const rest = href.slice(GITHUB_FILE_REFERENCE_SCHEME.length);
-  const queryAt = rest.indexOf("?");
-  const location = queryAt < 0 ? rest : rest.slice(0, queryAt);
-  let ref: string | null = null;
-  if (queryAt >= 0) {
-    const query = new URLSearchParams(rest.slice(queryAt + 1));
-    if ([...query.keys()].some((key) => key !== "ref")) return null;
-    ref = query.get("ref") || null;
-  }
-  const parts = location.split("/").map(decodedSegment);
-  if (parts.length < 3 || parts.some((part) => part === null)) return null;
-  const [owner, repo, ...path] = parts as string[];
-  return validateGitHubRef(owner!, repo!, path, ref);
+  return fromMbtGitHubRef(tailPageMdParseGitHubFileReference(href));
 }
 
 /** The link destination that embeds a file; the same reference always gives the same text. */
 export function gitHubFileReferenceHref(reference: GitHubFileReference): string {
-  const path = reference.path.split("/").map(encodedSegment).join("/");
-  return `${GITHUB_FILE_REFERENCE_SCHEME}${reference.repository}/${path}${
-    reference.ref ? `?ref=${encodeURIComponent(reference.ref)}` : ""}`;
+  return tailPageMdGitHubFileReferenceHref(reference.repository, reference.path, reference.ref ?? undefined);
 }
 
 /**
@@ -380,27 +352,19 @@ export function gitHubFileReferenceFrom(text: string): GitHubFileReference | nul
   } catch {
     return null;
   }
-  if (url.protocol !== "https:" || !["github.com", "www.github.com"].includes(url.hostname)) return null;
-  const parts = trimOuterChar(url.pathname, "/").split("/").map(decodedSegment);
-  if (parts.length < 5 || parts.some((part) => part === null) || parts[2] !== "blob") return null;
-  const [owner, repo, , ref, ...path] = parts as string[];
-  return validateGitHubRef(owner!, repo!, path, ref!);
+  return fromMbtGitHubRef(
+    tailPageMdGitHubFileFromUrlParts(url.protocol, url.hostname, trimOuterChar(url.pathname, "/")),
+  );
 }
 
 /** Where the file is on GitHub, for a reader outside the editor. */
 export function gitHubFileUrl(reference: GitHubFileReference): string {
-  const ref = reference.ref ? reference.ref.split("/").map(encodedSegment).join("/") : "HEAD";
-  return `https://github.com/${reference.repository}/blob/${ref}/${reference.path.split("/").map(encodedSegment).join("/")}`;
+  return tailPageMdGitHubFileUrl(reference.repository, reference.path, reference.ref ?? undefined);
 }
 
 /** Each GitHub file the page's text embeds, outside code, as canonical link destinations in order. */
 export function gitHubFileReferences(markdown: string): string[] {
-  const references = new Set<string>();
-  for (const raw of extractGitHubFileRawLinksMbt(markdown)) {
-    const reference = parseGitHubFileReference(raw);
-    if (reference) references.add(gitHubFileReferenceHref(reference));
-  }
-  return [...references];
+  return tailPageMdGitHubFileReferences(markdown);
 }
 
 export const PAGE_MEDIA_SCHEME = "xmatrix:page-media/";
@@ -412,30 +376,28 @@ export interface PageMedia {
   video: boolean;
 }
 
+function fromMbtMedia(res: { readonly file: string; readonly content_hash: string; readonly mime_type: string; readonly video: boolean } | undefined): PageMedia | null {
+  return res ? { file: res.file, contentHash: res.content_hash, mimeType: res.mime_type, video: res.video } : null;
+}
+
 /** The media a `<sha-256>.<extension>` file name names; null when the type is not shown in pages. */
 export function pageMediaFile(file: string): PageMedia | null {
-  const parsed = parseHashDotExtMbt(file);
-  if (!parsed || !Object.hasOwn(PAGE_MEDIA_TYPES, parsed.mime_type)) return null;
-  const mimeType = PAGE_MEDIA_TYPES[parsed.mime_type]!;
-  return { file, contentHash: parsed.content_hash, mimeType, video: mimeType.startsWith("video/") };
+  return fromMbtMedia(tailPageMdMediaFile(file, PAGE_MEDIA_TYPE_KV));
 }
 
 /** The media a page reference (`xmatrix:page-media/…`) names; null for any other source. */
 export function parsePageMedia(src: string): PageMedia | null {
-  return src.startsWith(PAGE_MEDIA_SCHEME) ? pageMediaFile(src.slice(PAGE_MEDIA_SCHEME.length)) : null;
+  return fromMbtMedia(tailPageMdParseSchemeMedia(src, PAGE_MEDIA_SCHEME, PAGE_MEDIA_TYPE_KV));
 }
 
 /** The reference for content of a type pages show; null for any other type. */
 export function pageMediaReference(contentHash: string, mimeType: string): string | null {
-  const extension = extensionForMediaType(mimeType);
-  return extension && Object.hasOwn(PAGE_MEDIA_TYPES, extension) && isSha256HexMbt(contentHash)
-    ? `${PAGE_MEDIA_SCHEME}${contentHash}.${extension}`
-    : null;
+  return tailPageMdMediaReference(PAGE_MEDIA_SCHEME, contentHash, extensionForMediaType(mimeType), PAGE_MEDIA_TYPE_KV) ?? null;
 }
 
 /** Each media file (`<sha-256>.<extension>`) the page's text references. */
 export function pageMediaReferences(markdown: string): string[] {
-  return extractSchemeHashFilesMbt(markdown, PAGE_MEDIA_SCHEME).filter((file) => pageMediaFile(file) !== null);
+  return tailPageMdMediaReferences(markdown, PAGE_MEDIA_SCHEME, PAGE_MEDIA_TYPE_KV);
 }
 
 export const PAGE_FILE_SCHEME = "xmatrix:page-file/";
@@ -446,15 +408,18 @@ export interface PageFileAttachment {
   mimeType: string;
 }
 
+function fromMbtFile(res: { readonly file: string; readonly content_hash: string; readonly mime_type: string } | undefined): PageFileAttachment | null {
+  return res ? { file: res.file, contentHash: res.content_hash, mimeType: res.mime_type } : null;
+}
+
 /** The downloadable file a `<sha-256>.<extension>` name refers to; null when unsupported. */
 export function pageFileEntry(file: string): PageFileAttachment | null {
-  const res = pageFileEntryMbt(file);
-  return res ? { file: res.file, contentHash: res.content_hash, mimeType: res.mime_type } : null;
+  return fromMbtFile(pageFileEntryMbt(file));
 }
 
 /** The downloadable file a page reference (`xmatrix:page-file/…`) names; null otherwise. */
 export function parsePageFile(src: string): PageFileAttachment | null {
-  return src.startsWith(PAGE_FILE_SCHEME) ? pageFileEntry(src.slice(PAGE_FILE_SCHEME.length)) : null;
+  return fromMbtFile(tailPageMdParseSchemeFile(src, PAGE_FILE_SCHEME));
 }
 
 /** The `xmatrix:page-file/` reference for a file attachment; falls back to `.bin` for unknown safe binary extensions. */
@@ -470,13 +435,13 @@ export function pageFileReference(contentHash: string, mimeType: string, filenam
 
 /** Each downloadable file (`<sha-256>.<extension>`) the page's text references. */
 export function pageFileReferences(markdown: string): string[] {
-  return extractSchemeHashFilesMbt(markdown, PAGE_FILE_SCHEME).filter((file) => pageFileEntry(file) !== null);
+  return tailPageMdFileReferences(markdown, PAGE_FILE_SCHEME);
 }
 
 export const PAGE_MEDIA_OWNER_KIND = "page_media";
 
 export function pageMediaRefId(pageId: string, contentHash: string): string {
-  return `page-media:${pageId}:${contentHash}`;
+  return tailPageMdMediaRefId("page-media", pageId, contentHash);
 }
 
 export const CHANNEL_MEDIA_SCHEME = "xmatrix:channel-media/";
@@ -484,24 +449,23 @@ export const CHANNEL_FILE_SCHEME = "xmatrix:channel-file/";
 export const CHANNEL_MEDIA_OWNER_KIND = "channel_media";
 
 export function channelMediaRefId(channelId: string, contentHash: string): string {
-  return `channel-media:${channelId}:${contentHash}`;
+  return tailPageMdMediaRefId("channel-media", channelId, contentHash);
 }
 
 export function parseChannelMedia(src: string): PageMedia | null {
-  return src.startsWith(CHANNEL_MEDIA_SCHEME) ? pageMediaFile(src.slice(CHANNEL_MEDIA_SCHEME.length)) : null;
+  return fromMbtMedia(tailPageMdParseSchemeMedia(src, CHANNEL_MEDIA_SCHEME, PAGE_MEDIA_TYPE_KV));
 }
 
 export function channelMediaReference(contentHash: string, mimeType: string): string | null {
-  const pageRef = pageMediaReference(contentHash, mimeType);
-  return pageRef ? `${CHANNEL_MEDIA_SCHEME}${pageRef.slice(PAGE_MEDIA_SCHEME.length)}` : null;
+  return tailPageMdMediaReference(CHANNEL_MEDIA_SCHEME, contentHash, extensionForMediaType(mimeType), PAGE_MEDIA_TYPE_KV) ?? null;
 }
 
 export function channelMediaReferences(markdown: string): string[] {
-  return extractSchemeHashFilesMbt(markdown, CHANNEL_MEDIA_SCHEME).filter((file) => pageMediaFile(file) !== null);
+  return tailPageMdMediaReferences(markdown, CHANNEL_MEDIA_SCHEME, PAGE_MEDIA_TYPE_KV);
 }
 
 export function parseChannelFile(src: string): PageFileAttachment | null {
-  return src.startsWith(CHANNEL_FILE_SCHEME) ? pageFileEntry(src.slice(CHANNEL_FILE_SCHEME.length)) : null;
+  return fromMbtFile(tailPageMdParseSchemeFile(src, CHANNEL_FILE_SCHEME));
 }
 
 export function channelFileReference(contentHash: string, mimeType: string, filename = ""): string | null {
@@ -515,7 +479,7 @@ export function channelFileReference(contentHash: string, mimeType: string, file
 }
 
 export function channelFileReferences(markdown: string): string[] {
-  return extractSchemeHashFilesMbt(markdown, CHANNEL_FILE_SCHEME).filter((file) => pageFileEntry(file) !== null);
+  return tailPageMdFileReferences(markdown, CHANNEL_FILE_SCHEME);
 }
 
 /**

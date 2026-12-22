@@ -21,6 +21,7 @@ import {
   parseSecretAccessRequestCardJson,
   parseSecretRequestCardJson,
 } from "#mbt/runtime_contracts";
+import { tailAuthoritySqlInList } from "#mbt/protocol_tail";
 import { agentFailureEvidence, agentFailureStatusLines, safeAgentFailureDetail } from "./agent-failure-detail.js";
 
 export * from "./agent-status-tags.js";
@@ -104,9 +105,7 @@ export function isAgentStatus(value: unknown): value is AgentStatus {
 }
 
 /** `... AND i.status IN (${LIVE_AGENT_STATUS_SQL})` — the same set as the predicate. */
-export const LIVE_AGENT_STATUS_SQL = LIVE_AGENT_STATUSES
-  .map((status) => `'${status}'`)
-  .join(",");
+export const LIVE_AGENT_STATUS_SQL = tailAuthoritySqlInList(LIVE_AGENT_STATUSES);
 
 /**
  * Why an offline Instance still belongs to its Channel (docs/instance-sleep.md).
@@ -646,14 +645,10 @@ export function isRunStatus(value: unknown): value is RunStatus {
 }
 
 /** `... AND r.status IN (${ACTIVE_RUN_STATUS_SQL})` — the same set as the predicate. */
-export const ACTIVE_RUN_STATUS_SQL = ACTIVE_RUN_STATUSES
-  .map((status) => `'${status}'`)
-  .join(",");
+export const ACTIVE_RUN_STATUS_SQL = tailAuthoritySqlInList(ACTIVE_RUN_STATUSES);
 
 /** `... AND r.status IN (${TERMINAL_RUN_STATUS_SQL})` — the same set as the predicate. */
-export const TERMINAL_RUN_STATUS_SQL = TERMINAL_RUN_STATUSES
-  .map((status) => `'${status}'`)
-  .join(",");
+export const TERMINAL_RUN_STATUS_SQL = tailAuthoritySqlInList(TERMINAL_RUN_STATUSES);
 
 /** Kept only for the spawn field older daemons read; Agents no longer run in a local sandbox. */
 export type AgentSandboxMode = "off";

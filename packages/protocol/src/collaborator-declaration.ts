@@ -9,53 +9,50 @@ import {
   trimJsWhitespaceEnd,
 } from "@xmatrix/core-mbt";
 import {
-  collabBirthplaceDeltaFields,
   collabCommandsSignatureEqual,
   collabComputeTypedCommandEnd,
   collabDiffBlockCommandsCore,
   collabExtractFenceBlocks,
-  collabFormatDeclaration,
   collabIsCollaboratorFenceInfo,
   collabIsConditionSummonPrefixField,
   collabIsLaunchFieldPrefixWord,
   collabIsNornFenceInfo,
-  collabLineStartOffsets,
-  collabLocateUnboundBirthplaceSpan,
-  collabNormalizeAgentName,
   collabParseDeclaration,
-  collabParsePositiveOrdinal,
-  collabParseSelfReconcile,
   collabPendingBlockCommands,
   collabResolveBlockFlushDecision,
   collabScanImmediateIncompleteFieldLength,
   collabScanIncompleteConditionCandidates,
   collabScanTrailingErrorFields,
-  collabSlotDeltaFields,
-  collabSortCommandsByStart,
-  collabSpawnSignature,
   collabStripFenceSpans,
 } from "#mbt/collab_routing";
 import {
-  isChannelResidentInstance,
-  type SerializedAgentInstance,
-} from "./authority-foundation.js";
+  tailCollabAssembleWrittenCommands,
+  tailCollabClassifySummonHead,
+  tailCollabFactsFromInstancesJson,
+  tailCollabFactsFromPresenceJson,
+  tailCollabFinalizeBirthplaceDeltaJson,
+  tailCollabFinalizeReconcileJson,
+  tailCollabFormatDeclarationJson,
+  tailCollabParseDeclarationJson,
+  tailCollabParseReconcileDeclarationJson,
+  tailCollabPrepareBirthplaceDelta,
+  tailCollabPrepareReconcileTransitions,
+  tailCollabScanBoundDeclarationHeads,
+} from "#mbt/protocol_tail";
 import type { ChannelMemberPresence } from "./authority-runtime.js";
 import type { AgentInstancePresence } from "./channel-presence.js";
 import {
   AUTO_LAUNCH_FIELDS,
   isConditionSummonText,
   launchHarnessParameters,
-  machineMentionValue,
   parseAutoLaunchMentions,
   parseConditionSummon,
   parseLaunchConditions,
-  type AutoLaunchTags,
 } from "./agent-auto-mention.js";
 import { CHANNEL_CONTROL_CONTRACT } from "./channel-control-contract.js";
 import { parseHandoffInstanceMentions } from "./agent-lifecycle-command.js";
 import { hasIncompleteConnectorCommand, incompleteConnectorHead, parseConnectorInvocation } from "./connector-command.js";
 import { selectionLaunchConditions, summonMentions } from "./agent-invocation-selection.js";
-import { BOUND_DECLARATION_HEAD_RE } from "./launch-condition-syntax.js";
 import { isMentionCloseBoundary, isMentionOpenBoundary } from "./mention-boundary.js";
 import {
   filterOperationalMentions,
@@ -63,6 +60,7 @@ import {
   nonOperationalMentionRanges,
   type NonOperationalMentionRange,
 } from "./operational-mention-context.js";
+import { encodeMbtSentinelJson, unshieldLoneSurrogatesInValue } from "./plain-record.js";
 
 export const COLLABORATOR_DECLARATION_FIELDS = [
   "machine",
@@ -140,50 +138,8 @@ export interface CollaboratorReconcileResponse {
   readonly errors?: readonly CollaboratorDeclarationParseError[];
 }
 
-function toMbtFact(fact: CollaboratorFact) {
-  return {
-    agent: fact.agent,
-    hasOrdinal: fact.ordinal !== undefined,
-    ordinal: fact.ordinal ?? 0,
-    instanceId: fact.instanceId,
-    machine: fact.machine,
-    model: fact.model,
-    effort: fact.effort,
-    repo: fact.repo,
-    pwd: fact.pwd,
-    goal: fact.goal,
-    parameters: fact.parameters
-      ? Object.entries(fact.parameters).map(([key, value]) => ({ key, value }))
-      : [],
-    hasSourceLine: fact.sourceLine !== undefined,
-    sourceLine: fact.sourceLine ?? 0,
-  };
-}
-
-function fromMbtFact(raw: ReturnType<typeof collabParseDeclaration>["facts"][number]): CollaboratorFact {
-  const params = raw.parameters.length > 0
-    ? Object.fromEntries(raw.parameters.map((p) => [p.key, p.value]))
-    : undefined;
-  return {
-    agent: raw.agent,
-    ...(raw.hasOrdinal ? { ordinal: raw.ordinal } : {}),
-    ...(raw.machine !== undefined ? { machine: raw.machine } : {}),
-    ...(raw.model !== undefined ? { model: raw.model } : {}),
-    ...(raw.effort !== undefined ? { effort: raw.effort } : {}),
-    ...(raw.repo !== undefined ? { repo: raw.repo } : {}),
-    ...(raw.pwd !== undefined ? { pwd: raw.pwd } : {}),
-    ...(raw.goal !== undefined ? { goal: raw.goal } : {}),
-    ...(params ? { parameters: params } : {}),
-    ...(raw.hasSourceLine ? { sourceLine: raw.sourceLine } : {}),
-  };
-}
-
 export function parseCollaboratorDeclaration(text: string): CollaboratorDeclarationParseResult {
-  const parsed = collabParseDeclaration(text);
-  return {
-    facts: parsed.facts.map(fromMbtFact),
-    errors: parsed.errors.map((e) => ({ line: e.line, text: e.text, message: e.message })),
-  };
+  return JSON.parse(tailCollabParseDeclarationJson(text)) as CollaboratorDeclarationParseResult;
 }
 
 export function parseCollaboratorReconcileDeclaration(text: string):
@@ -194,27 +150,17 @@ export function parseCollaboratorReconcileDeclaration(text: string):
       readonly errors: readonly CollaboratorDeclarationParseError[];
     } {
   const { scope, fields } = CHANNEL_CONTROL_CONTRACT.collaboratorReconcile.selfSettings;
-  const selfRes = collabParseSelfReconcile(text, scope, fields);
-  if (!selfRes.isSelf) {
-    return { scope: "channel" as const, ...parseCollaboratorDeclaration(text) };
-  }
-  const settings: Partial<Record<CollaboratorDeclarationField, string>> = {
-    ...(selfRes.machine !== undefined ? { machine: selfRes.machine } : {}),
-    ...(selfRes.model !== undefined ? { model: selfRes.model } : {}),
-    ...(selfRes.effort !== undefined ? { effort: selfRes.effort } : {}),
-    ...(selfRes.repo !== undefined ? { repo: selfRes.repo } : {}),
-    ...(selfRes.pwd !== undefined ? { pwd: selfRes.pwd } : {}),
-    ...(selfRes.goal !== undefined ? { goal: selfRes.goal } : {}),
-  };
-  return {
-    scope: "self" as const,
-    settings,
-    errors: selfRes.errors.map((e) => ({ line: e.line, text: e.text, message: e.message })),
-  };
+  return JSON.parse(tailCollabParseReconcileDeclarationJson(text, scope, fields)) as
+    | ({ readonly scope: "channel" } & CollaboratorDeclarationParseResult)
+    | {
+        readonly scope: "self";
+        readonly settings: Partial<Record<CollaboratorDeclarationField, string>>;
+        readonly errors: readonly CollaboratorDeclarationParseError[];
+      };
 }
 
 export function formatCollaboratorDeclaration(facts: readonly CollaboratorFact[]): string {
-  return collabFormatDeclaration(facts.map(toMbtFact));
+  return unshieldLoneSurrogatesInValue(tailCollabFormatDeclarationJson(encodeMbtSentinelJson(facts)));
 }
 
 interface CollaboratorFenceSpan {
@@ -276,126 +222,66 @@ export function stripCollaboratorDeclarationBlocks(markdown: string): string {
   return collabStripFenceSpans(lines, spans);
 }
 
-function indexFactsByOrdinal(facts: readonly CollaboratorFact[]): Map<number, CollaboratorFact> {
-  const byOrdinal = new Map<number, CollaboratorFact>();
-  for (const fact of facts) {
-    if (fact.ordinal !== undefined) byOrdinal.set(fact.ordinal, fact);
-  }
-  return byOrdinal;
-}
-
 function reconcileScopedFacts(input: {
-  baselineByOrdinal: ReadonlyMap<number, CollaboratorFact>;
-  prevDeclaredByOrdinal?: ReadonlyMap<number, CollaboratorFact>;
-  removableOrdinals: Iterable<number>;
+  baselineFacts: readonly CollaboratorFact[];
+  prevDeclaredFacts?: readonly CollaboratorFact[];
+  removableOrdinals: readonly number[];
   nextFacts: readonly CollaboratorFact[];
-  prevSpawnCounts?: Map<string, number>;
+  dedupPrevSpawns: boolean;
 }): CollaboratorDeclarationDiffResult {
-  const errors: CollaboratorDeclarationParseError[] = [];
+  const baselineJson = encodeMbtSentinelJson(input.baselineFacts);
+  const prevDeclaredJson = input.prevDeclaredFacts ? encodeMbtSentinelJson(input.prevDeclaredFacts) : undefined;
+  const nextJson = encodeMbtSentinelJson(input.nextFacts);
+  const preps = tailCollabPrepareReconcileTransitions(baselineJson, prevDeclaredJson, nextJson);
   const nextOrdinals = new Set<number>();
-  const stops: CollaboratorReconcileAction[] = [];
-  const handoffs: CollaboratorReconcileAction[] = [];
-  const reconfigures: CollaboratorReconcileAction[] = [];
-  const spawns: CollaboratorReconcileAction[] = [];
-
-  for (const nextFact of input.nextFacts) {
-    const hasOrdinal = nextFact.ordinal !== undefined;
-    const baseFact = hasOrdinal ? input.baselineByOrdinal.get(nextFact.ordinal!) : undefined;
-    const prevDeclared = hasOrdinal ? input.prevDeclaredByOrdinal?.get(nextFact.ordinal!) : undefined;
-    const delta = baseFact
-      ? collabSlotDeltaFields(
-          baseFact.agent, baseFact.machine, baseFact.model, baseFact.effort, baseFact.repo, baseFact.pwd, baseFact.goal,
-          nextFact.agent, nextFact.machine, nextFact.model, nextFact.effort, nextFact.repo, nextFact.pwd, nextFact.goal,
-          prevDeclared?.model, prevDeclared?.effort,
-        )
-      : null;
-    const transition = collaboratorSlotTransition({
-      inPrevScope: Boolean(baseFact),
+  const nextTransitions = preps.map((prep, idx) => {
+    const tr = collaboratorSlotTransition({
+      inPrevScope: prep.in_prev_scope,
       inNextScope: true,
-      hasOrdinal,
-      identityChanged: delta?.identityChanged ?? false,
-      configChanged: delta?.configChanged ?? false,
+      hasOrdinal: prep.has_ordinal,
+      identityChanged: prep.identity_changed,
+      configChanged: prep.config_changed,
     });
-
-    if (transition === "spawn") {
-      if (input.prevSpawnCounts) {
-        const sig = collabSpawnSignature(toMbtFact(nextFact));
-        const alreadyDeclared = input.prevSpawnCounts.get(sig) ?? 0;
-        if (alreadyDeclared > 0) {
-          input.prevSpawnCounts.set(sig, alreadyDeclared - 1);
-          continue;
-        }
-      }
-      spawns.push({ kind: "spawn", spec: nextFact });
-      continue;
-    }
-
-    if (transition === "error_unknown_slot") {
-      errors.push({
-        line: nextFact.sourceLine ?? 0,
-        text: formatCollaboratorDeclaration([nextFact]),
-        message: `Unknown instance slot @${nextFact.agent}:${nextFact.ordinal}; omit :${nextFact.ordinal} to spawn a new collaborator`,
-      });
-      continue;
-    }
-
-    if (!baseFact || !delta || nextFact.ordinal === undefined) continue;
-    nextOrdinals.add(nextFact.ordinal);
-    const ordinal = nextFact.ordinal;
-    const target = `${baseFact.agent}:${ordinal}`;
-    if (transition === "handoff") {
-      handoffs.push({
-        kind: "handoff",
-        target,
-        ordinal,
-        ...(baseFact.instanceId ? { instanceId: baseFact.instanceId } : {}),
-        to: nextFact,
-      });
-    } else if (transition === "reconfigure") {
-      reconfigures.push({
-        kind: "reconfigure",
-        target,
-        ordinal,
-        ...(baseFact.instanceId ? { instanceId: baseFact.instanceId } : {}),
-        ...(delta.modelChanged ? { model: delta.modelCleared ? null : nextFact.model } : {}),
-        ...(delta.effortChanged ? { effort: delta.effortCleared ? null : nextFact.effort } : {}),
-        ...(delta.goalChanged ? { goal: nextFact.goal ? nextFact.goal : null } : {}),
-      });
-    }
-  }
-
-  for (const ordinal of input.removableOrdinals) {
-    const transition = collaboratorSlotTransition({
+    const ord = input.nextFacts[idx]?.ordinal;
+    if (prep.in_prev_scope && ord !== undefined) nextOrdinals.add(ord);
+    return tr;
+  });
+  const stopTransitions = input.removableOrdinals.map((ordinal) =>
+    collaboratorSlotTransition({
       inPrevScope: true,
       inNextScope: nextOrdinals.has(ordinal),
       hasOrdinal: true,
       identityChanged: false,
       configChanged: false,
-    });
-    if (transition !== "stop") continue;
-    const baseFact = input.baselineByOrdinal.get(ordinal);
-    if (!baseFact) continue;
-    stops.push({
-      kind: "stop",
-      target: `${baseFact.agent}:${ordinal}`,
-      ordinal,
-      ...(baseFact.instanceId ? { instanceId: baseFact.instanceId } : {}),
-    });
-  }
-
-  if (errors.length > 0) return { actions: [], errors };
-  return { actions: [...stops, ...handoffs, ...reconfigures, ...spawns], errors: [] };
+    }),
+  );
+  return unshieldLoneSurrogatesInValue(
+    JSON.parse(
+      tailCollabFinalizeReconcileJson(
+        baselineJson,
+        prevDeclaredJson,
+        input.removableOrdinals,
+        stopTransitions,
+        nextJson,
+        nextTransitions,
+        preps,
+        input.dedupPrevSpawns,
+      ),
+    ) as CollaboratorDeclarationDiffResult,
+  );
 }
 
 export function diffCollaboratorDeclarations(
   prev: readonly CollaboratorFact[],
   next: readonly CollaboratorFact[],
 ): CollaboratorDeclarationDiffResult {
-  const prevByOrdinal = indexFactsByOrdinal(prev);
+  const seen = new Set<number>();
+  for (const f of prev) if (f.ordinal !== undefined) seen.add(f.ordinal);
   return reconcileScopedFacts({
-    baselineByOrdinal: prevByOrdinal,
-    removableOrdinals: prevByOrdinal.keys(),
+    baselineFacts: prev,
+    removableOrdinals: [...seen],
     nextFacts: next,
+    dedupPrevSpawns: false,
   });
 }
 
@@ -412,23 +298,16 @@ export function diffInlineCollaboratorBlocks(
   if (nextParsed.errors.length > 0) return { actions: [], errors: nextParsed.errors };
 
   const prevParsed = parseCollaboratorDeclaration(prevJoined);
-  const prevSpawnCounts = new Map<string, number>();
   const prevOrdinals = new Set<number>();
   for (const prevFact of prevParsed.facts) {
-    if (prevFact.ordinal !== undefined) {
-      prevOrdinals.add(prevFact.ordinal);
-    } else {
-      const sig = collabSpawnSignature(toMbtFact(prevFact));
-      prevSpawnCounts.set(sig, (prevSpawnCounts.get(sig) ?? 0) + 1);
-    }
+    if (prevFact.ordinal !== undefined) prevOrdinals.add(prevFact.ordinal);
   }
-
   return reconcileScopedFacts({
-    baselineByOrdinal: indexFactsByOrdinal(liveFacts),
-    prevDeclaredByOrdinal: indexFactsByOrdinal(prevParsed.facts),
-    removableOrdinals: prevOrdinals,
+    baselineFacts: liveFacts,
+    prevDeclaredFacts: prevParsed.facts,
+    removableOrdinals: [...prevOrdinals],
     nextFacts: nextParsed.facts,
-    prevSpawnCounts,
+    dedupPrevSpawns: true,
   });
 }
 
@@ -439,33 +318,16 @@ export interface CollaboratorMachineInfo {
   readonly displayName?: string;
 }
 
-function buildMachineNameMap(machines?: readonly CollaboratorMachineInfo[]): Map<string, string> {
-  const map = new Map<string, string>();
-  for (const machine of machines ?? []) {
-    const id = (machine.id || machine.machineId || "").trim();
-    const name = (machine.displayName || machine.name || "").trim();
-    if (id && name) map.set(id, name);
-  }
-  return map;
-}
-
 export function collaboratorFactsFromPresence(
   memberPresence: Readonly<Record<string, ChannelMemberPresence>> | undefined,
   machines?: readonly CollaboratorMachineInfo[],
 ): CollaboratorFact[] {
   if (!memberPresence) return [];
-  const machineNames = buildMachineNameMap(machines);
-  const facts: CollaboratorFact[] = [];
-  for (const member of Object.values(memberPresence)) {
-    if (member.kind !== "agent") continue;
-    for (const instance of member.instances ?? []) {
-      if (!isChannelResidentInstance(instance)) continue;
-      const ordinal = collabParsePositiveOrdinal(instance.channelInstanceId);
-      if (ordinal <= 0) continue;
-      facts.push(factFromInstance(member.label || instance.label || "agent", instance, ordinal, machineNames));
-    }
-  }
-  return facts.sort((left, right) => (left.ordinal ?? 0) - (right.ordinal ?? 0));
+  return unshieldLoneSurrogatesInValue(
+    JSON.parse(
+      tailCollabFactsFromPresenceJson(encodeMbtSentinelJson(memberPresence), encodeMbtSentinelJson(machines ?? [])),
+    ) as CollaboratorFact[],
+  );
 }
 
 export function collaboratorFactsFromInstances(
@@ -473,53 +335,11 @@ export function collaboratorFactsFromInstances(
   machines?: readonly CollaboratorMachineInfo[],
 ): CollaboratorFact[] {
   if (!instances?.length) return [];
-  const machineNames = buildMachineNameMap(machines);
-  const facts: CollaboratorFact[] = [];
-  for (const instance of instances) {
-    if (!isChannelResidentInstance(instance)) continue;
-    const ordinal = collabParsePositiveOrdinal(instance.channelInstanceId);
-    if (ordinal <= 0) continue;
-    facts.push(factFromInstance(instance.agentName || instance.label || "agent", instance, ordinal, machineNames));
-  }
-  return facts.sort((left, right) => (left.ordinal ?? 0) - (right.ordinal ?? 0));
-}
-
-function factFromInstance(
-  rawAgentName: string,
-  instance: Pick<
-    SerializedAgentInstance,
-    | "id" | "machineId" | "hostname" | "model" | "pendingModel" | "effort" | "pendingEffort"
-    | "goal" | "repository" | "cwd" | "managedWorkspace" | "status" | "rest" | "runtimeState"
-  >,
-  ordinal: number,
-  machineNames: ReadonlyMap<string, string>,
-): CollaboratorFact {
-  const agentName = collabNormalizeAgentName(rawAgentName);
-  const machineRaw = instance.machineId
-    ? machineMentionValue(instance.machineId, machineNames.get(instance.machineId) ?? instance.hostname ?? "")
-    : instance.hostname?.trim() || undefined;
-  const effectiveModel = instance.pendingModel?.trim() || instance.model?.trim() || undefined;
-  const effectiveEffort = instance.pendingEffort?.trim() || instance.effort?.trim() || undefined;
-  const effectiveGoal = instance.goal?.active && instance.goal.objective?.trim()
-    ? instance.goal.objective.trim() : undefined;
-  const effectiveRepo = instance.repository?.trim() || undefined;
-  const effectivePwd = !instance.managedWorkspace && instance.cwd?.trim() ? instance.cwd.trim() : undefined;
-  const working = instance.status === "busy" || instance.runtimeState?.status === "running";
-
-  return {
-    agent: agentName,
-    ordinal,
-    instanceId: instance.id,
-    ...(machineRaw ? { machine: machineRaw } : {}),
-    ...(effectiveModel ? { model: effectiveModel } : {}),
-    ...(effectiveEffort ? { effort: effectiveEffort } : {}),
-    ...(effectiveRepo ? { repo: effectiveRepo } : {}),
-    ...(effectivePwd ? { pwd: effectivePwd } : {}),
-    ...(effectiveGoal ? { goal: effectiveGoal } : {}),
-    status: instance.status,
-    ...(instance.rest ? { rest: instance.rest } : {}),
-    working,
-  };
+  return unshieldLoneSurrogatesInValue(
+    JSON.parse(
+      tailCollabFactsFromInstancesJson(encodeMbtSentinelJson(instances), encodeMbtSentinelJson(machines ?? [])),
+    ) as CollaboratorFact[],
+  );
 }
 
 export type BirthplaceRewriteMode =
@@ -595,30 +415,23 @@ export function parseBoundCollaboratorDeclarations(
 ): BoundCollaboratorDeclaration[] {
   if (!body || (!body.includes("@") && !body.includes("＠"))) return [];
   const found: BoundCollaboratorDeclaration[] = [];
-  for (let i = 0; i < body.length; i += 1) {
-    const ch = body.charCodeAt(i);
-    if (ch !== 0x40 && ch !== 0xff20) continue;
-    if (!isMentionOpenBoundary(body, i)) continue;
-    const match = BOUND_DECLARATION_HEAD_RE.exec(body.slice(i));
-    if (!match) continue;
-    const agent = match[1]!;
-    const ordinal = Number(match[2]!);
-    if (!Number.isSafeInteger(ordinal) || ordinal < 1) continue;
-    const headEnd = i + match[0].length;
-    if (!isMentionCloseBoundary(body, headEnd)) continue;
-    const parsed = parseLaunchConditions(body, headEnd, i);
+  let minNextStart = 0;
+  for (const head of tailCollabScanBoundDeclarationHeads(body)) {
+    if (head.start < minNextStart) continue;
+    if (!isMentionOpenBoundary(body, head.start) || !isMentionCloseBoundary(body, head.head_end)) continue;
+    const parsed = parseLaunchConditions(body, head.head_end, head.start);
     if (!isMentionCloseBoundary(body, parsed.end)) continue;
     found.push({
-      start: i,
+      start: head.start,
       end: parsed.end,
-      text: body.slice(i, parsed.end),
-      headEnd,
-      headText: match[0],
-      agent,
-      ordinal,
+      text: body.slice(head.start, parsed.end),
+      headEnd: head.head_end,
+      headText: head.head_text,
+      agent: head.agent,
+      ordinal: head.ordinal,
       parsed,
     });
-    i = Math.max(headEnd, parsed.end) - 1;
+    minNextStart = Math.max(head.head_end, parsed.end);
   }
   return filterOperationalMentions(body, found, excludedRanges);
 }
@@ -647,34 +460,40 @@ function parseSummonSpan(
   summon: { readonly start: number; readonly end: number; readonly text: string },
 ): ParsedSummonSpan {
   const isCondition = isConditionSummonText(summon.text);
-  const headBreak = summon.text.search(/[\s(]/u);
-  const fallbackHeadEnd = summon.start + (headBreak === -1 ? summon.text.length : headBreak);
-  const headEnd = isCondition
-    ? (parseConditionSummon(body, summon.start)?.conditions[0]?.end ?? fallbackHeadEnd)
-    : fallbackHeadEnd;
-  const headText = body.slice(summon.start, headEnd);
-  const isAuto = /^[@＠]auto\??$/iu.test(headText);
-  const harness = !isCondition && !isAuto ? headText.slice(1).replace(/\?$/u, "") : undefined;
-  const parsed = selectionLaunchConditions(body, { start: summon.start, end: headEnd, text: headText });
+  const condEnd = isCondition ? parseConditionSummon(body, summon.start)?.conditions[0]?.end : undefined;
+  const info = tailCollabClassifySummonHead(
+    body,
+    summon.start,
+    summon.text,
+    isCondition,
+    condEnd !== undefined,
+    condEnd ?? 0,
+  );
+  const parsed = selectionLaunchConditions(body, { start: summon.start, end: info.head_end, text: info.head_text });
   return {
     start: summon.start,
     end: parsed.end,
     text: body.slice(summon.start, parsed.end),
-    headEnd,
-    headText,
+    headEnd: info.head_end,
+    headText: info.head_text,
     isCondition,
-    isAuto,
-    ...(harness ? { harness } : {}),
+    isAuto: info.is_auto,
+    ...(info.harness ? { harness: info.harness } : {}),
     parsed,
   };
 }
 
-function toUnboundCandidate(span: ParsedSummonSpan) {
+function serializeBirthplaceSpan(span: ParsedSummonSpan) {
+  const nextParams = span.parsed.tags.parameters ? launchHarnessParameters(span.parsed.tags) : undefined;
   return {
-    harness: span.harness,
-    tagHarness: span.parsed.tags.harness,
-    isAuto: span.isAuto,
+    text: span.text,
     isCondition: span.isCondition,
+    isAuto: span.isAuto,
+    ...(span.harness ? { harness: span.harness } : {}),
+    ...(span.ordinal !== undefined ? { ordinal: span.ordinal } : {}),
+    tags: span.parsed.tags,
+    hasError: Boolean(span.parsed.error),
+    ...(nextParams && Object.keys(nextParams).length > 0 ? { resolvedParameters: nextParams } : {}),
   };
 }
 
@@ -686,142 +505,42 @@ export function diffBirthplaceSummonDelta(
   if (!bornInstances.length || previousBody === nextBody) {
     return { actions: [], modifiedSummonTexts: [] };
   }
-
-  const prevBoundByOrdinal = new Map<number, ParsedSummonSpan>();
-  for (const decl of parseBoundCollaboratorDeclarations(previousBody)) {
-    prevBoundByOrdinal.set(decl.ordinal, boundDeclarationToSpan(decl));
-  }
-  const nextBoundByOrdinal = new Map<number, ParsedSummonSpan>();
-  for (const decl of parseBoundCollaboratorDeclarations(nextBody)) {
-    nextBoundByOrdinal.set(decl.ordinal, boundDeclarationToSpan(decl));
-  }
-
-  const prevUnboundSpans = summonMentions(previousBody).map((summon) => parseSummonSpan(previousBody, summon));
-  const nextUnboundSpans = summonMentions(nextBody).map((summon) => parseSummonSpan(nextBody, summon));
-
-  if (prevBoundByOrdinal.size === 0 && prevUnboundSpans.length === 0) {
-    return { actions: [], modifiedSummonTexts: [] };
-  }
-
-  const prevCandidates = prevUnboundSpans.map(toUnboundCandidate);
-  const nextCandidates = nextUnboundSpans.map(toUnboundCandidate);
-  const stops: CollaboratorReconcileAction[] = [];
-  const handoffs: CollaboratorReconcileAction[] = [];
-  const reconfigures: CollaboratorReconcileAction[] = [];
-  const modifiedSummonTexts: string[] = [];
-
-  for (const inst of bornInstances) {
-    const prevBound = prevBoundByOrdinal.get(inst.ordinal);
-    let prevSpan: ParsedSummonSpan | undefined;
-    let nextSpan: ParsedSummonSpan | undefined;
-    let isBoundMatch = false;
-
-    if (prevBound) {
-      prevSpan = prevBound;
-      nextSpan = nextBoundByOrdinal.get(inst.ordinal);
-      isBoundMatch = true;
-    } else {
-      const prevIdx = collabLocateUnboundBirthplaceSpan(
-        prevCandidates,
-        inst.selectionIndex !== undefined && Number.isInteger(inst.selectionIndex),
-        inst.selectionIndex ?? -1,
-        inst.agent,
-      );
-      if (prevIdx < 0) continue;
-      prevSpan = prevUnboundSpans[prevIdx];
-      nextSpan = nextBoundByOrdinal.get(inst.ordinal);
-      if (!nextSpan) {
-        if (
-          inst.selectionIndex !== undefined &&
-          inst.selectionIndex >= 0 &&
-          inst.selectionIndex < nextUnboundSpans.length &&
-          nextUnboundSpans.length === prevUnboundSpans.length
-        ) {
-          nextSpan = nextUnboundSpans[inst.selectionIndex];
-        } else {
-          const nextIdx = collabLocateUnboundBirthplaceSpan(
-            nextCandidates,
-            inst.selectionIndex !== undefined && Number.isInteger(inst.selectionIndex),
-            inst.selectionIndex ?? -1,
-            inst.agent,
-          );
-          nextSpan = nextIdx >= 0 ? nextUnboundSpans[nextIdx] : undefined;
-        }
-      }
-    }
-
-    const target = `${inst.agent}:${inst.ordinal}`;
-    const summonRemoved = !nextSpan;
-    if (nextSpan?.parsed.error) {
-      if (!isBoundMatch) modifiedSummonTexts.push(nextSpan.text.trim());
+  const bornJson = encodeMbtSentinelJson(bornInstances);
+  const prevBound = parseBoundCollaboratorDeclarations(previousBody).map((d) => serializeBirthplaceSpan(boundDeclarationToSpan(d)));
+  const nextBound = parseBoundCollaboratorDeclarations(nextBody).map((d) => serializeBirthplaceSpan(boundDeclarationToSpan(d)));
+  const prevUnbound = summonMentions(previousBody).map((s) => serializeBirthplaceSpan(parseSummonSpan(previousBody, s)));
+  const nextUnbound = summonMentions(nextBody).map((s) => serializeBirthplaceSpan(parseSummonSpan(nextBody, s)));
+  const preps = tailCollabPrepareBirthplaceDelta(
+    bornJson,
+    encodeMbtSentinelJson(prevBound),
+    encodeMbtSentinelJson(nextBound),
+    encodeMbtSentinelJson(prevUnbound),
+    encodeMbtSentinelJson(nextUnbound),
+  );
+  const reconcileActions: string[] = [];
+  const allowNewLaunches: boolean[] = [];
+  for (const prep of preps) {
+    if (prep.skip || prep.next_has_error) {
+      reconcileActions.push("none");
+      allowNewLaunches.push(false);
       continue;
     }
-
-    const prevTags: AutoLaunchTags = prevSpan!.parsed.tags;
-    const nextTags: AutoLaunchTags = nextSpan?.parsed.tags ?? {};
-    const prevHarness = prevSpan!.harness ?? prevTags.harness;
-    const nextHarness = nextSpan ? (nextSpan.harness ?? nextTags.harness) : undefined;
-
-    const delta = collabBirthplaceDeltaFields(
-      summonRemoved,
-      inst.agent, inst.machine, inst.model, inst.effort, inst.repo, inst.pwd, inst.goal,
-      prevHarness, prevTags.machine, prevTags.model, prevTags.effort, prevTags.repo, prevTags.pwd, prevTags.goal,
-      nextHarness, nextTags.machine, nextTags.model, nextTags.effort, nextTags.repo, nextTags.pwd, nextTags.goal,
-    );
-
     const decision = collaboratorBirthplaceEditDispatch({
       isHumanAuthor: true,
       isLiveBornInstance: true,
-      summonRemoved,
-      identityChanged: delta.identityChanged,
-      configChanged: delta.configChanged,
+      summonRemoved: prep.summon_removed,
+      identityChanged: prep.identity_changed,
+      configChanged: prep.config_changed,
       isNewlyAddedSummon: false,
     });
-
-    if (decision.reconcileAction === "stop") {
-      stops.push({ kind: "stop", target, ordinal: inst.ordinal, instanceId: inst.instanceId });
-      continue;
-    }
-
-    if (!nextSpan) continue;
-
-    if (!isBoundMatch && !decision.allowNewLaunch && prevSpan!.text.trim().toLowerCase() !== nextSpan.text.trim().toLowerCase()) {
-      modifiedSummonTexts.push(nextSpan.text.trim());
-    }
-
-    if (decision.reconcileAction === "handoff") {
-      const nextParams = nextTags.parameters ? launchHarnessParameters(nextTags) : undefined;
-      handoffs.push({
-        kind: "handoff",
-        target,
-        ordinal: inst.ordinal,
-        instanceId: inst.instanceId,
-        to: {
-          agent: nextHarness || inst.agent,
-          ordinal: inst.ordinal,
-          ...(nextTags.machine ?? inst.machine ? { machine: nextTags.machine ?? inst.machine } : {}),
-          ...(nextTags.model ?? inst.model ? { model: nextTags.model ?? inst.model } : {}),
-          ...(nextTags.effort ?? inst.effort ? { effort: nextTags.effort ?? inst.effort } : {}),
-          ...(nextTags.repo ?? inst.repo ? { repo: nextTags.repo ?? inst.repo } : {}),
-          ...(nextTags.pwd ?? inst.pwd ? { pwd: nextTags.pwd ?? inst.pwd } : {}),
-          ...(nextTags.goal ?? inst.goal ? { goal: nextTags.goal ?? inst.goal } : {}),
-          ...(nextParams && Object.keys(nextParams).length > 0 ? { parameters: nextParams } : {}),
-        },
-      });
-    } else if (decision.reconcileAction === "reconfigure") {
-      reconfigures.push({
-        kind: "reconfigure",
-        target,
-        ordinal: inst.ordinal,
-        instanceId: inst.instanceId,
-        ...(delta.modelChanged ? { model: delta.modelCleared ? null : nextTags.model } : {}),
-        ...(delta.effortChanged ? { effort: delta.effortCleared ? null : nextTags.effort } : {}),
-        ...(delta.goalChanged ? { goal: delta.goalCleared ? null : nextTags.goal } : {}),
-      });
-    }
+    reconcileActions.push(decision.reconcileAction);
+    allowNewLaunches.push(decision.allowNewLaunch);
   }
-
-  return { actions: [...stops, ...handoffs, ...reconfigures], modifiedSummonTexts };
+  return unshieldLoneSurrogatesInValue(
+    JSON.parse(
+      tailCollabFinalizeBirthplaceDeltaJson(bornJson, preps, reconcileActions, allowNewLaunches),
+    ) as BirthplaceSummonDeltaResult,
+  );
 }
 
 function scanIncompleteConditionSummons(
@@ -918,7 +637,18 @@ export function writtenBlockCommands(
   if (!markdown) return [];
   const hasAt = markdown.includes("@") || markdown.includes("＠");
   const excluded = hasAt ? (excludedRanges ?? nonOperationalMentionRanges(markdown)) : undefined;
-  const commands: WrittenBlockCommand[] = [];
+  const rawKinds: string[] = [];
+  const rawKeyPrefixes: string[] = [];
+  const rawStarts: number[] = [];
+  const rawEnds: number[] = [];
+  const rawDedup: boolean[] = [];
+  const pushRaw = (kind: string, prefix: string, start: number, end: number, dedup: boolean) => {
+    rawKinds.push(kind);
+    rawKeyPrefixes.push(prefix);
+    rawStarts.push(start);
+    rawEnds.push(end);
+    rawDedup.push(dedup);
+  };
   const handoffs = parseHandoffInstanceMentions(markdown, excluded);
   const typedEnd = (end: number, hasError = false) => {
     const baseEnd = hasError ? collabScanTrailingErrorFields(markdown, end, AUTO_LAUNCH_FIELDS) : end;
@@ -931,74 +661,42 @@ export function writtenBlockCommands(
     );
   };
   for (const item of handoffs) {
-    const end = typedEnd(item.end, Boolean(item.error));
-    commands.push({
-      kind: "handoff",
-      start: item.start,
-      end,
-      key: `handoff:${markdown.slice(item.start, end).trim().toLowerCase()}`,
-    });
+    pushRaw("handoff", "handoff", item.start, typedEnd(item.end, Boolean(item.error)), false);
   }
   for (const item of parseAutoLaunchMentions(markdown, excluded)) {
     if (handoffs.some((handoff) => item.start >= handoff.start && item.start < handoff.end)) continue;
-    const end = typedEnd(item.end, Boolean(item.error));
-    commands.push({ kind: "summon", start: item.start, end, key: `summon:${markdown.slice(item.start, end).trim().toLowerCase()}` });
+    pushRaw("summon", "summon", item.start, typedEnd(item.end, Boolean(item.error)), false);
   }
   for (const decl of parseBoundCollaboratorDeclarations(markdown, excluded)) {
-    if (commands.some((existing) => decl.start >= existing.start && decl.start < existing.end)) continue;
     const end = typedEnd(decl.end, Boolean(decl.parsed.error));
     if (decl.parsed.conditions.length === 0 && !decl.parsed.error && end <= decl.end) continue;
-    commands.push({
-      kind: "summon",
-      start: decl.start,
-      end,
-      key: `bound-summon:${markdown.slice(decl.start, end).trim().toLowerCase()}`,
-    });
+    pushRaw("summon", "bound-summon", decl.start, end, true);
   }
   for (const span of scanIncompleteConditionSummons(markdown, excluded)) {
-    if (commands.some((existing) => span.start >= existing.start && span.start < existing.end)) continue;
-    commands.push({
-      kind: "summon",
-      start: span.start,
-      end: span.end,
-      key: `summon:${markdown.slice(span.start, span.end).trim().toLowerCase()}`,
-    });
+    pushRaw("summon", "summon", span.start, span.end, true);
   }
   const connector = parseConnectorInvocation(markdown);
   if (connector) {
-    commands.push({
-      kind: "connector",
-      start: connector.start,
-      end: connector.commandEnd,
-      key: `connector:${markdown.slice(connector.start, connector.commandEnd).trim().toLowerCase()}`,
-    });
+    pushRaw("connector", "connector", connector.start, connector.commandEnd, false);
   } else {
     const head = incompleteConnectorHead(markdown);
-    if (head) {
-      commands.push({
-        kind: "connector",
-        start: head.start,
-        end: head.end,
-        key: `connector:${markdown.slice(head.start, head.end).trim().toLowerCase()}`,
-      });
-    }
+    if (head) pushRaw("connector", "connector", head.start, head.end, false);
   }
-  if (markdown.includes("```") || markdown.includes("~~~")) {
-    const lines = markdown.split(/\r?\n/u);
-    const offsets = collabLineStartOffsets(markdown, lines);
-    const fence = (kind: "collaborators" | "norn", span: CollaboratorFenceSpan, key: string) => {
-      const start = offsets[span.startLine] ?? 0;
-      const end = (offsets[span.endLine] ?? 0) + (lines[span.endLine]?.length ?? 0);
-      commands.push({ kind, start, end, key: `${kind}:${key}` });
-    };
-    for (const span of scanCollaboratorFences(lines)) {
-      fence("collaborators", span, lines.slice(span.startLine + 1, span.endLine).join("\n").trim());
-    }
-    for (const span of scanFencesWithState(lines, collabIsNornFenceInfo).spans) {
-      fence("norn", span, lines.slice(span.startLine, span.endLine + 1).join("\n").trim());
-    }
-  }
-  return collabSortCommandsByStart(commands).map(toWrittenBlockCommand);
+  const hasFence = markdown.includes("```") || markdown.includes("~~~");
+  const lines = hasFence ? markdown.split(/\r?\n/u) : [];
+  const collabSpans = hasFence ? scanCollaboratorFences(lines) : [];
+  const nornSpans = hasFence ? scanFencesWithState(lines, collabIsNornFenceInfo).spans : [];
+  return tailCollabAssembleWrittenCommands(
+    markdown,
+    rawKinds,
+    rawKeyPrefixes,
+    rawStarts,
+    rawEnds,
+    rawDedup,
+    lines,
+    collabSpans,
+    nornSpans,
+  ).map(toWrittenBlockCommand);
 }
 
 const toWrittenBlockCommand = (c: {

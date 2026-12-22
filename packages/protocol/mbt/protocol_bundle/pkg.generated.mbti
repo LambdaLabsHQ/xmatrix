@@ -13,6 +13,7 @@ import {
   "xmatrix/protocol_mbt/page_diff_cards",
   "xmatrix/protocol_mbt/page_presence_contracts",
   "xmatrix/protocol_mbt/preview",
+  "xmatrix/protocol_mbt/protocol_tail",
   "xmatrix/protocol_mbt/runtime_contracts",
   "xmatrix/protocol_mbt/voice_harness",
   "xmatrix/protocol_mbt/workspace_import",
@@ -934,6 +935,140 @@ pub fn preview__space_dream_proposal_kinds() -> FixedArray[String]
 pub fn preview__space_dream_severities() -> FixedArray[String]
 
 pub fn preview__strip_comment_header_for_preview(String) -> String
+
+pub fn protocol_tail__admin_numeric_limit_json(String, String) -> Int32
+
+pub fn protocol_tail__authority_sql_in_list(FixedArray[String]) -> String
+
+pub fn protocol_tail__cbor_application_tags_json() -> String
+
+pub fn protocol_tail__cbor_make_primitive_node(Int32, Bool, Double, String, Int32) -> @cbor_crypto.CborNode
+
+pub fn protocol_tail__cbor_parse_array_index(String) -> Double
+
+pub fn protocol_tail__collab_assemble_written_commands(String, FixedArray[String], FixedArray[String], FixedArray[Int32], FixedArray[Int32], FixedArray[Bool], FixedArray[String], FixedArray[@collab_routing.MbtCollabFenceSpan], FixedArray[@collab_routing.MbtCollabFenceSpan]) -> FixedArray[@collab_routing.MbtWrittenCommand]
+
+pub fn protocol_tail__collab_classify_summon_head(String, Int32, String, Bool, Bool, Int32) -> @protocol_tail.MbtSummonHeadInfo
+
+pub fn protocol_tail__collab_facts_from_instances_json(String, String) -> String
+
+pub fn protocol_tail__collab_facts_from_presence_json(String, String) -> String
+
+pub fn protocol_tail__collab_finalize_birthplace_delta_json(String, FixedArray[@protocol_tail.MbtBirthplacePrepItem], FixedArray[String], FixedArray[Bool]) -> String
+
+pub fn protocol_tail__collab_finalize_reconcile_json(String, String?, FixedArray[Int32], FixedArray[String], String, FixedArray[String], FixedArray[@protocol_tail.MbtCollabTransitionPrep], Bool) -> String
+
+pub fn protocol_tail__collab_format_declaration_json(String) -> String
+
+pub fn protocol_tail__collab_parse_declaration_json(String) -> String
+
+pub fn protocol_tail__collab_parse_reconcile_declaration_json(String, String, FixedArray[String]) -> String
+
+pub fn protocol_tail__collab_prepare_birthplace_delta(String, String, String, String, String) -> FixedArray[@protocol_tail.MbtBirthplacePrepItem]
+
+pub fn protocol_tail__collab_prepare_reconcile_transitions(String, String?, String) -> FixedArray[@protocol_tail.MbtCollabTransitionPrep]
+
+pub fn protocol_tail__collab_scan_bound_declaration_heads(String) -> FixedArray[@protocol_tail.MbtBoundDeclHead]
+
+pub fn protocol_tail__comment_select_page_discussion_resolver_json(String, String, String) -> String?
+
+pub fn protocol_tail__comment_select_resolver_json(String, String, String, String) -> String?
+
+pub fn protocol_tail__harness_action_available_json(String, String) -> Bool
+
+pub fn protocol_tail__human_parse_browser_read_answer_json(String) -> String?
+
+pub fn protocol_tail__math_inline_tex_from_raw(String) -> String
+
+pub fn protocol_tail__math_plan_standalone_promotions_json(String) -> String
+
+pub fn protocol_tail__math_token_name(Int32) -> String
+
+pub fn protocol_tail__notion_splice_asset_rewrites(String, FixedArray[Int32], FixedArray[Int32], FixedArray[String]) -> String
+
+pub fn protocol_tail__page_doc_changed_block_sections(String, String) -> FixedArray[@protocol_tail.MbtChangedSectionPair]
+
+pub fn protocol_tail__page_doc_map_source_spans(Int32, FixedArray[Int32], FixedArray[Int32], FixedArray[Int32], Bool, FixedArray[Int32]) -> @protocol_tail.MbtSourceSpanArrays
+
+pub fn protocol_tail__page_doc_number_headings(FixedArray[String], FixedArray[String], FixedArray[Int32], FixedArray[Int32]) -> FixedArray[@protocol_tail.MbtPageDocBlock]
+
+pub fn protocol_tail__page_doc_offset_changes_json(String, Int32) -> String
+
+pub fn protocol_tail__page_doc_plan_carry_token_copies(FixedArray[Int32], FixedArray[Int32], FixedArray[Int32], FixedArray[Int32]) -> FixedArray[Int32]
+
+pub fn protocol_tail__page_doc_plan_carry_unit_copies(FixedArray[Int32], FixedArray[Int32], FixedArray[Int32], FixedArray[Int32], Int32) -> FixedArray[Int32]
+
+pub fn protocol_tail__page_doc_plan_preserve_empty_checked(FixedArray[Bool], FixedArray[Bool], FixedArray[String], FixedArray[String]) -> FixedArray[Int32]
+
+pub fn protocol_tail__page_doc_pm_to_mdast_json(String) -> String
+
+pub fn protocol_tail__page_md_file_references(String, String) -> FixedArray[String]
+
+pub fn protocol_tail__page_md_github_file_from_url_parts(String, String, String) -> @protocol_tail.MbtTailGitHubFileRef?
+
+pub fn protocol_tail__page_md_github_file_reference_href(String, String, String?) -> String
+
+pub fn protocol_tail__page_md_github_file_references(String) -> FixedArray[String]
+
+pub fn protocol_tail__page_md_github_file_url(String, String, String?) -> String
+
+pub fn protocol_tail__page_md_media_file(String, FixedArray[@protocol_tail.MbtTailKv]) -> @protocol_tail.MbtTailPageMedia?
+
+pub fn protocol_tail__page_md_media_ref_id(String, String, String) -> String
+
+pub fn protocol_tail__page_md_media_reference(String, String, String?, FixedArray[@protocol_tail.MbtTailKv]) -> String?
+
+pub fn protocol_tail__page_md_media_references(String, String, FixedArray[@protocol_tail.MbtTailKv]) -> FixedArray[String]
+
+pub fn protocol_tail__page_md_parse_github_file_reference(String) -> @protocol_tail.MbtTailGitHubFileRef?
+
+pub fn protocol_tail__page_md_parse_scheme_file(String, String) -> @page_diff_cards.RawPageFileAttachment?
+
+pub fn protocol_tail__page_md_parse_scheme_media(String, String, FixedArray[@protocol_tail.MbtTailKv]) -> @protocol_tail.MbtTailPageMedia?
+
+pub fn protocol_tail__page_md_resolve_block_id(String, Bool, String, Int32, FixedArray[String], FixedArray[String], FixedArray[Int32], FixedArray[String], FixedArray[Int32], FixedArray[String]) -> String
+
+pub fn protocol_tail__quota_probe_account_part_expiry(String?, Double) -> String
+
+pub fn protocol_tail__quota_probe_apply_refusal_update_json(String, Bool, Int32) -> @protocol_tail.MbtRefusalWindowsUpdate
+
+pub fn protocol_tail__quota_probe_assemble_record_with_windows_json(String, String, String?, String?, String?, String?) -> String?
+
+pub fn protocol_tail__quota_probe_build_record_json(String, Double, Double, String?, String?, String?) -> String?
+
+pub fn protocol_tail__quota_probe_build_usage_for_windows_json(String, String, String?, String?) -> String
+
+pub fn protocol_tail__quota_probe_extract_target_harness(String) -> String
+
+pub fn protocol_tail__quota_probe_is_verdict_only(String, Bool, Bool) -> Bool
+
+pub fn protocol_tail__quota_probe_rebuild_merged_window_json(String, Double, Bool) -> String
+
+pub fn protocol_tail__quota_probe_resolve_refusal_target(String, @collab_routing.MbtRefusalAttributionSummary) -> @protocol_tail.MbtRefusalTarget
+
+pub fn protocol_tail__quota_probe_usage_windows_json(String) -> String
+
+pub fn protocol_tail__routes_expand_template(String, String, FixedArray[String]) -> String
+
+pub fn protocol_tail__routes_hub_extra_catalog() -> FixedArray[@protocol_tail.MbtRouteDescriptor]
+
+pub fn protocol_tail__routes_materialize_static(String, @protocol_tail.MbtRouteDescriptor) -> String
+
+pub fn protocol_tail__routes_shared_catalog() -> FixedArray[@protocol_tail.MbtRouteDescriptor]
+
+pub fn protocol_tail__routes_web_proxy_extra_catalog() -> FixedArray[@protocol_tail.MbtRouteDescriptor]
+
+pub fn protocol_tail__routing_build_harness_label_entries(String) -> FixedArray[@collab_routing.MbtHarnessLabelEntry]
+
+pub fn protocol_tail__routing_evaluate_windowless_fallback_json(Bool, Double, Double, Bool, Bool, Bool, Bool, Bool, Bool) -> String?
+
+pub fn protocol_tail__routing_format_max_expiry_iso(FixedArray[Double]) -> String?
+
+pub fn protocol_tail__routing_format_provider_observation_json(Double, Double, Double) -> String
+
+pub fn protocol_tail__routing_model_catalog_observation_json(String, Bool, Double, Double) -> String?
+
+pub fn protocol_tail__routing_visible_choice_indices(String) -> FixedArray[Int32]
 
 pub fn runtime_contracts__admin_audit_limit(Bool, Double) -> Int32
 
