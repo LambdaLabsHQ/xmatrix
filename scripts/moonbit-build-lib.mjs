@@ -9,6 +9,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { gzipSync } from "node:zlib";
 
 const execFileAsync = promisify(execFile);
 
@@ -82,6 +83,58 @@ export function discoverCoLocatedMoonBitPackages(repoRoot) {
     }
   }
   return found;
+}
+
+// Per-domain ceilings keep savings in one runtime from hiding growth in another.
+// Initial raw/gzip caps round up to 64/16 KiB. Review increases explicitly.
+// Keep these inputs in the build library so Turbo and per-root caches see them.
+const OUTPUT_LIMITS = {
+  "packages/core-mbt": { rawKiB: 256, gzipKiB: 48 },
+  "packages/db": { rawKiB: 1152, gzipKiB: 176, jsonParsers: 2, numberTables: 2 },
+  "packages/hub": { rawKiB: 7424, gzipKiB: 1024, jsonParsers: 10, numberTables: 10 },
+  "packages/protocol": { rawKiB: 8256, gzipKiB: 1184, jsonParsers: 13, numberTables: 13 },
+  "apps/web": { rawKiB: 4928, gzipKiB: 704, jsonParsers: 6, numberTables: 6 },
+};
+
+/** Count mapped standard-library sources once per independently linked JS file. */
+export function checkMoonBitOutput({ id, generatedDir }, limits = OUTPUT_LIMITS[id]) {
+  const files = fs.readdirSync(generatedDir).filter(name => name.endsWith(".js")).sort();
+  if (!files.length) throw new Error(`${id}: no generated MoonBit JS found`);
+  let raw = 0;
+  let gzip = 0;
+  const parsers = [];
+  const tables = [];
+  for (const name of files) {
+    const file = path.join(generatedDir, name);
+    const js = Buffer.from(normalizeLf(fs.readFileSync(file, "utf8")));
+    raw += js.length;
+    gzip += gzipSync(js, { level: 6 }).length;
+    if (id === "packages/core-mbt") continue; // The verified kernel emits no map.
+    const { sources } = JSON.parse(fs.readFileSync(`${file}.map`, "utf8"));
+    if (!Array.isArray(sources) || !sources.length) throw new Error(`${id}: missing sources in ${name}.map`);
+    if (sources.includes("moon-core://json/parse.mbt")) parsers.push(name);
+    if (sources.includes("moon-core://internal/strconv/strconv_eisel_lemire_table.mbt")) tables.push(name);
+  }
+  const metrics = { rawKiB: Math.ceil(raw / 1024), gzipKiB: Math.ceil(gzip / 1024) };
+  if (id !== "packages/core-mbt") {
+    metrics.jsonParsers = parsers.length;
+    metrics.numberTables = tables.length;
+  }
+  const failures = [];
+  for (const [metric, value] of Object.entries(metrics)) {
+    const cap = limits?.[metric];
+    if (!Number.isSafeInteger(cap) || cap < 0) failures.push(`missing or invalid ${metric} budget`);
+    else if (value > cap) failures.push(`${metric} ${value} > ${cap}`);
+  }
+  const summary = `${id}: ${files.length} JS, ${raw} bytes raw, ${gzip} bytes gzip, ${JSON.stringify(metrics)}`;
+  if (failures.length) {
+    throw new Error([
+      `MoonBit output budget failed for ${summary}`, ...failures,
+      `JSON parser: ${parsers.join(", ")}`, `Number table: ${tables.join(", ")}`,
+      "Check foreign_library boundaries and JSON bridges before revising OUTPUT_LIMITS in scripts/moonbit-build-lib.mjs.",
+    ].join("\n"));
+  }
+  return summary;
 }
 
 function splitTopLevel(input, delimiter = ",") {
