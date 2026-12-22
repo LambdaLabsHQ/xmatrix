@@ -1,53 +1,38 @@
 "use client";
 
-import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { Suspense, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { APP_SIGN_IN_FINISH_PATH, WEB_PROXY_ROUTES, type AuthResponse } from "@xmatrix/protocol";
+import { AlertTriangle, ArrowRight, ExternalLink, Loader2, ShieldCheck } from "lucide-react";
 import { renderSVG } from "uqr";
-import { useRouter, useSearchParams } from "@/web/navigation";
-import Link from "@/web/link";
-import Image from "@/web/image";
+
 import {
-  ArrowRight,
-  Loader2,
-  ShieldCheck,
-  AlertTriangle,
-  ExternalLink,
-} from "lucide-react";
-import {
-  AUTH_BUTTON_CLASS,
-  AUTH_CHECK_CLASS,
-  AUTH_CODE_INPUT_CLASS,
-  AUTH_COMMAND_CLASS,
-  AUTH_HINT_CLASS,
-  AUTH_INLINE_CODE_CLASS,
-  AUTH_INPUT_CLASS,
-  AUTH_LABEL_CLASS,
-  AUTH_PROVIDER_CLASS,
-  AUTH_STACK_CLASS,
-  AUTH_TEXT_BUTTON_CLASS,
-  AuthDivider,
-  AuthError,
-  AuthHeading,
-  AuthLinks,
-  AuthPrimaryButton,
-  AuthRequest,
-  AuthSecondaryButton,
-  AuthShell,
+  AUTH_BUTTON_CLASS, AUTH_CHECK_CLASS, AUTH_CODE_INPUT_CLASS, AUTH_COMMAND_CLASS, AUTH_HINT_CLASS,
+  AUTH_INLINE_CODE_CLASS, AUTH_INPUT_CLASS, AUTH_LABEL_CLASS, AUTH_PROVIDER_CLASS, AUTH_STACK_CLASS,
+  AUTH_TEXT_BUTTON_CLASS, AuthDivider, AuthError, AuthHeading, AuthLinks, AuthPrimaryButton,
+  AuthRequest, AuthSecondaryButton, AuthShell,
 } from "@/components/auth/auth-shell";
-import { WoodPanel } from "@/components/ui/material-surfaces";
-import { useAuth } from "@/lib/auth-context";
-import {
-  getDesktopBridge,
-  type DesktopBridge,
-} from "@/lib/desktop/bridge";
-import { requestCliSessionExchange } from "@/lib/desktop/session-exchange";
-import { AppSignInRefused, authorizeAppWithApple, hasSignedOutInApp, signInAppWithExistingSession, signInAppWithProvider } from "@/lib/app-sign-in";
-import { withCurrentSignupSourcePath } from "@/lib/signup-source";
 import { LoginEmailField, useLoginEmail } from "@/components/auth/login-email";
 import { NEW_ACCOUNT_FLAG } from "@/components/auth/new-account-step";
+import { AnimatedIcon } from "@/components/ui/animated-icon";
 import { Input } from "@/components/ui/input";
-import { APP_SIGN_IN_FINISH_PATH, WEB_PROXY_ROUTES, type AuthResponse } from "@xmatrix/protocol";
+import { WoodPanel } from "@/components/ui/material-surfaces";
+import {
+  AppSignInRefused,
+  authorizeAppWithApple,
+  hasSignedOutInApp,
+  signInAppWithExistingSession,
+  signInAppWithProvider,
+} from "@/lib/app-sign-in";
+import {
+  authBaseUrl,
+  isTransientAuthSessionError,
+  type SocialSignInProvider,
+} from "@/lib/auth-client";
+import { useAuth } from "@/lib/auth-context";
+import { getDesktopBridge, type DesktopBridge } from "@/lib/desktop/bridge";
+import { requestCliSessionExchange } from "@/lib/desktop/session-exchange";
+import { deliverExtensionSignInCode } from "@/lib/extension-embed";
 import {
   deviceClientLabel as getDeviceClientLabel,
   deviceProductName,
@@ -57,10 +42,18 @@ import {
   normalizeNativeLoginClient,
   type NativeLoginClient,
 } from "@/lib/native-login-client";
-import { errorFromResponse, isTransientFailure, xmatrixRawResponse, XMatrixApiError, unexpectedResponse } from "@/lib/query/api-client";
-import { deliverExtensionSignInCode } from "@/lib/extension-embed";
+import {
+  errorFromResponse,
+  isTransientFailure,
+  unexpectedResponse,
+  XMatrixApiError,
+  xmatrixRawResponse,
+} from "@/lib/query/api-client";
+import { withCurrentSignupSourcePath } from "@/lib/signup-source";
 import { isAbort, userErrorMessage } from "@/lib/user-facing-error";
-import { authBaseUrl, isTransientAuthSessionError, type SocialSignInProvider } from "@/lib/auth-client";
+import Image from "@/web/image";
+import Link from "@/web/link";
+import { useRouter, useSearchParams } from "@/web/navigation";
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 const LOGIN_CODE_LENGTH = 6;
@@ -108,6 +101,37 @@ type PendingDesktopDeviceLogin = {
   expiresAt: number;
   interval: number;
   pendingPollCount?: number;
+};
+
+const CLI_COMPLETE_COPY: Record<string, string> = {
+  desktop: "You can return to xMatrix. The desktop session is ready.",
+  ios: "You can return to xMatrix. The iOS session is ready.",
+  android: "You can return to xMatrix. The Android session is ready.",
+};
+
+const SOCIAL_FAILURE_COPY: Record<string, string> = {
+  access_denied: "Sign-in was cancelled. Choose a way to sign in when you're ready.",
+  email_not_found: "That account didn't share a verified email address. Add one there, or use a login code.",
+  account_not_linked: "This email already has an xMatrix account. Sign in with a login code, then link the account in Settings.",
+  unable_to_link_account: "This email already has an xMatrix account. Sign in with a login code, then link the account in Settings.",
+  state_not_found: "That sign-in took too long or was finished in another browser. Start it again.",
+  state_mismatch: "That sign-in took too long or was finished in another browser. Start it again.",
+  please_restart_the_process: "That sign-in took too long or was finished in another browser. Start it again.",
+  invalid_callback_request: "That sign-in took too long or was finished in another browser. Start it again.",
+};
+
+const LOGIN_ERROR_COPY: Record<string, string> = {
+  over_email_send_rate_limit: "Too many login emails were requested. Use Google sign-in or wait a minute before requesting another code.",
+  INVALID_OTP: "That code didn't match. Check the newest email, or resend a code.",
+  OTP_EXPIRED: "That code has expired. Resend a new one.",
+  TOO_MANY_ATTEMPTS: "Too many tries with this code. Resend a new one.",
+  INVALID_CODE: "That code didn't match. Try the newest code from your app.",
+  INVALID_BACKUP_CODE: "That code didn't match. Try the newest code from your app.",
+  INVALID_TWO_FACTOR_COOKIE: "This sign-in timed out. Start over and sign in again.",
+  TOO_MANY_ATTEMPTS_REQUEST_NEW_CODE: "This sign-in timed out. Start over and sign in again.",
+  ACCOUNT_TEMPORARILY_LOCKED: "Too many wrong codes. Wait 15 minutes, then try again.",
+  email_delivery_configuration_error: "Email sign-in codes are not configured. Use Google sign-in while the mail setup is fixed.",
+  session_cookie_blocked: "Sign-in succeeded, but this browser didn't keep your session cookie. Enable cookies or open xMatrix in Safari or Chrome and try again.",
 };
 
 const AppleIcon = (props: React.ComponentProps<"svg">) => (
@@ -405,10 +429,8 @@ function LoginContent() {
       }
 
       try {
-        const tokenResponse = await xmatrixRawResponse(WEB_PROXY_ROUTES.cli_device_token, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ deviceCode: pendingLogin.deviceCode }),
+        const tokenResponse = await postDeviceJson(WEB_PROXY_ROUTES.cli_device_token, {
+          deviceCode: pendingLogin.deviceCode,
         });
 
         if (!tokenResponse.ok) throw await errorFromResponse(tokenResponse);
@@ -608,9 +630,7 @@ function LoginContent() {
         const callbackUrl = new URL(callbackContext.callbackUrl);
         const response = await xmatrixRawResponse(callbackUrl.toString(), {
           method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-          },
+          headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             token: cliSession.token,
             refresh_token: cliSession.refreshToken,
@@ -648,18 +668,15 @@ function LoginContent() {
       const context = extensionAuthContext;
       await runStep(async () => {
         try {
-          const response = await xmatrixRawResponse(WEB_PROXY_ROUTES.extension_sign_in_authorize, {
-            method: "POST",
-            headers: {
-              "content-type": "application/json",
-              authorization: `Bearer ${accessToken}`,
-            },
-            body: JSON.stringify({
+          const response = await postDeviceJson(
+            WEB_PROXY_ROUTES.extension_sign_in_authorize,
+            {
               codeChallenge: context.codeChallenge,
               codeChallengeMethod: "S256",
               state: context.state,
-            }),
-          });
+            },
+            accessToken,
+          );
           if (!response.ok) throw await errorFromResponse(response);
           const payload = (await response.json().catch(() => ({}))) as { code?: unknown; state?: unknown };
           if (typeof payload.code !== "string" || !payload.code || payload.state !== context.state) {
@@ -1045,13 +1062,7 @@ function LoginContent() {
       ) : cliComplete ? (
         <>
           <AuthHeading title="You're signed in">
-            {deviceClient === "desktop"
-              ? "You can return to xMatrix. The desktop session is ready."
-              : deviceClient === "ios"
-                ? "You can return to xMatrix. The iOS session is ready."
-                : deviceClient === "android"
-                  ? "You can return to xMatrix. The Android session is ready."
-                  : "You can return to your terminal. The CLI session is ready."}
+            {(deviceClient && CLI_COMPLETE_COPY[deviceClient]) || "You can return to your terminal. The CLI session is ready."}
           </AuthHeading>
           <div className={AUTH_STACK_CLASS}>
             {nativeReturnUrl ? (
@@ -1060,9 +1071,7 @@ function LoginContent() {
               </WoodPanel>
             ) : (
               <AuthPrimaryButton onClick={() => window.close()}>
-                {deviceClient === "desktop" || deviceClient === "ios" || deviceClient === "android"
-                  ? "Return to xMatrix"
-                  : "Close this tab"}
+                {deviceClient && deviceClient in CLI_COMPLETE_COPY ? "Return to xMatrix" : "Close this tab"}
               </AuthPrimaryButton>
             )}
             <AuthSecondaryButton onClick={() => router.push("/app")}>Open xMatrix here</AuthSecondaryButton>
@@ -1211,28 +1220,39 @@ function LoginContent() {
             <AuthDivider>or continue with</AuthDivider>
             {/* Every other way in is one round button, Apple as prominent as the rest. */}
             <div className="auth-providers flex justify-center gap-4 pb-2">
-              {inAppSignIn && desktopBridge?.signInWithApple ? (
-                <AuthSecondaryButton className={AUTH_PROVIDER_CLASS} onClick={() => void handleAppleSignIn()}
-                  disabled={loading || socialLoading !== null}>
-                  {socialLoading === "apple" ? <Spinner /> : <AppleIcon className="size-[18px]" />}
-                  <span className="sr-only">Continue with Apple</span>
-                  <LastUsed shown={lastUsed === "apple"} />
+              {[
+                ...(inAppSignIn && desktopBridge?.signInWithApple
+                  ? [{
+                    key: "apple" as const,
+                    label: "Continue with Apple",
+                    icon: <AppleIcon className="size-[18px]" />,
+                    onClick: () => void handleAppleSignIn(),
+                  }]
+                  : []),
+                {
+                  key: "google" as const,
+                  label: "Continue with Google",
+                  icon: <GoogleIcon className="size-[18px]" />,
+                  onClick: () => signInWithProvider("google"),
+                },
+                {
+                  key: "github" as const,
+                  label: "Continue with GitHub",
+                  icon: <Image src="/app-connectors/github.svg" alt="" width={18} height={18} />,
+                  onClick: () => signInWithProvider("github"),
+                },
+              ].map((provider) => (
+                <AuthSecondaryButton
+                  key={provider.key}
+                  className={AUTH_PROVIDER_CLASS}
+                  onClick={provider.onClick}
+                  disabled={loading || socialLoading !== null}
+                >
+                  {socialLoading === provider.key ? <Spinner /> : provider.icon}
+                  <span className="sr-only">{provider.label}</span>
+                  <LastUsed shown={lastUsed === provider.key} />
                 </AuthSecondaryButton>
-              ) : null}
-              <AuthSecondaryButton className={AUTH_PROVIDER_CLASS} onClick={() => signInWithProvider("google")}
-                disabled={loading || socialLoading !== null}>
-                {socialLoading === "google" ? <Spinner /> : <GoogleIcon className="size-[18px]" />}
-                <span className="sr-only">Continue with Google</span>
-                <LastUsed shown={lastUsed === "google"} />
-              </AuthSecondaryButton>
-              <AuthSecondaryButton className={AUTH_PROVIDER_CLASS} onClick={() => signInWithProvider("github")}
-                disabled={loading || socialLoading !== null}>
-                {socialLoading === "github"
-                  ? <Spinner />
-                  : <Image src="/app-connectors/github.svg" alt="" width={18} height={18} />}
-                <span className="sr-only">Continue with GitHub</span>
-                <LastUsed shown={lastUsed === "github"} />
-              </AuthSecondaryButton>
+              ))}
             </div>
             {inAppSignIn && desktopBridge?.client === "desktop" && (socialLoading === "google" || socialLoading === "github") ? (
               <p role="status" className={AUTH_HINT_CLASS}>
@@ -1372,12 +1392,19 @@ function LoginContent() {
   );
 }
 
-async function describeDeviceRequest(deviceCode: string, userCode: string): Promise<DeviceRequestDescription | "unknown"> {
-  const response = await xmatrixRawResponse(WEB_PROXY_ROUTES.cli_device_describe, {
+function postDeviceJson(url: string, body: unknown, accessToken?: string) {
+  return xmatrixRawResponse(url, {
     method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ deviceCode, userCode }),
+    headers: {
+      "content-type": "application/json",
+      ...(accessToken ? { authorization: `Bearer ${accessToken}` } : {}),
+    },
+    body: JSON.stringify(body),
   });
+}
+
+async function describeDeviceRequest(deviceCode: string, userCode: string): Promise<DeviceRequestDescription | "unknown"> {
+  const response = await postDeviceJson(WEB_PROXY_ROUTES.cli_device_describe, { deviceCode, userCode });
   if (response.status === 409) return "unknown";
   if (!response.ok) {
     const failure = await errorFromResponse(response);
@@ -1390,11 +1417,7 @@ async function describeDeviceRequest(deviceCode: string, userCode: string): Prom
 }
 
 async function declineDeviceRequest(deviceCode: string, userCode: string): Promise<void> {
-  const response = await xmatrixRawResponse(WEB_PROXY_ROUTES.cli_device_decline, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ deviceCode, userCode }),
-  });
+  const response = await postDeviceJson(WEB_PROXY_ROUTES.cli_device_decline, { deviceCode, userCode });
   if (!response.ok) throw await errorFromResponse(response);
 }
 
@@ -1413,22 +1436,7 @@ function describeRequester(request: DeviceRequestDescription): string {
  * The provider's or Better Auth's code arrives in `?error=`.
  */
 function socialSignInFailure(code: string): string {
-  switch (code) {
-    case "access_denied":
-      return "Sign-in was cancelled. Choose a way to sign in when you're ready.";
-    case "email_not_found":
-      return "That account didn't share a verified email address. Add one there, or use a login code.";
-    case "account_not_linked":
-    case "unable_to_link_account":
-      return "This email already has an xMatrix account. Sign in with a login code, then link the account in Settings.";
-    case "state_not_found":
-    case "state_mismatch":
-    case "please_restart_the_process":
-    case "invalid_callback_request":
-      return "That sign-in took too long or was finished in another browser. Start it again.";
-    default:
-      return "Sign-in did not complete. Try again, or use a login code.";
-  }
+  return SOCIAL_FAILURE_COPY[code] ?? "Sign-in did not complete. Try again, or use a login code.";
 }
 
 type SignInMethod = "google" | "github" | "apple" | "email" | "passkey";
@@ -1538,43 +1546,8 @@ function formatLoginError(error: unknown): string {
   // eslint-disable-next-line no-restricted-syntax
   const message = error instanceof Error ? error.message : "";
   const code = typeof error === "object" && error && "code" in error ? String(error.code) : "";
-
-  if (code === "over_email_send_rate_limit" || /email rate limit/i.test(message)) {
-    return "Too many login emails were requested. Use Google sign-in or wait a minute before requesting another code.";
-  }
-
-  if (code === "INVALID_OTP") {
-    return "That code didn't match. Check the newest email, or resend a code.";
-  }
-
-  if (code === "OTP_EXPIRED") {
-    return "That code has expired. Resend a new one.";
-  }
-
-  if (code === "TOO_MANY_ATTEMPTS") {
-    return "Too many tries with this code. Resend a new one.";
-  }
-
-  if (code === "INVALID_CODE" || code === "INVALID_BACKUP_CODE") {
-    return "That code didn't match. Try the newest code from your app.";
-  }
-
-  if (code === "INVALID_TWO_FACTOR_COOKIE" || code === "TOO_MANY_ATTEMPTS_REQUEST_NEW_CODE") {
-    return "This sign-in timed out. Start over and sign in again.";
-  }
-
-  if (code === "ACCOUNT_TEMPORARILY_LOCKED") {
-    return "Too many wrong codes. Wait 15 minutes, then try again.";
-  }
-
-  if (code === "email_delivery_configuration_error") {
-    return "Email sign-in codes are not configured. Use Google sign-in while the mail setup is fixed.";
-  }
-
-  if (code === "session_cookie_blocked") {
-    return "Sign-in succeeded, but this browser didn't keep your session cookie. Enable cookies or open xMatrix in Safari or Chrome and try again.";
-  }
-
+  if (code in LOGIN_ERROR_COPY) return LOGIN_ERROR_COPY[code]!;
+  if (/email rate limit/i.test(message)) return LOGIN_ERROR_COPY.over_email_send_rate_limit!;
   return userErrorMessage(error, "Couldn't sign you in") ?? "";
 }
 
@@ -1588,51 +1561,24 @@ function isTransientDeviceLoginPollError(error: unknown): boolean {
 async function approveDeviceLoginWithRetry(
   accessToken: string,
   deviceCode: string,
-  userCode: string
+  userCode: string,
 ): Promise<void> {
-  const delays = [0, 750, 1500];
   let lastError: unknown;
-
-  for (const delayMs of delays) {
-    if (delayMs > 0) {
-      await delay(delayMs);
-    }
-
+  for (const delayMs of [0, 750, 1500]) {
+    if (delayMs > 0) await delay(delayMs);
     try {
-      await approveDeviceLogin(accessToken, deviceCode, userCode);
+      const response = await postDeviceJson(WEB_PROXY_ROUTES.cli_device_approve, {
+        deviceCode,
+        userCode,
+      }, accessToken);
+      if (!response.ok) throw await errorFromResponse(response);
       return;
     } catch (error) {
-      if (isDeviceLoginAlreadyCompletedError(error)) {
-        throw error;
-      }
-      if (!isTransientDeviceLoginPollError(error)) {
-        throw error;
-      }
+      if (isDeviceLoginAlreadyCompletedError(error) || !isTransientDeviceLoginPollError(error)) throw error;
       lastError = error;
     }
   }
-
   throw lastError;
-}
-
-async function approveDeviceLogin(
-  accessToken: string,
-  deviceCode: string,
-  userCode: string
-): Promise<void> {
-  const response = await xmatrixRawResponse(WEB_PROXY_ROUTES.cli_device_approve, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      authorization: `Bearer ${accessToken}`,
-    },
-    body: JSON.stringify({
-      deviceCode,
-      userCode,
-    }),
-  });
-
-  if (!response.ok) throw await errorFromResponse(response);
 }
 
 function isDeviceLoginAlreadyCompletedError(error: unknown): boolean {

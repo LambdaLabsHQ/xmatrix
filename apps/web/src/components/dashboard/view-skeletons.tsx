@@ -396,34 +396,18 @@ export function PageListSkeleton({
                       <SkeletonBar width={title} />
                     </span>
                   </span>
-                ) : embedded ? (
-                  <span className="flex min-w-0 flex-1 flex-col text-left">
-                    <span className="app-page-row-title-line flex min-w-0 items-center gap-1.5">
-                      <span className="app-page-row-title app-list-row-title min-w-0 flex-1 truncate [font-family:var(--font-heading-family)]">
-                        <SkeletonBar width={title} />
-                      </span>
-                      <span className="app-channel-row-time ml-auto shrink-0 pl-1.5">
-                        <SkeletonBar width="1.25rem" />
-                      </span>
-                    </span>
-                    <span className="flex h-[17px] min-w-0 items-center gap-1.5">
-                      <span className="app-list-row-meta min-w-0 flex-1 truncate">
-                        <SkeletonBar width={meta} />
-                      </span>
-                    </span>
-                  </span>
                 ) : (
                   <span className="flex min-w-0 flex-1 flex-col text-left">
-                    <span className="app-page-row-title-line flex min-w-0 items-center gap-2">
-                      <span className={LIST_SKELETON_ICON_MARK_CLASS_NAME} />
-                      <span className="app-page-row-title app-list-row-title min-w-0 truncate">
+                    <span className={cn("app-page-row-title-line flex min-w-0 items-center", embedded ? "gap-1.5" : "gap-2")}>
+                      {!embedded && <span className={LIST_SKELETON_ICON_MARK_CLASS_NAME} />}
+                      <span className={cn("app-page-row-title app-list-row-title min-w-0 truncate", embedded && "flex-1 [font-family:var(--font-heading-family)]")}>
                         <SkeletonBar width={title} />
                       </span>
-                      <span className="app-channel-row-time ml-auto shrink-0 pl-2">
+                      <span className={cn("app-channel-row-time ml-auto shrink-0", embedded ? "pl-1.5" : "pl-2")}>
                         <SkeletonBar width="1.25rem" />
                       </span>
                     </span>
-                    <span className="app-page-row-meta-line flex min-w-0 items-center gap-1.5">
+                    <span className={cn("flex min-w-0 items-center gap-1.5", embedded ? "h-[17px]" : "app-page-row-meta-line")}>
                       <span className="app-list-row-meta min-w-0 flex-1 truncate">
                         <SkeletonBar width={meta} />
                       </span>

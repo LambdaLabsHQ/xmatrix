@@ -380,36 +380,51 @@ export const CursorInstancePopover = memo(function CursorInstancePopover({
           />
         ) : hasActions ? (
         <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-          {isHuman && onOpenProfile && (
-            <button type="button" className={ACTION_BUTTON_CLASS} onClick={() => { onClose(); onOpenProfile(); }}>
-              <User className="size-3" aria-hidden="true" />
-              <span>Profile</span>
+          {([
+            isHuman && onOpenProfile ? {
+              key: "profile",
+              icon: User,
+              label: "Profile",
+              run: onOpenProfile,
+            } : null,
+            !isHuman && onOpenConversation ? {
+              key: "conversation",
+              icon: MessageSquare,
+              label: "Conversation",
+              run: onOpenConversation,
+            } : null,
+            !isHuman && onOpenTrace ? {
+              key: "trace",
+              icon: Activity,
+              label: "Trace",
+              run: onOpenTrace,
+            } : null,
+            !isHuman && onMention ? { key: "mention", icon: AtSign, label: "Mention", run: onMention } : null,
+            !isHuman && isBusy && onInterrupt ? {
+              key: "interrupt",
+              icon: PauseCircle,
+              label: "Interrupt",
+              run: onInterrupt,
+            } : null,
+          ].filter((item): item is NonNullable<typeof item> => item !== null)).map(({
+            key,
+            icon: Icon,
+            label,
+            run,
+          }) => (
+            <button
+              key={key}
+              type="button"
+              className={ACTION_BUTTON_CLASS}
+              onClick={() => {
+                onClose();
+                run();
+              }}
+            >
+              <Icon className="size-3" aria-hidden="true" />
+              <span>{label}</span>
             </button>
-          )}
-          {!isHuman && onOpenConversation && (
-            <button type="button" className={ACTION_BUTTON_CLASS} onClick={() => { onClose(); onOpenConversation(); }}>
-              <MessageSquare className="size-3" aria-hidden="true" />
-              <span>Conversation</span>
-            </button>
-          )}
-          {!isHuman && onOpenTrace && (
-            <button type="button" className={ACTION_BUTTON_CLASS} onClick={() => { onClose(); onOpenTrace(); }}>
-              <Activity className="size-3" aria-hidden="true" />
-              <span>Trace</span>
-            </button>
-          )}
-          {!isHuman && onMention && (
-            <button type="button" className={ACTION_BUTTON_CLASS} onClick={() => { onClose(); onMention(); }}>
-              <AtSign className="size-3" aria-hidden="true" />
-              <span>Mention</span>
-            </button>
-          )}
-          {!isHuman && isBusy && onInterrupt && (
-            <button type="button" className={ACTION_BUTTON_CLASS} onClick={() => { onClose(); onInterrupt(); }}>
-              <PauseCircle className="size-3" aria-hidden="true" />
-              <span>Interrupt</span>
-            </button>
-          )}
+          ))}
           {!isHuman && onHandoff && (
             <button
               type="button"

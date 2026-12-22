@@ -1,36 +1,27 @@
 /**
  * The one source of "the page is back" for every connection the web client
- * keeps (docs/architecture/client-resilience.md). Sockets, sync loops and the
- * session read subscribe here instead of each listening to focus, visibility,
- * network and lifecycle events and deciding on its own whether the OS dropped
- * its sockets meanwhile.
+ * keeps (docs/architecture/client-resilience.md).
  */
 
 /** Hidden longer than this, the page's sockets are presumed dropped by the OS. */
 export const SUSPENSION_GAP_MS = 20_000;
-
-/** The iOS app dispatches this on every page when it returns to the foreground. */
 export const NATIVE_RESUME_EVENT = "xmatrix:native-resume";
-
-/**
- * The iOS and Android apps dispatch this when they go to the background (unless a
- * voice call keeps the page running). Timers and heartbeats stop until resume.
- */
 export const NATIVE_SUSPEND_EVENT = "xmatrix:native-suspend";
 
 export interface ResumeSignal {
-  /** The page may have been frozen: its sockets can be OPEN and dead. */
   suspended: boolean;
-  /** The network came back (an `online` event). */
   online: boolean;
 }
 
 type Listener = (signal: ResumeSignal) => void;
 
-/**
- * Lifecycle events in, resume signals out. One tracker serves every
- * subscriber, so all of them agree on whether a resume followed a suspension.
- */
+function bindEvents(bindings: ReadonlyArray<readonly [EventTarget, string, EventListener]>): () => void {
+  for (const [target, type, fn] of bindings) target.addEventListener(type, fn);
+  return () => {
+    for (const [target, type, fn] of bindings) target.removeEventListener(type, fn);
+  };
+}
+
 export function createResumeTracker(now: () => number = () => Date.now()) {
   let hiddenAt: number | undefined;
   let suspended = false;
@@ -41,7 +32,6 @@ export function createResumeTracker(now: () => number = () => Date.now()) {
     markSuspended() {
       suspended = true;
     },
-    /** A resume as the page is now, or null while it cannot use the network. */
     resume(input: { hidden: boolean; offline: boolean; online?: boolean }): ResumeSignal | null {
       if (input.hidden) {
         hiddenAt ??= now();
@@ -68,30 +58,21 @@ function attach(): () => void {
     for (const listener of listeners) listener(signal);
   };
   const onResume = () => emit();
-  const onOnline = () => emit(true);
-  const onSuspendedResume = () => {
-    tracker.markSuspended();
-    emit();
-  };
-  const onPageShow = (event: PageTransitionEvent) => {
-    if (event.persisted) tracker.markSuspended();
-    emit();
-  };
-  window.addEventListener("focus", onResume);
-  window.addEventListener("online", onOnline);
-  window.addEventListener("pageshow", onPageShow);
-  window.addEventListener(NATIVE_RESUME_EVENT, onSuspendedResume);
-  document.addEventListener("visibilitychange", onResume);
-  return () => {
-    window.removeEventListener("focus", onResume);
-    window.removeEventListener("online", onOnline);
-    window.removeEventListener("pageshow", onPageShow);
-    window.removeEventListener(NATIVE_RESUME_EVENT, onSuspendedResume);
-    document.removeEventListener("visibilitychange", onResume);
-  };
+  return bindEvents([
+    [window, "focus", onResume],
+    [window, "online", () => emit(true)],
+    [window, "pageshow", (event) => {
+      if ((event as PageTransitionEvent).persisted) tracker.markSuspended();
+      emit();
+    }],
+    [window, NATIVE_RESUME_EVENT, () => {
+      tracker.markSuspended();
+      emit();
+    }],
+    [document, "visibilitychange", onResume],
+  ]);
 }
 
-/** Called on every resume while subscribed. The DOM listeners exist only while someone listens. */
 export function subscribeResume(listener: Listener): () => void {
   if (typeof window === "undefined") return () => {};
   listeners.add(listener);
@@ -113,18 +94,12 @@ function watchPageActivity(doc: Document, win: Window) {
     else if (event.type === NATIVE_RESUME_EVENT || !doc.hidden) suspended = false;
     for (const refresh of activities) refresh();
   };
-  doc.addEventListener("visibilitychange", update);
-  win.addEventListener(NATIVE_SUSPEND_EVENT, update);
-  win.addEventListener(NATIVE_RESUME_EVENT, update);
-  return {
-    activities,
-    suspended: () => suspended,
-    dispose() {
-      doc.removeEventListener("visibilitychange", update);
-      win.removeEventListener(NATIVE_SUSPEND_EVENT, update);
-      win.removeEventListener(NATIVE_RESUME_EVENT, update);
-    },
-  };
+  const dispose = bindEvents([
+    [doc, "visibilitychange", update],
+    [win, NATIVE_SUSPEND_EVENT, update],
+    [win, NATIVE_RESUME_EVENT, update],
+  ]);
+  return { activities, suspended: () => suspended, dispose };
 }
 
 const pageActivity = new WeakMap<Document, ReturnType<typeof watchPageActivity>>();
@@ -133,8 +108,6 @@ export function pageActive(): boolean {
   return typeof document === "undefined" || (!document.hidden && !pageActivity.get(document)?.suspended());
 }
 
-/** Own passive work for each visible interval. Multiple native and DOM events
- * for the same transition must not start a second clock or live read. */
 export function whilePageActive(start: () => () => void): () => void {
   if (typeof window === "undefined" || typeof document === "undefined") return start();
   const doc = document;

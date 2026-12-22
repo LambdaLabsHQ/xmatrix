@@ -6,6 +6,18 @@ Inline comments in Flow, Memory Pages, and cross-source selections always submit
 
 Ship Hub and beta Web. Verify commenting on a Flow paragraph, a Memory Page, and a cross-source selection after modifying or deleting the selected text before submitting. No migration is needed. Recover with a CI-validated revert.
 
+## Unreleased — Count sidebar reads claimed during a Flow switch
+
+A switch that joins a pending sidebar read counts as a preload even when only the newest messages have arrived. Complete cache hits and message readiness keep their existing definitions.
+
+Ship beta Web. Verify the short-window case in the channel visibility suite. No migration is needed. Recover with a CI-validated Web revert.
+
+## Unreleased — Edit link text in Flow and Memory
+
+Click a link in editable text to place the caret. Hold Command on Mac or Ctrl on Windows and Linux while clicking to open it. A tap or a click in read-only text still opens the link directly.
+
+Ship beta Web. Verify selection, opening and first-click editing before and after document sync. No migration is needed. Recover through a CI-validated Web revert.
+
 ## Unreleased — Prepare missing Page labels and edit cards before opening a Flow
 
 The sidebar checks whether citations and edit cards have the data needed to draw them. Returning to a shorter history can reuse verified edits while they refresh. Touch timing includes messages received between pressing and opening a row.
