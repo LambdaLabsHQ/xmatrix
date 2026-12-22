@@ -158,3 +158,5 @@ pub fn domain_policies__github_pull_request_running_ci_started_at(event : String
 pub fn domain_policies__github_pull_request_event_by_author(event : String, payloadJson : String) -> Bool { @domain_policies.github_pull_request_event_by_author(event, payloadJson) }
 #export_name("summarizeReviewText")
 pub fn domain_policies__summarize_review_text(raw : String, fallback : String) -> String { @domain_policies.summarize_review_text(raw, fallback) }
+#export_name("githubPullRequestEventMessageJson")
+pub fn domain_policies__github_pull_request_event_message_json(event : String, payloadJson : String, owner : String, repo : String, repoUrl : String, number : Int, verdictJson : String) -> String { @domain_policies.github_pull_request_event_message_json(event, payloadJson, owner, repo, repoUrl, number, verdictJson) }
