@@ -169,6 +169,30 @@ function effectivelyRestricted(pageId: string, pages: readonly PageSummary[]): b
   return false;
 }
 
+function purgeRevokedPageCacheEntries(
+  queryClient: ReturnType<typeof useQueryClient>,
+  userId: string,
+  spaceId: string,
+  targetPageId: string,
+  documentSessionPool: ReturnType<typeof useDocumentSessionPool>,
+): void {
+  documentSessionPool?.pool.evict(spaceId, targetPageId);
+  queryClient.removeQueries({
+    queryKey: xmatrixQueryKeys.domain({ userId }, "page-document", [spaceId, targetPageId]),
+    exact: true,
+  });
+  queryClient.setQueryData<PageSummary[]>(
+    xmatrixQueryKeys.domain({ userId }, "page-tree", [spaceId]),
+    (existing) => (existing ? existing.filter((entry) => entry.pageId !== targetPageId) : existing),
+  );
+  void deleteCachedPageDocument(userId, spaceId, targetPageId);
+  postSharedWorkspaceControlEvent(browserTailCacheNamespace(userId), {
+    type: "page-evict",
+    spaceId,
+    pageId: targetPageId,
+  });
+}
+
 function liveRunOf(state: PagePresenceState, agents: readonly PageTreeAgent[]): PageTreeAgent | undefined {
   const user = state.user;
   if (user?.kind !== "agent") return undefined;
@@ -596,21 +620,7 @@ function PagesView({
     };
     const purgeRevokedPageCaches = (targetPageId: string) => {
       setPageAccessDeniedKey(`${spaceId}:${targetPageId}`);
-      if (documentSessionPool) documentSessionPool.pool.evict(spaceId, targetPageId);
-      queryClient.removeQueries({
-        queryKey: xmatrixQueryKeys.domain({ userId }, "page-document", [spaceId, targetPageId]),
-        exact: true,
-      });
-      queryClient.setQueryData<PageSummary[]>(
-        xmatrixQueryKeys.domain({ userId }, "page-tree", [spaceId]),
-        (existing) => (existing ? existing.filter((entry) => entry.pageId !== targetPageId) : existing),
-      );
-      void deleteCachedPageDocument(userId, spaceId, targetPageId);
-      postSharedWorkspaceControlEvent(browserTailCacheNamespace(userId), {
-        type: "page-evict",
-        spaceId,
-        pageId: targetPageId,
-      });
+      purgeRevokedPageCacheEntries(queryClient, userId, spaceId, targetPageId, documentSessionPool);
     };
     const disposeCurrent = () => {
       currentOff?.();
@@ -959,21 +969,7 @@ function PagesView({
     if (!spaceId || !pageId || !userId || !document.isError) return;
     if (!isChannelRevokedOrMissingError(document.error)) return;
     setPageAccessDeniedKey(`${spaceId}:${pageId}`);
-    documentSessionPool?.pool.evict(spaceId, pageId);
-    queryClient.removeQueries({
-      queryKey: xmatrixQueryKeys.domain({ userId }, "page-document", [spaceId, pageId]),
-      exact: true,
-    });
-    queryClient.setQueryData<PageSummary[]>(
-      xmatrixQueryKeys.domain({ userId }, "page-tree", [spaceId]),
-      (existing) => (existing ? existing.filter((entry) => entry.pageId !== pageId) : existing),
-    );
-    void deleteCachedPageDocument(userId, spaceId, pageId);
-    postSharedWorkspaceControlEvent(browserTailCacheNamespace(userId), {
-      type: "page-evict",
-      spaceId,
-      pageId,
-    });
+    purgeRevokedPageCacheEntries(queryClient, userId, spaceId, pageId, documentSessionPool);
   }, [document.error, document.isError, documentSessionPool, pageId, queryClient, spaceId, userId]);
   const pageOutlineEntries = useMemo(
     () => (mode === "history" ? [] : projectPageOutlineEntries(blocks, document.data?.body)),

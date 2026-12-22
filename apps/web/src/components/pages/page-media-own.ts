@@ -42,7 +42,7 @@ export function pageMediaOwnSpec() {
       return [];
     },
     apply(tr: Transaction, pending: PendingMediaPlaceholder[]): PendingMediaPlaceholder[] {
-      let next = tr.docChanged
+      const next = tr.docChanged
         ? pending.map((item) => ({
             ...item,
             pos: item.atEnd
