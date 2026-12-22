@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Edit link text in Flow and Memory
+
+Click a link in editable text to place the caret. Hold Command on Mac or Ctrl on Windows and Linux while clicking to open it. A tap or a click in read-only text still opens the link directly.
+
+Ship beta Web. Verify selection, opening and first-click editing before and after document sync. No migration is needed. Recover through a CI-validated Web revert.
+
 ## Unreleased — Prepare missing Page labels and edit cards before opening a Flow
 
 The sidebar checks whether citations and edit cards have the data needed to draw them. Returning to a shorter history can reuse verified edits while they refresh. Touch timing includes messages received between pressing and opening a row.

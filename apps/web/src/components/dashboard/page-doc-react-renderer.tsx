@@ -10,6 +10,7 @@
  * (`DOCUMENT_PROSE_CONTAINER_CLASS`), and portal/reuse the exact same React
  * attachment & external-image components — with ZERO `react-markdown` runtime.
  */
+import { activatesDocumentLink, isEditableProseLink, startLinkSelection } from "../document/document-link";
 import {
   Fragment,
   useEffect,
@@ -1205,27 +1206,33 @@ function renderHastNode(
       }
       const title = typeof props.title === "string" ? props.title : undefined;
       const onOpenInternalAppLink = options.onOpenInternalAppLink;
-      const handleClick = onOpenInternalAppLink
-        ? (event: ReactMouseEvent<HTMLAnchorElement>) => {
-            if (
-              event.defaultPrevented
-              || event.button !== 0
-              || event.metaKey
-              || event.ctrlKey
-              || event.shiftKey
-              || event.altKey
-            ) {
-              return;
-            }
-            if (onOpenInternalAppLink(safeHref)) {
-              event.preventDefault();
-            }
+      const handleClick = (event: ReactMouseEvent<HTMLAnchorElement>) => {
+        if (event.defaultPrevented || event.button !== 0) return;
+        if (isEditableProseLink(event.currentTarget)) {
+          if (!activatesDocumentLink(event.nativeEvent)) {
+            // Cancel native navigation but bubble to the block's caret handler.
+            event.preventDefault();
+            return;
           }
-        : undefined;
+          event.stopPropagation();
+          if (!event.currentTarget.ownerDocument.getSelection()?.isCollapsed) {
+            event.preventDefault();
+            return;
+          }
+        } else if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+          return;
+        }
+        if (onOpenInternalAppLink?.(safeHref)) event.preventDefault();
+      };
       return (
         <a
           key={key}
           href={safeHref}
+          data-prose-link=""
+          onPointerDown={(event) => {
+            if (isEditableProseLink(event.currentTarget)) startLinkSelection(event.nativeEvent);
+          }}
+          className="[[data-coeditable-block]_&]:cursor-text [[data-coeditable-block]_&]:[-webkit-user-drag:none]"
           title={title}
           {...(isDocumentHash ? {} : { target: "_blank", rel: "noreferrer" })}
           onClick={handleClick}
