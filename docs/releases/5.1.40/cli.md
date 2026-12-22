@@ -1,2 +1,0 @@
-- **Prevent long-running Antigravity quota misses and stalled reactive runs.** The `agy` harness runner now detects quota exhaustion reliably during long tasks and bounds reactive and subagent idle waits instead of hanging indefinitely.
-- **Harden Rust CLI streaming, daemon continuity, and atomic config writes.** Block streaming, daemon lifecycle recovery, Windows runtime continuity, and client-compatibility header alignment have been tightened, and local CLI config and private state files now persist atomically to prevent partial writes.
