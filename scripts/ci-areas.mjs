@@ -227,6 +227,7 @@ export function affectedPartitions(changedFiles) {
   // and newly introduced languages; a changed-path suffix must not bypass it.
   const duplicates = files.length > 0;
   const nodeChecks =
+    files.some(file => /^(?:apps|packages)\/[^/]+\/(?:mbt|src\/generated)\//u.test(file)) ||
     githubWorkflow ||
     githubAction ||
     ciAggregate ||
