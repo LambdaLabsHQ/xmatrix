@@ -14,7 +14,7 @@ import {
   validatePageUpdateInput,
 } from "#mbt/page_message_control";
 import { assemblePageHeadBodies, assemblePageHeadBody, assemblePageRevisionBody, commitPageBlockDiff, readActivePageBlocks, seedPageBlocks, splitAndVerifyPageBlocks, type StoredPageBlock } from "./page-block-storage.js";
-import { assemblePageMessageEdits, executeHumanMemoryContextInTx, executeOpenBundleEditsAndPagesInTx, queryMessageEditsWithWindowInTx, readHumanOpenBundleGateAndEditsInTx, readHumanOpenBundleGateInTx, sanitizePageEditCursorAnchor, type ReadOpenBundleEditsAndPagesInput, type ReadOpenBundleEditsAndPagesResult } from "./page-bundle-batch-read.js";
+import { assemblePageMessageEdits, executeHumanMemoryContextInTx, executeOpenBundleEditsAndPagesInTx, queryMessageEditsWithWindowInTx, readHumanOpenBundleGateAndEditsInTx, readHumanOpenBundleGateInTx, sanitizePageEditCursorAnchor, type CrossSpaceReadNoticeSeed, type ReadOpenBundleEditsAndPagesInput, type ReadOpenBundleEditsAndPagesResult } from "./page-bundle-batch-read.js";
 import type { DatabasePlacementContext } from "./context.js";
 import type { DatabaseTransaction } from "./contracts.js";
 import { retryTransactionBeforeCommit } from "./transaction-recovery.js";
@@ -25,7 +25,7 @@ import { queryRestrictedSubtreePageIds, syncPagePublicationRoute } from "./page-
 import { deriveChangedBlocksForWrite, keepSectionChanges, readRevisionBodies, walkSectionChanges, type SectionRevisionRow } from "./page-section-changes.js";
 import { baseRevisionForChange, buildPageRecentChangeEntries, clampRecentChangesLimit } from "./page-recent-changes.js";
 import { keepBlames, walkBlame, type BlameRevisionRow } from "./page-blame.js";
-import type { PageAuthor, PageBlame, PageBlockAwareness, PageCursorTrailEntry, PageCursorTrailScope, PageCursorTrailVerb, PageDocument, PageEditCursorAnchor, PageLatestResult, PageLink, PageMessageEdit, PageRecentChange, PageRecentChangesFeed, PageResultKind, PageRevision, PageRevisionMoment, PageSearchHit, PageSummary } from "@xmatrix/protocol";
+import type { BlockEvaluationTraceRecord, PageAuthor, PageBlame, PageBlockAwareness, PageCursorTrailEntry, PageCursorTrailScope, PageCursorTrailVerb, PageDocument, PageEditCursorAnchor, PageLatestResult, PageLink, PageMessageEdit, PageRecentChange, PageRecentChangesFeed, PageResultKind, PageRevision, PageRevisionMoment, PageSearchHit, PageSummary } from "@xmatrix/protocol";
 import { insertPageCursorTrailInTx, listConversationCursorTrailCandidatePageIdsInTx, listConversationCursorTrailInTx, type InsertPageCursorTrailInput } from "./page-cursor-trail.js";
 import { activeSpaceContext } from "./active-space.js";
 import { reanchorPageCommentsInTx } from "./page-comments.js";
@@ -410,13 +410,24 @@ export class PostgresPageDocumentRepository extends PostgresPageRepositoryCore {
   async readConversationMemoryContext(input: {
     requestId: string; spaceId: string; conversationId: string;
     principal: PagePrincipal; resolvedPlacement?: DatabasePlacementContext; trailLimit?: number;
-  }): Promise<{ spaceId: string; entries: PageCursorTrailEntry[]; links: PageLink[] }> {
+    includeChannelSidecars?: boolean; includePrimaryActionRequestProbe?: boolean;
+  }): Promise<{
+    spaceId: string;
+    entries: PageCursorTrailEntry[];
+    links: PageLink[];
+    memberRole?: string | null;
+    evaluationTraces?: BlockEvaluationTraceRecord[];
+    crossSpaceReadNotices?: CrossSpaceReadNoticeSeed[];
+    hasPendingActionRequests?: boolean;
+  }> {
     const spaceId = bounded(input.spaceId, "spaceId"), conversationId = bounded(input.conversationId, "conversationId");
     if (input.principal.kind === "user") {
       return this.readInSpace(bounded(input.requestId, "requestId"), "page.conversation.memory_context", spaceId, (tx) => {
         let actor!: Actor;
         return executeHumanMemoryContextInTx({
           tx, spaceId, conversationId, userId: input.principal.id, maxLinks: MAX_LINKS, maxTrailCandidatePages: 500,
+          includeChannelSidecars: input.includeChannelSidecars,
+          includePrimaryActionRequestProbe: input.includePrimaryActionRequestProbe,
           onRole: (role, ok) => { actor = this.humanReadActor(input.principal, role, ok); },
           loadTree: (ids) => this.accessibleTree(tx, spaceId, actor, ids, ids),
           pageMetaOf: (row) => ({ title: resolvedPageTitle(row.title), headRevision: Number(row.head_revision) }),

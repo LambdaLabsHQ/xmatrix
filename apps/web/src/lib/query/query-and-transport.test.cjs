@@ -480,6 +480,25 @@ test("hub-transport-policy Cartesian laws and fetchWithHubTransport execution-tr
   );
   assert.equal(res403.status, 403);
   assert.equal(refBody.wasCancelled(), true);
+
+  // Edge timeout recovering on direct activates temporary edge cooldown so the next read skips edge.
+  await admitBrowser(t);
+  const runRead = (hangEdge) => {
+    const seen = [];
+    return fetchWithHubTransport(
+      (u, init) => {
+        const hop = classify(String(u));
+        seen.push(hop);
+        return hangEdge && hop === "edge" ? hangingFetch(init.signal) : Promise.resolve(Response.json({ via: hop }));
+      },
+      routes.read.url,
+      { method: "GET", headers: { Authorization: `Bearer ${activeToken}` } },
+      undefined,
+      { readHopTimeoutMs: 25 },
+    ).then(async (res) => ({ seen, body: await res.json() }));
+  };
+  assert.deepEqual(await runRead(true), { seen: ["edge", "direct"], body: { via: "direct" } });
+  assert.deepEqual(await runRead(false), { seen: ["direct"], body: { via: "direct" } });
 });
 
 test("query-runtime bounds idle Flow layout, rotates queryMountKey, retries drops, and isolates aborts", async (t) => {

@@ -241,22 +241,28 @@ export function foldCompletedTimeline(
 ): AutoFoldEntry[] {
   if (items.length === 0) return [];
 
+  let hasKnownByNum = false;
+  let hasKnownBySha = false;
   const knownByNum: Record<string, PrRef> = {};
   const knownBySha: Record<string, PrRef> = {};
   const registerPrRefsFrom = (item: TimelineItem) => {
     const direct = timelineItemPullRequest(item);
     if (direct) {
       knownByNum[String(direct.number)] = direct;
+      hasKnownByNum = true;
       const sha = extractCommitSha(item);
-      if (sha) knownBySha[sha] = direct;
+      if (sha) {
+        knownBySha[sha] = direct;
+        hasKnownBySha = true;
+      }
     }
     if (item.githubSlip && item.folded) {
       for (const child of item.folded) registerPrRefsFrom(child);
     }
   };
   for (const item of items) registerPrRefsFrom(item);
-  const knownByNumJson = encodeMbtSentinelJson(knownByNum);
-  const knownByShaJson = encodeMbtSentinelJson(knownBySha);
+  const knownByNumJson = hasKnownByNum ? encodeMbtSentinelJson(knownByNum) : "{}";
+  const knownByShaJson = hasKnownBySha ? encodeMbtSentinelJson(knownBySha) : "{}";
 
   const eventSources: Array<{ item: TimelineItem; pendingReviews?: readonly GitHubPullRequestPendingReview[] }> = [];
   const planEvents: Array<Record<string, unknown>> = [];
@@ -315,6 +321,12 @@ export function foldCompletedTimeline(
     }
     const event = prLifecycleEventOf(item, knownByNumJson, knownByShaJson);
     if (event) pushEvent(index, item, event, false);
+  }
+
+  // Zero-JSON fast path: channels without PR lifecycle events or multi-slips
+  // bypass MoonBit JSON serialization/deserialization completely on click Frame 0.
+  if (planEvents.length === 0 && multiSlipIndices.length === 0) {
+    return items.map((item) => ({ kind: "item", id: item.id, item }));
   }
 
   const reviewStatesObj: Record<string, PrReviewState> = {};
