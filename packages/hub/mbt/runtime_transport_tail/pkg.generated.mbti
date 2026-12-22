@@ -1,0 +1,386 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "xmatrix/hub_mbt/runtime_transport_tail"
+
+// Values
+pub fn allows_section_yjs_update(String, String, Bool, Bool, Bool) -> Bool
+
+pub fn attempt_window_of_storage_key(String, Double, Double) -> Double
+
+pub fn build_agent_disconnected_observable_json(String, String, String, String, String, String, String) -> String
+
+pub fn build_agent_lifecycle_offline_frame_json(String, String, String, String, String, String) -> String
+
+pub fn build_client_network_sample_event_json(String, String, String, String, String, String, String) -> String
+
+pub fn build_comment_move_result_json(String, Bool, Int32, String, String, String, Int32, Int32, String, Int32, Bool, Bool, String, Bool, String) -> String
+
+pub fn build_committed_notices_json(String, String, String) -> String
+
+pub fn build_covered_committed_notice_json(String, String, Int32, String, String, String) -> String
+
+pub fn build_device_describe_json(String) -> String
+
+pub fn build_device_token_approved_json(String, String, String) -> String
+
+pub fn build_document_comment_view_json(String, Int32, Int32, Int32, String, Bool, String, Int32, Int32, String) -> String
+
+pub fn build_dream_flow_link_json(String, Bool, Int32, String, String, String, Bool) -> String
+
+pub fn build_dream_proposal_resolution_json(String, String, String, String, String) -> String
+
+pub fn build_dream_reuse_entry_json(String, String, String, String, String) -> String
+
+pub fn build_external_sync_notice_json(String, Int32, String, String, String, Bool) -> String
+
+pub fn build_failure_notice_json(Bool, String, String, String, String) -> String
+
+pub fn build_human_runtime_session_json(String, String, String, String, String) -> String
+
+pub fn build_inferred_app_mention_json(String, String, String, String, String, String, String) -> String
+
+pub fn build_live_agent_signal_message_json(String, String, String, String, Bool) -> String
+
+pub fn build_machine_connect_command_json(String, String, String, String, String) -> String
+
+pub fn build_machine_session_command_json(String, String, String, String, Bool, String, Bool, String) -> String
+
+pub fn build_product_command_id(String, String, String, String, String) -> String
+
+pub fn build_resolved_anchor_json(String, Int32, String, Int32, Int32, Int32, Bool, Bool, String, String, Int32) -> String
+
+pub fn build_running_dream_read_json(String) -> String
+
+pub fn build_session_notice_json(String, String, Bool, Bool, Int32, Bool, String, String, String) -> String
+
+pub fn build_setup_intent_read_json(String, Bool, String) -> String
+
+pub fn build_space_dream_input_json(String, String, String) -> String
+
+pub fn build_space_invite_email_json(String) -> String
+
+pub fn build_spawn_launch_update_json(String, String, String, Bool, String, String, String, Bool) -> String
+
+pub fn can_reanchor_stale_append(String, Bool, Bool, Int32, Int32, FixedArray[String], FixedArray[String]) -> Bool
+
+pub fn claim_lease_ms(FixedArray[String]) -> Int32
+
+pub fn compute_declined_expiry_ms(Double, Double) -> Double
+
+pub fn compute_dream_schedule_inputs(Bool, Double, String, String, String, Double, Double, Int32, Double, Double, Double, Double) -> DreamScheduleInputs
+
+pub fn compute_effective_claim_command_types(FixedArray[String], FixedArray[String]) -> FixedArray[String]
+
+pub fn compute_flush_gate_inputs(String, Bool, Bool, Bool, String, String, Bool, Bool, Int32, Int32, Int32, Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> FlushPlanGateInputs
+
+pub fn dedupe_capped_owners(FixedArray[String], Int32) -> FixedArray[String]
+
+pub fn derive_window_token_json(Bool, Int32, String, String, Int32) -> String
+
+pub fn evaluate_agent_run_http_route(String, String, Bool) -> String
+
+pub fn extract_offline_instance_record_ids(String) -> FixedArray[String]
+
+pub fn extract_probe_changed_harnesses_json(String, String) -> String
+
+pub fn extract_raw_comment_annotations_json(String) -> String
+
+pub fn extract_recipient_user_ids(String) -> FixedArray[String]
+
+pub fn extract_route_report_ids_json(String) -> String
+
+pub fn find_dream_proposal_json(String, String) -> String
+
+pub fn format_agent_actor_name(String, String) -> String
+
+pub fn format_count(Bool, Double, String) -> String
+
+pub fn format_locate_text_error(String) -> String
+
+pub fn format_user_code_from_bytes(FixedArray[Int32]) -> String
+
+pub fn has_current_quota_reading(String) -> Bool
+
+pub fn human_compatibility_component(String) -> String
+
+pub fn human_live_frame_deliverable(Bool, String, Int32, String, String) -> Bool
+
+pub fn human_session_accepts_frame(Int32, String) -> Bool
+
+pub fn is_enclosing_rewrite_edit(Int32, Int32, Int32, Int32, Int32) -> Bool
+
+pub fn is_loopback_host(String) -> Bool
+
+pub fn is_mobile_global_attention_event(String) -> Bool
+
+pub fn is_mobile_human_platform(String) -> Bool
+
+pub fn is_product_hibernation_attachment_domain(String) -> Bool
+
+pub fn is_relay_runtime_product_connect_path(String) -> Bool
+
+pub fn is_supported_runtime_signal_type(String) -> Bool
+
+pub fn is_valid_blob_visibility_scope(String) -> Bool
+
+pub fn is_valid_hex_id(String, Int32) -> Bool
+
+pub fn is_valid_relay_channel_id(String) -> Bool
+
+pub fn legacy_app_connector_action_label(String, String) -> String
+
+pub fn machine_lease_key(String, String, String, String) -> String
+
+pub fn map_dream_proposal_guard_error(String) -> DreamGuardError
+
+pub fn match_known_app_mention(String, String, String) -> Bool
+
+pub fn merge_vary_header(String, String) -> String
+
+pub fn normalize_agent_channel_history_json(String) -> String
+
+pub fn normalize_control_result_json(String) -> String
+
+pub fn normalize_device_user_code(String) -> String
+
+pub fn normalize_dream_rules_page_id(String) -> String
+
+pub fn normalize_edited_since_entries_json(String) -> String
+
+pub fn normalize_invite_emails_json(String) -> String
+
+pub fn normalize_presentable_sender_json(String) -> String
+
+pub fn parse_activation_receipt_json(String, String) -> String
+
+pub fn parse_dream_append_header_json(String, String) -> DreamAppendHeaderParsed
+
+pub fn parse_human_connect_device_json(String) -> String
+
+pub fn parse_leading_app_mention_token(String) -> LeadingAppMentionParsed
+
+pub fn parse_serialized_daemon_json(String) -> String
+
+pub fn plan_agent_presence_live_output_action(String, String, String, Bool, Bool, String, Bool) -> String
+
+pub fn plan_app_sign_in_answer_json(Bool, String, Double, Double, String, String, Bool, String, String) -> String
+
+pub fn plan_app_sign_in_authorize_json(Bool, Bool, String, String, String, String, String, String, String, String, String, String, String) -> String
+
+pub fn plan_app_sign_in_start_json(String, String, String, String) -> String
+
+pub fn plan_apply_dream_proposal_precheck_json(String) -> String
+
+pub fn plan_attempt_admit_json(String, Double, Double) -> String
+
+pub fn plan_audience_quota_decision(Bool, Bool, Double, Double, Double, Double, Double) -> String
+
+pub fn plan_auth_cors_headers_json(String, String, String) -> String
+
+pub fn plan_channel_agent_presence_delivery_json(Bool, Bool, Bool, Bool, String) -> String
+
+pub fn plan_channel_doc_patch_prelim_json(Bool, Int32, Bool, Int32, String, Int32, String) -> String
+
+pub fn plan_deliver_to_user_activity_split_json(String, Bool, String) -> String
+
+pub fn plan_device_approve_gate_response_json(String, Int32, Bool) -> String
+
+pub fn plan_device_auth_route(String, String) -> DeviceAuthRoutePlan
+
+pub fn plan_device_start_response_json(String, String, String, String, Int32, Int32) -> String
+
+pub fn plan_device_start_session_json(String, String, String, String, String, String) -> String
+
+pub fn plan_device_token_step_json(Bool, Bool, Bool, Bool, Bool, String, String) -> String
+
+pub fn plan_disconnect_presence_json(String, String, String, String, String, String, String, String) -> String
+
+pub fn plan_dream_apply_mutation_json(String, String, Bool, String) -> String
+
+pub fn plan_external_sync_sections_json(Int32, Int32, String, String, String, String) -> String
+
+pub fn plan_fast_presence_recipients_json(String, FixedArray[String]) -> String
+
+pub fn plan_flush_verdict(String, Bool, Bool, Bool, Bool) -> FlushVerdictPlan
+
+pub fn plan_full_presence_recipients_json(FixedArray[String], String, String, Bool, Bool) -> String
+
+pub fn plan_human_channel_delivery_frame_json(String, String, Bool, String) -> String
+
+pub fn plan_human_commit_draft_clear_json(String) -> String
+
+pub fn plan_human_connect_failure_close(String, String, Int32, Bool) -> ConnectFailureClosePlan
+
+pub fn plan_human_deliver_records_filter_json(String, Bool, String) -> String
+
+pub fn plan_human_live_block_draft_error(String) -> String
+
+pub fn plan_intent_machine_validation(Bool, String, Bool) -> String
+
+pub fn plan_machine_execute_route(String, FixedArray[String], String, String, Bool, Int32, Int32) -> MachineExecutePlan
+
+pub fn plan_positive_int_or_fallback(Bool, Double, Int32) -> Int32
+
+pub fn plan_post_execute_ack_json(String, String, String, String, String, Bool, String) -> String
+
+pub fn plan_private_upload_scope_check(String, String) -> String
+
+pub fn plan_product_fetch_route(String, String, String) -> ProductFetchRoutePlan
+
+pub fn plan_prune_device_auth_keys_json(String) -> String
+
+pub fn plan_read_space_dream_json(String) -> String
+
+pub fn plan_record_agent_attention_json(String, String, String, String) -> String
+
+pub fn plan_relay_r2_private_error_json(Int32, String, String) -> String
+
+pub fn plan_request_failure_json(String, String, String) -> String
+
+pub fn plan_run_lifecycle_post_action(Bool, Bool, Bool, Bool, String, String) -> String
+
+pub fn plan_session_connect_action(Bool, FixedArray[String], Int32, Bool, FixedArray[String], Int32) -> String
+
+pub fn plan_setup_intent_attach_error_json(Int32) -> String
+
+pub fn plan_setup_intent_create_json(String, String, String, String) -> String
+
+pub fn plan_snapshot_channels_json(String, FixedArray[String], Bool, Bool, Int32, Int32, String, String) -> String
+
+pub fn plan_tail_append_final_json(String, Int32, Bool, Bool, String) -> String
+
+pub fn plan_tail_append_validation_json(String, Int32) -> String
+
+pub fn plan_waiting_request_error_json(Int32) -> String
+
+pub fn plan_watch_grant_flags(Bool, Bool, Bool, Bool) -> FixedArray[Bool]
+
+pub fn plan_whole_block_conflict(Bool, String, String, Bool, Int32, Int32, Int32, Int32, String, String) -> Bool
+
+pub fn plan_window_token_align_verdict_json(String, Bool, Bool, Int32, Int32, Int32) -> String
+
+pub fn redact_audit_payload_json(String) -> String
+
+pub fn refused_client_fields_json(String) -> String
+
+pub fn resolve_client_key(String, String) -> String
+
+pub fn resolve_flush_launch_option(Bool, Bool, Bool, Bool, Bool) -> Int32
+
+pub fn resolve_presence_shown_status(String, String, Bool, Bool) -> PresenceShownStatus
+
+pub fn route_identity_key(String, String, String) -> String
+
+pub fn select_first_undeleted_channel_id(FixedArray[String], FixedArray[String]) -> String
+
+pub fn shield_leading_mention_token(String) -> String
+
+pub fn strip_setup_intent_device_code_json(String) -> String
+
+pub fn transform_zero_span_comment_edit(Int32, Bool, Bool, Int32, Int32, Int32, Bool) -> ZeroSpanEditTransform
+
+pub fn trim_hub_origin(String) -> String
+
+pub fn validate_dream_rules_page_open(String, Bool) -> Bool
+
+pub fn validate_focus_channel_message_json(String) -> FocusChannelValidation
+
+pub fn validate_human_authentication(String, String, String, String, String, String) -> Bool
+
+pub fn validate_human_channel_id(String) -> String
+
+pub fn validate_terminal_instance_ids_json(String) -> String
+
+// Errors
+
+// Types and methods
+pub(all) struct ConnectFailureClosePlan {
+  action : String
+  closeCode : Int32
+  reason : String
+}
+
+pub(all) struct DeviceAuthRoutePlan {
+  action : String
+  status : Int32
+  error : String
+  rateScope : String
+  rateLimit : Int32
+  rateError : String
+  rateMetricRouteGroup : String
+}
+
+pub(all) struct DreamAppendHeaderParsed {
+  sequence : Int32
+  committedAt : String
+}
+
+pub(all) struct DreamGuardError {
+  blocked : Bool
+  code : String
+  status : Int32
+  message : String
+}
+
+pub(all) struct DreamScheduleInputs {
+  treeChanged : Bool
+  elapsedSinceLastMs : Double
+  hasInFlight : Bool
+  retryBackoffElapsed : Bool
+}
+
+pub(all) struct FlushPlanGateInputs {
+  stale : Bool
+  hasTail : Bool
+  sameTail : Bool
+  coveredEdit : Bool
+  blockReadOnly : Bool
+}
+
+pub(all) struct FlushVerdictPlan {
+  action : String
+  errorCode : String
+  errorMessage : String
+  wantTailAppend : Bool
+  writeEdits : Bool
+}
+
+pub(all) struct FocusChannelValidation {
+  ok : Bool
+  error : String
+}
+
+pub(all) struct LeadingAppMentionParsed {
+  found : Bool
+  appId : String
+  actionId : String
+  canonicalToken : String
+  shieldedBody : String
+}
+
+pub(all) struct MachineExecutePlan {
+  route : String
+  errorCode : String
+  action : String
+  isRunLifecycleReplica : Bool
+}
+
+pub(all) struct PresenceShownStatus {
+  status : String
+  offlineReason : String
+}
+
+pub(all) struct ProductFetchRoutePlan {
+  status : Int32
+  domainKind : String
+  error : String
+}
+
+pub(all) struct ZeroSpanEditTransform {
+  nextStart : Int32
+  nextEnd : Int32
+  touched : Bool
+}
+
+// Type aliases
+
+// Traits

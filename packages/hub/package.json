@@ -41,6 +41,10 @@
       "types": "./src/generated/runtime_policies.d.ts",
       "default": "./src/generated/runtime_policies.js"
     },
+    "#mbt/runtime_transport_tail": {
+      "types": "./src/generated/runtime_transport_tail.d.ts",
+      "default": "./src/generated/runtime_transport_tail.js"
+    },
     "#mbt/session_core": {
       "types": "./src/generated/session_core.d.ts",
       "default": "./src/generated/session_core.js"
