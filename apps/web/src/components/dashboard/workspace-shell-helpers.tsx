@@ -141,6 +141,10 @@ export type ChannelPinState = {
   ready?: boolean;
 };
 
+export type ChannelPinLookup = {
+  pinnedChannelIds: Set<string>;
+};
+
 export type WorkspaceMessageSearch = (
   query: string,
   resumeToken?: string,
