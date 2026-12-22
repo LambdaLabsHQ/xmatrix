@@ -32,8 +32,7 @@ import { registerGoogleChatRoutes } from "./index-routes-googlechat";
 import { connectorActionCatalog } from "./connectors/action-catalog";
 import { connectorProvider } from "./connectors/registry";
 import { connectorUsage } from "./connectors/usage";
-import { connectorHubOrigin, readBoundedRequestBody, requestErrorStatus, requireAuth, requireHumanAuth } from "./index-shared";
-import { hubRouter, PRIVATE_NO_STORE } from "./route-helpers";
+import { connectorHubOrigin, readBoundedRequestBody, requestErrorStatus, requireAuth, requireHumanAuth, requireLiveAgentRun } from "./index-shared";
 import type { AuthUser } from "./auth";
 import type { Env } from "./types";
 import { spaceSecretRepository } from "./index-routes-secrets";
@@ -117,44 +116,58 @@ export function registerConnectorRoutes(app: Hono<{ Bindings: Env }>): void {
     }
   });
 
-  const r = hubRouter(app, { headers: PRIVATE_NO_STORE, errors: (_c, error) => errorResponse(error) });
-
-  r.get(HUB_ROUTES.connector_usage, {
-    auth: { kind: "agent", forbidden: "Connector usage is for Agent Runs", live: true },
-  }, async ({ c, run }) => ({
-    connectors: await connectorUsage(c.env, { ownerUserId: run.ownerUserId, channelId: run.channelId }),
-  }));
-
-  r.get("/api/spaces/:spaceId/app-connections/:providerId/policies", {
-    auth: { kind: "human", forbidden: "Connector policy is for Space members" },
-  }, async ({ c, user }) => {
-    const manifest = getAppConnectorProvider(c.req.param("providerId"));
-    if (!manifest) return c.json({ error: "App not found" }, 404);
-    const stored = await connectorPermissionRepository(c.env).read({ requestId: crypto.randomUUID(),
-      spaceId: c.req.param("spaceId"), providerId: manifest.id, actorUserId: user.id });
-    return { mode: stored ?? manifest.defaultPermission ?? "write", inherited: stored === null };
+  app.get(HUB_ROUTES.connector_usage, async (c) => {
+    try {
+      const authenticated = await requireAuth(c.req.raw, c.env);
+      if (!authenticated.agentRun) return c.json({ error: "Connector usage is for Agent Runs" }, 403);
+      const run = await requireLiveAgentRun(c.env, authenticated);
+      const connectors = await connectorUsage(c.env, { ownerUserId: run.ownerUserId, channelId: run.channelId });
+      return c.json({ connectors }, 200, { "cache-control": "private, no-store" });
+    } catch (error) {
+      return errorResponse(error);
+    }
   });
 
-  r.put("/api/spaces/:spaceId/app-connections/:providerId/policies", {
-    auth: { kind: "human", forbidden: "Connector policy requires a Space admin" },
-    headers: undefined,
-  }, async ({ c, user }) => {
-    const manifest = getAppConnectorProvider(c.req.param("providerId"));
-    const bytes = await readBoundedRequestBody(c.req.raw, 4_096);
-    if (!manifest || !bytes) return c.json({ error: "Invalid connector policy request" }, 400);
-    let body: { mode?: unknown };
-    try { body = JSON.parse(new TextDecoder().decode(bytes)) as typeof body; } catch {
-      return c.json({ error: "Invalid app permission" }, 400);
+  app.get("/api/spaces/:spaceId/app-connections/:providerId/policies", async (c) => {
+    try {
+      const authenticated = await requireAuth(c.req.raw, c.env);
+      if (authenticated.agentRun) return c.json({ error: "Connector policy is for Space members" }, 403);
+      const user = requireHumanAuth(authenticated);
+      const manifest = getAppConnectorProvider(c.req.param("providerId"));
+      if (!manifest) return c.json({ error: "App not found" }, 404);
+      const stored = await connectorPermissionRepository(c.env).read({ requestId: crypto.randomUUID(),
+        spaceId: c.req.param("spaceId"), providerId: manifest.id, actorUserId: user.id });
+      return c.json({ mode: stored ?? manifest.defaultPermission ?? "write", inherited: stored === null }, 200, { "cache-control": "private, no-store" });
+    } catch (error) {
+      return errorResponse(error);
     }
-    if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).some(key => key !== "mode") ||
-        body.mode !== null && !connectorPermission(body.mode)) return c.json({ error: "Use {mode: read|ask|write|null}" }, 400);
-    if (body.mode === "ask" && manifest.actions.some(action => action.effect === "write" &&
-        !connectorActionCatalog(manifest.id, connectorProvider(manifest.id)?.actions).get(action.id)?.executor)) {
-      return c.json({ error: "This app does not support per-request approval" }, 400);
+  });
+
+  app.put("/api/spaces/:spaceId/app-connections/:providerId/policies", async (c) => {
+    try {
+      const authenticated = await requireAuth(c.req.raw, c.env);
+      if (authenticated.agentRun) return c.json({ error: "Connector policy requires a Space admin" }, 403);
+      const user = requireHumanAuth(authenticated);
+      const manifest = getAppConnectorProvider(c.req.param("providerId"));
+      const bytes = await readBoundedRequestBody(c.req.raw, 4_096);
+      if (!manifest || !bytes) return c.json({ error: "Invalid connector policy request" }, 400);
+      let body: { mode?: unknown };
+      try { body = JSON.parse(new TextDecoder().decode(bytes)) as typeof body; } catch {
+        return c.json({ error: "Invalid app permission" }, 400);
+      }
+      if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).some(key => key !== "mode") ||
+          body.mode !== null && !connectorPermission(body.mode)) return c.json({ error: "Use {mode: read|ask|write|null}" }, 400);
+      if (body.mode === "ask" && manifest.actions.some(action => action.effect === "write" &&
+          !connectorActionCatalog(manifest.id, connectorProvider(manifest.id)?.actions).get(action.id)?.executor)) {
+        return c.json({ error: "This app does not support per-request approval" }, 400);
+      }
+      const result = await connectorPermissionRepository(c.env).set({ requestId: crypto.randomUUID(),
+        spaceId: c.req.param("spaceId"), providerId: manifest.id, mode: body.mode === null ? null : connectorPermission(body.mode)!,
+        actorUserId: user.id, at: new Date().toISOString() });
+      return c.json(result);
+    } catch (error) {
+      return errorResponse(error);
     }
-    return c.json(await connectorPermissionRepository(c.env).set({ requestId: crypto.randomUUID(),
-      spaceId: c.req.param("spaceId"), providerId: manifest.id, mode: body.mode === null ? null : connectorPermission(body.mode)!,
-      actorUserId: user.id, at: new Date().toISOString() }));
   });
 
   app.get("/api/spaces/:spaceId/app-connections/:providerId/credentials", (c) =>

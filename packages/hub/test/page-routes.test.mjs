@@ -13,6 +13,7 @@ import { isPageBlocksEnabled, isPageSessionBlockShardsEnabled, shouldMirrorPageR
 import { pageCoWriteDataPoint } from "../src/page-co-write-diagnostics.ts";
 import { PageSession } from "../src/page-session.ts";
 import { RelayPageSession } from "../src/page-session-do.ts";
+import * as doChunkedStorage from "../src/do-chunked-storage.ts";
 import { POSTGRES_MESSAGE_CONNECT_TIMEOUT_MS } from "../src/postgres-message-database-policy.ts";
 import { authorityFailure } from "../src/run-principal.ts";
 import * as serverErrorDiagnostic from "../src/server-error-diagnostic.ts";
@@ -52,6 +53,7 @@ function loadMockedRelayPageSession(overrides = {}) {
     "./agent-launch-coordinator-wake": { async wakeAgentLaunchCoordinator() {} },
     "./channel-block-do-host": { ChannelBlockDoHost: class {}, isChannelBlockSocket: () => false },
     "./channel-document-do-host": { ChannelDocumentDoHost: class {}, isChannelDocumentSocket: () => false },
+    "./do-chunked-storage": doChunkedStorage,
     "./page-session-id": { pageSessionId: () => "page-session" },
     "./workspace-resource-notification": { async notifyWorkspaceResource() {} },
     ...overrides,
