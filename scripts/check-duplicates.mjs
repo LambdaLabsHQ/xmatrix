@@ -454,7 +454,8 @@ function detectClonesFromSegments(orderedFileResults, filesByIndex, minLines) {
 export async function checkDuplicates(root = rootDir, {
   silent = false,
   configFile = ".jscpd.json",
-  cacheDir = root === rootDir ? process.env.XMATRIX_JSCPD_CACHE_DIR : undefined,
+  cacheDir,
+  readOnly = false,
 } = {}) {
   const startedAt = Date.now();
   const config = JSON.parse(await readFile(path.resolve(root, configFile), "utf8"));
@@ -588,7 +589,7 @@ export async function checkDuplicates(root = rootDir, {
   }
 
   const allResults = [...cachedResults, ...freshResults];
-  if (cacheFile && process.env.XMATRIX_JSCPD_CACHE_READ_ONLY !== "1" && freshResults.length > 0) {
+  if (cacheFile && !readOnly && freshResults.length > 0) {
     saveTokenCache(cacheFile, allResults, settings);
   }
 
@@ -613,6 +614,9 @@ export async function checkDuplicates(root = rootDir, {
 
 if (isMainThread) {
   runCliMain(import.meta.url, async () => {
-    await checkDuplicates();
+    await checkDuplicates(rootDir, {
+      cacheDir: process.env.XMATRIX_JSCPD_CACHE_DIR,
+      readOnly: process.env.XMATRIX_JSCPD_CACHE_READ_ONLY === "1",
+    });
   });
 }

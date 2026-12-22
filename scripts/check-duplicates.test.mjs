@@ -31,7 +31,7 @@ test("cached files still participate in cross-file detection after edits, corrup
   const root = await repository(t, { "src/first.js": clone });
   const cacheDir = await mkdtemp(path.join(tmpdir(), "xmatrix-duplicate-tokens-"));
   t.after(() => rm(cacheDir, { recursive: true, force: true }));
-  const scan = () => checkDuplicates(root, { silent: true, cacheDir });
+  const scan = (readOnly = false) => checkDuplicates(root, { silent: true, cacheDir, readOnly });
   await scan();
   const file = path.join(cacheDir, "tokens.bin");
   const seed = await readFile(file);
@@ -43,7 +43,8 @@ test("cached files still participate in cross-file detection after edits, corrup
   assert.deepEqual(await readFile(file), seed);
 
   await writeFile(path.join(root, "src/second.js"), clone + "const uniqueTail = 1;\n");
-  await assert.rejects(scan(), /required: 0/);
+  await assert.rejects(scan(true), /required: 0/);
+  assert.deepEqual(await readFile(file), seed);
 
   const config = path.join(root, ".jscpd.json");
   const rules = JSON.parse(await readFile(config, "utf8"));

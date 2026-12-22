@@ -290,7 +290,7 @@ jobs:
         if: steps.ledger.outputs.hit != 'true'
         env:
           XMATRIX_JSCPD_CACHE_DIR: ${{ steps.duplicate-tokens.outputs.cache-matched-key != '' && '~/.cache/xmatrix/duplicate-tokens' || '' }}
-          XMATRIX_JSCPD_CACHE_READ_ONLY: "1"
+          XMATRIX_JSCPD_CACHE_READ_ONLY: ${{ matrix.partitions == 'duplicates' && '1' || '' }}
           XMATRIX_TEST_CONTENT_CACHE_DIR: ${{ runner.environment == 'github-hosted' && (needs.changes.outputs.tier == 'fast' || (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && inputs.ref == '')) && contains(matrix.partitions, 'node-checks') && '~/.cache/xmatrix/test-pass-cache' || '' }}
           XMATRIX_TEST_CONTENT_CACHE_MODE: ${{ needs.changes.outputs.tier == 'fast' && 'read-write' || 'write-only' }}
         run: node scripts/ci.mjs ${{ matrix.partitions }}
