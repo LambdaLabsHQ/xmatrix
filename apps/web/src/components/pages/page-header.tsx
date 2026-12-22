@@ -172,6 +172,73 @@ export function PageHeader(props: PageHeaderProps) {
   const showChanges = Boolean(drawn && changeCount > 0);
   const showRecentChangesButton = Boolean(page && onToggleRecentChanges && (page.headRevision > 1 || recentChangesOpen));
 
+  const moreMenuItems: Array<{
+    key: string;
+    icon: typeof ListTree;
+    label: string;
+    ariaLabel?: string;
+    testId?: string;
+    trailing?: ReactNode;
+    onSelect: () => void;
+  }> = [
+    ...(page && onShowInTree ? [{
+      key: "tree",
+      icon: ListTree,
+      label: "Show in tree",
+      onSelect: onShowInTree,
+    }] : []),
+    ...(page?.canEdit && canEdit && onRequestMove ? [{
+      key: "move",
+      icon: FolderInput,
+      label: "Move to…",
+      onSelect: onRequestMove,
+    }] : []),
+    ...(showInsertMedia ? [{
+      key: "media",
+      icon: ImagePlus,
+      label: "Insert photo or video",
+      testId: "page-insert-media",
+      onSelect: () => onInsertMedia?.(),
+    }] : []),
+    ...(showChanges ? [{
+      key: "changes",
+      icon: Undo2,
+      label: "Changes",
+      trailing: <span className="text-xs text-muted-foreground tabular-nums">{changeCount}</span>,
+      onSelect: onToggleChanges,
+    }] : []),
+    ...(visitFresh ? [{
+      key: "replay",
+      icon: Play,
+      label: "Replay while you were away",
+      testId: "page-replay",
+      onSelect: onReplay,
+    }] : []),
+    ...(onOpenDetails ? [{
+      key: "details",
+      icon: FileText,
+      label: "Page details",
+      ariaLabel: "Page details",
+      onSelect: onOpenDetails,
+    }] : []),
+    {
+      key: "conversations",
+      icon: MessageSquare,
+      label: "Conversations",
+      ariaLabel: `All conversations, ${conversationCount}`,
+      trailing: (
+        <span className="inline-flex items-center gap-1 text-xs text-muted-foreground tabular-nums">
+          {conversationCount}
+          {hasUnreadConversations && <span className="size-1.5 rounded-full bg-destructive" />}
+        </span>
+      ),
+      onSelect: onOpenConversations,
+    },
+  ];
+
+  const menuItemClass =
+    "flex w-full items-center gap-2.5 px-3 py-1.5 text-left text-[13px] text-foreground transition-colors hover:bg-foreground/[0.06]";
+
   return (
     <DocumentHeaderFrame
       className={headerClassName}
@@ -354,105 +421,32 @@ export function PageHeader(props: PageHeaderProps) {
                     data-testid="page-more-menu-panel"
                     className="absolute right-0 top-full z-40 mt-1.5 w-56 py-1 text-sm"
                   >
-                    {page && onShowInTree && (
+                    {moreMenuItems.map(({
+                      key,
+                      icon: Icon,
+                      label,
+                      ariaLabel,
+                      testId,
+                      trailing,
+                      onSelect,
+                    }) => (
                       <button
+                        key={key}
                         type="button"
                         role="menuitem"
-                        className="flex w-full items-center gap-2.5 px-3 py-1.5 text-left text-[13px] text-foreground transition-colors hover:bg-foreground/[0.06]"
-                        onClick={() => { setMoreOpen(false); onShowInTree(); }}
-                      >
-                        <ListTree className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-                        Show in tree
-                      </button>
-                    )}
-                    {page?.canEdit && canEdit && onRequestMove && (
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className="flex w-full items-center gap-2.5 px-3 py-1.5 text-left text-[13px] text-foreground transition-colors hover:bg-foreground/[0.06]"
-                        onClick={() => { setMoreOpen(false); onRequestMove(); }}
-                      >
-                        <FolderInput className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-                        Move to…
-                      </button>
-                    )}
-                    {showInsertMedia && (
-                      <button
-                        type="button"
-                        role="menuitem"
-                        data-testid="page-insert-media"
-                        className="flex w-full items-center gap-2.5 px-3 py-1.5 text-left text-[13px] text-foreground transition-colors hover:bg-foreground/[0.06]"
+                        aria-label={ariaLabel}
+                        data-testid={testId}
+                        className={menuItemClass}
                         onClick={() => {
                           setMoreOpen(false);
-                          onInsertMedia?.();
+                          onSelect();
                         }}
                       >
-                        <ImagePlus className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-                        <span>Insert photo or video</span>
+                        <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                        <span className={trailing ? "flex-1" : undefined}>{label}</span>
+                        {trailing}
                       </button>
-                    )}
-                    {showChanges && (
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className="flex w-full items-center gap-2.5 px-3 py-1.5 text-left text-[13px] text-foreground transition-colors hover:bg-foreground/[0.06]"
-                        onClick={() => {
-                          setMoreOpen(false);
-                          onToggleChanges();
-                        }}
-                      >
-                        <Undo2 className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-                        <span className="flex-1">Changes</span>
-                        <span className="text-xs text-muted-foreground tabular-nums">{changeCount}</span>
-                      </button>
-                    )}
-                    {visitFresh && (
-                      <button
-                        type="button"
-                        role="menuitem"
-                        data-testid="page-replay"
-                        className="flex w-full items-center gap-2.5 px-3 py-1.5 text-left text-[13px] text-foreground transition-colors hover:bg-foreground/[0.06]"
-                        onClick={() => {
-                          setMoreOpen(false);
-                          onReplay();
-                        }}
-                      >
-                        <Play className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-                        <span>Replay while you were away</span>
-                      </button>
-                    )}
-                    {onOpenDetails && (
-                      <button
-                        type="button"
-                        role="menuitem"
-                        aria-label="Page details"
-                        className="flex w-full items-center gap-2.5 px-3 py-1.5 text-left text-[13px] text-foreground transition-colors hover:bg-foreground/[0.06]"
-                        onClick={() => {
-                          setMoreOpen(false);
-                          onOpenDetails();
-                        }}
-                      >
-                        <FileText className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-                        <span>Page details</span>
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      role="menuitem"
-                      aria-label={`All conversations, ${conversationCount}`}
-                      className="flex w-full items-center gap-2.5 px-3 py-1.5 text-left text-[13px] text-foreground transition-colors hover:bg-foreground/[0.06]"
-                      onClick={() => {
-                        setMoreOpen(false);
-                        onOpenConversations();
-                      }}
-                    >
-                      <MessageSquare className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-                      <span className="flex-1">Conversations</span>
-                      <span className="inline-flex items-center gap-1 text-xs text-muted-foreground tabular-nums">
-                        {conversationCount}
-                        {hasUnreadConversations && <span className="size-1.5 rounded-full bg-destructive" />}
-                      </span>
-                    </button>
+                    ))}
                     {canEdit && (
                       <>
                         <div className="my-1 border-t border-border/60" role="separator" />

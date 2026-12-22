@@ -3,12 +3,6 @@
 /**
  * Single-engine React renderer for Channel Read mode directly over
  * `@xmatrix/protocol`'s `pageSchema` JSON AST (`markdownToPageJson` -> `pageJsonToHast`).
- *
- * Read mode and Edit mode (`LiveBlockEditor`) parse Markdown through the exact
- * same parser (`parseMarkdown`), share the exact same 18-node / 5-mark
- * `pageSchema` structure, share the exact same single CSS typography contract
- * (`DOCUMENT_PROSE_CONTAINER_CLASS`), and portal/reuse the exact same React
- * attachment & external-image components — with ZERO `react-markdown` runtime.
  */
 import { activatesDocumentLink, isEditableProseLink, startLinkSelection } from "../document/document-link";
 import {
@@ -25,6 +19,7 @@ import {
   gitHubFileUrl,
   loneMessageReference,
   parseChannelDocumentHash,
+  parseChannelFile,
   parseGitHubFileReference,
   parseMathMarkdownSource,
 } from "@xmatrix/protocol";
@@ -59,7 +54,6 @@ import {
   CONNECTOR_EMBED_SCHEME,
   parseConnectorEmbedHref,
 } from "./flow-inline-embeds-model";
-import { parseChannelFile } from "@xmatrix/protocol";
 import { DocumentFile, MessagePicture } from "./inline-pictures";
 import { MESSAGE_TABLE_CLASS_NAME, MESSAGE_TABLE_SCROLL_CLASS_NAME } from "./live-block-node-views";
 import { MediaLink } from "./media-player";
@@ -77,7 +71,11 @@ import {
 import { MessageReferenceChip, RequestReferenceBlock } from "./page-reference-chip";
 import { partitionStreamingTextLeaf } from "./stream-reveal-chunks";
 import { copyTextToClipboard } from "./workspace-shell-formatters";
-import { codeBlockFoldKey, useDocumentBlockFoldStore } from "../document/block-fold-store";
+import {
+  codeBlockFoldKey,
+  useDocumentBlockFoldStore,
+  type DocumentBlockFoldStore,
+} from "../document/block-fold-store";
 import {
   CODE_BLOCK_CARD_BASE_CLASS,
   CODE_BLOCK_CARD_PROGRAM_RADIUS,
@@ -155,8 +153,59 @@ const ATTRIBUTED_QUOTE_ICONS: Record<AttributedQuoteSourceKind, typeof Globe> = 
   channel: MessageSquare,
   link: Link2,
 };
+const TRACE_STAMP_STYLES = {
+  failed: "border-destructive/25 bg-[color-mix(in_oklch,var(--destructive)_8%,var(--app-panel-paper,var(--background)))] text-destructive",
+  waiting: "border-primary/25 bg-[color-mix(in_oklch,var(--primary)_9%,var(--app-panel-paper,var(--background)))] text-primary",
+  done: "border-foreground/[0.08] bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_18%,var(--app-panel-paper,var(--background)))] text-muted-foreground",
+} as const;
+const COPIED_CHECK_CLASS = "size-3.5 text-[var(--code-ink-string,oklch(0.45_0.1_145))] dark:text-[oklch(0.66_0.12_145)]";
 
 type CommentPassageTag = "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "p" | "li" | "div" | "th" | "td";
+type FoldStoreBucket = "wrappedCodeBlocks" | "expandedCodeBlocks" | "sourceViewMermaidBlocks";
+
+function isPlainLeftClick(event: ReactMouseEvent<HTMLAnchorElement>): boolean {
+  return !(event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey);
+}
+
+function strProp(props: Record<string, unknown>, ...keys: string[]): string | undefined {
+  for (const key of keys) {
+    if (typeof props[key] === "string") return props[key] as string;
+  }
+  return undefined;
+}
+
+function useCopiedFeedback(durationMs = 1400): [boolean, (text: string) => Promise<void>] {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timeout = window.setTimeout(() => setCopied(false), durationMs);
+    return () => window.clearTimeout(timeout);
+  }, [copied, durationMs]);
+  const copy = async (text: string) => {
+    await copyTextToClipboard(text);
+    setCopied(true);
+  };
+  return [copied, copy];
+}
+
+function useFoldStoreToggle(
+  foldStore: DocumentBlockFoldStore | null | undefined,
+  bucket: FoldStoreBucket,
+  foldKey: string,
+): [boolean, () => void] {
+  const [active, setActive] = useState(() => Boolean(foldStore?.[bucket].has(foldKey)));
+  const toggle = () => {
+    setActive((prev) => {
+      const next = !prev;
+      if (foldStore) {
+        if (next) foldStore[bucket].add(foldKey);
+        else foldStore[bucket].delete(foldKey);
+      }
+      return next;
+    });
+  };
+  return [active, toggle];
+}
 
 function useCommentPassageProps(node?: SelectionHastNode) {
   return commentPassageAttribute(node?.position, useMarkdownSourceBaseOffset());
@@ -201,56 +250,10 @@ function MarkdownCodeBlock({
   const passageProps = useCommentPassageProps(node);
   const foldStore = useDocumentBlockFoldStore();
   const foldKey = codeBlockFoldKey(language, text);
-  const [codeCopied, setCodeCopied] = useState(false);
-  const [wrapped, setWrapped] = useState(() => Boolean(foldStore?.wrappedCodeBlocks.has(foldKey)));
-  const [expanded, setExpanded] = useState(() => Boolean(foldStore?.expandedCodeBlocks.has(foldKey)));
-  const [showMermaidSource, setShowMermaidSource] = useState(
-    () => Boolean(foldStore?.sourceViewMermaidBlocks.has(foldKey)),
-  );
-
-  useEffect(() => {
-    if (!codeCopied) return;
-    const timeout = window.setTimeout(() => setCodeCopied(false), 1400);
-    return () => window.clearTimeout(timeout);
-  }, [codeCopied]);
-
-  async function copyCodeBlock() {
-    await copyTextToClipboard(text);
-    setCodeCopied(true);
-  }
-
-  function toggleWrapped() {
-    setWrapped((prev) => {
-      const next = !prev;
-      if (foldStore) {
-        if (next) foldStore.wrappedCodeBlocks.add(foldKey);
-        else foldStore.wrappedCodeBlocks.delete(foldKey);
-      }
-      return next;
-    });
-  }
-
-  function toggleExpanded() {
-    setExpanded((prev) => {
-      const next = !prev;
-      if (foldStore) {
-        if (next) foldStore.expandedCodeBlocks.add(foldKey);
-        else foldStore.expandedCodeBlocks.delete(foldKey);
-      }
-      return next;
-    });
-  }
-
-  function toggleMermaidSource() {
-    setShowMermaidSource((prev) => {
-      const next = !prev;
-      if (foldStore) {
-        if (next) foldStore.sourceViewMermaidBlocks.add(foldKey);
-        else foldStore.sourceViewMermaidBlocks.delete(foldKey);
-      }
-      return next;
-    });
-  }
+  const [codeCopied, copyCode] = useCopiedFeedback();
+  const [wrapped, toggleWrapped] = useFoldStoreToggle(foldStore, "wrappedCodeBlocks", foldKey);
+  const [expanded, toggleExpanded] = useFoldStoreToggle(foldStore, "expandedCodeBlocks", foldKey);
+  const [showMermaidSource, toggleMermaidSource] = useFoldStoreToggle(foldStore, "sourceViewMermaidBlocks", foldKey);
 
   const highlighted = useHighlightedCode(text, language);
   const programExec = useMessageProgramExecution(language, runBlockIndex);
@@ -267,11 +270,7 @@ function MarkdownCodeBlock({
     caretInside: false,
   });
   const traceStamp = hasTrace && programExec ? summarizeTraceHeader(programExec.program) : null;
-  const stampClass = traceStamp?.tone === "failed"
-    ? "border-destructive/25 bg-[color-mix(in_oklch,var(--destructive)_8%,var(--app-panel-paper,var(--background)))] text-destructive"
-    : traceStamp?.tone === "waiting"
-      ? "border-primary/25 bg-[color-mix(in_oklch,var(--primary)_9%,var(--app-panel-paper,var(--background)))] text-primary"
-      : "border-foreground/[0.08] bg-[color-mix(in_oklch,var(--app-wood-panel-base,oklch(0.83_0.07_76))_18%,var(--app-panel-paper,var(--background)))] text-muted-foreground";
+  const codeClass = `${CODE_BLOCK_CODE_BASE_CLASS} ${wrapped ? CODE_BLOCK_CODE_WRAPPED_CLASS : CODE_BLOCK_CODE_UNWRAPPED_CLASS}`;
   const codeBody = (
     <div className={isCollapsedLong ? CODE_BLOCK_COLLAPSED_WRAP_CLASS : undefined}>
       <pre
@@ -291,14 +290,12 @@ function MarkdownCodeBlock({
             onProgramMutated={programExec.onProgramMutated}
           />
         ) : highlighted === null ? (
-          <code className={`${CODE_BLOCK_CODE_BASE_CLASS} ${wrapped ? CODE_BLOCK_CODE_WRAPPED_CLASS : CODE_BLOCK_CODE_UNWRAPPED_CLASS}`}>{text}</code>
+          <code className={codeClass}>{text}</code>
         ) : (
-          <code className={`${CODE_BLOCK_CODE_BASE_CLASS} ${wrapped ? CODE_BLOCK_CODE_WRAPPED_CLASS : CODE_BLOCK_CODE_UNWRAPPED_CLASS}`} dangerouslySetInnerHTML={{ __html: highlighted }} />
+          <code className={codeClass} dangerouslySetInnerHTML={{ __html: highlighted }} />
         )}
       </pre>
-      {isCollapsedLong ? (
-        <div aria-hidden="true" className={CODE_BLOCK_FADE_CLASS} />
-      ) : null}
+      {isCollapsedLong ? <div aria-hidden="true" className={CODE_BLOCK_FADE_CLASS} /> : null}
     </div>
   );
   return (
@@ -313,14 +310,12 @@ function MarkdownCodeBlock({
           <div className="flex min-w-0 items-center gap-2">
             <MarkdownCodeLanguage language={language} />
             {!hasTrace && !showDiagram && lineCount >= 12 ? (
-              <span className={CODE_BLOCK_LINE_COUNT_CLASS}>
-                {lineCount} lines
-              </span>
+              <span className={CODE_BLOCK_LINE_COUNT_CLASS}>{lineCount} lines</span>
             ) : null}
             {traceStamp && (
               <span
                 data-testid="norn-trace-header-stamp"
-                className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-[1px] font-mono text-[10.5px] leading-4 select-none ${stampClass}`}
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-[1px] font-mono text-[10.5px] leading-4 select-none ${TRACE_STAMP_STYLES[traceStamp.tone === "failed" ? "failed" : traceStamp.tone === "waiting" ? "waiting" : "done"]}`}
               >
                 {traceStamp.tone === "waiting" ? (
                   <span className="size-1.5 rounded-full bg-primary animate-pulse motion-reduce:animate-none" aria-hidden="true" />
@@ -367,12 +362,12 @@ function MarkdownCodeBlock({
               type="button"
               title={codeCopied ? "Copied" : "Copy code"}
               aria-label={codeCopied ? "Copied" : "Copy code"}
-              onClick={() => void copyCodeBlock()}
+              onClick={() => void copyCode(text)}
               className={CODE_BLOCK_COPY_BUTTON_CLASS}
             >
               {codeCopied ? (
                 <>
-                  <Check className="size-3.5 text-[var(--code-ink-string,oklch(0.45_0.1_145))] dark:text-[oklch(0.66_0.12_145)]" />
+                  <Check className={COPIED_CHECK_CLASS} />
                   <span className="hidden sm:inline">Copied</span>
                 </>
               ) : (
@@ -381,11 +376,7 @@ function MarkdownCodeBlock({
             </button>
           </div>
         </div>
-        {showDiagram ? (
-          <MermaidDiagram source={text} fallbackCode={codeBody} />
-        ) : (
-          codeBody
-        )}
+        {showDiagram ? <MermaidDiagram source={text} fallbackCode={codeBody} /> : codeBody}
         {isCollapsibleLong ? (
           <button
             type="button"
@@ -450,21 +441,7 @@ function MarkdownTableBlock({
   readonly node: SelectionHastNode;
   readonly children: ReactNode;
 }) {
-  const [copied, setCopied] = useState(false);
-
-  useEffect(() => {
-    if (!copied) return;
-    const timeout = window.setTimeout(() => setCopied(false), 1400);
-    return () => window.clearTimeout(timeout);
-  }, [copied]);
-
-  async function copyTable() {
-    const tsv = extractHastTableTsv(node);
-    if (!tsv) return;
-    await copyTextToClipboard(tsv);
-    setCopied(true);
-  }
-
+  const [copied, copyText] = useCopiedFeedback();
   return (
     <div className="group/table relative mt-3 first:mt-0">
       <button
@@ -474,15 +451,12 @@ function MarkdownTableBlock({
         aria-label={copied ? "Copied table" : "Copy table"}
         onClick={(event) => {
           event.stopPropagation();
-          void copyTable();
+          const tsv = extractHastTableTsv(node);
+          if (tsv) void copyText(tsv);
         }}
         className="absolute top-1 right-1 z-10 inline-flex size-6 cursor-pointer items-center justify-center rounded-[5px]! bg-[color-mix(in_oklch,var(--app-panel-paper,var(--background))_88%,transparent)] text-muted-foreground opacity-0 transition hover:bg-foreground/[0.08] hover:text-foreground focus-visible:opacity-100 group-hover/table:opacity-100"
       >
-        {copied ? (
-          <Check className="size-3.5 text-[var(--code-ink-string,oklch(0.45_0.1_145))] dark:text-[oklch(0.66_0.12_145)]" />
-        ) : (
-          <Copy className="size-3.5" />
-        )}
+        {copied ? <Check className={COPIED_CHECK_CLASS} /> : <Copy className="size-3.5" />}
       </button>
       <CommentPassage
         as="div"
@@ -490,20 +464,21 @@ function MarkdownTableBlock({
         className={`${MESSAGE_TABLE_SCROLL_CLASS_NAME} mt-0!`}
         tabIndex={tableScrollWrapperTabIndex(false)}
       >
-        <table className={MESSAGE_TABLE_CLASS_NAME}>
-          {children}
-        </table>
+        <table className={MESSAGE_TABLE_CLASS_NAME}>{children}</table>
       </CommentPassage>
     </div>
   );
 }
 
-function hastTextContent(node: SelectionHastNode): string {
+function hastTextContent(node: SelectionHastNode, sep = ""): string {
   if (node.type === "text") return node.value ?? "";
   if (!node.children?.length) return "";
-  let out = "";
-  for (const child of node.children) out += hastTextContent(child);
-  return out;
+  if (!sep) {
+    let out = "";
+    for (const child of node.children) out += hastTextContent(child);
+    return out;
+  }
+  return node.children.map((child) => hastTextContent(child, sep)).join(sep);
 }
 
 function parseInlineStyle(raw: unknown): CSSProperties | undefined {
@@ -524,17 +499,11 @@ function toSpanDomProps(properties: Record<string, unknown> | undefined): Record
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(properties)) {
     if (value === undefined || value === null) continue;
-    if (key === "className") {
-      out.className = Array.isArray(value) ? value.join(" ") : String(value);
-    } else if (key === "style") {
-      out.style = parseInlineStyle(value);
-    } else if (key === "title") {
-      out.title = String(value);
-    } else if (key.startsWith("data-")) {
-      out[key] = String(value);
-    } else if (key.startsWith("data") && key.length > 4) {
-      const attr = `data${key.slice(4).replace(/[A-Z]/gu, (c) => `-${c.toLowerCase()}`)}`;
-      out[attr] = String(value);
+    if (key === "className") out.className = Array.isArray(value) ? value.join(" ") : String(value);
+    else if (key === "style") out.style = parseInlineStyle(value);
+    else if (key === "title" || key.startsWith("data-")) out[key] = String(value);
+    else if (key.startsWith("data") && key.length > 4) {
+      out[`data${key.slice(4).replace(/[A-Z]/gu, (c) => `-${c.toLowerCase()}`)}`] = String(value);
     }
   }
   return out;
@@ -543,12 +512,11 @@ function toSpanDomProps(properties: Record<string, unknown> | undefined): Record
 function collectSelectionSpanDomProps(
   nodes: readonly SelectionHastNode[] | undefined,
 ): Record<string, unknown>[] {
-  if (!nodes || nodes.length === 0) return [];
+  if (!nodes?.length) return [];
   const out: Record<string, unknown>[] = [];
   const seen = new Set<string>();
   const visit = (list: readonly SelectionHastNode[] | undefined) => {
-    if (!list) return;
-    for (const child of list) {
+    for (const child of list ?? []) {
       if (child.type !== "element") continue;
       if (child.tagName === "span") {
         const domProps = toSpanDomProps(child.properties);
@@ -565,6 +533,33 @@ function collectSelectionSpanDomProps(
   };
   visit(nodes);
   return out;
+}
+
+function wrapAtomicInline(
+  key: number,
+  text: string,
+  content: ReactNode,
+  selectionChildren?: readonly SelectionHastNode[],
+): ReactNode {
+  const selectionWrappers = collectSelectionSpanDomProps(selectionChildren);
+  let node: ReactNode = (
+    <span
+      key={selectionWrappers.length === 0 ? key : undefined}
+      data-hast-len={text.length}
+      data-comment-raw-text={text}
+      className="inline"
+    >
+      {content}
+    </span>
+  );
+  for (let i = selectionWrappers.length - 1; i >= 0; i -= 1) {
+    node = (
+      <span key={i === 0 ? key : undefined} {...selectionWrappers[i]!}>
+        {node}
+      </span>
+    );
+  }
+  return node;
 }
 
 function StreamingTextLeaf({
@@ -632,11 +627,7 @@ function hastContainsFocusedAgentCursor(node: SelectionHastNode): boolean {
     const props = node.properties ?? {};
     return props["data-cursor-focused-agent"] === "true" || props.dataCursorFocusedAgent === "true";
   }
-  if (!node.children?.length) return false;
-  for (const child of node.children) {
-    if (hastContainsFocusedAgentCursor(child)) return true;
-  }
-  return false;
+  return Boolean(node.children?.some(hastContainsFocusedAgentCursor));
 }
 
 function renderTaskListItem(
@@ -646,15 +637,14 @@ function renderTaskListItem(
   checked: boolean,
   stepState: TaskStepState,
 ): ReactNode {
-  const dataChecked = checked ? "true" : "false";
-  const change = typeof node.properties?.dataChange === "string" ? node.properties.dataChange : undefined;
+  const change = strProp(node.properties ?? {}, "dataChange");
   return (
     <CommentPassage
       key={key}
       as="li"
       node={node}
       className="page-task"
-      data-checked={dataChecked}
+      data-checked={checked ? "true" : "false"}
       data-step-state={stepState}
       data-change={change}
     >
@@ -670,12 +660,6 @@ function renderTaskListItem(
       <div>{renderHastChildren(node.children, options, true, true)}</div>
     </CommentPassage>
   );
-}
-
-function extractPlainHastText(node: SelectionHastNode): string {
-  if (node.type === "text") return node.value ?? "";
-  if (!("children" in node) || !node.children?.length) return "";
-  return node.children.map(extractPlainHastText).join(" ");
 }
 
 function InlineCollapsibleQuote({
@@ -742,10 +726,6 @@ function renderHastChildren(
   if (children.length === 1) {
     return renderHastNode(children[0]!, 0, options, mentionsActive, inListItem);
   }
-  // Inside the on-page floating popover, the highlighted text is already visible on
-  // the webpage right behind the card. Hide a single attributed quote when prose
-  // accompanies it (full App & Side Panel still render every quote card in full),
-  // and collapse multi-quote or quote-only blocks into a compact expandable 1-line pill.
   const inlinePopover = !options.diffMode && !inListItem && isExtensionInlinePopover();
   let inlineQuoteCount = 0;
   let inlineHasProse = false;
@@ -757,9 +737,7 @@ function renderHastChildren(
         i += 1;
         continue;
       }
-      if (extractPlainHastText(node).trim().length > 0) {
-        inlineHasProse = true;
-      }
+      if (hastTextContent(node, " ").trim().length > 0) inlineHasProse = true;
     }
   }
   const rendered: ReactNode[] = [];
@@ -772,52 +750,28 @@ function renderHastChildren(
     if (attributed) {
       const pNode = children[index + 1]!;
       const { source, linkNode, trailingCursorNodes } = attributed;
+      const renderCursors = () => trailingCursorNodes.map((cursorNode, cursorIdx) =>
+        renderHastNode(cursorNode, cursorIdx, options, false, inListItem),
+      );
       if (inlinePopover && inlineQuoteCount === 1 && inlineHasProse) {
-        if (trailingCursorNodes.length > 0) {
-          rendered.push(
-            <Fragment key={index}>
-              {trailingCursorNodes.map((cursorNode, cursorIdx) =>
-                renderHastNode(cursorNode, cursorIdx, options, false, inListItem),
-              )}
-            </Fragment>,
-          );
-        }
+        if (trailingCursorNodes.length > 0) rendered.push(<Fragment key={index}>{renderCursors()}</Fragment>);
         index += 1;
         continue;
       }
       const SourceIcon = ATTRIBUTED_QUOTE_ICONS[source.kind];
-      const onOpenInternalAppLink = options.onOpenInternalAppLink;
       const handleAttributionClick = (event: ReactMouseEvent<HTMLAnchorElement>) => {
-        if (
-          event.defaultPrevented
-          || event.button !== 0
-          || event.metaKey
-          || event.ctrlKey
-          || event.shiftKey
-          || event.altKey
-        ) {
+        if (!isPlainLeftClick(event)) return;
+        if ((source.kind === "page" || source.kind === "channel") && options.onOpenInternalAppLink) {
+          if (options.onOpenInternalAppLink(source.href)) event.preventDefault();
           return;
         }
-        if ((source.kind === "page" || source.kind === "channel") && onOpenInternalAppLink) {
-          if (onOpenInternalAppLink(source.href)) {
-            event.preventDefault();
-          }
-          return;
-        }
-        if (source.kind === "web") {
-          openWebPageLink(event, source.href);
-        }
+        if (source.kind === "web") openWebPageLink(event, source.href);
       };
       const fullQuoteNode = (
         <Fragment key={index}>
-          <blockquote
-            data-attributed-quote="body"
-            className={ATTRIBUTED_QUOTE_BODY_CLASS}
-          >
+          <blockquote data-attributed-quote="body" className={ATTRIBUTED_QUOTE_BODY_CLASS}>
             <QuoteCopyButton />
-            <NonOperationalMentions>
-              {renderHastChildren(child.children, options, true)}
-            </NonOperationalMentions>
+            <NonOperationalMentions>{renderHastChildren(child.children, options, true)}</NonOperationalMentions>
           </blockquote>
           <CommentPassage
             as="p"
@@ -840,39 +794,27 @@ function renderHastChildren(
               </span>
               {source.kind === "web" ? (
                 <span aria-hidden="true" className={ATTRIBUTED_QUOTE_SOURCE_HOST_CLASS}>
-                  {source.showHost && source.host ? (
-                    <>
-                      <span>·</span>
-                      <span>{source.host}</span>
-                    </>
-                  ) : null}
+                  {source.showHost && source.host ? <><span>·</span><span>{source.host}</span></> : null}
                   <ArrowUpRight className={ATTRIBUTED_QUOTE_SOURCE_ARROW_CLASS} />
                 </span>
               ) : null}
             </a>
-            {trailingCursorNodes.length > 0
-              ? trailingCursorNodes.map((cursorNode, cursorIdx) =>
-                  renderHastNode(cursorNode, cursorIdx, options, false, inListItem),
-                )
-              : null}
+            {trailingCursorNodes.length > 0 ? renderCursors() : null}
           </CommentPassage>
           {renderParagraphEmbeds(pNode, options)}
         </Fragment>
       );
-      if (inlinePopover) {
-        const preview = extractPlainHastText(child).replace(/\s+/gu, " ").trim();
-        rendered.push(
+      rendered.push(
+        inlinePopover ? (
           <InlineCollapsibleQuote
             key={index}
-            preview={preview}
+            preview={hastTextContent(child, " ").replace(/\s+/gu, " ").trim()}
             host={source.showHost && source.host ? source.host : null}
           >
             {fullQuoteNode}
-          </InlineCollapsibleQuote>,
-        );
-      } else {
-        rendered.push(fullQuoteNode);
-      }
+          </InlineCollapsibleQuote>
+        ) : fullQuoteNode,
+      );
       index += 1;
       continue;
     }
@@ -881,6 +823,348 @@ function renderHastChildren(
   return rendered;
 }
 
+interface HastRenderCtx {
+  readonly node: SelectionHastNode;
+  readonly props: Record<string, unknown>;
+  readonly key: number;
+  readonly options: PageHastRenderOptions;
+  readonly mentionsActive: boolean;
+  readonly inListItem: boolean;
+  readonly allowExternalMedia: boolean;
+  readonly change: string | undefined;
+}
+
+type TagRenderer = (ctx: HastRenderCtx) => ReactNode;
+
+const renderHeading: TagRenderer = ({ node, key, options, change }) => (
+  <CommentPassage
+    key={key}
+    as={node.tagName as "h1" | "h2" | "h3" | "h4" | "h5" | "h6"}
+    node={node}
+    data-change={change}
+  >
+    {renderHastChildren(node.children, options, true)}
+  </CommentPassage>
+);
+
+const renderTableCell: TagRenderer = ({ node, props, key, options, change }) => {
+  const align = strProp(props, "dataAlign") as CSSProperties["textAlign"] | undefined;
+  return (
+    <CommentPassage
+      key={key}
+      as={node.tagName as "th" | "td"}
+      node={node}
+      {...(node.tagName === "th" ? { scope: "col" } : {})}
+      data-change={change}
+      style={align ? { textAlign: align } : undefined}
+      data-short-cell={isShortCell(hastTextContent(node)) ? "" : undefined}
+    >
+      {renderHastChildren(node.children, options, true)}
+    </CommentPassage>
+  );
+};
+
+const TAG_RENDERERS: Record<string, TagRenderer> = {
+  [PAGE_DOC_COLLABORATIVE_CURSOR_TAG]: ({ props, key, options }) => (
+    <Fragment key={key}>{options.renderCollaborativeCursor?.(strProp(props, "data-cursor-group", "dataCursorGroup")) ?? null}</Fragment>
+  ),
+  [INLINE_COMMENT_SLOT_TAG]: ({ node, props, key, options }) => {
+    const rawIds = strProp(props, "data-comment-ids", "dataCommentIds");
+    const rawColSpan = props["data-table-row-colspan"] ?? props.dataTableRowColspan;
+    const parsedColSpan = typeof rawColSpan === "string" || typeof rawColSpan === "number"
+      ? Number.parseInt(String(rawColSpan), 10)
+      : Number.NaN;
+    const tableRowColSpan = Number.isFinite(parsedColSpan) && parsedColSpan > 0 ? parsedColSpan : undefined;
+    return (
+      <Fragment key={key}>
+        {options.renderInlineCommentSlot?.(rawIds, tableRowColSpan)}
+        {node.paragraphEnd && renderParagraphEmbeds(node, options)}
+      </Fragment>
+    );
+  },
+  [PAGE_DOC_DIFF_ELIDED_TAG]: ({ props, key, options }) => {
+    const chars = Number(props.dataElidedChars ?? props["data-elided-chars"] ?? 0);
+    return <Fragment key={key}>{options.renderDiffElided?.(Number.isFinite(chars) ? chars : 0) ?? "…"}</Fragment>;
+  },
+  h1: renderHeading,
+  h2: renderHeading,
+  h3: renderHeading,
+  h4: renderHeading,
+  h5: renderHeading,
+  h6: renderHeading,
+  hr: ({ key }) => <hr key={key} />,
+  br: ({ key }) => <br key={key} />,
+  strong: ({ node, key, options, mentionsActive }) => (
+    <strong key={key}>{renderHastChildren(node.children, options, mentionsActive)}</strong>
+  ),
+  em: ({ node, key, options, mentionsActive }) => (
+    <em key={key}>{renderHastChildren(node.children, options, mentionsActive)}</em>
+  ),
+  s: ({ node, key, options, mentionsActive }) => (
+    <s key={key}><NonOperationalMentions>{renderHastChildren(node.children, options, mentionsActive)}</NonOperationalMentions></s>
+  ),
+  ins: ({ node, key, options, mentionsActive }) => (
+    <ins key={key} className={options.diffMode ? DIFF_INS_CLASS : undefined}>
+      {renderHastChildren(node.children, options, mentionsActive)}
+    </ins>
+  ),
+  del: ({ node, key, options, mentionsActive }) => (
+    <del
+      key={key}
+      className={options.diffMode ? (options.wholeRemoved ? DIFF_WHOLE_REMOVED_DEL_CLASS : DIFF_DEL_CLASS) : undefined}
+    >
+      <NonOperationalMentions>{renderHastChildren(node.children, options, mentionsActive)}</NonOperationalMentions>
+    </del>
+  ),
+  tbody: ({ node, key, options }) => <tbody key={key}>{renderHastChildren(node.children, options, true)}</tbody>,
+  tr: ({
+    node,
+    key,
+    options,
+    change,
+  }) => <tr
+    key={key}
+    data-change={change}
+  >{renderHastChildren(node.children, options, true)}</tr>,
+  th: renderTableCell,
+  td: renderTableCell,
+  table: ({ node, key, options }) => (
+    <MarkdownTableBlock
+      key={key}
+      node={node}
+    >{renderHastChildren(node.children, options, true)}</MarkdownTableBlock>
+  ),
+  p: ({ node, props, key, options, change }) => {
+    if (props.dataPictureRow === "true") {
+      return (
+        <div key={key} className="message-picture-row flex flex-wrap gap-2 not-first:mt-2.5 [&+*]:mt-2.5">
+          {renderHastChildren(node.children, options, false)}
+        </div>
+      );
+    }
+    const delivered = /^Request\s+(request:\S+)$/u.exec(hastTextContent(node).trim());
+    const span = delivered && node.children?.length === 3 ? loneMessageReference(delivered[1]!) : undefined;
+    if (!options.diffMode && span?.kind === "request") {
+      return <RequestReferenceBlock key={key} requestRef={span.requestRef} />;
+    }
+    const splitGroup = strProp(props, "dataCommentSplitGroup");
+    const splitPart = strProp(props, "dataCommentSplitPart");
+    const paragraph = (
+      <CommentPassage
+        key={key}
+        as="p"
+        node={node}
+        data-change={change}
+        {...(splitGroup ? { "data-comment-split-group": splitGroup } : {})}
+        {...(splitPart ? { "data-comment-split-part": splitPart } : {})}
+        className={splitPart === "cont" ? "mt-0! whitespace-pre-wrap" : undefined}
+      >
+        {renderHastChildren(node.children, options, true)}
+      </CommentPassage>
+    );
+    return options.diffMode ? paragraph : <Fragment key={key}>{paragraph}{renderParagraphEmbeds(node, options)}</Fragment>;
+  },
+  blockquote: ({ node, key, options }) => {
+    const callout = extractHastBlockquoteCallout(node);
+    if (callout) {
+      return (
+        <DocumentCalloutCard key={key} kind={callout.kind} label={callout.label}>
+          <NonOperationalMentions>{renderHastChildren(callout.bodyChildren, options, true)}</NonOperationalMentions>
+        </DocumentCalloutCard>
+      );
+    }
+    return (
+      <blockquote key={key}>
+        {!options.diffMode && <QuoteCopyButton />}
+        <NonOperationalMentions>{renderHastChildren(node.children, options, true)}</NonOperationalMentions>
+      </blockquote>
+    );
+  },
+  ul: ({ node, key, options, inListItem }) => {
+    const directItems = (node.children ?? []).filter((c) => c.type === "element" && c.tagName === "li");
+    const isPureTaskList = !options.diffMode && directItems.length > 0 && directItems.every(
+      (c) => c.properties?.dataChecked === "true" || c.properties?.dataChecked === "false",
+    );
+    if (isPureTaskList) {
+      const items: TaskPlanItemDescriptor[] = directItems.map((child, index) => {
+        const checked = child.properties?.dataChecked === "true";
+        return {
+          checked,
+          previewText: hastTextContent(child).replace(/\s+/gu, " ").trim().slice(0, 140),
+          hasActiveCursor: hastContainsFocusedAgentCursor(child),
+          render: (stepState) => renderTaskListItem(child, index, options, checked, stepState),
+        };
+      });
+      return <TaskPlanCard key={key} nested={inListItem} items={items} />;
+    }
+    return <ul key={key}>{renderHastChildren(node.children, options, true, inListItem)}</ul>;
+  },
+  ol: ({ node, props, key, options, inListItem }) => (
+    <ol key={key} start={typeof props.start === "number" ? props.start : undefined}>
+      {renderHastChildren(node.children, options, true, inListItem)}
+    </ol>
+  ),
+  li: ({ node, props, key, options, change }) => {
+    const dataChecked = strProp(props, "dataChecked");
+    if (dataChecked === "true" || dataChecked === "false") {
+      const checked = dataChecked === "true";
+      return renderTaskListItem(node, key, options, checked, checked ? "done" : "pending");
+    }
+    return (
+      <CommentPassage key={key} as="li" node={node} data-change={change}>
+        <div>{renderHastChildren(node.children, options, true, true)}</div>
+      </CommentPassage>
+    );
+  },
+  pre: ({ node, props, key, options, change }) => {
+    if (props.dataMarkdown === "") {
+      const raw = hastTextContent(node);
+      const math = parseMathMarkdownSource(raw, true);
+      return math ? (
+        <CommentPassage key={key} as="div" node={node} data-change={change}>
+          <MathFormula tex={math.tex} displayMode raw={raw} />
+        </CommentPassage>
+      ) : <pre key={key} data-markdown="">{raw}</pre>;
+    }
+    const language = strProp(props, "dataLanguage") ?? "";
+    const rawRunIndex = strProp(props, "dataNornRunIndex") ?? "";
+    const runBlockIndex = !options.diffMode && /^\d+$/u.test(rawRunIndex) ? Number(rawRunIndex) : null;
+    return (
+      <MarkdownCodeBlock
+        key={key}
+        language={language}
+        runBlockIndex={runBlockIndex}
+        text={hastTextContent(node).replace(/\n$/u, "")}
+        node={node}
+      />
+    );
+  },
+  code: ({ node, props, key, options }) => {
+    const text = hastTextContent(node);
+    if (props.dataMarkdown === "") {
+      const math = parseMathMarkdownSource(text, false);
+      return math
+        ? wrapAtomicInline(key, text, <MathFormula
+          tex={math.tex}
+          displayMode={false}
+          raw={text}
+        />, node.children)
+        : <code key={key} data-markdown="">{text}</code>;
+    }
+    const span = loneMessageReference(text);
+    if (span) return wrapAtomicInline(key, text, <MessageReferenceChip span={span} />, node.children);
+    return <code key={key}>{renderHastChildren(node.children, options, false)}</code>;
+  },
+  a: ({ node, props, key, options, allowExternalMedia }) => {
+    const href = strProp(props, "href") ?? "";
+    const children = renderHastChildren(node.children, options, false);
+    if (parseChannelFile(href)) return <DocumentFile key={key} src={href}>{children}</DocumentFile>;
+    if (href.startsWith(GITHUB_FILE_REFERENCE_SCHEME)) {
+      const reference = parseGitHubFileReference(href);
+      if (reference) {
+        return (
+          <a
+            key={key}
+            href={gitHubFileUrl(reference)}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="page-github-file-link"
+          >
+            {children}
+          </a>
+        );
+      }
+    }
+    if (props.dataStreamingLink === "pending") {
+      return (
+        <span
+          key={key}
+          data-streaming-link="pending"
+          className="font-medium text-primary/75 underline decoration-dotted underline-offset-2"
+        >
+          {children}
+        </span>
+      );
+    }
+    const connectorRef = href.startsWith(CONNECTOR_EMBED_SCHEME) ? parseConnectorEmbedHref(href) : null;
+    if (connectorRef) {
+      return <span
+        key={key}
+        data-connector-embed-ref={connectorRef}
+        className={CONNECTOR_EMBED_LINK_CLASS}
+      >{children}</span>;
+    }
+    const refSpan = loneMessageReference(href);
+    if (refSpan && (refSpan.kind === "page" || refSpan.kind === "channel")) {
+      const linkText = hastTextContent(node);
+      const trimmedLabel = linkText.trim();
+      const customLabel = trimmedLabel && trimmedLabel !== href.trim() ? trimmedLabel : undefined;
+      return wrapAtomicInline(key, linkText, <MessageReferenceChip
+        span={refSpan}
+        customLabel={customLabel}
+      />);
+    }
+    const isDocumentHash = href.startsWith("#") && parseChannelDocumentHash(href) !== null;
+    const safeHref = isDocumentHash || isSafeRichTextHref(href) ? href : undefined;
+    if (!safeHref) return <Fragment key={key}>{children}</Fragment>;
+    if (!isDocumentHash && allowExternalMedia && directMediaLink(safeHref)) {
+      return <MediaLink key={key} href={safeHref}>{children}</MediaLink>;
+    }
+    const onOpenInternalAppLink = options.onOpenInternalAppLink;
+    const handleClick = (event: ReactMouseEvent<HTMLAnchorElement>) => {
+      if (event.defaultPrevented || event.button !== 0) return;
+      if (isEditableProseLink(event.currentTarget)) {
+        if (!activatesDocumentLink(event.nativeEvent)) {
+          // Cancel native navigation but bubble to the block's caret handler.
+          event.preventDefault();
+          return;
+        }
+        event.stopPropagation();
+        if (!event.currentTarget.ownerDocument.getSelection()?.isCollapsed) {
+          event.preventDefault();
+          return;
+        }
+      } else if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+        return;
+      }
+      if (onOpenInternalAppLink?.(safeHref)) event.preventDefault();
+    };
+    return (
+      <a
+        key={key}
+        href={safeHref}
+        data-prose-link=""
+        onPointerDown={(event) => {
+          if (isEditableProseLink(event.currentTarget)) startLinkSelection(event.nativeEvent);
+        }}
+        className="[[data-coeditable-block]_&]:cursor-text [[data-coeditable-block]_&]:[-webkit-user-drag:none]"
+        title={strProp(props, "title")}
+        {...(isDocumentHash ? {} : { target: "_blank", rel: "noreferrer" })}
+        onClick={handleClick}
+      >
+        {children}
+      </a>
+    );
+  },
+  img: ({ props, key, options, allowExternalMedia }) => {
+    const src = strProp(props, "src") ?? "";
+    const alt = strProp(props, "alt") ?? "";
+    if (options.diffMode) return <span key={key}>{alt || "Image"}</span>;
+    const place = attachmentPlaceFromSrc(src);
+    if (place !== null) return <MessagePicture key={key} place={place} alt={alt} />;
+    if (!allowExternalMedia || !isSafeMessageImageSrc(src)) return null;
+    return <MessageMarkdownImage key={key} src={src} alt={alt} />;
+  },
+  span: ({ node, props, key, options, mentionsActive }) => {
+    const domProps = toSpanDomProps(props);
+    return (
+      <span key={key} {...domProps}>
+        {renderHastChildren(node.children, options, "data-collaborative-selection" in domProps ? true : mentionsActive)}
+      </span>
+    );
+  },
+};
+
 function renderHastNode(
   node: SelectionHastNode,
   key: number,
@@ -888,409 +1172,24 @@ function renderHastNode(
   mentionsActive: boolean,
   inListItem = false,
 ): ReactNode {
-  if (node.type === "text") {
-    return renderTextLeaf(node, key, mentionsActive, options);
-  }
+  if (node.type === "text") return renderTextLeaf(node, key, mentionsActive, options);
   if (node.type === "root") {
     return <Fragment key={key}>{renderHastChildren(node.children, options, mentionsActive, inListItem)}</Fragment>;
   }
-  if (node.type !== "element") return null;
-
+  if (node.type !== "element" || !node.tagName) return null;
+  const renderer = TAG_RENDERERS[node.tagName];
+  if (!renderer) return null;
   const props = node.properties ?? {};
-  const allowExternalMedia = options.allowExternalMedia !== false;
-  const change = typeof props.dataChange === "string" ? props.dataChange : undefined;
-
-  switch (node.tagName) {
-    case PAGE_DOC_COLLABORATIVE_CURSOR_TAG: {
-      const rawGroup = typeof props["data-cursor-group"] === "string"
-        ? props["data-cursor-group"]
-        : typeof props.dataCursorGroup === "string"
-          ? props.dataCursorGroup
-          : undefined;
-      return <Fragment key={key}>{options.renderCollaborativeCursor?.(rawGroup) ?? null}</Fragment>;
-    }
-    case INLINE_COMMENT_SLOT_TAG: {
-      const rawIds = typeof props["data-comment-ids"] === "string"
-        ? props["data-comment-ids"]
-        : typeof props.dataCommentIds === "string"
-          ? props.dataCommentIds
-          : undefined;
-      const rawColSpan = props["data-table-row-colspan"] ?? props.dataTableRowColspan;
-      const parsedColSpan = typeof rawColSpan === "string" || typeof rawColSpan === "number"
-        ? Number.parseInt(String(rawColSpan), 10)
-        : Number.NaN;
-      const tableRowColSpan = Number.isFinite(parsedColSpan) && parsedColSpan > 0 ? parsedColSpan : undefined;
-      return (
-        <Fragment key={key}>
-          {options.renderInlineCommentSlot?.(rawIds, tableRowColSpan)}
-          {node.paragraphEnd && renderParagraphEmbeds(node, options)}
-        </Fragment>
-      );
-    }
-    case PAGE_DOC_DIFF_ELIDED_TAG: {
-      const chars = Number(props.dataElidedChars ?? props["data-elided-chars"] ?? 0);
-      return <Fragment key={key}>{options.renderDiffElided?.(Number.isFinite(chars) ? chars : 0) ?? "…"}</Fragment>;
-    }
-    case "h1":
-    case "h2":
-    case "h3":
-    case "h4":
-    case "h5":
-    case "h6": {
-      return (
-        <CommentPassage key={key} as={node.tagName} node={node} data-change={change}>
-          {renderHastChildren(node.children, options, true)}
-        </CommentPassage>
-      );
-    }
-    case "hr":
-      return <hr key={key} />;
-    case "p": {
-      if (props.dataPictureRow === "true") {
-        return (
-          <div key={key} className="message-picture-row flex flex-wrap gap-2 not-first:mt-2.5 [&+*]:mt-2.5">
-            {renderHastChildren(node.children, options, false)}
-          </div>
-        );
-      }
-      // A delivery's "**Request** `request:<ref>`" line is the request itself: shown in full as paragraphs.
-      const delivered = /^Request\s+(request:\S+)$/u.exec(hastTextContent(node).trim());
-      const span = delivered && node.children?.length === 3 ? loneMessageReference(delivered[1]!) : undefined;
-      if (!options.diffMode && span?.kind === "request") {
-        return <RequestReferenceBlock key={key} requestRef={span.requestRef} />;
-      }
-      const splitGroup = typeof props.dataCommentSplitGroup === "string" ? props.dataCommentSplitGroup : undefined;
-      const splitPart = typeof props.dataCommentSplitPart === "string" ? props.dataCommentSplitPart : undefined;
-      const paragraph = (
-        <CommentPassage
-          key={key}
-          as="p"
-          node={node}
-          data-change={change}
-          {...(splitGroup ? { "data-comment-split-group": splitGroup } : {})}
-          {...(splitPart ? { "data-comment-split-part": splitPart } : {})}
-          className={splitPart === "cont" ? "mt-0! whitespace-pre-wrap" : undefined}
-        >
-          {renderHastChildren(node.children, options, true)}
-        </CommentPassage>
-      );
-      if (options.diffMode) return paragraph;
-      return (
-        <Fragment key={key}>
-          {paragraph}
-          {renderParagraphEmbeds(node, options)}
-        </Fragment>
-      );
-    }
-    case "blockquote": {
-      const callout = extractHastBlockquoteCallout(node);
-      if (callout) {
-        return (
-          <DocumentCalloutCard key={key} kind={callout.kind} label={callout.label}>
-            <NonOperationalMentions>{renderHastChildren(callout.bodyChildren, options, true)}</NonOperationalMentions>
-          </DocumentCalloutCard>
-        );
-      }
-      return (
-        <blockquote key={key}>
-          {!options.diffMode && <QuoteCopyButton />}
-          <NonOperationalMentions>{renderHastChildren(node.children, options, true)}</NonOperationalMentions>
-        </blockquote>
-      );
-    }
-    case "ul": {
-      const directItems = (node.children ?? []).filter(
-        (child) => child.type === "element" && child.tagName === "li",
-      );
-      const isPureTaskList =
-        !options.diffMode
-        && directItems.length > 0
-        && directItems.every(
-          (child) =>
-            child.properties?.dataChecked === "true" || child.properties?.dataChecked === "false",
-        );
-      if (isPureTaskList) {
-        const items: TaskPlanItemDescriptor[] = directItems.map((child, index) => {
-          const checked = child.properties?.dataChecked === "true";
-          const previewText = hastTextContent(child).replace(/\s+/gu, " ").trim().slice(0, 140);
-          return {
-            checked,
-            previewText,
-            hasActiveCursor: hastContainsFocusedAgentCursor(child),
-            render: (stepState) => renderTaskListItem(child, index, options, checked, stepState),
-          };
-        });
-        return <TaskPlanCard key={key} nested={inListItem} items={items} />;
-      }
-      return <ul key={key}>{renderHastChildren(node.children, options, true, inListItem)}</ul>;
-    }
-    case "ol": {
-      const start = typeof props.start === "number" ? props.start : undefined;
-      return <ol key={key} start={start}>{renderHastChildren(node.children, options, true, inListItem)}</ol>;
-    }
-    case "li": {
-      const dataChecked = typeof props.dataChecked === "string" ? props.dataChecked : undefined;
-      if (dataChecked === "true" || dataChecked === "false") {
-        const checked = dataChecked === "true";
-        return renderTaskListItem(node, key, options, checked, checked ? "done" : "pending");
-      }
-      const children = renderHastChildren(node.children, options, true, true);
-      return (
-        <CommentPassage key={key} as="li" node={node} data-change={change}>
-          <div>{children}</div>
-        </CommentPassage>
-      );
-    }
-    case "pre": {
-      if (props.dataMarkdown === "") {
-        const raw = hastTextContent(node);
-        const math = parseMathMarkdownSource(raw, true);
-        if (math) {
-          return (
-            <CommentPassage key={key} as="div" node={node} data-change={change}>
-              <MathFormula tex={math.tex} displayMode raw={raw} />
-            </CommentPassage>
-          );
-        }
-        return <pre key={key} data-markdown="">{raw}</pre>;
-      }
-      const language = typeof props.dataLanguage === "string" ? props.dataLanguage : "";
-      const rawRunIndex = typeof props.dataNornRunIndex === "string" ? props.dataNornRunIndex : "";
-      const runBlockIndex = !options.diffMode && /^\d+$/u.test(rawRunIndex) ? Number(rawRunIndex) : null;
-      const text = hastTextContent(node).replace(/\n$/u, "");
-      return (
-        <MarkdownCodeBlock
-          key={key}
-          language={language}
-          runBlockIndex={runBlockIndex}
-          text={text}
-          node={node}
-        />
-      );
-    }
-    case "code": {
-      const text = hastTextContent(node);
-      const renderAtomicInline = (content: ReactNode): ReactNode => {
-        const selectionWrappers = collectSelectionSpanDomProps(node.children);
-        const atomic = (
-          <span
-            key={selectionWrappers.length === 0 ? key : undefined}
-            data-hast-len={text.length}
-            data-comment-raw-text={text}
-            className="inline"
-          >
-            {content}
-          </span>
-        );
-        if (selectionWrappers.length === 0) return atomic;
-        let wrapped: ReactNode = atomic;
-        for (let i = selectionWrappers.length - 1; i >= 0; i -= 1) {
-          const domProps = selectionWrappers[i]!;
-          wrapped = (
-            <span key={i === 0 ? key : undefined} {...domProps}>
-              {wrapped}
-            </span>
-          );
-        }
-        return wrapped;
-      };
-      if (props.dataMarkdown === "") {
-        const math = parseMathMarkdownSource(text, false);
-        if (math) {
-          return renderAtomicInline(<MathFormula tex={math.tex} displayMode={false} raw={text} />);
-        }
-        return <code key={key} data-markdown="">{text}</code>;
-      }
-      const span = loneMessageReference(text);
-      if (span) {
-        return renderAtomicInline(<MessageReferenceChip span={span} />);
-      }
-      return <code key={key}>{renderHastChildren(node.children, options, false)}</code>;
-    }
-    case "table":
-      return (
-        <MarkdownTableBlock key={key} node={node}>
-          {renderHastChildren(node.children, options, true)}
-        </MarkdownTableBlock>
-      );
-    case "tbody":
-      return <tbody key={key}>{renderHastChildren(node.children, options, true)}</tbody>;
-    case "tr": {
-      return <tr key={key} data-change={change}>{renderHastChildren(node.children, options, true)}</tr>;
-    }
-    case "th":
-    case "td": {
-      const align = typeof props.dataAlign === "string"
-        ? (props.dataAlign as CSSProperties["textAlign"])
-        : undefined;
-      const shortCell = isShortCell(hastTextContent(node));
-      return (
-        <CommentPassage
-          key={key}
-          as={node.tagName}
-          node={node}
-          {...(node.tagName === "th" ? { scope: "col" } : {})}
-          data-change={change}
-          style={align ? { textAlign: align } : undefined}
-          data-short-cell={shortCell ? "" : undefined}
-        >
-          {renderHastChildren(node.children, options, true)}
-        </CommentPassage>
-      );
-    }
-    case "a": {
-      const href = typeof props.href === "string" ? props.href : "";
-      const children = renderHastChildren(node.children, options, false);
-      if (parseChannelFile(href)) return <DocumentFile key={key} src={href}>{children}</DocumentFile>;
-      if (href.startsWith(GITHUB_FILE_REFERENCE_SCHEME)) {
-        const reference = parseGitHubFileReference(href);
-        if (reference) {
-          return (
-            <a
-              key={key}
-              href={gitHubFileUrl(reference)}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="page-github-file-link"
-            >
-              {children}
-            </a>
-          );
-        }
-      }
-      if (props.dataStreamingLink === "pending") {
-        // Match finalized `<a>` font weight (`font-medium`) and underline metrics so
-        // closing `)` enables clickability with 0px width or line-wrap shift.
-        return (
-          <span
-            key={key}
-            data-streaming-link="pending"
-            className="font-medium text-primary/75 underline decoration-dotted underline-offset-2"
-          >
-            {children}
-          </span>
-        );
-      }
-      if (href.startsWith(CONNECTOR_EMBED_SCHEME) && parseConnectorEmbedHref(href)) {
-        return (
-          <span
-            key={key}
-            data-connector-embed-ref={parseConnectorEmbedHref(href) ?? undefined}
-            className={CONNECTOR_EMBED_LINK_CLASS}
-          >
-            {children}
-          </span>
-        );
-      }
-      const refSpan = loneMessageReference(href);
-      if (refSpan && (refSpan.kind === "page" || refSpan.kind === "channel")) {
-        const linkText = hastTextContent(node);
-        const trimmedLabel = linkText.trim();
-        const customLabel = trimmedLabel && trimmedLabel !== href.trim() ? trimmedLabel : undefined;
-        return (
-          <span
-            key={key}
-            data-hast-len={linkText.length}
-            data-comment-raw-text={linkText}
-            className="inline"
-          >
-            <MessageReferenceChip span={refSpan} customLabel={customLabel} />
-          </span>
-        );
-      }
-      const isDocumentHash = href.startsWith("#") && parseChannelDocumentHash(href) !== null;
-      const safeHref = isDocumentHash || isSafeRichTextHref(href) ? href : undefined;
-      if (!safeHref) return <Fragment key={key}>{children}</Fragment>;
-      if (!isDocumentHash && allowExternalMedia && directMediaLink(safeHref)) {
-        return <MediaLink key={key} href={safeHref}>{children}</MediaLink>;
-      }
-      const title = typeof props.title === "string" ? props.title : undefined;
-      const onOpenInternalAppLink = options.onOpenInternalAppLink;
-      const handleClick = (event: ReactMouseEvent<HTMLAnchorElement>) => {
-        if (event.defaultPrevented || event.button !== 0) return;
-        if (isEditableProseLink(event.currentTarget)) {
-          if (!activatesDocumentLink(event.nativeEvent)) {
-            // Cancel native navigation but bubble to the block's caret handler.
-            event.preventDefault();
-            return;
-          }
-          event.stopPropagation();
-          if (!event.currentTarget.ownerDocument.getSelection()?.isCollapsed) {
-            event.preventDefault();
-            return;
-          }
-        } else if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
-          return;
-        }
-        if (onOpenInternalAppLink?.(safeHref)) event.preventDefault();
-      };
-      return (
-        <a
-          key={key}
-          href={safeHref}
-          data-prose-link=""
-          onPointerDown={(event) => {
-            if (isEditableProseLink(event.currentTarget)) startLinkSelection(event.nativeEvent);
-          }}
-          className="[[data-coeditable-block]_&]:cursor-text [[data-coeditable-block]_&]:[-webkit-user-drag:none]"
-          title={title}
-          {...(isDocumentHash ? {} : { target: "_blank", rel: "noreferrer" })}
-          onClick={handleClick}
-        >
-          {children}
-        </a>
-      );
-    }
-    case "img": {
-      const src = typeof props.src === "string" ? props.src : "";
-      const alt = typeof props.alt === "string" ? props.alt : "";
-      if (options.diffMode) return <span key={key}>{alt || "Image"}</span>;
-      const place = attachmentPlaceFromSrc(src);
-      if (place !== null) {
-        return <MessagePicture key={key} place={place} alt={alt} />;
-      }
-      if (!allowExternalMedia || !isSafeMessageImageSrc(src)) return null;
-      return <MessageMarkdownImage key={key} src={src} alt={alt} />;
-    }
-    case "br":
-      return <br key={key} />;
-    case "strong":
-      return <strong key={key}>{renderHastChildren(node.children, options, mentionsActive)}</strong>;
-    case "em":
-      return <em key={key}>{renderHastChildren(node.children, options, mentionsActive)}</em>;
-    case "s":
-      return (
-        <s key={key}>
-          <NonOperationalMentions>{renderHastChildren(node.children, options, mentionsActive)}</NonOperationalMentions>
-        </s>
-      );
-    case "ins":
-      return (
-        <ins key={key} className={options.diffMode ? DIFF_INS_CLASS : undefined}>
-          {renderHastChildren(node.children, options, mentionsActive)}
-        </ins>
-      );
-    case "del":
-      return (
-        <del
-          key={key}
-          className={options.diffMode ? (options.wholeRemoved ? DIFF_WHOLE_REMOVED_DEL_CLASS : DIFF_DEL_CLASS) : undefined}
-        >
-          <NonOperationalMentions>{renderHastChildren(node.children, options, mentionsActive)}</NonOperationalMentions>
-        </del>
-      );
-    case "span": {
-      const domProps = toSpanDomProps(props);
-      const isSelection = "data-collaborative-selection" in domProps;
-      return (
-        <span key={key} {...domProps}>
-          {renderHastChildren(node.children, options, isSelection ? true : mentionsActive)}
-        </span>
-      );
-    }
-    default:
-      return null;
-  }
+  return renderer({
+    node,
+    props,
+    key,
+    options,
+    mentionsActive,
+    inListItem,
+    allowExternalMedia: options.allowExternalMedia !== false,
+    change: strProp(props, "dataChange"),
+  });
 }
 
 /** Renders a `SelectionHastNode` tree derived from `pageSchema` JSON into React nodes. */

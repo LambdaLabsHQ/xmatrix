@@ -11,80 +11,42 @@ import { cn } from "@/lib/utils";
 
 import { Face } from "./face";
 import {
-  FLEET_MATRIX_CELL_CLASS,
-  FLEET_MATRIX_CELL_LINE_CLASS,
-  FLEET_MATRIX_CELL_TD_CLASS,
-  FLEET_MATRIX_COLUMN_COMPACT_WIDTH_CLASS,
-  FLEET_MATRIX_COLUMN_FILLER_WIDTH_CLASS,
-  FLEET_MATRIX_COLUMN_HEADING_CLASS,
-  FLEET_MATRIX_COLUMN_NAME_CLASS,
-  FLEET_MATRIX_COLUMN_TH_CLASS,
-  FLEET_MATRIX_MACHINE_LABEL_CLASS,
-  FLEET_MATRIX_MACHINE_TH_CLASS,
-  FLEET_MATRIX_ROW_TH_CLASS,
-  FLEET_MATRIX_SCROLL_CLASS,
-  FLEET_MATRIX_TABLE_CLASS,
-  FLEET_MATRIX_WRAPPER_CLASS,
+  FLEET_MATRIX_CELL_CLASS, FLEET_MATRIX_CELL_LINE_CLASS, FLEET_MATRIX_CELL_TD_CLASS,
+  FLEET_MATRIX_COLUMN_COMPACT_WIDTH_CLASS, FLEET_MATRIX_COLUMN_FILLER_WIDTH_CLASS,
+  FLEET_MATRIX_COLUMN_HEADING_CLASS, FLEET_MATRIX_COLUMN_NAME_CLASS, FLEET_MATRIX_COLUMN_TH_CLASS,
+  FLEET_MATRIX_MACHINE_LABEL_CLASS, FLEET_MATRIX_MACHINE_TH_CLASS, FLEET_MATRIX_ROW_TH_CLASS,
+  FLEET_MATRIX_SCROLL_CLASS, FLEET_MATRIX_TABLE_CLASS, FLEET_MATRIX_WRAPPER_CLASS,
 } from "./fleet-matrix-frames";
 import { MachineLoadGlanceBars } from "./machine-load-panel";
 import { ToolStateDot, type ToolState } from "./tool-split";
 import { listenForOverlayDismissal } from "./use-overlay-dismiss";
 
-/** What one agent is on one machine, as its cell says it. */
 export type FleetMatrixCell = (
-  /** An agent of this Space: its state. */
-  | { kind: "agent"; state: ToolState; label: string; detail: string; working: number;
-    /** A name the Space gave it, where that is not its program's. */
-    name?: string;
-    /** The harness's signed-in account on the reader's own machine. */
-    account?: string;
-    usage: readonly { key: string; label: string; percent: number; detail?: string }[] }
-  /** Installed on the reader's own machine and not in this Space. */
+  | {
+    kind: "agent"; state: ToolState; label: string; detail: string; working: number;
+    name?: string; account?: string;
+    usage: readonly { key: string; label: string; percent: number; detail?: string }[];
+  }
   | { kind: "off"; account?: string }
-  /** Not installed on the reader's own machine. */
   | { kind: "absent" }
-  /** Its machine cannot run it. */
   | { kind: "unsupported" }
-  /** Nothing is known: another member's machine, or one that has not reported what it holds. */
   | { kind: "unknown" }
-) & {
-  /** What is being done to it on its machine now ("Installing…"): said in place of its state until it is done. */
-  busy?: string;
-};
+) & { busy?: string };
 
-export type FleetMatrixColumn = {
-  harness: string;
-  /** What this agent does across the machines, for its heading's hint. */
-  summary: string;
-  /** Opens what the Space set on this agent; an agent the Space does not have yet opens nothing. */
-  onOpen?: () => void;
-};
-
+export type FleetMatrixColumn = { harness: string; summary: string; onOpen?: () => void };
 export type FleetMatrixRow = {
-  key: string;
-  name: string;
-  /** The machine as the row's heading: its mark, name, what it does, and how it is opened. */
-  heading: ReactNode;
-  /** Offline: what is on it cannot work now, so its row steps back. */
-  dimmed: boolean;
-  /** Rows of one group stand together under its label; the reader's own machines have none. */
-  group?: string;
+  key: string; name: string; heading: ReactNode; dimmed: boolean; group?: string;
   cells: Record<string, FleetMatrixCell>;
 };
-
 export type FleetMatrixCellKey = { row: string; harness: string };
-
-/** A cell's editor, kept alive while its cell is chosen or while what it started still runs. */
 export type FleetMatrixEditor = FleetMatrixCellKey & { label: string; node: ReactNode };
 
 export const cellId = (cell: FleetMatrixCellKey) => `${cell.row}|${cell.harness}`;
 
-/** The window closest to its limit: the one that decides whether this agent can take more work. */
 export function tightest(usage: Extract<FleetMatrixCell, { kind: "agent" }>["usage"]) {
-  return usage.length ? [usage.reduce((worst, reading) => reading.percent > worst.percent ? reading : worst)] : [];
+  return usage.length ? [usage.reduce((worst, reading) => (reading.percent > worst.percent ? reading : worst))] : [];
 }
 
-/** Shared status readout + tightest quota bar for one Space-registered cell (matrix or mobile grid). */
 export function FleetCellBusyReadout({ busy }: { busy: string }) {
   return (
     <span className="flex w-full min-w-0 items-center gap-1.5 text-xs font-semibold">
@@ -94,53 +56,76 @@ export function FleetCellBusyReadout({ busy }: { busy: string }) {
   );
 }
 
-/** Shared state line and tightest usage bar for an active agent cell. */
 export function FleetCellAgentReadout({ cell }: { cell: Extract<FleetMatrixCell, { kind: "agent" }> }) {
   const meter = tightest(cell.usage);
   return (
     <>
-      <span className={cn(FLEET_MATRIX_CELL_LINE_CLASS,
+      <span className={cn(
+        FLEET_MATRIX_CELL_LINE_CLASS,
         cell.state === "attention" ? "font-semibold text-[var(--m-ink-attention,var(--accent))]"
           : cell.working > 0 ? "font-semibold text-foreground"
-            : cell.state === "offline" ? "text-muted-foreground" : "font-medium text-foreground/80")}>
-        {/* On, though its machine is away: the row is dimmed, and the mark stays the one of an agent that is on. */}
+            : cell.state === "offline" ? "text-muted-foreground" : "font-medium text-foreground/80",
+      )}>
         <ToolStateDot state={cell.state === "offline" ? "running" : cell.state} />
         <span className="min-w-0 truncate">{cell.label}</span>
       </span>
       {cell.account && (
-        <span data-testid="fleet-cell-account" className="block w-full truncate text-[11px] leading-tight text-muted-foreground"
-          title={cell.account}>{cell.account}</span>
+        <span
+          data-testid="fleet-cell-account"
+          className="block w-full truncate text-[11px] leading-tight text-muted-foreground"
+          title={cell.account}
+        >
+          {cell.account}
+        </span>
       )}
-      {meter.length > 0 && <MachineLoadGlanceBars glance={meter} testId="agent-usage-glance" fullWidth
-        label={cell.usage.map((reading) => reading.detail).join(", ")} />}
+      {meter.length > 0 && (
+        <MachineLoadGlanceBars
+          glance={meter}
+          testId="agent-usage-glance"
+          fullWidth
+          label={cell.usage.map((r) => r.detail).join(", ")}
+        />
+      )}
     </>
   );
 }
 
-/**
- * Agents × machines, as a table that is edited where it is read. A row is a
- * machine, a column an agent, and a cell is that agent on that machine:
- * working, ready, waiting on its owner, off in this Space, or not installed.
- * Choosing a cell opens its editor under it, where it is installed, signed in,
- * turned on or off, without leaving the table. The + at the end of the
- * headings adds a column (an agent no machine has yet); the last row adds a
- * row (a machine). A heading still opens its machine or its agent.
- */
-export function FleetMatrix({ columns, rows, selected, onSelect, editors, addColumn, addRow }: {
+export type FleetMatrixSharedProps<Row> = {
   columns: FleetMatrixColumn[];
-  rows: FleetMatrixRow[];
+  rows: Row[];
   selected: FleetMatrixCellKey | null;
   onSelect: (cell: FleetMatrixCellKey | null) => void;
   editors: FleetMatrixEditor[];
-  /** Agents no machine has yet: choosing one adds its column. */
   addColumn?: { options: Array<{ harness: string; name: string }>; onAdd: (harness: string) => void };
-  /** How another machine joins: the table's last row, opened in place. */
   addRow?: { open: boolean; onToggle: () => void; content: ReactNode };
+};
+
+export function FleetCellUnsupported({ harness, machine, className, children }: {
+  harness: string; machine: string; className: string; children: ReactNode;
 }) {
+  const title = `${harness} cannot run on ${machine}`;
+  return (
+    <span className={className} data-testid="fleet-cell" data-state="unsupported" title={title}>
+      {children}
+      <span className="sr-only">{title}</span>
+    </span>
+  );
+}
+
+const CHOSEN = "bg-foreground/5 outline outline-2 -outline-offset-2 outline-foreground/40";
+
+export function FleetMatrix({
+  columns,
+  rows,
+  selected,
+  onSelect,
+  editors,
+  addColumn,
+  addRow,
+}: FleetMatrixSharedProps<FleetMatrixRow>) {
   const table = useRef<HTMLDivElement | null>(null);
   const [choosingColumn, setChoosingColumn] = useState(false);
   const [scrollEdge, setScrollEdge] = useState({ left: false, right: false });
-  // Few columns keep a natural column width with a trailing filler so + sits beside the last agent rather than far right.
   const hasFiller = columns.length <= 6;
   const sticky = cn(
     "sticky left-0 z-10 bg-[var(--app-panel-paper,var(--background))] transition-[background-color,box-shadow]",
@@ -155,7 +140,7 @@ export function FleetMatrix({ columns, rows, selected, onSelect, editors, addCol
     const sync = () => {
       const left = scroller.scrollLeft > 1;
       const right = scroller.scrollLeft + scroller.clientWidth < scroller.scrollWidth - 1;
-      setScrollEdge((current) => current.left === left && current.right === right ? current : { left, right });
+      setScrollEdge((cur) => (cur.left === left && cur.right === right ? cur : { left, right }));
     };
     sync();
     const resized = new ResizeObserver(sync);
@@ -206,11 +191,18 @@ export function FleetMatrix({ columns, rows, selected, onSelect, editors, addCol
               })}
               {addColumn && (
                 <th scope="col" className="w-9 border-b border-foreground/10 pb-1.5 pl-1 text-left align-bottom font-normal">
-                  <button type="button" onClick={() => setChoosingColumn(!choosingColumn)} aria-expanded={choosingColumn}
-                    aria-haspopup="menu" data-testid="fleet-add-column" data-cell="+" disabled={addColumn.options.length === 0}
+                  <button
+                    type="button"
+                    onClick={() => setChoosingColumn(!choosingColumn)}
+                    aria-expanded={choosingColumn}
+                    aria-haspopup="menu"
+                    data-testid="fleet-add-column"
+                    data-cell="+"
+                    disabled={addColumn.options.length === 0}
                     title={addColumn.options.length ? "Add an agent: a column for one no machine has yet" : "Every agent xMatrix knows is already a column"}
                     aria-label="Add an agent"
-                    className={actionClass({ variant: "quiet", size: "icon-sm" })}>
+                    className={actionClass({ variant: "quiet", size: "icon-sm" })}
+                  >
                     <Plus className="size-4" aria-hidden="true" />
                   </button>
                 </th>
@@ -263,8 +255,10 @@ export function FleetMatrix({ columns, rows, selected, onSelect, editors, addCol
         )}
       </div>
       {scrollEdge.right && (
-        <div aria-hidden="true"
-          className="pointer-events-none absolute inset-y-0 right-0 z-20 w-10 bg-gradient-to-l from-[var(--app-panel-paper,var(--background))] to-transparent" />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-y-0 right-0 z-20 w-10 bg-gradient-to-l from-[var(--app-panel-paper,var(--background))] to-transparent"
+        />
       )}
     </div>
   );
@@ -283,11 +277,10 @@ function FleetMatrixRowLines({ row, columns, sticky, span, hasAddColumn, hasFill
         </tr>
       )}
       <tr aria-label={row.name} data-testid="fleet-machine" className="group/row transition-colors hover:bg-foreground/[0.025]">
-        <th scope="row" className={cn(
-          sticky,
-          FLEET_MATRIX_ROW_TH_CLASS,
-          "group-hover/row:bg-[color-mix(in_oklab,var(--foreground)_2.5%,var(--app-panel-paper,var(--background)))]",
-        )}>
+        <th
+          scope="row"
+          className={cn(sticky, FLEET_MATRIX_ROW_TH_CLASS, "group-hover/row:bg-[color-mix(in_oklab,var(--foreground)_2.5%,var(--app-panel-paper,var(--background)))]")}
+        >
           {row.heading}
         </th>
         {columns.map((column) => {
@@ -307,24 +300,28 @@ function FleetMatrixRowLines({ row, columns, sticky, span, hasAddColumn, hasFill
   );
 }
 
-const CELL = FLEET_MATRIX_CELL_CLASS;
-/** The chosen cell is ringed, as a spreadsheet rings the cell being edited. */
-const CHOSEN = "bg-foreground/5 outline outline-2 -outline-offset-2 outline-foreground/40";
-
 function FleetMatrixCellView({ cell, harness, machine, id, selected, onSelect }: {
   cell: FleetMatrixCell; harness: string; machine: string; id: string; selected: boolean; onSelect: () => void;
 }) {
   if (cell.kind === "unknown") return null;
   if (cell.kind === "unsupported") {
-    return <span className="block px-2 text-muted-foreground/45" data-testid="fleet-cell" data-state="unsupported"
-      title={`${harness} cannot run on ${machine}`}><span aria-hidden="true">—</span>
-      <span className="sr-only">{harness} cannot run on {machine}</span></span>;
+    return (
+      <FleetCellUnsupported
+        harness={harness}
+        machine={machine}
+        className="block px-2 text-muted-foreground/45"
+      >
+        <span aria-hidden="true">—</span>
+      </FleetCellUnsupported>
+    );
   }
   const edits = { type: "button" as const, onClick: onSelect, "data-cell": id, "aria-expanded": selected, "aria-haspopup": "dialog" as const };
+  const baseClass = cn(FLEET_MATRIX_CELL_CLASS, "hover:bg-foreground/5", selected && CHOSEN);
+
   if (cell.busy) {
     return (
       <button {...edits} data-testid={cell.kind === "agent" ? "agent-row" : "fleet-cell"} data-state="busy"
-        aria-label={`${harness} on ${machine}: ${cell.busy}`} className={cn(CELL, "hover:bg-foreground/5", selected && CHOSEN)}>
+        aria-label={`${harness} on ${machine}: ${cell.busy}`} className={baseClass}>
         <FleetCellBusyReadout busy={cell.busy} />
       </button>
     );
@@ -334,7 +331,7 @@ function FleetMatrixCellView({ cell, harness, machine, id, selected, onSelect }:
       <button {...edits} data-testid="fleet-cell" data-state="absent"
         title={`${harness} is not installed on ${machine}. Choose the cell to install it.`}
         aria-label={`${harness} is not installed on ${machine}`}
-        className={cn(CELL, "text-muted-foreground/30 group-hover/row:text-muted-foreground/55 hover:bg-foreground/5 hover:!text-foreground", selected && CHOSEN, selected && "!text-foreground")}>
+        className={cn(baseClass, "text-muted-foreground/30 group-hover/row:text-muted-foreground/55 hover:!text-foreground", selected && "!text-foreground")}>
         <Plus className="size-3.5" aria-hidden="true" />
       </button>
     );
@@ -344,11 +341,16 @@ function FleetMatrixCellView({ cell, harness, machine, id, selected, onSelect }:
       <button {...edits} data-testid="fleet-cell" data-state="off"
         title={`${harness} is installed on ${machine}${cell.account ? ` (${cell.account})` : ""} and off in this Space. Choose the cell to turn it on.`}
         aria-label={`${harness} on ${machine}: off in this Space${cell.account ? `, ${cell.account}` : ""}`}
-        className={cn(CELL, "text-muted-foreground/65 hover:bg-foreground/5 hover:text-foreground", selected && CHOSEN)}>
+        className={cn(baseClass, "text-muted-foreground/65 hover:text-foreground")}>
         <span className="flex items-center gap-1.5 text-[12.5px] leading-snug"><span className="size-2 shrink-0 rounded-full border border-current" aria-hidden="true" />Off</span>
         {cell.account && (
-          <span data-testid="fleet-cell-account" className="block w-full truncate text-[11px] leading-tight text-muted-foreground/80"
-            title={cell.account}>{cell.account}</span>
+          <span
+            data-testid="fleet-cell-account"
+            className="block w-full truncate text-[11px] leading-tight text-muted-foreground/80"
+            title={cell.account}
+          >
+            {cell.account}
+          </span>
         )}
       </button>
     );
@@ -357,19 +359,13 @@ function FleetMatrixCellView({ cell, harness, machine, id, selected, onSelect }:
     <button {...edits} data-testid="agent-row" data-state={cell.state}
       title={`${cell.name ?? harness} on ${machine}: ${cell.detail}${cell.account ? ` · ${cell.account}` : ""}`}
       aria-label={`${cell.name ?? harness} on ${machine}: ${cell.detail}${cell.account ? `, ${cell.account}` : ""}`}
-      className={cn(CELL, "hover:bg-foreground/5", selected && CHOSEN)}>
+      className={baseClass}>
       {cell.name && <span className="block w-full truncate text-xs text-muted-foreground">{cell.name}</span>}
       <FleetCellAgentReadout cell={cell} />
     </button>
   );
 }
 
-/**
- * A slip of the paper under the cell it belongs to. It is placed on the
- * window, not in the table, so the table's scroll never clips it; it follows
- * its cell as the page scrolls and flips above it where there is no room
- * below. Unseen it stays mounted: what was started in it goes on.
- */
 function AnchoredPaper({ root, cell, visible, label, onClose, narrow, children }: {
   root: RefObject<HTMLDivElement | null>; cell: string; visible: boolean; label: string; onClose: () => void;
   narrow?: boolean; children: ReactNode;
@@ -392,8 +388,7 @@ function AnchoredPaper({ root, cell, visible, label, onClose, narrow, children }
       const above = Math.max(0, at.top - 6 - 12);
       const useAbove = height > below && above > below;
       const maxHeight = Math.min(window.innerHeight * 0.7, useAbove ? above : below);
-      const top = useAbove ? at.top - 6 - Math.min(height, maxHeight) : at.bottom + 6;
-      setPlace({ left, top, maxHeight });
+      setPlace({ left, top: useAbove ? at.top - 6 - Math.min(height, maxHeight) : at.bottom + 6, maxHeight });
     };
     put();
     const resized = new ResizeObserver(put);
@@ -405,34 +400,28 @@ function AnchoredPaper({ root, cell, visible, label, onClose, narrow, children }
       window.removeEventListener("resize", put);
       document.removeEventListener("scroll", put, true);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- the anchor is looked up by `cell` each time it is placed
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- anchor is looked up by cell on each placement
   }, [visible, cell]);
 
-  useEffect(() => {
-    if (!visible) return;
-    return listenForOverlayDismissal((event) => {
-      const target = event.target instanceof Element ? event.target : null;
-      // A question asked from the slip (what access to grant) is part of what it is doing, not a click away from it.
-      if (!target || paper.current?.contains(target) || anchor()?.contains(target) || target.closest('[role="dialog"]')) return;
-      close.current();
-    }, () => close.current());
+  useEffect(() => (visible ? listenForOverlayDismissal((event) => {
+    const target = event.target instanceof Element ? event.target : null;
+    if (!target || paper.current?.contains(target) || anchor()?.contains(target) || target.closest('[role="dialog"]')) return;
+    close.current();
+  }, () => close.current()) : undefined),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- as above
-  }, [visible, cell]);
+    [visible, cell]);
 
   if (typeof document === "undefined") return null;
   return createPortal(
-    // The app root paints paper; this one only carries the theme to the slip.
-    // Stay just under `--z-overlay` so confirmation dialogs opened from the slip always stack above it.
     <div className="xmatrix-app fixed z-[calc(var(--z-overlay)-1)]"
       style={visible && place ? { left: place.left, top: place.top, background: "transparent" }
         : visible ? { left: 0, top: 0, visibility: "hidden", background: "transparent" } : { display: "none" }}>
       <PaperPopover ref={paper} role="dialog" aria-label={label} data-testid="fleet-cell-editor"
         style={place ? { maxHeight: place.maxHeight } : undefined}
-        className={cn("app-tool-detail max-h-[70vh] max-w-[calc(100vw-1.5rem)] overflow-y-auto border border-foreground/10 p-3",
-          narrow ? "w-56" : "w-[24rem]")}>
+        className={cn("app-tool-detail max-h-[70vh] max-w-[calc(100vw-1.5rem)] overflow-y-auto border border-foreground/10 p-3", narrow ? "w-56" : "w-[24rem]")}>
         {children}
       </PaperPopover>
     </div>,
-    document.body
+    document.body,
   );
 }
