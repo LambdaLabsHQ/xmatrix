@@ -1,3 +1,4 @@
+import { agentInstanceContractConstants } from "#mbt/runtime_contracts";
 import type {
   AgentGoalStatus,
   AgentLifecycleLayer,
@@ -27,18 +28,20 @@ import type {
   AgentInstanceBlockStreamResultMessage,
 } from "../block-stream.js";
 
+const AGENT_INSTANCE_CONTRACTS = agentInstanceContractConstants();
+
 /**
  * Advertised in `agent_instance_connected.hubCapabilities` when the Hub honors
  * `agent_instance_connect.joinChannel` in the same round trip as connect.
  */
-export const AGENT_CONNECT_JOIN_CHANNEL_CAPABILITY = "connect_join_channel_v1";
+export const AGENT_CONNECT_JOIN_CHANNEL_CAPABILITY = AGENT_INSTANCE_CONTRACTS.connect_join_channel_capability;
 
 /**
  * Advertised in `agent_instance_connected.hubCapabilities` when the Hub catches
  * up edited blocks (`sequence <= afterSequence`) on `join_channel` and
  * `replay_channel_history` using snapshot revision/timestamp/version watermarks.
  */
-export const AGENT_JOIN_EDIT_CATCHUP_CAPABILITY = "join_edit_catchup_v1";
+export const AGENT_JOIN_EDIT_CATCHUP_CAPABILITY = AGENT_INSTANCE_CONTRACTS.join_edit_catchup_capability;
 
 export interface AgentEditCatchupCursor {
   editedAt: string;
@@ -153,13 +156,13 @@ export interface AgentInstanceChannelMessageAck {
 }
 
 /** Runtime capability: consumes durable Agent Inbox wakes delivered as frames. */
-export const AGENT_INBOX_FRAME_CAPABILITY = "agent_inbox_frame";
+export const AGENT_INBOX_FRAME_CAPABILITY = AGENT_INSTANCE_CONTRACTS.inbox_frame_capability;
 
 /** Runtime capability: consumes native `document-comment` Agent Inbox wake frames. */
-export const AGENT_INBOX_DOCUMENT_COMMENT_CAPABILITY = "agent_inbox_document_comment_v1";
+export const AGENT_INBOX_DOCUMENT_COMMENT_CAPABILITY = AGENT_INSTANCE_CONTRACTS.inbox_document_comment_capability;
 
 /** Hub capability / client message type acknowledging a delivered Agent Inbox wake. */
-export const AGENT_INBOX_ACK_CAPABILITY = "agent_inbox_ack";
+export const AGENT_INBOX_ACK_CAPABILITY = AGENT_INSTANCE_CONTRACTS.inbox_ack_capability;
 
 /** Acknowledges one durable Agent Inbox wake this Instance consumed; not a Channel message ack. */
 export interface AgentInstanceInboxAckMessage {
@@ -384,7 +387,7 @@ export const AGENT_RUNTIME_TURN_INTERRUPT = WIRE_CONTRACTS.liveOutput.turnInterr
 export const AGENT_RUNTIME_QUEUED_CONTROL_SWITCH = WIRE_CONTRACTS.liveOutput.queuedControlSwitchCapability;
 
 /** What an Instance is doing at this moment of its turn. */
-export const LIVE_OUTPUT_STATES = ["thinking", "writing", "tool", "idle"] as const;
+export const LIVE_OUTPUT_STATES = AGENT_INSTANCE_CONTRACTS.live_output_states as unknown as readonly ["thinking", "writing", "tool", "idle"];
 export type LiveOutputState = typeof LIVE_OUTPUT_STATES[number];
 
 /** A frame carries at most this much appended text; a runtime splits what is longer. */

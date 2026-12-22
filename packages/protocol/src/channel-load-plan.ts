@@ -1,4 +1,8 @@
 import {
+  compileChannelLoadPlanDagJson,
+  normalizeHubOpenTimingsUsJson,
+} from "#mbt/page_presence_contracts";
+import {
   loadComposeAsymmetricRace,
   loadComposeParallelAll,
   loadComposeParallelRace,
@@ -13,6 +17,7 @@ import {
   type LoadStageBound,
 } from "@xmatrix/core-mbt";
 import rawPlanSpec from "./channel-load-plan.json" with { type: "json" };
+import { encodeMbtSentinelJson } from "./plain-record.js";
 
 export type { LoadBudgetDecision, LoadStageBound };
 
@@ -33,9 +38,7 @@ export type ChannelLoadTargetName =
   | "startupVisibleP95";
 
 export interface ChannelLoadWorkload {
-  /** Only an admitted, revision-matched tail with all layout dependencies can paint locally. */
   readonly startupSnapshot?: "complete" | "catalog_only" | "stale";
-  /** Evidence at press time, independent of how many messages are cached. */
   readonly preload?:
     | { readonly state: "ready" }
     | { readonly state: "pending"; readonly remaining?: LoadStageBound }
@@ -88,31 +91,6 @@ export type ChannelLoadDagNode =
 
 export const CHANNEL_LOAD_PLAN_SPEC = rawPlanSpec;
 
-function resolveDimCount(workload: ChannelLoadWorkload, dim: string): number {
-  switch (dim) {
-    case "openingRows":
-      return workload.openingRows ?? rawPlanSpec.envelope.maxVisibleOpeningRows;
-    case "catalogRows":
-      return workload.catalogRows ?? rawPlanSpec.envelope.maxStartupCatalogRows;
-    case "historyRows":
-      return workload.historyRows ?? rawPlanSpec.envelope.maxFoldedHistoryScan;
-    case "linkedPages":
-      return workload.linkedPages ?? rawPlanSpec.envelope.maxDocuments;
-    case "uniquePageBlocks":
-      return workload.uniquePageBlocks ?? 200;
-    case "launchMessages":
-      return workload.launchMessages ?? 12;
-    case "openWireKib":
-      return workload.openWireKib ?? 64;
-    case "historyWireKib":
-      return workload.historyWireKib ?? 48;
-    case "pagesWireKib":
-      return workload.pagesWireKib ?? 40;
-    default:
-      return 0;
-  }
-}
-
 export interface ChannelFrame0CommitOverride {
   readonly commitPasses?: number;
   readonly unpooledPortalRowUs?: number;
@@ -124,6 +102,51 @@ export interface ChannelFrame0CommitOverride {
   readonly passiveLiveEditorRowUs?: number;
   readonly coldMarkdownRowUs?: number;
 }
+
+const RAW_PLAN_SPEC_JSON = JSON.stringify(rawPlanSpec);
+
+type CompiledLoadOp =
+  | { op: "const"; lowerUs: number; upperUs: number; tailViolBps: number }
+  | {
+    op: "linear";
+    minFixedUs: number;
+    baseUpperUs: number;
+    queueWaitUs: number;
+    perItemUs: number;
+    itemCount: number;
+    perKibUs: number;
+    wireKib: number;
+    tailViolBps: number;
+  }
+  | {
+    op: "frame0_row_mount";
+    base: number;
+    openingRows: number;
+    passiveLiveEditorRowUs: number;
+    coldMarkdownRowUs: number;
+    defersPassiveLiveEditor: boolean;
+    prewarmedRestingAst: boolean;
+  }
+  | {
+    op: "frame0_commit";
+    singlePass: number;
+    commitPasses: number;
+    unpooledPortalRowUs: number;
+    openingRows: number;
+    syncTeardownUs: number;
+    deferredPreemptUs: number;
+  }
+  | { op: "serial" | "parallel_all"; a: number; b: number }
+  | { op: "parallel_race"; left: number; right: number; maxViolBps: number }
+  | { op: "vsync_paint"; prePaint: number; vsyncPeriodUs: number; paint: number; maxViolBps: number }
+  | {
+    op: "asymmetric_race";
+    incomplete: number;
+    fallback: number;
+    complete: number;
+    preservesCompleteBranch: boolean;
+    maxViolBps: number;
+  };
 
 /**
  * Evaluates a declarative Critical-Path Load-Plan DAG using the Z3-proved
@@ -139,126 +162,57 @@ export function evaluateChannelLoadPlanDag(
     readonly frame0CommitOverride?: ChannelFrame0CommitOverride;
   },
 ): LoadStageBound {
-  const workload = options?.workload ?? {};
-  const maxViolBps = options?.maxViolBps ?? rawPlanSpec.targets.switchP95.maxViolBps;
-  const overrides = options?.stageOverrides;
-  const stages = rawPlanSpec.stages as Record<string, {
-    minFixedUs: number;
-    baseUpperUs: number;
-    queueWaitUs: number;
-    perItemUs: number;
-    itemDim: string;
-    perKibUs: number;
-    wireDim: string;
-    tailViolBps: number;
-  }>;
-  const plans = rawPlanSpec.plans as Record<ChannelLoadPlanName, ChannelLoadDagNode>;
-
-  const evalNode = (node: ChannelLoadDagNode, seenRefs: ReadonlySet<string>): LoadStageBound => {
-    if (node.op === "stage" || node.op === "frame0_commit") {
-      const base = stages[node.stage];
-      if (!base) throw new Error(`Unknown channel load stage: ${node.stage}`);
-      const ov = overrides?.[node.stage];
-      const minFixedUs = ov?.minFixedUs ?? base.minFixedUs;
-      const baseUpperUs = Math.max(minFixedUs, ov?.baseUpperUs ?? base.baseUpperUs);
-      const singlePass = loadStageLinearBound({
-        minFixedUs,
-        baseUpperUs,
-        queueWaitUs: ov?.queueWaitUs ?? base.queueWaitUs,
-        perItemUs: ov?.perItemUs ?? base.perItemUs,
-        itemCount: resolveDimCount(workload, base.itemDim),
-        perKibUs: ov?.perKibUs ?? base.perKibUs,
-        wireKib: resolveDimCount(workload, base.wireDim),
-        tailViolBps: ov?.tailViolBps ?? base.tailViolBps,
-      });
-      if (node.op === "frame0_commit") {
-        const f0 = options?.frame0CommitOverride;
-        const openingRows = resolveDimCount(workload, "openingRows");
-        const rowMounted = loadStageFrame0RowMountBound({
-          base: singlePass,
-          openingRows,
-          passiveLiveEditorRowUs: f0?.passiveLiveEditorRowUs ?? rawPlanSpec.envelope.passiveLiveEditorRowUs,
-          coldMarkdownRowUs: f0?.coldMarkdownRowUs ?? rawPlanSpec.envelope.coldMarkdownRowUs,
-          defersPassiveLiveEditor:
-            f0?.defersPassiveLiveEditor ?? rawPlanSpec.envelope.defersPassiveLiveEditorOnFrame0,
-          prewarmedRestingAst:
-            f0?.prewarmedRestingAst ?? rawPlanSpec.envelope.prewarmsRestingRichAst,
-        });
-        return loadStageFrame0CommitBound({
-          singlePass: rowMounted,
-          commitPasses: f0?.commitPasses ?? rawPlanSpec.envelope.maxPrePaintCommitPasses,
-          unpooledPortalRowUs: f0?.unpooledPortalRowUs ?? rawPlanSpec.envelope.unpooledPortalRowUs,
-          openingRows,
-          syncTeardownUs: f0?.syncEditorTeardownUs ?? rawPlanSpec.envelope.syncEditorTeardownUs,
-          deferredPreemptUs: f0?.deferredPreemptUs ?? rawPlanSpec.envelope.deferredPreemptUs,
-        });
-      }
-      return singlePass;
+  const compiled = compileChannelLoadPlanDagJson(
+    planName,
+    RAW_PLAN_SPEC_JSON,
+    encodeMbtSentinelJson(options),
+  );
+  if (!compiled.ok) throw new Error(compiled.error_msg);
+  const ops = JSON.parse(compiled.ops_json) as CompiledLoadOp[];
+  const regs: LoadStageBound[] = [];
+  for (const op of ops) {
+    switch (op.op) {
+      case "const":
+        regs.push({ lowerUs: op.lowerUs, upperUs: op.upperUs, tailViolBps: op.tailViolBps });
+        break;
+      case "linear":
+        regs.push(loadStageLinearBound(op));
+        break;
+      case "frame0_row_mount":
+        regs.push(loadStageFrame0RowMountBound({ ...op, base: regs[op.base]! }));
+        break;
+      case "frame0_commit":
+        regs.push(loadStageFrame0CommitBound({ ...op, singlePass: regs[op.singlePass]! }));
+        break;
+      case "serial":
+        regs.push(loadComposeSerial(regs[op.a]!, regs[op.b]!));
+        break;
+      case "parallel_all":
+        regs.push(loadComposeParallelAll(regs[op.a]!, regs[op.b]!));
+        break;
+      case "parallel_race":
+        regs.push(loadComposeParallelRace(regs[op.left]!, regs[op.right]!, op.maxViolBps));
+        break;
+      case "vsync_paint":
+        regs.push(loadStageVsyncPaintBound({
+          prePaint: regs[op.prePaint]!,
+          vsyncPeriodUs: op.vsyncPeriodUs,
+          paint: regs[op.paint]!,
+          maxViolBps: op.maxViolBps,
+        }));
+        break;
+      case "asymmetric_race":
+        regs.push(loadComposeAsymmetricRace({
+          incompleteBranch: regs[op.incomplete]!,
+          fallbackWaterfall: regs[op.fallback]!,
+          completeBranch: regs[op.complete]!,
+          preservesCompleteBranch: op.preservesCompleteBranch,
+          maxViolBps: op.maxViolBps,
+        }));
+        break;
     }
-    if (node.op === "ref") {
-      if (seenRefs.has(node.plan)) throw new Error(`Cyclic channel load plan ref: ${node.plan}`);
-      const sub = plans[node.plan];
-      if (!sub) throw new Error(`Unknown referenced channel load plan: ${node.plan}`);
-      const nextSeen = new Set(seenRefs);
-      nextSeen.add(node.plan);
-      return evalNode(sub, nextSeen);
-    }
-    if (node.op === "serial" || node.op === "parallel_all") {
-      if (node.nodes.length === 0) {
-        return { lowerUs: 0, upperUs: 0, tailViolBps: 0 };
-      }
-      const combine = node.op === "serial" ? loadComposeSerial : loadComposeParallelAll;
-      let acc = evalNode(node.nodes[0]!, seenRefs);
-      for (let i = 1; i < node.nodes.length; i += 1) {
-        acc = combine(acc, evalNode(node.nodes[i]!, seenRefs));
-      }
-      return acc;
-    }
-    if (node.op === "vsync_paint") {
-      return loadStageVsyncPaintBound({
-        prePaint: evalNode(node.prePaint, seenRefs),
-        vsyncPeriodUs: options?.frame0CommitOverride?.vsyncPeriodUs ?? rawPlanSpec.envelope.vsyncPeriodUs,
-        paint: evalNode(node.paint, seenRefs),
-        maxViolBps,
-      });
-    }
-    if (node.op === "asymmetric_race") {
-      return loadComposeAsymmetricRace({
-        incompleteBranch: evalNode(node.incomplete, seenRefs),
-        fallbackWaterfall: evalNode(node.fallback, seenRefs),
-        completeBranch: evalNode(node.complete, seenRefs),
-        preservesCompleteBranch:
-          options?.preservesCompleteBranchOverride ?? node.preservesCompleteBranch,
-        maxViolBps,
-      });
-    }
-    if (node.op === "startup_snapshot") {
-      return evalNode({ op: "stage", stage: "startup_idb_tail_hydrate" }, seenRefs);
-    }
-    if (node.op === "preload_completion") {
-      const lookup = evalNode({ op: "stage", stage: "client_cache_lookup" }, seenRefs);
-      if (workload.preload?.state === "ready") return lookup;
-      // Unknown work has no certified tail. It may still finish immediately.
-      const remaining = workload.preload?.state === "pending" ? workload.preload.remaining : undefined;
-      // Reject malformed evidence before the numeric adapter can clamp it to zero.
-      if (remaining && Number.isSafeInteger(remaining.lowerUs) && remaining.lowerUs >= 0
-        && Number.isSafeInteger(remaining.upperUs) && remaining.upperUs >= remaining.lowerUs
-        && Number.isSafeInteger(remaining.tailViolBps) && remaining.tailViolBps >= 0 && remaining.tailViolBps <= 10_000) {
-        return loadComposeSerial(lookup, remaining);
-      }
-      return loadComposeSerial(lookup, { lowerUs: 0, upperUs: 0, tailViolBps: 10_000 });
-    }
-    const right = evalNode(node.right, seenRefs);
-    // A catalog hit says nothing about the presence or usability of the
-    // local document. Only the network branch can then supply the frame.
-    if (node.left.op === "startup_snapshot" && workload.startupSnapshot !== "complete") return right;
-    if (node.left.op === "preload_completion" && workload.preload?.state === "invalid") return right;
-    return loadComposeParallelRace(evalNode(node.left, seenRefs), right, maxViolBps);
-  };
-
-  const root = plans[planName];
-  if (!root) throw new Error(`Unknown channel load plan: ${planName}`);
-  return evalNode(root, new Set([planName]));
+  }
+  return regs[compiled.result_reg]!;
 }
 
 export function verifyChannelLoadPlanBudget(
@@ -306,19 +260,18 @@ export interface HubOpenObservedPhaseTimingsMs {
 
 /**
  * Evaluates a single observed `POST /api/channels/open` execution through the
- * Z3-proved max-plus DAG algebra so any unmodeled gap (such as auth/revocation
- * stalls outside `openChannelBootstrap`) surfaces explicitly as `unaccountedMs`.
+ * Z3-proved max-plus DAG algebra so any unmodeled gap surfaces explicitly as `unaccountedMs`.
  */
 export function evaluateHubOpenObservedDag(timings: HubOpenObservedPhaseTimingsMs): {
   readonly modeledWallMs: number;
   readonly unaccountedWallMs: number;
   readonly p95Decision: LoadBudgetDecision;
 } {
-  const point = (ms: number | undefined): LoadStageBound => {
-    const us = Math.max(0, Math.round((Number.isFinite(ms) && (ms ?? 0) > 0 ? (ms ?? 0) : 0) * 1_000));
-    return loadStageLinearBound({
-      minFixedUs: us,
-      baseUpperUs: us,
+  const us = normalizeHubOpenTimingsUsJson(encodeMbtSentinelJson(timings));
+  const point = (v: number): LoadStageBound =>
+    loadStageLinearBound({
+      minFixedUs: v,
+      baseUpperUs: v,
       queueWaitUs: 0,
       perItemUs: 0,
       itemCount: 0,
@@ -326,15 +279,14 @@ export function evaluateHubOpenObservedDag(timings: HubOpenObservedPhaseTimingsM
       wireKib: 0,
       tailViolBps: 0,
     });
-  };
-  const auth = point(timings.authParseWallMs);
-  const hist = point(timings.historyWallMs);
-  const mem = point(timings.memoryContextWallMs);
-  const edits = point(timings.editsAndPagesWallMs);
-  const launches = point(timings.launchesWallMs);
-  const priv = point(timings.privateResultsWallMs);
-  const sidecars = point(timings.sidecarsWallMs);
-  const revoc = point(timings.revocationWallMs);
+  const auth = point(us[1]!);
+  const hist = point(us[2]!);
+  const mem = point(us[3]!);
+  const edits = point(us[4]!);
+  const launches = point(us[5]!);
+  const priv = point(us[6]!);
+  const sidecars = point(us[7]!);
+  const revoc = point(us[8]!);
 
   const histAndMem = loadComposeParallelAll(hist, mem);
   const editsBranch = loadComposeSerial(histAndMem, edits);
@@ -345,11 +297,10 @@ export function evaluateHubOpenObservedDag(timings: HubOpenObservedPhaseTimingsM
     loadComposeParallelAll(privBranch, sidecars),
   );
   const fullDag = loadComposeSerial(loadComposeSerial(auth, coreWaves), revoc);
-  const observedTotalUs = Math.max(0, Math.round((Number.isFinite(timings.totalWallMs) ? timings.totalWallMs : 0) * 1_000));
   const p95Decision = loadDecideQuantileBudget({
     dag: fullDag,
     missingSampleBps: 0,
-    observedTotalUs,
+    observedTotalUs: us[0]!,
     modeledTotalUs: fullDag.upperUs,
     targetUs: rawPlanSpec.targets.switchP95.targetUs,
     maxViolBps: rawPlanSpec.targets.switchP95.maxViolBps,
