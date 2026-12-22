@@ -1,4 +1,5 @@
 import { xmatrixApiRequest } from "@/lib/query/api-client";
+import { pemCanAutoReloadStaleBuild } from "#mbt/page_editor_models";
 import { currentWebBuildId } from "@/lib/web-release-meta";
 
 export { currentWebBuildId };
@@ -41,9 +42,14 @@ export function canAutoReloadStaleBuild(options: {
   const cooldownMs = options.cooldownMs ?? STALE_BUILD_RELOAD_COOLDOWN_MS;
   try {
     const previous = readReloadAttempt(storage);
-    if (!previous) return true;
-    const elapsed = now - previous.at;
-    return !(previous.buildId === buildId && elapsed >= 0 && elapsed < cooldownMs);
+    return pemCanAutoReloadStaleBuild(
+      previous !== null,
+      previous?.buildId ?? "",
+      previous?.at ?? 0,
+      buildId,
+      now,
+      cooldownMs,
+    );
   } catch {
     return false;
   }

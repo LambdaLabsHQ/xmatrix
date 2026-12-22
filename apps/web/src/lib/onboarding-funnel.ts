@@ -6,6 +6,7 @@ import {
 } from "@xmatrix/protocol";
 import { diagnosticsMaySendNow } from "@/lib/diagnostics-preference";
 import { getDesktopBridge } from "@/lib/desktop/bridge";
+import { pemClassifyOnboardingDevice } from "#mbt/page_editor_models";
 import { xmatrixApiRequest } from "@/lib/query/api-client";
 
 export interface OnboardingDeviceEnvironment {
@@ -26,28 +27,16 @@ export interface OnboardingDeviceEnvironment {
  */
 export function classifyOnboardingDevice(env: OnboardingDeviceEnvironment): OnboardingDevice {
   const bridge = env.bridge;
-  if (bridge) {
-    const client = String(bridge.client ?? "").toLowerCase();
-    const platform = String(bridge.platform ?? "").toLowerCase();
-    if (client === "ios" || client === "android" || platform === "ios" || platform === "android") {
-      return "phone";
-    }
-    return "desktop_app";
-  }
-  const ua = env.userAgent ?? "";
-  const maxTouchPoints = env.maxTouchPoints ?? 0;
-  if (/iPhone|iPad|iPod|Android/iu.test(ua) || (env.platform === "MacIntel" && maxTouchPoints > 1)) {
-    return "phone";
-  }
-  // Touch-screen Windows laptops (e.g. Surface) report maxTouchPoints > 0 even
-  // in desktop mode; desktop OS UAs stay desktop_web in narrow windows too.
-  if (/Windows|Macintosh|Mac OS X/iu.test(ua)) {
-    return "desktop_web";
-  }
-  if (env.narrowViewport && env.coarsePointer) {
-    return "phone";
-  }
-  return "desktop_web";
+  return pemClassifyOnboardingDevice(
+    Boolean(bridge),
+    String(bridge?.client ?? ""),
+    String(bridge?.platform ?? ""),
+    env.platform ?? "",
+    env.userAgent ?? "",
+    env.maxTouchPoints ?? 0,
+    Boolean(env.narrowViewport),
+    Boolean(env.coarsePointer),
+  ) as OnboardingDevice;
 }
 
 export function onboardingDevice(): OnboardingDevice {

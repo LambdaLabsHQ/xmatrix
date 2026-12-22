@@ -8,6 +8,12 @@ pub fn adjacent_invocation_span_index(FixedArray[Int32], FixedArray[Int32], Int3
 
 pub fn build_page_focus_needles(FixedArray[String]) -> FixedArray[String]
 
+pub fn can_auto_reload_stale_build(Bool, String, Double, String, Double, Double) -> Bool
+
+pub fn choose_incoming_authority(Bool, Double, Bool, Double) -> Bool
+
+pub fn classify_onboarding_device(Bool, String, String, String, String, Int32, Bool, Bool) -> String
+
 pub fn compute_cursor_glide(Double, Double, Double, Bool) -> CursorGlidePlan?
 
 pub fn compute_media_drag_selection_span(Int32?, Int32?, FixedArray[MediaDragNode], DragSweep) -> SpanRange?
@@ -16,9 +22,19 @@ pub fn decide_crdt_attach(Bool, Bool, Double, Double, Double, Bool, String, Stri
 
 pub fn decode_unverified_jwt_claims(String) -> JwtClaims?
 
+pub fn is_app_shell_route_location(String) -> Bool
+
+pub fn is_browser_notice_message(String) -> Bool
+
 pub fn is_live_block_ime_input_event(String?, Bool) -> Bool
 
 pub fn is_live_block_ime_key_event(Bool, String?, Int32) -> Bool
+
+pub fn is_peer_channel_snapshot_stale(Bool, Double, Bool, Double, Double, Double) -> Bool
+
+pub fn is_signed_in_app_route_path(String) -> Bool
+
+pub fn is_stale_build(String, String, Bool, String) -> Bool
 
 pub fn is_transient_auth_status(Int32?) -> Bool
 
@@ -30,7 +46,11 @@ pub fn jwt_expires_at_seconds_result(String) -> JwtExpiresAt?
 
 pub fn jwt_subject_and_exp(String) -> JwtSubjectExp?
 
+pub fn localized_site_path(String, String) -> String
+
 pub fn matches_focus_needles(String, FixedArray[String]) -> Bool
+
+pub fn may_start_command(String) -> Bool
 
 pub fn message_provenance(String?) -> String?
 
@@ -41,6 +61,8 @@ pub fn normalize_page_focus_text(String) -> String
 pub fn older_history_query_scope_key(Bool, Double) -> Int32
 
 pub fn older_page_advanced_cursor(Bool, String, String, Bool, String, String) -> Bool
+
+pub fn parse_channel_revision(Bool, Bool, Double) -> ChannelRevisionValue?
 
 pub fn pem_abs_double(Double) -> Double
 
@@ -88,6 +110,8 @@ pub fn remove_declaration_from_markdown(String, String) -> String
 
 pub fn same_subject_replacement_jwt(String, String?, Bool, Double, Bool) -> String?
 
+pub fn sanitize_script_filename(Bool, String) -> String?
+
 pub fn selection_enters_invocation_span(Int32, Int32, Int32, Int32) -> Bool
 
 pub fn short_id(String) -> String
@@ -121,6 +145,10 @@ pub fn timeline_spring_at(Double, Double, Double) -> RiseState
 // Errors
 
 // Types and methods
+pub(all) struct ChannelRevisionValue {
+  value : Double
+}
+
 pub(all) struct CrdtAttachDecision {
   action : String
   reason : String

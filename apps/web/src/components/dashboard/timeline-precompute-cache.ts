@@ -34,6 +34,7 @@ import { applyAutoFoldToTimelineRows, collectPrReviewStates } from "./timeline-a
 import { assignStableTimelineRowKeys, expandPageEditsScope } from "./timeline-view-model";
 import { turnFailuresContinuedByLaterSpeech } from "./turn-failure";
 import { isOpaqueWorkingActorId } from "./working-cursor-state";
+import { pemMayStartCommand } from "#mbt/page_editor_models";
 import type { TimelineItem } from "./workspace-shell-message-model";
 
 export const EMPTY_HEIGHT_ESTIMATES: number[] = [];
@@ -63,10 +64,7 @@ export const TIMELINE_TOP_SLOT_FLOW_CLASS_NAME = cn(
   DOCUMENT_COLUMN_CLASS_NAME,
 );
 export function mayStartCommand(body: string): boolean {
-  if (!body) return false;
-  const c = body.charCodeAt(0);
-  // Named commands start with an Agent mention or the xmatrix CLI prefix.
-  return c === 0x2f || c === 0x60 || c <= 0x20 || c === 0x40 || c === 0xff20 || /^xmatrix\s/iu.test(body);
+  return pemMayStartCommand(body);
 }
 
 export interface PrecomputedOpeningRowHint {
