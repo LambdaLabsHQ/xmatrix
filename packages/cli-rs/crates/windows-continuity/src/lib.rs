@@ -1859,6 +1859,10 @@ mod tests {
         }
     }
 
+    fn test_journal_payload(committed: ArtifactIdentity) -> JournalPayload {
+        journal_payload(committed, None, false)
+    }
+
     fn artifact(name: &str, digest: char) -> ArtifactIdentity {
         ArtifactIdentity {
             generation: name.into(),
