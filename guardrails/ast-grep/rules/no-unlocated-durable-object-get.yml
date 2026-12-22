@@ -1,0 +1,12 @@
+id: no-unlocated-durable-object-get
+language: TypeScript
+severity: error
+message: "Do not call `.idFromName(...)` directly in Hub code; use `getLocatedDurableObjectStub(...)` from `packages/hub/src/relay-authority-locator.ts` so `XMATRIX_RUNTIME_LOCATION_HINT` is applied consistently."
+files:
+  - packages/hub/src/**/*.ts
+ignores:
+  - packages/hub/src/relay-authority-locator.ts
+  - "**/*.test.*"
+  - "**/*.spec.*"
+rule:
+  pattern: $NS.idFromName($$$)

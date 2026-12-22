@@ -1,4 +1,5 @@
 import { sha256Hex } from "@xmatrix/protocol";
+import { getLocatedDurableObjectStub } from "./relay-authority-locator";
 import type { Env } from "./types";
 
 /**
@@ -51,8 +52,11 @@ export async function loginEmailAttemptLimits(email: string): Promise<AttemptLim
 }
 
 /** Asks the broker to charge one attempt to every counter; false when any is spent. */
-export async function admitAttempt(env: Pick<Env, "DEVICE_AUTH">, limits: AttemptLimit[]): Promise<boolean> {
-  const broker = env.DEVICE_AUTH.get(env.DEVICE_AUTH.idFromName("default"));
+export async function admitAttempt(
+  env: Pick<Env, "DEVICE_AUTH"> & { XMATRIX_RUNTIME_LOCATION_HINT?: string },
+  limits: AttemptLimit[],
+): Promise<boolean> {
+  const broker = getLocatedDurableObjectStub(env.DEVICE_AUTH, "default", env);
   const response = await broker.fetch("https://device-auth/internal/attempts/admit", {
     method: "POST",
     body: JSON.stringify({ limits }),

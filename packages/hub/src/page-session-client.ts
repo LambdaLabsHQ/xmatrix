@@ -3,7 +3,7 @@ import type { AuthUser } from "./auth";
 import { pageRepositoryOptions } from "./page-blocks-flag";
 import type { PageSessionPrincipal } from "./page-session";
 import { pageSessionId } from "./page-session-id";
-import { relayRuntimeLocationHint } from "./relay-authority-locator";
+import { getLocatedDurableObjectStub } from "./relay-authority-locator";
 import { createPostgresAuthorityDatabase } from "./postgres-authority-fleet";
 import { POSTGRES_MESSAGE_CONNECT_TIMEOUT_MS } from "./postgres-message-database-policy";
 import { runPrincipalOf } from "./run-principal";
@@ -71,9 +71,7 @@ export function sessionPrincipal(authUser: AuthUser, conversationId?: string): P
 export function pageSessionStub(env: Env, spaceId: string, pageId: string): DurableObjectStub {
   const namespace = env.RELAY_PAGE_SESSION;
   if (!namespace) throw new PageControlError("page_session_unavailable", 503, "Live page sessions are unavailable");
-  const locationHint = relayRuntimeLocationHint(env.XMATRIX_RUNTIME_LOCATION_HINT);
-  const id = namespace.idFromName(pageSessionId(spaceId, pageId));
-  return locationHint ? namespace.get(id, { locationHint }) : namespace.get(id);
+  return getLocatedDurableObjectStub(namespace, pageSessionId(spaceId, pageId), env);
 }
 
 export async function sessionCall(env: Env, spaceId: string, pageId: string, path: string,
