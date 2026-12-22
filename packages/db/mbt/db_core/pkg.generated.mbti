@@ -1,0 +1,264 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "xmatrix/db_mbt/db_core"
+
+// Values
+pub fn base_revision_for_change(Int32, Bool, Int32) -> BaseRevisionResult
+
+pub fn check_directory_cache_mode(String, String) -> String?
+
+pub fn check_directory_placement_match(String, Double, String, Double, String) -> String?
+
+pub fn clamp_recent_changes_limit(Bool, Double) -> Int32
+
+pub fn classify_database_error_code_fields(Bool, String?, String, String) -> String
+
+pub fn classify_hyperdrive_provider_reason_fields(Bool, String?, String) -> String?
+
+pub fn classify_read_message_preview(Bool, Bool, Bool, Bool) -> Int32
+
+pub fn compute_run_end_rest_state(Bool, Bool, String, String, String?, String?, Bool, Bool) -> String?
+
+pub fn connectivity_breaker_admit(BreakerSnapshot, Double) -> BreakerAdmitResult
+
+pub fn connectivity_breaker_failure(BreakerSnapshot, Double, String, String, String) -> BreakerSnapshot
+
+pub fn connectivity_breaker_initial() -> BreakerSnapshot
+
+pub fn connectivity_breaker_release_probe(BreakerSnapshot, Double) -> BreakerSnapshot
+
+pub fn connectivity_breaker_success() -> BreakerSnapshot
+
+pub fn database_driver_error_specs() -> FixedArray[DatabaseDriverMessageSpecRow]
+
+pub fn database_failure_code_tables() -> DatabaseFailureCodeTables
+
+pub fn decode_invocation_page_cursor_struct(String, String) -> DecodedInvocationCursor
+
+pub fn default_block_revision_retention_policy() -> BlockRevisionRetentionPolicyData
+
+pub fn effective_execution_revision(Double, Bool, Double) -> Double
+
+pub fn encode_database_failure_extras_json(String) -> String
+
+pub fn encode_invocation_page_cursor_fields(String, Bool, String, String, Bool, String, String, Int32, Bool, String, String, Bool, String, String, Bool, String, String) -> String?
+
+pub fn encode_stored_message_preview(String, String, Bool) -> StoredMessagePreviewResult
+
+pub fn is_before_opencode_sign_in(String, Bool, Double, Bool, Double) -> Bool
+
+pub fn is_database_connectivity_code(String) -> Bool
+
+pub fn is_database_retryable_evidence_code(String) -> Bool
+
+pub fn is_database_transport_code(String) -> Bool
+
+pub fn is_inventory_model_catalog_eligible(String, Bool, Bool, Bool, Bool, Bool, String, String, String, Int32, Int32, String) -> Bool
+
+pub fn is_resumable_channel_run(String?, Bool, Bool, String?, Bool) -> Bool
+
+pub fn is_retryable_plain_database_driver_message(String) -> Bool
+
+pub fn is_spawn_failure_code(String) -> Bool
+
+pub fn is_sqlstate_class_08(String) -> Bool
+
+pub fn is_valid_command_principal_kind(String) -> Bool
+
+pub fn normalize_database_failure_evidence_json(String, Bool, String, Bool, Double) -> String
+
+pub fn normalize_registration_space_state(String?) -> String?
+
+pub fn parse_database_failure_evidence_json(String) -> String
+
+pub fn parse_database_failure_extras_json(FixedArray[String], FixedArray[String], FixedArray[String], String) -> String
+
+pub fn parse_reusable_instance_row_json(String) -> String
+
+pub fn project_invocation_progress_json(String, String, Double, Bool, Bool, String?, String?) -> String
+
+pub fn public_runtime_error_code(String) -> String?
+
+pub fn registration_key_values_array(String, String, String, String) -> FixedArray[String]
+
+pub fn resolve_channel_creator(String?, String?, String?) -> String?
+
+pub fn resolve_channel_published(String, Bool) -> Bool
+
+pub fn resolve_continuation_machine_constraint(String?, Bool, Bool, Bool, Bool) -> String?
+
+pub fn resolve_message_row_scalars(Double, String?, String?, Double, Bool, Double) -> MessageRowScalars
+
+pub fn resolve_public_launch_failure_code(String?, String?) -> String?
+
+pub fn resolve_public_launch_failure_message(String?, String?) -> String
+
+pub fn select_reusable_channel_instance_candidate(FixedArray[ReusableCandidateInput], Bool, String?, String?, String?, String?, Bool, String?, String?, String?, String?) -> ReusableSelectionResult
+
+pub fn strip_continuation_mention_prefix(String) -> String?
+
+pub fn strip_repo_prefix(String) -> String
+
+pub fn summarize_page_change_glimpses(FixedArray[String], Int32) -> PageChangeGlimpseSummary
+
+pub fn trim_repository_catalog(FixedArray[String], Bool, FixedArray[String], FixedArray[String]) -> TrimmedRepositoryCatalog
+
+pub fn validate_command_hex_digest(String) -> String?
+
+pub fn validate_command_integer(Double, Double, Double) -> Bool
+
+pub fn validate_command_nonnegative(Double) -> Bool
+
+pub fn validate_command_positive(Double, Double) -> Bool
+
+pub fn validate_command_text(String, Int32) -> String?
+
+pub fn validate_continuation_source_fields(Bool, Double, String?, String?, String?, String?, String?, String?, String?, Bool, Double, Bool, Double, String?, Bool, Double) -> Bool
+
+// Errors
+
+// Types and methods
+pub(all) struct BaseRevisionResult {
+  has_base : Bool
+  base_revision : Int32
+}
+
+pub(all) struct BlockRevisionRetentionPolicyData {
+  skip_work_activity_updates : Bool
+  copy_on_first_edit : Bool
+  coalesce_same_execution : Bool
+  coalesce_window_seconds : Int32
+  max_fact_block_revisions : Int32
+}
+
+pub(all) struct BreakerAdmitResult {
+  admitted : Bool
+  probe : Bool
+  next_state : BreakerSnapshot
+  rejection_state : String
+  failure_code : String
+  failure_operation : String
+  failure_query : String
+  failure_count : Int32
+  failure_age_ms : Double
+  retry_after_ms : Double
+}
+
+pub(all) struct BreakerSnapshot {
+  kind : String
+  failures : Int32
+  streak_started_at : Double
+  until : Double
+  probe_deadline : Double
+  opens : Int32
+  failure_count : Int32
+  has_last_failure : Bool
+  last_failure_code : String
+  last_failure_operation : String
+  last_failure_query : String
+  last_failure_at : Double
+}
+
+pub(all) struct DatabaseDriverMessageSpecRow {
+  message : String
+  code : String
+  driver_reason : String?
+  provider_reason : String?
+  retryable_plain_message : Bool
+}
+
+pub(all) struct DatabaseFailureCodeTables {
+  transport_codes : FixedArray[String]
+  capacity_codes : FixedArray[String]
+  transaction_conflict_codes : FixedArray[String]
+  connectivity_codes : FixedArray[String]
+  retryable_network_codes : FixedArray[String]
+  evidence_codes : FixedArray[String]
+}
+
+pub(all) struct DecodedInvocationCursor {
+  valid : Bool
+  has_launch : Bool
+  launch_ts : String
+  launch_id : String
+  has_rejection : Bool
+  rejection_ts : String
+  rejection_id : String
+  rejection_ord : Int32
+  has_continuation : Bool
+  continuation_ts : String
+  continuation_id : String
+  has_execution : Bool
+  execution_ts : String
+  execution_id : String
+  has_target : Bool
+  target_ts : String
+  target_id : String
+}
+
+pub(all) struct MessageRowScalars {
+  sequence : Double
+  position : String?
+  parent_message_id : String?
+  entity_version : Double
+  has_record_encoded_bytes : Bool
+  record_encoded_bytes : Double
+}
+
+pub(all) struct PageChangeGlimpseSummary {
+  added_lines : Int32
+  removed_lines : Int32
+  keep_count : Int32
+  truncated_glimpses : Int32
+}
+
+pub(all) struct ReusableCandidateInput {
+  index : Int32
+  excluded : Bool
+  binding_space_id : String?
+  owner_is_member : Bool
+  caller_may_launch : Bool
+  grant_state : String?
+  policy_state : String?
+  execution_fence_valid : Bool
+  owner_user_id : String
+  machine_id : String?
+  canonical_harness : String?
+  machine_tag_matches : Bool
+  normalized_repo : String?
+  normalized_checked_out_repos : FixedArray[String]
+  workspace_canonical_cwd : String?
+  model : String?
+  effort : String?
+  instance_status : String
+  has_active_exec : Bool
+  is_live_eligible : Bool
+  is_resting_eligible : Bool
+  resting_machine_online : Bool
+  has_last_completed_ms : Bool
+  last_completed_ms : Double
+  updated_at_ms : Double
+  channel_instance_id : Int32
+}
+
+pub(all) struct ReusableSelectionResult {
+  found : Bool
+  selected_index : Int32
+  mode : String
+}
+
+pub(all) struct StoredMessagePreviewResult {
+  ok : Bool
+  error_kind : String
+  stored_json : String
+}
+
+pub(all) struct TrimmedRepositoryCatalog {
+  repositories : FixedArray[String]
+  has_descriptions : Bool
+  desc_keys : FixedArray[String]
+  desc_values : FixedArray[String]
+}
+
+// Type aliases
+
+// Traits

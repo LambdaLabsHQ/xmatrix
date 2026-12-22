@@ -1,1161 +1,183 @@
-import type { AppConnectorProviderId, AppConnectorProviderKind } from "./authority.js";
-import type { AppConnectorProviderManifest } from "./app-connector-manifests.js";
-
-/*
- * Providers that deliver events through the per-connection ingress
- * (docs/design/connector-platform.md §3.3, §4). Each keeps its signing or
- * verification secret in the encrypted connector credential store; a
- * `generated` value is one the Hub mints for the admin to paste into the
- * provider, any other is copied from the provider into xMatrix.
- */
-
-type Credential = NonNullable<AppConnectorProviderManifest["credentials"]>[number];
-type Feature = { id: string; label: string; description: string };
-type Action = AppConnectorProviderManifest["actions"][number];
-
-function writeAction(id: string, label: string, description: string, usage: string): Action {
-  return { id, label, description, usage, effect: "write", completion: { trailingDelimiter: ":" } };
-}
-
-function readAction(id: string, label: string, description: string, usage: string): Action {
-  return { id, label, description, usage, effect: "read", completion: { trailingDelimiter: ":" } };
-}
-
-function restGatewayActions(providerName: string, options?: { readOnly?: boolean; accountPrefix?: string }): Action[] {
-  const prefix = options?.accountPrefix ? `${options.accountPrefix}:` : "";
-  const base: Action[] = [
-    readAction("api_schema", `${providerName} gateway routes`, `List allowed ${providerName} REPL gateway routes, methods, effects and notes.`, "* [optional route or keyword]"),
-    readAction("api_read", `Read ${providerName} API`, `Run an allowlisted ${providerName} read route with optional select= projection and structured JSON output for Norn.`, `${prefix}[METHOD:]/path[?k=v] [select=field,arr[].{id,name}]`),
-  ];
-  if (options?.readOnly) return base;
-  return [
-    ...base,
-    readAction("api_plan", `Preview ${providerName} write`, `Snapshot the current target without writing and return a before→after diff and digest for api_write.`, `${prefix}METHOD:/path [intent="Why"]\\n{JSON body}`),
-    writeAction("api_write", `Write ${providerName} API`, `Execute an allowlisted ${providerName} write after verifying the api_plan snapshot digest and write permission.`, `${prefix}METHOD:/path digest=<sha256> intent="Why"\\n{JSON body}`),
-  ];
-}
-
-function graphqlGatewayActions(providerName: string): Action[] {
-  return [
-    readAction("graphql_schema", `${providerName} GraphQL schema`, `Inspect ${providerName} GraphQL root operations or live-introspect a named type.`, "*|<TypeName>"),
-    readAction("graphql_read", `Query ${providerName} GraphQL`, `Run a bounded read-only ${providerName} GraphQL query with optional select= projection and structured JSON output for Norn.`, "* [select=path]\\nquery { … }"),
-    readAction("graphql_plan", `Preview ${providerName} mutation`, `Validate a ${providerName} GraphQL mutation without writing and compute its digest for graphql_write.`, '* intent="Why"\\nmutation { … }'),
-    writeAction("graphql_write", `Execute ${providerName} mutation`, `Run a ${providerName} GraphQL mutation after verifying its graphql_plan digest and write permission.`, '* digest=<sha256> intent="Why"\\nmutation { … }'),
-  ];
-}
-
-type ConnectorBase = {
-  id: AppConnectorProviderId;
-  name: string;
-  kind: AppConnectorProviderKind;
-  description: string;
-  defaultPermission?: "read" | "ask" | "write";
-  credentials: Credential[];
-  oauth?: AppConnectorProviderManifest["oauth"];
-};
-
-/* The fields every platform-built manifest shares. */
-function baseManifest(input: ConnectorBase): Omit<AppConnectorProviderManifest, "actions"> {
-  return { id: input.id, name: input.name, kind: input.kind, status: "available", description: input.description,
-    defaultPermission: input.defaultPermission ?? "write",
-    auth: { type: "api-token", scopes: [], secretRefs: [] }, ...(input.oauth ? { oauth: input.oauth } : {}),
-    credentials: input.credentials };
-}
-
-function eventConnector(input: ConnectorBase & {
-  source: { label: string; description: string; pattern: string; placeholder: string };
-  features: Feature[];
-  defaultFeatures?: string[];
-  actions?: Action[];
-}): AppConnectorProviderManifest {
-  return {
-    ...baseManifest(input),
-    defaultPermission: input.defaultPermission ?? (input.actions?.some(action => action.effect === "write") ? "write" : "read"),
-    events: {
-      source: input.source,
-      features: input.features,
-      defaultFeatures: input.defaultFeatures ?? input.features.map((feature) => feature.id),
-    },
-    actions: [
-      {
-        id: "subscribe",
-        label: `Subscribe ${input.source.label.toLowerCase()}`,
-        description: `Post ${input.name} events for a ${input.source.label.toLowerCase()} (or * for all) into the current channel.`,
-        completion: { trailingDelimiter: ":" },
-      },
-      {
-        id: "unsubscribe",
-        label: `Unsubscribe ${input.source.label.toLowerCase()}`,
-        description: `Stop posting ${input.name} events for a ${input.source.label.toLowerCase()} into the current channel.`,
-        completion: { trailingDelimiter: ":" },
-      },
-      ...(input.actions ?? []),
-    ],
-  };
-}
-
-function actionConnector(input: ConnectorBase & { actions: Action[] }): AppConnectorProviderManifest {
-  return { ...baseManifest(input), defaultPermission: input.defaultPermission ?? (input.actions.some(action => action.effect === "write") ? "write" : "read"), actions: input.actions };
-}
-
-const SLUG = "^[a-z0-9][a-z0-9_.-]{0,99}$";
-
-/* The values one-click OAuth keeps for a provider whose token expires. */
-/* Google sign-ins also name the account they reached (its address), shown on the connection's page. */
-export const GOOGLE_IDENTITY_SCOPES = ["openid", "https://www.googleapis.com/auth/userinfo.email"] as const;
-
-const OAUTH_TOKEN_CREDENTIALS: Credential[] = [
-  { id: "oauthToken", label: "OAuth access token", managed: true, description: "Set by Connect with OAuth; never typed by hand." },
-  { id: "oauthRefreshToken", label: "OAuth refresh token", managed: true, description: "Set by Connect with OAuth." },
-  { id: "oauthExpiresAt", label: "OAuth token expiry", managed: true, description: "Set by Connect with OAuth." },
-];
-
-function googleOAuth(
-  scopes: string[],
-  extraAuthorizeParams?: Record<string, string>,
-): NonNullable<AppConnectorProviderManifest["oauth"]> {
-  return {
-    authorizeUrl: "https://accounts.google.com/o/oauth2/v2/auth",
-    tokenUrl: "https://oauth2.googleapis.com/token",
-    scopes: [...GOOGLE_IDENTITY_SCOPES, ...scopes],
-    tokenField: "oauthToken",
-    extraAuthorizeParams: { access_type: "offline", prompt: "select_account consent", ...extraAuthorizeParams },
-  };
-}
-
-function googleActionConnector(input: Omit<ConnectorBase, "credentials" | "oauth"> & {
-  scopes: string[];
-  extraAuthorizeParams?: Record<string, string>;
-  extraCredentials?: Credential[];
-  resultRetentionDays?: number;
-  actions: Action[];
-}): AppConnectorProviderManifest {
-  return {
-    ...actionConnector({
-      ...input,
-      oauth: googleOAuth(input.scopes, input.extraAuthorizeParams),
-      credentials: [...OAUTH_TOKEN_CREDENTIALS, ...(input.extraCredentials ?? [])],
-    }),
-    auth: { type: "oauth", scopes: input.scopes, secretRefs: [] },
-    ...(input.resultRetentionDays !== undefined ? { resultRetentionDays: input.resultRetentionDays } : {}),
-  };
-}
+import {
+  eventConnectorManifests as mbtEventConnectorManifests,
+  googleIdentityScopes as mbtGoogleIdentityScopes,
+  type MbtConnectorManifest,
+} from "#mbt/connector_manifests";
+import type {
+  AppConnectorProviderId,
+  AppConnectorProviderKind,
+  AppConnectorProviderStatus,
+  CommandCompletionArgumentSchema,
+  CommandCompletionDelimiter,
+} from "./authority.js";
+import type { AppConnectorProviderManifest, ConnectorResultPreview } from "./app-connector-manifests.js";
 
 export { SPACE_CONNECTOR, SPACE_FLOW_SOURCE, SPACE_PAGE_SOURCE } from "./space-connector.js";
 
-export const EVENT_CONNECTOR_MANIFESTS: AppConnectorProviderManifest[] = [
-  actionConnector({
-    id: "x", name: "X", kind: "chat",
-    defaultPermission: "ask",
-    description: "Connect X accounts with each account's own X Developer App (OAuth 1.0a keys). Every command names its account; publishing asks for approval by default. Only the connecting member and their Agents use that account. API usage bills directly to your own X Developer account; quote-posting requires Enterprise API access.",
-    credentials: [{ id: "accounts", label: "X accounts", managed: true,
-      description: "Encrypted OAuth 1.0a keys for each connected X account, managed in Apps → X → X accounts." }],
-    actions: [
-      readAction("accounts", "List connected accounts", "List only the X accounts this caller owns; no tokens are returned.", "*"),
-      readAction("read_post", "Read post", "Read one post and its public engagement metrics as an explicitly selected connected account.", "<account>/<post id>"),
-      readAction("timeline", "Read account posts", "Read at most 10 recent posts and public engagement metrics of the selected connected account.", "<account>"),
-      readAction("ads_accounts", "List X Ads accounts", "List X Ads accounts accessible to the selected connected account (requires X Ads API access).", "<account>"),
-      readAction("ads_campaigns", "List X Ads campaigns", "List campaigns, budgets, schedules, and statuses for one X Ads account.", "<account>/<ads account id> [with_deleted=true] [limit=1-50]"),
-      readAction("ads_stats", "Read X Ads analytics", "Read synchronous X Ads performance metrics (spend, impressions, CPM, clicks, link clicks, CTR, CPC, engagements, video funnel) over up to 7 days. Omit ids to query listed campaigns automatically.", "<account>/<ads account id> [entity=CAMPAIGN|LINE_ITEM|ACCOUNT] [ids=id1,id2] [days=1-7] [start=ISO] [end=ISO] [granularity=TOTAL|HOUR|DAY] [placement=ALL_ON_TWITTER|PUBLISHER_NETWORK] [metrics=ENGAGEMENT,BILLING,VIDEO,WEB_CONVERSION]"),
-      readAction("ads_funding", "List X Ads funding instruments", "List funding instruments, credit limits, and funded amounts for one X Ads account (X Ads API v12 may not expose Premium Business coupon credit balances separately).", "<account>/<ads account id> [with_deleted=true] [limit=1-50]"),
-      writeAction("post", "Publish post", "Publish as the explicitly selected account. Supports X Premium long posts, optional replyTo post ID, and mediaReceipt or mediaReceipts (up to 4 images, 1 GIF, or 1 video) from this account and Channel. Asks for approval of the exact account and content by default.", '<account> {"text":"…","replyTo":"optional post id","mediaReceipts":["optional upload receipts"]}'),
-      writeAction("edit_post", "Edit post", "Edit a recent post as the explicitly selected account using X edit_options (requires X Premium within X's edit window). Replaces the full post text.", '<account>/<post id> {"text":"…"}'),
-      writeAction("delete_post", "Delete post", "Delete one post owned by the explicitly selected account.", "<account>/<post id>"),
-      writeAction("quote", "Quote post (Enterprise)", "Publish a quote as the selected account. X requires Enterprise API access; unavailable on self-serve pay-per-use.", "<account>/<post id> <text>"),
-      writeAction("upload_media", "Upload image, GIF, or video", "Upload one PNG/JPEG/WebP image (at most 5 MiB), GIF (at most 15 MiB), or MP4/MOV video (at most 64 MiB) attachment from this Channel to the selected account. Separate approval is needed to publish.", "<account> <message id>/<attachment id>"),
-      writeAction("publish_media", "Publish post with media", "Upload 1–4 images, 1 GIF, or 1 MP4/MOV video attachment from this Channel and publish with the exact text (and optional replyTo) as the selected account, in one approval.", '<account> {"text":"…","media":["<message id>/<attachment id>"],"replyTo":"optional post id"}'),
-      writeAction("thread", "Publish thread", "Upload any attached Channel media and publish 2–10 chained posts (threads or main post plus first-reply link) as the selected account, in one approval. Optional replyTo chains onto an existing post.", '<account> {"posts":[{"text":"…","media":["optional <msg>/<att>"]},{"text":"…"}],"replyTo":"optional post id"}'),
-      writeAction("draft_article", "Create X Article draft", "Compile Markdown (including code blocks, tables, dividers, display LaTeX $$…$$, embedded posts, and optional coverImage/coverMedia, images, and media for inline PNG/JPEG/WebP, GIF, or MP4/MOV attachments or upload receipts) into an X Article draft for the selected X Premium account.", '<account> {"title":"…","markdown":"…","coverImage":"optional <msg>/<att>","images":{"key":"<msg>/<att>"},"media":{"key":"<msg>/<att> or receipt"}}'),
-      writeAction("publish_article", "Publish X Article", "Publish an X Article for the selected X Premium account from Markdown (uploading/verifying optional cover and inline images, GIFs, or MP4/MOV videos and creating a draft first) or by existing draft ID.", '<account> {"title":"…","markdown":"…","coverImage":"optional <msg>/<att>","media":{"key":"<msg>/<att> or receipt"}} or <account>/<draft id>'),
-      writeAction("upload_video", "Upload video", "Upload one MP4 or MOV attachment from this Channel to the selected account. At most 64 MiB; separate approval is needed to publish the uploaded video.", "<account> <message id>/<attachment id>"),
-      writeAction("publish_video", "Publish post with video", "Upload one MP4 or MOV attachment from this Channel and publish it with the exact text (and optional replyTo) as the selected account, in one approval. The video is uploaded when the post is published, so the approval does not expire with an upload receipt.", '<account> {"text":"…","video":"<message id>/<attachment id>","replyTo":"optional post id"}'),
-      readAction("media_status", "Read media processing status", "Check one uploaded media's processing state for its account-bound receipt.", "<account> <upload_media or upload_video receipt>"),
-    ],
-  }),
-  googleActionConnector({
-    id: "google", name: "Google Docs, Drive & Sheets", kind: "docs",
-    description: "Read app-authorized Google Docs and Sheets, create files, and write work results. Access is limited to files created by or explicitly opened with xMatrix.",
-    scopes: ["https://www.googleapis.com/auth/drive.file"],
-    // Google Workspace AI Tools Addendum (from 2027-02-01): user data only for
-    // active user-authorized tasks and never kept after disconnecting.
-    resultRetentionDays: 29,
-    actions: [
-      readAction("read_sheet", "Read sheet range", "Read an explicit bounded A1 rectangle, including formula text.", "<spreadsheet id> <A1 range>"),
-      writeAction("update_sheet", "Update sheet range", "Write an exact rectangle of RAW values; formula-like strings remain text.", '<spreadsheet id> {"range":"Sheet1!A1:B2","values":[["name","count"],["result",1]]}'),
-      writeAction("create_sheet", "Create spreadsheet", "Create a blank app-authorized Google spreadsheet.", "new <title>"),
-      readAction("read_doc", "Read document", "Read a bounded plain-text excerpt across document tabs and tables. The file must already be authorized to xMatrix.", "<document id or Docs URL>"),
-      readAction("list_files", "List authorized files", "List up to 20 app-authorized Drive files; this does not search your entire Drive.", "*"),
-      writeAction("create_doc", "Create document", "Create a blank Google Doc with the supplied title.", "new <title>"),
-      writeAction("append_doc", "Append to document", "Append plain text to the selected tab, or the first tab when none is specified.",
-        "<document id or Docs URL>[#tab=<tab id>] <text>"),
-      readAction("mcp_tools", "List Workspace MCP tools", "List the live tools of Google's official Workspace MCP server with their input schemas and whether Google marks them read-only.", "<docs|drive|sheets|slides>"),
-      readAction("mcp_read", "Call Workspace MCP read tool", "Call one tool Google marks read-only on its Workspace MCP server, with JSON arguments matching its mcp_tools schema.", '<docs|drive|sheets|slides>/<tool> {"documentId":"…"}'),
-      writeAction("mcp_write", "Call Workspace MCP tool", "Call any other tool of Google's Workspace MCP server with JSON arguments matching its mcp_tools schema; uses the app write permission.", '<docs|drive|sheets|slides>/<tool> {"documentId":"…","requests":[…]}'),
-    ],
-  }),
-  googleActionConnector({
-    id: "googlesearchconsole", name: "Google Search Console", kind: "observability",
-    description: "Manage Search Console properties and sitemaps, verify site ownership, and read search performance and URL inspection results.",
-    scopes: ["https://www.googleapis.com/auth/webmasters", "https://www.googleapis.com/auth/siteverification"],
-    extraAuthorizeParams: { include_granted_scopes: "false" },
-    extraCredentials: [{ id: "oauthScopes", label: "Granted scopes", managed: true, description: "Confirmed by Google at consent; reconnect an older grant to enable verification." }],
-    actions: [
-      readAction("api_schema", "Inspect API schema", "Read the live Google Search Console Discovery v1 operations and request/response schemas (for example SearchAnalyticsQueryRequest, WmxSite, or searchanalytics.query).", "<*|operation|schema> [field.path]"),
-      readAction("list_sites", "List properties", "List the Search Console properties (including platform properties) and permission levels of the connected account.", "*"),
-      readAction("query", "Query search performance", "Search Analytics with concise options or bounded passthrough API JSON (including scope, type, filters, dimensions, startRow pagination, aggregation and fresh/hourly data). Inspect live fields with api_schema:SearchAnalyticsQueryRequest. At most 250 rows per call; dates are Pacific Time.",
-        "<sc-domain:example.com, https://www.example.com/, or sc-creator-profile:...> [by=query,page|none] [days=1-480] [limit=1-250] [type=web|webMultimodal|discover|…] [scope=overall|generativeAi] or <Search Analytics JSON>"),
-      readAction("inspect_url", "Inspect URL", "Read the full stored URL inspection including index status, canonicals, rich results and referring URLs; optionally choose a language.", "<property> <page url> [language=en-US]"),
-      writeAction("submit_sitemap", "Submit sitemap", "Submit or resubmit a sitemap URL that belongs to the property.", "<property> <sitemap url>"),
-      ...restGatewayActions("Search Console & Site Verification").filter(action => action.id !== "api_schema"),
-    ],
-  }),
-  actionConnector({
-    id: "bingwebmaster", name: "Bing Webmaster Tools", kind: "observability",
-    description: "Read Bing search traffic, top queries and pages and crawl statistics for your verified sites; submit URLs and sitemaps to Bing, or URLs to every IndexNow engine.",
-    // Sign in with Bing (the company OAuth client); an API key still works instead.
-    oauth: { authorizeUrl: "https://www.bing.com/webmasters/OAuth/authorize", tokenUrl: "https://www.bing.com/webmasters/oauth/token",
-      scopes: ["webmaster.manage"], tokenField: "oauthToken" },
-    credentials: [
-      ...OAUTH_TOKEN_CREDENTIALS,
-      { id: "apiKey", label: "Bing Webmaster API key",
-        description: "Instead of signing in: Bing Webmaster Tools → Settings → API access → API key." },
-      { id: "indexNowKey", label: "IndexNow key",
-        description: "For indexnow: the site's IndexNow key, published at https://<site>/<key>.txt." },
-    ],
-    actions: [
-      readAction("list_sites", "List sites", "List the sites of the Bing Webmaster account and whether each is verified.", "*"),
-      readAction("traffic", "Search traffic", "Daily Bing clicks and impressions, newest 30 days.", "<https://example.com/>"),
-      readAction("queries", "Top queries", "The 50 queries with the most Bing clicks, with impressions and average positions.", "<https://example.com/>"),
-      readAction("pages", "Top pages", "The 50 pages with the most Bing clicks, with impressions and average positions.", "<https://example.com/>"),
-      readAction("crawl_stats", "Crawl statistics", "Pages crawled, in index, crawl errors, 4xx/5xx, robots.txt blocks, timeouts and DNS failures, newest 14 days.", "<https://example.com/>"),
-      writeAction("submit_urls", "Submit URLs", "Ask Bing to crawl up to 100 URLs of the site; reports the remaining daily and monthly quota.", "<https://example.com/> <url> [<url> …]"),
-      writeAction("submit_sitemap", "Submit sitemap", "Submit or resubmit a sitemap URL inside the site.", "<https://example.com/> <sitemap url>"),
-      writeAction("indexnow", "Push to IndexNow", "Notify Bing, Yandex, Naver, Seznam and other IndexNow engines of up to 100 changed URLs of the site.", "<https://example.com/> <url> [<url> …]"),
-    ],
-  }),
-  googleActionConnector({
-    id: "googleadsense", name: "Google AdSense", kind: "observability",
-    description: "Read AdSense accounts, sites, ad units, earnings reports, payments, alerts and policy issues for the accounts the connected Google account can see. Read-only.",
-    scopes: ["https://www.googleapis.com/auth/adsense.readonly"],
-    actions: [
-      readAction("list_accounts", "List accounts", "List the AdSense accounts of the connected Google account with their state and time zone.", "*"),
-      readAction("report", "Earnings report",
-        "Earnings, page views, page RPM, impressions, clicks, ad requests, coverage and viewability over whole days in the account time zone, ending yesterday unless include_today. Defaults: by=date days=7 limit=50.",
-        "<pub-…> [by=date,month,domain,site,country,platform,page,format,ad_unit|none] [days=1-1095] [limit=1-250] [domain=example.com] [include_today]"),
-      ...restGatewayActions("AdSense", { readOnly: true }),
-    ],
-  }),
-  googleActionConnector({
-    id: "googleadmob", name: "Google AdMob", kind: "observability",
-    description: "Read AdMob publisher accounts, apps, ad units, mediation setup, and network or mediation earnings reports for the accounts the connected Google account can see. Read-only.",
-    scopes: ["https://www.googleapis.com/auth/admob.readonly"],
-    actions: [
-      readAction("list_accounts", "List accounts", "List the AdMob publisher accounts of the connected Google account with their reporting time zone and currency.", "*"),
-      readAction("list_apps", "List apps", "List the iOS and Android apps of an AdMob account with their app ID, store link and approval state.", "<pub-…>"),
-      readAction("list_adunits", "List ad units", "List the ad units of an AdMob account (optionally filtered to one app) with their ID, display name, format and ad types.", "<pub-…> [app=ca-app-pub-…~…]"),
-      readAction("report", "Earnings report",
-        "AdMob network or mediation earnings, impressions, clicks, CTR, RPM/eCPM, ad requests, matched requests and match/show rates over whole days in the account reporting time zone, ending yesterday unless include_today (or an explicit start/end range). Defaults: type=network by=date days=7 limit=50.",
-        "<pub-…> [type=network|mediation] [by=date,app,ad_unit,format,platform,country,app_version,serving_restriction,…|none] [days=1-1095 | start=YYYY-MM-DD end=YYYY-MM-DD] [limit=1-250] [app=ca-app-pub-…~…] [ad_unit=ca-app-pub-…/…] [platform=android|ios] [include_today]"),
-      ...restGatewayActions("AdMob", { readOnly: true }),
-    ],
-  }),
-  googleActionConnector({
-    id: "googlecalendar", name: "Google Calendar", kind: "docs",
-    description: "Read calendars, events and availability; create, edit and delete events under the app permission.",
-    scopes: ["https://www.googleapis.com/auth/calendar.events", "https://www.googleapis.com/auth/calendar.calendarlist.readonly", "https://www.googleapis.com/auth/calendar.events.freebusy"],
-    extraAuthorizeParams: { include_granted_scopes: "false" },
-    // Google Workspace AI Tools Addendum (from 2027-02-01): user data only for
-    // active user-authorized tasks and never kept after disconnecting.
-    resultRetentionDays: 29,
-    actions: [
-      readAction("list_calendars", "List calendars", "List up to 100 subscribed calendars with their id, time zone and access role. Follow nextPageToken explicitly.", '* [{"pageToken":"…"}]'),
-      readAction("list_events", "Read or search events", "Read a bounded interval with explicit UTC offsets; expands recurring events. Up to 100 events per page, at most 366 days per interval. Retain event id and etag for changes.", '<calendar id|primary> {"timeMin":"RFC3339","timeMax":"RFC3339","q":"optional search","maxResults":50,"pageToken":"optional"}'),
-      readAction("get_event", "Read event", "Read one exact event, its guests and recurrence, and current etag for safe changes.", "<calendar id|primary> <event id>"),
-      readAction("freebusy", "Check availability", "Read busy intervals for one calendar; unavailable or denied calendars are never reported as free.", '<calendar id|primary> {"timeMin":"RFC3339","timeMax":"RFC3339"}'),
-      writeAction("create_event", "Create event", "Create an event with an explicit base32hex id, title, start and end. Supports all-day dates, IANA time zones, guests and recurrence. Choose guest notifications with sendUpdates; unconfirmed writes are never automatically retried.", '<calendar id|primary> {"id":"unique base32hex id","summary":"Title","start":{"dateTime":"RFC3339"},"end":{"dateTime":"RFC3339"},"sendUpdates":"all|externalOnly|none"}'),
-      writeAction("update_event", "Edit event", "Patch selected event content with the exact current etag; stale edits fail instead of overwriting others. Attendee and recurrence arrays replace the complete field. A recurring master changes the series; an instance id changes one occurrence.", '<calendar id|primary> {"eventId":"…","etag":"quoted etag from get_event","sendUpdates":"all|externalOnly|none","summary":"New title"}'),
-      writeAction("delete_event", "Delete event", "Delete the exact event only while its etag still matches. A recurring master deletes the series; an instance id cancels one occurrence. Choose guest notifications explicitly.", '<calendar id|primary> {"eventId":"…","etag":"quoted etag from get_event","sendUpdates":"all|externalOnly|none"}'),
-      readAction("mcp_tools", "List Workspace MCP tools", "List the live tools of Google's official Workspace MCP server with their input schemas and whether Google marks them read-only.", "calendar"),
-      readAction("mcp_read", "Call Workspace MCP read tool", "Call one tool Google marks read-only on its Workspace MCP server, with JSON arguments matching its mcp_tools schema.", 'calendar/<tool> {"startTime":"…","endTime":"…"}'),
-      writeAction("mcp_write", "Call Workspace MCP tool", "Call any other tool of Google's Workspace MCP server with JSON arguments matching its mcp_tools schema; uses the app write permission.", 'calendar/<tool> {"summary":"…","startTime":"…","endTime":"…"}'),
-    ],
-  }),
-  googleActionConnector({
-    id: "googleanalytics", name: "Google Analytics", kind: "observability",
-    description: "Read Google Analytics 4 properties and traffic reports for the properties the connected Google account can see. Read-only.",
-    scopes: ["https://www.googleapis.com/auth/analytics.readonly"],
-    actions: [
-      readAction("list_properties", "List properties", "List the GA4 properties of the connected Google account with their account.", "*"),
-      readAction("report", "Traffic report", "Sessions, users, engaged sessions, engagement rate and key events; metrics=app reads an app's active users, new users (first opens), sessions, events and engagement time, by platform, os, version or event; metrics=search reads linked Search Console organic clicks, impressions, CTR and average position by page, country or device. channel=organic keeps Organic Search sessions only. Defaults: by=date (by=page for metrics=search) days=28 limit=50 metrics=traffic.",
-        "<property id> [by=date,month,page,channel,source,medium,country,device,platform,os,version,event,stream|none] [days=1-1095] [limit=1-250] [channel=organic|direct|referral|social|paid|email] [metrics=traffic|app|search]"),
-      ...restGatewayActions("Google Analytics", { readOnly: true }),
-    ],
-  }),
-  googleActionConnector({
-    id: "googleads", name: "Google Ads", kind: "observability",
-    defaultPermission: "ask",
-    description: "Create and manage advertising campaigns, budgets, targeting and creatives; enable or pause campaigns and read spend and conversions for the selected advertiser account.",
-    scopes: ["https://www.googleapis.com/auth/adwords"],
-    extraCredentials: [
-      { id: "customerId", label: "Selected advertiser customer ID", required: true,
-        description: "The ten-digit Google Ads advertiser account this connection may act on, with or without dashes. Every query and mutation is restricted to it." },
-      { id: "loginCustomerId", label: "Manager login customer ID",
-        description: "Optional ten-digit manager ID, only when the consenting Google user accesses the advertiser through that manager. Leave empty for direct access." },
-    ],
-    actions: [
-      readAction("list_accounts", "List accessible accounts", "List at most 100 directly accessible customer IDs. Does not traverse manager accounts or change the selected advertiser.", "*"),
-      readAction("read_account", "Read selected account", "Confirm the selected advertiser, currency and report time zone.", "<customer ID>"),
-      readAction("query", "Query campaigns and performance", "Read campaigns, budgets, creatives, targeting, spend and conversions with a bounded SELECT GAQL query. LIMIT is 1-250 (default 250); dates use the account time zone and Micros are integer millionths of its currency.", "<customer ID> <SELECT GAQL query>"),
-      readAction("validate_mutations", "Validate advertising changes", "Validate 1-25 linked Google Ads configuration operations without changing resources or enabling ads. Uses the selected customer and explicit currency.", '<customer ID> {"currencyCode":"USD","mutateOperations":[…]}'),
-      writeAction("mutate", "Configure advertising", "Atomically create or update budgets, campaigns, ad groups, creatives, assets and targeting. New campaigns must be PAUSED; no account, payer or access changes, removal or campaign activation. Monetary Micros fields are decimal strings in the explicit account currency. Unconfirmed writes are never automatically retried.", '<customer ID> {"currencyCode":"USD","mutateOperations":[…]}'),
-      writeAction("set_campaign_status", "Enable or pause campaign", "Enable or pause one campaign. Enabling binds the explicit currency and current non-shared average daily budget. Google can spend above the average on a day; it is not a hard daily spending cap.", '<customer ID>/<campaign ID> {"status":"PAUSED"} or {"status":"ENABLED","currencyCode":"USD","expectedDailyBudgetMicros":"10000000"}'),
-    ],
-  }),
-  googleActionConnector({
-    id: "googlebusinessprofile", name: "Google Business Profile", kind: "observability",
-    description: "Read Business Profile accounts, locations, search and Maps performance and reviews, and reply to reviews under the app permission.",
-    scopes: ["https://www.googleapis.com/auth/business.manage"],
-    actions: [
-      readAction("list_accounts", "List accounts", "List the Business Profile accounts of the connected Google account and your role in each.", "*"),
-      readAction("list_locations", "List locations", "List an account's locations with address, website and Maps link.", "<accounts/123>"),
-      readAction("performance", "Performance", "Search and Maps views, website clicks, calls and direction requests, summed over the range (ending three days ago). Default days=28.",
-        "<accounts/1/locations/2> [days=1-540]"),
-      readAction("reviews", "Reviews", "The 50 newest reviews with stars, reply state and text, and the location's average rating.", "<accounts/1/locations/2>"),
-      writeAction("reply_review", "Reply to review", "Post or replace the owner's public reply to one review.", "<accounts/1/locations/2/reviews/<id>> <reply text>"),
-      ...restGatewayActions("Business Profile"),
-    ],
-  }),
-  googleActionConnector({
-    id: "googleplay", name: "Google Play Console", kind: "deploy",
-    description: "Release Android apps from a channel: read tracks, upload app bundles, roll versions out to internal, closed or production testing, and manage testers, store listings, subscriptions and reviews through Google's official Play Developer API.",
-    scopes: ["https://www.googleapis.com/auth/androidpublisher", "https://www.googleapis.com/auth/playdeveloperreporting"],
-    extraAuthorizeParams: { include_granted_scopes: "false" },
-    extraCredentials: [
-      { id: "oauthScopes", label: "Granted scopes", managed: true,
-        description: "Confirmed by Google at consent; reconnect an older grant once Cloud Storage bulk-report access is enabled." },
-      { id: "reportsBucket", label: "Reports Cloud Storage bucket (optional)", plain: true,
-        description: "Optional for store_reports: sync in one click from Play Console → Download reports using the xMatrix Chrome extension, or paste from Copy Cloud Storage URI (pubsite_prod_rev_… or gs://pubsite_prod_rev_…). Passing bucket= once also saves it here." },
-      { id: "reportsServiceAccount", label: "Reports service account JSON (optional)",
-        description: "Optional fallback for store_reports: a Google Cloud Service Account JSON key granted View app information & download bulk reports / View financial data in Play Console." },
-    ],
-    actions: [
-      readAction("list_apps", "List apps", "The apps of the Play developer accounts the connected Google account can see, with their package names.", "* [pageToken]"),
-      readAction("tracks", "Read tracks", "Releases of production, beta, alpha, internal and any named custom track, with states and version codes; opens no edit. With an edit ID, every track as that edit holds it.", "<com.example.app>[/<editId>] [custom track…]"),
-      writeAction("release", "Release to a track", "Put version codes on a track (internal, alpha, beta, production or a custom closed track) and commit, in the edit an upload used or a new one (opening one deletes the account's other open edit). Default status completed; set inProgress with userFraction for a staged rollout.", '<com.example.app>[/<editId>] {"track":"internal","versionCodes":["42"],"releaseNotes":[{"language":"en-US","text":"…"}]}'),
-      readAction("base_plans", "Read subscription base plans", "Each base plan of a subscription as Google Play stores it: state, billing period, how many regions it is priced in and its price in one region.", "<com.example.app>/<subscription id> [US]"),
-      writeAction("base_plan", "Create subscription base plan", "Add an auto-renewing base plan to a subscription: the named region keeps exactly the stated price, Google converts it for every other region, and the plan can be activated in the same step. Existing base plans are kept.", '<com.example.app>/<subscription id>/<base plan id> {"period":"P1M","region":"US","price":{"currencyCode":"USD","units":"10"},"activate":true}'),
-      writeAction("one_time_product", "Create one-time product", "Create a one-time in-app product (such as remove ads) with its store title and description: the named region keeps exactly the stated price, Google converts it for every other region, and the purchase option can be activated in the same step. An existing product is left unchanged.", '<com.example.app>/<product id> {"title":"Remove Ads","description":"Play without ads","region":"US","price":{"currencyCode":"USD","units":"2","nanos":990000000},"activate":true}'),
-      readAction("vitals", "Android Vitals", "Android Vitals overview or daily trends from Play Developer Reporting: crash rate, ANR rate, slow start, slow rendering, LMK, excessive wakeups, stuck wakelocks and error counts, optionally sliced by version, API level, device or country.", "<com.example.app> [metric=overview|crash|anr|slow_start|slow_rendering|lmk|wakeups|wakelocks|errors] [days=1-30] [by=version|api|device|country|none]"),
-      readAction("error_issues", "Crash and ANR clusters", "Top grouped crash and ANR error issues from Play Developer Reporting with report counts, affected users, version ranges, cause and location.", "<com.example.app> [days=1-30] [limit=1-25] [type=all|crash|anr]"),
-      readAction("anomalies", "Vitals anomalies", "Active Android Vitals metric anomalies detected by Google Play.", "<com.example.app>"),
-      readAction("reviews", "Customer reviews", "Recent Google Play user reviews (last 7 days per Play API) with rating summary, version, reply state and text; optionally only unanswered.", "<com.example.app> [unanswered] [limit=1-50]"),
-      readAction("voided_purchases", "Refunded and voided purchases", "Voided, refunded or charged-back Play orders and subscriptions over the last 1-29 days, with reason and source breakdown.", "<com.example.app> [days=1-29] [limit=1-50]"),
-      readAction("store_reports", "Play Console bulk reports", "Read Play Console Cloud Storage CSV exports (installs, store performance/conversion, ratings, crashes, sales, earnings, subscriptions) from pubsite_prod_rev_* using optional reportsBucket and reportsServiceAccount credentials.", "<com.example.app> [kind=installs|store_performance|ratings|crashes|sales|earnings|subscriptions|list] [month=YYYYMM] [bucket=pubsite_prod_rev_…]"),
-      readAction("api_operations", "Find Play API operations", "Search the pinned androidpublisher v3 operation catalog by resource or operation name, with methods, paths and uploads.", "* [resource search]"),
-      readAction("api_schema", "Read Play API schema", "Read one operation's parameters and body, or a named schema, from the pinned discovery document.", "<operation or schema name>"),
-      readAction("api_read", "Read Play API resource", "Run one catalog GET with schema-checked parameters and bounded output. Use private reads for purchases, orders and users.", '<operation> {"path":{"packageName":"…"},"query":{}}'),
-      readAction("api_plan", "Preview Play API write", "Validate a catalog mutation and read its current target without writing. Returns a digest binding the exact request and resource state.", '<operation> {"path":{…},"body":{…}}'),
-      writeAction("api_write", "Write Play API resource", "Perform one catalog mutation after checking the digest from api_plan and current write authority. Never retried automatically.", '<operation> {"path":{…},"body":{…},"digest":"…"}'),
-      writeAction("api_upload", "Open Play upload", "Open a resumable upload for an upload operation (app bundle, APK, image, deobfuscation file); the machine with the file sends its bytes to the returned URL without a token. Runs only as xmatrix call; the URL returns to the caller alone and is masked in the Channel.", '<operation> {"path":{"packageName":"…","editId":"…"},"size":12345678}'),
-    ],
-  }),
-  actionConnector({
-    id: "pagespeed", name: "PageSpeed Insights", kind: "observability",
-    description: "Run Lighthouse on a public page through PageSpeed Insights and read real-user Core Web Vitals from the Chrome UX Report. Read-only.",
-    credentials: [
-      { id: "apiKey", label: "Google API key", required: true,
-        description: "A Google Cloud API key with the PageSpeed Insights API and Chrome UX Report API enabled; restrict it to those two APIs." },
-    ],
-    actions: [
-      readAction("audit", "Lighthouse audit", "Performance, accessibility, best-practices and SEO scores, lab metrics, the worst failing audits and the page's field data. Takes up to a minute.",
-        "<https://example.com/page> [strategy=mobile|desktop]"),
-      readAction("field", "Core Web Vitals", "p75 and good/needs-improvement/poor shares of LCP, INP, CLS, FCP and TTFB over the last 28 days. A bare origin reads the whole origin.",
-        "<https://example.com/page or origin> [form=phone|desktop|all] [scope=page|origin]"),
-    ],
-  }),
-  actionConnector({
-    id: "yandexwebmaster", name: "Yandex Webmaster", kind: "observability",
-    description: "Read Yandex site quality, indexing, site problems and popular search queries for your hosts, and queue pages for recrawl.",
-    credentials: [
-      { id: "token", label: "Yandex OAuth token", required: true,
-        description: "An OAuth token of the Yandex account with webmaster:hostinfo, plus webmaster:verify for recrawl (oauth.yandex.com)." },
-    ],
-    actions: [
-      readAction("list_hosts", "List hosts", "List the account's hosts with their Yandex host id and verification.", "*"),
-      readAction("summary", "Host summary", "Site quality index, pages in search, excluded pages and site problems by severity.", "<https:example.com:443>"),
-      readAction("queries", "Popular queries", "The 50 queries with the most clicks: shows, clicks and average positions over Yandex's recent window.", "<https:example.com:443>"),
-      writeAction("recrawl", "Queue recrawl", "Ask Yandex to recrawl one page of the host; reports the remaining daily quota.", "<https:example.com:443> <page url>"),
-    ],
-  }),
-  {
-    ...actionConnector({
-      id: "gmail", name: "Gmail", kind: "docs",
-      defaultPermission: "ask",
-      description: "Search and read with xmatrix call; results publish normally unless --private masks the Channel/history result. Both record invocation parameters; private originals go to the caller and its Human owner’s protected Web view for 30 days. Sending search/read with xmatrix send publishes results normally. Signs in through Composio. Each mailbox serves only its owner and their Agents. Sending, replying and sending a draft ask for approval by default.",
-      oauth: { authorizeUrl: "https://backend.composio.dev/api/v3.1/connected_accounts/link",
-        tokenUrl: "https://backend.composio.dev/api/v3.1/connected_accounts", scopes: [], tokenField: "mailboxes", flow: "composio" },
-      credentials: [{ id: "mailboxes", label: "Mailboxes", managed: true, description: "Each Connect adds a mailbox; a Space admin assigns each one to a member or an Agent. Never typed by hand." }],
-      actions: [
-        readAction("search", "Search mail", 'The 10 newest messages per mailbox matching a Gmail query, with id, sender, subject and snippet. xmatrix call publishes results normally; add --private only to mask them in the Channel and execution history. Invocation parameters are visible in both modes; never put a credential in them. Use * for all available mailboxes or name one connected mailbox; put the query after it, e.g. @gmail:search:* is:unread newer_than:1h.', "*|<mailbox> [gmail search]"),
-        readAction("read", "Read message", "Headers, text body and every link of one message. xmatrix call publishes results normally; add --private only to mask them in the Channel and execution history. Invocation parameters are visible in both modes; never put a credential in them. The Hub does not extract credentials or automatically create secrets.", "<message id>"),
-        writeAction("send", "Send email", "Send a plain-text email from the connected account; the first line is the subject. Files attached to the command message (xmatrix send --attachment) go as email attachments: at most 20 files and 25 MiB. Asks a Space admin to approve each request by default; the card lists every attachment.", "<to address> [from:<mailbox>] <subject>\n<body>"),
-        writeAction("reply", "Reply", "Reply in the thread of one message, to its sender. Files attached to the command message go as email attachments, as with send. Asks a Space admin to approve each request by default.", "<message id> <body>"),
-        readAction("drafts", "List drafts", "The 10 newest drafts per mailbox, optionally matching a Gmail query, with draft id, sender, recipients, subject and attachment count. Use * for all available mailboxes or name one connected mailbox.", "*|<mailbox> [gmail search]"),
-        writeAction("send_draft", "Send draft", "Send one saved draft as it is, attachments included. The approval card shows its sender, recipients, subject, text and every attachment name; a draft edited after approval is not sent. Asks a Space admin to approve each request by default.", "<draft id>"),
-      ],
-    }),
-    auth: { type: "oauth", scopes: ["https://mail.google.com/"], secretRefs: [] },
-    // Google Workspace AI Tools Addendum (from 2027-02-01): user data only for
-    // active user-authorized tasks and never kept after disconnecting.
-    resultRetentionDays: 29,
-    events: {
-      ingress: false,
-      source: { label: "Mailbox", description: "One of your mailboxes with notifications on in Apps → Gmail. Only its owner and their Agents subscribe it.",
-        pattern: "^[^\\s@<>(),;:\"\\\\[\\]]{1,64}@[^\\s@<>(),;:\"\\\\[\\]]{1,189}$", placeholder: "you@gmail.com" },
-      features: [{ id: "message.received", label: "New mail", description: "A new incoming message ID, without email content." }],
-      defaultFeatures: ["message.received"],
+function hydrateManifest(m: MbtConnectorManifest): AppConnectorProviderManifest {
+  return {
+    id: m.id as AppConnectorProviderId,
+    ...(m.builtIn ? { builtIn: true as const } : {}),
+    name: m.name,
+    kind: m.kind as AppConnectorProviderKind,
+    status: m.status as AppConnectorProviderStatus,
+    description: m.description,
+    ...(m.defaultPermission !== undefined
+      ? { defaultPermission: m.defaultPermission as "read" | "ask" | "write" }
+      : {}),
+    ...(m.resultRetentionDays !== undefined ? { resultRetentionDays: m.resultRetentionDays } : {}),
+    ...(m.resultPreview !== undefined ? { resultPreview: m.resultPreview as ConnectorResultPreview } : {}),
+    auth: {
+      type: m.auth.authType as "oauth" | "api-token",
+      scopes: [...m.auth.scopes],
+      secretRefs: [...m.auth.secretRefs],
+      ...(m.auth.capabilities !== undefined
+        ? {
+            capabilities: m.auth.capabilities.map((c) => ({
+              id: c.id,
+              label: c.label,
+              description: c.description,
+              scopes: [...c.scopes],
+            })),
+          }
+        : {}),
     },
-  },
-  actionConnector({
-    id: "mail", name: "Mail", kind: "docs",
-    defaultPermission: "ask",
-    description: "Connect any IMAP/SMTP mailbox with an app password (NetEase / Tencent / Ali enterprise mail, iCloud, Fastmail, self-hosted, and similar). Search and read through xmatrix call; use --private to mask Channel/history results. Sending and replying ask for approval by default. Gmail users should keep using Gmail (OAuth); this connector covers the rest. Hub holds credentials and calls the Cloud Run mail relay for IMAP/SMTP.",
-    credentials: [
-      { id: "email", label: "Email address", required: true, description: "The full mailbox address." },
-      { id: "password", label: "App password", required: true, description: "A revocable application password from the mail provider—not the account login password when the provider offers both." },
-      { id: "imapHost", label: "IMAP host", required: true, description: "IMAP hostname over implicit TLS on port 993 (for example imap.qiye.163.com)." },
-      { id: "smtpHost", label: "SMTP host", description: "Optional. Defaults to the IMAP host with a leading imap replaced by smtp." },
-      { id: "smtpPort", label: "SMTP port", description: "Optional. 465 (default, implicit TLS) or 587 (STARTTLS)." },
-    ],
-    actions: [
-      readAction("list_folders", "List folders", "List folder paths visible on the mailbox.", "*"),
-      readAction("status", "Folder status", "Message, unseen and uidNext counters for one folder (default INBOX).", "*|INBOX|<folder>"),
-      readAction("search", "Search mail", "The 10 newest messages in a folder, optionally matching a text query; uid, date, from and subject.", "*|INBOX|<folder> [query]"),
-      readAction("read", "Read message", "Headers and text body of one message by IMAP uid. Optional folder after the uid (default INBOX).", "<uid> [folder]"),
-      writeAction("send", "Send email", "Send a plain-text email from the connected mailbox; the first line is the subject. Asks a Space admin to approve each request by default.", "<to address> <subject>\n<body>"),
-      writeAction("reply", "Reply", "Reply to the sender of one INBOX message by IMAP uid. Asks a Space admin to approve each request by default.", "<uid> <body>"),
-    ],
-  }),
-  {
-    ...eventConnector({
-      id: "gcp", name: "Google Cloud", kind: "observability",
-      description: "Manage Cloud DNS zones and routing records, Compute Engine instances and VPC firewalls, and Cloud Monitoring uptime checks, notification channels and alert policies; analyze costs, logs, metrics and Cloud Run status, and route Monitoring incidents to channels and Automations.",
-      oauth: googleOAuth(["https://www.googleapis.com/auth/cloud-platform"], { include_granted_scopes: "false" }),
-      credentials: [...OAUTH_TOKEN_CREDENTIALS,
-        { id: "webhookSecret", label: "Monitoring webhook token", generated: true,
-          description: "In Cloud Monitoring, append ?auth_token=<this token> to this connection's ingress URL. Keep the full URL private." }],
-      source: { label: "Project", placeholder: "my-cloud-project", pattern: "^(?:[a-z][a-z0-9-]{4,28}[a-z0-9]|[1-9][0-9]{5,19})$",
-        description: "The metrics-scope project ID from the Monitoring incident. Configure a webhook notification channel in that project and attach it to your alert policies." },
-      features: [
-        { id: "fired", label: "Fired", description: "A Monitoring incident opened." },
-        { id: "resolved", label: "Resolved", description: "A Monitoring incident closed." },
-      ],
-      actions: [
-        readAction("list_projects", "List projects", "List up to 30 projects the connected Google account can see.", "*"),
-        readAction("list_resources", "List resources", "Search the project's Cloud Asset Inventory; return up to 30 resource names, types and locations.", "<project>"),
-        readAction("list_services", "List Cloud Run services", "List up to 30 Cloud Run services in an explicit region, with readiness and revision.", "<project>/<region>"),
-        readAction("read_service", "Read Cloud Run status", "Read readiness, revisions and traffic; container environments and credentials are omitted.", "<project>/<region>/<service>"),
-        readAction("query_logs", "Query logs", "Read up to 30 newest entries in a bounded window. Options: minutes (1-10080), severity, Cloud Run service, text search.", '<project> {"minutes":60,"severity":"ERROR"}'),
-        readAction("query_metrics", "Query metrics", "Read the newest returned point for each returned time series of an explicit metric in a bounded window.", '<project> {"metric":"compute.googleapis.com/instance/cpu/utilization","minutes":60}'),
-        readAction("list_alert_policies", "List alert policies", "List up to 30 Monitoring alert policies and whether they are enabled.", "<project>"),
-        readAction("read_api_status", "Read API status", "Check whether a supported operations/billing API is enabled on a project.", "<project-number>/<api.googleapis.com>"),
-        writeAction("enable_api", "Enable API", "Enable one supported Google API. Requires the app connection permission or specific approval and Google serviceusage.services.enable; verify completion with read_api_status.", "<project-number>/<api.googleapis.com>"),
-        writeAction("create_cost_report", "Create project cost report", "Create an App Optimize cost report for one project within 90 days. Reports expire after 24h; costs are before credits. Existing cloud-platform scope applies.", '<project> {"from":"2026-09-01T00:00:00Z","to":"2026-10-01T00:00:00Z","groupBy":"product"}'),
-        readAction("read_cost_operation", "Check cost report", "Read the completion state of an App Optimize cost report operation.", "<project>/<operation-id>"),
-        readAction("read_cost_report", "Read project costs", "Read up to 30 cost report rows, keeping exact currency amounts and continuation. Gross costs before credits; not invoice totals.", '<project>/<report-id> {"pageToken":"optional"}'),
-        readAction("read_sku", "Read billing SKU", "Resolve a billed SKU to its public model/resource description. The named project supplies quota; Google IAM and API enablement apply.", "<quota-project>/<SKU-ID>"),
-        readAction("query_api_usage", "Read API request counts", "Read daily API call counts grouped by day (default), credential or credential_method over a completed interval up to 31 days within 90 days. Credential IDs are not people or models; target project supplies quota.", '<project> {"from":"2026-09-01T00:00:00Z","to":"2026-10-01T00:00:00Z","apiService":"generativelanguage.googleapis.com","responseClass":"all","groupBy":"credential_method"}'),
-        readAction("list_api_keys", "Read API key metadata", "List key IDs, names, lifecycle and restriction types, never secret values. A key label or bound service account does not prove the caller; same project supplies quota.", '<project-number> {"showDeleted":false,"pageToken":"optional"}'),
-        writeAction("add_key_referrers", "Allow websites on API key", "Add up to 10 website patterns to a browser-restricted API key, keeping every existing restriction; never removes one or touches unrestricted keys. Uses the app write permission.", '<project-number>/<key-id> {"referrers":["*.example.com/*"]}'),
-        readAction("query_audit_activity", "Read audit principals", "Read bounded historical Gemini or API-key audit metadata, without request/response bodies. Key administrators are not necessarily inference callers; missing logs do not prove no use.", '<project> {"from":"2026-09-01T00:00:00Z","to":"2026-10-01T00:00:00Z","service":"apikeys.googleapis.com"}'),
-        readAction("list_billing_accounts", "List billing accounts", "List visible billing account metadata, not costs. Optional quotaProject uses an explicitly named project with serviceusage.services.use.", '* {"pageToken":"optional","quotaProject":"optional-project"}'),
-        readAction("read_billing_info", "Read project billing", "Read the linked billing account and status, not costs. Optional quotaProject must match the target; Google serviceusage.services.use applies.", '<project> {"quotaProject":"same-project"}'),
-        readAction("list_datasets", "List BigQuery datasets", "Discover export datasets and their locations. Follow pageToken when returned.", '<project> {"pageToken":"optional"}'),
-        readAction("list_billing_tables", "Find billing exports", "Find standard/detailed billing export tables in one dataset page; follow pageToken when returned.", '<export-project>/<dataset> {"pageToken":"optional"}'),
-        readAction("query_costs", "Analyze billing costs", "Analyze a billing export by month, day, service or SKU, including credits and net costs. Fixed SQL, explicit project and scan cap; dryRun defaults to true. Query charges can apply with dryRun=false.", '<export-project>/<dataset>/<table> {"project":"billed-project","location":"US","from":"2026-09-01","to":"2026-11-01","groupBy":"month_service","dryRun":true}'),
-        readAction("list_dns_zones", "List Cloud DNS zones", "List up to 30 Cloud DNS managed zones and their name servers in a project.", '<project> {"pageToken":"optional"}'),
-        writeAction("create_dns_zone", "Create Cloud DNS zone", "Create a public or private Cloud DNS managed zone in a project.", '<project>/<managed-zone> {"dnsName":"geo.example.com.","description":"optional","visibility":"public"}'),
-        writeAction("delete_dns_zone", "Delete Cloud DNS zone", "Delete an empty Cloud DNS managed zone.", "<project>/<managed-zone>"),
-        readAction("list_dns_records", "List Cloud DNS records", "List up to 30 resource record sets in a Cloud DNS managed zone, including TTL and routing policy summaries.", '<project>/<managed-zone> {"name":"optional","type":"optional","pageToken":"optional"}'),
-        writeAction("upsert_dns_record", "Create or update Cloud DNS record", "Create or update one Cloud DNS record set with rrdatas or a geo/wrr routingPolicy and explicit TTL. SOA records are refused.", '<project>/<managed-zone> {"name":"edge.geo.example.com.","type":"CNAME","ttl":300,"routingPolicy":{"geo":{"items":[{"location":"asia-east2","rrdatas":["hk-edge.geo.example.com."]}]}}}'),
-        writeAction("delete_dns_record", "Delete Cloud DNS record", "Delete one non-SOA record set from a Cloud DNS managed zone.", '<project>/<managed-zone> {"name":"test.geo.example.com.","type":"CNAME"}'),
-        readAction("list_instances", "List Compute Engine instances", "List up to 30 Compute Engine VM instances across a project or in one zone, with status, IPs and tags.", '<project>[/<zone>] {"pageToken":"optional"}'),
-        readAction("read_instance", "Read Compute Engine instance", "Read VM status, IPs, tags, labels and metadata key names/lengths; metadata values are omitted.", "<project>/<zone>/<instance>"),
-        writeAction("start_instance", "Start Compute Engine instance", "Start a stopped Compute Engine VM instance.", "<project>/<zone>/<instance>"),
-        writeAction("stop_instance", "Stop Compute Engine instance", "Stop a running Compute Engine VM instance.", "<project>/<zone>/<instance>"),
-        writeAction("reset_instance", "Reset Compute Engine instance", "Hard-reset a Compute Engine VM instance.", "<project>/<zone>/<instance>"),
-        writeAction("set_instance_metadata", "Update instance metadata", "Set or remove up to 10 Compute Engine instance metadata keys using the current fingerprint, keeping untouched keys. Receipts never echo metadata values.", '<project>/<zone>/<instance> {"set":{"startup-script":"…"},"remove":["old-key"]}'),
-        readAction("list_firewalls", "List VPC firewall rules", "List up to 30 VPC firewall rules in a project with direction, priority, ranges, tags and ports.", '<project> {"pageToken":"optional"}'),
-        writeAction("upsert_firewall", "Create or update VPC firewall rule", "Create or patch a VPC firewall rule in a project.", '<project>/<firewall-name> {"direction":"INGRESS","priority":1000,"sourceRanges":["0.0.0.0/0"],"targetTags":["hk-edge"],"allowed":[{"IPProtocol":"tcp","ports":["443"]}]}'),
-        writeAction("delete_firewall", "Delete VPC firewall rule", "Delete a VPC firewall rule in a project.", "<project>/<firewall-name>"),
-        readAction("list_uptime_checks", "List uptime checks", "List up to 30 Cloud Monitoring uptime check configs in a project.", '<project> {"pageToken":"optional"}'),
-        writeAction("create_uptime_check", "Create uptime check", "Create an HTTPS, HTTP or TCP Cloud Monitoring uptime check against a public host or public IPv4 address.", '<project> {"displayName":"hk-edge tcp 443","host":"34.150.2.121","protocol":"tcp","port":443,"period":"60s","timeout":"10s"}'),
-        writeAction("update_uptime_check", "Update uptime check", "Update mutable fields (displayName, port, path, period, timeout, selectedRegions, acceptedResponseStatusCodes) on an existing uptime check.", '<project>/<uptime-check-id> {"period":"60s","timeout":"10s"}'),
-        writeAction("delete_uptime_check", "Delete uptime check", "Delete a Cloud Monitoring uptime check config.", "<project>/<uptime-check-id>"),
-        readAction("list_notification_channels", "List notification channels", "List up to 30 Cloud Monitoring notification channels; webhook ingress keys and query strings are redacted.", '<project> {"pageToken":"optional"}'),
-        writeAction("create_notification_channel", "Create notification channel", "Create a webhook_tokenauth (set target:\"xmatrix\" so the Hub assembles this Space's authenticated ingress URL without putting tokens in command parameters, or pass a credential-free https url) or email Cloud Monitoring notification channel.", '<project> {"type":"webhook_tokenauth","displayName":"xMatrix alerts","target":"xmatrix"}'),
-        writeAction("delete_notification_channel", "Delete notification channel", "Delete a Cloud Monitoring notification channel (pass force:true to detach from alert policies).", '<project>/<channel-id> {"force":false}'),
-        writeAction("create_alert_policy", "Create alert policy", "Create a Cloud Monitoring alert policy from an uptimeCheckId or explicit metric threshold conditions, with optional notificationChannels.", '<project> {"displayName":"hk-edge down","uptimeCheckId":"hk-edge-tcp-443","duration":"120s","notificationChannels":["projects/my-project/notificationChannels/123"]}'),
-        writeAction("update_alert_policy", "Update alert policy", "Patch an existing Cloud Monitoring alert policy's enabled state, conditions, notificationChannels, documentation or autoClose.", '<project>/<policy-id> {"enabled":true,"notificationChannels":["projects/my-project/notificationChannels/123"]}'),
-        writeAction("delete_alert_policy", "Delete alert policy", "Delete a Cloud Monitoring alert policy.", "<project>/<policy-id>"),
-      ],
-    }),
-    auth: { type: "oauth", scopes: ["https://www.googleapis.com/auth/cloud-platform"], secretRefs: [] },
-    // Google Cloud General Service Terms §17 (from 2027-01-01): no Google
-    // Technical Information stored past 30 days or after disconnecting.
-    resultRetentionDays: 29,
-  },
-  eventConnector({
-    id: "webhook",
-    name: "Webhook",
-    kind: "webhook",
-    description: "Receive JSON from any system that can POST a webhook, such as CI, deploys, monitors, or internal tools, and post each delivery into subscribed channels.",
-    credentials: [{ id: "signingSecret", label: "Signing secret", generated: true,
-      description: "Optional HMAC-SHA256 key. A delivery that carries X-Xmatrix-Signature: sha256=<hex> must match it." }],
-    source: { label: "Source", placeholder: "deploys", pattern: "^[a-z0-9][a-z0-9_.-]{0,63}$",
-      description: "The name a sender appends to the ingress URL as ?source=<name>; deliveries without one use default." },
-    features: [{ id: "delivery", label: "Deliveries", description: "Every JSON delivery for the source." }],
-  }),
-  eventConnector({
-    id: "sentry",
-    name: "Sentry",
-    kind: "observability",
-    description: "Route new, regressed, and resolved Sentry issues and alerts into the channel where agents can fix them.",
-    oauth: { authorizeUrl: "https://sentry.io/oauth/authorize/", tokenUrl: "https://sentry.io/oauth/token/",
-      scopes: ["org:read", "project:read", "project:write", "team:read", "event:write"], tokenField: "oauthToken" },
-    credentials: [{ id: "clientSecret", label: "Client secret",
-      description: "For signed events: Settings → Developer Settings → your integration → Client Secret." },
-      { id: "authToken", label: "Auth token", description: "For actions: an internal integration token with Issue & Event write (plus Project write & Team read to create projects)." },
-      { id: "organization", label: "Organization slug", description: "For actions: your Sentry organization slug." },
-      { id: "baseUrl", label: "Sentry URL", description: "For actions on self-hosted or regional Sentry; defaults to https://sentry.io." },
-      ...OAUTH_TOKEN_CREDENTIALS,
-      ...["oauthClientId", "oauthAppUuid", "oauthAppSlug", "oauthInstallationId", "oauthOrganization", "oauthOrganizationId", "oauthScopes"]
-        .map(id => ({ id, label: id, managed: true, description: "Confirmed by the Sentry Public Integration installation exchange." })),
-    ],
-    source: { label: "Project", placeholder: "web", pattern: SLUG,
-      description: "A Sentry project slug. Metric alerts carry no project and reach channels subscribed to *." },
-    features: [
-      { id: "issue.created", label: "New issues", description: "A new issue was first seen." },
-      { id: "issue.regressed", label: "Regressions", description: "A resolved issue came back." },
-      { id: "issue.resolved", label: "Resolved", description: "An issue was resolved." },
-      { id: "issue.assigned", label: "Assigned", description: "An issue was assigned." },
-      { id: "issue.ignored", label: "Ignored", description: "An issue was ignored or archived." },
-      { id: "alert", label: "Alerts", description: "Issue alert and metric alert notifications." },
-      { id: "comment", label: "Comments", description: "Comments on issues." },
-    ],
-    defaultFeatures: ["issue.created", "issue.regressed", "alert"],
-    actions: [
-      readAction("read_issue", "Read issue context", "Read one Sentry issue and bounded latest-event exception frames.", "<issue short id or numeric id>"),
-      readAction("list_issues", "List issues", "List up to 25 of a project's most frequent issues (or every project's, *) matching a Sentry search, such as firstRelease:<release> or firstSeen:-24h.", "<project slug or *> <Sentry search>"),
-      readAction("list_projects", "List projects", "List Sentry projects in the connected organization.", "*"),
-      readAction("get_dsn", "Read project DSN", "Read the active public ingest DSN for a Sentry project.", "<project slug>"),
-      writeAction("create_project", "Create project", "Create a Sentry project in the connected organization and return its public ingest DSN. Optional arguments: platform=<slug>, team=<slug>, name=<display name>.", "<project slug> [platform=<slug>] [team=<slug>] [name=<display name>]"),
-      writeAction("resolve", "Resolve issue", "Mark a Sentry issue resolved.", "<issue short id>"),
-      writeAction("unresolve", "Unresolve issue", "Mark a Sentry issue unresolved.", "<issue short id>"),
-      writeAction("ignore", "Ignore issue", "Mark a Sentry issue ignored.", "<issue short id>"),
-      ...restGatewayActions("Sentry"),
-    ],
-  }),
-  eventConnector({
-    id: "linear",
-      defaultPermission: "ask",
-    name: "Linear",
-    kind: "issue-tracker",
-    description: "Route Linear issue, comment, and project updates into channels so agents pick up work where it is discussed.",
-    oauth: { authorizeUrl: "https://linear.app/oauth/authorize", tokenUrl: "https://api.linear.app/oauth/token",
-      scopes: ["read", "write"], scopeSeparator: ",", tokenField: "oauthToken",
-      // Always shows Linear's consent page, where the workspace can be switched.
-      extraAuthorizeParams: { prompt: "consent" } },
-    credentials: [{ id: "signingSecret", label: "Signing secret",
-      description: "For events: Settings → API → Webhooks → your webhook → Signing secret, with the ingress URL as the URL." },
-      { id: "apiKey", label: "API key", description: "For actions: a Linear personal API key (Settings → Security & access)." },
-      ...OAUTH_TOKEN_CREDENTIALS,
-    ],
-    source: { label: "Team", placeholder: "eng", pattern: "^[a-z0-9]{1,16}$",
-      description: "A Linear team key, such as ENG. Project and cycle updates reach channels subscribed to *." },
-    features: [
-      { id: "issue", label: "Issues", description: "Issues created, updated, or removed." },
-      { id: "comment", label: "Comments", description: "Comments on issues." },
-      { id: "project", label: "Projects", description: "Project, project update, and cycle changes." },
-    ],
-    defaultFeatures: ["issue", "comment"],
-    actions: [
-      readAction("workspace", "Connected workspace", "Identify the Linear workspace and current user behind this Space connection.", "*"),
-      readAction("search_issues", "Search issues", "Search and filter tasks; explicit cursor pages contain at most 50 results.", '<team key or *> {"query":"login","stateId":"optional UUID","limit":25}'),
-      readAction("read_issue", "Read issue", "Read one issue by identifier or UUID with description, state and bounded comments.", "<ENG-42 or issue UUID>"),
-      writeAction("create_issue", "Create issue", "Create an issue with text or structured fields.", '<team key> <title>\\n<description> or {"title":"…","priority":2}'),
-      writeAction("update_issue", "Update issue", "Edit issue fields, state, assignee, project, cycle, labels, priority, due date and estimate.", '<ENG-42 or UUID> {"stateId":"UUID","priority":2}'),
-      writeAction("comment", "Comment on issue", "Add a comment to an issue.", "<ENG-42 or UUID> <text>"),
-      ...graphqlGatewayActions("Linear"),
-    ],
-  }),
-  eventConnector({
-    id: "appstoreconnect",
-    name: "App Store Connect",
-    kind: "deploy",
-    description: "Take an uploaded build to the App Store from a channel: create the version, write its listing, attach the build, submit it for App Review and release it, and hear back in real time on review state changes, build uploads, and TestFlight tester feedback or crash reports.",
-    credentials: [
-      { id: "issuerId", label: "Issuer ID",
-        description: "App Store Connect → Users and Access → Integrations → App Store Connect API: the Issuer ID above the team keys. Leave empty for an individual key." },
-      { id: "keyId", label: "Key ID", required: true,
-        description: "The API key's Key ID. Give the key the App Manager role so it can edit versions, submit for review and manage webhooks." },
-      { id: "privateKey", label: "Private key (.p8)", required: true,
-        description: "The whole AuthKey_<Key ID>.p8 file Apple let you download once, pasted as text." },
-      { id: "webhookSecret", label: "Webhook secret", generated: true,
-        description: "xMatrix registers it on the webhook it creates when a channel subscribes to an app; nothing to paste." },
-      { id: "vendorNumber", label: "Vendor number (sales reports)", plain: true,
-        description: "Only for sales: Payments and Financial Reports shows it at the top left, under the legal entity name. Apple's API never returns it. With the web session saved, sales reads it from the Payments page itself; otherwise the first sales command that names vendor=<number> saves it here." },
-      { id: "webSession", label: "Web session (App Review messages, new apps, App Privacy)", signIn: "appstoreconnect", verify: "web_session",
-        description: "For App Review messages, attachments and draft replies, create_app, App Privacy, and finding the vendor number for sales. In the xMatrix Mac or Windows app, Sign in to App Store Connect saves it: you sign in on Apple's own page and the password never reaches xMatrix. Elsewhere, paste the Cookie header of a signed-in appstoreconnect.apple.com page. Apple keeps it a day to a month; sign in again when it lapses." },
-      { id: "reviewSetup", label: "Private App Review setup (JSON)",
-        description: "Optional for set_review_setup. Save bundleId, contactFirstName, contactLastName, contactEmail, contactPhone, demoAccountRequired; when true include demoAccountName and demoAccountPassword, when false omit them. Optional notes. Private values stay in Credentials and Apple." },
-      { id: "sandboxTester", label: "Sandbox tester setup (private JSON)",
-        description: "Optional, only for create_sandbox_tester. Save firstName, lastName, email, password, secretQuestion, secretAnswer, birthDate (YYYY-MM-DD), appStoreTerritory (Apple territory ID) as JSON here. The command takes only the matching email; private fields never belong in a Channel." },
-    ],
-    source: { label: "App", placeholder: "com.example.app", pattern: "^[a-z0-9][a-z0-9.-]{0,154}$",
-      description: "An app's bundle ID; subscribing registers the app's webhook at Apple. * routes webhooks you configured yourself." },
-    features: [
-      { id: "version", label: "Version state", description: "A version moved: waiting for review, in review, rejected, approved, live." },
-      { id: "build", label: "Build upload", description: "An uploaded build finished processing or failed." },
-      { id: "beta", label: "TestFlight review", description: "A build's external TestFlight state changed." },
-      { id: "feedback", label: "TestFlight feedback", description: "A TestFlight tester submitted screenshot feedback or a crash report." },
-      { id: "commerce", label: "Subscription and IAP review", description: "Poll current subscription and in-app purchase states every five minutes; announce observed changes after the initial baseline." },
-    ],
-    defaultFeatures: ["version", "build", "feedback"],
-    actions: [
-      readAction("list_apps", "List apps", "List the apps the API key can see, with their bundle IDs.", "*"),
-      writeAction("set_review_setup", "Set private App Review setup", "Apply the named app’s private reviewSetup credential to an editable version and verify it, without posting credentials or submitting.", "<com.example.app> <1.2.0>"),
-      readAction("commerce_status", "Commerce notifications", "Read this Channel’s current commerce notification baseline, latest observation and pending work.", "<com.example.app>"),
-      readAction("status", "App status", "One app's versions and their states, review submissions in progress and newest builds.", "<com.example.app>"),
-      readAction("builds", "List builds", "The newest uploaded builds and whether Apple finished processing them, optionally of one version.", "<com.example.app> [<1.2.0>]"),
-      readAction("read_version", "Read version", "A version's state, build, App Review readiness and listing text per language.", "<com.example.app> <1.2.0>"),
-      readAction("reviews", "Customer reviews", "The 20 newest App Store reviews with their ids, optionally only unanswered ones.", "<com.example.app> [unanswered]"),
-      readAction("sales", "Downloads and sales", "Sales and Trends per day or month: downloads (first-time installs), redownloads, updates and in-app units, top countries and developer proceeds, for one app or all. The vendor number is in Payments and Financial Reports; the key needs the Sales, Finance or Admin role. The vendor number is read through the web session, or named once with vendor=; the connection keeps it.", "<com.example.app|*> [vendor=<vendor number>] [by=day|month] [days=1-31] [months=1-12]"),
-      readAction("subscription_reports", "Subscription reports", "Daily App Store subscription summary (active paid, free trials, grace/billing retry), subscription lifecycle events, or subscriber details from Sales and Trends. Uses the saved vendor number.", "<com.example.app|*> [kind=summary|events|subscriber] [vendor=<vendor number>] [days=1-31]"),
-      readAction("finance", "Financial reports", "Monthly settled App Store financial report (units and partner share by SKU and currency) for one region or ZZ (all regions). Uses the saved vendor number.", "* [vendor=<vendor number>] [region=ZZ|US|EU|JP|…] [month=YYYY-MM]"),
-      readAction("analytics", "App Store Analytics reports", "Download and summarize Apple Analytics Reports using only the API key (no vendor number): discovery/impressions/page views/conversion/sources, downloads, installs/deletions, sessions, crashes, purchases and subscriptions.", "<com.example.app> [report=engagement|downloads|installs|sessions|crashes|purchases|subscriptions|subscription_state|list] [granularity=daily|weekly|monthly] [days=1-31]"),
-      writeAction("enable_analytics", "Enable App Store Analytics", "Create an ONGOING or ONE_TIME_SNAPSHOT Analytics Report Request for an app (idempotent when ONGOING is already active).", "<com.example.app> [ongoing|snapshot]"),
-      readAction("metrics", "Xcode performance and power metrics", "Read Apple perfPowerMetrics (launch time, hangs, memory, battery, disk, animation, terminations) and regression insights for an app.", "<com.example.app> [type=all|launch|hang|memory|battery|disk|animation|termination|storage]"),
-      readAction("review_messages", "App Review messages", "The newest or named App Review thread, rejection reasons, message and attachment IDs. Name a message for its longer text. Needs the web session.", "<com.example.app> [<thread id> [<message id>]]"),
-      readAction("review_attachments", "App Review attachments", "List attachment IDs, filenames and download readiness in the newest or named review thread. Uses the web session; no download URLs are listed.", "<com.example.app> [<thread id>]"),
-      readAction("review_attachment", "Download review attachment", "Get Apple's signed, expiring URL for one attachment in the named app and thread. Download without cookies or API credentials.", "<com.example.app> <thread id> <attachment id>"),
-      readAction("review_draft", "Read review draft", "Read a thread's unsent reply and its digest before deciding whether to edit, delete or send it.", "<com.example.app> <thread id>"),
-      readAction("rating_reset", "Read rating reset", "Read whether ratings will reset when an app's version is released, with the current snapshot digest. Uses the saved web session.", "<com.example.app> <1.2.0>"),
-      writeAction("set_rating_reset", "Schedule rating reset", "Enable or cancel a rating reset for an editable version using the digest from rating_reset. Resetting ratings on release cannot be undone; written reviews remain.", "<com.example.app> <1.2.0> on|off <digest>"),
-      writeAction("create_sandbox_tester", "Create sandbox tester", "Create the sandbox account configured privately in Credentials, verifying the email and refusing duplicate accounts. Uses the saved web session; never put a password or security answer in a command.", "<matching email>"),
-      readAction("api_operations", "Find Apple API operations", "Search the pinned official Apple operation catalog by resource or operation name. Includes methods, paths and deprecation status.", "* [resource search]"),
-      readAction("api_schema", "Read Apple API schema", "Read one operation's exact parameters and JSON body contract, or a referenced schema, from the pinned official specification.", "<operation id or schema name>"),
-      readAction("api_read", "Read Apple API resource", "Run one catalog GET operation, with schema-checked path/query parameters and bounded output. Review credentials stay hidden. Use private reads for personal or financial data.", '<operation id> {"path":{"id":"…"},"query":{}}'),
-      readAction("api_plan", "Preview Apple API write", "Validate a catalog mutation and read its current target without writing. Returns a digest binding the exact request and resource snapshot; no secrets in arguments.", '<operation id> {"path":{"id":"…"},"body":{"data":{}}}'),
-      writeAction("api_write", "Write Apple API resource", "Perform one catalog mutation after checking the exact request/current resource digest from api_plan and current write authority. Never automatically retries a mutation.", '<operation id> {"path":{"id":"…"},"body":{"data":{}},"digest":"…"}'),
-      writeAction("edit_review_draft", "Edit review draft", "Create, update or delete an unsent App Review reply. Update/delete require its current id and digest; never sends a message.", '<com.example.app> <thread id> {"operation":"create|update|delete","message":"…","id":"…","digest":"…"}'),
-      writeAction("send_review_draft", "Send App Review reply", "Send the exact unsent reply named by its current id and digest, then verify the sent message. Does not resubmit the app; uncertain sends are never retried.", "<com.example.app> <thread id> <draft id> <digest>"),
-      readAction("web_session", "Check web session", "Whether the saved App Store Connect web session still works, and whose it is.", "*"),
-      writeAction("create_app", "Create app record", "Create the App Store app record for a registered bundle ID, with its first version to prepare. Needs the web session credential.", '<com.example.app> {"name":"Example","sku":"EXAMPLE","locale":"en-US","version":"1.0","platform":"ios"}'),
-      readAction("privacy", "Read App Privacy", "What the app's App Privacy answers say it collects, and whether they are published. Needs the web session credential.", "<com.example.app>"),
-      writeAction("set_privacy", "Answer App Privacy", "Replace the app's App Privacy answers and publish them: each data type with its purposes, whether it is linked to the user and used to track. Needs the web session credential.", '<com.example.app> {"data":[{"category":"EMAIL_ADDRESS","purposes":["APP_FUNCTIONALITY"],"linked":true,"tracking":false}]}'),
-      readAction("read_app", "Read app record", "What a new app must have before its first submission: names and privacy policy per language, categories, age rating answers, content rights, price and availability.", "<com.example.app>"),
-      writeAction("set_app_info", "Set app info", "Set the app's name, subtitle and privacy policy URL for one language, its categories, or its content rights declaration.", '<com.example.app> {"locale":"en-US","name":"…","privacyPolicyUrl":"https://…","primaryCategory":"PRODUCTIVITY"}'),
-      writeAction("set_age_rating", "Set age rating answers", "Answer Apple's age rating questionnaire; every answer is given explicitly and Apple computes the rating.", '<com.example.app> {"gambling":false,"violenceRealistic":"NONE"}'),
-      writeAction("set_price", "Set price", "Make the app free or set its price in a base territory; Apple derives the other territories.", "<com.example.app> free|<4.99> [USA]"),
-      writeAction("set_availability", "Set availability", "Choose the territories the app is sold in: all of them, or a list of Apple's three-letter codes.", "<com.example.app> all|<USA,CAN,GBR> [new=on|off]"),
-      writeAction("upload_build", "Upload build", "Reserve the upload of an .ipa or .pkg; the receipt lists where to send the bytes, with no API key on the build machine.", "<com.example.app> <1.2.0> <build number> <App.ipa> <size in bytes>"),
-      readAction("read_upload", "Read upload", "A reserved upload's state as Apple reports it, and the parts still to send from a given part on.", "<upload id> build|image [<from part>]"),
-      writeAction("commit_upload", "Commit upload", "Tell Apple every part of a reserved upload has been sent, which starts processing.", "<upload id> build|image"),
-      writeAction("delete_upload", "Delete upload", "Delete a reserved upload that will not be used: an unplaced library image, or a build upload Apple has not accepted.", "<upload id> build|image"),
-      readAction("build_uploads", "Build upload results", "The newest build uploads with Apple's processing state and the errors or warnings it found.", "<com.example.app> [<build number>]"),
-      readAction("screenshot_specs", "Screenshot sizes", "Apple's placement groups (device families) and the exact screenshot sizes each accepts.", "* [iphone|ipad|mac|tv|vision|watch]"),
-      readAction("screenshots", "List screenshots", "A version's screenshots per language and placement group, in display order.", "<com.example.app> <1.2.0> [en-US]"),
-      writeAction("upload_screenshot", "Upload screenshot", "Reserve an image in the app's asset library; the receipt lists where to send the bytes.", "<com.example.app> <home-6.9.png> <size in bytes>"),
-      writeAction("set_screenshots", "Set screenshots", "Make one language and placement group of a version show exactly the named library images, in order.", '<com.example.app> <1.2.0> {"locale":"en-US","group":"<group>","images":["<image id>"]}'),
-      writeAction("declare_encryption", "Declare export compliance", "Declare whether a build uses non-exempt encryption, so the version does not wait for export compliance.", "<com.example.app> <1.2.0> <build number> exempt|non_exempt"),
-      readAction("subscriptions", "List subscriptions", "The app's auto-renewable subscriptions by group, with product id, period, level and review state.", "<com.example.app>"),
-      writeAction("submit_subscriptions", "Submit subscriptions", "Put subscriptions in the app's draft review submission: the named product ids, or every one ready to submit. The next submit sends them with the app version.", "<com.example.app> [<product id> …]"),
-      readAction("in_app_purchases", "List In-App Purchases", "The app's one-time In-App Purchases (consumable, non-consumable, non-renewing) with product id, type and review state.", "<com.example.app>"),
-      writeAction("submit_in_app_purchases", "Submit In-App Purchases", "Put one-time In-App Purchases in the app's draft review submission: the named product ids, or every one ready to submit. The next submit sends them with the app version.", "<com.example.app> [<product id> …]"),
-      readAction("testflight", "TestFlight status", "The app's tester groups and the internal and external testing state of its newest builds.", "<com.example.app>"),
-      readAction("feedback", "Tester feedback", "The 10 newest TestFlight screenshot comments, or crash reports, with device, OS and build.", "<com.example.app> [crashes]"),
-      readAction("crash_log", "Crash log", "The crash log behind one TestFlight crash report.", "<feedback id>"),
-      writeAction("add_to_group", "Add build to testers", "Give a processed build to a TestFlight group by name.", "<com.example.app> <1.2.0> <build number> <group name>"),
-      writeAction("submit_beta_review", "Submit for beta review", "Submit a build for TestFlight beta review, which external testers need.", "<com.example.app> <1.2.0> <build number>"),
-      writeAction("set_test_notes", "Set test notes", "Tell testers what to try in a build, for one language.", "<com.example.app> <1.2.0> <build number> <en-US> <notes>"),
-      readAction("signing", "Signing setup", "A bundle ID's registration and capabilities, the team's distribution certificates and the profiles for that bundle ID.", "<com.example.app>"),
-      writeAction("register_bundle_id", "Register bundle ID", "Register a bundle ID with the team, which the app record and its profiles need.", "<com.example.app> <Example App> [platform=ios|macos|universal]"),
-      writeAction("enable_capability", "Enable capability", "Turn on one capability for a bundle ID, such as PUSH_NOTIFICATIONS or ASSOCIATED_DOMAINS.", "<com.example.app> <CAPABILITY>"),
-      writeAction("create_certificate", "Create certificate", "Turn a signing request made on the build machine into a distribution certificate. A team holds only a few.", "<distribution|ios_distribution|mac_app_distribution|mac_installer_distribution> <signing request>"),
-      readAction("read_certificate", "Read certificate", "A certificate's public content, to install beside the private key that made its request.", "<certificate id>"),
-      writeAction("create_profile", "Create profile", "Create an App Store provisioning profile for a bundle ID and a distribution certificate.", "<com.example.app> <certificate id> [store=ios|macos|tvos|catalyst]"),
-      readAction("read_profile", "Read profile", "A provisioning profile's content, to install on the build machine.", "<profile id>"),
-      writeAction("set_review_contact", "Set App Review contact", "Set a version's App Review contact, notes and whether sign-in is needed. The sign-in password is entered in App Store Connect.", '<com.example.app> <1.0.0> {"contactFirstName":"…","contactEmail":"…"}'),
-      writeAction("create_version", "Create version", "Create the next App Store version, or rename the one still open for editing; App Review contact details carry over from the previous version.", "<com.example.app> <1.2.0> [release=after_approval|manual]"),
-      writeAction("set_metadata", "Set listing text", "Set a version's description, keywords, what's new, promotional text, URLs or copyright for one language.", '<com.example.app> <1.2.0> {"locale":"en-US","whatsNew":"…"}'),
-      writeAction("set_build", "Attach build", "Attach a processed build to a version by its build number.", "<com.example.app> <1.2.0> <build number>"),
-      writeAction("submit", "Submit for review", "Submit a version with its attached build for App Review.", "<com.example.app> <1.2.0>"),
-      writeAction("cancel_submission", "Cancel submission", "Withdraw the app's open review submission so the version can be edited and submitted again.", "<com.example.app> [ios|macos|tvos|visionos]"),
-      writeAction("release", "Release version", "Release an approved version that waits for developer release. Add phased for a 7-day rollout. Cannot be undone.", "<com.example.app> <1.2.0> [phased]"),
-      writeAction("pause_phased_release", "Pause phased release", "Hold a 7-day App Store rollout on the users who already have it.", "<com.example.app> <1.2.0>"),
-      writeAction("resume_phased_release", "Resume phased release", "Continue a paused 7-day App Store rollout.", "<com.example.app> <1.2.0>"),
-      writeAction("complete_phased_release", "Release to everyone", "End a 7-day rollout and publish the version to every user now. Cannot be undone.", "<com.example.app> <1.2.0>"),
-      writeAction("reply_review", "Reply to review", "Publish or replace the developer reply to one customer review.", "<review id> <text>"),
-    ],
-  }),
-  eventConnector({
-    id: "pagerduty",
-    name: "PagerDuty",
-    kind: "incident",
-    description: "Route PagerDuty incidents into an incident channel the moment they trigger, acknowledge, or resolve.",
-    oauth: { authorizeUrl: "https://identity.pagerduty.com/oauth/authorize", tokenUrl: "https://identity.pagerduty.com/oauth/token",
-      scopes: ["abilities.read", "incidents.read", "incidents.write"], tokenField: "oauthToken", pkce: "S256" },
-    credentials: [{ id: "webhookSecret", label: "Webhook signing secret",
-      description: "For inbound events: shown once when creating the Generic Webhook (v3) subscription in PagerDuty." },
-      { id: "apiKey", label: "REST API key", description: "For actions: a PagerDuty REST API key." },
-      { id: "fromEmail", label: "From email", description: "For manual API key writes: the acting PagerDuty user email." },
-      { id: "apiRegion", label: "API region", description: "For manual API keys only: us (default) or eu. OAuth uses the signed grant region." },
-      ...OAUTH_TOKEN_CREDENTIALS,
-      ...["oauthScopes", "oauthClientId", "oauthRegion", "oauthAccountId", "oauthSubdomain"].map(id => ({
-        id, label: "OAuth account context", description: "Verified and stored by the Hub during Scoped OAuth.", managed: true })),
-    ],
-    source: { label: "Service", placeholder: "p1abc23", pattern: "^[a-z0-9]{1,32}$",
-      description: "A PagerDuty service id, such as P1ABC23." },
-    features: [
-      { id: "triggered", label: "Triggered", description: "An incident was triggered." },
-      { id: "acknowledged", label: "Acknowledged", description: "An incident was acknowledged." },
-      { id: "resolved", label: "Resolved", description: "An incident was resolved." },
-      { id: "updated", label: "Other updates", description: "Reassignment, escalation, priority, and notes." },
-    ],
-    defaultFeatures: ["triggered", "acknowledged", "resolved"],
-    actions: [
-      readAction("read_incident", "Read incident", "Read one incident's title, status and a bounded note excerpt.", "<incident id>"),
-      writeAction("acknowledge", "Acknowledge incident", "Acknowledge a PagerDuty incident.", "<incident id>"),
-      writeAction("resolve", "Resolve incident", "Resolve a PagerDuty incident.", "<incident id>"),
-      writeAction("note", "Add note", "Add a note to a PagerDuty incident.", "<incident id> <text>"),
-      ...restGatewayActions("PagerDuty"),
-    ],
-  }),
-  eventConnector({
-    id: "gitlab",
-    name: "GitLab",
-    kind: "code-host",
-    description: "Route GitLab merge requests, pushes, pipelines, issues, comments, and releases into channels.",
-    oauth: { authorizeUrl: "https://gitlab.com/oauth/authorize", tokenUrl: "https://gitlab.com/oauth/token",
-      scopes: ["api"], tokenField: "oauthToken" },
-    credentials: [{ id: "webhookToken", label: "Secret token", generated: true,
-      description: "Paste into GitLab: Settings → Webhooks → Secret token, with the ingress URL as the URL." },
-      { id: "accessToken", label: "Access token", description: "For actions: a project, group, or personal access token with api scope." },
-      { id: "baseUrl", label: "GitLab URL", description: "For self-managed GitLab; defaults to https://gitlab.com." },
-      ...OAUTH_TOKEN_CREDENTIALS,
-    ],
-    source: { label: "Project", placeholder: "group/project", pattern: "^[a-z0-9][a-z0-9_.-]*(?:/[a-z0-9][a-z0-9_.-]*){1,9}$",
-      description: "A project path with its namespace, such as group/project." },
-    features: [
-      { id: "merge_requests", label: "Merge requests", description: "Merge requests opened, updated, merged, or closed." },
-      { id: "pushes", label: "Pushes", description: "Branch and tag pushes." },
-      { id: "pipelines", label: "Pipelines", description: "Pipelines that succeed, fail, or are canceled." },
-      { id: "issues", label: "Issues", description: "Issues opened, updated, or closed." },
-      { id: "comments", label: "Comments", description: "Comments on merge requests, issues, and commits." },
-      { id: "releases", label: "Releases", description: "Releases created or updated." },
-    ],
-    defaultFeatures: ["merge_requests", "pipelines", "issues"],
-    actions: [
-      readAction("read_issue", "Read issue", "Read one issue's description, state and a bounded note excerpt.", "<group/project#5>"),
-      readAction("read_merge_request", "Read merge request", "Read one merge request's description, state and a bounded note excerpt.", "<group/project!5>"),
-      writeAction("comment", "Comment", "Comment on a merge request (group/project!5) or issue (group/project#12).", "<group/project!5> <text>"),
-      writeAction("merge", "Merge merge request", "Merge a GitLab merge request.", "<group/project!5>"),
-      writeAction("retry_pipeline", "Retry pipeline", "Retry the failed jobs of a pipeline.", "<group/project/123>"),
-      ...restGatewayActions("GitLab"),
-    ],
-  }),
-  eventConnector({
-    id: "slack",
-    name: "Slack",
-    kind: "chat",
-    description: "Bring messages and reactions from linked Slack channels into xMatrix channels, so humans can stay in Slack.",
-    oauth: { authorizeUrl: "https://slack.com/oauth/v2/authorize", tokenUrl: "https://slack.com/api/oauth.v2.access",
-      scopes: ["chat:write", "channels:read", "channels:history", "groups:history", "reactions:read"], scopeSeparator: ",",
-      tokenField: "botToken" },
-    credentials: [{ id: "signingSecret", label: "Signing secret",
-      description: "For events: your Slack app's Basic Information → App Credentials → Signing Secret, with Event Subscriptions → Request URL set to the ingress URL." },
-      { id: "botToken", label: "Bot token", description: "For posting: the app's Bot User OAuth Token (xoxb-…) with chat:write." },
-    ],
-    source: { label: "Slack channel", placeholder: "c0123456789", pattern: "^[a-z0-9]{6,24}$",
-      description: "A Slack channel id, such as C0123456789 (channel details → About)." },
-    features: [
-      { id: "messages", label: "Messages", description: "Messages people post in the Slack channel." },
-      { id: "reactions", label: "Reactions", description: "Emoji reactions added in the Slack channel." },
-    ],
-    defaultFeatures: ["messages"],
-    actions: [
-      writeAction("post", "Post message", "Post a message to a Slack channel or thread.", "<channel id>[/<thread ts>] <text>"),
-    ],
-  }),
-  eventConnector({
-    id: "jira",
-    name: "Jira",
-    kind: "issue-tracker",
-    description: "Route Jira Cloud issue and comment updates into channels.",
-    oauth: { authorizeUrl: "https://auth.atlassian.com/authorize", tokenUrl: "https://auth.atlassian.com/oauth/token",
-      scopes: ["read:jira-work", "write:jira-work", "offline_access"], tokenRequest: "json", tokenField: "oauthToken",
-      extraAuthorizeParams: { audience: "api.atlassian.com", prompt: "consent" } },
-    credentials: [{ id: "webhookSecret", label: "Webhook secret", generated: true,
-      description: "Paste into Jira: Settings → System → WebHooks → your webhook → Secret, with the ingress URL as the URL." },
-      { id: "siteUrl", label: "Site URL", description: "For actions: your Jira Cloud site, such as https://acme.atlassian.net." },
-      { id: "email", label: "Account email", description: "For actions: the Atlassian account the API token belongs to." },
-      { id: "apiToken", label: "API token", description: "For actions: an Atlassian API token (id.atlassian.com → Security)." },
-      ...OAUTH_TOKEN_CREDENTIALS,
-      { id: "cloudId", label: "Atlassian site id", managed: true, description: "Set by Connect with OAuth." },
-    ],
-    source: { label: "Project", placeholder: "eng", pattern: "^[a-z0-9_]{1,20}$",
-      description: "A Jira project key, such as ENG." },
-    features: [
-      { id: "issues", label: "Issues", description: "Issues created, updated, or deleted." },
-      { id: "comments", label: "Comments", description: "Comments created, updated, or deleted." },
-    ],
-    actions: [
-      readAction("read_issue", "Read issue", "Read a Jira Cloud issue and a bounded plain-text excerpt of its newest comments.", "<ENG-9>"),
-      writeAction("comment", "Comment on issue", "Add a comment to a Jira issue.", "<ENG-9> <text>"),
-      writeAction("transition", "Transition issue", "Move a Jira issue to a status.", "<ENG-9> <status>"),
-      ...restGatewayActions("Jira"),
-    ],
-  }),
-  eventConnector({
-    id: "vercel",
-    name: "Vercel",
-    kind: "deploy",
-    description: "Route Vercel deployments into channels so agents see failed deploys as soon as they happen.",
-    oauth: { authorizeUrl: "https://vercel.com/integrations/xmatrix/new", tokenUrl: "https://api.vercel.com/v2/oauth/access_token",
-      scopes: [], tokenField: "oauthToken", flow: "vercel-integration" },
-    credentials: [{ id: "webhookSecret", label: "Webhook secret",
-      description: "Shown when you create the webhook in Vercel: Team Settings → Webhooks." },
-      { id: "accessToken", label: "Access token", description: "For actions: a Vercel access token." },
-      { id: "teamId", label: "Team id", description: "For actions on a team's projects: the team id (team_…)." },
-      ...OAUTH_TOKEN_CREDENTIALS,
-      { id: "oauthConfigurationId", label: "Integration installation", description: "The verified Vercel configuration.", managed: true },
-      { id: "oauthTeamId", label: "Integration team", description: "The team returned by Vercel during authorization.", managed: true },
-      { id: "oauthUserId", label: "Integration account", description: "The personal account returned by Vercel for a personal installation.", managed: true },
-      { id: "oauthAppClientId", label: "Integration application", description: "The registered application that issued the grant.", managed: true },
-    ],
-    source: { label: "Project", placeholder: "web", pattern: SLUG, description: "A Vercel project name." },
-    features: [
-      { id: "created", label: "Started", description: "A deployment started." },
-      { id: "succeeded", label: "Succeeded", description: "A deployment is ready." },
-      { id: "failed", label: "Failed", description: "A deployment errored or was canceled." },
-    ],
-    defaultFeatures: ["failed", "succeeded"],
-    actions: [
-      writeAction("redeploy", "Redeploy", "Redeploy an existing Vercel deployment.", "<deployment id>"),
-      ...restGatewayActions("Vercel"),
-    ],
-  }),
-  eventConnector({
-    id: "cloudflare",
-    name: "Cloudflare",
-    kind: "deploy",
-    description: "Connect one or more Cloudflare logins: subscribing to an alert type sets up its notification, alerts reach channels and Automations as they fire and resolve, and Agents read and write zones, DNS, registrar domains and Worker hostnames, read Workers logs, deployments and D1, roll a Worker back, and send plain-text email through Email Sending. D1 stays read-only. Every command can name the account it acts on.",
-    oauth: { authorizeUrl: "https://dash.cloudflare.com/oauth2/auth", tokenUrl: "https://dash.cloudflare.com/oauth2/token",
-      scopes: ["offline_access", "account-settings.read", "notifications.read", "notifications.write",
-        "workers-observability.write", "workers-scripts.edit", "d1.read",
-        "zone.read", "zone.write", "dns.read", "dns.write", "registrar-domains.read", "registrar-domains.admin",
-        "email-sending.write"],
-      tokenField: "oauthToken" },
-    credentials: [
-      { id: "logins", label: "Cloudflare logins", managed: true,
-        description: "Each Connect adds an independent encrypted grant for one Cloudflare login. Never entered by hand." },
-      ...OAUTH_TOKEN_CREDENTIALS,
-      { id: "apiToken", label: "API token",
-        description: "Instead of OAuth: an account API token with Notifications Edit, Workers Observability Write, Workers Scripts Read and Edit, D1 Read, Zone Read, Zone Write, DNS Read, DNS Write, Zone Settings Read and Write, Registrar Domains Read, Registrar Domains Admin and Email Sending Edit." },
-      { id: "accountId", label: "Default account ID",
-        description: "The account commands and bare alert types use when they name none. Set automatically when the first login reaches one account." },
-      { id: "webhookSecret", label: "Webhook secret", generated: true,
-        description: "xMatrix registers it on the webhook destination it creates; nothing to paste." },
-    ],
-    source: { label: "Alert type", placeholder: "workers_observability_real_time_issue", pattern: "^(?:[a-f0-9]{32}/)?[a-z0-9_]{1,80}$",
-      description: "A Cloudflare notification alert type, for the default account, or <account id>/<alert type> for another; subscribing creates its notification policy. * routes every notification the accounts already send to xMatrix." },
-    features: [
-      { id: "fired", label: "Fired", description: "The alert fired." },
-      { id: "resolved", label: "Resolved", description: "The alert resolved." },
-    ],
-    actions: [
-      readAction("list_accounts", "List accounts", "List every account the connected logins reach, with its id.", "*"),
-      readAction("query_logs", "Query Workers logs", "Count a Worker's log events by message over a recent window.", "[<account id>/]<worker> [minutes] [error|warn|log]"),
-      readAction("list_deployments", "List deployments", "List a Worker's five most recent deployments and their versions.", "[<account id>/]<worker>"),
-      writeAction("rollback", "Roll back Worker", "Deploy a Worker's previous deployment, or a named version, at 100%.", "[<account id>/]<worker> [version id] [reason]"),
-      readAction("list_databases", "List D1 databases", "List an account's D1 databases with their ids and sizes.", "<account id>|*"),
-      readAction("query_database", "Query D1", "Run one read-only SELECT on a D1 database; at most 50 rows are shown in the Channel.", "[<account id>/]<database> <SELECT …>"),
-      readAction("list_zones", "List zones", "List the zones in an account.", "<account id>|*"),
-      writeAction("create_zone", "Create zone", "Create a full zone for a domain this account does not already have.", "[<account id>/]<domain>"),
-      readAction("list_dns", "List DNS records", "List record IDs, values, TTL, priority and proxy flags. Filter by type and record name.", "[<account id>/]<zone> [<TYPE> <name>]"),
-      writeAction("update_dns", "Update DNS record", "Patch one record by ID. Only content, ttl, proxied and MX priority may change.", '[<account id>/]<zone> <TYPE> <name> <record id> {"ttl":3600,"proxied":false}'),
-      writeAction("upsert_dns", "Create or update DNS record", "Create a missing record or patch a unique match for its type and name. Multiple matches require update_dns.", '[<account id>/]<zone> <TYPE> <name> {"content":"target.example.org","ttl":3600}'),
-      writeAction("delete_dns", "Delete DNS record", "Remove the record matching this ID, type and name in the exact zone.", "[<account id>/]<zone> <TYPE> <name> <record id>"),
-      readAction("read_zone_setting", "Read zone protocol", "Read one zone protocol setting and whether it is editable.", "[<account id>/]<zone> http3|http2|websockets"),
-      writeAction("update_zone_setting", "Set zone protocol", "Change an editable protocol setting for the entire named zone.", "[<account id>/]<zone> http3|http2|websockets on|off"),
-      writeAction("put_dns", "Add DNS record", "Add one DNS record when that type, name and content are not already present. It does not replace a different value. An A, AAAA or CNAME record ending in proxied goes through Cloudflare's proxy.", "[<account id>/]<zone> <TYPE> <name> <content> [proxied]"),
-      readAction("list_domains", "List registered domains", "List domains this account registered at Cloudflare.", "<account id>|*"),
-      readAction("check_domain", "Check domain", "Check whether a domain can be registered now, and its price.", "[<account id>/]<domain>"),
-      writeAction("register_domain", "Register domain", "Register a standard domain on this account, with auto-renew on. Premium names are refused. This charges the account.", "[<account id>/]<domain>"),
-      readAction("list_workers", "List Workers", "List the Workers in an account.", "<account id>|*"),
-      readAction("list_worker_secrets", "List Worker secrets", "List the secret names configured on a Worker (never returns values).", "[<account id>/]<worker>"),
-      writeAction("put_worker_secret", "Set Worker secret", "Create or update an encrypted text secret on a Worker (receipts and approval cards never echo the value).", "[<account id>/]<worker> <NAME> <value>"),
-      writeAction("attach_domain", "Attach hostname", "Route a hostname in an existing zone to a Worker.", "[<account id>/]<hostname> <worker>"),
-      writeAction("send_email", "Send email", "Send a plain-text email through Cloudflare Email Sending from an onboarded domain on this account; the first line after from: (and optional reply_to:) is the subject and later lines are the body. Name <account id>/<to address> when sending from a domain on a non-default account.", "[<account id>/]<to address> from:<sender address> [reply_to:<address>] <subject>\n<body>"),
-    ],
-  }),
-  eventConnector({
-    id: "feishu",
-    name: "Feishu",
-    kind: "chat",
-    description: "Link the xMatrix company app to your Feishu groups, or configure your own Feishu / Lark app. Bring group messages into channels and send to confirmed groups.",
-    credentials: [
-      { id: "verificationToken", label: "Verification Token", required: true,
-        description: "From the Feishu developer console: your app → Events & Callbacks → Encryption Strategy." },
-      { id: "encryptKey", label: "Encrypt Key",
-        description: "Only if you set an Encrypt Key in the same place." },
-    
-      { id: "appId", label: "App ID", description: "For sending: the Feishu app's App ID (cli_…)." },
-      { id: "appSecret", label: "App Secret", description: "For sending: the Feishu app's App Secret." },
-      { id: "apiBase", label: "API base", description: "For Lark: https://open.larksuite.com; defaults to https://open.feishu.cn." },
-    ],
-    source: { label: "Chat", placeholder: "room-… or oc_0123456789abcdef", pattern: "^(?:room-[a-f0-9]{64}|[a-z0-9_]{4,64})$",
-      description: "For the company app, copy the Channel subscription shown after linking a group. For your own app, use its chat ID (oc_…)." },
-    features: [{ id: "messages", label: "Messages", description: "Messages people send in the chat." }],
-    actions: [
-      writeAction("send", "Send message", "Send a text message to a Feishu chat the app is in.", "<chat id> <text>"),
-    ],
-  }),
-  actionConnector({
-    id: "discord",
-    name: "Discord",
-    kind: "chat",
-    description: "Install the xMatrix bot in a Discord server and post updates to its text channels, or use your own bot.",
-    oauth: { authorizeUrl: "https://discord.com/oauth2/authorize", tokenUrl: "https://discord.com/api/v10/oauth2/token",
-      scopes: ["bot", "identify"], clientAuth: "basic", tokenField: "oauthToken",
-      extraAuthorizeParams: { permissions: "3072", integration_type: "0", prompt: "consent" } },
-    credentials: [{ id: "botToken", label: "Bot token", required: true,
-      description: "From the Discord Developer Portal: your application → Bot → Token. The bot needs Send Messages in the channel. Saving this field explicitly replaces the company bot installation." },
-      ...OAUTH_TOKEN_CREDENTIALS,
-      ...["oauthClientId", "oauthGuildId", "oauthUserId", "oauthScopes"].map(id => ({ id, label: id, managed: true,
-        description: "Provider-confirmed installation; never typed by hand." }))],
-    actions: [writeAction("post", "Post message", "Post a message to a Discord channel.", "<channel id> <text>")],
-  }),
-  actionConnector({
-    id: "notion",
-    name: "Notion",
-    kind: "docs",
-    description: "Read authorized Notion pages, append findings or create new pages with the integration's access.",
-    oauth: { authorizeUrl: "https://api.notion.com/v1/oauth/authorize", tokenUrl: "https://api.notion.com/v1/oauth/token",
-      scopes: [], tokenRequest: "json", clientAuth: "basic", tokenField: "integrationToken",
-      extraAuthorizeParams: { owner: "user" } },
-    credentials: [{ id: "integrationToken", label: "Integration token", required: true,
-      description: "From notion.so/my-integrations: an internal integration secret. Share the target pages with the integration." },
-      ...OAUTH_TOKEN_CREDENTIALS.filter((field) => field.id !== "oauthToken")],
-    actions: [
-      readAction("read_page", "Read page", "Read a bounded plain-text excerpt of an authorized page, including nested blocks.", "<page id or official URL>"),
-      writeAction("append", "Append to page", "Append paragraphs to a Notion page.", "<page id> <text>"),
-      writeAction("create_page", "Create page", "Create a child page; the first line is the title.", "<parent page id> <title>\n<body>"),
-      ...restGatewayActions("Notion"),
-    ],
-  }),
-  eventConnector({
-    id: "bitbucket",
-    name: "Bitbucket",
-    kind: "code-host",
-    description: "Read Bitbucket Cloud pull request context, write review comments, and receive signed repository events.",
-    oauth: { authorizeUrl: "https://bitbucket.org/site/oauth2/authorize", tokenUrl: "https://bitbucket.org/site/oauth2/access_token",
-      scopes: ["account", "pullrequest"], clientAuth: "basic", tokenField: "oauthToken" },
-    credentials: [{ id: "webhookSecret", label: "Webhook secret", generated: true,
-      description: "Paste into Bitbucket: Repository settings → Webhooks → Secret, with the ingress URL as the URL." },
-      ...OAUTH_TOKEN_CREDENTIALS],
-    source: { label: "Repository", placeholder: "workspace/repo", pattern: "^[a-z0-9][a-z0-9_.-]*/[a-z0-9][a-z0-9_.-]*$",
-      description: "A repository full name, such as workspace/repo." },
-    features: [
-      { id: "pull_requests", label: "Pull requests", description: "Pull requests created, updated, approved, merged, or declined." },
-      { id: "comments", label: "Comments", description: "Pull request comments." },
-      { id: "pushes", label: "Pushes", description: "Branch pushes." },
-      { id: "builds", label: "Builds", description: "Finished commit statuses." },
-    ],
-    defaultFeatures: ["pull_requests", "builds"],
-    actions: [readAction("read_pull_request", "Read pull request", "Read one explicit PR and at most 20 comments; no linked files or profiles.", "<workspace/repo!id>"),
-      writeAction("comment", "Comment on pull request", "Write a review comment on one explicit pull request.", "<workspace/repo!id> <text>"),
-      ...restGatewayActions("Bitbucket")],
-  }),
-  eventConnector({
-    id: "circleci",
-    name: "CircleCI",
-    kind: "ci",
-    description: "Route finished CircleCI workflows and jobs into channels, so a failure reaches an agent at once.",
-    credentials: [{ id: "webhookSecret", label: "Signing secret", generated: true,
-      description: "Paste into CircleCI: Project Settings → Webhooks → Secret token, with the ingress URL as the Receiver URL." }],
-    source: { label: "Project", placeholder: "gh/org/repo", pattern: "^[a-z0-9]+/[a-z0-9_.-]+/[a-z0-9_.-]+$",
-      description: "A project slug, such as gh/org/repo." },
-    features: [
-      { id: "failed", label: "Failed", description: "Workflows or jobs that failed, errored, or were canceled." },
-      { id: "succeeded", label: "Succeeded", description: "Workflows or jobs that succeeded." },
-    ],
-    defaultFeatures: ["failed"],
-  }),
-  eventConnector({
-    id: "buildkite",
-    name: "Buildkite",
-    kind: "ci",
-    description: "Route finished Buildkite builds into channels.",
-    credentials: [{ id: "webhookToken", label: "Token", generated: true,
-      description: "Paste into Buildkite: Settings → Notification Services → Webhook → Token, with the ingress URL as the Webhook URL." }],
-    source: { label: "Pipeline", placeholder: "web", pattern: "^[a-z0-9][a-z0-9_.-]{0,99}$", description: "A pipeline slug." },
-    features: [
-      { id: "failed", label: "Failed", description: "Builds that failed or were canceled." },
-      { id: "succeeded", label: "Passed", description: "Builds that passed." },
-    ],
-    defaultFeatures: ["failed"],
-  }),
-  eventConnector({
-    id: "stripe",
-    name: "Stripe",
-    kind: "billing",
-    description: "Get notified about successful payments, paid invoices, subscription changes, payment failures, and disputes, and read connected accounts' events, PaymentIntents, invoices, subscriptions, and disputes.",
-    oauth: { authorizeUrl: "https://marketplace.stripe.com/oauth/v2/authorize", tokenUrl: "https://api.stripe.com/v1/oauth/token",
-      scopes: [], tokenField: "oauthToken", flow: "stripe-app" },
-    credentials: [{ id: "signingSecret", label: "Signing secret", required: true,
-      description: "Only for a webhook you create yourself. Connect with Stripe needs nothing typed. From Stripe: Developers → Webhooks → your endpoint → Signing secret (whsec_…)." },
-      ...OAUTH_TOKEN_CREDENTIALS,
-      { id: "stripeUserId", label: "Stripe account", managed: true, description: "Set by Connect with Stripe." },
-      { id: "stripeAccounts", label: "Stripe accounts", managed: true, description: "Each Connect adds one merchant account." }],
-    source: { label: "Object", placeholder: "invoice", pattern: "^[a-z_]{1,40}$",
-      description: "The event type's object, such as invoice for invoice.paid." },
-    features: [{ id: "events", label: "Events", description: "Every event for the object." }],
-    actions: [
-      readAction("accounts", "List connected accounts", "List the Space's active connected Stripe account IDs; no tokens are returned.", "*"),
-      ...restGatewayActions("Stripe", { readOnly: true, accountPrefix: "<acct_…>" }),
-    ],
-  }),
-  eventConnector({
-    id: "grafana",
-    name: "Grafana",
-    kind: "observability",
-    description: "Route Grafana alerts into channels as they fire and resolve.",
-    credentials: [{ id: "webhookToken", label: "Bearer token", generated: true,
-      description: "Paste into Grafana: Alerting → Contact points → Webhook → Authorization header credentials (scheme Bearer)." }],
-    source: { label: "Contact point", placeholder: "xmatrix", pattern: "^[a-z0-9][a-z0-9_.-]{0,99}$",
-      description: "The contact point (receiver) name." },
-    features: [
-      { id: "firing", label: "Firing", description: "Alerts that started firing." },
-      { id: "resolved", label: "Resolved", description: "Alerts that resolved." },
-    ],
-  }),
-  eventConnector({
-    id: "opsgenie",
-    name: "Opsgenie",
-    kind: "incident",
-    description: "Route Opsgenie alerts into an incident channel.",
-    credentials: [{ id: "webhookToken", label: "Header token", generated: true,
-      description: "In Opsgenie's Webhook integration, add the custom header X-Xmatrix-Token with this value." }],
-    source: { label: "Integration", placeholder: "xmatrix", pattern: "^[a-z0-9][a-z0-9_.-]{0,99}$",
-      description: "The Opsgenie integration name." },
-    features: [
-      { id: "created", label: "Created", description: "Alerts created." },
-      { id: "acknowledged", label: "Acknowledged", description: "Alerts acknowledged." },
-      { id: "closed", label: "Closed", description: "Alerts closed." },
-      { id: "updated", label: "Other updates", description: "Notes, assignments, and escalations." },
-    ],
-    defaultFeatures: ["created", "acknowledged", "closed"],
-  }),
-  eventConnector({
-    id: "netlify",
-    name: "Netlify",
-    kind: "deploy",
-    description: "Connect your Netlify account and route deploys into channels.",
-    oauth: { authorizeUrl: "https://app.netlify.com/authorize", tokenUrl: "https://api.netlify.com/oauth/token",
-      scopes: [], tokenField: "oauthToken" },
-    credentials: [{ id: "webhookSecret", label: "JWS secret", generated: true,
-      description: "Paste into Netlify: Site configuration → Notifications → Outgoing webhook → JWS secret token." },
-      ...OAUTH_TOKEN_CREDENTIALS,
-    ],
-    source: { label: "Site", placeholder: "web", pattern: "^[a-z0-9][a-z0-9_.-]{0,99}$", description: "A Netlify site name." },
-    features: [
-      { id: "created", label: "Started", description: "Deploys that started building." },
-      { id: "succeeded", label: "Succeeded", description: "Deploys that are live." },
-      { id: "failed", label: "Failed", description: "Deploys that failed." },
-    ],
-    defaultFeatures: ["failed", "succeeded"],
-    actions: restGatewayActions("Netlify"),
-  }),
-  eventConnector({
-    id: "telegram",
-    name: "Telegram",
-    kind: "chat",
-    description: "Bring messages from Telegram groups your bot is in into channels, and send replies back.",
-    credentials: [
-      { id: "webhookSecret", label: "Secret token", generated: true,
-        description: "Pass as secret_token when you call setWebhook with the ingress URL." },
-      { id: "botToken", label: "Bot token", required: true, description: "From @BotFather." },
-    ],
-    source: { label: "Chat", placeholder: "-1001234567890", pattern: "^-?[0-9]{1,20}$", description: "A Telegram chat id." },
-    features: [{ id: "messages", label: "Messages", description: "Text messages people send in the chat." }],
-    actions: [writeAction("send", "Send message", "Send a message to a Telegram chat the bot is in.", "<chat id> <text>")],
-  }),
-  eventConnector({
-    id: "teams",
-    name: "Microsoft Teams",
-    kind: "chat",
-    description: "Link a company Teams personal or group chat to receive messages and post replies. Manual Workflows webhooks remain outbound-only; legacy Office 365 Connectors are retired.",
-    source: { label: "Conversation", placeholder: "*", pattern: "^room-[a-f0-9]{64}$",
-      description: "Copy the confirmed conversation source from Apps → Microsoft Teams, or use *." },
-    features: [{ id: "messages", label: "Messages", description: "Human messages delivered to the bot in the confirmed conversation." }],
-    credentials: [{ id: "webhookUrl", label: "Webhook URL", required: true,
-      description: "A Teams Workflows URL from Post to a channel when a webhook request is received. Legacy Office 365 Connectors stopped working in May 2026." }],
-    actions: [writeAction("post", "Post message", "Post a message to the connected Teams conversation or explicit manual webhook.", "<text>")],
-  }),
-  eventConnector({
-    id: "googlechat",
-    name: "Google Chat",
-    kind: "chat",
-    description: "Receive messages mentioning the xMatrix app from a linked Google Chat space and post replies. A manual webhook remains available for outbound-only connections.",
-    credentials: [{ id: "webhookUrl", label: "Webhook URL", required: true,
-      description: "From the Google Chat space: Apps & integrations → Webhooks." }],
-    source: { label: "Chat space", placeholder: "*", pattern: "^room-[a-f0-9]{64}$",
-      description: "Use * for your linked space, or copy its source from Apps → Google Chat." },
-    features: [{ id: "messages", label: "Messages", description: "Human messages mentioning the xMatrix app in the confirmed Chat space." }],
-    actions: [writeAction("post", "Post message", "Post a message to the Google Chat space.", "<text>")],
-  }),
-  actionConnector({
-    id: "dingtalk",
-    name: "DingTalk",
-    kind: "chat",
-    description: "Confirm a company and explicit members to read contacts and request approved work notifications. Group robot webhooks remain a separate outbound option.",
-    credentials: [
-      { id: "accessToken", label: "Access token", required: true, description: "The access_token from the robot's webhook URL." },
-      { id: "signSecret", label: "Signing secret", description: "If the robot uses the signature (加签) security setting." },
-    ],
-    actions: [writeAction("post", "Post to group robot", "Post through the manually configured DingTalk robot.", "<text>"),
-      readAction("read", "Read company member", "Read the name and active status of one confirmed member.", "<member-recipient>"),
-      writeAction("send", "Send work notification", "Request an approved template notification for one confirmed member; acceptance does not confirm delivery.", "<member-recipient> <text>")],
-  }),
-  eventConnector({
-    id: "wecom",
-    name: "WeCom",
-    kind: "chat",
-    description: "Connect a WeCom company application for member text message notifications and replies to explicitly confirmed members. Native message contents stay in WeCom. A group robot remains an outbound-only option.",
-    credentials: [{ id: "webhookKey", label: "Webhook key", required: true, description: "The key from the group robot's webhook URL." }],
-    source: { label: "Company member", placeholder: "*", pattern: "^member-[a-f0-9]{64}$",
-      description: "Use * for confirmed members, or copy a member source from Apps → WeCom." },
-    features: [{ id: "messages", label: "Message notifications", description: "Text message notifications from confirmed members; native contents stay in WeCom." }],
-    actions: [writeAction("post", "Post to group robot", "Post through the manually configured WeCom group robot.", "<text>"),
-      writeAction("send", "Send to company member", "Send a text message to one confirmed company member.", "<member-recipient> <text>")],
-  }),
-  actionConnector({
-    id: "openconnector",
-    name: "OpenConnector",
-    kind: "gateway",
-    description: "Discover and run actions available on your own OpenConnector runtime, under the app permission and the runtime token's grants. Provider credentials stay in OpenConnector; xMatrix keeps only its runtime token. Catalog presence does not prove a provider is configured or usable.",
-    credentials: [
-      { id: "runtimeUrl", label: "Runtime URL", required: true,
-        description: "Your OpenConnector runtime's public https URL, self-hosted or OOMOL-hosted." },
-      { id: "runtimeToken", label: "Runtime token", required: true,
-        description: "A persistent OpenConnector runtime token (sent as Authorization: Bearer)." },
-    ],
-    actions: [
-      readAction("search", "Find actions", "List the actions your runtime offers for a service.", "<service>"),
-      writeAction("run", "Run action", "Run one OpenConnector action with JSON input; @alias picks a named connection.",
-        "<service.action>[@alias] <json input>"),
-    ],
-  }),
-];
+    ...(m.connectionMetadata !== undefined
+      ? {
+          connectionMetadata: m.connectionMetadata.map((f) => ({
+            id: f.id,
+            label: f.label,
+            description: f.description,
+            ...(f.required ? { required: true } : {}),
+            ...(f.placeholder !== undefined ? { placeholder: f.placeholder } : {}),
+            ...(f.pattern !== undefined ? { pattern: f.pattern } : {}),
+            ...(f.valueType !== undefined ? { valueType: f.valueType as "string" | "string-list" } : {}),
+            ...(f.maxItems !== undefined ? { maxItems: f.maxItems } : {}),
+            ...(f.itemMaxLength !== undefined ? { itemMaxLength: f.itemMaxLength } : {}),
+          })),
+        }
+      : {}),
+    ...(m.oauth !== undefined
+      ? {
+          oauth: {
+            authorizeUrl: m.oauth.authorizeUrl,
+            tokenUrl: m.oauth.tokenUrl,
+            scopes: [...m.oauth.scopes],
+            ...(m.oauth.scopeSeparator !== undefined
+              ? { scopeSeparator: m.oauth.scopeSeparator as " " | "," }
+              : {}),
+            ...(m.oauth.tokenRequest !== undefined
+              ? { tokenRequest: m.oauth.tokenRequest as "form" | "json" }
+              : {}),
+            ...(m.oauth.clientAuth !== undefined
+              ? { clientAuth: m.oauth.clientAuth as "body" | "basic" }
+              : {}),
+            ...(m.oauth.pkce !== undefined ? { pkce: m.oauth.pkce as "S256" } : {}),
+            ...(m.oauth.stateLimit !== undefined ? { stateLimit: m.oauth.stateLimit } : {}),
+            tokenField: m.oauth.tokenField,
+            ...(m.oauth.extraAuthorizeParams !== undefined
+              ? {
+                  extraAuthorizeParams: Object.fromEntries(
+                    m.oauth.extraAuthorizeParams.map((p) => [p.key, p.value]),
+                  ),
+                }
+              : {}),
+            ...(m.oauth.flow !== undefined
+              ? { flow: m.oauth.flow as "vercel-integration" | "composio" | "stripe-app" }
+              : {}),
+          },
+        }
+      : {}),
+    ...(m.credentials !== undefined
+      ? {
+          credentials: m.credentials.map((c) => ({
+            id: c.id,
+            label: c.label,
+            description: c.description,
+            ...(c.generated ? { generated: true } : {}),
+            ...(c.managed ? { managed: true } : {}),
+            ...(c.required ? { required: true } : {}),
+            ...(c.signIn !== undefined ? { signIn: c.signIn as "appstoreconnect" } : {}),
+            ...(c.plain ? { plain: true } : {}),
+            ...(c.verify !== undefined ? { verify: c.verify } : {}),
+          })),
+        }
+      : {}),
+    ...(m.events !== undefined
+      ? {
+          events: {
+            ...(m.events.ingressDisabled ? { ingress: false as const } : {}),
+            ...(m.events.singleSource !== undefined ? { singleSource: m.events.singleSource } : {}),
+            source: {
+              label: m.events.source.label,
+              description: m.events.source.description,
+              pattern: m.events.source.pattern,
+              placeholder: m.events.source.placeholder,
+            },
+            features: m.events.features.map((f) => ({
+              id: f.id,
+              label: f.label,
+              description: f.description,
+            })),
+            defaultFeatures: [...m.events.defaultFeatures],
+          },
+        }
+      : {}),
+    actions: m.actions.map((a) => ({
+      id: a.id,
+      label: a.label,
+      description: a.description,
+      ...(a.requiredCapabilities !== undefined
+        ? { requiredCapabilities: [...a.requiredCapabilities] }
+        : {}),
+      ...(a.effect !== undefined ? { effect: a.effect as "read" | "write" } : {}),
+      ...(a.resultPreview !== undefined
+        ? { resultPreview: a.resultPreview as ConnectorResultPreview }
+        : {}),
+      ...(a.usage !== undefined ? { usage: a.usage } : {}),
+      ...(a.completion !== undefined
+        ? {
+            completion: {
+              ...(a.completion.trailingDelimiter !== undefined
+                ? { trailingDelimiter: a.completion.trailingDelimiter as CommandCompletionDelimiter }
+                : {}),
+              ...(a.completion.arguments !== undefined
+                ? {
+                    arguments: {
+                      id: a.completion.arguments.id,
+                      label: a.completion.arguments.label,
+                      source: a.completion.arguments.source as CommandCompletionArgumentSchema["source"],
+                      trailingDelimiter: (a.completion.arguments.trailingDelimiter ??
+                        " ") as CommandCompletionDelimiter,
+                      ...(a.completion.arguments.next !== undefined
+                        ? {
+                            next: {
+                              id: a.completion.arguments.next.id,
+                              label: a.completion.arguments.next.label,
+                              source: a.completion.arguments.next
+                                .source as CommandCompletionArgumentSchema["source"],
+                              trailingDelimiter: (a.completion.arguments.next.trailingDelimiter ??
+                                " ") as CommandCompletionDelimiter,
+                            },
+                          }
+                        : {}),
+                    },
+                  }
+                : {}),
+            },
+          }
+        : {}),
+    })),
+  };
+}
+
+/** Google sign-ins also name the account they reached (its address), shown on the connection's page. */
+export const GOOGLE_IDENTITY_SCOPES: readonly ["openid", "https://www.googleapis.com/auth/userinfo.email"] =
+  mbtGoogleIdentityScopes() as unknown as readonly ["openid", "https://www.googleapis.com/auth/userinfo.email"];
+
+export const EVENT_CONNECTOR_MANIFESTS: AppConnectorProviderManifest[] =
+  mbtEventConnectorManifests().map(hydrateManifest);
+
+export function hydrateAppConnectorManifest(m: unknown): AppConnectorProviderManifest {
+  return hydrateManifest(m as MbtConnectorManifest);
+}

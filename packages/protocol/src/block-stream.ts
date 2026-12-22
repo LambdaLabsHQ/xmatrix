@@ -1,5 +1,16 @@
-import { asRecord, bool, decodeRecord, lit, nonNegInt, oneOf, opt, posInt, str } from "./codec.js";
+import {
+  parseAgentBlockStreamAbortJson,
+  parseAgentBlockStreamCloseJson,
+  parseAgentBlockStreamDeltaJson,
+  parseAgentBlockStreamOpenJson,
+  parseHumanChannelBlockStateJson,
+} from "#mbt/cbor_crypto";
 import type { MessageSender } from "./authority.js";
+import {
+  encodeMbtSentinelJson,
+  isPlainRecord,
+  unshieldLoneSurrogatesInValue,
+} from "./plain-record.js";
 import { WIRE_CONTRACTS } from "./wire-contracts.js";
 
 /**
@@ -126,122 +137,197 @@ export interface AgentInstanceBlockStreamResultMessage {
   readonly error?: string;
 }
 
-const idDecoder = (maxBytes: number) => str(undefined, { trim: true, maxBytes });
-const channelIdDec = idDecoder(BLOCK_STREAM_CHANNEL_ID_MAX_CHARS);
-const blockIdDec = idDecoder(BLOCK_STREAM_ID_MAX_CHARS);
-const reqIdDec = idDecoder(200);
-const bodyDec = str(undefined, { allowEmpty: true, maxBytes: BLOCK_STREAM_BODY_MAX_BYTES });
-const deltaDec = str(BLOCK_STREAM_DELTA_MAX_CHARS, { allowEmpty: true });
-const nonEmptyDeltaDec = str(BLOCK_STREAM_DELTA_MAX_CHARS);
-const modeDec = oneOf(BLOCK_STREAM_MODES);
-const statusDec = oneOf(BLOCK_STREAM_STATUSES);
-
-export function parseBlockStreamPlacement(value: unknown): BlockStreamPlacement | undefined | null {
-  if (value === undefined) return undefined;
-  const parsed = decodeRecord(value, {
-    afterMessageId: opt(blockIdDec),
-    underMessageId: opt(blockIdDec),
-    replyToMessageId: opt(blockIdDec),
-  });
-  if (!parsed || (parsed.afterMessageId !== undefined && parsed.underMessageId !== undefined)) return null;
-  return Object.keys(parsed).length > 0 ? parsed : undefined;
+function cleanPlacement(raw: {
+  readonly afterMessageId?: string | undefined;
+  readonly underMessageId?: string | undefined;
+  readonly replyToMessageId?: string | undefined;
+}): BlockStreamPlacement {
+  return {
+    ...(raw.afterMessageId !== undefined
+      ? { afterMessageId: unshieldLoneSurrogatesInValue(raw.afterMessageId) }
+      : {}),
+    ...(raw.underMessageId !== undefined
+      ? { underMessageId: unshieldLoneSurrogatesInValue(raw.underMessageId) }
+      : {}),
+    ...(raw.replyToMessageId !== undefined
+      ? { replyToMessageId: unshieldLoneSurrogatesInValue(raw.replyToMessageId) }
+      : {}),
+  };
 }
 
 export function parseHumanChannelBlockStateMessage(
   value: unknown,
 ): HumanChannelBlockStateMessage | undefined {
-  const base = decodeRecord(value, {
-    type: lit("channel_block_state"),
-    channelId: channelIdDec,
-    blockId: blockIdDec,
-    entityVersion: nonNegInt,
-    liveRev: nonNegInt,
-    status: statusDec,
-    body: opt(bodyDec),
-    append: opt(deltaDec),
-    baseLiveRev: opt(nonNegInt),
-    since: opt((v) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.trunc(v) : undefined)),
-    from: opt((v) => {
-      const rec = asRecord(v);
-      return rec && typeof rec.kind === "string" ? (rec as unknown as MessageSender) : undefined;
-    }),
-  });
-  if (!base) return undefined;
-  const hasAppend = base.append !== undefined;
-  if (hasAppend && base.baseLiveRev === undefined) return undefined;
-  if (base.body === undefined && !hasAppend && base.status !== "abandoned") return undefined;
-  const placement = parseBlockStreamPlacement((value as Record<string, unknown>).placement);
-  if (placement === null) return undefined;
-  const { baseLiveRev, append, ...rest } = base;
+  const payload = isPlainRecord(value)
+    ? {
+        type: value.type,
+        channelId: value.channelId,
+        blockId: value.blockId,
+        entityVersion: value.entityVersion,
+        liveRev: value.liveRev,
+        status: value.status,
+        body: value.body,
+        baseLiveRev: value.baseLiveRev,
+        append: value.append,
+        placement: value.placement,
+        since: value.since,
+        from: value.from === undefined
+          ? undefined
+          : isPlainRecord(value.from)
+            ? { kind: value.from.kind }
+            : value.from,
+      }
+    : value;
+  const parsed = parseHumanChannelBlockStateJson(
+    encodeMbtSentinelJson(payload),
+    BLOCK_STREAM_DELTA_MAX_CHARS,
+    BLOCK_STREAM_BODY_MAX_BYTES,
+    BLOCK_STREAM_ID_MAX_CHARS,
+    BLOCK_STREAM_CHANNEL_ID_MAX_CHARS,
+  );
+  if (!parsed) return undefined;
   return {
-    ...rest,
-    ...(hasAppend ? { baseLiveRev: baseLiveRev!, append: append! } : {}),
-    ...(placement ? { placement } : {}),
+    type: "channel_block_state",
+    channelId: unshieldLoneSurrogatesInValue(parsed.channelId),
+    blockId: unshieldLoneSurrogatesInValue(parsed.blockId),
+    entityVersion: parsed.entityVersion,
+    liveRev: parsed.liveRev,
+    status: parsed.status as BlockStreamStatus,
+    ...(parsed.body !== undefined ? { body: unshieldLoneSurrogatesInValue(parsed.body) } : {}),
+    ...(parsed.append !== undefined && parsed.hasBaseLiveRev
+      ? { baseLiveRev: parsed.baseLiveRev, append: unshieldLoneSurrogatesInValue(parsed.append) }
+      : {}),
+    ...(parsed.hasFrom && isPlainRecord(value)
+      ? { from: value.from as unknown as MessageSender }
+      : {}),
+    ...(parsed.placement ? { placement: cleanPlacement(parsed.placement) } : {}),
+    ...(parsed.hasSince ? { since: parsed.since } : {}),
+  };
+}
+
+function streamBaseHeader(parsed: {
+  readonly requestId?: string;
+  readonly channelId: string;
+  readonly blockId: string;
+}) {
+  return {
+    ...(parsed.requestId !== undefined
+      ? { requestId: unshieldLoneSurrogatesInValue(parsed.requestId) }
+      : {}),
+    channelId: unshieldLoneSurrogatesInValue(parsed.channelId),
+    blockId: unshieldLoneSurrogatesInValue(parsed.blockId),
   };
 }
 
 export function parseAgentBlockStreamOpen(
   value: unknown,
 ): AgentInstanceBlockStreamOpenMessage | undefined {
-  const base = decodeRecord(value, {
-    type: lit("block_stream_open"),
-    requestId: opt(reqIdDec),
-    channelId: channelIdDec,
-    blockId: blockIdDec,
-    mode: modeDec,
-    initialText: opt(bodyDec),
-    baseBody: opt(bodyDec),
-    expectedEntityVersion: opt(posInt),
-  });
-  if (!base) return undefined;
-  const placement = parseBlockStreamPlacement((value as Record<string, unknown>).placement);
-  return placement === null ? undefined : { ...base, ...(placement ? { placement } : {}) };
+  const parsed = parseAgentBlockStreamOpenJson(
+    encodeMbtSentinelJson(value),
+    BLOCK_STREAM_BODY_MAX_BYTES,
+    BLOCK_STREAM_ID_MAX_CHARS,
+    BLOCK_STREAM_CHANNEL_ID_MAX_CHARS,
+  );
+  if (!parsed) return undefined;
+  return {
+    type: "block_stream_open",
+    ...streamBaseHeader(parsed),
+    mode: parsed.mode as BlockStreamMode,
+    ...(parsed.placement ? { placement: cleanPlacement(parsed.placement) } : {}),
+    ...(parsed.initialText !== undefined
+      ? { initialText: unshieldLoneSurrogatesInValue(parsed.initialText) }
+      : {}),
+    ...(parsed.baseBody !== undefined
+      ? { baseBody: unshieldLoneSurrogatesInValue(parsed.baseBody) }
+      : {}),
+    ...(parsed.hasExpectedEntityVersion
+      ? { expectedEntityVersion: parsed.expectedEntityVersion }
+      : {}),
+  };
 }
 
 export function parseAgentBlockStreamDelta(
   value: unknown,
 ): AgentInstanceBlockStreamDeltaMessage | undefined {
-  return decodeRecord(value, {
-    type: lit("block_stream_delta"),
-    channelId: channelIdDec,
-    blockId: blockIdDec,
-    seq: posInt,
-    append: nonEmptyDeltaDec,
-  });
+  const parsed = parseAgentBlockStreamDeltaJson(
+    encodeMbtSentinelJson(value),
+    BLOCK_STREAM_DELTA_MAX_CHARS,
+    BLOCK_STREAM_ID_MAX_CHARS,
+    BLOCK_STREAM_CHANNEL_ID_MAX_CHARS,
+  );
+  if (!parsed) return undefined;
+  return {
+    type: "block_stream_delta",
+    channelId: unshieldLoneSurrogatesInValue(parsed.channelId),
+    blockId: unshieldLoneSurrogatesInValue(parsed.blockId),
+    seq: parsed.seq,
+    append: unshieldLoneSurrogatesInValue(parsed.append),
+  };
 }
 
 export function parseAgentBlockStreamClose(
   value: unknown,
 ): AgentInstanceBlockStreamCloseMessage | undefined {
-  const base = decodeRecord(value, {
-    type: lit("block_stream_close"),
-    requestId: reqIdDec,
-    channelId: channelIdDec,
-    blockId: blockIdDec,
-    finalBody: opt(bodyDec),
-    finalReplyExecutionId: opt(reqIdDec),
-    launch: opt(bool),
-    wait: opt(bool),
-    readThroughSequence: opt(nonNegInt),
-    metadata: opt(asRecord),
-  });
-  if (!base) return undefined;
-  const attachments = (value as Record<string, unknown>).attachments;
-  return attachments !== undefined ? { ...base, attachments } : base;
+  const payload = isPlainRecord(value)
+    ? {
+        type: value.type,
+        requestId: value.requestId,
+        channelId: value.channelId,
+        blockId: value.blockId,
+        finalBody: value.finalBody,
+        finalReplyExecutionId: value.finalReplyExecutionId,
+        launch: value.launch,
+        wait: value.wait,
+        readThroughSequence: value.readThroughSequence,
+        metadata: value.metadata === undefined
+          ? undefined
+          : isPlainRecord(value.metadata)
+            ? {}
+            : value.metadata,
+      }
+    : value;
+  const parsed = parseAgentBlockStreamCloseJson(
+    encodeMbtSentinelJson(payload),
+    BLOCK_STREAM_BODY_MAX_BYTES,
+    BLOCK_STREAM_ID_MAX_CHARS,
+    BLOCK_STREAM_CHANNEL_ID_MAX_CHARS,
+  );
+  if (!parsed) return undefined;
+  const raw = value as Record<string, unknown>;
+  return {
+    type: "block_stream_close",
+    requestId: unshieldLoneSurrogatesInValue(parsed.requestId),
+    channelId: unshieldLoneSurrogatesInValue(parsed.channelId),
+    blockId: unshieldLoneSurrogatesInValue(parsed.blockId),
+    ...(parsed.finalBody !== undefined
+      ? { finalBody: unshieldLoneSurrogatesInValue(parsed.finalBody) }
+      : {}),
+    ...(parsed.finalReplyExecutionId !== undefined
+      ? { finalReplyExecutionId: unshieldLoneSurrogatesInValue(parsed.finalReplyExecutionId) }
+      : {}),
+    ...(parsed.hasLaunch ? { launch: parsed.launch } : {}),
+    ...(parsed.hasWait ? { wait: parsed.wait } : {}),
+    ...(parsed.hasReadThroughSequence
+      ? { readThroughSequence: parsed.readThroughSequence }
+      : {}),
+    ...(raw.attachments !== undefined ? { attachments: raw.attachments } : {}),
+    ...(parsed.hasMetadata ? { metadata: raw.metadata as Record<string, unknown> } : {}),
+  };
 }
 
 export function parseAgentBlockStreamAbort(
   value: unknown,
 ): AgentInstanceBlockStreamAbortMessage | undefined {
-  const base = decodeRecord(value, {
-    type: lit("block_stream_abort"),
-    requestId: opt(reqIdDec),
-    channelId: channelIdDec,
-    blockId: blockIdDec,
-    reason: opt(str(BLOCK_STREAM_REASON_MAX_CHARS, { allowEmpty: true })),
-  });
-  if (!base) return undefined;
-  const reason = base.reason?.trim();
-  const { reason: _r, ...rest } = base;
-  return reason ? { ...rest, reason } : rest;
+  const parsed = parseAgentBlockStreamAbortJson(
+    encodeMbtSentinelJson(value),
+    BLOCK_STREAM_ID_MAX_CHARS,
+    BLOCK_STREAM_CHANNEL_ID_MAX_CHARS,
+    BLOCK_STREAM_REASON_MAX_CHARS,
+  );
+  if (!parsed) return undefined;
+  return {
+    type: "block_stream_abort",
+    ...streamBaseHeader(parsed),
+    ...(parsed.reason !== undefined ? { reason: unshieldLoneSurrogatesInValue(parsed.reason) } : {}),
+  };
 }

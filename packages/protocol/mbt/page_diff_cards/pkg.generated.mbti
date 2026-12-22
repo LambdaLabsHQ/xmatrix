@@ -1,0 +1,470 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "xmatrix/protocol_mbt/page_diff_cards"
+
+// Values
+pub fn absorb_connector_stretch_start_mbt(FixedArray[RawFoldClassifiedEntry], Int32, Int32) -> Int32
+
+pub fn actor_key_mbt(String, String, String) -> String?
+
+pub fn align_from_scores_mbt(Int32, Int32, FixedArray[Double]) -> FixedArray[RawAlignPair]
+
+pub fn classify_crystallize_target_mbt(Bool, String) -> RawClassifiedCrystallizeTarget
+
+pub fn classify_foldable_history_row_mbt(RawFoldRowInput) -> String
+
+pub fn count_fold_visible_rows_mbt(Int32, FixedArray[RawPendingFoldTrace], FixedArray[Bool]) -> Int32
+
+pub fn diff_key_indices_mbt(FixedArray[String], FixedArray[String]) -> FixedArray[RawDiffKeyHunk]
+
+pub fn explicit_subject_mbt(String, String, String, String) -> RawExplicitSubject
+
+pub fn extract_diff_sections_json_mbt(String) -> FixedArray[RawPageDocDiffSection]
+
+pub fn extract_github_file_raw_links_mbt(String) -> FixedArray[String]
+
+pub fn extract_rich_diff_raw_json_mbt(String, String, String) -> RawRichDiffPlan
+
+pub fn extract_scheme_hash_files_mbt(String, String) -> FixedArray[String]
+
+pub fn finalize_word_merge_json_mbt(String, String, FixedArray[Int32], FixedArray[Bool]) -> RawFinalizedWordMerge?
+
+pub fn finish_rich_diff_reconcile_json_mbt(String, Bool) -> String
+
+pub fn fold_window_bounds_mbt(Int32, Int32, Bool, Int32, Bool, Int32) -> RawFoldWindowBounds
+
+pub fn format_channel_comment_resolve_message_mbt(String, String, String, String, String) -> String
+
+pub fn format_inline_comment_block_mbt(String, String, Bool, Int32, Int32, String, String) -> String
+
+pub fn format_page_comment_resolve_message_mbt(String, String, String, String, String, FixedArray[String], FixedArray[String], String, String) -> String
+
+pub fn format_page_discussion_resolve_message_mbt(String, String, String, String, String, String) -> String
+
+pub fn is_duplicated_full_page_corruption_mbt(String, String) -> Bool
+
+pub fn is_sha256_hex_mbt(String) -> Bool
+
+pub fn lead_topic_mbt(String) -> String
+
+pub fn markdown_lines_mbt(String) -> FixedArray[RawMarkdownLine]
+
+pub fn merge_page_converging_mbt(String, String, String, Bool) -> RawPageConvergingMergeResult
+
+pub fn merge_page_text_mbt(String, String, String) -> RawPageMergeResult
+
+pub fn merge_page_words_mbt(String, String, String, Int32) -> RawPageMergeResult
+
+pub fn normalize_norn_card_presentation_json_mbt(String) -> String?
+
+pub fn norn_form_answers_plan_mbt(String, FixedArray[RawNornFormQuestionKey], FixedArray[String], FixedArray[FixedArray[String]]) -> FixedArray[RawNornFormAnswerPlanEntry]
+
+pub fn norn_infer_selected_single_mbt(String, FixedArray[String], FixedArray[String]) -> String?
+
+pub fn norn_match_selected_parts_mbt(FixedArray[String], FixedArray[String], FixedArray[String]) -> FixedArray[String]
+
+pub fn norn_option_finalize_mbt(String, String, Bool, String?, Bool, Bool, String) -> RawNornOption?
+
+pub fn norn_option_split_parts_mbt(String, Bool) -> RawNornOptionSplit
+
+pub fn norn_option_strip_leading_mbt(String) -> RawNornOptionLeading?
+
+pub fn page_block_at_mbt(String, Int32) -> String
+
+pub fn page_blocks_mbt(String) -> FixedArray[RawPageBlock]
+
+pub fn page_change_gist_mbt(String, String) -> RawPageChangeGist
+
+pub fn page_changed_blocks_mbt(String, String) -> FixedArray[String]
+
+pub fn page_diff_node_plain_text_json_mbt(String, Bool) -> String
+
+pub fn page_edit_glimpses_mbt(String, String) -> FixedArray[RawPageEditGlimpse]
+
+pub fn page_edit_window_mbt(FixedArray[String], FixedArray[String]) -> RawPageEditWindow
+
+pub fn page_file_entry_mbt(String) -> RawPageFileAttachment?
+
+pub fn page_file_reference_mbt(String, String, String, String, String) -> String?
+
+pub fn page_heading_slug_mbt(String) -> String
+
+pub fn page_line_diff_mbt(String, String) -> FixedArray[RawPageLineDiffPart]
+
+pub fn page_outline_mbt(String) -> FixedArray[RawPageOutlineEntry]
+
+pub fn page_reference_spans_mbt(String) -> FixedArray[RawPageReferenceSpan]
+
+pub fn page_reference_token_mbt(String, String) -> String
+
+pub fn page_references_in_mbt(String) -> FixedArray[String]
+
+pub fn page_removed_sections_mbt(String, String) -> FixedArray[String]
+
+pub fn page_section_mbt(String, String) -> RawPageSection?
+
+pub fn page_title_line_mbt(String) -> RawPageTitleLine?
+
+pub fn parse_channel_inline_comment_create_request_json_mbt(String) -> String?
+
+pub fn parse_channel_inline_comment_reply_request_json_mbt(String) -> String?
+
+pub fn parse_channel_inline_comment_update_request_json_mbt(String) -> String?
+
+pub fn parse_crystallize_request_json_mbt(String, Bool, Bool) -> String?
+
+pub fn parse_hash_dot_ext_mbt(String) -> RawPageMedia?
+
+pub fn parse_inline_comment_block_mbt(String) -> RawParsedInlineComment?
+
+pub fn parse_norn_card_presentation_mbt(String) -> String?
+
+pub fn parse_norn_request_card_metadata_json_mbt(String) -> String?
+
+pub fn parse_norn_request_resolution_json_mbt(String) -> String?
+
+pub fn prepare_comment_reply_order_mbt(String, Bool, Bool, Double, Bool, Double, String, Bool, Bool, Double, Bool, Double) -> RawCommentReplyOrderInput
+
+pub fn prepare_word_merge_json_mbt(String, String) -> RawPreparedWordMerge
+
+pub fn project_fold_slice_mbt(FixedArray[RawFoldClassifiedEntry], Int32) -> RawFoldSliceProjection
+
+pub fn replace_page_section_at_mbt(String, Int32, Int32, Int32, String) -> String
+
+pub fn sanitize_inline_comment_quote_mbt(String) -> String
+
+pub fn sanitize_page_title_mbt(String, String) -> String?
+
+pub fn select_comment_resolver_agent_mbt(FixedArray[RawResolverCandidate], FixedArray[RawCommentAuthor], Bool, String, String, String, String) -> String?
+
+pub fn select_page_discussion_resolver_mbt(FixedArray[RawResolverCandidate], FixedArray[RawListedAgent], String) -> String?
+
+pub fn serialize_norn_card_presentation_json_mbt(String) -> String?
+
+pub fn shared_words_stats_json_mbt(String, String) -> RawSharedWordsStats
+
+pub fn should_absorb_small_head_mbt(Bool, Int32, Int32, Int32, Int32, Int32) -> Bool
+
+pub fn topics_alike_mbt(String, String) -> Bool
+
+pub fn validate_github_file_ref_mbt(String, String, FixedArray[String], String?) -> RawGitHubFileRef?
+
+pub fn visible_owned_private_connector_result_ids_mbt(FixedArray[RawOwnedPrivateConnectorMsg], String, Bool, Int32) -> FixedArray[String]
+
+pub fn with_inline_comment_anchor_mbt(String, Bool, String, Bool, Int32, Int32, Bool) -> String
+
+pub fn with_inline_comment_status_mbt(String, String) -> String
+
+// Errors
+
+// Types and methods
+pub(all) struct RawAlignPair {
+  removed_index : Int32
+  added_index : Int32
+}
+
+pub(all) struct RawClassifiedCrystallizeTarget {
+  ok : Bool
+  mode : String
+  resolver_name : String?
+  is_auto : Bool
+  error : String
+}
+
+pub(all) struct RawCommentAuthor {
+  sender_kind : String
+  sender_instance_id : String
+  author : String
+}
+
+pub(all) struct RawCommentReplyOrderInput {
+  a_has_seq : Bool
+  a_seq : Double
+  a_has_time : Bool
+  a_time_ms : Double
+  b_has_seq : Bool
+  b_seq : Double
+  b_has_time : Bool
+  b_time_ms : Double
+  id_cmp : Int32
+}
+
+pub(all) struct RawDiffKeyHunk {
+  start1 : Int32
+  len1 : Int32
+  start2 : Int32
+  len2 : Int32
+}
+
+pub(all) struct RawExplicitSubject {
+  id : String?
+  hard : Bool
+}
+
+pub(all) struct RawFinalizedWordMerge {
+  content_json : String
+  alike : Double
+}
+
+pub(all) struct RawFoldClassifiedEntry {
+  kind : String
+  actor : String?
+  message_id : String?
+  subject_id : String?
+  subject_hard : Bool
+}
+
+pub(all) struct RawFoldRowInput {
+  is_document_block : Bool
+  recalled : Bool
+  edited : Bool
+  sender_kind : String
+  activity_kind : String
+  is_system_fact : Bool
+  has_reply_to : Bool
+  has_connector_receipt : Bool
+  has_receipt_fixes : Bool
+  pr_fact_event : String
+  has_workflow_run_fact : Bool
+  has_attachments : Bool
+  has_thread_replies : Bool
+  has_owned_connector_fixes : Bool
+  has_provenance : Bool
+  has_link_origin : Bool
+  has_connector_invocation : Bool
+  invocation_tail_blank : Bool
+  has_connector_result_visibility : Bool
+}
+
+pub(all) struct RawFoldSliceProjection {
+  base_row_count : Int32
+  pending_traces : FixedArray[RawPendingFoldTrace]
+}
+
+pub(all) struct RawFoldWindowBounds {
+  target_visible_blocks : Int32
+  min_raw_rows : Int32
+  max_raw_rows : Int32
+  floor_index : Int32
+  initial_start : Int32
+}
+
+pub(all) struct RawGitHubFileRef {
+  repository : String
+  path : String
+  ref_name : String?
+}
+
+pub(all) struct RawListedAgent {
+  name : String
+  status : String
+  is_live : Bool
+}
+
+pub(all) struct RawMarkdownLine {
+  line : String
+  offset : Int32
+  end : Int32
+  prose : Bool
+}
+
+pub(all) struct RawNornFormAnswerPlanEntry {
+  question_id : String
+  values : FixedArray[String]
+  needs_multi_split : Bool
+  raw_value : String
+  allow_newline : Bool
+}
+
+pub(all) struct RawNornFormQuestionKey {
+  id : String
+  label : String
+  header : String
+  is_multiple : Bool
+}
+
+pub(all) struct RawNornOption {
+  value : String
+  label : String
+  description : String?
+  preview : String?
+  recommended : Bool
+  takes_words : Bool
+}
+
+pub(all) struct RawNornOptionLeading {
+  rest : String
+  recommended : Bool
+}
+
+pub(all) struct RawNornOptionSplit {
+  value : String
+  label : String
+  has_eq : Bool
+  description : String?
+  recommended : Bool
+}
+
+pub(all) struct RawOwnedPrivateConnectorMsg {
+  message_id : String
+  sender_kind : String
+  recalled : Bool
+  edited : Bool
+  has_connector_invocation : Bool
+  private_result_owner : String
+  reply_to_id : String
+  is_system_fact : Bool
+  has_connector_receipt : Bool
+  has_receipt_fixes : Bool
+}
+
+pub(all) struct RawPageBlock {
+  id : String
+  title : String
+  depth : Int32
+  start : Int32
+  end : Int32
+}
+
+pub(all) struct RawPageChangeGist {
+  block_id : String?
+  gist : String?
+}
+
+pub(all) struct RawPageConvergingMergeResult {
+  text : String
+  overlaps : Int32
+}
+
+pub(all) struct RawPageDocDiffSection {
+  title : String
+  index : Int32
+}
+
+pub(all) struct RawPageEditGlimpse {
+  block_id : String
+  section : String
+  kind : String
+  segments : FixedArray[RawPageEditSegment]
+  replaced_text : String?
+}
+
+pub(all) struct RawPageEditSegment {
+  text : String
+  change : String?
+}
+
+pub(all) struct RawPageEditWindow {
+  prefix : Int32
+  suffix : Int32
+}
+
+pub(all) struct RawPageFileAttachment {
+  file : String
+  content_hash : String
+  mime_type : String
+}
+
+pub(all) struct RawPageLineDiffPart {
+  kind : String
+  lines : FixedArray[String]
+}
+
+pub(all) struct RawPageMedia {
+  file : String
+  content_hash : String
+  mime_type : String
+  video : Bool
+}
+
+pub(all) struct RawPageMergeResult {
+  ok : Bool
+  text : String
+  conflicts : Int32
+}
+
+pub(all) struct RawPageOutlineEntry {
+  id : String
+  title : String
+  depth : Int32
+  chars : Int32
+}
+
+pub(all) struct RawPageReferenceSpan {
+  page_id : String
+  block_id : String?
+  has_revision : Bool
+  revision : Int32
+  start : Int32
+  end : Int32
+  text : String
+}
+
+pub(all) struct RawPageSection {
+  start : Int32
+  end : Int32
+  title : String
+  depth : Int32
+}
+
+pub(all) struct RawPageTitleLine {
+  title : String
+  start : Int32
+  end : Int32
+}
+
+pub(all) struct RawParsedInlineComment {
+  target_message_id : String
+  quote : String
+  has_range : Bool
+  range_start : Int32
+  range_end : Int32
+  status : String
+  content : String
+}
+
+pub(all) struct RawPendingFoldTrace {
+  trace_kind : String
+  host_index : Int32
+  actor : String?
+  has_explicit_subject : Bool
+  has_next_same_actor : Bool
+  has_next_fact : Bool
+  has_prev_same_actor : Bool
+  has_prev_fact : Bool
+}
+
+pub(all) struct RawPreparedWordMerge {
+  old_middle_len : Int32
+  new_middle_len : Int32
+  span_is_kept : FixedArray[Bool]
+  span_kept_ink : FixedArray[Int32]
+  span_taken_ink : FixedArray[Int32]
+  span_put_ink : FixedArray[Int32]
+}
+
+pub(all) struct RawResolverCandidate {
+  id : String
+  label : String
+  agent_name : String
+  status : String
+  is_addressable : Bool
+  is_live : Bool
+}
+
+pub(all) struct RawRichDiffPlan {
+  plan_json : String
+  remaining_count : Int32
+  candidate_count : Int32
+}
+
+pub(all) struct RawSharedWordsStats {
+  is_matching_table_row : Bool
+  shared : Int32
+  min_len : Int32
+  both : Double
+  same_worded_type : Bool
+}
+
+// Type aliases
+
+// Traits

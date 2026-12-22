@@ -1,3 +1,4 @@
+import { stripRepoPrefix, trimRepositoryCatalog } from "#mbt/db_core";
 import { githubRepositoryReference, type RegistrationResourceLimits } from "@xmatrix/protocol";
 
 /** The repositories Jev may choose among. It is information for a choice, not
@@ -14,7 +15,7 @@ export type RegistrationRepositoryReader = (actorUserId: string) => Promise<Regi
 /** `repo:owner/name`, bare `owner/name`, and a GitHub URL name the same repository. */
 export function registrationRepository(reference: string | undefined): string | undefined {
   if (!reference) return undefined;
-  const github = githubRepositoryReference(reference.startsWith("repo:") ? reference.slice("repo:".length) : reference);
+  const github = githubRepositoryReference(stripRepoPrefix(reference));
   return github ? `${github.owner}/${github.repo}` : undefined;
 }
 
@@ -25,16 +26,24 @@ export function registrationResourcesWithinOwnerScope(requested: RegistrationRes
   return repository ? { ...requested, workspaces: [] } : requested;
 }
 
-/** Jev chooses among at most this many catalog repositories, most recently
- * active first. */
-const REGISTRATION_REPOSITORY_CHOICE_LIMIT = 100;
-
 function repositoryCatalogForSummon(catalog: RegistrationRepositoryCatalog | undefined):
   RegistrationRepositoryCatalog | undefined {
   if (!catalog) return undefined;
-  const repositories = catalog.repositories.slice(0, REGISTRATION_REPOSITORY_CHOICE_LIMIT);
-  return { repositories, ...(catalog.descriptions ? { descriptions: Object.fromEntries(repositories.flatMap(repo =>
-    catalog.descriptions![repo] ? [[repo, catalog.descriptions![repo]]] : [])) } : {}) };
+  const descEntries = catalog.descriptions ? Object.entries(catalog.descriptions) : [];
+  const trimmed = trimRepositoryCatalog(
+    catalog.repositories,
+    Boolean(catalog.descriptions),
+    descEntries.map(([k]) => k),
+    descEntries.map(([, v]) => v),
+  );
+  if (!trimmed.has_descriptions) {
+    return { repositories: trimmed.repositories };
+  }
+  const descriptions: Record<string, string> = {};
+  for (let i = 0; i < trimmed.desc_keys.length; i += 1) {
+    descriptions[trimmed.desc_keys[i]!] = trimmed.desc_values[i]!;
+  }
+  return { repositories: trimmed.repositories, descriptions };
 }
 
 /** The repositories a summon offers Jev. One that names its `repo:` offers

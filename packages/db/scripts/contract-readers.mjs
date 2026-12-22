@@ -11,7 +11,7 @@ import { relationStatements } from "./migration-relations.mjs";
 // serves. A table it drops or renames must already be gone from that Hub's
 // runtime source, so ship the code that stops using it first, then the drop.
 const REPOSITORY = fileURLToPath(new URL("../../..", import.meta.url));
-const RUNTIME_SOURCE = ["packages/*/src/**", ":!**/*.test.*", ":!**/test/**"];
+const RUNTIME_SOURCE = ["packages/*/src/**", ":!**/src/generated/**", ":!**/*.test.*", ":!**/test/**"];
 
 /** Tables a migration's SQL drops or renames away. */
 export function removedTables(sql) {
@@ -42,7 +42,7 @@ export function runtimeReaders(ref, tables) {
   const patterns = tables.flatMap((table) => readerPatterns(table).flatMap((pattern) => ["-e", pattern]));
   try {
     return execFileSync("git", ["grep", "-n", "-E", ...patterns, ref, "--", ...RUNTIME_SOURCE],
-      { cwd: REPOSITORY, encoding: "utf8" }).trim().split("\n");
+      { cwd: REPOSITORY, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 }).trim().split("\n");
   } catch (error) {
     if (error.status === 1) return [];
     throw error;

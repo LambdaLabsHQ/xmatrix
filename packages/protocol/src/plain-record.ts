@@ -47,20 +47,29 @@ export function unshieldLoneSurrogatesInValue<T>(value: T): T {
   return value;
 }
 
-export function encodeMbtSentinelJson(value: unknown): string {
+export function encodeTrackedMbtSentinelJson(value: unknown): { readonly raw: string; readonly shielded: boolean } {
+  let shielded = false;
   try {
-    return (
+    const raw =
       JSON.stringify({ v: value }, function (this: Record<string, unknown>, k, val) {
         if (k && this[k] instanceof Date) return { [MBT_JSON_SENTINEL]: "d" };
         if (val === undefined) return { [MBT_JSON_SENTINEL]: "u" };
         if (typeof val === "number" && !Number.isFinite(val)) return { [MBT_JSON_SENTINEL]: "n" };
-        if (typeof val === "string") return shieldLoneSurrogatesInString(val).text;
+        if (typeof val === "string") {
+          const res = shieldLoneSurrogatesInString(val);
+          if (res.shielded) shielded = true;
+          return res.text;
+        }
         return typeof val === "bigint" || typeof val === "function" || typeof val === "symbol"
           ? { [MBT_JSON_SENTINEL]: "x" }
           : val;
-      }) ?? ""
-    );
+      }) ?? "";
+    return { raw, shielded };
   } catch {
-    return "";
+    return { raw: "", shielded: false };
   }
+}
+
+export function encodeMbtSentinelJson(value: unknown): string {
+  return encodeTrackedMbtSentinelJson(value).raw;
 }

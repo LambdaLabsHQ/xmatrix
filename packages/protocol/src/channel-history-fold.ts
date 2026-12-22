@@ -1,5 +1,19 @@
 import { evalTraceAttachSlot } from "@xmatrix/core-mbt";
 import {
+  absorbConnectorStretchStartMbt,
+  actorKeyMbt,
+  classifyFoldableHistoryRowMbt,
+  countFoldVisibleRowsMbt,
+  explicitSubjectMbt,
+  foldWindowBoundsMbt,
+  projectFoldSliceMbt,
+  shouldAbsorbSmallHeadMbt,
+  visibleOwnedPrivateConnectorResultIdsMbt,
+  type RawFoldClassifiedEntry,
+  type RawFoldRowInput,
+  type RawOwnedPrivateConnectorMsg,
+} from "#mbt/page_diff_cards";
+import {
   channelActivityOf,
   isDocumentBlockRecord,
 } from "./channel-activity.js";
@@ -43,16 +57,14 @@ export interface FoldableHistoryMessageLike {
   readonly commandResult?: { readonly connectorReceipts?: readonly { readonly fixes?: readonly unknown[] }[] } | null;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value));
+}
+
 /**
  * Returns the message IDs of non-recalled `app` messages in oldest-first `messages`
  * whose retained private connector result belongs to `ownerUserId` AND renders as a
- * visible top-level surface on Frame 0 (e.g. standalone incoming Gmail cards, fix
- * receipts, or cross-page orphan receipts whose source command is outside `messages`).
- *
- * Receipts absorbed into an earlier unedited, non-recalled connector command in
- * `messages` (`xmatrixProvenance === "system_fact"`, valid `parseConnectorReceipt`,
- * and zero `connectorReceiptFixesOf`) live inside collapsed `ConnectorCallsFoldRow`
- * groups or hover-only inline chips and are fetched on demand when inspected.
+ * visible top-level surface on Frame 0.
  */
 export function visibleOwnedPrivateConnectorResultIds(
   messages: readonly FoldableHistoryMessageLike[],
@@ -60,88 +72,32 @@ export function visibleOwnedPrivateConnectorResultIds(
   maxIds = Number.POSITIVE_INFINITY,
 ): string[] {
   if (!ownerUserId || messages.length === 0 || maxIds <= 0) return [];
-  const activeCommandIds = new Set<string>();
-  const visibleIds: string[] = [];
-  const seenVisible = new Set<string>();
-
-  for (const message of messages) {
-    const id = typeof message.messageId === "string" ? message.messageId.trim() : "";
-    const senderKind = message.from?.kind;
-    const recalled = Boolean(message.recalledAt);
+  const raw: RawOwnedPrivateConnectorMsg[] = messages.map((message) => {
     const body = typeof message.body === "string" ? message.body : "";
     const metadata = isRecord(message.metadata) ? message.metadata : undefined;
-
-    if (id && senderKind !== "app" && !recalled && !message.editedAt && parseConnectorInvocation(body) !== undefined) {
-      activeCommandIds.add(id);
-    }
-
-    if (
-      !id
-      || senderKind !== "app"
-      || recalled
-      || metadata?.xmatrixPrivateConnectorResultOwner !== ownerUserId
-      || seenVisible.has(id)
-    ) {
-      continue;
-    }
-
     const replyToRaw = message.replyToMessageId ?? message.replyTo?.messageId;
-    const replyToId = typeof replyToRaw === "string" && replyToRaw.trim() ? replyToRaw.trim() : undefined;
-    const absorbedIntoCommand = Boolean(
-      replyToId
-      && activeCommandIds.has(replyToId)
-      && metadata?.xmatrixProvenance === "system_fact"
-      && parseConnectorReceipt(body) !== undefined
-      && connectorReceiptFixesOf(metadata).length === 0,
-    );
-    if (absorbedIntoCommand) continue;
-
-    seenVisible.add(id);
-    visibleIds.push(id);
-  }
-
-  if (Number.isFinite(maxIds) && visibleIds.length > maxIds) {
-    return visibleIds.slice(visibleIds.length - Math.floor(maxIds));
-  }
-  return visibleIds;
-}
-
-const FOLDABLE_PR_EVENTS = new Set([
-  "status",
-  "subscribed",
-  "ci_passed",
-  "ci_failed",
-  "merged",
-  "closed",
-]);
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value && typeof value === "object" && !Array.isArray(value));
-}
-
-function actorKeyOf(message: FoldableHistoryMessageLike): string | undefined {
-  const from = message.from;
-  if (!from?.identityId) return undefined;
-  return from.kind === "agent"
-    ? `${from.identityId}#${from.instanceId ?? ""}`
-    : `${from.kind ?? "user"}:${from.identityId}`;
-}
-
-function explicitSubjectBlockIdOf(message: FoldableHistoryMessageLike): { readonly id?: string; readonly hard: boolean } {
-  const metadata = isRecord(message.metadata) ? message.metadata : undefined;
-  const activity = isRecord(metadata?.xmatrixActivity) ? metadata.xmatrixActivity : undefined;
-  const rawSubject = typeof activity?.subjectBlockId === "string" && activity.subjectBlockId.trim()
-    ? activity.subjectBlockId.trim()
-    : typeof metadata?.subjectBlockId === "string" && metadata.subjectBlockId.trim()
-      ? metadata.subjectBlockId.trim()
-      : undefined;
-  if (rawSubject) return { id: rawSubject, hard: true };
-  const legacy = typeof message.afterMessageId === "string" && message.afterMessageId.trim()
-    ? message.afterMessageId.trim()
-    : typeof message.parentMessageId === "string" && message.parentMessageId.trim()
-      ? message.parentMessageId.trim()
-      : undefined;
-  return { id: legacy, hard: false };
+    return {
+      message_id: typeof message.messageId === "string" ? message.messageId : "",
+      sender_kind: message.from?.kind ?? "",
+      recalled: Boolean(message.recalledAt),
+      edited: Boolean(message.editedAt),
+      has_connector_invocation: parseConnectorInvocation(body) !== undefined,
+      private_result_owner: typeof metadata?.xmatrixPrivateConnectorResultOwner === "string"
+        ? metadata.xmatrixPrivateConnectorResultOwner
+        : "",
+      reply_to_id: typeof replyToRaw === "string" ? replyToRaw : "",
+      is_system_fact: metadata?.xmatrixProvenance === "system_fact",
+      has_connector_receipt: parseConnectorReceipt(body) !== undefined,
+      has_receipt_fixes: connectorReceiptFixesOf(metadata).length > 0,
+    };
+  });
+  const hasMax = Number.isFinite(maxIds);
+  return visibleOwnedPrivateConnectorResultIdsMbt(
+    raw,
+    ownerUserId,
+    hasMax,
+    hasMax ? Math.floor(maxIds) : 0,
+  );
 }
 
 /**
@@ -150,216 +106,42 @@ function explicitSubjectBlockIdOf(message: FoldableHistoryMessageLike): { readon
  */
 export function classifyFoldableHistoryRow(message: FoldableHistoryMessageLike): FoldableHistoryRowKind {
   const metadata = isRecord(message.metadata) ? message.metadata : undefined;
-  if (!isDocumentBlockRecord({ messageId: message.messageId, body: message.body, metadata })) return "zero";
+  const isDoc = isDocumentBlockRecord({ messageId: message.messageId, body: message.body, metadata });
+  if (!isDoc) return "zero";
 
   const body = typeof message.body === "string" ? message.body : "";
-  const recalled = Boolean(message.recalledAt);
   const activity = channelActivityOf(metadata);
-
-  if (!recalled && activity?.kind === "work") return "work_trace";
-
-  const senderKind = message.from?.kind;
+  const senderKind = message.from?.kind ?? "";
   const replyToId = message.replyToMessageId ?? message.replyTo?.messageId;
-  if (
-    !recalled
-    && senderKind === "app"
-    && metadata?.xmatrixProvenance === "system_fact"
-    && typeof replyToId === "string"
-    && replyToId.length > 0
-    && parseConnectorReceipt(body) !== undefined
-    && connectorReceiptFixesOf(metadata).length === 0
-  ) {
-    return "zero";
-  }
-
-  if (!recalled) {
-    if (activity?.kind === "pull_request") return "pr_activity";
-    if (senderKind === "app") {
-      const prFact = githubPullRequestFactOf(metadata);
-      if (prFact && FOLDABLE_PR_EVENTS.has(prFact.event)) return "pr_activity";
-      if (githubWorkflowRunFactOf(metadata) !== undefined) return "pr_activity";
-    }
-  }
-
-  const hasAttachments = Array.isArray(message.attachments) && message.attachments.length > 0;
+  const prFact = senderKind === "app" ? githubPullRequestFactOf(metadata) : undefined;
   const threadReplyCount = message.thread?.replyCount ?? message.threadSummary?.replyCount;
-  const hasThreadReplies = typeof threadReplyCount === "number" && threadReplyCount > 0;
   const hasOwnedConnectorFixes = Boolean(
     message.commandResult?.connectorReceipts?.some((receipt) => Array.isArray(receipt.fixes) && receipt.fixes.length > 0),
   );
-  if (
-    !recalled
-    && !message.editedAt
-    && senderKind !== "app"
-    && !hasAttachments
-    && !hasThreadReplies
-    && !hasOwnedConnectorFixes
-    && !metadata?.xmatrixProvenance
-    && !metadata?.xmatrixLinkOrigin
-  ) {
-    const invocation = parseConnectorInvocation(body);
-    if (
-      invocation !== undefined
-      && (body.slice(invocation.end).trim().length === 0 || metadata?.xmatrixConnectorResultVisibility !== undefined)
-    ) {
-      return metadata?.xmatrixConnectorResultVisibility !== undefined
-        ? "readonly_connector_trace"
-        : "connector_call";
-    }
-  }
+  const invocation = parseConnectorInvocation(body);
 
-  return "block";
-}
-
-interface ClassifiedEntry {
-  readonly kind: FoldableHistoryRowKind;
-  readonly actor: string | undefined;
-  readonly messageId: string | undefined;
-  readonly subject: { readonly id?: string; readonly hard: boolean };
-}
-
-interface ProjectedRow {
-  readonly isGithubSlip: boolean;
-  readonly actor: string | undefined;
-  readonly memberIds: string[];
-}
-
-interface BufferedTrace {
-  readonly kind: "work" | "connector";
-  readonly hostIndex: number;
-  readonly entry: ClassifiedEntry;
-}
-
-/**
- * Counts the exact top-level visible timeline rows Web renders for a slice of
- * classified oldest-first messages, applying both Pass 1 folding (connector call
- * stretches, PR/workflow slips, absorbed receipts) and Pass 2 trace attachment
- * via the Z3-verified `evalTraceAttachSlot` rule.
- */
-function countVisibleRowsInSlice(entries: readonly ClassifiedEntry[], startIndex: number): number {
-  const rows: ProjectedRow[] = [];
-  const pendingTraces: BufferedTrace[] = [];
-  let inSlip = false;
-  let slipMembers: string[] = [];
-  let inConnectorStretch = false;
-  let connectorActor: string | undefined;
-  let connectorMembers: string[] = [];
-
-  const flushSlip = () => {
-    if (!inSlip) return;
-    rows.push({ isGithubSlip: true, actor: undefined, memberIds: slipMembers });
-    inSlip = false;
-    slipMembers = [];
+  const input: RawFoldRowInput = {
+    is_document_block: true,
+    recalled: Boolean(message.recalledAt),
+    edited: Boolean(message.editedAt),
+    sender_kind: senderKind,
+    activity_kind: activity?.kind ?? "",
+    is_system_fact: metadata?.xmatrixProvenance === "system_fact",
+    has_reply_to: typeof replyToId === "string" && replyToId.length > 0,
+    has_connector_receipt: parseConnectorReceipt(body) !== undefined,
+    has_receipt_fixes: connectorReceiptFixesOf(metadata).length > 0,
+    pr_fact_event: prFact?.event ?? "",
+    has_workflow_run_fact: senderKind === "app" && githubWorkflowRunFactOf(metadata) !== undefined,
+    has_attachments: Array.isArray(message.attachments) && message.attachments.length > 0,
+    has_thread_replies: typeof threadReplyCount === "number" && threadReplyCount > 0,
+    has_owned_connector_fixes: hasOwnedConnectorFixes,
+    has_provenance: Boolean(metadata?.xmatrixProvenance),
+    has_link_origin: Boolean(metadata?.xmatrixLinkOrigin),
+    has_connector_invocation: invocation !== undefined,
+    invocation_tail_blank: invocation !== undefined && body.slice(invocation.end).trim().length === 0,
+    has_connector_result_visibility: metadata?.xmatrixConnectorResultVisibility !== undefined,
   };
-
-  const flushConnectors = () => {
-    if (!inConnectorStretch) return;
-    rows.push({ isGithubSlip: false, actor: connectorActor, memberIds: connectorMembers });
-    inConnectorStretch = false;
-    connectorActor = undefined;
-    connectorMembers = [];
-  };
-
-  for (let i = startIndex; i < entries.length; i += 1) {
-    const entry = entries[i]!;
-    if (entry.kind === "zero") continue;
-    if (entry.kind === "work_trace") {
-      pendingTraces.push({ kind: "work", hostIndex: rows.length, entry });
-      continue;
-    }
-    if (entry.kind === "readonly_connector_trace") {
-      pendingTraces.push({ kind: "connector", hostIndex: rows.length, entry });
-      continue;
-    }
-    if (entry.kind === "connector_call") {
-      flushSlip();
-      if (inConnectorStretch && (!entry.actor || entry.actor !== connectorActor)) {
-        flushConnectors();
-      }
-      inConnectorStretch = true;
-      connectorActor = entry.actor;
-      if (entry.messageId) connectorMembers.push(entry.messageId);
-      continue;
-    }
-    flushConnectors();
-    if (entry.kind === "pr_activity") {
-      inSlip = true;
-      if (entry.messageId) slipMembers.push(entry.messageId);
-      continue;
-    }
-    flushSlip();
-    rows.push({
-      isGithubSlip: false,
-      actor: entry.actor,
-      memberIds: entry.messageId ? [entry.messageId] : [],
-    });
-  }
-  flushSlip();
-  flushConnectors();
-
-  if (pendingTraces.length === 0) return rows.length;
-
-  const hostIndexByMessageId = new Map<string, number>();
-  for (let i = 0; i < rows.length; i += 1) {
-    for (const id of rows[i]!.memberIds) {
-      hostIndexByMessageId.set(id, i);
-    }
-  }
-
-  const unanchoredBySlot = new Map<number, BufferedTrace[]>();
-  for (const trace of pendingTraces) {
-    const nextRow = rows[trace.hostIndex];
-    const prevRow = trace.hostIndex > 0 ? rows[trace.hostIndex - 1] : undefined;
-    const traceActor = trace.entry.actor;
-    let hasExplicitSubject = false;
-    if (trace.entry.subject.id) {
-      const idx = hostIndexByMessageId.get(trace.entry.subject.id);
-      if (idx !== undefined) {
-        const candidate = rows[idx];
-        hasExplicitSubject = Boolean(
-          candidate
-          && (trace.entry.subject.hard
-            || candidate.isGithubSlip
-            || (traceActor && candidate.actor === traceActor)),
-        );
-      }
-    }
-    const slot = evalTraceAttachSlot({
-      hasExplicitSubject,
-      hasNextSameActor: Boolean(nextRow && !nextRow.isGithubSlip && traceActor && nextRow.actor === traceActor),
-      hasNextFact: Boolean(nextRow?.isGithubSlip),
-      hasPrevSameActor: Boolean(prevRow && !prevRow.isGithubSlip && traceActor && prevRow.actor === traceActor),
-      hasPrevFact: Boolean(prevRow?.isGithubSlip),
-    });
-    if (slot === "unanchored") {
-      const bucket = unanchoredBySlot.get(trace.hostIndex);
-      if (bucket) bucket.push(trace);
-      else unanchoredBySlot.set(trace.hostIndex, [trace]);
-    }
-  }
-
-  let extraUnanchoredRows = 0;
-  for (const traces of unanchoredBySlot.values()) {
-    let activeKind: "work" | "connector" | null = null;
-    let activeActor: string | undefined;
-    for (const trace of traces) {
-      if (trace.kind === "connector") {
-        if (activeKind !== "connector" || !trace.entry.actor || trace.entry.actor !== activeActor) {
-          extraUnanchoredRows += 1;
-        }
-        activeKind = "connector";
-        activeActor = trace.entry.actor;
-      } else {
-        if (activeKind !== "work" || !trace.entry.actor || trace.entry.actor !== activeActor) {
-          extraUnanchoredRows += 1;
-        }
-        activeKind = "work";
-        activeActor = trace.entry.actor;
-      }
-    }
-  }
-
-  return rows.length + extraUnanchoredRows;
+  return classifyFoldableHistoryRowMbt(input) as FoldableHistoryRowKind;
 }
 
 export interface FoldAwareHistoryWindowOptions {
@@ -385,81 +167,100 @@ export interface FoldAwareHistoryWindowResult<T> {
   readonly visibleBlocks: number;
 }
 
+function countVisibleRowsInSlice(entries: readonly RawFoldClassifiedEntry[], startIndex: number): number {
+  const proj = projectFoldSliceMbt(entries, startIndex);
+  if (proj.pending_traces.length === 0) return proj.base_row_count;
+  const unanchoredFlags = proj.pending_traces.map(
+    (trace) =>
+      evalTraceAttachSlot({
+        hasExplicitSubject: trace.has_explicit_subject,
+        hasNextSameActor: trace.has_next_same_actor,
+        hasNextFact: trace.has_next_fact,
+        hasPrevSameActor: trace.has_prev_same_actor,
+        hasPrevFact: trace.has_prev_fact,
+      }) === "unanchored",
+  );
+  return countFoldVisibleRowsMbt(proj.base_row_count, proj.pending_traces, unanchoredFlags);
+}
+
 /**
  * Selects the newest suffix of an oldest-first decoded `orderedMessages` scan
  * that reaches `targetVisibleBlocks` post-fold visible rows (and at least
  * `minRawRows` raw rows when available), capped at `maxRawRows`.
- *
- * Ordinary prose Channels stop at exactly `minRawRows` (zero extra wire bytes),
- * while connector-heavy Channels automatically scan past collapsed call stretches
- * and host-attached read-only traces so Frame 0 paints a full viewport with zero
- * blank void.
  */
 export function selectFoldAwareHistoryWindow<T extends FoldableHistoryMessageLike>(
   orderedMessages: readonly T[],
   options: FoldAwareHistoryWindowOptions,
 ): FoldAwareHistoryWindowResult<T> {
-  const targetVisibleBlocks = Math.max(1, Math.floor(options.targetVisibleBlocks));
-  const minRawRows = Math.max(1, Math.floor(options.minRawRows ?? targetVisibleBlocks));
-  const maxRawRows = Math.max(minRawRows, Math.floor(options.maxRawRows ?? MAX_FOLD_EXPANDED_HISTORY_LIMIT));
-
   if (orderedMessages.length === 0) {
     return { messages: [], hasMoreFromScan: false, visibleBlocks: 0 };
   }
 
-  const floorIndex = Math.max(0, orderedMessages.length - maxRawRows);
-  const classified: ClassifiedEntry[] = orderedMessages.map((entry) => ({
-    kind: classifyFoldableHistoryRow(entry),
-    actor: actorKeyOf(entry),
-    messageId: typeof entry.messageId === "string" && entry.messageId.trim() ? entry.messageId.trim() : undefined,
-    subject: explicitSubjectBlockIdOf(entry),
-  }));
+  const bounds = foldWindowBoundsMbt(
+    orderedMessages.length,
+    Math.floor(options.targetVisibleBlocks),
+    options.minRawRows !== undefined,
+    options.minRawRows !== undefined ? Math.floor(options.minRawRows) : 0,
+    options.maxRawRows !== undefined,
+    options.maxRawRows !== undefined ? Math.floor(options.maxRawRows) : MAX_FOLD_EXPANDED_HISTORY_LIMIT,
+  );
 
-  const isConnectorLike = (kind: FoldableHistoryRowKind): boolean =>
-    kind === "connector_call" || kind === "readonly_connector_trace";
+  const classified: RawFoldClassifiedEntry[] = orderedMessages.map((entry) => {
+    const metadata = isRecord(entry.metadata) ? entry.metadata : undefined;
+    const activity = isRecord(metadata?.xmatrixActivity) ? metadata.xmatrixActivity : undefined;
+    const subject = explicitSubjectMbt(
+      typeof activity?.subjectBlockId === "string" ? activity.subjectBlockId : "",
+      typeof metadata?.subjectBlockId === "string" ? metadata.subjectBlockId : "",
+      typeof entry.afterMessageId === "string" ? entry.afterMessageId : "",
+      typeof entry.parentMessageId === "string" ? entry.parentMessageId : "",
+    );
+    const trimmedId = typeof entry.messageId === "string" ? entry.messageId.trim() : "";
+    return {
+      kind: classifyFoldableHistoryRow(entry),
+      actor: actorKeyMbt(
+        entry.from?.kind ?? "",
+        entry.from?.identityId ?? "",
+        entry.from?.instanceId ?? "",
+      ),
+      message_id: trimmedId || undefined,
+      subject_id: subject.id,
+      subject_hard: subject.hard,
+    };
+  });
 
-  const initialStart = Math.max(floorIndex, orderedMessages.length - minRawRows);
-  let startIndex = initialStart;
+  let startIndex = bounds.initial_start;
   let visibleBlocks = countVisibleRowsInSlice(classified, startIndex);
 
-  while (startIndex > floorIndex && visibleBlocks < targetVisibleBlocks) {
+  while (startIndex > bounds.floor_index && visibleBlocks < bounds.target_visible_blocks) {
     startIndex -= 1;
     visibleBlocks = countVisibleRowsInSlice(classified, startIndex);
   }
 
-  // If the boundary landed inside a contiguous same-actor connector-call stretch
-  // and scan budget remains, absorb the rest of that stretch so the fold count
-  // renders whole instead of splitting mid-run across pages.
-  while (startIndex > floorIndex) {
-    const boundary = classified[startIndex]!;
-    if (!isConnectorLike(boundary.kind)) break;
-    const nextOlder = classified[startIndex - 1]!;
-    if (
-      nextOlder.kind === "zero"
-      || (isConnectorLike(nextOlder.kind) && boundary.actor !== undefined && nextOlder.actor === boundary.actor)
-    ) {
-      startIndex -= 1;
-      continue;
-    }
-    break;
-  }
+  startIndex = absorbConnectorStretchStartMbt(classified, startIndex, bounds.floor_index);
 
-  // When Phase 2 already reached the very start of the channel (zero extra DB
-  // rows) and only a small head prefix remains above a fold-expanded window,
-  // return the complete channel on Frame 0 so short folded Flows render top-aligned
-  // immediately without a second-page spacer collapse shift.
   if (
     options.absorbSmallHeadToStart
-    && startIndex > floorIndex
-    && floorIndex === 0
-    && startIndex < initialStart
-    && startIndex <= targetVisibleBlocks
-    && countVisibleRowsInSlice(classified, 0) <= targetVisibleBlocks * 2
+    && startIndex > bounds.floor_index
+    && bounds.floor_index === 0
+    && startIndex < bounds.initial_start
+    && startIndex <= bounds.target_visible_blocks
   ) {
-    startIndex = 0;
+    const fullVisible = countVisibleRowsInSlice(classified, 0);
+    if (
+      shouldAbsorbSmallHeadMbt(
+        true,
+        startIndex,
+        bounds.floor_index,
+        bounds.initial_start,
+        bounds.target_visible_blocks,
+        fullVisible,
+      )
+    ) {
+      startIndex = 0;
+    }
   }
 
-  if (startIndex !== initialStart) {
+  if (startIndex !== bounds.initial_start) {
     visibleBlocks = countVisibleRowsInSlice(classified, startIndex);
   }
 

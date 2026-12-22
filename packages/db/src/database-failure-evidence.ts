@@ -1,11 +1,13 @@
-import { CONNECTIVITY_MAX_COOLDOWN_MS, DatabaseCircuitOpenError } from "./connectivity-breaker.js";
 import {
-  DATABASE_DRIVER_TERMINATION_REASONS,
-  DATABASE_EVIDENCE_CODES,
-} from "./database-failure-classification.js";
-import { parsePostgresLockWait, type PostgresLockWait } from "./postgres-lock-wait.js";
+  encodeDatabaseFailureExtrasJson,
+  normalizeDatabaseFailureEvidenceJson,
+  parseDatabaseFailureExtrasJson,
+} from "#mbt/db_core";
+import { encodeMbtSentinelJson } from "@xmatrix/protocol";
 
-const DRIVER_REASONS = DATABASE_DRIVER_TERMINATION_REASONS;
+import { DatabaseCircuitOpenError } from "./connectivity-breaker.js";
+import { type DATABASE_DRIVER_TERMINATION_REASONS } from "./database-failure-classification.js";
+import { type PostgresLockWait } from "./postgres-lock-wait.js";
 
 /** Metadata-only failures. Never retain SQL, parameters, caller IDs or driver messages. */
 export interface DatabaseFailureEvidence {
@@ -18,74 +20,51 @@ export interface DatabaseFailureEvidence {
   durationMs: number;
   /** A rejected checkout can be linked to the original transport error returned to the caller. */
   retryAfterMs?: number;
-  driverReason?: keyof typeof DRIVER_REASONS;
+  driverReason?: keyof typeof DATABASE_DRIVER_TERMINATION_REASONS;
   lockWait?: PostgresLockWait;
   queryWait?: PostgresLockWait;
   /** Cumulative session progress at this failure, before rollback or retry. */
   session?: Readonly<Record<"wallMs" | "queueMs" | "checkoutMs" | "beginMs" | "sqlMs" |
     "sqlMaxMs" | "commitMs" | "roundTrips" | "queries", number>>;
 }
+
 const failures = new WeakMap<object, readonly DatabaseFailureEvidence[]>();
 const LIMIT = 4;
-const FIELDS = ["operation", "shardId", "statement", "phase", "queryName", "code", "durationMs"];
-const OPTIONAL_FIELDS = new Set(["session", "lockWait", "queryWait", "driverReason", "retryAfterMs"]);
-const SESSION_FIELDS = ["wallMs", "queueMs", "checkoutMs", "beginMs", "sqlMs", "sqlMaxMs",
-  "commitMs", "roundTrips", "queries"] as const;
-const CODES = DATABASE_EVIDENCE_CODES;
 
-/** The connector reads this exact bounded projection, never arbitrary event extras. */
-export function parseDatabaseFailureEvidence(value: unknown): readonly DatabaseFailureEvidence[] {
-  if (!Array.isArray(value) || value.length > LIMIT) return [];
-  const result: DatabaseFailureEvidence[] = [];
-  for (const item of value) {
-    if (!item || typeof item !== "object" || !FIELDS.every(key => Object.hasOwn(item, key)) ||
-        Object.keys(item).some(key => !OPTIONAL_FIELDS.has(key) && !FIELDS.includes(key)) ||
-        typeof item.operation !== "string" || !/^[a-z][a-z0-9_.:-]{0,119}$/u.test(item.operation) ||
-        typeof item.shardId !== "string" || !/^[a-z0-9][a-z0-9_.:-]{0,79}$/u.test(item.shardId) ||
-        !["single_read", "transaction"].includes(item.statement) ||
-        !["pool_checkout", "begin", "sql", "commit", "rollback"].includes(item.phase) ||
-        typeof item.queryName !== "string" || !/^[a-z][a-z0-9_]{0,159}$/u.test(item.queryName) ||
-        typeof item.code !== "string" || !(CODES.has(item.code) || /^[0-9A-Z]{5}$/u.test(item.code)) ||
-        !Number.isSafeInteger(item.durationMs) || item.durationMs < 0 || item.durationMs > 120_000) return [];
-    if ("retryAfterMs" in item && (item.code !== "DATABASE_CIRCUIT_OPEN" || item.phase !== "pool_checkout" ||
-        !Number.isSafeInteger(item.retryAfterMs) || item.retryAfterMs < 1 || item.retryAfterMs > CONNECTIVITY_MAX_COOLDOWN_MS)) return [];
-    if ("driverReason" in item && (item.code !== "CONNECTION_TERMINATED" ||
-        typeof item.driverReason !== "string" || !Object.hasOwn(DRIVER_REASONS, item.driverReason))) return [];
-    const session = "session" in item ? parseSession(item.session) : undefined;
-    if (session === null) return [];
-    const lockWait = "lockWait" in item ? parsePostgresLockWait(item.lockWait) : undefined;
-    if ("lockWait" in item && !lockWait) return [];
-    const queryWait = "queryWait" in item ? parsePostgresLockWait(item.queryWait) : undefined;
-    if ("queryWait" in item && !queryWait) return [];
-    result.push(Object.freeze({ operation: item.operation, shardId: item.shardId, statement: item.statement,
-      phase: item.phase, queryName: item.queryName, code: item.code, durationMs: item.durationMs,
-      ...("retryAfterMs" in item ? { retryAfterMs: item.retryAfterMs } : {}),
-      ...("driverReason" in item ? { driverReason: item.driverReason as DatabaseFailureEvidence["driverReason"] } : {}),
-      ...(session ? { session } : {}), ...(lockWait ? { lockWait } : {}), ...(queryWait ? { queryWait } : {}) }));
-  }
-  return Object.freeze(result);
+function freezeLockWait(wait: PostgresLockWait): PostgresLockWait {
+  return Object.freeze({
+    status: wait.status,
+    ...(wait.waiter ? { waiter: Object.freeze({ ...wait.waiter }) } : {}),
+    blockers: Object.freeze(wait.blockers.map((backend) => Object.freeze({ ...backend }))),
+  });
 }
 
-function parseSession(value: unknown): DatabaseFailureEvidence["session"] | null {
-  if (!value || typeof value !== "object" || Object.keys(value).length !== SESSION_FIELDS.length ||
-      Object.keys(value).some(key => !SESSION_FIELDS.includes(key as typeof SESSION_FIELDS[number]))) return null;
-  const session = value as NonNullable<DatabaseFailureEvidence["session"]>;
-  if (SESSION_FIELDS.some(key => !Number.isSafeInteger(session[key]) || session[key] < 0 || session[key] > 120_000)) return null;
-  return Object.freeze({ ...session });
+function freezeEvidenceList(rawJson: string): readonly DatabaseFailureEvidence[] {
+  const parsed = JSON.parse(rawJson) as DatabaseFailureEvidence[];
+  if (!parsed.length) return Object.freeze([]);
+  return Object.freeze(
+    parsed.map((item) => Object.freeze({
+      ...item,
+      ...(item.session ? { session: Object.freeze({ ...item.session }) } : {}),
+      ...(item.lockWait ? { lockWait: freezeLockWait(item.lockWait) } : {}),
+      ...(item.queryWait ? { queryWait: freezeLockWait(item.queryWait) } : {}),
+    })),
+  );
 }
 
 export function recordDatabaseFailure(error: unknown, evidence: DatabaseFailureEvidence): void {
   if (!error || typeof error !== "object") return;
-  const code = evidence.code.toUpperCase();
-  const driverReason = code === "CONNECTION_TERMINATED" && error instanceof Error
-    ? Object.entries(DRIVER_REASONS).find(([, message]) => error.message === message)?.[0] : undefined;
-  const safe = parseDatabaseFailureEvidence([{ ...evidence,
-    ...(driverReason ? { driverReason } : {}),
-    ...(error instanceof DatabaseCircuitOpenError ? { retryAfterMs: error.retryAfterMs } : {}),
-    code: CODES.has(code) || /^[0-9A-Z]{5}$/u.test(code) ? code : "DATABASE_ERROR",
-    durationMs: Math.min(120_000, Math.max(0, Math.round(evidence.durationMs))),
-    ...(evidence.session ? { session: Object.fromEntries(SESSION_FIELDS.map(key =>
-      [key, Math.min(120_000, Math.max(0, Math.round(evidence.session![key]))) ])) } : {}) }]);
+  const isError = error instanceof Error;
+  const isCircuitOpen = error instanceof DatabaseCircuitOpenError;
+  const safe = freezeEvidenceList(
+    normalizeDatabaseFailureEvidenceJson(
+      encodeMbtSentinelJson(evidence),
+      isError,
+      isError ? error.message : "",
+      isCircuitOpen,
+      isCircuitOpen ? error.retryAfterMs : 0,
+    ),
+  );
   if (safe.length) failures.set(error, safe);
 }
 
@@ -119,17 +98,7 @@ export function linkDatabaseFailures(error: unknown, previous: unknown, latest: 
  */
 export function databaseFailureExtras(attempts: readonly DatabaseFailureEvidence[]): Record<string, string> {
   if (!attempts.length) return {};
-  const extras: Record<string, string> = {
-    database_failure_attempts: JSON.stringify(attempts),
-  };
-  for (const [index, attempt] of attempts.slice(0, LIMIT).entries()) {
-    const slot = index + 1;
-    const { lockWait, queryWait, ...core } = attempt;
-    extras[`database_failure_${slot}`] = JSON.stringify(core);
-    if (lockWait) extras[`database_lock_wait_${slot}`] = JSON.stringify(lockWait);
-    if (queryWait) extras[`database_read_wait_${slot}`] = JSON.stringify(queryWait);
-  }
-  return extras;
+  return JSON.parse(encodeDatabaseFailureExtrasJson(JSON.stringify(attempts))) as Record<string, string>;
 }
 
 /**
@@ -138,38 +107,21 @@ export function databaseFailureExtras(attempts: readonly DatabaseFailureEvidence
  * `database_failure_attempts` array for older events.
  */
 export function parseDatabaseFailureExtras(extra: Record<string, unknown>): readonly DatabaseFailureEvidence[] {
-  const split: DatabaseFailureEvidence[] = [];
+  const failureSlots: string[] = [];
+  const lockWaitSlots: string[] = [];
+  const readWaitSlots: string[] = [];
   for (let slot = 1; slot <= LIMIT; slot += 1) {
     const raw = extra[`database_failure_${slot}`];
-    if (typeof raw !== "string" || raw.length > 4096) continue;
-    try {
-      const parsed = JSON.parse(raw);
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
-      const entry: Record<string, unknown> = { ...(parsed as Record<string, unknown>) };
-      const rawLock = extra[`database_lock_wait_${slot}`];
-      if (typeof rawLock === "string" && rawLock.length <= 4096) {
-        try {
-          const lockWait = parsePostgresLockWait(JSON.parse(rawLock));
-          if (lockWait) entry.lockWait = lockWait;
-        } catch { /* Keep the core attempt when wait JSON is malformed or truncated. */ }
-      }
-      const rawRead = extra[`database_read_wait_${slot}`];
-      if (typeof rawRead === "string" && rawRead.length <= 4096) {
-        try {
-          const queryWait = parsePostgresLockWait(JSON.parse(rawRead));
-          if (queryWait) entry.queryWait = queryWait;
-        } catch { /* Keep the core attempt when wait JSON is malformed or truncated. */ }
-      }
-      const validated = parseDatabaseFailureEvidence([entry]);
-      if (validated.length) split.push(validated[0]!);
-    } catch { /* Malformed optional diagnostics do not fail the issue read. */ }
+    failureSlots.push(typeof raw === "string" ? raw : "");
+    const rawLock = extra[`database_lock_wait_${slot}`];
+    lockWaitSlots.push(typeof rawLock === "string" ? rawLock : "");
+    const rawRead = extra[`database_read_wait_${slot}`];
+    readWaitSlots.push(typeof rawRead === "string" ? rawRead : "");
   }
-  if (split.length) return Object.freeze(split);
-  const legacy = extra.database_failure_attempts;
-  if (typeof legacy === "string" && legacy.length <= 8192) {
-    try {
-      return parseDatabaseFailureEvidence(JSON.parse(legacy));
-    } catch { /* Malformed optional diagnostics do not fail the issue read. */ }
-  }
-  return [];
+  const legacy = typeof extra.database_failure_attempts === "string"
+    ? extra.database_failure_attempts
+    : "";
+  return freezeEvidenceList(
+    parseDatabaseFailureExtrasJson(failureSlots, lockWaitSlots, readWaitSlots, legacy),
+  );
 }

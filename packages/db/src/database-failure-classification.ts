@@ -1,3 +1,14 @@
+import {
+  classifyDatabaseErrorCodeFields,
+  classifyHyperdriveProviderReasonFields,
+  databaseFailureCodeTables,
+  isDatabaseConnectivityCode as mbtIsDatabaseConnectivityCode,
+  isDatabaseRetryableEvidenceCode as mbtIsDatabaseRetryableEvidenceCode,
+  isDatabaseTransportCode as mbtIsDatabaseTransportCode,
+  isRetryablePlainDatabaseDriverMessage as mbtIsRetryablePlainDatabaseDriverMessage,
+  isSqlstateClass08 as mbtIsSqlstateClass08,
+} from "#mbt/db_core";
+
 /**
  * Single canonical classification table for PostgreSQL, node-postgres, and
  * Cloudflare Hyperdrive transport/connectivity failures.
@@ -43,170 +54,69 @@ export interface DatabaseDriverMessageSpec {
   readonly retryablePlainMessage: boolean;
 }
 
-/**
- * Exact node-postgres and Hyperdrive driver failure messages mapped to their
- * canonical database error code and optional diagnostic reason.
- */
-export const DATABASE_DRIVER_ERROR_MESSAGES: ReadonlyMap<string, DatabaseDriverMessageSpec> = new Map([
-  ["Query read timeout", { code: "QUERY_READ_TIMEOUT", retryablePlainMessage: true }],
-  ["Connection terminated", {
-    code: "CONNECTION_TERMINATED",
-    driverReason: "pg_connection_terminated",
-    retryablePlainMessage: false,
-  }],
-  ["Connection terminated unexpectedly", {
-    code: "CONNECTION_TERMINATED",
-    driverReason: "pg_connection_terminated_unexpectedly",
-    retryablePlainMessage: true,
-  }],
-  ["Egress connection severed outside of Hyperdrive", {
-    code: "CONNECTION_TERMINATED",
-    driverReason: "hyperdrive_egress_severed",
-    retryablePlainMessage: false,
-  }],
-  ["Client has encountered a connection error and is not queryable", {
-    code: "CONNECTION_UNUSABLE",
-    retryablePlainMessage: true,
-  }],
-  ["Client was closed and is not queryable", {
-    code: "CONNECTION_UNUSABLE",
-    retryablePlainMessage: true,
-  }],
-  ["Connection terminated due to connection timeout", {
-    code: "CONNECT_TIMEOUT",
-    retryablePlainMessage: true,
-  }],
-  ["timeout exceeded when trying to connect", {
-    code: "CONNECT_TIMEOUT",
-    retryablePlainMessage: true,
-  }],
-  // Hyperdrive answers with generic 58000 when no origin slot is available or
-  // origin TCP connect fails (XMATRIX-HUB-DC).
-  ["Timed out while waiting for an open slot in the pool.", {
-    code: "CONNECT_TIMEOUT",
-    retryablePlainMessage: false,
-  }],
-  ["Failed to acquire a connection from the pool.", {
-    code: "CONNECT_TIMEOUT",
-    providerReason: "hyperdrive_pool_acquire",
-    retryablePlainMessage: false,
-  }],
-  ["Server connection attempt failed: connection_refused", {
-    code: "ECONNREFUSED",
-    providerReason: "hyperdrive_connection_refused",
-    retryablePlainMessage: false,
-  }],
-  ["Internal error.", {
-    code: "58000",
-    providerReason: "hyperdrive_internal",
-    retryablePlainMessage: false,
-  }],
-]);
-
-const HYPERDRIVE_PROVIDER_REASON_BY_MESSAGE: ReadonlyMap<string, HyperdriveProviderReason> = new Map(
-  (Object.entries(HYPERDRIVE_PROVIDER_REASONS) as [HyperdriveProviderReason, string][])
-    .map(([reason, message]) => [message, reason]),
-);
-
 export const HYPERDRIVE_PROVIDER_REASON_VALUES: ReadonlySet<string> = new Set(
   Object.keys(HYPERDRIVE_PROVIDER_REASONS),
 );
 
-/** Transport/connection codes where a request's outcome on the wire may be unknown. */
-export const DATABASE_TRANSPORT_ERROR_CODES: ReadonlySet<string> = new Set([
-  "ECONNREFUSED",
-  "ECONNRESET",
-  "EHOSTUNREACH",
-  "ENETDOWN",
-  "ENETUNREACH",
-  "ENOTFOUND",
-  "EPIPE",
-  "ETIMEDOUT",
-  "QUERY_READ_TIMEOUT",
-  "CONNECTION_TERMINATED",
-  "CONNECTION_UNUSABLE",
-  "CONNECT_TIMEOUT",
-]);
+const CODE_TABLES = databaseFailureCodeTables();
 
 /** SQLSTATE codes indicating transient database capacity/startup rejection. */
-export const DATABASE_CAPACITY_ERROR_CODES: ReadonlySet<string> = new Set([
-  "53300",
-  "57P03",
-]);
+export const DATABASE_CAPACITY_ERROR_CODES: ReadonlySet<string> = new Set(
+  CODE_TABLES.capacity_codes,
+);
 
 /** SQLSTATE codes indicating a concurrent transaction conflict safe to replay immediately. */
-export const DATABASE_TRANSACTION_CONFLICT_CODES: ReadonlySet<string> = new Set([
-  "40001",
-  "40P01",
-]);
-
-/** Codes that indicate the connectivity path to a shard failed and count toward the breaker. */
-export const DATABASE_CONNECTIVITY_ERROR_CODES: ReadonlySet<string> = new Set([
-  ...DATABASE_TRANSPORT_ERROR_CODES,
-  ...DATABASE_CAPACITY_ERROR_CODES,
-]);
+export const DATABASE_TRANSACTION_CONFLICT_CODES: ReadonlySet<string> = new Set(
+  CODE_TABLES.transaction_conflict_codes,
+);
 
 /** Network/transport/breaker codes considered retryable by Hub HTTP & runtime boundaries. */
-export const DATABASE_RETRYABLE_NETWORK_CODES: ReadonlySet<string> = new Set([
-  ...DATABASE_TRANSPORT_ERROR_CODES,
-  "DATABASE_COMMIT_UNKNOWN",
-  "DATABASE_CIRCUIT_OPEN",
-]);
+export const DATABASE_RETRYABLE_NETWORK_CODES: ReadonlySet<string> = new Set(
+  CODE_TABLES.retryable_network_codes,
+);
 
 /** Canonical non-SQLSTATE error codes preserved verbatim by evidence & observability sinks. */
-export const DATABASE_EVIDENCE_CODES: ReadonlySet<string> = new Set([
-  ...DATABASE_RETRYABLE_NETWORK_CODES,
-  "DATABASE_CONTRACT_ERROR",
-  "DATABASE_ROW_LIMIT_EXCEEDED",
-  "BINDING_UNAVAILABLE",
-  "DATABASE_ERROR",
-]);
-
-const SQLSTATE_CLASS_08_RE = /^08[0-9A-Z]{3}$/u;
+export const DATABASE_EVIDENCE_CODES: ReadonlySet<string> = new Set(
+  CODE_TABLES.evidence_codes,
+);
 
 export function isSqlstateClass08(code: string): boolean {
-  return SQLSTATE_CLASS_08_RE.test(code.trim().toUpperCase());
+  return mbtIsSqlstateClass08(code);
 }
 
 export function isDatabaseConnectivityCode(code: string): boolean {
-  const normalized = code.trim().toUpperCase();
-  return DATABASE_CONNECTIVITY_ERROR_CODES.has(normalized) || SQLSTATE_CLASS_08_RE.test(normalized);
+  return mbtIsDatabaseConnectivityCode(code);
 }
 
 export function isDatabaseTransportCode(code: string): boolean {
-  const normalized = code.trim().toUpperCase();
-  return DATABASE_TRANSPORT_ERROR_CODES.has(normalized) || SQLSTATE_CLASS_08_RE.test(normalized);
+  return mbtIsDatabaseTransportCode(code);
 }
 
 export function isDatabaseRetryableEvidenceCode(code: string): boolean {
-  const normalized = code.trim().toUpperCase();
-  return DATABASE_RETRYABLE_NETWORK_CODES.has(normalized)
-    || DATABASE_CAPACITY_ERROR_CODES.has(normalized)
-    || DATABASE_TRANSACTION_CONFLICT_CODES.has(normalized)
-    || SQLSTATE_CLASS_08_RE.test(normalized);
+  return mbtIsDatabaseRetryableEvidenceCode(code);
 }
 
 export function classifyHyperdriveProviderReason(error: unknown): HyperdriveProviderReason | undefined {
   if (!(error instanceof Error)) return undefined;
   const supplied = "code" in error && typeof error.code === "string" ? error.code : undefined;
-  if (supplied !== undefined && supplied !== "58000") return undefined;
-  return HYPERDRIVE_PROVIDER_REASON_BY_MESSAGE.get(error.message);
+  return classifyHyperdriveProviderReasonFields(true, supplied, error.message) as
+    | HyperdriveProviderReason
+    | undefined;
 }
 
 export function isRetryablePlainDatabaseDriverMessage(message: string): boolean {
-  return DATABASE_DRIVER_ERROR_MESSAGES.get(message)?.retryablePlainMessage === true;
+  return mbtIsRetryablePlainDatabaseDriverMessage(message);
 }
 
 export function classifyDatabaseErrorCode(error: unknown, fallback = "database_error"): string {
-  const supplied = error && typeof error === "object" && "code" in error &&
-    typeof error.code === "string" && error.code.length <= 80 ? error.code : undefined;
-  // Hyperdrive can attach PostgreSQL's generic 58000 to a transport failure.
-  // Its exact driver message is more specific than that SQLSTATE, but never
-  // overrides an explicit rejection such as authentication or a SQL defect.
-  if (error instanceof Error && (supplied === undefined || supplied === "58000")) {
-    const spec = DATABASE_DRIVER_ERROR_MESSAGES.get(error.message);
-    if (spec) return spec.code;
-  }
-  if (supplied !== undefined) return supplied;
-  return fallback;
+  const isError = error instanceof Error;
+  const supplied = error && typeof error === "object" && "code" in error && typeof error.code === "string"
+    ? error.code
+    : undefined;
+  return classifyDatabaseErrorCodeFields(
+    isError,
+    supplied,
+    isError ? error.message : "",
+    fallback,
+  );
 }
