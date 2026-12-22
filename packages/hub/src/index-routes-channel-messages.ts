@@ -182,7 +182,7 @@ export function registerChannelMessageRoutes(app: Hono<{ Bindings: Env }>): void
       }
       const idPlan = mbt.validateAgentAppendIdentity(
         Boolean(principal), principal?.instanceId ?? "", typeof body.senderAgentInstanceId === "string" ? body.senderAgentInstanceId : "",
-        Boolean(attributedAgent), containsRawSayMarker(message.body),
+        Boolean(attributedAgent), Boolean(principal || attributedAgent) && containsRawSayMarker(message.body),
       );
       if (!idPlan.ok) return msgPlanError(c, idPlan);
       const agentInstanceId = (JSON.parse(idPlan.payload_json) as { agentInstanceId: string }).agentInstanceId || undefined;
