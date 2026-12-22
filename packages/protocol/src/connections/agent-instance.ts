@@ -18,6 +18,7 @@ import type { ChannelActivity } from "../channel-activity.js";
 import type { LlmUsage } from "../authority-runtime.js";
 import type { WorkingPresenceInput } from "../working-presence.js";
 import type { ClientPlatform, ClientReleaseChannel } from "./client-metadata.js";
+import { WIRE_CONTRACTS } from "../wire-contracts.js";
 import type {
   AgentInstanceBlockStreamAbortMessage,
   AgentInstanceBlockStreamCloseMessage,
@@ -376,24 +377,24 @@ export interface AgentInstanceTraceHistoryResultMessage {
  * The runtime declares it can report what its Instance is writing as it writes.
  * Only such a runtime is sent `live_output_wanted`.
  */
-export const AGENT_RUNTIME_LIVE_OUTPUT = "live_output_v1";
+export const AGENT_RUNTIME_LIVE_OUTPUT = WIRE_CONTRACTS.liveOutput.capability;
 /** The runtime supports interrupting the active turn without stopping the Instance. */
-export const AGENT_RUNTIME_TURN_INTERRUPT = "turn_interrupt_v1";
+export const AGENT_RUNTIME_TURN_INTERRUPT = WIRE_CONTRACTS.liveOutput.turnInterruptCapability;
 /** The runtime queues model/effort switches while busy until the next turn boundary. */
-export const AGENT_RUNTIME_QUEUED_CONTROL_SWITCH = "queued_control_switch_v1";
+export const AGENT_RUNTIME_QUEUED_CONTROL_SWITCH = WIRE_CONTRACTS.liveOutput.queuedControlSwitchCapability;
 
 /** What an Instance is doing at this moment of its turn. */
 export const LIVE_OUTPUT_STATES = ["thinking", "writing", "tool", "idle"] as const;
 export type LiveOutputState = typeof LIVE_OUTPUT_STATES[number];
 
 /** A frame carries at most this much appended text; a runtime splits what is longer. */
-export const LIVE_OUTPUT_APPEND_MAX_CHARS = 4_000;
+export const LIVE_OUTPUT_APPEND_MAX_CHARS = WIRE_CONTRACTS.liveOutput.appendMaxChars;
 
 /** A tool detail carries at most this many sanitized single-line characters. */
-export const LIVE_OUTPUT_TOOL_DETAIL_MAX_CHARS = 160;
+export const LIVE_OUTPUT_TOOL_DETAIL_MAX_CHARS = WIRE_CONTRACTS.liveOutput.toolDetailMaxChars;
 
 /** A tool file diff carries at most this many sanitized characters. */
-export const LIVE_OUTPUT_TOOL_DIFF_MAX_CHARS = 4_000;
+export const LIVE_OUTPUT_TOOL_DIFF_MAX_CHARS = WIRE_CONTRACTS.liveOutput.toolDiffMaxChars;
 
 /**
  * What one Instance is writing now, as it writes it. Never stored, never a

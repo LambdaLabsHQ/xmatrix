@@ -1,4 +1,5 @@
 export * from "./agent-problem.js";
+export { parseReleaseChannel, type ReleaseChannel } from "./wire-contracts.js";
 export { agentFailureEvidence, safeAgentFailureDetail } from "./agent-failure-detail.js";
 export type { AgentFailureEvidence } from "./agent-failure-detail.js";
 export {

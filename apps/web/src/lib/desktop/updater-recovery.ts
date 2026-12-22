@@ -1,4 +1,4 @@
-import { compareClientVersions } from "@xmatrix/protocol";
+import { compareClientVersions, parseReleaseChannel } from "@xmatrix/protocol";
 import type { DesktopBridge, DesktopUpdateStatus } from "@/lib/desktop/bridge";
 import { siteHref } from "@/lib/site-url";
 
@@ -36,17 +36,13 @@ export function isBrokenDesktopUpdaterError(message?: string | null): boolean {
   );
 }
 
-function desktopReleaseChannelForVersion(version?: string | null): "dev" | "stable" {
-  return (version?.split("+", 1)[0] ?? "").includes("-") ? "dev" : "stable";
-}
-
 export function classifyDesktopUpdaterVersion(
   version?: string | null,
 ): "broken" | "ambiguous" | "ok" {
   if (!version) return "ok";
   const sinceFirstBroken = compareClientVersions(version, FIRST_BROKEN_UPDATER_VERSION);
   if (sinceFirstBroken === undefined || sinceFirstBroken < 0) return "ok";
-  if (desktopReleaseChannelForVersion(version) === "dev") {
+  if (parseReleaseChannel(version) === "dev") {
     const cmpDev = compareClientVersions(version, FIRST_FIXED_DEV_UPDATER_VERSION);
     return cmpDev !== undefined && cmpDev < 0 ? "broken" : "ok";
   }
@@ -63,7 +59,7 @@ function isFixedDesktopReleaseAvailable(
 ): boolean {
   if (!latestVersion) return false;
   const minFixed =
-    desktopReleaseChannelForVersion(installedVersion) === "dev"
+    parseReleaseChannel(installedVersion) === "dev"
       ? FIRST_FIXED_DEV_UPDATER_VERSION
       : FIRST_FIXED_STABLE_UPDATER_VERSION;
   const cmp = compareClientVersions(latestVersion, minFixed);
@@ -114,7 +110,7 @@ export function resolveDesktopDirectInstallerUrl(input: {
   platform?: string | null;
   intelMac?: boolean;
 }): string {
-  const channel = desktopReleaseChannelForVersion(input.version);
+  const channel = parseReleaseChannel(input.version);
   const platform = (input.platform || "").toLowerCase();
   if (platform === "darwin" || platform === "macos") {
     return siteHref(`/api/desktop/releases/${channel}/latest-${input.intelMac ? "x64" : "arm64"}.dmg`);

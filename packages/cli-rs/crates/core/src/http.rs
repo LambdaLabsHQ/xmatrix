@@ -339,7 +339,7 @@ pub(crate) async fn websocket_request(
     );
     headers.insert(
         CLIENT_PLATFORM_HEADER,
-        std::env::consts::OS
+        client_platform_name(std::env::consts::OS)
             .parse()
             .map_err(|error| CliError::Relay(format!("Invalid client platform header: {error}")))?,
     );

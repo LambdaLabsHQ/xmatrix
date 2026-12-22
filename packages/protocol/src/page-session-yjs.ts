@@ -3,16 +3,17 @@ import {
   type BlockPlacementChangedDiffFrame,
   type BlockUpdatedDiffFrame,
 } from "./blocks.js";
+import { WIRE_CONTRACTS } from "./wire-contracts.js";
 
 /** Subprotocol prefix shared by Hub `PageSessionDO` and Web `PageLiveSession`. */
-export const PAGE_SESSION_SUBPROTOCOL_PREFIX = "xmatrix-page-v2.";
+export const PAGE_SESSION_SUBPROTOCOL_PREFIX = WIRE_CONTRACTS.pageSession.subprotocolPrefix;
 
 export const PAGE_MESSAGE_SYNC = 0;
 export const PAGE_MESSAGE_AWARENESS = 1;
 /** Server -> client JSON notices: session handshake, committed revisions, errors, cross-container diffs. */
 export const PAGE_MESSAGE_NOTICE = 2;
 /** WebSocket close code when the server rebuilt a fresh Y.Doc lineage and clients must remount a fresh Y.Doc. */
-export const PAGE_SESSION_LINEAGE_RESET_CLOSE_CODE = 4009;
+export const PAGE_SESSION_LINEAGE_RESET_CLOSE_CODE = WIRE_CONTRACTS.pageSession.lineageResetCloseCode;
 /** Internal Y.Map key storing server-managed metadata inside a Page Y.Doc. */
 export const PAGE_SESSION_META_MAP = "__xmatrix_meta";
 
