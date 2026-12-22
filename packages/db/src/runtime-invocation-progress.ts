@@ -1,80 +1,48 @@
-import { cleanAgentRuntimeExecutions, cleanRuntimeOperationFailure } from "@xmatrix/protocol";
-import { compact } from "./row-codec.js";
+import { projectInvocationProgressJson } from "#mbt/db_core";
+import {
+  cleanAgentRuntimeExecutions,
+  cleanRuntimeOperationFailure,
+  encodeMbtSentinelJson,
+} from "@xmatrix/protocol";
 
 /** Presentation evidence only. Never used to authorize or terminalize a Run. */
-const PHASES = new Set([
-  "relay_register_retrying", "channel_join_retrying", "relay_auth_refresh_retrying", "wrapper_startup_failed",
-  "turn_completed", "turn_failed", "turn_unknown", "run_delivery_failed", "runtime_starting", "running",
-  "wrapper_starting", "cwd_preparing", "cwd_ready", "auth_resolving", "workspace_registering",
-  "relay_registering", "relay_registered", "channel_joined", "runtime_ready", "turn_running", "turn_retrying", "turn_interrupted",
-]);
-const STARTUP_PHASES = new Set(["wrapper_starting", "cwd_preparing", "cwd_ready", "auth_resolving",
-  "workspace_registering", "relay_registering", "relay_registered", "channel_joined",
-  "runtime_starting", "runtime_ready", "turn_running"]);
-const PHASE_ERROR_CODES: Record<string, string> = {
-  wrapper_startup_failed: "runtime.startup_failed",
-  channel_join_retrying: "relay.channel_join_retrying",
-  relay_register_retrying: "relay.registration_retrying",
-  relay_auth_refresh_retrying: "relay.credential_refresh_retrying",
-  turn_unknown: "runtime.turn_outcome_unknown",
-  turn_failed: "runtime.turn_failed",
-  run_delivery_failed: "reply.delivery_failed",
-};
-
-function normalizedPhase(value: unknown): string | undefined {
-  if (typeof value !== "string") return undefined;
-  const phase = /^(codex|zcode|grok|acp)_app_ready$/u.test(value) ? "runtime_ready"
-    : /^(codex|zcode|grok|acp)_app_starting$/u.test(value) ? "runtime_starting" : value;
-  return PHASES.has(phase) ? phase : undefined;
-}
-
-function boundedIso(value: unknown, maxMs: number): string | undefined {
-  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 && value <= maxMs
-    ? new Date(value).toISOString() : undefined;
-}
-
 export function invocationProgress(value: unknown, observedAt: string): Record<string, unknown> | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const item = value as Record<string, unknown>;
-  const maxMs = Date.parse(observedAt) + 300_000;
   const taskExecution = item.taskExecution && typeof item.taskExecution === "object" && !Array.isArray(item.taskExecution)
     ? cleanAgentRuntimeExecutions(item.taskExecution as Record<string, unknown>) : {};
-  const phase = normalizedPhase(item.statusPhase);
   const operationFailure = cleanRuntimeOperationFailure(item.operationFailure);
-  const startupSteps: Array<{ phase: string; at: string }> = [];
-  for (const raw of Array.isArray(item.startupSteps) ? item.startupSteps.slice(0, 16) : []) {
-    const step = raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
-    const key = normalizedPhase(step.phase);
-    const at = boundedIso(step.atMillis, maxMs);
-    if (key && STARTUP_PHASES.has(key) && at && !startupSteps.some((s) => s.phase === key)) {
-      startupSteps.push({ phase: key, at });
-    }
-  }
-  const wrapperVersion = typeof item.wrapperVersion === "string" && item.wrapperVersion.length <= 80 &&
-    /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/u.test(item.wrapperVersion) ? item.wrapperVersion : undefined;
-  const wrapperReadyAt = boundedIso(item.wrapperReadyAtMillis, maxMs);
-  if (!phase && !wrapperReadyAt && !startupSteps.length && !Object.keys(taskExecution).length && !operationFailure) return undefined;
-  const retry = item.connectionRetry && typeof item.connectionRetry === "object"
-    ? item.connectionRetry as Record<string, unknown> : {};
-  const attempt = retry.attempt;
-  const connectionRetry = typeof attempt === "number" && Number.isSafeInteger(attempt) && attempt >= 1 && attempt <= 1_000_000
-    ? compact({
-        attempt,
-        kind: ["registration", "channel_join", "credential_refresh"].includes(String(retry.kind)) ? retry.kind : undefined,
-        nextAttemptAt: boundedIso(retry.nextAttemptAtMillis, maxMs),
-      })
-    : undefined;
-  const diagnosticId = operationFailure?.diagnosticId ?? (typeof item.runStatusDetail === "string"
-    ? /\bdiag_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/u.exec(item.runStatusDetail)?.[0]
-    : undefined);
-  return compact({
-    phase, observedAt, operationFailure,
-    taskExecution: Object.keys(taskExecution).length ? taskExecution : undefined,
-    wrapperVersion,
-    startupSteps: startupSteps.length ? startupSteps : undefined,
-    connectionRetry, diagnosticId, wrapperReadyAt,
-    errorCode: operationFailure?.code ?? (phase ? PHASE_ERROR_CODES[phase] : undefined),
-  });
+  const hasTaskExecution = Object.keys(taskExecution).length > 0;
+  const rawJson = projectInvocationProgressJson(
+    encodeMbtSentinelJson({
+      statusPhase: item.statusPhase,
+      startupSteps: item.startupSteps,
+      wrapperVersion: item.wrapperVersion,
+      wrapperReadyAtMillis: item.wrapperReadyAtMillis,
+      connectionRetry: item.connectionRetry,
+      runStatusDetail: item.runStatusDetail,
+    }),
+    observedAt,
+    Date.parse(observedAt),
+    hasTaskExecution,
+    Boolean(operationFailure),
+    operationFailure?.code,
+    operationFailure?.diagnosticId,
+  );
+  if (!rawJson) return undefined;
+  const projected = JSON.parse(rawJson) as Record<string, unknown>;
+  return {
+    ...(projected.phase !== undefined ? { phase: projected.phase } : {}),
+    observedAt: projected.observedAt,
+    ...(operationFailure ? { operationFailure } : {}),
+    ...(hasTaskExecution ? { taskExecution } : {}),
+    ...(projected.wrapperVersion !== undefined ? { wrapperVersion: projected.wrapperVersion } : {}),
+    ...(projected.startupSteps !== undefined ? { startupSteps: projected.startupSteps } : {}),
+    ...(projected.connectionRetry !== undefined ? { connectionRetry: projected.connectionRetry } : {}),
+    ...(projected.diagnosticId !== undefined ? { diagnosticId: projected.diagnosticId } : {}),
+    ...(projected.wrapperReadyAt !== undefined ? { wrapperReadyAt: projected.wrapperReadyAt } : {}),
+    ...(projected.errorCode !== undefined ? { errorCode: projected.errorCode } : {}),
+  };
 }
 
 /** Imported/legacy metadata must meet the same projection allowlist as reports. */
@@ -85,7 +53,8 @@ export function readInvocationProgress(value: unknown): Record<string, unknown> 
   const retry = record.connectionRetry && typeof record.connectionRetry === "object"
     ? record.connectionRetry as Record<string, unknown> : {};
   return invocationProgress({ statusPhase: record.phase, wrapperVersion: record.wrapperVersion,
-    operationFailure: record.operationFailure, taskExecution: record.taskExecution,
+    operationFailure: record.operationFailure,
+    taskExecution: record.taskExecution,
     startupSteps: Array.isArray(record.startupSteps) ? record.startupSteps.slice(0, 16).map((raw) => {
       const step = raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
       return { phase: step.phase, atMillis: typeof step.at === "string" ? Date.parse(step.at) : undefined };
