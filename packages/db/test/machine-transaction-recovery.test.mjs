@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import test from "node:test";
 import { ConnectivityBreaker, databaseFailureEvidence, DatabaseCommitUnknownError,
-  PostgresMachineControlRepository, PostgresMachineLifecycleRepository } from "../dist/index.js";
+  maintainMachineResourceHistory, PostgresAgentInboxRepository,
+  PostgresMachineControlRepository, PostgresMachineLifecycleRepository,
+  readHarnessActionStatus, readLatestWorktreeListing, readLogExcerptStatus,
+  readMachineResourceHistory, readWorktreeActionStatus } from "../dist/index.js";
 import { wireRecoveryDatabase } from "./wire-recovery.fixture.mjs";
 import { placedChannel, recordingDatabase } from "./recording-database.fixture.mjs";
 
@@ -102,3 +105,70 @@ for (const [name, run] of Object.entries(commands)) {
     assert.deepEqual(databaseFailureEvidence(first).map(item => item.phase), ["pool_checkout"]);
   });
 }
+
+test("readMachineResourceHistory and machine status reads run lock-free single_read and recover QUERY_READ_TIMEOUT (XMATRIX-HUB-KB)", async () => {
+  const now = Date.parse("2026-12-22T05:57:00Z");
+  const { database: wire, pools } = wireRecoveryDatabase("sql", [new Error("Query read timeout")], {
+    shardId: "shard-0",
+    breaker: new ConnectivityBreaker("shard-0"),
+    rowsForQuery: text => /FROM owner_machine/u.test(text)
+      ? [{ machine_found: true, at: "2026-12-22T05:50:00.000Z", cpu: 25, load: 1.2, memory: 50, disk: 40 }]
+      : [],
+  });
+  const history = await readMachineResourceHistory(wire, {
+    requestId: "r-kb", ownerUserId, machineId, range: "1h", now,
+  });
+  assert.equal(history.points.length, 1);
+  assert.equal(history.points[0].cpuPercent, 25);
+  assert.equal(pools.length, 1);
+  assert.ok(pools[0].queries.every(q => !/^BEGIN\b|^COMMIT\b/iu.test(q)), "single_read never sends BEGIN or COMMIT");
+  assert.deepEqual(pools[0].releases, [true, false], "stalled checkout destroyed, fresh retry released cleanly");
+
+  const statusReads = [
+    ["harness_action_status", db => readHarnessActionStatus(db, { requestId: "r-h", ownerUserId, controlId: "c1" })],
+    ["log_excerpt_status", db => readLogExcerptStatus(db, { requestId: "r-l", ownerUserId, controlId: "c1" })],
+    ["worktree_action_status", db => readWorktreeActionStatus(db, { requestId: "r-w", ownerUserId, controlId: "c1" })],
+    ["worktree_action_latest", db => readLatestWorktreeListing(db, { requestId: "r-wl", ownerUserId, machineId })],
+  ];
+  for (const [label, run] of statusReads) {
+    const recovered = wireRecoveryDatabase("sql", [new Error("Query read timeout")], {
+      shardId: "shard-0",
+      breaker: new ConnectivityBreaker("shard-0"),
+      rowsForQuery: () => [],
+    });
+    const result = await run(recovered.database);
+    assert.ok(result === undefined || result.status === "missing", label);
+    assert.ok(recovered.pools[0].queries.every(q => !/^BEGIN\b|^COMMIT\b/iu.test(q)), `${label} must use single_read`);
+    assert.deepEqual(recovered.pools[0].releases, [true, false], `${label} must recover one QUERY_READ_TIMEOUT`);
+  }
+});
+
+test("maintainMachineResourceHistory and PostgresAgentInboxRepository writes replay pre-COMMIT QUERY_READ_TIMEOUT (XMATRIX-HUB-KB, XMATRIX-HUB-JE)", async () => {
+  const maint = wireRecoveryDatabase("begin", [new Error("Query read timeout")], {
+    shardId: "shard-0",
+    breaker: new ConnectivityBreaker("shard-0"),
+    rowsForQuery: () => [{ n: 2 }],
+  });
+  const maintResult = await maintainMachineResourceHistory(maint.database, {
+    requestId: "r-maint", now: Date.parse("2026-12-22T06:07:00Z"),
+  });
+  assert.deepEqual(maintResult, { rolledUp: 2, prunedSamples: 2, prunedHours: 2 });
+  assert.equal(maint.pools.length, 2);
+  assert.equal(maint.pools[1].queries.at(-1), "COMMIT");
+
+  const inbox = wireRecoveryDatabase("begin", [new Error("Query read timeout")], {
+    shardId: "shard-0",
+    breaker: new ConnectivityBreaker("shard-0"),
+    rowsForQuery: text => /UPDATE data\.agent_inbox/u.test(text) ? [{ inbox_id: "instruction:wake-1" }] : [],
+  });
+  const acked = await new PostgresAgentInboxRepository(inbox.database).acknowledge({
+    requestId: "r-ack",
+    spaceId: "space-1",
+    channelId,
+    inboxId: "instruction:wake-1",
+    instanceId: "ins-1",
+  });
+  assert.equal(acked, true);
+  assert.equal(inbox.pools.length, 2);
+  assert.equal(inbox.pools[1].queries.at(-1), "COMMIT");
+});

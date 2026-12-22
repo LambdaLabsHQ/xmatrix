@@ -146,7 +146,7 @@ test("hot-path operations retain bounded stage, transaction phase, and SQLSTATE"
 
 test("operations outside the hot paths are grouped by their code-defined family", () => {
   const { env, written } = sink();
-  for (const operation of ["space.create", "registration.launch.channel", "space-secret.request-status", "norn.channel-work", "not-a-family.read"]) {
+  for (const operation of ["space.create", "registration.launch.channel", "space-secret.request-status", "norn.channel-work", "agent_inbox.list_pending", "not-a-family.read"]) {
     recordPostgresQueryObservation(env, {
       requestId: "private", operation, queryName: "space_create_v3", shardId: "shard-0",
       durationMs: 3, rowCount: 1, outcome: "error", slow: false, errorCode: "CONNECTION_TERMINATED",
@@ -154,9 +154,10 @@ test("operations outside the hot paths are grouped by their code-defined family"
   }
   assert.deepEqual(written.map((point) => point.blobs.slice(1, 3)), [
     ["postgres.space", "sql"], ["postgres.registration", "sql"], ["postgres.space-secret", "sql"],
-    ["postgres.norn", "sql"], ["other", "other"],
+    ["postgres.norn", "sql"], ["postgres.agent_inbox", "sql"], ["other", "other"],
   ]);
-  assert.deepEqual(written.map((point) => point.blobs[5]), Array(5).fill("CONNECTION_TERMINATED"));
+  assert.equal(written[4].blobs[10], "agent_inbox.list_pending");
+  assert.deepEqual(written.map((point) => point.blobs[5]), Array(6).fill("CONNECTION_TERMINATED"));
 });
 
 test("ordinary successful queries are thinned with a compensating weight", () => {
