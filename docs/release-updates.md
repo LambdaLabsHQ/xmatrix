@@ -1,5 +1,11 @@
 # Release Updates
 
+## Unreleased — Redesign Norn program task cards and restore intermediate connector & Memory edit visibility
+
+Norn program-to-Agent task cards now lead with the Agent's outcome and subsequent actions instead of a full-emphasis prompt wall: the program instruction moves into a quiet, collapsible 2-line preview, the full multi-paragraph report renders directly on the paper surface without nested-box clipping, and attached connector reads and work traces appear in an always-visible expandable activity bar (with expandable connector receipts). Read-only connector queries following an Agent-held Norn card now attach directly to the Norn card, `FastGitHubSlipMessageRow` no longer drops attached traces, `page_message_edits_v7` attributes Memory page edits made during an Agent Norn turn to the Norn request card, and freeform Norn report prompts instruct Agents to include the verdict, key metrics/evidence, and changes directly in `<answer>`.
+
+Ship Hub and beta Web. Verify Norn program task card layout, expandable connector receipts, GitHub slip attached traces, and Memory edit cards on Norn turns (e.g. `NomadCafe · market`) in DB/Hub/Web suites and live on beta Web. No migration is needed. Recover with a CI-validated revert.
+
 ## Unreleased — Background CRDT auto-merge for slow-network Flow edits
 
 Slow-network disconnects, concurrent block edits, and revision advances in Flow now converge and sync automatically in the background instead of prompting users to manually retry, compare drafts, or overwrite versions. The document session merges stale edit commits via `applyExternalSync`, keeps the live Y.Doc open across reconnects when new blocks arrive, re-flushes pending section edits after reconnect, and drains recoverable local edits automatically with exponential backoff while surfacing alerts only for terminal permission, size, or interrupted-upload errors.

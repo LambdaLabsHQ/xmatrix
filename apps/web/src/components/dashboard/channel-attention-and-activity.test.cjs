@@ -532,6 +532,55 @@ test("buildConversationRows folds GitHub slips, connector calls, Norn cards, sta
   assert.equal(nRows.length, 2);
   assert.equal(nRows[0].ownedNornCards?.length, 1);
 
+  // Read-only connector queries following an agent-held Norn task card attach to the Norn card
+  // instead of being dumped onto a later GitHub PR slip.
+  const nornTaskCard = row("norn:run-1:0", {
+    senderKind: "app",
+    senderId: "system",
+    author: "xMatrix",
+    metadata: {
+      nornRequest: { ref: "run-1", verb: "run", holder: "@antigravity", holderKind: "agent", holderInstanceId: "ch-1:2", text: "Run report", options: [] },
+    },
+    commandNotices: [{
+      id: "n1",
+      at: "2026-12-22T18:09:00Z",
+      body: "@antigravity answered: Done",
+      nornResolution: { status: "answered", actorKind: "agent", actorLabel: "@antigravity", actorId: "ch-1:2", text: "Done" },
+    }],
+  });
+  const readCall = row("c-read-1", {
+    senderKind: "agent",
+    senderId: "agent:antigravity",
+    senderInstanceId: "ch-1:2",
+    author: "antigravity:2",
+    body: "@googleanalytics:report:properties/524979795 by=channel days=28",
+    metadata: { xmatrixConnectorResultVisibility: "public" },
+  });
+  const readReceipt = row("c-read-1-res", {
+    senderKind: "app",
+    provenance: "system_fact",
+    replyToMessageId: "c-read-1",
+    body: "App connector command status:\n- Report: completed; 120 sessions.",
+    metadata: { xmatrixProvenance: "system_fact" },
+  });
+  const laterPr = row("gh-pr-556", {
+    senderKind: "app",
+    senderId: "app:github",
+    author: "GitHub",
+    provenance: "system_fact",
+    body: "PR #556",
+    metadata: {
+      xmatrixProvenance: "system_fact",
+      xmatrixGitHubPullRequest: { event: "merged", repository: "LambdaLabsHQ/NomadCafe", number: 556, url: "https://github.com/LambdaLabsHQ/NomadCafe/pull/556", title: "feat" },
+    },
+  });
+  const nornTraceRows = buildConversationRows([nornTaskCard, readCall, readReceipt, laterPr]);
+  assert.equal(nornTraceRows.length, 2);
+  assert.equal(nornTraceRows[0].messageId, "norn:run-1:0");
+  assert.equal(nornTraceRows[0].attachedConnectorTraces?.length, 1);
+  assert.equal(nornTraceRows[0].attachedConnectorTraces?.[0]?.connectorResults?.length, 1);
+  assert.equal(nornTraceRows[1].attachedConnectorTraces, undefined);
+
   // Consecutive stalled turn notices fold per instance.
   const stalled = (id, instId) => row(id, {
     provenance: "system_fact",

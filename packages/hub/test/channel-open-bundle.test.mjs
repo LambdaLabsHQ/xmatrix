@@ -389,12 +389,13 @@ test("post-decode fold expansion, batch tails pageEdits/byte caps, and concurren
 test("extractBundleWindowTargets filtering/caps, finishChannelOpenBundle single-session read, parallel memoryContextWallMs, and private results", async () => {
   // Pure connector skip, folded receipt skip, and tail prioritization caps.
   const basic = extractBundleWindowTargets([
+    { messageId: "norn:r1:0", from: { kind: "app", identityId: "system", label: "xMatrix" }, body: "@antigravity:2\n\n**Request** `request:r1`" },
     { messageId: "msg-call-1", from: { kind: "agent", identityId: "agent:a1", label: "antigravity" }, body: "@cloudflare:query_database:acct/db SELECT 1" },
     { messageId: "msg-prose-1", from: { kind: "agent", identityId: "agent:a1", label: "antigravity" }, body: "See page:11111111-1111-1111-1111-111111111111 and page:22222222-2222-2222-2222-222222222222#sec" },
     { messageId: "msg-private-1", from: { kind: "app", identityId: "app:cloudflare", label: "Cloudflare" }, body: "masked", metadata: { xmatrixPrivateConnectorResultOwner: "u1" } },
   ], "u1");
-  assert.deepEqual(basic.launchSourceMessageIds, ["msg-prose-1", "msg-private-1"]);
-  assert.deepEqual(basic.agentMessageIds, ["msg-prose-1"]);
+  assert.deepEqual(basic.launchSourceMessageIds, ["norn:r1:0", "msg-prose-1", "msg-private-1"]);
+  assert.deepEqual(basic.agentMessageIds, ["norn:r1:0", "msg-prose-1"]);
   assert.deepEqual(basic.inlineEmbedPageIds, ["22222222-2222-2222-2222-222222222222"]);
   assert.deepEqual(basic.inlineChipOnlyPageIds, ["11111111-1111-1111-1111-111111111111"]);
 

@@ -4978,6 +4978,7 @@ export interface WvmFastGitHubSlipInput {
   readonly hasLinkedMemory: boolean;
   readonly hasBlockingMessageFlags: boolean;
   readonly hasAttachmentsOrThread: boolean;
+  readonly hasAttachedTraces: boolean;
 }
 
 export interface WvmFastRestingProseInput {

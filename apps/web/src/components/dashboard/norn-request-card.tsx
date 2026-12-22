@@ -6,10 +6,11 @@ import {
   inferSelectedValuesFromAnswer, NORN_DELEGATED_NOTE, WEB_PROXY_ROUTES,
   type FaceOf, type NornRequestFormQuestion, type NornRequestOption, type NornRequestResolution,
 } from "@xmatrix/protocol";
-import { ArrowUp, Check, Eye, Forward, Loader2, Pencil, Undo2 } from "lucide-react";
+import { ArrowUp, Check, ChevronRight, Eye, Forward, Loader2, Pencil, Undo2 } from "lucide-react";
 
 import { actionClass } from "@/components/ui/action-tone";
 import { AnimatedIcon } from "@/components/ui/animated-icon";
+import { statusChipClass } from "@/components/ui/status-tone";
 import { isEnterSubmitKeyDown } from "@/lib/ime-keydown";
 import { errorFromResponse } from "@/lib/query/api-client";
 import { useXMatrixQueryFetch } from "@/lib/query/use-query-fetch";
@@ -71,6 +72,7 @@ interface NornRequestCardProps {
   cardVisualState?: AskCardVisualState;
   cardTopRight?: ReactNode;
   cardFooterLeft?: ReactNode;
+  activityFooter?: ReactNode;
   cardDataTestId?: string;
   cardDataOpen?: boolean;
   onCardClick?: (event: ReactMouseEvent<HTMLElement>) => void;
@@ -161,7 +163,7 @@ function inferLegacyResolution(
 export function NornRequestCard({
   request, channelId, outcome, resolution, liveCursors, renderAttachedCursors, token, userId,
   render = (text) => text, collapseFreeformComposer = false, hideDeadlineFootnote = false,
-  cardClassName, cardVisualState, cardTopRight, cardFooterLeft, cardDataTestId, cardDataOpen,
+  cardClassName, cardVisualState, cardTopRight, cardFooterLeft, activityFooter, cardDataTestId, cardDataOpen,
   onCardClick, onHandleInSidePanel, onJumpToMessage, onSettled,
 }: NornRequestCardProps) {
   const fetch = useXMatrixQueryFetch(userId);
@@ -423,7 +425,79 @@ export function NornRequestCard({
     : undefined;
   const showCollapsedWriteTrigger = writing && collapseFreeformComposer && options.length === 0 && answer.picked === null && !answer.composerOpen;
 
-  const cardNode = (
+  const isProgramTaskCard = !request.asker && isAgentHolder && !isMultiQuestionForm && options.length === 0 && !onHandleInSidePanel;
+  const programTaskAccentStyle: CSSProperties | undefined = visualState === "evaluating"
+    ? ({ "--app-ask-ink": primaryActiveCursor?.color ?? "var(--m-ink-attention, var(--accent))" } as CSSProperties)
+    : undefined;
+
+  const cardNode = isProgramTaskCard ? (
+    <section
+      className={cn(
+        "app-paper-card app-ask-card mt-1.5 w-full min-w-0 transition-[background-color] duration-300 ease-out",
+        cardClassName,
+      )}
+      data-ask-card={visualState}
+      data-norn-program-task="true"
+      data-testid={cardDataTestId}
+      data-open={cardDataOpen || undefined}
+      style={programTaskAccentStyle}
+      onClick={onCardClick}
+    >
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[12px] leading-[1.4]">
+        {cardFooterLeft ?? (
+          <span className="app-ask-card-kicker min-w-0 truncate font-medium">
+            {request.header || (request.about ? `A program · ${request.about}` : "A program asks")}
+          </span>
+        )}
+        <span aria-hidden="true" className="text-muted-foreground/45">·</span>
+        <span className="inline-flex min-w-0 items-center gap-1.5">
+          {isSettled && effectiveResolution?.status === "answered" ? (
+            <Check className="size-3 shrink-0 text-[var(--m-ink-attention,var(--accent))]" strokeWidth={2.25} aria-hidden="true" />
+          ) : null}
+          {actorBadge}
+        </span>
+        {statusChipLabel ? (
+          <span className={statusChipClass("settled", "ml-auto max-w-full min-w-0 shrink overflow-hidden")} title={statusChipLabel}>
+            <span className="min-w-0 truncate">{statusChipLabel}</span>
+          </span>
+        ) : (
+          <span className={statusChipClass("secondary", "ml-auto max-w-full min-w-0 shrink overflow-hidden")}>
+            <span className="min-w-0 truncate">
+              {primaryActiveCursor ? `${request.holder} evaluating` : `Waiting for ${request.holder}`}
+            </span>
+          </span>
+        )}
+        {cardTopRight ? <div className="flex shrink-0 items-center gap-1">{cardTopRight}</div> : null}
+      </div>
+
+      <ProgramTaskPrompt
+        asked={asked}
+        more={more}
+        context={request.context ?? undefined}
+        delegatedBy={request.delegatedBy ?? undefined}
+        settled={isSettled}
+        render={render}
+      />
+
+      {isSettled && effectiveResolution?.text ? (
+        <div
+          className="mt-2.5 border-t border-foreground/[0.07] pt-2.5"
+          data-testid="norn-card-settled-state"
+        >
+          <ProgramTaskOutcomeBody text={effectiveResolution.text} render={render} />
+          {settledFooter()}
+        </div>
+      ) : null}
+
+      {deadlineFootnote ? (
+        <div className="mt-2 text-[11.5px] leading-[1.45] text-[var(--app-panel-ink-faint,var(--muted-foreground))]">
+          {deadlineFootnote}
+        </div>
+      ) : null}
+
+      {activityFooter}
+    </section>
+  ) : (
     <AskCard
       who={request.asker ?? "A program"}
       kind={request.about ?? undefined}
@@ -713,7 +787,7 @@ export function NornRequestCard({
                 <Check className="mt-[3px] size-3.5 shrink-0 text-foreground" strokeWidth={2.25} aria-hidden="true" />
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">{actorBadge}</div>
-                  <div className="mt-0.5 line-clamp-3 text-[13.5px] leading-[1.5] text-foreground [overflow-wrap:anywhere] [&_:is(p,li,h1,h2,h3,h4)]:m-0 [&_:is(p,li)]:[font:inherit] [&_:is(h1,h2,h3,h4)]:text-[inherit] [&_:is(h1,h2,h3,h4)]:font-semibold">
+                  <div className="mt-0.5 text-[14px] leading-[1.55] text-foreground [overflow-wrap:anywhere] [&>.rich-message]:mt-0 [&>.rich-message]:text-[inherit] [&>.rich-message]:leading-[inherit] [&_:is(p,li,h1,h2,h3,h4)]:m-0 [&_:is(p,li)]:[font:inherit] [&_:is(h1,h2,h3,h4)]:text-[inherit] [&_:is(h1,h2,h3,h4)]:font-semibold">
                     {render(settledAnswerPreviewText(effectiveResolution.text))}
                   </div>
                 </div>
@@ -796,10 +870,120 @@ export function NornRequestCard({
           )}
         </>
       )}
+      {activityFooter}
     </AskCard>
   );
 
   return attachedCursorsNode ? <>{cardNode}{attachedCursorsNode}</> : cardNode;
+}
+
+const PROGRAM_PROMPT_COMPACT_CLASS =
+  "text-[12.5px] font-normal leading-[1.5] text-[var(--app-panel-ink-muted,var(--muted-foreground))] [overflow-wrap:anywhere] [&>.rich-message]:mt-0 [&>.rich-message]:text-[inherit] [&>.rich-message]:leading-[inherit] [&_:is(p,li)]:m-0 [&_:is(p,li)]:[font:inherit] [&_:is(p,li)]:[letter-spacing:inherit]";
+
+function ProgramTaskPrompt({
+  asked, more, context, delegatedBy, settled, render,
+}: {
+  asked: string;
+  more?: string;
+  context?: string;
+  delegatedBy?: string;
+  settled: boolean;
+  render: (text: string) => ReactNode;
+}) {
+  const hasExtra = Boolean(more || context || delegatedBy);
+  const collapsible = hasExtra || visualWidthCh(asked) > 96;
+
+  if (!collapsible) {
+    return (
+      <div className={cn("app-ask-question mt-1.5", PROGRAM_PROMPT_COMPACT_CLASS)} data-testid="norn-program-prompt">
+        {render(asked)}
+      </div>
+    );
+  }
+
+  return (
+    <details
+      className="group/prompt mt-1.5"
+      data-testid="norn-program-prompt"
+      data-prompt-collapsible="true"
+    >
+      <summary
+        className={cn(
+          "flex cursor-pointer list-none items-start gap-1.5 transition-colors hover:text-foreground/85 [&::-webkit-details-marker]:hidden",
+          PROGRAM_PROMPT_COMPACT_CLASS,
+        )}
+      >
+        <ChevronRight
+          aria-hidden="true"
+          className="mt-[3px] size-3.5 shrink-0 opacity-65 transition-transform group-open/prompt:rotate-90"
+        />
+        <span className={cn("min-w-0 flex-1 group-open/prompt:hidden", settled ? "line-clamp-2" : "line-clamp-3")}>
+          {render(asked)}
+        </span>
+        <span className="hidden text-[12px] font-medium text-foreground/75 group-open/prompt:inline">
+          任务指令
+        </span>
+      </summary>
+      <div className={cn("mt-1.5 space-y-1.5 pl-5", PROGRAM_PROMPT_COMPACT_CLASS)}>
+        <div>{render(asked)}</div>
+        {delegatedBy ? (
+          <div>{delegatedBy.replace(/^@/u, "")} delegated this to you: you answer it for them.</div>
+        ) : null}
+        {more ? <div className="app-ask-more">{render(more)}</div> : null}
+        {context ? <div className="whitespace-pre-wrap">{context}</div> : null}
+      </div>
+    </details>
+  );
+}
+
+const PROGRAM_OUTCOME_PROSE_CLASS =
+  "text-[14.5px] font-normal leading-[1.65] text-foreground [overflow-wrap:anywhere] [&>.rich-message]:mt-0 [&>.rich-message]:text-[inherit] [&>.rich-message]:leading-[inherit] [&_:is(p,ul,ol)]:my-1.5 [&_:is(p,ul,ol):first-child]:mt-0 [&_:is(p,ul,ol):last-child]:mb-0 [&_:is(h1,h2,h3,h4)]:mt-2.5 [&_:is(h1,h2,h3,h4)]:mb-1 [&_:is(h1,h2,h3,h4)]:text-[14px] [&_:is(h1,h2,h3,h4)]:font-semibold";
+
+function splitLongOutcomeText(text: string): { lead: string; rest: string } | null {
+  const trimmed = text.trim();
+  const lines = trimmed.split("\n");
+  if (lines.length <= 10 && visualWidthCh(trimmed) <= 900) return null;
+  const paragraphs = trimmed.split(/\n[ \t]*\n/u);
+  if (paragraphs.length > 1) {
+    let leadLen = 0;
+    const leadParts: string[] = [];
+    for (const para of paragraphs) {
+      if (leadParts.length > 0 && (leadLen + visualWidthCh(para) > 650 || leadParts.length >= 3)) break;
+      leadParts.push(para);
+      leadLen += visualWidthCh(para);
+    }
+    if (leadParts.length < paragraphs.length) {
+      return {
+        lead: leadParts.join("\n\n").trim(),
+        rest: paragraphs.slice(leadParts.length).join("\n\n").trim(),
+      };
+    }
+  }
+  return null;
+}
+
+function ProgramTaskOutcomeBody({ text, render }: { text: string; render: (text: string) => ReactNode }) {
+  const split = splitLongOutcomeText(text);
+  if (!split) {
+    return (
+      <div className={PROGRAM_OUTCOME_PROSE_CLASS} data-testid="norn-program-outcome">
+        {render(text.trim())}
+      </div>
+    );
+  }
+  return (
+    <div data-testid="norn-program-outcome">
+      <div className={PROGRAM_OUTCOME_PROSE_CLASS}>{render(split.lead)}</div>
+      <details className="group/outcome mt-2">
+        <summary className="inline-flex cursor-pointer list-none items-center gap-1 text-[12px] font-medium text-[var(--app-panel-ink-faint,var(--muted-foreground))] transition-colors hover:text-foreground [&::-webkit-details-marker]:hidden">
+          <ChevronRight aria-hidden="true" className="size-3 shrink-0 transition-transform group-open/outcome:rotate-90" />
+          <span className="group-open/outcome:hidden">展开完整报告</span>
+          <span className="hidden group-open/outcome:inline">收起</span>
+        </summary>
+        <div className={cn("mt-2", PROGRAM_OUTCOME_PROSE_CLASS)}>{render(split.rest)}</div>
+      </details>
+    </div>
+  );
 }
 
 function OptionRowList({

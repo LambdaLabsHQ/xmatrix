@@ -1,5 +1,6 @@
 import type { QueryResultRow } from "pg";
 import {
+  COMMAND_RESULT_ANNOTATION_NAMESPACE,
   isPlainRecord,
   normalizeCursorAnchorExcerpt,
   pageEditRevisionNumbers,
@@ -276,9 +277,8 @@ function buildMessageEditsMatchedCtesSql(options: {
           ) AS until
         FROM sent
       ),
-      matched AS (
-        SELECT spans.message_id, r.page_id, r.revision::text, r.based_on_revision::text,
-          pr.kind AS result_kind, pr.text AS result_text, r.cursor_anchor_json
+      agent_matched AS MATERIALIZED (
+        SELECT spans.message_id, r.page_id, r.revision, r.based_on_revision, r.cursor_anchor_json
         FROM spans JOIN revs r
           ON r.authors_json @> jsonb_build_array(jsonb_build_object('kind', 'agent', 'id', spans.author_id))
           AND (
@@ -296,9 +296,67 @@ function buildMessageEditsMatchedCtesSql(options: {
               AND r.created_at <= spans.until AND (spans.since IS NULL OR r.created_at > spans.since)
             )
           )
-          LEFT JOIN data.page_results pr
-            ON pr.space_id = r.space_id AND pr.page_id = r.page_id AND pr.revision = r.revision
-        ORDER BY spans.message_id, r.page_id, r.revision
+      ),
+      norn_spans AS MATERIALIZED (
+        SELECT nr.delivery_message_id AS message_id,
+          norn_actor.author_id,
+          COALESCE(nr.delivered_at, m.sent_at) AS since,
+          COALESCE(nr.settled_at, clock_timestamp()) AS until
+        FROM data.messages m
+        JOIN data.norn_requests nr
+          ON nr.space_id = $1 AND nr.channel_id = $2
+          AND nr.delivery_message_id = m.message_id
+          AND nr.holder_user_id IS NULL
+        LEFT JOIN data.message_annotations ann
+          ON ann.space_id = $1
+          AND ann.annotation_id = left('${COMMAND_RESULT_ANNOTATION_NAMESPACE}:' || m.message_id || ':norn-request', 200)
+        CROSS JOIN LATERAL (
+          SELECT COALESCE(
+            CASE WHEN ann.payload_json->'note'->'nornResolution'->>'actorKind' = 'agent'
+              THEN NULLIF(ann.payload_json->'note'->'nornResolution'->>'actorId', '') END,
+            nr.instance_id,
+            (SELECT launch.instance_id FROM data.agent_launches launch
+              WHERE launch.channel_id = nr.channel_id AND launch.trigger_id = nr.delivery_message_id
+              ORDER BY launch.created_at DESC, launch.launch_id DESC LIMIT 1)
+          ) AS author_id
+        ) norn_actor
+        WHERE ${guard}EXISTS (SELECT 1 FROM revs)
+          AND m.space_id = $1 AND m.channel_id = $2
+          AND m.message_id = ANY(${options.messageIdsParam}::text[])
+          AND starts_with(m.message_id, 'norn:')
+          AND m.deleted_at IS NULL AND m.recalled_at IS NULL
+          AND norn_actor.author_id IS NOT NULL
+          AND EXISTS (
+            SELECT 1 FROM revs r
+            WHERE r.authors_json @> jsonb_build_array(jsonb_build_object('kind', 'agent', 'id', norn_actor.author_id))
+          )
+      ),
+      norn_matched AS (
+        SELECT DISTINCT ON (r.page_id, r.revision)
+          ns.message_id, r.page_id, r.revision, r.based_on_revision, r.cursor_anchor_json
+        FROM norn_spans ns JOIN revs r
+          ON r.authors_json @> jsonb_build_array(jsonb_build_object('kind', 'agent', 'id', ns.author_id))
+          AND (
+            (r.cursor_anchor_json IS NOT NULL AND r.cursor_anchor_json->>'blockId' = ns.message_id)
+            OR (r.created_at >= ns.since AND r.created_at <= ns.until)
+          )
+        WHERE NOT EXISTS (
+          SELECT 1 FROM agent_matched am
+          WHERE am.page_id = r.page_id AND am.revision = r.revision
+        )
+        ORDER BY r.page_id, r.revision, ns.since DESC, ns.message_id DESC
+      ),
+      matched AS (
+        SELECT all_m.message_id, all_m.page_id, all_m.revision::text, all_m.based_on_revision::text,
+          pr.kind AS result_kind, pr.text AS result_text, all_m.cursor_anchor_json
+        FROM (
+          SELECT message_id, page_id, revision, based_on_revision, cursor_anchor_json FROM agent_matched
+          UNION ALL
+          SELECT message_id, page_id, revision, based_on_revision, cursor_anchor_json FROM norn_matched
+        ) all_m
+        LEFT JOIN data.page_results pr
+          ON pr.space_id = $1 AND pr.page_id = all_m.page_id AND pr.revision = all_m.revision
+        ORDER BY all_m.message_id, all_m.page_id, all_m.revision
         LIMIT ${options.limitParam}
       )`;
 }
@@ -521,7 +579,7 @@ export async function readHumanOpenBundleGateAndEditsInTx(
   const agentMessageIds = input.agentMessageIds ? [...input.agentMessageIds] : [];
   const maxPages = input.maxPages ?? 5_000;
   const [row] = await tx.query<RawHumanOpenBundleGateRow>({
-    name: "page_open_bundle_human_gate_edits_v1",
+    name: "page_open_bundle_human_gate_edits_v2",
     text: `WITH RECURSIVE ${HUMAN_OPEN_BUNDLE_GATE_HEAD_CTES_SQL},
       ${HUMAN_OPEN_BUNDLE_GATE_TAIL_CTES_SQL},
       ${buildMessageEditsMatchedCtesSql({
@@ -859,7 +917,7 @@ export function assemblePageMessageEdits(
 /**
  * Queries Agent message-to-page-edit attributions together with the channel's
  * bracketing `(content_revision, edited_ids)` window inside ONE single
- * PostgreSQL statement snapshot (`page_message_edits_v6`).
+ * PostgreSQL statement snapshot (`page_message_edits_v7`).
  */
 export async function queryMessageEditsWithWindowInTx(
   tx: DatabaseTransaction,
@@ -877,7 +935,7 @@ export async function queryMessageEditsWithWindowInTx(
     edited_ids: string[];
     rows_json: PageMessageEditRow[] | null;
   }>({
-    name: "page_message_edits_v6",
+    name: "page_message_edits_v7",
     text: `WITH ${buildMessageEditsMatchedCtesSql({
       messageIdsParam: "$3",
       pageIdsPredicateSql: "r.page_id = ANY($4::text[])",

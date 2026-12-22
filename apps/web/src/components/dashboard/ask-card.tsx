@@ -25,7 +25,8 @@ interface AskCardProps {
   accentColor?: string;
   liveStatus?: ReactNode;
   question: ReactNode;
-  questionTone?: "headline" | "body";
+  questionTone?: "headline" | "body" | "quiet";
+  hideFooter?: boolean;
   detail?: ReactNode;
   footnote?: ReactNode;
   status?: { tone: StatusTone; label: string } | false | null;
@@ -40,16 +41,20 @@ interface AskCardProps {
 /** Live-document Redex Block laid as a flat paper slip on the document ground. */
 export function AskCard({
   who, kind, header, topRight, footerLeft, open, visualState, accentColor, liveStatus,
-  question, questionTone = "headline", detail, footnote, status, aside,
+  question, questionTone = "headline", hideFooter = false, detail, footnote, status, aside,
   className, dataTestId, dataOpen, onClick, children,
 }: AskCardProps) {
   const cardState: AskCardVisualState = visualState ?? (open ? "open" : "settled");
   const accentStyle: CSSProperties | undefined = cardState === "evaluating"
     ? ({ "--app-ask-ink": accentColor ?? "var(--m-ink-attention, var(--accent))" } as CSSProperties)
     : undefined;
-  const headingClass = questionTone === "body"
-    ? "text-[14px] font-medium leading-[1.6] text-foreground [overflow-wrap:anywhere]"
-    : "text-[15px] font-semibold leading-[1.5] text-foreground [overflow-wrap:anywhere]";
+  const headingClass = questionTone === "quiet"
+    ? "text-[12.5px] font-normal leading-[1.5] text-[var(--app-panel-ink-muted,var(--muted-foreground))] [overflow-wrap:anywhere]"
+    : questionTone === "body"
+      ? "text-[14px] font-medium leading-[1.6] text-foreground [overflow-wrap:anywhere]"
+      : cardState === "settled"
+        ? "text-[14px] font-medium leading-[1.5] text-foreground/80 [overflow-wrap:anywhere]"
+        : "text-[15px] font-semibold leading-[1.5] text-foreground [overflow-wrap:anywhere]";
 
   return (
     <section className={cn(ASK_CARD_SECTION_CLASS, className)} data-ask-card={cardState}
@@ -74,25 +79,27 @@ export function AskCard({
       )}
       {detail ? <div className="mt-1 text-[13px] leading-[1.55] text-[var(--app-panel-ink-muted,var(--muted-foreground))]">{detail}</div> : null}
       {children}
-      <div className="mt-2.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[12px] leading-[1.45]">
-        {footerLeft ?? (
-          <span className="app-ask-card-kicker min-w-0 truncate font-medium">
-            {[`${who} asks`, kind].filter(Boolean).join(" · ")}
-          </span>
-        )}
-        {footnote ? (
-          <span className="min-w-0 text-[var(--app-panel-ink-faint,var(--muted-foreground))]">
-            <span aria-hidden="true" className="mr-2 hidden opacity-55 sm:inline">·</span>
-            {footnote}
-          </span>
-        ) : null}
-        {status ? (
-          <span className={statusChipClass(status.tone, "max-w-full min-w-0 shrink overflow-hidden")} title={status.label}>
-            <span className="min-w-0 truncate">{status.label}</span>
-          </span>
-        ) : null}
-        {aside ? <span className="ml-auto shrink-0">{aside}</span> : null}
-      </div>
+      {!hideFooter && (
+        <div className="mt-2.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[12px] leading-[1.45]">
+          {footerLeft ?? (
+            <span className="app-ask-card-kicker min-w-0 truncate font-medium">
+              {[`${who} asks`, kind].filter(Boolean).join(" · ")}
+            </span>
+          )}
+          {footnote ? (
+            <span className="min-w-0 text-[var(--app-panel-ink-faint,var(--muted-foreground))]">
+              <span aria-hidden="true" className="mr-2 hidden opacity-55 sm:inline">·</span>
+              {footnote}
+            </span>
+          ) : null}
+          {status ? (
+            <span className={statusChipClass(status.tone, "max-w-full min-w-0 shrink overflow-hidden")} title={status.label}>
+              <span className="min-w-0 truncate">{status.label}</span>
+            </span>
+          ) : null}
+          {aside ? <span className="ml-auto shrink-0">{aside}</span> : null}
+        </div>
+      )}
       {liveStatus ? <div className="mt-2.5 flex min-w-0 flex-wrap items-center gap-1.5">{liveStatus}</div> : null}
     </section>
   );

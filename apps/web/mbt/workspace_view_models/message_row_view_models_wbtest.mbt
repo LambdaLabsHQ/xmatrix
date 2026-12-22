@@ -389,6 +389,7 @@ fn base_fast_gh_input() -> WvmFastGitHubSlipInput {
     hasLinkedMemory: false,
     hasBlockingMessageFlags: false,
     hasAttachmentsOrThread: false,
+    hasAttachedTraces: false,
   }
 }
 
@@ -412,6 +413,7 @@ test "fast resting prose and github slip predicates" {
   assert_eq(wvm_can_render_fast_github_slip_row({ ..g, waitsOnReader: true }), false)
   assert_eq(wvm_can_render_fast_github_slip_row({ ..g, hasPageEdits: true }), false)
   assert_eq(wvm_can_render_fast_github_slip_row({ ..g, hasBlockingMessageFlags: true }), false)
+  assert_eq(wvm_can_render_fast_github_slip_row({ ..g, hasAttachedTraces: true }), false)
 
   assert_eq(wvm_fast_row_class_variant(true, true), "compact_write")
   assert_eq(wvm_fast_row_class_variant(true, false), "compact")
