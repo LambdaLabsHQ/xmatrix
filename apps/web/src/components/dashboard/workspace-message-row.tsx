@@ -1,5 +1,6 @@
 "use client";
 
+import * as wvm from "#mbt/workspace_view_models";
 import { mediaPlace, shownInline } from "./inline-attachments";
 import { FOREIGN_EDITOR_UI_SELECTOR } from "@/components/document/editor-foreign-ui";
 import { isFlowMediaDragClickSuppressed } from "@/components/document/flow-media-selection";
@@ -450,238 +451,127 @@ function resolveRowCollaborativeCursor(
 } {
   const { message, displayBody, writing, recalled, editing, hasCardBody, remoteEditDraft,
     stableReadingFocus, readingFocusSpan, onCursorFlagClick, streamActive, advancing } = input;
-  const suppressedByEditing = editing && !includeInEditingSurface;
   const workingCursor = assignment?.primaryWorkingCursor;
-  const extraActiveCursors = assignment?.extraActiveCursors;
-  const parkedCursors = assignment?.parkedCursors;
-  function resolveActiveCursor(): {
-    readonly actorId: string;
-    readonly color: string;
-    readonly actorKind: "agent" | "user";
-    readonly label: string;
-    readonly statusText?: string;
-    readonly liveInstanceId?: string;
-    readonly face?: FaceOf;
-    readonly caretOffset?: number;
-    readonly selectionStart?: number;
-    readonly selectionEnd?: number;
-  } | undefined {
-    if (recalled || suppressedByEditing || hasCardBody) return undefined;
-    if (remoteEditDraft) {
-      const d = remoteEditDraft.draft;
-      const hasSel = typeof d.selectionStart === "number" && typeof d.selectionEnd === "number" && d.selectionStart < d.selectionEnd;
-      return {
-        actorId: d.actor.id,
-        color: remoteEditDraft.color,
-        actorKind: "user",
-        label: remoteEditDraft.label,
-        statusText: "正在改",
-        face: remoteEditDraft.face,
-        caretOffset: d.caretOffset,
-        ...(hasSel ? { selectionStart: d.selectionStart, selectionEnd: d.selectionEnd } : {}),
-      };
-    }
-    if (workingCursor?.showCaret) {
-      const clampedChar = typeof workingCursor.charOffset === "number"
-        ? channelDocClampCharSpan(displayBody.length, workingCursor.charOffset, workingCursor.charEnd ?? workingCursor.charOffset)
-        : undefined;
-      return {
-        actorId: workingCursor.actorId,
-        color: workingCursor.color,
-        actorKind: workingCursor.actorKind,
-        label: workingCursor.label,
-        statusText: workingCursor.verbText,
-        liveInstanceId: workingCursor.liveInstanceId,
-        face: workingCursor.face,
-        ...(clampedChar ? { caretOffset: clampedChar.end } : {}),
-        ...(typeof workingCursor.selectionStart === "number" && typeof workingCursor.selectionEnd === "number"
-          ? { selectionStart: workingCursor.selectionStart, selectionEnd: workingCursor.selectionEnd }
-          : {}),
-      };
-    }
-    if (writing && message.senderKind !== "agent") {
-      const actorId = message.senderId ?? message.author;
-      return {
-        actorId,
-        color: resolveWorkingCursorColor({
-          kind: "user",
-          id: actorId,
-          name: message.author,
-        }),
-        actorKind: "user",
-        label: message.author,
-        statusText: "正在写",
-        face: message.face,
-      };
-    }
-    return undefined;
-  }
-  const activeInlineCursor = resolveActiveCursor();
-  const idleBody = writing ? "" : displayBody;
-  const baseline = activeInlineCursor
-    ? { active: true, body: writing && !previous?.active ? "" : previous?.body ?? idleBody }
-    : { active: false, body: idleBody };
-  const activeEditRange = activeInlineCursor && !writing
-    ? collaborativeInkRange(baseline.body, displayBody)
-    : undefined;
-
-  function resolveCollaborativeCursor(): RichMessageCollaborativeCursor | undefined {
-    if (recalled || suppressedByEditing || hasCardBody) return undefined;
-    const cursorBlockId = message.messageId ?? message.id;
-    const charOffsetsOf = (cursor: InlineRowCursorDescriptor) => {
-      if (typeof cursor.charOffset !== "number") return {};
-      const clamped = channelDocClampCharSpan(
-        displayBody.length,
-        cursor.charOffset,
-        cursor.charEnd ?? cursor.charOffset,
-      );
-      return { editStartOffset: clamped.start, editEndOffset: clamped.end };
-    };
-    const selectionOffsetsOf = (cursor: InlineRowCursorDescriptor) =>
-      typeof cursor.selectionStart === "number" && typeof cursor.selectionEnd === "number"
-        ? { selectionStart: cursor.selectionStart, selectionEnd: cursor.selectionEnd }
-        : {};
-    const toActiveNode = (cursor: InlineRowCursorDescriptor) => ({
-      actorKey: `${cursor.actorKind}:${cursor.actorId}`,
-      blockId: cursorBlockId,
-      color: cursor.color,
+  const extraActiveCursors = assignment?.extraActiveCursors ?? [];
+  const parkedCursors = assignment?.parkedCursors ?? [];
+  const toDescriptor = (cursor: InlineRowCursorDescriptor, sourceIndex: number): wvm.WvmRowCursorDescriptor => {
+    const clamped = typeof cursor.charOffset === "number"
+      ? channelDocClampCharSpan(displayBody.length, cursor.charOffset, cursor.charEnd ?? cursor.charOffset)
+      : undefined;
+    const hasSelection = typeof cursor.selectionStart === "number" && typeof cursor.selectionEnd === "number";
+    return {
+      sourceIndex,
       actorKind: cursor.actorKind,
+      actorId: cursor.actorId,
+      color: cursor.color,
       label: cursor.label,
-      statusText: cursor.verbText,
-      face: cursor.face,
+      verbText: cursor.verbText,
       liveInstanceId: cursor.liveInstanceId,
-      live: true,
-      ...charOffsetsOf(cursor),
-      ...selectionOffsetsOf(cursor),
-      onFlagClick: onCursorFlagClick
-        ? (event: ReactMouseEvent<HTMLButtonElement>) => onCursorFlagClick(toCursorFlagActor(cursor), event)
-        : undefined,
-    });
-    const toParkedNode = (cursor: InlineRowCursorDescriptor) => ({
-      actorKey: `${cursor.actorKind}:${cursor.actorId}`,
-      blockId: cursorBlockId,
-      color: cursor.color,
-      actorKind: cursor.actorKind,
-      label: cursor.label,
-      ...(cursor.verbText ? { statusText: cursor.verbText } : {}),
-      face: cursor.face,
-      live: false,
-      parked: true,
-      ...charOffsetsOf(cursor),
-      ...selectionOffsetsOf(cursor),
-      onFlagClick: onCursorFlagClick
-        ? (event: ReactMouseEvent<HTMLButtonElement>) => onCursorFlagClick(toCursorFlagActor(cursor), event)
-        : undefined,
-    });
-    const passiveWorkingCursor =
-      workingCursor && !workingCursor.showCaret
-        ? workingCursor
-        : undefined;
-    const collectExtras = (primaryKey: string, includePassive: boolean) => {
-      const seenKeys = new Set<string>([primaryKey]);
-      const extras = [];
-      for (const item of extraActiveCursors ?? []) {
-        const key = `${item.actorKind}:${item.actorId}`;
-        if (seenKeys.has(key)) continue;
-        seenKeys.add(key);
-        extras.push(item.showCaret ? toActiveNode(item) : toParkedNode(item));
-      }
-      if (includePassive && passiveWorkingCursor) {
-        const key = `${passiveWorkingCursor.actorKind}:${passiveWorkingCursor.actorId}`;
-        if (!seenKeys.has(key)) {
-          seenKeys.add(key);
-          extras.push(toParkedNode(passiveWorkingCursor));
-        }
-      }
-      for (const item of parkedCursors ?? []) {
-        const key = `${item.actorKind}:${item.actorId}`;
-        if (seenKeys.has(key)) continue;
-        seenKeys.add(key);
-        extras.push(toParkedNode(item));
-      }
-      return extras;
+      showCaret: cursor.showCaret,
+      hasClampedChar: Boolean(clamped),
+      clampedStart: clamped?.start ?? 0,
+      clampedEnd: clamped?.end ?? 0,
+      hasSelection,
+      selectionStart: hasSelection ? cursor.selectionStart! : 0,
+      selectionEnd: hasSelection ? cursor.selectionEnd! : 0,
     };
-    if (activeInlineCursor) {
-      const primaryKey = `${activeInlineCursor.actorKind}:${activeInlineCursor.actorId}`;
-      const extras = collectExtras(primaryKey, true);
-      return {
-        actorKey: primaryKey,
-        blockId: cursorBlockId,
-        streaming: writing || streamActive || advancing,
-        color: activeInlineCursor.color,
-        actorKind: activeInlineCursor.actorKind,
-        label: activeInlineCursor.label,
-        statusText: activeInlineCursor.statusText,
-        face: activeInlineCursor.face,
-        liveInstanceId: activeInlineCursor.liveInstanceId,
-        live: true,
-        typing: advancing,
-        ...(typeof activeInlineCursor.caretOffset === "number"
-          ? { editStartOffset: activeInlineCursor.caretOffset, editEndOffset: activeInlineCursor.caretOffset }
-          : activeEditRange && activeEditRange.end < displayBody.length
-            ? { editStartOffset: activeEditRange.start, editEndOffset: activeEditRange.end }
-            : {}),
-        ...(typeof activeInlineCursor.selectionStart === "number" && typeof activeInlineCursor.selectionEnd === "number"
-          ? { selectionStart: activeInlineCursor.selectionStart, selectionEnd: activeInlineCursor.selectionEnd }
-          : {}),
-        ...(writing ? { statusAriaLabel: "Writing" } : {}),
-        onFlagClick: onCursorFlagClick
-          ? (event) =>
-              onCursorFlagClick(
-                {
-                  actorKind: activeInlineCursor.actorKind,
-                  actorId: activeInlineCursor.actorId,
-                  label: activeInlineCursor.label,
-                  statusText: activeInlineCursor.statusText,
-                  face: activeInlineCursor.face,
-                  color: activeInlineCursor.color,
-                },
-                event,
-              )
-          : undefined,
-        ...(extras.length > 0 ? { extraCursors: extras } : {}),
-      };
-    }
-    if (passiveWorkingCursor) {
-      const extras = collectExtras(
-        `${passiveWorkingCursor.actorKind}:${passiveWorkingCursor.actorId}`,
-        false,
-      );
-      const explicitCharAnchor = typeof passiveWorkingCursor.charOffset === "number"
-        ? channelDocClampCharSpan(
-            displayBody.length,
-            passiveWorkingCursor.charOffset,
-            passiveWorkingCursor.charEnd ?? passiveWorkingCursor.charOffset,
-          )
-        : undefined;
-      const readingAnchor = explicitCharAnchor
-        ? { editStartOffset: explicitCharAnchor.start, editEndOffset: explicitCharAnchor.end }
-        : stableReadingFocus
-          && readingFocusSpan
-          && stableReadingFocus.actorId === passiveWorkingCursor.actorId
-          ? { editStartOffset: readingFocusSpan.start, editEndOffset: readingFocusSpan.end }
-          : {};
-      return {
-        ...toParkedNode(passiveWorkingCursor),
-        ...readingAnchor,
-        ...(extras.length > 0 ? { extraCursors: extras } : {}),
-      };
-    }
-    if (parkedCursors && parkedCursors.length > 0) {
-      const [first, ...rest] = parkedCursors;
-      const firstNode = toParkedNode(first!);
-      return {
-        ...firstNode,
-        ...(rest.length > 0 ? { extraCursors: rest.map(toParkedNode) } : {}),
-      };
-    }
-    return undefined;
-  }
-
-  return {
-    baseline,
-    collaborativeCursor: resolveCollaborativeCursor(),
   };
+  const workingDesc = workingCursor ? toDescriptor(workingCursor, 0) : undefined;
+  const writingUserColor = writing && message.senderKind !== "agent"
+    ? resolveWorkingCursorColor({ kind: "user", id: message.senderId ?? message.author, name: message.author })
+    : "";
+  const d = remoteEditDraft?.draft;
+  const hasRemoteSel = Boolean(d && typeof d.selectionStart === "number" && typeof d.selectionEnd === "number");
+  const baselinePlan = wvm.wvmPlanCursorBaseline({
+    recalled,
+    editing,
+    includeInEditingSurface,
+    hasCardBody,
+    writing,
+    displayBody,
+    senderKind: message.senderKind ?? "",
+    senderId: message.senderId,
+    author: message.author,
+    writingUserColor,
+    hasPrevious: Boolean(previous),
+    previousActive: previous?.active ?? false,
+    previousBody: previous?.body ?? "",
+    hasRemoteDraft: Boolean(remoteEditDraft),
+    remoteActorId: d?.actor.id ?? "",
+    remoteColor: remoteEditDraft?.color ?? "",
+    remoteLabel: remoteEditDraft?.label ?? "",
+    hasRemoteCaret: typeof d?.caretOffset === "number",
+    remoteCaretOffset: d?.caretOffset ?? 0,
+    hasRemoteSelection: hasRemoteSel,
+    remoteSelectionStart: hasRemoteSel ? d!.selectionStart! : 0,
+    remoteSelectionEnd: hasRemoteSel ? d!.selectionEnd! : 0,
+    workingCursor: workingDesc,
+  });
+  const baseline = { active: baselinePlan.baselineActive, body: baselinePlan.baselineBody };
+  const activeEditRange = baselinePlan.needInkRange ? collaborativeInkRange(baseline.body, displayBody) : undefined;
+  const tree = wvm.wvmResolveCollaborativeCursorTree({
+    suppressed: baselinePlan.suppressed,
+    cursorBlockId: message.messageId ?? message.id,
+    displayBodyLength: displayBody.length,
+    writing,
+    streamActive,
+    advancing,
+    activeCursor: baselinePlan.activeCursor,
+    hasActiveEditRange: Boolean(activeEditRange),
+    activeEditStart: activeEditRange?.start ?? 0,
+    activeEditEnd: activeEditRange?.end ?? 0,
+    workingCursor: workingDesc,
+    extraActiveCursors: extraActiveCursors.map(toDescriptor),
+    parkedCursors: parkedCursors.map(toDescriptor),
+    hasReadingFocus: Boolean(stableReadingFocus && readingFocusSpan),
+    readingFocusActorId: stableReadingFocus?.actorId ?? "",
+    readingFocusStart: readingFocusSpan?.start ?? 0,
+    readingFocusEnd: readingFocusSpan?.end ?? 0,
+  });
+  const faceFor = (node: wvm.WvmResolvedCursorNode): FaceOf | undefined =>
+    node.sourceKind === "remote" ? remoteEditDraft?.face
+      : node.sourceKind === "working" ? workingCursor?.face
+      : node.sourceKind === "writing" ? message.face
+      : node.sourceKind === "extra" ? extraActiveCursors[node.sourceIndex]?.face
+      : parkedCursors[node.sourceIndex]?.face;
+  const hydrateNode = (node: wvm.WvmResolvedCursorNode): RichMessageCollaborativeCursor => {
+    const face = faceFor(node);
+    const actorKind = node.actorKind as "agent" | "user";
+    return {
+      actorKey: node.actorKey,
+      blockId: node.blockId,
+      color: node.color,
+      actorKind,
+      label: node.label,
+      ...(node.statusText ? { statusText: node.statusText } : {}),
+      ...(node.liveInstanceId ? { liveInstanceId: node.liveInstanceId } : {}),
+      face,
+      live: node.live,
+      ...(node.parked ? { parked: true } : {}),
+      ...(node.streaming ? { streaming: true } : {}),
+      ...(node.typing ? { typing: true } : {}),
+      ...(node.statusAriaLabel ? { statusAriaLabel: node.statusAriaLabel } : {}),
+      ...(node.hasEditOffsets ? { editStartOffset: node.editStartOffset, editEndOffset: node.editEndOffset } : {}),
+      ...(node.hasSelection ? { selectionStart: node.selectionStart, selectionEnd: node.selectionEnd } : {}),
+      onFlagClick: onCursorFlagClick
+        ? (event) => onCursorFlagClick({
+            actorKind,
+            actorId: node.actorId,
+            label: node.label,
+            ...(node.statusText ? { statusText: node.statusText } : {}),
+            face,
+            color: node.color,
+          }, event)
+        : undefined,
+    };
+  };
+  const collaborativeCursor = tree.primary
+    ? {
+        ...hydrateNode(tree.primary),
+        ...(tree.extras.length > 0 ? { extraCursors: tree.extras.map(hydrateNode) } : {}),
+      }
+    : undefined;
+  return { baseline, collaborativeCursor };
 }
 
 function prepareRowProse(
@@ -781,54 +671,69 @@ type FullMessageRowProps = {
   onOpenHumanProfile: (userId: string) => void;
 } & MessageRowProps;
 
-function canRenderFastRestingProseRow(
-  props: FullMessageRowProps,
-  blockStreamEntry: ReturnType<typeof useBlockStreamEntry>,
-  cursorAssignment: BlockCursorAssignment | undefined,
-): boolean {
-  if (blockStreamEntry !== undefined) return false;
-  if (
+function hasCursorActivity(cursorAssignment: BlockCursorAssignment | undefined): boolean {
+  return Boolean(
     cursorAssignment?.hasWorkingCursor
     || cursorAssignment?.primaryWorkingCursor
     || cursorAssignment?.extraActiveCursors?.length
     || cursorAssignment?.parkedCursors?.length
     || cursorAssignment?.readingRecord
-    || cursorAssignment?.blockPresenceRecords.length
-  ) {
-    return false;
-  }
-  if (!props.isJoined || props.inPageMargin || props.contextOnly || props.foldsDiscussionHead) return false;
-  if (props.liveEditActive || props.liveEditFocused || props.remoteEditDraft || props.collaborativeSelections?.length) {
-    return false;
-  }
-  if (props.waitsOnReader || props.isJumpHighlighted || props.openReductionAnchors?.length || props.readingFocus) {
-    return false;
-  }
-  if (props.pageEdits?.length || props.memoryEmbeds?.length || props.linkedMemory) return false;
-  if (
-    props.agentLaunches?.length
-    || props.invocationRejections?.length
-    || props.agentStops?.length
-    || props.continuationInvocations?.length
-    || props.messageTargetEvidence?.executions?.length
-  ) {
-    return false;
-  }
+    || cursorAssignment?.blockPresenceRecords.length,
+  );
+}
+
+function sharedFastRowFlags(
+  props: FullMessageRowProps,
+  blockStreamEntry: ReturnType<typeof useBlockStreamEntry>,
+  cursorAssignment: BlockCursorAssignment | undefined,
+) {
+  return {
+    hasBlockStreamEntry: blockStreamEntry !== undefined,
+    hasCursorAssignmentActivity: hasCursorActivity(cursorAssignment),
+    inPageMargin: Boolean(props.inPageMargin),
+    contextOnly: Boolean(props.contextOnly),
+    foldsDiscussionHead: Boolean(props.foldsDiscussionHead),
+    waitsOnReader: Boolean(props.waitsOnReader),
+    isJumpHighlighted: Boolean(props.isJumpHighlighted),
+    hasOpenReductionAnchors: Boolean(props.openReductionAnchors?.length),
+    hasReadingFocus: Boolean(props.readingFocus),
+    hasPageEdits: Boolean(props.pageEdits?.length),
+    hasMemoryEmbeds: Boolean(props.memoryEmbeds?.length),
+    hasLinkedMemory: Boolean(props.linkedMemory),
+  };
+}
+
+function canRenderFastRestingProseRow(
+  props: FullMessageRowProps,
+  blockStreamEntry: ReturnType<typeof useBlockStreamEntry>,
+  cursorAssignment: BlockCursorAssignment | undefined,
+): boolean {
   const m = props.message;
-  if (!m.messageId || (m.senderKind !== "user" && m.senderKind !== "agent")) return false;
-  if (m.recalledAt || m.writing || m.sendStatus || m.localSave || m.isEvent || m.githubSlip) return false;
-  if (m.provenance === "system_fact" || m.metadata || m.problem || m.linkOrigin) return false;
-  if (m.threadReplyCount || m.threadReplies?.length || m.attachments?.length || m.uploads?.length || m.reactions?.length) {
-    return false;
-  }
-  if (m.attachedWorkTraces?.length || m.attachedConnectorTraces?.length || m.ledgerEvaluationTraces?.length) {
-    return false;
-  }
-  if (m.commandNotices?.length || m.interruptedInstances?.length || m.reusedInstances?.length) return false;
-  if (m.foldedWorkTraces?.length || m.foldedStalledNotices?.length) return false;
-  if (m.connectorCalls?.length || m.connectorResults?.length) return false;
   const displayBody = normalizeMessageBodyForDisplay(m.body, m.senderKind);
-  return isFastPlainSingleLineRowBody(displayBody) || isFastRestingMarkdownRowBody(displayBody);
+  return wvm.wvmCanRenderFastRestingProseRow({
+    ...sharedFastRowFlags(props, blockStreamEntry, cursorAssignment),
+    isJoined: Boolean(props.isJoined),
+    liveEditActive: Boolean(props.liveEditActive),
+    liveEditFocused: Boolean(props.liveEditFocused),
+    hasRemoteEditDraft: Boolean(props.remoteEditDraft),
+    hasCollaborativeSelections: Boolean(props.collaborativeSelections?.length),
+    hasInvocationActivity: Boolean(
+      props.agentLaunches?.length || props.invocationRejections?.length || props.agentStops?.length
+      || props.continuationInvocations?.length || props.messageTargetEvidence?.executions?.length,
+    ),
+    hasMessageId: Boolean(m.messageId),
+    senderKind: m.senderKind ?? "",
+    hasBlockingMessageFlags: Boolean(m.recalledAt || m.writing || m.sendStatus || m.localSave || m.isEvent || m.githubSlip),
+    hasMetadataOrCardProps: Boolean(m.provenance === "system_fact" || m.metadata || m.problem || m.linkOrigin),
+    hasRichAttachmentsOrTraces: Boolean(
+      m.threadReplyCount || m.threadReplies?.length || m.attachments?.length || m.uploads?.length || m.reactions?.length
+      || m.attachedWorkTraces?.length || m.attachedConnectorTraces?.length || m.ledgerEvaluationTraces?.length
+      || m.commandNotices?.length || m.interruptedInstances?.length || m.reusedInstances?.length
+      || m.foldedWorkTraces?.length || m.foldedStalledNotices?.length
+      || m.connectorCalls?.length || m.connectorResults?.length,
+    ),
+    isFastBodyEligible: isFastPlainSingleLineRowBody(displayBody) || isFastRestingMarkdownRowBody(displayBody),
+  });
 }
 
 const FAST_RESTING_SURFACE_CLASS_NAME = cn("ProseMirror", LIVE_BLOCK_EDITOR_TYPOGRAPHY_CLASS, RICH_MESSAGE_CLASS_NAME);
@@ -899,9 +804,16 @@ function FastRowOuterShell({
   const { message } = props;
   const [gutterState, setGutterState] = useState<"dormant" | "hovered" | "focused">("dormant");
   const reportReadingCursor = useReportHumanWorkingCursor();
-  const excludedSelector = hasCardBody
-    ? "a, button, input, textarea, select"
-    : "a, button, img, video, audio, input, textarea, select, [data-testid='connector-calls-fold'], [data-live-block-editor='insert']";
+  const excludedSelector = wvm.wvmFastContextMenuExcludedSelector(hasCardBody);
+  const fastRowClassMap = {
+    compact_write: FAST_ROW_CLASS_COMPACT_WRITE_TARGET,
+    compact: FAST_ROW_CLASS_COMPACT,
+    default_write: FAST_ROW_CLASS_WRITE_TARGET,
+    default: FAST_ROW_CLASS_DEFAULT,
+  } as const;
+  const fastRowClassName = fastRowClassMap[
+    wvm.wvmFastRowClassVariant(Boolean(props.compactLayout), Boolean(props.isWriteTarget)) as keyof typeof fastRowClassMap
+  ];
 
   const allowRowContextMenu = (target: EventTarget | null): boolean => {
     const hasHover = typeof window.matchMedia === "function" && window.matchMedia("(hover: hover)").matches;
@@ -946,24 +858,25 @@ function FastRowOuterShell({
         const onGutter =
           Boolean(targetEl?.closest("[data-testid='block-author-gutter']"))
           || Boolean(active && event.currentTarget.contains(active) && active.dataset.testid === "block-author-gutter");
-        const returnFocus: InitialContextMenuReturnFocus = onGutter
+        const focusKind = wvm.wvmResolveFastContextMenuReturnFocus(
+          onGutter,
+          Boolean(targetEl?.closest("[data-live-block-resting='true']")),
+          Boolean(active),
+          active === document.body,
+          Boolean(active && event.currentTarget.contains(active)),
+        );
+        const returnFocus: InitialContextMenuReturnFocus = focusKind === "author_gutter"
           ? "author_gutter"
-          : targetEl?.closest("[data-live-block-resting='true']") || !active || active === document.body || event.currentTarget.contains(active)
+          : focusKind === "resting_block"
             ? "resting_block"
-            : { external: active };
+            : { external: active! };
         const rect = event.currentTarget.getBoundingClientRect();
-        const point = event.clientX === 0 && event.clientY === 0
-          ? { x: rect.left + 20, y: rect.top + 8 }
-          : { x: event.clientX, y: event.clientY };
+        const point = wvm.wvmResolveRowContextMenuPoint(event.clientX, event.clientY, rect.left, rect.top);
         onOpenContextMenu(point, returnFocus);
       }}
       data-continuation={message.continuation ? "true" : undefined}
       data-has-card-body={hasCardBody ? "true" : undefined}
-      className={
-        props.compactLayout
-          ? (props.isWriteTarget ? FAST_ROW_CLASS_COMPACT_WRITE_TARGET : FAST_ROW_CLASS_COMPACT)
-          : (props.isWriteTarget ? FAST_ROW_CLASS_WRITE_TARGET : FAST_ROW_CLASS_DEFAULT)
-      }
+      className={fastRowClassName}
     >
       <div data-message-row-content="true" className={FAST_ROW_CONTENT_CLASS_NAME}>
         {wrapGutterInRelative ? (
@@ -1214,7 +1127,7 @@ function FastRestingProseMessageRow({
                   }}
                   onBlur={() => { gestureRef.current.nonPrimaryPress = false; }}
                   onKeyDown={(event: ReactKeyboardEvent<HTMLDivElement>) => {
-                    if (event.key === "Enter" || event.key === "Backspace" || event.key === "Delete") {
+                    if (wvm.wvmIsFastRestingEditKey(event.key)) {
                       promoteEdit({ kind: "end" });
                     }
                   }}
@@ -1243,28 +1156,13 @@ function canRenderFastGitHubSlipRow(
   cursorAssignment: BlockCursorAssignment | undefined,
 ): boolean {
   const m = props.message;
-  if (!m.githubSlip || !m.messageId) return false;
-  if (blockStreamEntry !== undefined) return false;
-  if (
-    cursorAssignment?.hasWorkingCursor
-    || cursorAssignment?.primaryWorkingCursor
-    || cursorAssignment?.extraActiveCursors?.length
-    || cursorAssignment?.parkedCursors?.length
-    || cursorAssignment?.readingRecord
-    || cursorAssignment?.blockPresenceRecords.length
-  ) {
-    return false;
-  }
-  if (props.inPageMargin || props.contextOnly || props.foldsDiscussionHead) return false;
-  if (props.waitsOnReader || props.isJumpHighlighted || props.openReductionAnchors?.length || props.readingFocus) {
-    return false;
-  }
-  if (props.pageEdits?.length || props.memoryEmbeds?.length || props.linkedMemory) return false;
-  if (m.recalledAt || m.writing || m.sendStatus || m.localSave || m.isEvent || m.problem || m.linkOrigin) return false;
-  if (m.threadReplyCount || m.threadReplies?.length || m.attachments?.length || m.uploads?.length || m.reactions?.length) {
-    return false;
-  }
-  return true;
+  return wvm.wvmCanRenderFastGitHubSlipRow({
+    ...sharedFastRowFlags(props, blockStreamEntry, cursorAssignment),
+    hasGitHubSlip: Boolean(m.githubSlip),
+    hasMessageId: Boolean(m.messageId),
+    hasBlockingMessageFlags: Boolean(m.recalledAt || m.writing || m.sendStatus || m.localSave || m.isEvent || m.problem || m.linkOrigin),
+    hasAttachmentsOrThread: Boolean(m.threadReplyCount || m.threadReplies?.length || m.attachments?.length || m.uploads?.length || m.reactions?.length),
+  });
 }
 
 function FastGitHubSlipMessageRow({
@@ -1450,7 +1348,7 @@ function FullMessageRow({
   readonly initialContextMenuReturnFocus?: InitialContextMenuReturnFocus | null;
 }) {
   const rowScopeRef = useMountScope("visit", "message-row");
-  const viewerUserId = currentUserIdentityId.replace(/^user:/, "");
+  const viewerUserId = wvm.wvmStripUserPrefix(currentUserIdentityId);
 
   // A reply watched while it was written stays open once its message stands here, so it does not fold under its reader.
   const [expanded, setExpanded] = useState(initiallyExpanded || Boolean(message.writing));
@@ -1534,7 +1432,7 @@ function FullMessageRow({
     name: message.author,
   });
   const canRebornSender = canRebornMessageSender(message, senderStatus);
-  const humanSenderUserId = message.senderKind === "user" && message.senderId ? message.senderId.replace(/^user:/, "") : null;
+  const humanSenderUserId = message.senderKind === "user" && message.senderId ? wvm.wvmStripUserPrefix(message.senderId) : null;
 
   // A reply still being written has no words of its own: this row alone reads them as they come, and lets a
   // frame that arrives while it is busy drawing the last one wait.
@@ -1642,14 +1540,14 @@ function FullMessageRow({
     return activity?.kind === "work" ? activity : undefined;
   }, [message]);
   const eventCard = useMemo(() => {
-    if (
-      message.senderKind !== "app"
-      || message.provenance === "system_fact"
-      || privateEventOwner
-      || message.githubSlip
-      || githubFact
-      || workActivity
-    ) return undefined;
+    if (!wvm.wvmShouldCheckEventCard(
+      message.senderKind ?? "",
+      message.provenance === "system_fact",
+      privateEventOwner,
+      Boolean(message.githubSlip),
+      Boolean(githubFact),
+      Boolean(workActivity),
+    )) return undefined;
     const stored = eventCardOf(message.metadata);
     if (stored) return stored;
     if (message.senderId === "app:stripe") {
@@ -1930,10 +1828,16 @@ function FullMessageRow({
      link, media or a field keeps the browser's own menu, and so does a second right-click on an open menu. */
   function canOpenRowMenu(event: ReactMouseEvent<HTMLDivElement>): boolean {
     const hasHover = typeof window.matchMedia === "function" && window.matchMedia("(hover: hover)").matches;
-    if (!hasHover || recalled || isOutboundPending || liveEditActive || contextMenu) return false;
-    if (event.target instanceof Element && event.target.closest("a, img, video, audio, input, textarea, select, [data-live-block-editor='insert']")) return false;
-    if (window.getSelection()?.isCollapsed === false) return false;
-    return true;
+    const isExcluded = Boolean(event.target instanceof Element && event.target.closest("a, img, video, audio, input, textarea, select, [data-live-block-editor='insert']"));
+    return wvm.wvmCanOpenFullRowContextMenu(
+      hasHover,
+      recalled,
+      isOutboundPending,
+      liveEditActive,
+      Boolean(contextMenu),
+      isExcluded,
+      window.getSelection()?.isCollapsed === false,
+    );
   }
 
   function handleRowMouseDown(event: ReactMouseEvent<HTMLDivElement>) {
@@ -1956,9 +1860,8 @@ function FullMessageRow({
       restingBlock
       ?? (active && actionsRef.current?.contains(active) ? active : null)
       ?? (active && active !== document.body ? active : null);
-    const fromKeyboard = event.clientX === 0 && event.clientY === 0;
     const rect = event.currentTarget.getBoundingClientRect();
-    setContextMenu(fromKeyboard ? { x: rect.left + 20, y: rect.top + 8 } : { x: event.clientX, y: event.clientY });
+    setContextMenu(wvm.wvmResolveRowContextMenuPoint(event.clientX, event.clientY, rect.left, rect.top));
   }
 
   const clearAvatarLongPress = () => {
@@ -2030,15 +1933,23 @@ function FullMessageRow({
     const upload = message.uploads?.find((i) => i.id === attachment.id);
     const copyTitle = attachmentCopyLabel(attachment.name, attachmentCopyFailed, attachmentCopied);
     const imageSurfaceState = channelEditMediaSurfaceState(false, true, false, Boolean(source), mediaLoadFailed);
+    const tileVm = wvm.wvmBuildAttachmentTileModel(
+      display.kind,
+      display.name,
+      display.mimeType ?? undefined,
+      Boolean(source),
+      Boolean(upload),
+      Boolean(mediaProgress),
+    );
     return (
       <div key={attachment.id} className={cn("group/attachment relative min-w-0",
-        (display.kind === "video" || display.kind === "markdown" || display.kind === "file") && "col-span-2 sm:col-span-3")}>
+        tileVm.isWideSpan && "col-span-2 sm:col-span-3")}>
         {playableMediaKind(display.mimeType, display.name) === "audio" ? (
           <div data-inline-edit-bypass="true" className="app-paper-tile p-3">
             <div className="mb-2 truncate text-sm font-medium">{display.name}</div>
             {source ? <MediaPlayer kind="audio" src={source} name={display.name} onRecoverSource={() => recoverAttachmentMedia(display)} />
               : mediaLoadFailed ? <AttachmentMediaUnavailable />
-              : <MediaDownloadProgress label={mediaProgress ? "Downloading audio" : "Loading audio"} progress={mediaProgress} className="min-h-16 text-muted-foreground" />}
+              : <MediaDownloadProgress label={tileVm.audioProgressLabel} progress={mediaProgress} className="min-h-16 text-muted-foreground" />}
             <button type="button" className="mt-2 text-xs text-primary underline" onClick={() => void downloadMessageAttachment(display)}>
               Download {display.name}
             </button>
@@ -2052,16 +1963,16 @@ function FullMessageRow({
             unavailable={<AttachmentMediaUnavailable />}
             uploadOverlay={upload ? <SentUploadProgress upload={upload} media /> : undefined} />
         ) : display.kind === "markdown" || display.kind === "file" ? (
-          <button type="button" title={`${display.kind === "markdown" ? "Open" : "Download"} ${display.name}`}
-            aria-label={`${display.kind === "markdown" ? "Open" : "Download"} ${display.name}`}
-            onClick={() => void (display.kind === "markdown" ? openMessageAttachment : downloadMessageAttachment)(display)}
+          <button type="button" title={tileVm.buttonTitle}
+            aria-label={tileVm.buttonTitle}
+            onClick={() => void (tileVm.primaryAction === "open" ? openMessageAttachment : downloadMessageAttachment)(display)}
             className="app-paper-tile flex w-full min-w-0 items-center gap-3 px-3 py-3 text-left transition-colors">
             <span className="flex size-10 shrink-0 items-center justify-center text-muted-foreground">
               {display.kind === "markdown" ? <FileText className="size-5" /> : <Paperclip className="size-5" />}
             </span>
             <span className="min-w-0 flex-1">
               <span className="block truncate text-sm font-bold text-foreground">{display.name}</span>
-              <span className="block text-xs text-muted-foreground">{display.kind === "markdown" ? "Markdown" : display.mimeType || "File"} - {formatFileSize(display.size)}</span>
+              <span className="block text-xs text-muted-foreground">{tileVm.subtitleKind} - {formatFileSize(display.size)}</span>
             </span>
             {upload ? <SentUploadProgress upload={upload} media={false} />
               : display.kind === "markdown" ? <Maximize2 className="size-4 shrink-0 text-muted-foreground" /> : <Download className="size-4 shrink-0 text-muted-foreground" />}
@@ -2077,7 +1988,7 @@ function FullMessageRow({
               : <MediaSkeleton label="Loading image" className="app-media-skeleton-image aspect-square min-h-0" />}
           </button>
         )}
-        {source && !upload && display.kind === "image" && (
+        {tileVm.showImageHoverActions && (
           <div className="absolute right-1.5 top-1.5 z-10 flex gap-1 opacity-100 transition md:opacity-0 md:group-hover/attachment:opacity-100">
             <button type="button" title={copyTitle} aria-label={copyTitle}
               onClick={(e) => { e.stopPropagation(); void copyAttachment(display); }}
@@ -2143,200 +2054,294 @@ function FullMessageRow({
     return null;
   };
   const composeActions = useContext(DocumentComposeActionsContext);
+  const machineRunFailure = isMachineRunFailureNotice(message);
+  const cardRoute = wvm.wvmResolveCardBodyRoute({
+    hasOnboardingStage: Boolean(onboardingStage),
+    hasSupportHandoff: Boolean(supportHandoff),
+    hasCrossSpaceRead: Boolean(crossSpaceRead),
+    hasNornRequest: Boolean(nornRequest),
+    hasChannel: Boolean(channel),
+    hasSettingsRequest: Boolean(settingsRequest),
+    hasToken: Boolean(token),
+    hasMessageId: Boolean(message.messageId),
+    hasSequence: Boolean(message.sequence),
+    hasSecretRequest: Boolean(secretRequest),
+    hasSecretAccessRequest: Boolean(secretAccessRequest),
+    hasQuestionnaire: Boolean(questionnaire),
+    hasRoutingDecision: Boolean(routingDecision),
+    hasQuotaRetryId: Boolean(quotaRetryId),
+    hasSignedOutNotice: Boolean(signedOutNotice),
+    hasOfflineNotice: Boolean(offlineNotice),
+    hasLaunchRejection: Boolean(launchRejection),
+    hasTurnFailure: Boolean(turnFailure),
+    hasStalledTurn: Boolean(stalledTurn),
+    hasSpaceFlowFeed: Boolean(spaceFlowFeed),
+    hasSpacePageFeed: Boolean(spacePageFeed),
+    hasEventCard: Boolean(eventCard),
+    hasGitHubSlip: Boolean(message.githubSlip),
+    hasGitHubFact: Boolean(githubFact),
+    hasWorkActivity: Boolean(workActivity),
+    hasConnectorReceipt: Boolean(connectorReceipt),
+    isMachineRunFailure: machineRunFailure,
+    problemCount: message.problem?.count ?? 0,
+    canReportFailure,
+    isEvent: Boolean(message.isEvent),
+  });
   let baseCardBody: ReactNode = null;
-  let supportOfferInCard = false;
-  if (onboardingStage) {
-    baseCardBody = (
-      <OnboardingMessage
-        stage={onboardingStage}
-        spaceId={channel?.spaceId ?? null}
-        token={token}
-        userId={viewerUserId}
-        onStartFlow={composeActions?.onStartFlow}
-        recoverGuide={composeActions?.recoverWelcomeGuide}
-      />
-    );
-  } else if (supportHandoff) {
-    baseCardBody = (
-      <SupportHandoffCard card={supportHandoff} token={token} userId={viewerUserId} onHandleInSidePanel={handleThisCardInSidePanel}
-        body={<RichMessageContent body={displayBody} onOpenInternalAppLink={onOpenInternalAppLink} />} />
-    );
-  } else if (crossSpaceRead) {
-    baseCardBody = <CrossSpaceReadCard request={crossSpaceRead} token={token} userId={viewerUserId} onHandleInSidePanel={handleThisCardInSidePanel} />;
-  } else if (nornRequest && channel) {
-    const activeCardCursors: NornCardLiveCursor[] = (recalled ? [] : attachedFor(use(RowCursorContext))).map((cursor) => ({
-      actorKind: cursor.actorKind,
-      actorId: cursor.actorId,
-      color: cursor.color,
-      label: cursor.label,
-      verbText: cursor.verbText,
-      face: cursor.face,
-      liveInstanceId: cursor.liveInstanceId,
-      live: cursor.showCaret,
-      onClick: onCursorFlagClick ? (event) => onCursorFlagClick(toCursorFlagActor(cursor), event) : undefined,
-    }));
-    const nornNotice = message.commandNotices?.[0];
-    baseCardBody = (
-      <NornRequestCard request={nornRequest} channelId={channel.id} token={token} userId={viewerUserId}
-        render={(text) => <RichMessageContent body={text} onOpenInternalAppLink={onOpenInternalAppLink} />}
-        onHandleInSidePanel={handleThisCardInSidePanel}
-        {...(activeCardCursors.length ? {
-          liveCursors: activeCardCursors,
-          renderAttachedCursors: (remaining) => (
-            <BlockAttachedCursors
-              blockId={cursorBlockId}
-              cursors={remaining.map((cursor) => ({
-                actorKind: cursor.actorKind,
-                actorId: cursor.actorId,
-                color: cursor.color,
-                label: cursor.label,
-                verbText: cursor.verbText,
-                showCaret: cursor.live,
-                face: cursor.face,
-                liveInstanceId: cursor.liveInstanceId,
-              }))}
-              onCursorClick={onCursorFlagClick ? handleAttachedCursorClick : undefined}
-            />
-          ),
-        } : {})}
-        {...(nornNotice?.body ? { outcome: nornNotice.body } : {})}
-        {...(nornNotice?.nornResolution ? { resolution: nornNotice.nornResolution } : {})}
-        {...(onJumpToMessage ? { onJumpToMessage: (targetId: string) => onJumpToMessage(targetId) } : {})} />
-    );
-  } else if (settingsRequest && channel && token && message.messageId && message.sequence) {
-    baseCardBody = (
-      <SettingsCard channelId={channel.id} messageId={message.messageId} sequence={message.sequence} token={token}
-        userId={viewerUserId} agentName={settingsRequest.agentName} onHandleInSidePanel={handleThisCardInSidePanel}
-        {...(settingsRequest.reason ? { reason: settingsRequest.reason } : {})} />
-    );
-  } else if (secretRequest) {
-    baseCardBody = <SecretRequestCardView request={secretRequest} messageId={message.messageId} token={token} userId={viewerUserId} onHandleInSidePanel={handleThisCardInSidePanel} />;
-  } else if (secretAccessRequest) {
-    baseCardBody = <SecretAccessRequestCardView request={secretAccessRequest} messageId={message.messageId} token={token} userId={viewerUserId} onHandleInSidePanel={handleThisCardInSidePanel} />;
-  } else if (questionnaire) {
-    baseCardBody = <QuestionnaireMessage questionnaire={questionnaire} message={message} onAnswer={onQuestionnaireAnswer} onHandleInSidePanel={handleThisCardInSidePanel} />;
-  } else if (routingDecision) {
-    baseCardBody = (
-      <details className="group/routing text-xs text-muted-foreground" data-testid="routing-decision-proof">
-        <summary className="inline-flex cursor-pointer list-none items-center gap-1.5 py-0.5 hover:text-foreground [&::-webkit-details-marker]:hidden">
-          <ChevronDown aria-hidden="true" className="size-3 shrink-0 -rotate-90 transition-transform group-open/routing:rotate-0" />
-          <span>Routing decision</span>
-        </summary>
-        <div className="mt-1.5">
-          <RoutingDecisionBoard decision={routingDecision} />
+  switch (cardRoute.kind) {
+    case "onboarding":
+      baseCardBody = (
+        <OnboardingMessage
+          stage={onboardingStage!}
+          spaceId={channel?.spaceId ?? null}
+          token={token}
+          userId={viewerUserId}
+          onStartFlow={composeActions?.onStartFlow}
+          recoverGuide={composeActions?.recoverWelcomeGuide}
+        />
+      );
+      break;
+    case "support_handoff":
+      baseCardBody = (
+        <SupportHandoffCard card={supportHandoff!} token={token} userId={viewerUserId} onHandleInSidePanel={handleThisCardInSidePanel}
+          body={<RichMessageContent body={displayBody} onOpenInternalAppLink={onOpenInternalAppLink} />} />
+      );
+      break;
+    case "cross_space_read":
+      baseCardBody = <CrossSpaceReadCard request={crossSpaceRead!} token={token} userId={viewerUserId} onHandleInSidePanel={handleThisCardInSidePanel} />;
+      break;
+    case "norn_request": {
+      const activeCardCursors: NornCardLiveCursor[] = (recalled ? [] : attachedFor(use(RowCursorContext))).map((cursor) => ({
+        actorKind: cursor.actorKind,
+        actorId: cursor.actorId,
+        color: cursor.color,
+        label: cursor.label,
+        verbText: cursor.verbText,
+        face: cursor.face,
+        liveInstanceId: cursor.liveInstanceId,
+        live: cursor.showCaret,
+        onClick: onCursorFlagClick ? (event) => onCursorFlagClick(toCursorFlagActor(cursor), event) : undefined,
+      }));
+      const nornNotice = message.commandNotices?.[0];
+      baseCardBody = (
+        <NornRequestCard request={nornRequest!} channelId={channel!.id} token={token} userId={viewerUserId}
+          render={(text) => <RichMessageContent body={text} onOpenInternalAppLink={onOpenInternalAppLink} />}
+          onHandleInSidePanel={handleThisCardInSidePanel}
+          {...(activeCardCursors.length ? {
+            liveCursors: activeCardCursors,
+            renderAttachedCursors: (remaining) => (
+              <BlockAttachedCursors
+                blockId={cursorBlockId}
+                cursors={remaining.map((cursor) => ({
+                  actorKind: cursor.actorKind,
+                  actorId: cursor.actorId,
+                  color: cursor.color,
+                  label: cursor.label,
+                  verbText: cursor.verbText,
+                  showCaret: cursor.live,
+                  face: cursor.face,
+                  liveInstanceId: cursor.liveInstanceId,
+                }))}
+                onCursorClick={onCursorFlagClick ? handleAttachedCursorClick : undefined}
+              />
+            ),
+          } : {})}
+          {...(nornNotice?.body ? { outcome: nornNotice.body } : {})}
+          {...(nornNotice?.nornResolution ? { resolution: nornNotice.nornResolution } : {})}
+          {...(onJumpToMessage ? { onJumpToMessage: (targetId: string) => onJumpToMessage(targetId) } : {})} />
+      );
+      break;
+    }
+    case "settings_request":
+      baseCardBody = (
+        <SettingsCard channelId={channel!.id} messageId={message.messageId!} sequence={message.sequence!} token={token!}
+          userId={viewerUserId} agentName={settingsRequest!.agentName} onHandleInSidePanel={handleThisCardInSidePanel}
+          {...(settingsRequest!.reason ? { reason: settingsRequest!.reason } : {})} />
+      );
+      break;
+    case "secret_request":
+      baseCardBody = <SecretRequestCardView request={secretRequest!} messageId={message.messageId} token={token} userId={viewerUserId} onHandleInSidePanel={handleThisCardInSidePanel} />;
+      break;
+    case "secret_access_request":
+      baseCardBody = <SecretAccessRequestCardView request={secretAccessRequest!} messageId={message.messageId} token={token} userId={viewerUserId} onHandleInSidePanel={handleThisCardInSidePanel} />;
+      break;
+    case "questionnaire":
+      baseCardBody = <QuestionnaireMessage questionnaire={questionnaire!} message={message} onAnswer={onQuestionnaireAnswer} onHandleInSidePanel={handleThisCardInSidePanel} />;
+      break;
+    case "routing_decision":
+      baseCardBody = (
+        <details className="group/routing text-xs text-muted-foreground" data-testid="routing-decision-proof">
+          <summary className="inline-flex cursor-pointer list-none items-center gap-1.5 py-0.5 hover:text-foreground [&::-webkit-details-marker]:hidden">
+            <ChevronDown aria-hidden="true" className="size-3 shrink-0 -rotate-90 transition-transform group-open/routing:rotate-0" />
+            <span>Routing decision</span>
+          </summary>
+          <div className="mt-1.5">
+            <RoutingDecisionBoard decision={routingDecision!} />
+          </div>
+        </details>
+      );
+      break;
+    case "recovery":
+      baseCardBody = renderRecovery(message.problem?.latest ?? message, displayBody, quotaRetryId);
+      break;
+    case "turn_failure": {
+      const upstreamFailure = isUpstreamTurnProblem(turnFailure!);
+      baseCardBody = (
+        <TurnFailureNotice evidence={turnFailure!} agent={message.author} body={displayBody} continued={turnContinued}
+          spaceId={channel?.spaceId ?? null} token={token} userId={viewerUserId}
+          {...(upstreamFailure ? { footerAction: subtleSupportOffer } : { actions: supportOffer })} />
+      );
+      break;
+    }
+    case "stalled_turn":
+      baseCardBody = (
+        <StalledTurnNotice
+          info={stalledTurn!}
+          body={displayBody}
+          foldedNotices={message.foldedStalledNotices}
+          settled={stalledNoticeState?.settled ?? turnContinued}
+          canStop={stalledNoticeState?.canStop ?? false}
+          resolvedAddress={stalledNoticeState?.resolvedAddress}
+          spaceId={channel?.spaceId ?? null}
+          token={token}
+          userId={viewerUserId}
+          footerAction={subtleSupportOffer}
+        />
+      );
+      break;
+    case "space_flow_feed":
+      baseCardBody = (
+        <SpaceFlowFeedSlip
+          fact={spaceFlowFeed!}
+          messageId={message.messageId}
+          expanded={blockFoldExpanded}
+          onToggle={message.messageId && onToggleBlockFold ? () => onToggleBlockFold(blockFoldGroupId(message.messageId!)) : undefined}
+          onOpenInternalAppLink={onOpenInternalAppLink}
+        />
+      );
+      break;
+    case "space_page_feed":
+      baseCardBody = (
+        <SpacePageFeedSlip
+          fact={spacePageFeed!}
+          messageId={message.messageId}
+          expanded={blockFoldExpanded}
+          onToggle={message.messageId && onToggleBlockFold ? () => onToggleBlockFold(blockFoldGroupId(message.messageId!)) : undefined}
+          onOpenInternalAppLink={onOpenInternalAppLink}
+        />
+      );
+      break;
+    case "event_card":
+      baseCardBody = (
+        <EventCard
+          card={eventCard!}
+          providerId={message.face.kind === "app" ? message.face.id : undefined}
+          spaceId={channel?.spaceId ?? null}
+          token={token}
+          userId={viewerUserId}
+        />
+      );
+      break;
+    case "github_slip":
+      baseCardBody = <PullRequestSlip entries={message.githubSlip!} reviewStatesByPr={prReviewStates} />;
+      break;
+    case "github_fact":
+      baseCardBody = <GitHubWordsSlip fact={githubFact!} />;
+      break;
+    case "work_activity": {
+      const who = { name: message.author, face: message.face };
+      baseCardBody = message.foldedWorkTraces?.length
+        ? <FoldedWorkActivityRow traces={message.foldedWorkTraces} />
+        : <WorkActivityFold activity={workActivity!} who={who} />;
+      break;
+    }
+    case "connector_receipt":
+      baseCardBody = (
+        <div {...(message.messageId && !connectorReceipt!.some((e) => e.private) ? { [MESSAGE_BODY_ATTRIBUTE]: message.messageId } : {})}>
+          <ConnectorReceiptCard entries={connectorReceipt!} collapsed={receiptCollapsible && !expanded} onOpenInternalAppLink={onOpenInternalAppLink}
+            {...(channel && message.messageId && typeof message.metadata?.xmatrixPrivateConnectorResultOwner === "string"
+              ? { privateResult: { channelId: channel.id, messageId: message.messageId, ownerUserId: message.metadata.xmatrixPrivateConnectorResultOwner, token } } : {})} />
+          {channel && token && !contextOnly && message.messageId && message.sequence && connectorReceiptFixesOf(message.metadata).length ? (
+            <SettingsCard channelId={channel.id} messageId={message.messageId} sequence={message.sequence} token={token}
+              userId={viewerUserId} onHandleInSidePanel={handleThisCardInSidePanel} />
+          ) : null}
         </div>
-      </details>
-    );
-  } else if ((quotaRetryId && channel) || signedOutNotice || offlineNotice || launchRejection) {
-    supportOfferInCard = Boolean(quotaRetryId && channel);
-    baseCardBody = renderRecovery(message.problem?.latest ?? message, displayBody, quotaRetryId);
-  } else if (turnFailure) {
-    supportOfferInCard = true;
-    const upstreamFailure = isUpstreamTurnProblem(turnFailure);
-    baseCardBody = (
-      <TurnFailureNotice evidence={turnFailure} agent={message.author} body={displayBody} continued={turnContinued}
-        spaceId={channel?.spaceId ?? null} token={token} userId={viewerUserId}
-        {...(upstreamFailure ? { footerAction: subtleSupportOffer } : { actions: supportOffer })} />
-    );
-  } else if (stalledTurn) {
-    supportOfferInCard = true;
-    baseCardBody = (
-      <StalledTurnNotice
-        info={stalledTurn}
-        body={displayBody}
-        foldedNotices={message.foldedStalledNotices}
-        settled={stalledNoticeState?.settled ?? turnContinued}
-        canStop={stalledNoticeState?.canStop ?? false}
-        resolvedAddress={stalledNoticeState?.resolvedAddress}
-        spaceId={channel?.spaceId ?? null}
-        token={token}
-        userId={viewerUserId}
-        footerAction={subtleSupportOffer}
-      />
-    );
-  } else if (spaceFlowFeed) {
-    baseCardBody = (
-      <SpaceFlowFeedSlip
-        fact={spaceFlowFeed}
-        messageId={message.messageId}
-        expanded={blockFoldExpanded}
-        onToggle={message.messageId && onToggleBlockFold ? () => onToggleBlockFold(blockFoldGroupId(message.messageId!)) : undefined}
-        onOpenInternalAppLink={onOpenInternalAppLink}
-      />
-    );
-  } else if (spacePageFeed) {
-    baseCardBody = (
-      <SpacePageFeedSlip
-        fact={spacePageFeed}
-        messageId={message.messageId}
-        expanded={blockFoldExpanded}
-        onToggle={message.messageId && onToggleBlockFold ? () => onToggleBlockFold(blockFoldGroupId(message.messageId!)) : undefined}
-        onOpenInternalAppLink={onOpenInternalAppLink}
-      />
-    );
-  } else if (eventCard) {
-    baseCardBody = (
-      <EventCard
-        card={eventCard}
-        providerId={message.face.kind === "app" ? message.face.id : undefined}
-        spaceId={channel?.spaceId ?? null}
-        token={token}
-        userId={viewerUserId}
-      />
-    );
-  } else if (message.githubSlip) {
-    baseCardBody = <PullRequestSlip entries={message.githubSlip} reviewStatesByPr={prReviewStates} />;
-  } else if (githubFact) {
-    baseCardBody = <GitHubWordsSlip fact={githubFact} />;
-  } else if (workActivity) {
-    const who = { name: message.author, face: message.face };
-    baseCardBody = message.foldedWorkTraces?.length
-      ? <FoldedWorkActivityRow traces={message.foldedWorkTraces} />
-      : <WorkActivityFold activity={workActivity} who={who} />;
-  } else if (connectorReceipt) {
-    baseCardBody = (
-      <div {...(message.messageId && !connectorReceipt.some((e) => e.private) ? { [MESSAGE_BODY_ATTRIBUTE]: message.messageId } : {})}>
-        <ConnectorReceiptCard entries={connectorReceipt} collapsed={receiptCollapsible && !expanded} onOpenInternalAppLink={onOpenInternalAppLink}
-          {...(channel && message.messageId && typeof message.metadata?.xmatrixPrivateConnectorResultOwner === "string"
-            ? { privateResult: { channelId: channel.id, messageId: message.messageId, ownerUserId: message.metadata.xmatrixPrivateConnectorResultOwner, token } } : {})} />
-        {channel && token && !contextOnly && message.messageId && message.sequence && connectorReceiptFixesOf(message.metadata).length ? (
-          <SettingsCard channelId={channel.id} messageId={message.messageId} sequence={message.sequence} token={token}
-            userId={viewerUserId} onHandleInSidePanel={handleThisCardInSidePanel} />
-        ) : null}
-      </div>
-    );
-  } else if (isMachineRunFailureNotice(message)) {
-    supportOfferInCard = true;
-    baseCardBody = <NamedMachineRunFailureNotice body={displayBody} metadata={message.metadata} spaceId={channel?.spaceId} token={token} actions={supportOffer} />;
+      );
+      break;
+    case "machine_run_failure":
+      baseCardBody = <NamedMachineRunFailureNotice body={displayBody} metadata={message.metadata} spaceId={channel?.spaceId} token={token} actions={supportOffer} />;
+      break;
   }
 
-  if (baseCardBody && message.problem && message.problem.count > 1) {
+  if (cardRoute.wrapProblemHistory && baseCardBody) {
     baseCardBody = <ProblemHistory item={message} renderAction={renderRecovery} standalone={Boolean(signedOutNotice)}
       spaceId={channel?.spaceId ?? null} token={token} userId={viewerUserId}>{baseCardBody}</ProblemHistory>;
   }
 
-  const canDismissProblemNotice = Boolean(
-    isJoined
-    && !contextOnly
-    && !recalled
-    && !isOutboundPending
-    && !isActivelyStreaming
-    && !isHumanReadOnlyBlock(message)
-    && message.messageId
-    && onDismissProblem
-    && !(signedOutNotice?.requestedBy)
-    && (
-      isDismissibleProblemNoticeMetadata(message.metadata)
-      || Boolean(quotaRetryId)
-      || Boolean(turnFailure)
-      || Boolean(stalledTurn)
-      || Boolean(signedOutNotice)
-      || Boolean(offlineNotice)
-      || Boolean(launchRejection)
-      || isMachineRunFailureNotice(message)
-      || Boolean(message.problem)
-    ),
+  const parsedReductionRequest = useMemo(
+    () => (!recalled && !cardRoute.hasCardBody ? parseReductionRequestBlock(displayBody) : null),
+    [displayBody, cardRoute.hasCardBody, recalled],
   );
+  const resolvedBlockFold = useMemo(
+    () => (!recalled && !cardRoute.hasCardBody && !parsedReductionRequest
+      ? resolveBlockFold({ body: displayBody, metadata: message.metadata })
+      : null),
+    [displayBody, cardRoute.hasCardBody, message.metadata, parsedReductionRequest, recalled],
+  );
+  const isVoiceBlock = Boolean(
+    !recalled
+    && !cardRoute.hasCardBody
+    && !parsedReductionRequest
+    && isVoiceTranscriptBlock({ body: displayBody, metadata: message.metadata }),
+  );
+  const isMetadataFoldedBlock = Boolean(blockFoldOf(message.metadata));
+  // A comment added while editing must not unmount the editor under the user.
+  const [startsWithComments] = useState(() => Boolean(openReductionAnchors?.length));
+  const rowCaps = wvm.wvmPlanRowCapabilities({
+    isJoined: Boolean(isJoined),
+    contextOnly,
+    inPageMargin,
+    recalled,
+    writing,
+    sendStatus: message.sendStatus ?? undefined,
+    hasLocalSave: Boolean(message.localSave),
+    streamActive: blockStreamProjection.streaming,
+    smoothAdvancing: unifiedStream.advancing,
+    hasRemoteEditDraft: Boolean(remoteEditDraft),
+    liveEditActive,
+    liveEditFocused,
+    hasBlockStreamText: blockStreamView?.text !== undefined,
+    hasPersistedStreamOverlay: persistedStreamOverlayBody !== undefined,
+    isHumanReadOnly: isHumanReadOnlyBlock(message),
+    hasMessageId: Boolean(message.messageId),
+    hasOnDismissProblem: Boolean(onDismissProblem),
+    hasSignedOutRequestedBy: Boolean(signedOutNotice?.requestedBy),
+    isDismissibleProblemMetadata: isDismissibleProblemNoticeMetadata(message.metadata),
+    hasAnyProblemNotice: Boolean(
+      quotaRetryId || turnFailure || stalledTurn || signedOutNotice || offlineNotice || launchRejection || machineRunFailure || message.problem,
+    ),
+    hasCardBody: cardRoute.hasCardBody,
+    hasWorkActivity: Boolean(workActivity),
+    isEvent: Boolean(message.isEvent),
+    hasGitHubSlip: Boolean(message.githubSlip),
+    hasConnectorInvocation: Boolean(connectorInvocation),
+    hasGoalCommand: Boolean(goalCommand),
+    senderKind: message.senderKind ?? "",
+    own: Boolean(message.own),
+    hasParsedReductionRequest: Boolean(parsedReductionRequest),
+    hasResolvedBlockFold: Boolean(resolvedBlockFold),
+    isVoiceBlock,
+    displayBody,
+    plainTextMaxLength: PLAIN_TEXT_MESSAGE_LENGTH,
+    startsWithComments,
+    hasOpenReductionAnchors: Boolean(openReductionAnchors?.length),
+    hasInstanceMentionInMultiPara: displayBody.includes("\n\n") && existingInstanceMentionScanner().test(displayBody),
+    hasContinuationInvocations: Boolean(continuationInvocations?.length),
+    isDirectHttpsMediaLink: displayBody.startsWith("https://") && Boolean(directMediaLink(displayBody)),
+    hasQuotedAttachmentImage: Boolean(message.attachments?.length && /^>.*!\[.*\]\(attachment:/mu.test(displayBody)),
+    carriesNorn: carriesNornBlock(displayBody),
+  });
+  const canDismissProblemNotice = rowCaps.canDismissProblemNotice;
   const handleDismissProblem = useCallback(() => {
     if (!canDismissProblemNotice || !onDismissProblem || dismissingProblem) return;
     setDismissingProblem(true);
@@ -2348,7 +2353,7 @@ function FullMessageRow({
       : null),
     [canDismissProblemNotice, dismissingProblem, handleDismissProblem],
   );
-  const rawCardBody = supportOffer && !supportOfferInCard ? (
+  const rawCardBody = cardRoute.wrapSupportOfferOutside && supportOffer ? (
     <div className="app-paper-card space-y-2">
       {baseCardBody ?? <RichMessageContent body={displayBody} onOpenInternalAppLink={onOpenInternalAppLink} />}
       {supportOffer}
@@ -2357,87 +2362,20 @@ function FullMessageRow({
   const cardBody = rawCardBody && problemDismissValue
     ? <ProblemDismissContext.Provider value={problemDismissValue}>{rawCardBody}</ProblemDismissContext.Provider>
     : rawCardBody;
-  const hasCardBody = cardBody !== null || Boolean(message.isEvent);
+  const hasCardBody = cardRoute.hasCardBody;
   // Only cards draw cursors outside of the prose/live-editor surface.
   const attachedAssignment = !recalled && hasCardBody && !(nornRequest && channel)
     ? use(RowCursorContext) : undefined;
   const attachedCursors = useMemo(() => attachedFor(attachedAssignment), [attachedAssignment]);
-  const canCoEditBlock = Boolean(
-    isJoined
-    && !inPageMargin
-    && !recalled
-    && !isOutboundPending
-    && !isActivelyStreaming
-    && !hasCardBody
-    && !isHumanReadOnlyBlock(message)
-    && !workActivity
-    && !message.isEvent
-    && !message.githubSlip
-    && !connectorInvocation
-    && !goalCommand
-    && message.senderKind !== "system"
-    && message.senderKind !== "app"
-    && message.messageId,
-  );
-  const parsedReductionRequest = useMemo(
-    () => (!recalled && !hasCardBody ? parseReductionRequestBlock(displayBody) : null),
-    [displayBody, hasCardBody, recalled],
-  );
-  const resolvedBlockFold = useMemo(
-    () => (!recalled && !hasCardBody && !parsedReductionRequest
-      ? resolveBlockFold({ body: displayBody, metadata: message.metadata })
-      : null),
-    [displayBody, hasCardBody, message.metadata, parsedReductionRequest, recalled],
-  );
-  const isVoiceBlock = Boolean(
-    !recalled
-    && !hasCardBody
-    && !parsedReductionRequest
-    && isVoiceTranscriptBlock({ body: displayBody, metadata: message.metadata }),
-  );
-  const isMetadataFoldedBlock = Boolean(blockFoldOf(message.metadata));
-  // A comment added while editing must not unmount the editor under the user.
-  const [startsWithComments] = useState(() => Boolean(openReductionAnchors?.length));
-  const isAlwaysLiveSurface = Boolean(
-    canCoEditBlock
-    && !contextOnly
-    && !parsedReductionRequest
-    && !resolvedBlockFold
-    && !isVoiceBlock
-    // Keep reader-only affordances until explicit edit. The persistent
-    // editor does not render passage splits, reference previews or media controls.
-    && displayBody.length <= PLAIN_TEXT_MESSAGE_LENGTH
-    && !(startsWithComments && openReductionAnchors?.length)
-    && !(displayBody.includes("\n\n") && existingInstanceMentionScanner().test(displayBody))
-    && !continuationInvocations?.length
-    && !(displayBody.startsWith("https://") && directMediaLink(displayBody))
-    // Receiving an inline Memory window must not switch the surrounding prose
-    // to a different chip renderer. Its portal survives explicit editing.
-    && !displayBody.includes("channel:")
-    && !displayBody.includes("page:")
-    && !(message.attachments?.length && /^>.*!\[.*\]\(attachment:/mu.test(displayBody))
-    && !carriesNornBlock(displayBody),
-  );
+  const canCoEditBlock = rowCaps.canCoEditBlock;
+  const isAlwaysLiveSurface = rowCaps.isAlwaysLiveSurface;
   const editorChunkReady = useLiveBlockEditorReady();
   const [fullGutterState, setFullGutterState] = useState<"dormant" | "hovered" | "focused">(() =>
     initialContextMenuReturnFocus === "author_gutter" ? "focused" : "dormant",
   );
   const canUseDormantFullGutter = !inPageMargin && !proofSummary && initialContextMenuReturnFocus !== "author_gutter";
   const wasEditingRef = useRef(false);
-  // Co-editable prose stays mounted except during a read-only peer preview.
-  // Locally focused editors keep their session and input. Actively streaming
-  // blocks stay on the streaming surface until settled, then transition cleanly
-  // (proved in `channel_edit_stream_surface_mode`).
-  const editRequested = Boolean(
-    !previewRemoteEdit
-    && (isAlwaysLiveSurface || liveEditActive || liveEditFocused)
-    && isJoined
-    && !inPageMargin
-    && !recalled
-    && !hasCardBody
-    && !message.isEvent
-    && Boolean(message.messageId),
-  );
+  const editRequested = rowCaps.editRequested;
   const editing = channelEditStreamSurfaceMode({
     editRequested,
     editorChunkReady,
@@ -2457,15 +2395,8 @@ function FullMessageRow({
       onCancelLiveEdit?.(message.messageId);
     }
   }, [editing, isActivelyStreaming, liveEditActive, message.messageId, onCancelLiveEdit]);
-  const canEditMessage = canCoEditBlock;
-  const canRecallMessage = Boolean(
-    !isHumanReadOnlyBlock(message)
-    && !recalled
-    && !isOutboundPending
-    && !isActivelyStreaming
-    && message.messageId
-    && (message.own || canCoEditBlock),
-  );
+  const canEditMessage = rowCaps.canEditMessage;
+  const canRecallMessage = rowCaps.canRecallMessage;
 
   const viewBodyRef = useRef<HTMLDivElement | null>(null);
   const tableScrollOffsetsRef = useRef<readonly number[] | null>(null);
@@ -2492,7 +2423,7 @@ function FullMessageRow({
     if (event.target instanceof Element && event.target.matches("[data-task-checkbox]") && ownsTaskBox(event.target)) {
       rememberTaskPress(event.target, committedDisplayBody);
     }
-    if (!canCoEditBlock || editing || isVoiceBlock || !message.messageId || event.button !== 0) return;
+    if (!wvm.wvmCanStartProseInteraction(canCoEditBlock, editing, isVoiceBlock, Boolean(message.messageId), event.button)) return;
     if (
       isInlineEditBypassTarget(event.target)
       || (event.target instanceof Element && Boolean(event.target.closest(FOREIGN_EDITOR_UI_SELECTOR)))
@@ -2523,7 +2454,7 @@ function FullMessageRow({
   };
 
   const handleProseClick = (event: ReactMouseEvent<HTMLDivElement>) => {
-    if (!canCoEditBlock || editing || isVoiceBlock || !message.messageId || event.button !== 0) return;
+    if (!wvm.wvmCanStartProseInteraction(canCoEditBlock, editing, isVoiceBlock, Boolean(message.messageId), event.button)) return;
     const taskBox = event.target instanceof Element ? event.target.closest("[data-task-checkbox]") : null;
     if (taskBox) {
       if (!ownsTaskBox(taskBox)) return;
@@ -2574,13 +2505,14 @@ function FullMessageRow({
     }) ?? undefined;
   }, [displayBody, stableReadingFocus]);
   const activeReadingSelection = useTransientReadingSelection(stableReadingFocus, readingFocusSpan);
-  const coEditTraceEnabled = Boolean(
-    !recalled
-    && (!editing || isAlwaysLiveSurface)
-    && !hasCardBody
-    && !writing
-    && coEditEditorColor
-    && isPendingHumanCoEdit(message),
+  const coEditTraceEnabled = wvm.wvmIsCoEditTraceEnabled(
+    recalled,
+    editing,
+    isAlwaysLiveSurface,
+    hasCardBody,
+    writing,
+    Boolean(coEditEditorColor),
+    isPendingHumanCoEdit(message),
   );
   const coEditBaselineBody = useCoEditBaselineBody(
     coEditTraceEnabled,
@@ -2671,13 +2603,12 @@ function FullMessageRow({
   }, [anchorSelections, liveCollaborativeSelections]);
 
 
-  const richMessageBody = hasCardBody
-    ? ""
-    : parsedReductionRequest
-      ? parsedReductionRequest.content
-      : resolvedBlockFold
-        ? resolvedBlockFold.displayBody
-        : displayBody;
+  const richMessageBody = wvm.wvmSelectRichMessageBody(
+    hasCardBody,
+    parsedReductionRequest?.content,
+    resolvedBlockFold?.displayBody,
+    displayBody,
+  );
   const prose = useMemo<RowProseInput>(() => ({
     message, displayBody, writing, recalled, editing, hasCardBody, remoteEditDraft,
     stableReadingFocus, readingFocusSpan, onCursorFlagClick,
@@ -2715,12 +2646,8 @@ function FullMessageRow({
       ? <video controls preload="metadata" className="max-w-full" src={url} />
       : <img loading="lazy" className="max-w-full" src={url} alt={media.file} />;
   }, [message.attachments, channel?.id, message.channelId]);
-  const renderInlineAttachment = (refId: string): ReactNode => {
-    if (/^[1-9][0-9]*$/u.test(refId)) {
-      return drawPicture(Number(refId));
-    }
-    return drawPicture(refId);
-  };
+  const renderInlineAttachment = (refId: string): ReactNode =>
+    wvm.wvmIsPositiveAttachmentIndex(refId) ? drawPicture(Number(refId)) : drawPicture(refId);
   const readGitHubFile = useMemo(
     () => (channel?.id && token && message.messageId
       ? (href: string, signal: AbortSignal) => pageApi.channelGithubFile(channel.id, message.messageId!, token, href, signal)
@@ -2739,17 +2666,17 @@ function FullMessageRow({
     if (!seed || seed.seedPlan === "seed_from_remote_draft") return;
     if (message.messageId && blockStreamStore?.entry(message.messageId) !== blockStreamEntry) return;
     const current = committedDisplayBody;
-    const nextBody = removeDeclarationFromMarkdown(current, declarationText);
-    if (nextBody === current) return;
-    const trimmed = nextBody.trim();
-    const hasAttachments = Boolean(message.attachments?.length);
-    if (!trimmed && !hasAttachments) {
-      if (canRecallMessage) {
-        onRecall(message);
-      }
-      return;
+    const plan = wvm.wvmPlanRemoveDeclaration(
+      current,
+      removeDeclarationFromMarkdown(current, declarationText),
+      Boolean(message.attachments?.length),
+      canRecallMessage,
+    );
+    if (plan.action === "recall") {
+      onRecall(message);
+    } else if (plan.action === "edit") {
+      void submitHttpEdit(plan.nextBody, { baseBody: seed.baseBody })?.catch(() => undefined);
     }
-    void submitHttpEdit(trimmed || nextBody, { baseBody: seed.baseBody })?.catch(() => undefined);
   };
   const readScopeWithDeclarationActions = useMemo<MentionReadMessageScope>(() => {
     if (!canCoEditBlock || editing || recalled || contextOnly || !message.messageId) {
@@ -2912,13 +2839,7 @@ function FullMessageRow({
             )
           : renderedProseContent
   );
-  const canToggleDefaultBlockFold = Boolean(
-    canEditMessage
-    && !hasCardBody
-    && !parsedReductionRequest
-    && !recalled
-    && message.messageId,
-  );
+  const canToggleDefaultBlockFold = rowCaps.canToggleDefaultBlockFold;
   const handleToggleDefaultBlockFold = useCallback(() => {
     if (!canToggleDefaultBlockFold) return;
     if (isMetadataFoldedBlock) {
@@ -2935,8 +2856,15 @@ function FullMessageRow({
   }, [canToggleDefaultBlockFold, isMetadataFoldedBlock, message, onEdit]);
   const swipeStartRef = useRef<{ x: number; y: number } | null>(null);
   const [swipeState, setSwipeState] = useState<{ offsetPx: number; triggered: boolean } | null>(null);
-  const canSwipeComment = Boolean(
-    onQuickCommentBlock && !editing && !recalled && !hasCardBody && !parsedReductionRequest && (!resolvedBlockFold || isBlockFoldOpen) && message.messageId,
+  const canSwipeComment = wvm.wvmCanSwipeCommentRow(
+    Boolean(onQuickCommentBlock),
+    editing,
+    recalled,
+    hasCardBody,
+    Boolean(parsedReductionRequest),
+    Boolean(resolvedBlockFold),
+    isBlockFoldOpen,
+    Boolean(message.messageId),
   );
   const handleProseTouchStart = useCallback((event: ReactTouchEvent<HTMLDivElement>) => {
     if (!canSwipeComment || event.touches.length !== 1) {
@@ -2968,17 +2896,24 @@ function FullMessageRow({
     }
   }, [message, onQuickCommentBlock, swipeState?.triggered]);
   const browserPage = message.own ? browserPageOf(message.metadata) : null;
-  const showBrowserPageFooter = Boolean(
-    !recalled
-    && browserPage
-    && (foldsDiscussionHead || !hasAttributedQuoteForHref(displayBody, browserPage.href)),
+  const showBrowserPageFooter = wvm.wvmShouldShowBrowserPageFooter(
+    recalled,
+    Boolean(browserPage),
+    foldsDiscussionHead,
+    Boolean(browserPage && hasAttributedQuoteForHref(displayBody, browserPage.href)),
   );
   const underWords = (message.attachments ?? []).filter((file, i) => !shownInline(mediaProse?.picturedPlaces, file, i));
   const { authors: gutterAuthors, meta: gutterMeta } = useRowAuthorGutterData(message);
 
-  const onAuthorClick = writing
+  const authorClickAction = wvm.wvmResolveAuthorClickAction(
+    writing,
+    message.senderKind ?? "",
+    Boolean(message.reservedSystemAgent),
+    Boolean(humanSenderUserId),
+  );
+  const onAuthorClick = authorClickAction === "toggle_live_identity"
     ? () => setLiveIdentityOpen((open) => !open)
-    : message.senderKind === "agent" && !message.reservedSystemAgent
+    : authorClickAction === "open_agent_trace"
       ? () => onOpenAgentTrace({
         id: message.senderId, instanceId: message.senderInstanceId,
         instanceIds: message.senderInstanceId ? [message.senderInstanceId] : undefined,
@@ -2986,7 +2921,8 @@ function FullMessageRow({
         instanceScoped: Boolean(message.senderInstanceId), channelId: channel?.id,
         name: message.author, status: senderStatus, goal: message.senderGoal, face: message.face,
       })
-      : humanSenderUserId ? () => onOpenHumanProfile(humanSenderUserId) : undefined;
+      : authorClickAction === "open_human_profile" ? () => onOpenHumanProfile(humanSenderUserId!) : undefined;
+  const rebornBtnVm = wvm.wvmBuildRebornButtonModel(message.author, rebornSenderArmed);
 
   const needsBlockMeta = Boolean(contextMenu) || foldsDiscussionHead;
   const authorTriggerNode = needsBlockMeta ? (
@@ -3027,7 +2963,7 @@ function FullMessageRow({
         >
           <PaperPopover ref={rebornToolbarRef} className="app-agent-work-action-menu flex w-max items-center gap-0.5 rounded-lg p-1 shadow-none! backdrop-filter-none!" role="toolbar" aria-label={`Reborn controls for ${message.author}`}
             onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()} onTouchStart={(e) => e.stopPropagation()} onFocus={positionRebornToolbar}>
-            <button type="button" aria-label={rebornSenderArmed ? `Confirm reborn ${message.author}` : `Reborn ${message.author}`}
+            <button type="button" aria-label={rebornBtnVm.ariaLabel}
               disabled={reborningSender || !isJoined} className={AGENT_WORK_ACTION_CLASS} data-action="reborn" data-armed={rebornSenderArmed || undefined}
               onClick={(e) => {
                 e.preventDefault(); e.stopPropagation();
@@ -3035,7 +2971,7 @@ function FullMessageRow({
                 setRebornSenderArmed(false); onRebornSender(message);
               }}>
               {reborningSender ? <AnimatedIcon icon={Loader2} className="size-3.5 animate-spin" aria-hidden="true" /> : <RefreshCw className="size-3.5" aria-hidden="true" />}
-              <span>{rebornSenderArmed ? "Confirm" : "Reborn"}</span>
+              <span>{rebornBtnVm.label}</span>
             </button>
           </PaperPopover>
         </div>
@@ -3063,8 +2999,17 @@ function FullMessageRow({
           )}
           {message.linkOrigin && <LinkOriginTag origin={message.linkOrigin} onOpenInternalAppLink={onOpenInternalAppLink} />}
           {message.senderKind === "app" && !message.reservedSystemAgent && <span className={tagClass("app-sender-kind-badge")}>App</span>}
-          {shouldShowProvenanceBadge(message.provenance) && !onboardingStage && !connectorReceipt && !nornRequest
-            && !signedOutNotice && !offlineNotice && !launchRejection && !turnFailure && !quotaRetryId && (
+          {message.provenance && wvm.wvmShouldShowRowProvenanceBadge(
+            shouldShowProvenanceBadge(message.provenance),
+            Boolean(onboardingStage),
+            Boolean(connectorReceipt),
+            Boolean(nornRequest),
+            Boolean(signedOutNotice),
+            Boolean(offlineNotice),
+            Boolean(launchRejection),
+            Boolean(turnFailure),
+            Boolean(quotaRetryId),
+          ) && (
             <span className={provenanceBadgeClass(message.provenance, message.body)} title={provenanceTitle(message.provenance, message.body)}>
               {provenanceLabel(message.provenance, message.body)}
             </span>
@@ -3081,6 +3026,8 @@ function FullMessageRow({
       </div>
   ) : null;
 
+  const highlightVariant = wvm.wvmFullRowHighlightVariant(isJumpHighlighted, hasCardBody, Boolean(contextMenu), isWriteTarget);
+
   return (
     <div ref={actionsRef}
       onMouseEnter={!compactLayout && !foldsDiscussionHead && !hideAuthorGutter && canUseDormantFullGutter && fullGutterState === "dormant" ? () => setFullGutterState("hovered") : undefined}
@@ -3093,9 +3040,9 @@ function FullMessageRow({
         workActivity
           ? (attachedWorkRow ? "pt-0 pb-1 -mt-1" : "py-0.5")
           : DOCUMENT_BLOCK_ROW_PADDING_CLASS_NAME,
-        isJumpHighlighted && hasCardBody && MESSAGE_JUMP_CARD_HIGHLIGHT_CLASS_NAME,
-        !isJumpHighlighted && contextMenu && "bg-foreground/[0.045]",
-        !isJumpHighlighted && isWriteTarget && "bg-foreground/[0.035]",
+        highlightVariant === "jump_card" && MESSAGE_JUMP_CARD_HIGHLIGHT_CLASS_NAME,
+        highlightVariant === "context_menu" && "bg-foreground/[0.045]",
+        highlightVariant === "write_target" && "bg-foreground/[0.035]",
       )}>
       {contextMenu && !recalled && !isOutboundPending && !workActivity && (
         <BlockContextMenu point={contextMenu} copied={copied} onClose={closeContextMenu}
@@ -3120,7 +3067,15 @@ function FullMessageRow({
           </div>
         )}
         <div className="relative">
-        {!compactLayout && !foldsDiscussionHead && !hideAuthorGutter && !recalled && !workActivity && !message.isEvent && Boolean(message.author) && (
+        {wvm.wvmShouldShowFullAuthorGutter(
+          compactLayout,
+          foldsDiscussionHead,
+          hideAuthorGutter,
+          recalled,
+          Boolean(workActivity),
+          Boolean(message.isEvent),
+          Boolean(message.author),
+        ) && (
           canUseDormantFullGutter && fullGutterState === "dormant" ? (
             <div
               data-testid="block-author-gutter"
@@ -3213,37 +3168,34 @@ function FullMessageRow({
               onOpenConversation={(id) => { onOpenInternalAppLink?.(`/channels/${encodeURIComponent(id)}`); }}
               onTaskEdit={commitTaskEdit}
               onCommit={(body, meta) => {
-                const trimmed = body.trim();
-                const hasEditAttachments = Boolean(meta.attachments?.length);
-                // A deliberate caption clear is a body edit. An upload without
-                // new text still keeps the previous body, as do held commands.
-                const clearsCaption = !trimmed && !hasEditAttachments && meta.rawText?.trim() === ""
-                  && Boolean(message.attachments?.length && meta.baseBody?.trim());
-                const hasRecoveryOpIds = Boolean(meta.recoveryOpIds?.length);
-                const effectiveBody = trimmed || (hasEditAttachments ? message.body : "");
                 const targetChannelId = channel?.id ?? message.channelId;
+                const commitPlan = wvm.wvmPlanLiveEditCommit({
+                  body,
+                  rawText: meta.rawText,
+                  baseBody: meta.baseBody,
+                  committedDisplayBody,
+                  originalMessageBody: message.body,
+                  reason: meta.reason,
+                  keepOpen: Boolean(meta.keepOpen),
+                  hasFlushId: Boolean(meta.flushId),
+                  hasEditAttachments: Boolean(meta.attachments?.length),
+                  hasExistingAttachments: Boolean(message.attachments?.length),
+                  hasRecoveryOpIds: Boolean(meta.recoveryOpIds?.length),
+                  isAlwaysLiveSurface,
+                  hasTargetChannelId: Boolean(targetChannelId),
+                  hasMessageId: Boolean(message.messageId),
+                });
                 let pending: void | Promise<LiveBlockOpeningReceipt | void> = undefined;
-                const shouldCloseEditor =
-                  !isAlwaysLiveSurface && meta.reason !== "pause" && meta.reason !== "keepup" && meta.reason !== "navigate" && !meta.keepOpen;
-                if (meta.flushId) {
-                  if (targetChannelId && message.messageId && (trimmed || clearsCaption)) {
-                    flowSync?.recordFlush(targetChannelId, message.messageId, trimmed, meta.baseBody ?? committedDisplayBody, meta.flushId);
-                  }
-                } else if (
-                  (trimmed || hasEditAttachments || clearsCaption) && (
-                    trimmed !== committedDisplayBody
-                    || meta.reason === "shortcut"
-                    || hasEditAttachments
-                    || hasRecoveryOpIds
-                  )
-                ) {
-                  pending = submitHttpEdit(effectiveBody, {
+                if (commitPlan.action === "record_flush") {
+                  flowSync?.recordFlush(targetChannelId!, message.messageId!, commitPlan.flushBody, commitPlan.flushBaseBody, meta.flushId!);
+                } else if (commitPlan.action === "submit_http_edit") {
+                  pending = submitHttpEdit(commitPlan.effectiveBody, {
                     ...(meta.baseBody !== undefined ? { baseBody: meta.baseBody } : {}),
-                    ...(hasEditAttachments ? { attachments: meta.attachments } : {}),
-                    ...(hasRecoveryOpIds ? { recoveryOpIds: meta.recoveryOpIds } : {}),
+                    ...(meta.attachments?.length ? { attachments: meta.attachments } : {}),
+                    ...(meta.recoveryOpIds?.length ? { recoveryOpIds: meta.recoveryOpIds } : {}),
                   });
                 }
-                if (shouldCloseEditor) {
+                if (commitPlan.shouldCloseEditor) {
                   onCancelLiveEdit?.(message.messageId);
                 }
                 return pending;
@@ -3410,40 +3362,41 @@ function FullMessageRow({
             <span className="truncate">{threadChip.label}</span>
           </button>
         )}
-        {message.localSave === "failed" && !contextOnly && (
-          <div
-            role="alert"
-            data-flow-save="failed"
-            className="mt-1 flex flex-wrap items-center gap-3 text-sm text-destructive"
-            onMouseDown={(event) => {
-              // Blurring an adjacent editor can move this button between
-              // mouse-down and click. Keep native keyboard activation intact.
-              if (event.target instanceof Element && event.target.closest("button")) event.preventDefault();
-            }}
-          >
-            <span>{message.localFailure === "unconfirmed" ? "Save unconfirmed. Your draft is still here."
-              : message.localFailure === "denied" ? "Not saved. Check access to this message."
-              : message.localFailure === "merge" ? "Original kept. Merge not confirmed."
-              : message.localFailure === "files" ? "Text recovered. Attach your files again before saving."
-              : message.localFailure === "invalid" ? "Not saved. Review your changes."
-              : message.conflictingBody !== undefined ? "Another edit needs review."
-              : recalled ? "Removal not confirmed" : "Edit not saved"}</span>
-            {message.conflictingBody !== undefined && (
-              <details className="w-full text-foreground">
-                <summary>{message.localFailure === "unconfirmed" ? "Compare with last known saved text" : "Compare with saved text"}</summary>
-                <p className="whitespace-pre-wrap break-words">{message.conflictingBody}</p>
-              </details>
-            )}
-            {(message.localFailure === "temporary" || message.localFailure === "conflict") && (
-              <button type="button" className="py-2 underline" onClick={() => onUnsentAction(message, "retry")}>
-                {message.conflictingBody !== undefined && !recalled ? "Save my version" : "Retry"}
+        {message.localSave === "failed" && !contextOnly && (() => {
+          const failureVm = wvm.wvmBuildLocalSaveFailureModel(
+            message.localFailure ?? undefined,
+            message.conflictingBody !== undefined,
+            recalled,
+          );
+          return (
+            <div
+              role="alert"
+              data-flow-save="failed"
+              className="mt-1 flex flex-wrap items-center gap-3 text-sm text-destructive"
+              onMouseDown={(event) => {
+                // Blurring an adjacent editor can move this button between
+                // mouse-down and click. Keep native keyboard activation intact.
+                if (event.target instanceof Element && event.target.closest("button")) event.preventDefault();
+              }}
+            >
+              <span>{failureVm.messageText}</span>
+              {failureVm.showConflictDetails && (
+                <details className="w-full text-foreground">
+                  <summary>{failureVm.conflictSummary}</summary>
+                  <p className="whitespace-pre-wrap break-words">{message.conflictingBody}</p>
+                </details>
+              )}
+              {failureVm.showRetryButton && (
+                <button type="button" className="py-2 underline" onClick={() => onUnsentAction(message, "retry")}>
+                  {failureVm.retryLabel}
+                </button>
+              )}
+              <button type="button" className="py-2 underline" onClick={() => onUnsentAction(message, "discard")}>
+                {failureVm.discardLabel}
               </button>
-            )}
-            <button type="button" className="py-2 underline" onClick={() => onUnsentAction(message, "discard")}>
-              {recalled ? "Undo removal" : "Discard edit"}
-            </button>
-          </div>
-        )}
+            </div>
+          );
+        })()}
         {unsentStatus && !contextOnly && (
           <MessageUnsentNotice status={unsentStatus} error={message.sendError} onAction={(action) => onUnsentAction(message, action)} />
         )}
