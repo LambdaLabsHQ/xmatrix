@@ -1,0 +1,172 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "xmatrix/protocol_mbt/page_presence_contracts"
+
+// Values
+pub fn build_attention_diff_events_json(String, String, Double, String) -> String
+
+pub fn can_derive_public_slug_from_title(String) -> Bool
+
+pub fn can_have_markdown_literal_or_emphasis(String) -> Bool
+
+pub fn can_serialize_top_level_blocks_independently(FixedArray[String]) -> Bool
+
+pub fn collapse_public_slug_from_nfkd(String) -> String
+
+pub fn common_affix_lengths(String, String) -> CommonAffixResult
+
+pub fn compare_block_order_core(String?, String?, String, String, Bool, Bool, Bool, Double, Bool, Double) -> Double
+
+pub fn compile_channel_load_plan_dag_json(String, String, String) -> CompiledLoadPlanResult
+
+pub fn compute_page_source_text_spans(String, String, Int32, Int32, String, Bool, String) -> FixedArray[Int32]
+
+pub fn effective_block_position(String?, Bool, Double) -> String?
+
+pub fn extract_operational_context_from_ast_json(String, String, String) -> String
+
+pub fn finalize_attention_locus_json(String, String, String, String, Double, Bool, String) -> String
+
+pub fn find_insert_placement_target(String, String, FixedArray[String]) -> BlockPlacementInsertTarget
+
+pub fn format_public_share_segment(String, String?) -> String
+
+pub fn is_operational_mention_start(Int32, FixedArray[Int32], FixedArray[Int32]) -> Bool
+
+pub fn is_valid_public_share_id_json(String) -> Bool
+
+pub fn list_page_norn_run_names_from_blocks_json(String) -> FixedArray[String]
+
+pub fn literal_mention_source_offsets_json(String, String, String) -> String?
+
+pub fn locus_to_working_presence_record_json(String) -> String
+
+pub fn measure_page_write_budget_from_sizes_json(Int32, Int32, String, String) -> String
+
+pub fn merge_launch_ranges_only_json(String) -> String
+
+pub fn normalize_hub_open_timings_us_json(String) -> FixedArray[Int32]
+
+pub fn normalize_page_markdown_lf(String) -> String
+
+pub fn page_doc_block_at_index(FixedArray[Int32], Int32) -> Int32
+
+pub fn page_doc_block_key(String) -> String
+
+pub fn page_doc_build_word_hunk_changes_json(FixedArray[String], FixedArray[String], FixedArray[Int32], FixedArray[Int32], FixedArray[Bool], FixedArray[Int32]) -> String
+
+pub fn page_doc_drop_all_unprotected_escapes(String) -> String
+
+pub fn page_doc_drop_plain_escapes(String) -> String
+
+pub fn page_doc_is_markup_escape_at(String, Int32) -> Bool
+
+pub fn page_doc_is_offset_protected(FixedArray[Int32], Int32) -> Bool
+
+pub fn page_doc_line_runs_flat(FixedArray[String]) -> FixedArray[Int32]
+
+pub fn page_doc_merge_word_hunks_flat(FixedArray[Int32], Int32, FixedArray[Bool], FixedArray[String]) -> FixedArray[Int32]
+
+pub fn page_doc_original_offsets(String) -> FixedArray[Int32]
+
+pub fn page_doc_preprocess_unescape_lines(FixedArray[String]) -> UnescapePreprocessResult
+
+pub fn page_doc_protected_inline_spans_flat(String) -> FixedArray[Int32]
+
+pub fn page_doc_removed_text_from_tokens(FixedArray[String]) -> String
+
+pub fn page_doc_run_allows_local(FixedArray[String], Int32, Int32) -> Bool
+
+pub fn page_doc_span_starts(FixedArray[String], Int32, Int32) -> FixedArray[Int32]
+
+pub fn page_doc_trim_common_string_span(FixedArray[String], FixedArray[String]) -> CommonAffixResult
+
+pub fn page_prose_length_in_range_from_blocks_json(String, Int32, Int32, Int32) -> Int32
+
+pub fn parse_public_share_segment(String) -> ParsedPublicShareSegment?
+
+pub fn parse_working_presence_input_json(String) -> String?
+
+pub fn parse_working_presence_record_json(String) -> String?
+
+pub fn plan_page_doc_hunks_flat(FixedArray[Int32], FixedArray[Int32], FixedArray[Int32], Int32, Int32) -> FixedArray[Int32]
+
+pub fn plan_preserve_live_empty_paragraphs(FixedArray[Bool], FixedArray[Bool], FixedArray[String], FixedArray[String]) -> FixedArray[Int32]
+
+pub fn prepare_attention_step_json(String, String) -> String
+
+pub fn resolve_append_placement_json(String, FixedArray[String]) -> String
+
+pub fn resolve_ast_close_boundary_pos(String, Int32, FixedArray[Int32], FixedArray[Int32]) -> Int32
+
+pub fn resolve_ast_open_boundary_pos(String, Int32, FixedArray[Int32], FixedArray[Int32]) -> Int32
+
+pub fn same_attention_locus_json(String, String) -> Bool
+
+pub fn scan_insert_placement_bounds(String, Int32, String?, String?, FixedArray[String], String?) -> BlockPlacementScanResult
+
+pub fn scan_share_short_link_candidates(String, String) -> FixedArray[ShareCandidateSpan]
+
+pub fn slug_has_ascii_letter(String) -> Bool
+
+pub fn split_page_markdown_to_blocks_json(String, String, String) -> String
+
+pub fn working_presence_actor_key(String, String) -> String
+
+pub fn working_presence_from_live_frame_json(String, Bool, Double, String?, String, Bool, String) -> String
+
+pub fn working_presence_from_runtime_waiting_json(String, String, String) -> String
+
+// Errors
+
+// Types and methods
+pub(all) struct BlockPlacementInsertTarget {
+  found : Bool
+  target_index : Int32
+  has_target_parent : Bool
+  target_parent : String
+  has_target_pos : Bool
+  target_pos : String
+}
+
+pub(all) struct BlockPlacementScanResult {
+  lo_index : Int32
+  lo_block_id : String?
+  lo_position : String?
+  hi_position : String?
+  has_hi_index : Bool
+  insert_index : Int32
+  needs_between : Bool
+}
+
+pub(all) struct CommonAffixResult {
+  prefix : Int32
+  suffix : Int32
+}
+
+pub(all) struct CompiledLoadPlanResult {
+  ok : Bool
+  error_msg : String
+  ops_json : String
+  result_reg : Int32
+}
+
+pub(all) struct ParsedPublicShareSegment {
+  public_id : String
+  slug : String?
+}
+
+pub(all) struct ShareCandidateSpan {
+  raw : String
+  start : Int32
+  end : Int32
+  is_relative : Bool
+}
+
+pub(all) struct UnescapePreprocessResult {
+  lines : FixedArray[String]
+  escaped_indices : FixedArray[Int32]
+}
+
+// Type aliases
+
+// Traits

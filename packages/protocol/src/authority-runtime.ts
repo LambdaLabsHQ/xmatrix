@@ -1,3 +1,7 @@
+import {
+  agentInstanceCommandCompletionSchemaJson,
+  mentionCommandCompletionSchemaJson,
+} from "#mbt/runtime_contracts";
 import type { AttachmentKind } from "./media-types.js";
 import type { AgentTraceOrder } from "./trace-order.js";
 import type { AgentStatusChip } from "./agent-status-tags.js";
@@ -131,93 +135,11 @@ export interface CommandCompletionSchemaNode {
   };
 }
 
-export const MENTION_COMMAND_COMPLETION_SCHEMA: CommandCompletionSchemaNode = {
-  id: "mention",
-  token: "@",
-  label: "Mention",
-  next: {
-    delimiter: "",
-    source: "mention-targets",
-  },
-};
+export const MENTION_COMMAND_COMPLETION_SCHEMA: CommandCompletionSchemaNode =
+  JSON.parse(mentionCommandCompletionSchemaJson()) as CommandCompletionSchemaNode;
 
-export const AGENT_INSTANCE_COMMAND_COMPLETION_SCHEMA: CommandCompletionSchemaNode[] = [
-  {
-    id: "model",
-    token: "/model",
-    label: "Switch model",
-    description: "Switch this live instance to another reported model.",
-    action: "agent-model-switch",
-    next: {
-      delimiter: " ",
-      source: "agent-models",
-    },
-  },
-  {
-    id: "effort",
-    token: "/effort",
-    label: "Switch effort",
-    description: "Switch this live instance to another reported reasoning effort.",
-    action: "agent-effort-switch",
-    next: {
-      delimiter: " ",
-      source: "agent-efforts",
-    },
-  },
-  {
-    id: "goal",
-    token: "/goal",
-    label: "Goal",
-    description: "Type a new goal or choose a goal control command.",
-    action: "agent-goal-set",
-    next: {
-      delimiter: " ",
-      freeform: true,
-      nodes: [
-        {
-          id: "replace",
-          token: "replace",
-          label: "Replace goal",
-          description: "Replace the current goal with a new objective.",
-          action: "agent-goal-replace",
-          trailingDelimiter: " ",
-        },
-        {
-          id: "resume",
-          token: "resume",
-          label: "Resume goal",
-          description: "Resume the current goal.",
-          action: "agent-goal-resume",
-          trailingDelimiter: " ",
-        },
-        {
-          id: "pause",
-          token: "pause",
-          label: "Pause goal",
-          description: "Pause the current goal.",
-          action: "agent-goal-pause",
-          trailingDelimiter: " ",
-        },
-        {
-          id: "status",
-          token: "status",
-          label: "Goal status",
-          description: "Show the current goal status.",
-          action: "agent-goal-status",
-          trailingDelimiter: " ",
-        },
-        {
-          id: "clear",
-          token: "clear",
-          label: "Clear goal",
-          description: "Clear the current goal.",
-          action: "agent-goal-clear",
-          trailingDelimiter: " ",
-        },
-      ],
-    },
-  },
-];
+export const AGENT_INSTANCE_COMMAND_COMPLETION_SCHEMA: CommandCompletionSchemaNode[] =
+  JSON.parse(agentInstanceCommandCompletionSchemaJson()) as CommandCompletionSchemaNode[];
 
 export interface SerializedAppConnectorConnection {
   id: string;

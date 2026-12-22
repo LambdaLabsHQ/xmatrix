@@ -89,6 +89,7 @@ export function str(maxLen?: number, options?: {
 export const trimmedStr = (maxLen?: number, pattern?: RegExp): Decoder<string> =>
   str(maxLen, { trim: true, ...(pattern ? { pattern } : {}) });
 
+/** @testonly */
 export const anyStr = (maxLen?: number): Decoder<string> => str(maxLen, { allowEmpty: true });
 
 export const nonNegInt: Decoder<number> = (value: unknown) =>
@@ -147,5 +148,6 @@ export function filterArr<T>(item: Decoder<T>, max?: number): Decoder<T[]> {
   };
 }
 
+/** @testonly */
 export const isoTimestamp: Decoder<string> = (value: unknown) =>
   typeof value === "string" && rfc3339TimestampEpochNanoseconds(value) !== undefined ? value : undefined;
