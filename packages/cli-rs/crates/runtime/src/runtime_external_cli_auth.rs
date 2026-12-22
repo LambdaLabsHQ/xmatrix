@@ -1784,6 +1784,13 @@ struct AcpReactiveWakeup {
     daemon_tool_ids: HashSet<String>,
     parked_question_keys: Vec<String>,
     saw_message_since_tool: bool,
+    output: String,
+    last_error_notice: Option<String>,
+    last_event_at: Instant,
+    quiet_since: (Instant, u64),
+    next_liveness_poll: Instant,
+    last_disk_progress_nanos: Option<i128>,
+    saw_command_wait_extension: bool,
     settle_deadline: Option<Instant>,
     safety_idle_deadline: Option<Instant>,
     turn_guard: AgentRuntimeTurnGuard,
@@ -2420,35 +2427,204 @@ impl ChannelControlledRuntime for AcpRun<'_> {
                 }
             }
         }
-        let settle_now = if let Some(wakeup) = self.reactive_wakeup.as_mut() {
+        if self.reactive_wakeup.is_some()
+            && let Some(status) = self.app.poll_child_exited()
+        {
+            self.app.inbox_closed = true;
+            let externally_terminated =
+                crate::runtime_claude_turn::exit_status_signal_terminated(status);
+            let detail = with_stderr_tail(
+                format!(
+                    "{} ACP process exited unexpectedly ({status}) while stdout remained open",
+                    self.config.display_name
+                ),
+                &self.app.stderr_tail,
+            );
+            self.fail_reactive_wakeup(detail, !externally_terminated).await;
+            return;
+        }
+        enum WakeupAction {
+            Continue,
+            Settle,
+            Fail { detail: String, restart: bool },
+            Stall { elapsed_quiet_secs: u64, turn_timeout_secs: u64, saw_extension: bool, has_recent_undelivered_wakeup: bool },
+        }
+        let action = if let Some(wakeup) = self.reactive_wakeup.as_mut() {
             prune_answered_acp_question_waits(
                 &self.app.questions,
                 &mut wakeup.parked_question_keys,
                 &mut wakeup.tool_waits,
             );
             let now = Instant::now();
+            let turn_timeout = acp_turn_timeout(self.config.turn_timeout_env);
+            let quiet_long = now.saturating_duration_since(wakeup.quiet_since.0)
+                >= self.app.tool_wait_threshold;
+            let mut has_recent_undelivered_wakeup = false;
+            if quiet_long && now >= wakeup.next_liveness_poll {
+                if self.config.supports_background_tasks {
+                    let (_, changed) = self.app.refresh_background_work();
+                    if changed {
+                        self.app.publish_background_tasks();
+                    }
+                }
+                if self.config.uses_antigravity_transcript {
+                    let disk = self.app.read_antigravity_disk_activity();
+                    has_recent_undelivered_wakeup = disk.has_recent_undelivered_wakeup;
+                    if let Some(ts) = disk.latest_progress_nanos
+                        && wakeup.last_disk_progress_nanos.is_none_or(|prev| ts > prev)
+                    {
+                        wakeup.last_disk_progress_nanos = Some(ts);
+                        if now.saturating_duration_since(wakeup.quiet_since.0)
+                            < crate::runtime_waiting::SILENT_COMMAND_WAIT_MAX
+                        {
+                            wakeup.last_event_at = now;
+                        }
+                    }
+                }
+                wakeup.next_liveness_poll = now + self.app.subagent_poll_interval;
+            }
             let timed_out = wakeup.settle_deadline.is_some_and(|d| now >= d)
                 || wakeup.safety_idle_deadline.is_some_and(|d| now >= d);
             if timed_out && !self.app.questions.any() {
-                true
+                if let Some(refusal) =
+                    acp_account_refusal_detail(&self.config.display_name, &wakeup.output)
+                {
+                    WakeupAction::Fail {
+                        detail: refusal,
+                        restart: false,
+                    }
+                } else if let Some(err_notice) = wakeup.last_error_notice.clone()
+                    && !wakeup.saw_message_since_tool
+                {
+                    WakeupAction::Fail {
+                        detail: with_stderr_tail(
+                            format!(
+                                "{} ACP reactive wakeup failed: {err_notice}",
+                                self.config.display_name
+                            ),
+                            &self.app.stderr_tail,
+                        ),
+                        restart: false,
+                    }
+                } else {
+                    WakeupAction::Settle
+                }
             } else {
-                report_runtime_waiting(
-                    Some(self.relay),
-                    Some(self.runtime_state),
-                    wakeup.tool_waits.waiting(now),
-                );
-                false
+                let inactivity_deadline = wakeup.last_event_at + turn_timeout;
+                if now >= inactivity_deadline {
+                    if self.app.questions.any() {
+                        wakeup.last_event_at = now;
+                        WakeupAction::Continue
+                    } else {
+                        let within_silent_cap = now.saturating_duration_since(wakeup.quiet_since.0)
+                            < crate::runtime_waiting::SILENT_COMMAND_WAIT_MAX;
+                        let disk_active =
+                            if within_silent_cap && self.config.uses_antigravity_transcript {
+                                let disk = self.app.read_antigravity_disk_activity();
+                                has_recent_undelivered_wakeup = disk.has_recent_undelivered_wakeup;
+                                let advanced = disk.latest_progress_nanos.is_some_and(|ts| {
+                                    wakeup.last_disk_progress_nanos.is_none_or(|prev| ts > prev)
+                                });
+                                if advanced {
+                                    wakeup.last_disk_progress_nanos = disk.latest_progress_nanos;
+                                }
+                                advanced || has_recent_undelivered_wakeup
+                            } else {
+                                false
+                            };
+                        if self.config.supports_background_tasks {
+                            let (_, changed) = self.app.refresh_background_work();
+                            if changed {
+                                self.app.publish_background_tasks();
+                            }
+                        }
+                        let has_active_open_tool = if self.config.uses_antigravity_transcript {
+                            wakeup.tool_waits.has_fresh_open_except(
+                                &wakeup.daemon_tool_ids,
+                                now,
+                                crate::runtime_waiting::ANTIGRAVITY_TASK_STALE_AFTER,
+                            )
+                        } else {
+                            wakeup.tool_waits.has_open_except(&wakeup.daemon_tool_ids)
+                        };
+                        if within_silent_cap
+                            && (has_active_open_tool
+                                || !self.app.background_tasks.is_empty()
+                                || disk_active
+                                || (self.config.supports_background_tasks
+                                    && self.app.background_work_count() > 0))
+                        {
+                            wakeup.saw_command_wait_extension = true;
+                            wakeup.last_event_at = now;
+                            WakeupAction::Continue
+                        } else if let Some(refusal) = acp_account_refusal_detail(
+                            &self.config.display_name,
+                            &wakeup.output,
+                        ) {
+                            WakeupAction::Fail {
+                                detail: refusal,
+                                restart: false,
+                            }
+                        } else {
+                            let quiet_secs = now
+                                .saturating_duration_since(wakeup.quiet_since.0)
+                                .as_secs();
+                            WakeupAction::Stall {
+                                elapsed_quiet_secs: quiet_secs.max(turn_timeout.as_secs()),
+                                turn_timeout_secs: turn_timeout.as_secs(),
+                                saw_extension: wakeup.saw_command_wait_extension,
+                                has_recent_undelivered_wakeup,
+                            }
+                        }
+                    }
+                } else {
+                    let subagent_wait = (quiet_long && self.app.background_work_count() > 0)
+                        .then(|| {
+                            crate::runtime_waiting::background_wait(
+                                self.app.background_work_count(),
+                                &[],
+                                wakeup.quiet_since.1,
+                            )
+                        })
+                        .flatten();
+                    report_runtime_waiting(
+                        Some(self.relay),
+                        Some(self.runtime_state),
+                        wakeup.tool_waits.waiting(now).or(subagent_wait),
+                    );
+                    WakeupAction::Continue
+                }
             }
         } else {
-            false
+            WakeupAction::Continue
         };
-        if settle_now {
-            self.finish_reactive_wakeup(false).await;
-        } else if self.reactive_wakeup.is_none()
-            && (self.app.has_tracked_background_work()
-                || self.subagent_wakeup_grace_deadline.is_some())
-        {
-            self.reconcile_between_turn_background_work();
+        match action {
+            WakeupAction::Settle => self.finish_reactive_wakeup(false).await,
+            WakeupAction::Fail { detail, restart } => {
+                self.fail_reactive_wakeup(detail, restart).await;
+            }
+            WakeupAction::Stall {
+                elapsed_quiet_secs,
+                turn_timeout_secs,
+                saw_extension,
+                has_recent_undelivered_wakeup,
+            } => {
+                self.stall_reactive_wakeup(
+                    elapsed_quiet_secs,
+                    turn_timeout_secs,
+                    saw_extension,
+                    has_recent_undelivered_wakeup,
+                )
+                .await;
+            }
+            WakeupAction::Continue => {
+                if self.reactive_wakeup.is_none()
+                    && (self.app.has_tracked_background_work()
+                        || self.subagent_wakeup_grace_deadline.is_some())
+                {
+                    self.reconcile_between_turn_background_work();
+                }
+            }
         }
     }
 }
@@ -2467,10 +2643,17 @@ impl AcpRun<'_> {
 
     fn background_deadline(&self, now: Instant) -> Option<Instant> {
         if let Some(wakeup) = self.reactive_wakeup.as_ref() {
+            let turn_timeout = acp_turn_timeout(self.config.turn_timeout_env);
+            let inactivity_deadline = wakeup.last_event_at + turn_timeout;
+            let liveness_check = wakeup
+                .next_liveness_poll
+                .max(wakeup.quiet_since.0 + self.app.tool_wait_threshold);
             return [
                 wakeup.tool_waits.deadline(now),
                 wakeup.settle_deadline,
                 wakeup.safety_idle_deadline,
+                Some(liveness_check),
+                Some(inactivity_deadline),
             ]
             .into_iter()
             .flatten()
@@ -2579,12 +2762,23 @@ impl AcpRun<'_> {
                 )
                 .await;
             }
+            let last_disk_progress_nanos = self
+                .app
+                .read_antigravity_disk_activity()
+                .latest_progress_nanos;
             self.reactive_wakeup = Some(AcpReactiveWakeup {
                 turn_id,
                 tool_waits: crate::runtime_waiting::ToolWaits::new(self.app.tool_wait_threshold),
                 daemon_tool_ids: HashSet::new(),
                 parked_question_keys: Vec::new(),
                 saw_message_since_tool: false,
+                output: String::new(),
+                last_error_notice: None,
+                last_event_at: received,
+                quiet_since: (received, unix_millis_now()),
+                next_liveness_poll: received + self.app.tool_wait_threshold,
+                last_disk_progress_nanos,
+                saw_command_wait_extension: false,
                 settle_deadline: None,
                 safety_idle_deadline: Some(received + ACP_REACTIVE_WAKEUP_START_GRACE),
                 turn_guard,
@@ -2621,6 +2815,9 @@ impl AcpRun<'_> {
         {
             Ok(AcpTurnServerRequest::ParkedQuestion { key, prompt }) => {
                 let wakeup = self.ensure_reactive_wakeup(received.0).await;
+                wakeup.last_event_at = received.0;
+                wakeup.quiet_since = received;
+                wakeup.saw_command_wait_extension = false;
                 wakeup.settle_deadline = None;
                 wakeup.safety_idle_deadline = None;
                 open_acp_question_wait(
@@ -2691,10 +2888,16 @@ impl AcpRun<'_> {
                         if session_update == Some("tool_call") && !terminal {
                             wakeup.saw_message_since_tool = false;
                         }
+                        wakeup.last_event_at = received.0;
+                        wakeup.quiet_since = received;
+                        wakeup.saw_command_wait_extension = false;
                         wakeup.settle_deadline = None;
                         wakeup.safety_idle_deadline = None;
                         changed
                     } else {
+                        wakeup.last_event_at = received.0;
+                        wakeup.quiet_since = received;
+                        wakeup.saw_command_wait_extension = false;
                         false
                     };
                     (wakeup.turn_id.clone(), bg_changed)
@@ -2744,11 +2947,28 @@ impl AcpRun<'_> {
                         self.publish_observed_goal(goal);
                     }
                     let turn_id = {
+                        let settle = self.app.reactive_wakeup_settle;
+                        let display_name = self.config.display_name.clone();
                         let wakeup = self.ensure_reactive_wakeup(received.0).await;
+                        wakeup.last_event_at = received.0;
+                        wakeup.quiet_since = received;
+                        wakeup.saw_command_wait_extension = false;
                         if is_message {
                             wakeup.saw_message_since_tool = true;
+                            wakeup.output.push_str(delta);
                         }
-                        wakeup.settle_deadline = None;
+                        // If a provider emits an account/quota refusal during a
+                        // reactive wakeup without ever following up with
+                        // `usage_update`, arm the short settle window so the
+                        // full refusal text finishes streaming and then fails
+                        // cleanly instead of hanging `busy` forever.
+                        if is_message
+                            && acp_account_refusal_detail(&display_name, &wakeup.output).is_some()
+                        {
+                            wakeup.settle_deadline = Some(received.0 + settle);
+                        } else {
+                            wakeup.settle_deadline = None;
+                        }
                         wakeup.safety_idle_deadline = None;
                         wakeup.turn_id.clone()
                     };
@@ -2771,6 +2991,9 @@ impl AcpRun<'_> {
             Some("plan") => {
                 let turn_id = {
                     let wakeup = self.ensure_reactive_wakeup(received.0).await;
+                    wakeup.last_event_at = received.0;
+                    wakeup.quiet_since = received;
+                    wakeup.saw_command_wait_extension = false;
                     wakeup.settle_deadline = None;
                     wakeup.safety_idle_deadline = None;
                     wakeup.turn_id.clone()
@@ -2785,7 +3008,42 @@ impl AcpRun<'_> {
                 )
                 .await;
             }
+            Some("error" | "turn_error" | "stream_error" | "agent_error") => {
+                let detail = acp_error_message(update);
+                if !detail.is_empty() {
+                    let settle = self.app.reactive_wakeup_settle;
+                    let turn_id = {
+                        let wakeup = self.ensure_reactive_wakeup(received.0).await;
+                        wakeup.last_event_at = received.0;
+                        wakeup.quiet_since = received;
+                        wakeup.saw_command_wait_extension = false;
+                        wakeup.last_error_notice = Some(detail.clone());
+                        if wakeup.tool_waits.is_empty() {
+                            wakeup.settle_deadline = Some(received.0 + settle);
+                        }
+                        wakeup.turn_id.clone()
+                    };
+                    self.send_background_trace(
+                        &session_id,
+                        &turn_id,
+                        "runtime_event",
+                        None,
+                        None,
+                        serde_json::json!({
+                            "category": "error",
+                            "status": "error",
+                            "summary": truncate_chars(&detail, 240),
+                        }),
+                    )
+                    .await;
+                }
+            }
             Some("notice") => {
+                if let Some(err_notice) = acp_session_error_notice_detail(update)
+                    && let Some(wakeup) = self.reactive_wakeup.as_mut()
+                {
+                    wakeup.last_error_notice = Some(err_notice);
+                }
                 if let (Some(payload), Some(turn_id)) = (
                     acp_session_notice_payload(update),
                     self.reactive_wakeup.as_ref().map(|w| w.turn_id.clone()),
@@ -2806,6 +3064,9 @@ impl AcpRun<'_> {
                     self.publish_observed_goal(goal);
                 }
                 if let Some(wakeup) = self.reactive_wakeup.as_mut() {
+                    wakeup.last_event_at = received.0;
+                    wakeup.quiet_since = received;
+                    wakeup.saw_command_wait_extension = false;
                     wakeup.safety_idle_deadline = None;
                     if wakeup.tool_waits.is_empty() || wakeup.saw_message_since_tool {
                         wakeup.settle_deadline =
@@ -2818,6 +3079,14 @@ impl AcpRun<'_> {
     }
 
     async fn finish_reactive_wakeup(&mut self, for_new_turn: bool) {
+        if !for_new_turn
+            && let Some(refusal) = self.reactive_wakeup.as_ref().and_then(|wakeup| {
+                acp_account_refusal_detail(&self.config.display_name, &wakeup.output)
+            })
+        {
+            self.fail_reactive_wakeup(refusal, false).await;
+            return;
+        }
         self.subagent_wakeup_grace_deadline = None;
         let Some(mut wakeup) = self.reactive_wakeup.take() else {
             return;
@@ -2858,6 +3127,122 @@ impl AcpRun<'_> {
                 send_presence(self.relay, Some("idle"), self.presence());
             }
         }
+    }
+
+    async fn fail_reactive_wakeup(&mut self, detail: String, restart_after_turn: bool) {
+        self.subagent_wakeup_grace_deadline = None;
+        let Some(mut wakeup) = self.reactive_wakeup.take() else {
+            return;
+        };
+        wakeup.tool_waits.clear();
+        let _ = self.app.refresh_background_work();
+        self.app.publish_background_tasks();
+        if let Some(session_id) = self.app.session_id.clone() {
+            self.send_background_trace(
+                &session_id,
+                &wakeup.turn_id,
+                "turn_failed",
+                self.latest_usage.clone(),
+                None,
+                serde_json::json!({
+                    "reactiveWakeup": true,
+                    "error": detail,
+                }),
+            )
+            .await;
+        }
+        wakeup.turn_guard.finish_as("failed");
+        report_turn_failure(
+            self.relay,
+            self.last_channel_id.as_deref(),
+            self.agent,
+            &detail,
+            restart_after_turn,
+        );
+        self.runtime_state
+            .set_waiting(self.app.background_tasks.waiting());
+        if restart_after_turn
+            && let Err(err) = self.restart().await
+        {
+            eprintln!(
+                "{} {} reactive wakeup restart failed: {err}",
+                "⚠".yellow().bold(),
+                self.config.display_name
+            );
+        }
+        send_presence(self.relay, Some("idle"), self.presence());
+    }
+
+    async fn stall_reactive_wakeup(
+        &mut self,
+        elapsed_quiet_secs: u64,
+        turn_timeout_secs: u64,
+        saw_extension: bool,
+        has_recent_undelivered_wakeup: bool,
+    ) {
+        let Some(turn_id) = self.reactive_wakeup.as_ref().map(|w| w.turn_id.clone()) else {
+            return;
+        };
+        let (wait_context, stall_code) = if saw_extension {
+            (
+                " while waiting on a stalled background command or tool",
+                "acp_reactive_wakeup_background_stalled",
+            )
+        } else {
+            ("", "acp_reactive_wakeup_stalled")
+        };
+        if let Some(session_id) = self.app.session_id.clone() {
+            self.send_background_trace(
+                &session_id,
+                &turn_id,
+                "runtime_event",
+                self.latest_usage.clone(),
+                None,
+                serde_json::json!({
+                    "category": "stall",
+                    "status": "warning",
+                    "summary": format!(
+                        "{} ACP reactive wakeup silent for {elapsed_quiet_secs}s{wait_context}; cancelling stalled wakeup",
+                        self.config.display_name
+                    ),
+                    "details": {
+                        "reactiveWakeup": true,
+                        "quietSecs": elapsed_quiet_secs,
+                        "timeoutSecs": turn_timeout_secs,
+                        "stallCode": stall_code,
+                        "sawCommandWaitExtension": saw_extension,
+                        "activeSubagents": self.app.active_subagents,
+                        "runningBackgroundCommands": self.app.running_background_commands,
+                        "openBackgroundTasks": self.app.background_tasks.count(),
+                        "recentUndeliveredWakeup": has_recent_undelivered_wakeup,
+                        "stderrTail": self.app.stderr_tail.text(),
+                    },
+                }),
+            )
+            .await;
+            let cancel_failed = self
+                .app
+                .write_message(&acp_cancel_notification(&session_id))
+                .await
+                .is_err();
+            let detail = with_stderr_tail(
+                format!(
+                    "{} ACP reactive wakeup timed out after {elapsed_quiet_secs}s without agent events{wait_context} (code={stall_code})",
+                    self.config.display_name
+                ),
+                &self.app.stderr_tail,
+            );
+            self.fail_reactive_wakeup(detail, cancel_failed).await;
+            return;
+        }
+        let detail = with_stderr_tail(
+            format!(
+                "{} ACP reactive wakeup timed out after {elapsed_quiet_secs}s without agent events{wait_context} (code={stall_code})",
+                self.config.display_name
+            ),
+            &self.app.stderr_tail,
+        );
+        self.fail_reactive_wakeup(detail, true).await;
     }
 
     fn abort_background_activity(&mut self) {

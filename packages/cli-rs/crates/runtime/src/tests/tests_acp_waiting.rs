@@ -1330,3 +1330,80 @@ async fn cursor_empty_end_turn_with_stderr_resource_exhausted_surfaces_failure()
         turn.failure_detail
     );
 }
+
+async fn run_antigravity_reactive_failure_fixture(
+    mode: &str,
+    timeout_secs: Option<u64>,
+) -> (TraceFixtureLog, TraceFixtureLog) {
+    let _env_guard = crate::tests::test_process_env_lock();
+    let _app_data = ScopedAppDataDir::new(mode);
+    let _timeout = timeout_secs.map(ScopedAcpTurnTimeout::secs);
+    let config = AcpVendorConfig::generic("antigravity");
+    let (agent, relay, frames, traces, app) =
+        spawn_acp_waiting_fixture_with_traces(mode, "antigravity", mode, config.clone()).await;
+    let runtime_state = AgentRuntimeStateTracker::new("antigravity_acp");
+    let mut run = start_settled_acp_run(app, &config, &relay, &agent, &runtime_state).await;
+
+    drain_acp_background(&mut run).await;
+
+    let wakeup_busy = wait_for_frame(&frames, 0, |frame| {
+        acp_waiting_report(frame)
+            && frame["status"] == "busy"
+            && frame["runtimeState"]["waiting"].is_null()
+    })
+    .await;
+    wait_for_frame(&frames, wakeup_busy + 1, |frame| {
+        frame["type"] == "presence_update" && frame["status"] == "idle"
+    })
+    .await;
+    run.app.shutdown().await;
+    (frames, traces)
+}
+
+#[tokio::test]
+async fn antigravity_reactive_wakeup_quota_refusal_without_usage_update_fails_and_goes_idle() {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let (frames, traces) =
+            run_antigravity_reactive_failure_fixture("antigravity-reactive-quota", None).await;
+        wait_for_frame(&frames, 0, |frame| {
+            frame["type"] == "agent_lifecycle"
+                && frame["reason"] == "turn_failed"
+                && frame["detail"].as_str().is_some_and(|detail| {
+                    detail.contains("Individual quota reached")
+                        && detail.contains("Resets in 21m19s")
+                })
+        })
+        .await;
+        wait_for_frame(&traces, 0, |frame| {
+            frame["metadata"]["payload"]["phase"] == "turn_failed"
+                && frame["metadata"]["payload"]["payload"]["reactiveWakeup"] == true
+        })
+        .await;
+    })
+    .await
+    .expect("reactive wakeup quota fixture must not hang");
+}
+
+#[tokio::test]
+async fn antigravity_reactive_wakeup_silence_without_usage_update_times_out_to_idle() {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let (frames, traces) =
+            run_antigravity_reactive_failure_fixture("antigravity-reactive-stall", Some(1)).await;
+        wait_for_frame(&traces, 0, |frame| {
+            frame["metadata"]["payload"]["payload"]["category"] == "stall"
+                && frame["metadata"]["payload"]["payload"]["details"]["stallCode"]
+                    == "acp_reactive_wakeup_stalled"
+        })
+        .await;
+        wait_for_frame(&frames, 0, |frame| {
+            frame["type"] == "agent_lifecycle"
+                && frame["reason"] == "turn_failed"
+                && frame["detail"]
+                    .as_str()
+                    .is_some_and(|detail| detail.contains("acp_reactive_wakeup_stalled"))
+        })
+        .await;
+    })
+    .await
+    .expect("reactive wakeup stall fixture must not hang");
+}

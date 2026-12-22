@@ -1514,9 +1514,11 @@ impl AcpSession {
                         // Woke up because a tool wait crossed its threshold or for periodic liveness polling.
                         continue;
                     }
-                    // The agent is silent because it waits on its person, or on
-                    // subagents still working for this turn.
-                    if self.questions.any() || self.has_active_subagents() {
+                    // The agent is silent because it waits on its person.
+                    // Active subagents are bounded by `within_silent_cap` and
+                    // refreshed below alongside background commands so stale or
+                    // dead subagents cannot hold a turn open forever.
+                    if self.questions.any() {
                         last_event_at = Instant::now();
                         continue;
                     }
@@ -2910,13 +2912,7 @@ fn acp_turn_incomplete_detail(display_name: &str, result: &Value) -> Option<Stri
     ))
 }
 
-/// The program's own account, quota, or credential refusal, sent as the turn's
-/// whole reply text with an ordinary `end_turn`. Observed: Cursor CLI answers
-/// prompts with "Add a payment method to continue" or resource/quota errors
-/// while returning `stopReason: "end_turn"`. That text stayed local, so the
-/// Channel saw nothing at all. Only a short unmarked reply that is the refusal
-/// counts, never a model discussing it or posting a Channel block.
-fn acp_account_refusal_detail(display_name: &str, output: &str) -> Option<String> {
+fn acp_text_is_account_refusal(lower: &str) -> bool {
     const REFUSALS: &[&str] = &[
         "add a payment method to continue",
         "[resource_exhausted]",
@@ -2931,6 +2927,7 @@ fn acp_account_refusal_detail(display_name: &str, output: &str) -> Option<String
         "insufficient_quota",
         "exceeded your current quota",
         "quota exceeded",
+        "individual quota reached",
         "exhausted your daily quota",
         "insufficient balance",
         "insufficient credits",
@@ -2943,19 +2940,57 @@ fn acp_account_refusal_detail(display_name: &str, output: &str) -> Option<String
         "invalid api key",
         "missing api key",
     ];
+    REFUSALS.iter().any(|refusal| lower.contains(refusal))
+        || ((lower.contains("limit reached") || lower.contains("quota reached"))
+            && lower.contains("reset"))
+}
+
+/// The program's own account, quota, or credential refusal, sent as the turn's
+/// reply text (or appended as a standalone `⚠` warning line after earlier
+/// `⟦doc⟧` output in a multi-step turn) with an ordinary `end_turn`.
+/// Observed: Cursor CLI answers prompts with "Add a payment method to continue"
+/// or `[resource_exhausted]`, and Antigravity (`agy`) emits
+/// `"⚠ Individual quota reached. ... Resets in ..."` while returning
+/// `stopReason: "end_turn"`. That text stayed local, so the Channel saw
+/// nothing at all and Hub never received `usage_limited`. Only a short unmarked
+/// reply or a standalone trailing `⚠` provider warning outside `⟦doc⟧`/`⟦say⟧`
+/// counts, never a model discussing quota errors inside a Channel block.
+fn acp_account_refusal_detail(display_name: &str, output: &str) -> Option<String> {
     let reply = output.trim();
-    if reply.is_empty()
-        || reply.chars().count() > 300
-        || reply.contains("⟦doc")
-        || reply.contains("⟦say")
-    {
+    if reply.is_empty() {
         return None;
     }
-    let lower = reply.to_ascii_lowercase();
-    REFUSALS
-        .iter()
-        .any(|refusal| lower.contains(refusal))
-        .then(|| format!("{display_name} refused the turn for its account: {reply}"))
+    if reply.chars().count() <= 300 && !reply.contains("⟦doc") && !reply.contains("⟦say") {
+        let lower = reply.to_ascii_lowercase();
+        if acp_text_is_account_refusal(&lower) {
+            return Some(format!("{display_name} refused the turn for its account: {reply}"));
+        }
+        return None;
+    }
+    // Multi-step turns can emit valid `⟦doc …⟧` blocks first and then hit a
+    // provider quota refusal on a later step (e.g. Antigravity's trailing
+    // `⚠ Individual quota reached... Resets in ...` line). Inspect only text
+    // strictly after the final closed `⟦/doc⟧`/`⟦/say⟧` marker with no open
+    // marker remaining, and require the provider's `⚠` warning prefix.
+    let tail_start = [
+        reply.rfind("⟦/doc⟧").map(|idx| idx + "⟦/doc⟧".len()),
+        reply.rfind("⟦/say⟧").map(|idx| idx + "⟦/say⟧".len()),
+    ]
+    .into_iter()
+    .flatten()
+    .max()
+    .unwrap_or(0);
+    let tail = &reply[tail_start..];
+    if tail.contains("⟦doc") || tail.contains("⟦say") {
+        return None;
+    }
+    let last_line = tail.lines().rev().map(str::trim).find(|line| !line.is_empty())?;
+    if !last_line.starts_with('⚠') || last_line.chars().count() > 300 {
+        return None;
+    }
+    let lower = last_line.to_ascii_lowercase();
+    acp_text_is_account_refusal(&lower)
+        .then(|| format!("{display_name} refused the turn for its account: {last_line}"))
 }
 
 fn acp_session_error_notice_detail(update: &Value) -> Option<String> {

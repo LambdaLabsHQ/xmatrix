@@ -565,6 +565,29 @@ fn an_acp_turn_answered_with_the_account_refusal_is_a_failed_turn() {
         super::acp_account_refusal_detail("Cursor", "[resource_exhausted] Error").as_deref(),
         Some("Cursor refused the turn for its account: [resource_exhausted] Error")
     );
+    assert_eq!(
+        super::acp_account_refusal_detail(
+            "Google Antigravity",
+            "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 21m19s.",
+        )
+        .as_deref(),
+        Some("Google Antigravity refused the turn for its account: ⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 21m19s.")
+    );
+    let multi_step = format!(
+        "⟦doc patch:block-1⟧<<<\nold\n===\n{}\n>>>⟦/doc⟧\n\nWaiting for build.\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 21m19s.\n",
+        "x".repeat(400)
+    );
+    assert_eq!(
+        super::acp_account_refusal_detail("Google Antigravity", &multi_step).as_deref(),
+        Some("Google Antigravity refused the turn for its account: ⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 21m19s.")
+    );
+    assert!(
+        super::acp_account_refusal_detail(
+            "Google Antigravity",
+            "⟦doc under:#1 final⟧⚠ Individual quota reached. Resets in 21m19s.⟦/doc⟧",
+        )
+        .is_none()
+    );
     assert!(super::acp_account_refusal_detail("Cursor", "Done: sent the report.").is_none());
     assert!(super::acp_account_refusal_detail("Cursor", "").is_none());
     assert!(
