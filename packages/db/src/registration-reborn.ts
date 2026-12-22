@@ -3,10 +3,18 @@ import { assertQuotaRetryAdmission } from "./agent-quota-retry.js";
 import type { AgentQuotaRetryAdmission } from "@xmatrix/protocol";
 import { RegistrationPreparationAuthority } from "./registration-preparation-authority.js";
 import { hostnameMetadata } from "./hostname-metadata.js";
-import { ACTIVE_RUN_STATUS_SQL, canonicalRegistrationHarness, currentRoutingQuotaWindows, machineMentionValue, digestCanonicalCloneCborV1, parseStoredAgentRegistrationEnvironment, parseHarnessInventory, parseRegistrationResourceLimits, PERMANENT_WAKE_REFUSAL_CODES,
-  parseSpaceAgentConfiguration, rebornReuseSessionKey, registrationLaunchBindingForDaemon, routingDefaultCatalogRow, routingModelCatalogObservation, routingModelOptionNamed, routingQuotaVerdict, routingQuotaPace, TERMINAL_RUN_STATUS_SQL, type RegistrationLaunchBinding, type RoutingModelOption, type RegistrationResourceLimits,
-  type SpaceAgentRegistrationKey, type AgentInstanceOfflineReason, type OfflineMachine, type QuotaExhausted, hasControlCharacter,
+import { ACTIVE_RUN_STATUS_SQL, canonicalRegistrationHarness, currentRoutingQuotaWindows, encodeMbtSentinelJson, machineMentionValue, digestCanonicalCloneCborV1, parseStoredAgentRegistrationEnvironment, parseHarnessInventory, parseRegistrationResourceLimits, PERMANENT_WAKE_REFUSAL_CODES,
+  parseSpaceAgentConfiguration, rebornReuseSessionKey, registrationLaunchBindingForDaemon, routingDefaultCatalogRow, routingModelCatalogObservation, routingModelOptionNamed, routingQuotaVerdict, routingQuotaPace, TERMINAL_RUN_STATUS_SQL, unshieldLoneSurrogatesInValue, type RegistrationLaunchBinding, type RoutingModelOption, type RegistrationResourceLimits,
+  type SpaceAgentRegistrationKey, type AgentInstanceOfflineReason, type OfflineMachine, type QuotaExhausted,
 } from "@xmatrix/protocol";
+import {
+  autoHandoffSuccessorOrderJson, buildActivePendingChoiceJson, buildContinuationSpawnWorkspaceJson,
+  buildResumeSuccessorMetadataJson, buildWakeRefusedIdentityJson, classifySwitchTargetState,
+  isCandidateSignedOut, mergeSuccessorSpawnPayloadJson, parsePendingSwitchReceiptJson,
+  planResumeModelSelectionJson, projectPredecessorRowJson, validateContinuationInputJson,
+  validateHandoffPreconditions, validateManagedWorkspaceRoute, validateRebornBoundedText,
+  validateWakeEffortValue,
+} from "#mbt/content_and_mutations";
 import type { QueryResultRow } from "pg";
 import type { AuthorityDatabase, DatabaseTransaction } from "./contracts.js";
 import { retryTransactionBeforeCommit } from "./transaction-recovery.js";
@@ -59,50 +67,30 @@ async function readSourceMessageVersion(
   return Number.isSafeInteger(version) && version >= 1 ? version : 1;
 }
 
-/**
- * The pool slot a repo-launched predecessor ran in, as its daemon reported it.
- * A reborn must lease exactly this slot back: the harness session is keyed by
- * that directory, so any other cwd cannot resume it. `undefined` means the
- * predecessor never ran from the pool; a malformed record is refused rather
- * than silently dropped, because dropping it is what sends the daemon to cut a
- * fresh tree the harness then refuses.
- */
-function retainedRepoPool(metadata: Record<string, unknown>) {
-  if (metadata.repoPool === undefined) return undefined;
-  const value = object(metadata.repoPool);
-  const { repoIdentity, repoKeyId, slotId } = value;
-  if (Object.keys(value).some(key => !["repoIdentity", "repoKeyId", "slotId"].includes(key)) ||
-      typeof repoIdentity !== "string" || !repoIdentity.trim() || repoIdentity.length > 1_000 ||
-      hasControlCharacter(repoIdentity) ||
-      typeof repoKeyId !== "string" || !/^[0-9a-f]{64}$/u.test(repoKeyId) ||
-      typeof slotId !== "string" || !/^[0-9a-f]{32}$/u.test(slotId)) {
-    throw new RegistrationAccessError("registration_reborn_repo_pool_invalid", 409);
-  }
-  return { repoIdentity: repoIdentity.trim(), repoKeyId, slotId };
+function throwRebornGate(res: { ok: boolean; code: string; status: number }): void {
+  if (!res.ok) throw new RegistrationAccessError(res.code, res.status);
+}
+
+function parseRebornGate<T>(res: { ok: boolean; json: string; code: string; status: number }): T {
+  throwRebornGate(res);
+  return unshieldLoneSurrogatesInValue(JSON.parse(res.json) as T);
 }
 
 function text(value: unknown, code = "invalid_registration_reborn"): string {
-  if (typeof value !== "string" || !value || value !== value.trim() || value.length > 300) {
-    throw new RegistrationAccessError(code, 400);
-  }
-  return value;
+  throwRebornGate(validateRebornBoundedText(typeof value === "string" ? value : undefined, code));
+  return value as string;
 }
 
-type ContinuationInput = ReturnType<typeof continuationInput>;
+type ContinuationInput = {
+  commandId: string; actorUserId: string; channelId: string; sourceMessageId: string;
+  sourceInstanceId: string; declarationRequestId?: string; sourceMention?: string; prompt: string;
+  quotaRetry?: AgentQuotaRetryAdmission; preferredRuntimeModel?: string;
+};
 
 function continuationInput(raw: { declarationRequestId?: string; commandId: string; actorUserId: string; channelId: string; sourceMessageId: string;
   sourceInstanceId: string; sourceMention?: string; prompt: string; quotaRetry?: AgentQuotaRetryAdmission;
-  preferredRuntimeModel?: string }) {
-  const preferred = raw.preferredRuntimeModel;
-  if (preferred !== undefined && (typeof preferred !== "string" || preferred !== preferred.trim() ||
-      preferred.length > 160 || hasControlCharacter(preferred))) throw new RegistrationAccessError("invalid_registration_reborn", 400);
-  return { commandId: text(raw.commandId), actorUserId: text(raw.actorUserId), channelId: text(raw.channelId),
-    sourceMessageId: text(raw.sourceMessageId), sourceInstanceId: text(raw.sourceInstanceId),
-    ...(raw.declarationRequestId !== undefined ? { declarationRequestId: text(raw.declarationRequestId) } : {}),
-    sourceMention: typeof raw.sourceMention === "string" ? raw.sourceMention : undefined,
-    prompt: typeof raw.prompt === "string" ? raw.prompt.slice(0, 64 * 1024) : "",
-    ...(raw.quotaRetry ? { quotaRetry: raw.quotaRetry } : {}),
-    ...(preferred !== undefined ? { preferredRuntimeModel: preferred } : {}) };
+  preferredRuntimeModel?: string }): ContinuationInput {
+  return parseRebornGate<ContinuationInput>(validateContinuationInputJson(encodeMbtSentinelJson(raw)));
 }
 
 function registrationTriple(row: QueryResultRow): string {
@@ -173,10 +161,7 @@ const USAGE_LIMIT_SUCCESSOR_ATTEMPTS = 4;
  * launch routing assumes it, then by name so the choice is stable. */
 export function autoHandoffSuccessorOrder(candidates: ReadonlyArray<{ harness: string; sharesSourcePool: boolean;
   quotaPace?: number }>): string[] {
-  return candidates
-    .filter(candidate => !candidate.sharesSourcePool && (candidate.quotaPace ?? 1) > 0)
-    .sort((a, b) => (b.quotaPace ?? 1) - (a.quotaPace ?? 1) || a.harness.localeCompare(b.harness))
-    .map(candidate => candidate.harness);
+  return autoHandoffSuccessorOrderJson(encodeMbtSentinelJson(candidates));
 }
 
 /** Resting Instances one message may wake (docs/instance-sleep.md §3). */
@@ -227,25 +212,12 @@ async function admitContinuation(tx: DatabaseTransaction, input: ContinuationInp
 /** Where the successor runs: the predecessor's retained repository slot (its
  * harness session only resumes in that exact directory) or its Workspace. */
 function continuationSpawnWorkspace(source: ContinuationSource, key: SpaceAgentRegistrationKey, hostId: string,
-  physical: ContinuationPhysical, at: string) {
-  if (physical.managed) return {
-    managementSpaceId: physical.managed.key,
-    workspace: { managedKey: physical.managed.key, ownerUserId: key.ownerUserId, machineId: key.machineId,
-      hostname: hostId || undefined, hostId, canonicalCwd: source.canonicalCwd, displayName: "xMatrix",
-      metadata: { managedWorkspaceKey: physical.managed.key, syntheticManagedWorkspace: true },
-      visibility: "private", createdAt: at, updatedAt: at, lastSeenAt: at },
-  };
-  return {
-    ...(source.remoteRepo ? { remoteRepo: source.remoteRepo, runWorktree: true } : {}),
-    ...(source.remoteRepo && source.repoPool ? source.repoPool : {}),
-    workspace: source.remoteRepo
-      ? { managedKey: source.managedWorkspaceKey, ownerUserId: key.ownerUserId, machineId: key.machineId, hostname: hostId || undefined, hostId,
-        canonicalCwd: `.xmatrix-management/${source.managedWorkspaceKey}`, displayName: source.remoteRepo,
-        visibility: "private", createdAt: at, updatedAt: at, lastSeenAt: at }
-      : { ownerUserId: key.ownerUserId, machineId: key.machineId, hostname: hostId || undefined, hostId, canonicalCwd: source.canonicalCwd,
-        displayName: String(object(physical.workspace!.metadata_json).displayName ?? "Workspace"),
-        visibility: "private", createdAt: at, updatedAt: at, lastSeenAt: at },
-  };
+  physical: ContinuationPhysical, at: string): Record<string, unknown> {
+  const wsDisplayName = physical.workspace ? String(object(physical.workspace.metadata_json).displayName ?? "Workspace") : undefined;
+  return unshieldLoneSurrogatesInValue(JSON.parse(buildContinuationSpawnWorkspaceJson(
+    encodeMbtSentinelJson(source), key.ownerUserId, key.machineId, hostId,
+    Boolean(physical.managed), physical.managed?.key, wsDisplayName, at,
+  )) as Record<string, unknown>);
 }
 
 /** What a live switch of one Instance is decided against (`switchTargetFacts`). */
@@ -456,11 +428,8 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
         }).slice(0, 8) : [];
     const modelCatalog = routingModelCatalogObservation(row.catalog_models, row.catalog_observed_at, Date.now())?.value;
     const usage = registrationQuotaUsage(own);
-    const runStatus = String(row.run_status);
-    // A Run being stopped for a reborn is replaced within moments: its
-    // Instance is on its way back, not gone.
-    const state = runStatus === "starting" ? "starting" : runStatus === "running" || runStatus === "stopping" ? "running"
-      : row.rest_state === "sleeping" || row.rest_state === "interrupted" ? "asleep" : "stopped";
+    const state = classifySwitchTargetState(String(row.run_status),
+      typeof row.rest_state === "string" ? row.rest_state : undefined) as SwitchTargetFacts["state"];
     const currentEffort = typeof metadata.wakeRuntimeEffort === "string" && metadata.wakeRuntimeEffort
       ? metadata.wakeRuntimeEffort
       : typeof row.current_effort === "string" && row.current_effort ? row.current_effort : undefined;
@@ -506,7 +475,7 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
    * reborn. The caller has checked it against the models the Instance reported. */
   async chooseWakeEffort(raw: { commandId: string; channelId: string; instanceId: string; effort: string }): Promise<{ selected: string }> {
     const selected = text(raw.effort).trim();
-    if (!selected || selected.length > 80 || hasControlCharacter(selected)) throw new RegistrationAccessError("invalid_registration_reborn", 400);
+    throwRebornGate(validateWakeEffortValue(selected));
     await this.recordWakeChoice(text(raw.commandId), text(raw.channelId), text(raw.instanceId), { wakeRuntimeEffort: selected });
     return { selected };
   }
@@ -546,25 +515,17 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
     };
   }): Promise<void> {
     const commandId = text(raw.commandId), channelId = text(raw.channelId), instanceId = text(raw.instanceId);
-    const selected = text(raw.selected).trim().slice(0, 160);
-    if (!selected || hasControlCharacter(selected)) return;
-    const choice: Record<string, unknown> = raw.kind === "model"
-      ? {
-          wakeRuntimeModel: selected,
-          ...(raw.sourceMessageId ? { wakeRuntimeModelSource: text(raw.sourceMessageId).slice(0, 200) } : {}),
-        }
-      : { wakeRuntimeEffort: selected };
-    const receiptPatch = raw.receipt
-      ? {
-          [text(raw.receipt.switchRequestId).slice(0, 200)]: {
-            sourceMessageId: text(raw.receipt.sourceMessageId).slice(0, 200),
-            target: text(raw.receipt.target).slice(0, 160),
-            kind: raw.kind,
-            selected,
-            ...(raw.receipt.previousValue ? { previousValue: text(raw.receipt.previousValue).slice(0, 160) } : {}),
-          },
-        }
-      : undefined;
+    const built = buildActivePendingChoiceJson(
+      raw.kind, text(raw.selected), raw.sourceMessageId ? text(raw.sourceMessageId) : undefined,
+      Boolean(raw.receipt), raw.receipt ? text(raw.receipt.switchRequestId) : undefined,
+      raw.receipt ? text(raw.receipt.sourceMessageId) : undefined,
+      raw.receipt ? text(raw.receipt.target) : undefined,
+      raw.receipt?.previousValue ? text(raw.receipt.previousValue) : undefined,
+    );
+    if (!built) return;
+    const { choice, receiptPatch } = unshieldLoneSurrogatesInValue(
+      JSON.parse(built) as { choice: Record<string, unknown>; receiptPatch?: Record<string, unknown> },
+    );
     await this.database.transaction({ requestId: commandId, operation: "registration.active.pending-choice",
       placement: this.placement }, tx => tx.query({
       name: "registration_active_pending_choice_v2",
@@ -641,17 +602,10 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
       });
       return existing;
     });
-    const entry = object(rows[0]?.entry);
-    if (!entry || typeof entry.sourceMessageId !== "string" || typeof entry.target !== "string") {
-      return undefined;
-    }
-    return {
-      sourceMessageId: entry.sourceMessageId,
-      target: entry.target,
-      kind: entry.kind === "effort" ? "effort" : "model",
-      selected: typeof entry.selected === "string" ? entry.selected : selected,
-      ...(typeof entry.previousValue === "string" ? { previousValue: entry.previousValue } : {}),
-    };
+    const parsed = parsePendingSwitchReceiptJson(encodeMbtSentinelJson(rows[0]?.entry ?? null), selected);
+    return parsed ? unshieldLoneSurrogatesInValue(JSON.parse(parsed) as {
+      sourceMessageId: string; target: string; kind: "model" | "effort"; selected: string; previousValue?: string;
+    }) : undefined;
   }
 
   /**
@@ -748,23 +702,15 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
     const spaceId = this.placement.spaceId;
     const key = located.key;
     const { source, displayName } = await this.lockedSource(tx, input, key, located.key, "reborn");
-    // A model switch keeps the predecessor's kind of model: another declared
-    // model (its runtime id through the owner's alias), or on the runtime
-    // default another catalog model, or the default itself.
-    const switched = input.preferredRuntimeModel;
-    const declared = source.useRuntimeDefaultModel ? "" : source.requestedRuntimeModel ?? "";
-    if (declared && switched === "") throw new RegistrationAccessError("registration_model_unavailable", 409);
-    const model = declared && switched ? physical.environment.modelAliases?.[switched] ?? switched : declared;
-    const modelResource = model ? (declared && switched ? switched : source.modelResource ?? model) : undefined;
-    const preferredRuntimeModel = model ? undefined : switched === undefined ? source.preferredRuntimeModel : switched || undefined;
-    // The model a switched Run was moved off, kept until it goes back to it.
-    const moved = switched === undefined ? source.originalRuntimeModel : returning ? undefined
-      : source.originalRuntimeModel ?? (declared ? source.modelResource ?? declared : source.preferredRuntimeModel ?? "");
-    const originalRuntimeModel = moved === switched ? undefined : moved;
-    if (physical.managed && (source.managedWorkspaceKey !== physical.managed.key
-      || source.canonicalCwd !== `.xmatrix-management/${physical.managed.key}` || source.remoteRepo)) {
-      throw new RegistrationAccessError("reborn_source_changed", 409);
-    }
+    const { model, modelResource, preferredRuntimeModel, originalRuntimeModel } = parseRebornGate<{
+      model: string; modelResource?: string; preferredRuntimeModel?: string; originalRuntimeModel?: string;
+    }>(planResumeModelSelectionJson(
+      source.useRuntimeDefaultModel, source.requestedRuntimeModel, source.modelResource,
+      source.preferredRuntimeModel, source.originalRuntimeModel, input.preferredRuntimeModel,
+      returning, encodeMbtSentinelJson(physical.environment.modelAliases ?? {}),
+      Boolean(physical.managed), physical.managed?.key, source.managedWorkspaceKey,
+      source.canonicalCwd, Boolean(source.remoteRepo),
+    ));
     const requested = parseRegistrationResourceLimits({ workspaces: workspaceReferences(source, physical),
       models: modelResource ? [modelResource] : [], capabilities: [] });
     // A declaration remains the same presentation anchor across button clicks.
@@ -791,19 +737,16 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
       hasPriorSessionKey: Boolean(source.resumeSessionKey),
       continuityCompatible: true,
     }) ? source.resumeSessionKey : undefined;
-    const runMetadata = { machineId: key.machineId, hostname: hostId || undefined, hostId, executionKey, resumeSessionKey,
-      spawnControlId: `reborn:1-spawn:${suffix}`, resumeInstanceId: input.sourceInstanceId, identityKind: "instance",
-      agentName: displayName, summonedByUserId: input.actorUserId,
-      sourceMessageId: input.sourceMessageId, useRuntimeDefaultModel: !model, requestedRuntimeModel: model || null, modelResource: modelResource ?? null,
-      // The runtime catalog model the predecessor started on comes back with it, unless it switches.
-      ...(preferredRuntimeModel ? { preferredRuntimeModel } : {}),
-      ...(originalRuntimeModel !== undefined ? { originalRuntimeModel } : {}),
-      ...(source.handedOff ? { resumeAfterHandoff: true } : {}),
-      ...(source.managedWorkspaceKey ? { managedWorkspaceKey: source.managedWorkspaceKey } : {}),
-      ...(source.managedWorkspaceKey && !source.remoteRepo && source.checkedOutRepos.length > 0
-        ? { checkedOutRepos: source.checkedOutRepos }
-        : {}),
-      ...(source.remoteRepo ? { remoteRepo: source.remoteRepo, runWorktree: true } : {}) };
+    const { runMetadata, context } = unshieldLoneSurrogatesInValue(JSON.parse(
+      buildResumeSuccessorMetadataJson(encodeMbtSentinelJson({
+        model, hostId, machineId: key.machineId, executionKey, resumeSessionKey,
+        spawnControlId: `reborn:1-spawn:${suffix}`, sourceInstanceId: input.sourceInstanceId,
+        displayName, actorUserId: input.actorUserId, sourceMessageId: input.sourceMessageId,
+        modelResource, preferredRuntimeModel, originalRuntimeModel, handedOff: source.handedOff,
+        managedWorkspaceKey: source.managedWorkspaceKey, checkedOutRepos: source.checkedOutRepos,
+        remoteRepo: source.remoteRepo, wakeRuntimeEffort: source.wakeRuntimeEffort,
+      })),
+    ) as { runMetadata: Record<string, unknown>; context: Record<string, unknown> });
     // The successor records the predecessor's Workspace columns verbatim. A
     // registered repo launch records its managed key as its cwd; only a Run
     // that recorded none (a legacy repo summon) keeps the managed-key binding.
@@ -824,15 +767,8 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
       resumeInstanceId: input.sourceInstanceId, resume: true, resumeSessionKey: source.resumeSessionKey,
       ...(source.handedOff && source.remoteRepo && source.repoPool ? { handoffTransfer: true, ...legacyHandoff } : {}),
       ...registrationLaunchSpawnFields(launch, key.harness),
-      // The resumed Instance takes its source message as its first prompt: join
-      // catch-up alone cannot deliver it to an Instance that never acknowledged
-      // a delivery (a floor of 0 replays nothing), and when it does replay it
-      // the initial message id drops the copy as a summon echo.
       agentName: displayName, prompt: input.prompt, sourceMessageId: input.sourceMessageId,
-      resumeWorktreeBootstrap: true,
-      context: { ...(model ? { requestedModel: model } : preferredRuntimeModel ? { preferredModel: preferredRuntimeModel } : {}),
-        // An effort a person chose for it while it rested (`chooseWakeEffort`).
-        ...(source.wakeRuntimeEffort ? { requestedEffort: source.wakeRuntimeEffort } : {}) },
+      resumeWorktreeBootstrap: true, context,
       ...continuationSpawnWorkspace(source, key, hostId, physical, at) }, messageSource);
     return { source, successor: { run, instance, spawn } };
   }
@@ -893,13 +829,13 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
     const dropped: Array<{ instanceId: string; model: string; resetsAt: string; sourceMessageId?: string }> = [];
     for (const candidate of candidates) {
       const instanceId = String(candidate.instance_id);
-      const ordinal = Number(candidate.channel_instance_id);
-      const names = [...new Set([candidate.display_name, candidate.harness, candidate.agent_name, instanceId]
-        .filter((value): value is string => typeof value === "string" && value.trim().length > 0))];
-      const refusedIdentity = {
-        ...(Number.isSafeInteger(ordinal) && ordinal > 0 ? { channelInstanceId: ordinal } : {}),
-        ...(names.length ? { names } : {}),
-      };
+      const refusedIdentity = unshieldLoneSurrogatesInValue(JSON.parse(buildWakeRefusedIdentityJson(
+        Number(candidate.channel_instance_id),
+        typeof candidate.display_name === "string" ? candidate.display_name : undefined,
+        typeof candidate.harness === "string" ? candidate.harness : undefined,
+        typeof candidate.agent_name === "string" ? candidate.agent_name : undefined,
+        instanceId,
+      )) as { channelInstanceId?: number; names?: string[] });
       const registrationDenied = candidate.binding_space_id != null &&
         (candidate.grant_state !== "active" || candidate.policy_state !== "enabled");
       const unusable = chosenUsedUp.get(instanceId);
@@ -1018,15 +954,13 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
       const harnessItem = inventory?.items.find(item => item.id === String(candidate.harness));
       const runSignedOut = candidate.run_signed_out === true;
       const runSignedOutAtMs = candidate.run_signed_out_at ? Date.parse(String(candidate.run_signed_out_at)) : Number.NaN;
-      // `item.observedAt` is set only by an explicit per-harness action (such as
-      // sign-in or refresh), never by periodic whole-inventory captures whose
-      // `status` command can still read `signed_in` on an expired token.
       const itemActionObservedMs = typeof harnessItem?.observedAt === "string"
         ? Date.parse(harnessItem.observedAt) : Number.NaN;
-      const signedInAfterFailure = harnessItem?.login === "signed_in"
-        && Number.isFinite(itemActionObservedMs)
-        && (!Number.isFinite(runSignedOutAtMs) || itemActionObservedMs >= runSignedOutAtMs);
-      if (harnessItem?.login === "signed_out" || (runSignedOut && !signedInAfterFailure)) {
+      if (isCandidateSignedOut(
+        typeof harnessItem?.login === "string" ? harnessItem.login : undefined,
+        runSignedOut, Number.isFinite(runSignedOutAtMs), Number.isFinite(runSignedOutAtMs) ? runSignedOutAtMs : 0,
+        Number.isFinite(itemActionObservedMs), Number.isFinite(itemActionObservedMs) ? itemActionObservedMs : 0,
+      )) {
         signedOut.add(instanceId);
       }
       if (!pool || pool.has_quota !== true) continue;
@@ -1071,13 +1005,10 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
       if (own) return own;
       throw new RegistrationAccessError("handoff_source_transferred", 409);
     }
-    if (successorHarness === canonicalRegistrationHarness(located.key.harness)) {
-      throw new RegistrationAccessError("handoff_same_agent", 409);
-    }
-    // Management and direct-conversation directories belong to their purpose.
-    if (located.routedAs?.startsWith("management_") || located.routedAs === "direct_conversation") {
-      throw new RegistrationAccessError("handoff_source_not_transferable", 409);
-    }
+    throwRebornGate(validateHandoffPreconditions(
+      successorHarness === canonicalRegistrationHarness(located.key.harness),
+      located.routedAs,
+    ));
     const key = { ...located.key, harness: successorHarness };
     // The successor starts on its runtime's default model: the predecessor's
     // model belongs to another harness.
@@ -1300,10 +1231,7 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
         if (!environments[0]) throw new RegistrationAccessError("registration_environment_missing", 409);
         if (operation === "reborn" && !located.remoteRepo && located.managedWorkspaceKey) {
           const managedKey = located.managedWorkspaceKey;
-          if (!/^[A-Za-z0-9_:-]{1,128}$/u.test(managedKey)
-            || located.canonicalCwd !== `.xmatrix-management/${managedKey}`) {
-            throw new RegistrationAccessError("reborn_source_changed", 409);
-          }
+          throwRebornGate(validateManagedWorkspaceRoute(managedKey, located.canonicalCwd));
           const routes = await tx.query({ name: "registration_continuation_managed_route_v1", text: `SELECT hostname
             FROM data.machine_daemons WHERE owner_user_id=$1 AND machine_id=$2 AND status='online'
               AND capabilities_json ? 'registration_launch_v3' AND capabilities_json ? 'registration_managed_v1' LIMIT 2`,
@@ -1430,10 +1358,11 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
       environmentVersion: allocation.environmentVersion, runtimeModel: allocation.runtimeModel, resources: registration.requested };
     const current = (await tx.query({ name: "registration_reborn_spawn_read_v1", text: `SELECT spawn_payload_json
       FROM data.agent_reborn_intents WHERE intent_id=$1`, values: [runId], maxRows: 1 }))[0];
-    const spawnPayload = { ...object(current?.spawn_payload_json), registration: registrationLaunchBindingForDaemon(binding),
-      context: { ...object(object(current?.spawn_payload_json).context),
-        ...(typeof object(object(current?.spawn_payload_json).context).requestedModel === "string"
-          ? { requestedModel: allocation.runtimeModel } : {}) } };
+    const spawnPayload = unshieldLoneSurrogatesInValue(JSON.parse(mergeSuccessorSpawnPayloadJson(
+      encodeMbtSentinelJson(object(current?.spawn_payload_json)),
+      encodeMbtSentinelJson(registrationLaunchBindingForDaemon(binding)),
+      allocation.runtimeModel,
+    )) as Record<string, unknown>);
     await tx.query({ name: "registration_reborn_spawn_write_v1", text: `UPDATE data.agent_reborn_intents
       SET spawn_payload_json=$2::jsonb WHERE intent_id=$1`, values: [runId, JSON.stringify(spawnPayload)], maxRows: 0 });
     await commitRuntime(tx, registration.key.spaceId, { commandId: `reborn-create:${runId}`, kind: "registration_launch",
@@ -1467,41 +1396,14 @@ export class PostgresRegistrationRebornRepository extends RegistrationPreparatio
       WHERE instance.instance_id=$1 AND instance.channel_id=$2 AND run.channel_id=instance.channel_id`,
     values: [instanceId, channelId], maxRows: 1 }))[0];
     if (!row) throw new RegistrationAccessError("instance_not_found", 404);
-    const key = { spaceId: String(row.b_space), ownerUserId: String(row.b_owner),
-      machineId: String(row.b_machine), harness: String(row.b_harness) };
-    if (key.spaceId !== this.placement.spaceId) throw new RegistrationAccessError("registration_reborn_unregistered", 409);
-    const metadata = object(row.metadata_json);
-    const resumeSessionKey = typeof metadata.resumeSessionKey === "string" ? metadata.resumeSessionKey
-      : `resume:${row.owner_user_id}:${channelId}:${instanceId}`;
-    return { key, runId: String(row.run_id), channelInstanceId: Number(row.channel_instance_id), resumeSessionKey,
-      canonicalCwd: row.workspace_canonical_cwd ? String(row.workspace_canonical_cwd) : undefined,
-      instanceModel: typeof row.instance_model === "string" && row.instance_model.trim() ? row.instance_model : undefined,
-      instanceModels: row.instance_models,
-      useRuntimeDefaultModel: metadata.useRuntimeDefaultModel === true,
-      requestedRuntimeModel: typeof metadata.requestedRuntimeModel === "string" ? metadata.requestedRuntimeModel : undefined,
-      preferredRuntimeModel: metadata.useRuntimeDefaultModel === true && typeof metadata.preferredRuntimeModel === "string"
-        ? metadata.preferredRuntimeModel : undefined,
-      originalRuntimeModel: typeof metadata.originalRuntimeModel === "string" ? metadata.originalRuntimeModel : undefined,
-      // The model a person chose for it while it rested (`chooseWakeModel`).
-      wakeRuntimeModel: typeof metadata.wakeRuntimeModel === "string" && metadata.wakeRuntimeModel
-        ? metadata.wakeRuntimeModel : undefined,
-      wakeRuntimeEffort: typeof metadata.wakeRuntimeEffort === "string" && metadata.wakeRuntimeEffort
-        ? metadata.wakeRuntimeEffort : undefined,
-      modelResource: typeof metadata.modelResource === "string" ? metadata.modelResource : undefined,
-      hostname: typeof metadata.hostname === "string" ? metadata.hostname : undefined,
-      hostId: typeof metadata.hostId === "string" ? metadata.hostId : undefined,
-      managedWorkspaceKey: typeof metadata.managedWorkspaceKey === "string" ? metadata.managedWorkspaceKey : undefined,
-      checkedOutRepos: Array.isArray(metadata.checkedOutRepos)
-        ? metadata.checkedOutRepos
-            .filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0 && entry.length <= 300)
-            .slice(0, 32)
-        : [],
-      remoteRepo: typeof metadata.remoteRepo === "string" ? metadata.remoteRepo : undefined,
-      routedAs: typeof metadata.routedAs === "string" ? metadata.routedAs : undefined,
-      agentName: typeof metadata.agentName === "string" ? metadata.agentName : undefined,
-      handedOff: metadata.instanceHandoff !== undefined || metadata.instanceDeletion !== undefined,
-      handoffSuccessorInstanceId: typeof object(metadata.instanceHandoff).successorInstanceId === "string"
-        ? String(object(metadata.instanceHandoff).successorInstanceId) : undefined,
-      repoPool: retainedRepoPool(metadata) };
+    return parseRebornGate<{
+      key: SpaceAgentRegistrationKey; runId: string; channelInstanceId: number; resumeSessionKey: string;
+      canonicalCwd?: string; instanceModel?: string; instanceModels?: unknown; useRuntimeDefaultModel: boolean;
+      requestedRuntimeModel?: string; preferredRuntimeModel?: string; originalRuntimeModel?: string;
+      wakeRuntimeModel?: string; wakeRuntimeEffort?: string; modelResource?: string; hostname?: string;
+      hostId?: string; managedWorkspaceKey?: string; checkedOutRepos: string[]; remoteRepo?: string;
+      routedAs?: string; agentName?: string; handedOff: boolean; handoffSuccessorInstanceId?: string;
+      repoPool?: { repoIdentity: string; repoKeyId: string; slotId: string };
+    }>(projectPredecessorRowJson(encodeMbtSentinelJson(row), this.placement.spaceId, channelId, instanceId));
   }
 }

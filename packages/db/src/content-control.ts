@@ -5,9 +5,18 @@ import { storedIso } from "./stored-values.js";
 import { requireAgentChannelAccess, type AgentChannelRunProof } from "./agent-channel-access.js";
 import { initialMessageSource } from "./runtime-initial-input.js";
 import {
-  CHANNEL_MEDIA_OWNER_KIND, channelMediaRefId, channelVisibilityScope, COMMAND_RESULT_ANNOTATION_NAMESPACE, lowercaseHex,
+  CHANNEL_MEDIA_OWNER_KIND, channelMediaRefId, channelVisibilityScope, COMMAND_RESULT_ANNOTATION_NAMESPACE, encodeMbtSentinelJson, lowercaseHex,
   immutableContentObjectKey, pageMediaRefId, PAGE_MEDIA_OWNER_KIND, parseRestrictedChannelContentScope, restrictedChannelContentScope,
-  uploadScopeCoversRefScope } from "@xmatrix/protocol";
+  unshieldLoneSurrogatesInValue, uploadScopeCoversRefScope } from "@xmatrix/protocol";
+import {
+  buildExpireRestrictedRefsTargetsJson, checkExistingContentIntentMatch, checkHeldOwnerRefJson,
+  checkPrivateRecordAccess, classifyAttachmentKind, computeGcNotBeforeMs,
+  computeNextAppResultsExpiryMs, decideMultipartPartParallel, decideMultipartPartSequential,
+  parseClaimDecisionObjectKey, parseContentBasicScope, serializeContentIntentJson,
+  serializeContentRefJson, validateCommitRefIntentAndObject, validateCommitRefPreflight,
+  validateContentObjectImmutability, validateCreateContentIntentWindow,
+  validateExistingRefForCommit, validateMultipartBegin, validateSealedAttachmentDescriptorJson,
+} from "#mbt/content_and_mutations";
 import { commandDigest as digest, commandJson as stable } from "./command-digest.js";
 import type { QueryResultRow } from "pg";
 
@@ -103,47 +112,22 @@ function maintenancePass(input: { requestId: string; spaceId: string; limit?: nu
     cutoff: new Date(Date.parse(now) - retentionMs).toISOString() };
 }
 
-/** A multipart upload's progress: its R2 upload, part size, recorded parts and running SHA-256 state. */
-function serializeMultipart(row: QueryResultRow): Record<string, unknown> | undefined {
-  if (!row.multipart_upload_id) return undefined;
-  const state = row.multipart_sha256_state as Uint8Array | null;
-  const rawParts = row.multipart_parts as Record<string, { etag?: unknown; in?: unknown; out?: unknown }> | null | undefined;
-  let parts: Record<string, { etag: string; inState: string; outState: string }> | undefined;
-  if (rawParts && typeof rawParts === "object" && !Array.isArray(rawParts)) {
-    const entries = Object.entries(rawParts);
-    if (entries.length > 0) {
-      parts = {};
-      for (const [key, value] of entries) {
-        if (value && typeof value.etag === "string" && typeof value.in === "string" && typeof value.out === "string") {
-          parts[key] = { etag: value.etag, inState: value.in, outState: value.out };
-        }
-      }
-      if (Object.keys(parts).length === 0) parts = undefined;
-    }
-  }
-  return compact({
-    uploadId: row.multipart_upload_id, partBytes: Number(row.multipart_part_bytes),
-    etags: [...(row.multipart_etags as string[] | null ?? [])],
-    sha256State: state ? lowercaseHex(state) : null, parts,
-  });
+function throwContentGate(res: { ok: boolean; code: string; status: number; message: string; retryable?: boolean }): void {
+  if (!res.ok) throw new ContentControlError(res.code, res.status, res.message, res.retryable ?? false);
 }
 
 function serializeIntent(row: QueryResultRow): Record<string, unknown> {
-  return compact({
-    intentId: row.intent_id, scopeId: row.scope_id, contentHash: row.content_hash,
-    objectKey: row.object_key, encodedBytes: Number(row.encoded_bytes), checksum: row.checksum,
-    state: row.status, version: Number(row.version), createdAt: storedIso(row.created_at),
-    expiresAt: storedIso(row.expires_at), multipart: serializeMultipart(row),
-  });
+  const state = row.multipart_sha256_state as Uint8Array | null;
+  return unshieldLoneSurrogatesInValue(JSON.parse(serializeContentIntentJson(
+    encodeMbtSentinelJson({ ...row, multipart_sha256_state: null }),
+    storedIso(row.created_at), storedIso(row.expires_at), state ? lowercaseHex(state) : undefined,
+  )) as Record<string, unknown>);
 }
 
 function serializeRef(row: QueryResultRow): Record<string, unknown> {
-  return {
-    refId: row.ref_id, scopeId: row.root_set_id, ownerKind: row.owner_kind,
-    ownerId: row.owner_id, contentHash: row.checksum, objectKey: row.storage_key,
-    encodedBytes: Number(row.byte_length), checksum: row.checksum, version: 1,
-    createdAt: storedIso(row.created_at),
-  };
+  return unshieldLoneSurrogatesInValue(JSON.parse(serializeContentRefJson(
+    encodeMbtSentinelJson(row), storedIso(row.created_at),
+  )) as Record<string, unknown>);
 }
 
 /**
@@ -154,15 +138,15 @@ function serializeRef(row: QueryResultRow): Record<string, unknown> {
 function heldOwnerRef(rows: readonly QueryResultRow[], expected: {
   scopeId: string; objectKey: string; checksum: string; encodedBytes: number;
 }): Record<string, unknown> {
-  if (rows.length !== 1) throw contentErr(
-    "blob_ref_conflict", 409, rows.length ? "owner already holds this object more than once" : "blob reference changed during commit",
+  const row = rows[0];
+  const res = checkHeldOwnerRefJson(
+    rows.length,
+    row ? encodeMbtSentinelJson(row) : "",
+    row ? storedIso(row.created_at) : "",
+    expected.scopeId, expected.objectKey, expected.checksum, expected.encodedBytes,
   );
-  const row = rows[0]!;
-  if (row.root_set_id !== expected.scopeId || row.storage_key !== expected.objectKey ||
-      row.checksum !== expected.checksum || Number(row.byte_length) !== expected.encodedBytes) {
-    throw contentErr("blob_ref_conflict", 409, "owner already holds this object differently");
-  }
-  return serializeRef(row);
+  throwContentGate(res);
+  return unshieldLoneSurrogatesInValue(JSON.parse(res.json) as Record<string, unknown>);
 }
 
 type CommitContentRef = {
@@ -218,10 +202,19 @@ export class PostgresContentRepository {
     if (restricted) {
       return { spaceId: await this.resolveChannelSpace(requestId, restricted.channelId), ...restricted };
     }
-    const match = /^(space|channel):(.+)$/u.exec(normalized);
-    if (!match) throw contentErr("invalid_command", 400, "scopeId is invalid");
-    if (match[1] === "space") return { spaceId: match[2]!, channelId: null };
-    return { spaceId: await this.resolveChannelSpace(requestId, match[2]!), channelId: match[2]! };
+    const parsed = parseContentBasicScope(text(scopeId, "scopeId"));
+    if (!parsed.ok) throw new ContentControlError("invalid_command", 400, "scopeId is invalid");
+    if (parsed.kind === "space") return { spaceId: parsed.target_id, channelId: null };
+    let spaceId = this.channelSpaceCache.get(parsed.target_id);
+    if (spaceId === undefined) {
+      const route = await this.channelDirectory.resolve(
+        { requestId, operation: "content.scope.resolve" }, parsed.target_id,
+      );
+      if (!route) throw new ContentControlError("not_found", 404, "Content scope is unavailable");
+      spaceId = route.spaceId;
+      this.channelSpaceCache.set(parsed.target_id, spaceId);
+    }
+    return { spaceId, channelId: parsed.target_id };
   }
 
   private async readRouteSource(
@@ -397,14 +390,13 @@ export class PostgresContentRepository {
     const encodedBytes = positive(input.encodedBytes, "encodedBytes", MAX_BLOB_BYTES);
     const expiresAt = new Date(input.expiresAt).toISOString();
     const now = new Date().toISOString();
-    if (Date.parse(expiresAt) <= Date.parse(now) ||
-        Date.parse(expiresAt) > Date.parse(now) + MAX_INTENT_TTL_MS) {
-      throw contentErr("invalid_blob_intent", 400, "blob expiry is invalid");
+    if (Date.parse(expiresAt) <= Date.parse(now) || Date.parse(expiresAt) > Date.parse(now) + MAX_INTENT_TTL_MS) {
+      throwContentGate(validateCreateContentIntentWindow(Date.parse(expiresAt), Date.parse(now), MAX_INTENT_TTL_MS, input.purpose, false));
     }
     const scope = await this.resolveScope(requestId, scopeId);
-    if (input.purpose !== undefined && (!["summon_decision", "connector_result"].includes(input.purpose) || !scope.readerUserId)) {
-      throw contentErr("invalid_decision_scope", 400, "Private record upload requires a restricted scope");
-    }
+    throwContentGate(validateCreateContentIntentWindow(
+      Date.parse(expiresAt), Date.parse(now), MAX_INTENT_TTL_MS, input.purpose, Boolean(scope.readerUserId),
+    ));
     const requestDigest = await digest(input);
     const placement = await this.spaces.resolve(requestId, "content.intent.create", scope.spaceId);
     const { result, routeSource } = await this.spaces.retryTransaction(requestId, "content.intent.create", placement, async (tx) => {
@@ -422,13 +414,15 @@ export class PostgresContentRepository {
         "SELECT * FROM data.blob_upload_intents WHERE intent_id = $1 FOR UPDATE", [intentId]);
       let result: Record<string, unknown>;
       if (existing) {
-        if (existing.space_id !== scope.spaceId || existing.scope_id !== scopeId ||
-            existing.content_hash !== contentHash || existing.object_key !== objectKey ||
-            (existing.purpose ?? undefined) !== input.purpose || Number(existing.encoded_bytes) !== encodedBytes || existing.status !== "pending" ||
-            storedIso(existing.expires_at) !== expiresAt) {
-          throw contentErr("blob_intent_conflict", 409, "intentId was reused with another payload");
-        }
-        result = serializeIntent(existing);
+        const row = existing;
+        throwContentGate(checkExistingContentIntentMatch(
+          String(row.space_id ?? ""), scope.spaceId, String(row.scope_id ?? ""), scopeId,
+          String(row.content_hash ?? ""), contentHash, String(row.object_key ?? ""), objectKey,
+          row.purpose ? String(row.purpose) : undefined, input.purpose,
+          Number(row.encoded_bytes), encodedBytes, String(row.status ?? ""),
+          new Date(row.expires_at as Date | string).toISOString(), expiresAt,
+        ));
+        result = serializeIntent(row);
       } else {
         await execQuery(tx, "content_intent_gc_cancel_v1",
           "DELETE FROM data.content_gc_candidates WHERE space_id = $1 AND storage_key = $2", [scope.spaceId, objectKey]);
@@ -471,13 +465,14 @@ export class PostgresContentRepository {
   private async liveIntent(
     tx: DatabaseTransaction, spaceId: string, intentId: string, lock: boolean,
   ): Promise<QueryResultRow> {
-    const row = await queryRequired(tx, lock ? "content_intent_lock_live_v1" : "content_intent_read_v1",
+    const row = await queryOne(tx, lock ? "content_intent_lock_live_v1" : "content_intent_read_v1",
       `SELECT * FROM data.blob_upload_intents WHERE space_id = $1 AND intent_id = $2
         AND status = 'pending' AND expires_at > clock_timestamp() LIMIT 1${lock ? " FOR UPDATE" : ""}`,
-      [spaceId, intentId], () => contentErr("blob_intent_unavailable", 404, "live pending upload intent is required"));
-    if (["summon_decision", "connector_result"].includes(String(row.purpose))) throw contentErr(
-      row.purpose === "summon_decision" ? "decision_writer_required" : "private_record_writer_required",
-      403, "Private records require their internal writer");
+      [spaceId, intentId]);
+    if (!row) throw new ContentControlError(
+      "blob_intent_unavailable", 404, "live pending upload intent is required",
+    );
+    throwContentGate(checkPrivateRecordAccess(String(row.purpose ?? ""), true));
     return row;
   }
 
@@ -534,13 +529,13 @@ export class PostgresContentRepository {
     const uploadId = text(input.uploadId, "uploadId", 1024);
     const partBytes = positive(input.partBytes, "partBytes", MULTIPART_MAX_PART_BYTES);
     if (partBytes < MULTIPART_MIN_PART_BYTES || partBytes % 64 !== 0) {
-      throw contentErr("invalid_command", 400, "partBytes is invalid");
+      throwContentGate(validateMultipartBegin(partBytes, MULTIPART_MIN_PART_BYTES, partBytes, RELAY_V2_BLOB_MAX_PARTS));
     }
     return this.multipartStep(input, "content.multipart.begin", (row) => {
       if (row.multipart_upload_id) return null;
-      if (Math.ceil(Number(row.encoded_bytes) / partBytes) > RELAY_V2_BLOB_MAX_PARTS) {
-        throw contentErr("invalid_command", 400, "the upload needs more parts than storage takes");
-      }
+      throwContentGate(validateMultipartBegin(
+        partBytes, MULTIPART_MIN_PART_BYTES, Number(row.encoded_bytes), RELAY_V2_BLOB_MAX_PARTS,
+      ));
       return { set: `multipart_upload_id=$4,multipart_part_bytes=$5,multipart_etags='{}',
         multipart_sha256_state=NULL,multipart_parts=NULL`, values: [uploadId, partBytes] };
     });
@@ -564,14 +559,13 @@ export class PostgresContentRepository {
     if (input.inState !== undefined) {
       const inState = hash(input.inState, "inState");
       return this.multipartStep(input, "content.multipart.part.parallel", (row) => {
-        if (row.multipart_upload_id !== uploadId) throw contentErr(
-          "multipart_upload_conflict", 409, "the intent's multipart upload changed");
-        const partBytes = Number(row.multipart_part_bytes);
-        const maxParts = Math.max(1, Math.ceil(Number(row.encoded_bytes) / partBytes));
-        if (partNumber > maxParts) throw contentErr(
-          "invalid_command", 400, `partNumber must be from 1 to ${maxParts}`);
-        const existing = (row.multipart_parts as Record<string, { etag?: string; in?: string; out?: string }> | null)?.[String(partNumber)];
-        if (existing && existing.etag === etag && existing.in === inState && existing.out === sha256State) return null;
+        const decision = decideMultipartPartParallel(
+          typeof row.multipart_upload_id === "string" ? row.multipart_upload_id : undefined,
+          uploadId, Number(row.encoded_bytes), Number(row.multipart_part_bytes), partNumber,
+          encodeMbtSentinelJson(row.multipart_parts ?? null), etag, inState, sha256State,
+        );
+        throwContentGate(decision);
+        if (decision.noop) return null;
         return {
           set: `multipart_parts=COALESCE(multipart_parts,'{}'::jsonb)||jsonb_build_object($4::text,jsonb_build_object('etag',$5::text,'in',$6::text,'out',$7::text))`,
           values: [String(partNumber), etag, inState, sha256State],
@@ -580,11 +574,12 @@ export class PostgresContentRepository {
     }
     return this.multipartStep(input, "content.multipart.part", (row) => {
       const etags = row.multipart_etags as string[] | null ?? [];
-      if (row.multipart_upload_id !== uploadId) throw contentErr(
-        "multipart_upload_conflict", 409, "the intent's multipart upload changed");
-      if (etags.length >= partNumber && etags[partNumber - 1] === etag) return null;
-      if (etags.length !== partNumber - 1) throw contentErr(
-        "multipart_part_conflict", 409, `part ${partNumber} is out of order; ${etags.length} parts are recorded`, true);
+      const decision = decideMultipartPartSequential(
+        typeof row.multipart_upload_id === "string" ? row.multipart_upload_id : undefined,
+        uploadId, etags, partNumber, etag,
+      );
+      throwContentGate(decision);
+      if (decision.noop) return null;
       return { set: `multipart_etags=array_append(multipart_etags,$4::text),
         multipart_sha256_state=decode($5,'hex')`, values: [etag, sha256State] };
     });
@@ -631,13 +626,9 @@ export class PostgresContentRepository {
     positive(input.expectedIntentVersion, "expectedIntentVersion");
     const verifiedAt = new Date(input.verifiedAt).toISOString();
     const now = new Date().toISOString();
-    if (Date.parse(verifiedAt) > Date.parse(now) + 60_000 ||
-        Date.parse(verifiedAt) < Date.parse(now) - 5 * 60_000) {
-      throw contentErr("stale_blob_verification", 409, "gateway verification is stale");
-    }
-    if (input.objectKey !== immutableContentObjectKey(scopeId, checksum)) throw contentErr(
-      "blob_object_mismatch", 409, "verified object metadata is not canonical",
-    );
+    throwContentGate(validateCommitRefPreflight(
+      Date.parse(verifiedAt), Date.parse(now), input.objectKey, immutableContentObjectKey(scopeId, checksum),
+    ));
     const scope = await this.resolveScope(requestId, scopeId);
     const requestDigest = await digest(input);
     const placement = await this.spaces.resolve(requestId, "content.ref.commit", scope.spaceId);
@@ -661,32 +652,28 @@ export class PostgresContentRepository {
       const existing = await queryRows(tx, "content_ref_existing_v1",
         `${CONTENT_REF_SELECT_SQL} WHERE r.space_id = $1 AND r.generation = 0 AND r.ref_id = $2 LIMIT 2 FOR UPDATE OF r`,
         [scope.spaceId, refId], 2);
-      if (existing.length > 1) throw contentErr("blob_ref_conflict", 409, "refId is ambiguous");
+      const row0 = existing[0];
+      throwContentGate(validateExistingRefForCommit(
+        existing.length, String(row0?.root_set_id ?? ""), scopeId, String(row0?.owner_kind ?? ""), ownerKind,
+        String(row0?.owner_id ?? ""), ownerId, String(row0?.storage_key ?? ""), input.objectKey,
+        String(row0?.checksum ?? ""), checksum, Number(row0?.byte_length ?? -1), encodedBytes,
+      ));
       let result: Record<string, unknown>;
-      if (existing[0]) {
-        const row = existing[0];
-        if (row.root_set_id !== scopeId || row.owner_kind !== ownerKind || row.owner_id !== ownerId ||
-            row.storage_key !== input.objectKey || row.checksum !== checksum ||
-            Number(row.byte_length) !== encodedBytes) {
-          throw contentErr("blob_ref_conflict", 409, "refId was reused with another object");
-        }
-        result = serializeRef(row);
+      if (row0) {
+        result = serializeRef(row0);
       } else {
         const intent = await queryOne(tx, "content_ref_intent_lock_v1",
           "SELECT * FROM data.blob_upload_intents WHERE space_id = $1 AND intent_id = $2 FOR UPDATE",
           [scope.spaceId, intentId]);
-        if (!intent || intent.status !== "pending" ||
-            new Date(intent.expires_at as Date | string).getTime() <= Date.parse(now)) {
-          throw contentErr("blob_intent_unavailable", 409, "live pending upload intent is required");
-        }
-        if (Number(intent.version) !== input.expectedIntentVersion) throw contentErr(
-          "blob_intent_version_conflict", 409, "upload intent version changed");
-        // The intent was found in this Space; a Space-scope upload may be
-        // referenced into any of its Channels, whose visibility this ref sets.
-        if (!uploadScopeCoversRefScope(String(intent.scope_id), scopeId, scope.spaceId) ||
-            intent.object_key !== input.objectKey || intent.checksum !== checksum || Number(intent.encoded_bytes) !== encodedBytes) {
-          throw contentErr("blob_object_mismatch", 409, "verified object metadata does not match intent");
-        }
+        throwContentGate(validateCommitRefIntentAndObject(
+          Boolean(intent), String(intent?.status ?? ""),
+          intent ? new Date(intent.expires_at as Date | string).getTime() : 0, Date.parse(now),
+          Number(intent?.version ?? 0), input.expectedIntentVersion,
+          intent ? uploadScopeCoversRefScope(String(intent.scope_id), scopeId, scope.spaceId) : false,
+          String(intent?.object_key ?? ""), input.objectKey,
+          String(intent?.checksum ?? ""), checksum,
+          Number(intent?.encoded_bytes ?? 0), encodedBytes,
+        ));
         const objectId = scope.readerUserId ? `scoped:${scopeId}:sha256:${checksum}` : `sha256:${checksum}`;
         // Elect the immutable object before reading it. A row lock cannot lock
         // an absent object: concurrent first uploads used to race its insert.
@@ -698,10 +685,11 @@ export class PostgresContentRepository {
           EMPTY_CHILDREN_DIGEST, now, new Date(Date.parse(now) + GC_SAFETY_MS).toISOString()]);
         const obj = await queryOne(tx, "content_object_lock_v1",
           "SELECT * FROM data.content_objects WHERE space_id = $1 AND object_id = $2 FOR UPDATE", [scope.spaceId, objectId]);
-        if (!obj || obj.object_kind !== "xmatrix.blob.v1" || obj.storage_key !== input.objectKey ||
-            obj.checksum !== checksum || Number(obj.byte_length) !== encodedBytes || Number(obj.direct_child_count) !== 0) {
-          throw contentErr("blob_object_mismatch", 409, "content object identity is immutable");
-        }
+        throwContentGate(validateContentObjectImmutability(
+          Boolean(obj), String(obj?.object_kind ?? ""), String(obj?.storage_key ?? ""), input.objectKey,
+          String(obj?.checksum ?? ""), checksum, Number(obj?.byte_length ?? 0), encodedBytes,
+          Number(obj?.direct_child_count ?? -1),
+        ));
         // One owner/object hold, whether this upload inserts it or adopts it.
         const inserted = await queryOne(tx, "content_ref_insert_v1", `INSERT INTO data.content_refs
           (space_id,root_set_id,generation,ref_id,owner_kind,owner_id,parent_object_id,
@@ -787,11 +775,7 @@ export class PostgresContentRepository {
         () => contentErr("blob_ref_not_found", 404, "blob reference not found"));
       // Decision evidence has additional source-publication and expiry checks.
       // Generic blob reads must not bypass the dedicated forensic reader.
-      if (["summon_decision", "connector_result", "document_comment"].includes(String(row.owner_kind))) {
-        throw contentErr(
-          row.owner_kind === "summon_decision" ? "decision_reader_required" : "private_record_reader_required",
-          403, "Private records require their dedicated reader");
-      }
+      throwContentGate(checkPrivateRecordAccess(String(row.owner_kind ?? ""), false));
       return serializeRef(row);
     });
   }
@@ -1057,10 +1041,11 @@ export class PostgresContentRepository {
     Promise<{ objectKey: string; objectId: string; version: number } | null> {
     const { requestId, spaceId } = spaceRequest(input);
     const objectKey = text(input.objectKey, "objectKey", 1024);
-    const parts = /^restricted\/([^/]+)\/objects\/([a-f0-9]{64})$/.exec(objectKey);
-    if (!parts || !parseRestrictedChannelContentScope(decodeURIComponent(parts[1]!)) ||
-        immutableContentObjectKey(decodeURIComponent(parts[1]!), parts[2]!) !== objectKey) {
-      throw contentErr("invalid_decision_storage", 400, "Decision storage scope is invalid");
+    const keyParts = parseClaimDecisionObjectKey(objectKey);
+    const decodedScope = keyParts.ok ? decodeURIComponent(keyParts.encoded_scope) : "";
+    if (!keyParts.ok || !parseRestrictedChannelContentScope(decodedScope) ||
+        immutableContentObjectKey(decodedScope, keyParts.checksum) !== objectKey) {
+      throw new ContentControlError("invalid_decision_storage", 400, "Decision storage scope is invalid");
     }
     return this.spaces.retryTransaction(requestId, "content.decisions.collect", spaceId, async tx => {
       await this.lockRestrictedObject(tx, spaceId, objectKey);
@@ -1073,8 +1058,8 @@ export class PostgresContentRepository {
           AND (g.status='pending' OR (g.status='leased' AND g.lease_until <= clock_timestamp()))
         FOR UPDATE OF g`, [spaceId, objectKey]);
       if (!row) return null;
-      if (row.content_hash !== parts[2] || row.object_id !== `scoped:${decodeURIComponent(parts[1]!)}:sha256:${parts[2]}`) {
-        throw contentErr("invalid_decision_storage", 409, "Decision object identity is invalid");
+      if (row.content_hash !== keyParts.checksum || row.object_id !== `scoped:${decodedScope}:sha256:${keyParts.checksum}`) {
+        throw new ContentControlError("invalid_decision_storage", 409, "Decision object identity is invalid");
       }
       const retained = await queryOne(tx, "content_decision_gc_retained_v1",
         `SELECT 1 WHERE EXISTS (SELECT 1 FROM data.content_refs WHERE space_id=$1 AND child_object_id=$2)
@@ -1124,18 +1109,15 @@ export class PostgresContentRepository {
     for (const row of input.rows) requireRestrictedRecordObject(row);
     if (!input.rows.length) return;
     const isDecision = input.mode === "decision";
-    const targets = input.rows.map((row) => ({
-      root_set_id: String(row.root_set_id),
-      ref_id: String(row.ref_id),
-      child_object_id: String(row.child_object_id),
-      storage_key: String(row.storage_key),
-      checksum: String(row.checksum),
-      byte_length: Number(row.byte_length),
-      not_before: isDecision
-        ? new Date(Math.max(Date.parse(input.now) + GC_SAFETY_MS,
-            new Date(row.gc_not_before as Date | string).getTime())).toISOString()
-        : input.now,
-    }));
+    const rawTargets = JSON.parse(buildExpireRestrictedRefsTargetsJson(
+      encodeMbtSentinelJson(input.rows.map((row) => ({
+        ...row, gc_not_before_ms: row.gc_not_before ? new Date(row.gc_not_before as Date | string).getTime() : 0,
+      }))),
+      input.now, Date.parse(input.now), GC_SAFETY_MS, isDecision,
+    )) as Array<Record<string, unknown>>;
+    const targets = isDecision
+      ? rawTargets.map(({ not_before_ms, ...rest }) => ({ ...rest, not_before: new Date(Number(not_before_ms)).toISOString() }))
+      : rawTargets;
     const deletePredicate = isDecision
       ? "AND r.owner_kind IN ('summon_decision','connector_result') AND r.created_at <= $4::timestamptz"
       : "AND r.owner_kind='connector_result'";
@@ -1316,8 +1298,7 @@ export class PostgresContentRepository {
       if (!row?.oldest) return null;
       const cutoff = row.cutoff ? storedIso(row.cutoff) : now;
       const oldest = new Date(row.oldest as string | Date).getTime();
-      // The cutoff trails now by the retention; whatever is older is due now.
-      return Math.max(Date.parse(now), oldest + (Date.parse(now) - Date.parse(cutoff)));
+      return computeNextAppResultsExpiryMs(Date.parse(now), Date.parse(cutoff), oldest);
     });
   }
 
@@ -1405,8 +1386,9 @@ export class PostgresContentRepository {
     const released = await this.releaseHeldObject(
       tx, spaceId, String(row.child_object_id), Number(row.byte_length), now);
     const requested = requestedAt ? new Date(requestedAt).getTime() : 0;
-    const notBefore = new Date(Math.max(requested, Date.parse(now) + GC_SAFETY_MS,
-      new Date(row.gc_not_before as Date | string).getTime())).toISOString();
+    const notBefore = new Date(computeGcNotBeforeMs(
+      requested, Date.parse(now), GC_SAFETY_MS, new Date(row.gc_not_before as Date | string).getTime(),
+    )).toISOString();
     if (released) await execQuery(tx, "content_gc_nominate_v1",
       `INSERT INTO data.content_gc_candidates ${CONTENT_GC_COLUMNS}
         VALUES ($1,$2,$3,$4,'blob-unreferenced',$5,$6,'pending',1,NULL,0,NULL,$5,$5)
@@ -1522,26 +1504,17 @@ export class PostgresContentRepository {
           version: 1, createdAt: now, updatedAt: now, presentationResidual: attachment.presentationResidual });
         const encoded = new TextEncoder().encode(stable(descriptor));
         if (ref.owner_descriptor) {
-          let existing: typeof descriptor;
-          try {
-            existing = JSON.parse(new TextDecoder().decode(ref.owner_descriptor as Uint8Array)) as typeof descriptor;
-          } catch {
-            throw contentErr("attachment_authority_conflict", 409, "Attachment ownership descriptor is invalid");
-          }
-          if (existing.attachmentId !== attachmentId || existing.channelId !== channelId ||
-              existing.messageId !== messageId || existing.ownerUserId !== actorUserId ||
-              existing.name !== descriptor.name || existing.mimeType !== descriptor.mimeType) {
-            throw contentErr("attachment_authority_conflict", 409, "Attachment ownership is already bound differently");
-          }
-          descriptor = existing;
+          const decodedText = new TextDecoder().decode(ref.owner_descriptor as Uint8Array);
+          throwContentGate(validateSealedAttachmentDescriptorJson(
+            decodedText, attachmentId, channelId, messageId, actorUserId, descriptor.name, descriptor.mimeType,
+          ));
+          descriptor = JSON.parse(decodedText) as typeof descriptor;
         } else await execQuery(tx, "content_attachment_bind_v1", `UPDATE data.content_refs SET owner_descriptor = $5
           WHERE space_id = $1 AND root_set_id = $2 AND generation = 0
             AND ref_id = $3 AND owner_id = $4 AND owner_descriptor IS NULL`,
         [scope.spaceId, rootSetId, attachmentId, messageId, encoded]);
         results.push({ id: attachmentId, channelId, messageId,
-          kind: attachment.mimeType.startsWith("image/") ? "image"
-            : attachment.mimeType.startsWith("video/") ? "video"
-              : attachment.mimeType.startsWith("audio/") ? "audio" : "file",
+          kind: classifyAttachmentKind(attachment.mimeType),
           objectKey: attachment.objectKey, contentHash, size: encodedBytes,
           mimeType: descriptor.mimeType, name: descriptor.name, version: 1,
           ...descriptor.presentationResidual });
