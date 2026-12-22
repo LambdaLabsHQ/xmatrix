@@ -13,6 +13,7 @@ import { stubFetchResponses } from "./support/fetch-responses.mjs";
 import * as metering from "../src/usage-cost-metering.ts";
 import * as githubAuthorization from "../src/github-connect-authorization.ts";
 import * as oauth from "../src/connectors/oauth.ts";
+import { ProviderRequestError } from "../src/connectors/http.ts";
 import * as oauthGrantFailure from "../src/connectors/oauth-grant-failure.ts";
 import { gmailPollCallback } from "../src/connectors/gmail-poll-oauth.ts";
 import { DISCORD_ACTIONS, verifyDiscord } from "../src/connectors/actions/discord.ts";
@@ -128,7 +129,7 @@ test("Discord OAuth guild install, token exchange/refresh, bot verification, and
     put: async (i) => { calls.push(["put", i]); if (rState.failSave) throw Object.assign(new Error("conflict"), { status: 409 }); return {}; } };
   const imports = { "./connectors/gmail-poll-oauth": { gmailPollCallback }, "./notion-migration-oauth": { verifyNotionImportOAuthState: async () => undefined, notionImportReturnUrl: () => "https://xmatrix.test/app" },
     "./github-connect-authorization": githubAuthorization, "./connectors/sentry-installation": { sentryInstallationClient: () => undefined }, "./connectors/googlechat-native": { googleChatNativeApp: () => undefined },
-    "./connectors/oauth": oauth, "./connectors/oauth-grant-failure": oauthGrantFailure, "./usage-cost-metering": metering,
+    "./connectors/oauth": oauth, "./connectors/http": { ProviderRequestError }, "./connectors/oauth-grant-failure": oauthGrantFailure, "./usage-cost-metering": metering,
     "./app-connectors": { getAppConnectorProvider: (id) => APP_CONNECTOR_PROVIDER_MANIFESTS.find((m) => m.id === id) },
     "./app-connection-check": { checkAppConnection: async () => { calls.push("check"); return { ok: true }; } },
     "./deployment-origins": { appOrigin: () => "https://xmatrix.test" }, "./connectors/vercel-api": { vercelCompletionUrl: () => undefined },

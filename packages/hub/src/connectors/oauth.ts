@@ -113,7 +113,7 @@ export async function oauthAuthorizeUrl(client: OAuthClient, input: { spaceId: s
 }
 
 export async function verifyOAuthState(env: Env, state: string):
-  Promise<{ client: OAuthClient; spaceId: string; userId: string; connectionSnapshot?: { connectionVersion: number; credentialVersion: number; connectionGeneration: string }; authorizationStartedAt?: number; desktop?: boolean; beta?: boolean } | undefined> {
+  Promise<{ client: OAuthClient; spaceId: string; userId: string; nonce?: string; connectionSnapshot?: { connectionVersion: number; credentialVersion: number; connectionGeneration: string }; authorizationStartedAt?: number; desktop?: boolean; beta?: boolean } | undefined> {
   if (!state || state.length > 4_096) return undefined;
   const providerId = await oauthStateProviderId(state);
   const client = oauthClient(env, providerId);
@@ -126,9 +126,11 @@ export async function verifyOAuthState(env: Env, state: string):
     spaceId: string; userId: string; desktop: boolean; beta: boolean; storageScope: boolean;
     connectionSnapshot?: { connectionVersion: number; credentialVersion: number; connectionGeneration: string }; authorizationStartedAt?: number;
   };
+  const nonce = typeof claims.nonce === "string" && claims.nonce.length > 0 && claims.nonce.length <= 128 ? claims.nonce : undefined;
   return {
     client: p.storageScope ? (oauthClient(env, providerId, { storageScope: true }) ?? client) : client,
     spaceId: p.spaceId, userId: p.userId,
+    ...(nonce ? { nonce } : {}),
     ...(p.desktop ? { desktop: true } : {}), ...(p.beta ? { beta: true } : {}),
     ...(p.connectionSnapshot ? { connectionSnapshot: p.connectionSnapshot } : {}),
     ...(p.authorizationStartedAt !== undefined ? { authorizationStartedAt: p.authorizationStartedAt } : {}),

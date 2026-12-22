@@ -10,6 +10,7 @@ import { HUB_ROUTES, appViewAddress } from "@xmatrix/protocol";
 import { checkAppConnection } from "./app-connection-check";
 import { getAppConnectorProvider } from "./app-connectors";
 import { connectorCredentialRepository, INGRESS_KEY_FIELD, mintConnectorSecret } from "./connectors/credentials";
+import { ProviderRequestError } from "./connectors/http";
 import { exchangeOAuthGrant, oauthAuthorizeUrl, oauthClient, oauthProviderIds, oauthRedirectUri,
   verifyOAuthState } from "./connectors/oauth";
 import { reportConnectorOAuthCallbackFailure } from "./connectors/oauth-grant-failure";
@@ -58,13 +59,35 @@ async function completeOAuthConnect(env: Env, request: Request, verified: Verifi
   const providerId = verified.client.manifest.id;
   /* Composio returns no code: the account is found from the signed state alone. */
   if (!input.code && verified.client.manifest.oauth.flow !== "composio") return appsRedirect(env, verified, providerId, "failed");
+  const repository = connectorCredentialRepository(env);
+  const canReplay = Boolean(verified.nonce && typeof repository.readOAuthCompletionReplay === "function");
+  const readReplay = async (): Promise<{ redirect: string } | null> => {
+    if (!canReplay) {
+      await repository.authorizeAdmin({ requestId: crypto.randomUUID(),
+        spaceId: verified.spaceId, actorUserId: verified.userId });
+      return null;
+    }
+    return repository.readOAuthCompletionReplay({ requestId: crypto.randomUUID(),
+      spaceId: verified.spaceId, providerId, actorUserId: verified.userId, nonce: verified.nonce! });
+  };
+  const recordReplay = async (redirect: string): Promise<void> => {
+    if (!verified.nonce || typeof repository.recordOAuthCompletionReplay !== "function") return;
+    await repository.recordOAuthCompletionReplay({ requestId: crypto.randomUUID(),
+      spaceId: verified.spaceId, providerId, actorUserId: verified.userId, nonce: verified.nonce,
+      redirect, at: new Date().toISOString() }).catch((replayError: unknown) => {
+      console.warn("Connector OAuth completion replay write failed", providerId,
+        replayError instanceof Error ? replayError.message : "unknown");
+    });
+  };
   try {
     // Signed state identifies the initiator; current Space authority still
-    // decides whether that person may exchange a grant now.
-    await connectorCredentialRepository(env).authorizeAdmin({ requestId: crypto.randomUUID(),
-      spaceId: verified.spaceId, actorUserId: verified.userId });
+    // decides whether that person may exchange a grant now. When the same
+    // signed state nonce already completed, return its recorded outcome instead
+    // of re-submitting a consumed one-use code to the provider.
+    const prior = await readReplay();
+    if (prior) return prior.redirect;
     if (providerId === "discord") {
-      const current = await connectorCredentialRepository(env).installationSnapshot({ requestId: crypto.randomUUID(),
+      const current = await repository.installationSnapshot({ requestId: crypto.randomUUID(),
         spaceId: verified.spaceId, providerId: "discord", actorUserId: verified.userId });
       const original = verified.connectionSnapshot;
       if (!original || current.connectionVersion !== original.connectionVersion || current.credentialVersion !== original.credentialVersion ||
@@ -76,11 +99,13 @@ async function completeOAuthConnect(env: Env, request: Request, verified: Verifi
       if (!verified.connectionSnapshot || verified.authorizationStartedAt === undefined) throw new Error("Restart Stripe Connect");
       await connectStripeAccount(env, { spaceId: verified.spaceId, actorUserId: verified.userId, fields: grant.fields,
         appClientId: verified.client.clientId, authorizedAt: verified.authorizationStartedAt, snapshot: verified.connectionSnapshot });
-      return appsRedirect(env, verified, providerId, "connected");
+      const redirect = appsRedirect(env, verified, providerId, "connected");
+      await recordReplay(redirect);
+      return redirect;
     }
     /* A Cloudflare Connect adds one login to the connection's list. */
     if (providerId === "cloudflare") {
-      const stored = await connectorCredentialRepository(env).resolveForAdmin({ requestId: crypto.randomUUID(),
+      const stored = await repository.resolveForAdmin({ requestId: crypto.randomUUID(),
         spaceId: verified.spaceId, providerId, actorUserId: verified.userId });
       grant.fields = await connectCloudflareLogin(stored?.values ?? {}, grant.fields, verified.userId);
     }
@@ -100,7 +125,7 @@ async function completeOAuthConnect(env: Env, request: Request, verified: Verifi
     const manifest = getAppConnectorProvider(providerId)!;
     const generated = [...(manifest.credentials ?? []).filter(field => field.generated && !field.managed)
       .map(field => field.id), ...(manifest.events && manifest.events.ingress !== false ? [INGRESS_KEY_FIELD] : [])];
-    await connectorCredentialRepository(env).put({ requestId: crypto.randomUUID(), spaceId: verified.spaceId,
+    await repository.put({ requestId: crypto.randomUUID(), spaceId: verified.spaceId,
       providerId, actorUserId: verified.userId, fields: grant.fields, oauthInstallation: grant.installation,
       ...(providerId === "discord" ? { expectedInstallationSnapshot: verified.connectionSnapshot } : {}),
       initialize: Object.fromEntries(generated.map(name => [name, mintConnectorSecret()])),
@@ -109,11 +134,22 @@ async function completeOAuthConnect(env: Env, request: Request, verified: Verifi
     const checked = await checkAppConnection(env, { spaceId: verified.spaceId, providerId,
       userId: verified.userId, commandId: `connector-oauth-check:${crypto.randomUUID()}` });
     if ((checked as { ok?: unknown }).ok !== true) return appsRedirect(env, verified, providerId, "failed");
-    return completion ?? appsRedirect(env, verified, providerId, "connected");
+    const redirect = completion ?? appsRedirect(env, verified, providerId, "connected");
+    await recordReplay(redirect);
+    return redirect;
   } catch (error) {
     // The workspace is another Space's (claimSlackWorkspace): say so, rather than that Connect failed.
     if (error instanceof ControlError && error.code === SLACK_WORKSPACE_TAKEN) {
-      return appsRedirect(env, verified, providerId, "elsewhere");
+      const redirect = appsRedirect(env, verified, providerId, "elsewhere");
+      await recordReplay(redirect);
+      return redirect;
+    }
+    // A concurrent duplicate callback with the same signed state nonce can lose
+    // the race at the provider token endpoint (`400 invalid_grant`) after the
+    // winning request already recorded the completed redirect.
+    if (canReplay && error instanceof ProviderRequestError && error.status === 400 && error.providerErrorCode === "invalid_grant") {
+      const concurrent = await readReplay().catch(() => null);
+      if (concurrent) return concurrent.redirect;
     }
     reportConnectorOAuthCallbackFailure(providerId, error);
     return appsRedirect(env, verified, providerId, "failed");
