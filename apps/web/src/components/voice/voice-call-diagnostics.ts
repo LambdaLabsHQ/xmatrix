@@ -1,23 +1,11 @@
-/**
- * Privacy-strict, AEC-safe call quality diagnostics for Codex Live Voice.
- *
- * Records ONLY local numeric telemetry and closed-set event types:
- * - NEVER captures audio samples, transcripts, message bodies, error strings,
- *   SDP payloads, IP addresses, URLs, or audio device names/IDs.
- * - NEVER constructs an `AudioContext` so native / Chrome-wide WebRTC AEC3
- *   reference loops remain completely untouched.
- *
- * Integration points for `CodexVoiceSession` / `CodexVoiceProvider`:
- * - `const diagnostics = createVoiceCallDiagnostics();`
- * - `diagnostics.recordCaptureSettings(localAudioTrack);`
- * - `const detachPeer = diagnostics.attachPeerConnection(pc, localAudioTrack);`
- * - `const detachAudio = diagnostics.attachRemoteAudio(remoteAudioEl);`
- * - `diagnostics.recordDataChannelEvent(rawEvent);`
- * - `diagnostics.recordSidebandEvent(ev.kind);`
- * - `diagnostics.recordEvent("delegation_dispatched" | "agent_reply_speech_sent" | ...)`
- * - `diagnostics.getSnapshot()` / `formatVoiceDiagnosticsSummary(diagnostics.getSnapshot())`
- * - `diagnostics.dispose();`
- */
+import {
+  bindListeners,
+  forEachStatsEntry,
+  subscribeListener,
+  type StatsCollectionLike,
+} from "./voice-utils";
+
+// Privacy-strict, AEC-safe numeric telemetry and closed-set event diagnostics for Codex Live Voice.
 
 export const DEFAULT_DIAGNOSTICS_SAMPLE_INTERVAL_MS = 1_000;
 export const DEFAULT_DIAGNOSTICS_MAX_SAMPLES = 300;
@@ -238,9 +226,7 @@ export interface VoiceStatsRecordLike {
   candidateType?: string;
 }
 
-export type VoiceStatsCollectionLike =
-  | Iterable<[string, VoiceStatsRecordLike]>
-  | { forEach(cb: (value: VoiceStatsRecordLike, key?: string) => void): void };
+export type VoiceStatsCollectionLike = StatsCollectionLike<VoiceStatsRecordLike>;
 
 export interface VoiceAudioElementLike {
   addEventListener(type: string, listener: () => void): void;
@@ -268,16 +254,15 @@ export interface VoiceCallDiagnosticsOptions {
 }
 
 export interface VoiceCallDiagnosticsCollector {
-  recordCaptureSettings(track: VoiceAudioTrackLike | null | undefined): VoiceCaptureSettingsSnapshot | null;
+  recordCaptureSettings(
+    track: VoiceAudioTrackLike | null | undefined,
+  ): VoiceCaptureSettingsSnapshot | null;
   attachPeerConnection(
     peerConnection: VoicePeerConnectionLike,
     localTrack?: VoiceAudioTrackLike | null,
   ): () => void;
   attachRemoteAudio(audioElement: VoiceAudioElementLike): () => void;
-  sampleStatsOnce(
-    stats: VoiceStatsCollectionLike,
-    localTrackId?: string,
-  ): VoicePeerStatsSample;
+  sampleStatsOnce(stats: VoiceStatsCollectionLike, localTrackId?: string): VoicePeerStatsSample;
   recordDataChannelEvent(raw: unknown): VoiceDiagnosticEvent | null;
   recordSidebandEvent(kind: string): VoiceDiagnosticEvent | null;
   recordEvent(
@@ -289,15 +274,15 @@ export interface VoiceCallDiagnosticsCollector {
   dispose(): void;
 }
 
-const VALID_CANDIDATE_TYPES = new Set<VoiceIceCandidateType>([
+const CANDIDATE_TYPES: readonly VoiceIceCandidateType[] = [
   "host",
   "srflx",
   "prflx",
   "relay",
   "unknown",
-]);
+];
 
-const VALID_PEER_STATE_TAGS = new Set<VoiceDiagnosticTag>([
+const PEER_STATE_TAGS: readonly VoiceDiagnosticTag[] = [
   "new",
   "connecting",
   "connected",
@@ -306,57 +291,120 @@ const VALID_PEER_STATE_TAGS = new Set<VoiceDiagnosticTag>([
   "disconnected",
   "failed",
   "closed",
-]);
+];
 
-function finiteNumber(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value) ? value : null;
-}
+const DC_EVENT_MAP: Record<string, VoiceDiagnosticEventKind> = {
+  "input_audio_buffer.speech_started": "dc_speech_started",
+  "input_audio_buffer.speech_stopped": "dc_speech_stopped",
+  "output_audio_buffer.started": "dc_output_audio_started",
+  "output_audio_buffer.stopped": "dc_output_audio_stopped",
+  "output_audio_buffer.cleared": "dc_output_audio_cleared",
+  "response.created": "dc_response_created",
+  "response.done": "dc_response_done",
+  "response.cancelled": "dc_response_cancelled",
+  "response.canceled": "dc_response_cancelled",
+  "session.context.appended": "dc_context_appended",
+  "turn.created": "dc_turn_created",
+  "delegation.created": "dc_delegation_created",
+  error: "dc_error",
+};
 
-function finiteNonNegInt(value: unknown): number | null {
-  const num = finiteNumber(value);
-  if (num === null || num < 0) return null;
-  return Math.round(num);
-}
+const SIDEBAND_EVENT_MAP: Record<string, VoiceDiagnosticEventKind> = {
+  user_done: "sideband_user_done",
+  assistant_done: "sideband_assistant_done",
+  delegation: "sideband_delegation",
+  tool_call: "sideband_tool_call",
+  reasoning: "sideband_reasoning",
+  error: "sideband_error",
+  closed: "sideband_closed",
+};
 
-function roundTo(value: number, digits: number): number {
+type SummaryCounterKey =
+  | "audioWaitingCount"
+  | "audioStalledCount"
+  | "audioPauseCount"
+  | "audioErrorCount"
+  | "autoplayBlockedCount"
+  | "speechStartedCount"
+  | "outputAudioClearedCount"
+  | "responseCancelledCount"
+  | "delegationCount"
+  | "proactiveSpeechCount"
+  | "contextAppendCount"
+  | "disconnectCount";
+
+const EVENT_COUNTER_KEY: Partial<Record<VoiceDiagnosticEventKind, SummaryCounterKey>> = {
+  audio_waiting: "audioWaitingCount",
+  audio_stalled: "audioStalledCount",
+  audio_pause: "audioPauseCount",
+  audio_error: "audioErrorCount",
+  audio_autoplay_blocked: "autoplayBlockedCount",
+  dc_speech_started: "speechStartedCount",
+  dc_output_audio_cleared: "outputAudioClearedCount",
+  dc_response_cancelled: "responseCancelledCount",
+  delegation_dispatched: "delegationCount",
+  sideband_delegation: "delegationCount",
+  dc_delegation_created: "delegationCount",
+  proactive_speech_sent: "proactiveSpeechCount",
+  opening_greeting_sent: "proactiveSpeechCount",
+  opening_greeting_reminder_sent: "proactiveSpeechCount",
+  agent_reply_speech_sent: "proactiveSpeechCount",
+  agent_question_speech_sent: "proactiveSpeechCount",
+  context_appended: "contextAppendCount",
+  peer_disconnected: "disconnectCount",
+  peer_failed: "disconnectCount",
+  sideband_closed: "disconnectCount",
+};
+
+const MAX_COUNTER_PAIRS = [
+  ["totalInboundPacketsLost", "inboundPacketsLost"],
+  ["totalInboundPacketsDiscarded", "inboundPacketsDiscarded"],
+  ["totalConcealedSamples", "concealedSamples"],
+  ["totalSilentConcealedSamples", "silentConcealedSamples"],
+  ["totalConcealmentEvents", "concealmentEvents"],
+] as const;
+
+const MAX_NULLABLE_PAIRS = [
+  ["maxInboundJitterMs", "inboundJitterMs"],
+  ["maxJitterBufferDelayMs", "jitterBufferDelayMs"],
+  ["maxConcealmentRatio", "concealmentRatio"],
+] as const;
+
+const MIN_NULLABLE_PAIRS = [
+  ["minEchoReturnLossDb", "echoReturnLossDb"],
+  ["minEchoReturnLossEnhancementDb", "echoReturnLossEnhancementDb"],
+] as const;
+
+const finiteNum = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
+const nonNegInt = (v: unknown): number | null => {
+  const n = finiteNum(v);
+  return n !== null && n >= 0 ? Math.round(n) : null;
+};
+const roundTo = (v: number, digits: number): number => {
   const factor = 10 ** digits;
-  return Math.round(value * factor) / factor;
+  return Math.round(v * factor) / factor;
+};
+const roundOpt = (v: unknown, digits: number): number | null => {
+  const n = finiteNum(v);
+  return n !== null ? roundTo(n, digits) : null;
+};
+const secToMs = (v: unknown): number | null => {
+  const n = finiteNum(v);
+  return n !== null && n >= 0 ? roundTo(n * 1000, 2) : null;
+};
+const nonNegDelta = (cur: number | null, prev: number | null): number | null =>
+  cur !== null && prev !== null && cur >= prev ? cur - prev : null;
+
+function pickExtreme(
+  a: number | null,
+  b: number | null,
+  fn: (x: number, y: number) => number,
+): number | null {
+  if (a === null) return b;
+  if (b === null) return a;
+  return fn(a, b);
 }
 
-function normalizeCandidateType(value: unknown): VoiceIceCandidateType {
-  if (typeof value === "string" && VALID_CANDIDATE_TYPES.has(value as VoiceIceCandidateType)) {
-    return value as VoiceIceCandidateType;
-  }
-  return "unknown";
-}
-
-function normalizePeerStateTag(value: unknown): VoiceDiagnosticTag | undefined {
-  if (typeof value === "string" && VALID_PEER_STATE_TAGS.has(value as VoiceDiagnosticTag)) {
-    return value as VoiceDiagnosticTag;
-  }
-  return undefined;
-}
-
-function normalizeContentHint(value: unknown): VoiceContentHintSetting {
-  if (value === undefined || value === null) return null;
-  if (typeof value !== "string") return null;
-  const trimmed = value.trim().toLowerCase();
-  if (trimmed === "") return "none";
-  if (trimmed === "speech" || trimmed === "music") return trimmed;
-  return "other";
-}
-
-function normalizeEchoCancellation(value: unknown): VoiceEchoCancellationSetting {
-  if (typeof value === "boolean") return value;
-  if (value === "all" || value === "remote-only") return value;
-  return null;
-}
-
-/**
- * Extracts strictly numeric/boolean/enum capture settings from a local audio
- * track. Device identifiers (`deviceId`, `groupId`, `label`) are intentionally
- * never read.
- */
 export function extractVoiceTrackSettings(
   track: VoiceAudioTrackLike | null | undefined,
 ): VoiceCaptureSettingsSnapshot | null {
@@ -365,31 +413,34 @@ export function extractVoiceTrackSettings(
   if (typeof track.getSettings === "function") {
     try {
       const result = track.getSettings();
-      if (result && typeof result === "object") {
-        raw = { ...result };
-      }
+      if (result && typeof result === "object") raw = { ...result };
     } catch {
       raw = {};
     }
   }
-  const latencySeconds = finiteNumber(raw.latency);
+  const hint = typeof track.contentHint === "string" ? track.contentHint.trim().toLowerCase() : null;
+  const contentHint: VoiceContentHintSetting =
+    hint === null
+      ? null
+      : hint === ""
+        ? "none"
+        : hint === "speech" || hint === "music"
+          ? hint
+          : "other";
+  const aec = raw.echoCancellation;
   return {
-    echoCancellation: normalizeEchoCancellation(raw.echoCancellation),
+    echoCancellation: typeof aec === "boolean" || aec === "all" || aec === "remote-only" ? aec : null,
     noiseSuppression: typeof raw.noiseSuppression === "boolean" ? raw.noiseSuppression : null,
     autoGainControl: typeof raw.autoGainControl === "boolean" ? raw.autoGainControl : null,
     voiceIsolation: typeof raw.voiceIsolation === "boolean" ? raw.voiceIsolation : null,
-    channelCount: finiteNonNegInt(raw.channelCount),
-    sampleRateHz: finiteNonNegInt(raw.sampleRate),
-    sampleSizeBits: finiteNonNegInt(raw.sampleSize),
-    latencyMs: latencySeconds !== null && latencySeconds >= 0 ? roundTo(latencySeconds * 1000, 2) : null,
-    contentHint: normalizeContentHint(track.contentHint),
+    channelCount: nonNegInt(raw.channelCount),
+    sampleRateHz: nonNegInt(raw.sampleRate),
+    sampleSizeBits: nonNegInt(raw.sampleSize),
+    latencyMs: secToMs(raw.latency),
+    contentHint,
   };
 }
 
-/**
- * Classifies an `oai-events` DataChannel message into a closed-set event kind
- * without retaining any transcript, prompt, error message, or payload text.
- */
 export function classifyVoiceDataChannelEvent(
   raw: unknown,
 ): { kind: VoiceDiagnosticEventKind; tag?: VoiceDiagnosticTag } | null {
@@ -404,72 +455,24 @@ export function classifyVoiceDataChannelEvent(
   }
   const type = typeof parsed.type === "string" ? parsed.type.trim() : "";
   if (!type) return null;
-
-  switch (type) {
-    case "input_audio_buffer.speech_started":
-      return { kind: "dc_speech_started", tag: "datachannel" };
-    case "input_audio_buffer.speech_stopped":
-      return { kind: "dc_speech_stopped", tag: "datachannel" };
-    case "output_audio_buffer.started":
-      return { kind: "dc_output_audio_started", tag: "datachannel" };
-    case "output_audio_buffer.stopped":
-      return { kind: "dc_output_audio_stopped", tag: "datachannel" };
-    case "output_audio_buffer.cleared":
-      return { kind: "dc_output_audio_cleared", tag: "datachannel" };
-    case "response.created":
-      return { kind: "dc_response_created", tag: "datachannel" };
-    case "response.done":
-      return { kind: "dc_response_done", tag: "datachannel" };
-    case "response.cancelled":
-    case "response.canceled":
-      return { kind: "dc_response_cancelled", tag: "datachannel" };
-    case "session.context.appended":
-      return { kind: "dc_context_appended", tag: "datachannel" };
-    case "turn.created":
-      return { kind: "dc_turn_created", tag: "datachannel" };
-    case "turn.done": {
-      const turn = parsed.turn as { role?: unknown } | undefined;
-      const roleTag: VoiceDiagnosticTag =
-        turn?.role === "user"
-          ? "user"
-          : turn?.role === "assistant"
-            ? "assistant"
-            : "datachannel";
-      return { kind: "dc_turn_done", tag: roleTag };
-    }
-    case "conversation.item.input_audio_transcription.completed":
-      return { kind: "dc_turn_done", tag: "user" };
-    case "response.audio_transcript.done":
-    case "response.output_audio_transcript.done":
-      return { kind: "dc_turn_done", tag: "assistant" };
-    case "delegation.created":
-      return { kind: "dc_delegation_created", tag: "datachannel" };
-    case "error":
-      return { kind: "dc_error", tag: "datachannel" };
-    default:
-      return { kind: "dc_other", tag: "datachannel" };
+  if (type === "turn.done") {
+    const role = (parsed.turn as { role?: unknown } | undefined)?.role;
+    return {
+      kind: "dc_turn_done",
+      tag: role === "user" || role === "assistant" ? role : "datachannel",
+    };
   }
+  if (type === "conversation.item.input_audio_transcription.completed") {
+    return { kind: "dc_turn_done", tag: "user" };
+  }
+  if (type === "response.audio_transcript.done" || type === "response.output_audio_transcript.done") {
+    return { kind: "dc_turn_done", tag: "assistant" };
+  }
+  return { kind: DC_EVENT_MAP[type] ?? "dc_other", tag: "datachannel" };
 }
 
 export function classifyVoiceSidebandEvent(kind: string): VoiceDiagnosticEventKind | null {
-  switch (kind) {
-    case "user_done":
-      return "sideband_user_done";
-    case "assistant_done":
-      return "sideband_assistant_done";
-    case "delegation":
-      return "sideband_delegation";
-    case "tool_call":
-      return "sideband_tool_call";
-    case "reasoning":
-      return "sideband_reasoning";
-    case "error":
-      return "sideband_error";
-    case "closed":
-      return "sideband_closed";
-    default:
-      return null;
-  }
+  return SIDEBAND_EVENT_MAP[kind] ?? null;
 }
 
 interface PreviousStatsCounters {
@@ -482,42 +485,49 @@ interface PreviousStatsCounters {
   jitterBufferEmittedCount: number | null;
 }
 
-function isAudioRecord(record: VoiceStatsRecordLike): boolean {
-  const mediaKind = record.kind ?? record.mediaType;
-  return mediaKind === undefined || mediaKind === "audio";
+function normalizeCandidateType(raw: unknown): VoiceIceCandidateType {
+  return typeof raw === "string" && (CANDIDATE_TYPES as readonly string[]).includes(raw)
+    ? (raw as VoiceIceCandidateType)
+    : "unknown";
 }
 
-function collectStatsEntries(stats: VoiceStatsCollectionLike): Map<string, VoiceStatsRecordLike> {
-  const byId = new Map<string, VoiceStatsRecordLike>();
-  let syntheticIndex = 0;
-  const accept = (entry: VoiceStatsRecordLike | undefined, key?: string) => {
-    if (!entry || typeof entry !== "object") return;
-    const id = entry.id || key || `entry-${syntheticIndex}`;
-    syntheticIndex += 1;
-    byId.set(id, entry);
-  };
-  if (typeof (stats as { forEach?: unknown }).forEach === "function") {
-    (stats as { forEach(cb: (value: VoiceStatsRecordLike, key?: string) => void): void }).forEach(
-      (value, key) => accept(value, key),
-    );
-  } else {
-    for (const [key, value] of stats as Iterable<[string, VoiceStatsRecordLike]>) {
-      accept(value, key);
+function selectStatsRecords(byId: Map<string, VoiceStatsRecordLike>, localTrackId?: string) {
+  let inbound: VoiceStatsRecordLike | null = null;
+  let outbound: VoiceStatsRecordLike | null = null;
+  let remoteInbound: VoiceStatsRecordLike | null = null;
+  let matchedSrc: VoiceStatsRecordLike | null = null;
+  let fallbackSrc: VoiceStatsRecordLike | null = null;
+  let selectedPairId: string | null = null;
+  let selectedPair: VoiceStatsRecordLike | null = null;
+  let fallbackPair: VoiceStatsRecordLike | null = null;
+
+  for (const r of byId.values()) {
+    const isAudio = (r.kind ?? r.mediaType) === undefined || (r.kind ?? r.mediaType) === "audio";
+    if (r.type === "inbound-rtp" && isAudio && !inbound) inbound = r;
+    else if (r.type === "outbound-rtp" && isAudio && !outbound) outbound = r;
+    else if (r.type === "remote-inbound-rtp" && isAudio && !remoteInbound) remoteInbound = r;
+    else if (r.type === "media-source" && isAudio) {
+      if (localTrackId && r.trackIdentifier === localTrackId) matchedSrc = r;
+      else if (!fallbackSrc) fallbackSrc = r;
+    } else if (r.type === "transport" && typeof r.selectedCandidatePairId === "string" && r.selectedCandidatePairId) {
+      selectedPairId = r.selectedCandidatePairId;
+    } else if (r.type === "candidate-pair") {
+      if (r.selected === true || (r.nominated === true && r.state === "succeeded")) selectedPair = r;
+      else if (r.state === "succeeded" && !fallbackPair) fallbackPair = r;
     }
   }
-  return byId;
+  const activePair = (selectedPairId ? byId.get(selectedPairId) : null) ?? selectedPair ?? fallbackPair;
+  return {
+    inbound,
+    outbound,
+    remoteInbound,
+    mediaSource: matchedSrc ?? fallbackSrc,
+    activePair,
+    localCand: activePair?.localCandidateId ? byId.get(activePair.localCandidateId) : undefined,
+    remoteCand: activePair?.remoteCandidateId ? byId.get(activePair.remoteCandidateId) : undefined,
+  };
 }
 
-function nonNegativeDelta(current: number | null, previous: number | null): number | null {
-  if (current === null || previous === null) return null;
-  const delta = current - previous;
-  return delta >= 0 ? delta : null;
-}
-
-/**
- * Extracts a single privacy-safe numeric sample from an `RTCStatsReport` and
- * computes per-interval deltas against the previous sample counters.
- */
 export function sampleVoicePeerStats(input: {
   stats: VoiceStatsCollectionLike;
   seq: number;
@@ -526,201 +536,83 @@ export function sampleVoicePeerStats(input: {
   localTrackId?: string;
   previous?: PreviousStatsCounters | null;
 }): { sample: VoicePeerStatsSample; nextCounters: PreviousStatsCounters } {
-  const byId = collectStatsEntries(input.stats);
+  const byId = new Map<string, VoiceStatsRecordLike>();
+  let syntheticIdx = 0;
+  forEachStatsEntry(input.stats, (entry, key) => {
+    if (!entry || typeof entry !== "object") return;
+    byId.set(entry.id || key || `entry-${syntheticIdx++}`, entry);
+  });
 
-  let inbound: VoiceStatsRecordLike | null = null;
-  let outbound: VoiceStatsRecordLike | null = null;
-  let remoteInbound: VoiceStatsRecordLike | null = null;
-  let matchedMediaSource: VoiceStatsRecordLike | null = null;
-  let fallbackMediaSource: VoiceStatsRecordLike | null = null;
-  let selectedPairId: string | null = null;
-  let selectedPair: VoiceStatsRecordLike | null = null;
-  let fallbackSucceededPair: VoiceStatsRecordLike | null = null;
-
-  for (const record of byId.values()) {
-    switch (record.type) {
-      case "inbound-rtp":
-        if (isAudioRecord(record) && !inbound) inbound = record;
-        break;
-      case "outbound-rtp":
-        if (isAudioRecord(record) && !outbound) outbound = record;
-        break;
-      case "remote-inbound-rtp":
-        if (isAudioRecord(record) && !remoteInbound) remoteInbound = record;
-        break;
-      case "media-source":
-        if (isAudioRecord(record)) {
-          if (input.localTrackId && record.trackIdentifier === input.localTrackId) {
-            matchedMediaSource = record;
-          } else if (!fallbackMediaSource) {
-            fallbackMediaSource = record;
-          }
-        }
-        break;
-      case "transport":
-        if (typeof record.selectedCandidatePairId === "string" && record.selectedCandidatePairId) {
-          selectedPairId = record.selectedCandidatePairId;
-        }
-        break;
-      case "candidate-pair":
-        if (record.selected === true || (record.nominated === true && record.state === "succeeded")) {
-          selectedPair = record;
-        } else if (record.state === "succeeded" && !fallbackSucceededPair) {
-          fallbackSucceededPair = record;
-        }
-        break;
-      default:
-        break;
-    }
-  }
-
-  const activePair =
-    (selectedPairId ? byId.get(selectedPairId) : null) ??
-    selectedPair ??
-    fallbackSucceededPair;
-
-  const mediaSource = matchedMediaSource ?? fallbackMediaSource;
-  const localCandidate =
-    activePair?.localCandidateId ? byId.get(activePair.localCandidateId) : undefined;
-  const remoteCandidate =
-    activePair?.remoteCandidateId ? byId.get(activePair.remoteCandidateId) : undefined;
-
-  const inboundPacketsReceived = finiteNonNegInt(inbound?.packetsReceived);
-  const inboundPacketsLost = finiteNonNegInt(inbound?.packetsLost);
-  const inboundPacketsDiscarded = finiteNonNegInt(inbound?.packetsDiscarded);
-  const inboundJitterSeconds = finiteNumber(inbound?.jitter);
-  const inboundJitterMs =
-    inboundJitterSeconds !== null && inboundJitterSeconds >= 0
-      ? roundTo(inboundJitterSeconds * 1000, 2)
-      : null;
-  const inboundAudioLevel = finiteNumber(inbound?.audioLevel);
-  const totalSamplesReceived = finiteNonNegInt(inbound?.totalSamplesReceived);
-  const concealedSamples = finiteNonNegInt(inbound?.concealedSamples);
-  const silentConcealedSamples = finiteNonNegInt(inbound?.silentConcealedSamples);
-  const concealmentEvents = finiteNonNegInt(inbound?.concealmentEvents);
-  const insertedSamplesForDeceleration = finiteNonNegInt(inbound?.insertedSamplesForDeceleration);
-  const removedSamplesForAcceleration = finiteNonNegInt(inbound?.removedSamplesForAcceleration);
-  const jitterBufferDelaySeconds = finiteNumber(inbound?.jitterBufferDelay);
-  const jitterBufferEmittedCount = finiteNumber(inbound?.jitterBufferEmittedCount);
-
+  const { inbound, outbound, remoteInbound, mediaSource, activePair, localCand, remoteCand } =
+    selectStatsRecords(byId, input.localTrackId);
   const prev = input.previous ?? null;
-  const deltaInboundPacketsLost = nonNegativeDelta(
-    inboundPacketsLost,
-    prev?.inboundPacketsLost ?? null,
-  );
-  const deltaTotalSamples = nonNegativeDelta(
-    totalSamplesReceived,
-    prev?.totalSamplesReceived ?? null,
-  );
-  const deltaConcealedSamples = nonNegativeDelta(
-    concealedSamples,
-    prev?.concealedSamples ?? null,
-  );
-  const deltaSilentConcealedSamples = nonNegativeDelta(
-    silentConcealedSamples,
-    prev?.silentConcealedSamples ?? null,
-  );
-  const deltaConcealmentEvents = nonNegativeDelta(
-    concealmentEvents,
-    prev?.concealmentEvents ?? null,
-  );
 
-  let concealmentRatio: number | null = null;
-  if (deltaConcealedSamples !== null && deltaTotalSamples !== null && deltaTotalSamples > 0) {
-    concealmentRatio = roundTo(Math.min(1, deltaConcealedSamples / deltaTotalSamples), 4);
-  } else if (
-    prev === null &&
-    concealedSamples !== null &&
-    totalSamplesReceived !== null &&
-    totalSamplesReceived > 0
-  ) {
-    concealmentRatio = roundTo(Math.min(1, concealedSamples / totalSamplesReceived), 4);
-  }
+  const inboundPacketsLost = nonNegInt(inbound?.packetsLost);
+  const totalSamplesReceived = nonNegInt(inbound?.totalSamplesReceived);
+  const concealedSamples = nonNegInt(inbound?.concealedSamples);
+  const silentConcealedSamples = nonNegInt(inbound?.silentConcealedSamples);
+  const concealmentEvents = nonNegInt(inbound?.concealmentEvents);
+  const jitterBufferDelaySeconds = finiteNum(inbound?.jitterBufferDelay);
+  const jitterBufferEmittedCount = finiteNum(inbound?.jitterBufferEmittedCount);
 
-  let jitterBufferDelayMs: number | null = null;
-  const deltaJbDelay = nonNegativeDelta(
-    jitterBufferDelaySeconds,
-    prev?.jitterBufferDelaySeconds ?? null,
-  );
-  const deltaJbEmitted = nonNegativeDelta(
-    jitterBufferEmittedCount,
-    prev?.jitterBufferEmittedCount ?? null,
-  );
-  if (deltaJbDelay !== null && deltaJbEmitted !== null && deltaJbEmitted > 0) {
-    jitterBufferDelayMs = roundTo((deltaJbDelay / deltaJbEmitted) * 1000, 2);
-  } else if (
-    jitterBufferDelaySeconds !== null &&
-    jitterBufferDelaySeconds >= 0 &&
-    jitterBufferEmittedCount !== null &&
-    jitterBufferEmittedCount > 0
-  ) {
-    jitterBufferDelayMs = roundTo((jitterBufferDelaySeconds / jitterBufferEmittedCount) * 1000, 2);
-  }
+  const deltaTotalSamples = nonNegDelta(totalSamplesReceived, prev?.totalSamplesReceived ?? null);
+  const deltaConcealedSamples = nonNegDelta(concealedSamples, prev?.concealedSamples ?? null);
+  const deltaJbDelay = nonNegDelta(jitterBufferDelaySeconds, prev?.jitterBufferDelaySeconds ?? null);
+  const deltaJbEmitted = nonNegDelta(jitterBufferEmittedCount, prev?.jitterBufferEmittedCount ?? null);
 
-  const outboundPacketsSent = finiteNonNegInt(outbound?.packetsSent);
-  const outboundBytesSent = finiteNonNegInt(outbound?.bytesSent);
-  const remotePacketsLost = finiteNonNegInt(remoteInbound?.packetsLost);
-  const remoteJitterSeconds = finiteNumber(remoteInbound?.jitter);
-  const remoteJitterMs =
-    remoteJitterSeconds !== null && remoteJitterSeconds >= 0
-      ? roundTo(remoteJitterSeconds * 1000, 2)
-      : null;
-  const remoteRttSeconds = finiteNumber(remoteInbound?.roundTripTime);
-  const remoteRttMs =
-    remoteRttSeconds !== null && remoteRttSeconds >= 0
-      ? roundTo(remoteRttSeconds * 1000, 2)
-      : null;
+  const concealmentRatio =
+    deltaConcealedSamples !== null && deltaTotalSamples !== null && deltaTotalSamples > 0
+      ? roundTo(Math.min(1, deltaConcealedSamples / deltaTotalSamples), 4)
+      : prev === null && concealedSamples !== null && totalSamplesReceived !== null && totalSamplesReceived > 0
+        ? roundTo(Math.min(1, concealedSamples / totalSamplesReceived), 4)
+        : null;
 
-  const micAudioLevel = finiteNumber(mediaSource?.audioLevel);
-  const micTotalAudioEnergy = finiteNumber(mediaSource?.totalAudioEnergy);
-  const echoReturnLossRaw = finiteNumber(mediaSource?.echoReturnLoss);
-  const echoReturnLossEnhancementRaw = finiteNumber(mediaSource?.echoReturnLossEnhancement);
-  const echoReturnLossDb = echoReturnLossRaw !== null ? roundTo(echoReturnLossRaw, 2) : null;
-  const echoReturnLossEnhancementDb =
-    echoReturnLossEnhancementRaw !== null ? roundTo(echoReturnLossEnhancementRaw, 2) : null;
-
-  const pairRttSeconds = finiteNumber(activePair?.currentRoundTripTime);
-  const currentRttMs =
-    pairRttSeconds !== null && pairRttSeconds >= 0 ? roundTo(pairRttSeconds * 1000, 2) : null;
-
-  const sample: VoicePeerStatsSample = {
-    seq: input.seq,
-    elapsedMs: Math.max(0, Math.round(input.elapsedMs)),
-    atMs: Math.round(input.atMs),
-    inboundPacketsReceived,
-    inboundPacketsLost,
-    inboundPacketsDiscarded,
-    deltaInboundPacketsLost,
-    inboundJitterMs,
-    inboundTotalAudioEnergy: finiteNumber(inbound?.totalAudioEnergy),
-    inboundAudioLevel: inboundAudioLevel !== null ? roundTo(inboundAudioLevel, 4) : null,
-    totalSamplesReceived,
-    concealedSamples,
-    silentConcealedSamples,
-    concealmentEvents,
-    deltaConcealedSamples,
-    deltaSilentConcealedSamples,
-    deltaConcealmentEvents,
-    concealmentRatio,
-    insertedSamplesForDeceleration,
-    removedSamplesForAcceleration,
-    jitterBufferDelayMs,
-    outboundPacketsSent,
-    outboundBytesSent,
-    remotePacketsLost,
-    remoteJitterMs,
-    remoteRttMs,
-    micAudioLevel: micAudioLevel !== null ? roundTo(micAudioLevel, 4) : null,
-    micTotalAudioEnergy: micTotalAudioEnergy !== null ? roundTo(micTotalAudioEnergy, 4) : null,
-    echoReturnLossDb,
-    echoReturnLossEnhancementDb,
-    currentRttMs,
-    localCandidateType: localCandidate ? normalizeCandidateType(localCandidate.candidateType) : null,
-    remoteCandidateType: remoteCandidate ? normalizeCandidateType(remoteCandidate.candidateType) : null,
-  };
+  const jitterBufferDelayMs =
+    deltaJbDelay !== null && deltaJbEmitted !== null && deltaJbEmitted > 0
+      ? roundTo((deltaJbDelay / deltaJbEmitted) * 1000, 2)
+      : jitterBufferDelaySeconds !== null &&
+          jitterBufferDelaySeconds >= 0 &&
+          jitterBufferEmittedCount !== null &&
+          jitterBufferEmittedCount > 0
+        ? roundTo((jitterBufferDelaySeconds / jitterBufferEmittedCount) * 1000, 2)
+        : null;
 
   return {
-    sample,
+    sample: {
+      seq: input.seq,
+      elapsedMs: Math.max(0, Math.round(input.elapsedMs)),
+      atMs: Math.round(input.atMs),
+      inboundPacketsReceived: nonNegInt(inbound?.packetsReceived),
+      inboundPacketsLost,
+      inboundPacketsDiscarded: nonNegInt(inbound?.packetsDiscarded),
+      deltaInboundPacketsLost: nonNegDelta(inboundPacketsLost, prev?.inboundPacketsLost ?? null),
+      inboundJitterMs: secToMs(inbound?.jitter),
+      inboundTotalAudioEnergy: finiteNum(inbound?.totalAudioEnergy),
+      inboundAudioLevel: roundOpt(inbound?.audioLevel, 4),
+      totalSamplesReceived,
+      concealedSamples,
+      silentConcealedSamples,
+      concealmentEvents,
+      deltaConcealedSamples,
+      deltaSilentConcealedSamples: nonNegDelta(silentConcealedSamples, prev?.silentConcealedSamples ?? null),
+      deltaConcealmentEvents: nonNegDelta(concealmentEvents, prev?.concealmentEvents ?? null),
+      concealmentRatio,
+      insertedSamplesForDeceleration: nonNegInt(inbound?.insertedSamplesForDeceleration),
+      removedSamplesForAcceleration: nonNegInt(inbound?.removedSamplesForAcceleration),
+      jitterBufferDelayMs,
+      outboundPacketsSent: nonNegInt(outbound?.packetsSent),
+      outboundBytesSent: nonNegInt(outbound?.bytesSent),
+      remotePacketsLost: nonNegInt(remoteInbound?.packetsLost),
+      remoteJitterMs: secToMs(remoteInbound?.jitter),
+      remoteRttMs: secToMs(remoteInbound?.roundTripTime),
+      micAudioLevel: roundOpt(mediaSource?.audioLevel, 4),
+      micTotalAudioEnergy: roundOpt(mediaSource?.totalAudioEnergy, 4),
+      echoReturnLossDb: roundOpt(mediaSource?.echoReturnLoss, 2),
+      echoReturnLossEnhancementDb: roundOpt(mediaSource?.echoReturnLossEnhancement, 2),
+      currentRttMs: secToMs(activePair?.currentRoundTripTime),
+      localCandidateType: localCand ? normalizeCandidateType(localCand.candidateType) : null,
+      remoteCandidateType: remoteCand ? normalizeCandidateType(remoteCand.candidateType) : null,
+    },
     nextCounters: {
       inboundPacketsLost,
       totalSamplesReceived,
@@ -733,18 +625,6 @@ export function sampleVoicePeerStats(input: {
   };
 }
 
-function maxNullable(a: number | null, b: number | null): number | null {
-  if (a === null) return b;
-  if (b === null) return a;
-  return Math.max(a, b);
-}
-
-function minNullable(a: number | null, b: number | null): number | null {
-  if (a === null) return b;
-  if (b === null) return a;
-  return Math.min(a, b);
-}
-
 export function createVoiceCallDiagnostics(
   options: VoiceCallDiagnosticsOptions = {},
 ): VoiceCallDiagnosticsCollector {
@@ -755,110 +635,62 @@ export function createVoiceCallDiagnostics(
   const maxSamples = Math.max(1, Math.round(options.maxSamples ?? DEFAULT_DIAGNOSTICS_MAX_SAMPLES));
   const maxEvents = Math.max(1, Math.round(options.maxEvents ?? DEFAULT_DIAGNOSTICS_MAX_EVENTS));
   const now = options.now ?? (() => Date.now());
-
   const startedAtMs = Math.round(now());
+
   let captureSettings: VoiceCaptureSettingsSnapshot | null = null;
-  let sampleSeq = 0;
-  let eventSeq = 0;
-  let droppedSamples = 0;
-  let droppedEvents = 0;
   let previousCounters: PreviousStatsCounters | null = null;
+  let cachedSnapshot: VoiceCallDiagnosticsSnapshot | null = null;
+  let disposed = false;
+  let audioHasPlayed = false;
+  let erleSum = 0;
+  let erleCount = 0;
 
   const samples: VoicePeerStatsSample[] = [];
   const events: VoiceDiagnosticEvent[] = [];
   const listeners = new Set<() => void>();
   const cleanups = new Set<() => void>();
-  let disposed = false;
 
-  // Running aggregates kept across ring-buffer evictions so long calls preserve totals.
-  let totalInboundPacketsLost = 0;
-  let totalInboundPacketsDiscarded = 0;
-  let maxInboundJitterMs: number | null = null;
-  let maxJitterBufferDelayMs: number | null = null;
-  let totalConcealedSamples = 0;
-  let totalSilentConcealedSamples = 0;
-  let totalConcealmentEvents = 0;
-  let maxConcealmentRatio: number | null = null;
-  let maxRttMs: number | null = null;
-  let minEchoReturnLossDb: number | null = null;
-  let minEchoReturnLossEnhancementDb: number | null = null;
-  let erleSum = 0;
-  let erleCount = 0;
-  let localCandidateType: VoiceIceCandidateType | null = null;
-  let remoteCandidateType: VoiceIceCandidateType | null = null;
-  let lastSampleElapsedMs: number | null = null;
-
-  let audioHasPlayed = false;
-  let audioWaitingCount = 0;
-  let audioStalledCount = 0;
-  let audioRebufferCount = 0;
-  let audioPauseCount = 0;
-  let audioErrorCount = 0;
-  let autoplayBlockedCount = 0;
-  let speechStartedCount = 0;
-  let outputAudioClearedCount = 0;
-  let responseCancelledCount = 0;
-  let delegationCount = 0;
-  let proactiveSpeechCount = 0;
-  let contextAppendCount = 0;
-  let disconnectCount = 0;
-  let firstDisconnectElapsedMs: number | null = null;
-
-  let cachedSnapshot: VoiceCallDiagnosticsSnapshot | null = null;
+  const agg: VoiceDiagnosticsSummary = {
+    startedAtMs,
+    durationMs: 0,
+    sampleCount: 0,
+    eventCount: 0,
+    droppedSamples: 0,
+    droppedEvents: 0,
+    totalInboundPacketsLost: 0,
+    totalInboundPacketsDiscarded: 0,
+    maxInboundJitterMs: null,
+    maxJitterBufferDelayMs: null,
+    totalConcealedSamples: 0,
+    totalSilentConcealedSamples: 0,
+    totalConcealmentEvents: 0,
+    maxConcealmentRatio: null,
+    maxRttMs: null,
+    minEchoReturnLossDb: null,
+    minEchoReturnLossEnhancementDb: null,
+    avgEchoReturnLossEnhancementDb: null,
+    localCandidateType: null,
+    remoteCandidateType: null,
+    audioWaitingCount: 0,
+    audioStalledCount: 0,
+    audioRebufferCount: 0,
+    audioPauseCount: 0,
+    audioErrorCount: 0,
+    autoplayBlockedCount: 0,
+    speechStartedCount: 0,
+    outputAudioClearedCount: 0,
+    responseCancelledCount: 0,
+    delegationCount: 0,
+    proactiveSpeechCount: 0,
+    contextAppendCount: 0,
+    disconnectCount: 0,
+    firstDisconnectElapsedMs: null,
+    lastSampleElapsedMs: null,
+  };
 
   const notify = () => {
     cachedSnapshot = null;
-    for (const listener of listeners) {
-      listener();
-    }
-  };
-
-  const buildSnapshot = (): VoiceCallDiagnosticsSnapshot => {
-    const currentMs = Math.round(now());
-    const durationMs = Math.max(0, currentMs - startedAtMs);
-    return {
-      schemaVersion: 1,
-      captureSettings: captureSettings ? { ...captureSettings } : null,
-      summary: {
-        startedAtMs,
-        durationMs,
-        sampleCount: sampleSeq,
-        eventCount: eventSeq,
-        droppedSamples,
-        droppedEvents,
-        totalInboundPacketsLost,
-        totalInboundPacketsDiscarded,
-        maxInboundJitterMs,
-        maxJitterBufferDelayMs,
-        totalConcealedSamples,
-        totalSilentConcealedSamples,
-        totalConcealmentEvents,
-        maxConcealmentRatio,
-        maxRttMs,
-        minEchoReturnLossDb,
-        minEchoReturnLossEnhancementDb,
-        avgEchoReturnLossEnhancementDb: erleCount > 0 ? roundTo(erleSum / erleCount, 2) : null,
-        localCandidateType,
-        remoteCandidateType,
-        audioWaitingCount,
-        audioStalledCount,
-        audioRebufferCount,
-        audioPauseCount,
-        audioErrorCount,
-        autoplayBlockedCount,
-        speechStartedCount,
-        outputAudioClearedCount,
-        responseCancelledCount,
-        delegationCount,
-        proactiveSpeechCount,
-        contextAppendCount,
-        disconnectCount,
-        firstDisconnectElapsedMs,
-        lastSampleElapsedMs,
-      },
-      samples: [...samples],
-      events: [...events],
-    };
+    for (const listener of listeners) listener();
   };
 
   const pushEvent = (
@@ -867,10 +699,10 @@ export function createVoiceCallDiagnostics(
   ): VoiceDiagnosticEvent => {
     const atMs = Math.round(now());
     const elapsedMs = Math.max(0, atMs - startedAtMs);
-    eventSeq += 1;
-    const numericValue = finiteNumber(eventOptions?.value);
+    agg.eventCount += 1;
+    const numericValue = finiteNum(eventOptions?.value);
     const entry: VoiceDiagnosticEvent = {
-      seq: eventSeq,
+      seq: agg.eventCount,
       elapsedMs,
       atMs,
       kind,
@@ -880,66 +712,17 @@ export function createVoiceCallDiagnostics(
     events.push(entry);
     if (events.length > maxEvents) {
       events.shift();
-      droppedEvents += 1;
+      agg.droppedEvents += 1;
     }
-
-    switch (kind) {
-      case "audio_playing":
-        audioHasPlayed = true;
-        break;
-      case "audio_waiting":
-        audioWaitingCount += 1;
-        if (audioHasPlayed) audioRebufferCount += 1;
-        break;
-      case "audio_stalled":
-        audioStalledCount += 1;
-        if (audioHasPlayed) audioRebufferCount += 1;
-        break;
-      case "audio_pause":
-        audioPauseCount += 1;
-        break;
-      case "audio_error":
-        audioErrorCount += 1;
-        break;
-      case "audio_autoplay_blocked":
-        autoplayBlockedCount += 1;
-        break;
-      case "dc_speech_started":
-        speechStartedCount += 1;
-        break;
-      case "dc_output_audio_cleared":
-        outputAudioClearedCount += 1;
-        break;
-      case "dc_response_cancelled":
-        responseCancelledCount += 1;
-        break;
-      case "delegation_dispatched":
-      case "sideband_delegation":
-      case "dc_delegation_created":
-        delegationCount += 1;
-        break;
-      case "proactive_speech_sent":
-      case "opening_greeting_sent":
-      case "opening_greeting_reminder_sent":
-      case "agent_reply_speech_sent":
-      case "agent_question_speech_sent":
-        proactiveSpeechCount += 1;
-        break;
-      case "context_appended":
-        contextAppendCount += 1;
-        break;
-      case "peer_disconnected":
-      case "peer_failed":
-      case "sideband_closed":
-        disconnectCount += 1;
-        if (firstDisconnectElapsedMs === null) {
-          firstDisconnectElapsedMs = elapsedMs;
-        }
-        break;
-      default:
-        break;
+    if (kind === "audio_playing") audioHasPlayed = true;
+    const counterKey = EVENT_COUNTER_KEY[kind];
+    if (counterKey) agg[counterKey] += 1;
+    if ((kind === "audio_waiting" || kind === "audio_stalled") && audioHasPlayed) {
+      agg.audioRebufferCount += 1;
     }
-
+    if (counterKey === "disconnectCount" && agg.firstDisconnectElapsedMs === null) {
+      agg.firstDisconnectElapsedMs = elapsedMs;
+    }
     notify();
     return entry;
   };
@@ -950,92 +733,85 @@ export function createVoiceCallDiagnostics(
   ): VoicePeerStatsSample => {
     const atMs = Math.round(now());
     const elapsedMs = Math.max(0, atMs - startedAtMs);
-    sampleSeq += 1;
+    agg.sampleCount += 1;
     const { sample, nextCounters } = sampleVoicePeerStats({
       stats,
-      seq: sampleSeq,
+      seq: agg.sampleCount,
       elapsedMs,
       atMs,
       localTrackId,
       previous: previousCounters,
     });
     previousCounters = nextCounters;
-
     samples.push(sample);
     if (samples.length > maxSamples) {
       samples.shift();
-      droppedSamples += 1;
+      agg.droppedSamples += 1;
     }
-
-    if (sample.inboundPacketsLost !== null) {
-      totalInboundPacketsLost = Math.max(totalInboundPacketsLost, sample.inboundPacketsLost);
+    for (const [aggKey, sampleKey] of MAX_COUNTER_PAIRS) {
+      const value = sample[sampleKey];
+      if (value !== null) agg[aggKey] = Math.max(agg[aggKey], value);
     }
-    if (sample.inboundPacketsDiscarded !== null) {
-      totalInboundPacketsDiscarded = Math.max(
-        totalInboundPacketsDiscarded,
-        sample.inboundPacketsDiscarded,
-      );
+    for (const [aggKey, sampleKey] of MAX_NULLABLE_PAIRS) {
+      agg[aggKey] = pickExtreme(agg[aggKey], sample[sampleKey], Math.max);
     }
-    if (sample.concealedSamples !== null) {
-      totalConcealedSamples = Math.max(totalConcealedSamples, sample.concealedSamples);
+    for (const [aggKey, sampleKey] of MIN_NULLABLE_PAIRS) {
+      agg[aggKey] = pickExtreme(agg[aggKey], sample[sampleKey], Math.min);
     }
-    if (sample.silentConcealedSamples !== null) {
-      totalSilentConcealedSamples = Math.max(
-        totalSilentConcealedSamples,
-        sample.silentConcealedSamples,
-      );
-    }
-    if (sample.concealmentEvents !== null) {
-      totalConcealmentEvents = Math.max(totalConcealmentEvents, sample.concealmentEvents);
-    }
-    maxInboundJitterMs = maxNullable(maxInboundJitterMs, sample.inboundJitterMs);
-    maxJitterBufferDelayMs = maxNullable(maxJitterBufferDelayMs, sample.jitterBufferDelayMs);
-    maxConcealmentRatio = maxNullable(maxConcealmentRatio, sample.concealmentRatio);
-    maxRttMs = maxNullable(maxRttMs, maxNullable(sample.currentRttMs, sample.remoteRttMs));
-    minEchoReturnLossDb = minNullable(minEchoReturnLossDb, sample.echoReturnLossDb);
-    minEchoReturnLossEnhancementDb = minNullable(
-      minEchoReturnLossEnhancementDb,
-      sample.echoReturnLossEnhancementDb,
+    agg.maxRttMs = pickExtreme(
+      agg.maxRttMs,
+      pickExtreme(sample.currentRttMs, sample.remoteRttMs, Math.max),
+      Math.max,
     );
     if (sample.echoReturnLossEnhancementDb !== null) {
       erleSum += sample.echoReturnLossEnhancementDb;
       erleCount += 1;
     }
-    if (sample.localCandidateType) localCandidateType = sample.localCandidateType;
-    if (sample.remoteCandidateType) remoteCandidateType = sample.remoteCandidateType;
-    lastSampleElapsedMs = sample.elapsedMs;
-
+    if (sample.localCandidateType) agg.localCandidateType = sample.localCandidateType;
+    if (sample.remoteCandidateType) agg.remoteCandidateType = sample.remoteCandidateType;
+    agg.lastSampleElapsedMs = sample.elapsedMs;
     notify();
     return sample;
   };
 
+  const registerCleanup = (fn: () => void): (() => void) => {
+    let detached = false;
+    const detach = () => {
+      if (detached) return;
+      detached = true;
+      fn();
+      cleanups.delete(detach);
+    };
+    cleanups.add(detach);
+    return detach;
+  };
+
   return {
-    recordCaptureSettings(track) {
-      const extracted = extractVoiceTrackSettings(track);
-      captureSettings = extracted;
+    recordCaptureSettings(track: VoiceAudioTrackLike | null | undefined): VoiceCaptureSettingsSnapshot | null {
+      captureSettings = extractVoiceTrackSettings(track);
       notify();
-      return extracted;
+      return captureSettings;
     },
 
-    attachPeerConnection(peerConnection, localTrack) {
+    attachPeerConnection(
+      peerConnection: VoicePeerConnectionLike,
+      localTrack?: VoiceAudioTrackLike | null,
+    ): () => void {
       if (disposed) return () => {};
       if (localTrack && !captureSettings) {
         captureSettings = extractVoiceTrackSettings(localTrack);
       }
-
-      let detached = false;
+      let active = true;
       let inFlight = false;
       const trackId = localTrack?.id;
 
       const pollStats = () => {
-        if (detached || disposed || inFlight) return;
-        if (typeof peerConnection.getStats !== "function") return;
+        if (!active || disposed || inFlight || typeof peerConnection.getStats !== "function") return;
         inFlight = true;
         void peerConnection.getStats().then(
           (stats) => {
             inFlight = false;
-            if (detached || disposed) return;
-            sampleStatsOnce(stats, trackId);
+            if (active && !disposed) sampleStatsOnce(stats, trackId);
           },
           () => {
             inFlight = false;
@@ -1043,62 +819,43 @@ export function createVoiceCallDiagnostics(
         );
       };
 
-      const recordPeerState = (
-        eventKind: "peer_connection_state" | "ice_connection_state",
-        rawState: string | undefined,
+      const onPeerState = (
+        kind: "peer_connection_state" | "ice_connection_state",
+        raw?: string,
       ) => {
-        if (detached || disposed) return;
-        const tag = normalizePeerStateTag(rawState);
-        pushEvent(eventKind, tag ? { tag } : undefined);
-        if (tag === "disconnected") {
-          pushEvent("peer_disconnected", { tag });
-        } else if (tag === "failed") {
-          pushEvent("peer_failed", { tag });
-        }
+        if (!active || disposed) return;
+        const tag =
+          raw && (PEER_STATE_TAGS as readonly string[]).includes(raw)
+            ? (raw as VoiceDiagnosticTag)
+            : undefined;
+        pushEvent(kind, tag ? { tag } : undefined);
+        if (tag === "disconnected") pushEvent("peer_disconnected", { tag });
+        else if (tag === "failed") pushEvent("peer_failed", { tag });
       };
 
-      const onConnectionStateChange = () =>
-        recordPeerState("peer_connection_state", peerConnection.connectionState);
-      const onIceConnectionStateChange = () =>
-        recordPeerState("ice_connection_state", peerConnection.iceConnectionState);
-
-      const onTrackMute = () => {
-        if (!detached && !disposed) pushEvent("mic_track_muted");
-      };
-      const onTrackUnmute = () => {
-        if (!detached && !disposed) pushEvent("mic_track_unmuted");
-      };
-      const onTrackEnded = () => {
-        if (!detached && !disposed) pushEvent("mic_track_ended");
-      };
-
-      peerConnection.addEventListener?.("connectionstatechange", onConnectionStateChange);
-      peerConnection.addEventListener?.("iceconnectionstatechange", onIceConnectionStateChange);
-      localTrack?.addEventListener?.("mute", onTrackMute);
-      localTrack?.addEventListener?.("unmute", onTrackUnmute);
-      localTrack?.addEventListener?.("ended", onTrackEnded);
-
+      const unbindPeer = bindListeners(peerConnection, [
+        ["connectionstatechange", () => onPeerState("peer_connection_state", peerConnection.connectionState)],
+        ["iceconnectionstatechange", () => onPeerState("ice_connection_state", peerConnection.iceConnectionState)],
+      ]);
+      const unbindTrack = bindListeners(localTrack, [
+        ["mute", () => { if (active && !disposed) pushEvent("mic_track_muted"); }],
+        ["unmute", () => { if (active && !disposed) pushEvent("mic_track_unmuted"); }],
+        ["ended", () => { if (active && !disposed) pushEvent("mic_track_ended"); }],
+      ]);
       const timer = setInterval(pollStats, sampleIntervalMs);
       pollStats();
 
-      const detach = () => {
-        if (detached) return;
-        detached = true;
+      return registerCleanup(() => {
+        active = false;
         clearInterval(timer);
-        peerConnection.removeEventListener?.("connectionstatechange", onConnectionStateChange);
-        peerConnection.removeEventListener?.("iceconnectionstatechange", onIceConnectionStateChange);
-        localTrack?.removeEventListener?.("mute", onTrackMute);
-        localTrack?.removeEventListener?.("unmute", onTrackUnmute);
-        localTrack?.removeEventListener?.("ended", onTrackEnded);
-        cleanups.delete(detach);
-      };
-      cleanups.add(detach);
-      return detach;
+        unbindPeer();
+        unbindTrack();
+      });
     },
 
-    attachRemoteAudio(audioElement) {
+    attachRemoteAudio(audioElement: VoiceAudioElementLike): () => void {
       if (disposed) return () => {};
-      let detached = false;
+      let active = true;
       const bindings: ReadonlyArray<readonly [string, VoiceDiagnosticEventKind]> = [
         ["playing", "audio_playing"],
         ["waiting", "audio_waiting"],
@@ -1107,81 +864,73 @@ export function createVoiceCallDiagnostics(
         ["ended", "audio_ended"],
         ["error", "audio_error"],
       ];
-      const handlers = bindings.map(([domEvent, kind]) => {
-        const listener = () => {
-          if (!detached && !disposed) pushEvent(kind);
-        };
-        audioElement.addEventListener(domEvent, listener);
-        return [domEvent, listener] as const;
+      const unbind = bindListeners(
+        audioElement,
+        bindings.map(([domEvent, kind]) => [
+          domEvent,
+          () => {
+            if (active && !disposed) pushEvent(kind);
+          },
+        ]),
+      );
+      return registerCleanup(() => {
+        active = false;
+        unbind();
       });
-
-      const detach = () => {
-        if (detached) return;
-        detached = true;
-        for (const [domEvent, listener] of handlers) {
-          audioElement.removeEventListener(domEvent, listener);
-        }
-        cleanups.delete(detach);
-      };
-      cleanups.add(detach);
-      return detach;
     },
 
     sampleStatsOnce,
 
-    recordDataChannelEvent(raw) {
+    recordDataChannelEvent(raw: unknown): VoiceDiagnosticEvent | null {
       if (disposed) return null;
       const classified = classifyVoiceDataChannelEvent(raw);
       if (!classified || classified.kind === "dc_other") return null;
       return pushEvent(classified.kind, classified.tag ? { tag: classified.tag } : undefined);
     },
 
-    recordSidebandEvent(kind) {
+    recordSidebandEvent(kind: string): VoiceDiagnosticEvent | null {
       if (disposed) return null;
       const mapped = classifyVoiceSidebandEvent(kind);
-      if (!mapped) return null;
-      return pushEvent(mapped, { tag: "sideband" });
+      return mapped ? pushEvent(mapped, { tag: "sideband" }) : null;
     },
 
-    recordEvent(kind, eventOptions) {
-      return pushEvent(kind, eventOptions);
-    },
+    recordEvent: pushEvent,
 
-    getSnapshot() {
-      if (!cachedSnapshot) {
-        cachedSnapshot = buildSnapshot();
-      }
+    getSnapshot(): VoiceCallDiagnosticsSnapshot {
+      cachedSnapshot ??= {
+        schemaVersion: 1,
+        captureSettings: captureSettings ? { ...captureSettings } : null,
+        summary: {
+          ...agg,
+          durationMs: Math.max(0, Math.round(now()) - startedAtMs),
+          avgEchoReturnLossEnhancementDb: erleCount > 0 ? roundTo(erleSum / erleCount, 2) : null,
+        },
+        samples: [...samples],
+        events: [...events],
+      };
       return cachedSnapshot;
     },
 
     subscribe(listener) {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
+      return subscribeListener(listeners, listener);
     },
 
     dispose() {
       if (disposed) return;
       disposed = true;
-      const pending = Array.from(cleanups);
-      cleanups.clear();
-      for (const cleanup of pending) {
+      for (const cleanup of Array.from(cleanups)) {
         cleanup();
       }
+      cleanups.clear();
       listeners.clear();
     },
   };
 }
 
-/**
- * Formats a compact, strictly privacy-safe diagnostic summary (numeric metrics
- * and closed-set event counts only) suitable for copy/paste troubleshooting.
- */
 export function formatVoiceDiagnosticsSummary(snapshot: VoiceCallDiagnosticsSnapshot): string {
-  const { captureSettings: cap, summary } = snapshot;
-  const lines: string[] = [
-    `voice-diagnostics v${snapshot.schemaVersion} | duration=${summary.durationMs}ms samples=${summary.sampleCount} events=${summary.eventCount}`,
+  const { captureSettings: cap, summary: s } = snapshot;
+  const lines = [
+    `voice-diagnostics v${snapshot.schemaVersion} | duration=${s.durationMs}ms samples=${s.sampleCount} events=${s.eventCount}`,
   ];
   if (cap) {
     lines.push(
@@ -1189,16 +938,10 @@ export function formatVoiceDiagnosticsSummary(snapshot: VoiceCallDiagnosticsSnap
     );
   }
   lines.push(
-    `rx: lost=${summary.totalInboundPacketsLost} discarded=${summary.totalInboundPacketsDiscarded} maxJitter=${summary.maxInboundJitterMs ?? "n/a"}ms maxJbDelay=${summary.maxJitterBufferDelayMs ?? "n/a"}ms concealed=${summary.totalConcealedSamples} (silent=${summary.totalSilentConcealedSamples}, events=${summary.totalConcealmentEvents}, maxRatio=${summary.maxConcealmentRatio ?? "n/a"})`,
-  );
-  lines.push(
-    `aec/net: minErl=${summary.minEchoReturnLossDb ?? "n/a"}dB minErle=${summary.minEchoReturnLossEnhancementDb ?? "n/a"}dB avgErle=${summary.avgEchoReturnLossEnhancementDb ?? "n/a"}dB maxRtt=${summary.maxRttMs ?? "n/a"}ms ice=${summary.localCandidateType ?? "n/a"}->${summary.remoteCandidateType ?? "n/a"}`,
-  );
-  lines.push(
-    `playback/vad: rebuffer=${summary.audioRebufferCount} waiting=${summary.audioWaitingCount} stalled=${summary.audioStalledCount} pause=${summary.audioPauseCount} err=${summary.audioErrorCount} speechStart=${summary.speechStartedCount} audioCleared=${summary.outputAudioClearedCount} respCancel=${summary.responseCancelledCount}`,
-  );
-  lines.push(
-    `flow: delegations=${summary.delegationCount} proactiveSpeech=${summary.proactiveSpeechCount} contextAppends=${summary.contextAppendCount} disconnects=${summary.disconnectCount} firstDisconnectMs=${summary.firstDisconnectElapsedMs ?? "none"}`,
+    `rx: lost=${s.totalInboundPacketsLost} discarded=${s.totalInboundPacketsDiscarded} maxJitter=${s.maxInboundJitterMs ?? "n/a"}ms maxJbDelay=${s.maxJitterBufferDelayMs ?? "n/a"}ms concealed=${s.totalConcealedSamples} (silent=${s.totalSilentConcealedSamples}, events=${s.totalConcealmentEvents}, maxRatio=${s.maxConcealmentRatio ?? "n/a"})`,
+    `aec/net: minErl=${s.minEchoReturnLossDb ?? "n/a"}dB minErle=${s.minEchoReturnLossEnhancementDb ?? "n/a"}dB avgErle=${s.avgEchoReturnLossEnhancementDb ?? "n/a"}dB maxRtt=${s.maxRttMs ?? "n/a"}ms ice=${s.localCandidateType ?? "n/a"}->${s.remoteCandidateType ?? "n/a"}`,
+    `playback/vad: rebuffer=${s.audioRebufferCount} waiting=${s.audioWaitingCount} stalled=${s.audioStalledCount} pause=${s.audioPauseCount} err=${s.audioErrorCount} speechStart=${s.speechStartedCount} audioCleared=${s.outputAudioClearedCount} respCancel=${s.responseCancelledCount}`,
+    `flow: delegations=${s.delegationCount} proactiveSpeech=${s.proactiveSpeechCount} contextAppends=${s.contextAppendCount} disconnects=${s.disconnectCount} firstDisconnectMs=${s.firstDisconnectElapsedMs ?? "none"}`,
   );
   return lines.join("\n");
 }

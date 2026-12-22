@@ -2,7 +2,6 @@
 
 import { useEffect, useId, useState } from "react";
 import { Check, Mic } from "lucide-react";
-
 import {
   CenteredDialogShell,
   DialogButton,
@@ -13,16 +12,8 @@ import {
 import { useCodexVoiceCatalog } from "@/components/dashboard/codex-voice-setting";
 import { userErrorMessage } from "@/lib/user-facing-error";
 import { cn } from "@/lib/utils";
-import {
-  formatCodexVoiceLabel,
-  resolveInitialVoiceSelection,
-} from "./codex-voice-protocol";
+import { formatCodexVoiceLabel, resolveInitialVoiceSelection } from "./codex-voice-protocol";
 
-/**
- * First-time Codex Voice picker: shown once when an account has no saved voice
- * preference yet, preselecting the default voice reported by the user's online
- * Codex machine and starting the call directly on confirmation.
- */
 export function CodexVoiceFirstRunDialog({
   open,
   userId,
@@ -51,7 +42,6 @@ export function CodexVoiceFirstRunDialog({
     machineName,
     enabled: open,
   });
-
   const voices = catalogQuery.data?.voices ?? null;
   const defaultVoice = catalogQuery.data?.defaultVoice;
   const initialVoice = resolveInitialVoiceSelection({ voices, defaultVoice });
@@ -127,9 +117,14 @@ export function CodexVoiceFirstRunDialog({
                 >
                   <span className="min-w-0 flex-1 truncate">{formatCodexVoiceLabel(voice)}</span>
                   {voice === defaultVoice && (
-                    <span className="shrink-0 text-xs font-medium text-muted-foreground">Default</span>
+                    <span className="shrink-0 text-xs font-medium text-muted-foreground">
+                      Default
+                    </span>
                   )}
-                  <Check className={cn("size-4 shrink-0", !checked && "opacity-0")} aria-hidden="true" />
+                  <Check
+                    className={cn("size-4 shrink-0", !checked && "opacity-0")}
+                    aria-hidden="true"
+                  />
                 </button>
               );
             })}
