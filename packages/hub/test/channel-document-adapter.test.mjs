@@ -546,9 +546,11 @@ test("ChannelDocumentSession hydrates sections, refuses readonly edits, appends 
 });
 
 test("ChannelDocumentDoHost access outages/revocation and buildChannelDocumentHistory + agentRun routes", async () => {
+  const doChunkedStorage = await import("../src/do-chunked-storage.ts");
   const { ChannelDocumentDoHost } = await loadCommonJsSourceModule(
     new URL("../src/channel-document-do-host.ts", import.meta.url),
     (name) => {
+      if (name === "./do-chunked-storage") return doChunkedStorage;
       if (name === "./channel-document-session") return { ChannelDocumentSession: class { hasClient() { return true; } } };
       if (name === "./postgres-message-authority") return { channelDocumentSessionAccess: async (env) => env.read(), postgresMessageFailure: (err) => ({ status: err.status ?? 500 }) };
       return {};
