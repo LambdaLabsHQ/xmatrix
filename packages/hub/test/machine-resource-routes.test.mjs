@@ -55,16 +55,15 @@ test("machine resource history, scheduled maintenance, diagnostics consent, and 
     return { queries, req: (q = "") => app.request(`/api/machines/machine%3Aa/resource-history${q}`, {}, ENV) };
   };
   const ok = mkResRoute({ id: "owner" }, {
-    machine_resource_history_owner_v1: [{}],
-    machine_resource_history_minutes_v1: [{ at: "2026-10-07T12:20:00Z", cpu: 42.04, load: null, memory: 61.25, disk: 40 }],
+    machine_resource_history_minutes_v2: [{ machine_found: true, at: "2026-10-07T12:20:00Z", cpu: 42.04, load: null, memory: 61.25, disk: 40 }],
   });
   const r1h = await ok.req("?range=1h");
   assert.deepEqual([r1h.status, r1h.headers.get("cache-control"), (await r1h.json()).points[0].memoryPercent], [200, "private, no-store", 61.3]);
-  const r30d = mkResRoute({ id: "owner" }, { machine_resource_history_owner_v1: [{}] });
+  const r30d = mkResRoute({ id: "owner" }, { machine_resource_history_hours_v2: [{ machine_found: true, at: null }] });
   assert.equal((await (await r30d.req("?range=30d")).json()).resolution, "hour");
   assert.equal((await mkResRoute({ id: "owner", agentRun: { ownerUserId: "owner" } }, {}).req()).status, 403);
   assert.equal((await mkResRoute({ id: "stranger" }, {}).req("?range=24h")).status, 404);
-  assert.equal((await mkResRoute({ id: "owner" }, { machine_resource_history_owner_v1: [{}] }).req("?range=1y")).status, 400);
+  assert.equal((await mkResRoute({ id: "owner" }, { machine_resource_history_hours_v2: [{ machine_found: true, at: null }] }).req("?range=1y")).status, 400);
 
   // Hourly scheduled maintenance runs only at minute 07.
   const mQ = [];

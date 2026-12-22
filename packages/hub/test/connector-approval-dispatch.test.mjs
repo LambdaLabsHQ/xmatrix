@@ -23,6 +23,11 @@ async function dispatcher({ providerId, spaceId, mode, repository, publish = asy
     "../app-connectors": { getAppConnectorProvider: () => protocol.APP_CONNECTOR_PROVIDER_MANIFESTS.find(p => p.id === providerId) },
     "./command-support": {
       commandResult, commandScope: async () => ({ spaceId, connectionId: `${spaceId}:${providerId}` }),
+      withExecutionOutcome: async (manifest, _i, _s, action, run) => {
+        const outcome = await run();
+        const receipt = commandResult(manifest.name, action.id, outcome);
+        return { status: outcome.status, summary: outcome.summary, receipt, entry: { subject: action.label || `${manifest.name} ${action.id}`, status: outcome.status, detail: outcome.summary, private: false } };
+      },
       withExecution: async (manifest, _i, _s, action, run) => commandResult(manifest.name, action.id, await run()),
       publishCommandStatus: publish,
     },
@@ -47,8 +52,8 @@ test("approval dispatch: stale authority masking, Gmail ask/write/read modes, X 
     const action = { effect: "write", requires: [], parse: () => { throw new Error("must use frozen input"); }, execute: async c => { await c.authorizeWrite(); writes++; return { summary: "written" }; } };
     const res = await commands.runConnectorAction("googleads", { env: {}, channelId: "c", messageId: "m:approved", actorUserId: "owner", senderKind: "user" }, "mutate", action, { target: "1234567890", text: "" }, { requestId: "approved", prepared: {} });
     assert.equal(writes, 0);
-    assert.doesNotMatch(res, /private diagnostic/);
-    assert.match(res, during === "unknown" ? /failed; the provider call failed/ : /blocked; .*changed.*new approval/i);
+    assert.doesNotMatch(res.receipt, /private diagnostic/);
+    assert.match(res.receipt, during === "unknown" ? /failed; the provider call failed/ : /blocked; .*changed.*new approval/i);
   }
 
   // Gmail ask -> announce once -> redelivery fence -> read blocks -> write executes
@@ -64,14 +69,14 @@ test("approval dispatch: stale authority masking, Gmail ask/write/read modes, X 
   });
   const gmailAct = { effect: "write", requires: [], parse: () => ({}), prepare: async () => { prepared++; return { from: "from@example.test", to: "to@example.test", subject: "Subject", body: "Body", raw: "private" }; }, execute: async c => { await c.authorizeWrite(); writes++; return { summary: "sent" }; } };
   const baseIn = { env: {}, channelId: "c", messageId: "m", actorUserId: "human", senderKind: "user" };
-  assert.match(await gmailCmds.runConnectorAction("gmail", baseIn, "send", gmailAct, { target: "to@example.test", text: "Subject\nBody" }), /awaiting approval/);
+  assert.match((await gmailCmds.runConnectorAction("gmail", baseIn, "send", gmailAct, { target: "to@example.test", text: "Subject\nBody" })).receipt, /awaiting approval/);
   assert.deepEqual([writes, prepared, requests, announced], [0, 1, 1, [{ spaceId: "s", resource: "connector_action_requests", channelId: "c" }]]);
   mode = "write";
-  assert.match(await gmailCmds.runConnectorAction("gmail", baseIn, "send", gmailAct, { target: "to@example.test", text: "Subject\nBody" }), /awaiting approval/);
+  assert.match((await gmailCmds.runConnectorAction("gmail", baseIn, "send", gmailAct, { target: "to@example.test", text: "Subject\nBody" })).receipt, /awaiting approval/);
   mode = "read";
-  assert.match(await gmailCmds.runConnectorAction("gmail", { ...baseIn, messageId: "m2" }, "send", gmailAct, { target: "to@example.test", text: "" }), /blocked/);
+  assert.match((await gmailCmds.runConnectorAction("gmail", { ...baseIn, messageId: "m2" }, "send", gmailAct, { target: "to@example.test", text: "" })).receipt, /blocked/);
   mode = "write";
-  assert.match(await gmailCmds.runConnectorAction("gmail", { ...baseIn, messageId: "m3" }, "send", gmailAct, { target: "to@example.test", text: "" }), /completed/);
+  assert.match((await gmailCmds.runConnectorAction("gmail", { ...baseIn, messageId: "m3" }, "send", gmailAct, { target: "to@example.test", text: "" })).receipt, /completed/);
   assert.deepEqual([writes, announced.length], [1, 1]);
 
   // X durable upload queueing & execution
@@ -85,7 +90,7 @@ test("approval dispatch: stale authority masking, Gmail ask/write/read modes, X 
     imports: { "./x-api": { xActionCapability: () => ({}) }, "./x-upload-executor-do": { enqueueXUpload: async (_e, ref) => { queued.push(ref); } }, "./actions/x": { X_ACTIONS: { upload_video: xAct } } },
   });
   const xIn = { env: {}, channelId: "channel", messageId: "original", actorUserId: "owner", senderKind: "agent", senderId: "instance" };
-  assert.match(await xCmds.runConnectorAction("x", xIn, "upload_video", xAct, { target: "@company", text: "m/a" }), /queued/);
+  assert.match((await xCmds.runConnectorAction("x", xIn, "upload_video", xAct, { target: "@company", text: "m/a" })).receipt, /queued/);
   await xCmds.runConnectorAction("x", xIn, "upload_video", xAct, { target: "@company", text: "m/a" });
   assert.deepEqual([xWrites, queued[0], queued[1]], [0, { requestId: xStage.request.requestId, spaceId: "space", channelId: "channel" }, queued[0]]);
   const xRes = await xCmds.executeDurableXUpload({}, xStage);
@@ -99,7 +104,7 @@ test("approval dispatch: stale authority masking, Gmail ask/write/read modes, X 
   const renewals = [];
   const ascCmds = await dispatcher({ providerId: "appstoreconnect", spaceId: "s", mode: async () => "write", repository: {}, imports: { "./connection-credentials": connectionCredentialsDouble(async () => ({ keyId: "KEY", privateKey: "p8" }), renewals) } });
   const ascRes = await ascCmds.runConnectorAction("appstoreconnect", { env: {}, channelId: "c", messageId: "m", actorUserId: "owner", senderKind: "user" }, "sales", { effect: "read", requires: ["keyId", "privateKey"], parse: () => ({}), execute: async c => { await c.saveCredentials({ vendorNumber: "87654321" }); return { summary: "read" }; } }, { target: "*", text: "" });
-  assert.match(ascRes, /read/u);
+  assert.match(ascRes.receipt, /read/u);
   assert.deepEqual(renewals, [{ version: 1, fields: { vendorNumber: "87654321" } }]);
 });
 
@@ -113,7 +118,7 @@ test("Calendar structured preview, live policy race during prepare, and Cloudfla
   });
   const res = await calAsk.runConnectorAction("googlecalendar", { env: {}, channelId: "c", messageId: "m", actorUserId: "owner", senderKind: "agent", senderId: "i" }, "update_event",
     { effect: "write", requires: ["oauthToken"], parse: () => ({ calendar: "primary" }), prepare: async () => ({ calendar: "owner@example.com", preview: JSON.stringify(calPreview), body: "{}" }), execute: async () => assert.fail("must not write") }, { target: "primary", text: "" });
-  assert.match(res, /awaiting approval/u);
+  assert.match(res.receipt, /awaiting approval/u);
   assert.deepEqual(staged.payload.preview, calPreview);
 
   for (const revokeDuringPrepare of [false, true]) {
@@ -133,7 +138,7 @@ test("Calendar structured preview, live policy race during prepare, and Cloudfla
       const out = await calAllow.runConnectorAction("googlecalendar", { env: {}, channelId: "c", messageId: "m", actorUserId: "owner", senderKind: "agent", senderId: "i" },
         "create_event", GOOGLE_CALENDAR_ACTIONS.create_event, { target: "primary", text: JSON.stringify({ id: event.id, summary: "AI arranged meeting", start: { date: "2026-10-29" }, end: { date: "2026-10-30" }, sendUpdates: "none" }) });
       assert.deepEqual([approvals, stub.calls.filter(c => c.method === "POST").length], [0, revokeDuringPrepare ? 0 : 1]);
-      assert.match(out, revokeDuringPrepare ? /failed|blocked/u : /completed/u);
+      assert.match(out.receipt, revokeDuringPrepare ? /failed|blocked/u : /completed/u);
     } finally { stub.restore(); }
   }
 
@@ -149,7 +154,7 @@ test("Calendar structured preview, live policy race during prepare, and Cloudfla
     prepare: async (_c, p) => ({ ...p, account: "251f691c353251a8faef79f8fd6ae96a", accountName: "Personal" }),
     execute: async () => assert.fail("must not send"),
   }, { target: "alice@example.com", text: "Hi\nBody" });
-  assert.match(cfRes, /awaiting approval/u);
+  assert.match(cfRes.receipt, /awaiting approval/u);
   assert.deepEqual(cfStaged.payload.preview, { account: "Personal (251f691c353251a8faef79f8fd6ae96a)", from: "hello@madebyrobot.net", to: "alice@example.com", replyTo: "support@madebyrobot.net", subject: "Hi", body: "Body" });
 });
 
@@ -180,7 +185,7 @@ test("approval HTTP routes refuse Agent credentials, tampered decisions, and han
       "./connectors/credentials": { connectorActionRequestRepository: () => repository },
       "./connectors/registry": { connectorProvider: () => ({ id: "gmail" }) },
       "./connectors/action-catalog": { connectorActionCatalog: () => new Map([["send", { executor: {} }]]) },
-      "./connectors/connector-commands": { runConnectorAction: async (...args) => { calls.push(["run", ...args]); return "Gmail send: completed; sent"; }, announceActionRequests: async (_e, s, c) => { calls.push(["announce", s, c]); } },
+      "./connectors/connector-commands": { runConnectorAction: async (...args) => { calls.push(["run", ...args]); return { status: "completed", receipt: "Gmail send: completed; sent" }; }, announceActionRequests: async (_e, s, c) => { calls.push(["announce", s, c]); } },
       "./connectors/x-upload-executor-do": { enqueueXUpload: async (_e, ref) => { calls.push(["queue", ref]); } },
       "./norn-programs": { settleNornAppRequest: async (_e, inp) => { calls.push(["program", inp]); } },
     };
