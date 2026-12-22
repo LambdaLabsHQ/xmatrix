@@ -1,4 +1,5 @@
 import {
+  "xmatrix/protocol_mbt/protocol_tail",
   "xmatrix/protocol_mbt/authority_mentions",
   "xmatrix/protocol_mbt/cbor_crypto",
   "xmatrix/protocol_mbt/channel_doc",

@@ -30,6 +30,9 @@ import {
   tail_claim_epoch,
   tail_is_contiguous,
   tail_next_drop_epoch,
+  position_base62_rank,
+  position_clamp_max_len,
+  position_mid_digit,
 } from "#mbt";
 import { bi64, i64, int, nat, num } from "./primitives.js";
 
@@ -178,7 +181,14 @@ export const liveDraftIsExpired = (
     i64(Math.max(1, ttlMs)),
   );
 
-// --- 7. 1-level block placement ---
+// --- 7. Base-62 position & 1-level block placement ---
+
+export const positionClampMaxLen = (requested: number, hardMax: number): number =>
+  position_clamp_max_len(int(requested), Math.max(1, int(hardMax)));
+export const positionBase62Rank = (code: number): number => position_base62_rank(int(code));
+export const positionMidDigit = (a: number, b: number): number => position_mid_digit(int(a), int(b));
+
+
 
 const PARENT_KINDS = ["none", "target_parent", "target_self"] as const;
 const REPLY_INTENTS = ["edit_replace", "edit_append", "insert_under", "insert_after", "insert_default_under", "append"] as const;

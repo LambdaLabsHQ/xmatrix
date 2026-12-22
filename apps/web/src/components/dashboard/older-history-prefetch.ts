@@ -1,9 +1,9 @@
 import { canPrefetchInBackground } from "./mobile-dock-policy";
-import { compareMessagePosition, type ChannelMessage, type ChannelOpenBundle } from "@xmatrix/protocol";
+import { type ChannelMessage, type ChannelOpenBundle } from "@xmatrix/protocol";
+import { pemOlderHistoryQueryScopeKey, pemOlderPageAdvancedCursor, pemPlanNextOlderPrefetchCursor } from "#mbt/page_editor_models";
 import { untilCallerAborts } from "../../lib/query/caller-abort";
 import {
   earliestPositionCursor,
-  samePositionCursor,
   type HistoryPositionCursor,
 } from "./channel-history";
 
@@ -48,9 +48,7 @@ function olderHistoryCursorKey(cursor: HistoryPositionCursor): string {
  * hits across active conversations where agents or people append new blocks.
  */
 export function olderHistoryQueryScopeKey(contentRevision: number | undefined): number {
-  return typeof contentRevision === "number" && Number.isSafeInteger(contentRevision) && contentRevision >= 0
-    ? contentRevision
-    : 0;
+  return pemOlderHistoryQueryScopeKey(contentRevision !== undefined, contentRevision ?? 0);
 }
 
 /**
@@ -78,13 +76,16 @@ export function olderPageAdvancedCursor(
   requestedCursor: HistoryPositionCursor | undefined,
   nextCursor: HistoryPositionCursor | undefined,
 ): boolean {
-  if (!nextCursor) return false;
-  if (!requestedCursor) return true;
-  return compareMessagePosition(
-    { position: nextCursor.beforePosition, messageId: nextCursor.beforeMessageId ?? "" },
-    { position: requestedCursor.beforePosition, messageId: requestedCursor.beforeMessageId ?? "" },
-  ) < 0;
+  return pemOlderPageAdvancedCursor(
+    requestedCursor !== undefined,
+    requestedCursor?.beforePosition ?? "",
+    requestedCursor?.beforeMessageId ?? "",
+    nextCursor !== undefined,
+    nextCursor?.beforePosition ?? "",
+    nextCursor?.beforeMessageId ?? "",
+  );
 }
+
 
 /**
  * Pure synchronous lookup of a valid staged older page for `(cursor, contentRevision)`.
@@ -118,17 +119,32 @@ export function planNextOlderPrefetchCursor(
   maxDepth: number = OLDER_HISTORY_LOOKAHEAD_PAGES,
   ttlMs: number = OLDER_HISTORY_LOOKAHEAD_TTL_MS,
 ): HistoryPositionCursor | null {
-  if (!startCursor || maxDepth < 1) return null;
-  let cursor: HistoryPositionCursor = startCursor;
-  for (let depth = 0; depth < maxDepth; depth += 1) {
-    const ready = takeReadyOlderPage(pages, cursor, contentRevision, nowMs, ttlMs);
-    if (!ready) return cursor;
-    if (!ready.hasMore) return null;
-    if (!ready.nextCursor || samePositionCursor(ready.nextCursor, cursor)) return null;
-    if (!olderPageAdvancedCursor(cursor, ready.nextCursor)) return null;
-    cursor = ready.nextCursor;
-  }
-  return null;
+  const entries = pages
+    ? Array.from(pages.values(), (entry) => ({
+        beforePosition: entry.cursor.beforePosition,
+        beforeMessageId: entry.cursor.beforeMessageId,
+        contentRevision: entry.contentRevision,
+        fetchedAt: entry.fetchedAt,
+        hasMore: entry.hasMore,
+        hasNextCursor: entry.nextCursor !== undefined,
+        nextBeforePosition: entry.nextCursor?.beforePosition ?? "",
+        nextBeforeMessageId: entry.nextCursor?.beforeMessageId,
+      }))
+    : [];
+  const planned = pemPlanNextOlderPrefetchCursor(
+    startCursor !== undefined,
+    startCursor?.beforePosition ?? "",
+    startCursor?.beforeMessageId,
+    entries,
+    contentRevision,
+    nowMs,
+    maxDepth,
+    ttlMs,
+  );
+  if (!planned) return null;
+  return planned.beforeMessageId !== undefined
+    ? { beforePosition: planned.beforePosition, beforeMessageId: planned.beforeMessageId }
+    : { beforePosition: planned.beforePosition };
 }
 
 type OlderHistoryPageFetcher = (

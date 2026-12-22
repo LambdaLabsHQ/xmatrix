@@ -1,4 +1,3 @@
-import { trimTrailingNewlines } from "@xmatrix/core-mbt";
 import {
   isMentionAddressStart,
   isOperationalMentionStart,
@@ -13,6 +12,12 @@ import {
   segmentMessageInteraction,
   type InteractionSegment,
 } from "./mention-invocation-state";
+import {
+  pemAdjacentInvocationSpanIndex,
+  pemRemoveDeclarationFromMarkdown,
+  pemSelectionEntersInvocationSpan,
+  pemStepIntoInvocationSpan,
+} from "#mbt/page_editor_models";
 import {
   splitMentionSegments,
   withInvocationMentionTargets,
@@ -68,10 +73,7 @@ export function selectionEntersInvocationSpan(
   from: number,
   to: number,
 ): boolean {
-  if (selection.from !== selection.to) {
-    return selection.from < to && selection.to > from;
-  }
-  return selection.from > from && selection.from < to;
+  return pemSelectionEntersInvocationSpan(selection.from, selection.to, from, to);
 }
 
 /**
@@ -84,12 +86,12 @@ export function stepIntoInvocationSpan(
   caretPos: number,
   direction: "left" | "right",
 ): number | null {
-  for (const span of spans) {
-    if (span.to - span.from <= 1) continue;
-    if (direction === "left" && span.to === caretPos) return span.to - 1;
-    if (direction === "right" && span.from === caretPos) return span.from + 1;
-  }
-  return null;
+  return pemStepIntoInvocationSpan(
+    spans.map((span) => span.from),
+    spans.map((span) => span.to),
+    caretPos,
+    direction === "left",
+  ) ?? null;
 }
 
 /**
@@ -101,12 +103,13 @@ export function adjacentInvocationSpanForDelete<T extends { readonly from: numbe
   caretPos: number,
   direction: "backward" | "forward",
 ): T | null {
-  for (const span of spans) {
-    if (span.to <= span.from) continue;
-    if (direction === "backward" && span.to === caretPos) return span;
-    if (direction === "forward" && span.from === caretPos) return span;
-  }
-  return null;
+  const index = pemAdjacentInvocationSpanIndex(
+    spans.map((span) => span.from),
+    spans.map((span) => span.to),
+    caretPos,
+    direction === "backward",
+  );
+  return index === undefined ? null : spans[index] ?? null;
 }
 
 /**
@@ -161,34 +164,7 @@ export function computeInvocationSpanRemovalRange(
  * - Otherwise trims at most one redundant adjacent space.
  */
 export function removeDeclarationFromMarkdown(body: string, declarationText: string): string {
-  const needle = declarationText.trim();
-  if (!needle) return body;
-  const idx = body.indexOf(needle);
-  if (idx < 0) return body;
-  const start = idx;
-  const end = idx + needle.length;
-  const lineStart = body.lastIndexOf("\n", start - 1) + 1;
-  const nextNewline = body.indexOf("\n", end);
-  const lineEnd = nextNewline < 0 ? body.length : nextNewline;
-  const beforeOnLine = body.slice(lineStart, start);
-  const afterOnLine = body.slice(end, lineEnd);
-  if (beforeOnLine.trim().length === 0 && afterOnLine.trim().length === 0) {
-    const before = body.slice(0, lineStart);
-    const after = nextNewline < 0 ? "" : body.slice(nextNewline + 1);
-    if (!before) return after.replace(/^\n+/u, "");
-    if (!after) return trimTrailingNewlines(before);
-    return `${before}${after}`;
-  }
-  let removeFrom = start;
-  let removeTo = end;
-  const charBefore = start > lineStart ? body[start - 1] : "";
-  const charAfter = end < lineEnd ? body[end] : "";
-  if (charAfter === " " && (charBefore === "" || charBefore === " ")) {
-    removeTo = end + 1;
-  } else if (charBefore === " " && (charAfter === "" || /^[,.;:!?。，；：！？)]$/u.test(charAfter))) {
-    removeFrom = start - 1;
-  }
-  return `${body.slice(0, removeFrom)}${body.slice(removeTo)}`;
+  return pemRemoveDeclarationFromMarkdown(body, declarationText);
 }
 
 /**

@@ -12,15 +12,12 @@ import {
 } from "react";
 import { CURSOR_GLIDE_CROSS_BLOCK_MS, CURSOR_GLIDE_EASING } from "./cursor-flag-motion";
 import { observeFloatingCursorFlags } from "./floating-cursor-flags";
+import { pemComputeCursorGlide } from "#mbt/page_editor_models";
 
 export const CURSOR_GLIDE_MAX_AGE_MS = 2_000;
-export const CURSOR_GLIDE_MIN_DELTA_PX = 2;
-export const CURSOR_GLIDE_SAME_LINE_MAX_DY_PX = 4;
-export const CURSOR_GLIDE_SAME_LINE_MAX_DX_PX = 160;
+/** @testonly */
 export const CURSOR_GLIDE_SAME_LINE_MS = 95;
 export { CURSOR_GLIDE_CROSS_BLOCK_MS, CURSOR_GLIDE_EASING };
-export const CURSOR_GLIDE_FAR_DISTANCE_PX = 480;
-export const CURSOR_GLIDE_FAR_CLAMP_PX = 140;
 
 export interface CursorGlidePlan {
   readonly dx: number;
@@ -43,43 +40,7 @@ export function computeCursorGlide(params: {
   readonly ageMs: number;
   readonly reducedMotion: boolean;
 }): CursorGlidePlan | null {
-  if (params.reducedMotion) return null;
-  if (!Number.isFinite(params.dx) || !Number.isFinite(params.dy)) return null;
-  if (params.ageMs < 0 || params.ageMs > CURSOR_GLIDE_MAX_AGE_MS) return null;
-  const dist = Math.hypot(params.dx, params.dy);
-  if (dist < CURSOR_GLIDE_MIN_DELTA_PX) return null;
-
-  if (
-    Math.abs(params.dy) < CURSOR_GLIDE_SAME_LINE_MAX_DY_PX
-    && Math.abs(params.dx) <= CURSOR_GLIDE_SAME_LINE_MAX_DX_PX
-  ) {
-    return {
-      dx: params.dx,
-      dy: params.dy,
-      durationMs: CURSOR_GLIDE_SAME_LINE_MS,
-      easing: CURSOR_GLIDE_EASING,
-      fromOpacity: 1,
-    };
-  }
-
-  if (dist > CURSOR_GLIDE_FAR_DISTANCE_PX) {
-    const scale = CURSOR_GLIDE_FAR_CLAMP_PX / dist;
-    return {
-      dx: params.dx * scale,
-      dy: params.dy * scale,
-      durationMs: CURSOR_GLIDE_CROSS_BLOCK_MS,
-      easing: CURSOR_GLIDE_EASING,
-      fromOpacity: 0.35,
-    };
-  }
-
-  return {
-    dx: params.dx,
-    dy: params.dy,
-    durationMs: CURSOR_GLIDE_CROSS_BLOCK_MS,
-    easing: CURSOR_GLIDE_EASING,
-    fromOpacity: 1,
-  };
+  return pemComputeCursorGlide(params.dx, params.dy, params.ageMs, params.reducedMotion) ?? null;
 }
 
 interface CursorAnchor {

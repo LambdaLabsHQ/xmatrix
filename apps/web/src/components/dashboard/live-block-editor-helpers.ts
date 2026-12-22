@@ -9,9 +9,17 @@ import {
   mergePageWords,
 } from "@xmatrix/protocol";
 import { markdownToPageDocSources, pageDocToMarkdown, pageSchema } from "@xmatrix/protocol/page-document";
-import { isImeKeyDown } from "../../lib/ime-keydown";
 import { updateComposerInvocationDraft, type ComposerInvocationDraft } from "./composer-invocation-bindings";
 import type { InlineMentionCandidate } from "./document-block-controls";
+import {
+  pemDecideCrdtAttach,
+  pemIsLiveBlockImeInputEvent,
+  pemIsLiveBlockImeKeyEvent,
+  pemMinimalTextPatch,
+  pemRemapMarkdownOffsetAcrossDiff,
+  pemShouldDeferLiveBlockCommit,
+  pemShouldKeepLiveBlockOpenOnBlur,
+} from "#mbt/page_editor_models";
 
 export const LIVE_BLOCK_BROADCAST_THROTTLE_MS = 16;
 export const LIVE_BLOCK_SELECTION_BROADCAST_THROTTLE_MS = 100;
@@ -28,15 +36,15 @@ export function isLiveBlockCodeSelection(state: EditorState): boolean {
 }
 
 export function isLiveBlockImeInputEvent(input: { readonly inputType?: string | null; readonly isComposing?: boolean }): boolean {
-  return Boolean(input.isComposing) || input.inputType === "insertCompositionText" || input.inputType === "deleteCompositionText";
+  return pemIsLiveBlockImeInputEvent(input.inputType ?? undefined, Boolean(input.isComposing));
 }
 
 export function isLiveBlockImeKeyEvent(input: { readonly isComposing?: boolean; readonly key?: string; readonly keyCode?: number }): boolean {
-  return isImeKeyDown(input) || input.key === "Process";
+  return pemIsLiveBlockImeKeyEvent(Boolean(input.isComposing), input.key, input.keyCode ?? 0);
 }
 
 export function shouldDeferLiveBlockCommit(input: { readonly composing: boolean; readonly viewComposing: boolean; readonly settling: boolean }): boolean {
-  return input.composing || input.viewComposing || input.settling;
+  return pemShouldDeferLiveBlockCommit(input.composing, input.viewComposing, input.settling);
 }
 
 export interface LiveBlockBlurPolicyInput {
@@ -47,7 +55,12 @@ export interface LiveBlockBlurPolicyInput {
 }
 
 export function shouldKeepLiveBlockOpenOnBlur(input: LiveBlockBlurPolicyInput): boolean {
-  return Boolean(input.attachmentPickerOpen) || (!input.hasDocumentFocus && !input.hasRelatedTarget && !input.pointerDownOutside);
+  return pemShouldKeepLiveBlockOpenOnBlur(
+    input.hasDocumentFocus,
+    input.hasRelatedTarget,
+    input.pointerDownOutside,
+    Boolean(input.attachmentPickerOpen),
+  );
 }
 
 export type CrdtAttachDecision =
@@ -69,16 +82,22 @@ export interface CrdtAttachCheckInput {
 }
 
 export function decideCrdtAttach(input: CrdtAttachCheckInput): CrdtAttachDecision {
-  if (input.composing) return { action: "defer", reason: "composing" };
-  if (input.committing) return { action: "defer", reason: "committing" };
-  if (input.hasLocalHttpCommit && !input.hasReceivedPostCommitSync && input.syncedMd.trim() !== input.lastConfirmedServerBody.trim()) {
-    return { action: "defer", reason: "awaiting_http_sync" };
+  const decision = pemDecideCrdtAttach(
+    input.composing,
+    input.committing,
+    input.lastUserInputAt,
+    input.now,
+    input.quietMs,
+    input.hasLocalHttpCommit,
+    input.lastConfirmedServerBody,
+    input.syncedMd,
+    input.hasReceivedPostCommitSync,
+  );
+  if (decision.action === "attach") return { action: "attach" };
+  if (decision.reason === "quiet_window") {
+    return { action: "defer", reason: "quiet_window", waitMs: decision.waitMs };
   }
-  const sinceInput = input.now - input.lastUserInputAt;
-  if (input.lastUserInputAt > 0 && sinceInput < input.quietMs) {
-    return { action: "defer", reason: "quiet_window", waitMs: input.quietMs - sinceInput + 16 };
-  }
-  return { action: "attach" };
+  return { action: "defer", reason: decision.reason as "composing" | "committing" | "awaiting_http_sync" };
 }
 
 export interface CrdtAttachReconcileInput {
@@ -432,21 +451,12 @@ function computeEditableMarkdown(doc: DocNode): string {
 }
 
 export function minimalTextPatch(previous: string, next: string): { readonly start: number; readonly oldEnd: number; readonly insert: string } {
-  let start = 0;
-  const maxPrefix = Math.min(previous.length, next.length);
-  while (start < maxPrefix && previous.charCodeAt(start) === next.charCodeAt(start)) start += 1;
-  let oldEnd = previous.length, newEnd = next.length;
-  while (oldEnd > start && newEnd > start && previous.charCodeAt(oldEnd - 1) === next.charCodeAt(newEnd - 1)) { oldEnd -= 1; newEnd -= 1; }
-  return { start, oldEnd, insert: next.slice(start, newEnd) };
+  const patch = pemMinimalTextPatch(previous, next);
+  return { start: patch.start, oldEnd: patch.oldEnd, insert: patch.insert };
 }
 
 export function remapMarkdownOffsetAcrossDiff(previous: string, next: string, offset: number): number {
-  const clamped = Math.max(0, Math.min(offset, previous.length));
-  if (previous === next) return clamped;
-  const { start, oldEnd, insert } = minimalTextPatch(previous, next);
-  if (clamped <= start) return clamped;
-  const projected = clamped >= oldEnd ? clamped + (insert.length - (oldEnd - start)) : start + insert.length;
-  return Math.max(0, Math.min(next.length, projected));
+  return pemRemapMarkdownOffsetAcrossDiff(previous, next, offset);
 }
 
 export function textblockMayActivateCompletion(state: EditorState): boolean {
